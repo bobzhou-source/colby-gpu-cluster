@@ -422,8 +422,9 @@ struct SSHCommandRunner: Sendable {
         case .shared:
             // Resolve aliases, user and port with normal config. All actual mux
             // operations below use only an exact local path, never that config.
+            // Match exec runs during -G; give config evaluation its own budget.
             guard let config = try? process.run(["-G"] + options + ["--", host],
-                                                timeout: controlTimeout, maxBytes: 65_536,
+                                                timeout: 3, maxBytes: 65_536,
                                                 cancellation: cancellation),
                   !config.timedOut, config.exitStatus == 0, !config.truncated,
                   let resolved = mux.sharedPath(resolvedConfig: config.raw) else { return false }

@@ -139,6 +139,18 @@ final class SSHProcessReliabilityTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fake.sharedSocket))
     }
 
+    func testConfigLookupCanOutlastTheMuxControlTimeout() async throws {
+        let fake = try FakeSSH(remote: FakeSSH.requireCleanMux, check: FakeSSH.refused,
+                               configDelay: 1.1)
+        defer { fake.remove() }
+        try fake.bindSocket(at: fake.sharedSocket)
+
+        let result = try await fake.run(retry: true)
+        XCTAssertEqual(result.raw, "clean mux\n")
+        XCTAssertEqual(try fake.events(), [fake.normal, "resolve", fake.checkEvent, fake.normal])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fake.sharedSocket))
+    }
+
     func testRefusedSharedSocketIsUnlinkedWhenOpenSSHTruncatesItsPath() async throws {
         let fake = try FakeSSH(homeSuffix: FakeSSH.longHomeSuffix,
                                remote: FakeSSH.requireCleanMux, check: FakeSSH.refused)
@@ -268,7 +280,7 @@ private struct FakeSSH: Sendable {
     var checkEvent: String { "check|/dev/null|\(sharedSocket)|--|localhost" }
 
     init(mode: SSHMuxMode = .shared, homeSuffix: String = "", terminationGrace: TimeInterval = 0.05,
-         remote: String, check: String = "exit 255") throws {
+         remote: String, check: String = "exit 255", configDelay: TimeInterval = 0) throws {
         let home = URL(fileURLWithPath: "/tmp/cg-\(UUID().uuidString.prefix(8))\(homeSuffix)", isDirectory: true)
         self.home = home
         let executable = home.appendingPathComponent("ssh-fixture")
@@ -285,6 +297,7 @@ private struct FakeSSH: Sendable {
             SHARED='\#(shared)'
             if [ "$1" = -G ]; then
                 echo resolve >> "$LOG"
+                \#(configDelay > 0 ? "/bin/sleep \(configDelay)" : ":")
                 printf 'host configured-alias\nhostname login.example.edu\nuser test\nport 2222\n'
                 exit 0
             fi
