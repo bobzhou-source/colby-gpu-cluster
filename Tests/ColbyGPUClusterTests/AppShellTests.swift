@@ -39,19 +39,6 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(MenuBarStatusPresentation(store: store).symbolName, "exclamationmark.triangle")
     }
 
-    func testWakeRefreshUsesTrimmedConfiguredHost() async {
-        let recorder = FetchHostRecorder()
-        let store = ClusterStore(fetchSnapshot: { source in
-            await recorder.record(source.identity)
-            return .empty
-        })
-
-        await store.refreshAfterWake(host: "  colby  ")
-
-        let hosts = await recorder.hosts
-        XCTAssertEqual(hosts, ["ssh:colby"])
-    }
-
     func testRefreshQueuesLatestHostWhileCurrentFetchIsInFlight() async {
         let recorder = FetchHostRecorder()
         let releaseGate = FetchReleaseGate()
@@ -122,8 +109,7 @@ final class AppShellTests: XCTestCase {
                     throw ClusterClientError.sshFailed(code: 255, message: "unreachable")
                 }
                 return .empty
-            },
-            slurmDataCollector: RecordingSlurmCollector()
+            }
         )
 
         await store.refresh(host: "colby")
@@ -138,62 +124,6 @@ final class AppShellTests: XCTestCase {
         await shouldFail.set(false)
         await store.refresh(host: "colby")
         XCTAssertEqual(store.consecutiveSnapshotFailures, 0)
-    }
-
-    func testFailedSnapshotLaunchesNoSlurmDomainCollection() async {
-        let collector = RecordingSlurmCollector()
-        let shouldFail = FetchFailureSwitch()
-        let store = ClusterStore(
-            fetchSnapshot: { _ in
-                if await shouldFail.value {
-                    throw ClusterClientError.sshFailed(code: 255, message: "unreachable")
-                }
-                return .empty
-            },
-            slurmDataCollector: collector
-        )
-
-        await shouldFail.set(true)
-        await store.refresh(host: "colby")
-
-        XCTAssertEqual(store.consecutiveSnapshotFailures, 1)
-        let fetchesWhileFailing = await collector.fetches
-        XCTAssertEqual(fetchesWhileFailing, 0, "a failed snapshot must not fan out into domain SSH commands")
-
-        await shouldFail.set(false)
-        await store.refresh(host: "colby")
-        await collector.waitForFetches(1)
-        let fetchesAfterSuccess = await collector.fetches
-        XCTAssertEqual(fetchesAfterSuccess, 1)
-    }
-
-    func testFailedStatusPageFetchLaunchesNoSlurmDomainCollection() async {
-        let collector = RecordingSlurmCollector()
-        let store = ClusterStore(
-            fetchSnapshot: { _ in throw StatusFeedError.badStatus(503) },
-            slurmDataCollector: collector
-        )
-
-        await store.refresh(source: .statusPage(url: "https://example.edu/status.json"))
-
-        XCTAssertEqual(store.consecutiveSnapshotFailures, 1)
-        XCTAssertNotNil(store.errorMessage)
-        let fetchesWhileFailing = await collector.fetches
-        XCTAssertEqual(fetchesWhileFailing, 0)
-    }
-
-    func testSucceededStatusPageFetchNeverFansOutIntoSlurmCommands() async {
-        let collector = RecordingSlurmCollector()
-        let store = ClusterStore(
-            fetchSnapshot: { _ in .empty },
-            slurmDataCollector: collector
-        )
-
-        await store.refresh(source: .statusPage(url: "https://example.edu/status.json"))
-
-        XCTAssertNil(store.errorMessage)
-        let fetches = await collector.fetches
-        XCTAssertEqual(fetches, 0, "a published feed has no SSH session to run domain commands in")
     }
 
     func testStatusPageWithoutAURLReportsItsOwnConfigurationError() async {
@@ -310,30 +240,5 @@ private actor FetchFailureSwitch {
 
     func set(_ fail: Bool) {
         shouldFail = fail
-    }
-}
-
-/// Counts collection attempts so a test can prove that a failed snapshot never reaches
-/// the collector, and that a success does.
-private actor RecordingSlurmCollector: SlurmDataCollecting {
-    private(set) var fetches = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func fetch(host: String, force: Bool, now: Date) async -> SlurmDataSnapshot {
-        fetches += 1
-        let pending = waiters
-        waiters = []
-        for waiter in pending {
-            waiter.resume()
-        }
-        return .empty
-    }
-
-    func waitForFetches(_ count: Int) async {
-        while fetches < count {
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
-            }
-        }
     }
 }

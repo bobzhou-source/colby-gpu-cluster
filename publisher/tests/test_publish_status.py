@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -63,6 +66,7 @@ def fixture_status(**kwargs) -> dict:
         read_fixture("sinfo.txt"),
         read_fixture("squeue.txt"),
         read_fixture("scontrol-res.txt"),
+        node_details_raw=read_fixture("scontrol-nodes.txt"),
         **kwargs,
     )
 
@@ -74,6 +78,7 @@ def run_cli(args: list[str], env: dict | None = None) -> subprocess.CompletedPro
         text=True,
         check=False,
         env=env,
+        timeout=5,
     )
 
 
@@ -326,6 +331,26 @@ class TestAtomicWrite(unittest.TestCase):
             ps.atomic_write_json(destination, {"schema": SCHEMA})
             self.assertTrue(destination.is_file())
 
+    def test_public_mode_is_set_before_replace_without_widening_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "private" / "status.json"
+            real_replace = os.replace
+
+            def check_then_replace(source, target):
+                self.assertEqual(stat.S_IMODE(Path(source).stat().st_mode), 0o644)
+                real_replace(source, target)
+
+            previous_umask = os.umask(0o077)
+            try:
+                with mock.patch.object(ps.os, "replace", side_effect=check_then_replace):
+                    ps.atomic_write_json(destination, {"schema": SCHEMA})
+            finally:
+                os.umask(previous_umask)
+
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(destination.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(Path(directory).stat().st_mode), 0o700)
+
 
 class TestContract(unittest.TestCase):
     def setUp(self):
@@ -371,6 +396,16 @@ class TestContract(unittest.TestCase):
         self.assertEqual(by_name["n30"]["gpu_type"], "1g.20gb")
         self.assertEqual(by_name["n30"]["gpus_total"], 7)
         self.assertTrue(any(node["gpus_total"] > 0 for node in self.status["nodes"]))
+
+    def test_node_memory_uses_scheduler_allocation_and_preserves_partition_scope(self):
+        by_name = {node["name"]: node for node in self.status["nodes"]}
+        self.assertNotIn("cpu1", by_name)
+        self.assertEqual(by_name["n16"]["mem_total_mb"], 515000)
+        self.assertEqual(by_name["n16"]["mem_alloc_mb"], 128000)
+        self.assertEqual(by_name["n20"]["mem_alloc_mb"], 64000)
+        for name in ("n15", "n21", "n22", "n30", "n31"):
+            with self.subTest(node=name):
+                self.assertEqual(by_name[name]["mem_alloc_mb"], 0)
 
     def test_jobs_are_contract_valid(self):
         states = {job["state"] for job in self.status["jobs"]}
@@ -467,11 +502,25 @@ class TestFixtureModeCli(unittest.TestCase):
             self.assertEqual(result.stderr, "")
             payload = json.loads(destination.read_text(encoding="utf-8"))
             self.assertEqual(payload["schema"], SCHEMA)
+            by_name = {node["name"]: node for node in payload["nodes"]}
+            self.assertEqual(by_name["n16"]["mem_alloc_mb"], 128000)
             self.assertTrue(payload["nodes"])
             states = {job["state"] for job in payload["jobs"]}
             self.assertEqual(states, {"RUNNING", "PENDING"})
             self.assertTrue(any(node["gpus_total"] > 0 for node in payload["nodes"]))
             self.assertEqual(sorted(os.listdir(directory)), ["status.json"])
+
+    def test_legacy_fixture_directory_without_node_details_still_publishes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for filename in ("sinfo.txt", "squeue.txt", "scontrol-res.txt"):
+                (root / filename).write_text(read_fixture(filename), encoding="utf-8")
+            destination = root / "status.json"
+            result = run_cli(["--from-fixture-dir", directory, "--out", str(destination)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertTrue(payload["nodes"])
+            self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {0})
 
     def test_missing_fixture_reports_clear_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -514,58 +563,72 @@ class TestMainInProcess(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(destination.is_file())
 
-    def test_live_collection_runs_each_command_once(self):
-        calls: list[list[str]] = []
+    def run_live(self, destination, failure_source=None, failure_kind=None):
+        captures = {
+            ("sinfo",): "sinfo.txt",
+            ("squeue",): "squeue.txt",
+            ("scontrol", "show", "res"): "scontrol-res.txt",
+            ("scontrol", "--oneliner", "show", "nodes"): "scontrol-nodes.txt",
+        }
 
-        def fake_run(command, **kwargs):
-            calls.append(list(command))
-            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        def fake_run(command, *, timeout, **kwargs):
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 15)
+            key = tuple(command if command[0] == "scontrol" else command[:1])
+            fixture = captures[key]
+            output = read_fixture(fixture)
+            if fixture == failure_source:
+                if failure_kind == "timeout":
+                    raise subprocess.TimeoutExpired(command, timeout, output=output.encode("utf-8"))
+                if failure_kind == "launch":
+                    raise OSError("unavailable")
+                return subprocess.CompletedProcess(command, 2, stdout=output, stderr="permission denied")
+            return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
-        with mock.patch.object(ps.subprocess, "run", side_effect=fake_run):
-            ps.collect_live("gpu")
+        with mock.patch.object(ps.subprocess, "run", side_effect=fake_run), redirect_stderr(io.StringIO()) as stderr:
+            code = ps.main(["--out", str(destination)])
+        return code, stderr.getvalue()
 
-        self.assertEqual(
-            calls,
-            [
-                ["sinfo", "-p", "gpu", "-N", "-h", "-o", ps.SINFO_FORMAT],
-                ["squeue", "-p", "gpu", "-h", "-o", ps.SQUEUE_FORMAT],
-                ["scontrol", "show", "res"],
-            ],
-        )
+    def test_required_failure_or_timeout_keeps_previous_snapshot(self):
+        for source, failure, diagnostic in (
+            ("sinfo.txt", "exit", "permission denied"),
+            ("sinfo.txt", "timeout", "timed out"),
+            ("squeue.txt", "timeout", "timed out"),
+        ):
+            with self.subTest(source=source, failure=failure), tempfile.TemporaryDirectory() as directory:
+                destination = Path(directory) / "status.json"
+                destination.write_bytes(b'{"schema":"colby-gpu-status/1","nodes":[]}\n')
+                before = destination.read_bytes()
+                code, stderr = self.run_live(destination, source, failure)
+                self.assertNotEqual(code, 0)
+                self.assertIn(Path(source).stem, stderr)
+                self.assertIn(diagnostic, stderr)
+                self.assertEqual(destination.read_bytes(), before)
 
-    def test_live_collection_surfaces_command_failure(self):
-        def failing_run(command, **kwargs):
-            return subprocess.CompletedProcess(command, 1, stdout="", stderr="sinfo: boom")
+    def test_reservation_failure_publishes_nodes_and_jobs_without_partial_reservations(self):
+        for failure, diagnostic in (("exit", "permission denied"), ("timeout", "timed out"), ("launch", "unavailable")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                destination = Path(directory) / "status.json"
+                code, stderr = self.run_live(destination, "scontrol-res.txt", failure)
+                self.assertEqual(code, 0, stderr)
+                self.assertIn("scontrol show res", stderr)
+                self.assertIn(diagnostic, stderr)
+                payload = json.loads(destination.read_text(encoding="utf-8"))
+                by_name = {node["name"]: node for node in payload["nodes"]}
+                self.assertEqual(by_name["n16"]["mem_alloc_mb"], 128000)
+                self.assertTrue(payload["jobs"])
+                self.assertEqual(payload["reservations"], [])
 
-        with mock.patch.object(ps.subprocess, "run", side_effect=failing_run):
-            with self.assertRaises(ps.PublisherError) as caught:
-                ps.collect_live("gpu")
-        message = str(caught.exception)
-        self.assertIn("sinfo", message)
-        self.assertIn("boom", message)
-
-    def test_cli_reports_command_failure(self):
-        def failing_run(command, **kwargs):
-            return subprocess.CompletedProcess(command, 2, stdout="", stderr="scontrol: no access")
-
+    def test_memory_query_timeout_keeps_reservations_and_uses_legacy_zero(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "status.json"
-            stderr: list[str] = []
-
-            with mock.patch.object(ps.subprocess, "run", side_effect=failing_run):
-                with mock.patch.object(sys, "stderr", _Stderr(stderr)):
-                    code = ps.main(["--out", str(destination)])
-            self.assertNotEqual(code, 0)
-            self.assertTrue(any("scontrol" in message for message in stderr))
-            self.assertFalse(destination.exists())
-
-
-class _Stderr:
-    def __init__(self, sink):
-        self._sink = sink
-
-    def write(self, message):
-        self._sink.append(message)
+            code, stderr = self.run_live(destination, "scontrol-nodes.txt", "timeout")
+            self.assertEqual(code, 0, stderr)
+            self.assertIn("scontrol --oneliner show nodes: timed out", stderr)
+            payload = json.loads(destination.read_text(encoding="utf-8"))
+            self.assertTrue(payload["nodes"])
+            self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {0})
+            self.assertTrue(payload["reservations"])
 
 
 class TestHelpers(unittest.TestCase):

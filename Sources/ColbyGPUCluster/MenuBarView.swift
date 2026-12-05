@@ -1,43 +1,6 @@
 import AppKit
 import SwiftUI
 
-enum RefreshLoopPolicy: Equatable {
-    static let minimumInterval = 60
-    static let maximumInterval = 600
-    static let maximumBackoff: TimeInterval = 15 * 60
-
-    case refreshOnce
-    case refreshAndSchedule
-
-    init(configuration: RefreshConfiguration) {
-        self = configuration.source.isConfigured && configuration.enabled ? .refreshAndSchedule : .refreshOnce
-    }
-
-    /// A published status page can be polled more often than an SSH session.
-    static func minimumInterval(forSource source: ClusterSource) -> Int {
-        switch source {
-        case .ssh: minimumInterval
-        case .statusPage: 30
-        }
-    }
-
-    static func effectiveInterval(_ storedInterval: Int, minimum: Int = minimumInterval) -> Int {
-        max(minimum, storedInterval)
-    }
-
-    static func automaticDelay(
-        interval storedInterval: Int,
-        consecutiveFailures: Int
-    ) -> TimeInterval {
-        var delay = TimeInterval(effectiveInterval(storedInterval))
-        for _ in 0..<max(0, consecutiveFailures) {
-            guard delay < maximumBackoff else { return maximumBackoff }
-            delay = min(delay * 2, maximumBackoff)
-        }
-        return delay
-    }
-}
-
 enum AppShellTimestampLabel {
     static let failurePrefix = "Failed "
     static let successPrefix = "Last updated "
@@ -50,16 +13,20 @@ struct MenuBarStatusPresentation {
     let symbolName: String
     let accessibilityLabel: String
 
-    init(store: ClusterStore) {
-        let summary = store.hasLoaded && !store.snapshot.nodes.isEmpty
+    init(store: ClusterStore, source: ClusterSource? = nil, staleAfter: TimeInterval = 120, now: Date = .now) {
+        let matchesSource = source == nil || store.activeSource == nil || store.activeSource == source
+        let summary = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
             ? store.snapshot.menuBarSummary
             : nil
         text = summary?.text ?? "—"
-        if let error = store.errorMessage {
+        if matchesSource, let error = store.errorMessage {
             symbolName = "exclamationmark.triangle"
             accessibilityLabel = summary == nil
                 ? "GPU availability unavailable: \(error)"
                 : "GPU availability may be outdated: \(error)"
+        } else if summary != nil, store.refreshState(at: now, staleAfter: staleAfter) == .stale {
+            symbolName = "clock.arrow.circlepath"
+            accessibilityLabel = "Last known GPU availability: \(text)"
         } else {
             symbolName = "building.2.fill"
             accessibilityLabel = summary?.text ?? "Checking GPU availability"
@@ -72,11 +39,16 @@ struct MenuBarStatusLabel: View {
     @AppStorage("sshHost") private var sshHost = ""
     @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
+    @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
+    @AppStorage("privateSSHMux") private var privateSSHMux = false
     @AppStorage("autoRefresh") private var autoRefresh = true
     @AppStorage("refreshInterval") private var refreshInterval = 60
 
     private var source: ClusterSource {
-        ClusterSourceResolution.source(kind: dataSourceKind, url: statusPageURL, host: sshHost)
+        ClusterSourceResolution.source(
+            kind: dataSourceKind, url: statusPageURL, host: sshHost,
+            localPath: localSnapshotPath, privateMux: privateSSHMux
+        )
     }
 
     private var configuration: RefreshConfiguration {
@@ -91,23 +63,29 @@ struct MenuBarStatusLabel: View {
     }
 
     var body: some View {
-        let presentation = MenuBarStatusPresentation(store: store)
-        let summary = store.hasLoaded && !store.snapshot.nodes.isEmpty
-            ? store.snapshot.menuBarSummary
-            : nil
+        TimelineView(.periodic(from: .now, by: 15)) { timeline in
+            let presentation = MenuBarStatusPresentation(
+                store: store, source: source, staleAfter: Double(configuration.interval * 2), now: timeline.date
+            )
+            let matchesSource = store.activeSource == nil || store.activeSource == source
+            let summary = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
+                ? store.snapshot.menuBarSummary
+                : nil
 
-        HStack(spacing: 4) {
-            Image(systemName: presentation.symbolName)
-            Text(presentation.text)
-                .monospacedDigit()
-            if let summary {
-                skylineRibbon(summary)
+            HStack(spacing: 4) {
+                Image(systemName: presentation.symbolName)
+                Text(presentation.text)
+                    .monospacedDigit()
+                if let summary {
+                    skylineRibbon(summary)
+                }
             }
+            .fixedSize()
+            .accessibilityLabel(presentation.accessibilityLabel)
         }
-        .fixedSize()
-        .accessibilityLabel(presentation.accessibilityLabel)
         .task(id: configuration) {
-            await refreshLoop(configuration)
+            guard !Task.isCancelled else { return }
+            store.configureRefresh(configuration)
         }
     }
 
@@ -155,22 +133,6 @@ struct MenuBarStatusLabel: View {
         }
     }
 
-    private func refreshLoop(_ configuration: RefreshConfiguration) async {
-        await store.refresh(source: configuration.source)
-        guard RefreshLoopPolicy(configuration: configuration) == .refreshAndSchedule else { return }
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(RefreshLoopPolicy.automaticDelay(
-                    interval: configuration.interval,
-                    consecutiveFailures: store.consecutiveSnapshotFailures
-                )))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            await store.refresh(source: configuration.source)
-        }
-    }
 }
 
 struct MenuBarPanel: View {
@@ -178,14 +140,25 @@ struct MenuBarPanel: View {
     @AppStorage("sshHost") private var sshHost = ""
     @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
+    @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
+    @AppStorage("privateSSHMux") private var privateSSHMux = false
     @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
     @AppStorage("refreshInterval") private var refreshInterval = 60
 
     private var source: ClusterSource {
-        ClusterSourceResolution.source(kind: dataSourceKind, url: statusPageURL, host: sshHost)
+        ClusterSourceResolution.source(
+            kind: dataSourceKind, url: statusPageURL, host: sshHost,
+            localPath: localSnapshotPath, privateMux: privateSSHMux
+        )
     }
 
     private var palette: AppPalette { (AppTheme(rawValue: appTheme) ?? .graphite).palette }
+    private var matchesSource: Bool { store.activeSource == nil || store.activeSource == source }
+    private var staleAfter: TimeInterval {
+        Double(RefreshLoopPolicy.effectiveInterval(
+            refreshInterval, minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
+        ) * 2)
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
@@ -193,8 +166,12 @@ struct MenuBarPanel: View {
             header
             Divider().overlay(palette.divider)
 
-            if let error = store.errorMessage, !store.snapshot.nodes.isEmpty {
+            if matchesSource, let error = store.errorMessage, !store.snapshot.nodes.isEmpty {
                 errorStrip(error, lastErrorAt: store.lastErrorAt)
+                Divider().overlay(palette.divider)
+            }
+            if matchesSource, !store.snapshot.incomplete.isEmpty {
+                errorStrip("Partial snapshot · \(store.snapshot.incomplete.joined(separator: ", "))", lastErrorAt: nil)
                 Divider().overlay(palette.divider)
             }
 
@@ -202,19 +179,19 @@ struct MenuBarPanel: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if !store.snapshot.pending.isEmpty {
+            if matchesSource, !store.snapshot.pending.isEmpty {
                 QueueEntranceLane(
                     jobs: store.snapshot.pending,
                     palette: palette,
                     isLastKnown: store.refreshState(
                         at: timeline.date,
-                        staleAfter: Double(RefreshLoopPolicy.effectiveInterval(refreshInterval) * 2)
+                        staleAfter: staleAfter
                     ) == .stale
                 )
                 Divider().overlay(palette.divider)
             }
 
-            footer
+            footer(isStale: store.refreshState(at: timeline.date, staleAfter: staleAfter) == .stale)
         }
         .frame(width: 460, height: 600)
         .background(palette.background)
@@ -234,17 +211,15 @@ struct MenuBarPanel: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Colby GPU Cluster").font(.headline)
-                if store.hasLoaded, !store.snapshot.nodes.isEmpty {
-                    Text(store.snapshot.queuePublished
-                        ? "\(store.snapshot.freeGPUs) GPUs free · \(store.snapshot.busyCount) allocated · \(store.snapshot.pending.count) jobs queued"
-                        : "\(store.snapshot.freeGPUs) GPUs free · \(store.snapshot.busyCount) allocated")
+                if matchesSource, store.hasLoaded, !store.snapshot.nodes.isEmpty {
+                    Text(clusterSummary)
                         .font(.caption)
                         .foregroundStyle(palette.secondary)
-                } else if store.errorMessage != nil {
+                } else if matchesSource, store.errorMessage != nil {
                     Text("Connection unavailable · \(source.displayName)")
                         .font(.caption)
                         .foregroundStyle(palette.secondary)
-                } else if store.hasLoaded {
+                } else if matchesSource, store.hasLoaded {
                     Text("No GPU nodes reported · \(source.displayName)")
                         .font(.caption)
                         .foregroundStyle(palette.secondary)
@@ -253,15 +228,18 @@ struct MenuBarPanel: View {
                         .font(.caption)
                         .foregroundStyle(palette.secondary)
                 }
+                if matchesSource, let leases = store.snapshot.leases {
+                    let summary = leaseSummary(leases)
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .help(summary)
+                }
             }
             Spacer()
             Button {
-                Task {
-                    await store.refresh(
-                        source: source,
-                        forceSlurmData: true
-                    )
-                }
+                Task { await store.refresh(source: source) }
             } label: {
                 if store.isRefreshing {
                     ProgressView().controlSize(.small)
@@ -277,9 +255,27 @@ struct MenuBarPanel: View {
         .background(palette.surface)
     }
 
+    private var clusterSummary: String {
+        let snapshot = store.snapshot
+        let gpu = "\(snapshot.freeGPUs) GPUs free · \(snapshot.busyCount) allocated"
+        if snapshot.queuePublished {
+            let count = snapshot.pending.count
+            let visibility = snapshot.jobsScope == nil ? "" : "visible "
+            return "\(gpu) · \(count) \(visibility)job\(count == 1 ? "" : "s") queued"
+        }
+        return snapshot.jobsScope == "owned_running_gpu" ? "\(gpu) · Queue not reported" : gpu
+    }
+
+    private func leaseSummary(_ leases: [SnapshotLease]) -> String {
+        let counts = leases.reduce(into: [String: Int]()) { $0[$1.state, default: 0] += 1 }
+        let states = counts.sorted(by: { $0.key < $1.key }).map { "\($0.value) \($0.key)" }.joined(separator: ", ")
+        let quantity = "\(leases.count) harness lease\(leases.count == 1 ? "" : "s")"
+        return states.isEmpty ? quantity : "\(quantity) · \(states)"
+    }
+
     @ViewBuilder
     private var content: some View {
-        if !store.hasLoaded {
+        if !matchesSource || !store.hasLoaded {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("Surveying the province via \(source.displayName)")
@@ -312,18 +308,14 @@ struct MenuBarPanel: View {
             }
         } else {
             CitySceneView(store: store, palette: palette)
+                .id(source)
                 .frame(minHeight: 360)
         }
     }
 
     private func retryButton(title: String) -> some View {
         Button {
-            Task {
-                await store.refresh(
-                    source: source,
-                    forceSlurmData: true
-                )
-            }
+            Task { await store.refresh(source: source) }
         } label: {
             Label(store.isRefreshing ? "Retrying…" : title, systemImage: "arrow.clockwise")
         }
@@ -331,15 +323,16 @@ struct MenuBarPanel: View {
         .disabled(store.isRefreshing)
     }
 
-    private var footer: some View {
+    private func footer(isStale: Bool) -> some View {
         HStack {
             SettingsLink {
                 Label("Settings", systemImage: "gear")
             }
             .buttonStyle(.plain)
             Spacer()
-            if let lastSuccessfulAt = store.lastSuccessfulAt {
-                Text(AppShellTimestampLabel.successPrefix) + Text(lastSuccessfulAt, style: .relative)
+            if matchesSource, let lastSuccessfulAt = store.lastSuccessfulAt {
+                Text(isStale ? "Last known · " : AppShellTimestampLabel.successPrefix)
+                    + Text(lastSuccessfulAt, style: .relative)
             }
             Button {
                 NSApp.terminate(nil)

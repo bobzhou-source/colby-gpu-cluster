@@ -1,26 +1,28 @@
 import Foundation
 
-/// Where a snapshot comes from. Two shapes exist: an SSH session that runs SLURM
-/// commands, and a published JSON status feed.
+/// The user explicitly chooses a community page, a local snapshot, or SSH.
 enum ClusterSourceKind: String, CaseIterable, Sendable {
     case statusPage
+    case localSnapshotFile
     case ssh
 
     var title: String {
         switch self {
         case .statusPage: "Status page URL"
+        case .localSnapshotFile: "Local snapshot file"
         case .ssh: "SSH"
         }
     }
 }
 
 enum ClusterSource: Hashable, Sendable {
-    case ssh(host: String)
+    case ssh(host: String, privateMux: Bool = false)
     case statusPage(url: String)
+    case localSnapshotFile(path: String)
 
-    /// Trimmed SSH host, or `nil` for a status-page source.
+    /// Trimmed SSH host, or `nil` for a feed source.
     var sshHost: String? {
-        guard case let .ssh(host) = self else { return nil }
+        guard case let .ssh(host, _) = self else { return nil }
         return host.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -30,6 +32,14 @@ enum ClusterSource: Hashable, Sendable {
         return url.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var localSnapshotPath: String? {
+        guard case let .localSnapshotFile(path) = self else { return nil }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expanded = ((trimmed.isEmpty ? ClusterSourceDefaults.localSnapshotPath : trimmed) as NSString)
+            .expandingTildeInPath
+        return URL(fileURLWithPath: expanded).standardizedFileURL.path
+    }
+
     var usesSSH: Bool {
         if case .ssh = self { true } else { false }
     }
@@ -37,32 +47,30 @@ enum ClusterSource: Hashable, Sendable {
     /// Stable identity for attribution and in-flight supersession. Never shown.
     var identity: String {
         switch self {
-        case let .ssh(host): "ssh:\(host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        case let .ssh(host, _): "ssh:\(host.trimmingCharacters(in: .whitespacesAndNewlines))"
         case let .statusPage(url): "http:\(url.trimmingCharacters(in: .whitespacesAndNewlines))"
+        case .localSnapshotFile: "file:\(localSnapshotPath!)"
         }
     }
 
     var isConfigured: Bool {
         switch self {
-        case let .ssh(host):
-            return !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case let .statusPage(url):
-            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let parsed = URL(string: trimmed) else { return false }
-            return parsed.scheme != nil && parsed.host != nil
+        case let .ssh(host, _): return !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case let .statusPage(url): return HTTPStatusClient.url(from: url) != nil
+        case .localSnapshotFile: return true
         }
     }
 
     /// What to name this source in the UI.
     var displayName: String {
         switch self {
-        case let .ssh(host):
-            let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        case let .ssh(rawHost, _):
+            let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
             return host.isEmpty ? "no SSH host" : host
         case let .statusPage(url):
-            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let parsed = URL(string: trimmed), let host = parsed.host else { return "no status page" }
-            return host
+            return HTTPStatusClient.url(from: url)?.host ?? "no status page"
+        case .localSnapshotFile:
+            return URL(fileURLWithPath: localSnapshotPath!).lastPathComponent
         }
     }
 
@@ -70,22 +78,28 @@ enum ClusterSource: Hashable, Sendable {
         switch self {
         case .ssh: "No SSH host configured — set one in Settings."
         case .statusPage: "No status page URL configured — set one in Settings."
+        case .localSnapshotFile: "No local snapshot file configured — set one in Settings."
         }
     }
 }
 
-/// The picker stores a raw kind string; the resolution rule lives here so every
-/// window agrees. A status-page kind with no URL falls back to SSH rather than
-/// silently doing nothing.
+/// The picker stores a raw kind string; all app surfaces resolve it identically.
 enum ClusterSourceResolution {
-    static func source(kind: String, url: String, host: String) -> ClusterSource {
+    static func source(
+        kind: String,
+        url: String,
+        host: String,
+        localPath: String = ClusterSourceDefaults.localSnapshotPath,
+        privateMux: Bool = false
+    ) -> ClusterSource {
         switch ClusterSourceKind(rawValue: kind) ?? .statusPage {
         case .ssh:
-            return .ssh(host: host)
+            return .ssh(host: host.trimmingCharacters(in: .whitespacesAndNewlines), privateMux: privateMux)
         case .statusPage:
-            return url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? .ssh(host: host)
-                : .statusPage(url: url)
+            return .statusPage(url: url.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .localSnapshotFile:
+            let path = localPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .localSnapshotFile(path: path.isEmpty ? ClusterSourceDefaults.localSnapshotPath : path)
         }
     }
 }
@@ -127,11 +141,16 @@ enum ClusterSourceDefaults {
     /// Colby HPC's public GPU node-status page. Reading it needs no SSH login
     /// or cluster account, so it is the out-of-the-box source.
     static let statusPageURL = "https://hpc.colby.edu/public/gpu.html"
+    static let localSnapshotPath = "~/.local/state/ml-experiment-harness/cluster-status.json"
 }
 
 enum StatusFeedError: LocalizedError, Sendable, Equatable {
     case invalidURL(String)
     case badStatus(Int)
+    case nonHTTPResponse
+    case payloadTooLarge
+    case unreadableFile(path: String, reason: String)
+    case invalidSnapshot
     case emptyBody
     case malformedJSON(reason: String)
     case unsupportedRoot
@@ -144,6 +163,14 @@ enum StatusFeedError: LocalizedError, Sendable, Equatable {
             return "Not a usable status page URL: \(url)"
         case let .badStatus(code):
             return "Status page returned HTTP \(code)."
+        case .nonHTTPResponse:
+            return "Status page did not return an HTTP response."
+        case .payloadTooLarge:
+            return "Status feed exceeds the \(HTTPStatusClient.maximumPayloadBytes / 1_024 / 1_024) MiB read limit."
+        case let .unreadableFile(path, reason):
+            return "Could not read local snapshot at \(path): \(reason)"
+        case .invalidSnapshot:
+            return "Local snapshot is missing its generation time or node list."
         case .emptyBody:
             return "Status page returned an empty body."
         case let .malformedJSON(reason):
@@ -166,17 +193,24 @@ struct HTTPStatusClient: Sendable {
     static let defaultTimeout: TimeInterval = 25
     static let maximumPayloadBytes = 8 * 1_024 * 1_024
 
-    private let session: URLSession
+    private let session: URLSession?
     private let now: @Sendable () -> Date
 
-    init(session: URLSession = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(session: URLSession? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.session = session
         self.now = now
     }
 
+    static func url(from raw: String) -> URL? {
+        let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard let url, let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
     func fetch(urlString: String) async throws -> ClusterSnapshot {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+        guard let url = Self.url(from: trimmed) else {
             throw StatusFeedError.invalidURL(trimmed)
         }
         var request = URLRequest(url: url)
@@ -184,18 +218,43 @@ struct HTTPStatusClient: Sendable {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json, text/html;q=0.9", forHTTPHeaderField: "Accept")
 
+        // Do not reuse a connection across sleep, VPN changes or successive polls.
+        let session = self.session ?? URLSession(configuration: .ephemeral)
+        defer { if self.session == nil { session.invalidateAndCancel() } }
+
         let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+        guard let http = response as? HTTPURLResponse else { throw StatusFeedError.nonHTTPResponse }
+        if !(200..<300).contains(http.statusCode) {
             throw StatusFeedError.badStatus(http.statusCode)
         }
         guard !data.isEmpty else { throw StatusFeedError.emptyBody }
         guard data.count <= Self.maximumPayloadBytes else {
-            throw StatusFeedError.badStatus(data.count)
+            throw StatusFeedError.payloadTooLarge
         }
         if HTMLStatusPageMapper.looksLikeHTML(data) {
             return try HTMLStatusPageMapper.snapshot(from: data, now: now())
         }
         return try StatusFeedMapper.snapshot(from: data, now: now())
+    }
+}
+
+enum LocalSnapshotReader {
+    static func read(path: String) async throws -> ClusterSnapshot {
+        let url = URL(fileURLWithPath: path)
+        let limit = HTTPStatusClient.maximumPayloadBytes
+        let data: Data
+        do {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            data = try handle.read(upToCount: limit + 1) ?? Data()
+        } catch {
+            throw StatusFeedError.unreadableFile(path: path, reason: error.localizedDescription)
+        }
+        guard data.count <= limit else { throw StatusFeedError.payloadTooLarge }
+        return try StatusFeedMapper.snapshot(from: data, localPath: path)
     }
 }
 
@@ -206,7 +265,7 @@ struct HTTPStatusClient: Sendable {
 enum StatusFeedMapper {
     static let supportedSchema = "colby-gpu-status/1"
 
-    static func snapshot(from data: Data, now: Date = Date()) throws -> ClusterSnapshot {
+    static func snapshot(from data: Data, now: Date = Date(), localPath: String? = nil) throws -> ClusterSnapshot {
         let root: Any
         do {
             root = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
@@ -221,9 +280,17 @@ enum StatusFeedMapper {
             throw StatusFeedError.unsupportedSchema(schema)
         }
 
-        let generatedAt = ISO8601Parsing.date(document["generated_at"]) ?? now
-        var nodes = (document["nodes"] as? [Any] ?? []).compactMap(node(from:))
-        let jobs = (document["jobs"] as? [Any] ?? []).compactMap(job(from:))
+        let timestamp = ISO8601Parsing.date(document["generated_at"])
+        let nodeEntries = document["nodes"] as? [Any]
+        let jobEntries = document["jobs"] as? [Any]
+        if localPath != nil, timestamp == nil || nodeEntries == nil {
+            throw StatusFeedError.invalidSnapshot
+        }
+        var nodes = (nodeEntries ?? []).compactMap(node(from:))
+        let jobs = (jobEntries ?? []).compactMap(job(from:))
+        if localPath != nil, nodes.count != nodeEntries?.count {
+            throw StatusFeedError.invalidSnapshot
+        }
 
         for index in nodes.indices {
             nodes[index].jobs = jobs.filter { job in
@@ -252,7 +319,22 @@ enum StatusFeedMapper {
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
 
-        return ClusterSnapshot(generatedAt: generatedAt, nodes: nodes, pending: pending)
+        let jobsScope = string(document["jobs_scope"])
+        let incomplete = (document["incomplete"] as? [Any] ?? []).compactMap(string)
+        let queuePublished = jobEntries != nil && jobsScope != "owned_running_gpu" && !incomplete.contains("snapshot.jobs")
+        var snapshot = ClusterSnapshot(
+            generatedAt: timestamp ?? now, nodes: nodes, pending: pending, queuePublished: queuePublished,
+            jobsScope: jobsScope, incomplete: incomplete
+        )
+        snapshot.leases = (document["mleh_leases"] as? [Any])?.compactMap(lease(from:))
+        if let localPath, let telemetry = document["mleh_telemetry"], !(telemetry is NSNull) {
+            do {
+                snapshot.telemetry = try GPUTelemetryReader.snapshot(from: telemetry, sourcePath: localPath)
+            } catch {
+                snapshot.telemetry = GPUTelemetrySnapshot(readError: error.localizedDescription, sourcePath: localPath)
+            }
+        }
+        return snapshot
     }
 
     private static func node(from raw: Any) -> ClusterNode? {
@@ -281,21 +363,42 @@ enum StatusFeedMapper {
             state: state,
             status: status,
             stateLabel: label,
-            jobs: []
+            jobs: [],
+            cpu: allocation(total: entry["cpus_total"], allocated: entry["cpus_alloc"]),
+            memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"])
+        )
+    }
+
+    private static func allocation(total: Any?, allocated: Any?) -> SchedulerAllocation? {
+        let total = integer(total).flatMap { $0 >= 0 ? $0 : nil }
+        let allocated = integer(allocated).flatMap { $0 >= 0 ? $0 : nil }
+        guard total != nil || allocated != nil else { return nil }
+        return SchedulerAllocation(total: total, allocated: allocated)
+    }
+
+    private static func lease(from raw: Any) -> SnapshotLease? {
+        guard let entry = raw as? [String: Any],
+              let id = string(entry["lease_id"]),
+              let state = string(entry["state"])
+        else { return nil }
+        return SnapshotLease(
+            id: id, profile: string(entry["profile"]), state: state,
+            jobID: string(entry["current_job_id"]) ?? integer(entry["current_job_id"]).map(String.init),
+            jobState: string(entry["current_job_state"]), node: string(entry["current_node"]),
+            expiresAt: ISO8601Parsing.date(entry["expires_at"])
         )
     }
 
     private static func job(from raw: Any) -> ClusterJob? {
         guard let entry = raw as? [String: Any],
-              let id = string(entry["id"]),
-              !id.isEmpty
+              let id = string(entry["id"]) ?? integer(entry["id"]).map(String.init)
         else { return nil }
 
         let state = (string(entry["state"]) ?? "").uppercased()
         let elapsed = integer(entry["elapsed_s"])
         let limit = integer(entry["time_limit_s"])
         let remaining: Int? = {
-            guard let elapsed, let limit else { return nil }
+            guard let elapsed, let limit, elapsed >= 0, limit >= 0 else { return nil }
             return max(0, limit - elapsed)
         }()
         let nodes = (entry["nodes"] as? [Any] ?? []).compactMap { string($0) }
@@ -363,8 +466,7 @@ enum StatusFeedMapper {
             return nil
         }
         let value = number.doubleValue
-        guard value.isFinite, value >= Double(Int.min), value <= Double(Int.max) else { return nil }
-        return Int(value)
+        return Int(exactly: value)
     }
 }
 

@@ -1,0 +1,7 @@
+NodeName=n15 Arch=x86_64 CPUAlloc=0 RealMemory=515000 AllocMem=0 FreeMem=488000 State=IDLE Partitions=gpu
+NodeName=n16 Arch=x86_64 CPUAlloc=32 RealMemory=515000 AllocMem=128000 FreeMem=300000 State=MIXED Partitions=gpu
+NodeName=n20 Arch=x86_64 CPUAlloc=24 RealMemory=257000 AllocMem=64000 FreeMem=240000 State=ALLOCATED Partitions=gpu
+NodeName=n21 Arch=x86_64 CPUAlloc=0 RealMemory=257000 FreeMem=210000 State=DRAIN Partitions=gpu Reason=KernelPanic logged AllocMem=9000 during reboot
+NodeName=n22 Arch=x86_64 CPUAlloc=8 RealMemory=515000 AllocMem=N/A FreeMem=480000 State=MIXED Partitions=gpu
+NodeName=n30 Arch=x86_64 CPUAlloc=16 RealMemory=257000 AllocMem=-1 FreeMem=220000 State=MIXED Partitions=gpu
+NodeName=cpu1 Arch=x86_64 CPUAlloc=32 RealMemory=515000 AllocMem=32000 FreeMem=420000 State=MIXED Partitions=cpu

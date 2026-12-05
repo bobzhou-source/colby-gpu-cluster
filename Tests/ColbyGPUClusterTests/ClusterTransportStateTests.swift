@@ -1,0 +1,208 @@
+import Foundation
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+final class ClusterTransportStateTests: XCTestCase {
+    private let page = ClusterSource.statusPage(url: "https://cluster.example/status.json")
+    private let observed = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testColdStartRestoresOnlyMatchingSnapshotAndKeepsItsOriginalAgeAcrossFailure() async throws {
+        let cache = temporaryCacheURL()
+        let good = fixture(node: "cached")
+        let first = ClusterStore(fetchSnapshot: { _ in good }, cacheURL: cache)
+        await first.refresh(source: page)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page)?.nodes.first?.name, "cached")
+
+        let restored = ClusterStore(fetchSnapshot: { _ in throw URLError(.notConnectedToInternet) }, cacheURL: cache)
+        let attempt = restored.configureRefresh(RefreshConfiguration(source: page, enabled: false, interval: 30))
+        XCTAssertTrue(restored.isRefreshing)
+        XCTAssertTrue(restored.isCachedSnapshot)
+        XCTAssertEqual(restored.snapshot.nodes.first?.name, "cached")
+        XCTAssertEqual(restored.lastSuccessfulAt, observed)
+        XCTAssertEqual(restored.refreshState(at: observed, staleAfter: 120), .stale)
+        await attempt?.value
+        XCTAssertNotNil(restored.errorMessage)
+        XCTAssertEqual(restored.snapshot.generatedAt, observed)
+        XCTAssertEqual(restored.refreshState(at: observed.addingTimeInterval(1_000), staleAfter: 120), .stale)
+
+        let other = ClusterSource.statusPage(url: "https://cluster.example/other.json")
+        await restored.refresh(source: other)
+        XCTAssertTrue(restored.snapshot.nodes.isEmpty)
+        XCTAssertNil(restored.lastSuccessfulAt)
+        XCTAssertEqual(restored.refreshState(at: observed, staleAfter: 120), .unavailable)
+        XCTAssertNotNil(ClusterSnapshotCache.load(from: cache, source: page))
+    }
+
+    func testPartialSnapshotsAreStaleAndDoNotReplaceLastGoodCache() async throws {
+        let cache = temporaryCacheURL()
+        let good = fixture(node: "complete")
+        let partial = fixture(node: "partial", offset: 10, incomplete: ["snapshot.jobs"])
+        let store = ClusterStore(fetchSnapshot: { _ in good }, cacheURL: cache)
+        await store.refresh(source: page)
+        store.fetchSnapshot = { _ in partial }
+        await store.refresh(source: page)
+
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "partial")
+        XCTAssertEqual(store.refreshState(at: partial.generatedAt, staleAfter: 120), .stale)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page)?.nodes.first?.name, "complete")
+
+        try Data("{broken".utf8).write(to: cache)
+        XCTAssertNil(ClusterSnapshotCache.load(from: cache, source: page))
+    }
+
+    func testSourceChangeHidesPreviousDataAndLateFetchCannotOverwriteSourceOrCache() async {
+        let cache = temporaryCacheURL()
+        let previous = fixture(node: "old", offset: 30)
+        let current = fixture(node: "new")
+        let gate = RefreshTestGate()
+        let entered = RefreshTestGate()
+        let page = page
+        let other = ClusterSource.localSnapshotFile(path: "/fixture/cluster-status.json")
+        let store = ClusterStore(fetchSnapshot: { source in
+            guard source == page else { return current }
+            await entered.open()
+            await gate.wait()
+            // Deliberately ignore cancellation, as a late process result can do.
+            return previous
+        }, cacheURL: cache)
+        let oldTask = store.configureRefresh(RefreshConfiguration(source: page, enabled: false, interval: 30))
+        await entered.wait()
+        store.configureRefresh(RefreshConfiguration(source: other, enabled: false, interval: 30))
+        XCTAssertTrue(store.snapshot.nodes.isEmpty)
+        XCTAssertEqual(store.activeSource, other)
+        await gate.open()
+        await oldTask?.value
+
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "new")
+        XCTAssertNil(ClusterSnapshotCache.load(from: cache, source: page))
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: other)?.nodes.first?.name, "new")
+    }
+
+    func testWakeSettlesFourSecondsAndCoalescesRepeatedWakeAndPathRecovery() async {
+        let clock = RefreshSleepProbe()
+        let fetches = RefreshFetchProbe()
+        let good = fixture(node: "live")
+        let store = ClusterStore(fetchSnapshot: { _ in
+            await fetches.record()
+            return good
+        }, sleep: { try await clock.sleep($0) })
+        defer { store.shutdown() }
+
+        await store.configureRefresh(RefreshConfiguration(source: page, enabled: true, interval: 30))?.value
+        let initialDelay = await clock.request(0)
+        XCTAssertEqual(initialDelay, .seconds(30))
+        let wake = store.systemDidWake()
+        let wakeDelay = await clock.request(1)
+        XCTAssertEqual(wakeDelay, .seconds(4))
+        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .refreshing)
+        XCTAssertEqual(store.refreshState(at: observed.addingTimeInterval(121), staleAfter: 120), .stale)
+        XCTAssertNotNil(store.systemDidWake())
+        XCTAssertNil(store.networkPathChanged(isSatisfied: false))
+        XCTAssertNil(store.networkPathChanged(isSatisfied: true))
+        let beforeSettle = await fetches.count
+        XCTAssertEqual(beforeSettle, 1)
+
+        await clock.release(1)
+        await wake?.value
+        let afterWakeDelay = await clock.request(2)
+        let totalFetches = await fetches.count
+        XCTAssertEqual(afterWakeDelay, .seconds(30))
+        XCTAssertEqual(totalFetches, 2)
+        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
+    }
+
+    func testPathRisingEdgeCancelsBackoffAndSharesTheNextFetch() async {
+        let clock = RefreshSleepProbe()
+        let fetches = RefreshFetchProbe()
+        let releaseSecond = RefreshTestGate()
+        let secondEntered = RefreshTestGate()
+        let good = fixture(node: "recovered")
+        let store = ClusterStore(fetchSnapshot: { _ in
+            if await fetches.record() == 1 { throw URLError(.notConnectedToInternet) }
+            await secondEntered.open()
+            await releaseSecond.wait()
+            return good
+        }, sleep: { try await clock.sleep($0) })
+        defer { store.shutdown() }
+
+        await store.configureRefresh(RefreshConfiguration(source: page, enabled: true, interval: 30))?.value
+        let backoff = await clock.request(0)
+        XCTAssertEqual(backoff, .seconds(60))
+        XCTAssertNil(store.networkPathChanged(isSatisfied: true), "Initial path status is not a rising edge")
+        XCTAssertNil(store.networkPathChanged(isSatisfied: false))
+        let recovery = store.networkPathChanged(isSatisfied: true)
+        await secondEntered.wait()
+        XCTAssertNil(store.networkPathChanged(isSatisfied: true))
+        // Even another full path transition during that read must not enqueue work.
+        XCTAssertNil(store.networkPathChanged(isSatisfied: false))
+        let concurrent = store.networkPathChanged(isSatisfied: true)
+        await releaseSecond.open()
+        await recovery?.value
+        await concurrent?.value
+        let resumedDelay = await clock.request(1)
+        let totalFetches = await fetches.count
+        XCTAssertEqual(resumedDelay, .seconds(30))
+        XCTAssertEqual(totalFetches, 2)
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "recovered")
+    }
+
+    private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {
+        ClusterSnapshot(generatedAt: observed.addingTimeInterval(offset), nodes: [ClusterNode(
+            name: node, gres: [GPUResource(gpuType: "L4", profile: "l4", vramGB: 24, count: 1, used: 0)],
+            state: "idle", status: .idle, stateLabel: "Idle", jobs: []
+        )], pending: [], incomplete: incomplete)
+    }
+
+    private func temporaryCacheURL() -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir.appendingPathComponent("last-snapshot.json")
+    }
+}
+
+private actor RefreshFetchProbe {
+    private(set) var count = 0
+    @discardableResult func record() -> Int { count += 1; return count }
+}
+
+private actor RefreshTestGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if !opened { await withCheckedContinuation { waiters.append($0) } }
+    }
+
+    func open() {
+        opened = true
+        for waiter in waiters { waiter.resume() }
+        waiters.removeAll()
+    }
+}
+
+private actor RefreshSleepProbe {
+    private var delays: [Duration] = []
+    private var releaseWaiters: [Int: CheckedContinuation<Void, Error>] = [:]
+    private var observers: [Int: CheckedContinuation<Duration, Never>] = [:]
+
+    func sleep(_ delay: Duration) async throws {
+        try Task.checkCancellation()
+        let index = delays.count
+        delays.append(delay)
+        observers.removeValue(forKey: index)?.resume(returning: delay)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { releaseWaiters[index] = $0 }
+        } onCancel: {
+            Task { await self.cancel(index) }
+        }
+    }
+
+    func request(_ index: Int) async -> Duration {
+        if index < delays.count { return delays[index] }
+        return await withCheckedContinuation { observers[index] = $0 }
+    }
+
+    func release(_ index: Int) { releaseWaiters.removeValue(forKey: index)?.resume() }
+    private func cancel(_ index: Int) { releaseWaiters.removeValue(forKey: index)?.resume(throwing: CancellationError()) }
+}

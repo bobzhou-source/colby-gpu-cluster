@@ -1,23 +1,17 @@
 import AppKit
+import Network
 import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var previewWindow: NSWindow?
     private var wakeObserver: NSObjectProtocol?
+    private var networkMonitor: NWPathMonitor?
 
-    /// Ask the shared SSH master to exit so quitting does not leave an
-    /// authenticated connection parked for its eight-hour persist window.
     func applicationWillTerminate(_ notification: Notification) {
-        let defaults = UserDefaults.standard
-        let source = ClusterSourceResolution.source(
-            kind: defaults.string(forKey: "dataSourceKind") ?? ClusterSourceKind.statusPage.rawValue,
-            url: defaults.string(forKey: "statusPageURL") ?? ClusterSourceDefaults.statusPageURL,
-            host: defaults.string(forKey: "sshHost") ?? ""
-        )
-        if let host = source.sshHost, !host.isEmpty {
-            SSHMuxTeardown.exitMaster(host: host)
-        }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        networkMonitor?.cancel()
+        ClusterStore.shared.shutdown()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -30,16 +24,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { _ in
-            let defaults = UserDefaults.standard
-            let source = ClusterSourceResolution.source(
-                kind: defaults.string(forKey: "dataSourceKind") ?? ClusterSourceKind.statusPage.rawValue,
-                url: defaults.string(forKey: "statusPageURL") ?? ClusterSourceDefaults.statusPageURL,
-                host: defaults.string(forKey: "sshHost") ?? ""
-            )
-            Task { @MainActor in
-                await ClusterStore.shared.refreshAfterWake(source: source)
-            }
+            MainActor.assumeIsolated { _ = ClusterStore.shared.systemDidWake() }
         }
+
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let satisfied = path.status == .satisfied
+            MainActor.assumeIsolated { _ = ClusterStore.shared.networkPathChanged(isSatisfied: satisfied) }
+        }
+        monitor.start(queue: .main)
+        networkMonitor = monitor
 
         guard ProcessInfo.processInfo.arguments.contains("--preview") else { return }
 

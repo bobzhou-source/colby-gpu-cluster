@@ -228,9 +228,10 @@ final class StatusFeedMapperTests: XCTestCase {
 // MARK: - Source selection and polling policy
 
 final class ClusterSourceTests: XCTestCase {
-    func testStatusPageKindFallsBackToSSHWhenNoURLIsSet() {
+    func testBlankStatusPageDoesNotFallBackToSSH() {
         let source = ClusterSourceResolution.source(kind: "statusPage", url: "   ", host: "login.example.edu")
-        XCTAssertEqual(source, .ssh(host: "login.example.edu"))
+        XCTAssertEqual(source, .statusPage(url: ""))
+        XCTAssertFalse(source.isConfigured)
     }
 
     func testStatusPageKindUsesTheURLEvenWhenAnSSHHostExists() {
@@ -265,6 +266,8 @@ final class ClusterSourceTests: XCTestCase {
     func testHTTPPollsFasterThanSSHAndBackoffStillCapsAtFifteenMinutes() {
         XCTAssertEqual(RefreshLoopPolicy.minimumInterval(forSource: .ssh(host: "h")), 60)
         XCTAssertEqual(RefreshLoopPolicy.minimumInterval(forSource: .statusPage(url: "https://e/status.json")), 30)
+        XCTAssertEqual(RefreshLoopPolicy.automaticDelay(interval: 20, consecutiveFailures: 0, minimum: 30), 30)
+        XCTAssertEqual(RefreshLoopPolicy.automaticDelay(interval: 20, consecutiveFailures: 1, minimum: 30), 60)
 
         XCTAssertEqual(
             RefreshLoopPolicy.effectiveInterval(5, minimum: RefreshLoopPolicy.minimumInterval(forSource: .statusPage(url: "u"))),

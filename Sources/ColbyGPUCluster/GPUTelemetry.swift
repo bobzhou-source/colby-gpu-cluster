@@ -12,7 +12,7 @@ enum GPUTelemetryFreshness: Equatable, Sendable {
 
 /// One physically reported GPU. Every metric stays optional: a device that did not report a
 /// value is `nil`, never `0`.
-struct GPUDeviceTelemetry: Equatable, Sendable {
+struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     var index: Int
     var name: String
     var utilizationPercent: Double?
@@ -44,7 +44,7 @@ struct GPUDeviceTelemetry: Equatable, Sendable {
 ///
 /// Aggregates only describe the devices that actually reported. Sums that would silently treat a
 /// missing reading as zero are withheld (`nil`) instead.
-struct GPUNodeTelemetry: Equatable, Sendable {
+struct GPUNodeTelemetry: Equatable, Codable, Sendable {
     var name: String
     var devices: [GPUDeviceTelemetry]
 
@@ -128,7 +128,7 @@ struct GPUNodeTelemetry: Equatable, Sendable {
 }
 
 /// One decoded telemetry sample: the measured GPU state of a cluster at a single instant.
-struct GPUTelemetrySnapshot: Equatable, Sendable {
+struct GPUTelemetrySnapshot: Equatable, Codable, Sendable {
     /// Longest age still considered live.
     static let freshWindow: TimeInterval = 60
     /// Clock-skew tolerance for samples stamped slightly in the future.
@@ -230,6 +230,10 @@ enum GPUTelemetryReader {
         } catch {
             throw GPUTelemetryError.malformedJSON(reason: error.localizedDescription)
         }
+        return try snapshot(from: root, sourcePath: sourcePath)
+    }
+
+    static func snapshot(from root: Any, sourcePath: String?) throws -> GPUTelemetrySnapshot {
         let samples = try Self.samples(in: root)
         guard let newest = newestSample(in: samples) else {
             return GPUTelemetrySnapshot(sampledAt: nil, nodes: [:], readError: nil, sourcePath: sourcePath)

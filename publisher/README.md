@@ -7,13 +7,15 @@ library only — no `pip install`, no third-party imports.
 
 ## What it does
 
-On each invocation it runs **exactly three commands, once each**:
+On each invocation it reads these Slurm views, with a 10-second timeout on each
+command:
 
 | Command | Purpose |
 |---|---|
 | `sinfo -p <partition> -N -h -o '%N\|%t\|%G\|%C\|%m\|%E\|%P'` | per-node state, GRES, CPUs, memory, reason |
 | `squeue -p <partition> -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%V\|%b'` | running/pending jobs and their GRES |
 | `scontrol show res` | reservations |
+| `scontrol --oneliner show nodes` | scheduler-allocated memory (`AllocMem`) by node |
 
 Raw stdout is parsed and written as one JSON object:
 
@@ -24,7 +26,7 @@ Raw stdout is parsed and written as one JSON object:
   "generated_at": "2026-10-05T14:30:00-04:00",
   "nodes": [{"name": "n15", "state": "mixed", "partitions": ["gpu"], "gpu_type": "h200",
              "gpus_total": 4, "gpus_used": 2, "cpus_total": 64, "cpus_alloc": 32,
-             "mem_total_mb": 515000, "mem_alloc_mb": 0, "reason": null}],
+             "mem_total_mb": 515000, "mem_alloc_mb": 128000, "reason": null}],
   "jobs": [{"id": "1001", "user": "alice", "name": "train-h200", "state": "RUNNING",
             "partition": "gpu", "nodes": ["n15", "n16"], "gpus": 4, "elapsed_s": 93784,
             "time_limit_s": 604800, "start_time": "2026-10-04T12:26:56-04:00", "reason": null}],
@@ -48,6 +50,8 @@ Parsing notes:
   timestamps are interpreted as local time).
 * When `sinfo` reports an explicit GresUsed value it wins; otherwise a node's
   `gpus_used` is the sum of its running jobs' GPUs.
+* `mem_alloc_mb` is Slurm's per-node `AllocMem`, not OS free or used memory.
+  If unavailable, the version 1 feed uses `0` to preserve the integer field.
 
 ## Usage
 
@@ -65,11 +69,12 @@ python3 publish_status.py --partition debug
 Options: `--out PATH`, `--cluster NAME`, `--partition NAME`,
 `--anonymize-users`, `--from-fixture-dir DIR`.
 
-The output is written atomically: a temporary file is created in the destination
-directory and then `os.replace()`d onto `--out`, so consumers never observe a
-partially written document. Exit status is `0` on success and nonzero (with a
-message on stderr) if a command fails, a fixture file is missing, or the output
-cannot be written.
+The output is written atomically: a temporary file in the destination directory
+is made mode `0644` before replacing `--out`. Directory permissions are unchanged.
+A failed or timed-out `sinfo` or `squeue` exits nonzero without replacing the
+output. A failure or timeout while reading reservations or allocated memory
+logs a warning and still publishes; unavailable reservations are emitted as `[]`.
+Missing required fixtures and output write failures also exit nonzero.
 
 ### `--anonymize-users`
 
@@ -88,6 +93,7 @@ cluster, so the publisher and the app can be exercised with no Slurm access:
 DIR/sinfo.txt         # output of the sinfo command
 DIR/squeue.txt        # output of the squeue command
 DIR/scontrol-res.txt  # output of scontrol show res
+DIR/scontrol-nodes.txt  # optional output of scontrol --oneliner show nodes
 ```
 
 ```bash

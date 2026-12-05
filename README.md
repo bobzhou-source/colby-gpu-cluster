@@ -85,11 +85,11 @@ switch to another source:
 | Source | What it needs | Poll floor | Notes |
 |---|---|---|---|
 | **Status page URL** (default) | Colby's public HTML page, or any URL serving `colby-gpu-status/1` JSON | 30 s | No SSH login, no cluster account, no key. |
+| **Local snapshot file** | An existing harness `colby-gpu-status/1` file | 30 s | No app-initiated SSH or network requests. |
 | **SSH** | A login node you can already reach with `ssh` | 60 s | Runs SLURM commands over SSH. Ask the HPC admin before polling the login node. |
 
-Both sources feed the same city view. If a URL is set, the status page is used;
-otherwise the app falls back to SSH. The picker in **Settings → Connection**
-chooses explicitly, and the **Active** row shows which source is really in use.
+The picker selects one source explicitly; a missing URL or file does not
+switch you to SSH. All three sources feed the same city view.
 
 ### Colby's public page
 
@@ -108,10 +108,18 @@ An HPC admin can publish the richer JSON feed with the script in
 a 60-second cron or systemd timer costs the cluster three short commands a
 minute. Point the app at that URL.
 
-The copy-ready `sinfo` command in a node's inspector is SSH-only, so it is
-hidden when you use a status page — there is no SSH host to run it against.
-Measured telemetry is a local file you choose, so it appears for either source
-whenever a reading is attached.
+The copy-ready `sinfo` command in a node's inspector is SSH-only. Status pages
+and SSH can also show an optional local telemetry file you choose.
+
+### Local snapshot file
+
+Choose **Local snapshot file** in **Settings → Connection**. The default path
+is `~/.local/state/ml-experiment-harness/cluster-status.json`; set a different
+path to read a different snapshot. The app does not run the harness or produce
+this file. When the snapshot includes them, the menu summarizes harness leases
+and the node inspector shows CPU/RAM allocation and GPU measurements. Depending
+on the snapshot, jobs may be limited to the harness user's jobs or the queue
+may not have been observed at all. Incomplete snapshots are labelled partial.
 
 ### SSH
 
@@ -122,26 +130,23 @@ sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:'
 squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%D|%N|%R'
 ```
 
-After a *successful* snapshot it also collects lower-frequency SLURM detail
-(`scontrol`, `sacctmgr`, `sacct`, `sprio`, `sdiag`) on independent caches:
-nodes/resources, active jobs, and priority scheduling every 60 s; step/runtime
-and scheduler diagnostics every 5 min; accounting and policy every 30 min;
-controller configuration, partitions, and the resource catalog hourly. A failed
-snapshot suppresses all of it, so an unreachable host costs at most one
-connection attempt per backoff period. The full command list is
-[`Sources/ColbyGPUCluster/SlurmDataCommands.swift`](Sources/ColbyGPUCluster/SlurmDataCommands.swift).
-
-All of those commands travel over a single authenticated SSH connection that the
-app multiplexes itself (`ControlMaster=auto`, `ControlPersist=8h`, socket under
-the app's own cache directory) — one login, reused for every poll, and closed
-when you quit.
+By default the app reuses the shared SSH master at `~/.ssh/cm-%r@%h:%p` and
+leaves it running when you quit. Enable **Use an app-private SSH connection**
+to isolate the app's session under `~/Library/Caches/colby-gpu/` and close
+that session on quit. The app never closes the shared master.
 
 ### Refresh and backoff
 
-Automatic refresh never runs more often than the source's floor (30 s for a
-status page, 60 s for SSH) and the default is 60 s. Consecutive failures back
-off exponentially — doubling per failure up to a 15-minute ceiling — and reset
-on the next success. The refresh button always runs immediately.
+Automatic refresh uses a 30-second minimum for pages and files and 60 seconds
+for SSH, with a 60-second default. Failures double the delay up to 15 minutes.
+When the network becomes available again, the app retries the network source
+without waiting out the backoff. After wake it waits four seconds before its
+first automatic refresh. The refresh button can read on demand.
+
+The last complete successful snapshot is cached locally. It appears as
+**last known** while the app refreshes and if the source is unavailable.
+Its age is measured from the snapshot's timestamp, not from when it was
+restored, and it is only shown for the source that produced it.
 
 ### Privacy
 
@@ -149,16 +154,13 @@ on the next success. The refresh button always runs immediately.
   has no telemetry or analytics of its own.
 - **Status page mode** makes exactly one HTTPS request per poll to the URL you
   configured. No SSH connection is made at all.
-- **SSH mode** opens *one* SSH connection — the first poll authenticates, and
-  every later poll reuses it over the same channel, so you get one login, reused.
-  That is done with `-o ControlMaster=auto -o ControlPath=~/Library/Caches/edu.colby.gpu-cluster.community/ssh-%C -o ControlPersist=8h`,
-  created 0700, because most users do not have `ControlMaster` in
-  `~/.ssh/config`. Quitting the app asks the shared connection to exit
-  (`ssh -O exit`), so nothing is left logged in. Your SSH keys and
-  configuration are used as-is; the app does not store credentials.
-- The optional **Telemetry** file is a local JSON file you choose. Leaving the
-  path empty disables the feature entirely; the app has no built-in file
-  location and never writes to it.
+- **Local snapshot mode** only reads the configured file. It does not launch
+  the harness, SSH, or collection.
+- **SSH mode** uses your SSH configuration and keys as-is; the app does not
+  store credentials.
+- The optional **Telemetry** file for status page and SSH modes is local and
+  read-only. Leaving that path empty disables stand-alone telemetry. Local
+  snapshot mode uses only telemetry already present in the snapshot.
 
 ## What you are looking at
 

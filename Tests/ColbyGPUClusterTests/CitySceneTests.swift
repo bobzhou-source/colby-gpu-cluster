@@ -487,18 +487,10 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(returningAfterTurn.height, east.y - north.y, accuracy: 1e-9)
     }
 
-    func testSceneHUDUsesTrimmedStoredHostForCopiedCommand() {
-        let defaults = UserDefaults.standard
-        let key = "sshHost"
-        let previousHost = defaults.object(forKey: key)
-        defer {
-            if let previousHost {
-                defaults.set(previousHost, forKey: key)
-            } else {
-                defaults.removeObject(forKey: key)
-            }
-        }
-        defaults.set("  research cluster; echo unsafe  ", forKey: key)
+    @MainActor
+    func testSceneHUDUsesActiveSSHHostAndHidesCommandForLocalFiles() async {
+        let store = ClusterStore(fetchSnapshot: { _ in .empty })
+        await store.refresh(host: "  research cluster; echo unsafe  ")
 
         let plot = CityPlot(
             node: ClusterNode(
@@ -522,12 +514,15 @@ final class CitySceneTests: XCTestCase {
             buildings: [],
             hasCrane: false
         )
-        let scene = CitySceneView(store: ClusterStore(), palette: AppTheme.graphite.palette)
+        let scene = CitySceneView(store: store, palette: AppTheme.graphite.palette)
+        XCTAssertTrue(scene.hud(for: plot).showsSSHCommand)
 
         XCTAssertEqual(
             scene.hud(for: plot).model.command,
             "ssh 'research cluster; echo unsafe' 'sinfo -p gpu -N -h'"
         )
+        await store.refresh(source: .localSnapshotFile(path: "/offline-fixture/status.json"))
+        XCTAssertFalse(scene.hud(for: plot).showsSSHCommand)
     }
 
     private func distance(from point: (CGFloat, CGFloat), to street: [(CGFloat, CGFloat)]) -> CGFloat {

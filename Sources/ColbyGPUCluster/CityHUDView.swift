@@ -415,6 +415,8 @@ struct CityHUDView: View {
                     .help(CityHUDModel.inferredPlotHelp)
             }
         }
+        if let cpu = plot.node.cpu { InspectorRow("CPU cores allocated", cpu.text) }
+        if let memory = plot.node.memoryMB { InspectorRow("RAM allocated (MB)", memory.text) }
     }
 
     private func jobsSection(model: CityHUDModel) -> some View {

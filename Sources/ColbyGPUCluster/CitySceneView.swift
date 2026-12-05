@@ -1061,9 +1061,6 @@ struct CitySceneView: View {
     @Environment(\.displayScale) private var displayScale
     @AppStorage("refreshInterval") private var refreshInterval = 60
     @AppStorage("cityCycleDemo") private var cityCycleDemo = false
-    @AppStorage("sshHost") private var sshHost = ""
-    @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
-    @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
     @State private var director = CityDirector()
     @State private var camera = CityCamera(scale: 1, translation: .zero)
     @State private var band: ZoomBand = .province
@@ -1100,17 +1097,13 @@ struct CitySceneView: View {
             plot: plot,
             isStale: isStale,
             lastSuccessfulAt: store.lastSuccessfulAt,
-            sshHost: sshHost.trimmingCharacters(in: .whitespacesAndNewlines),
+            sshHost: store.activeSource?.sshHost ?? "",
             gpuTelemetry: store.gpuTelemetry,
-            showsSSHCommand: source.usesSSH,
+            showsSSHCommand: store.activeSource?.usesSSH == true,
             showsTelemetry: !store.gpuTelemetry.isEmpty,
             now: now,
             onDismiss: { selectedPlotID = nil }
         )
-    }
-
-    private var source: ClusterSource {
-        ClusterSourceResolution.source(kind: dataSourceKind, url: statusPageURL, host: sshHost)
     }
 
     var body: some View {
@@ -1161,7 +1154,11 @@ struct CitySceneView: View {
         let key = desiredBaseKey(frame: paletteFrame, size: viewport, stages: densityStages)
         let refreshState = store.refreshState(
             at: date,
-            staleAfter: Double(RefreshLoopPolicy.effectiveInterval(refreshInterval) * 2)
+            staleAfter: Double(RefreshLoopPolicy.effectiveInterval(
+                refreshInterval,
+                minimum: store.activeSource.map(RefreshLoopPolicy.minimumInterval(forSource:))
+                    ?? RefreshLoopPolicy.minimumInterval
+            ) * 2)
         )
         ZStack(alignment: .bottomTrailing) {
             Canvas { context, size in

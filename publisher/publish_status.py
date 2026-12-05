@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Publish a JSON snapshot of Colby GPU Slurm status.
 
-The script runs ``sinfo``, ``squeue`` and ``scontrol show res`` exactly once
-each, parses the captured text and writes the ``colby-gpu-status/1`` document
-described in the app contract.  Only the Python standard library is used.
+The script collects a bounded set of Slurm reads and writes the
+``colby-gpu-status/1`` document using only the Python standard library.
 """
 
 from __future__ import annotations
@@ -47,7 +46,9 @@ STATE_MAP = {
 
 SINFO_FORMAT = "%N|%t|%G|%C|%m|%E|%P"
 SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%R|%S|%V|%b"
+COMMAND_TIMEOUT_SECONDS = 10
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
+NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
 
 
 class PublisherError(RuntimeError):
@@ -333,6 +334,25 @@ def parse_squeue(raw: str, partition: str) -> list[dict]:
     return jobs
 
 
+def parse_node_alloc_memory(raw: str) -> dict[str, int]:
+    """Read scheduler-allocated MB from ``scontrol --oneliner show nodes``."""
+    memory_by_node: dict[str, int] = {}
+    for line in raw.splitlines():
+        fields = iter(line.split())
+        name_key, _, name = next(fields, "").partition("=")
+        if name_key != "NodeName" or not name:
+            continue
+        for field in fields:
+            key, _, value = field.partition("=")
+            if key == "Reason":
+                break  # A free-text reason can itself contain words with '='.
+            if key == "AllocMem":
+                if value.isascii() and value.isdecimal():
+                    memory_by_node[name] = int(value)
+                break
+    return memory_by_node
+
+
 def parse_reservations(raw: str) -> list[dict]:
     """Parse ``scontrol show res`` records (blank-line separated Key=Value)."""
     records: list[dict[str, str]] = []
@@ -416,6 +436,7 @@ def build_status(
     squeue_raw: str,
     reservations_raw: str,
     *,
+    node_details_raw: str = "",
     cluster: str = "Colby HPC",
     partition: str = "gpu",
     anonymize_users: bool = False,
@@ -425,6 +446,10 @@ def build_status(
     nodes = parse_sinfo(sinfo_raw, gres_used_present)
     jobs = parse_squeue(squeue_raw, partition)
     apply_job_gpu_usage(nodes, jobs, gres_used_present)
+    if node_details_raw:
+        memory_by_node = parse_node_alloc_memory(node_details_raw)
+        for node in nodes:
+            node["mem_alloc_mb"] = memory_by_node.get(node["name"], 0)
     timestamp = now or dt.datetime.now()
     status = {
         "schema": SCHEMA,
@@ -439,43 +464,50 @@ def build_status(
     return status
 
 
-def collect_live(partition: str) -> tuple[str, str, str]:
-    """Run each collector exactly once and return their raw stdout."""
-    commands = [
-        ["sinfo", "-p", partition, "-N", "-h", "-o", SINFO_FORMAT],
-        ["squeue", "-p", partition, "-h", "-o", SQUEUE_FORMAT],
-        ["scontrol", "show", "res"],
-    ]
-    outputs: list[str] = []
-    failures: list[str] = []
-    for command in commands:
-        try:
-            completed = subprocess.run(command, capture_output=True, text=True, check=False)
-        except OSError as error:
-            outputs.append("")
-            failures.append(f"{' '.join(command)}: {error}")
-            continue
-        outputs.append(completed.stdout)
-        if completed.returncode != 0:
-            detail = completed.stderr.strip() or f"exit status {completed.returncode}"
-            failures.append(f"{' '.join(command)}: {detail}")
-    if failures:
-        raise PublisherError("command failed: " + "; ".join(failures))
-    return outputs[0], outputs[1], outputs[2]
+def _run_slurm(command: list[str], *, required: bool = True) -> str:
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=COMMAND_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired as error:
+        detail = f"timed out after {error.timeout:g}s"
+    except OSError as error:
+        detail = str(error)
+    else:
+        if completed.returncode == 0:
+            return completed.stdout
+        detail = completed.stderr.strip() or f"exit status {completed.returncode}"
+    message = f"{' '.join(command)}: {detail}"
+    if required:
+        raise PublisherError(message)
+    print(f"publish_status.py: warning: {message}", file=sys.stderr)
+    return ""
 
 
-def collect_fixtures(directory: Path) -> tuple[str, str, str]:
-    """Read captured command output verbatim from a fixture directory."""
+def collect_live(partition: str) -> tuple[str, str, str, str]:
+    """Collect required node/job data and best-effort reservation/memory data."""
+    sinfo = _run_slurm(["sinfo", "-p", partition, "-N", "-h", "-o", SINFO_FORMAT])
+    squeue = _run_slurm(["squeue", "-p", partition, "-h", "-o", SQUEUE_FORMAT])
+    reservations = _run_slurm(["scontrol", "show", "res"], required=False)
+    node_details = _run_slurm(["scontrol", "--oneliner", "show", "nodes"], required=False)
+    return sinfo, squeue, reservations, node_details
+
+
+def collect_fixtures(directory: Path) -> tuple[str, str, str, str]:
+    """Read captured output; legacy fixture directories may omit node details."""
     contents: list[str] = []
-    for filename in FIXTURE_FILENAMES:
+    for filename in (*FIXTURE_FILENAMES, NODE_DETAILS_FIXTURE):
         path = directory / filename
         try:
             contents.append(path.read_text(encoding="utf-8"))
         except FileNotFoundError as error:
+            if filename == NODE_DETAILS_FIXTURE:
+                contents.append("")
+                continue
             raise PublisherError(f"missing fixture file: {path}") from error
         except OSError as error:
             raise PublisherError(f"could not read fixture file {path}: {error}") from error
-    return contents[0], contents[1], contents[2]
+    return contents[0], contents[1], contents[2], contents[3]
 
 
 def atomic_write_json(path: Path, payload: dict) -> None:
@@ -496,6 +528,7 @@ def atomic_write_json(path: Path, payload: dict) -> None:
             json.dump(payload, temporary, indent=2)
             temporary.write("\n")
             temporary.flush()
+            os.fchmod(temporary.fileno(), 0o644)
             os.fsync(temporary.fileno())
         os.replace(temporary_name, path)
         temporary_name = None
@@ -521,13 +554,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     try:
         if args.from_fixture_dir is None:
-            sinfo_raw, squeue_raw, reservations_raw = collect_live(args.partition)
+            sinfo_raw, squeue_raw, reservations_raw, node_details_raw = collect_live(args.partition)
         else:
-            sinfo_raw, squeue_raw, reservations_raw = collect_fixtures(args.from_fixture_dir)
+            sinfo_raw, squeue_raw, reservations_raw, node_details_raw = collect_fixtures(args.from_fixture_dir)
         status = build_status(
             sinfo_raw,
             squeue_raw,
             reservations_raw,
+            node_details_raw=node_details_raw,
             cluster=args.cluster,
             partition=args.partition,
             anonymize_users=args.anonymize_users,

@@ -44,6 +44,8 @@ struct AppSettingsView: View {
     @AppStorage("sshHost") private var sshHost = ""
     @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
+    @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
+    @AppStorage("privateSSHMux") private var privateSSHMux = false
     @AppStorage("autoRefresh") private var autoRefresh = true
     @AppStorage("refreshInterval") private var refreshInterval = 60
     @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
@@ -56,7 +58,10 @@ struct AppSettingsView: View {
     @State private var telemetryReloadTask: Task<Void, Never>?
 
     private var source: ClusterSource {
-        ClusterSourceResolution.source(kind: dataSourceKind, url: statusPageURL, host: sshHost)
+        ClusterSourceResolution.source(
+            kind: dataSourceKind, url: statusPageURL, host: sshHost,
+            localPath: localSnapshotPath, privateMux: privateSSHMux
+        )
     }
 
     private var refreshMinimum: Int {
@@ -65,7 +70,9 @@ struct AppSettingsView: View {
 
     private var activeSourceDescription: String {
         guard source.isConfigured else { return "Not configured" }
-        return source.usesSSH ? "SSH · \(source.displayName)" : "Status page · \(source.displayName)"
+        if source.usesSSH { return "SSH · \(source.displayName)" }
+        if let path = source.localSnapshotPath { return path }
+        return "Status page · \(source.displayName)"
     }
 
     private var effectiveRefreshInterval: Int {
@@ -90,29 +97,33 @@ struct AppSettingsView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    TextField(
-                        "Status page URL",
-                        text: $statusPageURL,
-                        prompt: Text(ClusterSourceDefaults.statusPageURL)
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    Text("Recommended. Colby HPC's public GPU page, or any colby-gpu-status/1 JSON feed; needs no SSH login and no cluster account.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    TextField(
-                        "SSH host",
-                        text: $sshHost,
-                        prompt: Text("login-node.example.edu")
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    Text("Runs `sinfo` and `squeue` over SSH on every poll. Ask the HPC admin before polling the login node.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if source.usesSSH {
+                        TextField("SSH host", text: $sshHost, prompt: Text("login-node.example.edu"))
+                            .textFieldStyle(.roundedBorder)
+                        Toggle("Use an app-private SSH connection", isOn: $privateSSHMux)
+                        Text("Runs only the GPU node and queue queries. By default it reuses the shared SSH connection. Ask the HPC admin before polling the login node.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if source.localSnapshotPath != nil {
+                        TextField("Snapshot file", text: $localSnapshotPath, prompt: Text(ClusterSourceDefaults.localSnapshotPath))
+                            .textFieldStyle(.roundedBorder)
+                        Text("Reads an existing harness snapshot without SSH or HTTP. Clear the field to use the default path.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        TextField("Status page URL", text: $statusPageURL, prompt: Text(ClusterSourceDefaults.statusPageURL))
+                            .textFieldStyle(.roundedBorder)
+                        Text("Recommended. Colby HPC's public GPU page or a colby-gpu-status/1 JSON feed. No SSH login needed.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                     LabeledContent("Active") {
                         Text(activeSourceDescription)
                             .font(.caption)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
                             .foregroundStyle(source.isConfigured ? Color.secondary : Color.orange)
                     }
                 }
@@ -126,7 +137,7 @@ struct AppSettingsView: View {
                         step: 30
                     )
                         .disabled(!autoRefresh)
-                    Text("Failures back off up to 15 minutes. Status pages can be polled at 30 s; SSH polls at 60 s or slower.")
+                    Text("Failures back off up to 15 minutes. Pages and files have a 30-second interval minimum; SSH has a 60-second minimum.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -171,23 +182,26 @@ struct AppSettingsView: View {
 
             Form {
                 Section("Measured GPU telemetry") {
-                    TextField(
-                        "Telemetry file",
-                        text: $gpuTelemetryPath,
-                        prompt: Text("~/path/to/gpu-telemetry.json")
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    Text("Optional. Pick a local JSON file to read; leaving this empty disables measured telemetry. This app only ever reads it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Feed's cluster", text: $gpuTelemetryHost)
+                    if source.localSnapshotPath != nil {
+                        Text("Telemetry is shown only when the harness includes a measurement in the local snapshot. The app never starts collection.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        TextField(
+                            "Telemetry file",
+                            text: $gpuTelemetryPath,
+                            prompt: Text("~/path/to/gpu-telemetry.json")
+                        )
                         .textFieldStyle(.roundedBorder)
-                    Text("Readings apply only while the connection's host matches this one, so one cluster's measurements are never shown for another. On a status-page source, set it to the host the feed describes.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("No collection starts here: nothing polls the GPUs on this app's behalf. Until another tool writes a newer sample, the last reading stays visible and is labelled last known, never refreshed in place.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Text("Optional. Pick a local JSON file to read; leaving this empty disables measured telemetry. This app only ever reads it.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Feed's cluster", text: $gpuTelemetryHost)
+                            .textFieldStyle(.roundedBorder)
+                        Text("Readings only appear when the connection's host matches this one. For a status page, set it to the host the feed describes.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Section("Current source") {
                     telemetryStatus
@@ -217,7 +231,7 @@ struct AppSettingsView: View {
             let freshness = snapshot.freshness(at: timeline.date)
             VStack(alignment: .leading, spacing: 5) {
                 LabeledContent("File") {
-                    Text(snapshot.sourcePath ?? GPUTelemetryReader.resolvedPath(gpuTelemetryPath))
+                    Text(snapshot.sourcePath ?? source.localSnapshotPath ?? GPUTelemetryReader.resolvedPath(gpuTelemetryPath))
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                         .lineLimit(2)
@@ -247,7 +261,13 @@ struct AppSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                Button("Read source again") { reloadTelemetry(afterTyping: false) }
+                Button("Read source again") {
+                    if source.localSnapshotPath != nil {
+                        Task { await store.refresh(source: source) }
+                    } else {
+                        reloadTelemetry(afterTyping: false)
+                    }
+                }
                     .buttonStyle(.borderless)
                     .font(.caption)
             }
@@ -257,21 +277,16 @@ struct AppSettingsView: View {
 
     /// The host a stored reading is attributed to, mirroring `ClusterStore`.
     private var telemetryHost: String {
-        switch source {
-        case let .ssh(host):
-            return host.trimmingCharacters(in: .whitespacesAndNewlines)
-        case .statusPage:
-            return gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        source.sshHost ?? gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var isHostMismatched: Bool {
+        guard source.localSnapshotPath == nil else { return false }
         let feed = gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !gpuTelemetryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard !feed.isEmpty else { return true }
-        if case let .ssh(host) = source {
-            return host.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare(feed) != .orderedSame
+        if let host = source.sshHost {
+            return host.caseInsensitiveCompare(feed) != .orderedSame
         }
         return false
     }

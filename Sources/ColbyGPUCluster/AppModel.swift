@@ -1,21 +1,13 @@
 import Foundation
 import Observation
 
-/// The one collection entry point the store needs. Injecting it lets tests prove that a
-/// failed snapshot suppresses scheduler polling without launching real SSH commands.
-protocol SlurmDataCollecting: Actor {
-    func fetch(host: String, force: Bool, now: Date) async -> SlurmDataSnapshot
-}
-
-extension SlurmDataCollector: SlurmDataCollecting {}
-
 @MainActor
 @Observable
 final class ClusterStore {
-    static let shared = ClusterStore()
+    static let shared = ClusterStore(cacheURL: ClusterSnapshotCache.defaultURL)
 
     var fetchSnapshot: @Sendable (ClusterSource) async throws -> ClusterSnapshot
-    private(set) var slurmDataSnapshot: SlurmDataSnapshot = .empty
+    private(set) var activeSource: ClusterSource?
     private(set) var gpuTelemetry: GPUTelemetrySnapshot = .empty
 
     var snapshot: ClusterSnapshot = .empty
@@ -25,131 +17,222 @@ final class ClusterStore {
     var lastErrorAt: Date?
     private(set) var lastSuccessfulAt: Date?
     private(set) var consecutiveSnapshotFailures = 0
-    private let slurmDataCollector: any SlurmDataCollecting
+    private(set) var isCachedSnapshot = false
+    private var lastCompleteGeneration: Date?
+    private let cacheURL: URL?
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let privateSSH: ClusterClient
+    private var privateSSHHosts: Set<String> = []
     private let telemetryDefaults: UserDefaults
     private let readGPUTelemetry: @Sendable (String) async throws -> GPUTelemetrySnapshot
-    private var pendingRefreshSource: ClusterSource?
-    private var pendingForceSlurmData = false
-    private var requestedSlurmDataHost: String?
-    private var snapshotFailureSource: String?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var refreshGeneration = 0
+    @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
+    @ObservationIgnored private var wakeRefresh: Task<Void, Never>?
+    @ObservationIgnored private var configuration: RefreshConfiguration?
+    @ObservationIgnored private var networkPath = RefreshNetworkPath()
     /// Identity of the feed the current reading is attributed to: source plus bound host.
     private var gpuTelemetryAttribution: GPUTelemetryAttribution?
     /// Bumped whenever the source or host changes so a slow in-flight read cannot land late.
     private var gpuTelemetryGeneration = 0
 
     init(
-        fetchSnapshot: @escaping @Sendable (ClusterSource) async throws -> ClusterSnapshot = { source in
-            switch source {
-            case let .ssh(host):
-                return try await ClusterClient().fetch(host: host)
-            case let .statusPage(url):
-                return try await HTTPStatusClient().fetch(urlString: url)
-            }
-        },
-        slurmDataCollector: any SlurmDataCollecting = SlurmDataCollector(),
+        fetchSnapshot: (@Sendable (ClusterSource) async throws -> ClusterSnapshot)? = nil,
+        cacheURL: URL? = nil,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         telemetryDefaults: UserDefaults = .standard,
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
         }
     ) {
-        self.fetchSnapshot = fetchSnapshot
-        self.slurmDataCollector = slurmDataCollector
+        let sharedSSH = ClusterClient()
+        let privateSSH = ClusterClient(muxMode: .private)
+        self.privateSSH = privateSSH
+        self.fetchSnapshot = fetchSnapshot ?? { source in
+            switch source {
+            case let .ssh(host, privateMux):
+                return try await (privateMux ? privateSSH : sharedSSH).fetch(host: host)
+            case let .statusPage(url):
+                return try await HTTPStatusClient().fetch(urlString: url)
+            case .localSnapshotFile:
+                return try await LocalSnapshotReader.read(path: source.localSnapshotPath!)
+            }
+        }
+        self.cacheURL = cacheURL
+        self.sleep = sleep
         self.telemetryDefaults = telemetryDefaults
         self.readGPUTelemetry = readGPUTelemetry
     }
 
-    /// Convenience for the SSH source; the status-page source has no host.
-    func refresh(host: String, forceSlurmData: Bool = false) async {
-        await refresh(source: .ssh(host: host), forceSlurmData: forceSlurmData)
+    func refresh(host: String) async {
+        await refresh(source: .ssh(host: host))
     }
 
-    func refresh(source: ClusterSource, forceSlurmData: Bool = false) async {
-        guard !isRefreshing else {
-            pendingRefreshSource = source
-            pendingForceSlurmData = pendingForceSlurmData || forceSlurmData
+    func refresh(source: ClusterSource) async {
+        guard !Task.isCancelled else { return }
+        let sourceChanged = selectSource(source)
+        if sourceChanged, refreshTask != nil {
+            _ = requestRefresh()
             return
         }
-        var source = source
-        var forceSlurmData = forceSlurmData
-        guard source.isConfigured else {
+        await requestRefresh()?.value
+    }
+
+    @discardableResult
+    func configureRefresh(_ next: RefreshConfiguration) -> Task<Void, Never>? {
+        guard configuration != next else { return nil }
+        configuration = next
+        if !next.enabled, wakeRefresh != nil {
+            wakeRefresh?.cancel()
+            wakeRefresh = nil
+            isSettlingWake = false
+            isRefreshing = refreshTask != nil
+        }
+        if selectSource(next.source) { return requestRefresh() }
+        scheduleNextRefresh()
+        return nil
+    }
+
+    /// Mark outgoing observations invalid immediately, even if their fetch cannot be cancelled.
+    @discardableResult
+    private func selectSource(_ source: ClusterSource) -> Bool {
+        guard source != activeSource else { return false }
+        activeSource = source
+        scheduledRefresh?.cancel()
+        scheduledRefresh = nil
+        invalidateRefresh()
+
+        snapshot = .empty
+        lastSuccessfulAt = nil
+        lastCompleteGeneration = nil
+        lastErrorAt = nil
+        errorMessage = nil
+        gpuTelemetryGeneration &+= 1
+        gpuTelemetryAttribution = nil
+        gpuTelemetry = .empty
+        consecutiveSnapshotFailures = 0
+        isCachedSnapshot = false
+        hasLoaded = false
+        if !source.isConfigured {
             errorMessage = source.unconfiguredMessage
             lastErrorAt = .now
             hasLoaded = true
-            return
+        } else if let cacheURL, let cached = ClusterSnapshotCache.load(from: cacheURL, source: source) {
+            accept(cached, for: source)
+            lastCompleteGeneration = cached.generatedAt
+            isCachedSnapshot = true
+        }
+        return true
+    }
+
+    private func invalidateRefresh() {
+        refreshGeneration &+= 1
+        refreshQueued = false
+        refreshTask?.cancel()
+    }
+
+    @discardableResult
+    private func requestRefresh() -> Task<Void, Never>? {
+        guard !isSettlingWake, let source = activeSource, source.isConfigured else { return nil }
+        scheduledRefresh?.cancel()
+        scheduledRefresh = nil
+        if let refreshTask {
+            if refreshTask.isCancelled { refreshQueued = true }
+            return refreshTask
         }
         isRefreshing = true
-        defer {
-            isRefreshing = false
-            hasLoaded = true
-        }
-        while true {
-            if snapshotFailureSource != source.identity {
-                snapshotFailureSource = source.identity
-                consecutiveSnapshotFailures = 0
+        let generation = refreshGeneration
+        let fetch = fetchSnapshot
+        if case let .ssh(host, privateMux) = source, privateMux { privateSSHHosts.insert(host) }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.fetchAndAccept(source: source, fetch: fetch, generation: generation)
+            self.refreshTask = nil
+            self.isRefreshing = self.isSettlingWake
+            if self.refreshQueued {
+                self.refreshQueued = false
+                await self.requestRefresh()?.value
+            } else {
+                self.scheduleNextRefresh()
             }
-            // The local telemetry feed is independent of the cluster source: it must load whether
-            // or not the snapshot fetch below succeeds.
-            await refreshGPUTelemetry(host: telemetryBindingHost(for: source))
-            do {
-                snapshot = try await fetchSnapshot(source)
-                errorMessage = nil
-                lastErrorAt = nil
-                lastSuccessfulAt = snapshot.generatedAt
-                consecutiveSnapshotFailures = 0
-                // Domain collection is SSH-only; the published feed already carries the
-                // scheduler surfaces it knows about, and there is no session to run commands in.
-                if let host = source.sshHost {
-                    startSlurmDataRefresh(host: host, force: forceSlurmData)
-                }
-            } catch is CancellationError {
-            } catch {
-                errorMessage = error.localizedDescription
-                lastErrorAt = .now
-                consecutiveSnapshotFailures = min(consecutiveSnapshotFailures + 1, 64)
-            }
-
-            guard let pendingSource = pendingRefreshSource else { break }
-            let shouldForceSlurmData = pendingForceSlurmData
-            self.pendingRefreshSource = nil
-            self.pendingForceSlurmData = false
-            source = pendingSource
-            guard source.isConfigured else { break }
-            forceSlurmData = shouldForceSlurmData
         }
+        refreshTask = task
+        return task
     }
 
-    /// The host a telemetry reading is bound to. SSH is bound to the host it
-    /// polls; a status page has no host, so the configured feed host stands in.
-    private func telemetryBindingHost(for source: ClusterSource) -> String {
-        switch source {
-        case let .ssh(host):
-            return host.trimmingCharacters(in: .whitespacesAndNewlines)
-        case .statusPage:
-            return (telemetryDefaults.string(forKey: GPUTelemetrySettings.hostKey) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-    }
-
-    private func startSlurmDataRefresh(host: String, force: Bool) {
-        requestedSlurmDataHost = host
-        let collector = slurmDataCollector
-        Task { @MainActor [weak self] in
-            let nextSnapshot = await collector.fetch(host: host, force: force, now: Date())
-            guard let self,
-                  self.requestedSlurmDataHost == host,
-                  nextSnapshot.host == host
-            else { return }
-            if self.slurmDataSnapshot.host == host,
-               self.slurmDataSnapshot.generatedAt > nextSnapshot.generatedAt {
+    private func fetchAndAccept(
+        source: ClusterSource,
+        fetch: @Sendable (ClusterSource) async throws -> ClusterSnapshot,
+        generation: Int
+    ) async {
+        // This independent, user-selected telemetry file must load even if the
+        // network fetch fails. Local snapshots instead carry their own sample.
+        async let separateTelemetry: Void = readSeparateTelemetry(for: source)
+        do {
+            let next = try await fetch(source)
+            guard generation == refreshGeneration, !Task.isCancelled else { return }
+            // Do not let an out-of-order file or page replace the last complete observation.
+            if let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration {
                 return
             }
-            self.slurmDataSnapshot = nextSnapshot
+            let needsCacheWrite = next.incomplete.isEmpty
+                && (next.generatedAt != lastCompleteGeneration || next != snapshot)
+            accept(next, for: source)
+            isCachedSnapshot = false
+            errorMessage = nil
+            lastErrorAt = nil
+            consecutiveSnapshotFailures = 0
+            if next.incomplete.isEmpty {
+                lastCompleteGeneration = next.generatedAt
+                if let cacheURL, needsCacheWrite { ClusterSnapshotCache.save(next, to: cacheURL, source: source) }
+            }
+        } catch {
+            guard generation == refreshGeneration, !Task.isCancelled, !(error is CancellationError) else { return }
+            errorMessage = error.localizedDescription
+            lastErrorAt = .now
+            consecutiveSnapshotFailures = min(consecutiveSnapshotFailures + 1, 64)
+            hasLoaded = true
         }
+        await separateTelemetry
+    }
+
+    private func accept(_ next: ClusterSnapshot, for source: ClusterSource) {
+        snapshot = next
+        hasLoaded = true
+        lastSuccessfulAt = next.generatedAt
+        if source.localSnapshotPath != nil { gpuTelemetry = next.telemetry ?? .empty }
+    }
+
+    private func scheduleNextRefresh() {
+        scheduledRefresh?.cancel()
+        scheduledRefresh = nil
+        guard refreshTask == nil, wakeRefresh == nil, let configuration,
+              configuration.source == activeSource,
+              RefreshLoopPolicy(configuration: configuration) == .refreshAndSchedule else { return }
+        let delay = RefreshLoopPolicy.automaticDelay(
+            interval: configuration.interval, consecutiveFailures: consecutiveSnapshotFailures,
+            minimum: RefreshLoopPolicy.minimumInterval(forSource: configuration.source)
+        )
+        scheduledRefresh = Task { [weak self, sleep] in
+            do { try await sleep(.seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.scheduledRefresh = nil
+            self.requestRefresh()
+        }
+    }
+
+    private func readSeparateTelemetry(for source: ClusterSource) async {
+        guard source.localSnapshotPath == nil, source == activeSource, !Task.isCancelled else { return }
+        let host = source.sshHost ?? telemetryDefaults.string(forKey: GPUTelemetrySettings.hostKey)
+            ?? GPUTelemetrySettings.defaultHost
+        await refreshGPUTelemetry(host: host)
     }
 
     /// Loads the optional local telemetry feed. Reading happens off the main thread inside
     /// `GPUTelemetryReader`; nothing here starts collection or contacts the cluster.
     func refreshGPUTelemetry(host: String) async {
+        guard activeSource?.localSnapshotPath == nil else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = GPUTelemetryReader.resolvedPath(
             telemetryDefaults.string(forKey: GPUTelemetrySettings.pathKey) ?? ""
@@ -186,11 +269,11 @@ final class ClusterStore {
 
         do {
             let next = try await readGPUTelemetry(source)
-            guard generation == gpuTelemetryGeneration else { return }
+            guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
             gpuTelemetry = next
         } catch is CancellationError {
         } catch {
-            guard generation == gpuTelemetryGeneration else { return }
+            guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
             // Keep the last good reading visible, flagged as no longer updating.
             var failed = gpuTelemetry.markingReadError(error.localizedDescription)
             failed.sourcePath = source
@@ -198,25 +281,65 @@ final class ClusterStore {
         }
     }
 
-    func refreshAfterWake(host: String) async {
-        await refresh(host: host)
+    private var isSettlingWake = false
+
+    @discardableResult
+    func systemDidWake() -> Task<Void, Never>? {
+        guard configuration?.enabled == true, activeSource?.isConfigured == true else { return nil }
+        if let wakeRefresh { return wakeRefresh }
+        scheduledRefresh?.cancel()
+        scheduledRefresh = nil
+        invalidateRefresh()
+        isSettlingWake = true
+        isRefreshing = true
+        let task = Task { [weak self, sleep] in
+            do { try await sleep(.seconds(4)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.isSettlingWake = false
+            await self.requestRefresh()?.value
+            guard !Task.isCancelled else { return }
+            self.wakeRefresh = nil
+            self.isRefreshing = self.refreshTask != nil
+            self.scheduleNextRefresh()
+        }
+        wakeRefresh = task
+        return task
     }
 
-    func refreshAfterWake(source: ClusterSource) async {
-        await refresh(source: source)
+    @discardableResult
+    func networkPathChanged(isSatisfied: Bool) -> Task<Void, Never>? {
+        guard networkPath.update(isSatisfied: isSatisfied), wakeRefresh == nil,
+              let configuration, configuration.enabled, configuration.source == activeSource,
+              configuration.source.localSnapshotPath == nil else { return nil }
+        consecutiveSnapshotFailures = 0
+        return requestRefresh()
+    }
+
+    func shutdown() {
+        scheduledRefresh?.cancel()
+        wakeRefresh?.cancel()
+        invalidateRefresh()
+        for host in privateSSHHosts { privateSSH.shutdown(host: host) }
     }
 
     func refreshState(at now: Date, staleAfter: TimeInterval) -> SnapshotRefreshState {
-        guard hasLoaded else {
-            return isRefreshing ? .refreshing : .unavailable
+        let hasSnapshot = lastSuccessfulAt != nil || (hasLoaded && (errorMessage == nil || !snapshot.nodes.isEmpty))
+        guard hasSnapshot else { return isRefreshing ? .refreshing : .unavailable }
+        let age = now.timeIntervalSince(snapshot.generatedAt)
+        if isCachedSnapshot || errorMessage != nil || !snapshot.incomplete.isEmpty || age > staleAfter || age < -5 {
+            return .stale
         }
-        if errorMessage != nil {
-            return snapshot.nodes.isEmpty ? .unavailable : .stale
-        }
-        if isRefreshing {
-            return .refreshing
-        }
-        return now.timeIntervalSince(snapshot.generatedAt) <= staleAfter ? .fresh : .stale
+        return isRefreshing ? .refreshing : .fresh
+    }
+}
+
+/// NWPathMonitor publishes an initial state on start; it is not a reconnection.
+struct RefreshNetworkPath {
+    private var wasSatisfied: Bool?
+
+    mutating func update(isSatisfied: Bool) -> Bool {
+        defer { wasSatisfied = isSatisfied }
+        return wasSatisfied == false && isSatisfied
     }
 }
 
@@ -226,6 +349,44 @@ private struct GPUTelemetryAttribution: Equatable {
     let sourcePath: String
     let host: String
     let boundHost: String
+}
+
+enum RefreshLoopPolicy: Equatable {
+    static let minimumInterval = 60
+    static let maximumInterval = 600
+    static let maximumBackoff: TimeInterval = 15 * 60
+
+    case refreshOnce
+    case refreshAndSchedule
+
+    init(configuration: RefreshConfiguration) {
+        self = configuration.source.isConfigured && configuration.enabled ? .refreshAndSchedule : .refreshOnce
+    }
+
+    /// File and page reads need no scheduler session.
+    static func minimumInterval(forSource source: ClusterSource) -> Int {
+        switch source {
+        case .ssh: minimumInterval
+        case .statusPage, .localSnapshotFile: 30
+        }
+    }
+
+    static func effectiveInterval(_ storedInterval: Int, minimum: Int = minimumInterval) -> Int {
+        max(minimum, storedInterval)
+    }
+
+    static func automaticDelay(
+        interval storedInterval: Int,
+        consecutiveFailures: Int,
+        minimum: Int = minimumInterval
+    ) -> TimeInterval {
+        var delay = TimeInterval(effectiveInterval(storedInterval, minimum: minimum))
+        for _ in 0..<max(0, consecutiveFailures) {
+            guard delay < maximumBackoff else { return maximumBackoff }
+            delay = min(delay * 2, maximumBackoff)
+        }
+        return delay
+    }
 }
 
 struct RefreshConfiguration: Hashable {

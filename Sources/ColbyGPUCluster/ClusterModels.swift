@@ -66,7 +66,7 @@ struct ClusterHeadline: Equatable, Sendable {
     let statusKey: NodeStatus
 }
 
-struct ClusterJob: Identifiable, Hashable, Sendable {
+struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let user: String
     let name: String
@@ -83,7 +83,7 @@ struct ClusterJob: Identifiable, Hashable, Sendable {
     }
 }
 
-struct GPUResource: Hashable, Sendable {
+struct GPUResource: Hashable, Codable, Sendable {
     let gpuType: String
     let profile: String
     let vramGB: Double
@@ -93,7 +93,7 @@ struct GPUResource: Hashable, Sendable {
     var free: Int { max(0, count - used) }
 }
 
-struct ClusterNode: Identifiable, Hashable, Sendable {
+struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
 
     let name: String
@@ -102,6 +102,8 @@ struct ClusterNode: Identifiable, Hashable, Sendable {
     let status: NodeStatus
     let stateLabel: String
     var jobs: [ClusterJob]
+    var cpu: SchedulerAllocation? = nil
+    var memoryMB: SchedulerAllocation? = nil
 
     private var primaryGPU: GPUResource {
         precondition(!gres.isEmpty, "ClusterNode requires at least one GPU resource.")
@@ -136,7 +138,7 @@ struct ClusterNode: Identifiable, Hashable, Sendable {
     }
 }
 
-struct PendingJob: Identifiable, Hashable, Sendable {
+struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let user: String
     let name: String
@@ -161,13 +163,36 @@ struct MenuBarSummary: Equatable, Sendable {
     }
 }
 
-struct ClusterSnapshot: Sendable {
+struct SchedulerAllocation: Hashable, Codable, Sendable {
+    let total: Int?
+    let allocated: Int?
+
+    var text: String {
+        "\(allocated?.formatted() ?? "—") / \(total?.formatted() ?? "—")"
+    }
+}
+
+struct SnapshotLease: Identifiable, Hashable, Codable, Sendable {
+    let id: String
+    let profile: String?
+    let state: String
+    let jobID: String?
+    let jobState: String?
+    let node: String?
+    let expiresAt: Date?
+}
+
+struct ClusterSnapshot: Codable, Equatable, Sendable {
     var generatedAt: Date
     var nodes: [ClusterNode]
     var pending: [PendingJob]
     /// False when the source publishes no queue at all (Colby's HTML page), so
     /// an empty `pending` means "not reported" rather than "nothing queued".
     var queuePublished = true
+    var jobsScope: String? = nil
+    var leases: [SnapshotLease]? = nil
+    var telemetry: GPUTelemetrySnapshot? = nil
+    var incomplete: [String] = []
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
 
