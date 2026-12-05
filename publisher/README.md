@@ -24,8 +24,10 @@ Raw stdout is parsed and written as one JSON object:
   "schema": "colby-gpu-status/1",
   "cluster": "Colby HPC",
   "generated_at": "2026-10-05T14:30:00-04:00",
+  "topology_fingerprint": "sha256-of-normalized-node-gres-and-partitions",
   "nodes": [{"name": "n15", "state": "mixed", "partitions": ["gpu"], "gpu_type": "h200",
              "gpus_total": 4, "gpus_used": 2, "cpus_total": 64, "cpus_alloc": 32,
+             "gpus": [{"type": "h200", "total": 4, "used": 2}],
              "mem_total_mb": 515000, "mem_alloc_mb": 128000, "reason": null}],
   "jobs": [{"id": "1001", "user": "alice", "name": "train-h200", "state": "RUNNING",
             "partition": "gpu", "nodes": ["n15", "n16"], "gpus": 4, "elapsed_s": 93784,
@@ -40,18 +42,23 @@ Parsing notes:
 
 * Node states are normalized to `idle`, `mixed`, `allocated`, `drain`, `down`,
   `reserved` or `unknown`; Slurm flag characters (`*~#%!@^-$+`) are stripped.
-* GRES is summed across multiple entries (`gpu:a100:2,gpu:h200:4` → 6) and
-  tolerates socket/IDX suffixes such as `gpu:h200:4(S:0-1)` and
-  `gpu:H200:2(IDX:0-1)`; `(null)` and empty values become `0`.
+* Each distinct GPU/MIG type has its own `nodes[].gpus` total and used count;
+  mixed `gpu:A100:1,gpu:1g.20gb:4` is never counted as five A100s.
+  `gpu_type`/`gpus_total`/`gpus_used` retain only the primary full GPU
+  (or the primary slice for MIG-only nodes). Untyped GRES has `type: null`.
+  Socket/IDX suffixes and `(null)` are tolerated.
 * Compressed nodelists (`n[1-2,5]`) are expanded.
 * Slurm durations (`D-HH:MM:SS`, `HH:MM:SS`, `MM:SS`, `MM`, `UNLIMITED`) are
   converted to seconds; `UNLIMITED` becomes `null`.
 * All timestamps are emitted as ISO8601 with a timezone offset (naive Slurm
   timestamps are interpreted as local time).
-* When `sinfo` reports an explicit GresUsed value it wins; otherwise a node's
-  `gpus_used` is the sum of its running jobs' GPUs.
+* Explicit `GresUsed` wins. Otherwise running-job GRES is attributed by type;
+  untyped requests are attributable only when a node has one configured type.
+  On mixed nodes an untyped request is not guessed onto a specific type.
 * `mem_alloc_mb` is Slurm's per-node `AllocMem`, not OS free or used memory.
   If unavailable, the version 1 feed uses `0` to preserve the integer field.
+* `topology_fingerprint` is a SHA-256 of normalized node names, GRES types and
+  totals, and partitions; utilization and ordering do not change it.
 
 ## Usage
 

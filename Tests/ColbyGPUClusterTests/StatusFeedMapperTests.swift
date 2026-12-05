@@ -81,6 +81,56 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(node.freeGPUCount, 4)
     }
 
+    func testAdditiveMixedGRESOverridesLegacyAndKeepsFutureTypesVisible() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","topology_fingerprint":"abc123",
+         "nodes":[
+           {"name":"n16","state":"mixed","gpu_type":"A100","gpus_total":1,"gpus_used":1,
+            "gpus":[{"type":"1g.20gb","total":4,"used":2},{"type":"A100","total":1,"used":1}]},
+           {"name":"n17","state":"idle","gpu_type":"B200","gpus_total":2,"gpus_used":0,
+            "gpus":[{"type":"B200","total":1,"used":0},{"type":"1g35gb","total":3,"used":1}]}
+         ],"jobs":[{"id":86234,"state":"RUNNING","nodes":["n16"],"gpus":2},
+                   {"id":86235,"state":"PENDING","gpus":1}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        XCTAssertEqual(snapshot.topologyFingerprint, "abc123")
+        let mixed = try XCTUnwrap(snapshot.nodes.first { $0.name == "n16" })
+        XCTAssertEqual(mixed.gres.map(\.gpuType), ["A100", "1g.20gb"])
+        XCTAssertEqual(mixed.gres.map(\.count), [1, 4])
+        XCTAssertEqual(mixed.gres.map(\.used), [1, 2])
+        XCTAssertEqual(mixed.totalGPUCount, 5)
+        XCTAssertEqual(mixed.jobs.first?.requestedGPUCount, 2)
+        XCTAssertEqual(snapshot.pending.first?.requestedGPUCount, 1)
+        let future = try XCTUnwrap(snapshot.nodes.first { $0.name == "n17" })
+        XCTAssertEqual(future.gres.map(\.gpuType), ["B200", "1g35gb"])
+        XCTAssertEqual(future.gres.map(\.vramGB), [0, 35])
+        XCTAssertEqual(snapshot.tierSections.last?.tier, .other)
+    }
+
+    func testTelemetryEnrichesMatchingUnknownTypesWithoutCrossAttribution() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T12:00:00Z","nodes":[
+          {"name":"n1","state":"idle","gpus":[{"type":"B200","total":1,"used":0},
+                                               {"type":"heq","total":1,"used":0}]},
+          {"name":"n2","state":"idle","gpus":[{"type":null,"total":2,"used":0}]}
+        ],"jobs":[],"mleh_telemetry":{
+          "timestamp":"2026-12-05T12:00:00Z",
+          "nodes":[{"node":"n1","gpus":[{"index":0,"name":"NVIDIA B200","memory_total_mib":184320},
+                                        {"index":1,"name":"unidentified","memory_total_mib":81920}]},
+                   {"node":"n2","gpus":[{"index":0,"name":"GPU","memory_total_mib":49152},
+                                        {"index":1,"name":"GPU","memory_total_mib":49152}]}]
+        }}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8), localPath: "/tmp/fixture.json")
+        let mixed = try XCTUnwrap(snapshot.nodes.first { $0.name == "n1" })
+        XCTAssertEqual(mixed.gres.first { $0.gpuType == "B200" }?.vramGB, 180)
+        XCTAssertEqual(mixed.gres.first { $0.gpuType == "heq" }?.vramGB, 0)
+        let untyped = try XCTUnwrap(snapshot.nodes.first { $0.name == "n2" })
+        XCTAssertEqual(untyped.gres.first?.gpuType, "GPU")
+        XCTAssertEqual(untyped.gres.first?.vramGB, 48)
+        XCTAssertEqual(untyped.totalGPUCount, 2)
+    }
+
     func testRunningJobsAttachToTheirNodesAndPendingJobsSortById() throws {
         let snapshot = try fixtureSnapshot()
 

@@ -294,7 +294,7 @@ enum CityAtlasLayout {
 
             for node in row.nodes {
                 let gpuUnits = node.gres.flatMap { resource in
-                    (1...resource.count).map { (resource: resource, ordinal: $0) }
+                    resource.count > 0 ? (1...resource.count).map { (resource: resource, ordinal: $0) } : []
                 }
                 let count = gpuUnits.count
                 let grid = grid(for: count)
@@ -403,6 +403,7 @@ enum CityAtlasLayout {
 
     private static func grid(for count: Int) -> (columns: Int, rows: Int) {
         switch count {
+        case ...0: (1, 1)
         case 1: (1, 1)
         case 2: (2, 1)
         case 3...4: (2, 2)
@@ -616,7 +617,7 @@ enum CityAtlasLayout {
         case .rtxpro6000: .large
         case .a100, .l40s: .mid
         case .l4: .town
-        case .mig, nil: .hamlet
+        case .mig, .other, nil: .hamlet
         }
     }
 
@@ -637,7 +638,7 @@ enum CityAtlasLayout {
                 ? node.id
                 : "\(node.id)-gpu\(ordinal)"
         }
-        return "\(node.id)-\(resource.profile)-gpu\(ordinal)"
+        return "\(node.id)-\(resource.gpuType)-gpu\(ordinal)"
     }
 
     fileprivate static func cityMode(for node: ClusterNode, resource: GPUResource, ordinal: Int) -> CityMode {
@@ -1111,7 +1112,7 @@ struct CityScape: Sendable {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { node in
                 let gresSignature = node.gres
-                    .map { "\($0.profile):\($0.count)" }
+                    .map { "\($0.gpuType):\($0.count)" }
                     .joined(separator: ",")
                 // Status, used counts, and jobs are omitted: the atlas/static-path
                 // inputs are mode-independent, and activity is refreshed in-place.
@@ -1268,7 +1269,7 @@ private extension CityPlot {
         precondition(id == activity.id, "CityPlot activity updates require matching plot IDs.")
         precondition(gpuIndex == activity.gpuIndex, "CityPlot activity updates require matching GPU indices.")
         precondition(gpuCount == activity.gpuCount, "CityPlot activity updates require matching GPU counts.")
-        precondition(gres.profile == activity.gres.profile, "CityPlot activity updates require matching GRES profiles.")
+        precondition(gres.gpuType == activity.gres.gpuType, "CityPlot activity updates require matching GRES types.")
         precondition(gres.count == activity.gres.count, "CityPlot activity updates require matching GRES counts.")
 
         return CityPlot(

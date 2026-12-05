@@ -5,20 +5,6 @@ enum SlurmParser {
     static let squeueMarker = "===SQUEUE==="
     static let rcMarker = "===RC==="
 
-    private struct GPUProfile: Sendable {
-        let profile: String
-        let vramGB: Double
-    }
-
-    private static let gpuProfiles: [String: GPUProfile] = [
-        "A100": .init(profile: "a100", vramGB: 80),
-        "H200": .init(profile: "h200", vramGB: 141),
-        "RTX": .init(profile: "rtxpro6000", vramGB: 96),
-        "L40S": .init(profile: "l40s", vramGB: 48),
-        "L4": .init(profile: "l4", vramGB: 24),
-        "1g.20gb": .init(profile: "mig", vramGB: 20),
-    ]
-
     static func parseDuration(_ text: String) -> Int? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -117,7 +103,8 @@ enum SlurmParser {
                     user: $0.user,
                     name: $0.name,
                     reason: $0.reason.isEmpty ? "Pending" : $0.reason,
-                    limitSeconds: $0.limitSeconds
+                    limitSeconds: $0.limitSeconds,
+                    gpuRequests: $0.gpuRequests
                 )
             }
             .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
@@ -141,23 +128,33 @@ enum SlurmParser {
             // `^` reboot issued, `-` planned, `$` maintenance reservation,
             // `+` reservation). Availability comes from the base state.
             let state = rawState.trimmingCharacters(in: Self.stateFlagCharacters).lowercased()
-            let usedByType = parseGRESCounts(fields.count >= 4 ? fields[3] : "")
-
-            let gres = fields[2].split(separator: ",").compactMap { chunk -> GPUResource? in
-                let parts = chunk.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-                guard parts.count >= 3, parts[0] == "gpu", let profile = gpuProfiles[parts[1]] else { return nil }
-                let countText = parts[2].split(separator: "(", maxSplits: 1).first.map(String.init) ?? "1"
-                let count = Int(countText) ?? 1
-                let used = usedByType[parts[1]] ?? (state == "idle" ? 0 : count)
+            let totals = parseGRES(fields[2])
+            let usedByType = fields.count >= 4 ? parseGRES(fields[3]) : nil
+            let gres = totals.map { type, resource in
+                let gpuType = resource.type ?? "GPU"
+                let hardware = GPUHardwareProfile.lookup(gpuType)
+                let count = resource.count
+                let used: Int
+                if let usedByType {
+                    if let exact = usedByType[type]?.count {
+                        used = exact
+                    } else if totals.count == 1 {
+                        // A single resource can reconcile typed and untyped counts.
+                        used = type == nil
+                            ? usedByType.values.reduce(0) { $0 + $1.count }
+                            : usedByType[nil]?.count ?? 0
+                    } else {
+                        used = 0
+                    }
+                } else {
+                    used = state == "idle" ? 0 : count
+                }
                 return GPUResource(
-                    gpuType: parts[1],
-                    profile: profile.profile,
-                    vramGB: profile.vramGB,
-                    count: count,
-                    used: used
+                    gpuType: gpuType, profile: hardware.profile, vramGB: hardware.vramGB,
+                    count: count, used: min(count, used)
                 )
             }
-            .sorted { $0.vramGB > $1.vramGB }
+            .sorted(by: GPUResource.primaryFirst)
             guard !gres.isEmpty else { return nil }
 
             let statusAndLabel: (NodeStatus, String) = switch state {
@@ -180,14 +177,46 @@ enum SlurmParser {
 
     static let stateFlagCharacters = CharacterSet(charactersIn: "*~#%!@^-$+")
 
-    private static func parseGRESCounts(_ text: String) -> [String: Int] {
-        Dictionary(uniqueKeysWithValues: text.split(separator: ",").compactMap { chunk in
-            let parts = chunk.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count >= 3, parts[0] == "gpu" else { return nil }
-            let countText = parts[2].split(separator: "(", maxSplits: 1).first.map(String.init) ?? "0"
-            return (parts[1], Int(countText) ?? 0)
-        })
+    /// Slurm uses `gpu[:type]:count` for node GRES and may prefix it with
+    /// `gres/` for per-node job requests. Socket/IDX annotations can contain commas.
+    private static func parseGRES(_ text: String) -> [String?: JobGPURequest] {
+        var resources: [String?: JobGPURequest] = [:]
+        var start = text.startIndex
+        var end: String.Index?
+        var depth = 0
+
+        func parseEntry(through stop: String.Index) {
+            let fields = text[start..<(end ?? stop)].split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count == 2 || fields.count == 3,
+                  let count = Int(fields[fields.count - 1].trimmingCharacters(in: .whitespaces)),
+                  count >= 0 else { return }
+            let resource = fields[0].trimmingCharacters(in: .whitespaces).lowercased()
+            guard resource == "gpu" || resource == "gres/gpu" else { return }
+            let name = fields.count == 3 ? fields[1].trimmingCharacters(in: .whitespaces) : ""
+            let type = name.isEmpty ? nil : name
+            let key = type?.lowercased()
+            let previous = resources[key]
+            resources[key] = JobGPURequest(type: previous?.type ?? type, count: (previous?.count ?? 0) + count)
+        }
+
+        for index in text.indices {
+            switch text[index] {
+            case "(":
+                if depth == 0 && end == nil { end = index }
+                depth += 1
+            case ")" where depth > 0:
+                depth -= 1
+            case "," where depth == 0:
+                parseEntry(through: index)
+                start = text.index(after: index)
+                end = nil
+            default: break
+            }
+        }
+        parseEntry(through: text.endIndex)
+        return resources
     }
+
     static func parseJobs(_ text: String) -> [ClusterJob] {
         text.components(separatedBy: .newlines).compactMap { line in
             let fields = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
@@ -195,6 +224,12 @@ enum SlurmParser {
             let elapsed = parseDuration(fields[4])
             let limit = parseDuration(fields[5])
             let remaining = elapsed.flatMap { elapsed in limit.map { max(0, $0 - elapsed) } }
+            // Older SSH captures put `%D` (node count) in this slot, not `%b`.
+            let gres = (fields.count > 9 ? fields[fields.count - 1] : fields[6])
+                .trimmingCharacters(in: .whitespaces)
+            let gpuRequests = Int(gres) == nil
+                ? parseGRES(gres).values.filter { $0.count > 0 }.sorted { ($0.type ?? "") < ($1.type ?? "") }
+                : nil
             return ClusterJob(
                 id: fields[0].trimmingCharacters(in: .whitespaces),
                 user: fields[1].trimmingCharacters(in: .whitespaces),
@@ -204,7 +239,8 @@ enum SlurmParser {
                 limitSeconds: limit,
                 remainingSeconds: remaining,
                 nodeList: fields[7].trimmingCharacters(in: .whitespaces),
-                reason: fields[8].trimmingCharacters(in: CharacterSet(charactersIn: " ()"))
+                reason: fields[8].trimmingCharacters(in: CharacterSet(charactersIn: " ()")),
+                gpuRequests: gpuRequests
             )
         }
     }

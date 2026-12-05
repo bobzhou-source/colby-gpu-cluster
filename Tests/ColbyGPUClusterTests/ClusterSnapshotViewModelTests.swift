@@ -15,6 +15,29 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
         XCTAssertEqual(snapshot.tierSections.map(\.tier), [.h200, .l4, .mig])
     }
 
+    func testOtherTierShowsEveryUnknownGPUInMenuBar() throws {
+        let snapshot = try snapshot(sinfo: """
+        n1|mix|gpu:B200:2,gpu:HEQ:1|gpu:B200:1,gpu:HEQ:1
+        n2|idle|gpu:3|gpu:0
+        """)
+        let section = try XCTUnwrap(snapshot.tierSections.first)
+        XCTAssertEqual(section.tier, .other)
+        XCTAssertEqual(section.entries.map(\.gres.gpuType), ["B200", "HEQ", "GPU"])
+        XCTAssertEqual(Set(section.entries.map(\.id)).count, 3)
+        XCTAssertEqual(section.openCount, 4)
+        XCTAssertEqual(snapshot.menuBarSummary.text, "4/6")
+        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["other:open", "other:working", "other:open"])
+    }
+
+    func testTopologyFingerprintRoundTripsAndDecodesLegacySnapshot() throws {
+        let legacyJSON = #"{"generatedAt":0,"nodes":[],"pending":[],"queuePublished":true,"incomplete":[]}"#
+        var snapshot = try JSONDecoder().decode(ClusterSnapshot.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(snapshot.topologyFingerprint)
+        snapshot.topologyFingerprint = String(repeating: "a", count: 64)
+        let restored = try JSONDecoder().decode(ClusterSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(restored.topologyFingerprint, snapshot.topologyFingerprint)
+    }
+
     func testHeadlineNamesBestVacantTierAndHigherTierRelease() throws {
         let snapshot = try snapshot(
             sinfo: """

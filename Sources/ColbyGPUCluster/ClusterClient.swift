@@ -475,7 +475,7 @@ struct ClusterClient: Sendable {
     sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:' 2>&1
     sinfo_rc=$?
     echo '\(SlurmParser.squeueMarker)'
-    squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%D|%N|%R' 2>&1
+    squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R' 2>&1
     squeue_rc=$?
     echo "\(SlurmParser.rcMarker) ${sinfo_rc} ${squeue_rc}"
     """

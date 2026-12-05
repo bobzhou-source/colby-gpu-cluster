@@ -18,7 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Iterable, Optional
+from typing import Dict, Iterable, Optional, Tuple
 
 
 SCHEMA = "colby-gpu-status/1"
@@ -26,6 +26,9 @@ NULL_VALUES = {"", "(null)", "null", "none", "n/a", "unknown", "invalid"}
 STATE_FLAGS = "*~#%!@^-$+"
 CPU_COUNT_RE = re.compile(r"^\d+/\d+/\d+/\d+$")
 DURATION_RE = re.compile(r"^(?:(\d+)-)?(\d+)(?::(\d+))?(?::(\d+))?$")
+MIG_PROFILE_RE = re.compile(r"^\d+g\.?\d+gb(?:[.+-][a-z0-9]+)*$")
+
+_GpuCounts = Dict[Optional[str], Tuple[Optional[str], int]]
 
 STATE_MAP = {
     "idle": "idle",
@@ -107,37 +110,50 @@ def _split_top_level(value: str, open_char: str, close_char: str, separator: str
     return pieces
 
 
-def parse_gres(value: Optional[str]) -> tuple[Optional[str], int]:
-    """Return ``(representative_type, total_count)`` for a GRES string.
+def _gpu_type_key(gpu_type: str | None) -> str | None:
+    return gpu_type.casefold() if gpu_type is not None else None
 
-    Handles ``(null)``/empty, socket/IDX suffixes such as ``gpu:h200:4(S:0-1)``
-    and ``gpu:H200:2(IDX:0-1)``, untyped ``gpu:4``, the ``gres/`` prefix that
-    ``squeue %b`` prints on Colby (``gres/gpu:H200:2``) and multiple entries
-    such as ``gpu:a100:2,gpu:h200:4`` (counts are summed; the first *named*
-    type wins).
-    """
+
+def parse_gres(value: Optional[str]) -> _GpuCounts:
+    """Group GPU GRES by case-insensitive type, keeping the configured spelling."""
+    counts: _GpuCounts = {}
     if is_null(value):
-        return None, 0
+        return counts
 
-    gpu_type: Optional[str] = None
-    total = 0
     for item in _split_top_level(value or "", "(", ")"):
         base = item.strip().split("(", 1)[0].strip()
         if base.lower().startswith("gres/"):
             base = base[len("gres/"):]
         fields = base.split(":")
-        if not fields or fields[0].lower() != "gpu":
+        if fields[0].lower() != "gpu" or len(fields) < 2 or not fields[-1].isdigit():
             continue
-        if len(fields) == 2 and fields[1].isdigit():
-            item_type, count_text = None, fields[1]
-        elif len(fields) >= 3 and fields[-1].isdigit():
-            item_type, count_text = fields[-2], fields[-1]
-        else:
-            continue
-        if gpu_type is None and item_type:
-            gpu_type = item_type
-        total += int(count_text)
-    return gpu_type, total
+        gpu_type = (fields[-2].strip() or None) if len(fields) > 2 else None
+        key = _gpu_type_key(gpu_type)
+        spelling, count = counts.get(key, (gpu_type, 0))
+        counts[key] = spelling, count + int(fields[-1])
+    return counts
+
+
+def _gpu_type_order(key: str | None) -> tuple[int, str]:
+    if key is None:
+        return 1, ""
+    return (2 if MIG_PROFILE_RE.fullmatch(key) else 0), key
+
+
+def _apply_gpu_usage(node: dict, used: dict[str | None, int]) -> None:
+    gpus = node["gpus"]
+    if not gpus:
+        return
+    if len(gpus) == 1:
+        gpu = gpus[0]
+        key = _gpu_type_key(gpu["type"])
+        gpu["used"] = sum(used.values()) if key is None else used.get(key, 0) + used.get(None, 0)
+    else:
+        # An untyped request could target any configured type on this node.
+        for gpu in gpus:
+            key = _gpu_type_key(gpu["type"])
+            gpu["used"] = used.get(key, 0) if key is not None else 0
+    node["gpus_used"] = gpus[0]["used"]
 
 
 def parse_cpu_counts(value: str) -> tuple[int, int]:
@@ -217,7 +233,7 @@ def to_iso8601(value: Optional[str]) -> Optional[str]:
     return parsed.isoformat(timespec="seconds")
 
 
-def parse_sinfo(raw: str, gres_used_present: Optional[dict] = None) -> list[dict]:
+def parse_sinfo(raw: str, gres_used_present: Optional[dict[str, bool]] = None) -> list[dict]:
     """Parse ``sinfo -N -h`` lines into node records.
 
     Two shapes are accepted: the plain ``%N|%t|%G|%C|%m|%E|%P`` capture, and an
@@ -227,7 +243,8 @@ def parse_sinfo(raw: str, gres_used_present: Optional[dict] = None) -> list[dict
     recording which nodes reported an explicit GresUsed value.
     """
     nodes: dict[str, dict] = {}
-    present: dict = {} if gres_used_present is None else gres_used_present
+    configured_by_node: dict[str, _GpuCounts] = {}
+    used_by_node: dict[str, _GpuCounts] = {}
     for line in raw.splitlines():
         if not line.strip():
             continue
@@ -245,16 +262,24 @@ def parse_sinfo(raw: str, gres_used_present: Optional[dict] = None) -> list[dict
         if not name:
             continue
 
-        gpu_type, gpus_total = parse_gres(gres)
-        _, gpus_used_gres = parse_gres(gres_used)
+        for by_node, value in ((configured_by_node, gres), (used_by_node, gres_used)):
+            counts = parse_gres(value)
+            merged = by_node.get(name)
+            if merged is None:
+                by_node[name] = counts
+                continue
+            for key, (spelling, count) in counts.items():
+                existing_spelling, existing_count = merged.get(key, (spelling, 0))
+                # A node listed in multiple partitions repeats the same inventory.
+                merged[key] = existing_spelling, max(existing_count, count)
         cpus_alloc, cpus_total = parse_cpu_counts(cpu)
         record = {
             "name": name,
             "state": normalize_state(state),
             "partitions": parse_partitions(partitions),
-            "gpu_type": gpu_type,
-            "gpus_total": gpus_total,
-            "gpus_used": gpus_used_gres,
+            "gpu_type": None,
+            "gpus_total": 0,
+            "gpus_used": 0,
             "cpus_total": cpus_total,
             "cpus_alloc": cpus_alloc,
             "mem_total_mb": parse_memory_mb(memory),
@@ -262,21 +287,31 @@ def parse_sinfo(raw: str, gres_used_present: Optional[dict] = None) -> list[dict
             "reason": None if is_null(reason) else reason.strip(),
         }
 
-        present[name] = present.get(name, False) or has_gres_used
+        if gres_used_present is not None:
+            gres_used_present[name] = gres_used_present.get(name, False) or has_gres_used
         existing = nodes.get(name)
         if existing is None:
             nodes[name] = record
             continue
         existing["partitions"] = list(dict.fromkeys(existing["partitions"] + record["partitions"]))
-        existing["gpus_total"] = max(existing["gpus_total"], record["gpus_total"])
-        existing["gpus_used"] = max(existing["gpus_used"], record["gpus_used"])
         existing["cpus_total"] = max(existing["cpus_total"], record["cpus_total"])
         existing["cpus_alloc"] = max(existing["cpus_alloc"], record["cpus_alloc"])
         existing["mem_total_mb"] = max(existing["mem_total_mb"], record["mem_total_mb"])
-        if existing["gpu_type"] is None:
-            existing["gpu_type"] = record["gpu_type"]
         if existing["reason"] is None:
             existing["reason"] = record["reason"]
+
+    for name, node in nodes.items():
+        configured = configured_by_node[name]
+        gpus = [
+            {"type": configured[key][0], "total": configured[key][1], "used": 0}
+            for key in sorted(configured, key=_gpu_type_order)
+        ]
+        node["gpus"] = gpus
+        if gpus:
+            node["gpu_type"] = gpus[0]["type"]
+            node["gpus_total"] = gpus[0]["total"]
+            if used_by_node[name]:
+                _apply_gpu_usage(node, {key: count for key, (_, count) in used_by_node[name].items()})
 
     return list(nodes.values())
 
@@ -296,8 +331,12 @@ def _clean_reason(value: Optional[str]) -> Optional[str]:
     return text or None
 
 
-def parse_squeue(raw: str, partition: str) -> list[dict]:
-    """Parse ``squeue -h -o ...`` lines, guarding on field count."""
+def parse_squeue(
+    raw: str,
+    partition: str,
+    running_gpu_usage: Optional[dict[str, dict[str | None, int]]] = None,
+) -> list[dict]:
+    """Parse jobs and optionally aggregate running requests by node and GPU type."""
     jobs: list[dict] = []
     for line in raw.splitlines():
         if not line.strip():
@@ -310,9 +349,13 @@ def parse_squeue(raw: str, partition: str) -> list[dict]:
         if normalized is None:
             continue
 
-        gpus = 0
-        if len(fields) >= 12:
-            _, gpus = parse_gres(fields[11])
+        counts = parse_gres(fields[11] if len(fields) >= 12 else None)
+        running_nodes = expand_nodelist(node_list) if normalized == "RUNNING" else []
+        if running_gpu_usage is not None and counts:
+            for node in running_nodes:
+                used = running_gpu_usage.setdefault(node, {})
+                for key, (_, count) in counts.items():
+                    used[key] = used.get(key, 0) + count
 
         job = {
             "id": job_id.strip(),
@@ -320,8 +363,8 @@ def parse_squeue(raw: str, partition: str) -> list[dict]:
             "name": name.strip(),
             "state": normalized,
             "partition": partition,
-            "nodes": expand_nodelist(node_list) if normalized == "RUNNING" else [],
-            "gpus": gpus,
+            "nodes": running_nodes,
+            "gpus": sum(count for _, count in counts.values()),
             "elapsed_s": parse_duration(elapsed),
             "time_limit_s": parse_duration(limit),
             "reason": None if normalized == "RUNNING" else _clean_reason(reason),
@@ -414,21 +457,17 @@ def anonymize_status_users(status: dict) -> None:
         reservation["users"] = [anonymized_user(user, protected) for user in reservation["users"]]
 
 
-def apply_job_gpu_usage(nodes: list[dict], jobs: list[dict], gres_used_present: dict) -> None:
-    """Fall back to per-node GPU usage summed from running jobs.
-
-    When ``sinfo`` reported an explicit GresUsed column for a node it wins;
-    otherwise the running-job GRES counts are the best available estimate.
-    """
-    running_by_node: dict[str, int] = {}
-    for job in jobs:
-        if job["state"] != "RUNNING":
-            continue
-        for node_name in job["nodes"]:
-            running_by_node[node_name] = running_by_node.get(node_name, 0) + job["gpus"]
-    for node in nodes:
-        if not gres_used_present.get(node["name"], False):
-            node["gpus_used"] = running_by_node.get(node["name"], 0)
+def _topology_fingerprint(nodes: list[dict]) -> str:
+    topology = [
+        (
+            node["name"],
+            sorted(set(node["partitions"])),
+            [(_gpu_type_key(gpu["type"]), gpu["total"]) for gpu in node["gpus"]],
+        )
+        for node in sorted(nodes, key=lambda node: node["name"])
+    ]
+    canonical = json.dumps(topology, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def build_status(
@@ -442,10 +481,14 @@ def build_status(
     anonymize_users: bool = False,
     now: Optional[dt.datetime] = None,
 ) -> dict:
-    gres_used_present: dict = {}
+    gres_used_present: dict[str, bool] = {}
     nodes = parse_sinfo(sinfo_raw, gres_used_present)
-    jobs = parse_squeue(squeue_raw, partition)
-    apply_job_gpu_usage(nodes, jobs, gres_used_present)
+    running_gpu_usage: dict[str, dict[str | None, int]] = {}
+    jobs = parse_squeue(squeue_raw, partition, running_gpu_usage)
+    for node in nodes:
+        name = node["name"]
+        if not gres_used_present[name] and name in running_gpu_usage:
+            _apply_gpu_usage(node, running_gpu_usage[name])
     if node_details_raw:
         memory_by_node = parse_node_alloc_memory(node_details_raw)
         for node in nodes:
@@ -455,6 +498,7 @@ def build_status(
         "schema": SCHEMA,
         "cluster": cluster,
         "generated_at": timestamp.astimezone().isoformat(timespec="seconds"),
+        "topology_fingerprint": _topology_fingerprint(nodes),
         "nodes": nodes,
         "jobs": jobs,
         "reservations": parse_reservations(reservations_raw),

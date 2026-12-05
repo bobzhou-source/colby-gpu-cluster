@@ -92,7 +92,7 @@ final class CitySceneTests: XCTestCase {
 
         XCTAssertEqual(scape.plots.map(\.id), [
             "n10-gpu1",
-            "n10-mig-gpu1", "n10-mig-gpu2", "n10-mig-gpu3", "n10-mig-gpu4",
+            "n10-1g.20gb-gpu1", "n10-1g.20gb-gpu2", "n10-1g.20gb-gpu3", "n10-1g.20gb-gpu4",
         ])
         XCTAssertEqual(scape.plots.map(\.gres.profile), ["a100", "mig", "mig", "mig", "mig"])
         XCTAssertEqual(scape.plots.map(\.mode), [.lit, .vacant, .vacant, .vacant, .vacant])

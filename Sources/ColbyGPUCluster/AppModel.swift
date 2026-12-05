@@ -11,6 +11,7 @@ final class ClusterStore {
     private(set) var gpuTelemetry: GPUTelemetrySnapshot = .empty
 
     var snapshot: ClusterSnapshot = .empty
+    private var schedulerSnapshot: ClusterSnapshot = .empty
     var isRefreshing = false
     var hasLoaded = false
     var errorMessage: String?
@@ -101,6 +102,7 @@ final class ClusterStore {
         invalidateRefresh()
 
         snapshot = .empty
+        schedulerSnapshot = .empty
         lastSuccessfulAt = nil
         lastCompleteGeneration = nil
         lastErrorAt = nil
@@ -195,7 +197,9 @@ final class ClusterStore {
     }
 
     private func accept(_ next: ClusterSnapshot, for source: ClusterSource) {
-        snapshot = next
+        schedulerSnapshot = next
+        snapshot = source.localSnapshotPath == nil
+            ? StatusFeedMapper.enrichingVRAM(next, with: gpuTelemetry) : next
         hasLoaded = true
         lastSuccessfulAt = next.generatedAt
         if source.localSnapshotPath != nil { gpuTelemetry = next.telemetry ?? .empty }
@@ -248,6 +252,7 @@ final class ClusterStore {
             // feed, so drop it instead of relabelling it.
             gpuTelemetryAttribution = attribution
             gpuTelemetry = .empty
+            snapshot = schedulerSnapshot
         }
 
         // Every invocation supersedes the one before it, so a slow read — from an old source, an
@@ -261,6 +266,7 @@ final class ClusterStore {
         else {
             // Unconfigured or bound to another cluster: showing the feed here would be a lie.
             gpuTelemetry = .empty
+            snapshot = schedulerSnapshot
             return
         }
 
@@ -268,6 +274,7 @@ final class ClusterStore {
             let next = try await readGPUTelemetry(source)
             guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
             gpuTelemetry = next
+            snapshot = StatusFeedMapper.enrichingVRAM(schedulerSnapshot, with: next)
         } catch is CancellationError {
         } catch {
             guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }

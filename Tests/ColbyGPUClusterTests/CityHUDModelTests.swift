@@ -31,6 +31,33 @@ final class CityHUDModelTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testMixedNodeInspectorUsesSelectedGRESAndUnknownVRAMDoesNotDisplayZero() {
+        let full = GPUResource(gpuType: "A100", profile: "a100", vramGB: 80, count: 1, used: 0)
+        let slice = GPUResource(gpuType: "1g.20gb", profile: "mig", vramGB: 20, count: 2, used: 1)
+        let node = ClusterNode(
+            name: "n16", gres: [full, slice], state: "mixed",
+            status: .partial, stateLabel: "Partial", jobs: []
+        )
+        let plot = CityPlot(
+            node: node, gres: slice, gpuIndex: 2, gpuCount: 3,
+            x: 0, y: 0, w: 8, d: 6, mode: .lit, buildings: [], hasCrane: false
+        )
+        let model = CityHUDModel(plot: plot)
+        XCTAssertEqual(model.tierText, "MIG")
+        XCTAssertEqual(model.districtSubtitle, "Plot 2 of 3 · 1g.20gb")
+        XCTAssertEqual(
+            CityRenderer.hardwareSignText(gpuIndex: 1, gpuCount: 1, gpuType: "B200", vramGB: 0),
+            "B200 · POP unknown"
+        )
+        let requested = ClusterJob(
+            id: "86234", user: "alice", name: "train", state: "RUNNING",
+            elapsedSeconds: 60, limitSeconds: 3600, remainingSeconds: 3540,
+            nodeList: "n16", reason: "", gpuRequests: [JobGPURequest(type: nil, count: 2)]
+        )
+        XCTAssertTrue(CityHUDModel.jobTimingDetail(requested).contains("requests 2 GPUs"))
+    }
+
     private func plot(node: ClusterNode, gpuIndex: Int, gpuCount: Int) -> CityPlot {
         CityPlot(
             node: node,

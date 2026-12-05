@@ -119,6 +119,7 @@ struct MenuBarStatusLabel: View {
         case .l40s: 8
         case .l4: 6
         case .mig: 4
+        case .other: 5
         }
     }
 
@@ -215,6 +216,13 @@ struct MenuBarPanel: View {
                     Text(clusterSummary)
                         .font(.caption)
                         .foregroundStyle(palette.secondary)
+                    Text(gpuResourceSummary)
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .help(store.snapshot.topologyFingerprint.map {
+                            "\(gpuResourceSummary)\nTopology SHA-256: \($0)"
+                        } ?? gpuResourceSummary)
                 } else if matchesSource, store.errorMessage != nil {
                     Text("Connection unavailable · \(source.displayName)")
                         .font(.caption)
@@ -264,6 +272,20 @@ struct MenuBarPanel: View {
             return "\(gpu) · \(count) \(visibility)job\(count == 1 ? "" : "s") queued"
         }
         return snapshot.jobsScope == "owned_running_gpu" ? "\(gpu) · Queue not reported" : gpu
+    }
+
+    private var gpuResourceSummary: String {
+        var counts: [String: (used: Int, total: Int)] = [:]
+        for node in store.snapshot.nodes {
+            for resource in node.gres {
+                let current = counts[resource.gpuType] ?? (0, 0)
+                counts[resource.gpuType] = (current.used + resource.used, current.total + resource.count)
+            }
+        }
+        return counts.keys.sorted().map { type in
+            let count = counts[type]!
+            return "\(type) \(count.used)/\(count.total)"
+        }.joined(separator: " · ")
     }
 
     private func leaseSummary(_ leases: [SnapshotLease]) -> String {
@@ -409,7 +431,10 @@ private struct QueueEntranceLane: View {
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(palette.elevated, in: Capsule())
-                        .help("\(job.name) — \(job.reason) — limit \(DurationText.compact(job.limitSeconds))")
+                        .help(
+                            "\(job.name) — \(job.reason) — limit \(DurationText.compact(job.limitSeconds))"
+                            + (job.requestedGPUCount.map { " — requests \($0) GPU\($0 == 1 ? "" : "s")" } ?? "")
+                        )
                     }
 
                     if jobs.count > 5 {

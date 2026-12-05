@@ -111,25 +111,25 @@ enum ClusterSourceResolution {
 enum GPUHardwareProfile {
     static func lookup(_ gpuType: String) -> (profile: String, vramGB: Double) {
         let upper = gpuType.uppercased()
+        if let slice = migSliceVRAM(gpuType) { return ("mig", slice) }
+        if upper.contains("MIG") { return ("mig", 0) }
         if upper.contains("H200") { return ("h200", 141) }
         if upper.contains("RTX") { return ("rtxpro6000", 96) }
         if upper.contains("A100") { return ("a100", 80) }
         if upper.contains("L40S") { return ("l40s", 48) }
         if upper.contains("L4") { return ("l4", 24) }
-        if upper.contains("MIG") { return ("mig", 20) }
-        if let slice = migSliceVRAM(gpuType) { return ("mig", slice) }
         return (gpuType.lowercased(), 0)
     }
 
-    /// MIG slice names look like `1g.20gb` / `3g.40gb`; the trailing number is
-    /// the slice's memory in GB.
+    /// Slurm MIG GRES names include `1g.20gb` and `1g35gb`.
     private static func migSliceVRAM(_ gpuType: String) -> Double? {
-        let lower = gpuType.lowercased()
-        guard lower.hasSuffix("gb"),
-              let separator = lower.firstIndex(of: "g"),
-              lower[lower.index(after: separator)...].hasPrefix("."),
-              let value = Double(lower.dropLast(2).split(separator: ".").last ?? ""),
-              value > 0
+        let suffix = gpuType.lowercased().components(separatedBy: CharacterSet(charactersIn: "_-/")).last ?? ""
+        guard let range = suffix.range(of: #"^\d+g\.?(\d+)gb$"#, options: .regularExpression),
+              range.lowerBound == suffix.startIndex, range.upperBound == suffix.endIndex,
+              let memory = suffix.split(separator: "g", maxSplits: 1).last?
+                .replacingOccurrences(of: ".", with: "")
+                .replacingOccurrences(of: "gb", with: ""),
+              let value = Double(memory), value > 0
         else { return nil }
         return value
     }
@@ -286,7 +286,17 @@ enum StatusFeedMapper {
         if localPath != nil, timestamp == nil || nodeEntries == nil {
             throw StatusFeedError.invalidSnapshot
         }
-        var nodes = (nodeEntries ?? []).compactMap(node(from:))
+        let telemetry: GPUTelemetrySnapshot?
+        if let payload = document["mleh_telemetry"], !(payload is NSNull) {
+            do {
+                telemetry = try GPUTelemetryReader.snapshot(from: payload, sourcePath: localPath)
+            } catch {
+                telemetry = GPUTelemetrySnapshot(readError: error.localizedDescription, sourcePath: localPath)
+            }
+        } else {
+            telemetry = nil
+        }
+        var nodes = (nodeEntries ?? []).compactMap { node(from: $0, telemetry: telemetry) }
         let jobs = (jobEntries ?? []).compactMap(job(from:))
         if localPath != nil, nodes.count != nodeEntries?.count {
             throw StatusFeedError.invalidSnapshot
@@ -309,7 +319,8 @@ enum StatusFeedMapper {
                     user: $0.user,
                     name: $0.name,
                     reason: $0.reason.isEmpty ? "Pending" : $0.reason,
-                    limitSeconds: $0.limitSeconds
+                    limitSeconds: $0.limitSeconds,
+                    gpuRequests: $0.gpuRequests
                 )
             }
             .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
@@ -324,49 +335,104 @@ enum StatusFeedMapper {
         let queuePublished = jobEntries != nil && jobsScope != "owned_running_gpu" && !incomplete.contains("snapshot.jobs")
         var snapshot = ClusterSnapshot(
             generatedAt: timestamp ?? now, nodes: nodes, pending: pending, queuePublished: queuePublished,
-            jobsScope: jobsScope, incomplete: incomplete
+            jobsScope: jobsScope, telemetry: telemetry, incomplete: incomplete
         )
         snapshot.leases = (document["mleh_leases"] as? [Any])?.compactMap(lease(from:))
-        if let localPath, let telemetry = document["mleh_telemetry"], !(telemetry is NSNull) {
-            do {
-                snapshot.telemetry = try GPUTelemetryReader.snapshot(from: telemetry, sourcePath: localPath)
-            } catch {
-                snapshot.telemetry = GPUTelemetrySnapshot(readError: error.localizedDescription, sourcePath: localPath)
-            }
-        }
+        snapshot.topologyFingerprint = string(document["topology_fingerprint"])
         return snapshot
     }
 
-    private static func node(from raw: Any) -> ClusterNode? {
+    private static func node(from raw: Any, telemetry: GPUTelemetrySnapshot?) -> ClusterNode? {
         guard let entry = raw as? [String: Any],
               let name = string(entry["name"]),
               !name.isEmpty
         else { return nil }
 
-        let gpuType = string(entry["gpu_type"]) ?? "Unknown"
-        let total = max(0, integer(entry["gpus_total"]) ?? 0)
-        let used = min(total, max(0, integer(entry["gpus_used"]) ?? 0))
-        let hardware = GPUHardwareProfile.lookup(gpuType)
+        let legacyType = string(entry["gpu_type"]) ?? "Unknown"
+        let legacyTotal = max(0, integer(entry["gpus_total"]) ?? 0)
+        let legacyUsed = min(legacyTotal, max(0, integer(entry["gpus_used"]) ?? 0))
+        let resources: [(String, Int, Int)]
+        if let entries = entry["gpus"] as? [Any], !entries.isEmpty {
+            resources = entries.compactMap { raw -> (String, Int, Int)? in
+                guard let gres = raw as? [String: Any],
+                      let total = integer(gres["total"]), total >= 0
+                else { return nil }
+                let used = min(total, max(0, integer(gres["used"]) ?? 0))
+                return (string(gres["type"]) ?? "GPU", total, used)
+            }
+        } else {
+            resources = [(legacyType, legacyTotal, legacyUsed)]
+        }
+        guard !resources.isEmpty else { return nil }
+        let readings = telemetry?.nodes[name]?.devices ?? []
+        let gres = resources.map { type, total, used in
+            let hardware = GPUHardwareProfile.lookup(type)
+            let measured = measuredVRAM(for: type, resources: resources, devices: readings)
+            return GPUResource(
+                gpuType: type, profile: hardware.profile, vramGB: measured ?? hardware.vramGB,
+                count: total, used: used
+            )
+        }.sorted(by: GPUResource.primaryFirst)
         let rawState = string(entry["state"]) ?? "unknown"
         let state = baseState(rawState)
         let (status, label) = statusAndLabel(forFeedState: rawState, reason: string(entry["reason"]))
 
         return ClusterNode(
-            name: name,
-            gres: [GPUResource(
-                gpuType: gpuType,
-                profile: hardware.profile,
-                vramGB: hardware.vramGB,
-                count: total,
-                used: used
-            )],
-            state: state,
-            status: status,
-            stateLabel: label,
-            jobs: [],
+            name: name, gres: gres, state: state, status: status,
+            stateLabel: label, jobs: [],
             cpu: allocation(total: entry["cpus_total"], allocated: entry["cpus_alloc"]),
             memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"])
         )
+    }
+
+    /// Only use device readings attributable to this GRES type. A single untyped
+    /// resource can use homogeneous node readings; mixed nodes must match names.
+    private static func measuredVRAM(
+        for type: String, resources: [(String, Int, Int)], devices: [GPUDeviceTelemetry]
+    ) -> Double? {
+        let key = type.lowercased().filter { $0.isLetter || $0.isNumber }
+        let matched: [GPUDeviceTelemetry]
+        if key == "gpu" && resources.count == 1 {
+            matched = devices
+        } else {
+            matched = devices.filter { device in
+                let name = device.name.lowercased()
+                let isSlice = GPUHardwareProfile.lookup(type).profile == "mig"
+                guard !name.contains("mig") || isSlice else { return false }
+                return name.filter { $0.isLetter || $0.isNumber }.contains(key)
+            }
+        }
+        guard !matched.isEmpty,
+              let first = matched.first?.memoryTotalMiB, first > 0, first.isFinite,
+              matched.allSatisfy({
+                  guard let value = $0.memoryTotalMiB else { return false }
+                  return value.isFinite && abs(value - first) < 1
+              })
+        else { return nil }
+        return first / 1024
+    }
+
+    static func enrichingVRAM(_ snapshot: ClusterSnapshot, with telemetry: GPUTelemetrySnapshot) -> ClusterSnapshot {
+        var enriched = snapshot
+        enriched.nodes = snapshot.nodes.map { node in
+            let readings = telemetry.nodes[node.name]?.devices ?? []
+            let resources = node.gres.map { ($0.gpuType, $0.count, $0.used) }
+            let gres = node.gres.map { resource in
+                guard let measured = measuredVRAM(
+                    for: resource.gpuType, resources: resources, devices: readings
+                ) else { return resource }
+                return GPUResource(
+                    gpuType: resource.gpuType, profile: resource.profile, vramGB: measured,
+                    count: resource.count, used: resource.used
+                )
+            }
+            guard gres != node.gres else { return node }
+            return ClusterNode(
+                name: node.name, gres: gres, state: node.state, status: node.status,
+                stateLabel: node.stateLabel, jobs: node.jobs, cpu: node.cpu, memoryMB: node.memoryMB
+            )
+        }
+        return enriched
     }
 
     private static func allocation(total: Any?, allocated: Any?) -> SchedulerAllocation? {
@@ -412,7 +478,8 @@ enum StatusFeedMapper {
             limitSeconds: limit,
             remainingSeconds: remaining,
             nodeList: nodes.joined(separator: ","),
-            reason: string(entry["reason"]) ?? ""
+            reason: string(entry["reason"]) ?? "",
+            gpuRequests: integer(entry["gpus"]).map { $0 > 0 ? [JobGPURequest(type: nil, count: $0)] : [] }
         )
     }
 

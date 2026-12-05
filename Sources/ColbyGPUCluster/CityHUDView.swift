@@ -30,9 +30,10 @@ struct CityHUDModel: Equatable, Sendable {
     init(plot: CityPlot, sshHost: String = "") {
         let node = plot.node
         nodeName = node.name
-        tierText = GPUTier(rawValue: node.profile)?.shortLabel ?? node.gpuType
+        tierText = GPUTier(rawValue: plot.gres.profile).flatMap { $0 == .other ? nil : $0.shortLabel }
+            ?? plot.gres.gpuType
         districtSubtitle = plot.gpuCount > 1
-            ? "Plot \(plot.gpuIndex) of \(plot.gpuCount) · \(node.gpuType)"
+            ? "Plot \(plot.gpuIndex) of \(plot.gpuCount) · \(plot.gres.gpuType)"
             : nil
         statusText = node.freeInText
         statusKey = node.status
@@ -69,8 +70,14 @@ struct CityHUDModel: Equatable, Sendable {
     /// hover text labels the time-limit fraction explicitly.
     static func jobTimingDetail(_ job: ClusterJob) -> String {
         let elapsed = job.elapsedSeconds.map(DurationText.compact) ?? "Unknown time"
-        guard let limitSeconds = job.limitSeconds, limitSeconds > 0 else { return "\(elapsed) elapsed · no time limit reported" }
-        return "\(elapsed) elapsed · \(DurationText.compact(limitSeconds)) wall-clock limit"
+        let timing: String
+        if let limitSeconds = job.limitSeconds, limitSeconds > 0 {
+            timing = "\(elapsed) elapsed · \(DurationText.compact(limitSeconds)) wall-clock limit"
+        } else {
+            timing = "\(elapsed) elapsed · no time limit reported"
+        }
+        guard let count = job.requestedGPUCount else { return timing }
+        return "\(timing) · requests \(count) GPU\(count == 1 ? "" : "s")"
     }
 
     static func statusIcon(for status: NodeStatus) -> String {
@@ -410,6 +417,8 @@ struct CityHUDView: View {
                 .help(model.statusKey == .drain ? "Scheduler state, shown verbatim" : reason)
         } else {
             VStack(alignment: .leading, spacing: 4) {
+                InspectorRow("GPU type", plot.gres.gpuType)
+                InspectorRow("VRAM", plot.gres.vramGB > 0 ? "\(plot.gres.vramGB.formatted()) GB" : "Unknown")
                 InspectorRow("Free GPUs", "\(plot.node.freeGPUCount) of \(plot.node.totalGPUCount)")
                 InspectorRow("This plot", plot.mode == .vacant ? "Free" : "Allocated")
                     .help(CityHUDModel.inferredPlotHelp)

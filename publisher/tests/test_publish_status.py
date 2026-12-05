@@ -32,6 +32,7 @@ NODE_KEYS = {
     "name",
     "state",
     "partitions",
+    "gpus",
     "gpu_type",
     "gpus_total",
     "gpus_used",
@@ -84,38 +85,41 @@ def run_cli(args: list[str], env: dict | None = None) -> subprocess.CompletedPro
 
 class TestGresParsing(unittest.TestCase):
     def test_total_from_plain_gres(self):
-        self.assertEqual(ps.parse_gres("gpu:H200:4"), ("H200", 4))
+        self.assertEqual(ps.parse_gres("gpu:H200:4"), {"h200": ("H200", 4)})
 
     def test_total_from_socket_suffix(self):
-        self.assertEqual(ps.parse_gres("gpu:h200:4(S:0-1)"), ("h200", 4))
+        self.assertEqual(ps.parse_gres("gpu:h200:4(S:0-1)"), {"h200": ("h200", 4)})
 
     def test_used_from_idx_suffix(self):
-        self.assertEqual(ps.parse_gres("gpu:H200:2(IDX:0-1)"), ("H200", 2))
+        self.assertEqual(ps.parse_gres("gpu:H200:2(IDX:0-1)"), {"h200": ("H200", 2)})
 
     def test_used_from_empty_idx_list(self):
-        self.assertEqual(ps.parse_gres("gpu:A100:0(IDX:N/A)"), ("A100", 0))
+        self.assertEqual(ps.parse_gres("gpu:A100:0(IDX:N/A)"), {"a100": ("A100", 0)})
 
     def test_untyped_gres(self):
-        self.assertEqual(ps.parse_gres("gpu:4"), (None, 4))
+        self.assertEqual(ps.parse_gres("gpu:4"), {None: (None, 4)})
 
     def test_mig_profile_type(self):
-        self.assertEqual(ps.parse_gres("gpu:1g.20gb:7"), ("1g.20gb", 7))
+        self.assertEqual(ps.parse_gres("gpu:1g.20gb:7"), {"1g.20gb": ("1g.20gb", 7)})
 
-    def test_multiple_types_are_summed(self):
-        self.assertEqual(ps.parse_gres("gpu:a100:2,gpu:h200:4"), ("a100", 6))
+    def test_multiple_types_remain_distinct(self):
+        self.assertEqual(
+            ps.parse_gres("gpu:a100:2,gpu:h200:4"),
+            {"a100": ("a100", 2), "h200": ("h200", 4)},
+        )
 
     def test_null_and_empty(self):
         for value in (None, "", "(null)", "N/A", "cpu"):
             with self.subTest(value=value):
-                self.assertEqual(ps.parse_gres(value), (None, 0))
+                self.assertEqual(ps.parse_gres(value), {})
 
     def test_comma_inside_suffix_is_not_a_separator(self):
-        self.assertEqual(ps.parse_gres("gpu:h200:4(S:0-1,2)"), ("h200", 4))
+        self.assertEqual(ps.parse_gres("gpu:h200:4(S:0-1,2)"), {"h200": ("h200", 4)})
 
     def test_squeue_tres_prefix(self):
         # Colby's `squeue %b` prints `gres/gpu:H200:2`; without this, every
         # node published `gpus_used: 0` on 2026-10-08.
-        self.assertEqual(ps.parse_gres("gres/gpu:H200:2"), ("H200", 2))
+        self.assertEqual(ps.parse_gres("gres/gpu:H200:2"), {"h200": ("H200", 2)})
 
 
 class TestStateMapping(unittest.TestCase):
@@ -193,6 +197,7 @@ class TestNodeParsing(unittest.TestCase):
         self.assertEqual(node["gpu_type"], "h200")
         self.assertEqual(node["gpus_total"], 4)
         self.assertEqual(node["gpus_used"], 0)
+        self.assertEqual(node["gpus"], [{"type": "h200", "total": 4, "used": 0}])
         self.assertEqual(node["cpus_alloc"], 0)
         self.assertEqual(node["cpus_total"], 64)
         self.assertEqual(node["mem_total_mb"], 515000)
@@ -201,9 +206,10 @@ class TestNodeParsing(unittest.TestCase):
         self.assertNotIn("_gres_used_present", node)
 
     def test_eight_field_line_with_gres_used(self):
-        nodes = ps.parse_sinfo("n2|mixed|gpu:H200:4|gpu:H200:2(IDX:0-1)|32/64/0/64|515000|(null)|gpu\n")
+        nodes = ps.parse_sinfo("n2|mixed|gpu:h200:4|gpu:H200:2(IDX:0-1)|32/64/0/64|515000|(null)|gpu\n")
         self.assertEqual(nodes[0]["gpus_used"], 2)
         self.assertEqual(nodes[0]["gpus_total"], 4)
+        self.assertEqual(nodes[0]["gpus"], [{"type": "h200", "total": 4, "used": 2}])
 
     def test_gres_used_presence_map(self):
         raw = "n1|idle|gpu:h200:4|0/64/0/64|515000|(null)|gpu\n"
@@ -222,6 +228,7 @@ class TestNodeParsing(unittest.TestCase):
         self.assertEqual(nodes[0]["partitions"], ["gpu", "debug"])
         self.assertEqual(nodes[0]["gpu_type"], None)
         self.assertEqual(nodes[0]["gpus_total"], 0)
+        self.assertEqual(nodes[0]["gpus"], [])
 
     def test_blank_and_short_lines_ignored(self):
         self.assertEqual(ps.parse_sinfo("\n  \ngarbage|line\n"), [])
@@ -232,6 +239,34 @@ class TestNodeParsing(unittest.TestCase):
         self.assertEqual(len(nodes), 1)
         self.assertEqual(nodes[0]["partitions"], ["gpu", "debug"])
         self.assertEqual(nodes[0]["gpus_used"], 3)
+
+    def test_full_gpu_and_mig_have_separate_counts_even_when_mig_is_listed_first(self):
+        nodes = ps.parse_sinfo(
+            "n1|mixed|gpu:1g.20gb:7(S:0-1,2),gpu:A100:2|"
+            "gpu:1g.20gb:5(IDX:0-4),gpu:a100:1(IDX:0)|32/64/0/64|515000|(null)|gpu\n"
+        )
+        node = nodes[0]
+        self.assertEqual(
+            node["gpus"],
+            [{"type": "A100", "total": 2, "used": 1}, {"type": "1g.20gb", "total": 7, "used": 5}],
+        )
+        self.assertEqual((node["gpu_type"], node["gpus_total"], node["gpus_used"]), ("A100", 2, 1))
+
+    def test_unknown_types_survive_and_undotted_mig_is_not_the_primary_full_gpu(self):
+        nodes = ps.parse_sinfo(
+            "n1|mixed|gpu:1g35gb:4,gpu:B200:2|gpu:1g35gb:2,gpu:B200:1|32/64/0/64|515000|(null)|gpu\n"
+            "n2|mixed|gpu:1g35gb:4|gpu:1g35gb:2|32/64/0/64|515000|(null)|gpu\n"
+        )
+        self.assertEqual(
+            nodes[0]["gpus"],
+            [{"type": "B200", "total": 2, "used": 1}, {"type": "1g35gb", "total": 4, "used": 2}],
+        )
+        self.assertEqual(
+            (nodes[0]["gpu_type"], nodes[0]["gpus_total"], nodes[0]["gpus_used"]), ("B200", 2, 1)
+        )
+        self.assertEqual(
+            (nodes[1]["gpu_type"], nodes[1]["gpus_total"], nodes[1]["gpus_used"]), ("1g35gb", 4, 2)
+        )
 
 
 class TestNodelistExpansion(unittest.TestCase):
@@ -359,10 +394,11 @@ class TestContract(unittest.TestCase):
     def test_top_level_shape(self):
         self.assertEqual(
             set(self.status),
-            {"schema", "cluster", "generated_at", "nodes", "jobs", "reservations"},
+            {"schema", "cluster", "generated_at", "topology_fingerprint", "nodes", "jobs", "reservations"},
         )
         self.assertEqual(self.status["schema"], SCHEMA)
         self.assertEqual(self.status["cluster"], "Colby HPC")
+        self.assertRegex(self.status["topology_fingerprint"], r"^[0-9a-f]{64}$")
         generated = dt.datetime.fromisoformat(self.status["generated_at"])
         self.assertIsNotNone(generated.utcoffset())
 
@@ -377,6 +413,12 @@ class TestContract(unittest.TestCase):
                 self.assertEqual(set(node), NODE_KEYS)
                 self.assertIn(node["state"], VALID_STATES)
                 self.assertIsInstance(node["partitions"], list)
+                self.assertIsInstance(node["gpus"], list)
+                for gpu in node["gpus"]:
+                    self.assertEqual(set(gpu), {"type", "total", "used"})
+                    self.assertTrue(gpu["type"] is None or isinstance(gpu["type"], str))
+                    self.assertIsInstance(gpu["total"], int)
+                    self.assertIsInstance(gpu["used"], int)
                 self.assertIsInstance(node["gpus_total"], int)
                 self.assertIsInstance(node["gpus_used"], int)
                 self.assertIsInstance(node["cpus_total"], int)
@@ -442,9 +484,65 @@ class TestContract(unittest.TestCase):
 
     def test_running_job_gpus_are_summed_per_node_without_gres_used(self):
         sinfo = "n9|alloc|gpu:h200:8|64/128/0/128|1030000|(null)|gpu\n"
-        squeue = "1|alice|a|RUNNING|1:00|1:00:00|1|n9|n9|2026-10-05T10:00:00|N/A|gpu:h200:4\n"
+        squeue = (
+            "1|alice|a|RUNNING|1:00|1:00:00|1|n9|n9|N/A|N/A|gpu:h200:1\n"
+            "2|bob|b|RUNNING|1:00|1:00:00|1|n9|n9|N/A|N/A|gpu:H200:3\n"
+        )
         status = ps.build_status(sinfo, squeue, "", partition="gpu")
         self.assertEqual(status["nodes"][0]["gpus_used"], 4)
+
+    def test_untyped_running_usage_is_assigned_only_to_a_sole_configured_type(self):
+        sinfo = (
+            "n1|mixed|gpu:B200:2|32/64/0/64|515000|(null)|gpu\n"
+            "n2|mixed|gpu:B200:2,gpu:1g35gb:4|32/64/0/64|515000|(null)|gpu\n"
+            "n3|mixed|gpu:2|32/64/0/64|515000|(null)|gpu\n"
+        )
+        squeue = (
+            "1|alice|a|RUNNING|1:00|1:00:00|3|n[1-3]|n[1-3]|N/A|N/A|gres/gpu:1\n"
+            "2|alice|b|RUNNING|1:00|1:00:00|1|n2|n2|N/A|N/A|gres/gpu:1g35gb:2\n"
+        )
+        n1, n2, n3 = ps.build_status(sinfo, squeue, "")["nodes"]
+        self.assertEqual(n1["gpus"], [{"type": "B200", "total": 2, "used": 1}])
+        self.assertEqual(n1["gpus_used"], 1)
+        self.assertEqual(
+            n2["gpus"],
+            [{"type": "B200", "total": 2, "used": 0}, {"type": "1g35gb", "total": 4, "used": 2}],
+        )
+        self.assertEqual(n2["gpus_used"], 0)
+        self.assertEqual(n3["gpus"], [{"type": None, "total": 2, "used": 1}])
+
+    def test_explicit_gres_used_wins_even_when_zero(self):
+        sinfo = "n1|mixed|gpu:A100:2,gpu:1g.20gb:7|(null)|32/64/0/64|515000|(null)|gpu\n"
+        squeue = "1|alice|a|RUNNING|1:00|1:00:00|1|n1|n1|N/A|N/A|gpu:A100:1,gpu:1g.20gb:2\n"
+        node = ps.build_status(sinfo, squeue, "")["nodes"][0]
+        self.assertEqual(
+            node["gpus"],
+            [{"type": "A100", "total": 2, "used": 0}, {"type": "1g.20gb", "total": 7, "used": 0}],
+        )
+
+    def test_fingerprint_ignores_order_and_utilization_but_detects_topology_changes(self):
+        def fingerprint(sinfo):
+            return ps.build_status(sinfo, "", "")["topology_fingerprint"]
+
+        initial = (
+            "n1|mixed|gpu:B200:2,gpu:1g35gb:4|gpu:B200:1|32/64/0/64|515000|(null)|gpu*,debug\n"
+            "n2|idle|gpu:2|(null)|0/64/0/64|515000|(null)|gpu\n"
+        )
+        equivalent = (
+            "n2|alloc|gpu:2|gpu:2|64/64/0/64|515000|(null)|gpu\n"
+            " n1 |idle|gpu:1g35gb:4,gpu:b200:2(S:0-1)|(null)|0/64/0/64|515000|(null)|debug*,gpu\n"
+            "n1|idle|gpu:b200:2,gpu:1g35gb:4|(null)|0/64/0/64|515000|(null)|gpu\n"
+        )
+        expected = fingerprint(initial)
+        self.assertEqual(expected, fingerprint(equivalent))
+        for old, new in (
+            ("n1|", "n3|"),
+            ("debug", "other"),
+            ("1g35gb", "1g70gb"),
+            ("1g35gb:4", "1g35gb:5"),
+        ):
+            with self.subTest(change=(old, new)):
+                self.assertNotEqual(expected, fingerprint(initial.replace(old, new)))
 
 
 class TestAnonymization(unittest.TestCase):

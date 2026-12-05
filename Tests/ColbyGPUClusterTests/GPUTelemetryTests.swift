@@ -340,6 +340,33 @@ final class GPUTelemetryStoreTests: XCTestCase {
         XCTAssertEqual(store.gpuTelemetry, expected)
     }
 
+    func testSeparateTelemetryEnrichesUnknownVRAMAndClearsOnUnbind() async throws {
+        let defaults = try isolatedDefaults()
+        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
+        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let payload = """
+        {"schema":"colby-gpu-status/1",
+         "nodes":[{"name":"n1","state":"idle","gpus":[{"type":"B200","total":1,"used":0}]}],
+         "jobs":[]}
+        """
+        let scheduler = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        let measured = GPUTelemetrySnapshot(
+            sampledAt: Date(),
+            nodes: ["n1": GPUNodeTelemetry(
+                name: "n1", devices: [GPUDeviceTelemetry(index: 0, name: "NVIDIA B200", memoryTotalMiB: 184320)]
+            )]
+        )
+        let store = ClusterStore(
+            fetchSnapshot: { _ in scheduler }, telemetryDefaults: defaults,
+            readGPUTelemetry: { _ in measured }
+        )
+        await store.refresh(host: "colby")
+        XCTAssertEqual(store.snapshot.nodes.first?.gres.first?.vramGB, 180)
+        defaults.set("", forKey: GPUTelemetrySettings.hostKey)
+        await store.refreshGPUTelemetry(host: "colby")
+        XCTAssertEqual(store.snapshot.nodes.first?.gres.first?.vramGB, 0)
+    }
+
     func testReadFailureKeepsTheLastGoodReadingVisiblyStale() async throws {
         let defaults = try isolatedDefaults()
         defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)

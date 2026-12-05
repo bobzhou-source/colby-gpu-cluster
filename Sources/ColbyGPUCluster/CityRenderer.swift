@@ -314,7 +314,7 @@ struct CityRenderer {
     /// The single hardware/VRAM fact for a plot, stated once — with the GPU
     /// ordinal only when the node actually has more than one unit.
     static func hardwareSignText(gpuIndex: Int, gpuCount: Int, gpuType: String, vramGB: Double) -> String {
-        let hardware = "\(gpuType) · POP \(Int(vramGB)) GB"
+        let hardware = vramGB > 0 ? "\(gpuType) · POP \(Int(vramGB)) GB" : "\(gpuType) · POP unknown"
         return gpuCount > 1 ? "GPU \(gpuIndex)/\(gpuCount) · \(hardware)" : hardware
     }
 
@@ -3720,7 +3720,7 @@ struct CityRenderer {
                     )
                 }
             }
-            let label = Self.hardwareSignText(gpuIndex: plot.gpuIndex, gpuCount: plot.gpuCount, gpuType: plot.node.gpuType, vramGB: plot.node.vramGB)
+            let label = Self.hardwareSignText(gpuIndex: plot.gpuIndex, gpuCount: plot.gpuCount, gpuType: plot.gres.gpuType, vramGB: plot.gres.vramGB)
             drawTelemetry(context: &overlayContext, camera: camera, label, at: sign, font: .caption2.monospaced().weight(.semibold), color: Self.telemetryInk(opacity: citySignageOpacity(scale: scale)), anchor: .top, shadowOpacity: citySignageOpacity(scale: scale))
             if band == .street {
                 for (lineIndex, line) in Self.jobPlateLines(node: plot.node).enumerated() {
@@ -3753,7 +3753,7 @@ struct CityRenderer {
         let jobLineCount = band == .street ? Self.jobPlateLines(node: plot.node).count : 0
         let lines = [
             plotLabel(for: plot),
-            Self.hardwareSignText(gpuIndex: plot.gpuIndex, gpuCount: plot.gpuCount, gpuType: plot.node.gpuType, vramGB: plot.node.vramGB),
+            Self.hardwareSignText(gpuIndex: plot.gpuIndex, gpuCount: plot.gpuCount, gpuType: plot.gres.gpuType, vramGB: plot.gres.vramGB),
             plot.node.stateLabel,
             activity ?? "",
         ] + (band == .street ? Self.jobPlateLines(node: plot.node) : [])

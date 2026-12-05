@@ -75,14 +75,15 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(snapshot.nodes.first { $0.name == "n7" }).isIdle)
         XCTAssertFalse(try XCTUnwrap(snapshot.nodes.first { $0.name == "n2" }).isIdle)
         XCTAssertEqual(n15.freeGPUCount, 0)
-        XCTAssertFalse(n15.gres.contains { $0.gpuType == "HEQ" })
+        XCTAssertEqual(n15.gres.map(\.gpuType), ["H200", "HEQ"])
+        XCTAssertEqual(n15.gres.last?.vramGB, 0)
     }
 
     func testLiveSinfoSnapshotTotalsCountAllResources() throws {
         let snapshot = try SlurmParser.parseSnapshot(liveResponse)
 
-        XCTAssertEqual(snapshot.freeGPUs, 6)
-        XCTAssertEqual(snapshot.totalGPUs, 14)
+        XCTAssertEqual(snapshot.freeGPUs, 18)
+        XCTAssertEqual(snapshot.totalGPUs, 38)
     }
 
     func testLiveSinfoMIGTierContainsN10FreeEntry() throws {
@@ -92,6 +93,54 @@ final class SlurmParserTests: XCTestCase {
 
         XCTAssertEqual(entry.gres.profile, "mig")
         XCTAssertEqual(entry.gres.free, 4)
+    }
+
+    func testGenericAndUnknownGRESKeepAccurateCountsAndFullGPUPrimary() throws {
+        let nodes = SlurmParser.parseNodes("""
+        g1|mix|gpu:1g.20gb:4(S:0,2),gpu:B200:2,gpu:b200:2|gpu:1g.20gb:1(IDX:0),gres/gpu:b200:2(IDX:0,2)
+        g2|mix|gpu:6|gres/gpu:2(IDX:0,4)
+        g3|mix|gpu:H200:4|gpu:1
+        g4|mix|gpu:A100:4,gpu:L4:1|gpu:A100:7(IDX:0-3)
+        g5|alloc|gpu:L4:1|(null)
+        g6|mix|gres/gpu:4|gpu:H200:1
+        g7|idle|gpu:1g.20gb:1,gpu:B200:1,gpu:A100:1
+        """)
+        let byName = Dictionary(uniqueKeysWithValues: nodes.map { ($0.name, $0) })
+        let mixed = try XCTUnwrap(byName["g1"])
+        XCTAssertEqual(mixed.gres.map(\.gpuType), ["B200", "1g.20gb"])
+        XCTAssertEqual(mixed.gres.map(\.used), [2, 1])
+        XCTAssertEqual(mixed.gpuCount, 4)
+        XCTAssertEqual(mixed.vramGB, 0)
+        let untyped = try XCTUnwrap(byName["g2"])
+        XCTAssertEqual(untyped.totalGPUCount, 6)
+        XCTAssertEqual(untyped.freeGPUCount, 4)
+        XCTAssertEqual(untyped.vramGB, 0)
+        XCTAssertEqual(byName["g3"]?.freeGPUCount, 3)
+        XCTAssertEqual(byName["g4"]?.gres.map(\.used), [4, 0])
+        XCTAssertEqual(byName["g5"]?.freeGPUCount, 1)
+        XCTAssertEqual(byName["g6"]?.freeGPUCount, 3)
+        XCTAssertEqual(byName["g7"]?.gres.map(\.gpuType), ["A100", "B200", "1g.20gb"])
+    }
+
+    func testRunningAndPendingRequestsParseSqueueGres() throws {
+        let snapshot = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        g1|mix|gpu:H200:4|gpu:H200:2(IDX:0-1)
+        ===SQUEUE===
+        100|alice|train|RUNNING|01:00:00|04:00:00|gres/gpu:2|g1|g1
+        101|bob|eval|PENDING|00:00|02:00:00|1||(Resources)|gres/gpu:H200:1,gres/gpu:B200:3
+        102|carol|legacy|PENDING|00:00|02:00:00|1||Priority
+        ===RC=== 0 0
+        """)
+        let running = try XCTUnwrap(snapshot.nodes.first?.jobs.first)
+        XCTAssertEqual(running.gpuRequests, [.init(type: nil, count: 2)])
+        XCTAssertEqual(running.requestedGPUCount, 2)
+        let pending = try XCTUnwrap(snapshot.pending.first)
+        XCTAssertEqual(pending.reason, "Resources")
+        XCTAssertEqual(pending.gpuRequests, [.init(type: "B200", count: 3), .init(type: "H200", count: 1)])
+        XCTAssertEqual(pending.requestedGPUCount, 4)
+        XCTAssertNil(snapshot.pending.last?.requestedGPUCount)
+        XCTAssertEqual(try JSONDecoder().decode(ClusterSnapshot.self, from: JSONEncoder().encode(snapshot)), snapshot)
     }
 
     func testRejectsFailedSinfoReturnCode() {

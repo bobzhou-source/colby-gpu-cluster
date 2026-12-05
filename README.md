@@ -223,9 +223,13 @@ Any status page must return `colby-gpu-status/1`:
   "schema": "colby-gpu-status/1",
   "cluster": "Colby HPC",
   "generated_at": "2026-10-05T14:30:00-04:00",
+  "topology_fingerprint": "sha256-of-normalized-node-gres-and-partitions",
   "nodes": [
-    {"name": "n1", "state": "mixed", "partitions": ["gpu"], "gpu_type": "H200",
-     "gpus_total": 4, "gpus_used": 2, "cpus_total": 64, "cpus_alloc": 16,
+    {"name": "n1", "state": "mixed", "partitions": ["gpu"], "gpu_type": "A100",
+     "gpus_total": 1, "gpus_used": 1,
+     "gpus": [{"type": "A100", "total": 1, "used": 1},
+              {"type": "1g.20gb", "total": 4, "used": 2}],
+     "cpus_total": 64, "cpus_alloc": 16,
      "mem_total_mb": 750000, "mem_alloc_mb": 128000, "reason": null}
   ],
   "jobs": [
@@ -243,6 +247,11 @@ Any status page must return `colby-gpu-status/1`:
 
 Unknown fields are ignored and missing optional fields are tolerated, so the
 publisher can add fields without breaking older app builds.
+`nodes[].gpus` preserves each GPU/MIG GRES type. Legacy `gpu_type` and
+`gpus_total`/`gpus_used` describe only the primary full-GPU type on mixed
+nodes; MIG-only nodes use their primary slice. Untyped GRES uses `type: null`
+in the publisher and displays as “GPU”. The fingerprint changes with node
+names, GRES totals, or partitions, not with allocation/usage.
 
 ## License
 

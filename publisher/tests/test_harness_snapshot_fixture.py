@@ -29,18 +29,25 @@ def generated_snapshot() -> bytes:
         from ml_experiment_harness.providers.colby.gpu_catalog import GPU_CATALOG_ENV, default_gpu_catalog_path
 
     def fixture_runner(argv):
-        if tuple(argv) != ("scontrol", "show", "nodes", "-o"):
-            raise AssertionError(f"Unexpected command: {argv!r}")
-        return 0, SCONTROL_FIXTURE.read_text(encoding="utf-8"), ""
+        if tuple(argv) == ("scontrol", "show", "nodes", "-o"):
+            return 0, SCONTROL_FIXTURE.read_text(encoding="utf-8"), ""
+        if tuple(argv) == ("scontrol", "show", "config"):
+            return 0, "GresTypes=gpu\n", ""
+        if tuple(argv) == ("scontrol", "show", "partition", "-o"):
+            return 0, "PartitionName=gpu Nodes=n[1-12] State=UP\n", ""
+        raise AssertionError(f"Unexpected command: {argv!r}")
 
     with mock.patch.dict(os.environ, {GPU_CATALOG_ENV: str(default_gpu_catalog_path())}):
         # The real board-watch collector calls topology.parse_node_topology and
         # projects those rows to the private publisher's node contract.
-        nodes = collect_watch_nodes(fixture_runner)
+        collected = collect_watch_nodes(fixture_runner)
+    nodes = collected["nodes"] if isinstance(collected, dict) else collected
+    fingerprint = collected.get("topology_fingerprint") if isinstance(collected, dict) else None
     with tempfile.TemporaryDirectory(prefix="harness-fixture-") as root:
         publish_cluster_snapshot(
             observed_at="2026-12-05T14:00:00Z", nodes=nodes, jobs=[], leases=[],
-            jobs_scope="owned_queue", incomplete=[], env={"MLEH_CLUSTER_STATUS_ROOT": root},
+            jobs_scope="owned_queue", incomplete=[], topology_fingerprint=fingerprint,
+            env={"MLEH_CLUSTER_STATUS_ROOT": root},
         )
         return (Path(root) / "cluster-status.json").read_bytes()
 

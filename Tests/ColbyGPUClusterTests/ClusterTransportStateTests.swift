@@ -294,6 +294,24 @@ final class ClusterTransportStateTests: XCTestCase {
         XCTAssertEqual(store.snapshot.nodes.first?.name, "recovered")
     }
 
+    func testCacheRoundTripsMultiGRESAndTopologyFingerprint() throws {
+        let url = temporaryCacheURL()
+        let payload = """
+        {"schema":"colby-gpu-status/1","topology_fingerprint":"f00dbabe",
+         "generated_at":"2026-12-05T14:00:00Z",
+         "nodes":[{"name":"n16","state":"mixed","gpu_type":"A100","gpus_total":1,
+                   "gpus":[{"type":"A100","total":1,"used":1},
+                           {"type":"1g.20gb","total":4,"used":2},
+                           {"type":"B200","total":1,"used":0}]}],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        ClusterSnapshotCache.save(snapshot, to: url, source: page)
+        let restored = try XCTUnwrap(ClusterSnapshotCache.load(from: url, source: page))
+        XCTAssertEqual(restored, snapshot)
+        XCTAssertEqual(restored.topologyFingerprint, "f00dbabe")
+        XCTAssertEqual(restored.nodes[0].gres.map(\.gpuType), ["A100", "B200", "1g.20gb"])
+    }
+
     private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {
         ClusterSnapshot(generatedAt: observed.addingTimeInterval(offset), nodes: [ClusterNode(
             name: node, gres: [GPUResource(gpuType: "L4", profile: "l4", vramGB: 24, count: 1, used: 0)],

@@ -9,7 +9,7 @@ enum NodeStatus: String, Codable, Sendable {
 }
 
 enum GPUTier: String, CaseIterable, Sendable {
-    case h200, rtxpro6000, a100, l40s, l4, mig
+    case h200, rtxpro6000, a100, l40s, l4, mig, other
 
     var shortLabel: String {
         switch self {
@@ -19,6 +19,7 @@ enum GPUTier: String, CaseIterable, Sendable {
         case .l40s: "L40S"
         case .l4: "L4"
         case .mig: "MIG"
+        case .other: "Other"
         }
     }
 
@@ -30,6 +31,7 @@ enum GPUTier: String, CaseIterable, Sendable {
         case .l40s: "L40S"
         case .l4: "L4"
         case .mig: "MIG slice"
+        case .other: "Other GPU"
         }
     }
 }
@@ -38,7 +40,7 @@ struct TierEntry: Identifiable, Sendable {
     let node: ClusterNode
     let gres: GPUResource
 
-    var id: String { "\(node.name):\(gres.profile)" }
+    var id: String { "\(node.name):\(gres.gpuType)" }
 }
 
 struct TierSection: Identifiable, Sendable {
@@ -66,6 +68,12 @@ struct ClusterHeadline: Equatable, Sendable {
     let statusKey: NodeStatus
 }
 
+struct JobGPURequest: Hashable, Codable, Sendable {
+    let type: String?
+    /// `squeue %b` reports the requested GRES count per node.
+    let count: Int
+}
+
 struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let user: String
@@ -76,6 +84,9 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     let remainingSeconds: Int?
     let nodeList: String
     let reason: String
+    var gpuRequests: [JobGPURequest]? = nil
+
+    var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
 
     var progress: Double? {
         guard let elapsedSeconds, let limitSeconds, limitSeconds > 0 else { return nil }
@@ -91,6 +102,21 @@ struct GPUResource: Hashable, Codable, Sendable {
     let used: Int
 
     var free: Int { max(0, count - used) }
+
+    private static let tierRanks = Dictionary(uniqueKeysWithValues: GPUTier.allCases.enumerated().map {
+        ($0.element.rawValue, $0.offset)
+    })
+
+    static func primaryFirst(_ lhs: Self, _ rhs: Self) -> Bool {
+        if (lhs.profile == "mig") != (rhs.profile == "mig") { return rhs.profile == "mig" }
+        let lhsRank = tierRanks[lhs.profile] ?? Int.max
+        let rhsRank = tierRanks[rhs.profile] ?? Int.max
+        if lhsRank != rhsRank { return lhsRank < rhsRank }
+        // Telemetry can fill in unknown VRAM without changing the primary device.
+        if lhs.profile == "mig", lhs.vramGB != rhs.vramGB { return lhs.vramGB > rhs.vramGB }
+        if lhs.profile != rhs.profile { return lhs.profile < rhs.profile }
+        return lhs.gpuType < rhs.gpuType
+    }
 }
 
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
@@ -106,8 +132,8 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var memoryMB: SchedulerAllocation? = nil
 
     private var primaryGPU: GPUResource {
-        precondition(!gres.isEmpty, "ClusterNode requires at least one GPU resource.")
-        return gres[0]
+        guard let first = gres.first else { preconditionFailure("ClusterNode requires at least one GPU resource.") }
+        return first.profile == "mig" ? gres.first { $0.profile != "mig" } ?? first : first
     }
 
     var gpuType: String { primaryGPU.gpuType }
@@ -144,6 +170,9 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     let name: String
     let reason: String
     let limitSeconds: Int?
+    var gpuRequests: [JobGPURequest]? = nil
+
+    var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
 }
 
 struct MenuBarSummary: Equatable, Sendable {
@@ -193,6 +222,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var leases: [SnapshotLease]? = nil
     var telemetry: GPUTelemetrySnapshot? = nil
     var incomplete: [String] = []
+    var topologyFingerprint: String? = nil
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
 
@@ -223,16 +253,20 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     }
 
     var tierSections: [TierSection] {
-        GPUTier.allCases.compactMap { tier in
-            let entries = nodes.flatMap { node in
-                node.gres.compactMap { gres in
-                    GPUTier(rawValue: gres.profile) == tier ? TierEntry(node: node, gres: gres) : nil
-                }
+        var grouped: [GPUTier: [TierEntry]] = [:]
+        for node in nodes {
+            for gres in node.gres {
+                let tier = GPUTier(rawValue: gres.profile) ?? .other
+                grouped[tier, default: []].append(TierEntry(node: node, gres: gres))
             }
-            .sorted {
-                $0.node.name.localizedStandardCompare($1.node.name) == .orderedAscending
+        }
+        return GPUTier.allCases.compactMap { tier in
+            guard var entries = grouped.removeValue(forKey: tier) else { return nil }
+            entries.sort {
+                let order = $0.node.name.localizedStandardCompare($1.node.name)
+                if order != .orderedSame { return order == .orderedAscending }
+                return GPUResource.primaryFirst($0.gres, $1.gres)
             }
-            guard !entries.isEmpty else { return nil }
             return TierSection(tier: tier, entries: entries)
         }
     }
