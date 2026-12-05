@@ -302,14 +302,32 @@ final class ClusterTransportStateTests: XCTestCase {
          "nodes":[{"name":"n16","state":"mixed","gpu_type":"A100","gpus_total":1,
                    "gpus":[{"type":"A100","total":1,"used":1},
                            {"type":"1g.20gb","total":4,"used":2},
-                           {"type":"B200","total":1,"used":0}]}],"jobs":[]}
+                           {"type":"B200","total":1,"used":null},
+                           {"type":"L4","total":1,"used":0}]}],"jobs":[]}
         """
         let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
         ClusterSnapshotCache.save(snapshot, to: url, source: page)
         let restored = try XCTUnwrap(ClusterSnapshotCache.load(from: url, source: page))
         XCTAssertEqual(restored, snapshot)
         XCTAssertEqual(restored.topologyFingerprint, "f00dbabe")
-        XCTAssertEqual(restored.nodes[0].gres.map(\.gpuType), ["A100", "B200", "1g.20gb"])
+        XCTAssertEqual(restored.nodes[0].gres.map(\.gpuType), ["A100", "L4", "B200", "1g.20gb"])
+        XCTAssertEqual(restored.nodes[0].gres.map(\.used), [1, 0, nil, 2])
+    }
+
+    func testVersionOneCacheWithIntegerUsageRetainsKnownZero() throws {
+        let url = temporaryCacheURL()
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fixture = """
+        {"version":1,"source":"\(page.identity)","snapshot":{
+          "generatedAt":0,"pending":[],"queuePublished":true,"incomplete":[],
+          "nodes":[{"name":"legacy","state":"idle","status":"idle","stateLabel":"Idle","jobs":[],
+                    "gres":[{"gpuType":"L4","profile":"l4","vramGB":24,"count":2,"used":0}]}]}}
+        """
+        try Data(fixture.utf8).write(to: url)
+        let snapshot = try XCTUnwrap(ClusterSnapshotCache.load(from: url, source: page))
+        XCTAssertEqual(snapshot.nodes.first?.gres.first?.used, 0)
+        XCTAssertEqual(snapshot.freeGPUs, 2)
+        XCTAssertEqual(snapshot.unknownGPUs, 0)
     }
 
     private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {

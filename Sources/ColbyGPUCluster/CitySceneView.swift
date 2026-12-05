@@ -1099,7 +1099,7 @@ struct CitySceneView: View {
             lastSuccessfulAt: store.lastSuccessfulAt,
             sshHost: store.activeSource?.sshHost ?? "",
             gpuTelemetry: store.gpuTelemetry,
-            showsSSHCommand: store.activeSource?.usesSSH == true,
+            showsSSHCommand: store.activeSource?.usesSSH == true && !store.isStatusPageFallback,
             showsTelemetry: !store.gpuTelemetry.isEmpty,
             now: now,
             onDismiss: { selectedPlotID = nil }

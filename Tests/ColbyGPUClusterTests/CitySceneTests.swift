@@ -131,6 +131,37 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(plotsByID["drained-01"]?.mode, .closed)
     }
 
+    func testCityScapeKeepsUnknownResourceLotsNeutralAcrossActivityRefresh() throws {
+        let nodes = #"{"name":"n10","state":"mixed","gpus":[{"type":"A100","total":3,"used":2},{"type":"1g.20gb","total":4,"used":null}]}"#
+        let payload = #"{"schema":"colby-gpu-status/1","nodes":[\#(nodes)],"jobs":[{"id":42,"state":"RUNNING","nodes":["n10"],"elapsed_s":10,"time_limit_s":60}]}"#
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        let scape = CityScape.build(snapshot: snapshot)
+        XCTAssertEqual(scape.plots.map(\.mode), [.lit, .lit, .vacant, .unknown, .unknown, .unknown, .unknown])
+        XCTAssertEqual(CalmCityStyle.buildingState(for: try XCTUnwrap(scape.plots.last)), .unknown)
+        XCTAssertEqual(CityRenderer.clusterVitals(scape: scape, pendingCount: 0).allocationFraction, 2.0 / 3)
+
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: true, band: .street)
+        XCTAssertEqual(director.cars.count, 2)
+        XCTAssertEqual(director.titanWakeTarget, 7.0 / 27, accuracy: 0.0001)
+
+        let complete = payload.replacingOccurrences(of: #""used":null"#, with: #""used":0"#)
+        let recovered = try StatusFeedMapper.snapshot(from: Data(complete.utf8))
+        let updated = scape.updatingActivity(from: recovered)
+        XCTAssertEqual(updated.plots.map(\.id), scape.plots.map(\.id))
+        XCTAssertEqual(updated.plots.map(\.mode), [.lit, .lit, .vacant, .vacant, .vacant, .vacant, .vacant])
+
+        let incomplete = #"{"schema":"colby-gpu-status/1","nodes":[\#(nodes)],"incomplete":["capacity.nodes"],"jobs":[]}"#
+        let unreliable = try StatusFeedMapper.snapshot(from: Data(incomplete.utf8))
+        director.reconcile(
+            scape: scape.updatingActivity(from: unreliable),
+            date: snapshot.generatedAt.addingTimeInterval(1),
+            reduceMotion: false, band: .street
+        )
+        XCTAssertTrue(director.cars.isEmpty)
+        XCTAssertTrue(director.celebrationsByPlot.isEmpty, "Unreported allocation must not masquerade as a release")
+    }
+
     func testCityScapeGeometrySignatureIgnoresActivityUsageJobsAndClosedness() throws {
         let idle = try snapshot(sinfo: """
         h200-01|idle|gpu:H200:2|gpu:H200:0(IDX:N/A)

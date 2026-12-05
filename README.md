@@ -91,6 +91,10 @@ switch to another source:
 The picker selects one source explicitly; a missing URL or file does not
 switch you to SSH. All three sources feed the same city view.
 
+In SSH mode, **Fall back to Colby’s public status page** is off by default.
+Enable it to show public GPU counts when SSH fails. The app labels this
+**Status page fallback (jobs unavailable)** and tries SSH first on the next refresh.
+
 ### Colby's public page
 
 Colby HPC publishes `gpu.html`, refreshed every minute, with one row per GPU
@@ -123,12 +127,17 @@ may not have been observed at all. Incomplete snapshots are labelled partial.
 
 ### SSH
 
-The SSH source reports these two commands on every refresh, and nothing else:
+The SSH source runs both scheduler queries in a single SSH call:
 
 ```bash
-sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:'
-squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%D|%N|%R'
+sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:'
+squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R'
 ```
+
+The node HUD shows scheduler CPU and host RAM allocation. The same SSH call
+can also read up to 256 KiB of the harness’s existing login-node GPU telemetry
+cache. It does not start collection. If you also configure a local telemetry
+file, the app shows whichever has the newer sample.
 
 By default the app reuses the shared SSH master at `~/.ssh/cm-%r@%h:%p` and
 leaves it running when you quit. Enable **Use an app-private SSH connection**
@@ -157,10 +166,10 @@ restored, and it is only shown for the source that produced it.
 - **Local snapshot mode** only reads the configured file. It does not launch
   the harness, SSH, or collection.
 - **SSH mode** uses your SSH configuration and keys as-is; the app does not
-  store credentials.
+  store credentials. If enabled, the fallback contacts Colby’s public page
+  only after an SSH refresh fails.
 - The optional **Telemetry** file for status page and SSH modes is local and
-  read-only. Leaving that path empty disables stand-alone telemetry. Local
-  snapshot mode uses only telemetry already present in the snapshot.
+  read-only. Local snapshot mode uses only telemetry already present in the snapshot.
 
 ## What you are looking at
 
@@ -168,6 +177,8 @@ The menu bar shows `free/total` GPU units, not nodes. `total` counts every
 recognized resource (including MIG slices); `free` comes from the scheduler's
 allocation counts. If a refresh fails after a successful one, the last-good data
 stays visible and is labelled **last known**.
+
+GPUs with unreported allocation counts are not counted as free.
 
 The map moves between **province**, **city**, and **street** zoom bands. Drag to
 pan; scroll, pinch, or use the bottom-left controls to zoom. At city or street

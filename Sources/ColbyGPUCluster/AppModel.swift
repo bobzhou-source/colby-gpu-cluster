@@ -12,6 +12,11 @@ final class ClusterStore {
 
     var snapshot: ClusterSnapshot = .empty
     private var schedulerSnapshot: ClusterSnapshot = .empty
+    @ObservationIgnored private var localGPUTelemetry: GPUTelemetrySnapshot = .empty
+    private(set) var isStatusPageFallback = false
+    var statusPageFallbackMessage: String? {
+        isStatusPageFallback ? "Status page fallback (jobs unavailable)" : nil
+    }
     var isRefreshing = false
     var hasLoaded = false
     var errorMessage: String?
@@ -26,6 +31,7 @@ final class ClusterStore {
     private let privateSSH: ClusterClient
     private var privateSSHHosts: Set<String> = []
     private let telemetryDefaults: UserDefaults
+    private let telemetryNow: @Sendable () -> Date
     private let readGPUTelemetry: @Sendable (String) async throws -> GPUTelemetrySnapshot
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
@@ -46,6 +52,7 @@ final class ClusterStore {
         cacheURL: URL? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         telemetryDefaults: UserDefaults = .standard,
+        telemetryNow: @escaping @Sendable () -> Date = { .now },
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
         }
@@ -66,6 +73,7 @@ final class ClusterStore {
         self.cacheURL = cacheURL
         self.sleep = sleep
         self.telemetryDefaults = telemetryDefaults
+        self.telemetryNow = telemetryNow
         self.readGPUTelemetry = readGPUTelemetry
     }
 
@@ -86,9 +94,11 @@ final class ClusterStore {
     @discardableResult
     func configureRefresh(_ next: RefreshConfiguration) -> Task<Void, Never>? {
         guard configuration != next else { return nil }
+        let fallbackChanged = next.source.usesSSH
+            && next.fallbackToStatusPage != (configuration?.fallbackToStatusPage ?? false)
         configuration = next
         defer { updateMenuBarStatus() }
-        if selectSource(next.source) { return requestRefresh() }
+        if selectSource(next.source, reset: fallbackChanged) { return requestRefresh() }
         if !next.enabled { cancelWakeRefresh() }
         scheduleNextRefresh()
         return nil
@@ -96,8 +106,8 @@ final class ClusterStore {
 
     /// Mark outgoing observations invalid immediately, even if their fetch cannot be cancelled.
     @discardableResult
-    private func selectSource(_ source: ClusterSource) -> Bool {
-        guard source != activeSource else { return false }
+    private func selectSource(_ source: ClusterSource, reset: Bool = false) -> Bool {
+        guard reset || source != activeSource else { return false }
         defer { updateMenuBarStatus() }
         cancelWakeRefresh()
         activeSource = source
@@ -107,12 +117,14 @@ final class ClusterStore {
 
         snapshot = .empty
         schedulerSnapshot = .empty
+        isStatusPageFallback = false
         lastSuccessfulAt = nil
         lastCompleteGeneration = nil
         lastErrorAt = nil
         errorMessage = nil
         gpuTelemetryGeneration &+= 1
         gpuTelemetryAttribution = nil
+        localGPUTelemetry = .empty
         gpuTelemetry = .empty
         consecutiveSnapshotFailures = 0
         isCachedSnapshot = false
@@ -173,20 +185,18 @@ final class ClusterStore {
         // network fetch fails. Local snapshots instead carry their own sample.
         async let separateTelemetry: Void = readSeparateTelemetry(for: source)
         do {
-            let next = try await fetch(source)
+            let (next, fallback) = try await fetchObservation(source, fetch: fetch, generation: generation)
             guard generation == refreshGeneration, !Task.isCancelled else { return }
             // Do not let an out-of-order file or page replace the last complete observation.
-            if let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration {
-                return
-            }
-            let needsCacheWrite = next.incomplete.isEmpty
-                && (next.generatedAt != lastCompleteGeneration || next != snapshot)
-            accept(next, for: source)
+            if !fallback, let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration { return }
+            let needsCacheWrite = !fallback && next.incomplete.isEmpty
+                && (next.generatedAt != lastCompleteGeneration || next != schedulerSnapshot)
+            accept(next, for: source, fallback: fallback)
             isCachedSnapshot = false
             errorMessage = nil
             lastErrorAt = nil
             consecutiveSnapshotFailures = 0
-            if next.incomplete.isEmpty {
+            if !fallback, next.incomplete.isEmpty {
                 lastCompleteGeneration = next.generatedAt
                 if let cacheURL, needsCacheWrite { ClusterSnapshotCache.save(next, to: cacheURL, source: source) }
             }
@@ -201,13 +211,67 @@ final class ClusterStore {
         await separateTelemetry
     }
 
-    private func accept(_ next: ClusterSnapshot, for source: ClusterSource) {
+    private func fetchObservation(
+        _ source: ClusterSource,
+        fetch: @Sendable (ClusterSource) async throws -> ClusterSnapshot,
+        generation: Int
+    ) async throws -> (ClusterSnapshot, fallback: Bool) {
+        do {
+            return (try await fetch(source), false)
+        } catch {
+            let sshError = error
+            guard source.usesSSH, configuration?.source == source,
+                  configuration?.fallbackToStatusPage == true, generation == refreshGeneration,
+                  !Task.isCancelled, !(sshError is CancellationError) else { throw sshError }
+            do {
+                var page = try await fetch(.statusPage(url: ClusterSourceDefaults.statusPageURL))
+                guard !page.nodes.isEmpty else { throw sshError }
+                // This is a counts-only view, distinct from SSH and its cache.
+                for index in page.nodes.indices { page.nodes[index].jobs = [] }
+                page.pending = []
+                page.queuePublished = false
+                page.jobsScope = nil
+                page.leases = nil
+                page.telemetry = nil
+                return (page, true)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw sshError
+            }
+        }
+    }
+
+    private func accept(_ next: ClusterSnapshot, for source: ClusterSource, fallback: Bool = false) {
         schedulerSnapshot = next
-        snapshot = source.localSnapshotPath == nil
-            ? StatusFeedMapper.enrichingVRAM(next, with: gpuTelemetry) : next
+        isStatusPageFallback = fallback
+        if source.localSnapshotPath != nil {
+            gpuTelemetry = next.telemetry ?? .empty
+            snapshot = next
+        } else {
+            updateDisplayedTelemetry()
+        }
         hasLoaded = true
         lastSuccessfulAt = next.generatedAt
-        if source.localSnapshotPath != nil { gpuTelemetry = next.telemetry ?? .empty }
+    }
+
+    private func updateDisplayedTelemetry() {
+        let selected: GPUTelemetrySnapshot
+        if isStatusPageFallback {
+            selected = .empty
+        } else if activeSource?.usesSSH == true, let remote = schedulerSnapshot.telemetry,
+                  let sampledAt = remote.sampledAt, !remote.nodes.isEmpty, remote.readError == nil {
+            let now = telemetryNow()
+            let local = localGPUTelemetry
+            let localAt = local.nodes.isEmpty || local.freshness(at: now) == .unavailable ? nil : local.sampledAt
+            selected = remote.freshness(at: now) != .unavailable && (localAt.map { sampledAt > $0 } ?? true)
+                ? remote : local
+        } else {
+            selected = localGPUTelemetry
+        }
+        gpuTelemetry = selected
+        snapshot = selected.nodes.isEmpty
+            ? schedulerSnapshot : StatusFeedMapper.enrichingVRAM(schedulerSnapshot, with: selected)
     }
 
     private func scheduleNextRefresh() {
@@ -235,10 +299,9 @@ final class ClusterStore {
         await refreshGPUTelemetry(host: host)
     }
 
-    /// Loads the optional local telemetry feed. Reading happens off the main thread inside
-    /// `GPUTelemetryReader`; nothing here starts collection or contacts the cluster.
+    /// Reloads the optional local file without contacting the cluster.
     func refreshGPUTelemetry(host: String) async {
-        guard activeSource?.localSnapshotPath == nil else { return }
+        guard activeSource?.localSnapshotPath == nil, !Task.isCancelled else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = GPUTelemetryReader.resolvedPath(
             telemetryDefaults.string(forKey: GPUTelemetrySettings.pathKey) ?? ""
@@ -256,8 +319,8 @@ final class ClusterStore {
             // Source, active host, or binding changed: the previous reading describes a different
             // feed, so drop it instead of relabelling it.
             gpuTelemetryAttribution = attribution
-            gpuTelemetry = .empty
-            snapshot = schedulerSnapshot
+            localGPUTelemetry = .empty
+            updateDisplayedTelemetry()
         }
 
         // Every invocation supersedes the one before it, so a slow read — from an old source, an
@@ -269,24 +332,22 @@ final class ClusterStore {
               !boundHost.isEmpty,
               boundHost.caseInsensitiveCompare(host) == .orderedSame
         else {
-            // Unconfigured or bound to another cluster: showing the feed here would be a lie.
-            gpuTelemetry = .empty
-            snapshot = schedulerSnapshot
             return
         }
 
         do {
             let next = try await readGPUTelemetry(source)
             guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
-            gpuTelemetry = next
-            snapshot = StatusFeedMapper.enrichingVRAM(schedulerSnapshot, with: next)
+            localGPUTelemetry = next
+            updateDisplayedTelemetry()
         } catch is CancellationError {
         } catch {
             guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
             // Keep the last good reading visible, flagged as no longer updating.
-            var failed = gpuTelemetry.markingReadError(error.localizedDescription)
+            var failed = localGPUTelemetry.markingReadError(error.localizedDescription)
             failed.sourcePath = source
-            gpuTelemetry = failed
+            localGPUTelemetry = failed
+            updateDisplayedTelemetry()
         }
     }
 
@@ -447,11 +508,13 @@ struct RefreshConfiguration: Hashable {
     let source: ClusterSource
     let enabled: Bool
     let interval: Int
+    let fallbackToStatusPage: Bool
 
-    init(source: ClusterSource, enabled: Bool, interval: Int) {
+    init(source: ClusterSource, enabled: Bool, interval: Int, fallbackToStatusPage: Bool = false) {
         self.source = source
         self.enabled = enabled
         self.interval = interval
+        self.fallbackToStatusPage = fallbackToStatusPage
     }
 
     /// Convenience for the SSH source, which callers identify by host.

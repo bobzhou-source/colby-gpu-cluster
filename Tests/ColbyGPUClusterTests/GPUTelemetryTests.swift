@@ -367,6 +367,101 @@ final class GPUTelemetryStoreTests: XCTestCase {
         XCTAssertEqual(store.snapshot.nodes.first?.gres.first?.vramGB, 0)
     }
 
+    func testSSHReadsRemoteTelemetryWithoutALocalFileAndEnrichesVRAM() async throws {
+        let defaults = try isolatedDefaults()
+        let now = Date(timeIntervalSince1970: 1_787_701_369)
+        let remote = measuredReading(at: now.addingTimeInterval(-10), memoryMiB: 184_320)
+        let scheduler = try sshSnapshot(at: now, remote: remote)
+        let store = ClusterStore(
+            fetchSnapshot: { _ in scheduler }, telemetryDefaults: defaults,
+            telemetryNow: { now },
+            readGPUTelemetry: { _ in
+                XCTFail("An unconfigured local file must not be read")
+                return .empty
+            }
+        )
+        await store.refresh(host: "colby")
+
+        XCTAssertEqual(store.snapshot.telemetry, remote)
+        XCTAssertEqual(store.gpuTelemetry, remote)
+        XCTAssertEqual(store.gpuTelemetry.freshness(at: now), .fresh)
+        XCTAssertEqual(
+            GPUTelemetrySummaryView.compactSampleText(
+                freshness: store.gpuTelemetry.freshness(at: now), sampledAt: store.gpuTelemetry.sampledAt, now: now
+            ),
+            "Live · 10s ago"
+        )
+        XCTAssertEqual(store.snapshot.nodes.first?.vramGB, 180)
+    }
+
+    func testSSHChoosesNewerValidSampleAndUsesTheSameReadingForVRAM() async throws {
+        let now = Date(timeIntervalSince1970: 1_787_701_369)
+        let local = measuredReading(at: now.addingTimeInterval(-20), memoryMiB: 163_840)
+        let cases: [(String, Date, Double)] = [
+            ("remote newer", now.addingTimeInterval(-10), 180),
+            ("local newer", now.addingTimeInterval(-30), 160),
+            ("equal timestamps", now.addingTimeInterval(-20), 160),
+            ("invalid future timestamp", .distantFuture, 160),
+        ]
+        for (label, timestamp, expectedVRAM) in cases {
+            let defaults = try isolatedDefaults()
+            defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
+            defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+            let remote = measuredReading(at: timestamp, memoryMiB: 184_320)
+            let scheduler = try sshSnapshot(at: now, remote: remote)
+            let store = ClusterStore(
+                fetchSnapshot: { _ in scheduler }, telemetryDefaults: defaults,
+                telemetryNow: { now },
+                readGPUTelemetry: { _ in local }
+            )
+            await store.refresh(host: "colby")
+            XCTAssertEqual(store.gpuTelemetry, expectedVRAM == 180 ? remote : local, label)
+            XCTAssertEqual(store.snapshot.nodes.first?.vramGB, expectedVRAM, label)
+        }
+    }
+
+    func testMissingLocalFileDoesNotMarkRemoteReadStaleAndSourceChangeDropsIt() async throws {
+        let defaults = try isolatedDefaults()
+        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
+        defaults.set("/tmp/missing.json", forKey: GPUTelemetrySettings.pathKey)
+        let now = Date(timeIntervalSince1970: 1_787_701_369)
+        let remote = measuredReading(at: now, memoryMiB: 184_320)
+        let scheduler = try sshSnapshot(at: now, remote: remote)
+        let store = ClusterStore(
+            fetchSnapshot: { $0.sshHost == "colby" ? scheduler : .empty },
+            telemetryDefaults: defaults,
+            telemetryNow: { now },
+            readGPUTelemetry: { throw GPUTelemetryError.missingFile(path: $0) }
+        )
+        await store.refresh(host: "colby")
+        XCTAssertEqual(store.gpuTelemetry, remote)
+        XCTAssertEqual(store.gpuTelemetry.freshness(at: now), .fresh)
+
+        await store.refresh(host: "other-cluster")
+        XCTAssertEqual(store.gpuTelemetry, .empty)
+        XCTAssertNil(store.snapshot.telemetry)
+    }
+
+    private func measuredReading(at date: Date, memoryMiB: Double) -> GPUTelemetrySnapshot {
+        GPUTelemetrySnapshot(
+            sampledAt: date,
+            nodes: ["n1": GPUNodeTelemetry(
+                name: "n1", devices: [GPUDeviceTelemetry(index: 0, name: "NVIDIA B200", memoryTotalMiB: memoryMiB)]
+            )]
+        )
+    }
+
+    private func sshSnapshot(at date: Date, remote: GPUTelemetrySnapshot) throws -> ClusterSnapshot {
+        var snapshot = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n1|idle|gpu:B200:1|gpu:B200:0
+        ===SQUEUE===
+        ===RC=== 0 0
+        """, now: date)
+        snapshot.telemetry = remote
+        return snapshot
+    }
+
     func testReadFailureKeepsTheLastGoodReadingVisiblyStale() async throws {
         let defaults = try isolatedDefaults()
         defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)

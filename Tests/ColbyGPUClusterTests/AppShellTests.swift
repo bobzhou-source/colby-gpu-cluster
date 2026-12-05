@@ -65,6 +65,131 @@ final class AppShellTests: XCTestCase {
         store.updateMenuBarStatus(at: observed.addingTimeInterval(136))
     }
 
+    func testFailedSSHDoesNotFetchPublicPageByDefault() async {
+        let recorder = FetchHostRecorder()
+        let store = ClusterStore(fetchSnapshot: { source in
+            await recorder.record(source.identity)
+            throw ClusterClientError.sshFailed(code: 255, message: "unreachable")
+        })
+        await store.configureRefresh(.init(host: "colby", enabled: false, interval: 60))?.value
+
+        let hosts = await recorder.hosts
+        XCTAssertEqual(hosts, ["ssh:colby"])
+        XCTAssertNil(store.statusPageFallbackMessage)
+        XCTAssertNotNil(store.errorMessage)
+    }
+
+    func testStartupFallbackShowsPublicCountsWithoutReplacingSSHCacheOrBlockingRecovery() async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let cache = temp.appendingPathComponent("last-snapshot.json")
+        let ssh: ClusterSource = .ssh(host: "colby")
+        let page: ClusterSource = .statusPage(url: ClusterSourceDefaults.statusPageURL)
+        let time = Date(timeIntervalSince1970: 10_000)
+        let cached = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n7|idle|gpu:L4:1|gpu:L4:0
+        ===SQUEUE===
+        ===RC=== 0 0
+        """, now: time)
+        ClusterSnapshotCache.save(cached, to: cache, source: ssh)
+        let recovered = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n7|mix|gpu:L4:2|gpu:L4:1
+        ===SQUEUE===
+        71|owner|active|RUNNING|0:10|1:00:00|gres/gpu:L4:1|n7|None
+        72|owner|queued|PENDING|0:00|1:00:00|gres/gpu:L4:1||Priority
+        ===RC=== 0 0
+        """, now: time.addingTimeInterval(1))
+        // Simulate a later page observation with a different inventory. A page timestamp
+        // must not set the ordering floor for subsequent SSH observations.
+        var publicSnapshot = recovered
+        publicSnapshot.generatedAt = time.addingTimeInterval(2)
+        let fallbackSnapshot = publicSnapshot
+        let recorder = FetchHostRecorder()
+        let sshOffline = FetchFailureSwitch()
+        await sshOffline.set(true)
+        let store = ClusterStore(fetchSnapshot: { source in
+            await recorder.record(source.identity)
+            if source == page { return fallbackSnapshot }
+            if await sshOffline.value { throw ClusterClientError.sshFailed(code: 255, message: "unreachable") }
+            return recovered
+        }, cacheURL: cache)
+        let configuration = RefreshConfiguration(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true)
+        await store.configureRefresh(configuration)?.value
+
+        XCTAssertEqual(store.activeSource, ssh)
+        XCTAssertEqual(store.snapshot.totalGPUs, 2)
+        XCTAssertEqual(store.statusPageFallbackMessage, "Status page fallback (jobs unavailable)")
+        XCTAssertFalse(store.snapshot.queuePublished)
+        XCTAssertTrue(store.snapshot.pending.isEmpty)
+        XCTAssertTrue(store.snapshot.nodes.allSatisfy { $0.jobs.isEmpty })
+        XCTAssertEqual(store.refreshState(at: fallbackSnapshot.generatedAt, staleAfter: 120), .fresh)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: ssh), cached)
+
+        await sshOffline.set(false)
+        await store.refresh(source: ssh)
+
+        let hosts = await recorder.hosts
+        XCTAssertEqual(hosts, [ssh.identity, page.identity, ssh.identity])
+        XCTAssertNil(store.statusPageFallbackMessage)
+        XCTAssertEqual(store.snapshot.nodes.first?.jobs.map(\.id), ["71"])
+        XCTAssertEqual(store.snapshot.pending.map(\.id), ["72"])
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: ssh), recovered)
+    }
+
+    func testDisablingFallbackDiscardsAnInFlightPageAndRetriesSSH() async {
+        let recorder = FetchHostRecorder()
+        let releasePage = FetchReleaseGate()
+        let ssh: ClusterSource = .ssh(host: "colby")
+        let store = ClusterStore(fetchSnapshot: { source in
+            await recorder.record(source.identity)
+            if source == ssh { throw ClusterClientError.sshFailed(code: 255, message: "unreachable") }
+            await releasePage.wait()
+            return try SlurmParser.parseSnapshot("""
+            ===SINFO===
+            n7|idle|gpu:L4:1|gpu:L4:0
+            ===SQUEUE===
+            ===RC=== 0 0
+            """, now: Date(timeIntervalSince1970: 10_000))
+        })
+        let initial = store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true))
+        await recorder.waitForCount(2)
+        let updated = store.configureRefresh(.init(source: ssh, enabled: false, interval: 60))
+        await releasePage.release()
+        await initial?.value
+        await updated?.value
+
+        let hosts = await recorder.hosts
+        XCTAssertEqual(hosts, [ssh.identity, "http:\(ClusterSourceDefaults.statusPageURL)", ssh.identity])
+        XCTAssertNil(store.statusPageFallbackMessage)
+        XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 10_000), staleAfter: 120), .unavailable)
+        XCTAssertNotNil(store.errorMessage)
+    }
+
+    func testUnavailableFallbackKeepsLastKnownSSHCounts() async throws {
+        let time = Date(timeIntervalSince1970: 10_000)
+        let previous = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n7|idle|gpu:L4:1|gpu:L4:0
+        ===SQUEUE===
+        ===RC=== 0 0
+        """, now: time)
+        let ssh: ClusterSource = .ssh(host: "colby")
+        let store = ClusterStore(fetchSnapshot: { _ in previous })
+        await store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true))?.value
+        store.fetchSnapshot = { source in
+            if source == ssh { throw ClusterClientError.sshFailed(code: 255, message: "unreachable") }
+            throw StatusFeedError.badStatus(503)
+        }
+        await store.refresh(source: ssh)
+
+        XCTAssertEqual(store.snapshot, previous)
+        XCTAssertNil(store.statusPageFallbackMessage)
+        XCTAssertEqual(store.refreshState(at: time, staleAfter: 120), .stale)
+        XCTAssertNotNil(store.errorMessage)
+    }
+
     func testRefreshQueuesLatestHostWhileCurrentFetchIsInFlight() async {
         let recorder = FetchHostRecorder()
         let releaseGate = FetchReleaseGate()

@@ -46,6 +46,8 @@ enum CalmCityStyle {
             spruce
         case .closed:
             lavender
+        case .unknown:
+            RGB(r: 135, g: 141, b: 148)
         }
     }
 
@@ -66,10 +68,13 @@ enum CalmCityStyle {
 
     /// Scheduler uncertainty and maintenance override inferred per-plot use.
     static func buildingState(for plot: CityPlot) -> BuildingState {
-        switch plot.node.status {
-        case .drain: .drained
-        case .unknown: .unknown
-        case .busy, .partial, .idle: plot.mode == .vacant ? .free : .allocated
+        if plot.node.status == .drain { return .drained }
+        if plot.node.status == .unknown { return .unknown }
+        switch plot.mode {
+        case .closed: return .drained
+        case .unknown: return .unknown
+        case .vacant: return .free
+        case .lit, .half: return .allocated
         }
     }
 

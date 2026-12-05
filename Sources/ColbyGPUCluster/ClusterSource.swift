@@ -292,7 +292,9 @@ enum StatusFeedMapper {
         } else {
             telemetry = nil
         }
-        var nodes = (nodeEntries ?? []).compactMap { node(from: $0, telemetry: telemetry) }
+        let incomplete = (document["incomplete"] as? [Any] ?? []).compactMap(string)
+        let usageReported = !incomplete.contains("capacity.nodes")
+        var nodes = (nodeEntries ?? []).compactMap { node(from: $0, telemetry: telemetry, usageReported: usageReported) }
         let jobs = (jobEntries ?? []).compactMap(job(from:))
         if localPath != nil, nodes.count != nodeEntries?.count {
             throw StatusFeedError.invalidSnapshot
@@ -327,7 +329,6 @@ enum StatusFeedMapper {
         }
 
         let jobsScope = string(document["jobs_scope"])
-        let incomplete = (document["incomplete"] as? [Any] ?? []).compactMap(string)
         let queuePublished = jobEntries != nil && jobsScope != "owned_running_gpu" && !incomplete.contains("snapshot.jobs")
         var snapshot = ClusterSnapshot(
             generatedAt: timestamp ?? now, nodes: nodes, pending: pending, queuePublished: queuePublished,
@@ -338,7 +339,7 @@ enum StatusFeedMapper {
         return snapshot
     }
 
-    private static func node(from raw: Any, telemetry: GPUTelemetrySnapshot?) -> ClusterNode? {
+    private static func node(from raw: Any, telemetry: GPUTelemetrySnapshot?, usageReported: Bool) -> ClusterNode? {
         guard let entry = raw as? [String: Any],
               let name = string(entry["name"]),
               !name.isEmpty
@@ -346,24 +347,24 @@ enum StatusFeedMapper {
 
         let legacyType = string(entry["gpu_type"]) ?? "Unknown"
         let legacyTotal = max(0, integer(entry["gpus_total"]) ?? 0)
-        let legacyUsed = min(legacyTotal, max(0, integer(entry["gpus_used"]) ?? 0))
-        let resources: [(String, Int, Int)]
+        let resources: [(String, Int, Int?)]
         if let entries = entry["gpus"] as? [Any], !entries.isEmpty {
-            resources = entries.compactMap { raw -> (String, Int, Int)? in
+            resources = entries.compactMap { raw -> (String, Int, Int?)? in
                 guard let gres = raw as? [String: Any],
                       let total = integer(gres["total"]), total >= 0
                 else { return nil }
-                let used = min(total, max(0, integer(gres["used"]) ?? 0))
+                let used = usageReported ? gpuUsage(gres["used"], total: total) : nil
                 return (string(gres["type"]) ?? "GPU", total, used)
             }
         } else {
-            resources = [(legacyType, legacyTotal, legacyUsed)]
+            let used = usageReported ? gpuUsage(entry["gpus_used"], total: legacyTotal) : nil
+            resources = [(legacyType, legacyTotal, used)]
         }
         guard !resources.isEmpty else { return nil }
         let readings = telemetry?.nodes[name]?.devices ?? []
         let gres = resources.map { type, total, used in
             let hardware = GPUHardwareProfile.lookup(type)
-            let measured = measuredVRAM(for: type, resources: resources, devices: readings)
+            let measured = measuredVRAM(for: type, resourceCount: resources.count, devices: readings)
             return GPUResource(
                 gpuType: type, profile: hardware.profile, vramGB: measured ?? hardware.vramGB,
                 count: total, used: used
@@ -381,14 +382,18 @@ enum StatusFeedMapper {
         )
     }
 
+    private static func gpuUsage(_ raw: Any?, total: Int) -> Int? {
+        integer(raw).map { min(total, max(0, $0)) }
+    }
+
     /// Only use device readings attributable to this GRES type. A single untyped
     /// resource can use homogeneous node readings; mixed nodes must match names.
     private static func measuredVRAM(
-        for type: String, resources: [(String, Int, Int)], devices: [GPUDeviceTelemetry]
+        for type: String, resourceCount: Int, devices: [GPUDeviceTelemetry]
     ) -> Double? {
         let key = type.lowercased().filter { $0.isLetter || $0.isNumber }
         let matched: [GPUDeviceTelemetry]
-        if key == "gpu" && resources.count == 1 {
+        if key == "gpu" && resourceCount == 1 {
             matched = devices
         } else {
             matched = devices.filter { device in
@@ -412,10 +417,9 @@ enum StatusFeedMapper {
         var enriched = snapshot
         enriched.nodes = snapshot.nodes.map { node in
             let readings = telemetry.nodes[node.name]?.devices ?? []
-            let resources = node.gres.map { ($0.gpuType, $0.count, $0.used) }
             let gres = node.gres.map { resource in
                 guard let measured = measuredVRAM(
-                    for: resource.gpuType, resources: resources, devices: readings
+                    for: resource.gpuType, resourceCount: node.gres.count, devices: readings
                 ) else { return resource }
                 return GPUResource(
                     gpuType: resource.gpuType, profile: resource.profile, vramGB: measured,

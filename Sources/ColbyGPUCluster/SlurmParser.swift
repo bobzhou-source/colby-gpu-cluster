@@ -4,6 +4,9 @@ enum SlurmParser {
     static let sinfoMarker = "===SINFO==="
     static let squeueMarker = "===SQUEUE==="
     static let rcMarker = "===RC==="
+    static let telemetryMarker = "===TELEMETRY==="
+    static let telemetryEndMarker = "===END_TELEMETRY==="
+    static let maximumTelemetryBytes = 256 * 1_024
 
     static func parseDuration(_ text: String) -> Int? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,42 +36,40 @@ enum SlurmParser {
         }
     }
 
-    static func splitSections(_ raw: String) -> (sinfo: String, squeue: String) {
-        var section: String?
-        var sinfo: [String] = []
-        var squeue: [String] = []
-        for line in raw.components(separatedBy: .newlines) {
-            switch line.trimmingCharacters(in: .whitespaces) {
-            case sinfoMarker: section = "sinfo"
-            case squeueMarker: section = "squeue"
-            case let marker where marker.hasPrefix(rcMarker): section = nil
-            default:
-                if section == "sinfo" { sinfo.append(line) }
-                if section == "squeue" { squeue.append(line) }
-            }
-        }
-        return (sinfo.joined(separator: "\n"), squeue.joined(separator: "\n"))
-    }
-
-    static func parseSnapshot(_ raw: String, now: Date = .now) throws -> ClusterSnapshot {
-        guard raw.contains(sinfoMarker), raw.contains(squeueMarker) else {
+    private static func splitSections(_ raw: String) throws -> (
+        sinfo: String, squeue: String, sinfoRC: Int32, squeueRC: Int32, trailer: ArraySlice<Substring>
+    ) {
+        let lines = raw.split(whereSeparator: \.isNewline)
+        guard let sinfoIndex = lines.firstIndex(where: {
+            $0.trimmingCharacters(in: .whitespaces) == sinfoMarker
+        }), let squeueIndex = lines.suffix(from: sinfoIndex + 1).firstIndex(where: {
+            $0.trimmingCharacters(in: .whitespaces) == squeueMarker
+        }) else {
             throw ClusterClientError.invalidResponse("The cluster returned no SLURM data.")
         }
-        guard let rcLine = raw.components(separatedBy: .newlines).first(where: {
+        guard let rcIndex = lines.suffix(from: squeueIndex + 1).firstIndex(where: {
             $0.trimmingCharacters(in: .whitespaces).hasPrefix(rcMarker)
         }) else {
             throw ClusterClientError.invalidResponse("Truncated cluster response.")
         }
-        let rcFields = rcLine
-            .trimmingCharacters(in: .whitespaces)
-            .split(separator: " ", omittingEmptySubsequences: true)
-        guard rcFields.count == 3, rcFields[0] == Substring(rcMarker),
+        let rcFields = lines[rcIndex].split(whereSeparator: \.isWhitespace)
+        guard rcFields.count == 3, rcFields[0] == rcMarker,
               let sinfoRC = Int32(rcFields[1]), let squeueRC = Int32(rcFields[2])
         else {
             throw ClusterClientError.invalidResponse("Truncated cluster response.")
         }
+        return (
+            lines[(sinfoIndex + 1)..<squeueIndex].joined(separator: "\n"),
+            lines[(squeueIndex + 1)..<rcIndex].joined(separator: "\n"),
+            sinfoRC, squeueRC, lines.suffix(from: rcIndex + 1)
+        )
+    }
 
-        let sections = splitSections(raw)
+    static func parseSnapshot(
+        _ raw: String, now: Date = .now, readTelemetry: Bool = true
+    ) throws -> ClusterSnapshot {
+        let sections = try splitSections(raw)
+        let (sinfoRC, squeueRC) = (sections.sinfoRC, sections.squeueRC)
         if sinfoRC != 0 {
             throw ClusterClientError.invalidResponse(
                 "sinfo failed (exit \(sinfoRC)): \(String(sections.sinfo.prefix(200)))"
@@ -113,12 +114,38 @@ enum SlurmParser {
             if $0.isIdle != $1.isIdle { return $0.isIdle }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
-        return ClusterSnapshot(generatedAt: now, nodes: nodes, pending: pending)
+        let telemetry = readTelemetry ? decodeTelemetry(sections.trailer, nodes: nodes) : nil
+        return ClusterSnapshot(generatedAt: now, nodes: nodes, pending: pending, telemetry: telemetry)
+    }
+
+    private static func decodeTelemetry(
+        _ trailer: ArraySlice<Substring>, nodes: [ClusterNode]
+    ) -> GPUTelemetrySnapshot? {
+        // Base64 separates file bytes from scheduler control lines. The closing marker
+        // is written only after the complete payload, even if a prefix is valid JSON.
+        let start = trailer.startIndex
+        guard trailer.count == 3, trailer[start] == telemetryMarker, trailer[start + 2] == telemetryEndMarker
+        else { return nil }
+        let encoded = trailer[start + 1]
+        guard encoded.utf8.count <= ((maximumTelemetryBytes + 2) / 3) * 4,
+              let payload = Data(base64Encoded: String(encoded)), payload.count <= maximumTelemetryBytes,
+              let telemetry = try? GPUTelemetryReader.snapshot(
+                from: payload, sourcePath: "SSH · /tmp/mleh-cache-<uid>/telemetry-latest.json"
+              ), telemetry.sampledAt != nil,
+              nodes.contains(where: { node in
+                telemetry.nodes[node.name]?.devices.contains { device in
+                    device.utilizationPercent != nil || device.memoryUsedMiB != nil ||
+                        device.memoryTotalMiB != nil || device.powerDrawWatts != nil ||
+                        device.temperatureCelsius != nil
+                } == true
+              })
+        else { return nil }
+        return telemetry
     }
 
     static func parseNodes(_ text: String) -> [ClusterNode] {
         text.components(separatedBy: .newlines).compactMap { line in
-            let fields = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let fields = line.split(separator: "|", omittingEmptySubsequences: false)
             guard fields.count >= 3 else { return nil }
             let nodeName = fields[0].trimmingCharacters(in: .whitespaces)
             let rawState = fields[1].trimmingCharacters(in: .whitespaces)
@@ -128,8 +155,8 @@ enum SlurmParser {
             // `^` reboot issued, `-` planned, `$` maintenance reservation,
             // `+` reservation). Availability comes from the base state.
             let state = rawState.trimmingCharacters(in: Self.stateFlagCharacters).lowercased()
-            let totals = parseGRES(fields[2])
-            let usedByType = fields.count >= 4 ? parseGRES(fields[3]) : nil
+            let totals = parseGRES(String(fields[2]))
+            let usedByType = fields.count >= 4 ? parseGRES(String(fields[3])) : nil
             let gres = totals.map { type, resource in
                 let gpuType = resource.type ?? "GPU"
                 let hardware = GPUHardwareProfile.lookup(gpuType)
@@ -164,15 +191,42 @@ enum SlurmParser {
             case "drain", "drng", "drned", "resv", "down", "maint", "boot": (.drain, state.capitalized)
             default: (.unknown, state.isEmpty ? "Unknown" : state.capitalized)
             }
+            let cpu = fields.count >= 5 ? cpuAllocation(fields[4]) : nil
+            let memory = fields.count >= 6
+                ? allocation(total: fields[5], allocated: fields.count >= 7 ? fields[6] : "")
+                : nil
             return ClusterNode(
                 name: nodeName,
                 gres: gres,
                 state: state,
                 status: statusAndLabel.0,
                 stateLabel: statusAndLabel.1,
-                jobs: []
+                jobs: [],
+                cpu: cpu,
+                memoryMB: memory
             )
         }
+    }
+
+    private static func cpuAllocation(_ text: Substring) -> SchedulerAllocation? {
+        // CPUsState is allocated/idle/other/total. Other cores are not free.
+        let fields = text.split(separator: "/", omittingEmptySubsequences: false)
+        guard fields.count == 4 else { return nil }
+        return allocation(total: fields[3], allocated: fields[0], idle: fields[1])
+    }
+
+    private static func allocation(total: Substring, allocated: Substring, idle: Substring = "") -> SchedulerAllocation? {
+        func nonNegative(_ text: Substring) -> Int? {
+            guard let value = Int(text.trimmingCharacters(in: .whitespaces)), value >= 0 else {
+                return nil
+            }
+            return value
+        }
+        let total = nonNegative(total)
+        let allocated = nonNegative(allocated)
+        let idle = nonNegative(idle)
+        guard total != nil || allocated != nil || idle != nil else { return nil }
+        return SchedulerAllocation(total: total, allocated: allocated, idle: idle)
     }
 
     static let stateFlagCharacters = CharacterSet(charactersIn: "*~#%!@^-$+")

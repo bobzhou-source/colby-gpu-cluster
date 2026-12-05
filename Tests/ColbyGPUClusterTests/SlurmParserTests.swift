@@ -57,6 +57,32 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertEqual(drained.status, .drain)
     }
 
+    func testSinfoParsesExplicitCPUAndMemoryAllocationWithoutGuessing() throws {
+        let snapshot = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        legacy|idle|gpu:H200:1|gpu:H200:0
+        partial|mix|gpu:H200:1|gpu:H200:1| -1/48/16/64 | 515000 | N/A
+        known|mix|gpu:H200:1|gpu:H200:1| 16/40/8/64 | 515000 | 128000
+        zero|idle|gpu:H200:1|gpu:H200:0| 0/64/0/64 | N/A | 0
+        unknown|down|gpu:H200:1|gpu:H200:0| N/A | -1 | N/A
+        ===SQUEUE===
+        ===RC=== 0 0
+        """)
+        let nodes = Dictionary(uniqueKeysWithValues: snapshot.nodes.map { ($0.name, $0) })
+        XCTAssertEqual(nodes["known"]?.cpu, SchedulerAllocation(total: 64, allocated: 16, idle: 40))
+        XCTAssertEqual(nodes["known"]?.cpu?.free, 40, "Slurm's eight other cores are not idle")
+        XCTAssertEqual(nodes["known"]?.memoryMB, SchedulerAllocation(total: 515_000, allocated: 128_000))
+        XCTAssertEqual(nodes["partial"]?.cpu, SchedulerAllocation(total: 64, allocated: nil, idle: 48))
+        XCTAssertEqual(nodes["partial"]?.memoryMB, SchedulerAllocation(total: 515_000, allocated: nil))
+        XCTAssertEqual(nodes["zero"]?.cpu, SchedulerAllocation(total: 64, allocated: 0, idle: 64))
+        XCTAssertEqual(nodes["zero"]?.memoryMB, SchedulerAllocation(total: nil, allocated: 0))
+        for name in ["legacy", "unknown"] {
+            let node = try XCTUnwrap(nodes[name])
+            XCTAssertNil(node.cpu)
+            XCTAssertNil(node.memoryMB)
+        }
+    }
+
     func testParsesLiveSinfoResourceCountsAndAvailability() throws {
         let snapshot = try SlurmParser.parseSnapshot(liveResponse)
         let n10 = try XCTUnwrap(snapshot.nodes.first { $0.name == "n10" })
@@ -169,6 +195,53 @@ final class SlurmParserTests: XCTestCase {
         )
     }
 
+    func testTelemetryTrailerDecodesSampleWithoutChangingSchedulerData() throws {
+        let baseline = try SlurmParser.parseSnapshot(liveResponse)
+        XCTAssertNil(baseline.telemetry)
+        let snapshot = try SlurmParser.parseSnapshot(liveResponse + "\n" + telemetryFrame(Data(telemetryJSON.utf8)))
+        let telemetry = try XCTUnwrap(snapshot.telemetry)
+
+        XCTAssertEqual(snapshot.nodes, baseline.nodes)
+        XCTAssertEqual(snapshot.pending, baseline.pending)
+        XCTAssertEqual(telemetry.sampledAt, Date(timeIntervalSince1970: 1_767_225_600))
+        XCTAssertEqual(telemetry.nodes["n2"]?.utilizationPercent, 0)
+        XCTAssertEqual(telemetry.nodes["n2"]?.devices.first?.index, 0)
+    }
+
+    func testIncompleteOrMisplacedTelemetryFrameDoesNotChangeSchedulerSuccess() throws {
+        let payload = Data(telemetryJSON.utf8)
+        let frame = telemetryFrame(payload)
+        let afterRC = liveResponse + "\n"
+        let beforeRC = liveResponse.replacingOccurrences(of: "===RC=== 0 0", with: frame + "\n===RC=== 0 0")
+        let truncated = "\(SlurmParser.telemetryMarker)\n\(payload.base64EncodedString())"
+        for raw in [beforeRC, afterRC + truncated, afterRC + frame + "\nunframed output"] {
+            let snapshot = try SlurmParser.parseSnapshot(raw)
+            XCTAssertEqual(snapshot.nodes.count, 7)
+            XCTAssertNil(snapshot.telemetry)
+        }
+        assertParseError(
+            liveResponse.replacingOccurrences(of: "===RC=== 0 0", with: "===RC=== 0 1") + "\n" + frame,
+            contains: "squeue failed"
+        )
+    }
+
+    func testMalformedUnusableOrOversizedTelemetryDoesNotChangeSchedulerSuccess() throws {
+        var oversized = Data(telemetryJSON.utf8)
+        oversized.append(Data(repeating: 0x20, count: SlurmParser.maximumTelemetryBytes + 1 - oversized.count))
+        let samples = [
+            "{",
+            #"{"samples":[]}"#,
+            telemetryJSON.replacingOccurrences(of: "2026-01-01T00:00:00Z", with: "not a timestamp"),
+            telemetryJSON.replacingOccurrences(of: #""node":"n2""#, with: #""node":"other""#),
+            telemetryJSON.replacingOccurrences(of: #""utilization_percent":0"#, with: #""utilization_percent":101"#),
+        ]
+        for payload in samples.map({ Data($0.utf8) }) + [oversized] {
+            let snapshot = try SlurmParser.parseSnapshot(liveResponse + "\n" + telemetryFrame(payload))
+            XCTAssertEqual(snapshot.nodes.count, 7)
+            XCTAssertNil(snapshot.telemetry)
+        }
+    }
+
     func testExpandsSlurmHostlists() {
         XCTAssertEqual(SlurmParser.expandNodeList("n[2,7-8,10]"), Set(["n2", "n7", "n8", "n10"]))
         XCTAssertEqual(SlurmParser.expandNodeList("n[01-03]"), Set(["n01", "n02", "n03"]))
@@ -222,6 +295,16 @@ final class SlurmParserTests: XCTestCase {
 
         XCTAssertEqual(nodes.map(\.status), [.partial, .idle, .busy, .idle, .drain])
         XCTAssertEqual(nodes.map(\.state), ["mix", "idle", "alloc", "idle", "drain"])
+    }
+
+    private let telemetryJSON = """
+    {"samples":[{"timestamp":"2026-01-01T00:00:00Z","nodes":[
+      {"node":"n2","gpus":[{"index":9223372036854775808,"name":"L40S","utilization_percent":0}]}
+    ]}]}
+    """
+
+    private func telemetryFrame(_ payload: Data) -> String {
+        "\(SlurmParser.telemetryMarker)\n\(payload.base64EncodedString())\n\(SlurmParser.telemetryEndMarker)"
     }
 
     private func assertParseError(_ raw: String, contains expectedText: String, file: StaticString = #filePath, line: UInt = #line) {

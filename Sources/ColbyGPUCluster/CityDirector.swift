@@ -73,9 +73,16 @@ final class CityDirector {
         for plot in scape.plots {
             let plotID = plot.id
             let isEligible = plot.mode == .lit || plot.mode == .half
+            let observedJobIDs = Set(plot.node.jobs.map(\.id))
+            if plot.mode == .unknown {
+                // Losing the allocation observation is not a job departure.
+                seenJobIDsByPlot[plotID] = observedJobIDs
+                celebrationsByPlot[plotID] = nil
+                cars.removeAll { $0.plotID == plotID }
+                continue
+            }
             let previousObservedJobIDs = seenJobIDsByPlot[plotID, default: []]
             let jobsForCars = band == .province ? [] : plot.node.jobs
-            let observedJobIDs = Set(plot.node.jobs.map(\.id))
             let renderedJobIDs = isEligible ? Set(jobsForCars.map(\.id)) : []
             let jobsByID = Dictionary(uniqueKeysWithValues: plot.node.jobs.map { ($0.id, $0) })
 
@@ -143,8 +150,7 @@ final class CityDirector {
 
     // MARK: - Titan wake
 
-    /// Eased 0..1 wakefulness target for the corner titan; 1 only when every
-    /// allocatable GPU in the atlas is running work.
+    /// Eased 0..1 wakefulness target based only on GPUs with known availability.
     private(set) var titanWakeTarget: Double = 0
     private var titanWakeFrom: Double = 0
     private var titanWakeStart: Date = .distantPast
@@ -161,15 +167,19 @@ final class CityDirector {
     private func reconcileTitanWake(scape: CityScape, date: Date) {
         var total = 0
         var used = 0
-        var seen = Set<String>()
-        for plot in scape.plots where seen.insert(plot.node.name).inserted {
-            total += plot.node.totalGPUCount
-            used += plot.node.totalGPUCount - plot.node.freeGPUCount
+        for plot in scape.plots {
+            switch plot.mode {
+            case .lit, .half:
+                total += 1
+                used += 1
+            case .vacant:
+                total += 1
+            case .closed, .unknown:
+                break
+            }
         }
         let fraction = total > 0 ? Double(used) / Double(total) : 0
-        // Stirs from 50% upward; fully awake when every GPU is taken. The
-        // old 80% floor never fired on a real cluster - busy days sit at
-        // 50-90%, and the titan slept through all of them.
+        // Stirs from 50% upward among GPUs with known availability.
         let target = min(1, max(0, (fraction - 0.5) / 0.5))
         let shaped = target * target * (3 - 2 * target)
         guard abs(shaped - titanWakeTarget) > 0.01 else { return }

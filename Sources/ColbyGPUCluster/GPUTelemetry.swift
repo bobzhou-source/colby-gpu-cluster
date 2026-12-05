@@ -426,10 +426,8 @@ enum GPUTelemetryReader {
     }
 
     private static func integer(_ raw: Any?) -> Int? {
-        guard let value = double(raw), value.isFinite,
-              value >= Double(Int.min), value <= Double(Int.max)
-        else { return nil }
-        return Int(value)
+        guard let value = double(raw) else { return nil }
+        return Int(exactly: value.rounded(.towardZero))
     }
 }
 

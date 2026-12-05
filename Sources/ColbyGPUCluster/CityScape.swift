@@ -110,6 +110,7 @@ enum CityMode: Equatable, Sendable {
     case vacant
     case half
     case closed
+    case unknown
 }
 
 enum ShopKind: CaseIterable, Sendable, Equatable {
@@ -642,8 +643,9 @@ enum CityAtlasLayout {
     }
 
     fileprivate static func cityMode(for node: ClusterNode, resource: GPUResource, ordinal: Int) -> CityMode {
-        if node.status == .drain || node.status == .unknown { return .closed }
-        return ordinal <= resource.used ? .lit : .vacant
+        guard node.acceptsAllocations else { return .closed }
+        guard let used = resource.used else { return .unknown }
+        return ordinal <= used ? .lit : .vacant
     }
 
     private static func heightMultiplier(_ name: String, index: Int) -> CGFloat {

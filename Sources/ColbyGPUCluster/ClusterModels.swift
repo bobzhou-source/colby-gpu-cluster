@@ -50,13 +50,13 @@ struct TierSection: Identifiable, Sendable {
     var id: String { tier.rawValue }
     var openCount: Int {
         entries.reduce(0) { total, entry in
-            guard entry.node.status != .drain && entry.node.status != .unknown else { return total }
-            return total + entry.gres.free
+            guard entry.node.acceptsAllocations, let free = entry.gres.free else { return total }
+            return total + free
         }
     }
     var soonestFreeSeconds: Int? {
         entries
-            .filter { $0.node.status != .drain && $0.node.status != .unknown && $0.gres.free == 0 }
+            .filter { $0.node.acceptsAllocations && $0.gres.count > 0 && $0.gres.free == 0 }
             .compactMap { $0.node.freeInSeconds }
             .min()
     }
@@ -99,9 +99,9 @@ struct GPUResource: Hashable, Codable, Sendable {
     let profile: String
     let vramGB: Double
     let count: Int
-    let used: Int
+    let used: Int?
 
-    var free: Int { max(0, count - used) }
+    var free: Int? { used.map { max(0, count - $0) } }
 
     private static let tierRanks = Dictionary(uniqueKeysWithValues: GPUTier.allCases.enumerated().map {
         ($0.element.rawValue, $0.offset)
@@ -140,8 +140,19 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var profile: String { primaryGPU.profile }
     var vramGB: Double { primaryGPU.vramGB }
     var gpuCount: Int { primaryGPU.count }
+    var acceptsAllocations: Bool { status != .drain && status != .unknown }
     var freeGPUCount: Int {
-        (status == .drain || status == .unknown) ? 0 : gres.reduce(0) { $0 + $1.free }
+        acceptsAllocations ? gres.reduce(0) { $0 + ($1.free ?? 0) } : 0
+    }
+    var allocatedGPUCount: Int {
+        acceptsAllocations ? gres.reduce(0) { $0 + ($1.used ?? 0) } : 0
+    }
+    var unknownGPUCount: Int {
+        switch status {
+        case .drain: 0
+        case .unknown: totalGPUCount
+        case .idle, .partial, .busy: gres.reduce(0) { $0 + ($1.used == nil ? $1.count : 0) }
+        }
     }
     var totalGPUCount: Int { gres.reduce(0) { $0 + $1.count } }
     var isIdle: Bool { freeGPUCount > 0 }
@@ -153,8 +164,14 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var freeInText: String {
         if status == .unknown { return "Availability unknown" }
         if status == .drain { return "Unavailable" }
-        if freeGPUCount == totalGPUCount { return "Available now" }
-        if freeGPUCount > 0 { return "\(freeGPUCount) of \(totalGPUCount) GPUs free" }
+        let total = totalGPUCount
+        guard total > 0 else { return "No GPUs reported" }
+        let unknown = unknownGPUCount
+        let free = freeGPUCount
+        if unknown == total { return "GPU usage unknown" }
+        if unknown > 0 { return "\(free) known free · \(unknown) unknown" }
+        if free == total { return "Available now" }
+        if free > 0 { return "\(free) of \(total) GPUs free" }
         guard let freeInSeconds else { return "Allocated · release time unknown" }
         return "Allocated · \(DurationText.compact(freeInSeconds)) wall limit left"
     }
@@ -180,6 +197,7 @@ struct MenuBarSummary: Equatable, Sendable {
         case open
         case working
         case offline
+        case unknown
     }
 
     let text: String
@@ -195,6 +213,14 @@ struct MenuBarSummary: Equatable, Sendable {
 struct SchedulerAllocation: Hashable, Codable, Sendable {
     let total: Int?
     let allocated: Int?
+    /// Slurm CPU states report idle separately from other (unavailable) cores.
+    var idle: Int? = nil
+
+    var free: Int? {
+        if let idle { return idle }
+        guard let total, let allocated else { return nil }
+        return max(0, total - allocated)
+    }
 
     var text: String {
         "\(allocated?.formatted() ?? "—") / \(total?.formatted() ?? "—")"
@@ -228,11 +254,16 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
 
     var freeGPUs: Int { nodes.reduce(0) { $0 + $1.freeGPUCount } }
     var totalGPUs: Int { nodes.reduce(0) { $0 + $1.totalGPUCount } }
-    var busyCount: Int {
-        let drainedGPUs = nodes.reduce(0) { total, node in
-            total + ((node.status == .drain || node.status == .unknown) ? node.totalGPUCount : 0)
-        }
-        return totalGPUs - freeGPUs - drainedGPUs
+    var busyCount: Int { nodes.reduce(0) { $0 + $1.allocatedGPUCount } }
+    var unknownGPUs: Int { nodes.reduce(0) { $0 + $1.unknownGPUCount } }
+
+    var menuBarAvailabilityText: String {
+        guard !nodes.isEmpty else { return "—" }
+        let total = totalGPUs
+        let unknown = unknownGPUs
+        if unknown > 0, unknown == total { return "Unknown" }
+        let counts = "\(freeGPUs)/\(total)"
+        return unknown > 0 ? "\(counts) · \(unknown) unknown" : counts
     }
 
     private static func earliestSection(in sections: [TierSection]) -> TierSection? {
@@ -275,12 +306,18 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         let sections = tierSections
         let bestOpenIndex = sections.firstIndex(where: { $0.openCount > 0 })
         let commuters = pending.count
+        let unknown = unknownGPUs
 
-        func appendingCommuters(to secondary: String?) -> String? {
-            guard commuters > 0 else { return secondary }
-            let commuterText = "\(commuters) commuter\(commuters == 1 ? "" : "s") at the bridge"
-            guard let secondary else { return commuterText }
-            return "\(secondary) · \(commuterText)"
+        func appendingContext(to secondary: String?) -> String? {
+            var detail = secondary
+            func append(_ part: String) {
+                detail = detail.map { "\($0) · \(part)" } ?? part
+            }
+            if unknown > 0 { append("\(unknown) GPU\(unknown == 1 ? "" : "s") unknown") }
+            if commuters > 0 {
+                append("\(commuters) commuter\(commuters == 1 ? "" : "s") at the bridge")
+            }
+            return detail
         }
 
         if let bestOpenIndex {
@@ -291,17 +328,26 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
             }
             return ClusterHeadline(
                 primary: "\(bestOpen.tier.displayName) is vacant",
-                secondary: appendingCommuters(to: secondary),
+                secondary: appendingContext(to: secondary),
                 statusKey: .idle
             )
         }
 
-        if let soonestSection = Self.earliestSection(in: sections) {
+        let timingLabel = unknown > 0 ? "Soonest known" : "Soonest"
+        let release = Self.earliestSection(in: sections).map {
+            "\(timingLabel): \($0.tier.displayName) frees in ~\(DurationText.compact($0.soonestFreeSeconds))"
+        }
+        if unknown > 0 {
+            return ClusterHeadline(
+                primary: "GPU availability unknown",
+                secondary: appendingContext(to: release),
+                statusKey: .unknown
+            )
+        }
+        if let release {
             return ClusterHeadline(
                 primary: "All cities settled",
-                secondary: appendingCommuters(
-                    to: "Soonest: \(soonestSection.tier.displayName) frees in ~\(DurationText.compact(soonestSection.soonestFreeSeconds))"
-                ),
+                secondary: appendingContext(to: release),
                 statusKey: .partial
             )
         }
@@ -309,14 +355,14 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         if nodes.contains(where: { $0.status != .drain }) {
             return ClusterHeadline(
                 primary: "All cities settled",
-                secondary: appendingCommuters(to: "No wall limits posted"),
+                secondary: appendingContext(to: "No wall limits posted"),
                 statusKey: .partial
             )
         }
 
         return ClusterHeadline(
             primary: "Province closed",
-            secondary: appendingCommuters(to: "All cities are offline"),
+            secondary: appendingContext(to: "All cities are offline"),
             statusKey: .drain
         )
     }
@@ -325,18 +371,18 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         let towers = tierSections.flatMap { section in
             section.entries.map { entry in
                 let state: MenuBarSummary.Tower
-                if entry.node.status == .drain || entry.node.status == .unknown {
+                if !entry.node.acceptsAllocations {
                     state = .offline
-                } else if entry.gres.free > 0 {
-                    state = .open
+                } else if let free = entry.gres.free {
+                    state = free > 0 ? .open : .working
                 } else {
-                    state = .working
+                    state = .unknown
                 }
                 return (tier: section.tier, state: state)
             }
         }
         return MenuBarSummary(
-            text: nodes.isEmpty ? "—" : "\(freeGPUs)/\(totalGPUs)",
+            text: menuBarAvailabilityText,
             towers: towers
         )
     }

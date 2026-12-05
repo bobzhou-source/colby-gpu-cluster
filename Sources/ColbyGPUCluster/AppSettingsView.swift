@@ -46,6 +46,7 @@ struct AppSettingsView: View {
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
     @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
     @AppStorage("privateSSHMux") private var privateSSHMux = false
+    @AppStorage("fallbackToStatusPage") private var fallbackToStatusPage = false
     @AppStorage("autoRefresh") private var autoRefresh = true
     @AppStorage("refreshInterval") private var refreshInterval = 60
     @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
@@ -70,6 +71,7 @@ struct AppSettingsView: View {
 
     private var activeSourceDescription: String {
         guard source.isConfigured else { return "Not configured" }
+        if source == store.activeSource, let fallback = store.statusPageFallbackMessage { return fallback }
         if source.usesSSH { return "SSH · \(source.displayName)" }
         if let path = source.localSnapshotPath { return path }
         return "Status page · \(source.displayName)"
@@ -101,7 +103,11 @@ struct AppSettingsView: View {
                         TextField("SSH host", text: $sshHost, prompt: Text("login-node.example.edu"))
                             .textFieldStyle(.roundedBorder)
                         Toggle("Use an app-private SSH connection", isOn: $privateSSHMux)
-                        Text("Runs only the GPU node and queue queries. By default it reuses the shared SSH connection. Ask the HPC admin before polling the login node.")
+                        Toggle("Fall back to Colby’s public status page", isOn: $fallbackToStatusPage)
+                        Text("If SSH fails, show public GPU counts without jobs. SSH stays the primary source.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Reads GPU node and queue status and any cached GPU readings. By default it reuses the shared SSH connection. Ask the HPC admin before polling the login node.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if source.localSnapshotPath != nil {
@@ -193,7 +199,9 @@ struct AppSettingsView: View {
                             prompt: Text("~/path/to/gpu-telemetry.json")
                         )
                         .textFieldStyle(.roundedBorder)
-                        Text("Optional. Pick a local JSON file to read; leaving this empty disables measured telemetry. This app only ever reads it.")
+                        Text(source.usesSSH
+                             ? "Optional. SSH can also read a cached sample on the login node. The newer reading is shown; the app never starts collection."
+                             : "Optional. Pick a local JSON file to show GPU measurements. The app never starts collection.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextField("Feed's cluster", text: $gpuTelemetryHost)
@@ -257,7 +265,7 @@ struct AppSettingsView: View {
                         .lineLimit(3)
                 }
                 if isHostMismatched {
-                    Text("Telemetry is hidden: set the feed's cluster so it matches the connection's host.")
+                    Text("Local file is ignored: its cluster must match the connection’s host.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }

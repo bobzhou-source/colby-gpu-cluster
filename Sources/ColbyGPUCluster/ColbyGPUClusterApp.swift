@@ -73,7 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ClusterStore.shared.configureRefresh(.init(
             source: source,
             enabled: defaults.object(forKey: "autoRefresh") as? Bool ?? true,
-            interval: defaults.object(forKey: "refreshInterval") as? Int ?? 60
+            interval: defaults.object(forKey: "refreshInterval") as? Int ?? 60,
+            fallbackToStatusPage: defaults.bool(forKey: "fallbackToStatusPage")
         ))
     }
 }

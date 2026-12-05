@@ -123,8 +123,21 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
             """
         )
 
-        XCTAssertEqual(snapshot.menuBarSummary.text, "0/2")
+        XCTAssertEqual(snapshot.menuBarSummary.text, "0/2 · 1 unknown")
         XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["h200:offline", "l4:offline"])
+    }
+
+    func testUnknownUsageDoesNotAdvertiseWorkingTowerOrReleaseTime() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[
+          {"name":"unreported","state":"allocated","gpu_type":"H200","gpus_total":1,"gpus_used":null},
+          {"name":"occupied","state":"allocated","gpu_type":"A100","gpus_total":1,"gpus_used":1}
+        ],"jobs":[{"id":42,"state":"RUNNING","nodes":["unreported"],"elapsed_s":10,"time_limit_s":60}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        XCTAssertEqual(snapshot.headline.primary, "GPU availability unknown")
+        XCTAssertEqual(snapshot.headline.secondary, "1 GPU unknown")
+        XCTAssertEqual(towerDescriptions(snapshot.menuBarSummary), ["h200:unknown", "a100:working"])
     }
 
     private func towerDescriptions(_ summary: MenuBarSummary) -> [String] {
@@ -133,6 +146,7 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
             case .open: "open"
             case .working: "working"
             case .offline: "offline"
+            case .unknown: "unknown"
             }
             return "\(tower.tier.rawValue):\(state)"
         }

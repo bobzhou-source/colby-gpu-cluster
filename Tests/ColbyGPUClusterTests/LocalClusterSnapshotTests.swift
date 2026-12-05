@@ -92,6 +92,8 @@ final class LocalClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(drained.gres.first?.used, 1, "Draining must not erase existing occupancy")
         let unrecognized = try XCTUnwrap(snapshot.nodes.first { $0.name == "n11" })
         XCTAssertEqual(unrecognized.status, .unknown)
+        XCTAssertNil(unrecognized.gres.first?.used, "Missing AllocTRES must stay unknown")
+        XCTAssertEqual(unrecognized.unknownGPUCount, 4)
         XCTAssertEqual(unrecognized.freeGPUCount, 0, "Unknown compound flags must not expose capacity")
         XCTAssertEqual(snapshot.freeGPUs, 6)
     }

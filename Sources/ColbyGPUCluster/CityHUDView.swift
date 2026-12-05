@@ -19,6 +19,8 @@ struct CityHUDModel: Equatable, Sendable {
     let statusIcon: String
     let statusKey: NodeStatus
     let unavailabilityReason: String?
+    let freeGPUText: String
+    let plotUseText: String
     let jobRows: [JobRow]
     let command: String
 
@@ -36,8 +38,26 @@ struct CityHUDModel: Equatable, Sendable {
             ? "Plot \(plot.gpuIndex) of \(plot.gpuCount) · \(plot.gres.gpuType)"
             : nil
         statusText = node.freeInText
-        statusKey = node.status
-        statusIcon = Self.statusIcon(for: node.status)
+        let unknown = node.unknownGPUCount
+        if node.acceptsAllocations, unknown > 0 {
+            statusKey = unknown == node.totalGPUCount ? .unknown : .partial
+        } else {
+            statusKey = node.status
+        }
+        statusIcon = Self.statusIcon(for: statusKey)
+        if unknown == 0 {
+            freeGPUText = "\(node.freeGPUCount) of \(node.totalGPUCount)"
+        } else if unknown == node.totalGPUCount {
+            freeGPUText = "Unknown"
+        } else {
+            freeGPUText = "\(node.freeGPUCount) of \(node.totalGPUCount - unknown) reported"
+        }
+        plotUseText = switch plot.mode {
+        case .vacant: "Free"
+        case .lit, .half: "Allocated"
+        case .closed: "Unavailable"
+        case .unknown: "Usage unknown"
+        }
         switch node.status {
         case .drain:
             unavailabilityReason = node.stateLabel
@@ -115,7 +135,9 @@ struct GPUTelemetrySummaryView: View {
 
     var body: some View {
         let node = snapshot.nodes[nodeName]
-        let freshness = snapshot.freshness(at: now)
+        let hasMeasurements = node?.devices.isEmpty == false
+        let sampledAt = hasMeasurements ? snapshot.sampledAt : nil
+        let freshness = hasMeasurements ? snapshot.freshness(at: now) : .unavailable
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Node GPU activity")
@@ -123,12 +145,12 @@ struct GPUTelemetrySummaryView: View {
                     .foregroundStyle(.secondary)
                     .help("Whole-node nvidia-smi reading for \(nodeName); individual plots are not measured.")
                 Spacer(minLength: 8)
-                Text(Self.compactSampleText(freshness: freshness, sampledAt: snapshot.sampledAt, now: now))
+                Text(Self.compactSampleText(freshness: freshness, sampledAt: sampledAt, now: now))
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundStyle(Self.tint(freshness))
                     .lineLimit(1)
-                    .help(Self.sampleStatusText(freshness: freshness, sampledAt: snapshot.sampledAt, now: now))
+                    .help(Self.sampleStatusText(freshness: freshness, sampledAt: sampledAt, now: now))
             }
 
             if let node {
@@ -195,7 +217,7 @@ struct GPUTelemetrySummaryView: View {
         guard let sampledAt else { return "No sample" }
         let age = ageText(sampledAt: sampledAt, now: now)
         switch freshness {
-        case .fresh: return age
+        case .fresh: return "Live · \(age)"
         case .stale: return "Last known · \(age)"
         case .unavailable: return "Not current"
         }
@@ -419,13 +441,21 @@ struct CityHUDView: View {
             VStack(alignment: .leading, spacing: 4) {
                 InspectorRow("GPU type", plot.gres.gpuType)
                 InspectorRow("VRAM", plot.gres.vramGB > 0 ? "\(plot.gres.vramGB.formatted()) GB" : "Unknown")
-                InspectorRow("Free GPUs", "\(plot.node.freeGPUCount) of \(plot.node.totalGPUCount)")
-                InspectorRow("This plot", plot.mode == .vacant ? "Free" : "Allocated")
-                    .help(CityHUDModel.inferredPlotHelp)
+                InspectorRow("Free GPUs", model.freeGPUText)
+                InspectorRow("This plot", model.plotUseText)
+                    .help(plot.mode == .unknown ? "The scheduler did not report use for this GPU type." : CityHUDModel.inferredPlotHelp)
             }
         }
-        if let cpu = plot.node.cpu { InspectorRow("CPU cores allocated", cpu.text) }
-        if let memory = plot.node.memoryMB { InspectorRow("RAM allocated (MB)", memory.text) }
+        if let cpu = plot.node.cpu {
+            InspectorRow("CPU cores allocated", cpu.text)
+                .help("Allocated / total CPU cores")
+            InspectorRow("CPU cores free", cpu.free?.formatted() ?? "Unknown")
+        }
+        if let memory = plot.node.memoryMB {
+            InspectorRow("Host RAM allocated (MiB)", memory.text)
+                .help("Allocated / total host memory in MiB")
+            InspectorRow("Host RAM free (MiB)", memory.free?.formatted() ?? "Unknown")
+        }
     }
 
     private func jobsSection(model: CityHUDModel) -> some View {

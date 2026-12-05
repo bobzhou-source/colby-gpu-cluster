@@ -109,10 +109,61 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(snapshot.tierSections.last?.tier, .other)
     }
 
+    func testNullAndMissingUsageStayUnknownWhileExplicitZeroIsFree() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[
+          {"name":"modern","state":"mixed","gpus_used":0,"gpus":[
+            {"type":"A100","total":4,"used":2},{"type":"1g.20gb","total":3,"used":null},
+            {"type":"HEQ","total":2},{"type":"L4","total":1,"used":0}
+          ]},
+          {"name":"legacy-null","state":"idle","gpu_type":"H200","gpus_total":2,"gpus_used":null},
+          {"name":"legacy-missing","state":"idle","gpu_type":"H200","gpus_total":2},
+          {"name":"legacy-zero","state":"idle","gpu_type":"H200","gpus_total":1,"gpus_used":0}
+        ],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        let byName = Dictionary(uniqueKeysWithValues: snapshot.nodes.map { ($0.name, $0) })
+        let modern = try XCTUnwrap(byName["modern"])
+        let byType = Dictionary(uniqueKeysWithValues: modern.gres.map { ($0.gpuType, $0) })
+        XCTAssertNil(try XCTUnwrap(byType["1g.20gb"]).used)
+        XCTAssertNil(try XCTUnwrap(byType["HEQ"]).free)
+        XCTAssertEqual(try XCTUnwrap(byType["L4"]).used, 0)
+        XCTAssertEqual(try XCTUnwrap(byType["L4"]).free, 1)
+        XCTAssertNil(try XCTUnwrap(byName["legacy-null"]?.gres.first).used)
+        XCTAssertNil(try XCTUnwrap(byName["legacy-missing"]?.gres.first).free)
+        XCTAssertEqual(try XCTUnwrap(byName["legacy-zero"]?.gres.first).free, 1)
+        XCTAssertEqual(snapshot.totalGPUs, 15)
+        XCTAssertEqual(snapshot.freeGPUs, 4)
+        XCTAssertEqual(snapshot.busyCount, 2)
+        XCTAssertEqual(snapshot.unknownGPUs, 9)
+        XCTAssertEqual(modern.freeInText, "3 known free · 5 unknown")
+        XCTAssertEqual(snapshot.menuBarSummary.text, "4/15 · 9 unknown")
+    }
+
+    func testIncompleteNodeCapacityInvalidatesUsageWithoutDiscardingTopologyOrJobs() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","incomplete":["capacity.nodes"],"nodes":[
+          {"name":"modern","state":"allocated","gpus":[{"type":"A100","total":2,"used":2}]},
+          {"name":"legacy","state":"idle","gpu_type":"H200","gpus_total":2,"gpus_used":0}
+        ],"jobs":[{"id":42,"state":"RUNNING","nodes":["modern"],"elapsed_s":10,"time_limit_s":60}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        XCTAssertEqual(snapshot.nodes.count, 2)
+        XCTAssertEqual(snapshot.nodes.flatMap(\.gres).map(\.used), [nil, nil])
+        XCTAssertEqual(snapshot.totalGPUs, 4)
+        XCTAssertEqual(snapshot.unknownGPUs, 4)
+        XCTAssertEqual(snapshot.freeGPUs, 0)
+        XCTAssertEqual(snapshot.busyCount, 0)
+        XCTAssertEqual(snapshot.nodes.first { $0.name == "modern" }?.jobs.first?.id, "42")
+        XCTAssertTrue(snapshot.tierSections.allSatisfy { $0.soonestFreeSeconds == nil })
+        XCTAssertEqual(snapshot.headline.statusKey, .unknown)
+        XCTAssertEqual(snapshot.menuBarSummary.text, "Unknown")
+    }
+
     func testTelemetryEnrichesMatchingUnknownTypesWithoutCrossAttribution() throws {
         let payload = """
         {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T12:00:00Z","nodes":[
-          {"name":"n1","state":"idle","gpus":[{"type":"B200","total":1,"used":0},
+          {"name":"n1","state":"idle","gpus":[{"type":"B200","total":1,"used":null},
                                                {"type":"heq","total":1,"used":0}]},
           {"name":"n2","state":"idle","gpus":[{"type":null,"total":2,"used":0}]}
         ],"jobs":[],"mleh_telemetry":{
@@ -126,11 +177,20 @@ final class StatusFeedMapperTests: XCTestCase {
         let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8), localPath: "/tmp/fixture.json")
         let mixed = try XCTUnwrap(snapshot.nodes.first { $0.name == "n1" })
         XCTAssertEqual(mixed.gres.first { $0.gpuType == "B200" }?.vramGB, 180)
+        XCTAssertNil(try XCTUnwrap(mixed.gres.first { $0.gpuType == "B200" }).used)
         XCTAssertEqual(mixed.gres.first { $0.gpuType == "heq" }?.vramGB, 0)
         let untyped = try XCTUnwrap(snapshot.nodes.first { $0.name == "n2" })
         XCTAssertEqual(untyped.gres.first?.gpuType, "GPU")
         XCTAssertEqual(untyped.gres.first?.vramGB, 48)
         XCTAssertEqual(untyped.totalGPUCount, 2)
+
+        var standalone = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        standalone.removeValue(forKey: "mleh_telemetry")
+        let scheduler = try StatusFeedMapper.snapshot(from: JSONSerialization.data(withJSONObject: standalone))
+        let enriched = StatusFeedMapper.enrichingVRAM(scheduler, with: try XCTUnwrap(snapshot.telemetry))
+        let b200 = try XCTUnwrap(enriched.nodes.first { $0.name == "n1" }?.gres.first { $0.gpuType == "B200" })
+        XCTAssertEqual(b200.vramGB, 180)
+        XCTAssertNil(b200.used)
     }
 
     func testRunningJobsAttachToTheirNodesAndPendingJobsSortById() throws {
@@ -209,7 +269,9 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(node.name, "n1")
         XCTAssertEqual(node.status, .idle)
         XCTAssertEqual(node.gpuCount, 4)
-        XCTAssertEqual(node.freeGPUCount, 4)
+        XCTAssertNil(try XCTUnwrap(node.gres.first).used)
+        XCTAssertEqual(node.freeGPUCount, 0)
+        XCTAssertEqual(node.freeInText, "GPU usage unknown")
         XCTAssertTrue(node.jobs.isEmpty)
     }
 

@@ -51,7 +51,8 @@ enum ClusterSnapshotCache {
         for node in snapshot.nodes {
             guard !node.name.isEmpty, nodeNames.insert(node.name).inserted, !node.gres.isEmpty else { return false }
             for resource in node.gres {
-                guard resource.count >= 0, (0...resource.count).contains(resource.used) else { return false }
+                guard resource.count >= 0 else { return false }
+                if let used = resource.used, !(0...resource.count).contains(used) { return false }
                 let (sum, overflow) = total.addingReportingOverflow(resource.count)
                 guard !overflow else { return false }
                 total = sum

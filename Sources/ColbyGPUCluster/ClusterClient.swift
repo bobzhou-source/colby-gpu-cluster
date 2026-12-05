@@ -472,12 +472,46 @@ struct ClusterClient: Sendable {
     static let remoteScript = """
     set -u
     echo '\(SlurmParser.sinfoMarker)'
-    sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:' 2>&1
+    sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:' 2>&1
     sinfo_rc=$?
     echo '\(SlurmParser.squeueMarker)'
     squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R' 2>&1
     squeue_rc=$?
     echo "\(SlurmParser.rcMarker) ${sinfo_rc} ${squeue_rc}"
+
+    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] && uid=$(id -u 2>/dev/null); then
+        cache_dir="/tmp/mleh-cache-${uid}"
+        if [ ! -L "$cache_dir" ] && [ -d "$cache_dir" ] && [ -f "$cache_dir/telemetry-latest.json" ]; then
+            python3 -I -S - "$cache_dir" 2>/dev/null <<'PY' || :
+    import base64
+    import os
+    import stat
+    import sys
+
+    uid = os.geteuid()
+    limit = \(SlurmParser.maximumTelemetryBytes)
+    # Pin both opens to descriptors and check the inode actually read. Nonblocking
+    # open keeps an unexpected FIFO from delaying the scheduler response.
+    directory = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(directory).st_uid != uid:
+            sys.exit(0)
+        fd = os.open("telemetry-latest.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb", buffering=0) as handle:
+            info = os.fstat(handle.fileno())
+            if info.st_uid != uid or not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+                sys.exit(0)
+            payload = handle.read(info.st_size)
+            if len(payload) != info.st_size or os.fstat(handle.fileno()).st_size != info.st_size:
+                sys.exit(0)
+    finally:
+        os.close(directory)
+
+    sys.stdout.buffer.write(b'\(SlurmParser.telemetryMarker)\\n' + base64.b64encode(payload)
+                            + b'\\n\(SlurmParser.telemetryEndMarker)\\n')
+    PY
+        fi
+    fi
     """
 
     private let runner: SSHCommandRunner
@@ -514,6 +548,6 @@ struct ClusterClient: Sendable {
                 message: result.diagnostic
             )
         }
-        return try SlurmParser.parseSnapshot(result.raw)
+        return try SlurmParser.parseSnapshot(result.raw, readTelemetry: !result.truncated)
     }
 }

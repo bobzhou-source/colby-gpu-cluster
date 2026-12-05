@@ -2589,8 +2589,14 @@ struct CityRenderer {
 
     /// One concise live cluster fact, hung with the title in the upper-right province sky.
     var provinceHeadline: String {
-        let open = scape.plots.count { $0.mode == .vacant }
-        return "\(open)/\(scape.plots.count) GPUS OPEN · \(scape.runningJobs.count) JOBS RUNNING"
+        var open = 0
+        var unknown = 0
+        for plot in scape.plots {
+            if plot.mode == .vacant { open += 1 }
+            if plot.mode == .unknown || plot.node.status == .unknown { unknown += 1 }
+        }
+        let availability = unknown == 0 ? "\(open)/\(scape.plots.count) GPUS OPEN" : "\(open) KNOWN OPEN · \(unknown) UNKNOWN"
+        return "\(availability) · \(scape.runningJobs.count) JOBS RUNNING"
     }
 
 
@@ -3270,8 +3276,7 @@ struct CityRenderer {
     /// Cluster-wide signals for the data-driven vignettes, computed once per
     /// overlay pass from the scape and the pending queue.
     struct ClusterVitals: Equatable, Sendable {
-        /// Used / total allocatable GPUs; drain and unknown nodes still count
-        /// as capacity, matching the density staging rule.
+        /// Share allocated among GPUs with known availability.
         var allocationFraction: Double = 0
         var runningJobs: Int = 0
         var pendingJobs: Int = 0
@@ -3288,11 +3293,12 @@ struct CityRenderer {
         var best: (anchor: CGPoint, jobs: Int, jobPressure: Double, plotID: String)?
         for plot in scape.plots {
             if seen.insert(plot.node.name).inserted {
-                total += plot.node.totalGPUCount
-                used += plot.node.totalGPUCount - plot.node.freeGPUCount
                 vitals.runningJobs += plot.node.jobs.count
             }
+            if plot.mode == .vacant { total += 1 }
             guard plot.mode == .lit || plot.mode == .half else { continue }
+            total += 1
+            used += 1
             let jobs = plot.node.jobs.count
             guard jobs > 0 else { continue }
             let jobPressure = CityWindows.runningJobPressure(for: plot.node)
@@ -3754,7 +3760,7 @@ struct CityRenderer {
         let lines = [
             plotLabel(for: plot),
             Self.hardwareSignText(gpuIndex: plot.gpuIndex, gpuCount: plot.gpuCount, gpuType: plot.gres.gpuType, vramGB: plot.gres.vramGB),
-            plot.node.stateLabel,
+            plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel,
             activity ?? "",
         ] + (band == .street ? Self.jobPlateLines(node: plot.node) : [])
         let width = CGFloat(lines.map(\.count).max() ?? 0) * 7 + 4
@@ -6574,7 +6580,7 @@ struct CityRenderer {
         let windowColor: Color = switch plot.mode {
         case .closed:
             Color(red: 1, green: 0.30, blue: 0.20)
-        case .vacant:
+        case .vacant, .unknown:
             Color(red: 0.30, green: 0.40, blue: 0.60)
         case .lit, .half:
             stableByteHash("\(plot.id)-\(index)-window-hue") % 10 < 6
@@ -7600,7 +7606,7 @@ struct CityRenderer {
         case .free: ("available", palette.status(.idle))
         case .allocated: ("allocated", palette.secondary)
         case .drained: (plot.node.stateLabel.lowercased(), palette.secondary)
-        case .unknown: ("unverified", palette.secondary)
+        case .unknown: (plot.mode == .unknown ? "usage unknown" : "unverified", palette.secondary)
         }
         drawTelemetry(context: &context, camera: camera, plotLabel(for: plot), at: sign, offset: CGSize(width: 0, height: -2), font: .caption2.monospaced().weight(.bold), color: (hovered ? palette.primary : .white.opacity(0.87)).opacity(opacity), anchor: .bottom, shadowOpacity: opacity)
         drawTelemetry(context: &context, camera: camera, status.0, at: sign, offset: CGSize(width: 0, height: statusOffset), font: .caption2.monospaced(), color: status.1.opacity(opacity), anchor: .top, shadowOpacity: opacity)

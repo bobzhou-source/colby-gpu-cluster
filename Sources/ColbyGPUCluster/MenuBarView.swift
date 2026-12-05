@@ -24,18 +24,24 @@ struct MenuBarStatusPresentation: Equatable {
     init(store: ClusterStore, source: ClusterSource? = nil, staleAfter: TimeInterval = 120, now: Date = .now) {
         let matchesSource = source == nil || store.activeSource == nil || store.activeSource == source
         let hasCounts = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
-        text = hasCounts ? "\(store.snapshot.freeGPUs)/\(store.snapshot.totalGPUs)" : "—"
+        text = hasCounts ? store.snapshot.menuBarAvailabilityText : "—"
+        let availabilityLabel: String
         if matchesSource, let error = store.errorMessage {
             symbolName = "exclamationmark.triangle"
-            accessibilityLabel = !hasCounts
+            availabilityLabel = !hasCounts
                 ? "GPU availability unavailable: \(error)"
                 : "GPU availability may be outdated: \(error)"
         } else if hasCounts, store.refreshState(at: now, staleAfter: staleAfter) == .stale {
             symbolName = "clock.arrow.circlepath"
-            accessibilityLabel = "Last known GPU availability: \(text)"
+            availabilityLabel = "Last known GPU availability: \(text)"
         } else {
             symbolName = "building.2.fill"
-            accessibilityLabel = hasCounts ? text : "Checking GPU availability"
+            availabilityLabel = hasCounts ? text : "Checking GPU availability"
+        }
+        if matchesSource, let fallback = store.statusPageFallbackMessage {
+            accessibilityLabel = "\(availabilityLabel) · \(fallback)"
+        } else {
+            accessibilityLabel = availabilityLabel
         }
     }
 }
@@ -86,6 +92,10 @@ struct MenuBarPanel: View {
 
             if matchesSource, let error = store.errorMessage, !store.snapshot.nodes.isEmpty {
                 errorStrip(error, lastErrorAt: store.lastErrorAt)
+                Divider().overlay(palette.divider)
+            }
+            if matchesSource, let fallback = store.statusPageFallbackMessage {
+                errorStrip(fallback, lastErrorAt: nil)
                 Divider().overlay(palette.divider)
             }
             if matchesSource, !store.snapshot.incomplete.isEmpty {
@@ -182,7 +192,15 @@ struct MenuBarPanel: View {
 
     private var clusterSummary: String {
         let snapshot = store.snapshot
-        let gpu = "\(snapshot.freeGPUs) GPUs free · \(snapshot.busyCount) allocated"
+        let unknown = snapshot.unknownGPUs
+        let gpu: String
+        if unknown > 0, unknown == snapshot.totalGPUs {
+            gpu = "GPU availability unknown"
+        } else if unknown > 0 {
+            gpu = "\(snapshot.freeGPUs) known free · \(snapshot.busyCount) known allocated · \(unknown) unknown"
+        } else {
+            gpu = "\(snapshot.freeGPUs) GPUs free · \(snapshot.busyCount) allocated"
+        }
         if snapshot.queuePublished {
             let count = snapshot.pending.count
             let visibility = snapshot.jobsScope == nil ? "" : "visible "
@@ -192,16 +210,24 @@ struct MenuBarPanel: View {
     }
 
     private var gpuResourceSummary: String {
-        var counts: [String: (used: Int, total: Int)] = [:]
+        var counts: [String: (used: Int, total: Int, unknown: Int)] = [:]
         for node in store.snapshot.nodes {
             for resource in node.gres {
-                let current = counts[resource.gpuType] ?? (0, 0)
-                counts[resource.gpuType] = (current.used + resource.used, current.total + resource.count)
+                var current = counts[resource.gpuType] ?? (used: 0, total: 0, unknown: 0)
+                current.total += resource.count
+                if let used = resource.used {
+                    current.used += used
+                } else {
+                    current.unknown += resource.count
+                }
+                counts[resource.gpuType] = current
             }
         }
         return counts.keys.sorted().map { type in
             let count = counts[type]!
-            return "\(type) \(count.used)/\(count.total)"
+            if count.unknown > 0, count.unknown == count.total { return "\(type) unknown" }
+            let usage = "\(type) \(count.used)/\(count.total)"
+            return count.unknown > 0 ? "\(usage) (\(count.unknown) unknown)" : usage
         }.joined(separator: " · ")
     }
 
