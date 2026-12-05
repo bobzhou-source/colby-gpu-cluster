@@ -123,13 +123,9 @@ enum GPUHardwareProfile {
 
     /// Slurm MIG GRES names include `1g.20gb` and `1g35gb`.
     private static func migSliceVRAM(_ gpuType: String) -> Double? {
-        let suffix = gpuType.lowercased().components(separatedBy: CharacterSet(charactersIn: "_-/")).last ?? ""
-        guard let range = suffix.range(of: #"^\d+g\.?(\d+)gb$"#, options: .regularExpression),
-              range.lowerBound == suffix.startIndex, range.upperBound == suffix.endIndex,
-              let memory = suffix.split(separator: "g", maxSplits: 1).last?
-                .replacingOccurrences(of: ".", with: "")
-                .replacingOccurrences(of: "gb", with: ""),
-              let value = Double(memory), value > 0
+        let label = gpuType.lowercased()
+        guard let match = label.firstMatch(of: #/(?:^|[_\-/])\d+g\.?(\d+)gb(?:[.+-][a-z0-9]+)*$/#),
+              let value = Double(match.1), value > 0
         else { return nil }
         return value
     }

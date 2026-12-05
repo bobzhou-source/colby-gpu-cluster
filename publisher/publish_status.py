@@ -27,6 +27,10 @@ STATE_FLAGS = "*~#%!@^-$+"
 CPU_COUNT_RE = re.compile(r"^\d+/\d+/\d+/\d+$")
 DURATION_RE = re.compile(r"^(?:(\d+)-)?(\d+)(?::(\d+))?(?::(\d+))?$")
 MIG_PROFILE_RE = re.compile(r"^\d+g\.?\d+gb(?:[.+-][a-z0-9]+)*$")
+FULL_GPU_TYPES = frozenset({
+    "a100", "a40", "b100", "b200", "b300", "h100", "h200", "l4", "l40", "l40s",
+    "rtx", "rtxpro6000", "v100",
+})
 
 _GpuCounts = Dict[Optional[str], Tuple[Optional[str], int]]
 
@@ -135,9 +139,11 @@ def parse_gres(value: Optional[str]) -> _GpuCounts:
 
 
 def _gpu_type_order(key: str | None) -> tuple[int, str]:
+    if key in FULL_GPU_TYPES:
+        return 0, key
     if key is None:
-        return 1, ""
-    return (2 if MIG_PROFILE_RE.fullmatch(key) else 0), key
+        return 2, ""
+    return (3 if MIG_PROFILE_RE.fullmatch(key) else 1), key
 
 
 def _apply_gpu_usage(node: dict, used: dict[str | None, int]) -> None:

@@ -63,6 +63,8 @@ final class StatusFeedMapperTests: XCTestCase {
     func testMIGSliceNamesMapOntoTheMIGTier() throws {
         XCTAssertEqual(GPUHardwareProfile.lookup("1g.20gb").profile, "mig")
         XCTAssertEqual(GPUHardwareProfile.lookup("1g.20gb").vramGB, 20)
+        XCTAssertEqual(GPUHardwareProfile.lookup("1g.20gb+me").profile, "mig")
+        XCTAssertEqual(GPUHardwareProfile.lookup("1g.20gb+me").vramGB, 20)
         XCTAssertEqual(GPUHardwareProfile.lookup("3g.40gb").profile, "mig")
 
         let payload = """

@@ -350,7 +350,9 @@ private struct QueueEntranceLane: View {
                         .background(palette.elevated, in: Capsule())
                         .help(
                             "\(job.name) — \(job.reason) — limit \(DurationText.compact(job.limitSeconds))"
-                            + (job.requestedGPUCount.map { " — requests \($0) GPU\($0 == 1 ? "" : "s")" } ?? "")
+                            + (job.requestedGPUCount.flatMap { count in
+                                count > 0 ? " — requests \(count) GPU\(count == 1 ? "" : "s")" : nil
+                            } ?? "")
                         )
                     }
 

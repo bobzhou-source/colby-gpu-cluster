@@ -58,6 +58,16 @@ final class CityHUDModelTests: XCTestCase {
         XCTAssertTrue(CityHUDModel.jobTimingDetail(requested).contains("requests 2 GPUs"))
     }
 
+    func testUnspecifiedGRESDoesNotDisplayZeroGPURequest() throws {
+        for field in ["N/A", "(null)"] {
+            let job = try XCTUnwrap(SlurmParser.parseJobs(
+                "86234|alice|train|RUNNING|1:00|1:00:00|\(field)|n16|None"
+            ).first)
+            XCTAssertEqual(job.gpuRequests, [])
+            XCTAssertFalse(CityHUDModel.jobTimingDetail(job).contains("requests"))
+        }
+    }
+
     private func plot(node: ClusterNode, gpuIndex: Int, gpuCount: Int) -> CityPlot {
         CityPlot(
             node: node,

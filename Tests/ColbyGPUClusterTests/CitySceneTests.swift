@@ -99,6 +99,25 @@ final class CitySceneTests: XCTestCase {
     }
 
 
+    func testActivityRefreshSkipsZeroCountGRESWithoutDroppingBlocks() throws {
+        let initial = try snapshot(sinfo: """
+        n10|idle|gpu:A100:1,gpu:1g.20gb:0|gpu:A100:0
+        n11|idle|gpu:B200:0|gpu:B200:0
+        """)
+        let refreshed = try snapshot(sinfo: """
+        n10|alloc|gpu:A100:1,gpu:1g.20gb:0|gpu:A100:1
+        n11|drain|gpu:B200:0|gpu:B200:0
+        """)
+        XCTAssertEqual(CityScape.geometrySignature(of: initial), CityScape.geometrySignature(of: refreshed))
+        let original = CityScape.build(snapshot: initial)
+        let updated = original.updatingActivity(from: refreshed)
+        XCTAssertEqual(updated.plots.map(\.id), original.plots.map(\.id))
+        XCTAssertEqual(updated.plots.map(\.mode), [.lit])
+        let emptyBlock = try XCTUnwrap(updated.blocks.first { $0.node.name == "n11" })
+        XCTAssertTrue(emptyBlock.plotIDs.isEmpty)
+        XCTAssertEqual(emptyBlock.node.status, .drain)
+    }
+
     func testCityScapeMapsResourceUsageAndDrainedNodesToTheirSceneModes() throws {
         let snapshot = try snapshot(sinfo: """
         idle-01|idle|gpu:H200:1

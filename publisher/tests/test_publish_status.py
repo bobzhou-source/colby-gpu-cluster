@@ -268,6 +268,18 @@ class TestNodeParsing(unittest.TestCase):
             (nodes[1]["gpu_type"], nodes[1]["gpus_total"], nodes[1]["gpus_used"]), ("1g35gb", 4, 2)
         )
 
+    def test_known_full_gpu_takes_precedence_over_auxiliary_gres(self):
+        node, = ps.parse_sinfo(
+            "n16|mixed|gpu:RTX:4,gpu:HEQ:12,gpu:1|gpu:RTX:2,gpu:HEQ:5|"
+            "32/64/0/64|515000|(null)|gpu\n"
+        )
+        self.assertEqual((node["gpu_type"], node["gpus_total"], node["gpus_used"]), ("RTX", 4, 2))
+        self.assertEqual(node["gpus"], [
+            {"type": "RTX", "total": 4, "used": 2},
+            {"type": "HEQ", "total": 12, "used": 5},
+            {"type": None, "total": 1, "used": 0},
+        ])
+
 
 class TestNodelistExpansion(unittest.TestCase):
     def test_range(self):

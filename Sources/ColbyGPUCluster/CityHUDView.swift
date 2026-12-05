@@ -76,7 +76,7 @@ struct CityHUDModel: Equatable, Sendable {
         } else {
             timing = "\(elapsed) elapsed · no time limit reported"
         }
-        guard let count = job.requestedGPUCount else { return timing }
+        guard let count = job.requestedGPUCount, count > 0 else { return timing }
         return "\(timing) · requests \(count) GPU\(count == 1 ? "" : "s")"
     }
 

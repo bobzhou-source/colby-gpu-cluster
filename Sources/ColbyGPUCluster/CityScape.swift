@@ -1311,7 +1311,7 @@ private extension CityScape {
         snapshot.nodes.flatMap { node -> [CityPlotActivity] in
             precondition(!node.gres.isEmpty, "ClusterNode requires at least one GPU resource.")
             let gpuUnits = node.gres.flatMap { resource -> [(resource: GPUResource, ordinal: Int)] in
-                precondition(resource.count > 0, "GPU resources must advertise positive counts.")
+                guard resource.count > 0 else { return [] }
                 return (1...resource.count).map { (resource: resource, ordinal: $0) }
             }
             let gpuCount = gpuUnits.count
@@ -1333,7 +1333,7 @@ private extension CityScape {
         snapshot.nodes.map { node in
             precondition(!node.gres.isEmpty, "ClusterNode requires at least one GPU resource.")
             let plotIDs = node.gres.flatMap { resource -> [String] in
-                precondition(resource.count > 0, "GPU resources must advertise positive counts.")
+                guard resource.count > 0 else { return [] }
                 return (1...resource.count).map { ordinal in
                     CityAtlasLayout.plotID(for: node, resource: resource, ordinal: ordinal)
                 }
