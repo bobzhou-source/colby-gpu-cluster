@@ -161,7 +161,9 @@ private struct SSHSubprocess: Sendable {
                 killAt = now + .seconds(max(0, terminationGrace))
             }
 
-            if stdout.eof { descriptors[0].fd = -1 }
+            // After truncation, keep draining nonblocking so a TERM handler can
+            // still write, but don't let discarded stdout wake poll early.
+            if stdout.eof || stdout.truncated { descriptors[0].fd = -1 }
             if stderr.eof { descriptors[1].fd = -1 }
             _ = poll(&descriptors, 2, 10)
         }
@@ -444,8 +446,11 @@ struct SSHCommandRunner: Sendable {
         // ECONNREFUSED is the only proof of a dead listener. An SSH mux
         // handshake failure/timeout is not proof, and a changed inode belongs
         // to a different master. No `-O exit` is sent to a shared path.
+        // OpenSSH prints the path with %.100s, a byte limit rather than a
+        // character limit. Decode the prefix the same way as captured stderr.
+        let reportedPath = String(decoding: path.utf8.prefix(100), as: UTF8.self)
         guard !check.timedOut, check.exitStatus == 255,
-              check.stderr.contains("Control socket connect(\(path)): Connection refused"),
+              check.stderr.contains("Control socket connect(\(reportedPath)): Connection refused"),
               mux.hasSecureDirectory, SSHSocketIdentity(path) == socket else { return false }
         return unlink(path) == 0
     }

@@ -112,6 +112,153 @@ final class ClusterTransportStateTests: XCTestCase {
         XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
     }
 
+    func testNetworkRecoveryDuringWakeFetchRetriesImmediatelyAndCoalescesEdges() async {
+        let clock = RefreshSleepProbe()
+        let fetches = RefreshFetchProbe()
+        let wakeEntered = RefreshTestGate()
+        let releaseWakeFetch = RefreshTestGate()
+        let initial = fixture(node: "initial")
+        let recovered = fixture(node: "recovered", offset: 10)
+        let store = ClusterStore(fetchSnapshot: { _ in
+            switch await fetches.record() {
+            case 1: return initial
+            case 2:
+                await wakeEntered.open()
+                await releaseWakeFetch.wait()
+                throw URLError(.notConnectedToInternet)
+            default: return recovered
+            }
+        }, sleep: { try await clock.sleep($0) })
+        defer { store.shutdown() }
+
+        await store.configureRefresh(.init(source: page, enabled: true, interval: 30))?.value
+        _ = await clock.request(0)
+        let wake = store.systemDidWake()
+        _ = await clock.request(1)
+        await clock.release(1)
+        await wakeEntered.wait()
+
+        XCTAssertNil(store.networkPathChanged(isSatisfied: false))
+        XCTAssertNotNil(store.networkPathChanged(isSatisfied: true))
+        XCTAssertNil(store.networkPathChanged(isSatisfied: true))
+        XCTAssertNil(store.networkPathChanged(isSatisfied: false))
+        XCTAssertNotNil(store.networkPathChanged(isSatisfied: true))
+        let beforeRecovery = await fetches.count
+        XCTAssertEqual(beforeRecovery, 2)
+        await releaseWakeFetch.open()
+        await wake?.value
+
+        let totalFetches = await fetches.count
+        XCTAssertEqual(totalFetches, 3)
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "recovered")
+        XCTAssertNil(store.errorMessage)
+        XCTAssertEqual(store.consecutiveSnapshotFailures, 0)
+    }
+
+    func testSwitchingSourceDuringSettleDoesNotDelayNewSourceOrClearItsWake() async throws {
+        let clock = RefreshSleepProbe()
+        let settles = RefreshFetchProbe()
+        let fetches = RefreshFetchProbe()
+        let oldSettleEntered = RefreshTestGate()
+        let finishOldSettle = RefreshTestGate()
+        let old = fixture(node: "old")
+        let current = fixture(node: "current")
+        let other = ClusterSource.localSnapshotFile(path: "/fixture/local.json")
+        let store = ClusterStore(fetchSnapshot: { source in
+            await fetches.record()
+            return source == other ? current : old
+        }, sleep: { duration in
+            if duration == .seconds(4), await settles.record() == 1 {
+                await oldSettleEntered.open()
+                await finishOldSettle.wait()
+            } else {
+                try await clock.sleep(duration)
+            }
+        })
+        defer { store.shutdown() }
+
+        await store.configureRefresh(.init(source: page, enabled: true, interval: 30))?.value
+        _ = await clock.request(0)
+        let oldWake = try XCTUnwrap(store.systemDidWake())
+        await oldSettleEntered.wait()
+        let change = store.configureRefresh(.init(source: other, enabled: true, interval: 30))
+        guard let change, oldWake.isCancelled else {
+            await finishOldSettle.open()
+            XCTFail("The source switch must supersede the old settle and refresh immediately.")
+            return
+        }
+        await change.value
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "current")
+        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
+
+        _ = await clock.request(1)
+        let newWake = store.systemDidWake()
+        // Let the canceled sleep return normally only after the replacement wake starts.
+        await finishOldSettle.open()
+        await oldWake.value
+        guard let newWake else {
+            XCTFail("The replacement source must be able to start its own wake refresh.")
+            return
+        }
+        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .refreshing)
+        let settleDelay = await clock.request(2)
+        XCTAssertEqual(settleDelay, .seconds(4))
+        await clock.release(2)
+        await newWake.value
+
+        let totalFetches = await fetches.count
+        XCTAssertEqual(totalFetches, 3)
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "current")
+        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
+    }
+
+    func testSourceSwitchDropsReconnectQueuedForSupersededWakeFetch() async {
+        let clock = RefreshSleepProbe()
+        let fetches = RefreshFetchProbe()
+        let wakeEntered = RefreshTestGate()
+        let releaseWakeFetch = RefreshTestGate()
+        let old = fixture(node: "old")
+        let current = fixture(node: "current")
+        let other = ClusterSource.localSnapshotFile(path: "/fixture/local.json")
+        let store = ClusterStore(fetchSnapshot: { source in
+            if await fetches.record() == 2 {
+                await wakeEntered.open()
+                await releaseWakeFetch.wait()
+            }
+            return source == other ? current : old
+        }, sleep: { try await clock.sleep($0) })
+        defer { store.shutdown() }
+
+        await store.configureRefresh(.init(source: page, enabled: true, interval: 30))?.value
+        _ = await clock.request(0)
+        let wake = store.systemDidWake()
+        _ = await clock.request(1)
+        await clock.release(1)
+        await wakeEntered.wait()
+        XCTAssertNil(store.networkPathChanged(isSatisfied: false))
+        XCTAssertNotNil(store.networkPathChanged(isSatisfied: true))
+        let change = store.configureRefresh(.init(source: other, enabled: true, interval: 30))
+        await releaseWakeFetch.open()
+        await change?.value
+        await wake?.value
+
+        let totalFetches = await fetches.count
+        XCTAssertEqual(totalFetches, 3)
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "current")
+    }
+
+    func testRefreshByHostTrimsBeforeSelectingAndFetchingSource() async {
+        let good = fixture(node: "live")
+        let source = ClusterSource.ssh(host: "colby")
+        let store = ClusterStore(fetchSnapshot: { requested in
+            guard requested == source else { throw URLError(.unsupportedURL) }
+            return good
+        })
+        await store.refresh(host: "  colby \n")
+        XCTAssertEqual(store.activeSource, source)
+        XCTAssertEqual(store.snapshot.nodes.first?.name, "live")
+    }
+
     func testPathRisingEdgeCancelsBackoffAndSharesTheNextFetch() async {
         let clock = RefreshSleepProbe()
         let fetches = RefreshFetchProbe()

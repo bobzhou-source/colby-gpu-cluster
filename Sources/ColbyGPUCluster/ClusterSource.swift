@@ -416,21 +416,63 @@ enum StatusFeedMapper {
         )
     }
 
-    /// Long-form scheduler states may carry sinfo's flag suffixes (`mixed-`
-    /// planned by backfill, `idle*` not responding, `drained$` maintenance,
-    /// ...). Availability comes from the base state; the planned flag is kept
-    /// in the label because it means the free GPUs are held for a queued job.
+    private static let stateDecorations = SlurmParser.stateFlagCharacters.union(.whitespacesAndNewlines)
+
+    /// The web page carries punctuation suffixes from `sinfo`; the local
+    /// harness feed carries named flags from `scontrol`. An unavailable flag
+    /// overrides the base allocation state, even if some GPUs are unused.
     static func statusAndLabel(forFeedState rawState: String, reason: String?) -> (NodeStatus, String) {
+        let suffix = rawState.reversed().prefix { $0.unicodeScalars.allSatisfy(stateDecorations.contains) }
+        if suffix.contains("*") { return (.drain, "Not responding") }
+
         let state = baseState(rawState)
-        let flags = rawState.lowercased().dropFirst(state.count)
-        if flags.contains("*") { return (.drain, "Not responding") }
+        var blocked = unavailableLabel(state)
+        var planned = suffix.contains("-")
+        var unknownFlag = false
+        for part in rawState.split(separator: "+").dropFirst() {
+            let flag = part.trimmingCharacters(in: stateDecorations).lowercased()
+            switch flag {
+            case "": continue
+            case "planned": planned = true
+            case "not_responding": return (.drain, "Not responding")
+            default:
+                if let label = unavailableLabel(flag) {
+                    blocked = blocked ?? label
+                } else {
+                    unknownFlag = true
+                }
+            }
+        }
+        if let blocked { return (.drain, blocked) }
+        if unknownFlag { return (.unknown, reason ?? rawState.capitalized) }
+
         let (status, label) = baseStatusAndLabel(state, reason: reason)
-        guard flags.contains("-") else { return (status, label) }
-        return (status, "\(label) · held for a queued job")
+        return (status, planned ? "\(label) · held for a queued job" : label)
     }
 
     static func baseState(_ rawState: String) -> String {
-        rawState.lowercased().trimmingCharacters(in: SlurmParser.stateFlagCharacters.union(.whitespaces))
+        let state = (rawState.split(separator: "+", maxSplits: 1).first ?? "")
+            .trimmingCharacters(in: stateDecorations).lowercased()
+        switch state {
+        case "mix": return "mixed"
+        case "alloc": return "allocated"
+        default: return state
+        }
+    }
+
+    private static func unavailableLabel(_ state: String) -> String? {
+        switch state {
+        case "drain", "drained": return "Drain"
+        case "draining": return "Draining"
+        case "down": return "Down"
+        case "not_responding": return "Not responding"
+        case "fail", "failing": return "Failing"
+        case "maint": return "Maintenance"
+        case "reserved": return "Reserved"
+        case "reboot", "reboot_issued", "boot": return "Rebooting"
+        case "power_down", "powered_down", "powering_down", "powering_up": return "Powered down"
+        default: return nil
+        }
     }
 
     private static func baseStatusAndLabel(_ state: String, reason: String?) -> (NodeStatus, String) {
@@ -440,14 +482,6 @@ enum StatusFeedMapper {
         case "allocated": return (.busy, "Allocated")
         case "completing": return (.busy, "Completing")
         case "planned": return (.busy, "Held for a queued job")
-        case "drain", "drained": return (.drain, "Drain")
-        case "draining": return (.drain, "Draining")
-        case "down": return (.drain, "Down")
-        case "fail", "failing": return (.drain, "Failing")
-        case "maint": return (.drain, "Maintenance")
-        case "reserved": return (.drain, "Reserved")
-        case "reboot", "reboot_issued", "boot": return (.drain, "Rebooting")
-        case "power_down", "powered_down", "powering_down", "powering_up": return (.drain, "Powered down")
         case "": return (.unknown, "Unknown")
         default:
             if let reason, !reason.isEmpty { return (.unknown, reason) }

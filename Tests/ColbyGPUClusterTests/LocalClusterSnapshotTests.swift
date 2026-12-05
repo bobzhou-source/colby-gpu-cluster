@@ -62,6 +62,40 @@ final class LocalClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(store.refreshState(at: generatedAt, staleAfter: 120), .stale)
     }
 
+    func testGeneratedHarnessSnapshotMapsNodeAliasesAndBlockingFlags() async throws {
+        let fixture = try XCTUnwrap(Bundle.module.url(
+            forResource: "harness-status", withExtension: "json", subdirectory: "Resources"
+        ))
+        let snapshot = try await LocalSnapshotReader.read(path: fixture.path)
+        let expected: [(name: String, state: String, status: NodeStatus, label: String, free: Int)] = [
+            ("n1", "mixed", .partial, "Partial", 3),
+            ("n2", "allocated", .busy, "Allocated", 0),
+            ("n3", "mixed", .drain, "Drain", 0),
+            ("n4", "idle", .drain, "Down", 0),
+            ("n5", "idle", .drain, "Not responding", 0),
+            ("n6", "mixed", .drain, "Maintenance", 0),
+            ("n7", "idle", .drain, "Reserved", 0),
+            ("n8", "mixed", .drain, "Failing", 0),
+            ("n9", "mixed", .partial, "Partial", 3),
+            ("n10", "down", .drain, "Not responding", 0),
+            ("n12", "idle", .drain, "Powered down", 0),
+        ]
+        for row in expected {
+            let node = try XCTUnwrap(snapshot.nodes.first { $0.name == row.name }, row.name)
+            XCTAssertEqual(node.state, row.state, row.name)
+            XCTAssertEqual(node.status, row.status, row.name)
+            XCTAssertEqual(node.stateLabel, row.label, row.name)
+            XCTAssertEqual(node.freeGPUCount, row.free, row.name)
+        }
+        let drained = try XCTUnwrap(snapshot.nodes.first { $0.name == "n3" })
+        XCTAssertEqual(drained.gpuCount, 4)
+        XCTAssertEqual(drained.gres.first?.used, 1, "Draining must not erase existing occupancy")
+        let unrecognized = try XCTUnwrap(snapshot.nodes.first { $0.name == "n11" })
+        XCTAssertEqual(unrecognized.status, .unknown)
+        XCTAssertEqual(unrecognized.freeGPUCount, 0, "Unknown compound flags must not expose capacity")
+        XCTAssertEqual(snapshot.freeGPUs, 6)
+    }
+
     func testLocalFileDoesNotInventFreshnessWhenThePublisherTimestampIsMissing() async throws {
         let path = try makeFile(#"{"schema":"colby-gpu-status/1","nodes":[],"jobs":[],"mleh_telemetry":null}"#)
         do {

@@ -92,6 +92,29 @@ final class SSHProcessReliabilityTests: XCTestCase {
         XCTAssertEqual(try fake.events().count, 1)
     }
 
+    func testOutputLimitStillLetsTermHandlerWriteBothStreams() async throws {
+        let fake = try FakeSSH(terminationGrace: 0.5, remote: #"""
+        trap '
+            /usr/bin/head -c 131072 /dev/zero || exit 38
+            printf "handled TERM\n" >&2
+            exit 37
+        ' TERM
+        printf '0123456789'
+        # Stay in the shell so a signal racing startup cannot delay the trap
+        # behind an external command.
+        while :; do :; done
+        """#)
+        defer { fake.remove() }
+
+        let result = try await fake.run(maxBytes: 8, retry: true)
+        XCTAssertTrue(result.truncated)
+        XCTAssertFalse(result.timedOut)
+        XCTAssertEqual(result.raw, "01234567")
+        XCTAssertEqual(result.exitStatus, 37)
+        XCTAssertTrue(result.stderr.hasSuffix("handled TERM\n"))
+        XCTAssertEqual(try fake.events(), [fake.normal])
+    }
+
     func testResponsiveSharedMasterIsNeverExitedAndRetryBypassesIt() async throws {
         let fake = try FakeSSH(remote: FakeSSH.failMuxed, check: "exit 0")
         defer { fake.remove() }
@@ -106,10 +129,7 @@ final class SSHProcessReliabilityTests: XCTestCase {
     }
 
     func testRefusedSharedSocketIsUnlinkedAndRetriesWithCleanMux() async throws {
-        let fake = try FakeSSH(remote: #"""
-        if [ -S "$SHARED" ]; then exit 255; fi
-        printf 'clean mux\n'
-        """#, check: FakeSSH.refused)
+        let fake = try FakeSSH(remote: FakeSSH.requireCleanMux, check: FakeSSH.refused)
         defer { fake.remove() }
         try fake.bindSocket(at: fake.sharedSocket)
 
@@ -117,6 +137,33 @@ final class SSHProcessReliabilityTests: XCTestCase {
         XCTAssertEqual(result.raw, "clean mux\n")
         XCTAssertEqual(try fake.events(), [fake.normal, "resolve", fake.checkEvent, fake.normal])
         XCTAssertFalse(FileManager.default.fileExists(atPath: fake.sharedSocket))
+    }
+
+    func testRefusedSharedSocketIsUnlinkedWhenOpenSSHTruncatesItsPath() async throws {
+        let fake = try FakeSSH(homeSuffix: FakeSSH.longHomeSuffix,
+                               remote: FakeSSH.requireCleanMux, check: FakeSSH.refused)
+        defer { fake.remove() }
+        XCTAssertGreaterThan(fake.sharedSocket.utf8.count, 100)
+        try fake.bindSocket(at: fake.sharedSocket)
+
+        let result = try await fake.run(retry: true)
+        XCTAssertEqual(result.raw, "clean mux\n")
+        XCTAssertEqual(try fake.events(), [fake.normal, "resolve", fake.checkEvent, fake.normal])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fake.sharedSocket))
+    }
+
+    func testOtherTruncatedControlSocketErrorsDoNotUnlinkSocket() async throws {
+        let fake = try FakeSSH(homeSuffix: FakeSSH.longHomeSuffix, remote: FakeSSH.failMuxed, check: #"""
+        LC_ALL=C printf 'Control socket connect(%.100s): Permission denied\n' "$4" >&2
+        exit 255
+        """#)
+        defer { fake.remove() }
+        try fake.bindSocket(at: fake.sharedSocket)
+
+        let result = try await fake.run(retry: true)
+        XCTAssertEqual(result.raw, "clean retry\n")
+        XCTAssertEqual(try fake.events(), [fake.normal, "resolve", fake.checkEvent, "remote|none"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fake.sharedSocket))
     }
 
     func testAmbiguousCheckTimeoutNeverRemovesSharedSocket() async throws {
@@ -197,12 +244,17 @@ final class SSHProcessReliabilityTests: XCTestCase {
 
 private struct FakeSSH: Sendable {
     static let host = "configured-alias"
+    static let longHomeSuffix = String(repeating: "x", count: 50)
     static let failMuxed = #"""
     if [ "$path" != none ]; then printf 'ssh: mux failed\n' >&2; exit 255; fi
     printf 'clean retry\n'
     """#
+    static let requireCleanMux = #"""
+    if [ "$path" = none ] || [ -S "$SHARED" ]; then exit 255; fi
+    printf 'clean mux\n'
+    """#
     static let refused = #"""
-    printf 'Control socket connect(%s): Connection refused\n' "$4" >&2
+    LC_ALL=C printf 'Control socket connect(%.100s): Connection refused\n' "$4" >&2
     exit 255
     """#
 
@@ -215,11 +267,12 @@ private struct FakeSSH: Sendable {
     var normal: String { "remote|\(home.path)/.ssh/cm-%r@%h:%p" }
     var checkEvent: String { "check|/dev/null|\(sharedSocket)|--|localhost" }
 
-    init(mode: SSHMuxMode = .shared, remote: String, check: String = "exit 255") throws {
-        let home = URL(fileURLWithPath: "/tmp/cg-\(UUID().uuidString.prefix(8))", isDirectory: true)
+    init(mode: SSHMuxMode = .shared, homeSuffix: String = "", terminationGrace: TimeInterval = 0.05,
+         remote: String, check: String = "exit 255") throws {
+        let home = URL(fileURLWithPath: "/tmp/cg-\(UUID().uuidString.prefix(8))\(homeSuffix)", isDirectory: true)
         self.home = home
         let executable = home.appendingPathComponent("ssh-fixture")
-        runner = Self.makeRunner(mode, home: home, executable: executable)
+        runner = Self.makeRunner(mode, home: home, executable: executable, terminationGrace: terminationGrace)
         let log = home.appendingPathComponent("events").path
         let shared = home.appendingPathComponent(".ssh/cm-test@login.example.edu:2222").path
         do {
@@ -263,9 +316,10 @@ private struct FakeSSH: Sendable {
         Self.makeRunner(mode, home: home, executable: executable)
     }
 
-    private static func makeRunner(_ mode: SSHMuxMode, home: URL, executable: URL) -> SSHCommandRunner {
+    private static func makeRunner(_ mode: SSHMuxMode, home: URL, executable: URL,
+                                   terminationGrace: TimeInterval = 0.05) -> SSHCommandRunner {
         SSHCommandRunner(muxMode: mode, executableURL: executable, homeDirectory: home,
-                         controlTimeout: 0.25, terminationGrace: 0.05)
+                         controlTimeout: 0.25, terminationGrace: terminationGrace)
     }
 
     func run(timeout: TimeInterval = 1, maxBytes: Int = SSHCommandRunner.defaultMaxBytes,

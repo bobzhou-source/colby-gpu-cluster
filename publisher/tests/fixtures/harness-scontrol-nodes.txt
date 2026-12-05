@@ -1,0 +1,12 @@
+NodeName=n1 State=MIXED Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=cpu=16,mem=128G,gres/gpu=1,gres/gpu:h200=1
+NodeName=n2 State=ALLOC Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4
+NodeName=n3 State=MIXED+DRAIN Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=cpu=16,mem=128G,gres/gpu=1,gres/gpu:h200=1
+NodeName=n4 State=IDLE+DOWN Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=
+NodeName=n5 State=IDLE+NOT_RESPONDING Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=
+NodeName=n6 State=MIXED+MAINT Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=cpu=16,mem=128G,gres/gpu=1,gres/gpu:h200=1
+NodeName=n7 State=IDLE+RESERVED Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=
+NodeName=n8 State=MIXED+FAIL Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=cpu=16,mem=128G,gres/gpu=1,gres/gpu:h200=1
+NodeName=n9 State=MIXED+PLANNED Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=cpu=16,mem=128G,gres/gpu=1,gres/gpu:h200=1
+NodeName=n10 State=DOWN+NOT_RESPONDING+MAINT Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=
+NodeName=n11 State=IDLE+INVALID_REG Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=
+NodeName=n12 State=IDLE+POWER_DOWN Partitions=gpu Gres=gpu:h200:4(S:0-1) CfgTRES=cpu=64,mem=500G,gres/gpu=4,gres/gpu:h200=4 AllocTRES=

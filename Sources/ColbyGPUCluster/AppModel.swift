@@ -30,6 +30,7 @@ final class ClusterStore {
     @ObservationIgnored private var refreshQueued = false
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var wakeRefresh: Task<Void, Never>?
+    @ObservationIgnored private var reconnectAfterWakeFetch = false
     @ObservationIgnored private var configuration: RefreshConfiguration?
     @ObservationIgnored private var networkPath = RefreshNetworkPath()
     /// Identity of the feed the current reading is attributed to: source plus bound host.
@@ -66,7 +67,7 @@ final class ClusterStore {
     }
 
     func refresh(host: String) async {
-        await refresh(source: .ssh(host: host))
+        await refresh(source: .ssh(host: host.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
 
     func refresh(source: ClusterSource) async {
@@ -83,13 +84,8 @@ final class ClusterStore {
     func configureRefresh(_ next: RefreshConfiguration) -> Task<Void, Never>? {
         guard configuration != next else { return nil }
         configuration = next
-        if !next.enabled, wakeRefresh != nil {
-            wakeRefresh?.cancel()
-            wakeRefresh = nil
-            isSettlingWake = false
-            isRefreshing = refreshTask != nil
-        }
         if selectSource(next.source) { return requestRefresh() }
+        if !next.enabled { cancelWakeRefresh() }
         scheduleNextRefresh()
         return nil
     }
@@ -98,6 +94,7 @@ final class ClusterStore {
     @discardableResult
     private func selectSource(_ source: ClusterSource) -> Bool {
         guard source != activeSource else { return false }
+        cancelWakeRefresh()
         activeSource = source
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
@@ -283,6 +280,15 @@ final class ClusterStore {
 
     private var isSettlingWake = false
 
+    private func cancelWakeRefresh() {
+        guard let wakeRefresh else { return }
+        wakeRefresh.cancel()
+        self.wakeRefresh = nil
+        reconnectAfterWakeFetch = false
+        isSettlingWake = false
+        isRefreshing = refreshTask != nil
+    }
+
     @discardableResult
     func systemDidWake() -> Task<Void, Never>? {
         guard configuration?.enabled == true, activeSource?.isConfigured == true else { return nil }
@@ -299,8 +305,14 @@ final class ClusterStore {
             await self.requestRefresh()?.value
             guard !Task.isCancelled else { return }
             self.wakeRefresh = nil
-            self.isRefreshing = self.refreshTask != nil
-            self.scheduleNextRefresh()
+            if self.reconnectAfterWakeFetch {
+                self.reconnectAfterWakeFetch = false
+                self.consecutiveSnapshotFailures = 0
+                await self.requestRefresh()?.value
+            } else {
+                self.isRefreshing = self.refreshTask != nil
+                self.scheduleNextRefresh()
+            }
         }
         wakeRefresh = task
         return task
@@ -308,16 +320,24 @@ final class ClusterStore {
 
     @discardableResult
     func networkPathChanged(isSatisfied: Bool) -> Task<Void, Never>? {
-        guard networkPath.update(isSatisfied: isSatisfied), wakeRefresh == nil,
+        guard networkPath.update(isSatisfied: isSatisfied), !isSettlingWake,
               let configuration, configuration.enabled, configuration.source == activeSource,
               configuration.source.localSnapshotPath == nil else { return nil }
+        if let wakeRefresh {
+            // A recovery before the wake fetch starts is covered by that fetch. If it
+            // already started, read once more after it finishes on the recovered path.
+            if refreshTask?.isCancelled != true { reconnectAfterWakeFetch = true }
+            return wakeRefresh
+        }
         consecutiveSnapshotFailures = 0
         return requestRefresh()
     }
 
     func shutdown() {
+        configuration = nil
         scheduledRefresh?.cancel()
-        wakeRefresh?.cancel()
+        scheduledRefresh = nil
+        cancelWakeRefresh()
         invalidateRefresh()
         for host in privateSSHHosts { privateSSH.shutdown(host: host) }
     }
