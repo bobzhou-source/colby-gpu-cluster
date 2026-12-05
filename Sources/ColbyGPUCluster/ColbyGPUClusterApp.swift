@@ -7,9 +7,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var previewWindow: NSWindow?
     private var wakeObserver: NSObjectProtocol?
     private var networkMonitor: NWPathMonitor?
+    private var defaultsObserver: NSObjectProtocol?
 
     func applicationWillTerminate(_ notification: Notification) {
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         networkMonitor?.cancel()
         ClusterStore.shared.shutdown()
     }
@@ -35,6 +37,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.start(queue: .main)
         networkMonitor = monitor
 
+        defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in Self.applyRefreshPreferences() }
+        }
+        Self.applyRefreshPreferences()
+        ClusterStore.shared.startMenuBarClock()
+
         guard ProcessInfo.processInfo.arguments.contains("--preview") else { return }
 
         let controller = NSHostingController(
@@ -49,6 +59,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         previewWindow = window
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private static func applyRefreshPreferences() {
+        let defaults = UserDefaults.standard
+        let source = ClusterSourceResolution.source(
+            kind: defaults.string(forKey: "dataSourceKind") ?? ClusterSourceKind.statusPage.rawValue,
+            url: defaults.string(forKey: "statusPageURL") ?? ClusterSourceDefaults.statusPageURL,
+            host: defaults.string(forKey: "sshHost") ?? "",
+            localPath: defaults.string(forKey: "localSnapshotPath") ?? ClusterSourceDefaults.localSnapshotPath,
+            privateMux: defaults.bool(forKey: "privateSSHMux")
+        )
+        ClusterStore.shared.configureRefresh(.init(
+            source: source,
+            enabled: defaults.object(forKey: "autoRefresh") as? Bool ?? true,
+            interval: defaults.object(forKey: "refreshInterval") as? Int ?? 60
+        ))
     }
 }
 

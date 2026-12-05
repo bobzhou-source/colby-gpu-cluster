@@ -19,6 +19,7 @@ final class ClusterStore {
     private(set) var lastSuccessfulAt: Date?
     private(set) var consecutiveSnapshotFailures = 0
     private(set) var isCachedSnapshot = false
+    private(set) var menuBarStatus = MenuBarStatusPresentation.checking
     private var lastCompleteGeneration: Date?
     private let cacheURL: URL?
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -33,6 +34,7 @@ final class ClusterStore {
     @ObservationIgnored private var wakeRefresh: Task<Void, Never>?
     @ObservationIgnored private var reconnectAfterWakeFetch = false
     @ObservationIgnored private var configuration: RefreshConfiguration?
+    @ObservationIgnored private var menuBarClock: Task<Void, Never>?
     @ObservationIgnored private var networkPath = RefreshNetworkPath()
     /// Identity of the feed the current reading is attributed to: source plus bound host.
     private var gpuTelemetryAttribution: GPUTelemetryAttribution?
@@ -85,6 +87,7 @@ final class ClusterStore {
     func configureRefresh(_ next: RefreshConfiguration) -> Task<Void, Never>? {
         guard configuration != next else { return nil }
         configuration = next
+        defer { updateMenuBarStatus() }
         if selectSource(next.source) { return requestRefresh() }
         if !next.enabled { cancelWakeRefresh() }
         scheduleNextRefresh()
@@ -95,6 +98,7 @@ final class ClusterStore {
     @discardableResult
     private func selectSource(_ source: ClusterSource) -> Bool {
         guard source != activeSource else { return false }
+        defer { updateMenuBarStatus() }
         cancelWakeRefresh()
         activeSource = source
         scheduledRefresh?.cancel()
@@ -193,6 +197,7 @@ final class ClusterStore {
             consecutiveSnapshotFailures = min(consecutiveSnapshotFailures + 1, 64)
             hasLoaded = true
         }
+        updateMenuBarStatus()
         await separateTelemetry
     }
 
@@ -340,7 +345,29 @@ final class ClusterStore {
         return requestRefresh()
     }
 
+    func startMenuBarClock() {
+        guard menuBarClock == nil else { return }
+        menuBarClock = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                self.updateMenuBarStatus()
+            }
+        }
+    }
+
+    func updateMenuBarStatus(at now: Date = .now) {
+        let interval = RefreshLoopPolicy.effectiveInterval(
+            configuration?.interval ?? 60,
+            minimum: activeSource.map(RefreshLoopPolicy.minimumInterval(forSource:)) ?? 60
+        )
+        let next = MenuBarStatusPresentation(store: self, staleAfter: Double(interval) * 2, now: now)
+        if next != menuBarStatus { menuBarStatus = next }
+    }
+
     func shutdown() {
+        menuBarClock?.cancel()
+        menuBarClock = nil
         configuration = nil
         scheduledRefresh?.cancel()
         scheduledRefresh = nil

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -35,8 +36,33 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(store.snapshot.totalGPUs, 1)
         XCTAssertNotNil(store.lastErrorAt)
         XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 1_100), staleAfter: 500), .stale)
-        XCTAssertEqual(MenuBarStatusPresentation(store: store).text, "1/1")
-        XCTAssertEqual(MenuBarStatusPresentation(store: store).symbolName, "exclamationmark.triangle")
+        XCTAssertEqual(store.menuBarStatus.text, "1/1")
+        XCTAssertEqual(store.menuBarStatus.symbolName, "exclamationmark.triangle")
+    }
+
+    func testStatusClockPublishesOnlyWhenTheVisibleBadgeChanges() async throws {
+        let observed = Date(timeIntervalSince1970: 1_000)
+        let snapshot = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n7|idle|gpu:L4:1|gpu:L4:0(IDX:N/A)
+        ===SQUEUE===
+        ===RC=== 0 0
+        """, now: observed)
+        let store = ClusterStore(fetchSnapshot: { _ in snapshot })
+        await store.refresh(host: "colby")
+        store.updateMenuBarStatus(at: observed)
+        XCTAssertEqual(store.menuBarStatus.symbolName, "building.2.fill")
+        let changed = expectation(description: "visible status became stale")
+        withObservationTracking { _ = store.menuBarStatus } onChange: { changed.fulfill() }
+        store.updateMenuBarStatus(at: observed.addingTimeInterval(120))
+        XCTAssertEqual(store.menuBarStatus.symbolName, "building.2.fill")
+        store.updateMenuBarStatus(at: observed.addingTimeInterval(121))
+        await fulfillment(of: [changed], timeout: 0.1)
+        XCTAssertEqual(store.menuBarStatus.symbolName, "clock.arrow.circlepath")
+        withObservationTracking { _ = store.menuBarStatus } onChange: {
+            XCTFail("An unchanged stale badge must not invalidate the status label")
+        }
+        store.updateMenuBarStatus(at: observed.addingTimeInterval(136))
     }
 
     func testRefreshQueuesLatestHostWhileCurrentFetchIsInFlight() async {

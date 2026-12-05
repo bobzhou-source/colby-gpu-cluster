@@ -8,132 +8,49 @@ enum AppShellTimestampLabel {
 
 
 @MainActor
-struct MenuBarStatusPresentation {
+struct MenuBarStatusPresentation: Equatable {
     let text: String
     let symbolName: String
     let accessibilityLabel: String
 
+    static let checking = Self(text: "—", symbolName: "building.2.fill", accessibilityLabel: "Checking GPU availability")
+
+    private init(text: String, symbolName: String, accessibilityLabel: String) {
+        self.text = text
+        self.symbolName = symbolName
+        self.accessibilityLabel = accessibilityLabel
+    }
+
     init(store: ClusterStore, source: ClusterSource? = nil, staleAfter: TimeInterval = 120, now: Date = .now) {
         let matchesSource = source == nil || store.activeSource == nil || store.activeSource == source
-        let summary = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
-            ? store.snapshot.menuBarSummary
-            : nil
-        text = summary?.text ?? "—"
+        let hasCounts = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
+        text = hasCounts ? "\(store.snapshot.freeGPUs)/\(store.snapshot.totalGPUs)" : "—"
         if matchesSource, let error = store.errorMessage {
             symbolName = "exclamationmark.triangle"
-            accessibilityLabel = summary == nil
+            accessibilityLabel = !hasCounts
                 ? "GPU availability unavailable: \(error)"
                 : "GPU availability may be outdated: \(error)"
-        } else if summary != nil, store.refreshState(at: now, staleAfter: staleAfter) == .stale {
+        } else if hasCounts, store.refreshState(at: now, staleAfter: staleAfter) == .stale {
             symbolName = "clock.arrow.circlepath"
             accessibilityLabel = "Last known GPU availability: \(text)"
         } else {
             symbolName = "building.2.fill"
-            accessibilityLabel = summary?.text ?? "Checking GPU availability"
+            accessibilityLabel = hasCounts ? text : "Checking GPU availability"
         }
     }
 }
 
 struct MenuBarStatusLabel: View {
     let store: ClusterStore
-    @AppStorage("sshHost") private var sshHost = ""
-    @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
-    @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
-    @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
-    @AppStorage("privateSSHMux") private var privateSSHMux = false
-    @AppStorage("autoRefresh") private var autoRefresh = true
-    @AppStorage("refreshInterval") private var refreshInterval = 60
-
-    private var source: ClusterSource {
-        ClusterSourceResolution.source(
-            kind: dataSourceKind, url: statusPageURL, host: sshHost,
-            localPath: localSnapshotPath, privateMux: privateSSHMux
-        )
-    }
-
-    private var configuration: RefreshConfiguration {
-        RefreshConfiguration(
-            source: source,
-            enabled: autoRefresh,
-            interval: RefreshLoopPolicy.effectiveInterval(
-                refreshInterval,
-                minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
-            )
-        )
-    }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { timeline in
-            let presentation = MenuBarStatusPresentation(
-                store: store, source: source, staleAfter: Double(configuration.interval * 2), now: timeline.date
-            )
-            let matchesSource = store.activeSource == nil || store.activeSource == source
-            let summary = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
-                ? store.snapshot.menuBarSummary
-                : nil
-
-            HStack(spacing: 4) {
-                Image(systemName: presentation.symbolName)
-                Text(presentation.text)
-                    .monospacedDigit()
-                if let summary {
-                    skylineRibbon(summary)
-                }
-            }
-            .fixedSize()
-            .accessibilityLabel(presentation.accessibilityLabel)
+        let presentation = store.menuBarStatus
+        HStack(spacing: 4) {
+            Image(systemName: presentation.symbolName)
+            Text(presentation.text).monospacedDigit()
         }
-        .task(id: configuration) {
-            guard !Task.isCancelled else { return }
-            store.configureRefresh(configuration)
-        }
+        .accessibilityLabel(presentation.accessibilityLabel)
     }
-
-    @ViewBuilder
-    private func skylineRibbon(_ summary: MenuBarSummary) -> some View {
-        let towers = Array(summary.towers.prefix(14))
-        Canvas { context, size in
-            for (index, tower) in towers.enumerated() {
-                let height = towerHeight(tower.tier)
-                let rect = CGRect(
-                    x: CGFloat(index) * 5 + 1,
-                    y: size.height - height,
-                    width: 3,
-                    height: height
-                )
-                context.fill(
-                    Path(roundedRect: rect, cornerRadius: 0.75),
-                    with: .color(towerColor(tower.state))
-                )
-            }
-        }
-        .frame(width: CGFloat(towers.count) * 5, height: 14)
-        .accessibilityHidden(true)
-    }
-
-    private func towerHeight(_ tier: GPUTier) -> CGFloat {
-        switch tier {
-        case .h200: 14
-        case .rtxpro6000: 12
-        case .a100: 10
-        case .l40s: 8
-        case .l4: 6
-        case .mig: 4
-        case .other: 5
-        }
-    }
-
-    private func towerColor(_ state: MenuBarSummary.Tower) -> Color {
-        switch state {
-        case .open:
-            Color(red: 0.25, green: 0.78, blue: 0.48)
-        case .working:
-            Color(red: 0.96, green: 0.68, blue: 0.20)
-        case .offline:
-            .gray
-        }
-    }
-
 }
 
 struct MenuBarPanel: View {
