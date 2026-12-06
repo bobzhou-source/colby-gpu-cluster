@@ -63,14 +63,20 @@ final class CityPaletteTests: XCTestCase {
         XCTAssertEqual(beforeMidnight.night, afterMidnight.night, accuracy: 0.0001)
     }
 
-    func testNightifyUsesCurrentDarkeningFormula() {
-        let color = CityPalette.nightify(RGB(r: 100, g: 150, b: 200), night: 0.5)
+    func testNightifySettlesSurfacesIntoMoonlitIndigoWithoutFlatteningValue() {
+        let day = RGB(r: 100, g: 150, b: 200)
+        assertRGB(CityPalette.nightify(day, night: 0), equals: day)
 
-        assertRGB(color, equals: RGB(
-            r: 64.63094886681448,
-            g: 96.75420019623701,
-            b: 131.5685749814454
-        ))
+        let pale = CityPalette.nightify(RGB(r: 240, g: 232, b: 214), night: 1)
+        let deep = CityPalette.nightify(RGB(r: 40, g: 44, b: 60), night: 1)
+        for moonlit in [pale, deep] {
+            XCTAssertGreaterThan(moonlit.b, moonlit.g, "Night surfaces lean indigo: \(moonlit)")
+            XCTAssertGreaterThan(moonlit.g, moonlit.r, "Night surfaces lean indigo: \(moonlit)")
+            XCTAssertLessThan(moonlit.b, 110, "Night surfaces stay dark: \(moonlit)")
+        }
+        // Paper still reads lighter than slate under the moon, so the
+        // province keeps its drawing instead of collapsing into murk.
+        XCTAssertGreaterThan(pale.r + pale.g + pale.b, deep.r + deep.g + deep.b + 60)
     }
 
     func testNightFallsMonotonicallyFromDawnToNoon() {
@@ -84,18 +90,19 @@ final class CityPaletteTests: XCTestCase {
         XCTAssertGreaterThan(morning, noon)
     }
 
-    func testSurfaceDarkensItsNightInputAtMidnight() {
+    func testSurfaceSettlesIntoDarkMoonlitGroundAtMidnight() {
+        let nightBase = RGB(r: 16, g: 20, b: 26)
         let surface = CityPalette.surface(
             day: CityPalette.terrainDay,
-            night: RGB(r: 16, g: 20, b: 26),
+            night: nightBase,
             sample: CityPalette.sample(t: 0)
         )
 
-        assertRGB(surface, equals: RGB(
-            r: 9.316269380065968,
-            g: 11.782298418113896,
-            b: 19.0423459940031
-        ))
+        XCTAssertGreaterThan(surface.b, surface.g)
+        XCTAssertGreaterThan(surface.g, surface.r)
+        XCTAssertLessThan(max(surface.r, surface.g, surface.b), 48, "Midnight ground stays dark: \(surface)")
+        XCTAssertGreaterThan(surface.b, nightBase.b, "Moonlight lifts the blue floor instead of crushing to black.")
+        XCTAssertLessThanOrEqual(surface.r, nightBase.r)
     }
 
     func testSurfaceMovesTowardCalmGroundAtMidday() {

@@ -353,8 +353,9 @@ struct CityRenderer {
         CityPalette.surface(day: day, night: night, sample: sample, nightAttenuation: attenuation, daylightLift: daylightLift).color
     }
 
-    /// One shared plum-ink outline for every live drawing path.
-    static let outlineInk = CalmCityStyle.ink.color.opacity(0.9)
+    /// Keyline: a fine, slightly open ink line so faces read as printed
+    /// planes with a drawn edge rather than as sticker outlines.
+    static let outlineInk = CalmCityStyle.ink.color.opacity(0.66)
 
     /// Mixes two token colors in the 0...255 domain.
     nonisolated private static func mixed(_ lower: RGB, _ upper: RGB, _ amount: Double) -> RGB {
@@ -370,82 +371,123 @@ struct CityRenderer {
         CityPalette.nightify(token, night: sample.night * attenuation).color
     }
 
+    /// The sheet behind the plate. A bokashi wash runs from the hour's
+    /// zenith pigment to bare paper by mid-frame, so the land sits on paper
+    /// like a printed map rather than hovering in a gradient.
     func drawBackdrop(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample) {
+        // The lower sheet stays close to bare paper at every daylight hour;
+        // only the band behind the far rim takes the hour's pigment.
+        let sheet = Self.mixed(sample.skyHorizon, CalmCityStyle.paper, 0.78 * (1 - sample.night))
         context.fill(
             Path(CGRect(origin: .zero, size: size)),
             with: .linearGradient(
-                Gradient(colors: [sample.skyTop.color, sample.skyHorizon.color]),
+                Gradient(stops: [
+                    .init(color: sample.skyTop.color, location: 0),
+                    .init(color: Self.mixed(sample.skyTop, sample.skyHorizon, 0.58).color, location: 0.22),
+                    .init(color: sample.skyHorizon.color, location: 0.44),
+                    .init(color: sheet.color, location: 0.7),
+                    .init(color: sheet.color, location: 1),
+                ]),
                 startPoint: .zero,
                 endPoint: CGPoint(x: 0, y: size.height)
             )
         )
-        let day = 1 - sample.night
-        if day > 0.05 {
-            // Clouds belong to the sky's hour: they drink the atmospheric
-            // tint (peach at dawn, marigold at golden hour) and carry a
-            // lavender underside instead of pasted-on pure white.
-            let tintMix = min(0.75, sample.tintAmount * 1.4)
-            let cloudTop = Self.mixed(RGB(r: 255, g: 255, b: 255), sample.tint, tintMix)
-            let cloudUnder = Self.mixed(Self.mixed(RGB(r: 255, g: 255, b: 255), CalmCityStyle.lavender, 0.4), sample.tint, min(0.85, tintMix + 0.2))
-            for anchor in [CGPoint(x: 0.16, y: 0.20), CGPoint(x: 0.44, y: 0.10), CGPoint(x: 0.86, y: 0.27)] {
-                let c = CGPoint(x: size.width * anchor.x, y: size.height * anchor.y)
-                let r = min(size.width, size.height) * 0.030
-                let lobes: [(dx: CGFloat, dy: CGFloat, w: CGFloat, h: CGFloat)] = [
-                    (-1.7, -1.0, 3.4, 2.0),
-                    (-2.6, -0.2, 2.4, 1.3),
-                    (0.4, -0.1, 2.5, 1.4),
-                ]
-                for lobe in lobes {
-                    let rect = CGRect(
-                        x: c.x + r * (lobe.dx + 0.12),
-                        y: c.y + r * (lobe.dy + 0.34),
-                        width: r * lobe.w,
-                        height: r * lobe.h
-                    )
-                    context.fill(Path(ellipseIn: rect), with: .color(nightified(cloudUnder, sample: sample, attenuation: 0.5).opacity(0.5 * day)))
-                }
-                for lobe in lobes {
-                    let rect = CGRect(x: c.x + r * lobe.dx, y: c.y + r * lobe.dy, width: r * lobe.w, height: r * lobe.h)
-                    context.fill(Path(ellipseIn: rect), with: .color(nightified(cloudTop, sample: sample, attenuation: 0.5).opacity(0.85 * day)))
-                }
+        let unit = min(size.width, size.height)
+        if sample.night > 0.3 {
+            // A fixed scatter of small stars; the count stays low so the
+            // night reads as dyed cloth, not a planetarium.
+            let strength = min(1, (sample.night - 0.3) / 0.5)
+            for star in 0..<46 {
+                let hash = UInt(bitPattern: Self.byteHash("atlas-star-\(star)"))
+                let x = CGFloat(hash % 997) / 997 * size.width
+                let y = CGFloat((hash >> 10) % 991) / 991 * size.height * 0.46
+                let r = unit * (0.0011 + CGFloat((hash >> 20) % 3) * 0.0005)
+                let fade = 1 - Double(y / (size.height * 0.46)) * 0.6
+                context.fill(
+                    Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                    with: .color(CalmCityStyle.moon.color.opacity(0.62 * strength * fade))
+                )
             }
         }
+        // Suyari-gasumi: stepped mist, each bank a stack of touching bars
+        // fused into one flat shape. It takes the horizon pigment, so it is
+        // paper by day, amber at golden hour, and a paler indigo at night.
+        let mist = Self.mixed(sample.skyHorizon, sample.night > 0.5 ? CalmCityStyle.lavender : CalmCityStyle.paper, 0.35)
+        let bar = unit * 0.0105
+        let banks: [(x: CGFloat, y: CGFloat, bars: [(dx: CGFloat, w: CGFloat)])] = [
+            (-0.04, 0.150, [(0.10, 0.20), (0.0, 0.36), (0.05, 0.24), (0.16, 0.10)]),
+            (0.60, 0.080, [(0.0, 0.22), (0.05, 0.46), (0.12, 0.20)]),
+            (0.76, 0.262, [(0.05, 0.30), (0.0, 0.18)]),
+        ]
+        var fog = Path()
+        for bank in banks {
+            for (row, piece) in bank.bars.enumerated() {
+                fog.addRoundedRect(
+                    in: CGRect(
+                        x: size.width * (bank.x + piece.dx),
+                        y: size.height * bank.y + CGFloat(row) * bar,
+                        width: size.width * piece.w,
+                        height: bar + 0.5
+                    ),
+                    cornerSize: CGSize(width: bar / 2, height: bar / 2)
+                )
+            }
+        }
+        context.fill(fog, with: .color(mist.color.opacity(0.74 - 0.5 * sample.night)))
+        drawSheetKey(context: &context, size: size, sample: sample)
         if sample.t > 0.25 && sample.t < 0.75 {
             drawCelestialBody(context: &context, size: size, sample: sample)
             return
         }
-        let diameter = min(size.width, size.height) * 0.11
+        // The moon prints only once the sky has gone to indigo, so it never
+        // shows as a pale disc against the dusk wash.
+        let presence = min(1, max(0, (sample.night - 0.3) / 0.3))
+        guard presence > 0 else { return }
+        let diameter = unit * 0.11
         let position = CityLighting.celestialPosition(palette: sample)
         let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
-        let halo = CGRect(x: center.x - diameter * 0.9, y: center.y - diameter * 0.9, width: diameter * 1.8, height: diameter * 1.8)
-        context.fill(
-            Path(ellipseIn: halo),
-            with: .color(CalmCityStyle.lavender.color.opacity(0.08 * sample.night))
-        )
         let disc = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
-        context.fill(Path(ellipseIn: disc), with: .color(CalmCityStyle.lavender.color.opacity(0.92)))
+        context.fill(Path(ellipseIn: disc), with: .color(CalmCityStyle.moon.color.opacity(0.94 * presence)))
     }
 
+    /// The plate's printed key in the lower-right margin: one pigment square
+    /// per node state, set in the sheet's own ink. The land covers it once
+    /// the reader zooms past the province plate.
+    private func drawSheetKey(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample) {
+        guard size.width >= 300, size.height >= 300 else { return }
+        let ink = Self.mixed(CalmCityStyle.ink, CalmCityStyle.paper, min(1, sample.night * 1.4))
+        let entries: [(String, RGB)] = [
+            ("allocated", CalmCityStyle.coral),
+            ("partly free", CalmCityStyle.marigold),
+            ("available", CalmCityStyle.spruce),
+            ("drained", CalmCityStyle.lavender),
+        ]
+        let mark: CGFloat = 5.5
+        var right = size.width - 14
+        let baseline = size.height - 16
+        for (word, pigment) in entries.reversed() {
+            let text = context.resolve(Text(word).font(Self.labelFont(size: 9.5, weight: .regular)).foregroundStyle(ink.color.opacity(0.62)))
+            let measured = text.measure(in: CGSize(width: 160, height: 20))
+            context.draw(text, at: CGPoint(x: right, y: baseline), anchor: .trailing)
+            right -= measured.width + 4 + mark
+            context.fill(
+                Path(CGRect(x: right, y: baseline - mark / 2, width: mark, height: mark)),
+                with: .color(pigment.color.opacity(0.92))
+            )
+            right -= 10
+        }
+    }
+
+    /// A flat printed sun: one disc, no halo, no gradient. It is ochre when
+    /// high and reddens toward vermilion as the hour's tint deepens.
     func drawCelestialBody(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample) {
         guard sample.t > 0.25 && sample.t < 0.75 else { return }
-        let diameter = min(size.width, size.height) * 0.07
+        let diameter = min(size.width, size.height) * 0.064
         let position = CityLighting.celestialPosition(palette: sample)
         let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
-        let halo = CGRect(x: center.x - diameter * 1.05, y: center.y - diameter * 1.05, width: diameter * 2.1, height: diameter * 2.1)
-        context.fill(
-            Path(ellipseIn: halo),
-            with: .color(CalmCityStyle.sun.color.opacity(0.14 * (1 - sample.night)))
-        )
         let disc = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
-        context.fill(
-            Path(ellipseIn: disc),
-            with: .radialGradient(
-                Gradient(colors: [CalmCityStyle.paper.color, CalmCityStyle.sun.color, Self.mixed(CalmCityStyle.sun, CalmCityStyle.marigold, 0.55).color]),
-                center: center,
-                startRadius: 0,
-                endRadius: diameter / 2
-            )
-        )
+        let pigment = Self.mixed(CalmCityStyle.sun, CalmCityStyle.coral, min(0.9, sample.tintAmount * 2.6))
+        context.fill(Path(ellipseIn: disc), with: .color(pigment.color))
     }
 
     /// Confetti drifts of wildflowers scattered across open meadow, cleared
@@ -487,24 +529,20 @@ struct CityRenderer {
         }
     }
 
-    /// Extruded soil-and-bedrock rims on the two near edges of the terrain
-    /// slab, plus a soft umbra settling beneath it. Drawn before the ground
-    /// fill so the lawn caps the wall tops and masks the shadow copies on
-    /// every rim except the walled ones. Geometry-only, so the retained base
-    /// stays byte-identical when jobs change.
+    /// The plate's cut edge on the two near rims: a thin shaded lip under the
+    /// field, then pale board over a darker core, with one soft contact
+    /// shadow on the paper. Drawn before the ground fill so the field caps
+    /// it. Geometry-only, so the retained base stays byte-identical when
+    /// jobs change.
     private func drawDioramaBase(context: inout GraphicsContext, sample: CityPalette.Sample) {
         let bounds = staticPaths.groundWorldBounds
         let southwest = IsoProjection.project(bounds.minX, bounds.maxY)
         let near = IsoProjection.project(bounds.maxX, bounds.maxY)
         let southeast = IsoProjection.project(bounds.maxX, bounds.minY)
-        let depth: CGFloat = 22
+        let depth: CGFloat = 10
         let shadowStrength = 0.35 + 0.65 * sample.dayAmount
         context.fill(
-            staticPaths.ground.offsetBy(dx: 0, dy: depth * 1.9),
-            with: .color(CalmCityStyle.ink.color.opacity(0.05 * shadowStrength))
-        )
-        context.fill(
-            staticPaths.ground.offsetBy(dx: 0, dy: depth * 1.2),
+            staticPaths.ground.offsetBy(dx: 0, dy: depth * 1.7),
             with: .color(CalmCityStyle.ink.color.opacity(0.07 * shadowStrength))
         )
         func band(_ a: CGPoint, _ b: CGPoint, _ top: CGFloat, _ bottom: CGFloat) -> Path {
@@ -519,14 +557,77 @@ struct CityRenderer {
         // The southeast rim catches less sky than the southwest one, so its
         // strata run a half-step deeper for form separation.
         for (a, b, shade) in [(southwest, near, 0.0), (near, southeast, 0.16)] as [(CGPoint, CGPoint, Double)] {
-            let grassLip = Self.mixed(CalmCityStyle.ground, CalmCityStyle.ink, 0.16 + shade)
-            let topsoil = Self.mixed(CalmCityStyle.soilTop, CalmCityStyle.ink, shade)
-            let subsoil = Self.mixed(CalmCityStyle.soilDeep, CalmCityStyle.ink, shade)
-            let rock = Self.mixed(CalmCityStyle.bedrock, CalmCityStyle.ink, shade)
-            context.fill(band(a, b, 0, 2.4), with: .color(nightified(grassLip, sample: sample)))
-            context.fill(band(a, b, 2.4, depth * 0.48), with: .color(nightified(topsoil, sample: sample)))
-            context.fill(band(a, b, depth * 0.48, depth * 0.8), with: .color(nightified(subsoil, sample: sample)))
-            context.fill(band(a, b, depth * 0.8, depth), with: .color(nightified(rock, sample: sample)))
+            let lip = Self.mixed(CalmCityStyle.ground, CalmCityStyle.ink, 0.22 + shade)
+            let board = Self.mixed(CalmCityStyle.soilTop, CalmCityStyle.ink, shade)
+            let core = Self.mixed(CalmCityStyle.soilDeep, CalmCityStyle.ink, shade)
+            context.fill(band(a, b, 0, 1.6), with: .color(nightified(lip, sample: sample)))
+            context.fill(band(a, b, 1.6, depth * 0.62), with: .color(nightified(board, sample: sample)))
+            context.fill(band(a, b, depth * 0.62, depth), with: .color(nightified(core, sample: sample)))
+        }
+    }
+
+    /// Field parcels: the open land is surveyed into strip fields, row by
+    /// row, each strip a pale wash with a ruled furrow hatch and a balk
+    /// between neighbours. This gives the empty middle distance the
+    /// structure of a cadastral plate. Pure scape geometry, so the retained
+    /// base stays byte-identical when jobs change.
+    private func drawFieldParcels(context: inout GraphicsContext, sample: CityPalette.Sample) {
+        let bounds = staticPaths.groundWorldBounds.insetBy(dx: 4, dy: 4)
+        let blockers: Set<CityOccupancy.Tag> = [
+            .road, .entryPath, .avenue, .river, .bridge, .plotCore, .building, .campground, .terrain, .tree,
+        ]
+        let washes = [
+            Self.mixed(CalmCityStyle.ground, CalmCityStyle.leaf, 0.42),
+            Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.46),
+            Self.mixed(CalmCityStyle.ground, CalmCityStyle.marigold, 0.30),
+            Self.mixed(CalmCityStyle.ground, CalmCityStyle.leafDeep, 0.26),
+            Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.22),
+        ]
+        let rule = nightified(Self.mixed(CalmCityStyle.ground, CalmCityStyle.ink, 0.42), sample: sample)
+        let lineOpacity = 0.55 - 0.2 * sample.night
+        let balk: CGFloat = 0.9
+        var y = bounds.minY
+        var row = 0
+        while y < bounds.maxY - 5 {
+            let rowHash = UInt(bitPattern: Self.byteHash("field-row-\(row)"))
+            let d = min(6 + CGFloat(rowHash % 3) * 2.5, bounds.maxY - y)
+            var x = bounds.minX + CGFloat((rowHash >> 5) % 6)
+            var column = 0
+            while x < bounds.maxX - 6 {
+                let hash = UInt(bitPattern: Self.byteHash("field-parcel-\(row)-\(column)"))
+                let w = min(8 + CGFloat((hash >> 4) % 12), bounds.maxX - x)
+                let rect = CGRect(x: x, y: y, width: w, height: d)
+                x += w + balk
+                column += 1
+                // Fallow gaps keep the cadastre from tiling the whole sheet.
+                guard (hash >> 17) % 100 < 58,
+                      staticPaths.occupancy.isClear(rect: rect.insetBy(dx: -1.2, dy: -1.2), blockedBy: blockers) else { continue }
+                let corners = [
+                    IsoProjection.project(rect.minX, rect.minY, 0.004),
+                    IsoProjection.project(rect.maxX, rect.minY, 0.004),
+                    IsoProjection.project(rect.maxX, rect.maxY, 0.004),
+                    IsoProjection.project(rect.minX, rect.maxY, 0.004),
+                ]
+                fill(context: &context, corners, color: nightified(washes[Int(hash % 5)], sample: sample).opacity(0.86))
+                var furrows = Path()
+                let alongX = (hash >> 2) % 3 != 0
+                let pitch: CGFloat = 1.25 + CGFloat((hash >> 6) % 3) * 0.5
+                var offset = pitch
+                while offset < (alongX ? rect.height : rect.width) - 0.2 {
+                    if alongX {
+                        furrows.move(to: IsoProjection.project(rect.minX + 0.4, rect.minY + offset, 0.005))
+                        furrows.addLine(to: IsoProjection.project(rect.maxX - 0.4, rect.minY + offset, 0.005))
+                    } else {
+                        furrows.move(to: IsoProjection.project(rect.minX + offset, rect.minY + 0.4, 0.005))
+                        furrows.addLine(to: IsoProjection.project(rect.minX + offset, rect.maxY - 0.4, 0.005))
+                    }
+                    offset += pitch
+                }
+                context.stroke(furrows, with: .color(rule.opacity(lineOpacity * 0.6)), lineWidth: 0.3)
+                stroke(context: &context, corners + [corners[0]], color: rule.opacity(lineOpacity), width: 0.4)
+            }
+            y += d + balk
+            row += 1
         }
     }
 
@@ -570,43 +671,8 @@ struct CityRenderer {
                 endPoint: nearCorner
             )
         )
-        // Large soft mottling: terrain-scale sage and cream patches break the
-        // single green long before the per-plot meadow specks register.
-        for index in 0..<14 {
-            let hash = UInt(bitPattern: Self.byteHash("terrain-mottle-\(index)"))
-            let mx = worldBounds.minX + CGFloat(hash % 977) / 977 * worldBounds.width
-            let my = worldBounds.minY + CGFloat((hash >> 10) % 971) / 971 * worldBounds.height
-            let halfWidth = 34 + CGFloat((hash >> 20) % 46)
-            let tone = index % 2 == 0
-                ? Self.mixed(CalmCityStyle.ground, CalmCityStyle.leaf, 0.38)
-                : Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.40)
-            let opacity = (0.13 + 0.09 * Double((hash >> 27) % 5) / 4) * (1 - 0.55 * sample.night)
-            let p = IsoProjection.project(mx, my, 0.005)
-            context.fill(
-                Path(ellipseIn: CGRect(x: p.x - halfWidth, y: p.y - halfWidth * 0.55, width: halfWidth * 2, height: halfWidth * 1.1)),
-                with: .color(nightified(tone, sample: sample).opacity(opacity))
-            )
-        }
+        drawFieldParcels(context: &context, sample: sample)
         drawWildflowerDrifts(context: &context, sample: sample)
-        // Soft meadow patches: large hashed pastel blobs break up the single
-        // ground green. Geometry-only, so the retained base stays
-        // byte-identical when jobs change.
-        for plot in plan.visiblePlots {
-            for index in 0..<2 {
-                let hash = UInt(bitPattern: Self.byteHash("\(plot.id)-meadow-\(index)"))
-                let mx = plot.x + plot.w * (CGFloat(hash % 89) / 89 * 1.8 - 0.4)
-                let my = plot.y + plot.d * (CGFloat((hash >> 7) % 83) / 83 * 1.8 - 0.4)
-                let radius = 9 + CGFloat((hash >> 14) % 7) * 2
-                let token = index == 0
-                    ? Self.mixed(CalmCityStyle.ground, CalmCityStyle.leaf, 0.30)
-                    : Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.35)
-                let p = IsoProjection.project(mx, my, 0.01)
-                context.fill(
-                    Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius * 0.55, width: radius * 2, height: radius * 1.1)),
-                    with: .color(nightified(token, sample: sample).opacity(0.5 * (1 - 0.55 * sample.night)))
-                )
-            }
-        }
         drawHills(context: &context, sample: sample, visibleRect: plan.visibleRect)
         drawMountains(context: &context, sample: sample, visibleRect: plan.visibleRect)
         drawWater(context: &context, sample: sample)
@@ -2205,6 +2271,12 @@ struct CityRenderer {
             let tierCount = max(1, building.tiers.count)
             let visibleTiers = CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tierCount, stage: stage)
             let complete = visibleTiers >= tierCount
+            if !complete {
+                // A rising shell is wrapped in unbleached site sheeting, so
+                // it reads as work in progress rather than a blank volume.
+                let sheeting = Self.mixed(CalmCityStyle.paper, CalmCityStyle.soilDeep, 0.38)
+                faces = CityPalette.faceColors(base: sheeting, sample: sample, lighting: lighting, nightAttenuation: 0.92)
+            }
             let heightFraction: CGFloat = complete
                 ? 1
                 : building.tiers.indices.contains(visibleTiers - 1) ? building.tiers[visibleTiers - 1].f1 : 1
@@ -2223,12 +2295,12 @@ struct CityRenderer {
                 sw: faces.left.color,
                 outlineWidth: 0.8
             )
-            // Toy-block lid: a slightly overhanging cream-washed roof slab
-            // gives every pavilion the "capped brick" silhouette instead of a
-            // bare extruded prism. Rising density buildings stay lidless until
-            // their final tier lands, so they read as under construction.
+            // Tile cap: a slightly overhanging kawara-toned roof slab. Every
+            // district shares the tile, so the skyline reads as one town.
+            // Rising density buildings stay capless until their final tier
+            // lands, so they read as under construction.
             if complete {
-                let lidBase = Self.mixed(base, CalmCityStyle.paper, 0.30)
+                let lidBase = CalmCityStyle.roofBase(wall: base)
                 let lidFaces = CityPalette.faceColors(base: lidBase, sample: sample, lighting: lighting, nightAttenuation: 0.92)
                 let overhang: CGFloat = 0.22
                 outlinedVoxelBox(
@@ -2256,11 +2328,11 @@ struct CityRenderer {
                                      top: lidFaces.top.color, se: lidFaces.right.color, sw: lidFaces.left.color, outlineWidth: 0.8)
                 }
             } else if height > 0.6 {
-                // Unfinished pavilion: kraft paper wrap band under the open
-                // top plus scaffold poles along the front face, so settled
-                // mid-rise shells read as active construction sites rather
-                // than lidless boxes.
-                let wrapBase = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.22)
+                // Unfinished pavilion: an indigo site-cloth band under the
+                // open top plus scaffold poles along the front face, so
+                // settled mid-rise shells read as active construction sites
+                // rather than capless boxes.
+                let wrapBase = Self.mixed(CalmCityStyle.tile, CalmCityStyle.paper, 0.42)
                 let wrapFaces = CityPalette.faceColors(base: wrapBase, sample: sample, lighting: lighting, nightAttenuation: 0.92)
                 outlinedVoxelBox(
                     context: &context,
@@ -2269,12 +2341,22 @@ struct CityRenderer {
                     w: building.bw + 0.1,
                     d: building.bd + 0.1,
                     h: height + 0.1,
-                    z0: height - min(0.85, height - 0.2),
+                    z0: height - min(0.55, height - 0.2),
                     top: wrapFaces.top.color,
                     se: wrapFaces.right.color,
                     sw: wrapFaces.left.color,
                     outlineWidth: 0.5
                 )
+                // Bare frame: floor slabs ruled across both visible faces.
+                var frame = Path()
+                var slabZ: CGFloat = 1.5
+                while slabZ < height - 0.75 {
+                    frame.move(to: IsoProjection.project(sx, sy + building.bd, slabZ))
+                    frame.addLine(to: IsoProjection.project(sx + building.bw, sy + building.bd, slabZ))
+                    frame.addLine(to: IsoProjection.project(sx + building.bw, sy, slabZ))
+                    slabZ += 1.5
+                }
+                context.stroke(frame, with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.42)), lineWidth: 0.35)
                 let poleCount = max(2, Int(building.bw / 1.9))
                 let woodTop = nightColor(150, 112, 70, sample: sample)
                 let woodSe = nightColor(118, 86, 52, sample: sample)
@@ -2598,7 +2680,7 @@ struct CityRenderer {
                     let windows = facade(side, 0.14, 0.86, bottom, bottom + height * 0.14)
                     fill(context: &context, windows, color: ink)
                     let glass = state == .allocated
-                        ? CalmCityStyle.paper.color.opacity(0.88 + 0.1 * sample.night)
+                        ? Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.10 + 0.52 * sample.night).color.opacity(0.9 + 0.08 * sample.night)
                         : nightified(CalmCityStyle.water, sample: sample, attenuation: 0.8).opacity(0.65)
                     fill(context: &context, facade(side, 0.17, 0.83, bottom + 0.13, bottom + height * 0.14 - 0.13), color: glass)
                     for column in 1..<4 {
@@ -2951,7 +3033,7 @@ struct CityRenderer {
     /// river-separation sample stations.
     private func drawWater(context: inout GraphicsContext, sample: CityPalette.Sample) {
         // Shore band first: a widened warm stroke reads as sandy banks.
-        let shore = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.35)
+        let shore = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.16)
         context.stroke(
             staticPaths.river,
             with: .color(nightified(shore, sample: sample)),
@@ -2963,7 +3045,7 @@ struct CityRenderer {
         // instead of reading as one flat sticker.
         var shallowLayer = context
         shallowLayer.clip(to: staticPaths.river)
-        let shallow = Self.mixed(CalmCityStyle.water, Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.4), 0.42)
+        let shallow = Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.36)
         shallowLayer.stroke(
             staticPaths.river,
             with: .color(nightified(shallow, sample: sample).opacity(0.85)),
@@ -3658,10 +3740,12 @@ struct CityRenderer {
     /// horizon so they read as distant scenery behind the town. Pure static
     /// geometry - the retained base stays byte-identical when jobs change.
     private func drawMountains(context: inout GraphicsContext, sample: CityPalette.Sample, visibleRect: CGRect) {
-        let leftColor = Self.mixed(CalmCityStyle.lavender, CalmCityStyle.ink, 0.28)
-        let rightColor = Self.mixed(CalmCityStyle.lavender, CalmCityStyle.paper, 0.38)
-        let leftSnow = Self.mixed(CalmCityStyle.paper, CalmCityStyle.lavender, 0.10)
-        let rightSnow = Self.mixed(CalmCityStyle.paper, CalmCityStyle.skyTop, 0.18)
+        // Distant ranges are indigo, the far-blue of a landscape print.
+        let range = Self.mixed(CalmCityStyle.tile, CalmCityStyle.water, 0.4)
+        let leftColor = Self.mixed(range, CalmCityStyle.ink, 0.12)
+        let rightColor = Self.mixed(range, CalmCityStyle.paper, 0.40)
+        let leftSnow = Self.mixed(CalmCityStyle.paper, CalmCityStyle.tile, 0.12)
+        let rightSnow = CalmCityStyle.paper
 
         func point(from apex: CGPoint, toward base: CGPoint, amount: CGFloat) -> CGPoint {
             CGPoint(
@@ -3699,9 +3783,9 @@ struct CityRenderer {
                 mountain.foothillSkirt,
                 with: .color(nightified(
                     Self.mixed(
-                        CalmCityStyle.spruce,
-                        CalmCityStyle.lavender,
-                        0.45
+                        CalmCityStyle.leafDeep,
+                        CalmCityStyle.tile,
+                        0.40
                     ),
                     sample: sample
                 ))
@@ -3820,14 +3904,14 @@ struct CityRenderer {
         plan: CityRenderPlan,
         sample: CityPalette.Sample
     ) {
-        let asphalt = surfaceColor(day: RGB(r: 150, g: 142, b: 178), night: RGB(r: 44, g: 38, b: 70), sample: sample)
+        let asphalt = surfaceColor(day: RGB(r: 166, g: 160, b: 152), night: RGB(r: 38, g: 44, b: 68), sample: sample)
         let laneMarkingOpacity = plan.band == .province ? 0.45 : 0.85
         for (street, laneMarkings) in zip(staticPaths.localStreets, staticPaths.laneMarkings) where street.bounds.intersects(plan.visibleRect) {
             context.stroke(street.path, with: .color(asphalt), lineWidth: 5.0)
             if laneMarkingOpacity > 0 {
                 context.stroke(
                     laneMarkings.path,
-                    with: .color(Color(red: 1, green: 0.78, blue: 0.22).opacity(laneMarkingOpacity)),
+                    with: .color(CalmCityStyle.paper.color.opacity(laneMarkingOpacity * 0.8)),
                     style: StrokeStyle(lineWidth: 0.9, dash: [7.2, 4.2])
                 )
             }
@@ -4007,9 +4091,58 @@ struct CityRenderer {
         box(context: &context, x: x + 0.15, y: y - 0.015, w: 0.11, d: 0.03, h: 0.95, z0: 0.92, top: flag, se: flag, sw: flag)
     }
 
-    /// Paper lettering sits over a plum shadow so it reads on both meadow and slate.
-    static func telemetryInk(opacity: Double) -> Color {
-        CalmCityStyle.paper.color.opacity(opacity)
+    /// One row of a plot's label slip. Rows fade with their zoom band and
+    /// give up their height as they go, so the slip closes around them.
+    private struct SlipRow {
+        let text: String
+        let font: Font
+        let alpha: Double
+        var mark: Color?
+    }
+
+    /// A plot's lettering is one paper slip set in ink, like a specimen
+    /// label pinned to the plate: it reads on roof, field and water at any
+    /// hour without halos or drop shadows. `leadingRowSitsAbove` hangs the
+    /// first row above the anchor so signage keeps its ground position.
+    private func drawSlip(context: inout GraphicsContext, at anchor: CGPoint, rows: [SlipRow], leadingRowSitsAbove: Bool) {
+        let visible = rows.filter { $0.alpha > 0.01 }
+        guard let strongest = visible.map(\.alpha).max() else { return }
+        let markSide: CGFloat = 5.5
+        let markGap: CGFloat = 4
+        var laid: [(text: GraphicsContext.ResolvedText, size: CGSize, y: CGFloat, mark: Color?, alpha: Double)] = []
+        var y: CGFloat = 0
+        var width: CGFloat = 0
+        var lead: CGFloat = 0
+        for (index, row) in visible.enumerated() {
+            let text = context.resolve(Text(row.text).font(row.font).foregroundStyle(CalmCityStyle.ink.color.opacity(row.alpha)))
+            let size = text.measure(in: CGSize(width: 420, height: 24))
+            laid.append((text, size, y, row.mark, row.alpha))
+            width = max(width, size.width + (row.mark == nil ? 0 : markSide + markGap))
+            let advance = (size.height - 1) * CGFloat(min(1, row.alpha / 0.25))
+            if index == 0, leadingRowSitsAbove { lead = advance + 1 }
+            y += advance
+        }
+        let origin = CGPoint(x: anchor.x - width / 2, y: anchor.y - lead)
+        let slip = CGRect(x: origin.x - 6, y: origin.y - 3, width: width + 12, height: y + 7)
+        let shape = Path(roundedRect: slip, cornerRadius: 2.5)
+        let presence = min(1, strongest * 1.8)
+        context.fill(shape, with: .color(CalmCityStyle.paper.color.opacity(0.96 * presence)))
+        context.stroke(shape, with: .color(CalmCityStyle.ink.color.opacity(0.34 * presence)), lineWidth: 0.5)
+        for row in laid {
+            var x = origin.x
+            if let mark = row.mark {
+                let square = CGRect(x: x, y: origin.y + row.y + (row.size.height - markSide) / 2, width: markSide, height: markSide)
+                context.fill(Path(square), with: .color(mark.opacity(row.alpha)))
+                x += markSide + markGap
+            }
+            context.draw(row.text, at: CGPoint(x: x, y: origin.y + row.y), anchor: .topLeading)
+        }
+    }
+
+    /// Proportional figures set tabular; the canvas shares the chrome's
+    /// text face instead of a terminal monospace.
+    static func labelFont(size: CGFloat = 10, weight: Font.Weight) -> Font {
+        .system(size: size, weight: weight).monospacedDigit()
     }
 
     private func drawLabels(
@@ -4047,28 +4180,31 @@ struct CityRenderer {
             let plateOpacity = nodeLabelOpacity(scale: scale)
             let sign = labelAnchor(for: plot)
             guard labelCullRect.contains(sign) else { continue }
-            let jobLineCount = band == .street ? Self.jobPlateLines(node: plot.node).count : 0
-            if plateOpacity > 0 {
-                drawPlate(context: &overlayContext, plot: plot, camera: camera, at: sign, statusOffset: 12 + CGFloat(jobLineCount) * 10, hovered: plot.id == hoveredPlotID, opacity: plateOpacity, palette: palette)
+            let signageOpacity = citySignageOpacity(scale: scale)
+            var rows: [SlipRow] = []
+            let showsPlate = plateOpacity > 0
+            if showsPlate {
+                rows.append(SlipRow(
+                    text: plotLabel(for: plot),
+                    font: .system(size: 11.5, weight: .semibold, design: .serif),
+                    alpha: plateOpacity
+                ))
+            }
+            rows.append(SlipRow(text: Self.hardwareSignText(for: plot), font: Self.labelFont(weight: .medium), alpha: signageOpacity))
+            if band == .street {
+                for line in Self.jobPlateLines(node: plot.node) {
+                    rows.append(SlipRow(text: line, font: Self.labelFont(weight: .regular), alpha: 0.78))
+                }
+            }
+            if showsPlate {
+                let status = plateStatus(for: plot, palette: palette)
+                rows.append(SlipRow(text: status.0, font: Self.labelFont(weight: .medium), alpha: plateOpacity, mark: status.1))
                 // One measured cue per visible node, never per inferred GPU plot.
                 if let activity = label.activity, telemetryNodes.insert(plot.node.name).inserted {
-                    drawTelemetry(
-                        context: &overlayContext, camera: camera,
-                        activity,
-                        at: sign, offset: CGSize(width: 0, height: 24 + CGFloat(jobLineCount) * 10),
-                        font: .caption2.monospaced().weight(.semibold),
-                        color: Self.telemetryInk(opacity: plateOpacity),
-                        anchor: .top, shadowOpacity: plateOpacity
-                    )
+                    rows.append(SlipRow(text: activity, font: Self.labelFont(weight: .regular), alpha: plateOpacity * 0.78))
                 }
             }
-            let label = Self.hardwareSignText(for: plot)
-            drawTelemetry(context: &overlayContext, camera: camera, label, at: sign, font: .caption2.monospaced().weight(.semibold), color: Self.telemetryInk(opacity: citySignageOpacity(scale: scale)), anchor: .top, shadowOpacity: citySignageOpacity(scale: scale))
-            if band == .street {
-                for (lineIndex, line) in Self.jobPlateLines(node: plot.node).enumerated() {
-                    drawTelemetry(context: &overlayContext, camera: camera, line, at: sign, offset: CGSize(width: 0, height: 10 + CGFloat(lineIndex) * 10), font: .caption2.monospaced(), color: Self.telemetryInk(opacity: 0.55), anchor: .top, shadowOpacity: 0.55)
-                }
-            }
+            drawSlip(context: &overlayContext, at: camera.apply(sign), rows: rows, leadingRowSitsAbove: showsPlate)
         }
     }
 
@@ -4160,14 +4296,14 @@ struct CityRenderer {
             let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU \(plot.gpuIndex) of \(plot.gpuCount)" : plot.node.name
             text = "\(name) · \(CalmCityStyle.buildingState(for: plot).rawValue)"
         }
-        let resolved = context.resolve(Text(text).font(.caption2.monospaced().weight(.semibold)).foregroundStyle(CityTooltipStyle.foreground.color))
+        let resolved = context.resolve(Text(text).font(Self.labelFont(size: 10.5, weight: .medium)).foregroundStyle(CityTooltipStyle.foreground.color))
         let measured = resolved.measure(in: CGSize(width: size.width - 8, height: size.height))
         let plate = CityTooltipLayout.plate(
             preferredSize: CGSize(width: measured.width + 14, height: max(22, measured.height + 8)),
             anchoredAt: point,
             canvasSize: size
         )
-        context.fill(Path(roundedRect: plate, cornerRadius: 5), with: .color(CalmCityStyle.ink.color.opacity(0.94)))
+        context.fill(Path(roundedRect: plate, cornerRadius: 3), with: .color(CalmCityStyle.ink.color.opacity(0.94)))
         context.draw(resolved, at: CGPoint(x: plate.minX + 7, y: plate.midY), anchor: .leading)
     }
 
@@ -4179,8 +4315,9 @@ struct CityRenderer {
             IsoProjection.project(plot.x, plot.y + plot.d, 0.06),
         ]
         let outline = corners + [corners[0]]
-        stroke(context: &context, outline, color: CalmCityStyle.ink.color.opacity(0.95), width: 4)
-        stroke(context: &context, outline, color: CalmCityStyle.paper.color, width: 1.8)
+        // Selection is a surveyor's mark: an ochre rule over an ink bed.
+        stroke(context: &context, outline, color: CalmCityStyle.ink.color.opacity(0.9), width: 3.2)
+        stroke(context: &context, outline, color: CalmCityStyle.marigold.color, width: 1.6)
     }
 
     private func drawCitizenBubble(
@@ -6918,15 +7055,17 @@ struct CityRenderer {
             return
         }
         var litWindows = Path(), unlitWindows = Path()
+        // Lantern light is one family: marigold through paper. Closed
+        // nodes burn vermilion; idle glass takes the tile indigo.
         let windowColor: Color = switch plot.mode {
         case .closed:
-            Color(red: 1, green: 0.30, blue: 0.20)
+            CalmCityStyle.coral.color
         case .vacant, .unknown:
-            Color(red: 0.30, green: 0.40, blue: 0.60)
+            CalmCityStyle.tile.color
         case .lit, .half:
             stableByteHash("\(plot.id)-\(index)-window-hue") % 10 < 6
-                ? Color(red: 1, green: 0.82, blue: 0.25)
-                : Color(red: 0.25, green: 0.88, blue: 0.92)
+                ? Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.62).color
+                : Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.22).color
         }
         let facades: [(plane: Int, columns: Int)] = [(0, grid.frontColumns), (1, grid.sideColumns)]
         for (plane, columns) in facades {
@@ -6949,7 +7088,7 @@ struct CityRenderer {
             }
         }
         context.fill(litWindows, with: .color(windowColor.opacity(0.95 * windowFade)))
-        context.fill(unlitWindows, with: .color(Color(red: 0.30, green: 0.40, blue: 0.60).opacity((plot.mode == .vacant ? 0.28 : 0.12) * windowFade)))
+        context.fill(unlitWindows, with: .color(CalmCityStyle.tile.color.opacity((plot.mode == .vacant ? 0.28 : 0.12) * windowFade)))
         if cracked { drawBuildingCracks(context: &context, building: building, plot: plot, index: index) }
         drawRoofFixtures(context: &context, building: building, plot: plot, date: date, sample: sample, band: band); drawBuildingNeon(context: &context, building: building, plot: plot, index: index, date: date, sample: sample)
     }
@@ -8014,25 +8153,13 @@ struct CityRenderer {
     }
 
 
-    private func drawPlate(context: inout GraphicsContext, plot: CityPlot, camera: CityCamera, at sign: CGPoint, statusOffset: CGFloat, hovered: Bool, opacity: Double, palette: AppPalette) {
-        let status: (String, Color) = switch CalmCityStyle.buildingState(for: plot) {
+    private func plateStatus(for plot: CityPlot, palette: AppPalette) -> (String, Color) {
+        switch CalmCityStyle.buildingState(for: plot) {
         case .free: ("available", palette.status(.idle))
         case .allocated: ("allocated", palette.status(plot.mode == .lit ? .busy : .partial))
         case .drained: (plot.node.stateLabel.lowercased(), palette.status(.drain))
         case .unknown: (plot.mode == .unknown ? "usage unknown" : "unverified", palette.status(.unknown))
         }
-        let font = Font.caption2.monospaced()
-        let nameInk = CalmCityStyle.paper.color.opacity((hovered ? 1 : 0.86) * opacity)
-        drawTelemetry(context: &context, camera: camera, plotLabel(for: plot), at: sign, offset: CGSize(width: 0, height: -2),
-                      font: font.weight(.bold), color: nameInk, anchor: .bottom, shadowOpacity: opacity)
-        // Theme the plate surface; the status ink retains the same meaning in every theme.
-        let anchor = camera.apply(sign)
-        let text = context.resolve(Text(status.0).font(font).foregroundStyle(status.1.opacity(opacity)))
-        let measured = text.measure(in: CGSize(width: 420, height: 20))
-        let rect = CGRect(x: anchor.x - measured.width / 2 - 3, y: anchor.y + statusOffset - 1,
-                          width: measured.width + 6, height: measured.height + 2)
-        context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(palette.sceneChip.opacity(opacity)))
-        context.draw(text, at: CGPoint(x: anchor.x, y: anchor.y + statusOffset), anchor: .top)
     }
 
     private func plotLabel(for plot: CityPlot) -> String {
@@ -8078,25 +8205,6 @@ struct CityRenderer {
     private func fill(context: inout GraphicsContext, _ points: [CGPoint], color: Color) { var path = Path(); path.addLines(points); path.closeSubpath(); context.fill(path, with: .color(color)) }
     private func stroke(context: inout GraphicsContext, _ points: [CGPoint], color: Color, width: CGFloat) { var path = Path(); path.addLines(points); context.stroke(path, with: .color(color), lineWidth: width) }
     private func drawText(context: inout GraphicsContext, _ string: String, at point: CGPoint, font: Font, color: Color, anchor: UnitPoint) { context.draw(Text(string).font(font).foregroundStyle(color), at: point, anchor: anchor) }
-    private func drawTelemetry(
-        context: inout GraphicsContext,
-        camera: CityCamera,
-        _ string: String,
-        at worldAnchor: CGPoint,
-        offset: CGSize = .zero,
-        font: Font,
-        color: Color,
-        anchor: UnitPoint,
-        shadowOpacity: Double = 1
-    ) {
-        let screenAnchor = camera.apply(worldAnchor)
-        let point = CGPoint(x: screenAnchor.x + offset.width, y: screenAnchor.y + offset.height)
-        // Sticker shadow: one plum-ink copy behind the payload keeps light
-        // inks legible on the bright daytime ground. The shadow fades with
-        // the payload so zoomed-out labels vanish completely.
-        drawText(context: &context, string, at: CGPoint(x: point.x + 0.9, y: point.y + 0.9), font: font, color: CalmCityStyle.ink.color.opacity(0.85 * shadowOpacity), anchor: anchor)
-        drawText(context: &context, string, at: point, font: font, color: color, anchor: anchor)
-    }
 private func stableByteHash(_ value: String) -> Int {
     value.utf8.reduce(2_166_136_261) { ($0 ^ Int($1)) &* 16_777_619 }
 }

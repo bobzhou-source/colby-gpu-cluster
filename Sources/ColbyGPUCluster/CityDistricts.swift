@@ -18,30 +18,31 @@ struct DistrictStyle: Sendable {
     var hasCrane = false
 
     enum Civic {
-        static let limestone = RGB(r: 236, g: 214, b: 184)
-        static let clayBrick = RGB(r: 198, g: 124, b: 104)
-        static let duskStone = RGB(r: 170, g: 160, b: 196)
-        static let roofSlate = RGB(r: 98, g: 88, b: 124)
-        static let roofTile = RGB(r: 184, g: 96, b: 78)
-        static let roofZinc = RGB(r: 150, g: 158, b: 170)
-        static let trimPaper = RGB(r: 255, g: 244, b: 222)
-        static let glassDay = RGB(r: 196, g: 226, b: 236)
-        static let glassNight = RGB(r: 52, g: 48, b: 78)
-        static let plazaTop = RGB(r: 232, g: 218, b: 194)
+        static let limestone = RGB(r: 226, g: 212, b: 186)
+        static let clayBrick = RGB(r: 180, g: 110, b: 88)
+        static let duskStone = RGB(r: 152, g: 154, b: 170)
+        static let roofSlate = RGB(r: 70, g: 84, b: 108)
+        static let roofTile = RGB(r: 168, g: 90, b: 70)
+        static let roofZinc = RGB(r: 146, g: 156, b: 160)
+        static let trimPaper = RGB(r: 244, g: 236, b: 219)
+        static let glassDay = RGB(r: 176, g: 200, b: 206)
+        static let glassNight = RGB(r: 44, g: 52, b: 82)
+        static let plazaTop = RGB(r: 226, g: 216, b: 194)
     }
 
-    /// Each district owns one candy hue family so neighborhoods read as
-    /// distinct, saturated color blocks: turquoise metropolis, coral large,
-    /// mint mid, sunny town, berry hamlet, and brick-and-slate civic.
+    /// Each district is a building material, not a hue: indigo-washed
+    /// concrete for the metropolis, fired brick for large, ochre plaster for
+    /// mid, celadon render for town, weathered timber for the hamlet, and
+    /// limestone-and-brick civic works. Roofs are shared tile everywhere.
     static func style(for district: CityDistrict) -> DistrictStyle {
         switch district {
         case .metropolis:
             DistrictStyle(
-                accent: RGB(r: 120, g: 190, b: 255),
+                accent: RGB(r: 96, g: 122, b: 158),
                 facadeFamilies: [
-                    RGB(r: 77, g: 182, b: 226),
-                    RGB(r: 108, g: 146, b: 235),
-                    RGB(r: 94, g: 208, b: 192),
+                    RGB(r: 176, g: 190, b: 206),
+                    RGB(r: 194, g: 204, b: 212),
+                    RGB(r: 158, g: 176, b: 198),
                 ],
                 treeTarget: 2...4,
                 shopChance: 0.85,
@@ -50,11 +51,11 @@ struct DistrictStyle: Sendable {
             )
         case .large:
             DistrictStyle(
-                accent: RGB(r: 255, g: 170, b: 90),
+                accent: RGB(r: 196, g: 106, b: 78),
                 facadeFamilies: [
-                    RGB(r: 255, g: 138, b: 101),
-                    RGB(r: 255, g: 177, b: 109),
-                    RGB(r: 240, g: 112, b: 132),
+                    RGB(r: 196, g: 106, b: 78),
+                    RGB(r: 208, g: 128, b: 94),
+                    RGB(r: 178, g: 96, b: 78),
                 ],
                 treeTarget: 3...5,
                 shopChance: 0.7,
@@ -62,11 +63,11 @@ struct DistrictStyle: Sendable {
             )
         case .mid:
             DistrictStyle(
-                accent: RGB(r: 130, g: 220, b: 150),
+                accent: RGB(r: 214, g: 172, b: 104),
                 facadeFamilies: [
-                    RGB(r: 112, g: 206, b: 140),
-                    RGB(r: 156, g: 220, b: 118),
-                    RGB(r: 84, g: 190, b: 168),
+                    RGB(r: 214, g: 172, b: 104),
+                    RGB(r: 224, g: 188, b: 126),
+                    RGB(r: 200, g: 158, b: 104),
                 ],
                 treeTarget: 3...6,
                 shopChance: 0.5,
@@ -74,11 +75,11 @@ struct DistrictStyle: Sendable {
             )
         case .town:
             DistrictStyle(
-                accent: RGB(r: 255, g: 214, b: 110),
+                accent: RGB(r: 150, g: 174, b: 152),
                 facadeFamilies: [
-                    RGB(r: 255, g: 205, b: 92),
-                    RGB(r: 250, g: 177, b: 96),
-                    RGB(r: 255, g: 224, b: 130),
+                    RGB(r: 150, g: 174, b: 152),
+                    RGB(r: 170, g: 188, b: 164),
+                    RGB(r: 138, g: 164, b: 150),
                 ],
                 treeTarget: 4...7,
                 shopChance: 0.4,
@@ -86,11 +87,11 @@ struct DistrictStyle: Sendable {
             )
         case .hamlet:
             DistrictStyle(
-                accent: RGB(r: 236, g: 148, b: 210),
+                accent: RGB(r: 170, g: 150, b: 140),
                 facadeFamilies: [
-                    RGB(r: 240, g: 144, b: 196),
-                    RGB(r: 196, g: 152, b: 240),
-                    RGB(r: 255, g: 170, b: 180),
+                    RGB(r: 170, g: 150, b: 138),
+                    RGB(r: 186, g: 168, b: 150),
+                    RGB(r: 152, g: 142, b: 150),
                 ],
                 treeTarget: 4...8,
                 shopChance: 0.3,
@@ -98,7 +99,7 @@ struct DistrictStyle: Sendable {
             )
         case .civic:
             DistrictStyle(
-                accent: RGB(r: 196, g: 112, b: 92),
+                accent: RGB(r: 180, g: 110, b: 88),
                 facadeFamilies: [Civic.limestone, Civic.clayBrick, Civic.duskStone],
                 treeTarget: 2...2,
                 shopChance: 0,

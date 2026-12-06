@@ -112,12 +112,11 @@ enum CityPalette {
         )
     }
 
-    /// Mixes a color toward the reference midnight blue darkness by `night`.
-    /// Near-black target (~5% source value) with a steepened curve: dusk keeps
-    /// a readable plum world while full night collapses to darkness so lamp
-    /// pools, windows, neon, and fires own the frame.
+    /// Moonlight, not blackout: night keeps about a fifth of each surface's
+    /// value and shifts it toward indigo, so land, roofs and water stay
+    /// legible as cool silhouettes while lamps and windows carry the warmth.
     static func nightify(_ c: RGB, night: Double) -> RGB {
-        let dark = RGB(r: c.r * 0.05 + 3, g: c.g * 0.05 + 4, b: c.b * 0.05 + 12)
+        let dark = RGB(r: c.r * 0.17 + 10, g: c.g * 0.20 + 16, b: c.b * 0.25 + 38)
         let curved = pow(clamp(night, 0, 1), 1.35)
         return mix(c, dark, curved * 0.98)
     }
@@ -156,7 +155,7 @@ enum CityPalette {
         var left = mix(base, CalmCityStyle.ink, 1 - factors.left)
         top = mix(top, sample.tint, sample.tintAmount * 0.40)
 
-        let amber = hex("#FFB347")
+        let amber = CalmCityStyle.goldenHorizon
         let rightRim = sample.tintAmount * clamp(1 - sample.sunProgress * 2, 0, 1)
         let leftRim = sample.tintAmount * clamp(sample.sunProgress * 2 - 1, 0, 1)
         right = mix(right, amber, rightRim * 0.72)
@@ -236,25 +235,17 @@ enum CityPalette {
     private static let keyframes: [Keyframe] = [
         Keyframe(time: 0.00, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.18, night: 1.00),
         Keyframe(time: 0.18, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.15, night: 0.82),
-        Keyframe(time: 0.24, skyTop: CalmCityStyle.lavender, skyHorizon: CalmCityStyle.coral, tint: CalmCityStyle.coral, tintAmount: 0.24, night: 0.56),
-        Keyframe(time: 0.285, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.20, night: 0.22),
-        Keyframe(time: 0.34, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.08, night: 0.04),
+        Keyframe(time: 0.24, skyTop: CalmCityStyle.dawnTop, skyHorizon: CalmCityStyle.dawnHorizon, tint: CalmCityStyle.dawnHorizon, tintAmount: 0.22, night: 0.50),
+        Keyframe(time: 0.285, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.16, night: 0.18),
+        Keyframe(time: 0.34, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.06, night: 0.03),
         Keyframe(time: 0.50, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.00, night: 0.00),
-        Keyframe(time: 0.66, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.05, night: 0.03),
-        Keyframe(time: 0.735, skyTop: CalmCityStyle.lavender, skyHorizon: CalmCityStyle.marigold, tint: CalmCityStyle.marigold, tintAmount: 0.24, night: 0.17),
-        Keyframe(time: 0.775, skyTop: CalmCityStyle.lavender, skyHorizon: CalmCityStyle.coral, tint: CalmCityStyle.coral, tintAmount: 0.20, night: 0.48),
+        Keyframe(time: 0.66, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.04, night: 0.02),
+        Keyframe(time: 0.735, skyTop: CalmCityStyle.goldenTop, skyHorizon: CalmCityStyle.goldenHorizon, tint: CalmCityStyle.goldenHorizon, tintAmount: 0.20, night: 0.10),
+        Keyframe(time: 0.775, skyTop: CalmCityStyle.duskTop, skyHorizon: CalmCityStyle.duskHorizon, tint: CalmCityStyle.duskHorizon, tintAmount: 0.20, night: 0.42),
         Keyframe(time: 0.82, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.16, night: 0.78),
         Keyframe(time: 0.88, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.18, night: 1.00),
         Keyframe(time: 1.00, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.18, night: 1.00),
     ]
-
-    private static func hex(_ value: String) -> RGB {
-        let digits = value.drop(while: { $0 == "#" })
-        let red = Double(Int(digits.prefix(2), radix: 16)!)
-        let green = Double(Int(digits.dropFirst(2).prefix(2), radix: 16)!)
-        let blue = Double(Int(digits.dropFirst(4).prefix(2), radix: 16)!)
-        return RGB(r: red, g: green, b: blue)
-    }
 
     private static func wrappedTime(_ time: Double) -> Double {
         let remainder = time.truncatingRemainder(dividingBy: 1)

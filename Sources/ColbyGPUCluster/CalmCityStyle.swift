@@ -1,40 +1,54 @@
 import SwiftUI
 
-/// Candy toy-town design tokens: saturated but soft hues (high lightness, no
-/// neon) over a dark plum ink, so the city reads as a cheerful miniature
-/// diorama that stays easy on the eyes.
+/// Atlas-plate design tokens. The city is drawn like a woodblock print on
+/// washi: a short list of mineral pigments (indigo, vermilion, ochre, pine)
+/// over warm paper, keyed by a blue-black sumi ink. Hue is rationed — walls
+/// and land stay earthen so that status color and lamplight carry meaning.
 enum CalmCityStyle {
-    static let skyTop = RGB(r: 118, g: 193, b: 240)
-    static let skyHorizon = RGB(r: 255, g: 226, b: 178)
-    /// Sage-calmed meadow green: desaturated just enough that candy facades
-    /// and leaf canopies own the saturation budget instead of the lawn.
-    static let ground = RGB(r: 139, g: 170, b: 139)
-    static let water = RGB(r: 80, g: 190, b: 222)
-    static let ink = RGB(r: 56, g: 46, b: 82)
-    static let road = RGB(r: 228, g: 186, b: 134)
-    static let paper = RGB(r: 255, g: 244, b: 222)
-    /// Diorama base strata: warm soil over plum bedrock, so the extruded
-    /// terrain rim reads as a cut physical model, not a floating polygon.
-    static let soilTop = RGB(r: 158, g: 122, b: 84)
-    static let soilDeep = RGB(r: 112, g: 84, b: 64)
-    static let bedrock = RGB(r: 70, g: 58, b: 84)
-    static let coral = RGB(r: 255, g: 111, b: 97)
-    static let marigold = RGB(r: 255, g: 186, b: 61)
-    static let spruce = RGB(r: 64, g: 195, b: 132)
-    static let lavender = RGB(r: 164, g: 138, b: 236)
-    /// Deep plum-lavender for the night sky horizon and tint: related to
-    /// `lavender` but dark enough that terrain edges and the backdrop do not
-    /// flare against the nightified ground.
-    static let nightHorizon = RGB(r: 106, g: 96, b: 158)
-    /// True midnight sky: deep enough that lamp pools, windows, and the moon
-    /// own the night frame. Keyframe-only — `ink` stays the outline/shadow
-    /// token everywhere else.
-    static let midnightSky = RGB(r: 13, g: 10, b: 26)
-    static let midnightHorizon = RGB(r: 34, g: 28, b: 62)
-    static let sun = RGB(r: 255, g: 209, b: 84)
-    static let leaf = RGB(r: 96, g: 201, b: 84)
-    static let leafDeep = RGB(r: 58, g: 171, b: 94)
-    static let blossom = RGB(r: 247, g: 148, b: 188)
+    /// Zenith wash of the daytime bokashi; it fades to bare paper by mid-frame.
+    static let skyTop = RGB(r: 147, g: 184, b: 204)
+    /// The sheet itself. Daytime sky dissolves into it.
+    static let skyHorizon = RGB(r: 244, g: 236, b: 219)
+    /// Straw-green field: low chroma so buildings own the color budget.
+    static let ground = RGB(r: 180, g: 187, b: 149)
+    /// Prussian water, the one deep blue on the daytime plate.
+    static let water = RGB(r: 70, g: 121, b: 152)
+    /// Sumi with a breath of indigo: outlines, shade, cast shadow.
+    static let ink = RGB(r: 40, g: 44, b: 62)
+    /// Packed-earth lanes, a half-step darker than paper.
+    static let road = RGB(r: 211, g: 200, b: 177)
+    static let paper = RGB(r: 244, g: 236, b: 219)
+    /// The plate's cut edge: pale board over a darker core.
+    static let soilTop = RGB(r: 201, g: 185, b: 154)
+    static let soilDeep = RGB(r: 164, g: 146, b: 118)
+    /// Vermilion: allocated.
+    static let coral = RGB(r: 208, g: 86, b: 62)
+    /// Ochre gold: partly used, and the color of lamplight.
+    static let marigold = RGB(r: 228, g: 170, b: 70)
+    /// Pine: free.
+    static let spruce = RGB(r: 84, g: 140, b: 116)
+    /// Wisteria grey: drained.
+    static let lavender = RGB(r: 150, g: 144, b: 176)
+    static let nightHorizon = RGB(r: 62, g: 78, b: 118)
+    /// Aizome night: deep indigo that still reads as blue, never black.
+    static let midnightSky = RGB(r: 19, g: 25, b: 52)
+    static let midnightHorizon = RGB(r: 40, g: 54, b: 92)
+    /// High sun; a low sun reddens toward `coral`.
+    static let sun = RGB(r: 240, g: 196, b: 104)
+    static let moon = RGB(r: 240, g: 234, b: 210)
+    static let leaf = RGB(r: 116, g: 152, b: 98)
+    static let leafDeep = RGB(r: 70, g: 112, b: 92)
+    static let blossom = RGB(r: 226, g: 156, b: 152)
+    /// Kawara roof tile. Every tower wears it, so the skyline reads as one
+    /// town and wall color alone tells the districts apart.
+    static let tile = RGB(r: 70, g: 84, b: 108)
+    /// Dawn and dusk washes.
+    static let dawnTop = RGB(r: 112, g: 132, b: 168)
+    static let dawnHorizon = RGB(r: 238, g: 178, b: 140)
+    static let goldenTop = RGB(r: 132, g: 150, b: 176)
+    static let goldenHorizon = RGB(r: 238, g: 192, b: 134)
+    static let duskTop = RGB(r: 70, g: 80, b: 124)
+    static let duskHorizon = RGB(r: 214, g: 128, b: 102)
 
     static func status(_ mode: CityMode) -> RGB {
         switch mode {
@@ -47,18 +61,18 @@ enum CalmCityStyle {
         case .closed:
             lavender
         case .unknown:
-            RGB(r: 135, g: 141, b: 148)
+            RGB(r: 138, g: 136, b: 128)
         }
     }
 
-    /// Stronger dimensional contrast: top faces key toward paper at full day,
-    /// side faces deepen toward ink, so prism silhouettes read as solid
-    /// miniature blocks instead of flat tinted polygons.
+    /// Print-like value structure: roofs sit near their pigment, the shaded
+    /// wall drops a clear step, the lit wall half a step. Kept gentler than a
+    /// 3D render so faces read as flat inked planes.
     static func faceShading(factors: (top: Double, left: Double, right: Double)) -> (top: Double, left: Double, right: Double) {
         (
-            top: min(1.22, factors.top * 1.10),
-            left: factors.left * 0.82,
-            right: factors.right * 0.90
+            top: min(1.12, factors.top * 1.02),
+            left: factors.left * 0.92,
+            right: factors.right * 0.98
         )
     }
 
@@ -78,13 +92,23 @@ enum CalmCityStyle {
         }
     }
 
-    /// Facade-dominant mix keeps pavilions visibly candy-colored while a
-    /// cream wash softens them toward the diorama's paper base.
+    /// Facade-dominant mix: a paper wash sits every wall on the same sheet
+    /// while the district pigment stays in charge.
     static func pavilionBase(facade: RGB) -> RGB {
         RGB(
             r: paper.r * 0.3 + facade.r * 0.7,
             g: paper.g * 0.3 + facade.g * 0.7,
             b: paper.b * 0.3 + facade.b * 0.7
+        )
+    }
+
+    /// Roof pigment for a wall color: mostly tile, with enough wall left in
+    /// it that neighbouring districts' roofs are siblings, not clones.
+    static func roofBase(wall: RGB) -> RGB {
+        RGB(
+            r: tile.r * 0.78 + wall.r * 0.22,
+            g: tile.g * 0.78 + wall.g * 0.22,
+            b: tile.b * 0.78 + wall.b * 0.22
         )
     }
 }

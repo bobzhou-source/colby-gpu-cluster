@@ -4,69 +4,35 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class CityAtlasLayoutTests: XCTestCase {
-    func testDistrictStyleCatalogExposesDesignTokensForEveryDistrict() throws {
-        let expected: [CityDistrict: (
-            accent: RGB,
-            facades: [RGB],
-            trees: ClosedRange<Int>,
-            shopChance: Double,
-            rowGap: CGFloat
-        )] = [
-            .metropolis: (
-                RGB(r: 120, g: 190, b: 255),
-                [RGB(r: 77, g: 182, b: 226), RGB(r: 108, g: 146, b: 235), RGB(r: 94, g: 208, b: 192)],
-                2...4,
-                0.85,
-                14
-            ),
-            .large: (
-                RGB(r: 255, g: 170, b: 90),
-                [RGB(r: 255, g: 138, b: 101), RGB(r: 255, g: 177, b: 109), RGB(r: 240, g: 112, b: 132)],
-                3...5,
-                0.7,
-                12
-            ),
-            .mid: (
-                RGB(r: 130, g: 220, b: 150),
-                [RGB(r: 112, g: 206, b: 140), RGB(r: 156, g: 220, b: 118), RGB(r: 84, g: 190, b: 168)],
-                3...6,
-                0.5,
-                12
-            ),
-            .town: (
-                RGB(r: 255, g: 214, b: 110),
-                [RGB(r: 255, g: 205, b: 92), RGB(r: 250, g: 177, b: 96), RGB(r: 255, g: 224, b: 130)],
-                4...7,
-                0.4,
-                10
-            ),
-            .hamlet: (
-                RGB(r: 236, g: 148, b: 210),
-                [RGB(r: 240, g: 144, b: 196), RGB(r: 196, g: 152, b: 240), RGB(r: 255, g: 170, b: 180)],
-                4...8,
-                0.3,
-                10
-            ),
-            .civic: (
-                RGB(r: 196, g: 112, b: 92),
-                [RGB(r: 236, g: 214, b: 184), RGB(r: 198, g: 124, b: 104), RGB(r: 170, g: 160, b: 196)],
-                2...2,
-                0,
-                10
-            ),
+    func testDistrictStyleCatalogKeepsLayoutTokensAndPrintedPigmentsForEveryDistrict() throws {
+        let expected: [CityDistrict: (trees: ClosedRange<Int>, shopChance: Double, rowGap: CGFloat)] = [
+            .metropolis: (2...4, 0.85, 14),
+            .large: (3...5, 0.7, 12),
+            .mid: (3...6, 0.5, 12),
+            .town: (4...7, 0.4, 10),
+            .hamlet: (4...8, 0.3, 10),
+            .civic: (2...2, 0, 10),
         ]
 
         XCTAssertEqual(Set(CityDistrict.allCases), Set(expected.keys))
+        var accents: Set<String> = []
         for district in CityDistrict.allCases {
             let style = DistrictStyle.style(for: district)
             let values = try XCTUnwrap(expected[district])
-            XCTAssertEqual(style.accent, values.accent, "\(district) accent")
-            XCTAssertEqual(style.facadeFamilies, values.facades, "\(district) facade families")
             XCTAssertEqual(style.facadeFamilies.count, 3, "\(district) facade family count")
             XCTAssertEqual(style.treeTarget, values.trees, "\(district) tree target")
             XCTAssertEqual(style.shopChance, values.shopChance, accuracy: 1e-12, "\(district) shop chance")
             XCTAssertEqual(style.rowGap, values.rowGap, "\(district) row gap")
+            // Districts are building materials printed in pigment: no wall
+            // may reach an emissive full-intensity channel, which is what
+            // made the earlier candy facades read as screen colours.
+            for tone in style.facadeFamilies + [style.accent] {
+                XCTAssertLessThanOrEqual(max(tone.r, tone.g, tone.b), 230, "\(district) wall pigment \(tone)")
+                XCTAssertGreaterThanOrEqual(min(tone.r, tone.g, tone.b), 60, "\(district) wall pigment \(tone)")
+            }
+            accents.insert("\(style.accent)")
         }
+        XCTAssertEqual(accents.count, CityDistrict.allCases.count, "Each district keeps its own material accent.")
     }
 
     @MainActor

@@ -76,7 +76,6 @@ private enum QueueLaneScope: String, CaseIterable {
     case gpu, cpu
 
     var title: String { rawValue.uppercased() }
-    func color(in palette: AppPalette) -> Color { self == .gpu ? palette.gpu : palette.cpu }
 }
 
 private struct PanelQueues {
@@ -116,9 +115,10 @@ struct MenuBarPanel: View {
     @State private var focusPlotID: String?
     @State private var resolvedSSHUser: (host: String, user: String?)?
 
-    init(store: ClusterStore, themeOverride: AppTheme? = nil) {
+    init(store: ClusterStore, themeOverride: AppTheme? = nil, initialSelection: String? = nil) {
         self.store = store
         self.themeOverride = themeOverride
+        _selectedPlotID = State(initialValue: initialSelection)
     }
 
     private var source: ClusterSource {
@@ -146,6 +146,7 @@ struct MenuBarPanel: View {
             resolvedSSHUser: resolvedSSHUser?.host == host ? resolvedSSHUser?.user : nil
         )
         let palette = palette
+        let ownership = PanelOwnership(snapshot: snapshot, identity: identity)
 
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let isLastKnown = matchesSource && (store.isCachedSnapshot
@@ -155,11 +156,13 @@ struct MenuBarPanel: View {
                     snapshot: snapshot, queues: queues, identity: identity,
                     transportBadge: matchesSource ? store.activeTransportBadge : nil,
                     lastSuccessfulAt: matchesSource ? store.lastSuccessfulAt : nil,
+                    health: matchesSource && store.errorMessage != nil ? .busy : isLastKnown ? .partial : .idle,
+                    ownership: ownership,
                     isLastKnown: isLastKnown, now: timeline.date, isRefreshing: store.isRefreshing,
                     palette: palette, onRefresh: refresh
                 )
-                panelDivider(palette)
-                StatusRibbon(entries: ribbons(at: timeline.date), palette: palette)
+                Hairline(palette: palette)
+                StatusRibbon(entries: ribbons(at: timeline.date, isLastKnown: isLastKnown), palette: palette)
 
                 ZStack(alignment: .bottom) {
                     CitySceneView(
@@ -172,11 +175,11 @@ struct MenuBarPanel: View {
                     sceneMessage(snapshot: snapshot, palette: palette)
                     GeometryReader { proxy in
                         VStack(spacing: 0) {
-                            Spacer(minLength: 56)
+                            Spacer(minLength: 0)
                             if mode != .diorama {
                                 DrawerSurface(palette: palette) {
                                     if mode == .nodes {
-                                        NodesDrawer(snapshot: snapshot, palette: palette, onSelect: selectNode)
+                                        NodesDrawer(snapshot: snapshot, ownership: ownership, palette: palette, onSelect: selectNode)
                                     } else {
                                         QueueDrawer(
                                             queues: queues, scope: $queueScope, identity: identity,
@@ -184,7 +187,7 @@ struct MenuBarPanel: View {
                                         )
                                     }
                                 }
-                                .frame(height: max(0, proxy.size.height - 56))
+                                .frame(height: proxy.size.height)
                                 .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                             }
                         }
@@ -202,7 +205,7 @@ struct MenuBarPanel: View {
                         palette: palette, isLastKnown: isLastKnown
                     )
                 }
-                panelDivider(palette)
+                Hairline(palette: palette)
                 PanelFooter(mode: $mode, palette: palette)
             }
         }
@@ -232,21 +235,28 @@ struct MenuBarPanel: View {
         mode = .diorama
     }
 
-    private func ribbons(at now: Date) -> [StatusRibbon.Entry] {
+    private func ribbons(at now: Date, isLastKnown: Bool) -> [StatusRibbon.Entry] {
         guard matchesSource else { return [] }
         var entries: [StatusRibbon.Entry] = []
         if let error = store.errorMessage {
             let failureAge = store.lastErrorAt.map {
                 " · \(AppShellTimestampLabel.failurePrefix)\(AppShellTimestampLabel.age(from: $0, to: now)) ago"
             } ?? ""
-            entries.append(.init(text: error, detail: error + failureAge, symbol: "exclamationmark.triangle.fill", status: .busy))
+            entries.append(.init(text: error, detail: error + failureAge, status: .busy))
         }
         if let fallback = store.statusPageFallbackMessage {
-            entries.append(.init(text: fallback, detail: fallback, symbol: "arrow.triangle.branch", status: .partial))
+            entries.append(.init(text: fallback, detail: fallback, status: .partial))
         }
         if !store.snapshot.incomplete.isEmpty {
             let text = "Partial snapshot · \(store.snapshot.incomplete.joined(separator: ", "))"
-            entries.append(.init(text: text, detail: text, symbol: "exclamationmark.circle", status: .partial))
+            entries.append(.init(text: text, detail: text, status: .partial))
+        }
+        if isLastKnown {
+            let text = store.isCachedSnapshot ? "Cached snapshot · last known" : "Last known · data may be outdated"
+            let updated = store.lastSuccessfulAt.map {
+                " · \(AppShellTimestampLabel.successPrefix)\(AppShellTimestampLabel.age(from: $0, to: now)) ago"
+            } ?? ""
+            entries.append(.init(text: text, detail: text + updated, status: .partial))
         }
         return entries
     }
@@ -255,20 +265,22 @@ struct MenuBarPanel: View {
     private func sceneMessage(snapshot: ClusterSnapshot?, palette: AppPalette) -> some View {
         if let snapshot {
             if snapshot.nodes.isEmpty, snapshot.cpuNodes.isEmpty {
-                ContentUnavailableView {
-                    if store.errorMessage != nil {
-                        Label("Couldn't survey the province", systemImage: "exclamationmark.triangle")
-                    } else {
-                        Label("No nodes reported", systemImage: "building.2")
-                    }
-                } description: {
+                VStack(spacing: 8) {
+                    Text(store.errorMessage == nil ? "No nodes reported" : "Couldn't survey the province")
+                        .font(palette.display(17))
                     Text(store.errorMessage ?? "No cluster nodes were reported via \(source.displayName).")
+                        .font(palette.text(12))
+                        .foregroundStyle(palette.secondary)
                         .lineLimit(3)
-                } actions: {
                     Button(store.isRefreshing ? "Retrying…" : "Retry", action: refresh)
-                        .buttonStyle(.borderedProminent)
+                        .font(palette.text(12, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 26)
+                        .buttonStyle(AtlasButtonStyle(palette: palette))
                         .disabled(store.isRefreshing)
                 }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.background)
             }
@@ -276,7 +288,7 @@ struct MenuBarPanel: View {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("Surveying the province via \(source.displayName)")
-                    .font(.callout)
+                    .font(palette.text(12))
                     .foregroundStyle(palette.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -285,8 +297,69 @@ struct MenuBarPanel: View {
     }
 }
 
-private func panelDivider(_ palette: AppPalette) -> some View {
-    Rectangle().fill(palette.divider).frame(height: 1)
+private let panelInset: CGFloat = 14
+
+/// Own-job presence is known even when scheduler requests don't give a
+/// defensible per-node share. In that case keep the word, not a guessed fill.
+private struct PanelOwnership {
+    var nodes: [String: Int] = [:]
+    var gpu = 0
+    var cpu = 0
+
+    init(snapshot: ClusterSnapshot?, identity: ClusterIdentity) {
+        guard let snapshot else { return }
+        for node in snapshot.nodes { add(node, identity: identity) }
+        for node in snapshot.cpuNodes { add(node, identity: identity) }
+    }
+
+    private mutating func add(_ node: ClusterNode, identity: ClusterIdentity) {
+        var requested = 0
+        var hasOwnJob = false
+        let isCPU = node.kind == .cpu
+        for job in node.jobs where identity.isOwn(job.user) {
+            hasOwnJob = true
+            // Core counts on multinode jobs are job-wide; squeue GRES is per node.
+            if isCPU, job.nodeList != node.name { continue }
+            let count = isCPU ? job.cpus : job.requestedGPUCount
+            if let count, count > 0 {
+                let (sum, overflow) = requested.addingReportingOverflow(count)
+                requested = overflow ? Int.max : sum
+            }
+        }
+        guard hasOwnJob else { return }
+        let allocated = isCPU ? node.cpu?.allocated ?? 0 : node.allocatedGPUCount
+        let attributed = min(requested, allocated)
+        nodes[node.name] = attributed
+        if isCPU { cpu += attributed } else { gpu += attributed }
+    }
+}
+
+struct AtlasButtonStyle: ButtonStyle {
+    let palette: AppPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, pressed: configuration.isPressed, palette: palette)
+    }
+
+    private struct Face<Label: View>: View {
+        let label: Label
+        let pressed: Bool
+        let palette: AppPalette
+
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovered = false
+
+        var body: some View {
+            label
+                .background {
+                    if enabled && (hovered || pressed) {
+                        RoundedRectangle(cornerRadius: 4).fill(palette.elevated)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onHover { hovered = $0 }
+        }
+    }
 }
 
 private struct PanelHeader: View {
@@ -295,105 +368,141 @@ private struct PanelHeader: View {
     let identity: ClusterIdentity
     let transportBadge: String?
     let lastSuccessfulAt: Date?
+    let health: NodeStatus
+    let ownership: PanelOwnership
     let isLastKnown: Bool
     let now: Date
     let isRefreshing: Bool
     let palette: AppPalette
     let onRefresh: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "building.2.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(CalmCityStyle.paper.color)
-                    .frame(width: 22, height: 22)
-                    .background(palette.accent, in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityHidden(true)
-                Text("Colby Cluster")
-                    .font(.system(size: 13, weight: .semibold))
-                    .fixedSize()
+                Text("Colby cluster")
+                    .font(palette.display(17))
+                    .accessibilityLabel("Colby Cluster")
+                Spacer(minLength: 10)
                 if let transportBadge {
-                    TransportPill(
-                        badge: transportBadge, timestamp: lastSuccessfulAt, isLastKnown: isLastKnown,
-                        now: now, palette: palette
-                    )
+                    transport(transportBadge)
                 }
-                Spacer(minLength: 4)
                 Button(action: onRefresh) {
-                    let spins = isRefreshing && !reduceMotion
-                    Image(systemName: "arrow.clockwise")
-                        .rotationEffect(.degrees(spins ? 360 : 0))
-                        .animation(spins ? .linear(duration: 0.9).repeatForever(autoreverses: false) : nil, value: spins)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
+                    Group {
+                        if isRefreshing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .regular))
+                        }
+                    }
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AtlasButtonStyle(palette: palette))
                 .disabled(isRefreshing)
                 .accessibilityLabel(isRefreshing ? "Refreshing cluster state" : "Refresh cluster state")
                 .help("Refresh cluster state")
             }
-            .frame(height: 24)
+            .padding(.leading, panelInset)
+            .padding(.trailing, panelInset - 5)
+            .frame(height: 37)
 
-            HStack(spacing: 6) {
-                gpuTile
-                cpuTile
-                queueTile
+            Hairline(palette: palette)
+                .padding(.horizontal, panelInset)
+
+            HStack(spacing: 0) {
+                gpuColumn
+                Hairline(palette: palette, vertical: true).frame(height: 36)
+                cpuColumn
+                Hairline(palette: palette, vertical: true).frame(height: 36)
+                queueColumn
             }
+            .frame(height: 49)
         }
-        // The two rows and their gap use 68 pt; divide the remaining 10 pt
-        // asymmetrically to keep the header exactly 78 pt.
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 4)
-        .frame(height: 78)
         .background(palette.surface)
     }
 
-    private var gpuTile: some View {
+    private func transport(_ badge: String) -> some View {
+        let age = lastSuccessfulAt.map {
+            (isLastKnown ? "last known " : "") + AppShellTimestampLabel.age(from: $0, to: now)
+        }
+        let title = badge == "Hub Live" ? "Hub · live" : badge
+        return HStack(spacing: 6) {
+            PlotMark(color: palette.status(health))
+            Text(age.map { "\(title) · \($0)" } ?? title)
+                .font(palette.text(11))
+                .foregroundStyle(palette.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityLabel(age.map { "\(badge) · \($0)" } ?? badge)
+    }
+
+    private var gpuColumn: some View {
         let total = snapshot?.totalGPUs ?? 0
         let free = snapshot?.freeGPUs
         let unknown = snapshot?.unknownGPUs ?? 0
         let fraction = total > 0 ? Double(snapshot?.busyCount ?? 0) / Double(total) : 0
-        return SummaryTile(
-            title: "GPU", symbol: "square.stack.3d.up.fill", value: free.map { "\($0) free / \(total)" },
-            help: gpuHelp, palette: palette
+        return SummaryColumn(
+            title: "GPUs free", figure: free?.formatted(), secondary: free.map { _ in "/\(total.formatted())" },
+            accessibility: free.map { "GPU, \($0) free / \(total)" + (unknown > 0 ? ", \(unknown) unknown" : "") } ?? "GPU, not reported",
+            helpText: gpuHelp, palette: palette
         ) {
-            SummaryMeter(
-                fraction: fraction, color: palette.gpu, track: palette.track,
-                unknownFraction: total > 0 ? Double(unknown) / Double(total) : 0,
-                unknownColor: palette.status(.unknown)
-            )
-            .frame(height: 4)
-            .accessibilityHidden(true)
+            MeterBar(fraction: fraction, tint: palette.gpu, track: palette.track,
+                     ownFraction: total > 0 ? Double(ownership.gpu) / Double(total) : 0, ownTint: palette.own)
+                .overlay(alignment: .trailing) {
+                    if total > 0, unknown > 0 {
+                        unknownCapacity(fraction: Double(unknown) / Double(total))
+                    }
+                }
         }
     }
 
-    private var cpuTile: some View {
+    private func unknownCapacity(fraction: Double) -> some View {
+        GeometryReader { proxy in
+            Canvas { context, size in
+                var stripes = Path()
+                for x in stride(from: -size.height, to: size.width, by: 4) {
+                    stripes.move(to: CGPoint(x: x, y: size.height))
+                    stripes.addLine(to: CGPoint(x: x + size.height, y: 0))
+                }
+                context.stroke(stripes, with: .color(palette.status(.unknown)), lineWidth: 1)
+            }
+            .frame(width: proxy.size.width * min(1, fraction))
+            .clipped()
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var cpuColumn: some View {
         let cores = snapshot?.cpuCoreTotals
-        let fraction = cores.flatMap { $0.total > 0 ? Double($0.allocated) / Double($0.total) : nil }
-        return SummaryTile(
-            title: "CPU", symbol: "memorychip", value: cores.map { "\($0.total - $0.allocated)c free" },
-            help: cpuHelp, palette: palette
+        let total = cores?.total ?? 0
+        let free = cores.map { $0.total - $0.allocated }
+        return SummaryColumn(
+            title: "Cores free", figure: free?.formatted(), secondary: cores.map { _ in "/\(total.formatted())" },
+            accessibility: free.map { "CPU, \($0.formatted()) cores free of \(total.formatted())" } ?? "CPU, not reported",
+            helpText: cpuHelp, palette: palette
         ) {
-            UtilizationBar(fraction: fraction, color: palette.cpu, track: palette.track)
-                .frame(height: 4)
-                .accessibilityHidden(true)
+            MeterBar(fraction: total > 0 ? Double(cores?.allocated ?? 0) / Double(total) : 0,
+                     tint: palette.cpu, track: palette.track,
+                     ownFraction: total > 0 ? Double(ownership.cpu) / Double(total) : 0, ownTint: palette.own)
         }
     }
 
-    private var queueTile: some View {
+    private var queueColumn: some View {
         let published = snapshot?.queuePublished == true || !queues.isEmpty
-        return SummaryTile(
-            title: "Queue", symbol: "person.3.sequence.fill", value: published ? "\(queues.gpu.count)" : nil,
-            hasOwnJob: queues.hasOwnJob(identity), help: queueHelp, palette: palette
+        let hasOwnJob = queues.hasOwnJob(identity)
+        let gpuCount = queues.gpu.count
+        let cpuCount = queues.cpu.count
+        return SummaryColumn(
+            title: "Waiting", figure: published ? (gpuCount + cpuCount).formatted() : nil,
+            secondary: published ? "\(gpuCount) gpu · \(cpuCount) cpu" : "Not reported",
+            highlight: hasOwnJob,
+            accessibility: (published ? "Queue, \(gpuCount) GPU and \(cpuCount) CPU jobs waiting" : "Queue not reported")
+                + (hasOwnJob ? ". You have a job waiting" : ""),
+            helpText: queueHelp, palette: palette
         ) {
-            Text(published ? "GPU · \(queues.cpu.count) CPU" : "Queue not reported")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(palette.secondary)
-                .lineLimit(1)
+            Color.clear.frame(height: 3).accessibilityHidden(true)
         }
     }
 
@@ -442,130 +551,39 @@ private struct PanelHeader: View {
     }
 }
 
-private struct SummaryTile<Detail: View>: View {
+private struct SummaryColumn<Detail: View>: View {
     let title: String
-    let symbol: String
-    let value: String?
-    var hasOwnJob = false
-    let help: String
+    let figure: String?
+    let secondary: String?
+    var highlight = false
+    let accessibility: String
+    let helpText: String
     let palette: AppPalette
     @ViewBuilder let detail: () -> Detail
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10))
-                    .accessibilityHidden(true)
-                Text(title).font(.caption2)
-                Spacer(minLength: 2)
-                if hasOwnJob {
-                    Circle().fill(palette.own).frame(width: 6, height: 6)
-                        .accessibilityLabel("You have a job waiting")
+        VStack(alignment: .leading, spacing: 2) {
+            MicroLabel(title, palette: palette)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(figure ?? "—")
+                    .font(palette.display(21))
+                    .foregroundStyle(highlight ? palette.own : figure == nil ? palette.secondary : palette.primary)
+                    .layoutPriority(1)
+                if let secondary {
+                    Text(secondary)
+                        .font(palette.text(12))
+                        .foregroundStyle(palette.secondary)
                 }
-                Text(value ?? "—")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(value == nil ? palette.secondary : palette.primary)
             }
-            .foregroundStyle(palette.secondary)
             .lineLimit(1)
-            .minimumScaleFactor(0.80)
+            .minimumScaleFactor(0.88)
             detail()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: 36)
-        .background(palette.elevated, in: shape)
-        .overlay { shape.strokeBorder(palette.divider, lineWidth: 0.5) }
-        .accessibilityElement(children: .combine)
-        .help(help)
-    }
-}
-
-private struct SummaryMeter: View {
-    let fraction: Double
-    let color: Color
-    let track: Color
-    let unknownFraction: Double
-    let unknownColor: Color
-
-    var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let height = proxy.size.height
-            ZStack(alignment: .leading) {
-                track
-                color.frame(width: width * min(1, max(0, fraction)))
-            }
-            .overlay(alignment: .trailing) {
-                if unknownFraction > 0 {
-                    Canvas { context, size in
-                        var stripes = Path()
-                        for x in stride(from: -height, to: size.width, by: 4) {
-                            stripes.move(to: CGPoint(x: x, y: size.height))
-                            stripes.addLine(to: CGPoint(x: x + height, y: 0))
-                        }
-                        context.stroke(stripes, with: .color(unknownColor), lineWidth: 1)
-                    }
-                    .frame(width: width * min(1, unknownFraction))
-                    .clipped()
-                }
-            }
-            .clipShape(Capsule())
-        }
-    }
-}
-
-private struct TransportPill: View {
-    let badge: String
-    let timestamp: Date?
-    let isLastKnown: Bool
-    let now: Date
-    let palette: AppPalette
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulseAtPeak = false
-
-    private var dot: Color {
-        switch badge {
-        case "Hub Live", "Hub": palette.status(.idle)
-        case "SSH": palette.accent
-        case "Status Page": palette.status(.partial)
-        default: palette.status(.unknown)
-        }
-    }
-
-    private var fill: Color {
-        switch badge {
-        case "Hub Live": palette.statusFill(.idle)
-        case "Status Page": palette.statusFill(.partial)
-        default: palette.elevated
-        }
-    }
-
-    var body: some View {
-        let pulses = badge == "Hub Live" && !reduceMotion
-        let age = timestamp.map { (isLastKnown ? "last known " : "") + AppShellTimestampLabel.age(from: $0, to: now) }
-        HStack(spacing: 4) {
-            Circle().fill(dot).frame(width: 6, height: 6)
-                .opacity(pulses && !pulseAtPeak ? 0.55 : 1)
-                .accessibilityHidden(true)
-            Text(age.map { "\(badge) · \($0)" } ?? badge)
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-        }
-        .foregroundStyle(badge == "Local File" || badge == "Cached" ? palette.secondary : palette.primary)
-        .padding(.horizontal, 7)
-        .frame(height: 18)
-        .background(fill, in: Capsule())
-        .task(id: pulses) {
-            pulseAtPeak = false
-            if pulses {
-                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulseAtPeak = true }
-            }
-        }
+        .padding(.horizontal, panelInset)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibility)
+        .help(helpText)
     }
 }
 
@@ -573,7 +591,6 @@ private struct StatusRibbon: View {
     struct Entry {
         let text: String
         let detail: String
-        let symbol: String
         let status: NodeStatus
     }
 
@@ -582,25 +599,26 @@ private struct StatusRibbon: View {
 
     var body: some View {
         if let entry = entries.first {
-            HStack(spacing: 6) {
-                Image(systemName: entry.symbol)
-                    .foregroundStyle(palette.status(entry.status))
-                    .accessibilityHidden(true)
-                Text(entry.text)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-                if entries.count > 1 {
-                    Text("+\(entries.count - 1)")
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                        .accessibilityLabel("\(entries.count - 1) more status messages")
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    PlotMark(color: palette.status(entry.status))
+                    Text(entry.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if entries.count > 1 {
+                        Text("+\(entries.count - 1) more")
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize()
+                            .accessibilityLabel("\(entries.count - 1) more status messages")
+                    }
                 }
+                .font(palette.text(11.5))
+                .padding(.horizontal, panelInset)
+                .frame(height: 25)
+                Hairline(palette: palette)
             }
-            .font(.caption)
-            .padding(.horizontal, 12)
-            .frame(height: 24)
-            .background(palette.statusFill(entry.status))
+            .background(palette.elevated)
             .accessibilityElement(children: .combine)
             .help(entries.map(\.detail).joined(separator: "\n"))
         }
@@ -614,11 +632,9 @@ private struct PanelFooter: View {
     var body: some View {
         HStack {
             SettingsLink {
-                Image(systemName: "gear")
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+                Image(systemName: "gear").frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AtlasButtonStyle(palette: palette))
             .accessibilityLabel("Settings")
             .help("Settings")
             Spacer()
@@ -627,17 +643,15 @@ private struct PanelFooter: View {
             Button {
                 NSApp.terminate(nil)
             } label: {
-                Image(systemName: "power")
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+                Image(systemName: "power").frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AtlasButtonStyle(palette: palette))
             .accessibilityLabel("Quit Colby GPU Cluster")
             .help("Quit Colby GPU Cluster")
         }
-        .font(.system(size: 12))
+        .font(.system(size: 13, weight: .regular))
         .foregroundStyle(palette.secondary)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, panelInset - 5)
         .frame(height: 36)
         .background(palette.surface)
     }
@@ -648,23 +662,29 @@ private struct ViewModePicker: View {
     let palette: AppPalette
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 12) {
             ForEach(PanelViewMode.allCases, id: \.self) { segment in
+                let selected = mode == segment
                 Button {
                     mode = segment
                 } label: {
                     Text(segment.title)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(mode == segment ? palette.primary : palette.secondary)
-                        .frame(width: 60, height: 22)
-                        .background(mode == segment ? palette.accent.opacity(0.22) : Color.clear, in: Capsule())
-                        .contentShape(Capsule())
+                        .font(palette.text(12.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? palette.primary : palette.secondary)
+                        .overlay(alignment: .bottom) {
+                            if selected {
+                                Rectangle().fill(palette.primary).frame(height: 1.5)
+                                    .offset(y: 2)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(mode == segment ? .isSelected : [])
+                .buttonStyle(AtlasButtonStyle(palette: palette))
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .background(palette.elevated, in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Panel view")
     }
@@ -675,21 +695,18 @@ private struct DrawerSurface<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        let shape = UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12)
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.surface)
-            .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(palette.divider, lineWidth: 0.5)
-                    .mask(alignment: .top) { Rectangle().frame(height: 12) }
-                    .allowsHitTesting(false)
-            }
+        VStack(spacing: 0) {
+            Hairline(palette: palette)
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(palette.surface)
     }
 }
 
 private struct NodesDrawer: View {
     let snapshot: ClusterSnapshot?
+    let ownership: PanelOwnership
     let palette: AppPalette
     let onSelect: (ClusterNode) -> Void
 
@@ -711,13 +728,15 @@ private struct NodesDrawer: View {
                     if gpuNodes.isEmpty { emptyNodes("No GPU nodes reported") }
                     ForEach(gpuNodes, content: nodeRow)
                 } header: {
-                    sectionHeader("GPU · \(snapshot?.freeGPUs ?? 0)/\(snapshot?.totalGPUs ?? 0) free", color: palette.gpu)
+                    sectionHeader("GPU nodes", counts: "\(snapshot?.freeGPUs ?? 0) of \(snapshot?.totalGPUs ?? 0) free")
                 }
                 Section {
                     if cpuNodes.isEmpty { emptyNodes("No CPU nodes reported") }
                     ForEach(cpuNodes, content: nodeRow)
                 } header: {
-                    sectionHeader("CPU · \(cores.map { "\($0.total - $0.allocated)c" } ?? "—") free", color: palette.cpu)
+                    sectionHeader("CPU nodes", counts: cores.map {
+                        "\(($0.total - $0.allocated).formatted()) of \($0.total.formatted()) cores free"
+                    } ?? "— cores free")
                 }
             }
             .padding(.bottom, 6)
@@ -728,16 +747,19 @@ private struct NodesDrawer: View {
         lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
     }
 
-    private func sectionHeader(_ title: String, color: Color) -> some View {
-        HStack(spacing: 6) {
-            Capsule().fill(color).frame(width: 3, height: 11)
-            Text(title).font(.caption.weight(.semibold).monospacedDigit())
+    private func sectionHeader(_ title: String, counts: String) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                MicroLabel(title, palette: palette)
+                Spacer(minLength: 8)
+                Text(counts).font(palette.text(11)).foregroundStyle(palette.secondary)
+            }
+            .frame(height: 29)
+            Hairline(palette: palette)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .frame(height: 26)
+        .padding(.horizontal, panelInset)
         .background(palette.surface)
-        .overlay(alignment: .bottom) { panelDivider(palette) }
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 
@@ -745,9 +767,13 @@ private struct NodesDrawer: View {
         let cpu = node.kind == .cpu
         let allocated: Int? = cpu ? node.cpu?.allocated : node.allocatedGPUCount
         let total: Int? = cpu ? node.cpu?.total : node.totalGPUCount
-        let value: String
+        let status: NodeStatus = !cpu && node.status != .drain && node.unknownGPUCount > 0
+            && node.unknownGPUCount == total ? .unknown : node.status
+        let available = status != .unknown && status != .drain
+        let attributed = ownership.nodes[node.name]
         let fraction: Double?
-        if let allocated, let total, total > 0, node.status != .unknown, node.status != .drain {
+        let value: String
+        if let allocated, let total, total > 0, available {
             value = "\(allocated)/\(total)\(cpu ? "c" : "")"
             fraction = Double(allocated) / Double(total)
         } else {
@@ -755,41 +781,57 @@ private struct NodesDrawer: View {
             fraction = nil
         }
         return Button { onSelect(node) } label: {
-            HStack(spacing: 7) {
-                Circle().fill(palette.status(node.status)).frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
+            HStack(spacing: 8) {
+                PlotMark(color: palette.status(status))
                 Text(node.name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                HardwareBadge(node: node, palette: palette)
-                Spacer(minLength: 8)
-                UtilizationBar(fraction: fraction, color: cpu ? palette.cpu : palette.gpu, track: palette.track)
-                    .frame(width: 60, height: 4)
-                    .accessibilityHidden(true)
-                Text(value)
-                    .font(.system(size: 11).monospacedDigit())
+                    .font(palette.text(13, weight: .semibold))
+                    .frame(width: 43, alignment: .leading)
+                Text(InspectorText.hardware(node))
+                    .font(palette.text(12))
                     .foregroundStyle(palette.secondary)
-                    .frame(width: 60, alignment: .trailing)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(attributed != nil ? "you" : "")
+                    .font(palette.text(11, weight: .medium))
+                    .foregroundStyle(palette.own)
+                    .frame(width: 24, alignment: .trailing)
+                    .accessibilityHidden(attributed == nil)
+                Group {
+                    if available {
+                        MeterBar(fraction: fraction ?? 0, tint: cpu ? palette.cpu : palette.gpu, track: palette.track,
+                                 ownFraction: fraction != nil ? Double(attributed ?? 0) / Double(total ?? 1) : 0,
+                                 ownTint: palette.own)
+                    } else {
+                        Text(status == .drain ? "Draining" : "Unknown")
+                            .font(palette.text(11))
+                            .foregroundStyle(palette.status(status))
+                    }
+                }
+                .frame(width: 110, alignment: .leading)
+                Text(value)
+                    .font(palette.text(12))
+                    .foregroundStyle(palette.secondary)
+                    .frame(width: 64, alignment: .trailing)
             }
-            .padding(.horizontal, 12)
+            .lineLimit(1)
+            .opacity(available ? 1 : 0.6)
+            .padding(.horizontal, panelInset)
             .frame(height: 30)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(AtlasButtonStyle(palette: palette))
         .accessibilityHint("\(node.stateLabel). Show this node in the diorama.")
         .help("\(node.stateLabel) · \(node.freeInText)")
     }
 
     private func emptyNodes(_ text: String) -> some View {
         Text(text)
-            .font(.caption)
+            .font(palette.text(12))
             .foregroundStyle(palette.secondary)
             .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, panelInset)
     }
 }
 
-private struct QueueScopeChips: View {
+private struct QueueScopePicker: View {
     let queues: PanelQueues
     @Binding var selection: QueueLaneScope
     let palette: AppPalette
@@ -802,14 +844,12 @@ private struct QueueScopeChips: View {
                     selection = scope
                 } label: {
                     Text("\(scope.title) \(queues[scope].count)")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(selected ? palette.primary : palette.secondary)
-                        .padding(.horizontal, 7)
-                        .frame(height: 18)
-                        .background(selected ? scope.color(in: palette).opacity(0.25) : palette.elevated, in: Capsule())
-                        .contentShape(Capsule())
+                        .font(palette.text(11, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? palette.primary : palette.tertiary)
+                        .padding(.horizontal, 4)
+                        .frame(height: 26)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(AtlasButtonStyle(palette: palette))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -828,84 +868,78 @@ private struct QueueDrawer: View {
     var body: some View {
         let jobs = queues[scope]
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Label("Entrance queue", systemImage: "signpost.right")
-                    .font(.caption.weight(.semibold))
-                Spacer()
-                QueueScopeChips(queues: queues, selection: $scope, palette: palette)
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            panelDivider(palette)
-            ScrollView {
-                if jobs.isEmpty {
-                    Text(queuePublished ? "No \(scope.title) jobs waiting" : "Queue not reported")
-                        .font(.caption)
+            HStack(spacing: 10) {
+                MicroLabel("Waiting", palette: palette)
+                QueueScopePicker(queues: queues, selection: $scope, palette: palette)
+                Spacer(minLength: 8)
+                if queuePublished {
+                    Text("\(jobs.count.formatted()) \(jobs.count == 1 ? "job" : "jobs")")
+                        .font(palette.text(11))
                         .foregroundStyle(palette.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12)
-                } else {
+                }
+            }
+            .padding(.horizontal, panelInset)
+            .frame(height: 34)
+            Hairline(palette: palette).padding(.horizontal, panelInset)
+
+            if jobs.isEmpty {
+                Text(queuePublished ? "No \(scope.title) jobs waiting." : "Queue not reported.")
+                    .font(palette.text(12))
+                    .foregroundStyle(palette.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    let own = jobs.filter { identity.isOwn($0.user) }
+                    let peers = own.isEmpty ? jobs : jobs.filter { !identity.isOwn($0.user) }
                     LazyVStack(spacing: 0) {
-                        if jobs.contains(where: { identity.isOwn($0.user) }) {
-                            ForEach(jobs.filter { identity.isOwn($0.user) }) { job in
-                                queueRow(job, isOwn: true)
-                            }
-                            ForEach(jobs.filter { !identity.isOwn($0.user) }) { job in
-                                queueRow(job, isOwn: false)
-                            }
-                        } else {
-                            ForEach(jobs) { job in
-                                queueRow(job, isOwn: false)
-                            }
+                        ForEach(own) { job in queueRow(job, isOwn: true) }
+                        if !own.isEmpty, !peers.isEmpty {
+                            Hairline(palette: palette).padding(.horizontal, panelInset)
                         }
+                        ForEach(peers) { job in queueRow(job, isOwn: false) }
                     }
-                    .padding(.bottom, 6)
+                    .padding(.vertical, 4)
                 }
             }
         }
     }
 
     private func queueRow(_ job: PendingJob, isOwn: Bool) -> some View {
+        let request = InspectorText.job(gpuRequests: job.gpuRequests, cpus: job.cpus, memoryMB: job.memoryMB)
         let isStuck = scope == .cpu && Self.stuckReasons.contains(job.reason)
-        return HStack(spacing: 6) {
-            QueueUserDot(user: job.user, isOwn: isOwn, palette: palette)
+        return HStack(spacing: 8) {
             Text(job.user)
-                .fontWeight(.semibold)
+                .font(palette.text(13, weight: isOwn ? .semibold : .medium))
                 .foregroundStyle(isOwn ? palette.own : palette.primary)
-                .frame(width: 66, alignment: .leading)
+                .frame(width: 90, alignment: .leading)
+                .accessibilityLabel(isOwn ? "\(job.user), your job" : job.user)
             Text(job.name)
+                .truncationMode(.middle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            JobBadge(gpuRequests: job.gpuRequests, cpus: job.cpus, memoryMB: job.memoryMB, palette: palette)
-            HStack(spacing: 3) {
-                if isStuck {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(palette.status(.partial))
-                        .accessibilityLabel("May be stuck")
-                }
-                Text(job.reason)
-                    .truncationMode(.tail)
-                    .foregroundStyle(palette.secondary)
-            }
-            .font(.caption2)
-            .frame(width: 96, alignment: .leading)
-            Text(DurationText.compact(job.limitSeconds))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(palette.secondary)
-                .frame(width: 50, alignment: .trailing)
+            Text(request ?? "")
+                .frame(width: 75, alignment: .trailing)
+            Text(queueReason(job.reason))
+                .font(palette.text(11))
+                .minimumScaleFactor(0.88)
+                .frame(width: 96, alignment: .leading)
+                .accessibilityLabel(isStuck ? "May be stuck: \(job.reason)" : job.reason)
+            Text(InspectorText.spacedDuration(DurationText.compact(job.limitSeconds)))
+                .minimumScaleFactor(0.7)
+                .frame(width: 44, alignment: .trailing)
         }
-        .font(.system(size: 11))
+        .font(palette.text(12))
+        .foregroundStyle(palette.secondary)
         .lineLimit(1)
-        .padding(.horizontal, 12)
-        .frame(height: 26)
-        .background(isOwn ? palette.own.opacity(0.07) : .clear)
+        .padding(.horizontal, panelInset)
+        .frame(height: 28)
         .overlay(alignment: .leading) {
             if isOwn { Rectangle().fill(palette.own).frame(width: 2).accessibilityHidden(true) }
         }
         .accessibilityElement(children: .combine)
-        .help(queueJobHelp(job))
+        .help(queueJobHelp(job) + (isStuck ? " · May be stuck" : ""))
     }
 
-    // Neither current source exposes pending age, so Resources alone is not evidence of a stuck job.
+    // Resources alone is not evidence of a stuck job; no source exposes pending age.
     private static let stuckReasons: Set<String> = [
         "ReqNodeNotAvail", "PartitionConfig", "DependencyNeverSatisfied", "PartitionDown",
     ]
@@ -920,77 +954,80 @@ private struct QueueEntranceLane: View {
 
     var body: some View {
         let jobs = queues[scope]
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Label("Entrance queue", systemImage: "signpost.right")
+        VStack(alignment: .leading, spacing: 0) {
+            Hairline(palette: palette)
+            HStack(spacing: 7) {
+                MicroLabel("Waiting", palette: palette)
                 if isLastKnown {
-                    Label("last known", systemImage: "clock.arrow.circlepath")
-                        .foregroundStyle(palette.status(.partial))
+                    Text("last known")
+                        .font(palette.text(11))
+                        .foregroundStyle(palette.secondary)
                 }
-                Spacer()
-                QueueScopeChips(queues: queues, selection: $scope, palette: palette)
+                Spacer(minLength: 8)
+                QueueScopePicker(queues: queues, selection: $scope, palette: palette)
             }
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(palette.secondary)
+            .padding(.leading, panelInset)
+            .padding(.trailing, panelInset - 4)
 
             if jobs.isEmpty {
                 Text("No \(scope.title) jobs waiting")
-                    .font(.caption2)
+                    .font(palette.text(11))
                     .foregroundStyle(palette.secondary)
-                    .frame(height: 18)
+                    .padding(.horizontal, panelInset)
+                    .frame(height: 19)
             } else {
                 ScrollView(.horizontal) {
-                    HStack(spacing: 4) {
-                        ForEach(jobs.prefix(5)) { job in
-                            let isOwn = identity.isOwn(job.user)
-                            HStack(spacing: 5) {
-                                QueueUserDot(user: job.user, isOwn: isOwn, palette: palette)
-                                Text(job.user).foregroundStyle(palette.primary)
-                                Text(job.reason)
+                    LazyHStack(spacing: 10) {
+                        ForEach(jobs) { job in
+                            if job.id != jobs.first?.id {
+                                Hairline(palette: palette, vertical: true).frame(height: 11)
                             }
-                            .lineLimit(1)
-                            .frame(maxWidth: 160)
-                            .padding(.horizontal, 7)
-                            .frame(height: 18)
-                            .background(palette.elevated, in: Capsule())
-                            .overlay { if isOwn { Capsule().strokeBorder(palette.own, lineWidth: 1) } }
-                            .accessibilityElement(children: .combine)
-                            .help(queueJobHelp(job))
-                        }
-                        if jobs.count > 5 {
-                            Text("+\(jobs.count - 5) more")
-                                .monospacedDigit()
-                                .padding(.horizontal, 7)
-                                .frame(height: 18)
-                                .background(palette.elevated, in: Capsule())
+                            laneEntry(job)
                         }
                     }
-                    .font(.caption2)
-                    .foregroundStyle(palette.secondary)
+                    .padding(.horizontal, panelInset)
                 }
                 .scrollIndicators(.hidden)
-                .frame(height: 18)
+                .mask {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: 10)
+                    }
+                }
+                .frame(height: 19)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 46)
         .background(palette.surface)
+    }
+
+    private func laneEntry(_ job: PendingJob) -> some View {
+        let isOwn = identity.isOwn(job.user)
+        return HStack(spacing: 5) {
+            if isOwn { PlotMark(color: palette.own, hollow: true) }
+            Text(job.user)
+                .fontWeight(isOwn ? .semibold : .medium)
+                .foregroundStyle(isOwn ? palette.own : palette.primary)
+                .accessibilityLabel(isOwn ? "Your job, \(job.user)" : job.user)
+            Text(job.name).foregroundStyle(palette.secondary)
+            Text(queueReason(job.reason))
+                .foregroundStyle(palette.tertiary)
+                .accessibilityLabel(job.reason)
+        }
+        .font(palette.text(11))
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .help(queueJobHelp(job))
     }
 }
 
-private struct QueueUserDot: View {
-    let user: String
-    let isOwn: Bool
-    let palette: AppPalette
-
-    var body: some View {
-        if isOwn {
-            Circle().strokeBorder(palette.own, lineWidth: 1).frame(width: 6, height: 6)
-                .accessibilityLabel("Your job")
-        } else {
-            Circle().fill(carColor(for: user)).frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-        }
+private func queueReason(_ reason: String) -> String {
+    switch reason {
+    case "ReqNodeNotAvail": "Node unavailable"
+    case "PartitionConfig": "Partition config"
+    case "PartitionDown": "Partition down"
+    case "DependencyNeverSatisfied": "Unmet dependency"
+    default: reason
     }
 }
 

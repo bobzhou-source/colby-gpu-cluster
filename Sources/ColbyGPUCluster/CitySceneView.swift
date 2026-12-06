@@ -941,10 +941,14 @@ enum CitySceneHitTest {
 
 
 struct WindowVisibilityState: Sendable {
+    /// Capture harnesses host the panel in a window the session may never
+    /// composite (locked or sleeping display); they pin visibility here.
+    nonisolated(unsafe) static var captureOverride: Bool?
+
     private(set) var isVisible = true
 
     mutating func update(occlusionState: NSWindow.OcclusionState) {
-        isVisible = occlusionState.contains(.visible)
+        isVisible = Self.captureOverride ?? occlusionState.contains(.visible)
     }
 }
 
@@ -1556,23 +1560,26 @@ struct CitySceneView: View {
         symbol: String,
         tint: Color
     ) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Image(systemName: symbol)
-                .font(.caption2.weight(.bold))
+                .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(tint)
             Text(title)
-                .font(.caption2.weight(.semibold))
+                .font(palette.text(11, weight: .semibold))
             Text(detail)
-                .font(.caption2)
-                .foregroundStyle(palette.sceneForeground.opacity(0.8))
+                .font(palette.text(11))
+                .foregroundStyle(palette.sceneForeground.opacity(0.72))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
         .foregroundStyle(palette.sceneForeground)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .background(palette.sceneChip, in: Capsule())
+        .background(palette.sceneChip, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)
+        )
         .accessibilityElement(children: .combine)
     }
 
@@ -1580,29 +1587,36 @@ struct CitySceneView: View {
 
     @ViewBuilder
     private var zoomControls: some View {
-        VStack(spacing: 3) {
-            zoomControlButton(symbol: "plus.magnifyingglass", label: "Zoom in") {
+        // A small drafting key: three plain glyphs on one paper tab, ruled
+        // apart by hairlines. No material, no capsule.
+        VStack(spacing: 0) {
+            zoomControlButton(symbol: "plus", label: "Zoom in") {
                 zoomFromControl(by: 1.4)
             }
-            zoomControlButton(symbol: "minus.magnifyingglass", label: "Zoom out") {
+            Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 14, height: 0.5)
+            zoomControlButton(symbol: "minus", label: "Zoom out") {
                 zoomFromControl(by: 1 / 1.4)
             }
-            zoomControlButton(symbol: "arrow.counterclockwise", label: "Fit city") {
+            Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 14, height: 0.5)
+            zoomControlButton(symbol: "viewfinder", label: "Fit city") {
                 resetFromControl()
             }
         }
-        .padding(4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .background(palette.sceneChip, in: Capsule())
+        .background(palette.sceneChip, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)
+        )
         .padding(10)
     }
 
     private func zoomControlButton(symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.sceneForeground)
-                .frame(width: 26, height: 26)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.sceneForeground.opacity(0.86))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(label)

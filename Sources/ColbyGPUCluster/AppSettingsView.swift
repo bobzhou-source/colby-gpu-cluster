@@ -202,16 +202,17 @@ struct AppSettingsView: View {
             .tabItem { Label("Connection", systemImage: "network") }
 
             Form {
-                Section("Visualization") {
+                Section("Display") {
                     Picker("Theme", selection: $appTheme) {
                         ForEach(AppTheme.allCases) { theme in
                             Text(theme.title).tag(theme.rawValue)
                         }
                     }
+                    .pickerStyle(.menu)
                     Toggle(isOn: $cityCycleDemo) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Preview day/night cycle")
-                            Text("Cycles the city through 24h every 90 seconds")
+                            Text("Preview day and night")
+                            Text("Shows a full day in 90 seconds")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -293,7 +294,7 @@ struct AppSettingsView: View {
             VStack(alignment: .leading, spacing: 5) {
                 LabeledContent("File") {
                     Text(snapshot.sourcePath ?? source.localSnapshotPath ?? GPUTelemetryReader.resolvedPath(gpuTelemetryPath))
-                        .font(.caption.monospaced())
+                        .font(.caption)
                         .textSelection(.enabled)
                         .lineLimit(2)
                         .truncationMode(.middle)
@@ -303,7 +304,7 @@ struct AppSettingsView: View {
                     sampledAt: snapshot.sampledAt,
                     now: timeline.date
                 ))
-                .font(.caption.monospaced())
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(GPUTelemetrySummaryView.tint(
                     freshness, palette: (AppTheme(rawValue: appTheme) ?? .graphite).palette,
                     hasReadError: snapshot.readError != nil

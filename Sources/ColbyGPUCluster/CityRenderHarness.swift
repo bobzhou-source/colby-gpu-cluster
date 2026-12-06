@@ -213,7 +213,12 @@ enum CityRenderHarness {
         defer { CityPalette.pinnedDayFraction = previousPin }
         let sample = CityPalette.frame(date: options.date, demo: false).sample
 
-        var snapshot = options.scenario == "civic" ? civicSnapshot(date: options.date) : demoSnapshot()
+        var snapshot: ClusterSnapshot
+        switch options.scenario {
+        case "civic": snapshot = civicSnapshot(date: options.date)
+        case "colby": snapshot = colbySnapshot(date: options.date)
+        default: snapshot = demoSnapshot()
+        }
         if let fixture = singleStateSnapshot(scenario: options.scenario, date: options.date) {
             snapshot = fixture
         } else if options.scenario == "idle" {
@@ -578,6 +583,165 @@ enum CityRenderHarness {
             PendingJob(id: "4821804", user: "nguyen", name: "eval-hold", reason: "Dependency", limitSeconds: 14_400),
         ]
         return ClusterSnapshot(generatedAt: Date(), nodes: nodes, pending: pending)
+    }
+
+    /// Colby's production topology: seven GPU nodes (16 GPUs) and 21 CPU-only
+    /// nodes, with a believable mid-afternoon load. Art-direction renders use
+    /// this so composition is judged against the real cluster's proportions,
+    /// not the 16-node demo city.
+    static func colbySnapshot(date: Date = .now) -> ClusterSnapshot {
+        func job(
+            _ id: Int, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int,
+            gpus: Int? = nil, cpus: Int, memGB: Int, partition: String? = nil
+        ) -> ClusterJob {
+            ClusterJob(
+                id: String(id), user: user, name: name, state: "RUNNING",
+                elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: limit - elapsed,
+                nodeList: node, reason: "",
+                gpuRequests: gpus.map { [JobGPURequest(type: nil, count: $0)] },
+                partition: partition, cpus: cpus, memoryMB: memGB * 1_024
+            )
+        }
+        func gpu(
+            _ name: String, _ tier: GPUTier, _ vram: Double, _ count: Int, _ used: Int,
+            cores: (Int, Int), memMB: (Int, Int), _ jobs: [ClusterJob] = []
+        ) -> ClusterNode {
+            let status: NodeStatus = used == 0 ? .idle : (used == count && cores.0 == cores.1 ? .busy : .partial)
+            return ClusterNode(
+                name: name,
+                gres: [GPUResource(gpuType: tier.shortLabel, profile: tier.rawValue, vramGB: vram, count: count, used: used)],
+                state: used == 0 ? "IDLE" : "MIXED", status: status, stateLabel: used == 0 ? "Idle" : "Mixed",
+                jobs: jobs,
+                cpu: SchedulerAllocation(total: cores.1, allocated: cores.0),
+                memoryMB: SchedulerAllocation(total: memMB.1, allocated: memMB.0)
+            )
+        }
+        let nodes = [
+            gpu("n1", .a100, 80, 2, 2, cores: (20, 64), memMB: (237_568, 1_000_000), [
+                job(87_102, "tmoran28", "esm-fold", "n1", elapsed: 41_200, limit: 86_400, gpus: 1, cpus: 12, memGB: 128),
+                job(87_161, "akim27", "ppo-atari", "n1", elapsed: 9_700, limit: 43_200, gpus: 1, cpus: 8, memGB: 104),
+            ]),
+            gpu("n2", .l40s, 48, 2, 2, cores: (16, 64), memMB: (184_320, 1_000_000), [
+                job(87_090, "jdiaz27", "sdxl-lora", "n2", elapsed: 61_300, limit: 172_800, gpus: 2, cpus: 16, memGB: 180),
+            ]),
+            gpu("n7", .l4, 24, 1, 1, cores: (4, 64), memMB: (32_768, 360_000), [
+                job(87_230, "slsang29", "lc_p1", "n7", elapsed: 2_100, limit: 21_600, gpus: 1, cpus: 4, memGB: 32),
+            ]),
+            gpu("n8", .l4, 24, 1, 0, cores: (0, 64), memMB: (0, 360_000)),
+            gpu("n10", .a100, 80, 2, 1, cores: (12, 32), memMB: (49_152, 62_000), [
+                job(87_234, "slsang29", "lc_p1", "n10", elapsed: 794, limit: 21_600, gpus: 1, cpus: 12, memGB: 48),
+            ]),
+            gpu("n15", .h200, 141, 4, 4, cores: (24, 64), memMB: (262_144, 750_000), [
+                job(86_847, "qzhou29", "n15_lrb_dmg", "n15", elapsed: 17_900, limit: 28_800, gpus: 4, cpus: 24, memGB: 256),
+            ]),
+            gpu("n16", .rtxpro6000, 96, 4, 4, cores: (48, 64), memMB: (262_144, 375_000), [
+                job(87_011, "qzhou29", "h3-worker-a", "n16", elapsed: 52_400, limit: 86_400, gpus: 1, cpus: 12, memGB: 64),
+                job(87_012, "qzhou29", "h3-worker-b", "n16", elapsed: 52_380, limit: 86_400, gpus: 1, cpus: 12, memGB: 64),
+                job(87_140, "mweiss26", "nerf-campus", "n16", elapsed: 23_000, limit: 57_600, gpus: 1, cpus: 12, memGB: 64),
+                job(87_188, "akim27", "vit-probe", "n16", elapsed: 6_100, limit: 14_400, gpus: 1, cpus: 12, memGB: 64),
+            ]),
+        ]
+
+        // (name, cores, RAM GiB, allocated cores, allocated RAM GiB, status)
+        let cpuTable: [(String, Int, Int, Int, Int, NodeStatus)] = [
+            ("n3", 128, 512, 128, 430, .busy), ("n4", 128, 512, 96, 388, .partial),
+            ("n5", 128, 512, 40, 120, .partial), ("n6", 128, 512, 0, 0, .idle),
+            ("n9", 64, 256, 64, 249, .busy), ("n11", 64, 256, 32, 96, .partial),
+            ("n12", 64, 256, 48, 180, .partial), ("n13", 64, 256, 0, 0, .idle),
+            ("n14", 64, 256, 8, 16, .partial), ("n17", 64, 256, 0, 0, .drain),
+            ("n18", 64, 256, 64, 200, .busy), ("n19", 64, 256, 20, 64, .partial),
+            ("n20", 32, 128, 32, 110, .busy), ("n21", 32, 128, 0, 0, .idle),
+            ("n22", 32, 128, 16, 48, .partial), ("n23", 32, 128, 0, 0, .idle),
+            ("n24", 32, 128, 28, 96, .partial), ("n25", 32, 128, 4, 8, .partial),
+            ("n26", 32, 128, 0, 0, .idle), ("n27", 32, 128, 12, 30, .partial),
+            ("n28", 32, 128, 0, 0, .unknown),
+        ]
+        let cpuUsers = ["dlopez27", "rpatel26", "hnguyen28", "cbrooks27", "qzhou29", "eokafor26"]
+        let cpuNames = ["blast-nr", "gromacs-md", "bootstrap", "align-reads", "corpus-clean", "mcmc-chain"]
+        var jobID = 87_300
+        let cpuNodes = cpuTable.enumerated().map { index, row -> ClusterNode in
+            let (name, cores, ram, usedCores, usedRAM, status) = row
+            var jobs: [ClusterJob] = []
+            if usedCores > 0 {
+                let parts = usedCores >= 48 ? 3 : (usedCores >= 16 ? 2 : 1)
+                for part in 0..<parts {
+                    jobID += 1
+                    let pick = (index * 3 + part * 5) % cpuUsers.count
+                    let limit = [14_400, 43_200, 86_400, 172_800][(index + part) % 4]
+                    jobs.append(job(
+                        jobID, cpuUsers[pick], cpuNames[(index + part * 2) % cpuNames.count], name,
+                        elapsed: limit * (2 + (index + part) % 7) / 10, limit: limit,
+                        cpus: max(1, usedCores / parts), memGB: max(1, usedRAM / parts), partition: "normal"
+                    ))
+                }
+            }
+            let known = status != .unknown
+            let label: String
+            switch status {
+            case .idle: label = "Idle"
+            case .partial: label = "Mixed"
+            case .busy: label = "Allocated"
+            case .drain: label = "Draining"
+            case .unknown: label = "Unknown"
+            }
+            return ClusterNode(
+                name: name, gres: [], state: label.uppercased(), status: status, stateLabel: label, jobs: jobs,
+                cpu: known ? SchedulerAllocation(total: cores, allocated: usedCores) : nil,
+                memoryMB: known ? SchedulerAllocation(total: ram * 1_024, allocated: usedRAM * 1_024) : nil,
+                kind: .cpu, partitions: ["normal"]
+            )
+        }
+
+        func waiting(
+            _ id: Int, _ user: String, _ name: String, _ reason: String, _ limit: Int,
+            gpus: Int? = nil, cpus: Int? = nil, memGB: Int? = nil
+        ) -> PendingJob {
+            PendingJob(
+                id: String(id), user: user, name: name, reason: reason, limitSeconds: limit,
+                gpuRequests: gpus.map { [JobGPURequest(type: nil, count: $0)] },
+                partition: gpus == nil ? "normal" : "gpu", cpus: cpus, memoryMB: memGB.map { $0 * 1_024 }
+            )
+        }
+        let pending = [
+            waiting(84_976, "qzhou29", "p3_i3_intra", "Dependency", 100_800, gpus: 2, cpus: 16),
+            waiting(84_977, "qzhou29", "p3_i3_merl", "Dependency", 100_800, gpus: 2, cpus: 16),
+            waiting(86_848, "qzhou29", "n15_lrb_cage", "Dependency", 28_800, gpus: 4, cpus: 24),
+            waiting(86_857, "slsang29", "lc_p1", "Resources", 21_600, gpus: 1, cpus: 4),
+            waiting(86_858, "slsang29", "lc_p1", "Resources", 21_600, gpus: 1, cpus: 4),
+            waiting(86_859, "slsang29", "lc_p2", "Priority", 21_600, gpus: 1, cpus: 4),
+            waiting(87_240, "tmoran28", "esm-fold-xl", "Resources", 86_400, gpus: 2, cpus: 16),
+            waiting(87_251, "mweiss26", "nerf-quad", "Priority", 57_600, gpus: 1, cpus: 8),
+            waiting(87_260, "jdiaz27", "flux-ft", "Priority", 172_800, gpus: 2, cpus: 16),
+        ]
+        let cpuPending = [
+            waiting(87_401, "dlopez27", "blast-nt", "ReqNodeNotAvail", 72_000, cpus: 64, memGB: 240),
+            waiting(87_402, "qzhou29", "decode-records", "Priority", 7_200, cpus: 12, memGB: 32),
+            waiting(87_407, "hnguyen28", "bootstrap-2k", "Resources", 43_200, cpus: 128, memGB: 400),
+        ]
+
+        func devices(_ name: String, _ count: Int, util: [Double], memory: Double, total: Double, watts: Double, temp: Double) -> GPUNodeTelemetry {
+            GPUNodeTelemetry(name: name, devices: (0..<count).map { index in
+                GPUDeviceTelemetry(
+                    index: index, name: name, utilizationPercent: util[index % util.count],
+                    memoryUsedMiB: memory, memoryTotalMiB: total,
+                    powerDrawWatts: watts, temperatureCelsius: temp + Double(index)
+                )
+            })
+        }
+        var snapshot = ClusterSnapshot(generatedAt: date, nodes: nodes, pending: pending)
+        snapshot.cpuNodes = cpuNodes
+        snapshot.cpuPending = cpuPending
+        snapshot.jobsScope = "cluster_queue"
+        snapshot.telemetry = GPUTelemetrySnapshot(sampledAt: date.addingTimeInterval(-12), nodes: [
+            "n15": devices("n15", 4, util: [97, 94, 99, 91], memory: 118_400, total: 144_384, watts: 512, temp: 71),
+            "n16": devices("n16", 4, util: [88, 86, 62, 41], memory: 61_200, total: 98_304, watts: 268, temp: 64),
+            "n1": devices("n1", 2, util: [93, 77], memory: 52_900, total: 81_920, watts: 244, temp: 66),
+            "n2": devices("n2", 2, util: [84, 81], memory: 39_800, total: 46_068, watts: 231, temp: 68),
+            "n10": devices("n10", 2, util: [72, 0], memory: 24_600, total: 81_920, watts: 131, temp: 52),
+            "n7": devices("n7", 1, util: [55], memory: 9_800, total: 23_034, watts: 48, temp: 49),
+            "n8": devices("n8", 1, util: [0], memory: 310, total: 23_034, watts: 16, temp: 33),
+        ])
+        return snapshot
     }
 
     static func civicSnapshot(date: Date = .now) -> ClusterSnapshot {

@@ -180,8 +180,9 @@ final class CityRenderSnapshotTests: XCTestCase {
                 height: diameter
             )
         ) { red, green, blue in
-            blue > 0.75 && red > 0.5 && red < 0.75 && green > 0.4 && green < 0.65
-                && blue > red + 0.15
+            // A flat, pale paper-white disc: warm and far brighter than the
+            // indigo sky or its stars' sparse pixels.
+            red > 0.8 && green > 0.78 && blue > 0.65 && red >= blue
         }
 
         XCTAssertGreaterThanOrEqual(

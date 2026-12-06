@@ -44,7 +44,7 @@ final class CityHUDModelTests: XCTestCase {
             x: 0, y: 0, w: 8, d: 6, mode: .lit, buildings: [], hasCrane: false
         )
         let model = CityHUDModel(plot: plot)
-        XCTAssertEqual(model.hardwareBadgeText, "1× A100")
+        XCTAssertEqual(model.hardwareText, "1× A100")
         XCTAssertEqual(model.plotCaption, "Plot 2 of 3")
         XCTAssertTrue(model.plotDetail?.contains("1g.20gb · Allocated") == true)
         XCTAssertEqual(
@@ -121,21 +121,21 @@ final class CityHUDModelTests: XCTestCase {
         )
 
         XCTAssertEqual(model.meters.map(\.kind), [.cpu, .hostRAM])
-        XCTAssertEqual(model.meters.map(\.value), ["32 / 64", "180 / 256G"])
-        XCTAssertEqual(model.hardwareBadgeText, "64c · 256G")
+        XCTAssertEqual(model.meters.map(\.value), ["32 / 64", "180 / 256 G"])
+        XCTAssertEqual(model.hardwareText, "64c · 256G")
         XCTAssertEqual(model.statusText, "32 of 64 cores free")
         XCTAssertEqual(model.partitionText, "Partition normal")
         XCTAssertNil(model.plotCaption)
         XCTAssertNil(model.plotDetail)
-        XCTAssertEqual(model.ownJobs.first?.badgeText, "24c · 128G")
+        XCTAssertEqual(model.ownJobs.first?.requestText, "24c · 128G")
         XCTAssertEqual(model.ownJobs.first?.progress, 0.25)
         XCTAssertEqual(model.ownJobs.first?.remainingText, "30m")
         XCTAssertEqual(model.otherJobs.map(\.user), ["other"])
-        XCTAssertEqual(model.otherJobs.first?.badgeText, "8c")
+        XCTAssertEqual(model.otherJobs.first?.requestText, "8c")
         XCTAssertEqual(model.command, "ssh 'owner@cluster' 'sinfo -p normal -n n3 -N -h'")
         let job = try XCTUnwrap(model.ownJobs.first)
-        let strings = [model.hardwareBadgeText, model.statusText, model.stateLabel, model.statusIcon, model.command,
-                       job.badgeText ?? "", job.timingDetail] + model.meters.map(\.label)
+        let strings = [model.hardwareText, model.statusText, model.stateLabel, model.command,
+                       job.requestText ?? "", job.timingDetail] + model.meters.map(\.label)
         XCTAssertFalse(strings.contains { $0.localizedCaseInsensitiveContains("GPU") })
     }
 

@@ -1,0 +1,163 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import ColbyGPUCluster
+
+/// Art-direction gallery: renders the production diorama and the real
+/// `MenuBarPanel` against Colby's 7 GPU + 21 CPU topology. Skipped unless
+/// `CGC_GALLERY_DIR` names an output directory.
+@MainActor
+final class ArtDirectionGalleryTests: XCTestCase {
+    private let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+    private let dayparts: [(Double, String)] = [(0.50, "noon"), (0.75, "golden"), (0.0, "night")]
+
+    private func galleryDirectory() throws -> URL {
+        guard let directory = ProcessInfo.processInfo.environment["CGC_GALLERY_DIR"] else {
+            throw XCTSkip("Set CGC_GALLERY_DIR to write the art-direction gallery.")
+        }
+        let url = URL(fileURLWithPath: directory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    func test_dioramaGallery() throws {
+        let directory = try galleryDirectory()
+        let snapshot = CityRenderHarness.colbySnapshot(date: date)
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let size = CGSize(width: 920, height: 720)
+        let province = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size, margin: 24, labelInset: 30
+        )
+        func centered(on name: String, scale: CGFloat) throws -> CityCamera {
+            let plot = try XCTUnwrap(scape.plots.first { $0.node.name == name })
+            let center = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
+            return CityCamera(scale: scale, translation: CGSize(
+                width: size.width / 2 - center.x * scale, height: size.height / 2 - center.y * scale
+            ))
+        }
+        let cameras: [(String, CityCamera)] = [
+            ("province", province),
+            ("city-gpu", try centered(on: "n15", scale: 1.8)),
+            ("city-works", try centered(on: "n12", scale: 1.8)),
+            ("street-gpu", try centered(on: "n16", scale: 4)),
+            ("street-works", try centered(on: "n4", scale: 4)),
+        ]
+        for (name, camera) in cameras {
+            let band = ZoomBand(scale: camera.scale)
+            let director = CityDirector()
+            director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, band: band)
+            var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            renderer.densityStages = director.effectiveStages(at: date)
+            renderer.gpuTelemetry = snapshot.telemetry ?? .empty
+            for (time, label) in dayparts {
+                let sample = CityPalette.sample(t: time)
+                let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(time * 86_400)
+                let scene = renderer
+                let content = ZStack {
+                    Canvas { context, canvasSize in
+                        scene.drawBackdrop(context: &context, size: canvasSize, sample: sample)
+                    }
+                    Canvas { context, canvasSize in
+                        scene.drawBaseWorld(context: &context, size: canvasSize, sample: sample, camera: camera, band: band)
+                    }
+                    Canvas { context, canvasSize in
+                        scene.drawLiveOverlay(
+                            context: &context, size: canvasSize, date: frameDate, sample: sample,
+                            palette: AppTheme.graphite.palette, camera: camera, band: band, director: director,
+                            refreshState: .fresh, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                            hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                        )
+                    }
+                }
+                let imageRenderer = ImageRenderer(content: content.frame(width: size.width, height: size.height))
+                imageRenderer.scale = 2
+                let image = try XCTUnwrap(imageRenderer.cgImage)
+                let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                try data.write(to: directory.appending(path: "diorama-\(name)-\(label).png"))
+            }
+        }
+    }
+
+    func test_panelGallery() async throws {
+        let directory = try galleryDirectory()
+        let defaults = UserDefaults.standard
+        let keys = ["panelViewMode", "dataSourceKind", "queueLaneScope", ClusterIdentity.preferenceKey, "hubSocketPath"]
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        let previousPin = CityPalette.pinnedDayFraction
+        WindowVisibilityState.captureOverride = true
+        defer {
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            CityPalette.pinnedDayFraction = previousPin
+            WindowVisibilityState.captureOverride = nil
+        }
+        defaults.set(ClusterSourceKind.hubSocket.rawValue, forKey: "dataSourceKind")
+        defaults.set(ClusterSourceDefaults.hubSocketPath, forKey: "hubSocketPath")
+        defaults.set("qzhou29", forKey: ClusterIdentity.preferenceKey)
+
+        let snapshot = CityRenderHarness.colbySnapshot(date: .now)
+        let store = ClusterStore(
+            fetchSnapshot: { _ in snapshot },
+            streamSnapshots: { _ in AsyncThrowingStream { _ in } }
+        )
+        await store.refresh(source: .hubSocket(path: ClusterSourceDefaults.hubSocketPath))
+        XCTAssertNil(store.errorMessage)
+        let scape = CityScape.build(snapshot: snapshot)
+        func plotID(_ node: String) -> String? {
+            let id = scape.plots.first(where: { $0.node.name == node })?.id
+            XCTAssertNotNil(id, "fixture is missing \(node)")
+            return id
+        }
+
+        struct Shot {
+            let name: String
+            let mode: String
+            var scope = "gpu"
+            var selection: String?
+            var theme = AppTheme.graphite
+            var dayFraction = 0.5
+        }
+        var shots = [
+            Shot(name: "panel-diorama-noon", mode: "diorama"),
+            Shot(name: "panel-diorama-golden", mode: "diorama", dayFraction: 0.75),
+            Shot(name: "panel-diorama-night", mode: "diorama", dayFraction: 0),
+            Shot(name: "panel-inspector-gpu", mode: "diorama", selection: plotID("n16")),
+            Shot(name: "panel-inspector-gpu-own", mode: "diorama", selection: plotID("n15"), dayFraction: 0.75),
+            Shot(name: "panel-inspector-cpu", mode: "diorama", selection: plotID("n12"), dayFraction: 0),
+            Shot(name: "panel-nodes", mode: "nodes"),
+            Shot(name: "panel-queue-gpu", mode: "queue"),
+            Shot(name: "panel-queue-cpu", mode: "queue", scope: "cpu"),
+        ]
+        for theme in AppTheme.allCases where theme != .graphite {
+            shots.append(Shot(name: "panel-diorama-\(theme.rawValue)", mode: "diorama", theme: theme))
+            shots.append(Shot(name: "panel-nodes-\(theme.rawValue)", mode: "nodes", theme: theme))
+            shots.append(Shot(name: "panel-inspector-\(theme.rawValue)", mode: "diorama", selection: plotID("n16"), theme: theme))
+        }
+
+        for shot in shots {
+            defaults.set(shot.mode, forKey: "panelViewMode")
+            defaults.set(shot.scope, forKey: "queueLaneScope")
+            CityPalette.pinnedDayFraction = shot.dayFraction
+            let window = NSWindow(
+                contentRect: NSRect(x: 80, y: 80, width: 460, height: 600),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: shot.theme == .system ? .aqua : .darkAqua)
+            let view = NSHostingView(rootView: MenuBarPanel(
+                store: store, themeOverride: shot.theme, initialSelection: shot.selection
+            ))
+            window.contentView = view
+            window.orderFrontRegardless()
+            try await Task.sleep(for: .seconds(shot.mode == "diorama" ? 4 : 2))
+            view.layoutSubtreeIfNeeded()
+            window.display()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: directory.appending(path: "\(shot.name).png"))
+            window.close()
+        }
+    }
+}
