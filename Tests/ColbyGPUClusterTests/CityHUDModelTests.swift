@@ -44,8 +44,9 @@ final class CityHUDModelTests: XCTestCase {
             x: 0, y: 0, w: 8, d: 6, mode: .lit, buildings: [], hasCrane: false
         )
         let model = CityHUDModel(plot: plot)
-        XCTAssertEqual(model.tierText, "MIG")
-        XCTAssertEqual(model.districtSubtitle, "Plot 2 of 3 · 1g.20gb")
+        XCTAssertEqual(model.hardwareBadgeText, "1× A100")
+        XCTAssertEqual(model.plotCaption, "Plot 2 of 3")
+        XCTAssertTrue(model.plotDetail?.contains("1g.20gb · Allocated") == true)
         XCTAssertEqual(
             CityRenderer.hardwareSignText(gpuIndex: 1, gpuCount: 1, gpuType: "B200", vramGB: 0),
             "B200 · POP unknown"
@@ -80,14 +81,14 @@ final class CityHUDModelTests: XCTestCase {
         let unknown = CityHUDModel(plot: try XCTUnwrap(plots.first { $0.id == "n1" }))
         XCTAssertEqual(unknown.statusKey, .unknown)
         XCTAssertEqual(unknown.statusText, "GPU usage unknown")
-        XCTAssertEqual(unknown.freeGPUText, "Unknown")
-        XCTAssertEqual(unknown.plotUseText, "Usage unknown")
+        XCTAssertEqual(unknown.meters.first?.value, "—")
+        XCTAssertNil(unknown.meters.first?.fraction)
         XCTAssertNil(unknown.unavailabilityReason)
 
         let known = CityHUDModel(plot: try XCTUnwrap(plots.first { $0.id == "n2" }))
         XCTAssertEqual(known.statusKey, .idle)
-        XCTAssertEqual(known.freeGPUText, "1 of 1")
-        XCTAssertEqual(known.plotUseText, "Free")
+        XCTAssertEqual(known.meters.first?.value, "0 / 1")
+        XCTAssertEqual(known.meters.first?.fraction, 0)
     }
 
     func testSchedulerFreeCapacityRequiresReportedTotalAndAllocation() {
@@ -95,6 +96,47 @@ final class CityHUDModelTests: XCTestCase {
         XCTAssertEqual(SchedulerAllocation(total: 64, allocated: 64).free, 0)
         XCTAssertNil(SchedulerAllocation(total: 750_000, allocated: nil).free)
         XCTAssertNil(SchedulerAllocation(total: nil, allocated: 20).free)
+    }
+
+    func testCPUInspectorOnlyOffersCPUResources() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[],"jobs":[],"cpu_nodes":[
+          {"name":"n3","state":"mix","partitions":["normal"],"cpus_total":64,"cpus_alloc":32,
+           "mem_total_mb":262144,"mem_alloc_mb":184320}
+        ],"cpu_jobs":[
+          {"id":"123","user":"owner","name":"analysis","state":"RUNNING","nodes":["n3"],
+           "gpus":0,"cpus":24,"mem_mb":131072,"elapsed_s":600,"time_limit_s":2400},
+          {"id":"124","user":"other","name":"array","state":"RUNNING","nodes":["n3"],
+           "gpus":0,"cpus":8}
+        ]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        let model = CityHUDModel(
+            plot: try XCTUnwrap(CityScape.build(snapshot: snapshot).plots.first),
+            sshHost: "owner@cluster",
+            identity: ClusterIdentity(localUsername: "owner"),
+            telemetry: GPUNodeTelemetry(name: "n3", devices: [
+                GPUDeviceTelemetry(index: 0, name: "H200", memoryUsedMiB: 1_024, memoryTotalMiB: 2_048)
+            ])
+        )
+
+        XCTAssertEqual(model.meters.map(\.kind), [.cpu, .hostRAM])
+        XCTAssertEqual(model.meters.map(\.value), ["32 / 64", "180 / 256G"])
+        XCTAssertEqual(model.hardwareBadgeText, "64c · 256G")
+        XCTAssertEqual(model.statusText, "32 of 64 cores free")
+        XCTAssertEqual(model.partitionText, "Partition normal")
+        XCTAssertNil(model.plotCaption)
+        XCTAssertNil(model.plotDetail)
+        XCTAssertEqual(model.ownJobs.first?.badgeText, "24c · 128G")
+        XCTAssertEqual(model.ownJobs.first?.progress, 0.25)
+        XCTAssertEqual(model.ownJobs.first?.remainingText, "30m")
+        XCTAssertEqual(model.otherJobs.map(\.user), ["other"])
+        XCTAssertEqual(model.otherJobs.first?.badgeText, "8c")
+        XCTAssertEqual(model.command, "ssh 'owner@cluster' 'sinfo -p normal -n n3 -N -h'")
+        let job = try XCTUnwrap(model.ownJobs.first)
+        let strings = [model.hardwareBadgeText, model.statusText, model.stateLabel, model.statusIcon, model.command,
+                       job.badgeText ?? "", job.timingDetail] + model.meters.map(\.label)
+        XCTAssertFalse(strings.contains { $0.localizedCaseInsensitiveContains("GPU") })
     }
 
     private func plot(node: ClusterNode, gpuIndex: Int, gpuCount: Int) -> CityPlot {

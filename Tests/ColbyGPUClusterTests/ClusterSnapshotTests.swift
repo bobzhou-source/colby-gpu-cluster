@@ -8,6 +8,58 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertTrue(ClusterSnapshot.empty.menuBarSummary.towers.isEmpty)
     }
 
+    func testCPUCoreTotalsIgnoreNodesWithUnreportedTotals() {
+        let node = ClusterNode(
+            name: "n3", gres: [], state: "mixed", status: .partial, stateLabel: "Partial", jobs: [],
+            cpu: .init(total: 64, allocated: 32), kind: .cpu
+        )
+        let unknownCores = ClusterNode(
+            name: "n4", gres: [], state: "idle", status: .idle, stateLabel: "Idle", jobs: [],
+            cpu: .init(total: nil, allocated: 8), kind: .cpu
+        )
+        XCTAssertEqual(unknownCores.freeInText, "Cores unreported")
+        let snapshot = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [], cpuNodes: [node, unknownCores])
+        XCTAssertEqual(snapshot.cpuCoreTotals?.total, 64)
+        XCTAssertEqual(snapshot.cpuCoreTotals?.allocated, 32)
+        XCTAssertNil(ClusterSnapshot.empty.cpuCoreTotals)
+    }
+
+    func testCPUOnlyNodeBuildsAndRefreshesOneCivicPlotWithoutGRES() throws {
+        let cpu = ClusterNode(
+            name: "n3", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed",
+            jobs: [], cpu: SchedulerAllocation(total: 64, allocated: 32), kind: .cpu
+        )
+        XCTAssertEqual(cpu.gpuType, "CPU")
+        XCTAssertEqual(cpu.gpuCount, 0)
+        XCTAssertEqual(cpu.freeInText, "32 of 64 cores free")
+
+        var snapshot = ClusterSnapshot(generatedAt: .distantPast, nodes: [], pending: [], cpuNodes: [cpu])
+        let scape = CityScape.build(snapshot: snapshot)
+        XCTAssertEqual(scape.plots.map(\.id), ["n3-cpu"])
+        let plot = try XCTUnwrap(scape.plots.first)
+        XCTAssertTrue(plot.isCivic)
+        XCTAssertNil(plot.gres)
+        XCTAssertEqual(plot.civicArchetype, .workshop)
+        XCTAssertEqual(plot.mode, .half)
+        XCTAssertEqual(CityWindows.runningJobPressure(for: plot.node), 0.5)
+        XCTAssertEqual(CityWindows.occupancySignature(for: scape), "n3-cpu:cpu2/memx:allocated")
+
+        snapshot.cpuNodes[0].cpu = SchedulerAllocation(total: 64, allocated: 62)
+        snapshot.cpuNodes[0].jobs = [ClusterJob(
+            id: "cpu-1", user: "someone", name: "build", state: "RUNNING",
+            elapsedSeconds: 98, limitSeconds: 100, remainingSeconds: 2, nodeList: "n3", reason: ""
+        )]
+        let refreshed = scape.updatingActivity(from: snapshot)
+        let activePlot = try XCTUnwrap(refreshed.plots.first)
+        XCTAssertEqual(refreshed.plots.map(\.id), ["n3-cpu"])
+        XCTAssertEqual(activePlot.mode, .lit)
+        XCTAssertEqual(activePlot.buildings, plot.buildings)
+        XCTAssertEqual(activePlot.trees, plot.trees)
+        XCTAssertEqual(refreshed.blocks.first?.node.cpu?.allocated, 62)
+        XCTAssertEqual(activePlot.node.jobs.map(\.id), ["cpu-1"])
+        XCTAssertTrue(CityDensity.targetStages(scape: refreshed).isEmpty)
+    }
+
     func testNewerMatchingSnapshotReplacesRenderedState() {
         var gate = ServiceSnapshotGate()
         let now = Date(timeIntervalSince1970: 10_000)

@@ -52,7 +52,7 @@ final class CitySceneTests: XCTestCase {
 
         XCTAssertEqual(scape.plots.count, 11)
         XCTAssertEqual(
-            Dictionary(grouping: scape.plots, by: \.gres.profile).mapValues(\.count),
+            Dictionary(grouping: scape.plots, by: { $0.gres?.profile }).mapValues(\.count),
             ["h200": 4, "rtxpro6000": 4, "a100": 3]
         )
         let productionViewport = CGSize(width: 460, height: 600)
@@ -94,7 +94,7 @@ final class CitySceneTests: XCTestCase {
             "n10-gpu1",
             "n10-1g.20gb-gpu1", "n10-1g.20gb-gpu2", "n10-1g.20gb-gpu3", "n10-1g.20gb-gpu4",
         ])
-        XCTAssertEqual(scape.plots.map(\.gres.profile), ["a100", "mig", "mig", "mig", "mig"])
+        XCTAssertEqual(scape.plots.map { $0.gres?.profile }, ["a100", "mig", "mig", "mig", "mig"])
         XCTAssertEqual(scape.plots.map(\.mode), [.lit, .vacant, .vacant, .vacant, .vacant])
     }
 
@@ -606,8 +606,8 @@ final class CitySceneTests: XCTestCase {
         for (left, right) in zip(lhs.plots, rhs.plots) {
             XCTAssertEqual(left.gpuIndex, right.gpuIndex, file: file, line: line)
             XCTAssertEqual(left.gpuCount, right.gpuCount, file: file, line: line)
-            XCTAssertEqual(left.gres.profile, right.gres.profile, file: file, line: line)
-            XCTAssertEqual(left.gres.count, right.gres.count, file: file, line: line)
+            XCTAssertEqual(left.gres?.profile, right.gres?.profile, file: file, line: line)
+            XCTAssertEqual(left.gres?.count, right.gres?.count, file: file, line: line)
             XCTAssertEqual(left.x, right.x, accuracy: 1e-9, file: file, line: line)
             XCTAssertEqual(left.y, right.y, accuracy: 1e-9, file: file, line: line)
             XCTAssertEqual(left.w, right.w, accuracy: 1e-9, file: file, line: line)
@@ -1315,18 +1315,15 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(plot.node.jobs.count, 2)
         let citizenIndex = 1
         let camera = CityCamera(scale: 20, translation: .zero)
-        let offset = CGFloat(sin(Double(citizenIndex))) * 1.6
-        let position = camera.apply(IsoProjection.project(
-            plot.x + 1.6 + CGFloat(citizenIndex) * max(1, (plot.w - 3) / 5) + offset,
-            plot.y + plot.d - 0.8,
-            1
-        ))
+        let date = Date(timeIntervalSinceReferenceDate: 1_000)
+        let p = CityRenderer.citizenWorldPosition(plot: plot, index: citizenIndex, date: date, reduceMotion: true)
+        let position = camera.apply(IsoProjection.project(p.x, p.y, p.z + CityRenderer.humanWorldHeight / 2))
 
         let hit = try XCTUnwrap(
             CitySceneHitTest.citizen(
                 at: position,
                 in: scape,
-                date: Date(timeIntervalSinceReferenceDate: 1_000),
+                date: date,
                 reduceMotion: true,
                 camera: camera
             )
@@ -1336,8 +1333,8 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(hit.job.id, "101")
     }
 
-    func testTooltipStyleUsesWhiteTextOnDarkPlate() {
-        XCTAssertEqual(CityTooltipStyle.foreground, .white)
+    func testTooltipStyleUsesPaperTextOnDarkPlate() {
+        XCTAssertEqual(CityTooltipStyle.foreground, .paper)
     }
 
     func testTapResolutionFocusClearsSelectionWhileSelectOpensHUD() {

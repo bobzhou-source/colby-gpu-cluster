@@ -1,7 +1,17 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import ColbyGPUCluster
 
 final class CalmCityStyleTests: XCTestCase {
+    func testRGBClampsEachRenderedChannelIndependently() throws {
+        // A bounded conversion to .sRGB would hide out-of-range input.
+        let color = try XCTUnwrap(NSColor(RGB(r: 300, g: -5, b: 128).color).usingColorSpace(.extendedSRGB))
+        XCTAssertEqual(color.redComponent, 1, accuracy: 0.0001)
+        XCTAssertEqual(color.greenComponent, 0, accuracy: 0.0001)
+        XCTAssertEqual(color.blueComponent, 128 / 255.0, accuracy: 0.0001)
+    }
+
     func testStatusColorsFollowCityModes() {
         XCTAssertEqual(CalmCityStyle.status(.lit), CalmCityStyle.coral)
         XCTAssertEqual(CalmCityStyle.status(.half), CalmCityStyle.marigold)

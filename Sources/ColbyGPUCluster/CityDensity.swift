@@ -27,7 +27,8 @@ enum CityDensity {
     /// Highest stage among the node's running jobs, so a nearly complete job
     /// keeps its district visibly dense while younger jobs run alongside.
     static func stage(for node: ClusterNode) -> Int {
-        node.jobs.compactMap(\.progress).map { stage(progress: $0) }.max() ?? 0
+        guard node.kind != .cpu else { return 0 }
+        return node.jobs.compactMap(\.progress).map { stage(progress: $0) }.max() ?? 0
     }
 
     /// Whether an element with `revealStage` is visible at `stage`.
@@ -79,8 +80,11 @@ enum CityDensity {
             .joined(separator: ",")
     }
 
-    /// Job-derived target stages for every plot in the scape.
+    /// Job-derived target stages for GPU plots; civic massing is permanent.
     static func targetStages(scape: CityScape) -> [String: Int] {
-        scape.plots.reduce(into: [:]) { $0[$1.id] = stage(for: $1.node) }
+        scape.plots.reduce(into: [:]) { stages, plot in
+            guard !plot.isCivic else { return }
+            stages[plot.id] = stage(for: plot.node)
+        }
     }
 }

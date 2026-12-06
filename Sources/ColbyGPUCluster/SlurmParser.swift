@@ -3,6 +3,8 @@ import Foundation
 enum SlurmParser {
     static let sinfoMarker = "===SINFO==="
     static let squeueMarker = "===SQUEUE==="
+    static let allNodesMarker = "===SINFO_ALL==="
+    static let allJobsMarker = "===SQUEUE_ALL==="
     static let rcMarker = "===RC==="
     static let telemetryMarker = "===TELEMETRY==="
     static let telemetryEndMarker = "===END_TELEMETRY==="
@@ -37,13 +39,20 @@ enum SlurmParser {
     }
 
     private static func splitSections(_ raw: String) throws -> (
-        sinfo: String, squeue: String, sinfoRC: Int32, squeueRC: Int32, trailer: ArraySlice<Substring>
+        sinfo: String, squeue: String, sinfoRC: Int32, squeueRC: Int32,
+        allPartitions: Bool, trailer: ArraySlice<Substring>
     ) {
         let lines = raw.split(whereSeparator: \.isNewline)
         guard let sinfoIndex = lines.firstIndex(where: {
-            $0.trimmingCharacters(in: .whitespaces) == sinfoMarker
-        }), let squeueIndex = lines.suffix(from: sinfoIndex + 1).firstIndex(where: {
-            $0.trimmingCharacters(in: .whitespaces) == squeueMarker
+            let marker = $0.trimmingCharacters(in: .whitespaces)
+            return marker == sinfoMarker || marker == allNodesMarker
+        }) else {
+            throw ClusterClientError.invalidResponse("The cluster returned no SLURM data.")
+        }
+        let allPartitions = lines[sinfoIndex].trimmingCharacters(in: .whitespaces) == allNodesMarker
+        let jobsMarker = allPartitions ? allJobsMarker : squeueMarker
+        guard let squeueIndex = lines.suffix(from: sinfoIndex + 1).firstIndex(where: {
+            $0.trimmingCharacters(in: .whitespaces) == jobsMarker
         }) else {
             throw ClusterClientError.invalidResponse("The cluster returned no SLURM data.")
         }
@@ -61,7 +70,7 @@ enum SlurmParser {
         return (
             lines[(sinfoIndex + 1)..<squeueIndex].joined(separator: "\n"),
             lines[(squeueIndex + 1)..<rcIndex].joined(separator: "\n"),
-            sinfoRC, squeueRC, lines.suffix(from: rcIndex + 1)
+            sinfoRC, squeueRC, allPartitions, lines.suffix(from: rcIndex + 1)
         )
     }
 
@@ -81,41 +90,94 @@ enum SlurmParser {
             )
         }
 
-        var nodes = parseNodes(sections.sinfo)
-        guard !nodes.isEmpty else {
-            throw ClusterClientError.invalidResponse("SLURM returned no GPU nodes for partition gpu.")
+        let rawNodes = parseNodes(sections.sinfo, allPartitions: sections.allPartitions)
+        var nodesByName: [String: ClusterNode] = [:]
+        for var node in rawNodes {
+            if let previous = nodesByName[node.name] {
+                let partitions = previous.partitions + node.partitions.filter { !previous.partitions.contains($0) }
+                if previous.kind == .gpu || node.kind == previous.kind { node = previous }
+                node.partitions = partitions
+            }
+            nodesByName[node.name] = node
         }
-        let jobs = parseJobs(sections.squeue)
-        let runningNodeLists = Dictionary(
-            uniqueKeysWithValues: jobs.map { ($0.id, expandNodeList($0.nodeList)) }
-        )
+        guard !nodesByName.isEmpty else {
+            let message = sections.allPartitions ? "SLURM returned no compute nodes."
+                : "SLURM returned no GPU nodes for partition gpu."
+            throw ClusterClientError.invalidResponse(message)
+        }
 
-        for index in nodes.indices {
-            nodes[index].jobs = jobs.filter { job in
-                job.state == "RUNNING" && (runningNodeLists[job.id] ?? []).contains(nodes[index].name)
+        let jobs = parseJobs(sections.squeue, allPartitions: sections.allPartitions)
+        let running = runningJobsByNode(jobs) { job, name in
+            if nodesByName[name]?.kind == .cpu, job.gpuRequests?.isEmpty == true {
+                return true
+            }
+            return nodesByName[name]?.kind == job.queueKind
+        }
+        var nodes: [ClusterNode] = []
+        var cpuNodes: [ClusterNode] = []
+        for var node in nodesByName.values {
+            node.jobs = running[node.name] ?? []
+            if node.kind == .cpu {
+                cpuNodes.append(node)
+            } else {
+                nodes.append(node)
             }
         }
-
-        let pending = jobs
-            .filter { $0.state == "PENDING" }
-            .map {
-                PendingJob(
-                    id: $0.id,
-                    user: $0.user,
-                    name: $0.name,
-                    reason: $0.reason.isEmpty ? "Pending" : $0.reason,
-                    limitSeconds: $0.limitSeconds,
-                    gpuRequests: $0.gpuRequests
-                )
-            }
-            .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+        let pending = splitPendingJobs(jobs) { job in
+            queueKind(for: job) { nodesByName[$0]?.kind == .cpu }
+        }
+        cpuNodes.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 
         nodes.sort {
             if $0.isIdle != $1.isIdle { return $0.isIdle }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
         let telemetry = readTelemetry ? decodeTelemetry(sections.trailer, nodes: nodes) : nil
-        return ClusterSnapshot(generatedAt: now, nodes: nodes, pending: pending, telemetry: telemetry)
+        return ClusterSnapshot(
+            generatedAt: now, nodes: nodes, pending: pending.gpu,
+            telemetry: telemetry, cpuNodes: cpuNodes, cpuPending: pending.cpu
+        )
+    }
+
+    static func splitPendingJobs(
+        _ jobs: [ClusterJob], classify: (ClusterJob) -> NodeComputeKind
+    ) -> (gpu: [PendingJob], cpu: [PendingJob]) {
+        var gpu: [PendingJob] = []
+        var cpu: [PendingJob] = []
+        for job in jobs where job.state == "PENDING" {
+            if classify(job) == .cpu {
+                cpu.append(job.pendingJob)
+            } else {
+                gpu.append(job.pendingJob)
+            }
+        }
+        func ordered(_ lhs: PendingJob, _ rhs: PendingJob) -> Bool {
+            lhs.id.localizedStandardCompare(rhs.id) == .orderedAscending
+        }
+        gpu.sort(by: ordered)
+        cpu.sort(by: ordered)
+        return (gpu, cpu)
+    }
+
+    /// A reported zero-GPU job bound to a CPU host is CPU work, even
+    /// when the row still lists a GPU partition as a candidate.
+    static func queueKind(for job: ClusterJob, isCPUNode: (String) -> Bool) -> NodeComputeKind {
+        if job.gpuRequests?.isEmpty == true, expandNodeList(job.nodeList).contains(where: isCPUNode) {
+            return .cpu
+        }
+        return job.queueKind
+    }
+
+    static func runningJobsByNode(
+        _ jobs: [ClusterJob], include: (ClusterJob, String) -> Bool
+    ) -> [String: [ClusterJob]] {
+        var running: [String: [ClusterJob]] = [:]
+        for job in jobs where job.state == "RUNNING" {
+            for name in expandNodeList(job.nodeList) where include(job, name) {
+                running[name, default: []].append(job)
+            }
+        }
+        return running
     }
 
     private static func decodeTelemetry(
@@ -143,11 +205,12 @@ enum SlurmParser {
         return telemetry
     }
 
-    static func parseNodes(_ text: String) -> [ClusterNode] {
-        text.components(separatedBy: .newlines).compactMap { line in
-            let fields = line.split(separator: "|", omittingEmptySubsequences: false)
-            guard fields.count >= 3 else { return nil }
+    static func parseNodes(_ text: String, allPartitions: Bool = false) -> [ClusterNode] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(separator: "|", maxSplits: 8, omittingEmptySubsequences: false)
+            guard fields.count >= (allPartitions ? 8 : 3) else { return nil }
             let nodeName = fields[0].trimmingCharacters(in: .whitespaces)
+            guard !nodeName.isEmpty else { return nil }
             let rawState = fields[1].trimmingCharacters(in: .whitespaces)
             // `StateCompact` appends flag characters to the base state
             // (`*` not responding, `~` powered down, `#` powering up,
@@ -157,7 +220,9 @@ enum SlurmParser {
             let state = rawState.trimmingCharacters(in: Self.stateFlagCharacters).lowercased()
             let totals = parseGRES(String(fields[2]))
             let usedByType = fields.count >= 4 ? parseGRES(String(fields[3])) : nil
-            let gres = totals.map { type, resource in
+            let gres = totals.compactMap { type, resource -> GPUResource? in
+                // Legacy GPU blocks retain reported zero-count resource rows.
+                guard !allPartitions || resource.count > 0 else { return nil }
                 let gpuType = resource.type ?? "GPU"
                 let hardware = GPUHardwareProfile.lookup(gpuType)
                 let count = resource.count
@@ -182,14 +247,21 @@ enum SlurmParser {
                 )
             }
             .sorted(by: GPUResource.primaryFirst)
-            guard !gres.isEmpty else { return nil }
+            let partitions = allPartitions ? partitionNames(fields[7]) : []
+            guard !gres.isEmpty || partitions.contains(where: { !$0.lowercased().contains("gpu") }) else {
+                return nil
+            }
+            let kind: NodeComputeKind = gres.isEmpty ? .cpu : .gpu
 
             let statusAndLabel: (NodeStatus, String) = switch state {
+            case _ where kind == .cpu && rawState.hasSuffix("*"): (.drain, "Not responding")
             case "idle": (.idle, "Idle")
             case "mix": (.partial, "Partial")
             case "alloc", "comp": (.busy, state == "comp" ? "Completing" : "Allocated")
             case "drain", "drng", "drned", "resv", "down", "maint", "boot": (.drain, state.capitalized)
-            default: (.unknown, state.isEmpty ? "Unknown" : state.capitalized)
+            default:
+                (.unknown, allPartitions && fields.count >= 9 && !fields[8].trimmingCharacters(in: .whitespaces).isEmpty
+                    ? fields[8].trimmingCharacters(in: .whitespaces) : state.isEmpty ? "Unknown" : state.capitalized)
             }
             let cpu = fields.count >= 5 ? cpuAllocation(fields[4]) : nil
             let memory = fields.count >= 6
@@ -203,8 +275,18 @@ enum SlurmParser {
                 stateLabel: statusAndLabel.1,
                 jobs: [],
                 cpu: cpu,
-                memoryMB: memory
+                memoryMB: memory,
+                kind: kind,
+                partitions: partitions
             )
+        }
+    }
+
+    static func partitionNames(_ text: Substring) -> [String] {
+        text.split(separator: ",").compactMap {
+            let name = $0.trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "*"))
+            return name.isEmpty || name == "(null)" || name == "N/A" ? nil : name
         }
     }
 
@@ -275,21 +357,25 @@ enum SlurmParser {
         parseGRES(text).values.filter { $0.count > 0 }.sorted { ($0.type ?? "") < ($1.type ?? "") }
     }
 
-    static func parseJobs(_ text: String) -> [ClusterJob] {
-        text.components(separatedBy: .newlines).compactMap { line in
-            let fields = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard fields.count >= 9 else { return nil }
-            let elapsed = parseDuration(fields[4])
-            let limit = parseDuration(fields[5])
+    static func parseJobs(_ text: String, allPartitions: Bool = false) -> [ClusterJob] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(separator: "|", omittingEmptySubsequences: false)
+            guard fields.count >= (allPartitions ? 12 : 9) else { return nil }
+            let id = fields[0].trimmingCharacters(in: .whitespaces)
+            guard !id.isEmpty else { return nil }
+            let elapsed = parseDuration(String(fields[4]))
+            let limit = parseDuration(String(fields[5]))
             let remaining = elapsed.flatMap { elapsed in limit.map { max(0, $0 - elapsed) } }
             // Older SSH captures put `%D` (node count) in this slot, not `%b`.
-            let gres = (fields.count > 9 ? fields[fields.count - 1] : fields[6])
+            let gres = (allPartitions || fields.count == 9 ? fields[6] : fields[fields.count - 1])
                 .trimmingCharacters(in: .whitespaces)
-            let gpuRequests = Int(gres) == nil
-                ? parseGRES(gres).values.filter { $0.count > 0 }.sorted { ($0.type ?? "") < ($1.type ?? "") }
-                : nil
+            let gpuRequests = Int(gres) == nil ? parseJobGPURequests(gres) : nil
+            let partitions = allPartitions ? partitionNames(fields[9]) : []
+            let cpus = allPartitions ? Int(fields[10].trimmingCharacters(in: .whitespaces)).flatMap {
+                $0 >= 0 ? $0 : nil
+            } : nil
             return ClusterJob(
-                id: fields[0].trimmingCharacters(in: .whitespaces),
+                id: id,
                 user: fields[1].trimmingCharacters(in: .whitespaces),
                 name: fields[2].trimmingCharacters(in: .whitespaces),
                 state: fields[3].trimmingCharacters(in: .whitespaces),
@@ -298,9 +384,30 @@ enum SlurmParser {
                 remainingSeconds: remaining,
                 nodeList: fields[7].trimmingCharacters(in: .whitespaces),
                 reason: fields[8].trimmingCharacters(in: CharacterSet(charactersIn: " ()")),
-                gpuRequests: gpuRequests
+                gpuRequests: gpuRequests,
+                partition: partitions.isEmpty ? nil : partitions.joined(separator: ","),
+                cpus: cpus,
+                memoryMB: allPartitions ? memoryRequestMB(fields[11], cpus: cpus) : nil
             )
         }
+    }
+
+    /// `%m` reports minimum memory with a binary unit and optional per-CPU
+    /// (`c`) or per-node (`n`) qualifier. Normalize to MB.
+    private static func memoryRequestMB(_ field: Substring, cpus: Int?) -> Int? {
+        var text = field.trimmingCharacters(in: .whitespaces)[...]
+        let perCPU = text.last == "c"
+        if perCPU || text.last == "n" { text = text.dropLast() }
+        let factor: Double
+        switch text.last {
+        case "K", "k": factor = 1.0 / 1_024; text = text.dropLast()
+        case "M", "m": factor = 1; text = text.dropLast()
+        case "G", "g": factor = 1_024; text = text.dropLast()
+        case "T", "t": factor = 1_048_576; text = text.dropLast()
+        default: factor = 1
+        }
+        guard let amount = Double(text), amount >= 0, let multiplier = perCPU ? cpus : 1 else { return nil }
+        return Int(exactly: (amount * factor * Double(multiplier)).rounded(.up))
     }
 
     static func expandNodeList(_ raw: String) -> Set<String> {
@@ -320,7 +427,8 @@ enum SlurmParser {
         }
         if !current.isEmpty { groups.append(current) }
 
-        return Set(groups.flatMap { group -> [String] in
+        return Set(groups.flatMap { rawGroup -> [String] in
+            let group = rawGroup.trimmingCharacters(in: .whitespaces)
             guard let open = group.firstIndex(of: "["), let close = group.lastIndex(of: "]"), open < close else {
                 return [group]
             }

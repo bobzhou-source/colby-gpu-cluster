@@ -47,6 +47,13 @@ final class CityAtlasLayoutTests: XCTestCase {
                 0.3,
                 10
             ),
+            .civic: (
+                RGB(r: 196, g: 112, b: 92),
+                [RGB(r: 236, g: 214, b: 184), RGB(r: 198, g: 124, b: 104), RGB(r: 170, g: 160, b: 196)],
+                2...2,
+                0,
+                10
+            ),
         ]
 
         XCTAssertEqual(Set(CityDistrict.allCases), Set(expected.keys))
@@ -60,6 +67,59 @@ final class CityAtlasLayoutTests: XCTestCase {
             XCTAssertEqual(style.shopChance, values.shopChance, accuracy: 1e-12, "\(district) shop chance")
             XCTAssertEqual(style.rowGap, values.rowGap, "\(district) row gap")
         }
+    }
+
+    @MainActor
+    func testWorksQuarterIsCenteredInFrontOfHarnessGPUCityWithoutOverlaps() throws {
+        var snapshot = CityRenderHarness.demoSnapshot()
+        snapshot.cpuNodes = (1...12).reversed().map { index in
+            ClusterNode(
+                name: "n\(index)", gres: [], state: "IDLE", status: .idle, stateLabel: "Idle",
+                jobs: [], cpu: SchedulerAllocation(total: [32, 64, 128][(index - 1) % 3], allocated: 0),
+                kind: .cpu
+            )
+        }
+        let scape = CityScape.build(snapshot: snapshot)
+        let civic = scape.plots.filter(\.isCivic)
+        let gpuBlocks = scape.blocks.filter { $0.district != .civic }.map { rect($0.bounds) }
+        let gpu = gpuBlocks.reduce(CGRect.null) { $0.union($1) }
+        let civicLots = civic.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
+        let quarter = civicLots.reduce(CGRect.null) { $0.union($1) }
+        let terrain = CitySceneStaticPaths(scape: scape).groundWorldBounds
+        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: terrain).worldFootprintBounds
+        let deck = CGRect(
+            x: scape.bridgeDeck.min.0, y: scape.bridgeDeck.min.1,
+            width: scape.bridgeDeck.max.0 - scape.bridgeDeck.min.0,
+            height: scape.bridgeDeck.max.1 - scape.bridgeDeck.min.1
+        )
+        let riverBounds = scape.river.reduce(CGRect.null) {
+            $0.union(CGRect(x: $1.0, y: $1.1, width: 0, height: 0))
+        }
+
+        XCTAssertEqual(civic.map(\.id), (1...12).map { "n\($0)-cpu" })
+        XCTAssertEqual(Set(scape.blocks.map(\.id)).count, scape.blocks.count)
+        XCTAssertEqual(Set(civic.map(\.y)).count, 2)
+        XCTAssertEqual(quarter.midX, gpu.midX, accuracy: 0.5)
+        XCTAssertEqual(quarter.minY, gpu.maxY + 10, accuracy: 1e-12)
+        for (index, lot) in civicLots.enumerated() {
+            XCTAssertTrue(terrain.contains(lot))
+            XCTAssertEqual(lot.size, CGSize(width: 22, height: 16))
+            XCTAssertFalse(gpuBlocks.contains { $0.intersects(lot) })
+            XCTAssertFalse(civicLots.dropFirst(index + 1).contains { $0.intersects(lot) })
+            // Disjoint bounds prove disjoint polygons for this fixture.
+            XCTAssertFalse(riverBounds.intersects(lot))
+            XCTAssertFalse(deck.intersects(lot))
+            XCTAssertFalse(titan.intersects(lot))
+        }
+
+        let gate = try XCTUnwrap(scape.worksGate)
+        XCTAssertEqual(gate, CGPoint(x: gpu.minX - 6, y: quarter.minY - 4))
+        XCTAssertTrue(terrain.contains(gate))
+        let avenueTerminus = try XCTUnwrap(scape.avenue.last)
+        XCTAssertEqual(CGPoint(x: avenueTerminus.0, y: avenueTerminus.1), gate)
+        XCTAssertTrue(zip(scape.avenue, scape.avenue.dropFirst()).allSatisfy { start, end in
+            start.0 == end.0 || start.1 == end.1
+        })
     }
 
     func testPlaceNeverDropsAnyDistrictForOneThroughThirtyTwoNodes() {

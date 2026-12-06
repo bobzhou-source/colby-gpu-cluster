@@ -1,7 +1,7 @@
 import Foundation
 
 enum ClusterSnapshotCache {
-    private static let version = 1
+    private static let version = 2
     private static let maximumBytes = 16 * 1_024 * 1_024
 
     static var defaultURL: URL {
@@ -51,7 +51,8 @@ enum ClusterSnapshotCache {
         var nodeNames = Set<String>()
         var total = 0
         for node in snapshot.nodes {
-            guard !node.name.isEmpty, nodeNames.insert(node.name).inserted, !node.gres.isEmpty else { return false }
+            guard node.kind == .gpu, !node.name.isEmpty,
+                  nodeNames.insert(node.name).inserted, !node.gres.isEmpty else { return false }
             for resource in node.gres {
                 guard resource.count >= 0 else { return false }
                 if let used = resource.used, !(0...resource.count).contains(used) { return false }
@@ -59,6 +60,10 @@ enum ClusterSnapshotCache {
                 guard !overflow else { return false }
                 total = sum
             }
+        }
+        for node in snapshot.cpuNodes {
+            guard node.kind == .cpu, !node.name.isEmpty,
+                  nodeNames.insert(node.name).inserted, node.gres.isEmpty else { return false }
         }
         return true
     }

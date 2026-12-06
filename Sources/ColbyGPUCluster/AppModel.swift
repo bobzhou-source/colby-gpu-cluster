@@ -296,9 +296,11 @@ final class ClusterStore {
         }
         do {
             var page = try await fetch(.statusPage(url: ClusterSourceDefaults.statusPageURL))
-            guard !page.nodes.isEmpty else { throw StatusFeedError.invalidSnapshot }
+            guard !page.nodes.isEmpty || !page.cpuNodes.isEmpty else { throw StatusFeedError.invalidSnapshot }
             for index in page.nodes.indices { page.nodes[index].jobs = [] }
+            for index in page.cpuNodes.indices { page.cpuNodes[index].jobs = [] }
             page.pending = []
+            page.cpuPending = []
             page.queuePublished = false
             page.jobsScope = nil
             page.leases = nil
@@ -629,7 +631,8 @@ final class ClusterStore {
     }
 
     func refreshState(at now: Date, staleAfter: TimeInterval) -> SnapshotRefreshState {
-        let hasSnapshot = lastSuccessfulAt != nil || (hasLoaded && (errorMessage == nil || !snapshot.nodes.isEmpty))
+        let hasNodes = !snapshot.nodes.isEmpty || !snapshot.cpuNodes.isEmpty
+        let hasSnapshot = lastSuccessfulAt != nil || (hasLoaded && (errorMessage == nil || hasNodes))
         guard hasSnapshot else { return isRefreshing ? .refreshing : .unavailable }
         let age = now.timeIntervalSince(snapshot.generatedAt)
         let incomplete = snapshotTransport?.isHub == true ? snapshot.hasMissingHubSchedulerData : !snapshot.incomplete.isEmpty

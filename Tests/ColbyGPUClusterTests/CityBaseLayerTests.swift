@@ -55,6 +55,21 @@ final class CityBaseLayerTests: XCTestCase {
         )
     }
 
+    func testCachedBaseCoversPanelResizeWithinItsOverscan() {
+        let original = key(camera: CityCamera(scale: 1, translation: .zero), band: .province)
+        func expanded(by points: CGFloat) -> CityBaseRenderKey {
+            CityBaseRenderKey(
+                geometrySignature: original.geometrySignature,
+                densitySignature: original.densitySignature,
+                viewport: CGSize(width: original.viewport.width, height: original.viewport.height + points),
+                displayScale: original.displayScale, paletteBucket: original.paletteBucket,
+                camera: original.camera, band: original.band
+            )
+        }
+        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(original, for: expanded(by: 46)))
+        XCTAssertFalse(CityBaseLayerPolicy.canDisplay(original, for: expanded(by: CityBaseLayerPolicy.overscan + 1)))
+    }
+
     func testRequestBurstRendersOnlyFinalKey() async {
         let coordinator = CityBaseRenderCoordinator()
         var renderKeys: [Int] = []
@@ -103,6 +118,26 @@ final class CityBaseLayerTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(300))
 
         XCTAssertEqual(coordinator.frame?.key, new)
+    }
+
+    func testReturningToVisibleKeyCancelsObsoletePendingRender() async {
+        let coordinator = CityBaseRenderCoordinator()
+        let visible = key(camera: CityCamera(scale: 1, translation: .zero), band: .city)
+        let obsolete = key(camera: CityCamera(scale: 2, translation: .zero), band: .city)
+        coordinator.request(key: visible, delay: .zero) { self.image(color: 1) }
+        for _ in 0..<10 where coordinator.frame == nil { await Task.yield() }
+        XCTAssertEqual(coordinator.frame?.key, visible)
+
+        var rerendered = false
+        coordinator.request(key: obsolete, delay: .milliseconds(20)) { self.image(color: 2) }
+        coordinator.request(key: visible, delay: .zero) {
+            rerendered = true
+            return self.image(color: 1)
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(coordinator.frame?.key, visible)
+        XCTAssertFalse(rerendered)
     }
 
     func testContinuousRequestStreamStillLandsFrames() async {

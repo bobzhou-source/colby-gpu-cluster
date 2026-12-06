@@ -85,8 +85,21 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     let nodeList: String
     let reason: String
     var gpuRequests: [JobGPURequest]? = nil
+    var partition: String? = nil
+    var cpus: Int? = nil
+    var memoryMB: Int? = nil
 
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
+    var requestsGPU: Bool { gpuRequests?.contains { $0.count > 0 } == true }
+    var queueKind: NodeComputeKind { .forJob(partition: partition, requestsGPU: requestsGPU) }
+
+    var pendingJob: PendingJob {
+        PendingJob(
+            id: id, user: user, name: name, reason: reason.isEmpty ? "Pending" : reason,
+            limitSeconds: limitSeconds, gpuRequests: gpuRequests,
+            partition: partition, cpus: cpus, memoryMB: memoryMB
+        )
+    }
 
     var progress: Double? {
         guard let elapsedSeconds, let limitSeconds, limitSeconds > 0 else { return nil }
@@ -119,6 +132,15 @@ struct GPUResource: Hashable, Codable, Sendable {
     }
 }
 
+enum NodeComputeKind: String, Codable, Sendable {
+    case gpu, cpu
+
+    static func forJob(partition: String?, requestsGPU: Bool) -> Self {
+        if requestsGPU || partition?.lowercased().contains("gpu") == true { return .gpu }
+        return partition == nil ? .gpu : .cpu
+    }
+}
+
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
 
@@ -130,16 +152,18 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var jobs: [ClusterJob]
     var cpu: SchedulerAllocation? = nil
     var memoryMB: SchedulerAllocation? = nil
+    var kind: NodeComputeKind = .gpu
+    var partitions: [String] = []
 
-    private var primaryGPU: GPUResource {
-        guard let first = gres.first else { preconditionFailure("ClusterNode requires at least one GPU resource.") }
+    private var primaryGPU: GPUResource? {
+        guard let first = gres.first else { return nil }
         return first.profile == "mig" ? gres.first { $0.profile != "mig" } ?? first : first
     }
 
-    var gpuType: String { primaryGPU.gpuType }
-    var profile: String { primaryGPU.profile }
-    var vramGB: Double { primaryGPU.vramGB }
-    var gpuCount: Int { primaryGPU.count }
+    var gpuType: String { primaryGPU?.gpuType ?? "CPU" }
+    var profile: String { primaryGPU?.profile ?? "cpu" }
+    var vramGB: Double { primaryGPU?.vramGB ?? 0 }
+    var gpuCount: Int { primaryGPU?.count ?? 0 }
     var acceptsAllocations: Bool { status != .drain && status != .unknown }
     var freeGPUCount: Int {
         acceptsAllocations ? gres.reduce(0) { $0 + ($1.free ?? 0) } : 0
@@ -164,6 +188,11 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var freeInText: String {
         if status == .unknown { return "Availability unknown" }
         if status == .drain { return "Unavailable" }
+        if kind == .cpu {
+            guard let total = cpu?.total else { return "Cores unreported" }
+            guard let free = cpu?.free else { return "Availability unknown" }
+            return free == 0 ? "All \(total) cores busy" : "\(free) of \(total) cores free"
+        }
         let total = totalGPUCount
         guard total > 0 else { return "No GPUs reported" }
         let unknown = unknownGPUCount
@@ -181,6 +210,24 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+extension ClusterNode {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            name: try values.decode(String.self, forKey: .name),
+            gres: try values.decode([GPUResource].self, forKey: .gres),
+            state: try values.decode(String.self, forKey: .state),
+            status: try values.decode(NodeStatus.self, forKey: .status),
+            stateLabel: try values.decode(String.self, forKey: .stateLabel),
+            jobs: try values.decode([ClusterJob].self, forKey: .jobs),
+            cpu: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .cpu),
+            memoryMB: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .memoryMB),
+            kind: try values.decodeIfPresent(NodeComputeKind.self, forKey: .kind) ?? .gpu,
+            partitions: try values.decodeIfPresent([String].self, forKey: .partitions) ?? []
+        )
+    }
+}
+
 struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let user: String
@@ -188,8 +235,15 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     let reason: String
     let limitSeconds: Int?
     var gpuRequests: [JobGPURequest]? = nil
+    var partition: String? = nil
+    var cpus: Int? = nil
+    var memoryMB: Int? = nil
 
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
+
+    var queueKind: NodeComputeKind {
+        .forJob(partition: partition, requestsGPU: gpuRequests?.contains { $0.count > 0 } == true)
+    }
 }
 
 struct MenuBarSummary: Equatable, Sendable {
@@ -250,6 +304,8 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var telemetry: GPUTelemetrySnapshot? = nil
     var incomplete: [String] = []
     var topologyFingerprint: String? = nil
+    var cpuNodes: [ClusterNode] = []
+    var cpuPending: [PendingJob] = []
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
 
@@ -264,6 +320,30 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var totalGPUs: Int { nodes.reduce(0) { $0 + $1.totalGPUCount } }
     var busyCount: Int { nodes.reduce(0) { $0 + $1.allocatedGPUCount } }
     var unknownGPUs: Int { nodes.reduce(0) { $0 + $1.unknownGPUCount } }
+
+    var cpuCoreTotals: (allocated: Int, total: Int)? {
+        var result: (allocated: Int, total: Int)?
+        for node in cpuNodes {
+            guard let cpu = node.cpu, let total = cpu.total else { continue }
+            let (allocatedSum, totalSum) = result ?? (0, 0)
+            let (allocated, allocatedOverflow) = allocatedSum.addingReportingOverflow(cpu.allocated ?? 0)
+            let (totalCores, totalOverflow) = totalSum.addingReportingOverflow(total)
+            guard !allocatedOverflow, !totalOverflow else { return nil }
+            result = (allocated, totalCores)
+        }
+        return result
+    }
+
+    var gpuPending: [PendingJob] { pending.filter { $0.queueKind == .gpu } }
+
+    var allCPUPending: [PendingJob] {
+        var seen = Set<String>()
+        var result = cpuPending.filter { seen.insert($0.id).inserted }
+        for job in pending where job.queueKind == .cpu && seen.insert(job.id).inserted {
+            result.append(job)
+        }
+        return result
+    }
 
     var menuBarAvailabilityText: String {
         guard !nodes.isEmpty else { return "—" }
@@ -313,7 +393,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var headline: ClusterHeadline {
         let sections = tierSections
         let bestOpenIndex = sections.firstIndex(where: { $0.openCount > 0 })
-        let commuters = pending.count
+        let commuters = pending.lazy.filter { $0.queueKind == .gpu }.count
         let unknown = unknownGPUs
 
         func appendingContext(to secondary: String?) -> String? {
@@ -392,6 +472,26 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
         return MenuBarSummary(
             text: menuBarAvailabilityText,
             towers: towers
+        )
+    }
+}
+
+extension ClusterSnapshot {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            generatedAt: try values.decode(Date.self, forKey: .generatedAt),
+            nodes: try values.decode([ClusterNode].self, forKey: .nodes),
+            pending: try values.decode([PendingJob].self, forKey: .pending),
+            queuePublished: try values.decode(Bool.self, forKey: .queuePublished),
+            jobsScope: try values.decodeIfPresent(String.self, forKey: .jobsScope),
+            leases: try values.decodeIfPresent([SnapshotLease].self, forKey: .leases),
+            staleLeases: try values.decodeIfPresent([SnapshotLease].self, forKey: .staleLeases),
+            telemetry: try values.decodeIfPresent(GPUTelemetrySnapshot.self, forKey: .telemetry),
+            incomplete: try values.decode([String].self, forKey: .incomplete),
+            topologyFingerprint: try values.decodeIfPresent(String.self, forKey: .topologyFingerprint),
+            cpuNodes: try values.decodeIfPresent([ClusterNode].self, forKey: .cpuNodes) ?? [],
+            cpuPending: try values.decodeIfPresent([PendingJob].self, forKey: .cpuPending) ?? []
         )
     }
 }

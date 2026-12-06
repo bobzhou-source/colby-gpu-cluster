@@ -42,6 +42,7 @@ enum LaunchAtLoginToggleState: Equatable {
 
 struct AppSettingsView: View {
     @AppStorage("sshHost") private var sshHost = ""
+    @AppStorage(ClusterIdentity.preferenceKey) private var clusterUsername = ""
     @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
     @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
@@ -188,6 +189,14 @@ struct AppSettingsView: View {
                             .foregroundStyle(.red)
                     }
                 }
+
+                Section("Advanced") {
+                    TextField("Cluster username", text: $clusterUsername, prompt: Text(NSUserName()))
+                        .textFieldStyle(.roundedBorder)
+                    Text("Highlights your jobs. Leave blank to detect your SSH username automatically.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .formStyle(.grouped)
             .tabItem { Label("Connection", systemImage: "network") }
@@ -295,10 +304,11 @@ struct AppSettingsView: View {
                     now: timeline.date
                 ))
                 .font(.caption.monospaced())
-                .foregroundStyle(GPUTelemetrySummaryView.tint(freshness))
-                Text(snapshot.nodes.isEmpty
-                     ? "No node measurements in this reading"
-                     : "\(snapshot.nodes.count) node\(snapshot.nodes.count == 1 ? "" : "s") measured")
+                .foregroundStyle(GPUTelemetrySummaryView.tint(
+                    freshness, palette: (AppTheme(rawValue: appTheme) ?? .graphite).palette,
+                    hasReadError: snapshot.readError != nil
+                ))
+                Text(telemetryMeasurementSummary(snapshot))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let readError = snapshot.readError {
@@ -325,6 +335,15 @@ struct AppSettingsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func telemetryMeasurementSummary(_ telemetry: GPUTelemetrySnapshot) -> String {
+        let count = telemetry.nodes.count
+        if count > 0 { return "\(count) node\(count == 1 ? "" : "s") measured" }
+        if store.activeSource == source, store.snapshot.nodes.isEmpty, !store.snapshot.cpuNodes.isEmpty {
+            return "This snapshot contains only CPU nodes. GPU telemetry does not apply."
+        }
+        return "No GPU measurements in this reading"
     }
 
     private var telemetryConnectionHost: String? {

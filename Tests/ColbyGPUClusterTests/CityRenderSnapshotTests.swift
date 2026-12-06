@@ -11,6 +11,42 @@ final class CityRenderSnapshotTests: XCTestCase {
     private let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let size = CGSize(width: 920, height: 720)
 
+    func testCivicBaseKeyUsesOccupancyBucketsRatherThanRawUtilization() {
+        func frame(cores: Int, memory: Int) -> (key: CityBaseRenderKey, plot: CityPlot) {
+            let node = ClusterNode(
+                name: "n4", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed",
+                jobs: [], cpu: SchedulerAllocation(total: 64, allocated: cores),
+                memoryMB: SchedulerAllocation(total: 100, allocated: memory), kind: .cpu
+            )
+            let snapshot = ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [node])
+            let scape = CityScape.build(snapshot: snapshot)
+            let key = CityBaseRenderKey.make(
+                scape: scape, geometrySignature: CityScape.geometrySignature(of: snapshot),
+                stages: CityDensity.targetStages(scape: scape), viewport: size,
+                displayScale: 2, paletteBucket: 48,
+                camera: CityCamera(scale: 0.9, translation: .zero), band: .province
+            )
+            return (key, scape.plots[0])
+        }
+
+        let initial = frame(cores: 40, memory: 90)
+        let sameBuckets = frame(cores: 42, memory: 92)
+        let cpuThree = frame(cores: 60, memory: 90)
+        let cpuFour = frame(cores: 62, memory: 90)
+        let memoryFour = frame(cores: 40, memory: 95)
+
+        XCTAssertEqual(initial.plot.cpuBucket, 2)
+        XCTAssertEqual(initial.plot.memoryBucket, 3)
+        XCTAssertEqual(initial.key, sameBuckets.key)
+        XCTAssertEqual(cpuThree.plot.cpuBucket, 3)
+        XCTAssertEqual(cpuFour.plot.cpuBucket, 4)
+        XCTAssertEqual(memoryFour.plot.memoryBucket, 4)
+        XCTAssertNotEqual(initial.key, cpuThree.key)
+        XCTAssertNotEqual(initial.key, cpuFour.key)
+        XCTAssertNotEqual(cpuThree.key, cpuFour.key)
+        XCTAssertNotEqual(initial.key, memoryFour.key)
+    }
+
     func test_snapshotGallery() throws {
         guard let directory = ProcessInfo.processInfo.environment["CITY_SNAPSHOT_DIR"] else {
             throw XCTSkip("Set CITY_SNAPSHOT_DIR to write the deterministic snapshot gallery.")
@@ -400,6 +436,7 @@ final class CityRenderSnapshotTests: XCTestCase {
                         size: canvasSize,
                         date: renderDate,
                         sample: sample,
+                        palette: AppTheme.graphite.palette,
                         camera: camera,
                         band: band,
                         director: director,

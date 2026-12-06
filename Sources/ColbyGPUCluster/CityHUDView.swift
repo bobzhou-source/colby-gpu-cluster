@@ -2,26 +2,66 @@ import AppKit
 import SwiftUI
 
 struct CityHUDModel: Equatable, Sendable {
+    struct Meter: Equatable, Identifiable, Sendable {
+        enum Kind: String, Sendable {
+            case gpu = "GPU"
+            case vram = "VRAM"
+            case cpu = "CPU"
+            case hostRAM = "Host RAM"
+        }
+
+        let kind: Kind
+        let fraction: Double?
+        let value: String
+
+        var id: Kind { kind }
+        var label: String { kind.rawValue }
+
+        init(_ kind: Kind, allocated: Double?, total: Double?) {
+            self.kind = kind
+            guard let allocated, let total, total > 0 else {
+                fraction = nil
+                value = "—"
+                return
+            }
+            fraction = allocated / total
+            switch kind {
+            case .vram, .hostRAM:
+                value = "\(InspectorBadgeText.gibibytes(allocated)) / \(InspectorBadgeText.gibibytes(total))G"
+            case .gpu, .cpu:
+                value = String(format: "%.0f / %.0f", allocated, total)
+            }
+        }
+
+        init(_ kind: Kind, allocation: SchedulerAllocation?) {
+            self.init(kind, allocated: allocation?.allocated.map(Double.init), total: allocation?.total.map(Double.init))
+        }
+    }
+
     struct JobRow: Identifiable, Equatable, Sendable {
         let id: String
         let user: String
         let name: String
-        /// Compact `elapsed / limit` for the row; the limit is a wall-clock
-        /// bound, never progress, which `timingDetail` spells out on hover.
-        let timingText: String
+        let badgeText: String?
+        let remainingText: String
         let timingDetail: String
+        /// Elapsed time as a share of the wall-clock limit, not job completion.
+        let progress: Double?
     }
 
     let nodeName: String
-    let tierText: String
-    let districtSubtitle: String?
+    let hardwareBadgeText: String
+    let plotCaption: String?
+    let plotDetail: String?
+    let partitionText: String?
     let statusText: String
+    let stateLabel: String
     let statusIcon: String
     let statusKey: NodeStatus
     let unavailabilityReason: String?
-    let freeGPUText: String
-    let plotUseText: String
-    let jobRows: [JobRow]
+    let meters: [Meter]
+    let ownJobs: [JobRow]
+    let otherJobs: [JobRow]
     let command: String
 
     /// Per-GPU plot occupancy is a synthetic assignment: SLURM GresUsed counts
@@ -29,35 +69,84 @@ struct CityHUDModel: Equatable, Sendable {
     /// caveat lives in tooltips so the rows themselves stay scannable.
     static let inferredPlotHelp = "Plot position is inferred from the scheduler's allocation count; SLURM does not report which physical GPU is in use."
 
-    init(plot: CityPlot, sshHost: String = "") {
+    init(
+        plot: CityPlot,
+        sshHost: String = "",
+        identity: ClusterIdentity = ClusterIdentity(),
+        telemetry: GPUNodeTelemetry? = nil
+    ) {
         let node = plot.node
+        let isGPU = node.kind == .gpu
         nodeName = node.name
-        tierText = GPUTier(rawValue: plot.gres.profile).flatMap { $0 == .other ? nil : $0.shortLabel }
-            ?? plot.gres.gpuType
-        districtSubtitle = plot.gpuCount > 1
-            ? "Plot \(plot.gpuIndex) of \(plot.gpuCount) · \(plot.gres.gpuType)"
+        hardwareBadgeText = InspectorBadgeText.hardware(node)
+        partitionText = !isGPU && !node.partitions.isEmpty
+            ? "Partition \(node.partitions.joined(separator: ", "))"
             : nil
         statusText = node.freeInText
-        let unknown = node.unknownGPUCount
+        stateLabel = node.stateLabel
+        let unknown = isGPU ? node.unknownGPUCount : 0
         if node.acceptsAllocations, unknown > 0 {
             statusKey = unknown == node.totalGPUCount ? .unknown : .partial
         } else {
             statusKey = node.status
         }
         statusIcon = Self.statusIcon(for: statusKey)
-        if unknown == 0 {
-            freeGPUText = "\(node.freeGPUCount) of \(node.totalGPUCount)"
-        } else if unknown == node.totalGPUCount {
-            freeGPUText = "Unknown"
+
+        if isGPU, plot.gpuCount > 1, let resource = plot.gres {
+            plotCaption = "Plot \(plot.gpuIndex) of \(plot.gpuCount)"
+            let use = Self.plotUseText(plot.mode)
+            plotDetail = "\(resource.gpuType) · \(use)\n\(Self.inferredPlotHelp)"
         } else {
-            freeGPUText = "\(node.freeGPUCount) of \(node.totalGPUCount - unknown) reported"
+            plotCaption = nil
+            plotDetail = nil
         }
-        plotUseText = switch plot.mode {
-        case .vacant: "Free"
-        case .lit, .half: "Allocated"
-        case .closed: "Unavailable"
-        case .unknown: "Usage unknown"
+
+        var meters: [Meter] = []
+        if isGPU {
+            meters.append(Meter(.gpu, allocated: Self.reportedGPUUsage(node).map(Double.init), total: Double(node.totalGPUCount)))
+            if let telemetry, !telemetry.devices.isEmpty {
+                meters.append(Meter(.vram, allocated: telemetry.memoryUsedMiB, total: telemetry.memoryTotalMiB))
+            }
         }
+        meters.append(Meter(.cpu, allocation: node.cpu))
+        meters.append(Meter(.hostRAM, allocation: node.memoryMB))
+        self.meters = meters
+
+        var ownJobs: [JobRow] = []
+        var otherJobs: [JobRow] = []
+        for job in node.jobs {
+            let row = JobRow(
+                id: job.id,
+                user: job.user,
+                name: job.name,
+                badgeText: InspectorBadgeText.job(
+                    gpuRequests: isGPU ? job.gpuRequests : nil,
+                    cpus: job.cpus,
+                    memoryMB: job.memoryMB
+                ),
+                remainingText: job.remainingSeconds.map(DurationText.compact) ?? "—",
+                timingDetail: Self.jobTimingDetail(job, includesGPURequests: isGPU),
+                progress: job.progress
+            )
+            if identity.isOwn(job.user) {
+                ownJobs.append(row)
+            } else {
+                otherJobs.append(row)
+            }
+        }
+        self.ownJobs = ownJobs
+        self.otherJobs = otherJobs
+
+        let remoteCommand: String
+        if isGPU {
+            remoteCommand = "sinfo -p gpu -N -h"
+        } else {
+            let nodeArgument = node.name.wholeMatch(of: #/[a-zA-Z0-9._-]+/#) != nil
+                ? node.name
+                : Self.shellQuote(node.name)
+            remoteCommand = "sinfo -p normal -n \(nodeArgument) -N -h"
+        }
+        command = "ssh \(Self.shellQuote(sshHost)) \(Self.shellQuote(remoteCommand))"
         switch node.status {
         case .drain:
             unavailabilityReason = node.stateLabel
@@ -68,27 +157,30 @@ struct CityHUDModel: Equatable, Sendable {
         default:
             unavailabilityReason = nil
         }
-        jobRows = node.jobs.map { job in
-            JobRow(
-                id: job.id,
-                user: job.user,
-                name: job.name,
-                timingText: Self.jobTimingText(job),
-                timingDetail: Self.jobTimingDetail(job)
-            )
-        }
-        command = "ssh \(Self.shellQuote(sshHost)) 'sinfo -p gpu -N -h'"
     }
 
-    static func jobTimingText(_ job: ClusterJob) -> String {
-        let elapsed = job.elapsedSeconds.map(DurationText.compact) ?? "—"
-        guard let limitSeconds = job.limitSeconds, limitSeconds > 0 else { return "\(elapsed) · no limit" }
-        return "\(elapsed) / \(DurationText.compact(limitSeconds))"
+    private static func reportedGPUUsage(_ node: ClusterNode) -> Int? {
+        guard node.status != .unknown else { return nil }
+        var allocated = 0
+        for resource in node.gres {
+            guard let used = resource.used else { return nil }
+            allocated += used
+        }
+        return allocated
+    }
+
+    private static func plotUseText(_ mode: CityMode) -> String {
+        switch mode {
+        case .vacant: "Free"
+        case .lit, .half: "Allocated"
+        case .closed: "Unavailable"
+        case .unknown: "Usage unknown"
+        }
     }
 
     /// Elapsed/limit is a wall-clock bound, not measured completion: the
     /// hover text labels the time-limit fraction explicitly.
-    static func jobTimingDetail(_ job: ClusterJob) -> String {
+    static func jobTimingDetail(_ job: ClusterJob, includesGPURequests: Bool = true) -> String {
         let elapsed = job.elapsedSeconds.map(DurationText.compact) ?? "Unknown time"
         let timing: String
         if let limitSeconds = job.limitSeconds, limitSeconds > 0 {
@@ -96,7 +188,7 @@ struct CityHUDModel: Equatable, Sendable {
         } else {
             timing = "\(elapsed) elapsed · no time limit reported"
         }
-        guard let count = job.requestedGPUCount, count > 0 else { return timing }
+        guard includesGPURequests, let count = job.requestedGPUCount, count > 0 else { return timing }
         return "\(timing) · requests \(count) GPU\(count == 1 ? "" : "s")"
     }
 
@@ -115,6 +207,121 @@ struct CityHUDModel: Equatable, Sendable {
     }
 }
 
+private enum InspectorBadgeText {
+    static func hardware(_ node: ClusterNode) -> String {
+        if node.kind == .cpu {
+            return cpu(cpus: node.cpu?.total, memoryMB: node.memoryMB?.total) ?? "CPU"
+        }
+        let label = shortGPUName(profile: node.profile, fallback: node.gpuType)
+        return "\(node.gpuCount)× \(label)"
+    }
+
+    static func job(gpuRequests: [JobGPURequest]?, cpus: Int?, memoryMB: Int?) -> String? {
+        var count = 0
+        var label: String?
+        for request in gpuRequests ?? [] where request.count > 0 {
+            let type = request.type.map {
+                shortGPUName(profile: GPUHardwareProfile.lookup($0).profile, fallback: $0)
+            } ?? "GPU"
+            label = count == 0 || label == type ? type : "GPU"
+            count += request.count
+        }
+        if let label { return "\(count)× \(label)" }
+        return cpu(cpus: cpus, memoryMB: memoryMB)
+    }
+
+    private static func shortGPUName(profile: String, fallback: String) -> String {
+        guard let tier = GPUTier(rawValue: profile), tier != .other else { return fallback }
+        return tier.shortLabel
+    }
+
+    static func gibibytes(_ mib: Double) -> String {
+        String(format: "%.0f", (mib / 1_024).rounded())
+    }
+
+    private static func cpu(cpus: Int?, memoryMB: Int?) -> String? {
+        let cores = cpus.flatMap { $0 > 0 ? "\($0)c" : nil }
+        let memory = memoryMB.flatMap { $0 > 0 ? "\(gibibytes(Double($0)))G" : nil }
+        if let cores, let memory { return "\(cores) · \(memory)" }
+        return cores ?? memory
+    }
+}
+
+struct HardwareBadge: View {
+    let text: String
+    let kind: NodeComputeKind
+    let palette: AppPalette
+
+    init(node: ClusterNode, palette: AppPalette) {
+        self.init(text: InspectorBadgeText.hardware(node), kind: node.kind, palette: palette)
+    }
+
+    init(text: String, kind: NodeComputeKind, palette: AppPalette) {
+        self.text = text
+        self.kind = kind
+        self.palette = palette
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(kind == .cpu ? palette.cpu : palette.primary)
+            .background(palette.elevated, in: Capsule())
+            .fixedSize()
+    }
+}
+
+struct JobBadge: View {
+    let text: String?
+    let palette: AppPalette
+
+    init(gpuRequests: [JobGPURequest]?, cpus: Int?, memoryMB: Int?, palette: AppPalette) {
+        self.init(text: InspectorBadgeText.job(gpuRequests: gpuRequests, cpus: cpus, memoryMB: memoryMB), palette: palette)
+    }
+
+    init(text: String?, palette: AppPalette) {
+        self.text = text
+        self.palette = palette
+    }
+
+    var body: some View {
+        if let text {
+            Text(text)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .foregroundStyle(palette.primary)
+                .background(palette.elevated, in: Capsule())
+                .fixedSize()
+        }
+    }
+}
+
+struct UtilizationBar: View {
+    let fraction: Double?
+    let color: Color
+    let track: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            Capsule()
+                .fill(track)
+                .overlay(alignment: .leading) {
+                    if let fraction, fraction > 0 {
+                        Capsule()
+                            .fill(color)
+                            .frame(width: proxy.size.width * min(fraction, 1))
+                    }
+                }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Measured `nvidia-smi` telemetry for one scheduler node, rendered natively so
 /// the inspector and standalone captures share one truthful presentation.
 ///
@@ -125,11 +332,13 @@ struct CityHUDModel: Equatable, Sendable {
 struct GPUTelemetrySummaryView: View {
     let snapshot: GPUTelemetrySnapshot
     let nodeName: String
+    let palette: AppPalette
     let now: Date
 
-    init(snapshot: GPUTelemetrySnapshot, nodeName: String, now: Date = Date()) {
+    init(snapshot: GPUTelemetrySnapshot, nodeName: String, palette: AppPalette, now: Date = Date()) {
         self.snapshot = snapshot
         self.nodeName = nodeName
+        self.palette = palette
         self.now = now
     }
 
@@ -142,53 +351,53 @@ struct GPUTelemetrySummaryView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("Node GPU activity")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondary)
                     .help("Whole-node nvidia-smi reading for \(nodeName); individual plots are not measured.")
                 Spacer(minLength: 8)
                 Text(Self.compactSampleText(freshness: freshness, sampledAt: sampledAt, now: now))
                     .font(.caption2)
                     .monospacedDigit()
-                    .foregroundStyle(Self.tint(freshness))
+                    .foregroundStyle(Self.tint(freshness, palette: palette, hasReadError: snapshot.readError != nil))
                     .lineLimit(1)
                     .help(Self.sampleStatusText(freshness: freshness, sampledAt: sampledAt, now: now))
             }
 
             if let node {
-                InspectorRow("Utilization", Self.utilizationText(node))
+                TelemetryRow(label: "Utilization", value: Self.utilizationText(node), palette: palette)
                     .help(node.utilizationPercent == nil
                           ? "No sampled GPU on this node reported utilization"
                           : "Mean of the sampled GPUs that reported utilization")
                 if node.isPartial {
-                    InspectorRow("Reporting", Self.coverageText(node))
+                    TelemetryRow(label: "Reporting", value: Self.coverageText(node), palette: palette)
                 }
                 ForEach(Self.metricRows(node), id: \.label) { row in
-                    InspectorRow(row.label, row.value)
+                    TelemetryRow(label: row.label, value: row.value, palette: palette)
                 }
             } else {
                 Text("No sample for this node")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(palette.secondary)
             }
 
             if let readError = snapshot.readError {
                 Label("Source unreadable", systemImage: "exclamationmark.triangle")
                     .font(.caption2)
-                    .foregroundStyle(Self.staleTint)
+                    .foregroundStyle(Self.tint(.unavailable, palette: palette))
                     .help(readError)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .foregroundStyle(palette.primary)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Measured GPU telemetry for node \(nodeName)")
     }
 
-    private static let staleTint = Color.orange
-
-    static func tint(_ freshness: GPUTelemetryFreshness) -> Color {
-        switch freshness {
-        case .fresh: .green
-        case .stale: staleTint
-        case .unavailable: .secondary
+    static func tint(_ freshness: GPUTelemetryFreshness, palette: AppPalette, hasReadError: Bool = false) -> Color {
+        if hasReadError { return palette.status(.unknown) }
+        return switch freshness {
+        case .fresh: palette.status(.idle)
+        case .stale: palette.status(.partial)
+        case .unavailable: palette.status(.unknown)
         }
     }
 
@@ -245,9 +454,6 @@ struct GPUTelemetrySummaryView: View {
     /// Only aggregates the telemetry model already vouched for as complete.
     static func metricRows(_ node: GPUNodeTelemetry) -> [(label: String, value: String)] {
         var rows: [(label: String, value: String)] = []
-        if let used = node.memoryUsedMiB, let total = node.memoryTotalMiB, total > 0 {
-            rows.append(("Memory", String(format: "%.0f / %.0f GiB", used / 1_024, total / 1_024)))
-        }
         if let power = node.powerDrawWatts {
             rows.append(("Power", String(format: "%.0f W", power)))
         }
@@ -258,22 +464,16 @@ struct GPUTelemetrySummaryView: View {
     }
 }
 
-/// Label/value line shared by the scheduler and telemetry sections so values
-/// align in one column and numbers keep tabular widths.
-private struct InspectorRow: View {
+private struct TelemetryRow: View {
     let label: String
     let value: String
-
-    init(_ label: String, _ value: String) {
-        self.label = label
-        self.value = value
-    }
+    let palette: AppPalette
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(palette.secondary)
             Spacer(minLength: 8)
             Text(value)
                 .font(.caption)
@@ -285,11 +485,172 @@ private struct InspectorRow: View {
 
 }
 
+private struct UtilizationMeters: View {
+    let meters: [CityHUDModel.Meter]
+    let palette: AppPalette
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(meters) { meter in
+                HStack(spacing: 8) {
+                    Text(meter.label)
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.secondary)
+                        .frame(width: 58, alignment: .leading)
+                    UtilizationBar(fraction: meter.fraction, color: fill(for: meter), track: palette.track)
+                        .frame(height: 6)
+                    Text(meter.value)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                        .frame(width: 74, alignment: .trailing)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func fill(for meter: CityHUDModel.Meter) -> Color {
+        if let fraction = meter.fraction, fraction >= 0.95 { return palette.status(.busy) }
+        return switch meter.kind {
+        case .gpu: palette.gpu
+        case .vram: palette.gpu.opacity(0.75)
+        case .cpu: palette.cpu
+        case .hostRAM: palette.cpu.opacity(0.75)
+        }
+    }
+}
+
+private struct JobList: View {
+    let model: CityHUDModel
+    let palette: AppPalette
+    @Binding var showsOtherJobs: Bool
+
+    private static let collapsedCount = 3
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !model.ownJobs.isEmpty {
+                sectionTitle("Yours")
+                ForEach(model.ownJobs, content: ownRow)
+            }
+            if !model.otherJobs.isEmpty {
+                sectionTitle("Others (\(model.otherJobs.count))")
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.otherJobs.prefix(showsOtherJobs ? model.otherJobs.count : Self.collapsedCount), content: otherRow)
+                }
+                let hidden = model.otherJobs.count - Self.collapsedCount
+                if hidden > 0 {
+                    Button {
+                        showsOtherJobs.toggle()
+                    } label: {
+                        Label(showsOtherJobs ? "Show fewer" : "Show \(hidden) more",
+                              systemImage: showsOtherJobs ? "chevron.up" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if model.ownJobs.isEmpty {
+                HStack {
+                    sectionTitle("Jobs")
+                    Spacer()
+                    Text(noJobsText)
+                        .font(.caption2)
+                        .foregroundStyle(palette.secondary)
+                }
+            }
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(palette.secondary)
+    }
+
+    private func ownRow(_ job: CityHUDModel.JobRow) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                Text("You")
+                    .font(.system(size: 9, weight: .bold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .foregroundStyle(palette.own)
+                    .background(palette.own.opacity(0.22), in: Capsule())
+                Text(job.name)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                JobBadge(text: job.badgeText, palette: palette)
+            }
+            HStack(spacing: 6) {
+                UtilizationBar(fraction: job.progress, color: palette.own, track: palette.track)
+                    .frame(height: 3)
+                remainingTime(job)
+            }
+        }
+        .padding(.leading, 8)
+        .frame(height: 34)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(palette.own).frame(width: 2)
+        }
+        .help(jobHelp(job))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func otherRow(_ job: CityHUDModel.JobRow) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(carColor(for: job.user))
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text("\(job.user) · \(job.name)")
+                .font(.system(size: 11))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            JobBadge(text: job.badgeText, palette: palette)
+            remainingTime(job)
+        }
+        .frame(height: 20)
+        .help(jobHelp(job))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func remainingTime(_ job: CityHUDModel.JobRow) -> some View {
+        Text(job.remainingText)
+            .font(.caption2)
+            .monospacedDigit()
+            .foregroundStyle(palette.secondary)
+            .fixedSize()
+            .accessibilityLabel(job.remainingText == "—" ? "Remaining time unknown" : "\(job.remainingText) wall-clock limit left")
+    }
+
+    private func jobHelp(_ job: CityHUDModel.JobRow) -> String {
+        "\(job.user) · \(job.name)\n\(job.timingDetail)"
+    }
+
+    private var noJobsText: String {
+        switch model.statusKey {
+        case .drain: "None reported"
+        case .unknown: "Unknown"
+        case .busy, .partial: "Not reported"
+        case .idle: "None"
+        }
+    }
+}
+
 struct CityHUDView: View {
+    static let cardWidth: CGFloat = 272
+
     let plot: CityPlot
     let isStale: Bool
     let lastSuccessfulAt: Date?
     let sshHost: String
+    let palette: AppPalette
+    let identity: ClusterIdentity
+    let availableHeight: CGFloat
     let gpuTelemetry: GPUTelemetrySnapshot
     /// The ready-made SSH status command is hidden for a published status feed,
     /// which has no SSH host to run it against. Measured telemetry comes from a
@@ -300,13 +661,17 @@ struct CityHUDView: View {
     let now: Date
     let onDismiss: () -> Void
 
-    @State private var copied = false
+    @State private var copiedAt: Date?
+    @State private var showsOtherJobs = false
 
     init(
         plot: CityPlot,
         isStale: Bool,
         lastSuccessfulAt: Date? = nil,
         sshHost: String,
+        palette: AppPalette,
+        identity: ClusterIdentity,
+        availableHeight: CGFloat,
         gpuTelemetry: GPUTelemetrySnapshot = .empty,
         showsSSHCommand: Bool = true,
         showsTelemetry: Bool = true,
@@ -317,6 +682,9 @@ struct CityHUDView: View {
         self.isStale = isStale
         self.lastSuccessfulAt = lastSuccessfulAt
         self.sshHost = sshHost
+        self.palette = palette
+        self.identity = identity
+        self.availableHeight = availableHeight
         self.gpuTelemetry = gpuTelemetry
         self.showsSSHCommand = showsSSHCommand
         self.showsTelemetry = showsTelemetry
@@ -325,185 +693,135 @@ struct CityHUDView: View {
     }
 
     var model: CityHUDModel {
-        CityHUDModel(plot: plot, sshHost: sshHost)
+        CityHUDModel(
+            plot: plot,
+            sshHost: sshHost,
+            identity: identity,
+            telemetry: showsTelemetry && plot.node.kind == .gpu ? gpuTelemetry.nodes[plot.node.name] : nil
+        )
     }
 
     var body: some View {
         let model = self.model
-        VStack(alignment: .leading, spacing: 12) {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        ViewThatFits(in: .vertical) {
+            content(model: model)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical) {
+                content(model: model)
+            }
+        }
+        .frame(width: Self.cardWidth)
+        .frame(maxHeight: max(0, availableHeight - 24), alignment: .topLeading)
+        .background {
+            ZStack {
+                shape.fill(.regularMaterial)
+                shape.fill(palette.surface.opacity(0.35))
+            }
+        }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(palette.divider, lineWidth: 0.5) }
+        .foregroundStyle(palette.primary)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(model.nodeName) inspector")
+        .onChange(of: plot.id) {
+            copiedAt = nil
+            showsOtherJobs = false
+        }
+        .task(id: copiedAt) {
+            guard copiedAt != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copiedAt = nil }
+        }
+    }
+
+    private func content(model: CityHUDModel) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             header(model: model)
 
             if isStale {
                 staleBanner
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text(model.statusText)
-                        .font(.subheadline.weight(.semibold))
-                } icon: {
-                    Image(systemName: model.statusIcon)
-                }
-                .foregroundStyle(Self.statusColor(model.statusKey))
+            UtilizationMeters(meters: model.meters, palette: palette)
 
-                schedulerSummary(model: model)
+            if plot.node.kind == .gpu, showsTelemetry {
+                GPUTelemetrySummaryView(snapshot: gpuTelemetry, nodeName: model.nodeName, palette: palette, now: now)
             }
 
-            // Measured telemetry comes from a local file the user chose, so it is
-            // shown for either data source — but only when a reading is actually
-            // attached, never as an empty "no sample" section.
-            if showsTelemetry {
-                GPUTelemetrySummaryView(snapshot: gpuTelemetry, nodeName: model.nodeName, now: now)
-            }
+            JobList(model: model, palette: palette, showsOtherJobs: $showsOtherJobs)
 
-            jobsSection(model: model)
-
-            // The status page carries no SSH host, so the copy-ready command
-            // would be a lie there.
+            // A status-page fallback has no usable SSH host.
             if showsSSHCommand {
-                Divider()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(model.command, forType: .string)
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
-                    }
-                } label: {
-                    Label(copied ? "Copied" : "Copy status command", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.borderless)
-                .help(model.command)
+                palette.divider.frame(height: 0.5)
+                copyButton(command: model.command)
             }
         }
         .padding(12)
-        .frame(width: 280, alignment: .topLeading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(.white.opacity(0.15), lineWidth: 1)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(model.nodeName) inspector")
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private func header(model: CityHUDModel) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(model.nodeName)
-                        .font(.headline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(model.tierText)
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.white.opacity(0.12), in: Capsule())
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(model.nodeName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                HardwareBadge(text: model.hardwareBadgeText, kind: plot.node.kind, palette: palette)
+                Spacer(minLength: 0)
+                Label(model.stateLabel, systemImage: model.statusIcon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .foregroundStyle(palette.status(model.statusKey))
+                    .background(palette.statusFill(model.statusKey), in: Capsule())
+                    .help(model.unavailabilityReason ?? model.stateLabel)
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(palette.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
-                if let districtSubtitle = model.districtSubtitle {
-                    Text(districtSubtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help(CityHUDModel.inferredPlotHelp)
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss inspector")
             }
-            Spacer(minLength: 0)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss inspector")
-        }
-    }
-
-    /// What the scheduler claims: allocation counts and, for this plot, an
-    /// inferred occupancy that is never presented as a measurement.
-    @ViewBuilder
-    private func schedulerSummary(model: CityHUDModel) -> some View {
-        if let reason = model.unavailabilityReason {
-            // `drain` is this app's umbrella for every unallocatable state
-            // SLURM reports (drain, down, maintenance, reserved); the label
-            // keeps the scheduler's own state text verbatim.
-            Label(reason, systemImage: model.statusKey == .drain ? "exclamationmark.triangle" : "questionmark.circle")
+            Text(model.statusText)
                 .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .help(model.statusKey == .drain ? "Scheduler state, shown verbatim" : reason)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                InspectorRow("GPU type", plot.gres.gpuType)
-                InspectorRow("VRAM", plot.gres.vramGB > 0 ? "\(plot.gres.vramGB.formatted()) GB" : "Unknown")
-                InspectorRow("Free GPUs", model.freeGPUText)
-                InspectorRow("This plot", model.plotUseText)
-                    .help(plot.mode == .unknown ? "The scheduler did not report use for this GPU type." : CityHUDModel.inferredPlotHelp)
+                .foregroundStyle(palette.status(model.statusKey))
+            if let partition = model.partitionText {
+                Text(partition)
+                    .font(.caption)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
+                    .help(partition)
             }
-        }
-        if let cpu = plot.node.cpu {
-            InspectorRow("CPU cores allocated", cpu.text)
-                .help("Allocated / total CPU cores")
-            InspectorRow("CPU cores free", cpu.free?.formatted() ?? "Unknown")
-        }
-        if let memory = plot.node.memoryMB {
-            InspectorRow("Host RAM allocated (MiB)", memory.text)
-                .help("Allocated / total host memory in MiB")
-            InspectorRow("Host RAM free (MiB)", memory.free?.formatted() ?? "Unknown")
-        }
-    }
-
-    private func jobsSection(model: CityHUDModel) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Jobs")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                Text(model.jobRows.isEmpty ? Self.noJobsText(for: model.statusKey) : "\(model.jobRows.count)")
-                    .font(.caption2)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            if model.jobRows.count > Self.visibleJobRows {
-                ScrollView {
-                    jobList(model.jobRows)
-                }
-                .frame(height: CGFloat(Self.visibleJobRows) * Self.jobRowHeight)
-            } else if !model.jobRows.isEmpty {
-                jobList(model.jobRows)
+            if let caption = model.plotCaption, let detail = model.plotDetail {
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(palette.secondary)
+                    .help(detail)
             }
         }
     }
 
-    private func jobList(_ rows: [CityHUDModel.JobRow]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(rows) { job in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(job.user) · \(job.name)")
-                        .font(.caption)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 8)
-                    Text(job.timingText)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .frame(height: Self.jobRowHeight)
-                .help("\(job.user) · \(job.name)\n\(job.timingDetail)")
-            }
+    private func copyButton(command: String) -> some View {
+        let copied = copiedAt != nil
+        return Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+            copiedAt = .now
+        } label: {
+            Label(copied ? "Copied" : "Copy status command", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.caption)
+                .foregroundStyle(palette.primary)
+                .lineLimit(1)
         }
+        .buttonStyle(.borderless)
+        .help(command)
     }
-
-    private static let visibleJobRows = 3
-    private static let jobRowHeight: CGFloat = 20
 
     private var staleBanner: some View {
         Label {
@@ -516,30 +834,7 @@ struct CityHUDView: View {
             Image(systemName: "clock.arrow.circlepath")
         }
         .font(.caption2.weight(.semibold))
-        .foregroundStyle(Self.staleColor)
+        .foregroundStyle(palette.status(.partial))
         .lineLimit(1)
-    }
-
-    private static func statusColor(_ status: NodeStatus) -> Color {
-        switch status {
-        case .idle: .green
-        case .partial: .orange
-        case .busy: .orange
-        case .drain: .gray
-        case .unknown: .secondary
-        }
-    }
-
-    private static let staleColor = Color.orange
-
-    /// Trailing text for an empty job list; each state says why nothing is
-    /// listed without a sentence.
-    private static func noJobsText(for status: NodeStatus) -> String {
-        switch status {
-        case .drain: "None reported"
-        case .unknown: "Unknown"
-        case .busy, .partial: "Not reported"
-        case .idle: "None"
-        }
     }
 }

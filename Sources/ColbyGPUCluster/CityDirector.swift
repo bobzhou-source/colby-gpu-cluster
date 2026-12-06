@@ -167,7 +167,7 @@ final class CityDirector {
     private func reconcileTitanWake(scape: CityScape, date: Date) {
         var total = 0
         var used = 0
-        for plot in scape.plots {
+        for plot in scape.plots where !plot.isCivic {
             switch plot.mode {
             case .lit, .half:
                 total += 1
@@ -194,7 +194,7 @@ final class CityDirector {
     /// (job finished or vanished) settle immediately - the city calmly thins
     /// out rather than playing a demolition.
     private func reconcileDensity(scape: CityScape, date: Date) {
-        for plot in scape.plots {
+        for plot in scape.plots where !plot.isCivic {
             let plotID = plot.id
             let target = CityDensity.stage(for: plot.node)
             guard hasReconciled else {

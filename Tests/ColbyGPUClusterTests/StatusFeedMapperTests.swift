@@ -302,6 +302,98 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertTrue(snapshot.pending.isEmpty)
     }
 
+    func testHubCPUSectionsOwnTheirNodesAndQueues() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",
+         "nodes":[{"name":"g1","state":"mixed","partitions":["gpu"],"gpus_total":2,"gpus_used":1}],
+         "cpu_nodes":[
+           {"name":"c03","state":"mixed","partitions":["normal","debug"],"cpus_total":64,"cpus_alloc":32,
+            "mem_total_mb":262144,"mem_alloc_mb":180224},
+           {"name":"c04","state":"down+not_responding","partitions":["normal"],"reason":"unreachable"}],
+         "jobs":[
+           {"id":101,"state":"RUNNING","nodes":["g1","c03"],"gpus":1,"partition":"gpu"},
+           {"id":102,"state":"RUNNING","nodes":["c03"],"gpus":0,"partition":"normal"},
+           {"id":103,"state":"PENDING","gpus":1,"partition":"normal"},
+           {"id":104,"state":"PENDING","gpus":0,"partition":"normal"}],
+         "cpu_jobs":[
+           {"id":201,"state":"RUNNING","nodes":["c[03-04]","g1"],"gpus":0,
+            "partition":"normal","cpus":24,"mem_mb":131072},
+           {"id":202,"state":"PENDING","gpus":0,"partition":"debug","cpus":8,"mem_mb":4096,"reason":"Priority"},
+           {"id":203,"state":"PENDING","gpus":2,"partition":"normal"}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8), localPath: "/tmp/test-hub.sock")
+        XCTAssertEqual(snapshot.nodes.map(\.name), ["g1"])
+        XCTAssertEqual(snapshot.nodes.first?.jobs.map(\.id), ["101"])
+        XCTAssertEqual(snapshot.cpuNodes.map(\.name), ["c03", "c04"])
+        let cpu = try XCTUnwrap(snapshot.cpuNodes.first)
+        XCTAssertEqual(cpu.kind, .cpu)
+        XCTAssertTrue(cpu.gres.isEmpty)
+        XCTAssertEqual(cpu.partitions, ["normal", "debug"])
+        XCTAssertEqual(cpu.cpu, .init(total: 64, allocated: 32))
+        XCTAssertEqual(cpu.memoryMB, .init(total: 262_144, allocated: 180_224))
+        XCTAssertEqual(cpu.jobs.map(\.id), ["201"])
+        XCTAssertEqual(cpu.jobs.first?.partition, "normal")
+        XCTAssertEqual(cpu.jobs.first?.cpus, 24)
+        XCTAssertEqual(cpu.jobs.first?.memoryMB, 131_072)
+        XCTAssertEqual(snapshot.cpuNodes.last?.jobs.map(\.id), ["201"])
+        XCTAssertEqual(snapshot.cpuNodes.last?.status, .drain)
+        XCTAssertEqual(snapshot.pending.map(\.id), ["103"])
+        XCTAssertEqual(snapshot.cpuPending.map(\.id), ["202"])
+        XCTAssertEqual(snapshot.cpuPending.first?.requestedGPUCount, 0)
+        XCTAssertEqual(snapshot.cpuPending.first?.partition, "debug")
+        XCTAssertEqual(snapshot.cpuPending.first?.cpus, 8)
+        XCTAssertEqual(snapshot.cpuPending.first?.memoryMB, 4_096)
+        XCTAssertEqual(snapshot.headline.secondary, "1 commuter at the bridge")
+    }
+
+    func testLegacyCPURoutingWorksOnlyWhenCPUJobsSectionIsAbsent() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",
+         "nodes":[
+           {"name":"c03","state":"mixed","partitions":["normal*"],"gpus":0},
+           {"name":"c04","state":"idle","partitions":["normal,debug*"]},
+           {"name":"g1","state":"mixed","partitions":["normal","debug"],"gpus_total":2,"gpus_used":1}],
+         "jobs":[
+           {"id":101,"state":"RUNNING","nodes":["c03"],"gpus":0,"partition":"gpu"},
+           {"id":102,"state":"RUNNING","nodes":["c04"],"gpus":2,"partition":"normal"},
+           {"id":103,"state":"PENDING","gpus":0,"partition":"normal*,debug"},
+           {"id":104,"state":"PENDING","gpus":0},
+           {"id":105,"state":"PENDING","nodes":["c03"],"gpus":2,"partition":"normal"},
+           {"id":106,"state":"PENDING","gpus":0,"partition":"normal,gpu*"},
+           {"id":107,"state":"PENDING","nodes":["c03"],"gpus":0,"partition":"gpu"}]
+        """
+        let legacy = try StatusFeedMapper.snapshot(from: Data((payload + "}").utf8))
+        XCTAssertEqual(legacy.nodes.map(\.name), ["g1"])
+        XCTAssertEqual(legacy.cpuNodes.map(\.name), ["c03", "c04"])
+        XCTAssertEqual(legacy.cpuNodes.last?.partitions, ["normal", "debug"])
+        XCTAssertTrue(legacy.cpuNodes.allSatisfy { $0.gres.isEmpty })
+        XCTAssertEqual(legacy.cpuNodes.first?.jobs.map(\.id), ["101"])
+        XCTAssertTrue(legacy.cpuNodes.last?.jobs.isEmpty == true)
+        XCTAssertEqual(legacy.pending.map(\.id), ["104", "105", "106"])
+        XCTAssertEqual(legacy.cpuPending.map(\.id), ["103", "107"])
+
+        let modern = try StatusFeedMapper.snapshot(from: Data((payload + #","cpu_jobs":[]}"#).utf8))
+        XCTAssertTrue(modern.cpuNodes.allSatisfy { $0.jobs.isEmpty })
+        XCTAssertTrue(modern.cpuPending.isEmpty)
+        XCTAssertEqual(modern.pending, legacy.pending)
+    }
+
+    func testHubCPUOnlySnapshotDoesNotRequireGPUNodesOrJobs() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",
+         "cpu_nodes":[{"name":"c03","state":"idle","partitions":["normal"],"cpus_total":64,"cpus_alloc":0}],
+         "cpu_jobs":[{"id":"201","state":"PENDING","gpus":0}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8), localPath: "/tmp/test-hub.sock")
+        XCTAssertTrue(snapshot.nodes.isEmpty)
+        XCTAssertEqual(snapshot.cpuNodes.map(\.name), ["c03"])
+        XCTAssertTrue(snapshot.queuePublished)
+        XCTAssertTrue(snapshot.gpuPending.isEmpty)
+        XCTAssertEqual(snapshot.allCPUPending.map(\.id), ["201"])
+        XCTAssertEqual(snapshot.menuBarSummary, ClusterSnapshot.empty.menuBarSummary)
+        XCTAssertEqual(snapshot.headline, ClusterSnapshot.empty.headline)
+    }
+
     // MARK: - Rejections
 
     func testUnsupportedSchemaIsRejected() {

@@ -65,6 +65,53 @@ final class AppShellTests: XCTestCase {
         store.updateMenuBarStatus(at: observed.addingTimeInterval(136))
     }
 
+    func testCPUNodesAndBacklogDoNotChangeMenuBarStatus() throws {
+        let gpuOnly = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n7|idle|gpu:L4:1|gpu:L4:0(IDX:N/A)
+        ===SQUEUE===
+        ===RC=== 0 0
+        """)
+        let store = ClusterStore()
+        store.snapshot = gpuOnly
+        store.hasLoaded = true
+        store.updateMenuBarStatus(at: gpuOnly.generatedAt)
+        let gpuStatus = store.menuBarStatus
+        XCTAssertEqual(gpuStatus.text, "1/1")
+        XCTAssertEqual(gpuStatus.symbolName, "building.2.fill")
+
+        var withCPU = gpuOnly
+        withCPU.cpuNodes = (1...20).map { index in
+            ClusterNode(name: "cpu\(index)", gres: [], state: "mixed", status: .partial, stateLabel: "Mixed",
+                        jobs: [], cpu: .init(total: 64, allocated: 32), kind: .cpu)
+        }
+        withCPU.cpuPending = (1...30).map { index in
+            PendingJob(id: "\(index)", user: "cpu-user", name: "job", reason: "Priority",
+                       limitSeconds: nil, partition: "normal")
+        }
+        withObservationTracking { _ = store.menuBarStatus } onChange: {
+            XCTFail("CPU additions must not invalidate the static menu-bar label")
+        }
+        store.snapshot = withCPU
+        store.updateMenuBarStatus(at: gpuOnly.generatedAt)
+        XCTAssertEqual(store.menuBarStatus, gpuStatus)
+    }
+
+    func testClusterIdentityKeepsImmediateFallbacksAndPrefersExplicitSettingsToAnAliasLookup() {
+        let fallback = ClusterIdentity(sshHost: " cluster-user@colby ", localUsername: "mac-user")
+        XCTAssertTrue(fallback.isOwn("cluster-user"))
+        XCTAssertTrue(fallback.isOwn("mac-user"))
+        XCTAssertFalse(fallback.isOwn("colby"))
+
+        let resolved = ClusterIdentity(clusterUsername: " \n ", sshHost: "colby", resolvedSSHUser: "alias-user",
+                                       localUsername: "mac-user")
+        XCTAssertTrue(resolved.isOwn("alias-user"))
+        let override = ClusterIdentity(clusterUsername: " preferred ", sshHost: "colby", resolvedSSHUser: "alias-user",
+                                       localUsername: "mac-user")
+        XCTAssertTrue(override.isOwn("preferred"))
+        XCTAssertFalse(override.isOwn("alias-user"))
+    }
+
     func testFailedSSHDoesNotFetchPublicPageByDefault() async {
         let recorder = FetchHostRecorder()
         let store = ClusterStore(fetchSnapshot: { source in

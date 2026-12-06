@@ -30,12 +30,41 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
     }
 
     func testTopologyFingerprintRoundTripsAndDecodesLegacySnapshot() throws {
-        let legacyJSON = #"{"generatedAt":0,"nodes":[],"pending":[],"queuePublished":true,"incomplete":[]}"#
+        let legacyJSON = """
+        {"generatedAt":0,"pending":[],"queuePublished":true,"incomplete":[],
+         "nodes":[{"name":"legacy","state":"idle","status":"idle","stateLabel":"Idle","jobs":[],
+                   "gres":[{"gpuType":"L4","profile":"l4","vramGB":24,"count":2,"used":0}]}]}
+        """
         var snapshot = try JSONDecoder().decode(ClusterSnapshot.self, from: Data(legacyJSON.utf8))
         XCTAssertNil(snapshot.topologyFingerprint)
+        XCTAssertEqual(snapshot.nodes.first?.kind, .gpu)
+        XCTAssertEqual(snapshot.freeGPUs, 2)
+        XCTAssertTrue(snapshot.cpuNodes.isEmpty)
         snapshot.topologyFingerprint = String(repeating: "a", count: 64)
         let restored = try JSONDecoder().decode(ClusterSnapshot.self, from: JSONEncoder().encode(snapshot))
         XCTAssertEqual(restored.topologyFingerprint, snapshot.topologyFingerprint)
+    }
+
+    func testQueueKindAndHeadlineUseOnlyGPUPending() throws {
+        let cpu = PendingJob(id: "1", user: "alice", name: "prep", reason: "Priority", limitSeconds: nil,
+                             partition: "normal")
+        let explicitCPU = PendingJob(id: "1", user: "alice", name: "prep", reason: "Resources", limitSeconds: nil)
+        let gpu = PendingJob(id: "2", user: "bob", name: "train", reason: "Resources", limitSeconds: nil,
+                             gpuRequests: [.init(type: "H200", count: 2)], partition: "normal")
+        let legacy = PendingJob(id: "3", user: "carol", name: "eval", reason: "Priority", limitSeconds: nil)
+        let gpuPartition = PendingJob(id: "4", user: "dan", name: "inference", reason: "Priority", limitSeconds: nil,
+                                      partition: "normal,GPU-test")
+        XCTAssertEqual(cpu.queueKind, .cpu)
+        XCTAssertEqual(gpu.queueKind, .gpu)
+        XCTAssertEqual(legacy.queueKind, .gpu)
+        XCTAssertEqual(gpuPartition.queueKind, .gpu)
+
+        var snapshot = try snapshot(sinfo: "n1|idle|gpu:H200:2|gpu:H200:0")
+        snapshot.pending = [cpu, gpu, legacy, gpuPartition]
+        snapshot.cpuPending = [explicitCPU]
+        XCTAssertEqual(snapshot.gpuPending, [gpu, legacy, gpuPartition])
+        XCTAssertEqual(snapshot.allCPUPending, [explicitCPU])
+        XCTAssertEqual(snapshot.headline.secondary, "3 commuters at the bridge")
     }
 
     func testHeadlineNamesBestVacantTierAndHigherTierRelease() throws {

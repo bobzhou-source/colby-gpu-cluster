@@ -471,11 +471,11 @@ struct SSHCommandRunner: Sendable {
 struct ClusterClient: Sendable {
     static let remoteScript = """
     set -u
-    echo '\(SlurmParser.sinfoMarker)'
-    sinfo -p gpu -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:' 2>&1
+    echo '\(SlurmParser.allNodesMarker)'
+    sinfo -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' 2>&1
     sinfo_rc=$?
-    echo '\(SlurmParser.squeueMarker)'
-    squeue -p gpu -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R' 2>&1
+    echo '\(SlurmParser.allJobsMarker)'
+    squeue -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R|%P|%C|%m' 2>&1
     squeue_rc=$?
     echo "\(SlurmParser.rcMarker) ${sinfo_rc} ${squeue_rc}"
 

@@ -298,8 +298,14 @@ enum StatusFeedMapper {
 
         let timestamp = ISO8601Parsing.date(document["generated_at"])
         let nodeEntries = document["nodes"] as? [Any]
+        let cpuNodeEntries = document["cpu_nodes"] as? [Any]
         let jobEntries = document["jobs"] as? [Any]
-        if localPath != nil, timestamp == nil || nodeEntries == nil {
+        let cpuJobEntries = document["cpu_jobs"] as? [Any]
+        let hasCPUJobs = document["cpu_jobs"] != nil
+        if localPath != nil, timestamp == nil ||
+            (nodeEntries == nil && cpuNodeEntries == nil) ||
+            (nodeEntries == nil && document["nodes"] != nil) ||
+            (cpuNodeEntries == nil && document["cpu_nodes"] != nil) {
             throw StatusFeedError.invalidSnapshot
         }
         let telemetry: GPUTelemetrySnapshot?
@@ -314,34 +320,41 @@ enum StatusFeedMapper {
         }
         let incomplete = (document["incomplete"] as? [Any] ?? []).compactMap(string)
         let usageReported = !incomplete.contains("capacity.nodes")
-        var nodes = (nodeEntries ?? []).compactMap { node(from: $0, telemetry: telemetry, usageReported: usageReported) }
-        let jobs = (jobEntries ?? []).compactMap(job(from:))
-        if localPath != nil, nodes.count != nodeEntries?.count {
+        let allNodes = (nodeEntries ?? []).compactMap { node(from: $0, telemetry: telemetry, usageReported: usageReported) }
+        let explicitCPUNodes = (cpuNodeEntries ?? []).compactMap {
+            node(from: $0, telemetry: nil, usageReported: usageReported, explicitCPU: true)
+        }
+        if localPath != nil, allNodes.count != (nodeEntries?.count ?? 0) ||
+            explicitCPUNodes.count != (cpuNodeEntries?.count ?? 0) {
             throw StatusFeedError.invalidSnapshot
         }
-
-        for index in nodes.indices {
-            nodes[index].jobs = jobs.filter { job in
-                job.state == "RUNNING" && job.nodeList
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .contains(nodes[index].name)
-            }
+        var nodes = allNodes.filter { $0.kind == .gpu }
+        let gpuNames = Set(nodes.map(\.name))
+        var names = gpuNames
+        var cpuNodes = explicitCPUNodes.filter { names.insert($0.name).inserted }
+        for node in allNodes where node.kind == .cpu && names.insert(node.name).inserted {
+            cpuNodes.append(node)
         }
+        let cpuNames = Set(cpuNodes.map(\.name))
 
-        let pending = jobs
-            .filter { $0.state == "PENDING" }
-            .map {
-                PendingJob(
-                    id: $0.id,
-                    user: $0.user,
-                    name: $0.name,
-                    reason: $0.reason.isEmpty ? "Pending" : $0.reason,
-                    limitSeconds: $0.limitSeconds,
-                    gpuRequests: $0.gpuRequests
-                )
-            }
-            .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+        let jobs = (jobEntries ?? []).compactMap(job(from:))
+        let cpuJobs = (cpuJobEntries ?? []).compactMap(job(from:)).filter { !$0.requestsGPU }
+        let running = SlurmParser.runningJobsByNode(jobs) { job, nodeName in
+            if gpuNames.contains(nodeName) { return job.queueKind == .gpu }
+            guard !hasCPUJobs, cpuNames.contains(nodeName) else { return false }
+            return job.queueKind == .cpu || job.gpuRequests?.isEmpty == true
+        }
+        let cpuRunning = hasCPUJobs
+            ? SlurmParser.runningJobsByNode(cpuJobs) { _, nodeName in cpuNames.contains(nodeName) }
+            : running
+        for index in nodes.indices { nodes[index].jobs = running[nodes[index].name] ?? [] }
+        for index in cpuNodes.indices { cpuNodes[index].jobs = cpuRunning[cpuNodes[index].name] ?? [] }
+        cpuNodes.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
+        let pending = SlurmParser.splitPendingJobs(jobs) { job in
+            SlurmParser.queueKind(for: job) { cpuNames.contains($0) }
+        }
+        let cpuPending = hasCPUJobs ? SlurmParser.splitPendingJobs(cpuJobs) { _ in .cpu }.cpu : pending.cpu
 
         nodes.sort {
             if $0.isIdle != $1.isIdle { return $0.isIdle }
@@ -349,10 +362,12 @@ enum StatusFeedMapper {
         }
 
         let jobsScope = string(document["jobs_scope"])
-        let queuePublished = jobEntries != nil && jobsScope != "owned_running_gpu" && !incomplete.contains("snapshot.jobs")
+        let queuePublished = (cpuJobEntries != nil || (jobEntries != nil && jobsScope != "owned_running_gpu")) &&
+            !incomplete.contains("snapshot.jobs")
         var snapshot = ClusterSnapshot(
-            generatedAt: timestamp ?? now, nodes: nodes, pending: pending, queuePublished: queuePublished,
-            jobsScope: jobsScope, telemetry: telemetry, incomplete: incomplete
+            generatedAt: timestamp ?? now, nodes: nodes, pending: pending.gpu,
+            queuePublished: queuePublished, jobsScope: jobsScope, telemetry: telemetry, incomplete: incomplete,
+            cpuNodes: cpuNodes, cpuPending: cpuPending
         )
         let leaseRows = (document["mleh_leases"] ?? document["leases"]) as? [Any]
         snapshot.leases = leaseRows?.compactMap(lease(from:))
@@ -367,28 +382,39 @@ enum StatusFeedMapper {
         return snapshot
     }
 
-    private static func node(from raw: Any, telemetry: GPUTelemetrySnapshot?, usageReported: Bool) -> ClusterNode? {
+    private static func node(
+        from raw: Any, telemetry: GPUTelemetrySnapshot?, usageReported: Bool, explicitCPU: Bool = false
+    ) -> ClusterNode? {
         guard let entry = raw as? [String: Any],
               let name = string(entry["name"]),
               !name.isEmpty
         else { return nil }
 
-        let legacyType = string(entry["gpu_type"]) ?? "Unknown"
-        let legacyTotal = max(0, integer(entry["gpus_total"]) ?? 0)
-        let resources: [(String, Int, Int?)]
-        if let entries = entry["gpus"] as? [Any], !entries.isEmpty {
-            resources = entries.compactMap { raw -> (String, Int, Int?)? in
-                guard let gres = raw as? [String: Any],
-                      let total = integer(gres["total"]), total >= 0
-                else { return nil }
-                let used = usageReported ? gpuUsage(gres["used"], total: total) : nil
-                return (string(gres["type"]) ?? "GPU", total, used)
-            }
-        } else {
-            let used = usageReported ? gpuUsage(entry["gpus_used"], total: legacyTotal) : nil
-            resources = [(legacyType, legacyTotal, used)]
+        let partitions = (entry["partitions"] as? [String] ?? []).flatMap { SlurmParser.partitionNames($0[...]) }
+        let legacyTotal = integer(entry["gpus_total"]) ?? integer(entry["gpus"])
+        let modernResources = (entry["gpus"] as? [Any] ?? []).compactMap { raw -> (String, Int, Int?)? in
+            guard let gres = raw as? [String: Any],
+                  let total = integer(gres["total"]), total > 0
+            else { return nil }
+            let used = usageReported ? gpuUsage(gres["used"], total: total) : nil
+            return (string(gres["type"]) ?? "GPU", total, used)
         }
-        guard !resources.isEmpty else { return nil }
+        let resources: [(String, Int, Int?)]
+        if !modernResources.isEmpty {
+            resources = modernResources
+        } else if let legacyTotal, legacyTotal > 0 {
+            let used = usageReported ? gpuUsage(entry["gpus_used"], total: legacyTotal) : nil
+            resources = [(string(entry["gpu_type"]) ?? "Unknown", legacyTotal, used)]
+        } else {
+            resources = []
+        }
+        guard !explicitCPU || resources.isEmpty else { return nil }
+        if resources.isEmpty, !explicitCPU {
+            let cpuPartition = !partitions.isEmpty && partitions.allSatisfy {
+                ["normal", "debug"].contains($0.lowercased())
+            }
+            guard legacyTotal == 0 || cpuPartition else { return nil }
+        }
         let readings = telemetry?.nodes[name]?.devices ?? []
         let gres = resources.map { type, total, used in
             let hardware = GPUHardwareProfile.lookup(type)
@@ -406,7 +432,8 @@ enum StatusFeedMapper {
             name: name, gres: gres, state: state, status: status,
             stateLabel: label, jobs: [],
             cpu: allocation(total: entry["cpus_total"], allocated: entry["cpus_alloc"]),
-            memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"])
+            memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"]),
+            kind: resources.isEmpty ? .cpu : .gpu, partitions: partitions
         )
     }
 
@@ -457,7 +484,8 @@ enum StatusFeedMapper {
             guard gres != node.gres else { return node }
             return ClusterNode(
                 name: node.name, gres: gres, state: node.state, status: node.status,
-                stateLabel: node.stateLabel, jobs: node.jobs, cpu: node.cpu, memoryMB: node.memoryMB
+                stateLabel: node.stateLabel, jobs: node.jobs, cpu: node.cpu, memoryMB: node.memoryMB,
+                kind: node.kind, partitions: node.partitions
             )
         }
         return enriched
@@ -528,7 +556,13 @@ enum StatusFeedMapper {
             remainingSeconds: remaining,
             nodeList: nodes.joined(separator: ","),
             reason: string(entry["reason"]) ?? "",
-            gpuRequests: gpuRequests
+            gpuRequests: gpuRequests,
+            partition: string(entry["partition"]).flatMap {
+                let partitions = SlurmParser.partitionNames($0[...])
+                return partitions.isEmpty ? nil : partitions.joined(separator: ",")
+            },
+            cpus: integer(entry["cpus"]).flatMap { $0 >= 0 ? $0 : nil },
+            memoryMB: integer(entry["mem_mb"]).flatMap { $0 >= 0 ? $0 : nil }
         )
     }
 

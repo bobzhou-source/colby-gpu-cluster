@@ -48,6 +48,7 @@ enum CityWindows {
     /// for window lighting. This is not measured GPU compute utilization;
     /// the denominator is total GRES capacity so mixed nodes stay honest.
     static func runningJobPressure(for node: ClusterNode) -> Double {
+        if node.kind == .cpu { return CivicActivity.fraction(for: node.cpu) ?? 0 }
         let activeJobs = node.jobs.count { $0.state == "RUNNING" }
         return min(1, Double(activeJobs) / Double(max(1, node.totalGPUCount)))
     }
@@ -57,6 +58,12 @@ enum CityWindows {
     /// changes.
     static func occupancySignature(for scape: CityScape) -> String {
         scape.sortedPlots.map { plot in
+            if plot.isCivic {
+                let cpu = plot.cpuBucket.map(String.init) ?? "x"
+                let memory = plot.memoryBucket.map(String.init) ?? "x"
+                let state = CalmCityStyle.buildingState(for: plot).rawValue
+                return "\(plot.id):cpu\(cpu)/mem\(memory):\(state)"
+            }
             let running = plot.node.jobs.count { $0.state == "RUNNING" }
             return "\(plot.id):\(running)/\(max(1, plot.node.gpuCount)):\(CalmCityStyle.buildingState(for: plot).rawValue)"
         }.joined(separator: "|")

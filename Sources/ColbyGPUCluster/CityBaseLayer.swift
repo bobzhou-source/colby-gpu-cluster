@@ -55,7 +55,9 @@ enum CityBaseLayerPolicy {
     static func canDisplay(_ frameKey: CityBaseRenderKey, for desiredKey: CityBaseRenderKey) -> Bool {
         frameKey.geometrySignature == desiredKey.geometrySignature
             && frameKey.densitySignature == desiredKey.densitySignature
-            && frameKey.viewport == desiredKey.viewport
+            // Drawer and ribbon changes fit inside the retained overscan.
+            && desiredKey.viewport.width <= frameKey.viewport.width + overscan
+            && desiredKey.viewport.height <= frameKey.viewport.height + overscan
             && frameKey.displayScale == desiredKey.displayScale
             && frameKey.paletteBucket == desiredKey.paletteBucket
     }
@@ -78,6 +80,12 @@ final class CityBaseRenderCoordinator {
         delay: Duration,
         render: @escaping @MainActor () async -> CGImage?
     ) {
+        if frame?.key == key {
+            // The requested image is already visible. Discard any older
+            // camera/occupancy request that would otherwise overwrite it.
+            if task != nil { cancel() }
+            return
+        }
         pending = (key, render)
         guard task == nil else { return }
         generation += 1

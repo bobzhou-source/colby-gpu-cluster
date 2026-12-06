@@ -46,6 +46,8 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertEqual(snapshot.nodes.count, 3)
         XCTAssertEqual(snapshot.freeGPUs, 1)
         XCTAssertEqual(snapshot.pending.count, 1)
+        XCTAssertTrue(snapshot.cpuNodes.isEmpty)
+        XCTAssertTrue(snapshot.cpuPending.isEmpty)
         XCTAssertEqual(snapshot.nodes[0].name, "gpu01")
         XCTAssertEqual(snapshot.nodes[0].vramGB, 80)
 
@@ -193,6 +195,66 @@ final class SlurmParserTests: XCTestCase {
             """,
             contains: "no GPU nodes"
         )
+    }
+
+    func testAllPartitionsDeduplicatesHostsAndKeepsGPUAndCPUJobsSeparate() throws {
+        let snapshot = try SlurmParser.parseSnapshot("""
+        ===SINFO_ALL===
+        g1|mix|gpu:H200:2|gpu:H200:1|4/60/0/64|262144|32768|gpu|none
+        g1|mix|gpu:H200:2|gpu:H200:1|4/60/0/64|262144|32768|normal*|none
+        n3|mix|licenses:special:1|(null)|32/28/4/64|262144|65536|normal*|none
+        n3|mix|(null)|(null)|32/28/4/64|262144|65536|debug|none
+        n4|down*|gpu:0|(null)|0/0/48/48|131072|0|normal*,debug|node offline
+        phantom|idle|gpu:H200:0|(null)|0/8/0/8|1024|0|gpu|none
+        ===SQUEUE_ALL===
+        100|alice|train|RUNNING|1:00|2:00|gres/gpu:H200:1|g1|g1|gpu|4|32G
+        101|bob|preprocess|RUNNING|1:00|2:00|(null)|n[3-4]|n[3-4]|normal*|32|2Gc
+        102|bob|nextCPU|PENDING|0:00|2:00|license:2||(Resources)|normal*,debug|8|512M
+        103|alice|nextGPU|PENDING|0:00|2:00|gres/gpu:H200:1||(Priority)|normal|4|32G
+        104|carol|nextGPU|PENDING|0:00|2:00|(null)||(Priority)|normal,gpu*|4|N/A
+        105|dan|gpuCannotUseCPULane|RUNNING|1:00|2:00|gres/gpu:H200:1|n3|n3|normal|4|32G
+        106|dan|nextCPU|PENDING|0:00|2:00|(null)|n3|(Resources)||16|8G
+        ===RC=== 0 0
+        """)
+        XCTAssertEqual(snapshot.nodes.map(\.name), ["g1"])
+        XCTAssertEqual(snapshot.nodes.first?.partitions, ["gpu", "normal"])
+        XCTAssertEqual(snapshot.nodes.first?.jobs.map(\.id), ["100"])
+        XCTAssertEqual(snapshot.cpuNodes.map(\.name), ["n3", "n4"])
+        let n3 = try XCTUnwrap(snapshot.cpuNodes.first)
+        XCTAssertEqual(n3.kind, .cpu)
+        XCTAssertTrue(n3.gres.isEmpty)
+        XCTAssertEqual(n3.partitions, ["normal", "debug"])
+        XCTAssertEqual(n3.cpu, .init(total: 64, allocated: 32, idle: 28))
+        XCTAssertEqual(n3.memoryMB, .init(total: 262_144, allocated: 65_536))
+        XCTAssertEqual(n3.jobs.map(\.id), ["101"])
+        XCTAssertEqual(n3.jobs.first?.memoryMB, 65_536)
+        XCTAssertEqual(snapshot.cpuNodes.last?.status, .drain)
+        XCTAssertEqual(snapshot.cpuNodes.last?.jobs.map(\.id), ["101"])
+        XCTAssertEqual(snapshot.pending.map(\.id), ["103", "104"])
+        XCTAssertEqual(snapshot.cpuPending.map(\.id), ["102", "106"])
+        let pending = try XCTUnwrap(snapshot.cpuPending.first)
+        XCTAssertEqual(pending.partition, "normal,debug")
+        XCTAssertEqual(pending.reason, "Resources")
+        XCTAssertEqual(pending.cpus, 8)
+        XCTAssertEqual(pending.memoryMB, 512)
+        XCTAssertNil(snapshot.pending.last?.memoryMB)
+        XCTAssertEqual(snapshot.headline.secondary, "2 commuters at the bridge")
+    }
+
+    func testAllPartitionsAcceptsCPUOnlyObservation() throws {
+        let snapshot = try SlurmParser.parseSnapshot("""
+        ===SINFO_ALL===
+        n3|idle|(null)|(null)|0/64/0/64|65536|0|normal*|none
+        ===SQUEUE_ALL===
+        42|bob|preprocess|PENDING|0:00|2:00|(null)||(Resources)|normal|16|16G
+        ===RC=== 0 0
+        """)
+        XCTAssertTrue(snapshot.nodes.isEmpty)
+        XCTAssertEqual(snapshot.cpuNodes.map(\.name), ["n3"])
+        XCTAssertTrue(snapshot.gpuPending.isEmpty)
+        XCTAssertEqual(snapshot.cpuPending.map(\.id), ["42"])
+        XCTAssertEqual(snapshot.menuBarSummary, ClusterSnapshot.empty.menuBarSummary)
+        XCTAssertEqual(snapshot.headline, ClusterSnapshot.empty.headline)
     }
 
     func testTelemetryTrailerDecodesSampleWithoutChangingSchedulerData() throws {

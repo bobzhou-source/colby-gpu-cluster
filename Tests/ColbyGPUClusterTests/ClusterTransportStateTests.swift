@@ -314,7 +314,7 @@ final class ClusterTransportStateTests: XCTestCase {
         XCTAssertEqual(restored.nodes[0].gres.map(\.used), [1, 0, nil, 2])
     }
 
-    func testVersionOneCacheWithIntegerUsageRetainsKnownZero() throws {
+    func testVersionOneCacheIsDiscarded() throws {
         let url = temporaryCacheURL()
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let fixture = """
@@ -324,10 +324,25 @@ final class ClusterTransportStateTests: XCTestCase {
                     "gres":[{"gpuType":"L4","profile":"l4","vramGB":24,"count":2,"used":0}]}]}}
         """
         try Data(fixture.utf8).write(to: url)
-        let snapshot = try XCTUnwrap(ClusterSnapshotCache.load(from: url, source: page))
-        XCTAssertEqual(snapshot.nodes.first?.gres.first?.used, 0)
-        XCTAssertEqual(snapshot.freeGPUs, 2)
-        XCTAssertEqual(snapshot.unknownGPUs, 0)
+        XCTAssertNil(ClusterSnapshotCache.load(from: url, source: page))
+    }
+
+    func testVersionTwoCacheRoundTripsCPUOnlySnapshot() throws {
+        let url = temporaryCacheURL()
+        let snapshot = try StatusFeedMapper.snapshot(from: Data("""
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",
+         "cpu_nodes":[{"name":"n3","state":"mixed","partitions":["normal"],"cpus_total":64,"cpus_alloc":32}],
+         "cpu_jobs":[{"id":"1","state":"PENDING","partition":"normal","gpus":0,"cpus":4,"mem_mb":4096}]}
+        """.utf8))
+        ClusterSnapshotCache.save(snapshot, to: url, source: page, fromHub: true)
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        XCTAssertEqual(envelope["version"] as? Int, 2)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: url, source: page), snapshot)
+
+        var invalid = snapshot
+        invalid.cpuNodes[0].kind = .gpu
+        ClusterSnapshotCache.save(invalid, to: url, source: page, fromHub: true)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: url, source: page), snapshot)
     }
 
     private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {

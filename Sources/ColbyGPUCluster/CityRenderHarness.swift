@@ -7,7 +7,8 @@ import SwiftUI
 /// ```
 /// Colby GPU Cluster --render-city <png> [--city-t 0.55] [--city-zoom 1.0]
 ///                   [--city-size 1600x1000] [--city-scale 2] [--city-date <unix>]
-///                   [--city-scenario default|idle|full|allocated|free|drained|unknown]
+///                   [--city-scenario default|idle|full|allocated|free|drained|unknown|civic]
+///                   [--city-camera-scale 1.8] [--theme system|graphite|blueprint|terminal]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
 /// retained base world, live overlay) against a synthetic snapshot, so the
@@ -19,6 +20,8 @@ enum CityRenderHarness {
         var outputPath: String
         var dayFraction: Double = 0.55
         var zoom: CGFloat = 1
+        var cameraScale: CGFloat?
+        var theme: AppTheme = .graphite
         var size = CGSize(width: 1600, height: 1000)
         var renderScale: CGFloat = 2
         var date = Date()
@@ -60,6 +63,10 @@ enum CityRenderHarness {
                 options.dayFraction = Double(value) ?? options.dayFraction
             case "--city-zoom":
                 options.zoom = CGFloat(Double(value) ?? 1)
+            case "--city-camera-scale":
+                if let scale = Double(value), scale.isFinite, scale > 0 { options.cameraScale = CGFloat(scale) }
+            case "--theme":
+                options.theme = AppTheme(rawValue: value) ?? options.theme
             case "--city-scale":
                 options.renderScale = CGFloat(Double(value) ?? 2)
             case "--city-size":
@@ -201,10 +208,12 @@ enum CityRenderHarness {
     }
 
     private static func render(options: Options) throws {
+        let previousPin = CityPalette.pinnedDayFraction
         CityPalette.pinnedDayFraction = options.dayFraction
-        let sample = CityPalette.sample(t: options.dayFraction)
+        defer { CityPalette.pinnedDayFraction = previousPin }
+        let sample = CityPalette.frame(date: options.date, demo: false).sample
 
-        var snapshot = demoSnapshot()
+        var snapshot = options.scenario == "civic" ? civicSnapshot(date: options.date) : demoSnapshot()
         if let fixture = singleStateSnapshot(scenario: options.scenario, date: options.date) {
             snapshot = fixture
         } else if options.scenario == "idle" {
@@ -255,11 +264,11 @@ enum CityRenderHarness {
             labelInset: 30
         )
         camera.zoom(
-            by: options.zoom,
+            by: options.cameraScale.map { $0 / camera.scale } ?? options.zoom,
             anchor: CGPoint(x: options.size.width / 2, y: options.size.height / 2)
         )
         if let focusNode = options.focusNode,
-           let plot = scape.plots.first(where: { $0.node.name == focusNode }) {
+           let plot = scape.plots.first(where: { $0.id == focusNode || $0.node.name == focusNode }) {
             let center = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
             camera.translation = CGSize(
                 width: options.size.width / 2 - center.x * camera.scale,
@@ -310,7 +319,7 @@ enum CityRenderHarness {
         if options.focusUFO {
             // Mirror drawLiveOverlay's mission assembly so the focus tracks
             // the saucer on sorties, not just the idle patrol lane.
-            let vitals = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.pending.count)
+            let vitals = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count)
             var mission = CityWhimsy.UFOMission()
             mission.scanTarget = vitals.busiestAnchor
             mission.scanIntensity = vitals.busiestJobPressure
@@ -414,11 +423,13 @@ enum CityRenderHarness {
                     size: size,
                     date: options.date,
                     sample: sample,
+                    palette: options.theme.palette,
                     camera: cameraSnapshot,
                     band: band,
                     director: director,
                     refreshState: .fresh,
-                    pending: snapshot.pending,
+                    pending: snapshot.gpuPending,
+                    cpuPending: snapshot.allCPUPending,
                     hoverPoint: nil,
                     hoveredPlotID: nil,
                     selectedPlotID: nil,
@@ -482,7 +493,12 @@ enum CityRenderHarness {
 
     /// Sixteen-node stand-in for the live Colby atlas, exercising every tier,
     /// occupancy mode, job state, and the pending queue.
-    static func demoSnapshot() -> ClusterSnapshot {
+    static func demoSnapshot(reservingCivicNames: Bool = false) -> ClusterSnapshot {
+        func gpuName(_ name: String) -> String {
+            if reservingCivicNames, ["n3", "n4", "n9", "n12"].contains(name) { return "gpu-\(name)" }
+            return name
+        }
+
         func job(_ id: String, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int) -> ClusterJob {
             ClusterJob(
                 id: id,
@@ -492,13 +508,13 @@ enum CityRenderHarness {
                 elapsedSeconds: elapsed,
                 limitSeconds: limit,
                 remainingSeconds: limit - elapsed,
-                nodeList: node,
+                nodeList: gpuName(node),
                 reason: ""
             )
         }
         func node(_ name: String, _ profile: String, _ gpuType: String, _ vram: Double, _ count: Int, _ used: Int, _ status: NodeStatus, _ state: String, _ label: String, _ jobs: [ClusterJob] = []) -> ClusterNode {
             ClusterNode(
-                name: name,
+                name: gpuName(name),
                 gres: [GPUResource(gpuType: gpuType, profile: profile, vramGB: vram, count: count, used: used)],
                 state: state,
                 status: status,
@@ -563,6 +579,40 @@ enum CityRenderHarness {
         ]
         return ClusterSnapshot(generatedAt: Date(), nodes: nodes, pending: pending)
     }
+
+    static func civicSnapshot(date: Date = .now) -> ClusterSnapshot {
+        var snapshot = demoSnapshot(reservingCivicNames: true)
+        snapshot.generatedAt = date
+        let jobs = [
+            ClusterJob(id: "4821971", user: "qzhou29", name: "structure-index", state: "RUNNING",
+                       elapsedSeconds: 600, limitSeconds: 3_600, remainingSeconds: 3_000, nodeList: "n4", reason: "",
+                       partition: "normal", cpus: 24, memoryMB: 131_072),
+            ClusterJob(id: "4821972", user: "akim12", name: "merge-shards", state: "RUNNING",
+                       elapsedSeconds: 1_900, limitSeconds: 7_200, remainingSeconds: 5_300, nodeList: "n4", reason: "",
+                       partition: "normal", cpus: 8, memoryMB: 65_536),
+        ]
+        snapshot.cpuNodes = [
+            ClusterNode(name: "n3", gres: [], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [],
+                        cpu: SchedulerAllocation(total: 128, allocated: 0),
+                        memoryMB: SchedulerAllocation(total: 524_288, allocated: 0), kind: .cpu, partitions: ["normal"]),
+            ClusterNode(name: "n4", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: jobs,
+                        cpu: SchedulerAllocation(total: 64, allocated: 32),
+                        memoryMB: SchedulerAllocation(total: 262_144, allocated: 249_037), kind: .cpu, partitions: ["normal"]),
+            ClusterNode(name: "n9", gres: [], state: "DRAIN", status: .drain, stateLabel: "Draining", jobs: [],
+                        cpu: SchedulerAllocation(total: 32, allocated: 0),
+                        memoryMB: SchedulerAllocation(total: 131_072, allocated: 0), kind: .cpu, partitions: ["normal"]),
+            ClusterNode(name: "n12", gres: [], state: "UNKNOWN", status: .unknown, stateLabel: "Unknown", jobs: [],
+                        kind: .cpu, partitions: ["debug"]),
+        ]
+        snapshot.cpuPending = [
+            PendingJob(id: "4821973", user: "dlopez27", name: "batch-index", reason: "ReqNodeNotAvail",
+                       limitSeconds: 72_000, partition: "normal", cpus: 24, memoryMB: 65_536),
+            PendingJob(id: "4821974", user: "qzhou29", name: "decode-records", reason: "Priority",
+                       limitSeconds: 7_200, partition: "debug", cpus: 12),
+        ]
+        return snapshot
+    }
+
     /// State fixtures feature the same one-GPU A100 node (`n1`) within the
     /// full atlas. Keeping the surrounding terrain avoids the corner titan
     /// obscuring the plot in tiny single-node worlds. Only n1's state changes.

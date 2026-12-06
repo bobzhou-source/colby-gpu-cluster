@@ -55,26 +55,33 @@ enum CityPalette {
         let sunProgress: Double
     }
 
-    /// Dev-render pin: when set, every `frame` request returns this exact day
-    /// fraction. Only `CityRenderHarness` sets it; the live app never does.
+    /// Dev-render pin, sampled from the same quantized key as the retained base.
     nonisolated(unsafe) static var pinnedDayFraction: Double?
 
     /// Selects one deterministic palette sample for a normal 15-minute or demo one-second bucket.
     static func frame(date: Date, demo: Bool, calendar: Calendar = .current) -> CityPaletteFrame {
         if let pinnedDayFraction {
-            return CityPaletteFrame(key: 2_000 + Int(pinnedDayFraction * 10_000), sample: sample(t: pinnedDayFraction))
+            let key = 2_000 + Int((wrappedTime(pinnedDayFraction) * 10_000).rounded(.down))
+            return CityPaletteFrame(key: key, sample: sample(for: key))
         }
         if demo {
             let elapsed = date.timeIntervalSinceReferenceDate
             let second = Int(elapsed.truncatingRemainder(dividingBy: 90) + 90).quotientAndRemainder(dividingBy: 90).remainder
-            return CityPaletteFrame(key: 1_000 + second, sample: sample(t: Double(second) / 90))
+            let key = 1_000 + second
+            return CityPaletteFrame(key: key, sample: sample(for: key))
         }
 
         let components = calendar.dateComponents([.hour, .minute], from: date)
         let hour = min(max(components.hour ?? 0, 0), 23)
         let minute = min(max(components.minute ?? 0, 0), 59)
         let step = hour * 4 + minute / 15
-        return CityPaletteFrame(key: step, sample: sample(t: Double(step) / 96))
+        return CityPaletteFrame(key: step, sample: sample(for: step))
+    }
+
+    static func sample(for key: Int) -> Sample {
+        if key >= 2_000 { return sample(t: Double(key - 2_000) / 10_000) }
+        if key >= 1_000 { return sample(t: Double(key - 1_000) / 90) }
+        return sample(t: Double(key) / 96)
     }
 
     /// Samples the calm palette after wrapping `t` into 0..<1.

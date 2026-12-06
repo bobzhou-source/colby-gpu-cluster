@@ -206,7 +206,15 @@ GPUs with unreported allocation counts are not counted as free.
 
 The map moves between **province**, **city**, and **street** zoom bands. Drag to
 pan; scroll, pinch, or use the bottom-left controls to zoom. At city or street
-zoom, click a GPU plot to open its inspector and double-click to focus it.
+zoom, click a plot to open its inspector and double-click to focus it. **Nodes**
+lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
+shows separate GPU and CPU waiting lists, also available in the entrance lane.
+
+Low brick and slate buildings in the **Works Quarter** represent CPU-only
+nodes from the hub or SSH. Skylights show allocated cores, silo gauges show
+allocated memory, and the inspector lists exact scheduler counts. Older feeds
+and the public GPU page omit the quarter. Neither CPU capacity nor CPU jobs
+change the GPU figures in the menu bar.
 
 Operational state is part of the architecture:
 
@@ -222,7 +230,8 @@ Allocation is not compute utilization: a fully allocated node can still report
 unknown rather than becoming zero.
 
 Settings also manages theme, a 24-hour day/night preview, start-at-login, and
-refresh cadence.
+refresh cadence. Set **Cluster username** in Advanced to highlight your running
+and pending jobs. Leave it blank to use the username from your SSH config.
 
 ## Repository layout
 
@@ -248,6 +257,10 @@ The `allocated`, `free`, `drained`, and `unknown` scenarios hold the featured
 `n1` plot's massing and the surrounding atlas constant. Use `--city-t 0.95` for
 night. Character close-ups use `--city-focus-kaiju`, `--city-focus-titan`,
 `--city-focus-ufo`, or `--city-focus-balloon` instead of `--city-focus n1`.
+
+Use `--city-scenario civic` for the GPU atlas plus the Works Quarter fixture.
+Use `--city-camera-scale 0.9`, `1.8`, or `3.0` for the province, city, and street
+bands at fixed scales, and `--theme` to compare overlay styling.
 
 ## Data contract
 
@@ -287,6 +300,9 @@ publisher can add fields without breaking older app builds.
 nodes; MIG-only nodes use their primary slice. Untyped GRES uses `type: null`
 in the publisher and displays as “GPU”. The fingerprint changes with node
 names, GRES totals, or partitions, not with allocation/usage.
+
+Hub feeds may also include `cpu_nodes` and `cpu_jobs`. The GPU-bearing `nodes`
+and GPU queue remain separate. Older feeds without these arrays still work.
 
 ## License
 

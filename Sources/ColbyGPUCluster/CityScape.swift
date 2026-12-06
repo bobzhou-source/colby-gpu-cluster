@@ -113,6 +113,32 @@ enum CityMode: Equatable, Sendable {
     case unknown
 }
 
+enum CivicActivity {
+    static func fraction(for allocation: SchedulerAllocation?) -> Double? {
+        guard let allocated = allocation?.allocated, let total = allocation?.total, total > 0 else { return nil }
+        return Double(allocated) / Double(total)
+    }
+
+    static func bucket(_ fraction: Double?) -> Int? {
+        guard let fraction else { return nil }
+        switch fraction {
+        case ...0: return 0
+        case ..<0.34: return 1
+        case ..<0.67: return 2
+        case ..<0.95: return 3
+        default: return 4
+        }
+    }
+
+    static func mode(for node: ClusterNode) -> CityMode {
+        if node.status == .drain { return .closed }
+        guard node.status != .unknown, let cores = bucket(fraction(for: node.cpu)) else { return .unknown }
+        if cores == 0 && !node.jobs.contains(where: { $0.state == "RUNNING" }) { return .vacant }
+        if cores == 4 || bucket(fraction(for: node.memoryMB)) == 4 { return .lit }
+        return .half
+    }
+}
+
 enum ShopKind: CaseIterable, Sendable, Equatable {
     case cafe
     case market
@@ -138,7 +164,7 @@ struct CityPlaza: Sendable, Equatable {
 /// World-space lot geometry and its deterministic visual props.
 struct CityPlot: Identifiable, Sendable {
     let node: ClusterNode
-    let gres: GPUResource
+    let gres: GPUResource?
     let gpuIndex: Int
     let gpuCount: Int
     let plotID: String
@@ -171,10 +197,12 @@ struct CityPlot: Identifiable, Sendable {
         shops: [ShopSpec] = []
     ) {
         self.node = node
-        self.gres = gres ?? node.gres[0]
+        self.gres = gres ?? node.gres.first
         self.gpuIndex = gpuIndex
         self.gpuCount = gpuCount
-        self.plotID = plotID ?? (gpuCount == 1 ? node.id : "\(node.id)-gpu\(gpuIndex)")
+        self.plotID = plotID ?? (node.kind == .cpu
+            ? CityAtlasLayout.civicPlotID(for: node)
+            : (gpuCount == 1 ? node.id : "\(node.id)-gpu\(gpuIndex)"))
         self.x = x
         self.y = y
         self.w = w
@@ -187,6 +215,12 @@ struct CityPlot: Identifiable, Sendable {
     }
 
     var id: String { plotID }
+
+    var isCivic: Bool { node.kind == .cpu }
+    var civicArchetype: CivicArchetype { CivicArchetype(cores: node.cpu?.total) }
+    var cpuFraction: Double? { CivicActivity.fraction(for: node.cpu) }
+    var cpuBucket: Int? { CivicActivity.bucket(cpuFraction) }
+    var memoryBucket: Int? { CivicActivity.bucket(CivicActivity.fraction(for: node.memoryMB)) }
 
     var lotCorner: (x: CGFloat, y: CGFloat) {
         (x + w - 1.2, y + d - 2.8)
@@ -241,7 +275,7 @@ struct CityBlock: Identifiable, Sendable {
     let plotIDs: [String]
     let bounds: (x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat)
 
-    var id: String { node.id }
+    var id: String { district == .civic ? CityAtlasLayout.civicPlotID(for: node) : node.id }
 }
 
 struct StreetFurniture: Sendable, Equatable {
@@ -273,7 +307,8 @@ enum CityAtlasLayout {
         plots: [CityPlot],
         blocks: [CityBlock],
         localStreets: [[(CGFloat, CGFloat)]],
-        avenue: [(CGFloat, CGFloat)]
+        avenue: [(CGFloat, CGFloat)],
+        worksGate: CGPoint?
     ) {
         let knownProfiles = Set(GPUTier.allCases.map(\.rawValue))
         let orderedNodes = GPUTier.allCases.flatMap { tier in
@@ -287,12 +322,14 @@ enum CityAtlasLayout {
         var blocks: [CityBlock] = []
         var rows: [(district: CityDistrict, y: CGFloat)] = []
         var currentY = firstRowY
+        var gpuRowsEndY: CGFloat?
 
         for row in districtRows(from: orderedNodes) {
             var cursorX = firstBlockX
             var rowMaxDepth = CGFloat.zero
             rows.append((district: row.district, y: currentY))
 
+            let style = DistrictStyle.style(for: row.district)
             for node in row.nodes {
                 let gpuUnits = node.gres.flatMap { resource in
                     resource.count > 0 ? (1...resource.count).map { (resource: resource, ordinal: $0) } : []
@@ -334,7 +371,7 @@ enum CityAtlasLayout {
                         d: lot.d,
                         mode: mode,
                         buildings: buildings,
-                        hasCrane: kind == .metropolis,
+                        hasCrane: style.hasCrane,
                         trees: Self.assigningRevealStages(trees(
                             for: kind,
                             plotID: plotID,
@@ -351,34 +388,91 @@ enum CityAtlasLayout {
                 cursorX += blockWidth + streetWidth * 3
                 rowMaxDepth = max(rowMaxDepth, blockDepth)
             }
-            currentY += rowMaxDepth + DistrictStyle.style(for: row.district).rowGap
+            gpuRowsEndY = currentY + rowMaxDepth
+            currentY += rowMaxDepth + style.rowGap
         }
         plots = addingRadarDish(to: plots)
 
-
+        let worksGate = placeCivicQuarter(
+            nodes: snapshot.cpuNodes, gpuRowsEndY: gpuRowsEndY, plots: &plots, blocks: &blocks
+        )
         var avenue = historicalAvenue
         guard !blocks.isEmpty else {
-            return (plots: plots, blocks: blocks, localStreets: [], avenue: avenue)
+            return (plots: plots, blocks: blocks, localStreets: [], avenue: avenue, worksGate: nil)
         }
         let spineX = firstBlockX - 6
         for (rowIndex, row) in rows.enumerated() {
             let rowEntry = (spineX, row.y - 4)
             for block in blocks where block.district == row.district {
                 appendAvenuePoint(rowEntry, to: &avenue)
-                appendAvenuePoint(blockEntry(for: block), to: &avenue)
+                appendAvenuePoint(blockEntry(for: block, worksGate: nil), to: &avenue)
             }
-            if rowIndex < rows.count - 1 {
+            if rowIndex < rows.count - 1 || worksGate != nil {
                 appendAvenuePoint(rowEntry, to: &avenue)
             }
         }
-        let streets = localStreets(plots: plots, blocks: blocks)
-        return (plots: plots, blocks: blocks, localStreets: streets, avenue: avenue)
+        if let worksGate {
+            appendAvenuePoint((worksGate.x, worksGate.y), to: &avenue)
+        }
+        let streets = localStreets(plots: plots, blocks: blocks, worksGate: worksGate)
+        return (plots: plots, blocks: blocks, localStreets: streets, avenue: avenue, worksGate: worksGate)
     }
 
     private static func appendAvenuePoint(_ point: (CGFloat, CGFloat), to avenue: inout [(CGFloat, CGFloat)]) {
         if avenue.last?.0 != point.0 || avenue.last?.1 != point.1 {
             avenue.append(point)
         }
+    }
+
+    private static func placeCivicQuarter(
+        nodes: [ClusterNode],
+        gpuRowsEndY: CGFloat?,
+        plots: inout [CityPlot],
+        blocks: inout [CityBlock]
+    ) -> CGPoint? {
+        guard !nodes.isEmpty else { return nil }
+        let cpu = nodes.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let lot = lotSize(for: .civic)
+        let gap = streetWidth * 2
+        let gpuMaxX = blocks.map { $0.bounds.x + $0.bounds.w }.max()
+        let gpuWidth = gpuMaxX.map { $0 - firstBlockX } ?? 0
+        func quarterWidth(_ cols: Int) -> CGFloat { CGFloat(cols) * lot.w + CGFloat(cols - 1) * gap }
+        var cols = min(6, (cpu.count + 1) / 2)
+        while cols > 2 && quarterWidth(cols) > max(gpuWidth, 70) { cols -= 1 }
+        let originX = firstBlockX + max(0, gpuWidth - quarterWidth(cols)).rounded() / 2
+        let originY = gpuRowsEndY.map { $0 + DistrictStyle.style(for: .civic).rowGap } ?? firstRowY
+        for (index, node) in cpu.enumerated() {
+            let x = originX + CGFloat(index % cols) * (lot.w + gap)
+            let y = originY + CGFloat(index / cols) * (lot.d + gap)
+            let id = civicPlotID(for: node)
+            let archetype = CivicArchetype(cores: node.cpu?.total)
+            let silo = archetype.silo
+            let treeX: CGFloat = silo.footprint.contains(CGPoint(x: 20, y: 14.5)) ? 12 : 20
+            var trees = [
+                Tree(x: x + 2, y: y + 14.5, size: 0.4),
+                Tree(x: x + treeX, y: y + 14.5, size: 0.4),
+            ]
+            if archetype == .courtyard {
+                trees.append(Tree(x: x + 11, y: y + 8.5, size: 0.5))
+            }
+            // Wall prisms also describe the permanent civic occluders; the custom
+            // renderer uses the archetype for the more elaborate roof silhouettes.
+            let buildings = (archetype.halls + [silo]).map { mass in
+                BuildingSpec(
+                    ox: mass.x, oy: mass.y, bw: mass.w, bd: mass.d, h: mass.h + CivicArchetype.slabHeight,
+                    crackSeed: false, facade: mass.facade
+                )
+            }
+            plots.append(CityPlot(
+                node: node, gpuIndex: 1, gpuCount: 1, plotID: id,
+                x: x, y: y, w: lot.w, d: lot.d, mode: CivicActivity.mode(for: node),
+                buildings: buildings, hasCrane: false, trees: trees
+            ))
+            blocks.append(CityBlock(
+                node: node, district: .civic, plotIDs: [id], bounds: (x: x, y: y, w: lot.w, d: lot.d)
+            ))
+        }
+        return CGPoint(x: firstBlockX - 6, y: originY - 4)
     }
 
     private static func districtRows(from orderedNodes: [ClusterNode]) -> [(district: CityDistrict, nodes: [ClusterNode])] {
@@ -398,8 +492,10 @@ enum CityAtlasLayout {
         }
     }
 
-    private static func blockEntry(for block: CityBlock) -> (CGFloat, CGFloat) {
-        (block.bounds.x + block.bounds.w / 2, block.bounds.y - 4)
+    fileprivate static func blockEntry(for block: CityBlock, worksGate: CGPoint?) -> (CGFloat, CGFloat) {
+        let y = block.bounds.y
+        let betweenCivicRows = block.district == .civic && y - 4 != worksGate?.y
+        return (block.bounds.x + block.bounds.w / 2, y - (betweenCivicRows ? streetWidth : 4))
     }
 
     private static func grid(for count: Int) -> (columns: Int, rows: Int) {
@@ -412,14 +508,18 @@ enum CityAtlasLayout {
         }
     }
 
-    private static func localStreets(plots: [CityPlot], blocks: [CityBlock]) -> [[(CGFloat, CGFloat)]] {
-        let blocksByNodeID = Dictionary(uniqueKeysWithValues: blocks.map { ($0.node.id, $0) })
+    private static func localStreets(
+        plots: [CityPlot], blocks: [CityBlock], worksGate: CGPoint?
+    ) -> [[(CGFloat, CGFloat)]] {
+        let blocksByPlotID = Dictionary(uniqueKeysWithValues: blocks.flatMap { block in
+            block.plotIDs.map { ($0, block) }
+        })
         let ingressStreets = plots.compactMap { plot -> [(CGFloat, CGFloat)]? in
-            guard let block = blocksByNodeID[plot.node.id] else {
+            guard let block = blocksByPlotID[plot.id] else {
                 assertionFailure("Every allocated plot must belong to its allocated city block.")
                 return nil
             }
-            let entry = blockEntry(for: block)
+            let entry = blockEntry(for: block, worksGate: worksGate)
             let centre = (plot.x + plot.w / 2, plot.y + plot.d / 2)
             if entry.0 == centre.0 {
                 return [entry, centre]
@@ -428,9 +528,23 @@ enum CityAtlasLayout {
             let turn = (centre.0, ingress.1)
             return [entry, ingress, turn, centre]
         }
-        return ingressStreets + blocks.flatMap { block in
-            internalStreets(for: block, plots: plots.filter { $0.node.id == block.id })
+        let internalStreets = blocks.flatMap { block -> [[(CGFloat, CGFloat)]] in
+            guard block.plotIDs.count > 1 else { return [] }
+            return Self.internalStreets(for: block, plots: plots.filter { blocksByPlotID[$0.id]?.id == block.id })
         }
+        guard let worksGate else { return ingressStreets + internalStreets }
+
+        // One entry on the province avenue; narrower streets branch off its
+        // extension to serve each row of the quarter without crossing lots.
+        let entriesByRow = Dictionary(grouping: blocks.filter { $0.district == .civic }.map {
+            blockEntry(for: $0, worksGate: worksGate)
+        }, by: { $0.1 })
+        let rowYs = entriesByRow.keys.sorted()
+        let civicCrossStreets = rowYs.map { y in
+            [(worksGate.x, y)] + (entriesByRow[y] ?? []).sorted { $0.0 < $1.0 }
+        }
+        let civicSpine = rowYs.map { (worksGate.x, $0) }
+        return ingressStreets + internalStreets + civicCrossStreets + (civicSpine.count > 1 ? [civicSpine] : [])
     }
 
     private static func internalStreets(for block: CityBlock, plots: [CityPlot]) -> [[(CGFloat, CGFloat)]] {
@@ -612,8 +726,9 @@ enum CityAtlasLayout {
         }.min() ?? .greatestFiniteMagnitude
     }
 
-    fileprivate static func kind(for node: ClusterNode) -> CityDistrict {
-        switch GPUTier(rawValue: node.profile) {
+    static func kind(for node: ClusterNode) -> CityDistrict {
+        if node.kind == .cpu { return .civic }
+        return switch GPUTier(rawValue: node.profile) {
         case .h200: .metropolis
         case .rtxpro6000: .large
         case .a100, .l40s: .mid
@@ -629,12 +744,20 @@ enum CityAtlasLayout {
         case .mid: (25, 18)
         case .town: (19, 14)
         case .hamlet: (14, 10)
+        case .civic: (22, 16)
         }
     }
 
+    fileprivate static func civicPlotID(for node: ClusterNode) -> String { "\(node.id)-cpu" }
+
+    static func firstPlotID(for node: ClusterNode) -> String? {
+        if node.kind == .cpu { return civicPlotID(for: node) }
+        guard let resource = node.gres.first(where: { $0.count > 0 }) else { return nil }
+        return plotID(for: node, resource: resource, ordinal: 1)
+    }
+
     fileprivate static func plotID(for node: ClusterNode, resource: GPUResource, ordinal: Int) -> String {
-        precondition(!node.gres.isEmpty, "ClusterNode requires at least one GPU resource.")
-        if resource == node.gres[0] {
+        if let first = node.gres.first, resource == first {
             return node.gres.count == 1 && resource.count == 1
                 ? node.id
                 : "\(node.id)-gpu\(ordinal)"
@@ -728,6 +851,7 @@ enum CityAtlasLayout {
         case .mid: layout = (3, 2, 6, (4, 9))
         case .town: layout = (2, 2, 4, (3, 6.5))
         case .hamlet: layout = (2, 2, 3, (2.5, 4.5))
+        case .civic: return []
         }
 
         let margin: CGFloat = 1
@@ -857,6 +981,7 @@ enum CityAtlasLayout {
 
     static func plazas(plots: [CityPlot], blocks: [CityBlock]) -> [CityPlaza] {
         blocks.compactMap { block in
+            guard block.district != .civic else { return nil }
             // Plots fill their blocks edge to edge, so open space only exists
             // between buildings INSIDE a plot. Scan each plot's courtyard for
             // a 3x3 clearing, preferring spots nearest the plot center.
@@ -972,6 +1097,7 @@ struct CityScape: Sendable {
     /// Painter order is stable scene geometry, not a per-frame render concern.
     let sortedFurniture: [StreetFurniture]
     let avenue: [(CGFloat, CGFloat)]
+    let worksGate: CGPoint?
     /// Precomputed routes for ambient traffic; avoids rebuilding segment metrics per frame.
     let trafficRouteMetrics: [CityWhimsy.RouteMetrics]
     let bridgeDeck: (min: (CGFloat, CGFloat), max: (CGFloat, CGFloat))
@@ -1110,9 +1236,13 @@ struct CityScape: Sendable {
     }
 
     static func geometrySignature(of snapshot: ClusterSnapshot) -> String {
-        snapshot.nodes
+        (snapshot.nodes + snapshot.cpuNodes)
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { node in
+                if node.kind == .cpu {
+                    let cores = node.cpu?.total
+                    return "\(node.name)|cpu|c\(cores ?? -1)|\(CivicArchetype(cores: cores).rawValue)"
+                }
                 let gresSignature = node.gres
                     .map { "\($0.gpuType):\($0.count)" }
                     .joined(separator: ",")
@@ -1181,6 +1311,7 @@ struct CityScape: Sendable {
             furniture: furniture,
             sortedFurniture: sortedFurniture,
             avenue: avenue,
+            worksGate: worksGate,
             trafficRouteMetrics: trafficRouteMetrics,
             bridgeDeck: bridgeDeck,
             river: river,
@@ -1192,20 +1323,19 @@ struct CityScape: Sendable {
 
     static func build(snapshot: ClusterSnapshot) -> CityScape {
         let layout = CityAtlasLayout.place(snapshot: snapshot)
-        let blocksByNodeID = Dictionary(uniqueKeysWithValues: layout.blocks.map { ($0.node.id, $0) })
+        let blocksByPlotID = Dictionary(uniqueKeysWithValues: layout.blocks.flatMap { block in
+            block.plotIDs.map { ($0, block) }
+        })
         let paths = Dictionary(uniqueKeysWithValues: layout.plots.map { plot in
-            let rowEntry = blocksByNodeID[plot.node.id].map(rowEntry(for:))
+            let rowEntry = blocksByPlotID[plot.id].map {
+                CityAtlasLayout.blockEntry(for: $0, worksGate: layout.worksGate)
+            }
             return (plot.id, entryPath(to: plot.lotCorner, avenue: layout.avenue, rowEntry: rowEntry))
         })
         let entryRouteMetricsByPlotID = paths.mapValues(CityWhimsy.RouteMetrics.init)
         let sortedPlots = layout.plots.sorted {
             IsoProjection.sortKey(x: $0.x, y: $0.y) < IsoProjection.sortKey(x: $1.x, y: $1.y)
         }
-        let runningJobs = layout.plots
-            .flatMap { $0.node.jobs }
-            .reduce(into: [String: ClusterJob]()) { $0[$1.id] = $1 }
-            .values
-            .sorted { $0.id < $1.id }
         let furniture = CityAtlasLayout.streetFurniture(
             localStreets: layout.localStreets,
             avenue: layout.avenue,
@@ -1215,13 +1345,14 @@ struct CityScape: Sendable {
         return CityScape(
             plots: layout.plots,
             sortedPlots: sortedPlots,
-            runningJobs: runningJobs,
+            runningJobs: Self.runningJobs(from: snapshot),
             blocks: layout.blocks,
             localStreets: layout.localStreets,
             lamps: CityAtlasLayout.lampPositions(localStreets: layout.localStreets, plots: layout.plots),
             furniture: furniture,
             sortedFurniture: furniture.sorted { $0.x + $0.y < $1.x + $1.y },
             avenue: layout.avenue,
+            worksGate: layout.worksGate,
             trafficRouteMetrics: ([layout.avenue] + layout.localStreets).map(CityWhimsy.RouteMetrics.init),
             bridgeDeck: (min: (74, 84), max: (82, 94)),
             river: Self.riverPolygon(),
@@ -1235,7 +1366,7 @@ struct CityScape: Sendable {
 private struct CityPlotActivity: Sendable {
     let id: String
     let node: ClusterNode
-    let gres: GPUResource
+    let gres: GPUResource?
     let gpuIndex: Int
     let gpuCount: Int
     let mode: CityMode
@@ -1268,11 +1399,15 @@ func carColor(for key: String) -> Color {
 
 private extension CityPlot {
     func updatingActivity(from activity: CityPlotActivity) -> CityPlot {
-        precondition(id == activity.id, "CityPlot activity updates require matching plot IDs.")
-        precondition(gpuIndex == activity.gpuIndex, "CityPlot activity updates require matching GPU indices.")
-        precondition(gpuCount == activity.gpuCount, "CityPlot activity updates require matching GPU counts.")
-        precondition(gres.gpuType == activity.gres.gpuType, "CityPlot activity updates require matching GRES types.")
-        precondition(gres.count == activity.gres.count, "CityPlot activity updates require matching GRES counts.")
+        if !isCivic {
+            precondition(id == activity.id, "CityPlot activity updates require matching plot IDs.")
+            precondition(gpuIndex == activity.gpuIndex, "CityPlot activity updates require matching GPU indices.")
+            precondition(gpuCount == activity.gpuCount, "CityPlot activity updates require matching GPU counts.")
+            if let gres, let updated = activity.gres {
+                precondition(gres.gpuType == updated.gpuType, "CityPlot activity updates require matching GRES types.")
+                precondition(gres.count == updated.count, "CityPlot activity updates require matching GRES counts.")
+            }
+        }
 
         return CityPlot(
             node: activity.node,
@@ -1295,9 +1430,11 @@ private extension CityPlot {
 
 private extension CityBlock {
     func updatingActivity(from activity: CityBlockActivity) -> CityBlock {
-        precondition(id == activity.id, "CityBlock activity updates require matching node IDs.")
-        precondition(district == activity.district, "CityBlock activity updates require matching districts.")
-        precondition(plotIDs == activity.plotIDs, "CityBlock activity updates require matching plot IDs.")
+        if district != .civic {
+            precondition(id == activity.id, "CityBlock activity updates require matching node IDs.")
+            precondition(district == activity.district, "CityBlock activity updates require matching districts.")
+            precondition(plotIDs == activity.plotIDs, "CityBlock activity updates require matching plot IDs.")
+        }
 
         return CityBlock(
             node: activity.node,
@@ -1310,8 +1447,13 @@ private extension CityBlock {
 
 private extension CityScape {
     static func plotActivities(from snapshot: ClusterSnapshot) -> [CityPlotActivity] {
-        snapshot.nodes.flatMap { node -> [CityPlotActivity] in
-            precondition(!node.gres.isEmpty, "ClusterNode requires at least one GPU resource.")
+        (snapshot.nodes + snapshot.cpuNodes).flatMap { node -> [CityPlotActivity] in
+            if node.kind == .cpu {
+                return [CityPlotActivity(
+                    id: CityAtlasLayout.civicPlotID(for: node), node: node, gres: nil,
+                    gpuIndex: 1, gpuCount: 1, mode: CivicActivity.mode(for: node)
+                )]
+            }
             let gpuUnits = node.gres.flatMap { resource -> [(resource: GPUResource, ordinal: Int)] in
                 guard resource.count > 0 else { return [] }
                 return (1...resource.count).map { (resource: resource, ordinal: $0) }
@@ -1332,8 +1474,11 @@ private extension CityScape {
     }
 
     static func blockActivities(from snapshot: ClusterSnapshot) -> [CityBlockActivity] {
-        snapshot.nodes.map { node in
-            precondition(!node.gres.isEmpty, "ClusterNode requires at least one GPU resource.")
+        (snapshot.nodes + snapshot.cpuNodes).map { node in
+            if node.kind == .cpu {
+                let id = CityAtlasLayout.civicPlotID(for: node)
+                return CityBlockActivity(id: id, node: node, district: .civic, plotIDs: [id])
+            }
             let plotIDs = node.gres.flatMap { resource -> [String] in
                 guard resource.count > 0 else { return [] }
                 return (1...resource.count).map { ordinal in
@@ -1350,15 +1495,11 @@ private extension CityScape {
     }
 
     static func runningJobs(from snapshot: ClusterSnapshot) -> [ClusterJob] {
-        snapshot.nodes
+        (snapshot.nodes + snapshot.cpuNodes)
             .flatMap(\.jobs)
             .reduce(into: [String: ClusterJob]()) { $0[$1.id] = $1 }
             .values
             .sorted { $0.id < $1.id }
-    }
-
-    static func rowEntry(for block: CityBlock) -> (CGFloat, CGFloat) {
-        (block.bounds.x + block.bounds.w / 2, block.bounds.y - 4)
     }
 
     static func entryPath(

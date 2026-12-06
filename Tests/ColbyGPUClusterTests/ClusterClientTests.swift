@@ -38,11 +38,16 @@ final class ClusterClientTests: XCTestCase {
             let scheduler = """
             printf x >> "$2"
             sinfo() {
-                [ "$5" = '--Format=NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:' ] || return 2
-                printf '%s\\n' 'n1|mix|gpu:H200:1|gpu:H200:1|16/48/0/64|515000|128000'
+                [ "$#" -eq 3 ] && [ "$1" = -N ] && [ "$2" = -h ] &&
+                [ "$3" = '--Format=NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' ] || return 2
+                printf '%s\\n' 'n1|mix|gpu:H200:1|gpu:H200:1|16/48/0/64|515000|128000|gpu|none' \\
+                    'n3|mix|(null)|(null)|32/96/0/128|262144|65536|normal*|none'
             }
             squeue() {
-                printf '%s\\n' '1|alice|train|RUNNING|1:00|2:00|gres/gpu:h200:1|n1|n1'
+                [ "$#" -eq 3 ] && [ "$1" = -h ] && [ "$2" = -o ] &&
+                [ "$3" = '%i|%u|%j|%T|%M|%l|%b|%N|%R|%P|%C|%m' ] || return 2
+                printf '%s\\n' '1|alice|train|RUNNING|1:00|2:00|gres/gpu:h200:1|n1|n1|gpu|16|125G' \\
+                    '2|bob|preprocess|RUNNING|1:00|2:00|(null)|n3|n3|normal|32|64G'
             }
             """
             return ["-c", scheduler + "\n" + isolatedScript, "fake-ssh", cache.path, invocations.path]
@@ -53,6 +58,9 @@ final class ClusterClientTests: XCTestCase {
         XCTAssertEqual(missing.nodes.first?.cpu, SchedulerAllocation(total: 64, allocated: 16, idle: 48))
         XCTAssertEqual(missing.nodes.first?.memoryMB, SchedulerAllocation(total: 515_000, allocated: 128_000))
         XCTAssertEqual(missing.nodes.first?.jobs.first?.requestedGPUCount, 1)
+        XCTAssertEqual(missing.cpuNodes.first?.partitions, ["normal"])
+        XCTAssertEqual(missing.cpuNodes.first?.cpu, SchedulerAllocation(total: 128, allocated: 32, idle: 96))
+        XCTAssertEqual(missing.cpuNodes.first?.jobs.first?.memoryMB, 65_536)
 
         let sample = """
         {"timestamp":"2026-01-01T00:00:00Z","nodes":[
