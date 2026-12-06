@@ -512,6 +512,12 @@ enum StatusFeedMapper {
         }()
         let nodes = (entry["nodes"] as? [Any] ?? []).compactMap { string($0) }
 
+        let parsedGres = string(entry["gres"]).map(SlurmParser.parseJobGPURequests)
+        let gpuRequests: [JobGPURequest]? = {
+            if let parsedGres, !parsedGres.isEmpty { return parsedGres }
+            return integer(entry["gpus"]).map { $0 > 0 ? [JobGPURequest(type: nil, count: $0)] : [] }
+        }()
+
         return ClusterJob(
             id: id,
             user: string(entry["user"]) ?? "",
@@ -522,7 +528,7 @@ enum StatusFeedMapper {
             remainingSeconds: remaining,
             nodeList: nodes.joined(separator: ","),
             reason: string(entry["reason"]) ?? "",
-            gpuRequests: integer(entry["gpus"]).map { $0 > 0 ? [JobGPURequest(type: nil, count: $0)] : [] }
+            gpuRequests: gpuRequests
         )
     }
 

@@ -271,6 +271,10 @@ enum SlurmParser {
         return resources
     }
 
+    static func parseJobGPURequests(_ text: String) -> [JobGPURequest] {
+        parseGRES(text).values.filter { $0.count > 0 }.sorted { ($0.type ?? "") < ($1.type ?? "") }
+    }
+
     static func parseJobs(_ text: String) -> [ClusterJob] {
         text.components(separatedBy: .newlines).compactMap { line in
             let fields = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)

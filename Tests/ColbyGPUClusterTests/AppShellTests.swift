@@ -71,7 +71,7 @@ final class AppShellTests: XCTestCase {
             await recorder.record(source.identity)
             throw ClusterClientError.sshFailed(code: 255, message: "unreachable")
         })
-        await store.configureRefresh(.init(host: "colby", enabled: false, interval: 60))?.value
+        await store.configureRefresh(.init(source: .ssh(host: "colby"), enabled: false, interval: 60, preferHubSocket: false))?.value
 
         let hosts = await recorder.hosts
         XCTAssertEqual(hosts, ["ssh:colby"])
@@ -115,7 +115,7 @@ final class AppShellTests: XCTestCase {
             if await sshOffline.value { throw ClusterClientError.sshFailed(code: 255, message: "unreachable") }
             return recovered
         }, cacheURL: cache)
-        let configuration = RefreshConfiguration(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true)
+        let configuration = RefreshConfiguration(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true, preferHubSocket: false)
         await store.configureRefresh(configuration)?.value
 
         XCTAssertEqual(store.activeSource, ssh)
@@ -153,9 +153,9 @@ final class AppShellTests: XCTestCase {
             ===RC=== 0 0
             """, now: Date(timeIntervalSince1970: 10_000))
         })
-        let initial = store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true))
+        let initial = store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true, preferHubSocket: false))
         await recorder.waitForCount(2)
-        let updated = store.configureRefresh(.init(source: ssh, enabled: false, interval: 60))
+        let updated = store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, preferHubSocket: false))
         await releasePage.release()
         await initial?.value
         await updated?.value
@@ -177,7 +177,7 @@ final class AppShellTests: XCTestCase {
         """, now: time)
         let ssh: ClusterSource = .ssh(host: "colby")
         let store = ClusterStore(fetchSnapshot: { _ in previous })
-        await store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true))?.value
+        await store.configureRefresh(.init(source: ssh, enabled: false, interval: 60, fallbackToStatusPage: true, preferHubSocket: false))?.value
         store.fetchSnapshot = { source in
             if source == ssh { throw ClusterClientError.sshFailed(code: 255, message: "unreachable") }
             throw StatusFeedError.badStatus(503)

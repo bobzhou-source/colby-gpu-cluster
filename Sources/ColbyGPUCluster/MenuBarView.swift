@@ -211,7 +211,7 @@ struct MenuBarPanel: View {
         }
         if snapshot.queuePublished {
             let count = snapshot.pending.count
-            let visibility = snapshot.jobsScope == nil ? "" : "visible "
+            let visibility = (snapshot.jobsScope == nil || snapshot.jobsScope == "cluster_queue") ? "" : "visible "
             return "\(gpu) · \(count) \(visibility)job\(count == 1 ? "" : "s") queued"
         }
         return snapshot.jobsScope == "owned_running_gpu" ? "\(gpu) · Queue not reported" : gpu
