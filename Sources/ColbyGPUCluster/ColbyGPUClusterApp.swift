@@ -5,11 +5,13 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var previewWindow: NSWindow?
+    private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var networkMonitor: NWPathMonitor?
     private var defaultsObserver: NSObjectProtocol?
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         networkMonitor?.cancel()
@@ -20,6 +22,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CityRenderHarness.runIfRequested() {
             NSApp.terminate(nil)
             return
+        }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { ClusterStore.shared.systemWillSleep() }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -63,18 +72,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private static func applyRefreshPreferences() {
         let defaults = UserDefaults.standard
+        let sshHost = defaults.string(forKey: "sshHost") ?? ""
+        let privateSSHMux = defaults.bool(forKey: "privateSSHMux")
+        let hubPath = defaults.string(forKey: "hubSocketPath") ?? ClusterSourceDefaults.hubSocketPath
         let source = ClusterSourceResolution.source(
             kind: defaults.string(forKey: "dataSourceKind") ?? ClusterSourceKind.statusPage.rawValue,
             url: defaults.string(forKey: "statusPageURL") ?? ClusterSourceDefaults.statusPageURL,
-            host: defaults.string(forKey: "sshHost") ?? "",
+            host: sshHost,
             localPath: defaults.string(forKey: "localSnapshotPath") ?? ClusterSourceDefaults.localSnapshotPath,
-            privateMux: defaults.bool(forKey: "privateSSHMux")
+            privateMux: privateSSHMux,
+            hubPath: hubPath
         )
         ClusterStore.shared.configureRefresh(.init(
             source: source,
             enabled: defaults.object(forKey: "autoRefresh") as? Bool ?? true,
             interval: defaults.object(forKey: "refreshInterval") as? Int ?? 60,
-            fallbackToStatusPage: defaults.bool(forKey: "fallbackToStatusPage")
+            fallbackToStatusPage: defaults.bool(forKey: "fallbackToStatusPage"),
+            hubSocketPath: hubPath,
+            preferHubSocket: defaults.object(forKey: "preferHubSocket") as? Bool ?? true,
+            sshHost: sshHost,
+            privateSSHMux: privateSSHMux
         ))
     }
 }

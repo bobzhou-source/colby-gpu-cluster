@@ -6,7 +6,7 @@ isometric city you can pan, zoom, and click.
 
 It exists so Colby students and researchers stop SSH-polling the login node just
 to find out whether a GPU is free. It is a single Swift package with no
-third-party dependencies, no Python, and no background service.
+third-party dependencies, no Python, and no required background service.
 
 <!-- Screenshots -->
 
@@ -87,13 +87,15 @@ switch to another source:
 | **Status page URL** (default) | Colby's public HTML page, or any URL serving `colby-gpu-status/1` JSON | 30 s | No SSH login, no cluster account, no key. |
 | **Local snapshot file** | An existing harness `colby-gpu-status/1` file | 30 s | No app-initiated SSH or network requests. |
 | **SSH** | A login node you can already reach with `ssh` | 60 s | Runs SLURM commands over SSH. Ask the HPC admin before polling the login node. |
+| **Local hub** | A running `mleh-hub` on this Mac | 30 s | Streams snapshots over a local Unix socket. SSH and the public page are optional fallbacks. |
 
-The picker selects one source explicitly; a missing URL or file does not
-switch you to SSH. All three sources feed the same city view.
+The picker selects a source explicitly. A missing status page or local
+snapshot file does not switch you to SSH. All four sources feed the same city
+view.
 
-In SSH mode, **Fall back to Colby’s public status page** is off by default.
-Enable it to show public GPU counts when SSH fails. The app labels this
-**Status page fallback (jobs unavailable)** and tries SSH first on the next refresh.
+In SSH and Local hub modes, **Fall back to Colby’s public status page** is off
+by default. Enable it to show public GPU counts when the configured transports
+are unavailable. The public fallback does not show jobs or queue data.
 
 ### Colby's public page
 
@@ -125,6 +127,23 @@ and the node inspector shows CPU/RAM allocation and GPU measurements. Depending
 on the snapshot, jobs may be limited to the harness user's jobs or the queue
 may not have been observed at all. Incomplete snapshots are labelled partial.
 
+### Local hub
+
+Choose **Local hub** in **Settings → Connection** to read snapshots from an
+already-running `mleh-hub`. The app does not start the hub. The default socket
+is `~/Library/Caches/ml-experiment-harness/mleh.sock`. Set **Hub socket path**
+to override it or clear the field to restore the default. With automatic
+refresh on, the hub streams updates without the app polling the login node.
+
+If the hub is unavailable, the app tries **Fallback SSH host** if set, then
+the public page if enabled. The panel and Settings show which transport is
+actually in use. In **SSH** mode, **Prefer local hub** is on by default: the app
+tries the socket first, then the configured SSH host if needed. Turn it off to
+use SSH directly.
+
+The hub can include cached GPU readings. As in SSH mode, an optional local
+telemetry file can provide a newer sample.
+
 ### SSH
 
 The SSH source runs both scheduler queries in a single SSH call:
@@ -146,11 +165,13 @@ that session on quit. The app never closes the shared master.
 
 ### Refresh and backoff
 
-Automatic refresh uses a 30-second minimum for pages and files and 60 seconds
-for SSH, with a 60-second default. Failures double the delay up to 15 minutes.
-When the network becomes available again, the app retries the network source
-without waiting out the backoff. After wake it waits four seconds before its
-first automatic refresh. The refresh button can read on demand.
+Automatic refresh uses a 30-second minimum for pages, files, and the hub
+setting, with a 60-second default. The hub streams updates while connected;
+direct and fallback SSH polling are always at least 60 seconds apart.
+Failures double the polling delay up to 15 minutes. When the network becomes
+available again, the app retries the network source without waiting out the
+backoff. After wake it waits four seconds before its first automatic refresh.
+The refresh button can read on demand.
 
 The last complete successful snapshot is cached locally. It appears as
 **last known** while the app refreshes and if the source is unavailable.
@@ -165,11 +186,14 @@ restored, and it is only shown for the source that produced it.
   configured. No SSH connection is made at all.
 - **Local snapshot mode** only reads the configured file. It does not launch
   the harness, SSH, or collection.
+- **Local hub mode** connects only to the configured Unix socket unless an
+  SSH host or public-page fallback is configured.
 - **SSH mode** uses your SSH configuration and keys as-is; the app does not
-  store credentials. If enabled, the fallback contacts Colby’s public page
-  only after an SSH refresh fails.
-- The optional **Telemetry** file for status page and SSH modes is local and
-  read-only. Local snapshot mode uses only telemetry already present in the snapshot.
+  store credentials. If enabled, the public-page fallback contacts Colby’s
+  public page only after the preferred transports fail.
+- The optional **Telemetry** file for status page, local hub, and SSH modes
+  is local and read-only. Local snapshot mode uses only telemetry already
+  present in the snapshot.
 
 ## What you are looking at
 

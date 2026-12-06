@@ -1,16 +1,18 @@
 import Foundation
 
-/// The user explicitly chooses a community page, a local snapshot, or SSH.
+/// The user chooses a public page, a local snapshot, the local hub, or SSH.
 enum ClusterSourceKind: String, CaseIterable, Sendable {
     case statusPage
     case localSnapshotFile
     case ssh
+    case hubSocket
 
     var title: String {
         switch self {
         case .statusPage: "Status page URL"
         case .localSnapshotFile: "Local snapshot file"
         case .ssh: "SSH"
+        case .hubSocket: "Local hub"
         }
     }
 }
@@ -19,6 +21,7 @@ enum ClusterSource: Hashable, Sendable {
     case ssh(host: String, privateMux: Bool = false)
     case statusPage(url: String)
     case localSnapshotFile(path: String)
+    case hubSocket(path: String)
 
     /// Trimmed SSH host, or `nil` for a feed source.
     var sshHost: String? {
@@ -40,6 +43,12 @@ enum ClusterSource: Hashable, Sendable {
         return URL(fileURLWithPath: expanded).standardizedFileURL.path
     }
 
+    var hubSocketPath: String? {
+        guard case let .hubSocket(path) = self else { return nil }
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? ClusterSourceDefaults.hubSocketPath : trimmed
+    }
+
     var usesSSH: Bool {
         if case .ssh = self { true } else { false }
     }
@@ -50,6 +59,7 @@ enum ClusterSource: Hashable, Sendable {
         case let .ssh(host, _): "ssh:\(host.trimmingCharacters(in: .whitespacesAndNewlines))"
         case let .statusPage(url): "http:\(url.trimmingCharacters(in: .whitespacesAndNewlines))"
         case .localSnapshotFile: "file:\(localSnapshotPath!)"
+        case .hubSocket: "hub:\(HubSocketClient.resolvedPath(hubSocketPath!))"
         }
     }
 
@@ -57,7 +67,7 @@ enum ClusterSource: Hashable, Sendable {
         switch self {
         case let .ssh(host, _): return !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case let .statusPage(url): return HTTPStatusClient.url(from: url) != nil
-        case .localSnapshotFile: return true
+        case .localSnapshotFile, .hubSocket: return true
         }
     }
 
@@ -71,6 +81,8 @@ enum ClusterSource: Hashable, Sendable {
             return HTTPStatusClient.url(from: url)?.host ?? "no status page"
         case .localSnapshotFile:
             return URL(fileURLWithPath: localSnapshotPath!).lastPathComponent
+        case .hubSocket:
+            return "local hub"
         }
     }
 
@@ -79,6 +91,7 @@ enum ClusterSource: Hashable, Sendable {
         case .ssh: "No SSH host configured — set one in Settings."
         case .statusPage: "No status page URL configured — set one in Settings."
         case .localSnapshotFile: "No local snapshot file configured — set one in Settings."
+        case .hubSocket: "No local hub socket configured — set one in Settings."
         }
     }
 }
@@ -90,7 +103,8 @@ enum ClusterSourceResolution {
         url: String,
         host: String,
         localPath: String = ClusterSourceDefaults.localSnapshotPath,
-        privateMux: Bool = false
+        privateMux: Bool = false,
+        hubPath: String = ClusterSourceDefaults.hubSocketPath
     ) -> ClusterSource {
         switch ClusterSourceKind(rawValue: kind) ?? .statusPage {
         case .ssh:
@@ -100,6 +114,9 @@ enum ClusterSourceResolution {
         case .localSnapshotFile:
             let path = localPath.trimmingCharacters(in: .whitespacesAndNewlines)
             return .localSnapshotFile(path: path.isEmpty ? ClusterSourceDefaults.localSnapshotPath : path)
+        case .hubSocket:
+            let path = hubPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .hubSocket(path: path.isEmpty ? ClusterSourceDefaults.hubSocketPath : path)
         }
     }
 }
@@ -138,6 +155,7 @@ enum ClusterSourceDefaults {
     /// or cluster account, so it is the out-of-the-box source.
     static let statusPageURL = "https://hpc.colby.edu/public/gpu.html"
     static let localSnapshotPath = "~/.local/state/ml-experiment-harness/cluster-status.json"
+    static let hubSocketPath = "~/Library/Caches/ml-experiment-harness/mleh.sock"
 }
 
 enum StatusFeedError: LocalizedError, Sendable, Equatable {
@@ -261,7 +279,9 @@ enum LocalSnapshotReader {
 enum StatusFeedMapper {
     static let supportedSchema = "colby-gpu-status/1"
 
-    static func snapshot(from data: Data, now: Date = Date(), localPath: String? = nil) throws -> ClusterSnapshot {
+    static func snapshot(
+        from data: Data, now: Date = Date(), localPath: String? = nil, inferStaleLeases: Bool = false
+    ) throws -> ClusterSnapshot {
         let root: Any
         do {
             root = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
@@ -334,7 +354,15 @@ enum StatusFeedMapper {
             generatedAt: timestamp ?? now, nodes: nodes, pending: pending, queuePublished: queuePublished,
             jobsScope: jobsScope, telemetry: telemetry, incomplete: incomplete
         )
-        snapshot.leases = (document["mleh_leases"] as? [Any])?.compactMap(lease(from:))
+        let leaseRows = (document["mleh_leases"] ?? document["leases"]) as? [Any]
+        snapshot.leases = leaseRows?.compactMap(lease(from:))
+        if let staleRows = (document["stale_leases"] ?? document["mleh_stale_leases"]) as? [Any] {
+            snapshot.staleLeases = staleRows.compactMap(lease(from:))
+        } else if inferStaleLeases, !incomplete.contains("leases.leases") {
+            // The hub's v1 snapshot can omit the dedicated stale list from its lease-status endpoint.
+            // Its lease rows are active and include both current and successor scheduler states.
+            snapshot.staleLeases = leaseRows?.compactMap(staleLease(from:))
+        }
         snapshot.topologyFingerprint = string(document["topology_fingerprint"])
         return snapshot
     }
@@ -453,6 +481,21 @@ enum StatusFeedMapper {
             jobState: string(entry["current_job_state"]), node: string(entry["current_node"]),
             expiresAt: ISO8601Parsing.date(entry["expires_at"])
         )
+    }
+
+    private static let terminalSlurmStates: Set<String> = [
+        "COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL",
+        "BOOT_FAIL", "DEADLINE", "PREEMPTED", "REVOKED", "SPECIAL_EXIT",
+    ]
+
+    private static func staleLease(from raw: Any) -> SnapshotLease? {
+        guard let entry = raw as? [String: Any], let current = string(entry["current_job_state"]),
+              terminalSlurmStates.contains(current.uppercased()) else { return nil }
+        if string(entry["successor_job_id"]) != nil || integer(entry["successor_job_id"]) != nil {
+            guard let successor = string(entry["successor_job_state"]),
+                  terminalSlurmStates.contains(successor.uppercased()) else { return nil }
+        }
+        return lease(from: entry)
     }
 
     private static func job(from raw: Any) -> ClusterJob? {

@@ -45,6 +45,8 @@ struct AppSettingsView: View {
     @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
     @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
+    @AppStorage("hubSocketPath") private var hubSocketPath = ClusterSourceDefaults.hubSocketPath
+    @AppStorage("preferHubSocket") private var preferHubSocket = true
     @AppStorage("privateSSHMux") private var privateSSHMux = false
     @AppStorage("fallbackToStatusPage") private var fallbackToStatusPage = false
     @AppStorage("autoRefresh") private var autoRefresh = true
@@ -61,8 +63,16 @@ struct AppSettingsView: View {
     private var source: ClusterSource {
         ClusterSourceResolution.source(
             kind: dataSourceKind, url: statusPageURL, host: sshHost,
-            localPath: localSnapshotPath, privateMux: privateSSHMux
+            localPath: localSnapshotPath, privateMux: privateSSHMux, hubPath: hubSocketPath
         )
+    }
+
+    private var isHubSource: Bool {
+        if case .hubSocket = source { true } else { false }
+    }
+
+    private var usesHubSocket: Bool {
+        isHubSource || (source.usesSSH && preferHubSocket)
     }
 
     private var refreshMinimum: Int {
@@ -70,10 +80,14 @@ struct AppSettingsView: View {
     }
 
     private var activeSourceDescription: String {
+        if source == store.activeSource {
+            if let badge = store.activeTransportBadge { return badge }
+            if let fallback = store.statusPageFallbackMessage { return fallback }
+        }
         guard source.isConfigured else { return "Not configured" }
-        if source == store.activeSource, let fallback = store.statusPageFallbackMessage { return fallback }
         if source.usesSSH { return "SSH · \(source.displayName)" }
         if let path = source.localSnapshotPath { return path }
+        if let path = source.hubSocketPath { return "Local hub · \(path)" }
         return "Status page · \(source.displayName)"
     }
 
@@ -97,17 +111,29 @@ struct AppSettingsView: View {
                             Text(kind.title).tag(kind.rawValue)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
 
                     if source.usesSSH {
-                        TextField("SSH host", text: $sshHost, prompt: Text("login-node.example.edu"))
+                        Toggle("Prefer local hub", isOn: $preferHubSocket)
+                    }
+                    if usesHubSocket {
+                        TextField("Hub socket path", text: $hubSocketPath, prompt: Text(ClusterSourceDefaults.hubSocketPath))
                             .textFieldStyle(.roundedBorder)
+                            .help("Clear the field to use the default socket path.")
+                    }
+
+                    if source.usesSSH || isHubSource {
+                        TextField(
+                            source.usesSSH ? "SSH host" : "Fallback SSH host",
+                            text: $sshHost,
+                            prompt: Text("login-node.example.edu")
+                        )
+                        .textFieldStyle(.roundedBorder)
                         Toggle("Use an app-private SSH connection", isOn: $privateSSHMux)
+                            .help("Otherwise, the app reuses the shared SSH connection.")
                         Toggle("Fall back to Colby’s public status page", isOn: $fallbackToStatusPage)
-                        Text("If SSH fails, show public GPU counts without jobs. SSH stays the primary source.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Reads GPU node and queue status and any cached GPU readings. By default it reuses the shared SSH connection. Ask the HPC admin before polling the login node.")
+                            .help("Public status has GPU counts but no jobs or queue.")
+                        Text(connectionDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if source.localSnapshotPath != nil {
@@ -143,7 +169,7 @@ struct AppSettingsView: View {
                         step: 30
                     )
                         .disabled(!autoRefresh)
-                    Text("Failures back off up to 15 minutes. Pages and files have a 30-second interval minimum; SSH has a 60-second minimum.")
+                    Text("With automatic refresh on, the hub streams updates while connected. SSH polls at least 60 seconds apart; pages and files at least 30 seconds apart. Failures back off up to 15 minutes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -199,9 +225,7 @@ struct AppSettingsView: View {
                             prompt: Text("~/path/to/gpu-telemetry.json")
                         )
                         .textFieldStyle(.roundedBorder)
-                        Text(source.usesSSH
-                             ? "Optional. SSH can also read a cached sample on the login node. The newer reading is shown; the app never starts collection."
-                             : "Optional. Pick a local JSON file to show GPU measurements. The app never starts collection.")
+                        Text(telemetryDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextField("Feed's cluster", text: $gpuTelemetryHost)
@@ -228,6 +252,26 @@ struct AppSettingsView: View {
         .onChange(of: dataSourceKind) { _, _ in reloadTelemetry(afterTyping: false) }
         .scenePadding()
         .frame(width: 470, height: 392)
+    }
+
+    private var connectionDescription: String {
+        if isHubSource {
+            return "Streams from the local hub. Leave the fallback SSH host blank to skip SSH if the hub is unavailable."
+        }
+        if preferHubSocket {
+            return "Streams from the local hub when available; otherwise uses SSH. Ask the HPC admin before polling the login node."
+        }
+        return "Reads GPU and queue status and cached GPU readings. Ask the HPC admin before polling the login node."
+    }
+
+    private var telemetryDescription: String {
+        if usesHubSocket {
+            return "The hub can include cached GPU readings. An optional local file can supply a newer reading; the app never starts collection."
+        }
+        if source.usesSSH {
+            return "Optional. SSH can also read a cached sample on the login node. The newer reading is shown; the app never starts collection."
+        }
+        return "Optional. Pick a local JSON file to show GPU measurements. The app never starts collection."
     }
 
     /// Source visibility: the file actually read, when its sample was taken,
@@ -283,9 +327,18 @@ struct AppSettingsView: View {
         }
     }
 
+    private var telemetryConnectionHost: String? {
+        if let host = source.sshHost { return host }
+        if isHubSource {
+            let host = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !host.isEmpty { return host }
+        }
+        return nil
+    }
+
     /// The host a stored reading is attributed to, mirroring `ClusterStore`.
     private var telemetryHost: String {
-        source.sshHost ?? gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        telemetryConnectionHost ?? gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var isHostMismatched: Bool {
@@ -293,7 +346,7 @@ struct AppSettingsView: View {
         let feed = gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !gpuTelemetryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard !feed.isEmpty else { return true }
-        if let host = source.sshHost {
+        if let host = telemetryConnectionHost {
             return host.caseInsensitiveCompare(feed) != .orderedSame
         }
         return false

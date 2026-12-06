@@ -14,6 +14,7 @@ enum ClusterSnapshotCache {
         let version: Int
         let source: String
         let snapshot: ClusterSnapshot
+        let fromHub: Bool?
     }
 
     static func load(from url: URL, source: ClusterSource) -> ClusterSnapshot? {
@@ -23,13 +24,13 @@ enum ClusterSnapshotCache {
         guard let data = try? handle.read(upToCount: maximumBytes + 1), data.count <= maximumBytes,
               let entry = try? JSONDecoder().decode(Envelope.self, from: data),
               entry.version == version, entry.source == source.identity,
-              isGood(entry.snapshot) else { return nil }
+              isGood(entry.snapshot, fromHub: entry.fromHub == true) else { return nil }
         return entry.snapshot
     }
 
-    static func save(_ snapshot: ClusterSnapshot, to url: URL, source: ClusterSource) {
-        guard isGood(snapshot) else { return }
-        let entry = Envelope(version: version, source: source.identity, snapshot: snapshot)
+    static func save(_ snapshot: ClusterSnapshot, to url: URL, source: ClusterSource, fromHub: Bool = false) {
+        guard isGood(snapshot, fromHub: fromHub) else { return }
+        let entry = Envelope(version: version, source: source.identity, snapshot: snapshot, fromHub: fromHub ? true : nil)
         guard let data = try? JSONEncoder().encode(entry), data.count <= maximumBytes else { return }
         do {
             try FileManager.default.createDirectory(
@@ -42,8 +43,9 @@ enum ClusterSnapshotCache {
         }
     }
 
-    private static func isGood(_ snapshot: ClusterSnapshot) -> Bool {
-        guard snapshot.incomplete.isEmpty, snapshot.generatedAt.timeIntervalSinceReferenceDate.isFinite else {
+    private static func isGood(_ snapshot: ClusterSnapshot, fromHub: Bool) -> Bool {
+        let incomplete = fromHub ? snapshot.hasMissingHubSchedulerData : !snapshot.incomplete.isEmpty
+        guard !incomplete, snapshot.generatedAt.timeIntervalSinceReferenceDate.isFinite else {
             return false
         }
         var nodeNames = Set<String>()

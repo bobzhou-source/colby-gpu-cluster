@@ -1,0 +1,559 @@
+import Darwin
+import Dispatch
+import Foundation
+
+struct HubHealth: Decodable, Equatable, Sendable {
+    let ok: Bool
+    let pid: Int
+    let uptimeSeconds: TimeInterval
+    let lastPollAgeSeconds: TimeInterval?
+    let activeSSEClients: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, pid
+        case uptimeSeconds = "uptime_s"
+        case lastPollAgeSeconds = "last_poll_age_s"
+        case activeSSEClients = "active_sse_clients"
+    }
+}
+
+enum HubSocketError: LocalizedError, Equatable, Sendable {
+    case invalidSocketPath(String)
+    case systemCall(String, Int32)
+    case timedOut
+    case invalidHTTPResponse
+    case badStatus(Int)
+    case unexpectedEOF
+    case payloadTooLarge
+    case invalidUTF8
+
+    var errorDescription: String? {
+        switch self {
+        case let .invalidSocketPath(path): "Not a usable hub socket path: \(path)"
+        case let .systemCall(operation, code): "Hub socket \(operation) failed (errno \(code))."
+        case .timedOut: "The hub socket timed out."
+        case .invalidHTTPResponse: "The hub returned a malformed HTTP response."
+        case let .badStatus(code): "The hub returned HTTP \(code)."
+        case .unexpectedEOF: "The hub closed the connection before its response was complete."
+        case .payloadTooLarge: "The hub payload exceeds the 2 MiB limit."
+        case .invalidUTF8: "The hub payload is not valid UTF-8."
+        }
+    }
+}
+
+struct HubSocketClient: Sendable {
+    fileprivate static let maximumPayloadBytes = 2 * 1_024 * 1_024
+    private static let streamConnectTimeout: TimeInterval = 2
+
+    static func resolvedPath(_ path: String) -> String {
+        (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
+    }
+
+    func fetch(socketPath: String, fresh: Bool = false, timeout: TimeInterval = 2) async throws -> ClusterSnapshot {
+        let path = Self.resolvedPath(socketPath)
+        return try await Self.run { cancellation in
+            let data = try Self.body(
+                path: path, endpoint: fresh ? "/v1/snapshot?fresh=1" : "/v1/snapshot",
+                timeout: timeout, cancellation: cancellation
+            )
+            return try StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true)
+        }
+    }
+
+    func health(socketPath: String, timeout: TimeInterval = 2) async throws -> HubHealth {
+        let path = Self.resolvedPath(socketPath)
+        return try await Self.run { cancellation in
+            let data = try Self.body(path: path, endpoint: "/v1/health", timeout: timeout, cancellation: cancellation)
+            return try JSONDecoder().decode(HubHealth.self, from: data)
+        }
+    }
+
+    func streamSnapshots(socketPath: String) -> AsyncThrowingStream<ClusterSnapshot, Error> {
+        let path = Self.resolvedPath(socketPath)
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+            let cancellation: HubSocketCancellation
+            do {
+                cancellation = try HubSocketCancellation()
+            } catch {
+                continuation.finish(throwing: error)
+                return
+            }
+            continuation.onTermination = { _ in cancellation.cancel() }
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let connection = try HubHTTPConnection.open(
+                        path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation
+                    )
+                    let framing = try connection.request("/v1/events", accept: "text/event-stream", keepAlive: true)
+                    connection.beginStreaming()
+                    var decoder = HubSSEDecoder()
+                    try connection.readBody(framing) { bytes in
+                        try decoder.feed(bytes) { data in
+                            // Each SSE line was already checked as UTF-8; never let Foundation
+                            // auto-detect a different JSON encoding from embedded zero bytes.
+                            guard !data.contains(0) else { throw HubSocketError.invalidUTF8 }
+                            let snapshot = try StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true)
+                            if case .terminated = continuation.yield(snapshot) { throw CancellationError() }
+                        }
+                    }
+                    try decoder.finish()
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+    }
+
+    private static func run<T: Sendable>(
+        _ operation: @escaping @Sendable (HubSocketCancellation) throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let cancellation = try HubSocketCancellation()
+        let result = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                DispatchQueue.global(qos: .utility).async {
+                    do {
+                        try cancellation.check()
+                        let value = try operation(cancellation)
+                        try cancellation.check()
+                        continuation.resume(returning: value)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            cancellation.cancel()
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    private static func body(
+        path: String, endpoint: String, timeout: TimeInterval, cancellation: HubSocketCancellation
+    ) throws -> Data {
+        let connection = try HubHTTPConnection.open(path: path, timeout: timeout, cancellation: cancellation)
+        let framing = try connection.request(endpoint, accept: "application/json")
+        var data = Data()
+        try connection.readBody(framing, limit: maximumPayloadBytes) { data.append(contentsOf: $0) }
+        guard !data.contains(0), String(data: data, encoding: .utf8) != nil else {
+            throw HubSocketError.invalidUTF8
+        }
+        return data
+    }
+}
+
+// The worker owns the network socket. Cancellation only signals this pipe; the
+// retained token keeps both pipe ends open until the worker and handler are done.
+private final class HubSocketCancellation: @unchecked Sendable {
+    let readEnd: Int32
+    private let writeEnd: Int32
+    private let lock = NSLock()
+    private var cancelled = false
+
+    init() throws {
+        var ends: [Int32] = [-1, -1]
+        guard Darwin.pipe(&ends) == 0 else { throw HubSocketError.systemCall("pipe", errno) }
+        do {
+            try closeOnExec(ends[0])
+            try closeOnExec(ends[1])
+        } catch {
+            Darwin.close(ends[0])
+            Darwin.close(ends[1])
+            throw error
+        }
+        readEnd = ends[0]
+        writeEnd = ends[1]
+    }
+
+    deinit {
+        Darwin.close(readEnd)
+        Darwin.close(writeEnd)
+    }
+
+    func cancel() {
+        let shouldSignal = lock.withLock {
+            guard !cancelled else { return false }
+            cancelled = true
+            return true
+        }
+        guard shouldSignal else { return }
+        var byte: UInt8 = 1
+        // Only one writer sends a single byte into an empty pipe; it cannot fill.
+        while Darwin.write(writeEnd, &byte, 1) == -1 && errno == EINTR {}
+    }
+
+    func check() throws {
+        if lock.withLock({ cancelled }) { throw CancellationError() }
+    }
+}
+
+private func closeOnExec(_ descriptor: Int32) throws {
+    guard Darwin.fcntl(descriptor, F_SETFD, FD_CLOEXEC) != -1 else {
+        throw HubSocketError.systemCall("fcntl", errno)
+    }
+}
+
+private enum HubHTTPFraming {
+    case contentLength(Int)
+    case chunked
+    case eof
+}
+
+private final class HubHTTPConnection {
+    private static let metadataLimit = 64 * 1_024
+    private static let wireIdleTimeout: TimeInterval = 90
+    private let descriptor: Int32
+    private let cancellation: HubSocketCancellation
+    private var wireDeadline: TimeInterval
+    private var streaming = false
+    private var buffer = [UInt8](repeating: 0, count: 16 * 1_024)
+    private var cursor = 0
+    private var count = 0
+
+    private init(descriptor: Int32, deadline: TimeInterval, cancellation: HubSocketCancellation) {
+        self.descriptor = descriptor
+        self.wireDeadline = deadline
+        self.cancellation = cancellation
+    }
+
+    deinit { Darwin.close(descriptor) }
+
+    private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    static func open(path: String, timeout: TimeInterval, cancellation: HubSocketCancellation) throws -> HubHTTPConnection {
+        try cancellation.check()
+        guard timeout.isFinite, timeout > 0 else { throw HubSocketError.timedOut }
+        let deadline = now + timeout
+        var address = sockaddr_un()
+        let length = path.utf8.count
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard length > 0, length < capacity, !path.utf8.contains(0) else {
+            throw HubSocketError.invalidSocketPath(path)
+        }
+        let addressLength = MemoryLayout<sockaddr_un>.size - capacity + length + 1
+        address.sun_len = UInt8(addressLength)
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+
+        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard descriptor != -1 else { throw HubSocketError.systemCall("socket", errno) }
+        let connection = HubHTTPConnection(descriptor: descriptor, deadline: deadline, cancellation: cancellation)
+        try closeOnExec(descriptor)
+        guard Darwin.fcntl(descriptor, F_SETFL, O_NONBLOCK) != -1 else {
+            throw HubSocketError.systemCall("fcntl", errno)
+        }
+        var noSigPipe: Int32 = 1
+        guard Darwin.setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            throw HubSocketError.systemCall("setsockopt", errno)
+        }
+        _ = try connection.remainingTime()
+        let result = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(descriptor, $0, socklen_t(addressLength))
+            }
+        }
+        if result != 0 {
+            let code = errno
+            guard code == EINPROGRESS || code == EINTR || code == EALREADY else {
+                throw HubSocketError.systemCall("connect", code)
+            }
+            try connection.wait(for: Int16(POLLOUT))
+            var status: Int32 = 0
+            var statusSize = socklen_t(MemoryLayout<Int32>.size)
+            guard Darwin.getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &status, &statusSize) == 0 else {
+                throw HubSocketError.systemCall("getsockopt", errno)
+            }
+            guard status == 0 else { throw HubSocketError.systemCall("connect", status) }
+        }
+        return connection
+    }
+
+    func request(_ endpoint: String, accept: String, keepAlive: Bool = false) throws -> HubHTTPFraming {
+        let connection = keepAlive ? "keep-alive" : "close"
+        var request = "GET \(endpoint) HTTP/1.1\r\nHost: localhost\r\nAccept: \(accept)\r\nConnection: \(connection)\r\n\r\n"
+        try request.withUTF8 { bytes in
+            var written = 0
+            while written < bytes.count {
+                _ = try remainingTime()
+                let n = Darwin.send(descriptor, bytes.baseAddress!.advanced(by: written), bytes.count - written, 0)
+                if n > 0 {
+                    written += n
+                } else if n == 0 {
+                    throw HubSocketError.unexpectedEOF
+                } else {
+                    let code = errno
+                    if code == EINTR { continue }
+                    guard code == EAGAIN || code == EWOULDBLOCK else {
+                        throw HubSocketError.systemCall("send", code)
+                    }
+                    try wait(for: Int16(POLLOUT))
+                }
+            }
+        }
+        return try readHeaders()
+    }
+
+    func beginStreaming() {
+        streaming = true
+        wireDeadline = Self.now + Self.wireIdleTimeout
+    }
+
+    func readBody(
+        _ framing: HubHTTPFraming, limit: Int? = nil, consume: (ArraySlice<UInt8>) throws -> Void
+    ) throws {
+        var budget = limit ?? Int.max
+        switch framing {
+        case let .contentLength(length):
+            guard length <= budget else { throw HubSocketError.payloadTooLarge }
+            try readExactly(length, consume: consume)
+        case .chunked:
+            while true {
+                let line = try readHTTPLine(8 * 1_024)
+                let hex = line.prefix { $0 != 59 } // Ignore chunk extensions after ';'.
+                guard !hex.isEmpty, hex.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }),
+                      let size = Int(String(decoding: hex, as: UTF8.self), radix: 16) else {
+                    throw HubSocketError.invalidHTTPResponse
+                }
+                if size == 0 {
+                    try readTrailers()
+                    return
+                }
+                guard size <= budget else { throw HubSocketError.payloadTooLarge }
+                if limit != nil { budget -= size }
+                try readExactly(size, consume: consume)
+                guard try readHTTPLine(2).isEmpty else { throw HubSocketError.invalidHTTPResponse }
+            }
+        case .eof:
+            while try consumeAvailable(upTo: Int.max, { bytes in
+                if limit != nil {
+                    guard bytes.count <= budget else { throw HubSocketError.payloadTooLarge }
+                    budget -= bytes.count
+                }
+                try consume(bytes)
+            }) > 0 {}
+        }
+    }
+
+    private func readHeaders() throws -> HubHTTPFraming {
+        var budget = Self.metadataLimit
+        let statusLine = try readHTTPLine(budget)
+        budget -= statusLine.count + 2
+        guard let statusText = String(data: statusLine, encoding: .utf8) else {
+            throw HubSocketError.invalidHTTPResponse
+        }
+        let statusParts = statusText.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+        guard statusParts.count >= 2, statusParts[0] == "HTTP/1.1" || statusParts[0] == "HTTP/1.0",
+              statusParts[1].utf8.count == 3, let status = Int(statusParts[1]), (100...599).contains(status) else {
+            throw HubSocketError.invalidHTTPResponse
+        }
+        guard status == 200 else { throw HubSocketError.badStatus(status) }
+
+        var contentLength: Int?
+        var chunked = false
+        while true {
+            let bytes = try readHTTPLine(budget)
+            budget -= bytes.count + 2
+            if bytes.isEmpty { break }
+            guard let line = String(data: bytes, encoding: .utf8),
+                  let colon = line.firstIndex(of: ":"), colon != line.startIndex else {
+                throw HubSocketError.invalidHTTPResponse
+            }
+            let field = line[..<colon].lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            switch field {
+            case "content-length":
+                for entry in value.split(separator: ",", omittingEmptySubsequences: false) {
+                    let digits = entry.trimmingCharacters(in: .whitespaces)
+                    guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
+                          let length = Int(digits), contentLength == nil || contentLength == length else {
+                        throw HubSocketError.invalidHTTPResponse
+                    }
+                    contentLength = length
+                }
+                guard !value.isEmpty else { throw HubSocketError.invalidHTTPResponse }
+            case "transfer-encoding":
+                guard !chunked, value.lowercased() == "chunked" else { throw HubSocketError.invalidHTTPResponse }
+                chunked = true
+            default:
+                break
+            }
+        }
+        if chunked {
+            guard contentLength == nil else { throw HubSocketError.invalidHTTPResponse }
+            return .chunked
+        }
+        if let contentLength { return .contentLength(contentLength) }
+        return .eof
+    }
+
+    private func readTrailers() throws {
+        var budget = Self.metadataLimit
+        while true {
+            let line = try readHTTPLine(budget)
+            if line.isEmpty { return }
+            budget -= line.count + 2
+        }
+    }
+
+    // Only CRLF terminates HTTP framing lines; their budget includes that CRLF.
+    private func readHTTPLine(_ budget: Int) throws -> Data {
+        guard budget >= 2 else { throw HubSocketError.invalidHTTPResponse }
+        var line = Data()
+        while try refill() {
+            let end = buffer[cursor..<count].firstIndex(of: 10) ?? count
+            let length = end - cursor
+            guard length <= budget - 1 - line.count else { throw HubSocketError.invalidHTTPResponse }
+            line.append(contentsOf: buffer[cursor..<end])
+            cursor = end
+            if end < count {
+                cursor += 1
+                guard line.last == 13 else { throw HubSocketError.invalidHTTPResponse }
+                line.removeLast()
+                return line
+            }
+        }
+        throw HubSocketError.unexpectedEOF
+    }
+
+    private func readExactly(_ size: Int, consume: (ArraySlice<UInt8>) throws -> Void) throws {
+        var remaining = size
+        while remaining > 0 {
+            let n = try consumeAvailable(upTo: remaining, consume)
+            guard n > 0 else { throw HubSocketError.unexpectedEOF }
+            remaining -= n
+        }
+    }
+
+    private func consumeAvailable(upTo limit: Int, _ consume: (ArraySlice<UInt8>) throws -> Void) throws -> Int {
+        guard try refill() else { return 0 }
+        let end = cursor + min(limit, count - cursor)
+        try consume(buffer[cursor..<end])
+        let length = end - cursor
+        cursor = end
+        return length
+    }
+
+    private func refill() throws -> Bool {
+        _ = try remainingTime()
+        if cursor < count { return true }
+        while true {
+            let n = buffer.withUnsafeMutableBytes { Darwin.recv(descriptor, $0.baseAddress, $0.count, 0) }
+            if n > 0 {
+                _ = try remainingTime()
+                if streaming { wireDeadline = Self.now + Self.wireIdleTimeout }
+                cursor = 0
+                count = n
+                return true
+            }
+            if n == 0 { return false }
+            let code = errno
+            if code == EINTR {
+                _ = try remainingTime()
+                continue
+            }
+            guard code == EAGAIN || code == EWOULDBLOCK else {
+                throw HubSocketError.systemCall("recv", code)
+            }
+            try wait(for: Int16(POLLIN))
+        }
+    }
+
+    private func remainingTime() throws -> TimeInterval {
+        try cancellation.check()
+        let remaining = wireDeadline - Self.now
+        guard remaining > 0 else { throw HubSocketError.timedOut }
+        return remaining
+    }
+
+    private func wait(for events: Int16) throws {
+        try withUnsafeTemporaryAllocation(of: pollfd.self, capacity: 2) { descriptors in
+            let endpoints = descriptors.baseAddress!
+            endpoints.initialize(to: pollfd(fd: descriptor, events: events, revents: 0))
+            endpoints.advanced(by: 1).initialize(to: pollfd(fd: cancellation.readEnd, events: Int16(POLLIN), revents: 0))
+            while true {
+                let milliseconds = Int32(min(Double(Int32.max), ceil(try remainingTime() * 1_000)))
+                let ready = Darwin.poll(endpoints, 2, milliseconds)
+                if ready < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    throw HubSocketError.systemCall("poll", code)
+                }
+                if ready == 0 { continue }
+                _ = try remainingTime()
+                if descriptors[0].revents & Int16(POLLNVAL) != 0 {
+                    throw HubSocketError.systemCall("poll", EBADF)
+                }
+                if descriptors[0].revents != 0 { return }
+            }
+        }
+    }
+}
+
+private struct HubSSEDecoder {
+    private static let limit = HubSocketClient.maximumPayloadBytes
+    // Permit the longest legal data line plus its field prefix and an initial BOM.
+    private static let lineLimit = limit + 9
+    private var line = Data()
+    private var eventData = Data()
+    private var hasData = false
+    private var isSnapshot = false
+    private var firstLine = true
+    private var skipLF = false
+
+    mutating func feed(_ bytes: ArraySlice<UInt8>, emit: (Data) throws -> Void) throws {
+        var cursor = bytes.startIndex
+        while cursor < bytes.endIndex {
+            if skipLF {
+                skipLF = false
+                if bytes[cursor] == 10 {
+                    cursor += 1
+                    continue
+                }
+            }
+            let end = bytes[cursor...].firstIndex { $0 == 10 || $0 == 13 } ?? bytes.endIndex
+            guard end - cursor <= Self.lineLimit - line.count else { throw HubSocketError.payloadTooLarge }
+            line.append(contentsOf: bytes[cursor..<end])
+            if end == bytes.endIndex { return }
+            try endLine(emit: emit)
+            skipLF = bytes[end] == 13
+            cursor = end + 1
+        }
+    }
+
+    func finish() throws {
+        // An event without its blank delimiter is not dispatchable at EOF.
+        guard String(data: line, encoding: .utf8) != nil else { throw HubSocketError.invalidUTF8 }
+    }
+
+    private mutating func endLine(emit: (Data) throws -> Void) throws {
+        if firstLine {
+            firstLine = false
+            if line.starts(with: [0xEF, 0xBB, 0xBF]) { line.removeFirst(3) }
+        }
+        defer { line.removeAll(keepingCapacity: true) }
+        if line.isEmpty {
+            if isSnapshot && hasData { try emit(eventData) }
+            eventData.removeAll(keepingCapacity: true)
+            hasData = false
+            isSnapshot = false
+            return
+        }
+        guard String(data: line, encoding: .utf8) != nil else { throw HubSocketError.invalidUTF8 }
+        let colon = line.firstIndex(of: 58) ?? line.endIndex
+        let field = line[..<colon]
+        var valueStart = colon == line.endIndex ? colon : line.index(after: colon)
+        if valueStart < line.endIndex && line[valueStart] == 32 { valueStart += 1 }
+        let value = line[valueStart...]
+        if field.elementsEqual("event".utf8) {
+            isSnapshot = value.elementsEqual("snapshot".utf8)
+        } else if field.elementsEqual("data".utf8) {
+            let separator = hasData ? 1 : 0
+            guard value.count <= Self.limit - eventData.count - separator else { throw HubSocketError.payloadTooLarge }
+            if hasData { eventData.append(10) }
+            eventData.append(value)
+            hasData = true
+        }
+    }
+}

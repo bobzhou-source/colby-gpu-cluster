@@ -13,7 +13,9 @@ final class ClusterStore {
     var snapshot: ClusterSnapshot = .empty
     private var schedulerSnapshot: ClusterSnapshot = .empty
     @ObservationIgnored private var localGPUTelemetry: GPUTelemetrySnapshot = .empty
-    private(set) var isStatusPageFallback = false
+    var isStatusPageFallback: Bool { snapshotTransport == .pageFallback }
+    private var snapshotTransport: SnapshotTransport?
+    var activeTransportBadge: String? { snapshotTransport?.badge }
     var statusPageFallbackMessage: String? {
         isStatusPageFallback ? "Status page fallback (jobs unavailable)" : nil
     }
@@ -28,6 +30,7 @@ final class ClusterStore {
     private var lastCompleteGeneration: Date?
     private let cacheURL: URL?
     private let sleep: @Sendable (Duration) async throws -> Void
+    private let streamSnapshots: @Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>
     private let privateSSH: ClusterClient
     private var privateSSHHosts: Set<String> = []
     private let telemetryDefaults: UserDefaults
@@ -36,8 +39,14 @@ final class ClusterStore {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var queuedHubFailure: Error?
+    @ObservationIgnored private var isPollingFallback = false
     @ObservationIgnored private var scheduledRefresh: Task<Void, Never>?
     @ObservationIgnored private var wakeRefresh: Task<Void, Never>?
+    @ObservationIgnored private var hubStream: Task<Void, Never>?
+    @ObservationIgnored private var hubStreamGeneration = 0
+    @ObservationIgnored private var hubStreamLive = false
+    @ObservationIgnored private var isSleeping = false
     @ObservationIgnored private var reconnectAfterWakeFetch = false
     @ObservationIgnored private var configuration: RefreshConfiguration?
     @ObservationIgnored private var menuBarClock: Task<Void, Never>?
@@ -55,6 +64,9 @@ final class ClusterStore {
         telemetryNow: @escaping @Sendable () -> Date = { .now },
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
+        },
+        streamSnapshots: @escaping @Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error> = {
+            HubSocketClient().streamSnapshots(socketPath: $0)
         }
     ) {
         let sharedSSH = ClusterClient()
@@ -68,6 +80,8 @@ final class ClusterStore {
                 return try await HTTPStatusClient().fetch(urlString: url)
             case .localSnapshotFile:
                 return try await LocalSnapshotReader.read(path: source.localSnapshotPath!)
+            case .hubSocket:
+                return try await HubSocketClient().fetch(socketPath: source.hubSocketPath!)
             }
         }
         self.cacheURL = cacheURL
@@ -75,6 +89,7 @@ final class ClusterStore {
         self.telemetryDefaults = telemetryDefaults
         self.telemetryNow = telemetryNow
         self.readGPUTelemetry = readGPUTelemetry
+        self.streamSnapshots = streamSnapshots
     }
 
     func refresh(host: String) async {
@@ -94,22 +109,37 @@ final class ClusterStore {
     @discardableResult
     func configureRefresh(_ next: RefreshConfiguration) -> Task<Void, Never>? {
         guard configuration != next else { return nil }
-        let fallbackChanged = next.source.usesSSH
-            && next.fallbackToStatusPage != (configuration?.fallbackToStatusPage ?? false)
+        let previous = configuration
         configuration = next
         defer { updateMenuBarStatus() }
-        if selectSource(next.source, reset: fallbackChanged) { return requestRefresh() }
-        if !next.enabled { cancelWakeRefresh() }
+        if selectSource(next.source) { return requestRefresh() }
+
+        let routeChanged = next.hubSource != previous?.hubSource
+            || next.sshFallback != previous?.sshFallback
+            || next.allowsStatusPageFallback != (previous?.allowsStatusPageFallback ?? false)
+        let hubScheduleChanged = next.hubSource != nil
+            && next.enabled && (previous?.enabled != true || previous?.interval != next.interval)
+        if routeChanged || hubScheduleChanged {
+            cancelWakeRefresh()
+            cancelHubStream()
+            invalidateRefresh()
+            return requestRefresh()
+        }
+        if !next.enabled {
+            cancelWakeRefresh()
+            cancelHubStream()
+        }
         scheduleNextRefresh()
         return nil
     }
 
     /// Mark outgoing observations invalid immediately, even if their fetch cannot be cancelled.
     @discardableResult
-    private func selectSource(_ source: ClusterSource, reset: Bool = false) -> Bool {
-        guard reset || source != activeSource else { return false }
+    private func selectSource(_ source: ClusterSource) -> Bool {
+        guard source != activeSource else { return false }
         defer { updateMenuBarStatus() }
         cancelWakeRefresh()
+        cancelHubStream()
         activeSource = source
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
@@ -117,7 +147,7 @@ final class ClusterStore {
 
         snapshot = .empty
         schedulerSnapshot = .empty
-        isStatusPageFallback = false
+        snapshotTransport = nil
         lastSuccessfulAt = nil
         lastCompleteGeneration = nil
         lastErrorAt = nil
@@ -137,6 +167,7 @@ final class ClusterStore {
             accept(cached, for: source)
             lastCompleteGeneration = cached.generatedAt
             isCachedSnapshot = true
+            snapshotTransport = .cached
         }
         return true
     }
@@ -144,30 +175,36 @@ final class ClusterStore {
     private func invalidateRefresh() {
         refreshGeneration &+= 1
         refreshQueued = false
+        queuedHubFailure = nil
         refreshTask?.cancel()
     }
 
     @discardableResult
-    private func requestRefresh() -> Task<Void, Never>? {
-        guard !isSettlingWake, let source = activeSource, source.isConfigured else { return nil }
+    private func requestRefresh(afterHubFailure: Error? = nil) -> Task<Void, Never>? {
+        guard !isSleeping, !isSettlingWake, let source = activeSource, source.isConfigured else { return nil }
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
         if let refreshTask {
             if refreshTask.isCancelled { refreshQueued = true }
+            if afterHubFailure != nil, refreshTask.isCancelled || !isPollingFallback {
+                queuedHubFailure = afterHubFailure
+            }
             return refreshTask
         }
         isRefreshing = true
         let generation = refreshGeneration
         let fetch = fetchSnapshot
-        if case let .ssh(host, privateMux) = source, privateMux { privateSSHHosts.insert(host) }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.fetchAndAccept(source: source, fetch: fetch, generation: generation)
+            await self.fetchAndAccept(source: source, fetch: fetch, generation: generation, afterHubFailure: afterHubFailure)
             self.refreshTask = nil
+            self.isPollingFallback = false
             self.isRefreshing = self.isSettlingWake
-            if self.refreshQueued {
+            let hubFailure = self.hubStreamLive ? nil : self.queuedHubFailure
+            self.queuedHubFailure = nil
+            if self.refreshQueued || hubFailure != nil {
                 self.refreshQueued = false
-                await self.requestRefresh()?.value
+                await self.requestRefresh(afterHubFailure: hubFailure)?.value
             } else {
                 self.scheduleNextRefresh()
             }
@@ -179,29 +216,23 @@ final class ClusterStore {
     private func fetchAndAccept(
         source: ClusterSource,
         fetch: @Sendable (ClusterSource) async throws -> ClusterSnapshot,
-        generation: Int
+        generation: Int,
+        afterHubFailure: Error?
     ) async {
         // This independent, user-selected telemetry file must load even if the
         // network fetch fails. Local snapshots instead carry their own sample.
         async let separateTelemetry: Void = readSeparateTelemetry(for: source)
         do {
-            let (next, fallback) = try await fetchObservation(source, fetch: fetch, generation: generation)
-            guard generation == refreshGeneration, !Task.isCancelled else { return }
-            // Do not let an out-of-order file or page replace the last complete observation.
-            if !fallback, let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration { return }
-            let needsCacheWrite = !fallback && next.incomplete.isEmpty
-                && (next.generatedAt != lastCompleteGeneration || next != schedulerSnapshot)
-            accept(next, for: source, fallback: fallback)
-            isCachedSnapshot = false
-            errorMessage = nil
-            lastErrorAt = nil
-            consecutiveSnapshotFailures = 0
-            if !fallback, next.incomplete.isEmpty {
-                lastCompleteGeneration = next.generatedAt
-                if let cacheURL, needsCacheWrite { ClusterSnapshotCache.save(next, to: cacheURL, source: source) }
-            }
+            let (next, transport) = try await fetchObservation(
+                source, fetch: fetch, generation: generation, afterHubFailure: afterHubFailure
+            )
+            try checkRefresh(generation)
+            // A stream that recovered during a fallback poll has priority over its late result.
+            if !hubStreamLive || transport.isHub { publish(next, for: source, transport: transport) }
+        } catch is CancellationError {
+            return
         } catch {
-            guard generation == refreshGeneration, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard generation == refreshGeneration, !Task.isCancelled, !hubStreamLive else { return }
             errorMessage = error.localizedDescription
             lastErrorAt = .now
             consecutiveSnapshotFailures = min(consecutiveSnapshotFailures + 1, 64)
@@ -214,37 +245,168 @@ final class ClusterStore {
     private func fetchObservation(
         _ source: ClusterSource,
         fetch: @Sendable (ClusterSource) async throws -> ClusterSnapshot,
-        generation: Int
-    ) async throws -> (ClusterSnapshot, fallback: Bool) {
-        do {
-            return (try await fetch(source), false)
-        } catch {
-            let sshError = error
-            guard source.usesSSH, configuration?.source == source,
-                  configuration?.fallbackToStatusPage == true, generation == refreshGeneration,
-                  !Task.isCancelled, !(sshError is CancellationError) else { throw sshError }
+        generation: Int,
+        afterHubFailure: Error?
+    ) async throws -> (ClusterSnapshot, SnapshotTransport) {
+        let settings = configuration?.source == source ? configuration : nil
+        let hub = source.hubSocketPath == nil ? settings?.hubSource : source
+        guard hub != nil || source.usesSSH else {
+            return (try await fetch(source), source.localSnapshotPath == nil ? .page : .localFile)
+        }
+
+        var failure = afterHubFailure
+        if let hub, let path = hub.hubSocketPath, failure == nil,
+           hubStreamLive || source == hub || FileManager.default.fileExists(atPath: HubSocketClient.resolvedPath(path)) {
+            let lastObservation = lastSuccessfulAt
             do {
-                var page = try await fetch(.statusPage(url: ClusterSourceDefaults.statusPageURL))
-                guard !page.nodes.isEmpty else { throw sshError }
-                // This is a counts-only view, distinct from SSH and its cache.
-                for index in page.nodes.indices { page.nodes[index].jobs = [] }
-                page.pending = []
-                page.queuePublished = false
-                page.jobsScope = nil
-                page.leases = nil
-                page.telemetry = nil
-                return (page, true)
-            } catch is CancellationError {
-                throw CancellationError()
+                let next = try await fetch(hub)
+                try checkRefresh(generation)
+                try validateHubSnapshot(next, for: source)
+                if let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration {
+                    throw HubSnapshotError.stale
+                }
+                startHubStream(path: path, needsFallbackOnDisconnect: true)
+                return (next, hubStreamLive ? .hubLive : .hub)
             } catch {
-                throw sshError
+                try checkRefresh(generation, error: error)
+                // A newer push received during this read already revalidated the stream.
+                if hubStreamLive, lastObservation != lastSuccessfulAt { throw CancellationError() }
+                let wasLive = hubStreamLive
+                if wasLive { cancelHubStream() }
+                startHubStream(path: path, needsFallbackOnDisconnect: false, retryAfterDelay: wasLive)
+                failure = error
+            }
+        }
+        if hub != nil { isPollingFallback = true }
+
+        if !hubStreamLive, let ssh = source.usesSSH ? source : settings?.sshFallback {
+            if case let .ssh(host, privateMux) = ssh, privateMux { privateSSHHosts.insert(host) }
+            do {
+                return (try await fetch(ssh), .ssh)
+            } catch {
+                try checkRefresh(generation, error: error)
+                failure = error
+            }
+        }
+
+        // Hub/SSH exhaustion retains the last good observation unless the user enabled
+        // a counts-only public fallback. The public page never overwrites the cache.
+        guard !hubStreamLive, settings?.allowsStatusPageFallback == true else {
+            throw failure ?? CancellationError()
+        }
+        do {
+            var page = try await fetch(.statusPage(url: ClusterSourceDefaults.statusPageURL))
+            guard !page.nodes.isEmpty else { throw StatusFeedError.invalidSnapshot }
+            for index in page.nodes.indices { page.nodes[index].jobs = [] }
+            page.pending = []
+            page.queuePublished = false
+            page.jobsScope = nil
+            page.leases = nil
+            page.staleLeases = nil
+            page.telemetry = nil
+            return (page, .pageFallback)
+        } catch {
+            try checkRefresh(generation, error: error)
+            throw failure ?? error
+        }
+    }
+
+    private func checkRefresh(_ generation: Int, error: Error? = nil) throws {
+        if generation != refreshGeneration || Task.isCancelled || error is CancellationError {
+            throw CancellationError()
+        }
+    }
+
+    private func validateHubSnapshot(_ snapshot: ClusterSnapshot, for source: ClusterSource) throws {
+        let interval = RefreshLoopPolicy.effectiveInterval(
+            configuration?.interval ?? 60, minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
+        )
+        let age = Date.now.timeIntervalSince(snapshot.generatedAt)
+        guard age >= -5, age <= min(120, Double(interval) * 2) else { throw HubSnapshotError.stale }
+        guard !snapshot.hasMissingHubSchedulerData else { throw HubSnapshotError.incomplete }
+    }
+
+    @discardableResult
+    private func publish(_ next: ClusterSnapshot, for source: ClusterSource, transport: SnapshotTransport) -> Bool {
+        let fallback = transport == .pageFallback
+        // Public fallback must not set the ordering floor for an authenticated recovery.
+        if !fallback, let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration { return false }
+        let needsCacheWrite = next.generatedAt != lastCompleteGeneration || next != schedulerSnapshot
+        snapshotTransport = transport
+        accept(next, for: source)
+        isCachedSnapshot = false
+        errorMessage = nil
+        lastErrorAt = nil
+        consecutiveSnapshotFailures = 0
+        if !fallback, transport.isHub || next.incomplete.isEmpty {
+            lastCompleteGeneration = next.generatedAt
+            if let cacheURL, needsCacheWrite {
+                ClusterSnapshotCache.save(next, to: cacheURL, source: source, fromHub: transport.isHub)
+            }
+        }
+        return true
+    }
+
+    private func startHubStream(path: String, needsFallbackOnDisconnect: Bool, retryAfterDelay: Bool = false) {
+        guard hubStream == nil, !isSleeping, !isSettlingWake, let configuration, configuration.enabled,
+              configuration.source == activeSource, configuration.hubSource?.hubSocketPath == path else { return }
+        let generation = hubStreamGeneration
+        let source = configuration.source
+        let retryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(30)]
+        hubStream = Task { [weak self, streamSnapshots, sleep] in
+            var needsFallback = needsFallbackOnDisconnect
+            var retry = 0
+            if retryAfterDelay {
+                do { try await sleep(retryDelays[0]) } catch { return }
+                retry = 1
+            }
+            while !Task.isCancelled {
+                var firstLiveFrame: ContinuousClock.Instant?
+                let failure: Error
+                do {
+                    for try await next in streamSnapshots(path) {
+                        guard let self, !Task.isCancelled, self.hubStreamGeneration == generation else { return }
+                        try self.validateHubSnapshot(next, for: source)
+                        if self.publish(next, for: source, transport: .hubLive) {
+                            firstLiveFrame = firstLiveFrame ?? .now
+                            needsFallback = true
+                            self.hubStreamLive = true
+                            if self.isPollingFallback {
+                                self.refreshTask?.cancel()
+                                self.isRefreshing = false
+                            }
+                            self.scheduleNextRefresh()
+                            self.updateMenuBarStatus()
+                        }
+                    }
+                    failure = HubSnapshotError.disconnected
+                } catch {
+                    failure = error
+                }
+                guard !Task.isCancelled, self?.hubStreamGeneration == generation else { return }
+                if let firstLiveFrame, ContinuousClock.now - firstLiveFrame >= .seconds(30) { retry = 0 }
+                self?.hubStreamLive = false
+                if self?.snapshotTransport == .hubLive { self?.snapshotTransport = .hub }
+                if needsFallback {
+                    self?.requestRefresh(afterHubFailure: failure)
+                    needsFallback = false
+                }
+                do { try await sleep(retryDelays[retry]) } catch { return }
+                retry = min(retry + 1, retryDelays.count - 1)
             }
         }
     }
 
-    private func accept(_ next: ClusterSnapshot, for source: ClusterSource, fallback: Bool = false) {
+    private func cancelHubStream() {
+        hubStreamGeneration &+= 1
+        hubStream?.cancel()
+        hubStream = nil
+        hubStreamLive = false
+        if snapshotTransport == .hubLive { snapshotTransport = .hub }
+    }
+
+    private func accept(_ next: ClusterSnapshot, for source: ClusterSource) {
         schedulerSnapshot = next
-        isStatusPageFallback = fallback
         if source.localSnapshotPath != nil {
             gpuTelemetry = next.telemetry ?? .empty
             snapshot = next
@@ -259,7 +421,8 @@ final class ClusterStore {
         let selected: GPUTelemetrySnapshot
         if isStatusPageFallback {
             selected = .empty
-        } else if activeSource?.usesSSH == true, let remote = schedulerSnapshot.telemetry,
+        } else if (activeSource?.usesSSH == true || activeSource?.hubSocketPath != nil),
+                  let remote = schedulerSnapshot.telemetry,
                   let sampledAt = remote.sampledAt, !remote.nodes.isEmpty, remote.readError == nil {
             let now = telemetryNow()
             let local = localGPUTelemetry
@@ -277,13 +440,23 @@ final class ClusterStore {
     private func scheduleNextRefresh() {
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
-        guard refreshTask == nil, wakeRefresh == nil, let configuration,
+        guard !isSleeping, refreshTask == nil, wakeRefresh == nil, let configuration,
               configuration.source == activeSource,
               RefreshLoopPolicy(configuration: configuration) == .refreshAndSchedule else { return }
-        let delay = RefreshLoopPolicy.automaticDelay(
-            interval: configuration.interval, consecutiveFailures: consecutiveSnapshotFailures,
-            minimum: RefreshLoopPolicy.minimumInterval(forSource: configuration.source)
-        )
+        let delay: TimeInterval
+        if hubStreamLive {
+            // The hub pushes changes only. Revalidate quiet streams with a local,
+            // non-forcing read; a new event postpones it without touching SSH.
+            delay = Double(min(60, RefreshLoopPolicy.effectiveInterval(
+                configuration.interval, minimum: RefreshLoopPolicy.minimumInterval(forSource: configuration.source)
+            )))
+        } else {
+            delay = RefreshLoopPolicy.automaticDelay(
+                interval: configuration.interval, consecutiveFailures: consecutiveSnapshotFailures,
+                minimum: configuration.sshFallback == nil
+                    ? RefreshLoopPolicy.minimumInterval(forSource: configuration.source) : RefreshLoopPolicy.minimumInterval
+            )
+        }
         scheduledRefresh = Task { [weak self, sleep] in
             do { try await sleep(.seconds(delay)) } catch { return }
             guard let self, !Task.isCancelled else { return }
@@ -294,7 +467,8 @@ final class ClusterStore {
 
     private func readSeparateTelemetry(for source: ClusterSource) async {
         guard source.localSnapshotPath == nil, source == activeSource, !Task.isCancelled else { return }
-        let host = source.sshHost ?? telemetryDefaults.string(forKey: GPUTelemetrySettings.hostKey)
+        let host = source.sshHost ?? configuration?.sshFallback?.sshHost
+            ?? telemetryDefaults.string(forKey: GPUTelemetrySettings.hostKey)
             ?? GPUTelemetrySettings.defaultHost
         await refreshGPUTelemetry(host: host)
     }
@@ -362,12 +536,23 @@ final class ClusterStore {
         isRefreshing = refreshTask != nil
     }
 
+    func systemWillSleep() {
+        isSleeping = true
+        scheduledRefresh?.cancel()
+        scheduledRefresh = nil
+        cancelWakeRefresh()
+        cancelHubStream()
+        invalidateRefresh()
+    }
+
     @discardableResult
     func systemDidWake() -> Task<Void, Never>? {
+        isSleeping = false
         guard configuration?.enabled == true, activeSource?.isConfigured == true else { return nil }
         if let wakeRefresh { return wakeRefresh }
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
+        cancelHubStream()
         invalidateRefresh()
         isSettlingWake = true
         isRefreshing = true
@@ -393,14 +578,19 @@ final class ClusterStore {
 
     @discardableResult
     func networkPathChanged(isSatisfied: Bool) -> Task<Void, Never>? {
-        guard networkPath.update(isSatisfied: isSatisfied), !isSettlingWake,
+        guard networkPath.update(isSatisfied: isSatisfied), !isSleeping, !isSettlingWake,
               let configuration, configuration.enabled, configuration.source == activeSource,
               configuration.source.localSnapshotPath == nil else { return nil }
         if let wakeRefresh {
-            // A recovery before the wake fetch starts is covered by that fetch. If it
-            // already started, read once more after it finishes on the recovered path.
-            if refreshTask?.isCancelled != true { reconnectAfterWakeFetch = true }
+            // Hub attempts already reconnect on the new wake epoch; a local socket does not
+            // need a second fetch when the network path changes during the wake fetch.
+            if configuration.hubSource == nil, refreshTask?.isCancelled != true { reconnectAfterWakeFetch = true }
             return wakeRefresh
+        }
+        let reconnectPath = hubStream == nil ? nil : configuration.hubSource?.hubSocketPath
+        cancelHubStream()
+        if refreshTask?.isCancelled == false, let reconnectPath {
+            startHubStream(path: reconnectPath, needsFallbackOnDisconnect: false)
         }
         consecutiveSnapshotFailures = 0
         return requestRefresh()
@@ -433,6 +623,7 @@ final class ClusterStore {
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
         cancelWakeRefresh()
+        cancelHubStream()
         invalidateRefresh()
         for host in privateSSHHosts { privateSSH.shutdown(host: host) }
     }
@@ -441,10 +632,40 @@ final class ClusterStore {
         let hasSnapshot = lastSuccessfulAt != nil || (hasLoaded && (errorMessage == nil || !snapshot.nodes.isEmpty))
         guard hasSnapshot else { return isRefreshing ? .refreshing : .unavailable }
         let age = now.timeIntervalSince(snapshot.generatedAt)
-        if isCachedSnapshot || errorMessage != nil || !snapshot.incomplete.isEmpty || age > staleAfter || age < -5 {
+        let incomplete = snapshotTransport?.isHub == true ? snapshot.hasMissingHubSchedulerData : !snapshot.incomplete.isEmpty
+        if isCachedSnapshot || errorMessage != nil || incomplete || age > staleAfter || age < -5 {
             return .stale
         }
         return isRefreshing ? .refreshing : .fresh
+    }
+}
+
+private enum SnapshotTransport {
+    case hub, hubLive, ssh, page, pageFallback, localFile, cached
+
+    var isHub: Bool { self == .hub || self == .hubLive }
+
+    var badge: String {
+        switch self {
+        case .hub: "Hub"
+        case .hubLive: "Hub Live"
+        case .ssh: "SSH"
+        case .page, .pageFallback: "Status Page"
+        case .localFile: "Local File"
+        case .cached: "Cached"
+        }
+    }
+}
+
+private enum HubSnapshotError: LocalizedError {
+    case stale, incomplete, disconnected
+
+    var errorDescription: String? {
+        switch self {
+        case .stale: "The local hub returned an outdated snapshot."
+        case .incomplete: "The local hub snapshot is missing scheduler data."
+        case .disconnected: "The local hub's event stream disconnected."
+        }
     }
 }
 
@@ -482,7 +703,7 @@ enum RefreshLoopPolicy: Equatable {
     static func minimumInterval(forSource source: ClusterSource) -> Int {
         switch source {
         case .ssh: minimumInterval
-        case .statusPage, .localSnapshotFile: 30
+        case .statusPage, .localSnapshotFile, .hubSocket: 30
         }
     }
 
@@ -510,11 +731,38 @@ struct RefreshConfiguration: Hashable {
     let interval: Int
     let fallbackToStatusPage: Bool
 
-    init(source: ClusterSource, enabled: Bool, interval: Int, fallbackToStatusPage: Bool = false) {
+    let hubSocketPath: String
+    let preferHubSocket: Bool
+    let sshHost: String
+    let privateSSHMux: Bool
+
+    var hubSource: ClusterSource? {
+        if source.hubSocketPath != nil { return source }
+        return source.usesSSH && preferHubSocket ? .hubSocket(path: hubSocketPath) : nil
+    }
+
+    var sshFallback: ClusterSource? {
+        guard source.hubSocketPath != nil, !sshHost.isEmpty else { return nil }
+        return .ssh(host: sshHost, privateMux: privateSSHMux)
+    }
+
+    var allowsStatusPageFallback: Bool {
+        fallbackToStatusPage && (source.usesSSH || source.hubSocketPath != nil)
+    }
+
+    init(
+        source: ClusterSource, enabled: Bool, interval: Int, fallbackToStatusPage: Bool = false,
+        hubSocketPath: String = ClusterSourceDefaults.hubSocketPath, preferHubSocket: Bool = true,
+        sshHost: String = "", privateSSHMux: Bool = false
+    ) {
         self.source = source
         self.enabled = enabled
         self.interval = interval
         self.fallbackToStatusPage = fallbackToStatusPage
+        self.hubSocketPath = hubSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.preferHubSocket = preferHubSocket
+        self.sshHost = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.privateSSHMux = privateSSHMux
     }
 
     /// Convenience for the SSH source, which callers identify by host.

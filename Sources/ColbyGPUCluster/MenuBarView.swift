@@ -65,6 +65,7 @@ struct MenuBarPanel: View {
     @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
     @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
+    @AppStorage("hubSocketPath") private var hubSocketPath = ClusterSourceDefaults.hubSocketPath
     @AppStorage("privateSSHMux") private var privateSSHMux = false
     @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
     @AppStorage("refreshInterval") private var refreshInterval = 60
@@ -72,7 +73,7 @@ struct MenuBarPanel: View {
     private var source: ClusterSource {
         ClusterSourceResolution.source(
             kind: dataSourceKind, url: statusPageURL, host: sshHost,
-            localPath: localSnapshotPath, privateMux: privateSSHMux
+            localPath: localSnapshotPath, privateMux: privateSSHMux, hubPath: hubSocketPath
         )
     }
 
@@ -139,6 +140,13 @@ struct MenuBarPanel: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Colby GPU Cluster").font(.headline)
+                if matchesSource, let badge = store.activeTransportBadge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(palette.accent)
+                        .lineLimit(1)
+                        .help(badge)
+                }
                 if matchesSource, store.hasLoaded, !store.snapshot.nodes.isEmpty {
                     Text(clusterSummary)
                         .font(.caption)

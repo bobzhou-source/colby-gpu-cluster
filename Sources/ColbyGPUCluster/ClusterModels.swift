@@ -246,11 +246,19 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var queuePublished = true
     var jobsScope: String? = nil
     var leases: [SnapshotLease]? = nil
+    var staleLeases: [SnapshotLease]? = nil
     var telemetry: GPUTelemetrySnapshot? = nil
     var incomplete: [String] = []
     var topologyFingerprint: String? = nil
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
+
+    // These optional hub sections can be absent even when the scheduler batch is current.
+    var hasMissingHubSchedulerData: Bool {
+        incomplete.contains { field in
+            field != "capacity.topology" && field != "capacity.telemetry" && field != "leases.leases"
+        }
+    }
 
     var freeGPUs: Int { nodes.reduce(0) { $0 + $1.freeGPUCount } }
     var totalGPUs: Int { nodes.reduce(0) { $0 + $1.totalGPUCount } }
