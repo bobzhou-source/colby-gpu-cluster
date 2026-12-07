@@ -59,12 +59,19 @@ struct RouterView: View {
             VStack(spacing: 0) {
                 dials
                 Hairline(palette: palette)
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ranking(query: query)
-                        ledger
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ranking(query: query)
+                            ledger.id(Self.ledgerID)
+                        }
+                        .padding(.bottom, 8)
                     }
-                    .padding(.bottom, 8)
+                    // An opened ledger is brought into view whole, not left under the fold.
+                    .onChange(of: showsLedger) { _, isOpen in
+                        guard isOpen else { return }
+                        Task { @MainActor in scroll.scrollTo(Self.ledgerID, anchor: .bottom) }
+                    }
                 }
             }
         }
@@ -172,7 +179,8 @@ struct RouterView: View {
             }
             let race = RouterRace(estimate: routing.estimate, query: store.routedQuery ?? query)
             if let pick = race.winner {
-                let focus = race.lanes.first { $0.id == (hoveredLane ?? pinnedLane) } ?? pick
+                let pinned = race.lanes.first { $0.id == pinnedLane }
+                let subject = pinned ?? race.lanes.first { $0.id == hoveredLane } ?? pick
                 VStack(alignment: .leading, spacing: 0) {
                     verdict(race, pick: pick)
                     RouterRacePlate(
@@ -183,19 +191,19 @@ struct RouterView: View {
                         onPin: { pinnedLane = pinnedLane == $0 ? nil : $0 }
                     )
                     .padding(.top, 6)
-                    laneDetail(focus)
-                        .padding(.horizontal, panelInset)
+                    laneDetail(subject, isOpen: pinned != nil)
                         .padding(.top, 2)
                 }
                 // An answer to the previous question fades until its own arrives.
                 .opacity(store.routedQuery == query ? 1 : 0.5)
                 command(query)
             } else {
+                let asked = store.routedQuery ?? query
+                let unranked = routing.estimate.unqualifiedGRES.map { RouterText.profile($0.gpuProfile, short: true) }
                 message(
-                    "No GPU profile fits this request",
-                    detail: routing.estimate.unqualifiedGRES.isEmpty
-                        ? "Lower the VRAM or GPU count to see candidates."
-                        : "Not yet qualified for routing: \(routing.estimate.unqualifiedGRES.joined(separator: ", "))."
+                    "No qualified profile fits \(asked.minVRAMGB)G \(asked.gpus == 1 ? "on one GPU" : "across \(asked.gpus) GPUs")",
+                    detail: "Lower the VRAM or the GPU count to see a route."
+                        + (unranked.isEmpty ? "" : " The router has not qualified \(unranked.joined(separator: ", ")), so it is never ranked.")
                 )
             }
         } else if let error = store.routerError {
@@ -255,8 +263,8 @@ struct RouterView: View {
             Text(race.verdict)
                 .font(palette.text(11.5))
                 .foregroundStyle(palette.secondary)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .padding(.horizontal, panelInset)
         .padding(.top, 8)
@@ -266,73 +274,117 @@ struct RouterView: View {
 
     // MARK: Lane detail
 
-    /// How one lane's wait was modeled; follows the pointer, or the pinned lane.
-    private func laneDetail(_ lane: RouterRace.Lane) -> some View {
+    /// One quiet line on how a lane's wait was modeled; it follows the pointer
+    /// until a lane is pinned, which opens the figures behind the estimate.
+    private func laneDetail(_ lane: RouterRace.Lane, isOpen: Bool) -> some View {
         let candidate = lane.candidate
-        let dash = "—"
-        let samples = [
-            candidate.observations.map { "n \($0.formatted())" },
-            candidate.priorWeight.map { "prior \(RouterText.percent($0))" },
-        ].compactMap { $0 }.joined(separator: " · ")
-        let free = [
-            candidate.freeGPUs.map { "\($0)" },
-            candidate.largestFreeNodeGPUs.flatMap { largest in candidate.maxNodeGPUs.map { "node \(largest)/\($0)" } },
-        ].compactMap { $0 }.joined(separator: " · ")
-        let penalty = candidate.penaltySeconds > 0
-            ? [
-                candidate.fragmentationPenaltySeconds > 0 ? "frag \(RouterText.duration(candidate.fragmentationPenaltySeconds))" : nil,
-                candidate.peerImpactPenaltySeconds > 0 ? "peer \(RouterText.duration(candidate.peerImpactPenaltySeconds))" : nil,
-            ].compactMap { $0 }.joined(separator: " · ")
-            : "none"
-        let gap = lane.gaps.first.map {
-            "\($0.node ?? "node") \(RouterText.duration($0.seconds))\($0.sliceOnly ? " slice" : "")"
-        }
         let note = candidate.quotaThrottled
             ? candidate.quotaReason ?? "held by a scheduler quota"
             : candidate.softYieldRecommended ? "soft yield recommended" : nil
+        let brief = [
+            candidate.liveWaitSeconds.map { $0 < 60 ? "no queue now" : "queue \(RouterText.duration($0)) now" },
+            candidate.histWaitSeconds.map { "typically \(RouterText.duration($0))" },
+            candidate.uncertainty.map { "±\(RouterText.percent($0))" },
+        ].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                MicroLabel("\(lane.name) · \(candidate.status.rawValue)", palette: palette, color: palette.secondary)
-                if let note {
-                    Text(note)
-                        .font(palette.text(10.5))
-                        .foregroundStyle(palette.status(candidate.quotaThrottled ? .busy : .partial))
-                        .lineLimit(1)
+            Button {
+                pinnedLane = isOpen ? nil : lane.id
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(palette.tertiary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    MicroLabel("\(lane.name) · \(candidate.status.rawValue)", palette: palette, color: palette.secondary)
+                        .layoutPriority(1)
+                    if let note {
+                        Text(note)
+                            .font(palette.text(10.5))
+                            .foregroundStyle(palette.status(candidate.quotaThrottled ? .busy : .partial))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    if isOpen {
+                        MicroLabel("Pinned", palette: palette)
+                            .layoutPriority(1)
+                    } else if note == nil {
+                        Text(brief)
+                            .font(palette.text(10.5))
+                            .foregroundStyle(palette.tertiary)
+                            .lineLimit(1)
+                    }
                 }
-                Spacer(minLength: 6)
-                MicroLabel(pinnedLane == lane.id ? "Pinned" : "How the wait was modeled", palette: palette)
+                .padding(.horizontal, panelInset)
+                .frame(height: 22)
             }
-            .frame(height: 18)
+            .buttonStyle(AtlasButtonStyle(palette: palette))
+            .accessibilityLabel(
+                [lane.name, candidate.status.rawValue.lowercased(), note, brief].compactMap { $0 }.joined(separator: ", ")
+            )
+            .accessibilityHint(isOpen ? "Collapse the figures" : "Show the figures behind the estimate")
+            if isOpen { laneFigures(lane) }
+        }
+    }
+
+    /// Everything the router weighed for one lane, in plain words: the wait on the left, the place on the right.
+    private func laneFigures(_ lane: RouterRace.Lane) -> some View {
+        let candidate = lane.candidate
+        let dash = "—"
+        let free = [
+            candidate.freeGPUs.map { "\($0)" },
+            candidate.largestFreeNodeGPUs.flatMap { most in candidate.maxNodeGPUs.map { "freest node \(most) of \($0)" } },
+        ].compactMap { $0 }.joined(separator: " · ")
+        let penalty = [
+            candidate.fragmentationPenaltySeconds > 0
+                ? "fragmenting \(RouterText.duration(candidate.fragmentationPenaltySeconds))" : nil,
+            candidate.peerImpactPenaltySeconds > 0 ? "peers \(RouterText.duration(candidate.peerImpactPenaltySeconds))" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+        let gap = lane.gaps.first.map {
+            "\($0.node ?? "node") \(RouterText.duration($0.seconds))\($0.sliceOnly ? " slice" : "")"
+        }
+        let typical = [
+            candidate.histWaitSeconds.map { RouterText.duration($0) },
+            candidate.uncertainty.map { "±\(RouterText.percent($0))" },
+        ].compactMap { $0 }.joined(separator: " ")
+        let history = [
+            candidate.observations.map { "\($0.formatted()) jobs" },
+            candidate.priorWeight.map { "\(RouterText.percent($0)) weight" },
+        ].compactMap { $0 }.joined(separator: " · ")
+        return VStack(spacing: 0) {
             Hairline(palette: palette)
-            HStack(spacing: 0) {
-                stat("Live queue", candidate.liveWaitSeconds.map(RouterText.duration) ?? dash)
-                stat("History", candidate.histWaitSeconds.map(RouterText.duration) ?? dash)
-                stat("Samples", samples.isEmpty ? dash : samples)
-                stat("Spread", candidate.uncertainty.map { "±\(RouterText.percent($0))" } ?? dash)
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 0) {
+                    figure("Queue now", candidate.liveWaitSeconds.map { RouterText.duration($0) } ?? dash, label: 78)
+                    figure("Typical", typical.isEmpty ? dash : typical, label: 78)
+                    figure("History", history.isEmpty ? dash : history, label: 78)
+                    figure("Walltime", candidate.recommendedWalltimeSeconds.map { RouterText.duration($0) } ?? dash, label: 78)
+                }
+                VStack(spacing: 0) {
+                    figure("Free GPUs", free.isEmpty ? dash : free, label: 66)
+                    figure("Pending", "\(candidate.ownPending ?? 0) yours · \(candidate.otherPending ?? 0) peers", label: 66)
+                    figure("Penalty", penalty.isEmpty ? "none" : penalty, label: 66)
+                    figure("Idle gap", gap ?? "none", label: 66)
+                }
             }
-            Hairline(palette: palette)
-            HStack(spacing: 0) {
-                stat("Free GPUs", free.isEmpty ? dash : free)
-                stat("Pending", "you \(candidate.ownPending ?? 0) · peers \(candidate.otherPending ?? 0)")
-                stat("Penalty", penalty)
-                stat("Idle gap", gap ?? "none")
-            }
+            .padding(.vertical, 3)
             Hairline(palette: palette)
         }
+        .padding(.horizontal, panelInset)
         .accessibilityElement(children: .combine)
     }
 
-    private func stat(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func figure(_ title: String, _ value: String, label: CGFloat) -> some View {
+        HStack(spacing: 6) {
             MicroLabel(title, palette: palette)
+                .frame(width: label, alignment: .leading)
             Text(value)
                 .font(palette.text(10.5, weight: .medium))
                 .foregroundStyle(palette.secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 3)
+        .frame(height: 15)
     }
 
     // MARK: Command
@@ -433,7 +485,12 @@ struct RouterView: View {
             .accessibilityHint(showsLedger ? "Collapse" : "Expand")
 
             if showsLedger {
-                if let routing = store.routing { calibrationRow(routing) }
+                if let routing = store.routing {
+                    calibrationRow(routing)
+                    if store.hasLoadedHarness || store.harnessError != nil {
+                        Hairline(palette: palette).padding(.horizontal, panelInset)
+                    }
+                }
                 if let error = store.harnessError {
                     ledgerNote("\(error)\(rows.isEmpty ? "" : " Showing the last reading.")", status: .busy)
                 }
@@ -455,26 +512,36 @@ struct RouterView: View {
         "\(count) \(noun)\(count == 1 ? "" : "s")"
     }
 
+    private static let ledgerID = "ledger"
+
+    /// Every ledger row opens with its kind in one column, so what follows lines up down the list.
+    private func ledgerKind(_ kind: String) -> some View {
+        Text(kind)
+            .font(Self.mono(10))
+            .foregroundStyle(palette.tertiary)
+            .frame(width: 50, alignment: .leading)
+    }
+
     private func calibrationRow(_ routing: RouterState) -> some View {
-        HStack(spacing: 11) {
-            Text("forecast")
-                .font(Self.mono(10))
-                .foregroundStyle(palette.tertiary)
-                .frame(width: 50, alignment: .leading)
+        HStack(spacing: 8) {
+            ledgerKind("forecast")
             if let calibration = routing.calibration, calibration.n > 0 {
-                metric("n", calibration.n.formatted())
-                if let mae = calibration.maeSeconds { metric("MAE", RouterText.duration(mae)) }
-                if let bias = calibration.biasSeconds { metric("bias", RouterText.signedDuration(bias)) }
-                if let rate = calibration.within5mRate { metric("≤5m", RouterText.percent(rate)) }
-                if let rate = calibration.within2xRate { metric("≤2×", RouterText.percent(rate)) }
+                HStack(spacing: 11) {
+                    metric("n", calibration.n.formatted())
+                    if let mae = calibration.maeSeconds { metric("MAE", RouterText.duration(mae)) }
+                    if let bias = calibration.biasSeconds { metric("bias", RouterText.signedDuration(bias)) }
+                    if let rate = calibration.within5mRate { metric("≤5m", RouterText.percent(rate)) }
+                    if let rate = calibration.within2xRate { metric("≤2×", RouterText.percent(rate)) }
+                }
             } else {
                 Text("Awaiting the first calibrated acquisition")
                     .font(palette.text(11.5))
                     .foregroundStyle(palette.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
             if let samples = routing.observations {
-                Text("\(samples.formatted()) sacct samples")
+                Text("\(samples.formatted()) samples")
                     .font(palette.text(11))
                     .foregroundStyle(palette.tertiary)
                     .lineLimit(1)
@@ -521,24 +588,24 @@ struct RouterView: View {
             row.timeLeft.map { "\($0) left" } ?? "—"
         }
         return HStack(spacing: 8) {
-            PlotMark(color: palette.status(status))
-            Text(name.isEmpty ? "lease" : name)
+            ledgerKind("lease")
+            Text(name.isEmpty ? "—" : name)
                 .font(palette.text(12, weight: .semibold))
                 .foregroundStyle(palette.primary)
-                .frame(width: 92, alignment: .leading)
+                .frame(width: 84, alignment: .leading)
             Text((row.isStale ? "stale" : row.state ?? "unknown").uppercased())
                 .font(palette.text(9.5, weight: .semibold))
                 .tracking(0.6)
                 .foregroundStyle(palette.status(status))
-                .fixedSize()
+                .frame(width: 66, alignment: .leading)
             Text(row.occupancy ?? "")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.jobID.map { "#\($0)" } ?? "")
                 .font(Self.mono(10.5))
-                .fixedSize()
+                .frame(width: 58, alignment: .trailing)
             Text(expiry)
                 .foregroundStyle(row.isStale ? palette.status(.busy) : palette.secondary)
-                .fixedSize()
+                .frame(width: 70, alignment: .trailing)
         }
         .font(palette.text(11.5))
         .foregroundStyle(palette.secondary)
@@ -578,10 +645,7 @@ struct RouterView: View {
 
     private func boardRow(kind: String, title: String, detail: String, trailing: String) -> some View {
         HStack(spacing: 8) {
-            Text(kind)
-                .font(Self.mono(10))
-                .foregroundStyle(palette.tertiary)
-                .frame(width: 50, alignment: .leading)
+            ledgerKind(kind)
             Text(title)
                 .font(palette.text(12, weight: .medium))
                 .foregroundStyle(palette.primary)

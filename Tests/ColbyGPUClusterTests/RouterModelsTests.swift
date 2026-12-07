@@ -73,7 +73,10 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertNil(state.calibration)
         XCTAssertEqual(state.estimate.role, "train")
         XCTAssertEqual(state.estimate.hedgeK, 3)
-        XCTAssertEqual(state.estimate.unqualifiedGRES, ["gpu:t4"])
+        XCTAssertEqual(state.estimate.unqualifiedGRES, [
+            RouterUnqualifiedGRES(gpuProfile: "t4", gresKinds: ["gpu:t4", "gpu:tesla_t4"], reason: "unqualified_gpu_capability"),
+        ])
+        XCTAssertEqual(state.estimate.candidates.map(\.recommendedWalltimeSeconds), [1_800, nil, nil])
         // The fixture lists the slower profile first; the plate must still lead with the best score.
         XCTAssertEqual(state.estimate.candidates.map(\.gpuProfile), ["rtxpro6000", "a100", "h200"])
         XCTAssertEqual(state.estimate.candidates.last?.score, 44_287.5)
@@ -129,6 +132,23 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertNil(bare.freeGPUs)
         XCTAssertNil(bare.uncertainty)
         XCTAssertEqual(bare.status, .queued)
+    }
+
+    func testUnqualifiedGRESDecodesRecordsBareNamesAndSkipsWhatIsNeither() throws {
+        let state = try decode(RouterState.self, """
+        {"estimate":{"candidates":[],"unqualified_gres":[
+            {"gpu_profile":"t4","gres_kinds":["gpu:t4"],"reason":"unqualified_gpu_capability"},
+            "gpu:p100",
+            {"gres_kinds":["gpu:k80"]},
+            {"gpu_profile":"v100","gres_kinds":"gpu:v100"},
+            7
+        ]}}
+        """)
+        XCTAssertEqual(state.estimate.unqualifiedGRES, [
+            RouterUnqualifiedGRES(gpuProfile: "t4", gresKinds: ["gpu:t4"], reason: "unqualified_gpu_capability"),
+            RouterUnqualifiedGRES(gpuProfile: "gpu:p100"),
+            RouterUnqualifiedGRES(gpuProfile: "v100"),
+        ])
     }
 
     func testStateLevelCalibrationBacksAnEstimateWithoutOne() throws {
@@ -331,7 +351,8 @@ final class RouterModelsTests: XCTestCase {
         "a100":{"hist_wait_s":43429.3,"forecast_error":1.13,"prior_weight":0.16,"n_obs":1561,"calibration":null},
         "rtxpro6000":{"hist_wait_s":2054.9,"forecast_error":0.8,"prior_weight":0.02,"n_obs":6240,"calibration":null}}},
      "estimate":{"ok":true,"role":"train","gpus":1,"recommended_hedge_k":3,
-        "calibration":{"a100":null,"rtxpro6000":null},"calibration_overall":null,"unqualified_gres":["gpu:t4"],
+        "calibration":{"a100":null,"rtxpro6000":null},"calibration_overall":null,
+        "unqualified_gres":[{"gpu_profile":"t4","gres_kinds":["gpu:t4","gpu:tesla_t4"],"reason":"unqualified_gpu_capability"}],
         "candidates":[
           {"gpu_profile":"a100","tier":3,"wait_s":0,"compute_s":2400.0,"live_wait_s":0,"hist_wait_s":43429.3,
            "free_gpus":1,"largest_free_node_gpus":1,"max_node_gpus":4,"free_now":true,"immediate":false,
@@ -342,7 +363,8 @@ final class RouterModelsTests: XCTestCase {
            "quota_throttled":true,"quota_reason":"QOSMaxGRESPerUser","quota_headroom_gpus":0,
            "peer_impact_penalty_s":1500.0,"backfill_windows":[],"score":44287.5},
           {"gpu_profile":"rtxpro6000","tier":5,"catalog_tier":5,"role_preferred":false,
-           "wait_s":4238.5,"compute_s":1200.0,"live_wait_s":4275.5,"hist_wait_s":2054.9,"prior_weight":0.02,
+           "wait_s":4238.5,"compute_s":1200.0,"recommended_walltime_s":1800.0,
+           "live_wait_s":4275.5,"hist_wait_s":2054.9,"prior_weight":0.02,
            "forecast_error":0.8,"n_obs":6240,"uncertainty":0.8,"recommended_hedge_k":3,"free_gpus":0,
            "largest_free_node_gpus":0,"free_now":false,"own_pending":0,"other_pending":1,"immediate":false,
            "release_s":3661.0,"quota_throttled":false,"quota_reason":null,"quota_headroom_gpus":8,"max_node_gpus":4,

@@ -218,12 +218,14 @@ Set the question on six dials (VRAM, run time, GPU count, role, host RAM, and
 whether the job can checkpoint); drag a dial or click a detent. The answer is
 drawn as a race on one time axis, a lane per GPU tier: hatching is the modeled
 wait with a whisker for its uncertainty, the solid block is the compute time at
-that tier's speed, and a finer hatch after it is the router's penalty. A
-vertical line marks the finish of the tier ranked first. A bracket joins the
-tiers a hedged acquire submits to together; a flag marks the one that starts
-first and keeps the lease. A green frame is an idle gap on a node before a
-queued peer starts (dashed when only a checkpointed slice fits). Hover a lane,
-or click to pin it, for the figures behind its estimate. The matching
+that tier's speed, and a thin bar under its end is the router's penalty, which
+ranks the tier without moving its finish. A vertical line marks the finish of
+the tier ranked first. A bracket joins the tiers a hedged acquire races; a flag
+marks the one that starts first and keeps the lease, and a tier held by quota
+stands outside the bracket. A green frame is an idle gap on a node before a
+queued peer starts (dashed when only a checkpointed slice fits). The line under
+the plate sums up the lane under the pointer; click a lane, or that line, to
+pin it and open the figures behind its estimate. The matching
 `ml-experiment lease acquire` command is offered to copy; the view never
 acquires a lease itself. **Ledger** opens the router's calibration and the
 harness's retained leases, agents, and claims.

@@ -116,7 +116,8 @@ struct RouterFixture: Sendable {
         name: "empty", query: RouterQuery(minVRAMGB: 120, durationMinutes: 60, gpus: 4),
         json: """
         {"ok":true,"observed_at":"2026-12-06T23:52:42Z",
-         "estimate":{"ok":true,"role":"train","gpus":4,"candidates":[],"unqualified_gres":["gpu:t4"]}}
+         "estimate":{"ok":true,"role":"train","gpus":4,"candidates":[],
+           "unqualified_gres":[{"gpu_profile":"t4","gres_kinds":["gpu:t4"],"reason":"unqualified_gpu_capability"}]}}
         """
     )
 }

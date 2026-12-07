@@ -1590,6 +1590,7 @@ struct CityRenderer {
             height: titanRenderBounds.height * camera.scale
         ).insetBy(dx: -8, dy: -8)
         let routeStops = route.map { routeStops(for: $0, camera: camera) } ?? []
+        let pennants = routePennants(context: overlayContext, stops: routeStops)
         drawRouteStakes(context: &overlayContext, stops: routeStops)
         drawLabels(
             context: &context,
@@ -1601,10 +1602,11 @@ struct CityRenderer {
             band: band,
             palette: palette,
             visibleRect: plan.visibleRect,
-            exclusionRect: band == .province ? titanLabelExclusion : nil,
+            // A label gives way to the titan and to a route pennant rather than run under either.
+            exclusionRects: (band == .province ? [titanLabelExclusion] : []) + pennants.map(\.reach),
             hoveredPlotID: hoveredPlotID
         )
-        drawRoutePennants(context: &overlayContext, stops: routeStops)
+        drawRoutePennants(context: &overlayContext, pennants: pennants)
         drawHoverTooltip(context: &overlayContext, point: hoverPoint, plotID: hoveredPlotID, scape: scape, band: band, size: size)
         if let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
             drawSelectionOutline(context: &context, plot: selectedPlot)
@@ -4104,40 +4106,61 @@ struct CityRenderer {
         var mark: Color?
     }
 
+    /// A slip's rows, measured and stacked; the pennants plan around its frame before anything is drawn.
+    private struct SlipLayout {
+        var rows: [(text: GraphicsContext.ResolvedText, size: CGSize, y: CGFloat, mark: Color?, alpha: Double)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        var lead: CGFloat = 0
+        var strongest = 0.0
+
+        static let markSide: CGFloat = 5.5
+        static let markGap: CGFloat = 4
+
+        /// The slip's paper, for rows laid from `anchor`.
+        func frame(at anchor: CGPoint) -> CGRect {
+            CGRect(x: anchor.x - width / 2 - 6, y: anchor.y - lead - 3, width: width + 12, height: height + 7)
+        }
+    }
+
+    private func layoutSlip(context: GraphicsContext, rows: [SlipRow], leadingRowSitsAbove: Bool) -> SlipLayout? {
+        let visible = rows.filter { $0.alpha > 0.01 }
+        guard let strongest = visible.map(\.alpha).max() else { return nil }
+        var layout = SlipLayout(strongest: strongest)
+        for (index, row) in visible.enumerated() {
+            let text = context.resolve(Text(row.text).font(row.font).foregroundStyle(CalmCityStyle.ink.color.opacity(row.alpha)))
+            let size = text.measure(in: CGSize(width: 420, height: 24))
+            layout.rows.append((text, size, layout.height, row.mark, row.alpha))
+            layout.width = max(layout.width, size.width + (row.mark == nil ? 0 : SlipLayout.markSide + SlipLayout.markGap))
+            let advance = (size.height - 1) * CGFloat(min(1, row.alpha / 0.25))
+            if index == 0, leadingRowSitsAbove { layout.lead = advance + 1 }
+            layout.height += advance
+        }
+        return layout
+    }
+
     /// A plot's lettering is one paper slip set in ink, like a specimen
     /// label pinned to the plate: it reads on roof, field and water at any
     /// hour without halos or drop shadows. `leadingRowSitsAbove` hangs the
     /// first row above the anchor so signage keeps its ground position.
     private func drawSlip(context: inout GraphicsContext, at anchor: CGPoint, rows: [SlipRow], leadingRowSitsAbove: Bool) {
-        let visible = rows.filter { $0.alpha > 0.01 }
-        guard let strongest = visible.map(\.alpha).max() else { return }
-        let markSide: CGFloat = 5.5
-        let markGap: CGFloat = 4
-        var laid: [(text: GraphicsContext.ResolvedText, size: CGSize, y: CGFloat, mark: Color?, alpha: Double)] = []
-        var y: CGFloat = 0
-        var width: CGFloat = 0
-        var lead: CGFloat = 0
-        for (index, row) in visible.enumerated() {
-            let text = context.resolve(Text(row.text).font(row.font).foregroundStyle(CalmCityStyle.ink.color.opacity(row.alpha)))
-            let size = text.measure(in: CGSize(width: 420, height: 24))
-            laid.append((text, size, y, row.mark, row.alpha))
-            width = max(width, size.width + (row.mark == nil ? 0 : markSide + markGap))
-            let advance = (size.height - 1) * CGFloat(min(1, row.alpha / 0.25))
-            if index == 0, leadingRowSitsAbove { lead = advance + 1 }
-            y += advance
-        }
-        let origin = CGPoint(x: anchor.x - width / 2, y: anchor.y - lead)
-        let slip = CGRect(x: origin.x - 6, y: origin.y - 3, width: width + 12, height: y + 7)
-        let shape = Path(roundedRect: slip, cornerRadius: 2.5)
-        let presence = min(1, strongest * 1.8)
+        guard let layout = layoutSlip(context: context, rows: rows, leadingRowSitsAbove: leadingRowSitsAbove) else { return }
+        drawSlip(context: &context, at: anchor, layout: layout)
+    }
+
+    private func drawSlip(context: inout GraphicsContext, at anchor: CGPoint, layout: SlipLayout) {
+        let origin = CGPoint(x: anchor.x - layout.width / 2, y: anchor.y - layout.lead)
+        let shape = Path(roundedRect: layout.frame(at: anchor), cornerRadius: 2.5)
+        let presence = min(1, layout.strongest * 1.8)
         context.fill(shape, with: .color(CalmCityStyle.paper.color.opacity(0.96 * presence)))
         context.stroke(shape, with: .color(CalmCityStyle.ink.color.opacity(0.34 * presence)), lineWidth: 0.5)
-        for row in laid {
+        for row in layout.rows {
             var x = origin.x
             if let mark = row.mark {
-                let square = CGRect(x: x, y: origin.y + row.y + (row.size.height - markSide) / 2, width: markSide, height: markSide)
+                let side = SlipLayout.markSide
+                let square = CGRect(x: x, y: origin.y + row.y + (row.size.height - side) / 2, width: side, height: side)
                 context.fill(Path(square), with: .color(mark.opacity(row.alpha)))
-                x += markSide + markGap
+                x += side + SlipLayout.markGap
             }
             context.draw(row.text, at: CGPoint(x: x, y: origin.y + row.y), anchor: .topLeading)
         }
@@ -4159,7 +4182,7 @@ struct CityRenderer {
         band: ZoomBand,
         palette: AppPalette,
         visibleRect: CGRect,
-        exclusionRect: CGRect? = nil,
+        exclusionRects: [CGRect],
         hoveredPlotID: String? = nil
     ) {
         var activityLabels: [String: String?] = [:]
@@ -4170,7 +4193,7 @@ struct CityRenderer {
                     rect: labelGroupRect(for: plot, band: band, camera: camera, activity: activity))
         }
         let labelRects = labels.map(\.rect)
-            .filter { rect in exclusionRect.map { !$0.intersects(rect) } ?? true }
+            .filter { rect in !exclusionRects.contains { $0.intersects(rect) } }
         var accepted = Self.nonOverlappingLabelRects(labelRects)
         // Labels whose anchor sits well outside the viewport belong to a plot
         // that is only clipped in by a corner; skip them so they never hover
@@ -4396,9 +4419,26 @@ struct CityRenderer {
         }
     }
 
+    /// A route pennant planned before it is drawn, so labels and other pennants can keep clear of it.
+    private struct RoutePennant {
+        let stop: RouteStop
+        let slip: SlipLayout
+        /// The top of the staff, where the slip is planted.
+        var foot: CGPoint
+
+        var anchor: CGPoint { CGPoint(x: foot.x, y: foot.y - slip.height - 3) }
+        var frame: CGRect { slip.frame(at: anchor) }
+        /// The slip and the staff beneath it.
+        var reach: CGRect {
+            CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: max(frame.height, stop.roof.y - frame.minY))
+                .insetBy(dx: -3, dy: -3)
+        }
+    }
+
     /// One pennant per shortlisted tier, on a roof of its gap node if it has
-    /// one, in the labels' own paper and ink. The pick is planted last, on top.
-    private func drawRoutePennants(context: inout GraphicsContext, stops: [RouteStop]) {
+    /// one, in the labels' own paper and ink. The pick is planted first, where
+    /// it belongs; a pennant that would cover another flies from a taller staff.
+    private func routePennants(context: GraphicsContext, stops: [RouteStop]) -> [RoutePennant] {
         var planted: [Int: RouteStop] = [:]
         for stop in stops {
             guard let rival = planted[stop.stop.rank] else {
@@ -4407,13 +4447,9 @@ struct CityRenderer {
             }
             if stop.hasGap, !rival.hasGap { planted[stop.stop.rank] = stop }
         }
-        for stop in planted.values.sorted(by: { $0.stop.rank > $1.stop.rank }) {
+        var pennants: [RoutePennant] = []
+        for stop in planted.values.sorted(by: { $0.stop.rank < $1.stop.rank }) {
             let isPick = stop.stop.rank == 1
-            let foot = CGPoint(x: stop.roof.x, y: stop.roof.y - 11)
-            var staff = Path()
-            staff.move(to: stop.roof)
-            staff.addLine(to: foot)
-            context.stroke(staff, with: .color(CalmCityStyle.ink.color.opacity(0.9)), lineWidth: 1)
             var rows = [SlipRow(
                 text: "#\(stop.stop.rank) \(stop.stop.name)", font: Self.labelFont(size: isPick ? 11 : 10, weight: .bold),
                 alpha: isPick || stop.stop.isRacer ? 1 : 0.72, mark: isPick ? CalmCityStyle.marigold.color : nil
@@ -4424,8 +4460,27 @@ struct CityRenderer {
                     mark: CalmCityStyle.spruce.color
                 ))
             }
-            let height: CGFloat = stop.hasGap ? 30 : 19
-            drawSlip(context: &context, at: CGPoint(x: foot.x, y: foot.y - height + 3), rows: rows, leadingRowSitsAbove: false)
+            guard let slip = layoutSlip(context: context, rows: rows, leadingRowSitsAbove: false) else { continue }
+            var pennant = RoutePennant(stop: stop, slip: slip, foot: CGPoint(x: stop.roof.x, y: stop.roof.y - 11))
+            // Each lift clears one planted slip, so the climb ends within the shortlist.
+            for _ in pennants {
+                guard let blocker = pennants.first(where: { $0.frame.insetBy(dx: -3, dy: -3).intersects(pennant.frame) })
+                else { break }
+                pennant.foot.y = blocker.frame.minY - 5
+            }
+            pennants.append(pennant)
+        }
+        return pennants
+    }
+
+    /// Lower ranks first, so the pick's pennant lies on top.
+    private func drawRoutePennants(context: inout GraphicsContext, pennants: [RoutePennant]) {
+        for pennant in pennants.reversed() {
+            var staff = Path()
+            staff.move(to: pennant.stop.roof)
+            staff.addLine(to: pennant.foot)
+            context.stroke(staff, with: .color(CalmCityStyle.ink.color.opacity(0.9)), lineWidth: 1)
+            drawSlip(context: &context, at: pennant.anchor, layout: pennant.slip)
         }
     }
 

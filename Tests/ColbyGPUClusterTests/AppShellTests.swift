@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -267,6 +268,23 @@ final class AppShellTests: XCTestCase {
 
     func testWindowVisibilityDefaultsToVisible() {
         XCTAssertTrue(WindowVisibilityState().isVisible)
+    }
+
+    func testWindowVisibilityEndsWhenTheViewLeavesItsWindow() {
+        var state = WindowVisibilityState()
+        state.update(occlusionState: [.visible])
+        XCTAssertTrue(state.isVisible)
+        state.detach()
+        XCTAssertFalse(state.isVisible)
+    }
+
+    func testPanelClockTicksOnlyWhileTheWindowIsVisible() {
+        let start = Date(timeIntervalSinceReferenceDate: 1_000)
+        XCTAssertEqual(Array(PanelClock(isRunning: false).entries(from: start, mode: .normal)), [start])
+        XCTAssertEqual(
+            Array(PanelClock(isRunning: true).entries(from: start, mode: .normal).prefix(3)),
+            [start, start + 1, start + 2]
+        )
     }
 
     func testEmptyHostRefreshPolicyFetchesOnceWithoutScheduling() {

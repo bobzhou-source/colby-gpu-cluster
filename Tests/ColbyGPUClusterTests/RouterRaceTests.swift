@@ -59,9 +59,19 @@ final class RouterRaceTests: XCTestCase {
         XCTAssertEqual(pick.start, 26_382)
         XCTAssertEqual(pick.finish, 31_782)
         XCTAssertFalse(pick.startsNow)
+        // The start may slip 55% either way, but the whisker is not drawn past the lane's own finish.
         let whisker = try XCTUnwrap(pick.whisker)
         XCTAssertEqual(whisker.lowerBound, 26_382 * 0.45, accuracy: 1e-6)
-        XCTAssertEqual(whisker.upperBound, 26_382 * 1.55, accuracy: 1e-6)
+        XCTAssertEqual(whisker.upperBound, 31_782)
+        XCTAssertTrue(pick.whiskerIsOpen)
+
+        var steady = RouterCandidate(gpuProfile: "a100")
+        steady.waitSeconds = 1_000
+        steady.computeSeconds = 5_000
+        steady.uncertainty = 0.5
+        let whole = RouterRace(estimate: RouterEstimate(candidates: [steady]), query: RouterQuery()).lanes[0]
+        XCTAssertEqual(whole.whisker, 500...1_500, "A spread that ends inside the run is drawn whole.")
+        XCTAssertFalse(whole.whiskerIsOpen)
 
         let open = race.lanes[1]
         XCTAssertTrue(open.startsNow)
@@ -72,11 +82,7 @@ final class RouterRaceTests: XCTestCase {
         XCTAssertEqual(race.lanes[2].finish, 35_927)
         XCTAssertEqual(race.lanes[2].scoredEnd, 42_227)
 
-        XCTAssertEqual(
-            race.verdict,
-            "Waits 7h 20m, then runs 1h 30m at 2×: done 1h 10m before L4, which could start now. "
-                + "Hedged: L4 starts first and keeps the lease; --hedge-k 1 holds out for H200."
-        )
+        XCTAssertEqual(race.verdict, "Done 1h 10m before L4, but L4 starts first and keeps the lease.")
     }
 
     func testTheHedgeRacesTheLeadingLanesAndFiresWhenTheFirstOfThemStarts() throws {
@@ -86,8 +92,10 @@ final class RouterRaceTests: XCTestCase {
         XCTAssertEqual(race.gunSeconds, 0, "L4 starts first, so it keeps the lease and H200 is cancelled.")
         XCTAssertEqual(race.starter?.name, "L4")
 
+        // H200 is on the shortlist of three but held by quota: it cannot start, so it is not in the race.
         let congested = try RouterFixture.congested.race()
-        XCTAssertEqual(congested.raceK, 3)
+        XCTAssertEqual(congested.raceK, 2)
+        XCTAssertEqual(congested.lanes.map(\.isRacer), [true, true, false])
         XCTAssertEqual(congested.gunSeconds, 43_200)
         XCTAssertEqual(congested.starter?.rank, 1)
 
@@ -103,13 +111,31 @@ final class RouterRaceTests: XCTestCase {
         )
         XCTAssertEqual(narrow.raceK, 1)
         XCTAssertEqual(RouterRace(estimate: RouterEstimate(recommendedHedgeK: 0), query: RouterQuery()).raceK, 1)
+
+        var held = RouterCandidate(gpuProfile: "h200")
+        held.quotaThrottled = true
+        var alsoHeld = RouterCandidate(gpuProfile: "a100")
+        alsoHeld.quotaThrottled = true
+        let heldPick = RouterRace(
+            estimate: RouterEstimate(
+                candidates: [held, RouterCandidate(gpuProfile: "l4"), RouterCandidate(gpuProfile: "l40s")], recommendedHedgeK: 3
+            ),
+            query: RouterQuery()
+        )
+        XCTAssertEqual(heldPick.lanes.map(\.isRacer), [false, true, true], "A held pick stands outside its own race.")
+        XCTAssertEqual(heldPick.raceK, 2)
+        let allHeld = RouterRace(estimate: RouterEstimate(candidates: [held, alsoHeld], recommendedHedgeK: 2), query: RouterQuery())
+        XCTAssertEqual(allHeld.lanes.map(\.isRacer), [true, false], "With the whole shortlist held, the pick is submitted alone.")
+        XCTAssertNil(allHeld.gunSeconds)
+        let lone = RouterRace(estimate: RouterEstimate(candidates: [held], recommendedHedgeK: 1), query: RouterQuery())
+        XCTAssertEqual(lone.lanes.map(\.isRacer), [true], "An unhedged pick is the submission, held or not.")
     }
 
     func testAShortJobIsNotWorthQueueingFor() throws {
         let race = try RouterFixture.shortBurst.race()
         XCTAssertEqual(race.winner?.name, "L4")
         XCTAssertEqual(race.winner?.startsNow, true)
-        XCTAssertEqual(race.verdict, "Starts now. H200 runs 2× but queues 7h 20m first, finishing 6h 51m later.")
+        XCTAssertEqual(race.verdict, "Starts now. H200 runs 2× but finishes 6h 51m later.")
     }
 
     func testGapsKeepOnePerNodeAndPreferTheOneThatHoldsTheWholeJob() throws {
@@ -119,11 +145,7 @@ final class RouterRaceTests: XCTestCase {
         XCTAssertEqual(pick.gaps, [RouterRace.Gap(node: "n10", seconds: 5_400, sliceOnly: false)])
         XCTAssertEqual(race.lanes[1].gaps, [RouterRace.Gap(node: "n16", seconds: 1_800, sliceOnly: true)])
         XCTAssertEqual(race.lanes[2].gaps, [])
-        XCTAssertEqual(
-            race.verdict,
-            "Starts now. RTX runs 1.5× but queues 2h 30m first, finishing 2h 10m later. "
-                + "It fits a 1h 30m idle gap on n10 before a queued peer starts."
-        )
+        XCTAssertEqual(race.verdict, "Starts now in a 1h 30m idle gap on n10, before a queued peer starts.")
 
         var candidate = RouterCandidate(gpuProfile: "a100")
         candidate.waitSeconds = 7_200
@@ -139,22 +161,15 @@ final class RouterRaceTests: XCTestCase {
             RouterRace.Gap(node: "n2", seconds: 2_400, sliceOnly: true),
             RouterRace.Gap(node: "n3", seconds: 1_500, sliceOnly: true),
         ], "Empty windows are dropped, the longer slice of a node wins, longest first.")
-        XCTAssertEqual(
-            sliced.verdict,
-            "Waits 2h, then runs 1h at 1×. It is the only tier that fits. A 40m slice is open on n2 until a queued peer starts."
-        )
+        XCTAssertEqual(sliced.verdict, "Waits 2h, runs 1h at 1×; a 40m slice is open on n2 now.")
     }
 
-    func testACongestedFieldNamesTheRunnerUpAndTheHedge() throws {
+    func testACongestedFieldNamesTheRunnerUp() throws {
         let race = try RouterFixture.congested.race()
         XCTAssertEqual(race.lanes.map(\.name), ["RTX", "A100", "H200"])
         XCTAssertEqual(race.lanes[2].candidate.status, .quota)
         XCTAssertEqual(race.rule.horizon, 172_800)
-        XCTAssertEqual(
-            race.verdict,
-            "Waits 12h, then runs 5h 20m at 1.5×: done 7h 40m ahead of A100. "
-                + "Hedged: the top 3 race and the first to start keeps the lease."
-        )
+        XCTAssertEqual(race.verdict, "Waits 12h, runs 5h 20m at 1.5×: 7h 40m ahead of A100.")
     }
 
     func testAnEmptyRankingHasNoRaceToDraw() throws {

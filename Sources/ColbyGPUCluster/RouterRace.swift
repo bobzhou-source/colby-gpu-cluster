@@ -69,12 +69,15 @@ struct RouterRace: Equatable, Sendable {
         let candidate: RouterCandidate
         /// 1 is the router's pick.
         let rank: Int
-        /// Submitted when the route is acquired; the rest of the field is context.
+        /// Submitted to start when the route is acquired; the rest of the field is context.
         let isRacer: Bool
         /// Runtime against the baseline the duration was quoted for: 2 halves it.
         let speed: Double?
-        /// Where the start may really fall: the wait give or take its uncertainty.
+        /// Where the start may really fall: the wait give or take its uncertainty,
+        /// drawn no further than the lane's own finish.
         let whisker: ClosedRange<Double>?
+        /// The uncertainty reaches past the finish, where the whisker is cut.
+        let whiskerIsOpen: Bool
         /// Longest first.
         let gaps: [Gap]
 
@@ -88,42 +91,48 @@ struct RouterRace: Equatable, Sendable {
     }
 
     let lanes: [Lane]
-    /// How many of the leading lanes are submitted together; 1 is no hedge.
+    /// How many lanes race for the lease; 1 is no hedge.
     let raceK: Int
     let rule: RouterTimeRule
-    /// One sentence on why the pick wins, and one on what hedges or helps it.
+    /// One line on why the pick wins, or on what the race does to it.
     let verdict: String
 
     init(estimate: RouterEstimate, query: RouterQuery) {
-        let raceK = min(max(1, estimate.hedgeK ?? 1), max(1, estimate.candidates.count))
+        let hedge = min(max(1, estimate.hedgeK ?? 1), max(1, estimate.candidates.count))
+        // A tier held by quota cannot start, so it is no racer; a shortlist held whole leaves the pick alone.
+        let open = estimate.candidates.prefix(hedge).indices.filter { !estimate.candidates[$0].quotaThrottled }
+        let racers = hedge > 1 && !open.isEmpty ? open : [0]
         let baseline = Double(query.durationMinutes) * 60
         let lanes = estimate.candidates.enumerated().map { index, candidate in
             let spread = min(max(0, candidate.uncertainty ?? 0), 1)
             let wait = candidate.waitSeconds
+            let reach = wait * (1 + spread)
+            let hasWhisker = wait >= 60 && spread > 0
             return Lane(
-                candidate: candidate, rank: index + 1, isRacer: index < raceK,
+                candidate: candidate, rank: index + 1, isRacer: racers.contains(index),
                 speed: candidate.computeSeconds > 0 ? baseline / candidate.computeSeconds : nil,
-                whisker: wait >= 60 && spread > 0 ? (wait * (1 - spread))...(wait * (1 + spread)) : nil,
+                whisker: hasWhisker ? (wait * (1 - spread))...min(reach, candidate.totalSeconds) : nil,
+                whiskerIsOpen: hasWhisker && reach > candidate.totalSeconds,
                 gaps: Self.gaps(candidate)
             )
         }
         self.lanes = lanes
-        self.raceK = raceK
+        raceK = racers.count
         rule = RouterTimeRule(covering: lanes.map(\.scoredEnd).max() ?? 0)
-        verdict = Self.verdict(lanes: lanes, raceK: raceK)
+        verdict = Self.verdict(lanes: lanes, starter: racers.count > 1 ? Self.starter(lanes: lanes) : nil)
     }
 
     var winner: Lane? { lanes.first }
 
     /// The racer that starts first keeps the lease; every other racer is cancelled at that moment.
     var starter: Lane? {
-        raceK > 1 ? Self.starter(lanes: lanes, raceK: raceK) : nil
+        raceK > 1 ? Self.starter(lanes: lanes) : nil
     }
 
     var gunSeconds: Double? { starter?.start }
 
-    private static func starter(lanes: [Lane], raceK: Int) -> Lane? {
-        lanes.prefix(raceK).min { $0.start < $1.start }
+    private static func starter(lanes: [Lane]) -> Lane? {
+        lanes.filter(\.isRacer).min { $0.start < $1.start }
     }
 
     /// One gap per node: a window that fits the whole job outranks a slice of the same node.
@@ -141,56 +150,46 @@ struct RouterRace: Equatable, Sendable {
         return gaps.sorted { ($0.sliceOnly ? 1 : 0, -$0.seconds) < ($1.sliceOnly ? 1 : 0, -$1.seconds) }
     }
 
-    private static func verdict(lanes: [Lane], raceK: Int) -> String {
+    private static func verdict(lanes: [Lane], starter: Lane?) -> String {
         guard let pick = lanes.first else { return "" }
         let rivals = lanes.dropFirst()
-        let pace = pick.speed.map { " at \(RouterText.speed($0))" } ?? ""
-        var sentences: [String] = []
+        let gap = pick.gaps.first
+        let place = gap?.node.map { " on \($0)" } ?? ""
         if pick.startsNow {
+            if let gap {
+                let size = RouterText.duration(gap.seconds)
+                return gap.sliceOnly
+                    ? "Starts now in a \(size) slice\(place), until a queued peer starts."
+                    : "Starts now in a \(size) idle gap\(place), before a queued peer starts."
+            }
             let faster = rivals.filter { ($0.speed ?? 0) > (pick.speed ?? 0) * 1.05 }.min { $0.finish < $1.finish }
             if let faster, let speed = faster.speed, faster.finish > pick.finish {
-                sentences.append(
-                    "Starts now. \(faster.name) runs \(RouterText.speed(speed)) but queues \(RouterText.duration(faster.start)) first, finishing \(RouterText.duration(faster.finish - pick.finish)) later."
-                )
-            } else {
-                sentences.append(rivals.isEmpty ? "Starts now on the only tier that fits." : "Starts now on the fastest tier that fits.")
+                return "Starts now. \(faster.name) runs \(RouterText.speed(speed)) but finishes \(RouterText.duration(faster.finish - pick.finish)) later."
             }
-        } else {
-            let lead = "Waits \(RouterText.duration(pick.start)), then runs \(RouterText.duration(pick.candidate.computeSeconds))\(pace)"
-            if let open = rivals.first(where: \.startsNow) {
-                sentences.append(
-                    open.finish > pick.finish
-                        ? "\(lead): done \(RouterText.duration(open.finish - pick.finish)) before \(open.name), which could start now."
-                        : "\(lead). \(open.name) could start now but ranks lower once its penalties count."
-                )
-            } else if let next = rivals.first {
-                sentences.append(
-                    next.finish > pick.finish
-                        ? "\(lead): done \(RouterText.duration(next.finish - pick.finish)) ahead of \(next.name)."
-                        : "\(lead). \(next.name) ranks lower once its penalties count."
-                )
-            } else {
-                sentences.append("\(lead). It is the only tier that fits.")
-            }
+            return rivals.isEmpty ? "Starts now on the only tier that fits." : "Starts now on the fastest tier that fits."
         }
-        if let gap = pick.gaps.first {
-            let place = gap.node.map { " on \($0)" } ?? ""
-            sentences.append(
-                gap.sliceOnly
-                    ? "A \(RouterText.duration(gap.seconds)) slice is open\(place) until a queued peer starts."
-                    : "It fits a \(RouterText.duration(gap.seconds)) idle gap\(place) before a queued peer starts."
-            )
-        } else if raceK > 1 {
-            // The hedge can hand the lease to a lane the ranking did not lead with.
-            if let first = starter(lanes: lanes, raceK: raceK), first.id != pick.id {
-                sentences.append(
-                    "Hedged: \(first.name) starts first and keeps the lease; --hedge-k 1 holds out for \(pick.name)."
-                )
-            } else {
-                sentences.append("Hedged: the top \(raceK) race and the first to start keeps the lease.")
-            }
+        // The race can hand the lease to a lane the ranking did not lead with.
+        if let starter, starter.id != pick.id {
+            return starter.finish > pick.finish
+                ? "Done \(RouterText.duration(starter.finish - pick.finish)) before \(starter.name), but \(starter.name) starts first and keeps the lease."
+                : "\(starter.name) starts first and keeps the lease; its penalties rank it lower."
         }
-        return sentences.joined(separator: " ")
+        let pace = pick.speed.map { " at \(RouterText.speed($0))" } ?? ""
+        let lead = "Waits \(RouterText.duration(pick.start)), runs \(RouterText.duration(pick.candidate.computeSeconds))\(pace)"
+        if let gap {
+            return "\(lead); a \(RouterText.duration(gap.seconds)) \(gap.sliceOnly ? "slice" : "idle gap") is open\(place) now."
+        }
+        if let open = rivals.first(where: \.startsNow) {
+            return open.finish > pick.finish
+                ? "\(lead): \(RouterText.duration(open.finish - pick.finish)) ahead of \(open.name), free now."
+                : "\(open.name) is free now but ranks lower once its penalties count."
+        }
+        if let next = rivals.first {
+            return next.finish > pick.finish
+                ? "\(lead): \(RouterText.duration(next.finish - pick.finish)) ahead of \(next.name)."
+                : "\(lead). \(next.name) ranks lower on penalties."
+        }
+        return "\(lead) on the only tier that fits."
     }
 }
 

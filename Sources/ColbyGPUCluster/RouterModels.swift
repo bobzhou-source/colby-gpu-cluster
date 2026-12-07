@@ -222,6 +222,8 @@ struct RouterCandidate: Decodable, Equatable, Identifiable, Sendable {
     var liveWaitSeconds: Double?
     var histWaitSeconds: Double?
     var computeSeconds: Double = 0
+    /// The walltime an acquire would request on this tier: the scaled runtime, floored by the scheduler's minimum.
+    var recommendedWalltimeSeconds: Double?
     var fragmentationPenaltySeconds: Double = 0
     var peerImpactPenaltySeconds: Double = 0
     /// The hub's own ranking key; absent on hubs that predate it.
@@ -265,6 +267,7 @@ struct RouterCandidate: Decodable, Equatable, Identifiable, Sendable {
         liveWaitSeconds = values.number("live_wait_s")
         histWaitSeconds = values.number("hist_wait_s")
         computeSeconds = max(0, values.number("compute_s") ?? 0)
+        recommendedWalltimeSeconds = values.number("recommended_walltime_s")
         fragmentationPenaltySeconds = max(0, values.number("fragmentation_penalty_s") ?? 0)
         peerImpactPenaltySeconds = max(0, values.number("peer_impact_penalty_s") ?? 0)
         reportedScore = values.number("score")
@@ -311,6 +314,34 @@ struct RouterCandidate: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// A GPU kind the cluster carries but the router has not qualified, so it is never ranked.
+struct RouterUnqualifiedGRES: Decodable, Equatable, Sendable {
+    let gpuProfile: String
+    var gresKinds: [String] = []
+    var reason: String?
+
+    init(gpuProfile: String, gresKinds: [String] = [], reason: String? = nil) {
+        self.gpuProfile = gpuProfile
+        self.gresKinds = gresKinds
+        self.reason = reason
+    }
+
+    init(from decoder: Decoder) throws {
+        // An earlier hub listed bare names where this one sends a record per profile.
+        if let name = try? decoder.singleValueContainer().decode(String.self) {
+            self.init(gpuProfile: name)
+            return
+        }
+        let values = try decoder.container(keyedBy: HubKey.self)
+        guard let profile = values.text("gpu_profile") else {
+            throw DecodingError.keyNotFound(HubKey("gpu_profile"), .init(
+                codingPath: decoder.codingPath, debugDescription: "An unqualified GRES record needs its GPU profile."
+            ))
+        }
+        self.init(gpuProfile: profile, gresKinds: values.list("gres_kinds"), reason: values.text("reason"))
+    }
+}
+
 struct RouterEstimate: Decodable, Equatable, Sendable {
     var role: String?
     var gpus: Int?
@@ -320,7 +351,7 @@ struct RouterEstimate: Decodable, Equatable, Sendable {
     var calibration: [String: RouterCalibration] = [:]
     /// Ascending by score: the first candidate is the router's pick.
     var candidates: [RouterCandidate] = []
-    var unqualifiedGRES: [String] = []
+    var unqualifiedGRES: [RouterUnqualifiedGRES] = []
 
     init(candidates: [RouterCandidate] = [], recommendedHedgeK: Int? = nil, calibrationOverall: RouterCalibration? = nil) {
         self.candidates = candidates

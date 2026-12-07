@@ -95,6 +95,19 @@ private struct PanelQueues {
     }
 }
 
+/// The panel's clock for relative ages: a tick a second while the window is
+/// on screen, and none at all while it is hidden or occluded, so a panel
+/// nobody can see re-diffs nothing.
+struct PanelClock: TimelineSchedule {
+    let isRunning: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
+        isRunning
+            ? AnySequence(PeriodicTimelineSchedule(from: startDate, by: 1).entries(from: startDate, mode: mode))
+            : AnySequence(CollectionOfOne(startDate))
+    }
+}
+
 struct MenuBarPanel: View {
     let store: ClusterStore
     private let themeOverride: AppTheme?
@@ -203,7 +216,7 @@ struct MenuBarPanel: View {
         let palette = palette
         let ownership = PanelOwnership(snapshot: snapshot, identity: identity)
 
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+        TimelineView(PanelClock(isRunning: isWindowVisible)) { timeline in
             let isLastKnown = matchesSource && (store.isCachedSnapshot
                 || store.refreshState(at: timeline.date, staleAfter: staleAfter) == .stale)
             VStack(spacing: 0) {

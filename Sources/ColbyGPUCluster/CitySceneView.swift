@@ -950,6 +950,11 @@ struct WindowVisibilityState: Sendable {
     mutating func update(occlusionState: NSWindow.OcclusionState) {
         isVisible = Self.captureOverride ?? occlusionState.contains(.visible)
     }
+
+    /// Off every window, nothing is on screen.
+    mutating func detach() {
+        isVisible = Self.captureOverride ?? false
+    }
 }
 
 enum CityRenderUpdatePolicy: Equatable {
@@ -1055,7 +1060,12 @@ struct WindowVisibilityReader: NSViewRepresentable {
         func observe(window: NSWindow?) {
             NotificationCenter.default.removeObserver(self)
             self.window = window
-            guard let window else { return }
+            guard let window else {
+                // Detached, the view gets no further occlusion notices; it must not go on reading as visible.
+                state.detach()
+                isVisible.wrappedValue = state.isVisible
+                return
+            }
             updateVisibility(for: window)
             NotificationCenter.default.addObserver(
                 self,
