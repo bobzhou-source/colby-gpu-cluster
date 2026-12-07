@@ -117,7 +117,13 @@ final class ArtDirectionGalleryTests: XCTestCase {
             var selection: String?
             var theme = AppTheme.graphite
             var dayFraction = 0.5
+            var source = ClusterSourceKind.hubSocket
         }
+        // The Router tab reads a fixed ranking, never the developer's live hub.
+        let routing = try JSONDecoder().decode(RouterState.self, from: Data(RouterModelsTests.wrappedState.utf8))
+        let leases = try JSONDecoder().decode(HarnessLeaseStatus.self, from: Data(RouterModelsTests.leaseStatus.utf8))
+        let board = try JSONDecoder().decode(BoardBrief.self, from: Data(RouterModelsTests.boardBrief.utf8))
+        let routerFeeds = RouterStore.Feeds(router: { _, _ in routing }, leases: { _ in leases }, board: { _ in board })
         var shots = [
             Shot(name: "panel-diorama-noon", mode: "diorama"),
             Shot(name: "panel-diorama-golden", mode: "diorama", dayFraction: 0.75),
@@ -128,15 +134,19 @@ final class ArtDirectionGalleryTests: XCTestCase {
             Shot(name: "panel-nodes", mode: "nodes"),
             Shot(name: "panel-queue-gpu", mode: "queue"),
             Shot(name: "panel-queue-cpu", mode: "queue", scope: "cpu"),
+            Shot(name: "panel-router", mode: "router"),
+            Shot(name: "panel-router-off-hub", mode: "router", source: .statusPage),
         ]
         for theme in AppTheme.allCases where theme != .graphite {
             shots.append(Shot(name: "panel-diorama-\(theme.rawValue)", mode: "diorama", theme: theme))
             shots.append(Shot(name: "panel-nodes-\(theme.rawValue)", mode: "nodes", theme: theme))
             shots.append(Shot(name: "panel-inspector-\(theme.rawValue)", mode: "diorama", selection: plotID("n16"), theme: theme))
+            shots.append(Shot(name: "panel-router-\(theme.rawValue)", mode: "router", theme: theme))
         }
 
         for shot in shots {
             defaults.set(shot.mode, forKey: "panelViewMode")
+            defaults.set(shot.source.rawValue, forKey: "dataSourceKind")
             defaults.set(shot.scope, forKey: "queueLaneScope")
             CityPalette.pinnedDayFraction = shot.dayFraction
             let window = NSWindow(
@@ -146,7 +156,8 @@ final class ArtDirectionGalleryTests: XCTestCase {
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: shot.theme == .system ? .aqua : .darkAqua)
             let view = NSHostingView(rootView: MenuBarPanel(
-                store: store, themeOverride: shot.theme, initialSelection: shot.selection
+                store: store, themeOverride: shot.theme, initialSelection: shot.selection,
+                routerStore: RouterStore(feeds: routerFeeds)
             ))
             window.contentView = view
             window.orderFrontRegardless()

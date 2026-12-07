@@ -263,6 +263,99 @@ final class HubSocketClientTests: XCTestCase {
         }
     }
 
+    func testRouterStateAsksTheQueryEndpointAndDecodesTheRanking() async throws {
+        let query = RouterQuery(minVRAMGB: 40, durationMinutes: 30, role: .train, gpus: 1, hostMemoryGB: 10)
+        let (state, request) = try await withServer({ peer in
+            try peer.sendContentLength(Data(RouterModelsTests.wrappedState.utf8))
+        }) { path in
+            try await HubSocketClient().routerState(socketPath: path, query: query)
+        }
+        XCTAssertEqual(
+            request.line,
+            "GET /v1/router/state?min_vram_gb=40&duration_minutes=30&gpus=1&role=train&host_mem_mib=10240 HTTP/1.1"
+        )
+        XCTAssertEqual(request.headers["accept"], "application/json")
+        XCTAssertEqual(state.estimate.candidates.map(\.gpuProfile), ["rtxpro6000", "a100", "h200"])
+    }
+
+    func testLeaseAndBoardEndpointsDecodeTheirPayloads() async throws {
+        let (leases, leaseRequest) = try await withServer({ peer in
+            try peer.sendContentLength(Data(RouterModelsTests.leaseStatus.utf8))
+        }) { path in
+            try await HubSocketClient().leaseStatus(socketPath: path)
+        }
+        XCTAssertEqual(leaseRequest.line, "GET /v1/leases/status HTTP/1.1")
+        XCTAssertEqual(leases?.leases.map(\.id), ["lease-a", "lease-b", "lease-c", "lease-d"])
+
+        let (board, boardRequest) = try await withServer({ peer in
+            try peer.sendContentLength(Data(RouterModelsTests.boardBrief.utf8))
+        }) { path in
+            try await HubSocketClient().boardBrief(socketPath: path)
+        }
+        XCTAssertEqual(boardRequest.line, "GET /v1/board/brief HTTP/1.1")
+        XCTAssertEqual(board?.claims.map(\.title), ["FACTMASK-SFT-12B"])
+    }
+
+    func testLeaseAndBoardEndpointsReadAsAbsentWhenTheHubAnswers404Or503() async throws {
+        for status in [404, 503] {
+            let (leases, _) = try await withServer({ peer in try peer.send(Self.emptyResponse(status)) }) { path in
+                try await HubSocketClient().leaseStatus(socketPath: path)
+            }
+            XCTAssertNil(leases, "HTTP \(status)")
+            let (board, _) = try await withServer({ peer in try peer.send(Self.emptyResponse(status)) }) { path in
+                try await HubSocketClient().boardBrief(socketPath: path)
+            }
+            XCTAssertNil(board, "HTTP \(status)")
+        }
+    }
+
+    func testOnlyTheOptionalEndpointsForgiveAMissingSource() async throws {
+        _ = try await withServer({ peer in try peer.send(Self.emptyResponse(500)) }) { path in
+            do {
+                _ = try await HubSocketClient().leaseStatus(socketPath: path)
+                XCTFail("A 500 from the lease registry is a failure, not an absent registry")
+            } catch {
+                XCTAssertEqual(error as? HubSocketError, .badStatus(500))
+            }
+        }
+        for status in [400, 503] {
+            _ = try await withServer({ peer in try peer.send(Self.emptyResponse(status)) }) { path in
+                do {
+                    _ = try await HubSocketClient().routerState(socketPath: path, query: RouterQuery())
+                    XCTFail("The router endpoint has no optional reading")
+                } catch {
+                    XCTAssertEqual(error as? HubSocketError, .badStatus(status))
+                }
+            }
+        }
+    }
+
+    func testCancellingARouterRequestClosesItsSocketLongBeforeTheTimeout() async throws {
+        let requestArrived = expectation(description: "router request reached the hub")
+        _ = try await withServer({ peer in
+            requestArrived.fulfill()
+            try peer.expectEOF("router request cancellation")
+        }) { path in
+            let started = ContinuousClock.now
+            let request = Task {
+                try await HubSocketClient().routerState(socketPath: path, query: RouterQuery(), timeout: 3)
+            }
+            await fulfillment(of: [requestArrived], timeout: 2)
+            request.cancel()
+            do {
+                _ = try await request.value
+                XCTFail("A cancelled router request must not produce a ranking")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+            XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
+        }
+    }
+
+    private nonisolated static func emptyResponse(_ status: Int) -> String {
+        "HTTP/1.1 \(status) Test\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    }
+
     private func withServer<Value>(
         pathBytes: Int? = nil,
         _ respond: @escaping @Sendable (SocketTestPeer) throws -> Void,

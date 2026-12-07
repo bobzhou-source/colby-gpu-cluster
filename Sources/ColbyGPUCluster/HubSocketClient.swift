@@ -61,10 +61,43 @@ struct HubSocketClient: Sendable {
     }
 
     func health(socketPath: String, timeout: TimeInterval = 2) async throws -> HubHealth {
+        try await json(socketPath: socketPath, endpoint: "/v1/health", timeout: timeout)
+    }
+
+    /// Ranks GPU profiles for `query` against the hub's current observation.
+    func routerState(socketPath: String, query: RouterQuery, timeout: TimeInterval = 2) async throws -> RouterState {
+        try await json(socketPath: socketPath, endpoint: query.endpoint, timeout: timeout)
+    }
+
+    /// Retained leases, or `nil` when this hub has no lease registry to report.
+    func leaseStatus(socketPath: String, timeout: TimeInterval = 2) async throws -> HarnessLeaseStatus? {
+        try await optionalJSON(socketPath: socketPath, endpoint: "/v1/leases/status", timeout: timeout)
+    }
+
+    /// The coordination board's brief, or `nil` when this hub does not publish one.
+    func boardBrief(socketPath: String, timeout: TimeInterval = 2) async throws -> BoardBrief? {
+        try await optionalJSON(socketPath: socketPath, endpoint: "/v1/board/brief", timeout: timeout)
+    }
+
+    /// Reads and decodes on the socket worker, never on the caller's actor.
+    private func json<Value: Decodable & Sendable>(
+        socketPath: String, endpoint: String, timeout: TimeInterval
+    ) async throws -> Value {
         let path = Self.resolvedPath(socketPath)
         return try await Self.run { cancellation in
-            let data = try Self.body(path: path, endpoint: "/v1/health", timeout: timeout, cancellation: cancellation)
-            return try JSONDecoder().decode(HubHealth.self, from: data)
+            let data = try Self.body(path: path, endpoint: endpoint, timeout: timeout, cancellation: cancellation)
+            return try JSONDecoder().decode(Value.self, from: data)
+        }
+    }
+
+    /// Hubs answer 404 for an endpoint they predate and 503 while its source is unavailable.
+    private func optionalJSON<Value: Decodable & Sendable>(
+        socketPath: String, endpoint: String, timeout: TimeInterval
+    ) async throws -> Value? {
+        do {
+            return try await json(socketPath: socketPath, endpoint: endpoint, timeout: timeout)
+        } catch HubSocketError.badStatus(404), HubSocketError.badStatus(503) {
+            return nil
         }
     }
 

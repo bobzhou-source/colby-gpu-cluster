@@ -67,7 +67,7 @@ struct MenuBarStatusLabel: View {
 }
 
 private enum PanelViewMode: String, CaseIterable {
-    case diorama, nodes, queue
+    case diorama, nodes, queue, router
 
     var title: String { rawValue.capitalized }
 }
@@ -105,6 +105,7 @@ struct MenuBarPanel: View {
     @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
     @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
     @AppStorage("hubSocketPath") private var hubSocketPath = ClusterSourceDefaults.hubSocketPath
+    @AppStorage("preferHubSocket") private var preferHubSocket = true
     @AppStorage("privateSSHMux") private var privateSSHMux = false
     @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
     @AppStorage("refreshInterval") private var refreshInterval = 60
@@ -114,11 +115,17 @@ struct MenuBarPanel: View {
     @State private var selectedPlotID: String?
     @State private var focusPlotID: String?
     @State private var resolvedSSHUser: (host: String, user: String?)?
+    @State private var routerStore: RouterStore
+    @State private var routerRefreshToken = 0
 
-    init(store: ClusterStore, themeOverride: AppTheme? = nil, initialSelection: String? = nil) {
+    init(
+        store: ClusterStore, themeOverride: AppTheme? = nil, initialSelection: String? = nil,
+        routerStore: RouterStore = RouterStore()
+    ) {
         self.store = store
         self.themeOverride = themeOverride
         _selectedPlotID = State(initialValue: initialSelection)
+        _routerStore = State(initialValue: routerStore)
     }
 
     private var source: ClusterSource {
@@ -130,6 +137,13 @@ struct MenuBarPanel: View {
 
     private var palette: AppPalette { (themeOverride ?? AppTheme(rawValue: appTheme) ?? .graphite).palette }
     private var matchesSource: Bool { store.activeSource == nil || store.activeSource == source }
+    /// The socket the Router tab may read: the hub source itself, or the hub an SSH source prefers.
+    private var routerSocketPath: String? {
+        RefreshConfiguration(
+            source: source, enabled: false, interval: refreshInterval,
+            hubSocketPath: hubSocketPath, preferHubSocket: preferHubSocket
+        ).hubSource?.hubSocketPath
+    }
     private var staleAfter: TimeInterval {
         Double(RefreshLoopPolicy.effectiveInterval(
             refreshInterval, minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
@@ -178,12 +192,24 @@ struct MenuBarPanel: View {
                             Spacer(minLength: 0)
                             if mode != .diorama {
                                 DrawerSurface(palette: palette) {
-                                    if mode == .nodes {
+                                    switch mode {
+                                    case .diorama:
+                                        EmptyView()
+                                    case .nodes:
                                         NodesDrawer(snapshot: snapshot, ownership: ownership, palette: palette, onSelect: selectNode)
-                                    } else {
+                                    case .queue:
                                         QueueDrawer(
                                             queues: queues, scope: $queueScope, identity: identity,
                                             queuePublished: snapshot?.queuePublished == true || !queues.isEmpty, palette: palette
+                                        )
+                                    case .router:
+                                        RouterView(
+                                            store: routerStore, socketPath: routerSocketPath,
+                                            sourceName: source.displayName,
+                                            tick: matchesSource ? store.lastSuccessfulAt : nil,
+                                            refreshToken: routerRefreshToken, now: timeline.date, palette: palette,
+                                            onUseHub: { dataSourceKind = ClusterSourceKind.hubSocket.rawValue },
+                                            onRetry: refresh
                                         )
                                     }
                                 }
@@ -225,6 +251,7 @@ struct MenuBarPanel: View {
     }
 
     private func refresh() {
+        routerRefreshToken &+= 1
         Task { await store.refresh(source: source) }
     }
 
@@ -297,7 +324,7 @@ struct MenuBarPanel: View {
     }
 }
 
-private let panelInset: CGFloat = 14
+let panelInset: CGFloat = 14
 
 /// Own-job presence is known even when scheduler requests don't give a
 /// defensible per-node share. In that case keep the word, not a guessed fill.

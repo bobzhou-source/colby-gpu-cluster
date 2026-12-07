@@ -144,6 +144,9 @@ use SSH directly.
 The hub can include cached GPU readings. As in SSH mode, an optional local
 telemetry file can provide a newer sample.
 
+The **Router** view also reads this socket; see
+[What you are looking at](#what-you-are-looking-at).
+
 ### SSH
 
 The SSH source runs both scheduler queries in a single SSH call:
@@ -209,6 +212,16 @@ pan; scroll, pinch, or use the bottom-left controls to zoom. At city or street
 zoom, click a plot to open its inspector and double-click to focus it. **Nodes**
 lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
 shows separate GPU and CPU waiting lists, also available in the entrance lane.
+
+**Router** asks the local hub's Smart Router where a lease would start soonest.
+Pick the VRAM, duration, role, GPU count, and host RAM you need; the view ranks
+every eligible GPU profile by modeled wait, compute, and penalty time, names the
+recommended one, and offers the matching `ml-experiment lease acquire --smart`
+command to copy. It never acquires a lease itself. Click a candidate for the
+live and historical wait behind its estimate. Below the ranking are the
+router's calibration against past acquisitions and the harness's retained
+leases, agents, and claims. The view needs the **Local hub** source (or SSH
+with **Prefer local hub**), and reads the socket only while it is on screen.
 
 Low brick and slate buildings in the **Works Quarter** represent CPU-only
 nodes from the hub or SSH. Skylights show allocated cores, silo gauges show
