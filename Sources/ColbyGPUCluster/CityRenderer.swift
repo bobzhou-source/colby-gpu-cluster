@@ -741,7 +741,8 @@ struct CityRenderer {
         hoveredPlotID: String?,
         selectedPlotID: String?,
         bubble: (plotID: String, citizenIndex: Int, text: String, shownAt: Date)?,
-        construction: [String: CityDirector.DensityTransition] = [:]
+        construction: [String: CityDirector.DensityTransition] = [:],
+        route: CityRoute? = nil
     ) {
         var overlayContext = context
         context.concatenate(
@@ -1588,6 +1589,8 @@ struct CityRenderer {
             width: titanRenderBounds.width * camera.scale,
             height: titanRenderBounds.height * camera.scale
         ).insetBy(dx: -8, dy: -8)
+        let routeStops = route.map { routeStops(for: $0, camera: camera) } ?? []
+        drawRouteStakes(context: &overlayContext, stops: routeStops)
         drawLabels(
             context: &context,
             overlayContext: &overlayContext,
@@ -1601,6 +1604,7 @@ struct CityRenderer {
             exclusionRect: band == .province ? titanLabelExclusion : nil,
             hoveredPlotID: hoveredPlotID
         )
+        drawRoutePennants(context: &overlayContext, stops: routeStops)
         drawHoverTooltip(context: &overlayContext, point: hoverPoint, plotID: hoveredPlotID, scape: scape, band: band, size: size)
         if let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
             drawSelectionOutline(context: &context, plot: selectedPlot)
@@ -4318,6 +4322,111 @@ struct CityRenderer {
         // Selection is a surveyor's mark: an ochre rule over an ink bed.
         stroke(context: &context, outline, color: CalmCityStyle.ink.color.opacity(0.9), width: 3.2)
         stroke(context: &context, outline, color: CalmCityStyle.marigold.color, width: 1.6)
+    }
+
+    /// One routed node on screen: the ground it stands on and its tallest roof.
+    private struct RouteStop {
+        let stop: CityRoute.Stop
+        let hasGap: Bool
+        let ground: [CGPoint]
+        let roof: CGPoint
+    }
+
+    /// Every node of a shortlisted GPU profile, leading rank first.
+    private func routeStops(for route: CityRoute, camera: CityCamera) -> [RouteStop] {
+        var order: [String] = []
+        var nodes: [String: (stop: CityRoute.Stop, plots: [CityPlot])] = [:]
+        for plot in scape.plots where !plot.isCivic {
+            guard let stop = route.stop(profile: plot.gres?.profile ?? plot.node.profile) else { continue }
+            if nodes[plot.node.name] == nil { order.append(plot.node.name) }
+            nodes[plot.node.name, default: (stop, [])].plots.append(plot)
+        }
+        return order.compactMap { name -> RouteStop? in
+            guard let node = nodes[name], let first = node.plots.first else { return nil }
+            let margin: CGFloat = 0.3
+            let minX = (node.plots.map(\.x).min() ?? first.x) - margin
+            let minY = (node.plots.map(\.y).min() ?? first.y) - margin
+            let maxX = (node.plots.map { $0.x + $0.w }.max() ?? first.x + first.w) + margin
+            let maxY = (node.plots.map { $0.y + $0.d }.max() ?? first.y + first.d) + margin
+            let ground = [(minX, minY), (maxX, minY), (maxX, maxY), (minX, maxY)]
+                .map { camera.apply(IsoProjection.project($0.0, $0.1, 0.06)) }
+            var roof = IsoProjection.project((minX + maxX) / 2, (minY + maxY) / 2, 0)
+            var height: CGFloat = -1
+            for plot in node.plots {
+                for building in visiblePavilions(for: plot) where building.h > height {
+                    height = building.h
+                    roof = IsoProjection.project(
+                        plot.x + building.ox + building.bw / 2, plot.y + building.oy + building.bd / 2, building.h
+                    )
+                }
+            }
+            return RouteStop(stop: node.stop, hasGap: route.gapNodes.contains(name), ground: ground, roof: camera.apply(roof))
+        }
+        .sorted { $0.stop.rank > $1.stop.rank }
+    }
+
+    /// The router's shortlist staked out on the ground: a surveyor's dashed
+    /// boundary round each ranked node, heaviest for the pick. Screen-space,
+    /// so the line keeps its weight at every zoom.
+    private func drawRouteStakes(context: inout GraphicsContext, stops: [RouteStop]) {
+        for stop in stops {
+            var boundary = Path()
+            boundary.addLines(stop.ground)
+            boundary.closeSubpath()
+            let isPick = stop.stop.rank == 1
+            let ink = CalmCityStyle.ink.color
+            if isPick || stop.stop.isRacer {
+                context.stroke(boundary, with: .color(ink.opacity(isPick ? 0.85 : 0.6)), lineWidth: isPick ? 3 : 2.2)
+                context.stroke(
+                    boundary, with: .color(CalmCityStyle.marigold.color),
+                    style: StrokeStyle(lineWidth: isPick ? 1.5 : 1, dash: isPick ? [6, 3] : [2, 3])
+                )
+            } else {
+                context.stroke(
+                    boundary, with: .color(CalmCityStyle.paper.color.opacity(0.75)),
+                    style: StrokeStyle(lineWidth: 1, dash: [2, 3])
+                )
+            }
+            guard isPick else { continue }
+            for corner in stop.ground {
+                let stake = Path(ellipseIn: CGRect(x: corner.x - 2.4, y: corner.y - 2.4, width: 4.8, height: 4.8))
+                context.fill(stake, with: .color(CalmCityStyle.marigold.color))
+                context.stroke(stake, with: .color(ink.opacity(0.9)), lineWidth: 0.9)
+            }
+        }
+    }
+
+    /// One pennant per shortlisted tier, on a roof of its gap node if it has
+    /// one, in the labels' own paper and ink. The pick is planted last, on top.
+    private func drawRoutePennants(context: inout GraphicsContext, stops: [RouteStop]) {
+        var planted: [Int: RouteStop] = [:]
+        for stop in stops {
+            guard let rival = planted[stop.stop.rank] else {
+                planted[stop.stop.rank] = stop
+                continue
+            }
+            if stop.hasGap, !rival.hasGap { planted[stop.stop.rank] = stop }
+        }
+        for stop in planted.values.sorted(by: { $0.stop.rank > $1.stop.rank }) {
+            let isPick = stop.stop.rank == 1
+            let foot = CGPoint(x: stop.roof.x, y: stop.roof.y - 11)
+            var staff = Path()
+            staff.move(to: stop.roof)
+            staff.addLine(to: foot)
+            context.stroke(staff, with: .color(CalmCityStyle.ink.color.opacity(0.9)), lineWidth: 1)
+            var rows = [SlipRow(
+                text: "#\(stop.stop.rank) \(stop.stop.name)", font: Self.labelFont(size: isPick ? 11 : 10, weight: .bold),
+                alpha: isPick || stop.stop.isRacer ? 1 : 0.72, mark: isPick ? CalmCityStyle.marigold.color : nil
+            )]
+            if stop.hasGap {
+                rows.append(SlipRow(
+                    text: "idle gap", font: Self.labelFont(size: 9, weight: .medium), alpha: 0.86,
+                    mark: CalmCityStyle.spruce.color
+                ))
+            }
+            let height: CGFloat = stop.hasGap ? 30 : 19
+            drawSlip(context: &context, at: CGPoint(x: foot.x, y: foot.y - height + 3), rows: rows, leadingRowSitsAbove: false)
+        }
     }
 
     private func drawCitizenBubble(

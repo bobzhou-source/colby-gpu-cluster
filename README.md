@@ -213,15 +213,26 @@ zoom, click a plot to open its inspector and double-click to focus it. **Nodes**
 lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
 shows separate GPU and CPU waiting lists, also available in the entrance lane.
 
-**Router** asks the local hub's Smart Router where a lease would start soonest.
-Pick the VRAM, duration, role, GPU count, and host RAM you need; the view ranks
-every eligible GPU profile by modeled wait, compute, and penalty time, names the
-recommended one, and offers the matching `ml-experiment lease acquire --smart`
-command to copy. It never acquires a lease itself. Click a candidate for the
-live and historical wait behind its estimate. Below the ranking are the
-router's calibration against past acquisitions and the harness's retained
-leases, agents, and claims. The view needs the **Local hub** source (or SSH
-with **Prefer local hub**), and reads the socket only while it is on screen.
+**Router** asks the local hub's Smart Router where a job would finish first.
+Set the question on six dials (VRAM, run time, GPU count, role, host RAM, and
+whether the job can checkpoint); drag a dial or click a detent. The answer is
+drawn as a race on one time axis, a lane per GPU tier: hatching is the modeled
+wait with a whisker for its uncertainty, the solid block is the compute time at
+that tier's speed, and a finer hatch after it is the router's penalty. A
+vertical line marks the finish of the tier ranked first. A bracket joins the
+tiers a hedged acquire submits to together; a flag marks the one that starts
+first and keeps the lease. A green frame is an idle gap on a node before a
+queued peer starts (dashed when only a checkpointed slice fits). Hover a lane,
+or click to pin it, for the figures behind its estimate. The matching
+`ml-experiment lease acquire` command is offered to copy; the view never
+acquires a lease itself. **Ledger** opens the router's calibration and the
+harness's retained leases, agents, and claims.
+
+On the **Diorama**, the same answer is staked out on the map: a dashed boundary
+and a numbered pennant on the top three tiers. The chip at the top right shows
+the question and the pick, opens the Router, and its glyph hides the overlay.
+Both need the **Local hub** source (or SSH with **Prefer local hub**), and read
+the socket only while the answer is on screen.
 
 Low brick and slate buildings in the **Works Quarter** represent CPU-only
 nodes from the hub or SSH. Skylights show allocated cores, silo gauges show

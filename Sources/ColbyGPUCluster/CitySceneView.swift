@@ -1087,6 +1087,16 @@ struct WindowVisibilityReader: NSViewRepresentable {
 }
 
 
+/// The diorama's tie to the Router tab: the shortlist to stake out on the
+/// ground, and the chip that shows, hides and explains it.
+struct CityRouteLink {
+    /// `nil` until the router has answered.
+    var route: CityRoute?
+    var isShown: Binding<Bool>
+    /// Opens the Router tab on the same question.
+    var open: () -> Void
+}
+
 struct CitySceneView: View {
     let store: ClusterStore
     let palette: AppPalette
@@ -1094,11 +1104,13 @@ struct CitySceneView: View {
     @Binding var selectedPlotID: String?
     @Binding var focusPlotID: String?
     let identity: ClusterIdentity
+    /// `nil` when no router is in reach; the diorama then carries no route chip.
+    let routeLink: CityRouteLink?
 
     init(
         store: ClusterStore, palette: AppPalette, isObscured: Bool = false,
         selectedPlotID: Binding<String?> = .constant(nil), focusPlotID: Binding<String?> = .constant(nil),
-        identity: ClusterIdentity = ClusterIdentity()
+        identity: ClusterIdentity = ClusterIdentity(), routeLink: CityRouteLink? = nil
     ) {
         self.store = store
         self.palette = palette
@@ -1106,6 +1118,7 @@ struct CitySceneView: View {
         self._selectedPlotID = selectedPlotID
         self._focusPlotID = focusPlotID
         self.identity = identity
+        self.routeLink = routeLink
     }
 
     private static let initialScape = CityScape.build(snapshot: .empty)
@@ -1292,7 +1305,8 @@ struct CitySceneView: View {
                         hoveredPlotID: hover.plotID,
                         selectedPlotID: selectedPlotID,
                         bubble: bubble.map { ($0.plotID, $0.citizenIndex, $0.text, $0.shownAt) },
-                        construction: construction
+                        construction: construction,
+                        route: routeLink.flatMap { $0.isShown.wrappedValue ? $0.route : nil }
                     )
             }
             Color.clear
@@ -1381,6 +1395,9 @@ struct CitySceneView: View {
             // inspector regardless of how tall its job list grows.
             zoomControls
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            if let routeLink, selectedPlotID == nil {
+                routeChip(routeLink)
+            }
         }
         .onAppear { isSceneFocused = isSceneLive }
         .onChange(of: key, initial: true) { previous, current in
@@ -1583,7 +1600,60 @@ struct CitySceneView: View {
         .accessibilityElement(children: .combine)
     }
 
-
+    /// The router's answer as one line on a paper tab: the glyph hides or
+    /// shows the stakes, the text opens the Router on the same question.
+    private func routeChip(_ link: CityRouteLink) -> some View {
+        let shown = link.isShown.wrappedValue
+        return HStack(spacing: 0) {
+            Button {
+                link.isShown.wrappedValue.toggle()
+            } label: {
+                Image(systemName: "scope")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(shown ? CalmCityStyle.marigold.color : palette.sceneForeground.opacity(0.6))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(shown ? "Hide the Smart Router's route" : "Show the Smart Router's route")
+            .accessibilityLabel("Route overlay")
+            .accessibilityValue(shown ? "On" : "Off")
+            if shown, let route = link.route {
+                Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 0.5, height: 14)
+                Button(action: link.open) {
+                    HStack(spacing: 5) {
+                        Text(route.question)
+                            .foregroundStyle(palette.sceneForeground.opacity(0.72))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(palette.sceneForeground.opacity(0.5))
+                        Text(route.pick)
+                            .font(palette.text(11, weight: .semibold))
+                        Text(route.finish)
+                            .foregroundStyle(palette.sceneForeground.opacity(0.72))
+                    }
+                    .font(palette.text(11))
+                    .foregroundStyle(palette.sceneForeground)
+                    .lineLimit(1)
+                    .padding(.leading, 7)
+                    .padding(.trailing, 9)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open the Router: where this job would finish first")
+                .accessibilityLabel("Route \(route.question) to \(route.pick), done in \(route.finish)")
+            }
+        }
+        .fixedSize()
+        .background(palette.sceneChip, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)
+        )
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+    }
 
     @ViewBuilder
     private var zoomControls: some View {

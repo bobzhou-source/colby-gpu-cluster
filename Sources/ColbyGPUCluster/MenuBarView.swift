@@ -112,11 +112,22 @@ struct MenuBarPanel: View {
     @AppStorage("panelViewMode") private var mode = PanelViewMode.diorama
     @AppStorage("queueLaneScope") private var queueScope = QueueLaneScope.gpu
     @AppStorage(ClusterIdentity.preferenceKey) private var clusterUsername = ""
+    @AppStorage("dioramaShowsRoute") private var dioramaShowsRoute = true
+    private var routerPreferences = RouterQueryPreferences()
     @State private var selectedPlotID: String?
     @State private var focusPlotID: String?
     @State private var resolvedSSHUser: (host: String, user: String?)?
     @State private var routerStore: RouterStore
     @State private var routerRefreshToken = 0
+    @State private var isWindowVisible = true
+
+    /// One reading of the hub's router or harness; a change of any field asks again.
+    private struct RouterRequest: Hashable {
+        let socketPath: String
+        var query: RouterQuery?
+        let tick: Date?
+        let refreshToken: Int
+    }
 
     init(
         store: ClusterStore, themeOverride: AppTheme? = nil, initialSelection: String? = nil,
@@ -144,6 +155,36 @@ struct MenuBarPanel: View {
             hubSocketPath: hubSocketPath, preferHubSocket: preferHubSocket
         ).hubSource?.hubSocketPath
     }
+
+    /// The router is asked only while its answer is on screen: on the Router
+    /// tab, or staked out on the diorama. A closed panel asks nothing.
+    private var routeRequest: RouterRequest? {
+        guard isWindowVisible, let socketPath = routerSocketPath,
+              mode == .router || (mode == .diorama && dioramaShowsRoute) else { return nil }
+        return RouterRequest(
+            socketPath: socketPath, query: routerPreferences.query,
+            tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: routerRefreshToken
+        )
+    }
+
+    /// Leases and the board are read for the Router tab's ledger alone.
+    private var harnessRequest: RouterRequest? {
+        guard isWindowVisible, let socketPath = routerSocketPath, mode == .router else { return nil }
+        return RouterRequest(
+            socketPath: socketPath, query: nil,
+            tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: routerRefreshToken
+        )
+    }
+
+    private var routeLink: CityRouteLink? {
+        guard routerSocketPath != nil else { return nil }
+        let query = routerStore.routedQuery ?? routerPreferences.query
+        let route = routerStore.routing.flatMap {
+            CityRoute(race: RouterRace(estimate: $0.estimate, query: query), query: query)
+        }
+        return CityRouteLink(route: route, isShown: $dioramaShowsRoute, open: { mode = .router })
+    }
+
     private var staleAfter: TimeInterval {
         Double(RefreshLoopPolicy.effectiveInterval(
             refreshInterval, minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
@@ -181,7 +222,8 @@ struct MenuBarPanel: View {
                 ZStack(alignment: .bottom) {
                     CitySceneView(
                         store: store, palette: palette, isObscured: mode != .diorama,
-                        selectedPlotID: $selectedPlotID, focusPlotID: $focusPlotID, identity: identity
+                        selectedPlotID: $selectedPlotID, focusPlotID: $focusPlotID, identity: identity,
+                        routeLink: routeLink
                     )
                     .id(source)
                     .allowsHitTesting(mode == .diorama)
@@ -205,9 +247,7 @@ struct MenuBarPanel: View {
                                     case .router:
                                         RouterView(
                                             store: routerStore, socketPath: routerSocketPath,
-                                            sourceName: source.displayName,
-                                            tick: matchesSource ? store.lastSuccessfulAt : nil,
-                                            refreshToken: routerRefreshToken, now: timeline.date, palette: palette,
+                                            sourceName: source.displayName, now: timeline.date, palette: palette,
                                             onUseHub: { dataSourceKind = ClusterSourceKind.hubSocket.rawValue },
                                             onRetry: refresh
                                         )
@@ -238,6 +278,15 @@ struct MenuBarPanel: View {
         .frame(width: 460, height: 600)
         .background(palette.background)
         .foregroundStyle(palette.primary)
+        .background(WindowVisibilityReader(isVisible: $isWindowVisible))
+        .task(id: routeRequest) {
+            guard let request = routeRequest, let query = request.query else { return }
+            await routerStore.route(query, socketPath: request.socketPath)
+        }
+        .task(id: harnessRequest) {
+            guard let request = harnessRequest else { return }
+            await routerStore.refreshHarness(socketPath: request.socketPath)
+        }
         .task(id: lookupHost) {
             guard !lookupHost.isEmpty else { return }
             let user = await ClusterSSHUserCache.shared.username(for: lookupHost)

@@ -83,7 +83,10 @@ final class ArtDirectionGalleryTests: XCTestCase {
     func test_panelGallery() async throws {
         let directory = try galleryDirectory()
         let defaults = UserDefaults.standard
-        let keys = ["panelViewMode", "dataSourceKind", "queueLaneScope", ClusterIdentity.preferenceKey, "hubSocketPath"]
+        let keys = [
+            "panelViewMode", "dataSourceKind", "queueLaneScope", ClusterIdentity.preferenceKey, "hubSocketPath",
+            "dioramaShowsRoute",
+        ]
         let saved = keys.map { ($0, defaults.object(forKey: $0)) }
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
@@ -95,6 +98,8 @@ final class ArtDirectionGalleryTests: XCTestCase {
         defaults.set(ClusterSourceKind.hubSocket.rawValue, forKey: "dataSourceKind")
         defaults.set(ClusterSourceDefaults.hubSocketPath, forKey: "hubSocketPath")
         defaults.set("qzhou29", forKey: ClusterIdentity.preferenceKey)
+        // These plates show the diorama by itself; `test_routerGallery` shows it with a route staked out.
+        defaults.set(false, forKey: "dioramaShowsRoute")
 
         let snapshot = CityRenderHarness.colbySnapshot(date: .now)
         let store = ClusterStore(
@@ -169,6 +174,131 @@ final class ArtDirectionGalleryTests: XCTestCase {
             let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
             try data.write(to: directory.appending(path: "\(shot.name).png"))
             window.close()
+        }
+    }
+
+    /// The Router as a picture: one race plate per situation it has to
+    /// explain, and the same answer staked out on the diorama.
+    func test_routerGallery() async throws {
+        let directory = try galleryDirectory()
+        let defaults = UserDefaults.standard
+        let keys = [
+            "panelViewMode", "dataSourceKind", "hubSocketPath", ClusterIdentity.preferenceKey, "dioramaShowsRoute",
+            "routerShowsLedger", "routerMinVRAMGB", "routerDurationMinutes", "routerRole", "routerGPUs",
+            "routerHostMemoryGB", "routerCheckpointable",
+        ]
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        let previousPin = CityPalette.pinnedDayFraction
+        WindowVisibilityState.captureOverride = true
+        defer {
+            for (key, value) in saved { defaults.set(value, forKey: key) }
+            CityPalette.pinnedDayFraction = previousPin
+            WindowVisibilityState.captureOverride = nil
+        }
+        defaults.set(ClusterSourceKind.hubSocket.rawValue, forKey: "dataSourceKind")
+        defaults.set(ClusterSourceDefaults.hubSocketPath, forKey: "hubSocketPath")
+        defaults.set("qzhou29", forKey: ClusterIdentity.preferenceKey)
+        defaults.set(true, forKey: "dioramaShowsRoute")
+        CityPalette.pinnedDayFraction = 0.5
+
+        let snapshot = CityRenderHarness.colbySnapshot(date: .now)
+        let store = ClusterStore(
+            fetchSnapshot: { _ in snapshot },
+            streamSnapshots: { _ in AsyncThrowingStream { _ in } }
+        )
+        await store.refresh(source: .hubSocket(path: ClusterSourceDefaults.hubSocketPath))
+        XCTAssertNil(store.errorMessage)
+        let leases = try JSONDecoder().decode(HarnessLeaseStatus.self, from: Data(RouterModelsTests.leaseStatus.utf8))
+        let board = try JSONDecoder().decode(BoardBrief.self, from: Data(RouterModelsTests.boardBrief.utf8))
+
+        struct Shot {
+            let name: String
+            let fixture: RouterFixture
+            var mode = "router"
+            var ledger = false
+        }
+        var shots = RouterFixture.all.map { Shot(name: "router-\($0.name)", fixture: $0) }
+        shots.append(Shot(name: "router-congested-ledger", fixture: .congested, ledger: true))
+        shots.append(Shot(name: "route-diorama-race", fixture: .race, mode: "diorama"))
+        shots.append(Shot(name: "route-diorama-backfill", fixture: .backfill, mode: "diorama"))
+
+        for (theme, label) in [(AppTheme.graphite, "graphite"), (AppTheme.system, "paper")] {
+            for shot in shots {
+                let query = shot.fixture.query
+                let routing = try shot.fixture.state()
+                defaults.set(shot.mode, forKey: "panelViewMode")
+                defaults.set(shot.ledger, forKey: "routerShowsLedger")
+                defaults.set(query.minVRAMGB, forKey: "routerMinVRAMGB")
+                defaults.set(query.durationMinutes, forKey: "routerDurationMinutes")
+                defaults.set(query.role.rawValue, forKey: "routerRole")
+                defaults.set(query.gpus, forKey: "routerGPUs")
+                defaults.set(query.hostMemoryGB ?? 0, forKey: "routerHostMemoryGB")
+                defaults.set(query.checkpointable, forKey: "routerCheckpointable")
+                let window = NSWindow(
+                    contentRect: NSRect(x: 80, y: 80, width: 460, height: 600),
+                    styleMask: .borderless, backing: .buffered, defer: false
+                )
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: theme == .system ? .aqua : .darkAqua)
+                let view = NSHostingView(rootView: MenuBarPanel(
+                    store: store, themeOverride: theme,
+                    routerStore: RouterStore(feeds: RouterStore.Feeds(
+                        router: { _, _ in routing }, leases: { _ in leases }, board: { _ in board }
+                    ))
+                ))
+                window.contentView = view
+                window.orderFrontRegardless()
+                try await Task.sleep(for: .seconds(shot.mode == "diorama" ? 4 : 2))
+                view.layoutSubtreeIfNeeded()
+                window.display()
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try data.write(to: directory.appending(path: "\(shot.name)-\(label).png"))
+                window.close()
+            }
+        }
+
+        // The route at drafting size, free of the panel's chrome.
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let size = CGSize(width: 920, height: 720)
+        let camera = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size, margin: 24, labelInset: 30
+        )
+        let band = ZoomBand(scale: camera.scale)
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, band: band)
+        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+        renderer.densityStages = director.effectiveStages(at: date)
+        renderer.gpuTelemetry = snapshot.telemetry ?? .empty
+        let sample = CityPalette.sample(t: 0.5)
+        let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(0.5 * 86_400)
+        for fixture in [RouterFixture.race, .backfill] {
+            let route = try XCTUnwrap(CityRoute(race: try fixture.race(), query: fixture.query))
+            let scene = renderer
+            let content = ZStack {
+                Canvas { context, canvasSize in
+                    scene.drawBackdrop(context: &context, size: canvasSize, sample: sample)
+                }
+                Canvas { context, canvasSize in
+                    scene.drawBaseWorld(context: &context, size: canvasSize, sample: sample, camera: camera, band: band)
+                }
+                Canvas { context, canvasSize in
+                    scene.drawLiveOverlay(
+                        context: &context, size: canvasSize, date: frameDate, sample: sample,
+                        palette: AppTheme.graphite.palette, camera: camera, band: band, director: director,
+                        refreshState: .fresh, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                        hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, route: route
+                    )
+                }
+            }
+            let imageRenderer = ImageRenderer(content: content.frame(width: size.width, height: size.height))
+            imageRenderer.scale = 2
+            let image = try XCTUnwrap(imageRenderer.cgImage)
+            let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            try data.write(to: directory.appending(path: "diorama-route-\(fixture.name).png"))
         }
     }
 }

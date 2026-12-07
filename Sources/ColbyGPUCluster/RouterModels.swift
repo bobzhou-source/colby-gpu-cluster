@@ -15,34 +15,74 @@ struct RouterQuery: Hashable, Sendable {
     static let gpuOptions = [1, 2, 4]
     /// `nil` lets the router size host memory from each profile's default.
     static let hostMemoryOptions: [Int?] = [nil, 10, 32, 64]
+    /// The shortest slice a checkpointable job is worth starting for.
+    static let sliceMinutes = 20
 
     var minVRAMGB = 40
     var durationMinutes = 30
     var role = Role.train
     var gpus = 1
     var hostMemoryGB: Int?
+    /// A job that can stop and resume may run in idle gaps shorter than its whole duration.
+    var checkpointable = false
 
     /// Stored preferences can hold anything; the hub rejects non-positive selectors.
-    init(minVRAMGB: Int = 40, durationMinutes: Int = 30, role: Role = .train, gpus: Int = 1, hostMemoryGB: Int? = nil) {
+    init(
+        minVRAMGB: Int = 40, durationMinutes: Int = 30, role: Role = .train, gpus: Int = 1,
+        hostMemoryGB: Int? = nil, checkpointable: Bool = false
+    ) {
         self.minVRAMGB = max(1, minVRAMGB)
         self.durationMinutes = max(1, durationMinutes)
         self.role = role
         self.gpus = max(1, gpus)
         self.hostMemoryGB = hostMemoryGB.flatMap { $0 > 0 ? $0 : nil }
+        self.checkpointable = checkpointable
     }
 
     /// Every selector is a positive integer or a fixed word, so nothing needs escaping.
     var endpoint: String {
         var endpoint = "/v1/router/state?min_vram_gb=\(minVRAMGB)&duration_minutes=\(durationMinutes)&gpus=\(gpus)&role=\(role.rawValue)"
         if let hostMemoryGB { endpoint += "&host_mem_mib=\(hostMemoryGB * 1_024)" }
+        if checkpointable { endpoint += "&min_slice_minutes=\(Self.sliceMinutes)" }
         return endpoint
     }
 
-    var cliCommand: String {
-        var command = "ml-experiment lease acquire --smart --min-vram-gb \(minVRAMGB)"
-            + " --duration-minutes \(durationMinutes) --gpus \(gpus) --role \(role.rawValue)"
-        if let hostMemoryGB { command += " --mem \(hostMemoryGB)G" }
-        return command
+    /// The acquire that asks the same question, as words that stay together:
+    /// the verb, then each flag with its value. Smart routing is the CLI's default.
+    private var cliParts: [String] {
+        var parts = [
+            "ml-experiment lease acquire", "--min-vram-gb \(minVRAMGB)", "--duration-minutes \(durationMinutes)",
+            "--conda-env mleh",
+        ]
+        if gpus > 1 { parts.append("--gpus \(gpus)") }
+        if role == .eval { parts.append("--role eval") }
+        if let hostMemoryGB { parts.append("--mem \(hostMemoryGB)G") }
+        if checkpointable { parts.append("--checkpointable") }
+        return parts
+    }
+
+    var cliCommand: String { cliParts.joined(separator: " ") }
+
+    /// The command set in a column `width` characters wide. Every break is a
+    /// shell continuation, so lines selected by hand still paste as one command.
+    func cliLines(width: Int) -> String {
+        var lines: [String] = []
+        for part in cliParts {
+            if let last = lines.last, last.count + part.count + 3 <= width {
+                lines[lines.count - 1] = "\(last) \(part)"
+            } else {
+                lines.append(lines.isEmpty ? part : "  \(part)")
+            }
+        }
+        return lines.joined(separator: " \\\n")
+    }
+
+    /// The question in a breath, for the diorama's route chip: "24G · 3h".
+    var brief: String {
+        var parts = ["\(minVRAMGB)G", RouterText.duration(Double(durationMinutes) * 60)]
+        if gpus > 1 { parts.append("×\(gpus)") }
+        if role == .eval { parts.append("eval") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -135,15 +175,25 @@ struct RouterCalibration: Decodable, Equatable, Sendable {
     }
 }
 
+/// An idle gap on one node: free from now until a pending peer's scheduled start.
 struct RouterBackfillWindow: Decodable, Equatable, Sendable {
     let node: String?
     let windowSeconds: Double?
     let timeMinMinutes: Double?
+    /// The whole job fits before the peer starts; hubs that predate slices list only such gaps.
+    var fitsFull = true
+    /// Only a checkpointed slice of the job fits.
+    var sliceOnly = false
 
-    init(node: String? = nil, windowSeconds: Double? = nil, timeMinMinutes: Double? = nil) {
+    init(
+        node: String? = nil, windowSeconds: Double? = nil, timeMinMinutes: Double? = nil,
+        fitsFull: Bool = true, sliceOnly: Bool = false
+    ) {
         self.node = node
         self.windowSeconds = windowSeconds
         self.timeMinMinutes = timeMinMinutes
+        self.fitsFull = fitsFull
+        self.sliceOnly = sliceOnly
     }
 
     init(from decoder: Decoder) throws {
@@ -151,6 +201,8 @@ struct RouterBackfillWindow: Decodable, Equatable, Sendable {
         node = values.text("node")
         windowSeconds = values.number("window_s")
         timeMinMinutes = values.number("time_min_minutes")
+        sliceOnly = values.flag("slice_only")
+        fitsFull = values.contains("fits_full") ? values.flag("fits_full") : !sliceOnly
     }
 }
 
@@ -191,6 +243,8 @@ struct RouterCandidate: Decodable, Equatable, Identifiable, Sendable {
     var priorWeight: Double?
     var forecastError: Double?
     var backfillWindows: [RouterBackfillWindow] = []
+    /// Gaps long enough for a slice but not the whole job; only a checkpointable question gets any.
+    var partialBackfillWindows: [RouterBackfillWindow] = []
     var softYieldRecommended = false
 
     var id: String { gpuProfile }
@@ -231,6 +285,13 @@ struct RouterCandidate: Decodable, Equatable, Identifiable, Sendable {
         priorWeight = values.number("prior_weight")
         forecastError = values.number("forecast_error")
         backfillWindows = values.list("backfill_windows")
+        partialBackfillWindows = values.list("partial_backfill_windows", of: RouterBackfillWindow.self).map {
+            // A partial window is a slice by definition, whatever flags an older hub omitted.
+            var window = $0
+            window.fitsFull = false
+            window.sliceOnly = true
+            return window
+        }
         softYieldRecommended = values.flag("soft_yield_recommended")
     }
 
@@ -245,17 +306,8 @@ struct RouterCandidate: Decodable, Equatable, Identifiable, Sendable {
         if quotaThrottled { return .quota }
         if immediate { return .immediate }
         if freeNow { return .freeNow }
-        if !backfillWindows.isEmpty { return .backfill }
+        if !backfillWindows.isEmpty || !partialBackfillWindows.isEmpty { return .backfill }
         return .queued
-    }
-
-    /// Wait, compute and penalty as fractions of `scale`, the slowest candidate's score.
-    func barFractions(scale: Double) -> (wait: Double, compute: Double, penalty: Double) {
-        guard scale > 0 else { return (0, 0, 0) }
-        let wait = min(1, waitSeconds / scale)
-        let compute = min(max(0, 1 - wait), computeSeconds / scale)
-        let penalty = min(max(0, 1 - wait - compute), penaltySeconds / scale)
-        return (wait, compute, penalty)
     }
 }
 
@@ -293,7 +345,6 @@ struct RouterEstimate: Decodable, Equatable, Sendable {
 
     var recommended: RouterCandidate? { candidates.first }
     var hedgeK: Int? { recommendedHedgeK ?? recommended?.recommendedHedgeK }
-    var scoreScale: Double { candidates.map(\.score).max() ?? 0 }
 }
 
 /// `/v1/router/state`, with or without a query.
@@ -570,6 +621,12 @@ enum RouterText {
 
     static func percent(_ fraction: Double) -> String {
         "\(Int((min(max(fraction, 0), 9.99) * 100).rounded()))%"
+    }
+
+    /// A runtime multiple: "2×", "1.5×", "0.3×".
+    static func speed(_ multiple: Double) -> String {
+        let tenths = (max(0, multiple) * 10).rounded() / 10
+        return tenths == tenths.rounded() ? "\(Int(tenths))×" : "\(tenths)×"
     }
 
     /// The catalog name where the app knows the profile, the hub's own word otherwise.

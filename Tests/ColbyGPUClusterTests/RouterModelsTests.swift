@@ -8,20 +8,42 @@ final class RouterModelsTests: XCTestCase {
     func testQueryBuildsTheHubEndpointAndTheAcquireCommand() {
         let auto = RouterQuery()
         XCTAssertEqual(auto.endpoint, "/v1/router/state?min_vram_gb=40&duration_minutes=30&gpus=1&role=train")
-        XCTAssertEqual(
-            auto.cliCommand,
-            "ml-experiment lease acquire --smart --min-vram-gb 40 --duration-minutes 30 --gpus 1 --role train"
-        )
+        // Smart routing, one GPU, the train role and auto host memory are the CLI's defaults.
+        XCTAssertEqual(auto.cliCommand, "ml-experiment lease acquire --min-vram-gb 40 --duration-minutes 30 --conda-env mleh")
+        XCTAssertEqual(auto.brief, "40G · 30m")
 
-        let sized = RouterQuery(minVRAMGB: 120, durationMinutes: 480, role: .eval, gpus: 4, hostMemoryGB: 10)
+        let sized = RouterQuery(
+            minVRAMGB: 120, durationMinutes: 480, role: .eval, gpus: 4, hostMemoryGB: 10, checkpointable: true
+        )
         XCTAssertEqual(
             sized.endpoint,
-            "/v1/router/state?min_vram_gb=120&duration_minutes=480&gpus=4&role=eval&host_mem_mib=10240"
+            "/v1/router/state?min_vram_gb=120&duration_minutes=480&gpus=4&role=eval&host_mem_mib=10240&min_slice_minutes=20"
         )
         XCTAssertEqual(
             sized.cliCommand,
-            "ml-experiment lease acquire --smart --min-vram-gb 120 --duration-minutes 480 --gpus 4 --role eval --mem 10G"
+            "ml-experiment lease acquire --min-vram-gb 120 --duration-minutes 480 --conda-env mleh"
+                + " --gpus 4 --role eval --mem 10G --checkpointable"
         )
+        XCTAssertEqual(sized.brief, "120G · 8h · ×4 · eval")
+    }
+
+    func testTheCommandBreaksOnlyBetweenFlagsAndEveryBreakIsAShellContinuation() {
+        let short = RouterQuery()
+        XCTAssertEqual(
+            short.cliLines(width: 54),
+            "ml-experiment lease acquire --min-vram-gb 40 \\\n  --duration-minutes 30 --conda-env mleh"
+        )
+        XCTAssertEqual(short.cliLines(width: 200), short.cliCommand)
+
+        let long = RouterQuery(
+            minVRAMGB: 120, durationMinutes: 480, role: .eval, gpus: 4, hostMemoryGB: 64, checkpointable: true
+        )
+        let lines = long.cliLines(width: 54).components(separatedBy: "\n")
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertTrue(lines.allSatisfy { $0.count <= 54 })
+        // Pasted into a shell, the continuations fold back into the copied command.
+        let pasted = long.cliLines(width: 54).replacingOccurrences(of: " \\\n  ", with: " ")
+        XCTAssertEqual(pasted, long.cliCommand)
     }
 
     func testQueryNeverSendsSelectorsTheHubRejects() {
@@ -54,7 +76,7 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertEqual(state.estimate.unqualifiedGRES, ["gpu:t4"])
         // The fixture lists the slower profile first; the plate must still lead with the best score.
         XCTAssertEqual(state.estimate.candidates.map(\.gpuProfile), ["rtxpro6000", "a100", "h200"])
-        XCTAssertEqual(state.estimate.scoreScale, 44_287.5)
+        XCTAssertEqual(state.estimate.candidates.last?.score, 44_287.5)
 
         let pick = try XCTUnwrap(state.estimate.recommended)
         XCTAssertEqual(pick.waitSeconds, 4_238.5)
@@ -75,6 +97,8 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertEqual(free.status, .freeNow)
         XCTAssertEqual(free.waitSeconds, 0, "An integer wait decodes like a fractional one.")
         XCTAssertEqual(free.backfillWindows, [RouterBackfillWindow(node: "n1", windowSeconds: 1_500, timeMinMinutes: 10)])
+        XCTAssertEqual(free.backfillWindows.first?.fitsFull, true, "A window without flags is a whole-job gap.")
+        XCTAssertEqual(free.partialBackfillWindows, [])
 
         let held = state.estimate.candidates[2]
         XCTAssertEqual(held.status, .quota)
@@ -117,7 +141,7 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertEqual(state.observedAt, ISO8601Parsing.date("2026-12-06T23:52:42Z"))
         XCTAssertNil(state.estimate.recommended)
         XCTAssertNil(state.estimate.hedgeK)
-        XCTAssertEqual(state.estimate.scoreScale, 0)
+        XCTAssertEqual(state.estimate.candidates, [])
     }
 
     func testOneMalformedCandidateDoesNotCostTheRanking() throws {
@@ -145,6 +169,8 @@ final class RouterModelsTests: XCTestCase {
     func testStatusPrecedenceIsQuotaThenImmediateThenFreeThenBackfill() {
         var candidate = RouterCandidate(gpuProfile: "a100")
         XCTAssertEqual(candidate.status, .queued)
+        candidate.partialBackfillWindows = [RouterBackfillWindow(node: "n1", fitsFull: false, sliceOnly: true)]
+        XCTAssertEqual(candidate.status, .backfill, "A slice-only gap is still a way in.")
         candidate.backfillWindows = [RouterBackfillWindow(node: "n1")]
         XCTAssertEqual(candidate.status, .backfill)
         candidate.freeNow = true
@@ -155,25 +181,25 @@ final class RouterModelsTests: XCTestCase {
         XCTAssertEqual(candidate.status, .quota)
     }
 
-    func testBarFractionsAreProportionalToTheSlowestScoreAndNeverOverflow() {
-        var candidate = RouterCandidate(gpuProfile: "a100")
-        candidate.waitSeconds = 3_000
-        candidate.computeSeconds = 1_000
-        candidate.peerImpactPenaltySeconds = 500
-        candidate.fragmentationPenaltySeconds = 500
-
-        let scaled = candidate.barFractions(scale: 10_000)
-        XCTAssertEqual(scaled.wait, 0.3, accuracy: 1e-9)
-        XCTAssertEqual(scaled.compute, 0.1, accuracy: 1e-9)
-        XCTAssertEqual(scaled.penalty, 0.1, accuracy: 1e-9)
-
-        // A reported score below the parts must not draw past the track.
-        let clipped = candidate.barFractions(scale: 3_500)
-        XCTAssertEqual(clipped.wait + clipped.compute + clipped.penalty, 1, accuracy: 1e-9)
-        XCTAssertEqual(clipped.penalty, 0, accuracy: 1e-9)
-
-        let empty = candidate.barFractions(scale: 0)
-        XCTAssertEqual(empty.wait + empty.compute + empty.penalty, 0)
+    func testPartialBackfillWindowsDecodeAsSlicesWhateverTheirFlagsSay() throws {
+        let state = try decode(RouterState.self, """
+        {"estimate":{"candidates":[{"gpu_profile":"a100","wait_s":900,"compute_s":3600,
+          "backfill_windows":[{"node":"n1","window_s":5400,"time_min_minutes":60,"fits_full":true,"slice_only":false},
+                              {"node":"n3","window_s":1500,"slice_only":true}],
+          "partial_backfill_windows":[{"node":"n10","window_s":1800,"time_min_minutes":20,"fits_full":false,"slice_only":true},
+                                      {"node":"n2","window_s":1200},
+                                      "n9"]}]}}
+        """)
+        let candidate = try XCTUnwrap(state.estimate.recommended)
+        XCTAssertEqual(candidate.backfillWindows, [
+            RouterBackfillWindow(node: "n1", windowSeconds: 5_400, timeMinMinutes: 60),
+            RouterBackfillWindow(node: "n3", windowSeconds: 1_500, fitsFull: false, sliceOnly: true),
+        ])
+        XCTAssertEqual(candidate.partialBackfillWindows, [
+            RouterBackfillWindow(node: "n10", windowSeconds: 1_800, timeMinMinutes: 20, fitsFull: false, sliceOnly: true),
+            RouterBackfillWindow(node: "n2", windowSeconds: 1_200, fitsFull: false, sliceOnly: true),
+        ])
+        XCTAssertEqual(candidate.status, .backfill)
     }
 
     // MARK: Leases and board

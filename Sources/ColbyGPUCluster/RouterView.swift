@@ -1,79 +1,72 @@
 import AppKit
 import SwiftUI
 
-/// The Router drawer: ask the harness's Smart Router where a job would start
-/// soonest, and see the retained leases and board claims it reasons about.
-/// It reads the hub only while it is on screen.
+/// The router question as stored preferences. The Router tab sets it and the
+/// diorama's route overlay reads the same one.
+struct RouterQueryPreferences: DynamicProperty {
+    @AppStorage("routerMinVRAMGB") var minVRAMGB = 40
+    @AppStorage("routerDurationMinutes") var durationMinutes = 30
+    @AppStorage("routerRole") var role = RouterQuery.Role.train
+    @AppStorage("routerGPUs") var gpus = 1
+    /// 0 stores "Auto".
+    @AppStorage("routerHostMemoryGB") var hostMemoryGB = 0
+    @AppStorage("routerCheckpointable") var checkpointable = false
+
+    var query: RouterQuery {
+        RouterQuery(
+            minVRAMGB: minVRAMGB, durationMinutes: durationMinutes, role: role, gpus: gpus,
+            hostMemoryGB: hostMemoryGB, checkpointable: checkpointable
+        )
+    }
+}
+
+/// The Router drawer: set a job's shape on the dials and watch the Smart
+/// Router's ranking play out as a race. The panel that hosts it does the reading.
 struct RouterView: View {
     let store: RouterStore
     /// `nil` when the panel is not reading from mleh-hub.
     let socketPath: String?
     let sourceName: String
-    /// Moves whenever the hub publishes a new observation.
-    let tick: Date?
-    let refreshToken: Int
     let now: Date
     let palette: AppPalette
     let onUseHub: () -> Void
     let onRetry: () -> Void
 
-    @AppStorage("routerMinVRAMGB") private var minVRAMGB = 40
-    @AppStorage("routerDurationMinutes") private var durationMinutes = 30
-    @AppStorage("routerRole") private var role = RouterQuery.Role.train
-    @AppStorage("routerGPUs") private var gpus = 1
-    /// 0 stores "Auto".
-    @AppStorage("routerHostMemoryGB") private var hostMemoryGB = 0
-    @AppStorage("routerShowsHarness") private var showsHarness = true
-    @State private var isWindowVisible = true
-    @State private var expandedProfile: String?
+    private var preferences = RouterQueryPreferences()
+    @AppStorage("routerShowsLedger") private var showsLedger = false
+    @State private var hoveredLane: String?
+    @State private var pinnedLane: String?
     @State private var copiedCommand: String?
 
-    private struct Request: Hashable {
-        let socketPath: String
-        var query: RouterQuery?
-        let tick: Date?
-        let refreshToken: Int
-    }
-
-    private var query: RouterQuery {
-        RouterQuery(
-            minVRAMGB: minVRAMGB, durationMinutes: durationMinutes, role: role, gpus: gpus, hostMemoryGB: hostMemoryGB
-        )
-    }
-
-    /// `nil` while hidden, so a closed panel neither fetches nor reschedules.
-    private func request(query: RouterQuery?) -> Request? {
-        guard isWindowVisible, let socketPath else { return nil }
-        return Request(socketPath: socketPath, query: query, tick: tick, refreshToken: refreshToken)
+    init(
+        store: RouterStore, socketPath: String?, sourceName: String, now: Date, palette: AppPalette,
+        onUseHub: @escaping () -> Void, onRetry: @escaping () -> Void
+    ) {
+        self.store = store
+        self.socketPath = socketPath
+        self.sourceName = sourceName
+        self.now = now
+        self.palette = palette
+        self.onUseHub = onUseHub
+        self.onRetry = onRetry
     }
 
     var body: some View {
-        let query = query
-        Group {
-            if socketPath == nil {
-                notice
-            } else {
-                VStack(spacing: 0) {
-                    queryStrip
-                    Hairline(palette: palette)
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ranking(query: query)
-                            harness
-                        }
-                        .padding(.bottom, 8)
+        if socketPath == nil {
+            notice
+        } else {
+            let query = preferences.query
+            VStack(spacing: 0) {
+                dials
+                Hairline(palette: palette)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ranking(query: query)
+                        ledger
                     }
+                    .padding(.bottom, 8)
                 }
             }
-        }
-        .background(WindowVisibilityReader(isVisible: $isWindowVisible))
-        .task(id: request(query: query)) {
-            guard let request = request(query: query) else { return }
-            await store.route(query, socketPath: request.socketPath)
-        }
-        .task(id: request(query: nil)) {
-            guard let request = request(query: nil) else { return }
-            await store.refreshHarness(socketPath: request.socketPath)
         }
     }
 
@@ -113,52 +106,50 @@ struct RouterView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: Query strip
+    // MARK: Dials
 
-    private var queryStrip: some View {
-        let labelWidth: CGFloat = 62
-        return VStack(spacing: 2) {
-            HStack(spacing: 0) {
-                RouterPillGroup(
-                    label: "VRAM", options: RouterQuery.vramOptions.map { ($0, "\($0)G") },
-                    selection: $minVRAMGB, palette: palette, labelWidth: labelWidth
-                )
-                Spacer(minLength: 8)
-                RouterPillGroup(
-                    label: "GPUs", options: RouterQuery.gpuOptions.map { ($0, "\($0)") },
-                    selection: $gpus, palette: palette
-                )
-            }
-            HStack(spacing: 0) {
-                RouterPillGroup(
-                    label: "Time",
-                    options: RouterQuery.durationOptions.map { ($0, RouterText.duration(Double($0 * 60))) },
-                    selection: $durationMinutes, palette: palette, labelWidth: labelWidth
-                )
-                Spacer(minLength: 8)
-                RouterPillGroup(
-                    label: "Role", options: RouterQuery.Role.allCases.map { ($0, $0.title) },
-                    selection: $role, palette: palette
-                )
-            }
-            HStack(spacing: 0) {
-                RouterPillGroup(
-                    label: "Host RAM",
-                    options: RouterQuery.hostMemoryOptions.map { ($0 ?? 0, $0.map { "\($0)G" } ?? "Auto") },
-                    selection: $hostMemoryGB, palette: palette, labelWidth: labelWidth
-                )
-                Spacer(minLength: 8)
-                if let observedAt = store.routing?.observedAt {
-                    Text("observed \(AppShellTimestampLabel.age(from: observedAt, to: now)) ago")
-                        .font(palette.text(11))
-                        .foregroundStyle(palette.tertiary)
-                        .lineLimit(1)
-                }
-            }
+    /// The whole question on one faceplate: six detent dials, scrubbed or clicked.
+    private var dials: some View {
+        HStack(spacing: 0) {
+            RouterDial(
+                title: "VRAM", options: RouterQuery.vramOptions, selection: preferences.$minVRAMGB,
+                palette: palette, hint: "Least VRAM per GPU"
+            ) { "\($0)G" }
+            .frame(width: 62)
+            Hairline(palette: palette, vertical: true)
+            RouterDial(
+                title: "Run time", options: RouterQuery.durationOptions, selection: preferences.$durationMinutes,
+                palette: palette, hint: "How long the job runs on the baseline GPU"
+            ) { RouterText.duration(Double($0) * 60) }
+            .frame(width: 80)
+            Hairline(palette: palette, vertical: true)
+            RouterDial(
+                title: "GPUs", options: RouterQuery.gpuOptions, selection: preferences.$gpus,
+                palette: palette, hint: "GPUs on one node"
+            ) { "×\($0)" }
+            .frame(width: 56)
+            Hairline(palette: palette, vertical: true)
+            RouterDial(
+                title: "Role", options: RouterQuery.Role.allCases, selection: preferences.$role,
+                palette: palette, hint: "Eval jobs prefer the small tiers"
+            ) { $0.title }
+            .frame(width: 60)
+            Hairline(palette: palette, vertical: true)
+            RouterDial(
+                title: "Host RAM", options: RouterQuery.hostMemoryOptions.map { $0 ?? 0 }, selection: preferences.$hostMemoryGB,
+                palette: palette, hint: "Host memory; Auto takes each profile's default"
+            ) { $0 > 0 ? "\($0)G" : "Auto" }
+            .frame(width: 76)
+            Hairline(palette: palette, vertical: true)
+            RouterDial(
+                title: "Checkpoint", options: [false, true], selection: preferences.$checkpointable,
+                palette: palette,
+                hint: "A checkpointable job may run in idle gaps of \(RouterQuery.sliceMinutes) minutes or more"
+            ) { $0 ? "≥\(RouterQuery.sliceMinutes)m" : "Off" }
+            .frame(maxWidth: .infinity)
         }
-        .padding(.leading, panelInset)
-        .padding(.trailing, panelInset - 4)
-        .padding(.vertical, 6)
+        .frame(height: 48)
+        .padding(.horizontal, panelInset - 8)
     }
 
     // MARK: Ranking
@@ -179,10 +170,26 @@ struct RouterView: View {
                 .padding(.vertical, 6)
                 .background(palette.elevated)
             }
-            if let pick = routing.estimate.recommended {
-                recommendation(pick, estimate: routing.estimate, query: query)
-                Hairline(palette: palette).padding(.horizontal, panelInset)
-                candidates(routing.estimate)
+            let race = RouterRace(estimate: routing.estimate, query: store.routedQuery ?? query)
+            if let pick = race.winner {
+                let focus = race.lanes.first { $0.id == (hoveredLane ?? pinnedLane) } ?? pick
+                VStack(alignment: .leading, spacing: 0) {
+                    verdict(race, pick: pick)
+                    RouterRacePlate(
+                        race: race, palette: palette, focus: hoveredLane ?? pinnedLane, pinned: pinnedLane,
+                        onHover: { lane, inside in
+                            if inside { hoveredLane = lane } else if hoveredLane == lane { hoveredLane = nil }
+                        },
+                        onPin: { pinnedLane = pinnedLane == $0 ? nil : $0 }
+                    )
+                    .padding(.top, 6)
+                    laneDetail(focus)
+                        .padding(.horizontal, panelInset)
+                        .padding(.top, 2)
+                }
+                // An answer to the previous question fades until its own arrives.
+                .opacity(store.routedQuery == query ? 1 : 0.5)
+                command(query)
             } else {
                 message(
                     "No GPU profile fits this request",
@@ -191,8 +198,6 @@ struct RouterView: View {
                         : "Not yet qualified for routing: \(routing.estimate.unqualifiedGRES.joined(separator: ", "))."
                 )
             }
-            Hairline(palette: palette).padding(.horizontal, panelInset)
-            calibration(routing)
         } else if let error = store.routerError {
             message("The router is out of reach", detail: error, retry: true)
         } else {
@@ -202,7 +207,7 @@ struct RouterView: View {
                     .font(palette.text(12))
                     .foregroundStyle(palette.secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 120)
+            .frame(maxWidth: .infinity, minHeight: 160)
         }
     }
 
@@ -227,81 +232,154 @@ struct RouterView: View {
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 30)
-        .frame(maxWidth: .infinity, minHeight: 120)
+        .frame(maxWidth: .infinity, minHeight: 160)
     }
 
-    private func recommendation(_ pick: RouterCandidate, estimate: RouterEstimate, query: RouterQuery) -> some View {
-        let command = query.cliCommand
-        let copied = copiedCommand == command
-        let hedge = estimate.hedgeK.map { " · Hedge k=\($0)" } ?? ""
-        let breakdown = "wait \(RouterText.duration(pick.waitSeconds)) + compute \(RouterText.duration(pick.computeSeconds))"
-        return VStack(alignment: .leading, spacing: 7) {
+    /// The answer in display type, and one line on why.
+    private func verdict(_ race: RouterRace, pick: RouterRace.Lane) -> some View {
+        let name = RouterText.profile(pick.candidate.gpuProfile)
+        let total = RouterText.duration(pick.finish)
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .bottom, spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    MicroLabel("Recommended", palette: palette)
-                    HStack(alignment: .center, spacing: 7) {
-                        Text(RouterText.profile(pick.gpuProfile))
-                            .font(palette.display(21))
-                        RouterBadge(text: pick.status.rawValue, tint: tint(pick.status))
-                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    MicroLabel(race.raceK > 1 ? "Route to · race of \(race.raceK)" : "Route to", palette: palette)
+                    Text(name).font(palette.display(25, weight: .bold))
                 }
                 Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 1) {
-                    MicroLabel("Modeled total", palette: palette)
-                    Text(RouterText.duration(pick.totalSeconds))
-                        .font(palette.display(21))
+                VStack(alignment: .trailing, spacing: 0) {
+                    MicroLabel("Done in", palette: palette)
+                    Text(total).font(palette.display(25, weight: .bold))
                 }
             }
             .lineLimit(1)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(
-                "Recommended: \(RouterText.profile(pick.gpuProfile)), \(pick.status.rawValue.lowercased()), modeled total \(RouterText.duration(pick.totalSeconds))"
-            )
-            Text(breakdown + hedge)
-                .font(Self.mono(11))
+            Text(race.verdict)
+                .font(palette.text(11.5))
                 .foregroundStyle(palette.secondary)
-                .lineLimit(1)
-            HStack(alignment: .center, spacing: 6) {
-                Text(command)
-                    .font(Self.mono(10))
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button {
-                    copy(command)
-                } label: {
-                    // Sized for the longer word, so confirming never reflows the command.
-                    ZStack {
-                        HStack(spacing: 4) {
-                            Image(systemName: "checkmark")
-                            Text("Copied")
-                        }
-                        .opacity(copied ? 1 : 0)
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.on.doc")
-                            Text("Copy")
-                        }
-                        .opacity(copied ? 0 : 1)
-                    }
-                    .font(palette.text(11, weight: .medium))
-                    .foregroundStyle(copied ? palette.status(.idle) : palette.primary)
-                    .padding(.horizontal, 7)
-                    .frame(height: 24)
-                }
-                .buttonStyle(AtlasButtonStyle(palette: palette))
-                .accessibilityLabel("Copy smart acquire command")
-                .help("Copy the command that acquires this lease")
-            }
-            .padding(.leading, 9)
-            .padding(.trailing, 4)
-            .padding(.vertical, 5)
-            .background { RoundedRectangle(cornerRadius: 4).fill(palette.background) }
-            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(palette.divider) }
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, panelInset)
-        .padding(.top, 9)
-        .padding(.bottom, 10)
+        .padding(.top, 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Route to \(name), done in \(total). \(race.verdict)")
+    }
+
+    // MARK: Lane detail
+
+    /// How one lane's wait was modeled; follows the pointer, or the pinned lane.
+    private func laneDetail(_ lane: RouterRace.Lane) -> some View {
+        let candidate = lane.candidate
+        let dash = "—"
+        let samples = [
+            candidate.observations.map { "n \($0.formatted())" },
+            candidate.priorWeight.map { "prior \(RouterText.percent($0))" },
+        ].compactMap { $0 }.joined(separator: " · ")
+        let free = [
+            candidate.freeGPUs.map { "\($0)" },
+            candidate.largestFreeNodeGPUs.flatMap { largest in candidate.maxNodeGPUs.map { "node \(largest)/\($0)" } },
+        ].compactMap { $0 }.joined(separator: " · ")
+        let penalty = candidate.penaltySeconds > 0
+            ? [
+                candidate.fragmentationPenaltySeconds > 0 ? "frag \(RouterText.duration(candidate.fragmentationPenaltySeconds))" : nil,
+                candidate.peerImpactPenaltySeconds > 0 ? "peer \(RouterText.duration(candidate.peerImpactPenaltySeconds))" : nil,
+            ].compactMap { $0 }.joined(separator: " · ")
+            : "none"
+        let gap = lane.gaps.first.map {
+            "\($0.node ?? "node") \(RouterText.duration($0.seconds))\($0.sliceOnly ? " slice" : "")"
+        }
+        let note = candidate.quotaThrottled
+            ? candidate.quotaReason ?? "held by a scheduler quota"
+            : candidate.softYieldRecommended ? "soft yield recommended" : nil
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                MicroLabel("\(lane.name) · \(candidate.status.rawValue)", palette: palette, color: palette.secondary)
+                if let note {
+                    Text(note)
+                        .font(palette.text(10.5))
+                        .foregroundStyle(palette.status(candidate.quotaThrottled ? .busy : .partial))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                MicroLabel(pinnedLane == lane.id ? "Pinned" : "How the wait was modeled", palette: palette)
+            }
+            .frame(height: 18)
+            Hairline(palette: palette)
+            HStack(spacing: 0) {
+                stat("Live queue", candidate.liveWaitSeconds.map(RouterText.duration) ?? dash)
+                stat("History", candidate.histWaitSeconds.map(RouterText.duration) ?? dash)
+                stat("Samples", samples.isEmpty ? dash : samples)
+                stat("Spread", candidate.uncertainty.map { "±\(RouterText.percent($0))" } ?? dash)
+            }
+            Hairline(palette: palette)
+            HStack(spacing: 0) {
+                stat("Free GPUs", free.isEmpty ? dash : free)
+                stat("Pending", "you \(candidate.ownPending ?? 0) · peers \(candidate.otherPending ?? 0)")
+                stat("Penalty", penalty)
+                stat("Idle gap", gap ?? "none")
+            }
+            Hairline(palette: palette)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func stat(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MicroLabel(title, palette: palette)
+            Text(value)
+                .font(palette.text(10.5, weight: .medium))
+                .foregroundStyle(palette.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 3)
+    }
+
+    // MARK: Command
+
+    private func command(_ query: RouterQuery) -> some View {
+        let command = query.cliCommand
+        let copied = copiedCommand == command
+        return HStack(alignment: .center, spacing: 6) {
+            Text(query.cliLines(width: 58))
+                .font(Self.mono(9.5))
+                .foregroundStyle(palette.secondary)
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                copy(command)
+            } label: {
+                // Sized for the longer word, so confirming never reflows the command.
+                ZStack {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark")
+                        Text("Copied")
+                    }
+                    .opacity(copied ? 1 : 0)
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.on.doc")
+                        Text("Copy")
+                    }
+                    .opacity(copied ? 0 : 1)
+                }
+                .font(palette.text(11, weight: .medium))
+                .foregroundStyle(copied ? palette.status(.idle) : palette.primary)
+                .padding(.horizontal, 7)
+                .frame(height: 24)
+            }
+            .buttonStyle(AtlasButtonStyle(palette: palette))
+            .accessibilityLabel("Copy acquire command")
+            .help("Copy the command that acquires this lease")
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .padding(.vertical, 5)
+        .background { RoundedRectangle(cornerRadius: 4).fill(palette.background) }
+        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(palette.divider) }
+        .padding(.horizontal, panelInset)
+        .padding(.top, 7)
+        .padding(.bottom, 7)
     }
 
     private func copy(_ command: String) {
@@ -314,219 +392,56 @@ struct RouterView: View {
         }
     }
 
-    private func candidates(_ estimate: RouterEstimate) -> some View {
-        let scale = estimate.scoreScale
-        return VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                MicroLabel("Ranked by score", palette: palette)
-                Spacer(minLength: 8)
-                legend("wait", palette.routerWait)
-                legend("compute", palette.routerCompute)
-                legend("penalty", palette.routerPenalty)
-            }
-            .padding(.horizontal, panelInset)
-            .frame(height: 27)
-            ForEach(Array(estimate.candidates.enumerated()), id: \.element.id) { index, candidate in
-                candidateRow(candidate, rank: index + 1, scale: scale)
-            }
-        }
-        .padding(.bottom, 4)
-    }
+    // MARK: Ledger
 
-    private func legend(_ title: String, _ color: Color) -> some View {
-        HStack(spacing: 4) {
-            PlotMark(color: color)
-            Text(title)
-                .font(palette.text(10.5))
-                .foregroundStyle(palette.tertiary)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func candidateRow(_ candidate: RouterCandidate, rank: Int, scale: Double) -> some View {
-        let expanded = expandedProfile == candidate.id
-        let indent: CGFloat = 19
-        return Button {
-            expandedProfile = expanded ? nil : candidate.id
-        } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .center, spacing: 7) {
-                    Text("\(rank)")
-                        .font(palette.text(11, weight: .semibold))
-                        .foregroundStyle(rank == 1 ? palette.accent : palette.tertiary)
-                        .frame(width: indent - 7, alignment: .leading)
-                    Text(RouterText.profile(candidate.gpuProfile))
-                        .font(palette.text(13, weight: .semibold))
-                    RouterBadge(text: candidate.status.rawValue, tint: tint(candidate.status))
-                    if candidate.status != .backfill, let window = candidate.backfillWindows.first {
-                        RouterBadge(text: backfillText(window), tint: palette.gpu)
-                    }
-                    Spacer(minLength: 6)
-                    Text(RouterText.duration(candidate.totalSeconds))
-                        .font(Self.mono(12, .medium))
-                }
-                .lineLimit(1)
-                RouterScoreBar(fractions: candidate.barFractions(scale: scale), palette: palette)
-                    .padding(.leading, indent)
-                HStack(spacing: 11) {
-                    metric("wait", RouterText.duration(candidate.waitSeconds))
-                    metric("compute", RouterText.duration(candidate.computeSeconds))
-                    if candidate.penaltySeconds > 0 {
-                        metric("penalty", RouterText.duration(candidate.penaltySeconds))
-                    }
-                    if let free = candidate.freeGPUs { metric("free", "\(free)") }
-                    if let uncertainty = candidate.uncertainty { metric("±", RouterText.percent(uncertainty), gap: 0) }
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, indent)
-                if candidate.quotaThrottled {
-                    Text(candidate.quotaReason ?? "Held by a scheduler quota")
-                        .font(palette.text(11))
-                        .foregroundStyle(palette.status(.busy))
-                        .lineLimit(2)
-                        .padding(.leading, indent)
-                }
-                if expanded {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(detail(candidate), id: \.self) { line in
-                            Text(line)
-                        }
-                    }
-                    .font(Self.mono(10))
-                    .foregroundStyle(palette.tertiary)
-                    .lineLimit(1)
-                    .padding(.leading, indent)
-                }
-            }
-            .padding(.horizontal, panelInset)
-            .padding(.vertical, 7)
-        }
-        .buttonStyle(AtlasButtonStyle(palette: palette))
-        .accessibilityHint(expanded ? "Hide how this wait was modeled." : "Show how this wait was modeled.")
-        .help(detail(candidate).joined(separator: "\n"))
-    }
-
-    private func metric(_ label: String, _ value: String, gap: CGFloat = 4) -> some View {
-        HStack(spacing: gap) {
-            Text(label).foregroundStyle(palette.tertiary)
-            Text(value).foregroundStyle(palette.secondary)
-        }
-        .font(Self.mono(10.5))
-        .lineLimit(1)
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-    }
-
-    private func backfillText(_ window: RouterBackfillWindow) -> String {
-        let length = window.windowSeconds.map { " \(RouterText.duration($0))" } ?? ""
-        return "BACKFILL\(window.node.map { " \($0)" } ?? "")\(length)"
-    }
-
-    /// Why the wait is what it is: live queue against the historical prior, and who is ahead.
-    private func detail(_ candidate: RouterCandidate) -> [String] {
-        var wait = ["wait"]
-        if let live = candidate.liveWaitSeconds { wait.append("live \(RouterText.duration(live))") }
-        if let hist = candidate.histWaitSeconds { wait.append("hist \(RouterText.duration(hist))") }
-        if let weight = candidate.priorWeight { wait.append("prior \(RouterText.percent(weight))") }
-        if let samples = candidate.observations { wait.append("n \(samples.formatted())") }
-        var queue = ["pending", "own \(candidate.ownPending ?? 0)", "peer \(candidate.otherPending ?? 0)"]
-        if let release = candidate.releaseSeconds, release > 0 { queue.append("release \(RouterText.duration(release))") }
-        if let largest = candidate.largestFreeNodeGPUs, let most = candidate.maxNodeGPUs {
-            queue.append("node \(largest)/\(most) free")
-        }
-        var lines = [wait, queue]
-        if candidate.penaltySeconds > 0 {
-            lines.append([
-                "penalty", "fragmentation \(RouterText.duration(candidate.fragmentationPenaltySeconds))",
-                "peer impact \(RouterText.duration(candidate.peerImpactPenaltySeconds))",
-            ])
-        }
-        if candidate.softYieldRecommended { lines.append(["soft yield recommended"]) }
-        return lines.filter { $0.count > 1 || $0 == ["soft yield recommended"] }.map { $0.joined(separator: " · ") }
-    }
-
-    private func tint(_ status: RouterCandidateStatus) -> Color {
-        switch status {
-        case .immediate, .freeNow: palette.status(.idle)
-        case .backfill: palette.gpu
-        case .quota: palette.status(.busy)
-        case .queued: palette.status(.unknown)
-        }
-    }
-
-    // MARK: Calibration
-
-    private func calibration(_ routing: RouterState) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                MicroLabel("Calibration", palette: palette)
-                Spacer(minLength: 8)
-                if let samples = routing.observations {
-                    Text("\(samples.formatted()) sacct samples")
-                        .font(palette.text(11))
-                        .foregroundStyle(palette.secondary)
-                }
-            }
-            if let calibration = routing.calibration, calibration.n > 0 {
-                HStack(spacing: 13) {
-                    metric("n", calibration.n.formatted())
-                    if let mae = calibration.maeSeconds { metric("MAE", RouterText.duration(mae)) }
-                    if let bias = calibration.biasSeconds { metric("bias", RouterText.signedDuration(bias)) }
-                    if let rate = calibration.within5mRate { metric("≤5m", RouterText.percent(rate)) }
-                    if let rate = calibration.within2xRate { metric("≤2×", RouterText.percent(rate)) }
-                    Spacer(minLength: 0)
-                }
-            } else {
-                Text("Awaiting first calibrated smart acquisition")
-                    .font(palette.text(11.5))
-                    .foregroundStyle(palette.secondary)
-            }
-        }
-        .padding(.horizontal, panelInset)
-        .padding(.vertical, 9)
-    }
-
-    // MARK: Harness
-
-    private var harness: some View {
+    /// The router's bookkeeping, one line until asked for: how well its
+    /// forecasts have held, and the leases and claims it reasons about.
+    private var ledger: some View {
         let rows = HarnessLeaseRow.rows(leases: store.leases, board: store.board)
         let agents = store.board?.agents ?? []
         let claims = store.board?.claims ?? []
+        let calibration = store.routing?.calibration.flatMap { $0.n > 0 ? $0 : nil }
         let summary = [
-            Self.count(rows.count, "lease"), Self.count(agents.count, "agent"), Self.count(claims.count, "claim"),
-        ].joined(separator: " · ")
+            calibration?.maeSeconds.map { "forecast ±\(RouterText.duration($0))" },
+            store.hasLoadedHarness ? Self.count(rows.count, "lease") : nil,
+            agents.isEmpty ? nil : Self.count(agents.count, "agent"),
+            claims.isEmpty ? nil : Self.count(claims.count, "claim"),
+            store.routing?.observedAt.map { "seen \(AppShellTimestampLabel.age(from: $0, to: now)) ago" },
+        ].compactMap { $0 }.joined(separator: " · ")
         return VStack(spacing: 0) {
             Hairline(palette: palette).padding(.horizontal, panelInset)
             Button {
-                showsHarness.toggle()
+                showsLedger.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(palette.tertiary)
-                        .rotationEffect(.degrees(showsHarness ? 90 : 0))
-                    MicroLabel("Harness", palette: palette)
+                        .rotationEffect(.degrees(showsLedger ? 90 : 0))
+                    MicroLabel("Ledger", palette: palette)
                     Spacer(minLength: 8)
-                    Text(store.hasLoadedHarness ? summary : "Reading")
+                    Text(summary)
                         .font(palette.text(11))
                         .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, panelInset)
-                .frame(height: 29)
+                .frame(height: 28)
             }
             .buttonStyle(AtlasButtonStyle(palette: palette))
-            .accessibilityLabel("Harness leases and board, \(summary)")
-            .accessibilityHint(showsHarness ? "Collapse" : "Expand")
+            .accessibilityLabel("Ledger: \(summary)")
+            .accessibilityHint(showsLedger ? "Collapse" : "Expand")
 
-            if showsHarness {
+            if showsLedger {
+                if let routing = store.routing { calibrationRow(routing) }
                 if let error = store.harnessError {
-                    harnessNote("\(error)\(rows.isEmpty ? "" : " Showing the last reading.")", status: .busy)
+                    ledgerNote("\(error)\(rows.isEmpty ? "" : " Showing the last reading.")", status: .busy)
                 }
                 if store.hasLoadedHarness, store.harnessError == nil, store.leases == nil, store.board == nil {
-                    harnessNote("This hub publishes no lease registry or board.", status: .unknown)
+                    ledgerNote("This hub publishes no lease registry or board.", status: .unknown)
                 } else if store.hasLoadedHarness {
                     if rows.isEmpty, store.harnessError == nil {
-                        harnessNote("No retained leases.", status: .unknown)
+                        ledgerNote("No retained leases.", status: .unknown)
                     }
                     ForEach(rows) { leaseRow($0) }
                     ForEach(agents) { agentRow($0) }
@@ -540,7 +455,48 @@ struct RouterView: View {
         "\(count) \(noun)\(count == 1 ? "" : "s")"
     }
 
-    private func harnessNote(_ text: String, status: NodeStatus) -> some View {
+    private func calibrationRow(_ routing: RouterState) -> some View {
+        HStack(spacing: 11) {
+            Text("forecast")
+                .font(Self.mono(10))
+                .foregroundStyle(palette.tertiary)
+                .frame(width: 50, alignment: .leading)
+            if let calibration = routing.calibration, calibration.n > 0 {
+                metric("n", calibration.n.formatted())
+                if let mae = calibration.maeSeconds { metric("MAE", RouterText.duration(mae)) }
+                if let bias = calibration.biasSeconds { metric("bias", RouterText.signedDuration(bias)) }
+                if let rate = calibration.within5mRate { metric("≤5m", RouterText.percent(rate)) }
+                if let rate = calibration.within2xRate { metric("≤2×", RouterText.percent(rate)) }
+            } else {
+                Text("Awaiting the first calibrated acquisition")
+                    .font(palette.text(11.5))
+                    .foregroundStyle(palette.secondary)
+            }
+            Spacer(minLength: 0)
+            if let samples = routing.observations {
+                Text("\(samples.formatted()) sacct samples")
+                    .font(palette.text(11))
+                    .foregroundStyle(palette.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, panelInset)
+        .frame(height: 24)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(palette.tertiary)
+            Text(value).foregroundStyle(palette.secondary)
+        }
+        .font(Self.mono(10.5))
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+
+    private func ledgerNote(_ text: String, status: NodeStatus) -> some View {
         HStack(spacing: 8) {
             PlotMark(color: palette.status(status))
             Text(text)
@@ -550,7 +506,7 @@ struct RouterView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, panelInset)
-        .frame(minHeight: 26)
+        .frame(minHeight: 24)
     }
 
     private func leaseRow(_ row: HarnessLeaseRow) -> some View {
@@ -568,8 +524,13 @@ struct RouterView: View {
             PlotMark(color: palette.status(status))
             Text(name.isEmpty ? "lease" : name)
                 .font(palette.text(12, weight: .semibold))
-                .frame(width: 96, alignment: .leading)
-            RouterBadge(text: (row.isStale ? "stale" : row.state ?? "unknown").uppercased(), tint: palette.status(status))
+                .foregroundStyle(palette.primary)
+                .frame(width: 92, alignment: .leading)
+            Text((row.isStale ? "stale" : row.state ?? "unknown").uppercased())
+                .font(palette.text(9.5, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(palette.status(status))
+                .fixedSize()
             Text(row.occupancy ?? "")
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(row.jobID.map { "#\($0)" } ?? "")
@@ -583,7 +544,7 @@ struct RouterView: View {
         .foregroundStyle(palette.secondary)
         .lineLimit(1)
         .padding(.horizontal, panelInset)
-        .frame(height: 26)
+        .frame(height: 24)
         .accessibilityElement(children: .combine)
         .help([row.label, row.owner.map { "held by \($0)" }, row.id].compactMap { $0 }.joined(separator: " · "))
     }
@@ -620,7 +581,7 @@ struct RouterView: View {
             Text(kind)
                 .font(Self.mono(10))
                 .foregroundStyle(palette.tertiary)
-                .frame(width: 34, alignment: .leading)
+                .frame(width: 50, alignment: .leading)
             Text(title)
                 .font(palette.text(12, weight: .medium))
                 .foregroundStyle(palette.primary)
@@ -644,96 +605,108 @@ struct RouterView: View {
     }
 }
 
-// MARK: - Marks
+// MARK: - Dial
 
-/// Bar pigments: ochre for time spent waiting, tile indigo for GPU time,
-/// wisteria grey for modeled penalties that are not real time.
-private extension AppPalette {
-    var routerWait: Color { status(.partial) }
-    var routerCompute: Color { gpu }
-    var routerPenalty: Color { status(.drain) }
-}
-
-/// One row of mutually exclusive choices, set like keys on a plate.
-private struct RouterPillGroup<Value: Hashable>: View {
-    let label: String
-    let options: [(value: Value, title: String)]
+/// A detent dial: the setting in bold over a ruled rail with one notch per
+/// choice. Drag along it to scrub through the notches, or click one.
+private struct RouterDial<Value: Hashable>: View {
+    let title: String
+    let options: [Value]
     @Binding var selection: Value
     let palette: AppPalette
-    var labelWidth: CGFloat?
+    let hint: String
+    let name: (Value) -> String
 
-    var body: some View {
-        HStack(spacing: 6) {
-            MicroLabel(label, palette: palette)
-                .frame(width: labelWidth, alignment: .leading)
-                .accessibilityHidden(true)
-            HStack(spacing: 2) {
-                ForEach(options, id: \.value) { option in
-                    let selected = selection == option.value
-                    Button {
-                        selection = option.value
-                    } label: {
-                        Text(option.title)
-                            .font(palette.text(11.5, weight: selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? palette.primary : palette.secondary)
-                            .padding(.horizontal, 7)
-                            .frame(height: 22)
-                            .background {
-                                if selected {
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .fill(palette.elevated)
-                                        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(palette.divider) }
-                                }
-                            }
-                    }
-                    .buttonStyle(AtlasButtonStyle(palette: palette))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-        }
-        .fixedSize()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
-    }
-}
+    @State private var hovered = false
+    @State private var scrubbing = false
 
-/// Small inked stamp for a state word.
-private struct RouterBadge: View {
-    let text: String
-    let tint: Color
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 9.5, weight: .semibold))
-            .tracking(0.5)
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .padding(.horizontal, 5)
-            .frame(height: 15)
-            .background { RoundedRectangle(cornerRadius: 3, style: .continuous).fill(tint.opacity(0.16)) }
-            .fixedSize()
-    }
-}
-
-/// Wait, compute and penalty laid end to end against the slowest candidate,
-/// so the shortest bar is the best pick and its makeup says why.
-private struct RouterScoreBar: View {
-    let fractions: (wait: Double, compute: Double, penalty: Double)
-    let palette: AppPalette
+    private static var inset: CGFloat { 8 }
 
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            HStack(spacing: 1) {
-                if fractions.wait > 0 { Rectangle().fill(palette.routerWait).frame(width: width * fractions.wait) }
-                if fractions.compute > 0 { Rectangle().fill(palette.routerCompute).frame(width: width * fractions.compute) }
-                if fractions.penalty > 0 { Rectangle().fill(palette.routerPenalty).frame(width: width * fractions.penalty) }
+            VStack(alignment: .leading, spacing: 1) {
+                MicroLabel(title, palette: palette)
+                Text(name(selection))
+                    .font(palette.display(14, weight: .bold))
+                    .foregroundStyle(palette.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
+                Canvas { context, size in
+                    let base = size.height - 1
+                    var rail = Path()
+                    rail.move(to: CGPoint(x: 0, y: base))
+                    rail.addLine(to: CGPoint(x: size.width, y: base))
+                    context.stroke(rail, with: .color(palette.tertiary.opacity(0.7)), lineWidth: 0.6)
+                    for index in options.indices {
+                        let x = Self.notch(index, of: options.count, width: size.width)
+                        if options[index] == selection {
+                            context.fill(
+                                Path(roundedRect: CGRect(x: x - 2, y: 0, width: 4, height: size.height), cornerRadius: 1.2),
+                                with: .color(palette.accent)
+                            )
+                        } else {
+                            var tick = Path()
+                            tick.move(to: CGPoint(x: x, y: base - 4))
+                            tick.addLine(to: CGPoint(x: x, y: base))
+                            context.stroke(tick, with: .color(palette.secondary.opacity(0.8)), lineWidth: 0.8)
+                        }
+                    }
+                }
+                .frame(height: 8)
             }
-            .background(palette.track)
+            .padding(.horizontal, Self.inset)
+            .padding(.vertical, 6)
+            .frame(width: width, height: proxy.size.height, alignment: .leading)
+            .background(hovered || scrubbing ? palette.elevated : Color.clear)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        // A press alone decides nothing: a click chooses on release, a drag scrubs.
+                        if abs(value.translation.width) > 3 { scrubbing = true }
+                        if scrubbing { select(nearest: value.location.x, width: width) }
+                    }
+                    .onEnded { value in
+                        if !scrubbing {
+                            if options.count == 2 { step(1, wraps: true) } else { select(nearest: value.location.x, width: width) }
+                        }
+                        scrubbing = false
+                    }
+            )
         }
-        .frame(height: 5)
-        .clipShape(RoundedRectangle(cornerRadius: 2.5, style: .continuous))
-        .accessibilityHidden(true)
+        .accessibilityElement()
+        .accessibilityLabel(title)
+        .accessibilityValue(name(selection))
+        .accessibilityAdjustableAction { direction in
+            step(direction == .increment ? 1 : -1, wraps: false)
+        }
+        .help(hint)
+    }
+
+    private static func notch(_ index: Int, of count: Int, width: CGFloat) -> CGFloat {
+        let margin: CGFloat = 3
+        guard count > 1 else { return margin }
+        return margin + (width - margin * 2) * CGFloat(index) / CGFloat(count - 1)
+    }
+
+    private func select(nearest x: CGFloat, width: CGFloat) {
+        let rail = width - Self.inset * 2
+        let nearest = options.indices.min {
+            abs(Self.notch($0, of: options.count, width: rail) + Self.inset - x)
+                < abs(Self.notch($1, of: options.count, width: rail) + Self.inset - x)
+        }
+        if let nearest, options[nearest] != selection { selection = options[nearest] }
+    }
+
+    private func step(_ delta: Int, wraps: Bool) {
+        guard !options.isEmpty else { return }
+        let current = options.firstIndex(of: selection) ?? 0
+        let next = wraps
+            ? (current + delta + options.count) % options.count
+            : min(max(0, current + delta), options.count - 1)
+        if options[next] != selection { selection = options[next] }
     }
 }
