@@ -85,6 +85,76 @@ final class ArtDirectionGalleryTests: XCTestCase {
                 try data.write(to: directory.appending(path: "diorama-\(name)-\(label).png"))
             }
         }
+
+        // Zoomed-in close-up animation pairs (t=0.0s and t=0.35s) for Wave 6 verification
+        let noonSample = CityPalette.sample(t: 0.50)
+        let baseNoon = Calendar.current.startOfDay(for: date).addingTimeInterval(0.50 * 86_400)
+        let load = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
+        func renderCloseup(name: String, camera: CityCamera, director: CityDirector) throws {
+            let band = ZoomBand(scale: camera.scale)
+            var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            closeRenderer.densityStages = director.effectiveStages(at: baseNoon)
+            closeRenderer.gpuTelemetry = snapshot.telemetry ?? .empty
+            for (dt, tag) in [(0.0, "t000"), (0.35, "t035")] {
+                let frameDate = baseNoon.addingTimeInterval(dt)
+                let scene = closeRenderer
+                let content = ZStack {
+                    Canvas { context, canvasSize in
+                        scene.drawBackdrop(context: &context, size: canvasSize, sample: noonSample, date: frameDate, allocationFraction: load)
+                    }
+                    Canvas { context, canvasSize in
+                        scene.drawBaseWorld(context: &context, size: canvasSize, sample: noonSample, camera: camera, band: band)
+                    }
+                    Canvas { context, canvasSize in
+                        scene.drawLiveOverlay(
+                            context: &context, size: canvasSize, date: frameDate, sample: noonSample,
+                            palette: AppTheme.graphite.palette, camera: camera, band: band, director: director,
+                            refreshState: .fresh, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                            hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                        )
+                    }
+                }
+                let imageRenderer = ImageRenderer(content: content.frame(width: size.width, height: size.height))
+                imageRenderer.scale = 2
+                let image = try XCTUnwrap(imageRenderer.cgImage)
+                let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                try data.write(to: directory.appending(path: "closeup-\(name)-\(tag).png"))
+            }
+        }
+
+        if let picnicPlot = scape.plots.first(where: { plot in
+            !plot.isCivic && plot.mode != .closed && CityWhimsy.activityScene(
+                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d,
+                footprints: plot.buildings.map { CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd) }
+            )?.kind == .picnic
+        }) {
+            let footprints = picnicPlot.buildings.map { CGRect(x: picnicPlot.x + $0.ox, y: picnicPlot.y + $0.oy, width: $0.bw, height: $0.bd) }
+            let scene = try XCTUnwrap(CityWhimsy.activityScene(
+                plotID: picnicPlot.id, x: picnicPlot.x, y: picnicPlot.y, w: picnicPlot.w, d: picnicPlot.d, footprints: footprints
+            ))
+            let center = IsoProjection.project(scene.x, scene.y, 0.3)
+            let cam = CityCamera(scale: 4.8, translation: CGSize(width: size.width / 2 - center.x * 4.8, height: size.height / 2 - center.y * 4.8))
+            let closeDir = CityDirector()
+            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)
+            closeDir.triggerCorgiJoy(plotID: picnicPlot.id, at: baseNoon)
+            try renderCloseup(name: "picnic", camera: cam, director: closeDir)
+        }
+        if let plaza = scape.plazas.first {
+            let center = IsoProjection.project(plaza.x, plaza.y, 0.4)
+            let cam = CityCamera(scale: 4.5, translation: CGSize(width: size.width / 2 - center.x * 4.5, height: size.height / 2 - center.y * 4.5))
+            let closeDir = CityDirector()
+            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)
+            try renderCloseup(name: "plaza", camera: cam, director: closeDir)
+        }
+        if let assemblyIsland = scape.plots.first(where: {
+            CityRenderer.civicIslandSpriteKey(for: $0, spriteAtlas: .shared) == "island.assembly"
+        }) {
+            let center = IsoProjection.project(assemblyIsland.x + assemblyIsland.w * 0.55, assemblyIsland.y + assemblyIsland.d * 0.55, 0.8)
+            let cam = CityCamera(scale: 3.6, translation: CGSize(width: size.width / 2 - center.x * 3.6, height: size.height / 2 - center.y * 3.6))
+            let closeDir = CityDirector()
+            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)
+            try renderCloseup(name: "waterfall", camera: cam, director: closeDir)
+        }
     }
 
     func test_panelGallery() async throws {

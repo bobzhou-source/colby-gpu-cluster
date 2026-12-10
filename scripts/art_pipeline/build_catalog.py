@@ -515,6 +515,87 @@ def main() -> None:
     rb["worldWidth"] = 3.2
     manifest["vehicle.rowboat"] = rb
 
+    # 9. Wave 6: Multi-State Character Sheets, Animated Living Props, Swaying Trees & Emotes
+    def save_cells_sheet(key: str, cells: list[Image.Image], cell_max: int,
+                         world_height: float | None = None, world_width: float | None = None,
+                         fps: float = 4.5, anchor_y: float = 0.94,
+                         with_emissive: bool = False, flip: bool = True) -> None:
+        cols = len(cells)
+        sheet, cw, ch = normalize_sheet(cells, cell_max=cell_max, cols=cols, rows=1)
+        fname = f"{key.replace('.', '_')}.png"
+        sheet.save(out_dir / fname)
+        entry: dict = {
+            "kind": "sheet",
+            "file": fname,
+            "pixelWidth": cw,
+            "pixelHeight": ch,
+            "cols": cols,
+            "rows": 1,
+            "frameCount": cols,
+            "fps": fps,
+            "anchorX": 0.5,
+            "anchorY": anchor_y,
+            "supportsHorizontalFlip": flip,
+        }
+        if world_height is not None:
+            entry["worldHeight"] = world_height
+        if world_width is not None:
+            entry["worldWidth"] = world_width
+        if with_emissive:
+            em = extract_amber_emissive(sheet)
+            if em is not None:
+                b_arr = np.array(sheet)
+                e_arr = np.array(em)
+                e_arr[b_arr[:, :, 3] <= 10] = 0
+                if int((e_arr[:, :, 3] > 20).sum()) > 0:
+                    em_name = f"{key.replace('.', '_')}_emissive.png"
+                    Image.fromarray(e_arr, "RGBA").save(out_dir / em_name)
+                    entry["emissiveFile"] = em_name
+        manifest[key] = entry
+
+    # 9a. Campus Researcher 4-state behavior sheet (4x4: idle, sit, work, wait[0:2]+cheer[2:4])
+    res_cells = split_grid(src_dir / "campus_researcher_actions_sheet_1796934785443.png", 4, 4)
+    save_cells_sheet("actor.researcher.idle", res_cells[0:4], cell_max=96, world_height=1.78, fps=2.4)
+    save_cells_sheet("actor.researcher.sit", res_cells[4:8], cell_max=96, world_height=1.52, fps=2.2)
+    save_cells_sheet("actor.researcher.work", res_cells[8:12], cell_max=96, world_height=1.78, fps=5.2, with_emissive=True)
+    save_cells_sheet("actor.researcher.wait", res_cells[12:14], cell_max=96, world_height=1.78, fps=2.2)
+    save_cells_sheet("actor.researcher.cheer", res_cells[14:16], cell_max=96, world_height=1.95, fps=5.5, with_emissive=True)
+
+    # 9b. Own-Job ML Researcher active states (4x2: work, cheer)
+    own_cells = split_grid(src_dir / "ml_researcher_active_sprite_sheet_crisp_1796934804252.png", 4, 2)
+    save_cells_sheet("actor.own.work", own_cells[0:4], cell_max=96, world_height=1.88, fps=5.5, with_emissive=True)
+    save_cells_sheet("actor.own.cheer", own_cells[4:8], cell_max=96, world_height=2.05, fps=6.0, with_emissive=True)
+
+    # 9c. Animated Corgi + Wind-Driven Kite (4x2)
+    ck_cells = split_grid(src_dir / "corgi_kite_spritesheet_v3_1796934822003.png", 4, 2)
+    save_cells_sheet("prop.corgi.anim", ck_cells[0:4], cell_max=96, world_height=1.18, fps=4.5)
+    save_cells_sheet("prop.kite.anim", ck_cells[4:8], cell_max=112, world_height=2.1, fps=5.0, anchor_y=0.85, flip=False)
+
+    # 9d. Living World Effects (4x4: fountain, campfire, hoist, compute vent + sparks)
+    fx_cells = split_grid(src_dir / "living_world_effects_spritesheet_v2_1796934806394.png", 4, 4)
+    save_cells_sheet("prop.fountain.anim", fx_cells[0:4], cell_max=144, world_width=4.2, fps=4.5, anchor_y=0.82, flip=False)
+    save_cells_sheet("prop.campfire.anim", fx_cells[4:8], cell_max=112, world_width=2.6, fps=6.0, anchor_y=0.82, with_emissive=True, flip=False)
+    save_cells_sheet("prop.hoist.anim", fx_cells[8:12], cell_max=176, world_height=5.4, fps=3.5, anchor_y=0.86, with_emissive=True, flip=False)
+    save_cells_sheet("fx.vent.anim", fx_cells[12:16], cell_max=120, world_width=2.5, fps=5.0, anchor_y=0.82, with_emissive=True, flip=False)
+
+    # 9e. Swaying Wind Trees & Crisp Pixel Emote Bubbles (4x3)
+    te_cells = split_grid(src_dir / "trees_emotes_spritesheet_1796934786406.png", 4, 3)
+    save_cells_sheet("tree.pine.anim", te_cells[0:4], cell_max=144, world_height=5.2, fps=2.4, anchor_y=0.92, flip=False)
+    save_cells_sheet("tree.blossom.anim", te_cells[4:8], cell_max=144, world_height=4.8, fps=2.4, anchor_y=0.92, flip=False)
+    for em_key, em_img in [
+        ("emote.heart", te_cells[8]),
+        ("emote.spark", te_cells[9]),
+        ("emote.clock", te_cells[10]),
+        ("emote.coffee", te_cells[11]),
+    ]:
+        save_static(em_key, em_img, max_dim=72, world_height=1.15, anchor_y=1.0)
+
+    # 9f. Cascading Sky-Island Waterfall + Clean Picnic Blanket + Paddling River Duck (4x2)
+    wp_cells = split_grid(src_dir / "water_picnic_spritesheet_2x4_1796934831425.png", 4, 2)
+    save_cells_sheet("fx.waterfall.anim", wp_cells[0:4], cell_max=120, world_width=2.6, fps=6.0, anchor_y=0.10, flip=False)
+    save_static("prop.picnic.blanket", wp_cells[4], max_dim=160, world_width=4.4, anchor_y=0.65)
+    save_cells_sheet("prop.duck.anim", wp_cells[5:8], cell_max=80, world_width=1.45, fps=3.5, anchor_y=0.72)
+
     # Verify 100% spatial alignment of every emissive overlay against its base sprite
     for key, entry in manifest.items():
         em_file = entry.get("emissiveFile")

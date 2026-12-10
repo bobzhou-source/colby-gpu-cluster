@@ -1390,6 +1390,366 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertEqual(alignedOutside.a, 0)
     }
 
+    func testWave6All121SpritesAnd22AnimationAndEmoteKeysLoadCleanly() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        unsetenv("CGC_SPRITE_DIR")
+        CitySpriteAtlas.enabled = true
+        let atlas = CitySpriteAtlas()
+        XCTAssertEqual(atlas.spriteCount, 121)
+
+        let wave6Keys = [
+            // Multi-state actors
+            "actor.researcher.walk",
+            "actor.researcher.idle",
+            "actor.researcher.sit",
+            "actor.researcher.work",
+            "actor.researcher.wait",
+            "actor.researcher.cheer",
+            "actor.own.walk",
+            "actor.own.work",
+            "actor.own.cheer",
+            "actor.agent.walk",
+            "actor.worker.work",
+            // Living props & FX
+            "prop.picnic.blanket",
+            "prop.corgi.anim",
+            "prop.kite.anim",
+            "prop.fountain.anim",
+            "prop.campfire.anim",
+            "prop.hoist.anim",
+            "fx.vent.anim",
+            "fx.waterfall.anim",
+            "prop.duck.anim",
+            "tree.pine.anim",
+            "tree.blossom.anim",
+            // Pixel emotes
+            "emote.heart",
+            "emote.spark",
+            "emote.clock",
+            "emote.coffee",
+        ]
+        let sample = CityPalette.sample(t: 0.55)
+        for key in wave6Keys {
+            XCTAssertTrue(atlas.hasSprite(key: key), "Missing Wave 6 sprite key \(key)")
+            XCTAssertNotNil(atlas.entry(forKey: key), "Missing entry for \(key)")
+            let rendered = try renderCityLayer(size: CGSize(width: 96, height: 96)) { ctx, sz in
+                _ = atlas.drawAnySprite(
+                    key: key,
+                    context: &ctx,
+                    at: CGPoint(x: sz.width / 2, y: sz.height * 0.72),
+                    time: 0.4,
+                    reduceMotion: false,
+                    sample: sample,
+                    litFraction: 1.0
+                )
+            }
+            XCTAssertGreaterThan(nonTransparentPixelCount(in: rendered), 4, "Expected visible pixels for \(key)")
+        }
+    }
+
+    func testWave6ActorActionStateMachineAndCandidateMapping() throws {
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .researcher, action: .sit).first,
+            "actor.researcher.sit"
+        )
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .researcher, action: .work).first,
+            "actor.researcher.work"
+        )
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .researcher, action: .wait).first,
+            "actor.researcher.wait"
+        )
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .researcher, action: .cheer).first,
+            "actor.researcher.cheer"
+        )
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .researcher, action: .idle).first,
+            "actor.researcher.idle"
+        )
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .own, action: .work).first,
+            "actor.own.work"
+        )
+        XCTAssertEqual(
+            CityRenderer.actorSpriteCandidates(role: .own, action: .cheer).first,
+            "actor.own.cheer"
+        )
+
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
+        let busyPlot = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .lit })
+        let vacantPlot = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .vacant })
+        let baseDate = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        XCTAssertEqual(
+            CityRenderer.residentActionState(plot: busyPlot, index: 0, date: baseDate, isCelebrating: true),
+            .cheer
+        )
+        XCTAssertEqual(
+            CityRenderer.residentActionState(plot: busyPlot, index: 0, date: baseDate, isCelebrating: false, reduceMotion: true),
+            .work
+        )
+        let vacantStates: [CityRenderer.ActorActionState] = (0..<6).map {
+            CityRenderer.residentActionState(plot: vacantPlot, index: $0, date: baseDate, reduceMotion: false)
+        }
+        XCTAssertTrue(vacantStates.allSatisfy { $0 == .sit || $0 == .idle })
+        let sampledBusyStates = Set((0..<28).map {
+            CityRenderer.residentActionState(
+                plot: busyPlot,
+                index: 0,
+                date: baseDate.addingTimeInterval(Double($0) * 0.5),
+                reduceMotion: false
+            )
+        })
+        XCTAssertTrue(sampledBusyStates.contains(.work))
+        XCTAssertTrue(sampledBusyStates.contains(.walk))
+    }
+
+    func testWave6SpeedMultiplierAndFPSOverrideAdvanceSheetFramesAndFreezeOnReduceMotion() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "wave6-sheet-speed")
+        let colors: [(UInt8, UInt8, UInt8, UInt8)] = [
+            (230, 50, 50, 255),
+            (50, 220, 70, 255),
+            (60, 120, 240, 255),
+            (240, 210, 40, 255),
+        ]
+        let sheet = makePixelImage(width: 64, height: 16) { x, y in
+            guard y >= 2 && y < 14, (x % 16) >= 2 && (x % 16) < 14 else { return (0, 0, 0, 0) }
+            return colors[x / 16]
+        }
+        try writePNG(sheet, to: dir.appendingPathComponent("quad.png"))
+        let manifest = """
+        {
+          "schemaVersion": 1,
+          "sprites": {
+            "quad.sheet": {
+              "kind": "sheet",
+              "file": "quad.png",
+              "cols": 4,
+              "rows": 1,
+              "frameCount": 4,
+              "fps": 1.0,
+              "pixelWidth": 16,
+              "pixelHeight": 16,
+              "anchorX": 0.5,
+              "anchorY": 0.5,
+              "worldWidth": 8.0
+            }
+          }
+        }
+        """
+        try Data(manifest.utf8).write(to: dir.appendingPathComponent("manifest.json"))
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let sample = CityPalette.sample(t: 0.50)
+
+        func centerPixel(time: TimeInterval, fpsOverride: Double? = nil, speedMultiplier: Double = 1.0, reduceMotion: Bool = false) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            let img = try renderCityLayer(size: CGSize(width: 64, height: 64)) { ctx, _ in
+                _ = atlas.drawSheetFrame(
+                    key: "quad.sheet",
+                    context: &ctx,
+                    at: CGPoint(x: 32, y: 32),
+                    time: time,
+                    fpsOverride: fpsOverride,
+                    speedMultiplier: speedMultiplier,
+                    reduceMotion: reduceMotion,
+                    sample: sample,
+                    litFraction: 0.0
+                )
+            }
+            return try rgbaPixel(at: CGPoint(x: 32, y: 32), in: img)
+        }
+
+        let f0 = try centerPixel(time: 0.4)
+        let f1Normal = try centerPixel(time: 1.4)
+        let f1DoubleSpeed = try centerPixel(time: 0.6, speedMultiplier: 2.0)
+        let f1FPSOverride = try centerPixel(time: 0.3, fpsOverride: 4.0)
+        let f1ClampedMinFPS = try centerPixel(time: 5.0, speedMultiplier: 0.01) // clamps to 0.25 fps -> frame 1 at t=5s
+        let fReducedFast = try centerPixel(time: 1.4, speedMultiplier: 3.0, reduceMotion: true)
+        let fReducedOverride = try centerPixel(time: 0.8, fpsOverride: 8.0, reduceMotion: true)
+
+        XCTAssertNotEqual([f0.r, f0.g, f0.b], [f1Normal.r, f1Normal.g, f1Normal.b])
+        XCTAssertEqual([f1DoubleSpeed.r, f1DoubleSpeed.g, f1DoubleSpeed.b], [f1Normal.r, f1Normal.g, f1Normal.b])
+        XCTAssertEqual([f1FPSOverride.r, f1FPSOverride.g, f1FPSOverride.b], [f1Normal.r, f1Normal.g, f1Normal.b])
+        XCTAssertEqual([f1ClampedMinFPS.r, f1ClampedMinFPS.g, f1ClampedMinFPS.b], [f1Normal.r, f1Normal.g, f1Normal.b])
+        XCTAssertEqual([fReducedFast.r, fReducedFast.g, fReducedFast.b], [f0.r, f0.g, f0.b])
+        XCTAssertEqual([fReducedOverride.r, fReducedOverride.g, fReducedOverride.b], [f0.r, f0.g, f0.b])
+    }
+
+    func testWave6InteractiveReactionsAndAnimatedOverlayMotionDoNotMutateBaseRenderKey() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        unsetenv("CGC_SPRITE_DIR")
+        CitySpriteAtlas.enabled = true
+        CitySpriteAtlas.shared.reload()
+
+        let t0 = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let snapshot = CityRenderHarness.colbySnapshot(date: t0)
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: t0, reduceMotion: false, band: .street)
+
+        let camera = CityCamera(scale: 1.8, translation: CGSize(width: 20, height: -40))
+        let baseKeyBefore = CityBaseRenderKey.make(
+            scape: scape,
+            geometrySignature: "colby",
+            stages: director.effectiveStages(at: t0),
+            viewport: CGSize(width: 480, height: 360),
+            displayScale: 2,
+            paletteBucket: 50,
+            camera: camera,
+            band: .street
+        )
+
+        let picnicPlot = try XCTUnwrap(scape.plots.first { plot in
+            !plot.isCivic && CityWhimsy.activityScene(
+                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d,
+                footprints: plot.buildings.map { CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd) }
+            )?.kind == .picnic
+        })
+
+        director.triggerKaijuRoar(at: t0)
+        director.triggerTitanWink(at: t0)
+        director.triggerCorgiJoy(plotID: picnicPlot.id, at: t0)
+
+        XCTAssertTrue(director.isKaijuRoaring(at: t0.addingTimeInterval(1.0)))
+        XCTAssertFalse(director.isKaijuRoaring(at: t0.addingTimeInterval(2.7)))
+        XCTAssertTrue(director.isCorgiJoyful(plotID: picnicPlot.id, at: t0.addingTimeInterval(1.0)))
+        XCTAssertFalse(director.isCorgiJoyful(plotID: picnicPlot.id, at: t0.addingTimeInterval(2.9)))
+        XCTAssertTrue(director.isTitanWinking(at: t0.addingTimeInterval(2.5)))
+        XCTAssertFalse(director.isTitanWinking(at: t0.addingTimeInterval(3.6)))
+
+        let baseKeyAfter = CityBaseRenderKey.make(
+            scape: scape,
+            geometrySignature: "colby",
+            stages: director.effectiveStages(at: t0),
+            viewport: CGSize(width: 480, height: 360),
+            displayScale: 2,
+            paletteBucket: 50,
+            camera: camera,
+            band: .street
+        )
+        XCTAssertEqual(baseKeyBefore, baseKeyAfter)
+
+        // Frame-to-frame overlay motion at picnic close-up (t=0.0 vs t=0.35s)
+        let footprints = picnicPlot.buildings.map { CGRect(x: picnicPlot.x + $0.ox, y: picnicPlot.y + $0.oy, width: $0.bw, height: $0.bd) }
+        let scene = try XCTUnwrap(CityWhimsy.activityScene(
+            plotID: picnicPlot.id, x: picnicPlot.x, y: picnicPlot.y, w: picnicPlot.w, d: picnicPlot.d, footprints: footprints
+        ))
+        let focus = IsoProjection.project(scene.x, scene.y, 0.2)
+        let size = CGSize(width: 240, height: 180)
+        let closeCam = CityCamera(scale: 4.5, translation: CGSize(width: size.width / 2 - focus.x * 4.5, height: size.height / 2 - focus.y * 4.5))
+        let sample = CityPalette.sample(t: 0.50)
+
+        let calmFrame = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.gpuTelemetry = snapshot.telemetry ?? .empty
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
+                camera: closeCam, band: .street, director: CityDirector(), refreshState: .fresh,
+                pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        let joyfulFrameT0 = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.gpuTelemetry = snapshot.telemetry ?? .empty
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
+                camera: closeCam, band: .street, director: director, refreshState: .fresh,
+                pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        let joyfulFrameT35 = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.gpuTelemetry = snapshot.telemetry ?? .empty
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0.addingTimeInterval(0.35), sample: sample, palette: AppTheme.graphite.palette,
+                camera: closeCam, band: .street, director: director, refreshState: .fresh,
+                pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        XCTAssertNotEqual(try rgbaBytes(of: calmFrame), try rgbaBytes(of: joyfulFrameT0))
+        XCTAssertNotEqual(try rgbaBytes(of: joyfulFrameT0), try rgbaBytes(of: joyfulFrameT35))
+    }
+
+    func testWave6PendingQueueScalingAndHoverReactivity() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        unsetenv("CGC_SPRITE_DIR")
+        CitySpriteAtlas.enabled = true
+        CitySpriteAtlas.shared.reload()
+
+        let t0 = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let snapshot = CityRenderHarness.colbySnapshot(date: t0)
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: t0, reduceMotion: false, band: .street)
+        let sample = CityPalette.sample(t: 0.50)
+
+        let bridgeFocus = IsoProjection.project(76.4, 96.0, 0.2)
+        let size = CGSize(width: 240, height: 180)
+        let bridgeCam = CityCamera(scale: 3.6, translation: CGSize(width: size.width / 2 - bridgeFocus.x * 3.6, height: size.height / 2 - bridgeFocus.y * 3.6))
+
+        let onePending = [PendingJob(id: "q0", user: "alice", name: "job-0", reason: "Resources", limitSeconds: 3600)]
+        let manyPending = (0..<47).map { idx in
+            PendingJob(id: "q\(idx)", user: idx.isMultiple(of: 2) ? "alice" : "bob", name: "job-\(idx)", reason: "Resources", limitSeconds: 3600)
+        }
+
+        let sparseQueueImg = try renderCityLayer(size: size) { ctx, sz in
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
+                camera: bridgeCam, band: .street, director: director, refreshState: .fresh,
+                pending: onePending, cpuPending: onePending,
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        let crowdedQueueImg = try renderCityLayer(size: size) { ctx, sz in
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
+                camera: bridgeCam, band: .street, director: director, refreshState: .fresh,
+                pending: manyPending, cpuPending: manyPending,
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        XCTAssertNotEqual(try rgbaBytes(of: sparseQueueImg), try rgbaBytes(of: crowdedQueueImg))
+        XCTAssertGreaterThan(nonTransparentPixelCount(in: crowdedQueueImg), nonTransparentPixelCount(in: sparseQueueImg))
+
+        // Hover reactivity: hovering within 24pt of a visible citizen pops heart/cheer state
+        let busyPlot = try XCTUnwrap(scape.plots.first { !$0.isCivic && ($0.mode == .lit || $0.mode == .half) })
+        let citizenWorld = CityRenderer.citizenWorldPosition(plot: busyPlot, index: 0, date: t0, reduceMotion: true)
+        let citizenWorldScreen = IsoProjection.project(citizenWorld.x, citizenWorld.y, citizenWorld.z)
+        let citizenCam = CityCamera(
+            scale: 4.0,
+            translation: CGSize(width: size.width / 2 - citizenWorldScreen.x * 4.0, height: size.height / 2 - citizenWorldScreen.y * 4.0)
+        )
+        let pointerOnCitizen = citizenCam.apply(citizenWorldScreen)
+
+        let unhoveredCitizenImg = try renderCityLayer(size: size) { ctx, sz in
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
+                camera: citizenCam, band: .street, director: director, refreshState: .fresh,
+                pending: [], cpuPending: [],
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        let hoveredCitizenImg = try renderCityLayer(size: size) { ctx, sz in
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
+                camera: citizenCam, band: .street, director: director, refreshState: .fresh,
+                pending: [], cpuPending: [],
+                hoverPoint: pointerOnCitizen, hoveredPlotID: busyPlot.id, selectedPlotID: nil, bubble: nil
+            )
+        }
+        XCTAssertNotEqual(try rgbaBytes(of: unhoveredCitizenImg), try rgbaBytes(of: hoveredCitizenImg))
+    }
+
     // MARK: - Fixtures & Pixel Helpers
 
     private func sampleSnapshot(generatedAt: Date = Date(timeIntervalSinceReferenceDate: 700_000_000)) -> ClusterSnapshot {

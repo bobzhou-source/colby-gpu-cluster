@@ -176,6 +176,8 @@ enum CityWhimsy {
         let y: CGFloat
         let colorKey: String
         let dwelling: Bool
+        var headingX: CGFloat = 1
+        var headingY: CGFloat = 0
     }
 
 
@@ -412,9 +414,11 @@ enum CityWhimsy {
             let travelDuration = Double(distance / 1.8)
             let cycleDuration = dwellDuration * 2 + travelDuration * 2
             var phase = positiveRemainder(seconds + seed * cycleDuration, cycleDuration)
+            let dirX = (end.0 - start.0) / distance
+            let dirY = (end.1 - start.1) / distance
 
             if phase < dwellDuration {
-                return Shopper(id: id, x: start.0, y: start.1, colorKey: id, dwelling: true)
+                return Shopper(id: id, x: start.0, y: start.1, colorKey: id, dwelling: true, headingX: dirX, headingY: dirY)
             }
             phase -= dwellDuration
 
@@ -425,13 +429,15 @@ enum CityWhimsy {
                     x: start.0 + (end.0 - start.0) * progress,
                     y: start.1 + (end.1 - start.1) * progress,
                     colorKey: id,
-                    dwelling: false
+                    dwelling: false,
+                    headingX: dirX,
+                    headingY: dirY
                 )
             }
             phase -= travelDuration
 
             if phase < dwellDuration {
-                return Shopper(id: id, x: end.0, y: end.1, colorKey: id, dwelling: true)
+                return Shopper(id: id, x: end.0, y: end.1, colorKey: id, dwelling: true, headingX: -dirX, headingY: -dirY)
             }
             phase -= dwellDuration
 
@@ -441,7 +447,9 @@ enum CityWhimsy {
                 x: end.0 + (start.0 - end.0) * progress,
                 y: end.1 + (start.1 - end.1) * progress,
                 colorKey: id,
-                dwelling: false
+                dwelling: false,
+                headingX: -dirX,
+                headingY: -dirY
             )
         }
     }

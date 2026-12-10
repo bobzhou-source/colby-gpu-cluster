@@ -39,6 +39,11 @@ final class CityDirector {
     /// the celebratory firework. Entries expire after the burst plays out.
     private(set) var celebrationsByPlot: [String: Date] = [:]
 
+    /// Interactive click/tap reaction timers (never included in CityBaseRenderKey).
+    private(set) var kaijuRoarUntil: Date?
+    private(set) var titanWinkUntil: Date?
+    private(set) var corgiJoyByPlot: [String: Date] = [:]
+
     /// Settled per-plot density stage: what the retained base renders.
     private(set) var settledStages: [String: Int] = [:]
     /// Active construction animations keyed by plot id.
@@ -47,11 +52,38 @@ final class CityDirector {
     private var seenJobIDsByPlot: [String: Set<String>] = [:]
     private var hasReconciled = false
 
+    func triggerKaijuRoar(at date: Date = Date()) {
+        kaijuRoarUntil = date.addingTimeInterval(2.6)
+    }
+
+    func triggerTitanWink(at date: Date = Date()) {
+        titanWinkUntil = date.addingTimeInterval(3.5)
+    }
+
+    func triggerCorgiJoy(plotID: String, at date: Date = Date()) {
+        corgiJoyByPlot[plotID] = date.addingTimeInterval(2.8)
+    }
+
+    func isKaijuRoaring(at date: Date) -> Bool {
+        kaijuRoarUntil.map { date < $0 } ?? false
+    }
+
+    func isTitanWinking(at date: Date) -> Bool {
+        titanWinkUntil.map { date < $0 } ?? false
+    }
+
+    func isCorgiJoyful(plotID: String, at date: Date) -> Bool {
+        corgiJoyByPlot[plotID].map { date < $0 } ?? false
+    }
+
 
     func reconcile(scape: CityScape, date: Date, reduceMotion: Bool, band: ZoomBand) {
 
         promoteArrivalsAndExpireDepartures(at: date)
         celebrationsByPlot = celebrationsByPlot.filter { date.timeIntervalSince($0.value) < 3.5 }
+        if let kaijuRoarUntil, date >= kaijuRoarUntil { self.kaijuRoarUntil = nil }
+        if let titanWinkUntil, date >= titanWinkUntil { self.titanWinkUntil = nil }
+        corgiJoyByPlot = corgiJoyByPlot.filter { date < $0.value }
 
         let plotsByID = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, $0) })
         let currentPlotIDs = Set(plotsByID.keys)

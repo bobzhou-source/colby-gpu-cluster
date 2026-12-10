@@ -11,9 +11,20 @@ import SwiftUI
 struct CityOcclusionField: Sendable {
     let occluders: [CitySceneStaticPaths.CachedOccluder]
     let densityStages: [String: Int]
+    var hideIncompleteHoistOccluders: Bool = false
 
     func occluderIsActive(_ occluder: CitySceneStaticPaths.CachedOccluder) -> Bool {
-        CityDensity.isRevealed(occluder.revealStage, at: densityStages[occluder.plotID] ?? 0)
+        let stage = densityStages[occluder.plotID] ?? 0
+        guard CityDensity.isRevealed(occluder.revealStage, at: stage) else { return false }
+        if hideIncompleteHoistOccluders && occluder.tierCount > 1 && occluder.revealStage > 0 {
+            let visible = CityDensity.visibleTierCount(
+                revealStage: occluder.revealStage,
+                tierCount: occluder.tierCount,
+                stage: stage
+            )
+            return visible >= occluder.tierCount
+        }
+        return true
     }
     func isHidden(worldX: CGFloat, worldY: CGFloat, z: CGFloat, boundsOnly: Bool = false) -> Bool {
         let point = IsoProjection.project(worldX, worldY, z)

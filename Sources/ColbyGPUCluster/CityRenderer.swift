@@ -22,12 +22,14 @@ struct CityRenderer {
     private var _occlusionFieldHasTitanSprite: Bool
 
     var occlusionField: CityOcclusionField {
+        let hideHoist = hidesIncompleteHoistOccluders
         if hasTitanSprite == _occlusionFieldHasTitanSprite {
             return _occlusionField
         }
         return CityOcclusionField(
             occluders: effectiveStaticOccluders(),
-            densityStages: densityStages
+            densityStages: densityStages,
+            hideIncompleteHoistOccluders: hideHoist
         )
     }
 
@@ -47,7 +49,8 @@ struct CityRenderer {
         self._occlusionFieldHasTitanSprite = titanSpriteActive
         self._occlusionField = CityOcclusionField(
             occluders: titanSpriteActive ? staticPaths.nonTitanOccluders : staticPaths.occluders,
-            densityStages: densityStages
+            densityStages: densityStages,
+            hideIncompleteHoistOccluders: Self.hidesIncompleteHoistOccluders(in: spriteAtlas)
         )
     }
 
@@ -56,15 +59,24 @@ struct CityRenderer {
         _occlusionFieldHasTitanSprite = titanSpriteActive
         _occlusionField = CityOcclusionField(
             occluders: titanSpriteActive ? staticPaths.nonTitanOccluders : staticPaths.occluders,
-            densityStages: densityStages
+            densityStages: densityStages,
+            hideIncompleteHoistOccluders: hidesIncompleteHoistOccluders
         )
+    }
+
+    private var hidesIncompleteHoistOccluders: Bool {
+        Self.hidesIncompleteHoistOccluders(in: spriteAtlas)
+    }
+
+    private static func hidesIncompleteHoistOccluders(in atlas: CitySpriteAtlas) -> Bool {
+        atlas.hasSprite(key: "prop.hoist") || atlas.hasSprite(key: "prop.hoist.anim")
     }
 
     private func effectiveStaticOccluders() -> [CitySceneStaticPaths.CachedOccluder] {
         hasTitanSprite ? staticPaths.nonTitanOccluders : staticPaths.occluders
     }
 
-    private static func hasTitanSprite(in atlas: CitySpriteAtlas) -> Bool {
+    static func hasTitanSprite(in atlas: CitySpriteAtlas) -> Bool {
         atlas.firstAvailableKey([
             "landmark.titan.awake",
             "landmark.titan.sleeping",
@@ -111,12 +123,26 @@ struct CityRenderer {
         case shopper
     }
 
+    enum ActorActionState: String, Sendable, Equatable {
+        case walk
+        case idle
+        case sit
+        case work
+        case wait
+        case cheer
+    }
+
     private var hasTitanSprite: Bool {
         Self.hasTitanSprite(in: spriteAtlas)
     }
 
-    private func titanSpriteWorldOffset(for golemPose: CityIsometricTitanGeometry) -> CGSize {
-        let islandPlots = scape.plots.filter { civicIslandSpriteKey(for: $0) != nil }
+    static func titanSpriteWorldOffset(
+        for golemPose: CityIsometricTitanGeometry,
+        scape: CityScape,
+        staticPaths: CitySceneStaticPaths,
+        spriteAtlas: CitySpriteAtlas = .shared
+    ) -> CGSize {
+        let islandPlots = scape.plots.filter { civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil }
         guard !islandPlots.isEmpty else { return .zero }
         let footprint = golemPose.worldFootprintBounds
         let maxShiftX = max(0, staticPaths.groundWorldBounds.maxX - 3.0 - footprint.maxX)
@@ -132,6 +158,10 @@ struct CityRenderer {
             width: min(maxShiftX, 10.0),
             height: min(maxShiftY, max(10.0, neededY))
         )
+    }
+
+    private func titanSpriteWorldOffset(for golemPose: CityIsometricTitanGeometry) -> CGSize {
+        Self.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
     }
 
     private func civicIslandFloatZ(for plot: CityPlot) -> CGFloat {
@@ -179,7 +209,7 @@ struct CityRenderer {
         }
     }
 
-    private func civicIslandSpriteKey(for plot: CityPlot) -> String? {
+    static func civicIslandSpriteKey(for plot: CityPlot, spriteAtlas: CitySpriteAtlas) -> String? {
         guard plot.isCivic else { return nil }
         let isOOD = plot.node.partitions.contains { $0.localizedCaseInsensitiveContains("ood") }
             || plot.node.name.localizedCaseInsensitiveContains("ood")
@@ -191,6 +221,10 @@ struct CityRenderer {
         if isDebug { candidates.append("island.debug") }
         candidates.append(archetypeKey)
         return spriteAtlas.firstAvailableKey(candidates)
+    }
+
+    private func civicIslandSpriteKey(for plot: CityPlot) -> String? {
+        Self.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas)
     }
 
     private func buildingSpriteKey(for plot: CityPlot, buildingIndex: Int) -> String? {
@@ -236,7 +270,7 @@ struct CityRenderer {
         }
     }
 
-    private static func byteHash(_ value: String) -> Int {
+    private nonisolated static func byteHash(_ value: String) -> Int {
         value.utf8.reduce(2_166_136_261) { ($0 ^ Int($1)) &* 16_777_619 }
     }
 
@@ -1142,10 +1176,10 @@ struct CityRenderer {
         let hasBridgeSprite = spriteAtlas.hasSprite(key: "prop.bridge")
         if hasBridgeSprite || pixelArtActive {
             drawMainlandRoads(context: &context, sample: sample, chasm: chasm, cleanBridgeApproach: hasBridgeSprite)
-            drawWater(context: &context, sample: sample)
+            drawWater(context: &context, sample: sample, band: band)
             drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
         } else {
-            drawWater(context: &context, sample: sample)
+            drawWater(context: &context, sample: sample, band: band)
             drawMainlandRoads(context: &context, sample: sample, chasm: chasm, cleanBridgeApproach: false)
             drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
         }
@@ -1643,7 +1677,8 @@ struct CityRenderer {
             : golemSolids.map { CitySceneStaticPaths.titanOccluder(solid: $0) }
         let field = CityOcclusionField(
             occluders: effectiveStaticOccluders() + golemOccluders,
-            densityStages: densityStages
+            densityStages: densityStages,
+            hideIncompleteHoistOccluders: hidesIncompleteHoistOccluders
         )
         let chasm = worksChasmBounds()
         let farTrafficRadius = max(0.5, 1.0 / max(camera.scale, 0.01))
@@ -1675,6 +1710,13 @@ struct CityRenderer {
             }
         }
         
+        let windSpeed = 0.55 + 2.0 * vitals.allocationFraction
+        let hasAnimatedFountain = band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim")
+        let hasAnimatedHoist = spriteAtlas.hasSprite(key: "prop.hoist.anim")
+        let hasCampfireAnim = spriteAtlas.hasSprite(key: "prop.campfire.anim")
+        let hasWaterfallAnim = spriteAtlas.hasSprite(key: "fx.waterfall.anim")
+        let hasVentAnim = band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
+
         for plot in plan.visiblePlots {
             // Row 1: Construction
             if !plot.isCivic, let transition = construction[plot.id] {
@@ -1689,7 +1731,143 @@ struct CityRenderer {
                     )
                 ) { [self] ctx in
                     var context = ctx
-                    drawConstruction(context: &context, plot: plot, transition: transition, date: date, sample: sample, lighting: lighting, band: band)
+                    drawConstruction(
+                        context: &context,
+                        plot: plot,
+                        transition: transition,
+                        date: date,
+                        sample: sample,
+                        lighting: lighting,
+                        band: band,
+                        speedMultiplier: 0.75 + 0.9 * vitals.allocationFraction
+                    )
+                }
+            }
+
+            // Animated GPU-core hoists for settled incomplete density pads
+            if !plot.isCivic, hasAnimatedHoist {
+                let stage = densityStage(for: plot)
+                let pavilions = visiblePavilions(for: plot)
+                for (bIdx, building) in pavilions.enumerated() {
+                    let tierCount = max(1, building.tiers.count)
+                    let visibleTiers = CityDensity.visibleTierCount(
+                        revealStage: building.revealStage,
+                        tierCount: tierCount,
+                        stage: stage
+                    )
+                    guard visibleTiers < tierCount else { continue }
+                    let bx = plot.x + building.ox + building.bw / 2
+                    let by = plot.y + building.oy + building.bd / 2
+                    let hoistPt = IsoProjection.project(bx, by, 0)
+                    guard plan.visibleRect.insetBy(dx: -24, dy: -24).contains(hoistPt) else { continue }
+                    let hoistScale = max(0.35, (building.bw + building.bd) / 10.0)
+                    let hoistPhase = Double(abs(Self.byteHash("\(plot.id)-hoist-\(bIdx)")) % 29) * 0.22
+                    let hoistSpeed = 0.75 + 0.9 * vitals.allocationFraction
+                    queue.enqueue(
+                        CityLiveItemDescriptor(
+                            id: "pad-hoist-\(plot.id)-\(bIdx)",
+                            layer: .world,
+                            mode: .punch(),
+                            anchor: CityWorldAnchor(x: bx, y: by, z: 0),
+                            sortKey: IsoProjection.sortKey(x: bx, y: by),
+                            probeBounds: CGRect(x: hoistPt.x - 18, y: hoistPt.y - 34, width: 36, height: 38)
+                        )
+                    ) { [self] ctx in
+                        var context = ctx
+                        _ = spriteAtlas.drawAnySprite(
+                            key: "prop.hoist.anim",
+                            context: &context,
+                            at: hoistPt,
+                            time: date.timeIntervalSinceReferenceDate,
+                            phaseOffset: hoistPhase,
+                            speedMultiplier: hoistSpeed,
+                            reduceMotion: reduceMotion,
+                            sample: sample,
+                            litFraction: sample.night > 0.2 ? 0.9 : 0.45,
+                            scaleMultiplier: hoistScale
+                        )
+                    }
+                }
+            }
+
+            // Animated rooftop/pad compute exhaust vents on allocated GPU plots (anchored to a completed building)
+            if hasVentAnim, !plot.isCivic, CalmCityStyle.buildingState(for: plot) == .allocated,
+               let primary = completedChimneyHost(for: plot) {
+                let candidateA = CGPoint(
+                    x: min(plot.x + plot.w - 1.1, plot.x + primary.ox + primary.bw + 0.45),
+                    y: min(plot.y + plot.d - 1.1, max(plot.y + 1.1, plot.y + primary.oy + primary.bd * 0.68))
+                )
+                let otherBuildings = plot.buildings.filter { $0 != primary }.map {
+                    CGRect(x: plot.x + $0.ox - 0.3, y: plot.y + $0.oy - 0.3, width: $0.bw + 0.6, height: $0.bd + 0.6)
+                }
+                let vx: CGFloat
+                let vy: CGFloat
+                if !otherBuildings.contains(where: { $0.contains(candidateA) }) {
+                    vx = candidateA.x
+                    vy = candidateA.y
+                } else {
+                    vx = min(plot.x + plot.w - 1.0, plot.x + primary.ox + primary.bw * 0.78)
+                    vy = min(plot.y + plot.d - 0.85, plot.y + primary.oy + primary.bd + 0.35)
+                }
+                let ventPt = IsoProjection.project(vx, vy, 0.72)
+                if plan.visibleRect.insetBy(dx: -24, dy: -24).contains(ventPt) {
+                    let telemetryUtil = gpuTelemetry.nodes[plot.node.name]?.utilizationPercent ?? 0
+                    let utilFrac = telemetryUtil > 0
+                        ? min(1.0, max(0.0, telemetryUtil / 100.0))
+                        : CityWindows.runningJobPressure(for: plot.node)
+                    let ventSpeed = 0.5 + 2.2 * utilFrac
+                    let ventPhase = Double(abs(Self.byteHash("\(plot.id)-vent")) % 23) * 0.25
+                    let heavyArc = utilFrac > 0.70 || (plot.mode == .lit && utilFrac > 0.55)
+                    queue.enqueue(
+                        CityLiveItemDescriptor(
+                            id: "compute-vent-\(plot.id)",
+                            layer: .world,
+                            mode: .none,
+                            anchor: CityWorldAnchor(x: vx, y: vy, z: 0.72),
+                            sortKey: IsoProjection.sortKey(x: vx, y: vy) + 0.04,
+                            probeBounds: nil
+                        )
+                    ) { [self] ctx in
+                        var context = ctx
+                        _ = spriteAtlas.drawAnySprite(
+                            key: "fx.vent.anim",
+                            context: &context,
+                            at: ventPt,
+                            time: date.timeIntervalSinceReferenceDate,
+                            phaseOffset: ventPhase,
+                            speedMultiplier: ventSpeed,
+                            reduceMotion: reduceMotion,
+                            sample: sample,
+                            litFraction: max(0.30, utilFrac),
+                            scaleMultiplier: 0.85
+                        )
+                        if heavyArc {
+                            let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+                            for arcIdx in 0..<3 {
+                                let flicker = reduceMotion ? 0.85 : (0.5 + 0.5 * sin(t * (9.0 + Double(arcIdx) * 3.1) + ventPhase + Double(arcIdx)))
+                                guard flicker > 0.35 else { continue }
+                                let ax = ventPt.x + CGFloat((arcIdx - 1) * 4) + CGFloat(sin(t * 14.0 + Double(arcIdx))) * 1.5
+                                let ay = ventPt.y - 8.5 - CGFloat(arcIdx % 2) * 2.5
+                                context.fill(
+                                    Path(CGRect(x: ax - 0.8, y: ay - 0.8, width: 1.6, height: 1.6)),
+                                    with: .color(Color(red: 1.0, green: 0.86, blue: 0.32).opacity(0.9 * flicker))
+                                )
+                            }
+                            let sparkSlot = !reduceMotion && ((Int(floor(t / 4.0)) + abs(Self.byteHash(plot.id))) % 4 == 0)
+                            if sparkSlot {
+                                drawEmoteBubble(
+                                    key: "emote.spark",
+                                    context: &context,
+                                    at: ventPt,
+                                    aboveWorldHeight: 1.5,
+                                    date: date,
+                                    sample: sample,
+                                    scaleMultiplier: 0.85,
+                                    phaseSeed: ventPhase
+                                )
+                            }
+                        }
+                    }
                 }
             }
             
@@ -1705,6 +1883,78 @@ struct CityRenderer {
                     floatZ: floatZ,
                     onFloatingIsland: islandKey != nil
                 )
+                if let islandKey {
+                    let midX = plot.x + plot.w / 2
+                    let midY = plot.y + plot.d / 2
+                    let islandEntry = spriteAtlas.entry(forKey: islandKey)
+                    let scaleMult = islandEntry?.footprintWidth.map {
+                        $0 > 0 ? (plot.w + plot.d) / CGFloat($0) : 1
+                    } ?? 1
+                    let islandW = CGFloat(islandEntry?.worldWidth ?? 27.5) * IsoProjection.s * scaleMult
+                    let aspect = CGFloat(islandEntry?.pixelHeight ?? 503) / CGFloat(max(1, islandEntry?.pixelWidth ?? 616))
+                    let islandH = islandW * aspect
+                    let anchorPt = IsoProjection.project(midX, midY, floatZ)
+
+                    if islandKey == "island.assembly", hasWaterfallAnim {
+                        let wfPt = CGPoint(x: anchorPt.x + 0.293 * islandW, y: anchorPt.y + 0.125 * islandH)
+                        if plan.visibleRect.insetBy(dx: -24, dy: -24).contains(wfPt) {
+                            let wfSpeed = 1.0 + 0.35 * Double(plot.cpuBucket ?? 0)
+                            let wfPhase = Double(abs(Self.byteHash("\(plot.id)-wf")) % 19) * 0.2
+                            queue.enqueue(
+                                CityLiveItemDescriptor(
+                                    id: "island-waterfall-\(plot.id)",
+                                    layer: .world,
+                                    mode: .none,
+                                    anchor: CityWorldAnchor(x: plot.x + plot.w, y: plot.y + plot.d, z: floatZ),
+                                    sortKey: IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.02,
+                                    probeBounds: nil
+                                )
+                            ) { [self] ctx in
+                                var context = ctx
+                                _ = spriteAtlas.drawAnySprite(
+                                    key: "fx.waterfall.anim",
+                                    context: &context,
+                                    at: wfPt,
+                                    time: date.timeIntervalSinceReferenceDate,
+                                    phaseOffset: wfPhase,
+                                    speedMultiplier: wfSpeed,
+                                    reduceMotion: reduceMotion,
+                                    sample: sample,
+                                    litFraction: 0.0,
+                                    scaleMultiplier: scaleMult * 0.95
+                                )
+                            }
+                        }
+                    }
+
+                    if band != .province, hasWaterfallAnim,
+                       (plot.cpuBucket ?? 0) > 0,
+                       islandKey == "island.ood" || islandKey == "island.courtyard" {
+                        let runePt = CGPoint(x: anchorPt.x, y: anchorPt.y + 0.20 * islandH)
+                        if plan.visibleRect.insetBy(dx: -24, dy: -24).contains(runePt) {
+                            queue.enqueue(
+                                CityLiveItemDescriptor(
+                                    id: "island-rune-\(plot.id)",
+                                    layer: .world,
+                                    mode: .none,
+                                    anchor: CityWorldAnchor(x: plot.x + plot.w, y: plot.y + plot.d, z: floatZ),
+                                    sortKey: IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.03,
+                                    probeBounds: nil
+                                )
+                            ) { [self] ctx in
+                                let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+                                let pulse = reduceMotion ? 0.75 : (0.45 + 0.55 * sin(t * 2.8 + Double(abs(Self.byteHash(plot.id)) % 13)))
+                                let glow = Color(red: 1.0, green: 0.78, blue: 0.28).opacity(0.85 * pulse)
+                                for (dx, dy) in [(-4.0, -2.0), (4.0, 1.0), (0.0, 4.5)] as [(CGFloat, CGFloat)] {
+                                    ctx.fill(
+                                        Path(CGRect(x: runePt.x + dx - 0.8, y: runePt.y + dy - 0.8, width: 1.6, height: 1.6)),
+                                        with: .color(glow)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             } else if plot.mode == .lit || plot.mode == .half,
                UInt(bitPattern: Self.byteHash("\(plot.id)-smokes")) % 2 == 0,
                let building = completedChimneyHost(for: plot) {
@@ -1716,7 +1966,7 @@ struct CityRenderer {
                              period: 1 / (0.22 * 3), phase: smokePhase, sample: sample)
             }
             
-            // Row 4: Citizens (hoist loop)
+            // Row 4: Citizens (multi-state machine + hover & celebration reactivity)
             if plot.mode == .lit || plot.mode == .half {
                 let count = Self.visibleResidentCount(for: plot, lod: lod)
                 let opacity = Self.dynamicActorOpacity(lod: lod)
@@ -1725,6 +1975,13 @@ struct CityRenderer {
                 let midX = plot.x + plot.w / 2
                 let midY = plot.y + plot.d / 2
                 let center = IsoProjection.project(midX, midY, 1 + islandFloatZ)
+                let isCelebrating = director.celebrationsByPlot[plot.id] != nil
+                let isPlotHovered = (hoveredPlotID == plot.id)
+                let telemetryUtil = gpuTelemetry.nodes[plot.node.name]?.utilizationPercent ?? 0
+                let utilFrac = plot.isCivic
+                    ? (plot.cpuFraction ?? 0)
+                    : (telemetryUtil > 0 ? min(1.0, max(0.0, telemetryUtil / 100.0)) : CityWindows.runningJobPressure(for: plot.node))
+                let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
                 for index in 0..<count {
                     let baseWorld = Self.citizenWorldPosition(plot: plot, index: index, date: date, reduceMotion: reduceMotion)
                     let world = onIsland
@@ -1736,6 +1993,57 @@ struct CityRenderer {
                         : baseWorld
                     let p = IsoProjection.project(world.x, world.y, world.z)
                     let key = plot.node.jobs.isEmpty ? plot.node.name : plot.node.jobs[index % plot.node.jobs.count].user
+                    let baseAction = Self.residentActionState(
+                        plot: plot,
+                        index: index,
+                        date: date,
+                        isCelebrating: isCelebrating,
+                        reduceMotion: reduceMotion
+                    )
+                    let screenP = camera.apply(p)
+                    let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
+                    let action: ActorActionState
+                    if isCelebrating {
+                        action = .cheer
+                    } else if nearPointer {
+                        action = .cheer
+                    } else if isPlotHovered && baseAction == .idle {
+                        action = .work
+                    } else {
+                        action = baseAction
+                    }
+                    let heading: CGSize
+                    if let hp = hoverPoint, nearPointer || isPlotHovered {
+                        heading = CGSize(width: hp.x - screenP.x, height: 0)
+                    } else if action == .walk {
+                        let stroll = Self.residentStrollProgress(plotID: plot.id, index: index, date: date, reduceMotion: reduceMotion)
+                        let originPt = IsoProjection.project(0, 0, 0)
+                        let dirPt = IsoProjection.project(stroll.direction, 0, 0)
+                        heading = CGSize(width: dirPt.x - originPt.x, height: dirPt.y - originPt.y)
+                    } else {
+                        heading = CGSize(width: center.x - p.x, height: center.y - p.y)
+                    }
+                    let actionSpeed: Double
+                    switch action {
+                    case .work: actionSpeed = 0.8 + 1.1 * utilFrac
+                    case .walk: actionSpeed = 0.9 + 0.5 * vitals.allocationFraction
+                    default: actionSpeed = 1.0
+                    }
+                    let emoteSeed = abs(Self.byteHash("\(plot.id)-emote-\(index)"))
+                    let emote: String?
+                    if isCelebrating && index < 4 {
+                        emote = "emote.spark"
+                    } else if nearPointer {
+                        emote = "emote.heart"
+                    } else if isPlotHovered && index < 2 {
+                        emote = "emote.spark"
+                    } else if action == .idle && !reduceMotion && ((Int(floor(tNow / 4.0)) + emoteSeed) % 5 == 0) {
+                        emote = "emote.coffee"
+                    } else if action == .work && utilFrac > 0.78 && index == 0 && !reduceMotion && ((Int(floor(tNow / 3.5)) + emoteSeed) % 4 == 0) {
+                        emote = "emote.spark"
+                    } else {
+                        emote = nil
+                    }
                     queue.enqueue(
                         CityLiveItemDescriptor(
                             id: "citizen-\(plot.id)-\(index)",
@@ -1753,11 +2061,130 @@ struct CityRenderer {
                             worldY: world.y,
                             at: p,
                             key: key,
-                            heading: CGSize(width: center.x - p.x, height: center.y - p.y),
+                            heading: heading,
                             date: date,
                             sample: sample,
                             opacity: opacity,
-                            role: identity.isOwn(key) ? .own : .researcher
+                            role: identity.isOwn(key) ? .own : .researcher,
+                            action: action,
+                            speedMultiplier: actionSpeed,
+                            emoteKey: emote
+                        )
+                    }
+                }
+            } else if !plot.isCivic, plot.mode == .vacant, band != .province {
+                let opacity = Self.dynamicActorOpacity(lod: lod)
+                if opacity > 0 {
+                    let loungerCount = 1 + (abs(Self.byteHash("\(plot.id)-loungers")) % 2)
+                    let isPlotHovered = (hoveredPlotID == plot.id)
+                    let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+                    let midX = plot.x + plot.w / 2
+                    let midY = plot.y + plot.d / 2
+                    let center = IsoProjection.project(midX, midY, 0.05)
+                    let footprints = plot.buildings.map {
+                        CGRect(x: plot.x + $0.ox - 0.4, y: plot.y + $0.oy - 0.4, width: $0.bw + 0.8, height: $0.bd + 0.8)
+                    }
+                    for slot in 0..<loungerCount {
+                        let lx = plot.x + 1.8 + CGFloat(slot) * max(1.6, (plot.w - 3.6) * 0.55)
+                        let ly = plot.y + plot.d - 0.9
+                        guard !footprints.contains(where: { $0.contains(CGPoint(x: lx, y: ly)) }) else { continue }
+                        let p = IsoProjection.project(lx, ly, 0.05)
+                        let screenP = camera.apply(p)
+                        let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
+                        let action: ActorActionState = nearPointer ? .cheer : Self.residentActionState(plot: plot, index: slot, date: date, reduceMotion: reduceMotion)
+                        let heading: CGSize
+                        if let hp = hoverPoint, nearPointer || isPlotHovered {
+                            heading = CGSize(width: hp.x - screenP.x, height: 0)
+                        } else {
+                            heading = CGSize(width: center.x - p.x, height: center.y - p.y)
+                        }
+                        let slotSeed = abs(Self.byteHash("\(plot.id)-lounger-\(slot)"))
+                        let periodicCoffee = !reduceMotion && ((Int(floor(tNow / 5.0)) + slotSeed) % 5 == 0)
+                        let emote: String? = nearPointer ? "emote.heart" : ((isPlotHovered && slot == 0) ? "emote.spark" : (periodicCoffee ? "emote.coffee" : nil))
+                        queue.enqueue(
+                            CityLiveItemDescriptor(
+                                id: "vacant-lounger-\(plot.id)-\(slot)",
+                                layer: .world,
+                                mode: .none,
+                                anchor: CityWorldAnchor(x: lx, y: ly, z: 0.05),
+                                sortKey: IsoProjection.sortKey(x: lx, y: ly),
+                                probeBounds: nil
+                            )
+                        ) { [self] ctx in
+                            var context = ctx
+                            drawOcclusionAwareBlob(
+                                context: &context,
+                                worldX: lx,
+                                worldY: ly,
+                                at: p,
+                                key: "\(plot.id)-lounger-\(slot)",
+                                heading: heading,
+                                date: date,
+                                sample: sample,
+                                opacity: opacity,
+                                role: .researcher,
+                                action: action,
+                                speedMultiplier: 0.75,
+                                emoteKey: emote
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Wind-swaying trees on plots (city/street zoom, viewport-culled)
+            if band != .province {
+                let stage = densityStage(for: plot)
+                let onIsland = plot.isCivic && civicIslandSpriteKey(for: plot) != nil
+                let floatZ: CGFloat = onIsland ? civicIslandFloatZ(for: plot) : 0
+                let treeEntries: [(tree: Tree, worldX: CGFloat, worldY: CGFloat, z: CGFloat, lollipop: Bool)]
+                if plot.isCivic {
+                    treeEntries = plot.trees.map { t in
+                        let lollipop = t.y >= plot.y + 12
+                        if onIsland {
+                            let lx = plot.w * 0.5 + (t.x - plot.x - plot.w * 0.5) * 0.62
+                            let ly = plot.d * 0.5 + (t.y - plot.y - plot.d * 0.5) * 0.62
+                            return (Tree(x: lx, y: ly, size: t.size * 0.85), plot.x + lx, plot.y + ly, floatZ + CivicArchetype.slabHeight, lollipop)
+                        } else {
+                            return (Tree(x: t.x - plot.x, y: t.y - plot.y, size: t.size), t.x, t.y, CivicArchetype.slabHeight, lollipop)
+                        }
+                    }
+                } else {
+                    treeEntries = plot.trees
+                        .filter { CityDensity.isRevealed($0.revealStage, at: stage) }
+                        .map { ($0, $0.x, $0.y, 0, false) }
+                }
+                for (tIdx, entry) in treeEntries.enumerated() {
+                    let species = Self.treeSpecies(for: entry.tree, lollipop: entry.lollipop)
+                    guard let animKey = species.animatedKey, spriteAtlas.hasSprite(key: animKey) else { continue }
+                    let anchorPt = IsoProjection.project(entry.worldX, entry.worldY, entry.z)
+                    guard plan.visibleRect.insetBy(dx: -24, dy: -24).contains(anchorPt) else { continue }
+                    let canopySize = 0.65 + entry.tree.size * 0.6
+                    let scaleMult = species.isGiant ? 1.0 : max(0.65, canopySize / 2.75)
+                    let treePhase = Double(abs(stableByteHash("\(entry.tree.x)-\(entry.tree.y)-wind")) % 37) * 0.19
+                    queue.enqueue(
+                        CityLiveItemDescriptor(
+                            id: "plot-tree-\(plot.id)-\(tIdx)",
+                            layer: .world,
+                            mode: onIsland ? .none : .punch(),
+                            anchor: CityWorldAnchor(x: entry.worldX, y: entry.worldY, z: entry.z),
+                            sortKey: IsoProjection.sortKey(x: entry.worldX, y: entry.worldY),
+                            probeBounds: CGRect(x: anchorPt.x - 18 * scaleMult, y: anchorPt.y - 32 * scaleMult, width: 36 * scaleMult, height: 36 * scaleMult)
+                        )
+                    ) { [self] ctx in
+                        var context = ctx
+                        drawTreeShadow(context: &context, tree: Tree(x: entry.worldX, y: entry.worldY, size: entry.tree.size), sample: sample, z: entry.z + 0.02)
+                        _ = spriteAtlas.drawAnySprite(
+                            key: animKey,
+                            context: &context,
+                            at: anchorPt,
+                            time: date.timeIntervalSinceReferenceDate,
+                            phaseOffset: treePhase,
+                            speedMultiplier: windSpeed,
+                            reduceMotion: reduceMotion,
+                            sample: sample,
+                            litFraction: 0.0,
+                            scaleMultiplier: scaleMult
                         )
                     }
                 }
@@ -1768,6 +2195,7 @@ struct CityRenderer {
                     CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
                 }
             ) {
+                let corgiJoyful = director.isCorgiJoyful(plotID: plot.id, at: date)
                 queue.enqueue(
                     CityLiveItemDescriptor(
                         id: "activity-\(plot.id)",
@@ -1779,7 +2207,19 @@ struct CityRenderer {
                     )
                 ) { [self] ctx in
                     var context = ctx
-                    drawActivities(context: &context, plot: plot, scape: scape, date: date, sample: sample, band: band, lod: lod)
+                    drawActivities(
+                        context: &context,
+                        plot: plot,
+                        scape: scape,
+                        date: date,
+                        sample: sample,
+                        band: band,
+                        lod: lod,
+                        windAllocation: vitals.allocationFraction,
+                        corgiJoyful: corgiJoyful,
+                        hoverPoint: hoverPoint,
+                        camera: camera
+                    )
                 }
             }
             if !plot.isCivic, sample.night > 0.3, plot.node.jobs.isEmpty,
@@ -1908,17 +2348,18 @@ struct CityRenderer {
                             isReturning: w.isReturning
                         )
                         let point = IsoProjection.project(w.x, w.y, 0.05)
-                        let bob = reduceMotion ? 0 : CGFloat(sin(w.bobPhase)) * 0.5
                         drawOcclusionAwareBlob(
                             context: &context,
                             worldX: w.x,
                             worldY: w.y,
-                            at: CGPoint(x: point.x, y: point.y + bob),
+                            at: point,
                             key: w.colorKey,
                             heading: heading,
                             date: date,
                             sample: sample,
-                            opacity: opacity
+                            opacity: opacity,
+                            action: .walk,
+                            speedMultiplier: 0.9 + 0.5 * vitals.allocationFraction
                         )
                     }
                 }
@@ -2048,7 +2489,9 @@ struct CityRenderer {
                             date: date,
                             sample: sample,
                             opacity: courierOpacity,
-                            role: .agent
+                            role: .agent,
+                            action: .walk,
+                            speedMultiplier: 1.15 + 0.5 * vitals.allocationFraction
                         )
                     }
                 }
@@ -2156,19 +2599,31 @@ struct CityRenderer {
                     ) { [self] ctx in
                         var context = ctx
                         let point = IsoProjection.project(shopper.x, shopper.y, 0.05)
+                        let headingPt = IsoProjection.project(
+                            shopper.x + shopper.headingX,
+                            shopper.y + shopper.headingY,
+                            0.05
+                        )
+                        let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+                        let dwellEmote = (shopper.dwelling && !reduceMotion && ((Int(floor(tNow / 4.0)) + shopperIndex) % 5 == 0))
+                            ? "emote.coffee"
+                            : nil
                         drawOcclusionAwareBlob(
                             context: &context,
                             worldX: shopper.x,
                             worldY: shopper.y,
                             at: point,
                             key: shopper.colorKey,
-                            heading: CGSize(width: 1, height: 0),
+                            heading: CGSize(width: headingPt.x - point.x, height: headingPt.y - point.y),
                             date: date,
                             sample: sample,
                             opacity: actorOpacity,
-                            role: .shopper
+                            role: .shopper,
+                            action: shopper.dwelling ? .idle : .walk,
+                            speedMultiplier: shopper.dwelling ? 0.85 : (0.9 + 0.4 * vitals.allocationFraction),
+                            emoteKey: dwellEmote
                         )
-                        if shopper.dwelling {
+                        if shopper.dwelling && dwellEmote == nil && !spriteAtlas.hasSprite(key: "actor.researcher.idle") {
                             for offset: CGFloat in [-0.7, 0.7] {
                                 context.fill(
                                     Path(ellipseIn: CGRect(x: point.x + offset - 0.38, y: point.y - 5.2 - abs(offset) * 0.35, width: 0.76, height: 0.76)),
@@ -2183,12 +2638,12 @@ struct CityRenderer {
             let shops = scape.plots
                 .filter { $0.mode == .lit || $0.mode == .half }
                 .flatMap(\.shops)
-            let patronBob = reduceMotion ? 0 : CGFloat(sin(date.timeIntervalSinceReferenceDate * .pi * 4)) * 0.18
             for (shopIndex, shop) in shops.enumerated() where shop.kind == .cafe {
                 let outward = shop.facingX ? (x: CGFloat(0), y: CGFloat(0.9)) : (x: CGFloat(0.9), y: CGFloat(0))
                 let seatAxis = shop.facingX ? (x: CGFloat(0.7), y: CGFloat(0)) : (x: CGFloat(0), y: CGFloat(0.7))
                 let tableWorld = (x: shop.x + outward.x, y: shop.y + outward.y)
                 guard !occlusionField.isHidden(worldX: tableWorld.x, worldY: tableWorld.y, z: 0.18, boundsOnly: Self.actorOcclusionUsesBoundsOnly(in: band)) else { continue }
+                let tableProjected = IsoProjection.project(tableWorld.x, tableWorld.y, 0.2)
                 queue.enqueue(
                     CityLiveItemDescriptor(
                         id: "cafe-table-\(shopIndex)",
@@ -2200,11 +2655,11 @@ struct CityRenderer {
                     )
                 ) { ctx in
                     var context = ctx
-                    let table = IsoProjection.project(tableWorld.x, tableWorld.y, 0.2)
                     context.opacity *= actorOpacity
-                    context.fill(Path(ellipseIn: CGRect(x: table.x - 1.5, y: table.y - 1.0, width: 3, height: 1.5)), with: .color(Color(red: 0.35, green: 0.22, blue: 0.13)))
+                    context.fill(Path(ellipseIn: CGRect(x: tableProjected.x - 1.5, y: tableProjected.y - 1.0, width: 3, height: 1.5)), with: .color(Color(red: 0.35, green: 0.22, blue: 0.13)))
                 }
                 let patronCount = Self.dynamicActorCount(fullCount: 2, lod: lod)
+                let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
                 for side in Array<CGFloat>([-1, 1]).prefix(patronCount) {
                     let patronWorld = (x: tableWorld.x + seatAxis.x * side, y: tableWorld.y + seatAxis.y * side)
                     queue.enqueue(
@@ -2218,21 +2673,73 @@ struct CityRenderer {
                         )
                     ) { [self] ctx in
                         var context = ctx
-                        let patron = IsoProjection.project(patronWorld.x, patronWorld.y, 0.05 + patronBob)
-                        drawBlob(context: &context, at: patron, key: "cafe-patron-\(shopIndex)-\(side)", heading: CGSize(width: side, height: 0), date: date, sample: sample, opacity: actorOpacity, role: .shopper)
+                        let patron = IsoProjection.project(patronWorld.x, patronWorld.y, 0.05)
+                        let screenP = camera.apply(patron)
+                        let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
+                        let heading = nearPointer
+                            ? CGSize(width: (hoverPoint?.x ?? screenP.x) - screenP.x, height: 0)
+                            : CGSize(width: tableProjected.x - patron.x, height: tableProjected.y - patron.y)
+                        let periodicSlot = !reduceMotion && ((Int(floor(tNow / 4.5)) + shopIndex + (side > 0 ? 1 : 0)) % 6 == 0)
+                        let emote: String? = nearPointer ? "emote.heart" : (periodicSlot ? "emote.coffee" : nil)
+                        drawBlob(
+                            context: &context,
+                            at: patron,
+                            key: "cafe-patron-\(shopIndex)-\(side)",
+                            heading: heading,
+                            date: date,
+                            sample: sample,
+                            opacity: actorOpacity,
+                            role: .shopper,
+                            action: nearPointer ? .cheer : .sit,
+                            emoteKey: emote
+                        )
                     }
                 }
             }
             
             for (plazaIndex, plaza) in scape.plazas.enumerated() {
-                guard !occlusionField.isHidden(worldX: plaza.x, worldY: plaza.y, z: 0.18, boundsOnly: Self.actorOcclusionUsesBoundsOnly(in: band)) else { continue }
+                let isSpriteFountain = hasAnimatedFountain || spriteAtlas.hasSprite(key: "prop.fountain") || spriteAtlas.hasSprite(key: "prop.cart")
+                if !isSpriteFountain {
+                    guard !occlusionField.isHidden(worldX: plaza.x, worldY: plaza.y, z: 0.18, boundsOnly: Self.actorOcclusionUsesBoundsOnly(in: band)) else { continue }
+                }
+                let fountainPt = IsoProjection.project(plaza.x, plaza.y, 0.05)
+                if hasAnimatedFountain, plan.visibleRect.insetBy(dx: -24, dy: -24).contains(fountainPt) {
+                    let fountainSpeed = 0.6 + 1.8 * vitals.allocationFraction
+                    let fountainPhase = Double(plazaIndex) * 0.45
+                    queue.enqueue(
+                        CityLiveItemDescriptor(
+                            id: "plaza-fountain-\(plazaIndex)",
+                            layer: .world,
+                            mode: isSpriteFountain ? .none : .punch(),
+                            anchor: CityWorldAnchor(x: plaza.x, y: plaza.y, z: 0.05),
+                            sortKey: IsoProjection.sortKey(x: plaza.x, y: plaza.y),
+                            probeBounds: CGRect(x: fountainPt.x - 14, y: fountainPt.y - 22, width: 28, height: 28)
+                        )
+                    ) { [self] ctx in
+                        var context = ctx
+                        _ = spriteAtlas.drawAnySprite(
+                            key: "prop.fountain.anim",
+                            context: &context,
+                            at: fountainPt,
+                            time: date.timeIntervalSinceReferenceDate,
+                            phaseOffset: fountainPhase,
+                            speedMultiplier: fountainSpeed,
+                            reduceMotion: reduceMotion,
+                            sample: sample,
+                            litFraction: sample.night > 0.2 ? 0.6 : 0.0,
+                            opacity: actorOpacity
+                        )
+                    }
+                }
+                let cartX = hasAnimatedFountain ? plaza.x + 1.85 : plaza.x
+                let cartY = hasAnimatedFountain ? plaza.y + 1.05 : plaza.y
                 queue.enqueue(
                     CityLiveItemDescriptor(
                         id: "plaza-cart-\(plazaIndex)",
                         layer: .world,
                         mode: .none,
-                        anchor: CityWorldAnchor(x: plaza.x, y: plaza.y, z: 0.2),
-                        sortKey: IsoProjection.sortKey(x: plaza.x, y: plaza.y),
+                        anchor: CityWorldAnchor(x: cartX, y: cartY, z: 0.2),
+                        sortKey: IsoProjection.sortKey(x: cartX, y: cartY),
                         probeBounds: nil
                     )
                 ) { ctx in
@@ -2241,7 +2748,7 @@ struct CityRenderer {
                        spriteAtlas.drawAnySprite(
                            key: cartKey,
                            context: &context,
-                           at: IsoProjection.project(plaza.x, plaza.y, 0.05),
+                           at: IsoProjection.project(cartX, cartY, 0.05),
                            time: date.timeIntervalSinceReferenceDate,
                            reduceMotion: reduceMotion,
                            sample: sample,
@@ -2250,7 +2757,7 @@ struct CityRenderer {
                        ) {
                         return
                     }
-                    let cart = IsoProjection.project(plaza.x, plaza.y, 0.2)
+                    let cart = IsoProjection.project(cartX, cartY, 0.2)
                     let basket = CGRect(x: cart.x - 1.7, y: cart.y - 1.1, width: 3.4, height: 1.8)
                     context.opacity *= actorOpacity
                     context.fill(Path(roundedRect: basket, cornerRadius: 0.35), with: .color(Color(red: 0.38, green: 0.22, blue: 0.12)))
@@ -2263,32 +2770,98 @@ struct CityRenderer {
             }
         }
         
-        // Row 12: Commuters - per-car extraction
+        // Row 12: Commuters - per-car extraction + waiting queue crowd
         let count = queueCarCount(pending: pending)
-        let phase = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let queueSpeed = 1.0 + min(1.2, Double(pending.count) * 0.03)
+        let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let queueActors = min(pending.count, 28)
         for (index, anchor) in scape.commuterQueueAnchors(count: count).enumerated() {
             let job = pending[index]
-            queue.enqueue(
-                CityLiveItemDescriptor(
-                    id: "commuter-\(index)",
-                    layer: .world,
-                    mode: .none,
-                    anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: band == .province ? 0.8 : 0.5),
-                    sortKey: IsoProjection.sortKey(x: anchor.0, y: anchor.1),
-                    probeBounds: nil
-                )
-            ) { [self] ctx in
-                var context = ctx
-                switch band {
-                case .province:
+            switch band {
+            case .province:
+                guard index < queueActors else { continue }
+                queue.enqueue(
+                    CityLiveItemDescriptor(
+                        id: "commuter-\(index)",
+                        layer: .world,
+                        mode: .none,
+                        anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: 0.8),
+                        sortKey: IsoProjection.sortKey(x: anchor.0, y: anchor.1),
+                        probeBounds: nil
+                    )
+                ) { [self] ctx in
+                    var context = ctx
                     if occlusionField.isHidden(worldX: anchor.0, worldY: anchor.1, z: 0.8, boundsOnly: Self.actorOcclusionUsesBoundsOnly(in: band)) { return }
                     let p = IsoProjection.project(anchor.0, anchor.1, 0.8)
-                    let bob = reduceMotion ? 0 : CGFloat(sin(phase * 1.4 + Double(index)))
-                    drawBlob(context: &context, at: CGPoint(x: p.x, y: p.y + bob), key: job.user, heading: CGSize(width: 1, height: 0), date: Date(timeIntervalSinceReferenceDate: phase), sample: sample, role: identity.isOwn(job.user) ? .own : .researcher)
-                case .city, .street:
+                    let showClock = !reduceMotion && ((Int(floor(tNow / 3.2)) + index) % 4 == 0)
+                    let emote: String? = showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil
+                    drawBlob(
+                        context: &context,
+                        at: p,
+                        key: job.user,
+                        heading: CGSize(width: 1, height: 0),
+                        date: date,
+                        sample: sample,
+                        role: identity.isOwn(job.user) ? .own : .researcher,
+                        action: .wait,
+                        speedMultiplier: queueSpeed,
+                        emoteKey: emote
+                    )
+                }
+            case .city, .street:
+                queue.enqueue(
+                    CityLiveItemDescriptor(
+                        id: "commuter-\(index)",
+                        layer: .world,
+                        mode: .none,
+                        anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: 0.5),
+                        sortKey: IsoProjection.sortKey(x: anchor.0, y: anchor.1),
+                        probeBounds: nil
+                    )
+                ) { [self] ctx in
+                    var context = ctx
                     guard !occlusionField.isHidden(worldX: anchor.0, worldY: anchor.1, z: 0.5) else { return }
                     drawCar(context: &context, at: anchor, alongX: false, colorToken: carColorRGB(for: job.user), sample: sample)
                     if let cone = CityRenderPolicies.headlightCone(band: band) { drawHeadlightCone(context: &context, at: anchor, alongX: false, cone: cone) }
+                }
+            }
+        }
+        if band != .province, !pending.isEmpty {
+            let visibleWaiters = min(pending.count, 24)
+            let doubleFile = pending.count > 8
+            for idx in 0..<visibleWaiters {
+                let job = pending[idx]
+                let lane: CGFloat = doubleFile ? (idx.isMultiple(of: 2) ? -1.45 : -2.35) : -1.65
+                let step = CGFloat(doubleFile ? idx / 2 : idx)
+                let wx = 75.8 + lane + CGFloat(idx % 3) * 0.14
+                let wy = 91.2 + step * 1.15
+                let p = IsoProjection.project(wx, wy, 0.05)
+                guard plan.visibleRect.insetBy(dx: -20, dy: -20).contains(p) else { continue }
+                let showEmote = !reduceMotion && ((Int(floor(tNow / 3.0)) + idx) % 4 == 0)
+                let emote: String? = showEmote ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil
+                queue.enqueue(
+                    CityLiveItemDescriptor(
+                        id: "gpu-queue-waiter-\(idx)",
+                        layer: .world,
+                        mode: .none,
+                        anchor: CityWorldAnchor(x: wx, y: wy, z: 0.05),
+                        sortKey: IsoProjection.sortKey(x: wx, y: wy),
+                        probeBounds: nil
+                    )
+                ) { [self] ctx in
+                    var context = ctx
+                    drawBlob(
+                        context: &context,
+                        at: p,
+                        key: job.user,
+                        heading: CGSize(width: 1, height: -0.4),
+                        date: date,
+                        sample: sample,
+                        role: identity.isOwn(job.user) ? .own : .researcher,
+                        action: .wait,
+                        speedMultiplier: queueSpeed,
+                        emoteKey: emote
+                    )
                 }
             }
         }
@@ -2296,6 +2869,98 @@ struct CityRenderer {
         if let gate = scape.worksGate {
             enqueueWorksEntrance(queue: &queue, gate: gate, pending: cpuPending, camera: camera, band: band,
                                  date: date, sample: sample, lighting: lighting, visibleRect: plan.visibleRect)
+        }
+
+        // Animated crackling campfires on visible campgrounds
+        if hasCampfireAnim {
+            let hasCampSprite = spriteAtlas.hasSprite(key: "prop.campground")
+            for (campIdx, campground) in staticPaths.campgrounds.enumerated() {
+                if let chasm, chasm.insetBy(dx: -6, dy: -6).contains(campground.center) { continue }
+                let basePt = IsoProjection.project(campground.center.x, campground.center.y, hasCampSprite ? 0.0 : 0.06)
+                let firePt = hasCampSprite ? CGPoint(x: basePt.x, y: basePt.y - 3.2) : basePt
+                guard plan.visibleRect.insetBy(dx: -24, dy: -24).contains(firePt) else { continue }
+                let firePhase = Double(campIdx) * 0.35
+                queue.enqueue(
+                    CityLiveItemDescriptor(
+                        id: "campground-fire-\(campIdx)",
+                        layer: .world,
+                        mode: .none,
+                        anchor: CityWorldAnchor(x: campground.center.x, y: campground.center.y, z: 0.06),
+                        sortKey: IsoProjection.sortKey(x: campground.center.x, y: campground.center.y) + 0.02,
+                        probeBounds: nil
+                    )
+                ) { [self] ctx in
+                    var context = ctx
+                    _ = spriteAtlas.drawAnySprite(
+                        key: "prop.campfire.anim",
+                        context: &context,
+                        at: firePt,
+                        time: date.timeIntervalSinceReferenceDate,
+                        phaseOffset: firePhase,
+                        speedMultiplier: 0.9 + 0.4 * vitals.allocationFraction,
+                        reduceMotion: reduceMotion,
+                        sample: sample,
+                        litFraction: sample.night > 0.2 ? 1.0 : 0.75,
+                        scaleMultiplier: hasCampSprite ? 0.96 : 1.0
+                    )
+                    let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+                    for emberIdx in 0..<3 {
+                        let frac = reduceMotion ? (0.3 + Double(emberIdx) * 0.22) : ((t * 0.7 + Double(emberIdx) * 0.33 + firePhase).truncatingRemainder(dividingBy: 1.0))
+                        let ex = firePt.x + CGFloat(sin(frac * .pi * 2 + Double(emberIdx) * 2.0)) * 2.2
+                        let ey = firePt.y - 4.0 - CGFloat(frac) * 9.0
+                        let fade = sin(min(1, max(0, frac)) * .pi)
+                        context.fill(
+                            Path(CGRect(x: ex - 0.75, y: ey - 0.75, width: 1.5, height: 1.5)),
+                            with: .color(Color(red: 1.0, green: 0.72, blue: 0.24).opacity(0.85 * fade))
+                        )
+                    }
+                }
+            }
+        }
+
+        // Wind-swaying pine & blossom forest trees + river-island trees at city/street zoom
+        if band != .province {
+            let treeCullRect = plan.visibleRect.insetBy(dx: -24, dy: -24)
+            let islandMid = (CityScape.riverIslandRange.lowerBound + CityScape.riverIslandRange.upperBound) / 2
+            let riverIslandTrees: [Tree] = [(CGFloat(-1.4), CGFloat(0.8)), (CGFloat(1.6), CGFloat(0.6))].map { offset, size in
+                let world = CityScape.riverPoint(islandMid + offset * 0.012, lateral: CityScape.riverIslandLateral + offset)
+                return Tree(x: world.x, y: world.y, size: size)
+            }
+            for (treeIdx, tree) in (staticPaths.forest + riverIslandTrees).enumerated() {
+                if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(CGPoint(x: tree.x, y: tree.y)) { continue }
+                let species = Self.treeSpecies(for: tree, lollipop: false)
+                guard let animKey = species.animatedKey, spriteAtlas.hasSprite(key: animKey) else { continue }
+                let anchorPt = IsoProjection.project(tree.x, tree.y, 0)
+                guard treeCullRect.contains(anchorPt) else { continue }
+                let canopySize = 0.65 + tree.size * 0.6
+                let scaleMult = species.isGiant ? 1.0 : max(0.65, canopySize / 2.75)
+                let treePhase = Double(abs(stableByteHash("\(tree.x)-\(tree.y)-wind")) % 41) * 0.17
+                queue.enqueue(
+                    CityLiveItemDescriptor(
+                        id: "forest-wind-tree-\(treeIdx)",
+                        layer: .world,
+                        mode: .punch(),
+                        anchor: CityWorldAnchor(x: tree.x, y: tree.y, z: 0),
+                        sortKey: IsoProjection.sortKey(x: tree.x, y: tree.y),
+                        probeBounds: CGRect(x: anchorPt.x - 18 * scaleMult, y: anchorPt.y - 32 * scaleMult, width: 36 * scaleMult, height: 36 * scaleMult)
+                    )
+                ) { [self] ctx in
+                    var context = ctx
+                    drawTreeShadow(context: &context, tree: tree, sample: sample)
+                    _ = spriteAtlas.drawAnySprite(
+                        key: animKey,
+                        context: &context,
+                        at: anchorPt,
+                        time: date.timeIntervalSinceReferenceDate,
+                        phaseOffset: treePhase,
+                        speedMultiplier: windSpeed,
+                        reduceMotion: reduceMotion,
+                        sample: sample,
+                        litFraction: 0.0,
+                        scaleMultiplier: scaleMult
+                    )
+                }
+            }
         }
 
         // Row 13: Strollers - per-stroller extraction
@@ -2347,7 +3012,9 @@ struct CityRenderer {
                         date: date,
                         sample: sample,
                         opacity: strollerOpacity,
-                        role: .shopper
+                        role: .shopper,
+                        action: .walk,
+                        speedMultiplier: 0.9 + 0.4 * vitals.allocationFraction
                     )
                 }
             }
@@ -2381,12 +3048,11 @@ struct CityRenderer {
                         runner.y + runner.headingY,
                         0.05
                     )
-                    let bob = reduceMotion ? 0 : CGFloat(sin(runner.bobPhase)) * 0.6
                     drawOcclusionAwareBlob(
                         context: &context,
                         worldX: runner.x,
                         worldY: runner.y,
-                        at: CGPoint(x: point.x, y: point.y + bob),
+                        at: point,
                         key: runner.colorKey,
                         heading: CGSize(
                             width: headingPoint.x - point.x,
@@ -2394,7 +3060,9 @@ struct CityRenderer {
                         ),
                         date: date,
                         sample: sample,
-                        opacity: runnerOpacity
+                        opacity: runnerOpacity,
+                        action: .walk,
+                        speedMultiplier: 1.25 + 0.35 * vitals.allocationFraction
                     )
                 }
             }
@@ -2479,6 +3147,7 @@ struct CityRenderer {
 
         // Rows 14-16: Creature Events (Kaiju, UFO Beam, UFO Hull)
         let bounds = staticPaths.groundWorldBounds
+        let kaijuRoaring = director.isKaijuRoaring(at: date)
         let kaiju = CityWhimsy.kaijuPose(date: date, reduceMotion: reduceMotion, bounds: bounds, energy: vitals.allocationFraction)
         if plan.visibleRect.intersects(CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)) {
             let kaijuBounds = CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
@@ -2493,7 +3162,14 @@ struct CityRenderer {
                 )
             ) { [self] ctx in
                 var context = ctx
-                drawKaiju(context: &context, pose: kaiju, sample: sample, detail: CityCreatureDetail(band: band))
+                drawKaiju(
+                    context: &context,
+                    pose: kaiju,
+                    sample: sample,
+                    detail: CityCreatureDetail(band: band),
+                    isRoaring: kaijuRoaring,
+                    date: date
+                )
             }
         }
         
@@ -2574,8 +3250,10 @@ struct CityRenderer {
         // a body cannot punch holes in itself. Neck and head keep their
         // own assembly draw so the neck never paints over the face; the
         // head's shadow follows the live pose.
+        let titanWinking = director.isTitanWinking(at: date)
+        let effectiveTitanWake = titanWinking ? max(wake, 1.0) : wake
         if let titanKey = spriteAtlas.firstAvailableKey([
-            wake > 0.35 ? "landmark.titan.awake" : "landmark.titan.sleeping",
+            effectiveTitanWake > 0.35 ? "landmark.titan.awake" : "landmark.titan.sleeping",
             "landmark.titan",
         ]) {
             let titanOffset = titanSpriteWorldOffset(for: golemPose)
@@ -2611,8 +3289,34 @@ struct CityRenderer {
                     time: date.timeIntervalSinceReferenceDate,
                     reduceMotion: reduceMotion,
                     sample: sample,
-                    litFraction: wake
+                    litFraction: effectiveTitanWake
                 )
+                if titanWinking {
+                    let headPt = CGPoint(x: anchor.x - 16, y: anchor.y - 36)
+                    drawEmoteBubble(
+                        key: "emote.spark",
+                        context: &context,
+                        at: headPt,
+                        aboveWorldHeight: 2.0,
+                        date: date,
+                        sample: sample,
+                        scaleMultiplier: 1.5
+                    )
+                    let t = reduceMotion ? 0.4 : date.timeIntervalSinceReferenceDate
+                    for leafIdx in 0..<7 {
+                        let frac = reduceMotion ? (0.2 + Double(leafIdx) * 0.1) : ((t * 0.65 + Double(leafIdx) * 0.14).truncatingRemainder(dividingBy: 1.0))
+                        let lx = anchor.x + CGFloat(leafIdx - 3) * 7.5 + CGFloat(sin(frac * .pi * 2 + Double(leafIdx))) * 3.0
+                        let ly = anchor.y - 42 + CGFloat(frac) * 34.0
+                        let fade = sin(min(1, max(0, frac)) * .pi)
+                        let leafColor = leafIdx.isMultiple(of: 2)
+                            ? nightified(CalmCityStyle.leaf, sample: sample)
+                            : nightified(CalmCityStyle.spruce, sample: sample)
+                        context.fill(
+                            Path(CGRect(x: lx - 1.0, y: ly - 0.8, width: 2.0, height: 1.6)),
+                            with: .color(leafColor.opacity(0.9 * fade))
+                        )
+                    }
+                }
             }
         } else {
             for (golemIndex, golemSolid) in golemSolids.enumerated()
@@ -2672,7 +3376,7 @@ struct CityRenderer {
                     sample: sample,
                     date: date,
                     geometry: golemPose,
-                    wake: wake,
+                    wake: effectiveTitanWake,
                     band: band
                 )
             }
@@ -2914,15 +3618,35 @@ struct CityRenderer {
                 sign.draw(label, at: .zero, anchor: .center)
             }
         }
-        for (i, job) in pending.prefix(6).enumerated() {
-            let qy = y - CGFloat(i + 1) * 1.2
-            let point = IsoProjection.project(x, qy, 0.05)
-            let bob: CGFloat = reduceMotion ? 0 : CGFloat(sin(date.timeIntervalSinceReferenceDate * 1.4 + Double(i))) * 0.25
+        let visibleCPUWaiters = min(pending.count, 24)
+        let doubleFile = pending.count > 8
+        let queueSpeed = 1.0 + min(1.2, Double(pending.count) * 0.03)
+        let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        for i in 0..<visibleCPUWaiters {
+            let job = pending[i]
+            let laneOffset: CGFloat = doubleFile ? (i.isMultiple(of: 2) ? -0.42 : 0.42) : 0.0
+            let row = CGFloat(doubleFile ? (i / 2) : i)
+            let qx = x + laneOffset
+            let qy = y - (row + 1) * (doubleFile ? 0.92 : 1.15)
+            let point = IsoProjection.project(qx, qy, 0.05)
+            let showClock = !reduceMotion && ((Int(floor(tNow / 3.0)) + i) % 4 == 0)
+            let emote: String? = showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil
             queue.enqueue(.init(id: "works-queue-\(job.id)", layer: .world, mode: .punch(),
-                                anchor: .init(x: x, y: qy, z: 0.05), sortKey: IsoProjection.sortKey(x: x, y: qy),
+                                anchor: .init(x: qx, y: qy, z: 0.05), sortKey: IsoProjection.sortKey(x: qx, y: qy),
                                 probeBounds: Self.humanSpriteBounds(at: point, spriteAtlas: spriteAtlas))) { ctx in
-                drawBlob(context: &ctx, at: CGPoint(x: point.x, y: point.y + bob), key: job.user, heading: CGSize(width: -1, height: 1),
-                         date: date, sample: sample, shirtColor: carColorRGB(for: job.user).color, role: identity.isOwn(job.user) ? .own : .researcher)
+                drawBlob(
+                    context: &ctx,
+                    at: point,
+                    key: job.user,
+                    heading: CGSize(width: -1, height: 1),
+                    date: date,
+                    sample: sample,
+                    shirtColor: carColorRGB(for: job.user).color,
+                    role: identity.isOwn(job.user) ? .own : .researcher,
+                    action: .wait,
+                    speedMultiplier: queueSpeed,
+                    emoteKey: emote
+                )
             }
         }
     }
@@ -2938,7 +3662,8 @@ struct CityRenderer {
         date: Date,
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
-        band: ZoomBand
+        band: ZoomBand,
+        speedMultiplier: Double = 1.0
     ) {
         let raw = date.timeIntervalSince(transition.start) / CityDirector.densityTransitionDuration
         let progress = CGFloat(min(max(raw, 0), 1))
@@ -3057,7 +3782,7 @@ struct CityRenderer {
         }
         if band != .province {
             drawConstructionCrew(context: &context, plot: plot, rising: rising, layer: .inFrontOfShells, date: date, sample: sample)
-            drawConstructionSiteProps(context: &context, plot: plot, rising: rising, sample: sample)
+            drawConstructionSiteProps(context: &context, plot: plot, rising: rising, date: date, sample: sample, speedMultiplier: speedMultiplier)
             if let craneKey = spriteAtlas.firstAvailableKey(["prop.crane"]),
                let first = rising.first {
                 let b = first.building
@@ -3308,17 +4033,30 @@ struct CityRenderer {
         context: inout GraphicsContext,
         plot: CityPlot,
         rising: [(building: BuildingSpec, from: CGFloat, to: CGFloat)],
-        sample: CityPalette.Sample
+        date: Date,
+        sample: CityPalette.Sample,
+        speedMultiplier: Double = 1.0
     ) {
         guard let first = rising.first else { return }
         let b = first.building
         let px = plot.x + b.ox + b.bw + 0.95
         let py = plot.y + b.oy + b.bd * 0.35
-        if let hoistKey = spriteAtlas.firstAvailableKey(["prop.hoist"]) {
+        if let hoistKey = spriteAtlas.firstAvailableKey(["prop.hoist.anim", "prop.hoist"]) {
             let hoistPt = IsoProjection.project(px, py, 0)
             let bounds = constructionScreenBounds(x: px - 0.8, y: py - 0.8, w: 1.6, d: 1.6, z0: 0, z1: 2.5)
+            let phaseOffset = Double(abs(Self.byteHash(plot.id)) % 31) * 0.2
             let drawHoist: (inout GraphicsContext) -> Void = { ctx in
-                _ = spriteAtlas.drawStaticSprite(key: hoistKey, context: &ctx, at: hoistPt, sample: sample, litFraction: 0.2)
+                _ = spriteAtlas.drawAnySprite(
+                    key: hoistKey,
+                    context: &ctx,
+                    at: hoistPt,
+                    time: date.timeIntervalSinceReferenceDate,
+                    phaseOffset: phaseOffset,
+                    speedMultiplier: speedMultiplier,
+                    reduceMotion: reduceMotion,
+                    sample: sample,
+                    litFraction: sample.night > 0.2 ? 0.85 : 0.45
+                )
             }
             if let mask = occlusionField.punchMask(spriteBounds: bounds, backSortKey: px + py) {
                 context.drawLayer { layer in
@@ -3575,6 +4313,7 @@ struct CityRenderer {
         let chimneyHost = pavilions.max(by: { $0.h < $1.h })
         let district = CityAtlasLayout.kind(for: plot.node)
         let hasHoistSprite = spriteAtlas.hasSprite(key: "prop.hoist")
+        let hasAnimatedHoistSprite = spriteAtlas.hasSprite(key: "prop.hoist.anim")
         if band != .province, !hasPlazaTexture,
            pavilions.indices.contains(where: { buildingSpriteKey(for: plot, buildingIndex: $0) != nil }) {
             let fleckColor = CalmCityStyle.ink.color.opacity(0.055)
@@ -3602,7 +4341,17 @@ struct CityRenderer {
                 placed += 1
             }
         }
-        for building in pavilions {
+        let visibleCompletePavilions = pavilions.filter { building in
+            let tierCount = max(1, building.tiers.count)
+            let visibleTiers = CityDensity.visibleTierCount(
+                revealStage: building.revealStage,
+                tierCount: tierCount,
+                stage: stage
+            )
+            let complete = visibleTiers >= tierCount
+            return complete || !(hasHoistSprite || hasAnimatedHoistSprite)
+        }
+        for building in visibleCompletePavilions {
             let x = plot.x + building.ox, y = plot.y + building.oy, w = building.bw, d = building.bd
             fill(context: &context, [IsoProjection.project(x + w, y, 0.71), IsoProjection.project(x + w + 0.6, y, 0.71),
                                      IsoProjection.project(x + w + 0.6, y + d + 0.6, 0.71), IsoProjection.project(x, y + d + 0.6, 0.71),
@@ -3611,7 +4360,7 @@ struct CityRenderer {
         }
         drawBuildingLightPools(
             context: &context,
-            pavilions: pavilions,
+            pavilions: visibleCompletePavilions,
             plot: plot,
             lighting: lighting,
             sample: sample,
@@ -3631,7 +4380,7 @@ struct CityRenderer {
             let complete = visibleTiers >= tierCount
             let buildingIndex = plot.buildings.firstIndex(of: building) ?? 0
             let hasBuildingSprite = complete && buildingSpriteKey(for: plot, buildingIndex: buildingIndex) != nil
-            let hoistReplacement = !complete && hasHoistSprite
+            let hoistReplacement = !complete && (hasHoistSprite || hasAnimatedHoistSprite)
             if hoistReplacement { continue }
             let fraction: CGFloat = complete
                 ? 1
@@ -3664,7 +4413,7 @@ struct CityRenderer {
         }
         for item in order.sorted(by: { $0.key < $1.key }) {
             if item.isTree {
-                drawTree(context: &context, tree: trees[item.index], sample: sample)
+                drawTree(context: &context, tree: trees[item.index], sample: sample, band: band)
                 continue
             }
             let building = pavilions[item.index]
@@ -3702,6 +4451,9 @@ struct CityRenderer {
                 ) {
                     continue
                 }
+            } else if !complete, hasAnimatedHoistSprite {
+                // Rendered in drawLiveOverlay via prop.hoist.anim.
+                continue
             } else if !complete, hasHoistSprite {
                 let anchor = IsoProjection.project(sx + building.bw / 2, sy + building.bd / 2, 0)
                 let hoistScale = max(0.35, (building.bw + building.bd) / 10.0)
@@ -4059,7 +4811,7 @@ struct CityRenderer {
                      sample: sample, lighting: lighting)
         }
         func tree(_ tree: Tree, formal: Bool) {
-            drawTree(context: &ctx, tree: Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size), sample: sample, lollipop: formal)
+            drawTree(context: &ctx, tree: Tree(x: tree.x - plot.x, y: tree.y - plot.y, size: tree.size), sample: sample, lollipop: formal, band: band)
         }
         var drewCivicSprite = false
         if let civicKey {
@@ -4089,7 +4841,8 @@ struct CityRenderer {
                             context: &ctx,
                             tree: Tree(x: lx, y: ly, size: t.size * 0.85),
                             sample: sample,
-                            lollipop: t.y >= plot.y + 12
+                            lollipop: t.y >= plot.y + 12,
+                            band: band
                         )
                     } else {
                         tree(t, formal: t.y >= plot.y + 12)
@@ -4147,7 +4900,9 @@ struct CityRenderer {
                 operation(back, main: true)
                 shell(left, flatLid: true)
                 operation(left, main: false)
-                if let fountainKey = spriteAtlas.firstAvailableKey(["prop.fountain"]) {
+                if band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim") {
+                    // Animated brass gear-fountain renders in drawLiveOverlay.
+                } else if let fountainKey = spriteAtlas.firstAvailableKey(["prop.fountain"]) {
                     _ = spriteAtlas.drawStaticSprite(
                         key: fountainKey,
                         context: &ctx,
@@ -4681,7 +5436,7 @@ struct CityRenderer {
     /// keep to along-flow windows clear of the bridge corridor
     /// (s ~ 0.38...0.66) and >= 0.03 in s away from the pinned
     /// river-separation sample stations.
-    private func drawWater(context: inout GraphicsContext, sample: CityPalette.Sample) {
+    private func drawWater(context: inout GraphicsContext, sample: CityPalette.Sample, band: ZoomBand = .province) {
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
         // Shore band first: a widened warm stroke reads as sandy banks.
         let shore = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.16)
@@ -4763,7 +5518,7 @@ struct CityRenderer {
         )
         for (offset, size) in [(CGFloat(-1.4), CGFloat(0.8)), (CGFloat(1.6), CGFloat(0.6))] {
             let world = CityScape.riverPoint(islandMid + offset * 0.012, lateral: CityScape.riverIslandLateral + offset)
-            drawTree(context: &context, tree: Tree(x: world.x, y: world.y, size: size), sample: sample, nightAttenuation: 1)
+            drawTree(context: &context, tree: Tree(x: world.x, y: world.y, size: size), sample: sample, nightAttenuation: 1, band: band)
         }
         // Static toy-water ripples / stepped pixel current streaks: pale hashed dashes, no animation cost.
         let rippleWindows: [(s0: CGFloat, s1: CGFloat, f0: CGFloat, f1: CGFloat)] = [
@@ -6328,6 +7083,85 @@ struct CityRenderer {
 
 
 
+    private func drawEmoteBubble(
+        key: String,
+        context: inout GraphicsContext,
+        at point: CGPoint,
+        aboveWorldHeight: CGFloat = 1.85,
+        date: Date,
+        sample: CityPalette.Sample,
+        opacity: Double = 1.0,
+        scaleMultiplier: CGFloat = 1.0,
+        phaseSeed: Double = 0.0
+    ) {
+        guard opacity > 0.01 else { return }
+        let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let bob = reduceMotion ? 0 : CGFloat(sin(t * 4.2 + phaseSeed)) * 0.75
+        let anchor = CGPoint(x: point.x, y: point.y - aboveWorldHeight * IsoProjection.fz - 1.2 + bob)
+        _ = spriteAtlas.drawStaticSprite(
+            key: key,
+            context: &context,
+            at: anchor,
+            sample: sample,
+            litFraction: 0.0,
+            opacity: opacity,
+            scaleMultiplier: scaleMultiplier
+        )
+    }
+
+    static func actorSpriteCandidates(role: ActorRole, action: ActorActionState) -> [String] {
+        switch (role, action) {
+        case (.own, .walk):
+            ["actor.own.walk", "actor.researcher.walk"]
+        case (.own, .work):
+            ["actor.own.work", "actor.researcher.work", "actor.own.walk", "actor.researcher.walk"]
+        case (.own, .cheer):
+            ["actor.own.cheer", "actor.researcher.cheer", "actor.own.walk", "actor.researcher.walk"]
+        case (.own, .idle):
+            ["actor.researcher.idle", "actor.own.work", "actor.researcher.walk"]
+        case (.own, .sit):
+            ["actor.researcher.sit", "actor.own.work", "actor.researcher.walk"]
+        case (.own, .wait):
+            ["actor.researcher.wait", "actor.own.work", "actor.researcher.walk"]
+        case (.agent, .walk):
+            ["actor.agent.walk", "actor.researcher.walk"]
+        case (.agent, .work):
+            ["actor.agent.walk", "actor.researcher.work", "actor.researcher.walk"]
+        case (.agent, .idle):
+            ["actor.researcher.idle", "actor.agent.walk", "actor.researcher.walk"]
+        case (.agent, .sit):
+            ["actor.researcher.sit", "actor.agent.walk", "actor.researcher.walk"]
+        case (.agent, .wait):
+            ["actor.researcher.wait", "actor.agent.walk", "actor.researcher.walk"]
+        case (.agent, .cheer):
+            ["actor.researcher.cheer", "actor.agent.walk", "actor.researcher.walk"]
+        case (.shopper, .walk):
+            ["actor.shopper.walk", "actor.researcher.walk"]
+        case (.shopper, .idle):
+            ["actor.researcher.idle", "actor.shopper.walk", "actor.researcher.walk"]
+        case (.shopper, .sit):
+            ["actor.researcher.sit", "actor.shopper.walk", "actor.researcher.walk"]
+        case (.shopper, .wait):
+            ["actor.researcher.wait", "actor.shopper.walk", "actor.researcher.walk"]
+        case (.shopper, .work):
+            ["actor.researcher.work", "actor.shopper.walk", "actor.researcher.walk"]
+        case (.shopper, .cheer):
+            ["actor.researcher.cheer", "actor.shopper.walk", "actor.researcher.walk"]
+        case (.researcher, .walk):
+            ["actor.researcher.walk"]
+        case (.researcher, .idle):
+            ["actor.researcher.idle", "actor.researcher.walk"]
+        case (.researcher, .sit):
+            ["actor.researcher.sit", "actor.researcher.walk"]
+        case (.researcher, .work):
+            ["actor.researcher.work", "actor.researcher.walk"]
+        case (.researcher, .wait):
+            ["actor.researcher.wait", "actor.researcher.walk"]
+        case (.researcher, .cheer):
+            ["actor.researcher.cheer", "actor.researcher.walk"]
+        }
+    }
+
     private func drawOcclusionAwareBlob(
         context: inout GraphicsContext,
         worldX: CGFloat,
@@ -6338,8 +7172,14 @@ struct CityRenderer {
         date: Date,
         sample: CityPalette.Sample,
         opacity: Double = 1,
-        role: ActorRole = .researcher
+        role: ActorRole = .researcher,
+        action: ActorActionState = .idle,
+        fpsOverride: Double? = nil,
+        speedMultiplier: Double = 1.0,
+        emoteKey: String? = nil
     ) {
+        let hasBuildingSprites = spriteAtlas.hasSprite(key: "building.metropolis.v0.allocated")
+            || spriteAtlas.hasSprite(key: "building.large.v0.allocated")
         guard let mask = occlusionField.punchMask(
             worldX: worldX,
             worldY: worldY,
@@ -6353,8 +7193,18 @@ struct CityRenderer {
                 date: date,
                 sample: sample,
                 opacity: opacity,
-                role: role
+                role: role,
+                action: action,
+                fpsOverride: fpsOverride,
+                speedMultiplier: speedMultiplier,
+                emoteKey: emoteKey
             )
+            return
+        }
+        if hasBuildingSprites {
+            // Pixel-art building roofs/gables can extend higher than extruded
+            // building.h boxes; hide clipped alley actors cleanly behind them
+            // instead of letting upper torsos peek out of slate roofs.
             return
         }
 
@@ -6367,7 +7217,11 @@ struct CityRenderer {
                 date: date,
                 sample: sample,
                 opacity: opacity,
-                role: role
+                role: role,
+                action: action,
+                fpsOverride: fpsOverride,
+                speedMultiplier: speedMultiplier,
+                emoteKey: emoteKey
             )
             layer.blendMode = .destinationOut
             layer.fill(mask, with: .color(.black))
@@ -6383,18 +7237,16 @@ struct CityRenderer {
         sample: CityPalette.Sample,
         opacity: Double = 1,
         shirtColor: Color? = nil,
-        role: ActorRole = .researcher
+        role: ActorRole = .researcher,
+        action: ActorActionState = .idle,
+        fpsOverride: Double? = nil,
+        speedMultiplier: Double = 1.0,
+        emoteKey: String? = nil
     ) {
         guard opacity > 0 else { return }
         let hash = stableByteHash(key)
         let resolvedRole: ActorRole = (role == .researcher && identity.isOwn(key)) ? .own : role
-        let actorKeys: [String]
-        switch resolvedRole {
-        case .own: actorKeys = ["actor.own.walk", "actor.researcher.walk"]
-        case .agent: actorKeys = ["actor.agent.walk", "actor.researcher.walk"]
-        case .shopper: actorKeys = ["actor.shopper.walk", "actor.researcher.walk"]
-        case .researcher: actorKeys = ["actor.researcher.walk"]
-        }
+        let actorKeys = Self.actorSpriteCandidates(role: resolvedRole, action: action)
         if let actorKey = spriteAtlas.firstAvailableKey(actorKeys) {
             let shirt = shirtColor ?? [
                 Color(red: 1, green: 0.31, blue: 0.63),
@@ -6418,11 +7270,26 @@ struct CityRenderer {
                 flipX: CityRenderPolicies.shouldMirrorBlob(heading: heading),
                 time: date.timeIntervalSinceReferenceDate,
                 phaseOffset: phaseOffset,
+                fpsOverride: fpsOverride,
+                speedMultiplier: speedMultiplier,
                 reduceMotion: reduceMotion,
                 sample: sample,
-                litFraction: 1.0,
+                litFraction: (action == .work || action == .cheer) ? 1.0 : 0.35,
                 accentColor: resolvedRole == .own ? CalmCityStyle.marigold.color : shirt
             ) {
+                if let emoteKey {
+                    let bubbleHeight: CGFloat = action == .sit ? 1.55 : (action == .cheer ? 2.10 : 1.85)
+                    drawEmoteBubble(
+                        key: emoteKey,
+                        context: &context,
+                        at: point,
+                        aboveWorldHeight: bubbleHeight,
+                        date: date,
+                        sample: sample,
+                        opacity: opacity,
+                        phaseSeed: phaseOffset
+                    )
+                }
                 return
             }
         }
@@ -6475,7 +7342,9 @@ struct CityRenderer {
         pose: CityWhimsy.KaijuPose,
         sample: CityPalette.Sample,
         detail: CityCreatureDetail,
-        clay: Bool = false
+        clay: Bool = false,
+        isRoaring: Bool = false,
+        date: Date = .distantPast
     ) {
         let heading = pose.heading >= 0 ? CGFloat(1) : -1
         let forward = CGVector(dx: heading, dy: 0)
@@ -6553,11 +7422,38 @@ struct CityRenderer {
                at: IsoProjection.project(pose.x, pose.y, pose.bob),
                headingRadians: pose.heading >= 0 ? Double.pi / 4 : -3 * Double.pi / 4,
                flipX: pose.heading < 0,
-               time: Double(pose.step),
+               time: isRoaring ? date.timeIntervalSinceReferenceDate : Double(pose.step),
+               speedMultiplier: isRoaring ? 2.4 : 1.0,
                reduceMotion: reduceMotion,
                sample: sample,
-               litFraction: max(0.25, Double(pose.roar))
+               litFraction: isRoaring ? 1.0 : max(0.25, Double(pose.roar))
            ) {
+            if isRoaring {
+                let headAnchor = IsoProjection.project(pose.x + (pose.heading >= 0 ? 1.4 : -1.4), pose.y - 0.8, 16.5 + pose.bob)
+                drawEmoteBubble(
+                    key: "emote.spark",
+                    context: &context,
+                    at: headAnchor,
+                    aboveWorldHeight: 2.2,
+                    date: date,
+                    sample: sample,
+                    scaleMultiplier: 1.65
+                )
+                let burstT = reduceMotion ? 0.45 : date.timeIntervalSinceReferenceDate
+                for i in 0..<10 {
+                    let angle = Double(i) * (Double.pi * 2 / 10) + burstT * 3.2
+                    let dist = CGFloat(6.0 + 10.0 * (0.5 + 0.5 * sin(burstT * 6.5 + Double(i))))
+                    let sx = headAnchor.x + CGFloat(cos(angle)) * dist
+                    let sy = headAnchor.y - 8 + CGFloat(sin(angle)) * dist * 0.72
+                    let sparkColor = i.isMultiple(of: 2)
+                        ? Color(red: 1.0, green: 0.82, blue: 0.25)
+                        : Color(red: 1.0, green: 0.94, blue: 0.58)
+                    context.fill(
+                        Path(CGRect(x: sx - 1.2, y: sy - 1.2, width: 2.4, height: 2.4)),
+                        with: .color(sparkColor.opacity(0.92))
+                    )
+                }
+            }
             return
         }
 
@@ -8554,7 +9450,7 @@ struct CityRenderer {
         ) {
             switch item {
             case let .forestTree(tree):
-                drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1)
+                drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band)
             case let .campground(campground):
                 drawCampground(
                     context: &context,
@@ -9448,7 +10344,7 @@ struct CityRenderer {
             context.fill(Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1)), with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
         }
         drawRiverRippleRings(context: &context, date: tempoDate)
-        drawRiverDucks(context: &context, date: tempoDate, sample: sample)
+        drawRiverDucks(context: &context, date: date, sample: sample, speedMultiplier: speedMultiplier)
     }
 
     /// Expanding-fading ripple rings at the hash-picked ripple stations:
@@ -9501,14 +10397,21 @@ struct CityRenderer {
     /// stations. The bridge deck hides the corridor stretch, so a duck
     /// under it is skipped like the sparkle. Ducks darken slightly toward
     /// dusk (ink mix scaled by the night amount).
-    private func drawRiverDucks(context: inout GraphicsContext, date: Date, sample: CityPalette.Sample) {
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+    private func drawRiverDucks(
+        context: inout GraphicsContext,
+        date: Date,
+        sample: CityPalette.Sample,
+        speedMultiplier: Double = 1.0
+    ) {
+        let tempo = max(0.1, speedMultiplier)
+        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate * tempo
         let unit = riverLifeUnit
         let duskMix = 0.15 * sample.night
         let bodyColor = Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, duskMix).color
         let headColor = Self.mixed(Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.2), CalmCityStyle.ink, duskMix).color
         let beakColor = Self.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, duskMix).color
         let wakeColor = Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.5).color
+        let duckKey = spriteAtlas.firstAvailableKey(["prop.duck.anim"])
         for duck in 0..<3 {
             let hash = UInt(bitPattern: Self.byteHash("river-duck-\(duck)"))
             let phase = reduceMotion
@@ -9547,6 +10450,23 @@ struct CityRenderer {
                 )
                 stroke(context: &context, [rear, mid], color: wakeColor.opacity(0.5), width: 0.8)
                 stroke(context: &context, [mid, tip], color: wakeColor.opacity(0.2), width: 0.7)
+            }
+            if let duckKey {
+                let bob = reduceMotion ? 0 : CGFloat(sin(date.timeIntervalSinceReferenceDate * 3.2 + Double(duck) * 1.9)) * 0.45
+                if spriteAtlas.drawAnySprite(
+                    key: duckKey,
+                    context: &context,
+                    at: CGPoint(x: point.x, y: point.y + bob),
+                    flipX: dir.x > 0,
+                    time: date.timeIntervalSinceReferenceDate,
+                    phaseOffset: Double(duck) * 0.85,
+                    speedMultiplier: tempo,
+                    reduceMotion: reduceMotion,
+                    sample: sample,
+                    litFraction: 0.0
+                ) {
+                    continue
+                }
             }
             // Body, head, beak.
             let bodyW = 0.4 * unit, bodyH = 0.25 * unit
@@ -9654,48 +10574,62 @@ struct CityRenderer {
     /// forest belts read as mixed woodland. All species share the sun-tracking
     /// contact shadow, keep canopies anchored to their trunk tips, and
     /// night-attenuate with the renderer's attenuation.
-    private func drawTree(context: inout GraphicsContext, tree: Tree, sample: CityPalette.Sample, nightAttenuation: Double = 0.6, lollipop: Bool = false) {
+    static func treeSpecies(for tree: Tree, lollipop: Bool = false) -> (speciesKey: Int, blooming: Bool, isGiant: Bool, staticKeys: [String], animatedKey: String?) {
+        let speciesKey = lollipop ? 19 : Int(UInt(bitPattern: Self.byteHash("\(tree.x)-\(tree.y)-species")) % 20)
+        let blooming = speciesKey > 10 && tree.size < 4 && Int(UInt(bitPattern: Self.byteHash("\(tree.x)-\(tree.y)-blossom")) % 4) == 0
+        let isGiant = tree.size >= 10
+        if isGiant {
+            return (speciesKey, blooming, true, ["tree.giant"], nil)
+        }
+        switch speciesKey {
+        case 0...4:
+            return (speciesKey, blooming, false, ["tree.pine"], "tree.pine.anim")
+        case 5...7:
+            return (speciesKey, blooming, false, ["tree.poplar"], nil)
+        case 8...10:
+            return (speciesKey, blooming, false, ["tree.birch"], nil)
+        default:
+            if blooming {
+                return (speciesKey, true, false, ["tree.blossom"], "tree.blossom.anim")
+            }
+            return (speciesKey, false, false, ["tree.lollipop", "tree.oak", "tree.canopy"], nil)
+        }
+    }
+
+    private func drawTreeShadow(context: inout GraphicsContext, tree: Tree, sample: CityPalette.Sample, z: CGFloat = 0.02) {
         let canopySize = 0.65 + tree.size * 0.6
         let plumpness = CGFloat(Self.voxelTreeCanopyCount(x: tree.x, y: tree.y))
-        let landmarkGrowth = max(0, tree.size - 3)
-        let trunk: CGFloat = 0.12 + landmarkGrowth * 0.07
-        let trunkHeight: CGFloat = 0.95 + landmarkGrowth * 0.22
-        // Sun-tracking contact shadow keeps trees grounded like buildings:
-        // the ellipse hugs the trunk base and leans away from the sun,
-        // shrinking to a faint ambient pool at night. Sample-only, so the
-        // retained base stays byte-identical when jobs change.
         let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
         let nightShrink = 1 - 0.45 * sample.night
         let shadowLean = 0.22 * nightShrink
         let shadowCenter = IsoProjection.project(
             tree.x + shadowLean * (1 - 0.7 * sunSkew),
             tree.y + shadowLean * (1 + 0.7 * sunSkew),
-            0.02
+            z
         )
         let shadowR = canopySize * (2.0 + plumpness * 0.35) * nightShrink
         context.fill(
             Path(ellipseIn: CGRect(x: shadowCenter.x - shadowR, y: shadowCenter.y - shadowR * 0.5, width: shadowR * 2, height: shadowR)),
             with: .color(CalmCityStyle.ink.color.opacity(0.07 + 0.12 * sample.dayAmount))
         )
-        // Deterministic species roll off the same stable position-hash family
-        // as the canopy count: pines, poplars, and birches join the candy
-        // lollipop so forest belts read as mixed woodland. Every species keeps
-        // its canopy anchored to the trunk tip and night-attenuates with the
-        // renderer's attenuation.
-        let speciesKey = lollipop ? 19 : Int(UInt(bitPattern: stableByteHash("\(tree.x)-\(tree.y)-species")) % 20)
-        let blooming = speciesKey > 10 && tree.size < 4 && Int(UInt(bitPattern: Self.byteHash("\(tree.x)-\(tree.y)-blossom")) % 4) == 0
-        let isGiant = tree.size >= 10
-        let candidateTreeKeys: [String]
-        if isGiant {
-            candidateTreeKeys = ["tree.giant"]
-        } else {
-            switch speciesKey {
-            case 0...4: candidateTreeKeys = ["tree.pine"]
-            case 5...7: candidateTreeKeys = ["tree.poplar"]
-            case 8...10: candidateTreeKeys = ["tree.birch"]
-            default: candidateTreeKeys = blooming ? ["tree.blossom"] : ["tree.lollipop", "tree.oak", "tree.canopy"]
-            }
+    }
+
+    private func drawTree(context: inout GraphicsContext, tree: Tree, sample: CityPalette.Sample, nightAttenuation: Double = 0.6, lollipop: Bool = false, band: ZoomBand = .province) {
+        let species = Self.treeSpecies(for: tree, lollipop: lollipop)
+        if band != .province, let animKey = species.animatedKey, spriteAtlas.hasSprite(key: animKey) {
+            // Animated wind-swaying pine & blossom trees render in drawLiveOverlay.
+            return
         }
+        let canopySize = 0.65 + tree.size * 0.6
+        let plumpness = CGFloat(Self.voxelTreeCanopyCount(x: tree.x, y: tree.y))
+        let landmarkGrowth = max(0, tree.size - 3)
+        let trunk: CGFloat = 0.12 + landmarkGrowth * 0.07
+        let trunkHeight: CGFloat = 0.95 + landmarkGrowth * 0.22
+        let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
+        drawTreeShadow(context: &context, tree: tree, sample: sample)
+        let speciesKey = species.speciesKey
+        let isGiant = species.isGiant
+        let candidateTreeKeys = species.staticKeys
         if let treeKey = spriteAtlas.firstAvailableKey(candidateTreeKeys),
            spriteAtlas.drawStaticSprite(
                key: treeKey,
@@ -10290,16 +11224,88 @@ struct CityRenderer {
 
 
 
+    static func residentActionState(
+        plot: CityPlot,
+        index: Int,
+        date: Date,
+        isCelebrating: Bool = false,
+        reduceMotion: Bool = false
+    ) -> ActorActionState {
+        if isCelebrating { return .cheer }
+        if plot.mode == .vacant {
+            let sitRoll = abs(byteHash("\(plot.id)-vacant-sit-\(index)")) % 2 == 0
+            return sitRoll ? .sit : .idle
+        }
+        guard !reduceMotion else { return .work }
+        let period = 14.0
+        let seed = Double(abs(byteHash("\(plot.id)-resident-\(index)")) % 97) / 97.0
+        let raw = (date.timeIntervalSinceReferenceDate / period) + seed
+        let norm = raw - floor(raw)
+        if norm < 0.65 { return .work }
+        if norm < 0.82 { return .idle }
+        return .walk
+    }
+
+    private nonisolated static func residentStrollProgress(
+        plotID: String,
+        index: Int,
+        date: Date,
+        reduceMotion: Bool
+    ) -> (position: CGFloat, direction: CGFloat) {
+        guard !reduceMotion else { return (0, 1) }
+        let period = 14.0
+        let seed = Double(abs(byteHash("\(plotID)-resident-\(index)")) % 97) / 97.0
+        let raw = (date.timeIntervalSinceReferenceDate / period) + seed
+        let cycle = Int(floor(raw))
+        let frac = raw - Double(cycle)
+        let evenCycle = cycle.isMultiple(of: 2)
+        let dir: CGFloat = evenCycle ? 1 : -1
+        let move: CGFloat
+        if frac < 0.82 {
+            move = evenCycle ? 0 : 1
+        } else {
+            let t = CGFloat((frac - 0.82) / 0.18)
+            let smooth = t * t * (3 - 2 * t)
+            move = evenCycle ? smooth : (1 - smooth)
+        }
+        return (move - 0.5, dir)
+    }
+
     nonisolated static func citizenWorldPosition(plot: CityPlot, index: Int, date: Date, reduceMotion: Bool) -> CityWorldAnchor {
-        let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        let offset = CGFloat(sin(time * 0.7 + Double(index))) * 1.6
+        let stroll = residentStrollProgress(plotID: plot.id, index: index, date: date, reduceMotion: reduceMotion)
+        let offset = stroll.position * 2.2
         // Citizens fill the south apron in rows of five; extra rows step
-        // toward the plot interior so larger crowds stay on the lot.
+        // toward the plot interior while staying clear of building footprints.
         let column = index % 5
         let row = index / 5
+        let candidateX = plot.x + 1.6 + CGFloat(column) * max(1, (plot.w - 3) / 5) + offset
+        let rawY = plot.y + plot.d - 0.8 - CGFloat(row) * 1.5
+        var resolvedX = candidateX
+        var resolvedY = rawY
+        if !plot.isCivic && !plot.buildings.isEmpty {
+            let paddedBuildings = plot.buildings.map {
+                CGRect(x: plot.x + $0.ox - 0.45, y: plot.y + $0.oy - 0.45, width: $0.bw + 0.90, height: $0.bd + 0.90)
+            }
+            if let hit = paddedBuildings.first(where: { $0.contains(CGPoint(x: resolvedX, y: resolvedY)) }) {
+                let southApron = min(plot.y + plot.d - 0.45, hit.maxY + 0.35)
+                if !paddedBuildings.contains(where: { $0.contains(CGPoint(x: resolvedX, y: southApron)) }) {
+                    resolvedY = southApron
+                } else {
+                    let eastClear = min(plot.x + plot.w - 0.55, hit.maxX + 0.45)
+                    let westClear = max(plot.x + 0.55, hit.minX - 0.45)
+                    if !paddedBuildings.contains(where: { $0.contains(CGPoint(x: eastClear, y: resolvedY)) }) {
+                        resolvedX = eastClear
+                    } else if !paddedBuildings.contains(where: { $0.contains(CGPoint(x: westClear, y: resolvedY)) }) {
+                        resolvedX = westClear
+                    } else {
+                        resolvedY = plot.y + plot.d - 0.45
+                    }
+                }
+            }
+        }
         return CityWorldAnchor(
-            x: plot.x + 1.6 + CGFloat(column) * max(1, (plot.w - 3) / 5) + offset,
-            y: plot.y + plot.d - 0.8 - CGFloat(row) * 1.5,
+            x: resolvedX,
+            y: resolvedY,
             z: (plot.isCivic ? CivicArchetype.slabHeight : 0) + 0.05
         )
     }
@@ -10307,7 +11313,19 @@ struct CityRenderer {
     /// Leisure vignettes - picnics, kites, dog walks, ball games, gardening -
     /// one deterministic scene per plot apron so districts feel lived-in even
     /// between jobs. Motion derives only from the frame date.
-    private func drawActivities(context: inout GraphicsContext, plot: CityPlot, scape: CityScape, date: Date, sample: CityPalette.Sample, band: ZoomBand, lod: CityDetailLevel) {
+    private func drawActivities(
+        context: inout GraphicsContext,
+        plot: CityPlot,
+        scape: CityScape,
+        date: Date,
+        sample: CityPalette.Sample,
+        band: ZoomBand,
+        lod: CityDetailLevel,
+        windAllocation: Double = 0.5,
+        corgiJoyful: Bool = false,
+        hoverPoint: CGPoint? = nil,
+        camera: CityCamera? = nil
+    ) {
         guard plot.mode != .closed else { return }
         let opacity = Self.dynamicActorOpacity(lod: lod)
         guard opacity > 0 else { return }
@@ -10319,11 +11337,41 @@ struct CityRenderer {
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         switch scene.kind {
         case .picnic:
-            drawPicnic(context: &context, scene: scene, plotID: plot.id, date: date, sample: sample, opacity: opacity)
+            drawPicnic(
+                context: &context,
+                scene: scene,
+                plotID: plot.id,
+                date: date,
+                sample: sample,
+                opacity: opacity,
+                windAllocation: windAllocation,
+                corgiJoyful: corgiJoyful,
+                hoverPoint: hoverPoint,
+                camera: camera
+            )
         case .kite:
-            drawKite(context: &context, scene: scene, plotID: plot.id, time: time, date: date, sample: sample, opacity: opacity)
+            drawKite(
+                context: &context,
+                scene: scene,
+                plotID: plot.id,
+                time: time,
+                date: date,
+                sample: sample,
+                opacity: opacity,
+                windAllocation: windAllocation
+            )
         case .dogWalk:
-            drawDogWalk(context: &context, scene: scene, plotID: plot.id, time: time, date: date, sample: sample, opacity: opacity)
+            drawDogWalk(
+                context: &context,
+                scene: scene,
+                plotID: plot.id,
+                time: time,
+                date: date,
+                sample: sample,
+                opacity: opacity,
+                windAllocation: windAllocation,
+                corgiJoyful: corgiJoyful
+            )
         case .ballGame:
             drawBallGame(context: &context, scene: scene, plotID: plot.id, time: time, date: date, sample: sample, opacity: opacity)
         case .gardening:
@@ -10331,7 +11379,139 @@ struct CityRenderer {
         }
     }
 
-    private func drawPicnic(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double) {
+    static func activityCorgiWorldPoint(
+        scene: CityWhimsy.ActivityScene,
+        plotID: String,
+        time: TimeInterval,
+        z: CGFloat = 0.05
+    ) -> CGPoint? {
+        switch scene.kind {
+        case .picnic:
+            return IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z)
+        case .dogWalk:
+            let angle = time * 0.45 + Double(Self.stableByteHash("\(plotID)-dog") % 13)
+            let wx = scene.x + CGFloat(cos(angle)) * 1.1
+            let wy = scene.y + CGFloat(sin(angle)) * 0.7
+            let dogX = wx + CGFloat(cos(angle + 0.9))
+            let dogY = wy + CGFloat(sin(angle + 0.9)) * 0.7
+            return IsoProjection.project(dogX, dogY, z)
+        default:
+            return nil
+        }
+    }
+
+    private func drawPicnic(
+        context: inout GraphicsContext,
+        scene: CityWhimsy.ActivityScene,
+        plotID: String,
+        date: Date,
+        sample: CityPalette.Sample,
+        opacity: Double,
+        windAllocation: Double = 0.5,
+        corgiJoyful: Bool = false,
+        hoverPoint: CGPoint? = nil,
+        camera: CityCamera? = nil
+    ) {
+        if let blanketKey = spriteAtlas.firstAvailableKey(["prop.picnic.blanket"]),
+           spriteAtlas.drawStaticSprite(
+               key: blanketKey,
+               context: &context,
+               at: IsoProjection.project(scene.x, scene.y, 0.02),
+               sample: sample,
+               litFraction: 0.0,
+               opacity: opacity
+           ) {
+            let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+            let sitSeed = abs(Self.byteHash("\(plotID)-picnic-emote"))
+            let sitterOffsets: [(dx: CGFloat, dy: CGFloat, faceX: CGFloat, label: String)] = [
+                (-1.15, 1.15, 1, "w"),
+                (1.15, -1.15, -1, "e"),
+            ]
+            for (idx, sitter) in sitterOffsets.enumerated() {
+                let p = IsoProjection.project(scene.x + sitter.dx, scene.y + sitter.dy, 0.05)
+                let screenP = camera?.apply(p) ?? p
+                let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
+                let heading = nearPointer
+                    ? CGSize(width: (hoverPoint?.x ?? screenP.x) - screenP.x, height: 0)
+                    : CGSize(width: sitter.faceX, height: 0)
+                let action: ActorActionState = nearPointer ? .cheer : .sit
+                let periodicSlot = !reduceMotion && ((Int(floor(t / 4.5)) + sitSeed + idx) % 6 == 0)
+                let emote: String? = nearPointer ? "emote.heart" : (periodicSlot ? (idx == 0 ? "emote.coffee" : "emote.heart") : nil)
+                drawBlob(
+                    context: &context,
+                    at: p,
+                    key: "\(plotID)-picnic-\(sitter.label)",
+                    heading: heading,
+                    date: date,
+                    sample: sample,
+                    opacity: opacity,
+                    action: action,
+                    emoteKey: emote
+                )
+            }
+            if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]) {
+                let corgiPt = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, 0.05)
+                let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
+                let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
+                let excited = corgiJoyful || nearCorgi
+                let corgiPhase = Double(sitSeed % 23) * 0.25
+                _ = spriteAtlas.drawAnySprite(
+                    key: corgiKey,
+                    context: &context,
+                    at: corgiPt,
+                    flipX: true,
+                    time: date.timeIntervalSinceReferenceDate,
+                    phaseOffset: corgiPhase,
+                    speedMultiplier: excited ? 2.0 : 1.0,
+                    reduceMotion: reduceMotion,
+                    sample: sample,
+                    litFraction: 0.0,
+                    opacity: opacity
+                )
+                let periodicHeart = !reduceMotion && ((Int(floor(t / 5.5)) + sitSeed) % 5 == 0)
+                if excited || periodicHeart {
+                    drawEmoteBubble(
+                        key: "emote.heart",
+                        context: &context,
+                        at: corgiPt,
+                        aboveWorldHeight: 1.25,
+                        date: date,
+                        sample: sample,
+                        opacity: opacity,
+                        phaseSeed: corgiPhase
+                    )
+                }
+            }
+            if let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"]) {
+                let windSpeed = 0.65 + 1.6 * windAllocation
+                let stakePt = IsoProjection.project(scene.x + 1.25, scene.y - 0.25, 0.02)
+                context.fill(
+                    Path(CGRect(x: stakePt.x - 0.9, y: stakePt.y - 3.0, width: 1.8, height: 3.4)),
+                    with: .color(nightColor(124, 86, 52, sample: sample).opacity(opacity))
+                )
+                let kSeed = Double(abs(Self.byteHash("\(plotID)-kite")) % 19)
+                let sway = CGFloat(sin(t * 1.35 * windSpeed + kSeed)) * 0.45
+                let bob = 3.05 + 0.32 * CGFloat(sin(t * 2.1 * windSpeed + kSeed))
+                let kitePt = IsoProjection.project(scene.x + 1.85 + sway, scene.y - 0.75, bob)
+                var tether = Path()
+                tether.move(to: CGPoint(x: stakePt.x, y: stakePt.y - 2.6))
+                tether.addLine(to: CGPoint(x: kitePt.x - 1.1, y: kitePt.y - 3.5))
+                context.stroke(tether, with: .color(Self.outlineInk.opacity(0.65 * opacity)), lineWidth: 1.0)
+                _ = spriteAtlas.drawAnySprite(
+                    key: kiteKey,
+                    context: &context,
+                    at: kitePt,
+                    time: date.timeIntervalSinceReferenceDate,
+                    phaseOffset: kSeed * 0.25,
+                    speedMultiplier: windSpeed,
+                    reduceMotion: reduceMotion,
+                    sample: sample,
+                    litFraction: 0.0,
+                    opacity: opacity
+                )
+            }
+            return
+        }
         if let picnicKey = spriteAtlas.firstAvailableKey(["prop.picnic"]),
            spriteAtlas.drawStaticSprite(
                key: picnicKey,
@@ -10343,7 +11523,7 @@ struct CityRenderer {
            ) {
             for side: CGFloat in [-2.1, 2.1] {
                 let p = IsoProjection.project(scene.x + side, scene.y, 0.05)
-                drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity)
+                drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity, action: .sit)
             }
             return
         }
@@ -10362,32 +11542,78 @@ struct CityRenderer {
         )
         for side: CGFloat in [-2.1, 2.1] {
             let p = IsoProjection.project(scene.x + side, scene.y, 0.05)
-            drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity)
+            drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity, action: .sit)
         }
     }
 
-    private func drawKite(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double) {
+    private func drawKite(
+        context: inout GraphicsContext,
+        scene: CityWhimsy.ActivityScene,
+        plotID: String,
+        time: TimeInterval,
+        date: Date,
+        sample: CityPalette.Sample,
+        opacity: Double,
+        windAllocation: Double = 0.5
+    ) {
         let anchor = IsoProjection.project(scene.x, scene.y, 0.05)
-        drawBlob(context: &context, at: anchor, key: "\(plotID)-kite-flyer", heading: CGSize(width: 1, height: 0), date: date, sample: sample, opacity: opacity)
-        let seed = Double(stableByteHash("\(plotID)-kite") % 7)
-        let sway = CGFloat(sin(time * 0.8 + seed)) * 1.1
-        let lift = 4.6 + 0.4 * CGFloat(sin(time * 1.7 + seed))
+        let windSpeed = 0.65 + 1.6 * windAllocation
+        let seed = Double(abs(Self.byteHash("\(plotID)-kite")) % 7)
+        let gust = !reduceMotion && sin(time * 0.9 + seed) > 0.75
+        drawBlob(
+            context: &context,
+            at: anchor,
+            key: "\(plotID)-kite-flyer",
+            heading: CGSize(width: 1, height: 0),
+            date: date,
+            sample: sample,
+            opacity: opacity,
+            action: gust ? .cheer : .idle
+        )
+        let sway = CGFloat(sin(time * 0.8 * windSpeed + seed)) * 1.1
+        let lift = 4.6 + 0.4 * CGFloat(sin(time * 1.7 * windSpeed + seed))
         let tip = IsoProjection.project(scene.x + 1.6 + sway, scene.y - 0.6, lift)
+        let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"])
+        var string = Path()
+        string.move(to: CGPoint(x: anchor.x, y: anchor.y - 4.4))
+        string.addLine(to: kiteKey != nil ? CGPoint(x: tip.x - 1.1, y: tip.y - 3.5) : CGPoint(x: tip.x, y: tip.y + 1.8))
+        context.stroke(string, with: .color(Self.outlineInk.opacity(0.45 * opacity)), lineWidth: 1.0)
+        if let kiteKey,
+           spriteAtlas.drawAnySprite(
+               key: kiteKey,
+               context: &context,
+               at: tip,
+               time: date.timeIntervalSinceReferenceDate,
+               phaseOffset: seed * 0.3,
+               speedMultiplier: windSpeed,
+               reduceMotion: reduceMotion,
+               sample: sample,
+               litFraction: 0.0,
+               opacity: opacity
+           ) {
+            return
+        }
         var kite = Path()
         kite.move(to: CGPoint(x: tip.x, y: tip.y - 3.4))
         kite.addLine(to: CGPoint(x: tip.x + 2.4, y: tip.y))
         kite.addLine(to: CGPoint(x: tip.x, y: tip.y + 3.4))
         kite.addLine(to: CGPoint(x: tip.x - 2.4, y: tip.y))
         kite.closeSubpath()
-        var string = Path()
-        string.move(to: CGPoint(x: anchor.x, y: anchor.y - 4.4))
-        string.addLine(to: CGPoint(x: tip.x, y: tip.y + 3.4))
-        context.stroke(string, with: .color(Self.outlineInk.opacity(0.4 * opacity)), lineWidth: 0.5)
         context.fill(kite, with: .color(Color(red: 1, green: 0.55, blue: 0.20).opacity(opacity)))
         context.stroke(kite, with: .color(Self.outlineInk.opacity(0.8 * opacity)), lineWidth: 0.7)
     }
 
-    private func drawDogWalk(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double) {
+    private func drawDogWalk(
+        context: inout GraphicsContext,
+        scene: CityWhimsy.ActivityScene,
+        plotID: String,
+        time: TimeInterval,
+        date: Date,
+        sample: CityPalette.Sample,
+        opacity: Double,
+        windAllocation: Double = 0.5,
+        corgiJoyful: Bool = false
+    ) {
         let angle = time * 0.45 + Double(stableByteHash("\(plotID)-dog") % 13)
         let wx = scene.x + CGFloat(cos(angle)) * 1.1
         let wy = scene.y + CGFloat(sin(angle)) * 0.7
@@ -10395,11 +11621,53 @@ struct CityRenderer {
         let dogX = wx + CGFloat(cos(angle + 0.9))
         let dogY = wy + CGFloat(sin(angle + 0.9)) * 0.7
         let dog = IsoProjection.project(dogX, dogY, 0.05)
+        let prevDog = IsoProjection.project(
+            wx + CGFloat(cos(angle + 0.75)),
+            wy + CGFloat(sin(angle + 0.75)) * 0.7,
+            0.05
+        )
         var leash = Path()
         leash.move(to: CGPoint(x: walker.x, y: walker.y - 2.2))
         leash.addLine(to: CGPoint(x: dog.x, y: dog.y - 0.8))
         context.stroke(leash, with: .color(Self.outlineInk.opacity(0.4 * opacity)), lineWidth: 0.5)
-        drawBlob(context: &context, at: walker, key: "\(plotID)-dog-walker", heading: CGSize(width: dog.x - walker.x, height: dog.y - walker.y), date: date, sample: sample, opacity: opacity)
+        drawBlob(
+            context: &context,
+            at: walker,
+            key: "\(plotID)-dog-walker",
+            heading: CGSize(width: dog.x - walker.x, height: dog.y - walker.y),
+            date: date,
+            sample: sample,
+            opacity: opacity,
+            action: .walk,
+            speedMultiplier: 0.85 + 0.5 * windAllocation
+        )
+        if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]),
+           spriteAtlas.drawAnySprite(
+               key: corgiKey,
+               context: &context,
+               at: dog,
+               flipX: dog.x < prevDog.x,
+               time: date.timeIntervalSinceReferenceDate,
+               phaseOffset: Double(abs(Self.byteHash(plotID)) % 17) * 0.2,
+               speedMultiplier: corgiJoyful ? 2.0 : 1.15,
+               reduceMotion: reduceMotion,
+               sample: sample,
+               litFraction: 0.0,
+               opacity: opacity
+           ) {
+            if corgiJoyful {
+                drawEmoteBubble(
+                    key: "emote.heart",
+                    context: &context,
+                    at: dog,
+                    aboveWorldHeight: 1.25,
+                    date: date,
+                    sample: sample,
+                    opacity: opacity
+                )
+            }
+            return
+        }
         drawOutlinedVoxelBox(
             context: &context,
             at: dog,
@@ -10418,10 +11686,12 @@ struct CityRenderer {
     private func drawBallGame(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double) {
         let west = IsoProjection.project(scene.x - 1.9, scene.y, 0.05)
         let east = IsoProjection.project(scene.x + 1.9, scene.y, 0.05)
-        drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, opacity: opacity)
-        drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, opacity: opacity)
         let cycle = CityWhimsy.positiveRemainder(time * 0.55, 1)
         let shuttle = reduceMotion ? 0.5 : CGFloat(cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2)
+        let westAction: ActorActionState = (!reduceMotion && shuttle < 0.18) ? .cheer : .idle
+        let eastAction: ActorActionState = (!reduceMotion && shuttle > 0.82) ? .cheer : .idle
+        drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, opacity: opacity, action: westAction)
+        drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, opacity: opacity, action: eastAction)
         let ballX = scene.x - 1.9 + 3.8 * shuttle
         let ballZ = 0.6 + 1.8 * 4 * shuttle * (1 - shuttle)
         let ball = IsoProjection.project(ballX, scene.y, ballZ)
@@ -10432,7 +11702,21 @@ struct CityRenderer {
 
     private func drawGardening(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double) {
         let gardener = IsoProjection.project(scene.x, scene.y, 0.05)
-        drawBlob(context: &context, at: gardener, key: "\(plotID)-gardener", heading: CGSize(width: 1, height: 0.4), date: date, sample: sample, opacity: opacity)
+        let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let seed = abs(Self.byteHash("\(plotID)-garden"))
+        let showEmote = !reduceMotion && ((Int(floor(t / 5.0)) + seed) % 5 == 0)
+        drawBlob(
+            context: &context,
+            at: gardener,
+            key: "\(plotID)-gardener",
+            heading: CGSize(width: 1, height: 0.4),
+            date: date,
+            sample: sample,
+            opacity: opacity,
+            action: .work,
+            speedMultiplier: 0.75,
+            emoteKey: showEmote ? "emote.heart" : nil
+        )
         for index in 0..<3 {
             let sprout = IsoProjection.project(scene.x + 1.0 + CGFloat(index) * 0.7, scene.y + 0.7, 0.16)
             let color = index == 1
@@ -10498,6 +11782,10 @@ struct CityRenderer {
     func stroke(context: inout GraphicsContext, _ points: [CGPoint], color: Color, width: CGFloat) { var path = Path(); path.addLines(points); context.stroke(path, with: .color(color), lineWidth: width) }
     private func drawText(context: inout GraphicsContext, _ string: String, at point: CGPoint, font: Font, color: Color, anchor: UnitPoint) { context.draw(Text(string).font(font).foregroundStyle(color), at: point, anchor: anchor) }
 private func stableByteHash(_ value: String) -> Int {
+    Self.stableByteHash(value)
+}
+
+private static func stableByteHash(_ value: String) -> Int {
     value.utf8.reduce(2_166_136_261) { ($0 ^ Int($1)) &* 16_777_619 }
 }
 }

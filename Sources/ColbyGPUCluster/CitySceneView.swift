@@ -147,6 +147,7 @@ struct CitySceneStaticPaths {
         let frontWallY: CGFloat
         let plotID: String
         let revealStage: Int
+        var tierCount: Int = 1
     }
 
     /// Static and posed masses share the same union of projected facets
@@ -705,7 +706,8 @@ struct CitySceneStaticPaths {
                     rightWallX: bx + building.bw - 0.05,
                     frontWallY: by + building.bd - 0.05,
                     plotID: plot.id,
-                    revealStage: building.revealStage
+                    revealStage: building.revealStage,
+                    tierCount: max(1, building.tiers.count)
                 )
             }
         }
@@ -974,6 +976,103 @@ enum CitySceneHitTest {
         }
         return nil
     }
+
+    @MainActor
+    static func kaijuHit(
+        at screenPoint: CGPoint,
+        scape: CityScape,
+        staticPaths: CitySceneStaticPaths,
+        date: Date,
+        reduceMotion: Bool,
+        camera: CityCamera,
+        pendingCount: Int = 0
+    ) -> Bool {
+        let vitals = CityRenderer.clusterVitals(scape: scape, pendingCount: pendingCount)
+        let kaiju = CityWhimsy.kaijuPose(
+            date: date,
+            reduceMotion: reduceMotion,
+            bounds: staticPaths.groundWorldBounds,
+            energy: vitals.allocationFraction
+        )
+        let worldRect = CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
+        let screenOrigin = camera.apply(worldRect.origin)
+        let screenRect = CGRect(
+            x: screenOrigin.x,
+            y: screenOrigin.y,
+            width: worldRect.width * camera.scale,
+            height: worldRect.height * camera.scale
+        ).insetBy(dx: -12, dy: -12)
+        return screenRect.contains(screenPoint)
+    }
+
+    @MainActor
+    static func titanHit(
+        at screenPoint: CGPoint,
+        scape: CityScape,
+        staticPaths: CitySceneStaticPaths,
+        wake: Double,
+        date: Date,
+        reduceMotion: Bool,
+        camera: CityCamera,
+        spriteAtlas: CitySpriteAtlas = .shared
+    ) -> Bool {
+        let golemSeconds = date.timeIntervalSinceReferenceDate
+        let golemBreath: CGFloat = reduceMotion ? 0.5 : CGFloat(0.5 + 0.5 * sin(golemSeconds * 0.9))
+        let golemPose = CityRenderer.sleepingTitanGeometry(
+            worldBounds: staticPaths.groundWorldBounds,
+            wake: CGFloat(wake),
+            breath: golemBreath
+        )
+        let hasTitan = CityRenderer.hasTitanSprite(in: spriteAtlas)
+        let offset = hasTitan
+            ? CityRenderer.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
+            : .zero
+        let worldRect = golemPose.renderBounds.offsetBy(
+            dx: (offset.width - offset.height) * IsoProjection.s,
+            dy: (offset.width + offset.height) * IsoProjection.fy
+        )
+        let screenOrigin = camera.apply(worldRect.origin)
+        let screenRect = CGRect(
+            x: screenOrigin.x,
+            y: screenOrigin.y,
+            width: worldRect.width * camera.scale,
+            height: worldRect.height * camera.scale
+        ).insetBy(dx: -8, dy: -8)
+        return screenRect.contains(screenPoint)
+    }
+
+    @MainActor
+    static func picnicOrCorgiPlotID(
+        at screenPoint: CGPoint,
+        in scape: CityScape,
+        date: Date = Date(timeIntervalSinceReferenceDate: 0),
+        reduceMotion: Bool = false,
+        camera: CityCamera
+    ) -> String? {
+        let lod = CityDetailLevel(scale: camera.scale, band: ZoomBand(scale: camera.scale))
+        guard CityRenderer.dynamicActorOpacity(lod: lod) > 0 else { return nil }
+        let hitRadius = min(22, max(10, 1.35 * IsoProjection.s * camera.scale))
+        let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        for plot in scape.plots where !plot.isCivic && plot.mode != .closed {
+            let footprints = plot.buildings.map {
+                CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
+            }
+            guard let scene = CityWhimsy.activityScene(
+                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d, footprints: footprints
+            ),
+            let targetWorld = CityRenderer.activityCorgiWorldPoint(
+                scene: scene,
+                plotID: plot.id,
+                time: time,
+                z: 0.35
+            ) else { continue }
+            let center = camera.apply(targetWorld)
+            if hypot(screenPoint.x - center.x, screenPoint.y - center.y) <= hitRadius {
+                return plot.id
+            }
+        }
+        return nil
+    }
 }
 
 
@@ -1013,7 +1112,7 @@ enum CityBaseInvalidation: Equatable {
 
 enum CitySceneRenderPolicy {
     static func liveCadence(reduceMotion: Bool) -> TimeInterval {
-        reduceMotion ? 1 : 1 / 8
+        reduceMotion ? 1 : 1 / 12
     }
 
     static func baseDelay(for invalidation: CityBaseInvalidation, isVisible: Bool) -> Duration? {
@@ -1889,6 +1988,34 @@ struct CitySceneView: View {
                 text: "\(hit.job.name) · \(DurationText.compact(hit.job.elapsedSeconds)) in",
                 shownAt: date
             )
+        } else if CitySceneHitTest.kaijuHit(
+            at: point,
+            scape: scape,
+            staticPaths: staticPaths,
+            date: date,
+            reduceMotion: reduceMotion,
+            camera: camera,
+            pendingCount: queues.gpu.count
+        ) {
+            director.triggerKaijuRoar(at: date)
+        } else if CitySceneHitTest.titanHit(
+            at: point,
+            scape: scape,
+            staticPaths: staticPaths,
+            wake: reduceMotion ? director.titanWakeTarget : director.titanWake(at: date),
+            date: date,
+            reduceMotion: reduceMotion,
+            camera: camera
+        ) {
+            director.triggerTitanWink(at: date)
+        } else if let corgiPlotID = CitySceneHitTest.picnicOrCorgiPlotID(
+            at: point,
+            in: scape,
+            date: date,
+            reduceMotion: reduceMotion,
+            camera: camera
+        ) {
+            director.triggerCorgiJoy(plotID: corgiPlotID, at: date)
         } else {
             let plot = CitySceneHitTest.plot(at: point, in: scape, camera: camera)
             selectedPlotID = CityTapResolution.apply(

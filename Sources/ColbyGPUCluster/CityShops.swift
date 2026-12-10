@@ -43,7 +43,7 @@ extension CityRenderer {
         guard let block = scape.blocks.first(where: { $0.node.id == plot.node.id }),
               block.plotIDs.first == plot.id,
               let plaza = scape.plazas.first(where: { $0.blockID == block.id }) else { return }
-        drawPlaza(context: &context, plaza: plaza, date: date, sample: sample, opacity: plazaOpacity)
+        drawPlaza(context: &context, plaza: plaza, date: date, sample: sample, band: band, opacity: plazaOpacity)
     }
 
     private func drawShopAwning(context: inout GraphicsContext, shop: ShopSpec, sample: CityPalette.Sample, opacity: Double) {
@@ -133,11 +133,13 @@ extension CityRenderer {
         }
     }
 
-    private func drawPlaza(context: inout GraphicsContext, plaza: CityPlaza, date: Date, sample: CityPalette.Sample, opacity: Double) {
+    private func drawPlaza(context: inout GraphicsContext, plaza: CityPlaza, date: Date, sample: CityPalette.Sample, band: ZoomBand, opacity: Double) {
         var plazaContext = context
         plazaContext.opacity *= opacity
         let center = IsoProjection.project(plaza.x, plaza.y, 0.12)
-        if let fountainKey = spriteAtlas.firstAvailableKey(["prop.fountain"]) {
+        if band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim") {
+            // Animated brass gear-fountain renders in drawLiveOverlay.
+        } else if let fountainKey = spriteAtlas.firstAvailableKey(["prop.fountain"]) {
             _ = spriteAtlas.drawAnySprite(
                 key: fountainKey,
                 context: &plazaContext,

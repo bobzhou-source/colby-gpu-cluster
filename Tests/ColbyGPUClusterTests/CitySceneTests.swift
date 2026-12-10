@@ -928,7 +928,7 @@ final class CitySceneTests: XCTestCase {
     }
 
     func testRetainedBasePolicyUsesBoundedCadenceAndInvalidationDelays() {
-        XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: false), 1 / 8, accuracy: 1e-12)
+        XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: false), 1 / 12, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: true), 1, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.baseDelay(for: .camera, isVisible: true), .milliseconds(120))
         for invalidation in [CityBaseInvalidation.geometry, .palette, .displayScale, .visibility, .viewport] {
@@ -1417,6 +1417,99 @@ final class CitySceneTests: XCTestCase {
             let liesOnVertical = start.0 == end.0 && point.x == start.0 && point.y >= minY && point.y <= maxY
             return liesOnHorizontal || liesOnVertical
         }
+    }
+
+    func testSheetFrameIndexClampsNonFiniteAndExtremeInputs() {
+        let cases: [(Double, Double?, Double, Double)] = [
+            (1.5, .infinity, 1.0, 0.0),
+            (1.5, -.infinity, 1.0, 0.0),
+            (1.5, .nan, 1.0, 0.0),
+            (1.5, 8.0, .infinity, 0.0),
+            (1.5, 8.0, -.infinity, 0.0),
+            (1.5, 8.0, .nan, 0.0),
+            (.infinity, 8.0, 1.0, 0.0),
+            (-.infinity, 8.0, 1.0, 0.0),
+            (.nan, 8.0, 1.0, 0.0),
+            (1e300, 8.0, 1.0, 0.0),
+            (1.5, 8.0, 1.0, .infinity),
+            (1.5, 8.0, 1.0, .nan),
+            (-12.3, 8.0, -3.0, -7.5),
+        ]
+        for (time, fpsOverride, speed, phase) in cases {
+            let idx = CitySpriteAtlas.sheetFrameIndex(
+                time: time,
+                defaultFPS: 8.0,
+                fpsOverride: fpsOverride,
+                speedMultiplier: speed,
+                phaseOffset: phase,
+                totalFrames: 4,
+                reduceMotion: false
+            )
+            XCTAssertTrue((0..<4).contains(idx), "Expected valid frame index, got \(idx)")
+        }
+        XCTAssertEqual(
+            CitySpriteAtlas.sheetFrameIndex(
+                time: 42.0,
+                defaultFPS: 8.0,
+                fpsOverride: .infinity,
+                speedMultiplier: .infinity,
+                phaseOffset: 2.0,
+                totalFrames: 4,
+                reduceMotion: true
+            ),
+            0
+        )
+    }
+
+    @MainActor
+    func testPicnicOrCorgiHitTestRespectsActorOpacityGate() throws {
+        let snap = try snapshot(
+            sinfo: """
+            n15|idle|gpu:H200:4
+            n16|idle|gpu:RTX:4
+            n1|idle|gpu:A100:2
+            n2|idle|gpu:A100:2
+            n7|idle|gpu:L40S:4
+            n8|idle|gpu:L4:4
+            """
+        )
+        let scape = CityScape.build(snapshot: snap)
+        let date = Date(timeIntervalSinceReferenceDate: 120)
+        guard let target = scape.plots.compactMap({ plot -> (CityPlot, CityWhimsy.ActivityScene, CGPoint)? in
+            guard !plot.isCivic, plot.mode != .closed else { return nil }
+            let footprints = plot.buildings.map {
+                CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
+            }
+            guard let scene = CityWhimsy.activityScene(
+                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d, footprints: footprints
+            ),
+            let worldPt = CityRenderer.activityCorgiWorldPoint(
+                scene: scene,
+                plotID: plot.id,
+                time: date.timeIntervalSinceReferenceDate,
+                z: 0.35
+            ) else { return nil }
+            return (plot, scene, worldPt)
+        }).first else {
+            XCTFail("Expected at least one picnic or dogWalk activity plot")
+            return
+        }
+        let (plot, _, targetWorld) = target
+
+        let provinceCam = CityCamera(scale: 0.9, translation: .zero)
+        let provincePt = provinceCam.apply(targetWorld)
+        XCTAssertNil(
+            CitySceneHitTest.picnicOrCorgiPlotID(at: provincePt, in: scape, date: date, reduceMotion: false, camera: provinceCam),
+            "Province zoom must not swallow plot selection on invisible corgis"
+        )
+
+        let streetCam = CityCamera(scale: 2.2, translation: .zero)
+        let streetPt = streetCam.apply(targetWorld)
+        XCTAssertEqual(
+            CitySceneHitTest.picnicOrCorgiPlotID(at: streetPt, in: scape, date: date, reduceMotion: false, camera: streetCam),
+            plot.id,
+            "Street zoom tap on the corgi sprite should trigger corgi joy"
+        )
     }
 }
 

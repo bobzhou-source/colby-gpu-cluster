@@ -274,8 +274,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
         return true
     }
 
-    /// Draws an animated sprite sheet frame driven by `time`, `fps`, and `phaseOffset`
-    /// (frozen at frame 0 when `reduceMotion == true`).
+    /// Draws an animated sprite sheet frame driven by `time`, `fps` (or `fpsOverride`),
+    /// `speedMultiplier`, and `phaseOffset` (frozen at frame 0 when `reduceMotion == true`).
     @discardableResult
     func drawSheetFrame(
         key: String,
@@ -283,6 +283,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
         at point: CGPoint,
         time: TimeInterval,
         phaseOffset: Double = 0,
+        fpsOverride: Double? = nil,
+        speedMultiplier: Double = 1.0,
         reduceMotion: Bool = false,
         flipX: Bool = false,
         sample: CityPalette.Sample,
@@ -301,6 +303,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
             at: point,
             time: time,
             phaseOffset: phaseOffset,
+            fpsOverride: fpsOverride,
+            speedMultiplier: speedMultiplier,
             reduceMotion: reduceMotion,
             flipX: flipX,
             sample: sample,
@@ -319,6 +323,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
         at point: CGPoint,
         time: TimeInterval,
         phaseOffset: Double,
+        fpsOverride: Double?,
+        speedMultiplier: Double,
         reduceMotion: Bool,
         flipX: Bool,
         sample: CityPalette.Sample,
@@ -338,15 +344,15 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let cols = max(1, entry.cols ?? entry.frameCount ?? 1)
         let rows = max(1, entry.rows ?? 1)
         let totalFrames = max(1, entry.frameCount ?? (cols * rows))
-        let frameIndex: Int
-        if reduceMotion || totalFrames <= 1 {
-            frameIndex = 0
-        } else {
-            let fps = max(0, entry.fps ?? 8.0)
-            let raw = Int(floor(time * fps + phaseOffset))
-            let mod = raw % totalFrames
-            frameIndex = mod < 0 ? mod + totalFrames : mod
-        }
+        let frameIndex = Self.sheetFrameIndex(
+            time: time,
+            defaultFPS: entry.fps ?? 8.0,
+            fpsOverride: fpsOverride,
+            speedMultiplier: speedMultiplier,
+            phaseOffset: phaseOffset,
+            totalFrames: totalFrames,
+            reduceMotion: reduceMotion
+        )
 
         let baseCacheKey = "\(key)#frame:\(frameIndex)"
         guard let frame = sliceImage(
@@ -538,6 +544,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
         flipX: Bool = false,
         time: TimeInterval = 0,
         phaseOffset: Double = 0,
+        fpsOverride: Double? = nil,
+        speedMultiplier: Double = 1.0,
         reduceMotion: Bool = false,
         sample: CityPalette.Sample,
         litFraction: Double = 1.0,
@@ -568,6 +576,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
                 at: point,
                 time: time,
                 phaseOffset: phaseOffset,
+                fpsOverride: fpsOverride,
+                speedMultiplier: speedMultiplier,
                 reduceMotion: reduceMotion,
                 flipX: flipX,
                 sample: sample,
@@ -1077,5 +1087,51 @@ final class CitySpriteAtlas: @unchecked Sendable {
                 glowContext.draw(resolvedEmissive, in: rect)
             }
         }
+    }
+
+    static func sheetFrameIndex(
+        time: TimeInterval,
+        defaultFPS: Double,
+        fpsOverride: Double?,
+        speedMultiplier: Double,
+        phaseOffset: Double,
+        totalFrames: Int,
+        reduceMotion: Bool
+    ) -> Int {
+        guard !reduceMotion, totalFrames > 1 else { return 0 }
+        let safeDefault = defaultFPS.isFinite ? max(0.25, min(60.0, defaultFPS)) : 8.0
+        let rawBase: Double
+        if let fpsOverride {
+            if fpsOverride.isFinite {
+                rawBase = fpsOverride
+            } else if fpsOverride == .infinity {
+                rawBase = 60.0
+            } else {
+                rawBase = 0.25
+            }
+        } else {
+            rawBase = safeDefault
+        }
+        let safeSpeed: Double
+        if speedMultiplier.isFinite {
+            safeSpeed = max(0.0, speedMultiplier)
+        } else if speedMultiplier == .infinity {
+            safeSpeed = 60.0
+        } else {
+            safeSpeed = 0.0
+        }
+        let product = rawBase * safeSpeed
+        let effectiveFPS = product.isFinite ? min(60.0, max(0.25, product)) : 60.0
+        let safeTime = time.isFinite ? time : 0.0
+        let safePhase = phaseOffset.isFinite ? phaseOffset : 0.0
+        let total = Double(totalFrames)
+        let cyclePeriod = total / effectiveFPS
+        guard cyclePeriod.isFinite, cyclePeriod > 0 else { return 0 }
+        let wrappedTime = safeTime.truncatingRemainder(dividingBy: cyclePeriod)
+        let wrappedPhase = safePhase.truncatingRemainder(dividingBy: total)
+        let scaled = wrappedTime * effectiveFPS + wrappedPhase
+        guard scaled.isFinite else { return 0 }
+        let mod = Int(floor(scaled)) % totalFrames
+        return mod < 0 ? mod + totalFrames : mod
     }
 }
