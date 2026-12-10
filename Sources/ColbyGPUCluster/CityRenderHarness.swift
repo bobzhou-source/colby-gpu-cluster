@@ -48,10 +48,27 @@ enum CityRenderHarness {
         var constructPlot: String?
     }
 
-    /// Returns true when `--render-city` was present and the process should
-    /// terminate after rendering.
+    /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
+    /// for offline art-direction / Nano Banana 3 silhouette conditioning.
+    @discardableResult
+    static func exportClayReferences(to directoryURL: URL) throws -> CityClayExporter.ClayManifest {
+        try CityClayExporter.exportAll(to: directoryURL)
+    }
+
+    /// Returns true when `--render-city` or `--export-clay` was present and
+    /// the process should terminate after executing.
     static func runIfRequested() -> Bool {
         let args = ProcessInfo.processInfo.arguments
+        if let clayFlag = args.firstIndex(of: "--export-clay"), args.count > clayFlag + 1 {
+            let outputDir = URL(fileURLWithPath: args[clayFlag + 1], isDirectory: true)
+            do {
+                let manifest = try exportClayReferences(to: outputDir)
+                print("export-clay: wrote \(manifest.assets.count) clay references to \(outputDir.path)")
+            } catch {
+                FileHandle.standardError.write("export-clay: failed — \(error)\n".data(using: .utf8)!)
+            }
+            return true
+        }
         guard let flag = args.firstIndex(of: "--render-city"), args.count > flag + 1 else { return false }
         var options = Options(outputPath: args[flag + 1])
         var index = flag + 2
@@ -415,9 +432,16 @@ enum CityRenderHarness {
         liveRenderer.densityStages = stages
 
         let cameraSnapshot = camera
+        let backdropLoad = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
         let content = ZStack {
             Canvas { context, size in
-                baseRenderer.drawBackdrop(context: &context, size: size, sample: sample)
+                baseRenderer.drawBackdrop(
+                    context: &context,
+                    size: size,
+                    sample: sample,
+                    date: options.date,
+                    allocationFraction: backdropLoad
+                )
             }
             Canvas { context, size in
                 baseRenderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band)

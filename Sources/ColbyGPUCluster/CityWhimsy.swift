@@ -224,8 +224,11 @@ enum CityWhimsy {
     }
 
     /// Province band and closer: glides a ferry through the river. City and street retain it.
-    static func ferry(date: Date, reduceMotion: Bool) -> Ferry {
-        let cycle = positiveRemainder((reduceMotion ? 0 : date.timeIntervalSinceReferenceDate) / 40, 1)
+    static func ferry(date: Date, reduceMotion: Bool, speedMultiplier: Double = 1.0) -> Ferry {
+        let cycle = positiveRemainder(
+            (reduceMotion ? 0 : date.timeIntervalSinceReferenceDate * max(0.1, speedMultiplier)) / 40,
+            1
+        )
         let travel = 0.5 - 0.5 * cos(cycle * .pi * 2)
         let y = CGFloat(10 + travel * 80)
         let direction: CGFloat = sin(cycle * .pi * 2) >= 0 ? 1 : -1

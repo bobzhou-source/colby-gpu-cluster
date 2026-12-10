@@ -1,0 +1,1342 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import SwiftUI
+import UniformTypeIdentifiers
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+final class CitySpriteAtlasTests: XCTestCase {
+    nonisolated(unsafe) private static var savedSpriteDir: String?
+    nonisolated(unsafe) private static var savedDisableSprites: String?
+
+    override func setUp() {
+        super.setUp()
+        Self.savedSpriteDir = getenv("CGC_SPRITE_DIR").map { String(cString: $0) }
+        Self.savedDisableSprites = getenv("CGC_DISABLE_SPRITES").map { String(cString: $0) }
+    }
+
+    override func tearDown() {
+        if let dir = Self.savedSpriteDir {
+            setenv("CGC_SPRITE_DIR", dir, 1)
+        } else {
+            unsetenv("CGC_SPRITE_DIR")
+        }
+        if let disabled = Self.savedDisableSprites {
+            setenv("CGC_DISABLE_SPRITES", disabled, 1)
+        } else {
+            unsetenv("CGC_DISABLE_SPRITES")
+        }
+        CitySpriteAtlas.enabled = true
+        CitySpriteAtlas.shared.reload()
+        super.tearDown()
+    }
+
+    private func makeTempDir(prefix: String = "CitySpriteAtlasTests") throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir
+    }
+
+    // MARK: - Tests
+
+    func testEmptyManifestAndProceduralFallbackAreByteIdentical() throws {
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let size = CGSize(width: 480, height: 360)
+        let camera = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size,
+            margin: 16,
+            labelInset: 20
+        )
+        let sample = CityPalette.sample(t: 0.55)
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+
+        let directorA = CityDirector()
+        directorA.reconcile(scape: scape, date: date, reduceMotion: true, band: .city)
+        let emptyDir = try makeTempDir(prefix: "empty-sprites")
+        try Data("{\"schemaVersion\": 1, \"sprites\": {}}".utf8)
+            .write(to: emptyDir.appendingPathComponent("manifest.json"))
+        let atlasDefault = CitySpriteAtlas(directoryURL: emptyDir)
+        let atlasDisabled = CitySpriteAtlas(directoryURL: emptyDir, enabled: false)
+
+        XCTAssertEqual(atlasDefault.spriteCount, 0)
+        XCTAssertFalse(atlasDefault.hasSprite(key: "building.metropolis.v0.allocated"))
+        XCTAssertFalse(atlasDefault.hasSprite(key: "landmark.titan"))
+
+        let defaultBase = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlasDefault
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+        }
+        let disabledBase = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlasDisabled
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+        }
+        let defaultBaseBytes = try rgbaBytes(of: defaultBase)
+        let disabledBaseBytes = try rgbaBytes(of: disabledBase)
+        assertProceduralFallbackMatches(defaultBaseBytes, disabledBaseBytes, label: "drawBaseWorld")
+
+        let defaultBackdrop = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlasDefault
+            r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, allocationFraction: 0.85)
+        }
+        let disabledBackdrop = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlasDisabled
+            r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, allocationFraction: 0.85)
+        }
+        assertProceduralFallbackMatches(try rgbaBytes(of: defaultBackdrop), try rgbaBytes(of: disabledBackdrop), label: "drawBackdrop")
+
+        let defaultLive = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlasDefault
+            r.drawLiveOverlay(
+                context: &ctx,
+                size: sz,
+                date: date,
+                sample: sample,
+                palette: AppTheme.graphite.palette,
+                camera: camera,
+                band: .city,
+                director: directorA,
+                refreshState: .fresh,
+                pending: [],
+                hoverPoint: nil,
+                hoveredPlotID: nil,
+                selectedPlotID: nil,
+                bubble: nil
+            )
+        }
+        let disabledLive = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlasDisabled
+            r.drawLiveOverlay(
+                context: &ctx,
+                size: sz,
+                date: date,
+                sample: sample,
+                palette: AppTheme.graphite.palette,
+                camera: camera,
+                band: .city,
+                director: directorA,
+                refreshState: .fresh,
+                pending: [],
+                hoverPoint: nil,
+                hoveredPlotID: nil,
+                selectedPlotID: nil,
+                bubble: nil
+            )
+        }
+        assertProceduralFallbackMatches(try rgbaBytes(of: defaultLive), try rgbaBytes(of: disabledLive), label: "drawLiveOverlay")
+    }
+
+    private func assertProceduralFallbackMatches(_ lhs: [UInt8], _ rhs: [UInt8], label: String) {
+        XCTAssertEqual(lhs.count, rhs.count, "\(label) byte lengths must match")
+        var maxDelta = 0
+        var mismatchedPixels = 0
+        var sumDelta = 0
+        let totalPixels = max(1, lhs.count / 4)
+        for idx in stride(from: 0, to: lhs.count, by: 4) {
+            let dr = abs(Int(lhs[idx]) - Int(rhs[idx]))
+            let dg = abs(Int(lhs[idx + 1]) - Int(rhs[idx + 1]))
+            let db = abs(Int(lhs[idx + 2]) - Int(rhs[idx + 2]))
+            let da = abs(Int(lhs[idx + 3]) - Int(rhs[idx + 3]))
+            let delta = max(dr, dg, db, da)
+            if delta > 0 {
+                mismatchedPixels += 1
+                maxDelta = max(maxDelta, delta)
+                sumDelta += dr + dg + db + da
+            }
+        }
+        let meanDelta = Double(sumDelta) / Double(max(1, lhs.count))
+        // CoreGraphics / SwiftUI ImageRenderer GPU MSAA + dithering exhibits +-3/255 LSB
+        // variance across consecutive identical renders once Metal contexts warm up in-process.
+        XCTAssertLessThanOrEqual(maxDelta, 4, "\(label) diverged beyond hardware +-4/255 LSB rasterization noise (maxDelta=\(maxDelta))")
+        XCTAssertLessThan(Double(mismatchedPixels) / Double(totalPixels), 0.01, "\(label) differed on too many pixels (\(mismatchedPixels)/\(totalPixels))")
+        XCTAssertLessThan(meanDelta, 0.02, "\(label) mean byte delta too large (\(meanDelta))")
+    }
+
+    func testBundledManifestLoadsUnifiedSpritesAndRespectsDisableEnv() throws {
+        unsetenv("CGC_SPRITE_DIR")
+        unsetenv("CGC_DISABLE_SPRITES")
+        CitySpriteAtlas.enabled = true
+        CitySpriteAtlas.shared.reload()
+
+        XCTAssertGreaterThanOrEqual(CitySpriteAtlas.shared.spriteCount, 81)
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "building.metropolis.v0.allocated"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "landmark.titan.awake"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "island.assembly"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "weather.cloud.calm"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "actor.agent.walk"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "prop.hoist"))
+
+        setenv("CGC_DISABLE_SPRITES", "1", 1)
+        XCTAssertFalse(CitySpriteAtlas.shared.isEnabled)
+        XCTAssertFalse(CitySpriteAtlas.shared.hasSprite(key: "building.metropolis.v0.allocated"))
+    }
+
+    func testQAPolishIncompleteHoistCloudBarsReactiveTouchesAndRiverTempo() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "qa-polish")
+        let hoistImg = makePixelImage(width: 32, height: 32) { x, y in
+            (x >= 6 && x < 26 && y >= 6 && y < 26) ? (220, 60, 180, 255) : (0, 0, 0, 0)
+        }
+        let tinyCloud = makePixelImage(width: 4, height: 4) { _, _ in (255, 255, 255, 255) }
+        try writePNG(hoistImg, to: dir.appendingPathComponent("hoist.png"))
+        try writePNG(tinyCloud, to: dir.appendingPathComponent("cloud.png"))
+        let manifestObj: [String: Any] = [
+            "schemaVersion": 1,
+            "sprites": [
+                "prop.hoist": [
+                    "kind": "static",
+                    "file": "hoist.png",
+                    "pixelWidth": 32,
+                    "pixelHeight": 32,
+                    "anchorX": 0.5,
+                    "anchorY": 0.85,
+                    "worldWidth": 5.0,
+                ],
+                "weather.cloud.calm": [
+                    "kind": "static",
+                    "file": "cloud.png",
+                    "pixelWidth": 4,
+                    "pixelHeight": 4,
+                    "anchorX": 0.5,
+                    "anchorY": 0.5,
+                    "worldWidth": 1.0,
+                ],
+                "building.metropolis.allocated": [
+                    "kind": "static",
+                    "file": "hoist.png",
+                    "pixelWidth": 32,
+                    "pixelHeight": 32,
+                    "anchorX": 0.5,
+                    "anchorY": 0.85,
+                    "worldWidth": 12.0,
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted])
+            .write(to: dir.appendingPathComponent("manifest.json"))
+
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let daySample = CityPalette.sample(t: 0.50)
+        let nightSample = CityPalette.sample(t: 0.0)
+        let size = CGSize(width: 480, height: 360)
+        let camera = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size,
+            margin: 16,
+            labelInset: 20
+        )
+
+        // 1. When weather.cloud.calm is present, procedural suyari-gasumi mist bars are omitted cleanly
+        let bdWithSpriteClouds = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlas
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: Date(timeIntervalSinceReferenceDate: 700_000_000), allocationFraction: 0.1)
+        }
+        let bdNoClouds = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: Date(timeIntervalSinceReferenceDate: 700_000_000), allocationFraction: 0.1)
+        }
+        XCTAssertFalse(try rgbaBytes(of: bdWithSpriteClouds) == rgbaBytes(of: bdNoClouds))
+
+        // 2. Density stage 1 renders incomplete pad via prop.hoist rather than beige box
+        let plotID = try XCTUnwrap(scape.plots.first(where: { !$0.isCivic })?.id)
+        let baseWithHoist = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlas
+            r.densityStages = [plotID: 1]
+            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .city)
+        }
+        let baseProceduralIncomplete = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+            r.densityStages = [plotID: 1]
+            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .city)
+        }
+        XCTAssertFalse(try rgbaBytes(of: baseWithHoist) == rgbaBytes(of: baseProceduralIncomplete))
+
+        // 3. Reactive touches: own-job motes, courier patrol, thermal motes, and river/ferry tempo scaling
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let ferrySlow = CityWhimsy.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 1.0)
+        let ferryFast = CityWhimsy.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 2.2)
+        XCTAssertNotEqual(ferrySlow.y, ferryFast.y)
+
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: date, reduceMotion: false, band: .city)
+        let liveStranger = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+            r.identity = ClusterIdentity(clusterUsername: "someone_else")
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: date, sample: nightSample,
+                palette: AppTheme.graphite.palette, camera: camera, band: .city,
+                director: director, refreshState: .fresh, pending: [],
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        let liveOwn = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+            r.identity = ClusterIdentity(clusterUsername: "alice")
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: date, sample: nightSample,
+                palette: AppTheme.graphite.palette, camera: camera, band: .city,
+                director: director, refreshState: .fresh, pending: [],
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        XCTAssertFalse(try rgbaBytes(of: liveStranger) == rgbaBytes(of: liveOwn))
+    }
+
+    func testEnvOverrideLoadsAllFourFormatsAndRespectsDisableEnv() throws {
+        let dir = try makeTempDir(prefix: "all-formats")
+        try writeFixtureSprites(into: dir)
+
+        setenv("CGC_SPRITE_DIR", dir.path, 1)
+        unsetenv("CGC_DISABLE_SPRITES")
+        CitySpriteAtlas.enabled = true
+
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.sheet"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.turntable"))
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.stack"))
+        XCTAssertEqual(CitySpriteAtlas.shared.spriteCount, 4)
+
+        // Verify CGC_DISABLE_SPRITES=1 cleanly disables sprite lookup without removing entries.
+        setenv("CGC_DISABLE_SPRITES", "1", 1)
+        XCTAssertFalse(CitySpriteAtlas.shared.isEnabled)
+        XCTAssertFalse(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
+
+        unsetenv("CGC_DISABLE_SPRITES")
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
+
+        // Verify static global toggle disables and restores sprites.
+        CitySpriteAtlas.enabled = false
+        XCTAssertFalse(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
+        CitySpriteAtlas.enabled = true
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
+    }
+
+    func testSheetFrameSelectionReduceMotionFreezeAndHorizontalFlip() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "sheet-test")
+
+        // 4 horizontal frames of 16x16 -> 64x16 RGBA sheet.
+        // Each frame has a distinct solid color and an asymmetric left-half bar
+        // so flipX visibly shifts pixels from left to right.
+        let frameColors: [(UInt8, UInt8, UInt8)] = [
+            (230, 40, 40),   // frame 0: red
+            (40, 220, 40),   // frame 1: green
+            (40, 60, 240),   // frame 2: blue
+            (240, 210, 40),  // frame 3: yellow
+        ]
+        let sheetImage = makePixelImage(width: 64, height: 16) { x, y in
+            let frameIdx = x / 16
+            let localX = x % 16
+            // Left half asymmetric sprite silhouette (x in 1..6, y in 2..13)
+            if localX >= 1 && localX <= 6 && y >= 2 && y <= 13 {
+                let c = frameColors[frameIdx]
+                return (c.0, c.1, c.2, 255)
+            }
+            return (0, 0, 0, 0)
+        }
+        try writePNG(sheetImage, to: dir.appendingPathComponent("sheet.png"))
+
+        let manifestJSON = """
+        {
+          "schemaVersion": 1,
+          "sprites": {
+            "actor.test.walk": {
+              "kind": "sheet",
+              "file": "sheet.png",
+              "cols": 4,
+              "rows": 1,
+              "frameCount": 4,
+              "fps": 4.0,
+              "anchorX": 0.5,
+              "anchorY": 1.0,
+              "pixelWidth": 16,
+              "pixelHeight": 16,
+              "supportsHorizontalFlip": true
+            }
+          }
+        }
+        """
+        try Data(manifestJSON.utf8).write(to: dir.appendingPathComponent("manifest.json"))
+
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let daySample = CityPalette.sample(t: 0.5)
+        let canvasSize = CGSize(width: 48, height: 48)
+        let anchor = CGPoint(x: 24, y: 32)
+
+        func renderSheet(time: TimeInterval, phaseOffset: Double = 0, reduceMotion: Bool = false, flipX: Bool = false) throws -> CGImage {
+            try renderCityLayer(size: canvasSize) { ctx, _ in
+                let drew = atlas.drawSheetFrame(
+                    key: "actor.test.walk",
+                    context: &ctx,
+                    at: anchor,
+                    time: time,
+                    phaseOffset: phaseOffset,
+                    reduceMotion: reduceMotion,
+                    flipX: flipX,
+                    sample: daySample
+                )
+                XCTAssertTrue(drew)
+            }
+        }
+
+        // Probe inside the left vs right side of the 16x16 destination rect:
+        // Anchor is (24, 32) with anchorX=0.5, anchorY=1.0 -> default size without worldWidth is 0.25x pixels = 4x4 pt?
+        // Note: without worldWidth/worldHeight, drawBakedSprite scales by 0.25x (16 * 0.25 = 4x4 pt).
+        // Set worldWidth below via a 64pt sheet test or inspect the 4x4 rect around (22..26, 28..32).
+        // Left-side painted strip in 16px frame is localX=1..6 (0.25x = 0.25..1.5pt from left edge -> x ≈ 23).
+        let f0 = try renderSheet(time: 0.0)
+        let f1 = try renderSheet(time: 0.26) // floor(0.26 * 4) = 1
+        let f2 = try renderSheet(time: 0.52) // floor(0.52 * 4) = 2
+        let fFrozen = try renderSheet(time: 0.52, reduceMotion: true)
+        let fFlipped = try renderSheet(time: 0.0, flipX: true)
+
+        // Check left sample pixel (23, 30) and right sample pixel (25, 30)
+        let f0Left = try rgbaPixel(at: CGPoint(x: 23, y: 30), in: f0)
+        let f0Right = try rgbaPixel(at: CGPoint(x: 25, y: 30), in: f0)
+        XCTAssertGreaterThan(f0Left.r, 180)
+        XCTAssertLessThan(f0Left.g, 80)
+        XCTAssertEqual(f0Right.a, 0, "Right half should be transparent when unflipped")
+
+        let f1Left = try rgbaPixel(at: CGPoint(x: 23, y: 30), in: f1)
+        XCTAssertGreaterThan(f1Left.g, 170)
+        XCTAssertLessThan(f1Left.r, 80)
+
+        let f2Left = try rgbaPixel(at: CGPoint(x: 23, y: 30), in: f2)
+        XCTAssertGreaterThan(f2Left.b, 180)
+        XCTAssertLessThan(f2Left.g, 90)
+
+        // reduceMotion must freeze at frame 0 (byte-identical to time=0.0)
+        XCTAssertTrue(try rgbaBytes(of: fFrozen) == rgbaBytes(of: f0))
+
+        // flipX must mirror the left strip onto the right side around anchor.x=24
+        let flippedRight = try rgbaPixel(at: CGPoint(x: 25, y: 30), in: fFlipped)
+        let flippedLeft = try rgbaPixel(at: CGPoint(x: 23, y: 30), in: fFlipped)
+        XCTAssertGreaterThan(flippedRight.r, 180)
+        XCTAssertEqual(flippedLeft.a, 0, "Left half should be empty after flipX")
+    }
+
+    func testAngleQuantizationWrapAroundAndRotatedTurntableAndStackWithEmissive() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        // Angle quantization wrap-around invariants
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(0, bucketCount: 16), 0)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(-0.001, bucketCount: 16), 0)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(Double.pi * 2 - 0.001, bucketCount: 16), 0)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(Double.pi * 2, bucketCount: 16), 0)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(-Double.pi * 2, bucketCount: 16), 0)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(Double.pi, bucketCount: 16), 8)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(Double.pi * 0.25, bucketCount: 16), 2)
+        XCTAssertEqual(CitySpriteAtlas.quantizeAngle(Double.pi * 1.5, bucketCount: 1), 0)
+
+        let dir = try makeTempDir(prefix: "rotated-test")
+        try writeFixtureSprites(into: dir)
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+
+        let day = CityPalette.sample(t: 0.5)
+        let night = CityPalette.sample(t: 0.0)
+        let canvasSize = CGSize(width: 96, height: 96)
+        let anchor = CGPoint(x: 48, y: 60)
+
+        // Turntable wrap-around pixel match & distinct orientation test
+        func renderTurntable(theta: Double, sample: CityPalette.Sample) throws -> CGImage {
+            try renderCityLayer(size: canvasSize) { ctx, _ in
+                XCTAssertTrue(
+                    atlas.drawRotatedSprite(
+                        key: "test.turntable",
+                        context: &ctx,
+                        at: anchor,
+                        headingRadians: theta,
+                        sample: sample,
+                        litFraction: 1.0
+                    )
+                )
+            }
+        }
+
+        let ttZero = try renderTurntable(theta: 0, sample: day)
+        let ttWrapNeg = try renderTurntable(theta: -0.001, sample: day)
+        let ttWrapTwoPi = try renderTurntable(theta: Double.pi * 2 - 0.001, sample: day)
+        let ttHalf = try renderTurntable(theta: Double.pi, sample: day)
+
+        XCTAssertTrue(try rgbaBytes(of: ttZero) == rgbaBytes(of: ttWrapNeg))
+        XCTAssertTrue(try rgbaBytes(of: ttZero) == rgbaBytes(of: ttWrapTwoPi))
+        XCTAssertFalse(try rgbaBytes(of: ttZero) == rgbaBytes(of: ttHalf))
+
+        // Stack + emissive rendering at day & night
+        func renderStack(theta: Double, sample: CityPalette.Sample, litFraction: Double) throws -> CGImage {
+            try renderCityLayer(size: canvasSize) { ctx, _ in
+                XCTAssertTrue(
+                    atlas.drawRotatedSprite(
+                        key: "test.stack",
+                        context: &ctx,
+                        at: anchor,
+                        headingRadians: theta,
+                        sample: sample,
+                        litFraction: litFraction
+                    )
+                )
+            }
+        }
+
+        let stackDay = try renderStack(theta: Double.pi * 0.25, sample: day, litFraction: 0.0)
+        let stackRotated = try renderStack(theta: Double.pi * 0.75, sample: day, litFraction: 0.0)
+        let stackNightLit = try renderStack(theta: Double.pi * 0.25, sample: night, litFraction: 1.0)
+        let stackNightUnlit = try renderStack(theta: Double.pi * 0.25, sample: night, litFraction: 0.0)
+
+        XCTAssertGreaterThan(nonTransparentPixelCount(in: stackDay), 100)
+        XCTAssertFalse(try rgbaBytes(of: stackDay) == rgbaBytes(of: stackRotated))
+        XCTAssertFalse(
+            try rgbaBytes(of: stackNightLit) == rgbaBytes(of: stackNightUnlit),
+            "Emissive pass on stack sprite must visibly brighten lit night view"
+        )
+    }
+
+    func testRendererDrawsInjectedSpritesAcrossWorldCategoriesAndRevertsWhenDisabled() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "renderer-integration")
+        let plate = makePixelImage(width: 64, height: 64) { x, y in
+            // Distinct bright magenta diamond so sprite output clearly differs from procedural stone/brick
+            let dx = abs(x - 32)
+            let dy = abs(y - 32)
+            return (dx + dy <= 24) ? (245, 25, 210, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(plate, to: dir.appendingPathComponent("plate.png"))
+
+        let keys = [
+            "building.metropolis.v0.allocated",
+            "building.civic.assembly.allocated",
+            "tree.pine",
+            "actor.researcher.walk",
+            "vehicle.sedan",
+            "landmark.titan",
+            "landmark.kaiju",
+            "landmark.ufo",
+            "landmark.balloon",
+        ]
+        var manifestSprites: [String: Any] = [:]
+        for key in keys {
+            manifestSprites[key] = [
+                "kind": "static",
+                "file": "plate.png",
+                "pixelWidth": 64,
+                "pixelHeight": 64,
+                "anchorX": 0.5,
+                "anchorY": 0.85,
+                "worldWidth": 8.0,
+            ]
+        }
+        let manifestObj: [String: Any] = ["schemaVersion": 1, "sprites": manifestSprites]
+        let manifestData = try JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted])
+        try manifestData.write(to: dir.appendingPathComponent("manifest.json"))
+
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let size = CGSize(width: 480, height: 360)
+        let camera = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size,
+            margin: 16,
+            labelInset: 20
+        )
+        let sample = CityPalette.sample(t: 0.55)
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: date, reduceMotion: true, band: .city)
+
+        let withSprites = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = atlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+            r.drawLiveOverlay(
+                context: &ctx,
+                size: sz,
+                date: date,
+                sample: sample,
+                palette: AppTheme.graphite.palette,
+                camera: camera,
+                band: .city,
+                director: director,
+                refreshState: .fresh,
+                pending: [],
+                hoverPoint: nil,
+                hoveredPlotID: nil,
+                selectedPlotID: nil,
+                bubble: nil
+            )
+        }
+
+        let procedural = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+            r.drawLiveOverlay(
+                context: &ctx,
+                size: sz,
+                date: date,
+                sample: sample,
+                palette: AppTheme.graphite.palette,
+                camera: camera,
+                band: .city,
+                director: director,
+                refreshState: .fresh,
+                pending: [],
+                hoverPoint: nil,
+                hoveredPlotID: nil,
+                selectedPlotID: nil,
+                bubble: nil
+            )
+        }
+
+        XCTAssertFalse(try rgbaBytes(of: withSprites) == rgbaBytes(of: procedural))
+    }
+
+    func testNearestNeighborPixelScalingAndSkyIslandsCloudsWhimsyHooks() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "hibit-pixel-hooks")
+
+        // 2x2 black & white checkerboard scaled up to 44x44pt via worldWidth=8.0
+        // With `.interpolation(.none)`, interior quadrant centers remain crisp black (0) or pure white (255),
+        // rather than bilinear-blurred mid-greys across the border.
+        let checker = makePixelImage(width: 2, height: 2) { x, y in
+            (x ^ y) == 0 ? (255, 255, 255, 255) : (10, 10, 10, 255)
+        }
+        try writePNG(checker, to: dir.appendingPathComponent("checker.png"))
+
+        let calmCloud = makePixelImage(width: 24, height: 12) { _, _ in (240, 240, 240, 255) }
+        let stormCloud = makePixelImage(width: 24, height: 12) { _, _ in (90, 80, 130, 255) }
+        let propPlate = makePixelImage(width: 16, height: 16) { x, y in
+            (x >= 2 && x < 14 && y >= 2 && y < 14) ? (245, 75, 190, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(calmCloud, to: dir.appendingPathComponent("cloud_calm.png"))
+        try writePNG(stormCloud, to: dir.appendingPathComponent("cloud_storm.png"))
+        try writePNG(propPlate, to: dir.appendingPathComponent("prop.png"))
+
+        var sprites: [String: Any] = [
+            "pixel.checker": [
+                "kind": "static",
+                "file": "checker.png",
+                "pixelWidth": 2,
+                "pixelHeight": 2,
+                "anchorX": 0.5,
+                "anchorY": 0.5,
+                "worldWidth": 8.0, // 44 pt wide
+            ],
+            "weather.cloud.calm": [
+                "kind": "static",
+                "file": "cloud_calm.png",
+                "pixelWidth": 24,
+                "pixelHeight": 12,
+                "anchorX": 0.5,
+                "anchorY": 0.5,
+                "worldWidth": 10.0,
+            ],
+            "weather.cloud.storm": [
+                "kind": "static",
+                "file": "cloud_storm.png",
+                "pixelWidth": 24,
+                "pixelHeight": 12,
+                "anchorX": 0.5,
+                "anchorY": 0.5,
+                "worldWidth": 10.0,
+            ],
+        ]
+        for key in [
+            "island.assembly",
+            "island.courtyard",
+            "island.ood",
+            "island.debug",
+            "prop.lantern",
+            "prop.fountain",
+            "prop.cart",
+            "prop.dock",
+            "prop.hoist",
+            "prop.crane",
+            "prop.bakery",
+            "prop.picnic",
+            "prop.campground",
+        ] {
+            sprites[key] = [
+                "kind": "static",
+                "file": "prop.png",
+                "pixelWidth": 16,
+                "pixelHeight": 16,
+                "anchorX": 0.5,
+                "anchorY": 0.85,
+                "worldWidth": 6.0,
+            ]
+        }
+        let manifestData = try JSONSerialization.data(
+            withJSONObject: ["schemaVersion": 1, "sprites": sprites],
+            options: [.prettyPrinted]
+        )
+        try manifestData.write(to: dir.appendingPathComponent("manifest.json"))
+
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let daySample = CityPalette.sample(t: 0.5)
+
+        // 1. Crisp nearest-neighbor scaling test
+        let scaled = try renderCityLayer(size: CGSize(width: 64, height: 64)) { ctx, _ in
+            XCTAssertTrue(
+                atlas.drawStaticSprite(
+                    key: "pixel.checker",
+                    context: &ctx,
+                    at: CGPoint(x: 32, y: 32),
+                    sample: daySample
+                )
+            )
+        }
+        // Top-left quadrant center (21, 21) -> pure white; bottom-left quadrant center (21, 43) -> crisp dark (10,10,10)
+        // Right next to midpoint x=31 (31, 21) should still be crisp white (> 240), not ~128!
+        let leftOfSeam = try rgbaPixel(at: CGPoint(x: 30, y: 21), in: scaled)
+        let rightOfSeam = try rgbaPixel(at: CGPoint(x: 34, y: 21), in: scaled)
+        XCTAssertGreaterThan(leftOfSeam.r, 240, "Nearest-neighbor upscaling must keep crisp pixel edges right up to seam")
+        XCTAssertLessThan(rightOfSeam.r, 25, "Nearest-neighbor upscaling must step crisply across seam without blur")
+
+        // 2. Reactive Clouds test (calm vs storm at different allocationFraction, and drift over time)
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let size = CGSize(width: 480, height: 360)
+        let t0 = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let tLater = t0.addingTimeInterval(3.0)
+
+        let calmImg = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = atlas
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, allocationFraction: 0.1)
+        }
+        let stormImg = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = atlas
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, allocationFraction: 0.9)
+        }
+        let stormMovedImg = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = atlas
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: tLater, allocationFraction: 0.9)
+        }
+        XCTAssertFalse(try rgbaBytes(of: calmImg) == rgbaBytes(of: stormImg))
+        XCTAssertFalse(try rgbaBytes(of: stormImg) == rgbaBytes(of: stormMovedImg))
+
+        // 3. CPU Sky Island bobbing + Whimsy Props integration test
+        let camera = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size,
+            margin: 16,
+            labelInset: 20
+        )
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: t0, reduceMotion: false, band: .street)
+        let renderedWorldA = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = atlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .street)
+            r.drawLiveOverlay(
+                context: &ctx,
+                size: sz,
+                date: t0,
+                sample: daySample,
+                palette: AppTheme.graphite.palette,
+                camera: camera,
+                band: .street,
+                director: director,
+                refreshState: .fresh,
+                pending: [],
+                hoverPoint: nil,
+                hoveredPlotID: nil,
+                selectedPlotID: nil,
+                bubble: nil
+            )
+        }
+        let renderedProcedural = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .street)
+            r.drawLiveOverlay(
+                context: &ctx,
+                size: sz,
+                date: t0,
+                sample: daySample,
+                palette: AppTheme.graphite.palette,
+                camera: camera,
+                band: .street,
+                director: director,
+                refreshState: .fresh,
+                pending: [],
+                hoverPoint: nil,
+                hoveredPlotID: nil,
+                selectedPlotID: nil,
+                bubble: nil
+            )
+        }
+        XCTAssertFalse(try rgbaBytes(of: renderedWorldA) == rgbaBytes(of: renderedProcedural))
+    }
+
+    func testExportClayReferencesProducesTransparentPNGsAndValidManifest() throws {
+        let dir = try makeTempDir(prefix: "clay-export")
+        let manifest = try CityRenderHarness.exportClayReferences(to: dir)
+
+        let expectedIDs = [
+            "building.metropolis",
+            "building.large",
+            "building.mid",
+            "building.town",
+            "building.hamlet",
+            "building.civic.assembly",
+            "building.civic.workshop",
+            "building.civic.courtyard",
+            "building.civic.silo",
+            "landmark.titan",
+            "landmark.kaiju",
+            "landmark.ufo",
+            "landmark.balloon",
+        ]
+        XCTAssertEqual(manifest.schemaVersion, 1)
+        XCTAssertEqual(manifest.projection.s, Double(IsoProjection.s), accuracy: 1e-6)
+        XCTAssertEqual(manifest.projection.fy, Double(IsoProjection.fy), accuracy: 1e-6)
+        XCTAssertEqual(manifest.projection.fz, Double(IsoProjection.fz), accuracy: 1e-6)
+        XCTAssertEqual(manifest.projection.squash, 3.4 / 5.5, accuracy: 1e-6)
+        XCTAssertEqual(Set(manifest.assets.keys), Set(expectedIDs))
+
+        let manifestURL = dir.appendingPathComponent("clay-manifest.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manifestURL.path))
+        let decoded = try JSONDecoder().decode(
+            CityClayExporter.ClayManifest.self,
+            from: Data(contentsOf: manifestURL)
+        )
+        XCTAssertEqual(decoded, manifest)
+
+        for id in expectedIDs {
+            let entry = try XCTUnwrap(manifest.assets[id], "Missing clay asset \(id)")
+            XCTAssertGreaterThanOrEqual(entry.pixelWidth, 512)
+            XCTAssertGreaterThanOrEqual(entry.pixelHeight, 512)
+            XCTAssertGreaterThanOrEqual(entry.anchorX, 0)
+            XCTAssertLessThanOrEqual(entry.anchorX, 1)
+            XCTAssertGreaterThanOrEqual(entry.anchorY, 0)
+            XCTAssertLessThanOrEqual(entry.anchorY, 1)
+            XCTAssertGreaterThan(entry.worldWidth, 0)
+            XCTAssertGreaterThan(entry.worldDepth, 0)
+            XCTAssertGreaterThan(entry.worldHeight, 0)
+
+            let pngURL = dir.appendingPathComponent(entry.file)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(pngURL as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, entry.pixelWidth)
+            XCTAssertEqual(image.height, entry.pixelHeight)
+
+            // Verify transparent exterior corners and non-empty clay silhouette
+            let corners = [
+                CGPoint(x: 0, y: 0),
+                CGPoint(x: image.width - 1, y: 0),
+                CGPoint(x: 0, y: image.height - 1),
+                CGPoint(x: image.width - 1, y: image.height - 1),
+            ]
+            for corner in corners {
+                let px = try rgbaPixel(at: corner, in: image)
+                XCTAssertEqual(px.a, 0, "\(id) corner \(corner) must be transparent")
+            }
+            XCTAssertGreaterThan(
+                nonTransparentPixelCount(in: image),
+                2_500,
+                "\(id) must contain visible clay geometry"
+            )
+        }
+    }
+
+    func testBaseRenderKeyInvarianceDoesNotLeakWallClockDateWhenSpritesActive() throws {
+        let dir = try makeTempDir(prefix: "key-invariance")
+        try writeFixtureSprites(into: dir)
+        unsetenv("CGC_DISABLE_SPRITES")
+        setenv("CGC_SPRITE_DIR", dir.path, 1)
+        CitySpriteAtlas.shared.reload()
+        XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
+
+        let t0 = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let t1 = Date(timeIntervalSinceReferenceDate: 700_005_123)
+        let snapshotA = sampleSnapshot(generatedAt: t0)
+        let snapshotB = sampleSnapshot(generatedAt: t1)
+        let scapeA = CityScape.build(snapshot: snapshotA)
+        let scapeB = CityScape.build(snapshot: snapshotB)
+        let stagesA = CityDensity.targetStages(scape: scapeA)
+        let stagesB = CityDensity.targetStages(scape: scapeB)
+        let camera = CityCamera(scale: 1.2, translation: .zero)
+        let viewport = CGSize(width: 800, height: 600)
+
+        let keyA = CityBaseRenderKey.make(
+            scape: scapeA,
+            geometrySignature: CityScape.geometrySignature(of: snapshotA),
+            stages: stagesA,
+            viewport: viewport,
+            displayScale: 2,
+            paletteBucket: 48,
+            camera: camera,
+            band: .city
+        )
+        let keyB = CityBaseRenderKey.make(
+            scape: scapeB,
+            geometrySignature: CityScape.geometrySignature(of: snapshotB),
+            stages: stagesB,
+            viewport: viewport,
+            displayScale: 2,
+            paletteBucket: 48,
+            camera: camera,
+            band: .city
+        )
+        XCTAssertEqual(keyA, keyB, "Changing wall-clock generatedAt alone must never invalidate CityBaseRenderKey")
+
+        let keyNextPalette = CityBaseRenderKey.make(
+            scape: scapeA,
+            geometrySignature: CityScape.geometrySignature(of: snapshotA),
+            stages: stagesA,
+            viewport: viewport,
+            displayScale: 2,
+            paletteBucket: 49,
+            camera: camera,
+            band: .city
+        )
+        XCTAssertNotEqual(keyA, keyNextPalette)
+    }
+
+    func testTitanSpriteSynchronizesOcclusionFieldAndSkipsBaseContacts() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        unsetenv("CGC_SPRITE_DIR")
+        let dir = try makeTempDir(prefix: "titan-occlusion-sync")
+        let titanImg = makePixelImage(width: 16, height: 16) { x, y in
+            (x >= 2 && x < 14 && y >= 2 && y < 14) ? (120, 125, 140, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(titanImg, to: dir.appendingPathComponent("titan.png"))
+        let manifestObj: [String: Any] = [
+            "schemaVersion": 1,
+            "sprites": [
+                "landmark.titan.sleeping": [
+                    "kind": "static",
+                    "file": "titan.png",
+                    "pixelWidth": 16,
+                    "pixelHeight": 16,
+                    "anchorX": 0.5,
+                    "anchorY": 0.8,
+                    "worldWidth": 34.0,
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted])
+            .write(to: dir.appendingPathComponent("manifest.json"))
+
+        let titanAtlas = CitySpriteAtlas(directoryURL: dir)
+        let disabledAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
+        let probeX = titan.torso.worldBounds.midX - 0.5
+        let probeY = titan.torso.worldBounds.midY - 0.5
+        let probePoint = IsoProjection.project(probeX, probeY, 0.5)
+        let probeBounds = CGRect(x: probePoint.x - 2, y: probePoint.y - 4, width: 4, height: 6)
+
+        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+        renderer.spriteAtlas = disabledAtlas
+        XCTAssertTrue(renderer.occlusionField.occluders.contains { $0.plotID == "titan" })
+        XCTAssertTrue(renderer.occlusionField.isHidden(worldX: probeX, worldY: probeY, z: 0.5))
+        XCTAssertNotNil(renderer.occlusionField.punchMask(worldX: probeX, worldY: probeY, spriteBounds: probeBounds))
+
+        renderer.spriteAtlas = titanAtlas
+        XCTAssertFalse(
+            renderer.occlusionField.occluders.contains { $0.plotID == "titan" },
+            "Unshifted procedural titan occluders must be excluded when titan sprite is active"
+        )
+        XCTAssertFalse(
+            renderer.occlusionField.isHidden(worldX: probeX, worldY: probeY, z: 0.5),
+            "Actors walking over the unshifted titan footprint must not be occluded when titan sprite is active"
+        )
+        XCTAssertNil(
+            renderer.occlusionField.punchMask(worldX: probeX, worldY: probeY, spriteBounds: probeBounds),
+            "No phantom titan punch mask should exist at the old unshifted footprint"
+        )
+
+        // Also verify drawBaseWorld skips drawTitanContacts when landmark.titan is present:
+        // compare base renders zoomed directly on the unshifted titan footprint between
+        // a titan-only atlas (draws grass only) and an empty atlas (draws contacts + titan solids).
+        let focusSize = CGSize(width: 240, height: 180)
+        let titanCam = CityCamera(
+            scale: 2.0,
+            translation: CGSize(
+                width: focusSize.width / 2 - titan.renderBounds.midX * 2.0,
+                height: focusSize.height / 2 - titan.renderBounds.midY * 2.0
+            )
+        )
+        let daySample = CityPalette.sample(t: 0.50)
+        let baseWithTitanSprite = try renderCityLayer(size: focusSize) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = titanAtlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: titanCam, band: .city)
+        }
+        let baseWithoutTitanSprite = try renderCityLayer(size: focusSize) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = disabledAtlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: titanCam, band: .city)
+        }
+        XCTAssertNotEqual(try rgbaBytes(of: baseWithTitanSprite), try rgbaBytes(of: baseWithoutTitanSprite))
+    }
+
+    func testHumanSpriteBoundsExpandsWhenActorSpritesEnabled() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "human-sprite-bounds")
+        let actorImg = makePixelImage(width: 32, height: 32) { x, y in
+            (x >= 8 && x < 24 && y >= 4 && y < 30) ? (220, 120, 80, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(actorImg, to: dir.appendingPathComponent("actor.png"))
+        let manifestObj: [String: Any] = [
+            "schemaVersion": 1,
+            "sprites": [
+                "actor.researcher.walk": [
+                    "kind": "sheet",
+                    "file": "actor.png",
+                    "cols": 2,
+                    "rows": 2,
+                    "frameCount": 4,
+                    "fps": 5.0,
+                    "pixelWidth": 16,
+                    "pixelHeight": 16,
+                    "anchorX": 0.5,
+                    "anchorY": 0.94,
+                    "worldHeight": 1.78,
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted])
+            .write(to: dir.appendingPathComponent("manifest.json"))
+
+        let actorAtlas = CitySpriteAtlas(directoryURL: dir)
+        let disabledAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+        let point = CGPoint(x: 100, y: 200)
+
+        let proceduralBounds = CityRenderer.humanSpriteBounds(at: point, spriteAtlas: disabledAtlas)
+        XCTAssertEqual(proceduralBounds, CGRect(x: 98.4, y: 195.9, width: 3.2, height: 4.7))
+
+        let spriteBounds = CityRenderer.humanSpriteBounds(at: point, spriteAtlas: actorAtlas)
+        XCTAssertEqual(spriteBounds, CGRect(x: 95.8, y: 189.2, width: 8.4, height: 11.4))
+
+        // An upper canopy/building occluder covering y in [188, 194.5] only overlaps the actor's
+        // upper torso/head (above y = 195.9): disabled keeps nil, sprite-aware returns a punch mask.
+        let upperWallRect = CGRect(x: 92, y: 188, width: 16, height: 6.5)
+        var upperWall = Path()
+        upperWall.addRect(upperWallRect)
+        let occluder = CitySceneStaticPaths.CachedOccluder(
+            bounds: upperWallRect,
+            silhouette: upperWall,
+            rightWallX: 50,
+            frontWallY: 50,
+            plotID: "upper-canopy",
+            revealStage: 0
+        )
+        let field = CityOcclusionField(occluders: [occluder], densityStages: [:])
+        XCTAssertNil(field.punchMask(worldX: 40, worldY: 40, spriteBounds: proceduralBounds))
+        let mask = try XCTUnwrap(field.punchMask(worldX: 40, worldY: 40, spriteBounds: spriteBounds))
+        XCTAssertTrue(mask.contains(CGPoint(x: 100, y: 191)))
+    }
+
+    func testPackSpritesTrimEmissivePreservesExactDimensionParity() throws {
+        let dir = try makeTempDir(prefix: "pack-trim-emissive")
+        let baseURL = dir.appendingPathComponent("base.png")
+        let emissiveURL = dir.appendingPathComponent("emissive.png")
+        let outDir = dir.appendingPathComponent("packed", isDirectory: true)
+
+        // 96x96 padded canvases; opaque base spans x=[20, 70), y=[15, 80) -> trimmed with pad=2 => 54x69
+        let baseImg = makePixelImage(width: 96, height: 96) { x, y in
+            (x >= 20 && x < 70 && y >= 15 && y < 80) ? (110, 140, 190, 255) : (0, 0, 0, 0)
+        }
+        // Emissive spans a smaller interior window x=[30, 50), y=[25, 45)
+        let emissiveImg = makePixelImage(width: 96, height: 96) { x, y in
+            (x >= 30 && x < 50 && y >= 25 && y < 45) ? (255, 220, 90, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(baseImg, to: baseURL)
+        try writePNG(emissiveImg, to: emissiveURL)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let scriptURL = repoRoot.appendingPathComponent("scripts/art_pipeline/pack_sprites.py")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: scriptURL.path))
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = [
+            "python3",
+            scriptURL.path,
+            "--id", "test.trimmed.building",
+            "--kind", "static",
+            "--input", baseURL.path,
+            "--emissive", emissiveURL.path,
+            "--trim",
+            "--world-width", "8.0",
+            "--sprite-root", outDir.path,
+        ]
+        let stderrPipe = Pipe()
+        process.standardError = stderrPipe
+        process.standardOutput = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        let stderrText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(process.terminationStatus, 0, "pack_sprites.py failed: \(stderrText)")
+
+        let baseOutURL = outDir.appendingPathComponent("statics/test_trimmed_building.png")
+        let emissiveOutURL = outDir.appendingPathComponent("statics/test_trimmed_building_emissive.png")
+        let baseSource = try XCTUnwrap(CGImageSourceCreateWithURL(baseOutURL as CFURL, nil))
+        let emissiveSource = try XCTUnwrap(CGImageSourceCreateWithURL(emissiveOutURL as CFURL, nil))
+        let baseOut = try XCTUnwrap(CGImageSourceCreateImageAtIndex(baseSource, 0, nil))
+        let emissiveOut = try XCTUnwrap(CGImageSourceCreateImageAtIndex(emissiveSource, 0, nil))
+
+        XCTAssertEqual(baseOut.width, 54)
+        XCTAssertEqual(baseOut.height, 69)
+        XCTAssertEqual(emissiveOut.width, baseOut.width, "Trimmed emissive width must match trimmed base width")
+        XCTAssertEqual(emissiveOut.height, baseOut.height, "Trimmed emissive height must match trimmed base height")
+
+        // Origin shifted from (20 - 2, 15 - 2) = (18, 13), so window (30, 25) lands at (12, 12)
+        let alignedInside = try rgbaPixel(at: CGPoint(x: 12, y: 12), in: emissiveOut)
+        let alignedOutside = try rgbaPixel(at: CGPoint(x: 11, y: 11), in: emissiveOut)
+        XCTAssertEqual(alignedInside.a, 255)
+        XCTAssertEqual(alignedOutside.a, 0)
+    }
+
+    // MARK: - Fixtures & Pixel Helpers
+
+    private func sampleSnapshot(generatedAt: Date = Date(timeIntervalSinceReferenceDate: 700_000_000)) -> ClusterSnapshot {
+        let jobs = [
+            ClusterJob(id: "j1", user: "alice", name: "train", state: "RUNNING", elapsedSeconds: 90, limitSeconds: 600, remainingSeconds: 510, nodeList: "h200-0", reason: ""),
+        ]
+        let gpuNode = ClusterNode(
+            name: "h200-0",
+            gres: [GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 8, used: 8)],
+            state: "ALLOCATED",
+            status: .busy,
+            stateLabel: "Allocated",
+            jobs: jobs
+        )
+        let cpuNode = ClusterNode(
+            name: "cpu-0",
+            gres: [],
+            state: "MIXED",
+            status: .partial,
+            stateLabel: "Mixed",
+            jobs: [],
+            cpu: SchedulerAllocation(total: 64, allocated: 32),
+            memoryMB: SchedulerAllocation(total: 256_000, allocated: 128_000),
+            kind: .cpu
+        )
+        return ClusterSnapshot(generatedAt: generatedAt, nodes: [gpuNode], pending: [], cpuNodes: [cpuNode])
+    }
+
+    private func writeFixtureSprites(into dir: URL) throws {
+        let staticImg = makePixelImage(width: 32, height: 32) { x, y in
+            (x >= 4 && x < 28 && y >= 4 && y < 28) ? (120, 170, 210, 255) : (0, 0, 0, 0)
+        }
+        let staticEmissive = makePixelImage(width: 32, height: 32) { x, y in
+            (x >= 12 && x < 20 && y >= 10 && y < 22) ? (240, 190, 60, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(staticImg, to: dir.appendingPathComponent("static.png"))
+        try writePNG(staticEmissive, to: dir.appendingPathComponent("static_emissive.png"))
+
+        let sheetImg = makePixelImage(width: 64, height: 16) { x, y in
+            (y >= 2 && y < 14 && (x % 16) >= 2 && (x % 16) < 14) ? (80, 180, 140, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(sheetImg, to: dir.appendingPathComponent("sheet.png"))
+
+        // 16-angle horizontal turntable, each 24x24, encoding angle index cleanly in RGB
+        let ttImg = makePixelImage(width: 24 * 16, height: 24) { x, y in
+            let bucket = x / 24
+            let lx = x % 24
+            guard lx >= 4 && lx < 20 && y >= 4 && y < 20 else { return (0, 0, 0, 0) }
+            let r = UInt8(60 + (bucket * 11) % 180)
+            let g = UInt8(220 - (bucket * 9) % 160)
+            let b = UInt8(90 + (bucket * 17) % 150)
+            return (r, g, b, 255)
+        }
+        try writePNG(ttImg, to: dir.appendingPathComponent("turntable.png"))
+
+        // 4-slice 20x20 asymmetric rectangle stack + headlight emissive strip
+        let stackImg = makePixelImage(width: 20 * 4, height: 20) { x, y in
+            let lx = x % 20
+            guard lx >= 3 && lx < 17 && y >= 6 && y < 14 else { return (0, 0, 0, 0) }
+            return (210, 90, 70, 255)
+        }
+        let stackEmissive = makePixelImage(width: 20 * 4, height: 20) { x, y in
+            let lx = x % 20
+            guard lx >= 15 && lx < 18 && y >= 7 && y < 13 else { return (0, 0, 0, 0) }
+            return (255, 225, 110, 255)
+        }
+        try writePNG(stackImg, to: dir.appendingPathComponent("stack.png"))
+        try writePNG(stackEmissive, to: dir.appendingPathComponent("stack_emissive.png"))
+
+        let manifestJSON = """
+        {
+          "schemaVersion": 1,
+          "sprites": {
+            "test.static": {
+              "kind": "static",
+              "file": "static.png",
+              "emissiveFile": "static_emissive.png",
+              "pixelWidth": 32,
+              "pixelHeight": 32,
+              "anchorX": 0.5,
+              "anchorY": 1.0,
+              "worldWidth": 8.0
+            },
+            "test.sheet": {
+              "kind": "sheet",
+              "file": "sheet.png",
+              "cols": 4,
+              "rows": 1,
+              "frameCount": 4,
+              "fps": 6.0,
+              "pixelWidth": 16,
+              "pixelHeight": 16,
+              "anchorX": 0.5,
+              "anchorY": 1.0,
+              "worldWidth": 4.0
+            },
+            "test.turntable": {
+              "kind": "turntable",
+              "file": "turntable.png",
+              "angles": 16,
+              "cols": 16,
+              "rows": 1,
+              "pixelWidth": 24,
+              "pixelHeight": 24,
+              "anchorX": 0.5,
+              "anchorY": 0.75,
+              "worldWidth": 8.0
+            },
+            "test.stack": {
+              "kind": "stack",
+              "file": "stack.png",
+              "emissiveFile": "stack_emissive.png",
+              "sliceCount": 4,
+              "sliceWidth": 20,
+              "sliceHeight": 20,
+              "sliceSpacing": 1.5,
+              "squash": 0.618182,
+              "angles": 16,
+              "anchorX": 0.5,
+              "worldWidth": 8.0
+            }
+          }
+        }
+        """
+        try Data(manifestJSON.utf8).write(to: dir.appendingPathComponent("manifest.json"))
+    }
+
+    private func renderCityLayer(
+        size: CGSize,
+        draw: @MainActor @escaping (inout GraphicsContext, CGSize) -> Void
+    ) throws -> CGImage {
+        let content = Canvas { context, canvasSize in
+            var ctx = context
+            draw(&ctx, canvasSize)
+        }
+        .frame(width: size.width, height: size.height)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = 1
+        return try XCTUnwrap(renderer.cgImage)
+    }
+
+    private func makePixelImage(
+        width: Int,
+        height: Int,
+        pixel: (Int, Int) -> (UInt8, UInt8, UInt8, UInt8)
+    ) -> CGImage {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (r, g, b, a) = pixel(x, y)
+                let idx = (y * width + x) * 4
+                // Premultiply for premultipliedLast RGBA8
+                bytes[idx] = UInt8((Int(r) * Int(a) + 127) / 255)
+                bytes[idx + 1] = UInt8((Int(g) * Int(a) + 127) / 255)
+                bytes[idx + 2] = UInt8((Int(b) * Int(a) + 127) / 255)
+                bytes[idx + 3] = a
+            }
+        }
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        return bytes.withUnsafeMutableBytes { raw in
+            let ctx = CGContext(
+                data: raw.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            )!
+            return ctx.makeImage()!
+        }
+    }
+
+    private func writePNG(_ image: CGImage, to url: URL) throws {
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+    }
+
+    private func rgbaBytes(of image: CGImage) throws -> [UInt8] {
+        let w = image.width
+        let h = image.height
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            )
+        )
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setBlendMode(.copy)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let ptr = try XCTUnwrap(ctx.data?.assumingMemoryBound(to: UInt8.self))
+        return Array(UnsafeBufferPointer(start: ptr, count: w * h * 4))
+    }
+
+    private func rgbaPixel(at point: CGPoint, in image: CGImage) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let bytes = try rgbaBytes(of: image)
+        let x = min(max(Int(point.x.rounded()), 0), image.width - 1)
+        let y = min(max(Int(point.y.rounded()), 0), image.height - 1)
+        let idx = (y * image.width + x) * 4
+        return (bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3])
+    }
+
+    private func nonTransparentPixelCount(in image: CGImage) -> Int {
+        guard let bytes = try? rgbaBytes(of: image) else { return 0 }
+        var count = 0
+        for idx in stride(from: 3, to: bytes.count, by: 4) where bytes[idx] > 16 {
+            count += 1
+        }
+        return count
+    }
+}

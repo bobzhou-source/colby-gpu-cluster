@@ -12,6 +12,19 @@ extension CityRenderer {
         let open = plot.mode == .lit || plot.mode == .half
         let dressingFade = CityRenderPolicies.shopDressingOpacity(lod: lod)
         for shop in plot.shops {
+            if shop.kind == .bakery,
+               let bakeryKey = spriteAtlas.firstAvailableKey(["prop.bakery"]),
+               spriteAtlas.drawStaticSprite(
+                   key: bakeryKey,
+                   context: &context,
+                   at: IsoProjection.project(shop.x, shop.y, 0.05),
+                   sample: sample,
+                   litFraction: open ? 1.0 : 0.0,
+                   opacity: max(0.35, dressingFade),
+                   flipX: !shop.facingX
+               ) {
+                continue
+            }
             if dressingFade > 0 {
                 drawShopAwning(context: &context, shop: shop, sample: sample, opacity: CityRenderPolicies.shopAwningOpacity(isOpen: open, lod: lod))
             }
@@ -124,20 +137,42 @@ extension CityRenderer {
         var plazaContext = context
         plazaContext.opacity *= opacity
         let center = IsoProjection.project(plaza.x, plaza.y, 0.12)
-        let blue = Color(red: 0.36, green: 0.62, blue: 0.95)
-        for (radius, opacity) in [(5.0, 0.56), (3.5, 0.70), (2.1, 0.84)] {
-            plazaContext.fill(
-                Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius * 0.48, width: radius * 2, height: radius * 0.96)),
-                with: .color(blue.opacity((opacity + 0.12 * sample.night)))
+        if let fountainKey = spriteAtlas.firstAvailableKey(["prop.fountain"]) {
+            _ = spriteAtlas.drawAnySprite(
+                key: fountainKey,
+                context: &plazaContext,
+                at: IsoProjection.project(plaza.x, plaza.y, 0),
+                time: date.timeIntervalSinceReferenceDate,
+                reduceMotion: reduceMotion,
+                sample: sample,
+                litFraction: sample.night > 0.2 ? 0.6 : 0.0
             )
-        }
-        let phase = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate / 0.7
-        for index in 0..<3 {
-            let angle = Double(index) * 2.094 + phase * .pi * 2
-            let point = CGPoint(x: center.x + CGFloat(cos(angle)) * 2.2, y: center.y + CGFloat(sin(angle)) * 0.9 - 1.8)
-            plazaContext.fill(Path(ellipseIn: CGRect(x: point.x - 0.9, y: point.y - 0.9, width: 1.8, height: 1.8)), with: .color(Color(red: 0.62, green: 0.84, blue: 1).opacity(0.72)))
+        } else {
+            let blue = Color(red: 0.36, green: 0.62, blue: 0.95)
+            for (radius, opacity) in [(5.0, 0.56), (3.5, 0.70), (2.1, 0.84)] {
+                plazaContext.fill(
+                    Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius * 0.48, width: radius * 2, height: radius * 0.96)),
+                    with: .color(blue.opacity((opacity + 0.12 * sample.night)))
+                )
+            }
+            let phase = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate / 0.7
+            for index in 0..<3 {
+                let angle = Double(index) * 2.094 + phase * .pi * 2
+                let point = CGPoint(x: center.x + CGFloat(cos(angle)) * 2.2, y: center.y + CGFloat(sin(angle)) * 0.9 - 1.8)
+                plazaContext.fill(Path(ellipseIn: CGRect(x: point.x - 0.9, y: point.y - 0.9, width: 1.8, height: 1.8)), with: .color(Color(red: 0.62, green: 0.84, blue: 1).opacity(0.72)))
+            }
         }
         for (offsetX, accent) in [(-2.0, 0), (2.0, 1)] {
+            if let cartKey = spriteAtlas.firstAvailableKey(["prop.cart"]),
+               spriteAtlas.drawStaticSprite(
+                   key: cartKey,
+                   context: &plazaContext,
+                   at: IsoProjection.project(plaza.x + offsetX, plaza.y + 1.4, 0),
+                   sample: sample,
+                   litFraction: sample.night > 0.2 ? 0.7 : 0.0
+               ) {
+                continue
+            }
             let p = IsoProjection.project(plaza.x + offsetX, plaza.y + 1.4, 0.18)
             let colors = shopAccentColors(accent)
             plazaContext.fill(Path(CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 3)), with: .color(colors.secondary.opacity(0.9)))

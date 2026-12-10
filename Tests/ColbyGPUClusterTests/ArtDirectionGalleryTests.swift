@@ -51,13 +51,20 @@ final class ArtDirectionGalleryTests: XCTestCase {
             var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             renderer.densityStages = director.effectiveStages(at: date)
             renderer.gpuTelemetry = snapshot.telemetry ?? .empty
+            let load = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
             for (time, label) in dayparts {
                 let sample = CityPalette.sample(t: time)
                 let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(time * 86_400)
                 let scene = renderer
                 let content = ZStack {
                     Canvas { context, canvasSize in
-                        scene.drawBackdrop(context: &context, size: canvasSize, sample: sample)
+                        scene.drawBackdrop(
+                            context: &context,
+                            size: canvasSize,
+                            sample: sample,
+                            date: frameDate,
+                            allocationFraction: load
+                        )
                     }
                     Canvas { context, canvasSize in
                         scene.drawBaseWorld(context: &context, size: canvasSize, sample: sample, camera: camera, band: band)

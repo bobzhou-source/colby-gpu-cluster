@@ -1277,10 +1277,17 @@ struct CitySceneView: View {
                     ?? RefreshLoopPolicy.minimumInterval
             ) * 2)
         )
+        let backdropLoad = CityRenderer.clusterVitals(scape: scape, pendingCount: pending.gpu.count).allocationFraction
         ZStack(alignment: .bottomTrailing) {
             Canvas { context, size in
                 CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
-                    .drawBackdrop(context: &context, size: size, sample: paletteFrame.sample)
+                    .drawBackdrop(
+                        context: &context,
+                        size: size,
+                        sample: paletteFrame.sample,
+                        date: date,
+                        allocationFraction: backdropLoad
+                    )
             }
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
             Canvas { context, size in
@@ -1290,6 +1297,7 @@ struct CitySceneView: View {
                 // retained base is keyed on geometry and palette, so feeding
                 // it a changing sample would rebuild the whole city every poll.
                 renderer.gpuTelemetry = store.gpuTelemetry
+                renderer.identity = identity
                 // Construction keeps animating (clamped at its final frame)
                 // until the retained base actually displays the finished
                 // stage, so finished geometry never blinks out between the

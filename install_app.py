@@ -14,6 +14,7 @@ from pathlib import Path
 
 APP_NAME = "Colby GPU Cluster"
 BUNDLE_ID = "edu.colby.gpu-cluster.community"
+RESOURCE_BUNDLE_NAME = "ColbyGPUCluster_ColbyGPUCluster.bundle"
 PACKAGE_DIR = Path(__file__).resolve().parent
 
 
@@ -57,7 +58,7 @@ def short_version(package_dir: Path = PACKAGE_DIR) -> str:
         return "1.0.0"
 
 
-def build_release(package_dir: Path = PACKAGE_DIR) -> Path:
+def build_release(package_dir: Path = PACKAGE_DIR) -> tuple[Path, Path]:
     subprocess.run(
         ["swift", "build", "-c", "release", "--package-path", str(package_dir)],
         check=True,
@@ -76,21 +77,36 @@ def build_release(package_dir: Path = PACKAGE_DIR) -> Path:
         capture_output=True,
         text=True,
     )
-    binary = Path(result.stdout.strip()) / "ColbyGPUCluster"
+    bin_dir = Path(result.stdout.strip())
+    binary = bin_dir / "ColbyGPUCluster"
     if not binary.is_file():
         raise FileNotFoundError(f"Swift build did not produce {binary}")
-    return binary
+    bundle_path = bin_dir / RESOURCE_BUNDLE_NAME
+    if not bundle_path.is_dir():
+        raise FileNotFoundError(f"Swift build did not produce {bundle_path}")
+    return binary, bundle_path
 
 
 def install_app(
     *,
     output_dir: Path | None = None,
     binary: Path | None = None,
+    resource_bundle: Path | None = None,
     bundle_id: str = BUNDLE_ID,
 ) -> Path:
     output_dir = output_dir or Path.home() / "Applications"
     output_dir.mkdir(parents=True, exist_ok=True)
-    binary = binary or build_release()
+    if binary is None:
+        binary, detected_bundle = build_release()
+        resource_bundle = resource_bundle or detected_bundle
+    elif resource_bundle is None:
+        candidate = binary.parent / RESOURCE_BUNDLE_NAME
+        if not candidate.is_dir():
+            raise RuntimeError(
+                f"Resource bundle {RESOURCE_BUNDLE_NAME} not found next to {binary}; "
+                "pass --resource-bundle explicitly."
+            )
+        resource_bundle = candidate
     app_path = output_dir / f"{APP_NAME}.app"
 
     with tempfile.TemporaryDirectory(prefix="colby-gpu-cluster-") as temp_dir:
@@ -104,6 +120,15 @@ def install_app(
         shutil.copy2(binary, executable)
         executable.chmod(0o755)
         (staged_app / "Contents" / "PkgInfo").write_text("APPL????", encoding="ascii")
+
+        if resource_bundle is not None:
+            if not resource_bundle.is_dir():
+                raise FileNotFoundError(f"Resource bundle not found: {resource_bundle}")
+            shutil.copytree(
+                resource_bundle,
+                resources_dir / RESOURCE_BUNDLE_NAME,
+                dirs_exist_ok=True,
+            )
 
         version = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
         icon_path = build_icns(PACKAGE_DIR / "AppIcon.png", Path(temp_dir))
@@ -147,11 +172,13 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--bundle-id", default=BUNDLE_ID)
     parser.add_argument("--binary", type=Path, help="package an existing release binary")
+    parser.add_argument("--resource-bundle", type=Path, help="path to ColbyGPUCluster_ColbyGPUCluster.bundle")
     args = parser.parse_args()
 
     app_path = install_app(
         output_dir=args.output_dir,
         binary=args.binary,
+        resource_bundle=args.resource_bundle,
         bundle_id=args.bundle_id,
     )
     print(app_path)
