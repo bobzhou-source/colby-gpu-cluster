@@ -654,6 +654,87 @@
       "anchorY": 0.86,
       "worldHeight": 18.0
     },
+    "rock.mountain.0": {
+      "kind": "static",
+      "file": "rock_mountain_0.png",
+      "pixelWidth": 260,
+      "pixelHeight": 168,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "worldHeight": 19.5
+    },
+    "rock.mountain.1": {
+      "kind": "static",
+      "file": "rock_mountain_1.png",
+      "pixelWidth": 240,
+      "pixelHeight": 107,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "worldHeight": 14.5
+    },
+    "rock.mountain.2": {
+      "kind": "static",
+      "file": "rock_mountain_2.png",
+      "pixelWidth": 240,
+      "pixelHeight": 123,
+      "anchorX": 0.5,
+      "anchorY": 0.88,
+      "worldHeight": 16.0
+    },
+    "chasm.mist.0": {
+      "kind": "static",
+      "file": "chasm_mist_0.png",
+      "pixelWidth": 360,
+      "pixelHeight": 113,
+      "anchorX": 0.5,
+      "anchorY": 0.55,
+      "worldWidth": 32.0
+    },
+    "chasm.mist.1": {
+      "kind": "static",
+      "file": "chasm_mist_1.png",
+      "pixelWidth": 320,
+      "pixelHeight": 101,
+      "anchorX": 0.5,
+      "anchorY": 0.55,
+      "worldWidth": 24.0
+    },
+    "ground.meadow": {
+      "kind": "static",
+      "file": "ground_meadow.png",
+      "pixelWidth": 256,
+      "pixelHeight": 256,
+      "anchorX": 0.5,
+      "anchorY": 0.5,
+      "worldWidth": 26.0
+    },
+    "ground.pasture": {
+      "kind": "static",
+      "file": "ground_pasture.png",
+      "pixelWidth": 256,
+      "pixelHeight": 256,
+      "anchorX": 0.5,
+      "anchorY": 0.5,
+      "worldWidth": 26.0
+    },
+    "ground.plaza": {
+      "kind": "static",
+      "file": "ground_plaza.png",
+      "pixelWidth": 204,
+      "pixelHeight": 126,
+      "anchorX": 0.5,
+      "anchorY": 0.5,
+      "worldWidth": 26.0
+    },
+    "ground.gravel": {
+      "kind": "static",
+      "file": "ground_gravel.png",
+      "pixelWidth": 256,
+      "pixelHeight": 256,
+      "anchorX": 0.5,
+      "anchorY": 0.5,
+      "worldWidth": 26.0
+    },
     "prop.campground": {
       "kind": "static",
       "file": "prop_campground.png",

@@ -904,6 +904,41 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
         XCTAssertEqual(keyA, keyB, "Changing wall-clock generatedAt alone must never invalidate CityBaseRenderKey")
 
+        // Changing live gpuTelemetry on snapshot or renderer must never invalidate CityBaseRenderKey
+        var snapshotTel = sampleSnapshot(generatedAt: t1)
+        snapshotTel.telemetry = GPUTelemetrySnapshot(
+            sampledAt: t1,
+            nodes: [
+                "h200-0": GPUNodeTelemetry(
+                    name: "h200-0",
+                    devices: [
+                        GPUDeviceTelemetry(
+                            index: 0,
+                            name: "h200-0",
+                            utilizationPercent: 99,
+                            memoryUsedMiB: 130_000,
+                            memoryTotalMiB: 144_384,
+                            powerDrawWatts: 650,
+                            temperatureCelsius: 81
+                        ),
+                    ]
+                ),
+            ]
+        )
+        let scapeTel = CityScape.build(snapshot: snapshotTel)
+        let stagesTel = CityDensity.targetStages(scape: scapeTel)
+        let keyWithTelemetry = CityBaseRenderKey.make(
+            scape: scapeTel,
+            geometrySignature: CityScape.geometrySignature(of: snapshotTel),
+            stages: stagesTel,
+            viewport: viewport,
+            displayScale: 2,
+            paletteBucket: 48,
+            camera: camera,
+            band: .city
+        )
+        XCTAssertEqual(keyA, keyWithTelemetry, "Changing live telemetry must never invalidate CityBaseRenderKey")
+
         let keyNextPalette = CityBaseRenderKey.make(
             scape: scapeA,
             geometrySignature: CityScape.geometrySignature(of: snapshotA),
@@ -915,6 +950,243 @@ final class CitySpriteAtlasTests: XCTestCase {
             band: .city
         )
         XCTAssertNotEqual(keyA, keyNextPalette)
+    }
+
+    func testSpriteAtlasEliminatesDrawLayerAndCachesPreTintedImages() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let atlasSourceURL = repoRoot.appendingPathComponent("Sources/ColbyGPUCluster/CitySpriteAtlas.swift")
+        let atlasSource = try String(contentsOf: atlasSourceURL, encoding: .utf8)
+        XCTAssertFalse(
+            atlasSource.contains("drawLayer"),
+            "CitySpriteAtlas.swift must never allocate full-canvas drawLayer offscreen targets"
+        )
+
+        let dir = try makeTempDir(prefix: "tint-cache")
+        let baseImg = makePixelImage(width: 16, height: 16) { x, y in
+            (x >= 2 && x < 14 && y >= 2 && y < 14) ? (220, 210, 190, 255) : (0, 0, 0, 0)
+        }
+        try writePNG(baseImg, to: dir.appendingPathComponent("tile.png"))
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+
+        let noon = CityPalette.sample(t: 0.50)
+        let golden = CityPalette.sample(t: 0.75)
+        let night = CityPalette.sample(t: 0.0)
+
+        let noonTinted = atlas.tintedSpriteImage(base: baseImg, cacheKey: "unit.tile", sample: noon)
+        XCTAssertTrue(noonTinted === baseImg, "Noon with zero night/tint bucket must return base CGImage directly")
+
+        let goldenFirst = atlas.tintedSpriteImage(base: baseImg, cacheKey: "unit.tile", sample: golden)
+        let goldenSecond = atlas.tintedSpriteImage(base: baseImg, cacheKey: "unit.tile", sample: golden)
+        XCTAssertTrue(goldenFirst === goldenSecond, "Repeated same-bucket lookups must hit NSCache and return identical CGImage")
+
+        let nightFirst = atlas.tintedSpriteImage(base: baseImg, cacheKey: "unit.tile", sample: night)
+        let nightSecond = atlas.tintedSpriteImage(base: baseImg, cacheKey: "unit.tile", sample: night)
+        XCTAssertTrue(nightFirst === nightSecond, "Repeated night lookups must hit NSCache and return identical CGImage")
+        XCTAssertFalse(nightFirst === noonTinted)
+        XCTAssertFalse(nightFirst === goldenFirst)
+
+        let noonBytes = try rgbaBytes(of: noonTinted)
+        let goldenBytes = try rgbaBytes(of: goldenFirst)
+        let nightBytes = try rgbaBytes(of: nightFirst)
+        XCTAssertNotEqual(noonBytes, goldenBytes)
+        XCTAssertNotEqual(noonBytes, nightBytes)
+        XCTAssertNotEqual(goldenBytes, nightBytes)
+
+        atlas.reload()
+        let nightAfterReload = atlas.tintedSpriteImage(base: baseImg, cacheKey: "unit.tile", sample: night)
+        XCTAssertFalse(nightAfterReload === nightFirst, "reload() must clear cached pre-tinted images")
+    }
+
+    func testDrawTiledTextureClipsToPathTintsByPhaseAndRespectsDisableEnv() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "tiled-texture")
+        let tile = makePixelImage(width: 8, height: 8) { x, y in
+            (x ^ y) & 1 == 0 ? (190, 225, 130, 255) : (150, 195, 100, 255)
+        }
+        try writePNG(tile, to: dir.appendingPathComponent("meadow.png"))
+        let manifestObj: [String: Any] = [
+            "schemaVersion": 1,
+            "sprites": [
+                "ground.meadow": [
+                    "kind": "static",
+                    "file": "meadow.png",
+                    "pixelWidth": 8,
+                    "pixelHeight": 8,
+                    "anchorX": 0.5,
+                    "anchorY": 0.5,
+                    "worldWidth": 4.0,
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted])
+            .write(to: dir.appendingPathComponent("manifest.json"))
+
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let clipPath = Path(CGRect(x: 16, y: 16, width: 32, height: 32))
+        let canvasSize = CGSize(width: 64, height: 64)
+        let noon = CityPalette.sample(t: 0.50)
+        let night = CityPalette.sample(t: 0.0)
+
+        var noonDrew = false
+        let noonImg = try renderCityLayer(size: canvasSize) { ctx, _ in
+            noonDrew = atlas.drawTiledTexture(
+                key: "ground.meadow",
+                context: &ctx,
+                in: clipPath,
+                sample: noon,
+                tileWorldSize: 4.0
+            )
+        }
+        XCTAssertTrue(noonDrew)
+        XCTAssertGreaterThan(nonTransparentPixelCount(in: noonImg), 256)
+        XCTAssertGreaterThan(try rgbaPixel(at: CGPoint(x: 32, y: 32), in: noonImg).a, 240)
+        XCTAssertEqual(try rgbaPixel(at: CGPoint(x: 4, y: 4), in: noonImg).a, 0, "Pixels outside Path clip must stay transparent")
+
+        var nightDrew = false
+        let nightImg = try renderCityLayer(size: canvasSize) { ctx, _ in
+            nightDrew = atlas.drawTiledTexture(
+                key: "ground.meadow",
+                context: &ctx,
+                in: clipPath,
+                sample: night,
+                tileWorldSize: 4.0
+            )
+        }
+        XCTAssertTrue(nightDrew)
+        XCTAssertNotEqual(try rgbaBytes(of: noonImg), try rgbaBytes(of: nightImg))
+
+        setenv("CGC_DISABLE_SPRITES", "1", 1)
+        var disabledDrew = true
+        let disabledImg = try renderCityLayer(size: canvasSize) { ctx, _ in
+            disabledDrew = atlas.drawTiledTexture(
+                key: "ground.meadow",
+                context: &ctx,
+                in: clipPath,
+                sample: noon,
+                tileWorldSize: 4.0
+            )
+        }
+        XCTAssertFalse(disabledDrew)
+        XCTAssertEqual(nonTransparentPixelCount(in: disabledImg), 0)
+    }
+
+    func testSkyIslandsAndWorksChasmRenderInBaseLayerNotLiveOverlay() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let rendererSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Sources/ColbyGPUCluster/CityRenderer.swift"),
+            encoding: .utf8
+        )
+        XCTAssertFalse(
+            rendererSource.contains("civic-island-"),
+            "Floating Sky Islands must render in retained CityBaseLayer, never in drawLiveOverlay"
+        )
+
+        let opaqueDir = try makeTempDir(prefix: "islands-opaque")
+        let transparentDir = try makeTempDir(prefix: "islands-transparent")
+        let opaqueIsland = makePixelImage(width: 64, height: 64) { x, y in
+            (x >= 6 && x < 58 && y >= 6 && y < 58) ? (250, 20, 220, 255) : (0, 0, 0, 0)
+        }
+        let clearIsland = makePixelImage(width: 64, height: 64) { _, _ in (0, 0, 0, 0) }
+        try writePNG(opaqueIsland, to: opaqueDir.appendingPathComponent("island.png"))
+        try writePNG(clearIsland, to: transparentDir.appendingPathComponent("island.png"))
+
+        let islandKeys = [
+            "island.assembly",
+            "island.courtyard",
+            "island.ood",
+            "island.debug",
+            "island.workshop",
+        ]
+        var sprites: [String: Any] = [:]
+        for key in islandKeys {
+            sprites[key] = [
+                "kind": "static",
+                "file": "island.png",
+                "pixelWidth": 64,
+                "pixelHeight": 64,
+                "anchorX": 0.5,
+                "anchorY": 0.5,
+                "worldWidth": 27.5,
+            ]
+        }
+        let manifestData = try JSONSerialization.data(
+            withJSONObject: ["schemaVersion": 1, "sprites": sprites],
+            options: [.prettyPrinted]
+        )
+        try manifestData.write(to: opaqueDir.appendingPathComponent("manifest.json"))
+        try manifestData.write(to: transparentDir.appendingPathComponent("manifest.json"))
+
+        let opaqueAtlas = CitySpriteAtlas(directoryURL: opaqueDir)
+        let transparentAtlas = CitySpriteAtlas(directoryURL: transparentDir)
+        let disabledAtlas = CitySpriteAtlas(directoryURL: opaqueDir, enabled: false)
+
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let cpuPlot = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+        let focus = IsoProjection.project(cpuPlot.x + cpuPlot.w / 2, cpuPlot.y + cpuPlot.d / 2, 1.0)
+        let size = CGSize(width: 320, height: 240)
+        let camera = CityCamera(
+            scale: 2.0,
+            translation: CGSize(width: size.width / 2 - focus.x * 2.0, height: size.height / 2 - focus.y * 2.0)
+        )
+        let sample = CityPalette.sample(t: 0.50)
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let director = CityDirector()
+        director.reconcile(scape: scape, date: date, reduceMotion: true, band: .city)
+
+        let baseOpaque = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = opaqueAtlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+        }
+        let baseTransparent = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = transparentAtlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+        }
+        let baseDisabled = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = disabledAtlas
+            r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
+        }
+        // Opaque magenta Sky Islands visibly paint inside drawBaseWorld, and even with transparent islands
+        // drawWorksSkyChasm transforms the Works Quarter ground vs disabled procedural streets.
+        XCTAssertNotEqual(try rgbaBytes(of: baseOpaque), try rgbaBytes(of: baseTransparent))
+        XCTAssertNotEqual(try rgbaBytes(of: baseTransparent), try rgbaBytes(of: baseDisabled))
+
+        let liveOpaque = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = opaqueAtlas
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: date, sample: sample,
+                palette: AppTheme.graphite.palette, camera: camera, band: .city,
+                director: director, refreshState: .fresh, pending: [],
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        let liveTransparent = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            r.spriteAtlas = transparentAtlas
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: date, sample: sample,
+                palette: AppTheme.graphite.palette, camera: camera, band: .city,
+                director: director, refreshState: .fresh, pending: [],
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+            )
+        }
+        assertProceduralFallbackMatches(
+            try rgbaBytes(of: liveOpaque),
+            try rgbaBytes(of: liveTransparent),
+            label: "drawLiveOverlay must draw zero civic island sprites"
+        )
     }
 
     func testTitanSpriteSynchronizesOcclusionFieldAndSkipsBaseContacts() throws {

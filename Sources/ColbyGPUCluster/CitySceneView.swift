@@ -117,11 +117,27 @@ struct CitySceneStaticPaths {
     struct CulledPath {
         let path: Path
         let bounds: CGRect
+        let isCivic: Bool
+
+        init(path: Path, bounds: CGRect, isCivic: Bool = false) {
+            self.path = path
+            self.bounds = bounds
+            self.isCivic = isCivic
+        }
     }
 
     struct RoadStrip {
         let fill: Path
         let outline: Path
+        let isCivicEntry: Bool
+        let isNorthRiverCrossing: Bool
+
+        init(fill: Path, outline: Path, isCivicEntry: Bool = false, isNorthRiverCrossing: Bool = false) {
+            self.fill = fill
+            self.outline = outline
+            self.isCivicEntry = isCivicEntry
+            self.isNorthRiverCrossing = isNorthRiverCrossing
+        }
     }
 
     struct CachedOccluder {
@@ -274,6 +290,7 @@ struct CitySceneStaticPaths {
     let avenuePath: Path
     let renderBoundsByPlotID: [String: CGRect]
     let occluders: [CachedOccluder]
+    let nonTitanOccluders: [CachedOccluder]
     /// World-space placement registry: every static feature's footprint.
     let occupancy: CityOccupancy
     /// Resolved sidewalk-prop and curb-parked-car placements (scape-only).
@@ -610,7 +627,7 @@ struct CitySceneStaticPaths {
         Self.appendRoadStrips(for: scape.avenue, halfWidth: 3.0, to: &roads)
         for plot in scape.plots {
             if let entryPath = scape.entryPath(for: plot.id) {
-                Self.appendRoadStrips(for: entryPath, halfWidth: 1.5, to: &roads)
+                Self.appendRoadStrips(for: entryPath, halfWidth: 1.5, isCivicEntry: plot.isCivic, to: &roads)
             }
         }
         self.roads = roads
@@ -623,15 +640,19 @@ struct CitySceneStaticPaths {
         for street in scape.localStreets {
             Self.appendSidewalks(for: street, roadHalfWidth: 0.5, to: &sidewalks, curbs: &curbs)
         }
+        let civicStreetFloorY = scape.worksGate.map { $0.y - 0.5 }
         for street in scape.localStreets {
             let points = street.map { IsoProjection.project($0.0, $0.1, 0.05) }
             let bounds = Self.bounds(for: points)
             var streetPath = Path()
             streetPath.addLines(points)
-            localStreets.append(CulledPath(path: streetPath, bounds: bounds))
+            let isCivicStreet = civicStreetFloorY.map { floorY in
+                street.contains { $0.1 >= floorY }
+            } ?? false
+            localStreets.append(CulledPath(path: streetPath, bounds: bounds, isCivic: isCivicStreet))
 
             let lanePath = Self.laneMarkings(for: street)
-            laneMarkings.append(CulledPath(path: lanePath, bounds: bounds))
+            laneMarkings.append(CulledPath(path: lanePath, bounds: bounds, isCivic: isCivicStreet))
         }
         self.localStreets = localStreets
         self.laneMarkings = laneMarkings
@@ -742,6 +763,7 @@ struct CitySceneStaticPaths {
             .map { treeOccluder($0, plotID: "terrain-forest") }
         occluders.append(treeOccluder(landmark, plotID: "terrain-giant-tree"))
         self.occluders = occluders
+        self.nonTitanOccluders = occluders.filter { $0.plotID != "titan" }
 
         // Placement awareness: register woodland + campgrounds alongside the
         // scape-derived footprints, then resolve props and parked cars once.
@@ -770,13 +792,28 @@ struct CitySceneStaticPaths {
         self.occupancy = occupancy
     }
 
-    private static func appendRoadStrips(for path: [(CGFloat, CGFloat)], halfWidth: CGFloat, to roads: inout [RoadStrip]) {
+    private static func appendRoadStrips(
+        for path: [(CGFloat, CGFloat)],
+        halfWidth: CGFloat,
+        isCivicEntry: Bool = false,
+        to roads: inout [RoadStrip]
+    ) {
         for pair in zip(path, path.dropFirst()) {
             let dx = pair.1.0 - pair.0.0, dy = pair.1.1 - pair.0.1
             let length = max(1, hypot(dx, dy))
             let nx = -dy / length * halfWidth, ny = dx / length * halfWidth
             let points = [(pair.0.0 + nx, pair.0.1 + ny), (pair.1.0 + nx, pair.1.1 + ny), (pair.1.0 - nx, pair.1.1 - ny), (pair.0.0 - nx, pair.0.1 - ny)].map { IsoProjection.project($0.0, $0.1) }
-            roads.append(RoadStrip(fill: closedPath(points), outline: closedPath(points)))
+            let isNorthCrossing = !isCivicEntry && halfWidth >= 2.5 && (
+                (pair.0 == (60, 60) && pair.1 == (60, 76))
+                    || (pair.0 == (60, 76) && pair.1 == (78, 76))
+                    || (pair.0 == (78, 76) && pair.1 == (78, 90))
+            )
+            roads.append(RoadStrip(
+                fill: closedPath(points),
+                outline: closedPath(points),
+                isCivicEntry: isCivicEntry,
+                isNorthRiverCrossing: isNorthCrossing
+            ))
         }
     }
 
@@ -1291,8 +1328,12 @@ struct CitySceneView: View {
             }
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
             Canvas { context, size in
-                var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
-                renderer.densityStages = densityStages
+                var renderer = CityRenderer(
+                    scape: scape,
+                    staticPaths: staticPaths,
+                    reduceMotion: reduceMotion,
+                    densityStages: densityStages
+                )
                 // Measured telemetry belongs to the live overlay only: the
                 // retained base is keyed on geometry and palette, so feeding
                 // it a changing sample would rebuild the whole city every poll.
@@ -1530,8 +1571,12 @@ struct CitySceneView: View {
         )
         baseCoordinator.request(key: renderKey, delay: delay) {
             let content = Canvas { context, size in
-                var renderer = CityRenderer(scape: renderScape, staticPaths: renderPaths, reduceMotion: false)
-                renderer.densityStages = stages
+                let renderer = CityRenderer(
+                    scape: renderScape,
+                    staticPaths: renderPaths,
+                    reduceMotion: false,
+                    densityStages: stages
+                )
                 renderer.drawBaseWorld(context: &context, size: size, sample: CityPalette.sample(for: renderKey.paletteBucket), camera: renderKey.camera, band: renderKey.band)
             }
             let renderer = ImageRenderer(content: content.frame(width: paddedSize.width, height: paddedSize.height))
@@ -1777,14 +1822,14 @@ struct CitySceneView: View {
         let plotBounds = scape.plots
             .map { $0.screenBounds() }
             .reduce(CGRect.null) { $0.union($1) }
-        // The diorama base extrudes ~15 units of soil strata below the lawn
-        // plus its umbra; reserve that room so the fit never crops the walls.
+        // The diorama base extrudes up to 9.5 units of soil/bedrock strata below
+        // the lawn plus its umbra; reserve that room so the fit never crops the walls.
         let ground = staticPaths.ground.boundingRect
         let groundedSlab = CGRect(
             x: ground.minX,
             y: ground.minY,
             width: ground.width,
-            height: ground.height + 32
+            height: ground.height + 64
         )
         let terrainAndPlots = plotBounds.union(groundedSlab)
         return staticPaths.mountains.reduce(terrainAndPlots) { rect, mountain in

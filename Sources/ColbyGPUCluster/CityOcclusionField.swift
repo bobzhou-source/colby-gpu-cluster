@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import SwiftUI
 
 /// Single occlusion oracle for the city: every "am I hidden" probe and every
@@ -33,7 +34,7 @@ struct CityOcclusionField: Sendable {
         inflate: CGFloat = 0,
         excluding exclusionGroup: String? = nil
     ) -> Path? {
-        let debug = ProcessInfo.processInfo.environment["CITY_CONSTRUCT_DEBUG"] != nil
+        let debug = getenv("CITY_CONSTRUCT_DEBUG") != nil
         var mask: Path?
         for occluder in occluders {
             if let exclusionGroup, occluder.plotID == exclusionGroup { continue }

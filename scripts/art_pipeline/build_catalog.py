@@ -304,6 +304,80 @@ def main() -> None:
     save_static("tree.giant", t_oak, max_dim=280, world_height=20.0, anchor_y=0.90)
     save_static("rock.boulder.0", r_boulder, max_dim=180, world_height=9.0, anchor_y=0.86)
     save_static("rock.mountain", r_mtn, max_dim=240, world_height=18.0, anchor_y=0.86)
+
+    # 5b. Wave 5: Varied Horizon Mountains & Foothills (1x3 RGBA)
+    m_twin, m_foot, m_crag = split_grid(src_dir / "atlas_horizon_mountains_sheet_1796930032602.png", 3, 1)
+    save_static("rock.mountain.0", m_twin, max_dim=260, world_height=19.5, anchor_y=0.88)
+    save_static("rock.mountain.1", m_foot, max_dim=240, world_height=14.5, anchor_y=0.88)
+    save_static("rock.mountain.2", m_crag, max_dim=240, world_height=16.0, anchor_y=0.88)
+
+    # 5c. Wave 5: Works Quarter Sky-Chasm Cloud-Sea Mist Banks (1x2 RGBA)
+    mist_wide, mist_plume = split_grid(src_dir / "sky_chasm_cloud_banks_sheet_1796930034557.png", 2, 1)
+    save_static("chasm.mist.0", mist_wide, max_dim=360, world_width=32.0, anchor_y=0.55)
+    save_static("chasm.mist.1", mist_plume, max_dim=320, world_width=24.0, anchor_y=0.55)
+
+    # 5d. Wave 5: Seamless 32-bit Fine-Pixel Ground Tiles (2x2 opaque -> inset crop -> RGBA PNG)
+    g_src = Image.open(src_dir / "atlas_ground_tiles_2x2_1796930031864.jpg").convert("RGBA")
+    gw, gh = g_src.width // 2, g_src.height // 2
+    inset = 6  # clip away any quadrant seam pixels cleanly
+    ground_quads = [
+        ("ground.meadow", (inset, inset, gw - inset, gh - inset), 256),
+        ("ground.pasture", (gw + inset, inset, g_src.width - inset, gh - inset), 256),
+        ("ground.plaza", (inset, gh + inset, gw - inset, g_src.height - inset), 256),
+        ("ground.gravel", (gw + inset, gh + inset, g_src.width - inset, g_src.height - inset), 256),
+    ]
+    def make_seamless_blend(tile: Image.Image, blend_px: int = 12) -> Image.Image:
+        """Cross-fade opposite edges so periodic tiling has zero visible grid seams at province zoom."""
+        arr = np.array(tile.convert("RGBA"), dtype=np.float32)
+        h, w, _ = arr.shape
+        out = arr.copy()
+        for i in range(blend_px):
+            t = (i + 1) / (blend_px + 1)
+            # Horizontal edge blend
+            out[:, i, :3] = arr[:, i, :3] * (0.5 + 0.5 * t) + arr[:, w - 1 - i, :3] * (0.5 - 0.5 * t)
+            out[:, w - 1 - i, :3] = arr[:, w - 1 - i, :3] * (0.5 + 0.5 * t) + arr[:, i, :3] * (0.5 - 0.5 * t)
+        arr2 = out.copy()
+        for i in range(blend_px):
+            t = (i + 1) / (blend_px + 1)
+            # Vertical edge blend
+            out[i, :, :3] = arr2[i, :, :3] * (0.5 + 0.5 * t) + arr2[h - 1 - i, :, :3] * (0.5 - 0.5 * t)
+            out[h - 1 - i, :, :3] = arr2[h - 1 - i, :, :3] * (0.5 + 0.5 * t) + arr2[i, :, :3] * (0.5 - 0.5 * t)
+        return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGBA")
+
+    def make_iso_diamond_tile(square_tile: Image.Image, period_px: int = 160) -> Image.Image:
+        """Rotate a periodic square tile 45 deg and squash by IsoProjection fy/s (3.4/5.5),
+        cropping the exact periodic rectangle W = L*sqrt(2), H = L*sqrt(2)*squash so stone joints
+        align parallel to isometric building walls with zero seams."""
+        sq = make_seamless_blend(square_tile.resize((period_px, period_px), Image.Resampling.NEAREST), blend_px=8)
+        tiled = Image.new("RGBA", (period_px * 3, period_px * 3), (0, 0, 0, 0))
+        for ry in range(3):
+            for rx in range(3):
+                tiled.paste(sq, (rx * period_px, ry * period_px))
+        rot = tiled.rotate(45, resample=Image.Resampling.NEAREST, expand=True)
+        sq_h = max(1, int(round(rot.height * SQUASH)))
+        squashed = rot.resize((rot.width, sq_h), Image.Resampling.NEAREST)
+        pw = int(round(period_px * math.sqrt(2.0)))
+        ph = int(round(pw * SQUASH))
+        cx, cy = squashed.width // 2, squashed.height // 2
+        return squashed.crop((cx - pw // 2, cy - ph // 2, cx - pw // 2 + pw, cy - ph // 2 + ph))
+
+    for gkey, box, max_dim in ground_quads:
+        raw_tile = g_src.crop(box)
+        if gkey == "ground.plaza":
+            tile = make_iso_diamond_tile(raw_tile, period_px=144)
+        else:
+            tile = make_seamless_blend(raw_tile.resize((max_dim, max_dim), Image.Resampling.NEAREST), blend_px=12)
+        fname = f"{gkey.replace('.', '_')}.png"
+        tile.save(out_dir / fname)
+        manifest[gkey] = {
+            "kind": "static",
+            "file": fname,
+            "pixelWidth": tile.width,
+            "pixelHeight": tile.height,
+            "anchorX": 0.5,
+            "anchorY": 0.5,
+            "worldWidth": 26.0,
+        }
     save_static("prop.campground", p_camp, max_dim=210, world_width=13.5, anchor_y=0.72,
                 emissive=extract_amber_emissive(p_camp))
 

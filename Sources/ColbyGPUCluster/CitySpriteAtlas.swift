@@ -81,6 +81,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
     private let instanceEnabled: Bool?
     private var loadedDirectoryURL: URL?
     private var loadedEnvDirectory: String?
+    private var loadedEnvCString: [CChar] = []
     private var entries: [String: ResolvedEntry] = [:]
     private let imageCache: NSCache<NSString, CGImage>
 
@@ -88,8 +89,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
         self.explicitDirectoryURL = directoryURL
         self.instanceEnabled = enabled
         let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 512
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 1024
+        cache.totalCostLimit = 128 * 1024 * 1024
         self.imageCache = cache
         loadManifestLocked(force: true)
     }
@@ -105,13 +106,14 @@ final class CitySpriteAtlas: @unchecked Sendable {
     }
 
     var isEnabled: Bool {
-        if let raw = getenv("CGC_DISABLE_SPRITES"), String(cString: raw) == "1" {
+        if let instanceEnabled, !instanceEnabled {
             return false
         }
-        if let instanceEnabled {
-            return instanceEnabled && Self.enabled
+        guard Self.enabled else { return false }
+        if let raw = getenv("CGC_DISABLE_SPRITES"), raw[0] == 49 /* '1' */, raw[1] == 0 {
+            return false
         }
-        return Self.enabled
+        return true
     }
 
     var spriteCount: Int {
@@ -164,8 +166,37 @@ final class CitySpriteAtlas: @unchecked Sendable {
         flipX: Bool = false,
         accentColor: Color? = nil
     ) -> Bool {
-        guard let resolved = resolvedEntry(forKey: key),
-              let baseImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
+        guard let resolved = resolvedEntry(forKey: key) else {
+            return false
+        }
+        return drawStaticSprite(
+            resolved: resolved,
+            key: key,
+            context: &context,
+            at: point,
+            sample: sample,
+            litFraction: litFraction,
+            opacity: opacity,
+            scaleMultiplier: scaleMultiplier,
+            flipX: flipX,
+            accentColor: accentColor
+        )
+    }
+
+    @discardableResult
+    private func drawStaticSprite(
+        resolved: ResolvedEntry,
+        key: String,
+        context: inout GraphicsContext,
+        at point: CGPoint,
+        sample: CityPalette.Sample,
+        litFraction: Double,
+        opacity: Double,
+        scaleMultiplier: CGFloat,
+        flipX: Bool,
+        accentColor: Color?
+    ) -> Bool {
+        guard let baseImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
             return false
         }
         let emissiveImage = resolved.emissiveURL.flatMap {
@@ -174,14 +205,17 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let entry = resolved.entry
         let spriteImage: CGImage
         let emissiveSpriteImage: CGImage?
+        let baseCacheKey: String
         switch entry.kind {
         case .static:
             spriteImage = baseImage
             emissiveSpriteImage = emissiveImage
+            baseCacheKey = "\(key)#static"
         case .sheet:
             let cols = max(1, entry.cols ?? 1)
             let rows = max(1, entry.rows ?? 1)
-            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: "\(key)#frame:0") ?? baseImage
+            baseCacheKey = "\(key)#frame:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: baseCacheKey) ?? baseImage
             emissiveSpriteImage = emissiveImage.flatMap {
                 sliceImage($0, index: 0, cols: cols, rows: rows, cacheKey: "\(key)#emissiveFrame:0")
             }
@@ -189,7 +223,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
             let angles = max(1, entry.angles ?? entry.cols ?? entry.frameCount ?? 16)
             let cols = max(1, entry.cols ?? angles)
             let rows = max(1, entry.rows ?? ((angles + cols - 1) / cols))
-            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: "\(key)#angle:0") ?? baseImage
+            baseCacheKey = "\(key)#angle:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: baseCacheKey) ?? baseImage
             emissiveSpriteImage = emissiveImage.flatMap {
                 sliceImage($0, index: 0, cols: cols, rows: rows, cacheKey: "\(key)#emissiveAngle:0")
             }
@@ -205,6 +240,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             guard let baked else { return false }
             drawBakedSprite(
                 base: baked.base,
+                baseCacheKey: "\(key)#stack:0",
                 emissive: baked.emissive,
                 entry: entry,
                 context: &context,
@@ -222,6 +258,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
 
         drawBakedSprite(
             base: spriteImage,
+            baseCacheKey: baseCacheKey,
             emissive: emissiveSpriteImage,
             entry: entry,
             context: &context,
@@ -254,8 +291,43 @@ final class CitySpriteAtlas: @unchecked Sendable {
         scaleMultiplier: CGFloat = 1.0,
         accentColor: Color? = nil
     ) -> Bool {
-        guard let resolved = resolvedEntry(forKey: key),
-              let sheetImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
+        guard let resolved = resolvedEntry(forKey: key) else {
+            return false
+        }
+        return drawSheetFrame(
+            resolved: resolved,
+            key: key,
+            context: &context,
+            at: point,
+            time: time,
+            phaseOffset: phaseOffset,
+            reduceMotion: reduceMotion,
+            flipX: flipX,
+            sample: sample,
+            litFraction: litFraction,
+            opacity: opacity,
+            scaleMultiplier: scaleMultiplier,
+            accentColor: accentColor
+        )
+    }
+
+    @discardableResult
+    private func drawSheetFrame(
+        resolved: ResolvedEntry,
+        key: String,
+        context: inout GraphicsContext,
+        at point: CGPoint,
+        time: TimeInterval,
+        phaseOffset: Double,
+        reduceMotion: Bool,
+        flipX: Bool,
+        sample: CityPalette.Sample,
+        litFraction: Double,
+        opacity: Double,
+        scaleMultiplier: CGFloat,
+        accentColor: Color?
+    ) -> Bool {
+        guard let sheetImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
             return false
         }
         let entry = resolved.entry
@@ -276,12 +348,13 @@ final class CitySpriteAtlas: @unchecked Sendable {
             frameIndex = mod < 0 ? mod + totalFrames : mod
         }
 
+        let baseCacheKey = "\(key)#frame:\(frameIndex)"
         guard let frame = sliceImage(
             sheetImage,
             index: frameIndex,
             cols: cols,
             rows: rows,
-            cacheKey: "\(key)#frame:\(frameIndex)"
+            cacheKey: baseCacheKey
         ) else {
             return false
         }
@@ -297,6 +370,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let allowFlip = entry.supportsHorizontalFlip ?? true
         drawBakedSprite(
             base: frame,
+            baseCacheKey: baseCacheKey,
             emissive: emissiveFrame,
             entry: entry,
             context: &context,
@@ -326,8 +400,37 @@ final class CitySpriteAtlas: @unchecked Sendable {
         scaleMultiplier: CGFloat = 1.0,
         accentColor: Color? = nil
     ) -> Bool {
-        guard let resolved = resolvedEntry(forKey: key),
-              let sourceImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
+        guard let resolved = resolvedEntry(forKey: key) else {
+            return false
+        }
+        return drawRotatedSprite(
+            resolved: resolved,
+            key: key,
+            context: &context,
+            at: point,
+            headingRadians: theta,
+            sample: sample,
+            litFraction: litFraction,
+            opacity: opacity,
+            scaleMultiplier: scaleMultiplier,
+            accentColor: accentColor
+        )
+    }
+
+    @discardableResult
+    private func drawRotatedSprite(
+        resolved: ResolvedEntry,
+        key: String,
+        context: inout GraphicsContext,
+        at point: CGPoint,
+        headingRadians theta: Double,
+        sample: CityPalette.Sample,
+        litFraction: Double,
+        opacity: Double,
+        scaleMultiplier: CGFloat,
+        accentColor: Color?
+    ) -> Bool {
+        guard let sourceImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
             return false
         }
         let entry = resolved.entry
@@ -342,12 +445,13 @@ final class CitySpriteAtlas: @unchecked Sendable {
             let bucket = Self.quantizeAngle(adjustedTheta, bucketCount: bucketCount)
             let cols = max(1, entry.cols ?? bucketCount)
             let rows = max(1, entry.rows ?? ((bucketCount + cols - 1) / cols))
+            let baseCacheKey = "\(key)#angle:\(bucket)"
             guard let viewImage = sliceImage(
                 sourceImage,
                 index: bucket,
                 cols: cols,
                 rows: rows,
-                cacheKey: "\(key)#angle:\(bucket)"
+                cacheKey: baseCacheKey
             ) else {
                 return false
             }
@@ -362,6 +466,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             }
             drawBakedSprite(
                 base: viewImage,
+                baseCacheKey: baseCacheKey,
                 emissive: emissiveView,
                 entry: entry,
                 context: &context,
@@ -391,6 +496,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             }
             drawBakedSprite(
                 base: baked.base,
+                baseCacheKey: "\(key)#stack:\(bucket)",
                 emissive: baked.emissive,
                 entry: entry,
                 context: &context,
@@ -408,6 +514,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         case .static, .sheet:
             let mirror = cos(adjustedTheta) < 0
             return drawStaticSprite(
+                resolved: resolved,
                 key: key,
                 context: &context,
                 at: point,
@@ -438,10 +545,11 @@ final class CitySpriteAtlas: @unchecked Sendable {
         scaleMultiplier: CGFloat = 1.0,
         accentColor: Color? = nil
     ) -> Bool {
-        guard let entry = entry(forKey: key) else { return false }
-        switch entry.kind {
+        guard let resolved = resolvedEntry(forKey: key) else { return false }
+        switch resolved.entry.kind {
         case .static:
             return drawStaticSprite(
+                resolved: resolved,
                 key: key,
                 context: &context,
                 at: point,
@@ -454,6 +562,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             )
         case .sheet:
             return drawSheetFrame(
+                resolved: resolved,
                 key: key,
                 context: &context,
                 at: point,
@@ -469,6 +578,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             )
         case .turntable, .stack:
             return drawRotatedSprite(
+                resolved: resolved,
                 key: key,
                 context: &context,
                 at: point,
@@ -480,6 +590,72 @@ final class CitySpriteAtlas: @unchecked Sendable {
                 accentColor: accentColor
             )
         }
+    }
+
+    /// Tiles a seamless pixel-art texture inside `path` at nearest-neighbor pixel scale
+    /// (`tileWorldSize` in world units × `IsoProjection.s`) using the cached atmospheric pre-tinter.
+    @discardableResult
+    func drawTiledTexture(
+        key: String,
+        context: inout GraphicsContext,
+        in path: Path,
+        sample: CityPalette.Sample,
+        tileWorldSize: CGFloat = 24.0,
+        opacity: Double = 1.0,
+        origin: CGPoint = .zero
+    ) -> Bool {
+        guard opacity > 0.001,
+              !path.isEmpty,
+              let resolved = resolvedEntry(forKey: key),
+              let baseImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
+            return false
+        }
+        let spriteImage: CGImage
+        let cacheKey: String
+        switch resolved.entry.kind {
+        case .static, .stack:
+            spriteImage = baseImage
+            cacheKey = "\(key)#static"
+        case .sheet:
+            let cols = max(1, resolved.entry.cols ?? 1)
+            let rows = max(1, resolved.entry.rows ?? 1)
+            cacheKey = "\(key)#frame:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: cacheKey) ?? baseImage
+        case .turntable:
+            let angles = max(1, resolved.entry.angles ?? resolved.entry.cols ?? resolved.entry.frameCount ?? 16)
+            let cols = max(1, resolved.entry.cols ?? angles)
+            let rows = max(1, resolved.entry.rows ?? ((angles + cols - 1) / cols))
+            cacheKey = "\(key)#angle:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: cacheKey) ?? baseImage
+        }
+
+        let bounds = path.boundingRect
+        guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return false }
+
+        let tinted = tintedSpriteImage(base: spriteImage, cacheKey: cacheKey, sample: sample)
+        let tileW = max(4.0, tileWorldSize * IsoProjection.s)
+        let tileH = max(4.0, tileW * CGFloat(tinted.height) / CGFloat(max(1, tinted.width)))
+
+        let startCol = Int(floor((bounds.minX - origin.x) / tileW))
+        let endCol = Int(ceil((bounds.maxX - origin.x) / tileW))
+        let startRow = Int(floor((bounds.minY - origin.y) / tileH))
+        let endRow = Int(ceil((bounds.maxY - origin.y) / tileH))
+        guard endCol > startCol, endRow > startRow, (endCol - startCol) <= 256, (endRow - startRow) <= 256 else {
+            return false
+        }
+
+        var clipped = context
+        clipped.clip(to: path)
+        clipped.opacity *= opacity
+        let resolvedTile = clipped.resolve(Image(decorative: tinted, scale: 1).interpolation(.none))
+        for row in startRow..<endRow {
+            let ty = origin.y + CGFloat(row) * tileH
+            for col in startCol..<endCol {
+                let tx = origin.x + CGFloat(col) * tileW
+                clipped.draw(resolvedTile, in: CGRect(x: tx, y: ty, width: tileW, height: tileH))
+            }
+        }
+        return true
     }
 
     // MARK: - Geometry & Quantization Helpers
@@ -512,9 +688,15 @@ final class CitySpriteAtlas: @unchecked Sendable {
 
     private func refreshEnvironmentIfNeededLocked() {
         guard explicitDirectoryURL == nil else { return }
-        let envDir = getenv("CGC_SPRITE_DIR").map { String(cString: $0) }
-        let normalizedEnv = (envDir?.isEmpty == false) ? envDir : nil
-        if normalizedEnv != loadedEnvDirectory {
+        let rawEnv = getenv("CGC_SPRITE_DIR")
+        let hasEnv = rawEnv != nil && rawEnv![0] != 0
+        if !hasEnv {
+            if !loadedEnvCString.isEmpty {
+                loadManifestLocked(force: true)
+            }
+            return
+        }
+        if loadedEnvCString.isEmpty || strcmp(rawEnv!, loadedEnvCString) != 0 {
             loadManifestLocked(force: true)
         }
     }
@@ -524,8 +706,15 @@ final class CitySpriteAtlas: @unchecked Sendable {
         entries.removeAll()
         imageCache.removeAllObjects()
 
-        let envDir = getenv("CGC_SPRITE_DIR").map { String(cString: $0) }
-        let normalizedEnv = (envDir?.isEmpty == false) ? envDir : nil
+        let rawEnv = getenv("CGC_SPRITE_DIR")
+        let normalizedEnv: String?
+        if let rawEnv, rawEnv[0] != 0 {
+            normalizedEnv = String(cString: rawEnv)
+            loadedEnvCString = Array(normalizedEnv!.utf8CString)
+        } else {
+            normalizedEnv = nil
+            loadedEnvCString = []
+        }
         loadedEnvDirectory = normalizedEnv
 
         let baseDir: URL?
@@ -737,10 +926,89 @@ final class CitySpriteAtlas: @unchecked Sendable {
         return ctx.makeImage()
     }
 
-    // MARK: - GraphicsContext Compositing
+    // MARK: - CoreGraphics Atmospheric Pre-Tinter & Compositing
+
+    func tintedSpriteImage(
+        base: CGImage,
+        cacheKey: String,
+        sample: CityPalette.Sample
+    ) -> CGImage {
+        let nightClamped = min(1, max(0, sample.night))
+        let tintClamped = min(1, max(0, sample.tintAmount))
+        let nightBucket = Int((nightClamped * 24).rounded())
+        let tintBucket = Int((tintClamped * 12).rounded())
+        if nightBucket == 0 && tintBucket == 0 {
+            return base
+        }
+
+        let trQ = Int(min(15, max(0, (sample.tint.r / 16.0).rounded(.down))))
+        let tgQ = Int(min(15, max(0, (sample.tint.g / 16.0).rounded(.down))))
+        let tbQ = Int(min(15, max(0, (sample.tint.b / 16.0).rounded(.down))))
+        let tintRGBHash = (trQ << 8) | (tgQ << 4) | tbQ
+        let fullKey = "\(cacheKey)#atm:\(nightBucket):\(tintBucket):\(tintRGBHash)" as NSString
+        if let cached = imageCache.object(forKey: fullKey) {
+            return cached
+        }
+
+        let w = max(1, base.width)
+        let h = max(1, base.height)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: w,
+                  height: h,
+                  bitsPerComponent: 8,
+                  bytesPerRow: w * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return base
+        }
+
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.clear(bounds)
+        ctx.interpolationQuality = .none
+        ctx.setAllowsAntialiasing(false)
+        ctx.draw(base, in: bounds)
+
+        if tintBucket > 0 {
+            let effTint = Double(tintBucket) / 12.0
+            let tintAlpha = CGFloat(effTint * 0.35)
+            let tr = CGFloat(min(1, max(0, sample.tint.r / 255.0)))
+            let tg = CGFloat(min(1, max(0, sample.tint.g / 255.0)))
+            let tb = CGFloat(min(1, max(0, sample.tint.b / 255.0)))
+            if let color = CGColor(colorSpace: colorSpace, components: [tr, tg, tb, tintAlpha]) {
+                ctx.setBlendMode(.sourceAtop)
+                ctx.setFillColor(color)
+                ctx.fill(bounds)
+            }
+        }
+
+        if nightBucket > 0 {
+            let effNight = Double(nightBucket) / 24.0
+            let nightStrength = pow(effNight, 1.35)
+            let shadeAlpha = CGFloat(0.68 * nightStrength)
+            let sky = CalmCityStyle.midnightSky
+            if let color = CGColor(
+                colorSpace: colorSpace,
+                components: [CGFloat(sky.r / 255.0), CGFloat(sky.g / 255.0), CGFloat(sky.b / 255.0), shadeAlpha]
+            ) {
+                ctx.setBlendMode(.sourceAtop)
+                ctx.setFillColor(color)
+                ctx.fill(bounds)
+            }
+        }
+
+        guard let tinted = ctx.makeImage() else {
+            return base
+        }
+        imageCache.setObject(tinted, forKey: fullKey, cost: w * h * 4)
+        return tinted
+    }
 
     private func drawBakedSprite(
         base: CGImage,
+        baseCacheKey: String,
         emissive: CGImage?,
         entry: SpriteEntry,
         context: inout GraphicsContext,
@@ -790,36 +1058,11 @@ final class CitySpriteAtlas: @unchecked Sendable {
             )
         }
 
-        let resolvedBase = drawContext.resolve(Image(decorative: base, scale: 1).interpolation(.none))
-        let needsAtmosphericTint = sample.tintAmount > 0.01 || sample.night > 0.01
-
-        if needsAtmosphericTint {
-            drawContext.drawLayer { layer in
-                layer.opacity *= opacity
-                layer.draw(resolvedBase, in: rect)
-                if sample.tintAmount > 0.01 {
-                    var tintLayer = layer
-                    tintLayer.blendMode = .sourceAtop
-                    tintLayer.fill(
-                        Path(rect),
-                        with: .color(sample.tint.color.opacity(sample.tintAmount * 0.35))
-                    )
-                }
-                if sample.night > 0.01 {
-                    let nightStrength = pow(min(1, max(0, sample.night)), 1.35)
-                    var shadeLayer = layer
-                    shadeLayer.blendMode = .sourceAtop
-                    shadeLayer.fill(
-                        Path(rect),
-                        with: .color(CalmCityStyle.midnightSky.color.opacity(0.68 * nightStrength))
-                    )
-                }
-            }
-        } else {
-            var direct = drawContext
-            direct.opacity *= opacity
-            direct.draw(resolvedBase, in: rect)
-        }
+        let tintedBase = tintedSpriteImage(base: base, cacheKey: baseCacheKey, sample: sample)
+        let resolvedBase = drawContext.resolve(Image(decorative: tintedBase, scale: 1).interpolation(.none))
+        var direct = drawContext
+        direct.opacity *= opacity
+        direct.draw(resolvedBase, in: rect)
 
         _ = accentColor
 
