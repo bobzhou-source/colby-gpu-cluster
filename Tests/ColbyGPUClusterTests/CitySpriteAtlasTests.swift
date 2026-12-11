@@ -1187,20 +1187,72 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertEqual(seen.count, count, "pairs should use the whole palette across the city")
     }
 
-    func testSkyIslandsAndWorksChasmRenderInBaseLayerNotLiveOverlay() throws {
+    /// Regression: pine and blossom forest trees vanished at city/street
+    /// zoom (the base skipped them, expecting a live overlay that clipped
+    /// them away). Every forest tree now paints in the depth pass at every
+    /// zoom band, with sprites and with the procedural fallback.
+    func testForestTreesStayVisibleAcrossProvinceCityAndStreetZoom() throws {
         unsetenv("CGC_DISABLE_SPRITES")
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let rendererSource = try String(
-            contentsOf: repoRoot.appendingPathComponent("Sources/ColbyGPUCluster/CityRenderer.swift"),
-            encoding: .utf8
-        )
-        XCTAssertFalse(
-            rendererSource.contains("civic-island-"),
-            "Floating Sky Islands must render in retained CityBaseLayer, never in drawLiveOverlay"
-        )
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let plotRects = scape.plots.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).insetBy(dx: -4, dy: -4) }
+        let animated = staticPaths.forest.filter { tree in
+            CityRenderer.treeSpecies(for: tree).animatedKey != nil
+                && !plotRects.contains { $0.contains(CGPoint(x: tree.x, y: tree.y)) }
+        }
+        let pines = animated.filter { CityRenderer.treeSpecies(for: $0).animatedKey == "tree.pine.anim" }
+        let blossoms = animated.filter { CityRenderer.treeSpecies(for: $0).animatedKey == "tree.blossom.anim" }
+        let probes = [try XCTUnwrap(pines.first), try XCTUnwrap(blossoms.first)]
+        let sample = CityPalette.sample(t: 0.50)
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let size = CGSize(width: 160, height: 160)
+        let atlases = [
+            ("sprites", CitySpriteAtlas.shared),
+            ("procedural", CitySpriteAtlas(directoryURL: try makeTempDir(prefix: "trees-off"), enabled: false)),
+        ]
+        for (atlasLabel, atlas) in atlases {
+            for (band, scale) in [(ZoomBand.province, CGFloat(1.0)), (.city, 2.0), (.street, 3.6)] {
+                XCTAssertEqual(ZoomBand(scale: scale), band)
+                for tree in probes {
+                    let trunk = IsoProjection.project(tree.x, tree.y, 0.6)
+                    let camera = CityCamera(
+                        scale: scale,
+                        translation: CGSize(width: size.width / 2 - trunk.x * scale, height: size.height / 2 - trunk.y * scale)
+                    )
+                    let director = CityDirector()
+                    director.reconcile(scape: scape, date: date, reduceMotion: true, band: band)
+                    let image = try renderCityLayer(size: size) { ctx, sz in
+                        var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+                        r.spriteAtlas = atlas
+                        r.drawLiveOverlay(
+                            context: &ctx, size: sz, date: date, sample: sample,
+                            palette: AppTheme.graphite.palette, camera: camera, band: band,
+                            director: director, refreshState: .fresh, pending: [],
+                            hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                        )
+                    }
+                    let bytes = try rgbaBytes(of: image)
+                    // Opaque pixels in a small window around the trunk centre.
+                    var opaque = 0
+                    for py in 76..<84 {
+                        for px in 76..<84 where bytes[(py * image.width + px) * 4 + 3] > 128 {
+                            opaque += 1
+                        }
+                    }
+                    XCTAssertGreaterThan(
+                        opaque, 8,
+                        "\(atlasLabel) \(band) tree at (\(tree.x), \(tree.y)) must paint in the depth pass"
+                    )
+                }
+            }
+        }
+    }
+
+    /// Sky Islands are vertical objects: they paint in the depth-sorted
+    /// pass with buildings and trees. The retained base keeps only their
+    /// ground shadow and the Works Quarter chasm.
+    func testSkyIslandsRenderInDepthPassAndWorksChasmInBaseLayer() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
 
         let opaqueDir = try makeTempDir(prefix: "islands-opaque")
         let transparentDir = try makeTempDir(prefix: "islands-transparent")
@@ -1270,9 +1322,13 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.spriteAtlas = disabledAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
-        // Opaque magenta Sky Islands visibly paint inside drawBaseWorld, and even with transparent islands
-        // drawWorksSkyChasm transforms the Works Quarter ground vs disabled procedural streets.
-        XCTAssertNotEqual(try rgbaBytes(of: baseOpaque), try rgbaBytes(of: baseTransparent))
+        // Island sprite pixels never reach the retained base; the Works
+        // Quarter chasm still transforms the ground vs procedural streets.
+        assertProceduralFallbackMatches(
+            try rgbaBytes(of: baseOpaque),
+            try rgbaBytes(of: baseTransparent),
+            label: "drawBaseWorld must draw zero civic island sprites"
+        )
         XCTAssertNotEqual(try rgbaBytes(of: baseTransparent), try rgbaBytes(of: baseDisabled))
 
         let liveOpaque = try renderCityLayer(size: size) { ctx, sz in
@@ -1295,10 +1351,10 @@ final class CitySpriteAtlasTests: XCTestCase {
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
-        assertProceduralFallbackMatches(
+        XCTAssertNotEqual(
             try rgbaBytes(of: liveOpaque),
             try rgbaBytes(of: liveTransparent),
-            label: "drawLiveOverlay must draw zero civic island sprites"
+            "Opaque Sky Island sprites paint in the depth-sorted live pass"
         )
     }
 
@@ -1508,29 +1564,39 @@ final class CitySpriteAtlasTests: XCTestCase {
         unsetenv("CGC_SPRITE_DIR")
         CitySpriteAtlas.enabled = true
         let atlas = CitySpriteAtlas()
-        XCTAssertEqual(atlas.spriteCount, 121)
+        XCTAssertEqual(atlas.spriteCount, 131)
 
         let wave6Keys = [
-            // Multi-state actors
+            // Multi-state & 4-way actors
             "actor.researcher.walk",
+            "actor.researcher.walkBack",
+            "actor.researcher.umbrella",
             "actor.researcher.idle",
             "actor.researcher.sit",
             "actor.researcher.work",
             "actor.researcher.wait",
             "actor.researcher.cheer",
+            "actor.scholar.walk",
+            "actor.scholar.walkBack",
+            "actor.scholar.sit",
             "actor.own.walk",
+            "actor.own.walkBack",
             "actor.own.work",
             "actor.own.cheer",
             "actor.agent.walk",
+            "actor.courier.walkBack",
+            "actor.worker.walk",
             "actor.worker.work",
             // Living props & FX
             "prop.picnic.blanket",
+            "prop.hazard.anim",
             "prop.corgi.anim",
             "prop.kite.anim",
             "prop.fountain.anim",
             "prop.campfire.anim",
             "prop.hoist.anim",
             "fx.vent.anim",
+            "fx.steam.anim",
             "fx.waterfall.anim",
             "prop.duck.anim",
             "tree.pine.anim",
@@ -1823,12 +1889,23 @@ final class CitySpriteAtlasTests: XCTestCase {
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
-        XCTAssertNotEqual(try rgbaBytes(of: sparseQueueImg), try rgbaBytes(of: crowdedQueueImg))
-        XCTAssertGreaterThan(nonTransparentPixelCount(in: crowdedQueueImg), nonTransparentPixelCount(in: sparseQueueImg))
+        let sparseBytes = try rgbaBytes(of: sparseQueueImg)
+        let crowdedBytes = try rgbaBytes(of: crowdedQueueImg)
+        XCTAssertNotEqual(sparseBytes, crowdedBytes)
+        var changedPixels = 0
+        for idx in stride(from: 0, to: min(sparseBytes.count, crowdedBytes.count), by: 4) {
+            if sparseBytes[idx] != crowdedBytes[idx] ||
+                sparseBytes[idx + 1] != crowdedBytes[idx + 1] ||
+                sparseBytes[idx + 2] != crowdedBytes[idx + 2] ||
+                sparseBytes[idx + 3] != crowdedBytes[idx + 3] {
+                changedPixels += 1
+            }
+        }
+        XCTAssertGreaterThan(changedPixels, 200)
 
-        // Hover reactivity: hovering within 24pt of a visible citizen pops heart/cheer state
+        // Hover reactivity: hovering a busy plot's apron changes the frame.
         let busyPlot = try XCTUnwrap(scape.plots.first { !$0.isCivic && ($0.mode == .lit || $0.mode == .half) })
-        let citizenWorld = CityRenderer.citizenWorldPosition(plot: busyPlot, index: 0, date: t0, reduceMotion: true)
+        let citizenWorld = CityWorldAnchor(x: busyPlot.x + busyPlot.w / 2, y: busyPlot.y + busyPlot.d - 0.8, z: 0.05)
         let citizenWorldScreen = IsoProjection.project(citizenWorld.x, citizenWorld.y, citizenWorld.z)
         let citizenCam = CityCamera(
             scale: 4.0,

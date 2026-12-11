@@ -946,6 +946,48 @@ private final class HoverState {
 
 
 enum CitySceneHitTest {
+    /// Nearest tree whose canopy sits under the tap: forest, river-island
+    /// and plot trees. Returns the canopy's world point for the leaf burst.
+    static func tree(
+        at screenPoint: CGPoint,
+        in scape: CityScape,
+        staticPaths: CitySceneStaticPaths,
+        camera: CityCamera
+    ) -> (x: CGFloat, y: CGFloat, z: CGFloat)? {
+        let hitRadius = min(26, max(8, 1.3 * IsoProjection.s * camera.scale))
+        var best: (point: (x: CGFloat, y: CGFloat, z: CGFloat), depth: CGFloat)?
+        func consider(_ tree: Tree, baseZ: CGFloat) {
+            let canopyZ = baseZ + 0.9 + (0.65 + tree.size * 0.6) * 0.6
+            let center = camera.apply(IsoProjection.project(tree.x, tree.y, canopyZ))
+            guard hypot(screenPoint.x - center.x, screenPoint.y - center.y) <= hitRadius else { return }
+            let depth = tree.x + tree.y
+            if best == nil || depth > best!.depth {
+                best = ((tree.x, tree.y, canopyZ), depth)
+            }
+        }
+        for tree in staticPaths.forest { consider(tree, baseZ: 0) }
+        for tree in CityRenderer.riverIslandTrees { consider(tree, baseZ: 0) }
+        for plot in scape.plots where !plot.isCivic && plot.mode != .closed {
+            for tree in plot.trees { consider(tree, baseZ: 0.7) }
+        }
+        return best?.point
+    }
+
+    /// The nearest parked car under the tap.
+    static func parkedCar(
+        at screenPoint: CGPoint,
+        staticPaths: CitySceneStaticPaths,
+        camera: CityCamera
+    ) -> CityPlacementPlan.ParkedCar? {
+        let hitRadius = min(22, max(8, 1.2 * IsoProjection.s * camera.scale))
+        return staticPaths.placement.parkedCars
+            .filter { car in
+                let center = camera.apply(IsoProjection.project(car.x, car.y, 0.4))
+                return hypot(screenPoint.x - center.x, screenPoint.y - center.y) <= hitRadius
+            }
+            .max { $0.x + $0.y < $1.x + $1.y }
+    }
+
     static func plot(at screenPoint: CGPoint, in scape: CityScape, camera: CityCamera) -> CityPlot? {
         let world = IsoProjection.unproject(camera.invert(screenPoint))
         return scape.plots
@@ -959,26 +1001,21 @@ enum CitySceneHitTest {
             }
     }
 
-    static func citizen(
+    /// The walker under the pointer: the nearest agent whose body centre
+    /// projects within 8pt.
+    static func agent(
         at screenPoint: CGPoint,
-        in scape: CityScape,
-        date: Date,
-        reduceMotion: Bool,
+        frames: [CityAgentFrame],
         camera: CityCamera
-    ) -> (plot: CityPlot, job: ClusterJob, citizenIndex: Int)? {
-        let lod = CityDetailLevel(scale: camera.scale, band: ZoomBand(scale: camera.scale))
-        for plot in scape.plots where plot.mode == .lit || plot.mode == .half {
-            let jobs = plot.node.jobs
-            guard !jobs.isEmpty else { continue }
-            for index in 0..<CityRenderer.visibleResidentCount(for: plot, lod: lod) {
-                let job = jobs[index % jobs.count]
-                let p = CityRenderer.citizenWorldPosition(plot: plot, index: index, date: date, reduceMotion: reduceMotion)
-                let position = camera.apply(IsoProjection.project(p.x, p.y, p.z + CityRenderer.humanWorldHeight / 2))
-                guard hypot(screenPoint.x - position.x, screenPoint.y - position.y) <= 8 else { continue }
-                return (plot, job, index)
-            }
+    ) -> CityAgentFrame? {
+        var best: (frame: CityAgentFrame, distance: CGFloat)?
+        for frame in frames {
+            let position = camera.apply(IsoProjection.project(frame.x, frame.y, frame.z + CityRenderer.humanWorldHeight / 2))
+            let distance = hypot(screenPoint.x - position.x, screenPoint.y - position.y)
+            guard distance <= 8, distance < (best?.distance ?? .infinity) else { continue }
+            best = (frame, distance)
         }
-        return nil
+        return best?.frame
     }
 
     @MainActor
@@ -1299,7 +1336,7 @@ struct CitySceneView: View {
 
     private struct Bubble: Identifiable {
         let plotID: String
-        let citizenIndex: Int
+        let agentID: String
         let text: String
         let shownAt: Date
         var id: String { "\(plotID)-\(shownAt.timeIntervalSinceReferenceDate)" }
@@ -1462,7 +1499,7 @@ struct CitySceneView: View {
                         hoverPoint: hover.point,
                         hoveredPlotID: hover.plotID,
                         selectedPlotID: selectedPlotID,
-                        bubble: bubble.map { ($0.plotID, $0.citizenIndex, $0.text, $0.shownAt) },
+                        bubble: bubble.map { ($0.plotID, $0.agentID, $0.text, $0.shownAt) },
                         construction: construction,
                         route: routeLink.flatMap { $0.isShown.wrappedValue ? $0.route : nil }
                     )
@@ -1975,19 +2012,25 @@ struct CitySceneView: View {
     }
 
     private func handleTap(at point: CGPoint, scape: CityScape, date: Date, camera: CityCamera) {
-        if let hit = CitySceneHitTest.citizen(
-            at: point,
-            in: scape,
-            date: date,
-            reduceMotion: reduceMotion,
-            camera: camera
-        ) {
-            bubble = Bubble(
-                plotID: hit.plot.id,
-                citizenIndex: hit.citizenIndex,
-                text: "\(hit.job.name) · \(DurationText.compact(hit.job.elapsedSeconds)) in",
-                shownAt: date
+        let agents = director.agentSystem(scape: scape, staticPaths: staticPaths)
+        if let agent = CitySceneHitTest.agent(at: point, frames: agents.frames, camera: camera) {
+            agents.react(
+                near: CGPoint(x: agent.x, y: agent.y),
+                radius: 0.3,
+                kind: agent.archetype == .corgi ? .corgiLeap : .cheer,
+                at: date
             )
+            if let plotID = agent.plotID,
+               let plot = scape.plots.first(where: { $0.id == plotID }),
+               !plot.node.jobs.isEmpty {
+                let job = plot.node.jobs[(cityStableByteHash(agent.id) & Int.max) % plot.node.jobs.count]
+                bubble = Bubble(
+                    plotID: plot.id,
+                    agentID: agent.id,
+                    text: "\(job.name) · \(DurationText.compact(job.elapsedSeconds)) in",
+                    shownAt: date
+                )
+            }
         } else if CitySceneHitTest.kaijuHit(
             at: point,
             scape: scape,
@@ -2017,8 +2060,13 @@ struct CitySceneView: View {
             camera: camera
         ) {
             director.triggerCorgiJoy(plotID: corgiPlotID, at: date)
+        } else if let car = CitySceneHitTest.parkedCar(at: point, staticPaths: staticPaths, camera: camera) {
+            director.triggerCarHonk(carID: CityRenderer.parkedCarID(car), at: date)
+        } else if let tree = CitySceneHitTest.tree(at: point, in: scape, staticPaths: staticPaths, camera: camera) {
+            director.triggerLeafBurst(x: tree.x, y: tree.y, z: tree.z, at: date)
         } else {
             let plot = CitySceneHitTest.plot(at: point, in: scape, camera: camera)
+            if let plot { director.triggerPlotPulse(plotID: plot.id, at: date) }
             selectedPlotID = CityTapResolution.apply(
                 intent: .select,
                 plotID: plot?.id,

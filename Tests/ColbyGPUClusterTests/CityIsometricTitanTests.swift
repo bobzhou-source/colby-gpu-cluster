@@ -163,7 +163,7 @@ struct CityIsometricTitanTests {
         #expect(breath.head.baseZ > asleep.head.baseZ)
     }
 
-    @Test("Every mass is drawn exactly once: retained base and live overlay never overlap")
+    @Test("Every mass is drawn exactly once: grounded, posed and head-assembly sets never overlap")
     func massesPartitionCleanly() {
         let titan = CityIsometricTitanGeometry(x: 0, y: 0)
         let faceInlays = [titan.brow, titan.nose, titan.mouth, titan.eyeSlit, titan.eyeOpen, titan.pupil]

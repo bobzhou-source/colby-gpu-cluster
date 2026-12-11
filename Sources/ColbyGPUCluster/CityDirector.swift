@@ -52,6 +52,92 @@ final class CityDirector {
     private var seenJobIDsByPlot: [String: Set<String>] = [:]
     private var hasReconciled = false
 
+    /// The walking crowd, rebuilt only when the scape's layout changes.
+    /// Advancing it per frame must not invalidate observers.
+    @ObservationIgnored private var agentCache: (key: Int, system: CityAgentSystem)?
+
+    /// The crowd for this layout. Building the nav graph is the only
+    /// expensive step, so it runs once per plot arrangement.
+    func agentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
+        var hasher = Hasher()
+        for plot in scape.plots {
+            hasher.combine(plot.id)
+            hasher.combine(plot.x)
+            hasher.combine(plot.y)
+            hasher.combine(plot.w)
+            hasher.combine(plot.d)
+        }
+        hasher.combine(staticPaths.groundWorldBounds.width)
+        hasher.combine(staticPaths.groundWorldBounds.height)
+        let key = hasher.finalize()
+        if let agentCache, agentCache.key == key {
+            return agentCache.system
+        }
+        let graph = CityNavGraph(
+            scape: scape,
+            occupancy: staticPaths.occupancy,
+            groundBounds: staticPaths.groundWorldBounds
+        )
+        let system = CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement)
+        agentCache = (key, system)
+        return system
+    }
+
+    // MARK: - Director events (live overlay only; never in CityBaseRenderKey)
+
+    /// A drain or recovery ring expanding from a plot.
+    struct StatusRing: Equatable {
+        let start: Date
+        /// true: the node was drained (amber); false: it recovered (emerald).
+        let drained: Bool
+    }
+
+    /// A burst of leaves shaken from a clicked tree, in world coordinates.
+    struct LeafBurst: Equatable {
+        let x: CGFloat
+        let y: CGFloat
+        let z: CGFloat
+        let start: Date
+    }
+
+    static let arrivalDuration: TimeInterval = 2.4
+    static let statusRingDuration: TimeInterval = 2.4
+    static let plotPulseDuration: TimeInterval = 1.6
+    static let leafBurstDuration: TimeInterval = 1.4
+    static let carHonkDuration: TimeInterval = 1.2
+
+    /// Plots where a job just started: dust and a flare at the pad.
+    private(set) var arrivalsByPlot: [String: Date] = [:]
+    private(set) var statusRingsByPlot: [String: StatusRing] = [:]
+    /// Clicked buildings: a load pulse and a cheer from nearby walkers.
+    private(set) var plotPulseByPlot: [String: Date] = [:]
+    private(set) var leafBursts: [LeafBurst] = []
+    /// Clicked cars by their live item id: headlight flash and a horn note.
+    private(set) var carHonks: [String: Date] = [:]
+    private var drainedPlotIDs: Set<String> = []
+
+    func triggerPlotPulse(plotID: String, at date: Date = Date()) {
+        plotPulseByPlot[plotID] = date
+    }
+
+    func triggerLeafBurst(x: CGFloat, y: CGFloat, z: CGFloat, at date: Date = Date()) {
+        leafBursts.removeAll { date.timeIntervalSince($0.start) >= Self.leafBurstDuration }
+        leafBursts.append(LeafBurst(x: x, y: y, z: z, start: date))
+        if leafBursts.count > 8 { leafBursts.removeFirst(leafBursts.count - 8) }
+    }
+
+    func triggerCarHonk(carID: String, at date: Date = Date()) {
+        carHonks[carID] = date
+    }
+
+    /// 0...1 progress of a timed event, nil once it has played out.
+    static func eventProgress(since start: Date?, duration: TimeInterval, at date: Date) -> Double? {
+        guard let start else { return nil }
+        let elapsed = date.timeIntervalSince(start)
+        guard elapsed >= 0, elapsed < duration else { return nil }
+        return elapsed / duration
+    }
+
     func triggerKaijuRoar(at date: Date = Date()) {
         kaijuRoarUntil = date.addingTimeInterval(2.6)
     }
@@ -84,6 +170,11 @@ final class CityDirector {
         if let kaijuRoarUntil, date >= kaijuRoarUntil { self.kaijuRoarUntil = nil }
         if let titanWinkUntil, date >= titanWinkUntil { self.titanWinkUntil = nil }
         corgiJoyByPlot = corgiJoyByPlot.filter { date < $0.value }
+        arrivalsByPlot = arrivalsByPlot.filter { date.timeIntervalSince($0.value) < Self.arrivalDuration }
+        statusRingsByPlot = statusRingsByPlot.filter { date.timeIntervalSince($0.value.start) < Self.statusRingDuration }
+        plotPulseByPlot = plotPulseByPlot.filter { date.timeIntervalSince($0.value) < Self.plotPulseDuration }
+        leafBursts.removeAll { date.timeIntervalSince($0.start) >= Self.leafBurstDuration }
+        carHonks = carHonks.filter { date.timeIntervalSince($0.value) < Self.carHonkDuration }
 
         let plotsByID = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, $0) })
         let currentPlotIDs = Set(plotsByID.keys)
@@ -92,6 +183,9 @@ final class CityDirector {
         for plotID in disappearedPlotIDs {
             seenJobIDsByPlot.removeValue(forKey: plotID)
             celebrationsByPlot.removeValue(forKey: plotID)
+            arrivalsByPlot.removeValue(forKey: plotID)
+            statusRingsByPlot.removeValue(forKey: plotID)
+            drainedPlotIDs.remove(plotID)
             settledStages.removeValue(forKey: plotID)
             densityTransitions.removeValue(forKey: plotID)
         }
@@ -114,6 +208,14 @@ final class CityDirector {
                 continue
             }
             let previousObservedJobIDs = seenJobIDsByPlot[plotID, default: []]
+            let isDrained = plot.node.status == .drain
+            if hasReconciled, isDrained != drainedPlotIDs.contains(plotID) {
+                statusRingsByPlot[plotID] = StatusRing(start: date, drained: isDrained)
+            }
+            if isDrained { drainedPlotIDs.insert(plotID) } else { drainedPlotIDs.remove(plotID) }
+            if hasReconciled, !observedJobIDs.subtracting(previousObservedJobIDs).isEmpty {
+                arrivalsByPlot[plotID] = date
+            }
             let jobsForCars = band == .province ? [] : plot.node.jobs
             let renderedJobIDs = isEligible ? Set(jobsForCars.map(\.id)) : []
             let jobsByID = Dictionary(uniqueKeysWithValues: plot.node.jobs.map { ($0.id, $0) })

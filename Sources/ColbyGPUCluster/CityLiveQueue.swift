@@ -11,12 +11,6 @@ enum CityLiveLayer: Int, Comparable {
     }
 }
 
-enum CityLiveOcclusionMode: Equatable {
-    case none
-    case skip
-    case punch(exclusionGroup: String? = nil)
-}
-
 struct CityWorldAnchor: Equatable, Sendable {
     let x: CGFloat
     let y: CGFloat
@@ -26,10 +20,30 @@ struct CityWorldAnchor: Equatable, Sendable {
 struct CityLiveItemDescriptor: Equatable {
     let id: String
     let layer: CityLiveLayer
-    let mode: CityLiveOcclusionMode
     let anchor: CityWorldAnchor
     let sortKey: CGFloat
-    let probeBounds: CGRect?
+    /// World volume used for topological depth ordering.
+    let box: CityWorldBox
+    /// Projected (pre-camera) paint bounds; overlap detection uses these.
+    let screenBounds: CGRect?
+
+    /// An actor-sized default box sits on the anchor (0.22wu half-size,
+    /// 1.3wu tall) so walkers sort correctly against walls and trees.
+    init(
+        id: String,
+        layer: CityLiveLayer,
+        anchor: CityWorldAnchor,
+        sortKey: CGFloat,
+        box: CityWorldBox? = nil,
+        screenBounds: CGRect? = nil
+    ) {
+        self.id = id
+        self.layer = layer
+        self.anchor = anchor
+        self.sortKey = sortKey
+        self.box = box ?? .around(x: anchor.x, y: anchor.y, radius: 0.22, z0: anchor.z, z1: anchor.z + 1.3)
+        self.screenBounds = screenBounds
+    }
 }
 
 struct CityLiveItem {
@@ -37,60 +51,61 @@ struct CityLiveItem {
     let draw: @MainActor (inout GraphicsContext) -> Void
 }
 
-/// Collects every live-overlay sprite, then draws them in world-depth order:
-/// layer, then sort key, then enqueue order. Intra-group paint order within one
-/// layer/depth tie therefore remains stable.
+/// One frame's depth pass. Static world objects and live actors are added
+/// with their world boxes; `CityDepthScene` orders them topologically
+/// (layer first, then separating-axis relations among overlapping items,
+/// then sort key, then enqueue order). Nothing is clipped or skipped:
+/// nearer objects simply paint later.
 struct CityLiveQueue {
-    private(set) var items: [CityLiveItem] = []
+    private var scene = CityDepthScene<CityLiveItem>(reservingCapacity: 512)
+
+    var items: [CityLiveItem] { scene.items.map(\.payload) }
 
     mutating func enqueue(
         _ descriptor: CityLiveItemDescriptor,
         draw: @escaping @MainActor (inout GraphicsContext) -> Void
     ) {
-        items.append(CityLiveItem(descriptor: descriptor, draw: draw))
+        scene.add(
+            box: descriptor.box,
+            screenBounds: descriptor.screenBounds,
+            layer: descriptor.layer,
+            priority: descriptor.sortKey,
+            payload: CityLiveItem(descriptor: descriptor, draw: draw)
+        )
+    }
+
+    /// Adds a stationary world object (building, tree, lamp, ...).
+    mutating func add(
+        box: CityWorldBox,
+        screenBounds: CGRect?,
+        priority: CGFloat,
+        draw: @escaping @MainActor (inout GraphicsContext) -> Void
+    ) {
+        let descriptor = CityLiveItemDescriptor(
+            id: "",
+            layer: .world,
+            anchor: CityWorldAnchor(x: box.maxX, y: box.maxY, z: box.minZ),
+            sortKey: priority,
+            box: box,
+            screenBounds: screenBounds
+        )
+        scene.add(
+            box: box,
+            screenBounds: screenBounds,
+            layer: .world,
+            priority: priority,
+            payload: CityLiveItem(descriptor: descriptor, draw: draw)
+        )
     }
 
     func sortedItems() -> [CityLiveItem] {
-        items.enumerated().sorted {
-            let lhs = $0.element.descriptor
-            let rhs = $1.element.descriptor
-            if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
-            if lhs.sortKey != rhs.sortKey { return lhs.sortKey < rhs.sortKey }
-            return $0.offset < $1.offset
-        }.map(\.element)
+        scene.paintOrder().map { scene.items[$0].payload }
     }
 
     @MainActor
-    func draw(context: inout GraphicsContext, field: CityOcclusionField) {
-        for item in sortedItems() {
-            let descriptor = item.descriptor
-            switch descriptor.mode {
-            case .none:
-                item.draw(&context)
-            case .skip:
-                guard !field.isHidden(
-                    worldX: descriptor.anchor.x,
-                    worldY: descriptor.anchor.y,
-                    z: descriptor.anchor.z
-                ) else { continue }
-                item.draw(&context)
-            case let .punch(exclusionGroup):
-                guard let probe = descriptor.probeBounds,
-                      let mask = field.punchMask(
-                        worldX: descriptor.anchor.x,
-                        worldY: descriptor.anchor.y,
-                        spriteBounds: probe,
-                        excluding: exclusionGroup
-                      ) else {
-                    item.draw(&context)
-                    continue
-                }
-                context.drawLayer { layer in
-                    item.draw(&layer)
-                    layer.blendMode = .destinationOut
-                    layer.fill(mask, with: .color(.black))
-                }
-            }
+    func draw(context: inout GraphicsContext) {
+        for index in scene.paintOrder() {
+            scene.items[index].payload.draw(&context)
         }
     }
 }

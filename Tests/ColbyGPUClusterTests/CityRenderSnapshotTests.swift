@@ -354,13 +354,13 @@ final class CityRenderSnapshotTests: XCTestCase {
         let idle = ClusterSnapshot(generatedAt: busy.generatedAt, nodes: idleNodes, pending: busy.pending)
         let (_, camera, band) = cameras(size: size).first { $0.0 == "city" }!
 
-        let busyBase = try renderBasePNG(snapshot: busy, camera: camera, t: 0.5, band: band, size: size)
-        let idleBase = try renderBasePNG(snapshot: idle, camera: camera, t: 0.5, band: band, size: size)
+        let busyFrame = try renderPNG(snapshot: busy, camera: camera, t: 0.5, band: band, size: size)
+        let idleFrame = try renderPNG(snapshot: idle, camera: camera, t: 0.5, band: band, size: size)
 
         XCTAssertNotEqual(
-            busyBase.dataProvider?.data as Data?,
-            idleBase.dataProvider?.data as Data?,
-            "The retained base must refresh facade occupancy when active GPU jobs change."
+            busyFrame.dataProvider?.data as Data?,
+            idleFrame.dataProvider?.data as Data?,
+            "The composed world frame must refresh facade occupancy when active GPU jobs change."
         )
     }
 

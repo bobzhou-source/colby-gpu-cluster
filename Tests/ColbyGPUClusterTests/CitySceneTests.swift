@@ -1067,66 +1067,140 @@ final class CitySceneTests: XCTestCase {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
         h200-01|idle|gpu:H200:1
         """))
-        let plot = try XCTUnwrap(scape.plots.first)
+        let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
         let behind = Tree(x: plot.x - 1, y: plot.y - 1, size: 1)
         let inFront = Tree(x: plot.x + plot.w + 1, y: plot.y + plot.d + 1, size: 1)
 
-        XCTAssertEqual(
-            CityRenderer.baseWorldDepthItems(
-                plots: [plot],
-                forest: [behind, inFront],
-                lamps: []
-            ).map(\.kind),
-            [.forestTree, .plot, .forestTree],
-            "A foreground tree must paint after a farther plot slab instead of being buried under it."
-        )
+        let kinds = CityRenderer.worldDepthPaintOrder(
+            CityRenderer.worldDepthEntries(plots: [plot], forest: [behind, inFront], lamps: [])
+        ).map(\.kind)
+        XCTAssertEqual(kinds.first, .forestTree, "A tree behind the plot paints before its slab and towers.")
+        XCTAssertEqual(kinds.last, .forestTree, "A foreground tree must paint after a farther plot slab and its towers.")
+        XCTAssertTrue(kinds.contains(.plotSlab))
+    }
+
+    /// Every pair whose screen bounds overlap and whose world boxes are
+    /// separated on an axis must paint back-to-front.
+    private func assertPaintOrderRespectsSeparatingAxes(
+        _ entries: [CityRenderer.WorldDepthEntry],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        var scene = CityDepthScene<Int>(reservingCapacity: entries.count)
+        for (index, entry) in entries.enumerated() {
+            scene.add(box: entry.box, screenBounds: entry.screenBounds, priority: entry.priority, payload: index)
+        }
+        let order = scene.paintOrder()
+        var position = [Int](repeating: 0, count: order.count)
+        for (rank, index) in order.enumerated() { position[index] = rank }
+        for a in entries.indices {
+            for b in entries.indices where a < b {
+                let boundsA = entries[a].screenBounds ?? entries[a].box.projectedBounds
+                let boundsB = entries[b].screenBounds ?? entries[b].box.projectedBounds
+                guard boundsA.intersects(boundsB),
+                      let aBehind = CityWorldBox.isBehind(entries[a].box, entries[b].box) else { continue }
+                XCTAssertEqual(
+                    position[a] < position[b], aBehind,
+                    "\(entries[a].item.kind) vs \(entries[b].item.kind) painted against their separating axis",
+                    file: file, line: line
+                )
+            }
+        }
     }
 
     func testSleepingTitanMassesInterleaveWithForestDepth() {
         let titan = CityIsometricTitanGeometry(x: 10, y: 10)
-        // The head assembly, the sky-side shoulder, and its arm draw in the
-        // live overlay so wake/breath animate per frame; only the grounded
-        // masses interleave with world depth here.
-        let sortedKeys = titan.groundedSolids.map(\.sortKey)
-        let interleavedKey = (sortedKeys[0] + sortedKeys[1]) / 2
-        let betweenMasses = Tree(x: interleavedKey / 2, y: interleavedKey / 2, size: 1)
-
-        let items = CityRenderer.baseWorldDepthItems(
-            plots: [],
-            forest: [betweenMasses],
-            lamps: [],
-            titan: titan
-        )
-        let titanCount = items.filter { $0.kind == .titan }.count
-        let treeCount = items.filter { $0.kind == .forestTree }.count
-        
-        XCTAssertEqual(
-            titanCount,
-            titan.groundedSolids.count,
-            "Every grounded titan solid must appear in the base depth queue."
-        )
-        XCTAssertEqual(treeCount, 1, "Exactly one synthetic forest tree.")
-        
-        let titanIndices = items.indices.filter { items[$0].kind == .titan }
-        let treeIndex = try? XCTUnwrap(items.firstIndex { $0.kind == .forestTree })
-        XCTAssertGreaterThanOrEqual(titanIndices.count, 2)
-        if titanIndices.count >= 2, let treeIndex {
-            XCTAssertTrue(
-                treeIndex > titanIndices[0] && treeIndex < titanIndices[1],
-                "World geometry between titan masses must remain visible instead of being covered by one aggregate draw."
-            )
+        let solids = titan.groundedSolids + titan.dynamicSolids
+        // A ring of trees all around the body: each must land in front of
+        // or behind the masses it overlaps on screen by world geometry.
+        var forest: [Tree] = []
+        let footprint = titan.worldFootprintBounds.insetBy(dx: -2, dy: -2)
+        for step in stride(from: footprint.minX, through: footprint.maxX, by: 2) {
+            forest.append(Tree(x: step, y: footprint.minY, size: 1))
+            forest.append(Tree(x: step, y: footprint.maxY, size: 1))
         }
+        for step in stride(from: footprint.minY, through: footprint.maxY, by: 2) {
+            forest.append(Tree(x: footprint.minX, y: step, size: 1))
+            forest.append(Tree(x: footprint.maxX, y: step, size: 1))
+        }
+        let entries = CityRenderer.worldDepthEntries(
+            plots: [],
+            forest: forest,
+            lamps: [],
+            titan: titan,
+            titanSolids: solids
+        )
+        let items = CityRenderer.worldDepthPaintOrder(entries)
+        XCTAssertEqual(items.filter { $0.kind == .titan }.count, solids.count, "Every titan mass is its own depth item.")
+        XCTAssertEqual(items.filter { $0.kind == .forestTree }.count, forest.count)
+        let titanIndices = items.indices.filter { items[$0].kind == .titan }
+        let treeIndices = items.indices.filter { items[$0].kind == .forestTree }
+        XCTAssertTrue(
+            treeIndices.contains { $0 > titanIndices.first! && $0 < titanIndices.last! },
+            "World geometry interleaves with the titan's masses instead of one aggregate draw."
+        )
+        assertPaintOrderRespectsSeparatingAxes(entries)
+    }
+
+    func testCityWorldDepthOrderRespectsSeparatingAxes() throws {
+        let scape = CityScape.build(snapshot: try snapshot(sinfo: """
+        h200-01|idle|gpu:H200:1
+        h200-02|mixed|gpu:H200:8
+        n10|drain|gpu:A100:4
+        n12|idle|
+        """))
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let entries = CityRenderer.worldDepthEntries(
+            plots: scape.plots,
+            forest: Array(staticPaths.forest.prefix(160)),
+            lamps: scape.lamps.map { CGPoint(x: $0.0, y: $0.1) }
+        )
+        XCTAssertGreaterThan(entries.count, 20)
+        assertPaintOrderRespectsSeparatingAxes(entries)
+    }
+
+    func testDirectorEventsRingDrainsAndRecoveriesAndFlareJobStarts() throws {
+        let idle = CityScape.build(snapshot: try snapshot(sinfo: """
+        h200-01|idle|gpu:H200:8|gpu:H200:0(IDX:N/A)
+        a100-01|idle|gpu:A100:4|gpu:A100:0(IDX:N/A)
+        """))
+        let busy = CityScape.build(snapshot: try snapshot(
+            sinfo: """
+            h200-01|mixed|gpu:H200:8|gpu:H200:1(IDX:0)
+            a100-01|drain|gpu:A100:4|gpu:A100:0(IDX:N/A)
+            """,
+            squeue: """
+            301|alice|train-a|RUNNING|00:10:00|01:00:00|1|h200-01|h200-01
+            """
+        ))
+        let h200 = try XCTUnwrap(busy.plots.first { $0.node.name == "h200-01" }).id
+        let a100 = try XCTUnwrap(busy.plots.first { $0.node.name == "a100-01" }).id
+        let director = CityDirector()
+        let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        director.reconcile(scape: idle, date: t0, reduceMotion: false, band: .city)
+        XCTAssertTrue(director.statusRingsByPlot.isEmpty, "The first observation is a baseline, not an event.")
+        XCTAssertTrue(director.arrivalsByPlot.isEmpty)
+
+        let t1 = t0.addingTimeInterval(5)
+        director.reconcile(scape: busy, date: t1, reduceMotion: false, band: .city)
+        XCTAssertEqual(director.statusRingsByPlot[a100], CityDirector.StatusRing(start: t1, drained: true))
+        XCTAssertEqual(director.arrivalsByPlot[h200], t1)
+        XCTAssertNil(director.arrivalsByPlot[a100])
+
+        let t2 = t1.addingTimeInterval(CityDirector.statusRingDuration + 1)
+        director.reconcile(scape: idle, date: t2, reduceMotion: false, band: .city)
+        XCTAssertEqual(director.statusRingsByPlot[a100], CityDirector.StatusRing(start: t2, drained: false), "Recovery rings emerald.")
+        XCTAssertNil(director.arrivalsByPlot[h200], "Expired job-start flares are dropped.")
+        XCTAssertNotNil(director.celebrationsByPlot[h200], "A finished job still earns fireworks.")
+
+        XCTAssertEqual(CityDirector.eventProgress(since: t2, duration: 2, at: t2.addingTimeInterval(1)), 0.5)
+        XCTAssertNil(CityDirector.eventProgress(since: t2, duration: 2, at: t2.addingTimeInterval(2)))
+        XCTAssertNil(CityDirector.eventProgress(since: t2, duration: 2, at: t2.addingTimeInterval(-1)))
     }
 
     func testHumanSilhouetteStaysSmallerThanFacadeWindowPitch() {
         XCTAssertLessThanOrEqual(CityRenderer.humanWorldHeight, 0.55)
         XCTAssertEqual(CityRenderer.maxBuildingWorldHeight, 20)
-    }
-
-    func testVisibleResidentsScaleWithGPUCapacityAndJobPressureButStayCapped() {
-        XCTAssertEqual(CityRenderer.visibleResidentCount(gpuCount: 8, jobPressure: 1), 12)
-        XCTAssertEqual(CityRenderer.visibleResidentCount(gpuCount: 8, jobPressure: 0.25), 6)
-        XCTAssertEqual(CityRenderer.visibleResidentCount(gpuCount: 8, jobPressure: 0), 0)
     }
 
     func testPavilionWindowsUseJobPressureInsteadOfStaticNightHashes() {
@@ -1339,35 +1413,20 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(CityTapIntent.resolve(doubleTapRecognized: true), .focus)
         XCTAssertEqual(CityTapIntent.resolve(doubleTapRecognized: false), .select)
     }
-    func testCitizenHitReturnsTheTappedCitizenIndexForMultiJobPlot() throws {
-        let scape = CityScape.build(snapshot: try snapshot(
-            sinfo: "h200-01|alloc|gpu:H200:1",
-            squeue: """
-            100|alice|train-a|RUNNING|01:00:00|02:00:00|1|h200-01|h200-01
-            101|bob|train-b|RUNNING|01:00:00|02:00:00|1|h200-01|h200-01
-            """
-        ))
-        let plot = try XCTUnwrap(scape.plots.only)
-        XCTAssertEqual(plot.mode, .lit)
-        XCTAssertEqual(plot.node.jobs.count, 2)
-        let citizenIndex = 1
-        let camera = CityCamera(scale: 20, translation: .zero)
-        let date = Date(timeIntervalSinceReferenceDate: 1_000)
-        let p = CityRenderer.citizenWorldPosition(plot: plot, index: citizenIndex, date: date, reduceMotion: true)
-        let position = camera.apply(IsoProjection.project(p.x, p.y, p.z + CityRenderer.humanWorldHeight / 2))
-
-        let hit = try XCTUnwrap(
-            CitySceneHitTest.citizen(
-                at: position,
-                in: scape,
-                date: date,
-                reduceMotion: true,
-                camera: camera
+    func testAgentHitReturnsTheNearestWalkerUnderThePointer() throws {
+        func frame(_ id: String, x: CGFloat, y: CGFloat) -> CityAgentFrame {
+            CityAgentFrame(
+                id: id, archetype: .researcher, state: .walk, heading: .se,
+                x: x, y: y, z: 0, accentHue: 0.2, emote: nil, plotID: "h200-01",
+                animationPhase: 0, speed: 1, partnerID: nil
             )
-        )
+        }
+        let frames = [frame("a", x: 10, y: 10), frame("b", x: 10.4, y: 10), frame("c", x: 30, y: 30)]
+        let camera = CityCamera(scale: 20, translation: .zero)
+        let onB = camera.apply(IsoProjection.project(10.4, 10, CityRenderer.humanWorldHeight / 2))
 
-        XCTAssertEqual(hit.citizenIndex, citizenIndex)
-        XCTAssertEqual(hit.job.id, "101")
+        XCTAssertEqual(CitySceneHitTest.agent(at: onB, frames: frames, camera: camera)?.id, "b")
+        XCTAssertNil(CitySceneHitTest.agent(at: CGPoint(x: onB.x + 40, y: onB.y), frames: frames, camera: camera))
     }
 
     func testTooltipStyleUsesPaperTextOnDarkPlate() {

@@ -1,0 +1,94 @@
+import CoreGraphics
+import XCTest
+@testable import ColbyGPUCluster
+
+final class CityDepthSceneTests: XCTestCase {
+    private func order(_ scene: CityDepthScene<String>) -> [String] {
+        scene.paintOrder().map { scene.items[$0].payload }
+    }
+
+    func testWideBuildingPaintsOverActorBehindItsFarEnd() {
+        // A long building along x: the actor stands just north of its far
+        // (east) end. Its centroid key (19 + 9) exceeds the building's
+        // (15 + 11), so a centroid sort would paint the actor over the wall.
+        var scene = CityDepthScene<String>()
+        scene.add(box: CityWorldBox(x: 10, y: 10, w: 10, d: 2, z0: 0.7, z1: 8), payload: "building")
+        scene.add(box: .around(x: 19, y: 9.4, radius: 0.2, z0: 0, z1: 1.3), payload: "actor")
+        XCTAssertEqual(order(scene), ["actor", "building"])
+    }
+
+    func testActorInFrontOfWideBuildingPaintsAfterIt() {
+        var scene = CityDepthScene<String>()
+        scene.add(box: .around(x: 11, y: 12.6, radius: 0.2, z0: 0.7, z1: 2.0), payload: "actor")
+        scene.add(box: CityWorldBox(x: 10, y: 10, w: 10, d: 2, z0: 0.7, z1: 8), payload: "building")
+        XCTAssertEqual(order(scene), ["building", "actor"])
+    }
+
+    func testActorOnPodiumApronPaintsAfterTheSlab() {
+        var scene = CityDepthScene<String>()
+        scene.add(box: .around(x: 15, y: 15, radius: 0.2, z0: 0.7, z1: 2.0), payload: "actor")
+        scene.add(box: CityWorldBox(x: 10, y: 10, w: 12, d: 12, z0: 0, z1: 0.7), payload: "slab")
+        XCTAssertEqual(order(scene), ["slab", "actor"])
+    }
+
+    func testTreeBehindSlabAndTreeInFrontInterleave() {
+        var scene = CityDepthScene<String>()
+        scene.add(box: .around(x: 25, y: 25, radius: 0.3, z1: 4), payload: "front-tree")
+        scene.add(box: CityWorldBox(x: 10, y: 10, w: 12, d: 12, z0: 0, z1: 0.7), payload: "slab")
+        scene.add(box: .around(x: 9, y: 9, radius: 0.3, z1: 4), payload: "back-tree")
+        XCTAssertEqual(order(scene), ["back-tree", "slab", "front-tree"])
+    }
+
+    func testTransitiveChainHoldsAcrossNonOverlappingEnds() {
+        // a < b < c along x; a and c are far apart on screen, so only the
+        // b-relations exist, but the result must still be a < b < c.
+        var scene = CityDepthScene<String>()
+        scene.add(box: CityWorldBox(x: 20, y: 0, w: 1, d: 1, z1: 1), payload: "c")
+        scene.add(box: CityWorldBox(x: 0, y: 0, w: 1, d: 1, z1: 1), payload: "a")
+        scene.add(box: CityWorldBox(x: 1, y: -10, w: 19, d: 11, z1: 30), payload: "b")
+        XCTAssertEqual(order(scene), ["a", "b", "c"])
+    }
+
+    func testInterpenetratingItemsFallBackToPriorityAndNeverDropItems() {
+        var scene = CityDepthScene<String>()
+        for index in 0..<40 {
+            let offset = CGFloat(index % 7) * 0.1
+            scene.add(box: CityWorldBox(x: offset, y: offset, w: 3, d: 3, z1: 2), priority: CGFloat(40 - index), payload: "\(index)")
+        }
+        let painted = scene.paintOrder()
+        XCTAssertEqual(painted.count, 40)
+        XCTAssertEqual(Set(painted).count, 40)
+        XCTAssertEqual(scene.items[painted[0]].payload, "39", "Lowest priority first when nothing separates the boxes.")
+    }
+
+    func testAerialLayerPaintsAfterEveryWorldItem() {
+        var scene = CityDepthScene<String>()
+        scene.add(box: .around(x: 0, y: 0, radius: 1, z0: 30, z1: 32), layer: .aerial, payload: "balloon")
+        scene.add(box: .around(x: 50, y: 50, radius: 1, z1: 2), payload: "near-tree")
+        scene.add(box: .around(x: 0, y: 0, radius: 1, z1: 2), payload: "far-tree")
+        XCTAssertEqual(order(scene).last, "balloon")
+    }
+
+    func testOrderIsDeterministicForLargeScenes() {
+        var scene = CityDepthScene<String>()
+        for index in 0..<600 {
+            let hash = cityStableByteHash("depth-\(index)") & Int.max
+            let x = CGFloat(hash % 997) / 10
+            let y = CGFloat((hash >> 10) % 991) / 10
+            scene.add(box: .around(x: x, y: y, radius: 0.3, z1: 3), payload: "\(index)")
+        }
+        let first = scene.paintOrder()
+        XCTAssertEqual(first, scene.paintOrder())
+        // Every overlapping, separated pair keeps its painter relation.
+        var position = [Int](repeating: 0, count: first.count)
+        for (rank, index) in first.enumerated() { position[index] = rank }
+        for i in 0..<scene.items.count {
+            for j in (i + 1)..<scene.items.count {
+                let a = scene.items[i], b = scene.items[j]
+                guard a.screenBounds.intersects(b.screenBounds),
+                      let behind = CityWorldBox.isBehind(a.box, b.box) else { continue }
+                XCTAssertEqual(position[i] < position[j], behind, "pair \(i),\(j)")
+            }
+        }
+    }
+}

@@ -189,12 +189,12 @@ enum CityRenderHarness {
     /// it. Diagnoses painter-order bugs analytically instead of eyeballing.
     private static func auditLampBurial(scape: CityScape, staticPaths: CitySceneStaticPaths, camera: CityCamera, size: CGSize) {
         let lampPoints = scape.lamps.map { CGPoint(x: $0.0, y: $0.1) }
-        let items = CityRenderer.baseWorldDepthItems(
+        let entries = CityRenderer.worldDepthEntries(
             plots: scape.plots,
             forest: [],
-            lamps: lampPoints,
-            campgrounds: []
+            lamps: lampPoints
         )
+        let items = CityRenderer.worldDepthPaintOrder(entries)
         func poleRect(for lamp: CGPoint) -> CGRect {
             let base = IsoProjection.project(lamp.x, lamp.y, 0)
             let top = IsoProjection.project(lamp.x, lamp.y, 3.4)
@@ -206,14 +206,18 @@ enum CityRenderHarness {
             let rect = poleRect(for: lamp)
             let lampKey = IsoProjection.sortKey(x: lamp.x, y: lamp.y)
             for later in items.dropFirst(index + 1) {
-                guard case let .plot(plot) = later else { continue }
+                let plot: CityPlot
+                switch later {
+                case let .plotSlab(p), let .civicPlot(p), let .building(p, _): plot = p
+                default: continue
+                }
                 guard let bounds = staticPaths.renderBoundsByPlotID[plot.id], bounds.intersects(rect) else { continue }
                 let plotKey = IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d)
                 let backKey = IsoProjection.sortKey(x: plot.x, y: plot.y)
                 buried += 1
                 print(String(
-                    format: "lamp-burial: lamp(%.1f,%.1f) key=%.1f <- plot %@ frontKey=%.1f backKey=%.1f plotRect=(%.1f,%.1f %.1fx%.1f)",
-                    lamp.x, lamp.y, lampKey, plot.id, plotKey, backKey, plot.x, plot.y, plot.w, plot.d
+                    format: "lamp-burial: lamp(%.1f,%.1f) key=%.1f <- %@ %@ frontKey=%.1f backKey=%.1f plotRect=(%.1f,%.1f %.1fx%.1f)",
+                    lamp.x, lamp.y, lampKey, "\(later.kind)", plot.id, plotKey, backKey, plot.x, plot.y, plot.w, plot.d
                 ))
             }
         }
