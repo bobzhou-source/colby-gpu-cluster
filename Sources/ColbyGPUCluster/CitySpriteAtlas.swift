@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -602,15 +603,36 @@ final class CitySpriteAtlas: @unchecked Sendable {
         }
     }
 
-    /// Tiles a seamless pixel-art texture inside `path` at nearest-neighbor pixel scale
-    /// (`tileWorldSize` in world units × `IsoProjection.s`) using the cached atmospheric pre-tinter.
+    /// Source texels per world unit for tiled ground textures. Matches the
+    /// ground-level props (picnic blanket 36, fountain 33, trees 29-34) and
+    /// sits between the buildings (~25) and the actors (~54), so grass tufts
+    /// and pavers read at the same pixel grain as the sprites standing on
+    /// them instead of ~5x coarser.
+    static let groundTexelsPerWorldUnit: CGFloat = 36
+
+    /// World size of one tile of a ground texture `pixelWidth` texels wide.
+    static func groundTileWorldSize(pixelWidth: Int) -> CGFloat {
+        CGFloat(max(1, pixelWidth)) / groundTexelsPerWorldUnit
+    }
+
+    /// Most tile draws one call may issue before tiles are pre-merged into
+    /// a larger mosaic image.
+    static let maxTileDrawsPerCall = 192
+
+    /// Tiles a seamless pixel-art texture inside `path` using the cached
+    /// atmospheric pre-tinter. Tile size defaults to the shared ground texel
+    /// density (`groundTexelsPerWorldUnit`); `tileWorldSize` overrides it.
+    /// Fine tiles are batched into a cached k×k mosaic so a whole-world
+    /// fill stays a few hundred draws. Texels at least half a device pixel
+    /// wide sample nearest-neighbor; smaller ones (far zoom) filter so the
+    /// grain does not alias into noise.
     @discardableResult
     func drawTiledTexture(
         key: String,
         context: inout GraphicsContext,
         in path: Path,
         sample: CityPalette.Sample,
-        tileWorldSize: CGFloat = 24.0,
+        tileWorldSize: CGFloat? = nil,
         opacity: Double = 1.0,
         origin: CGPoint = .zero
     ) -> Bool {
@@ -643,8 +665,14 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return false }
 
         let tinted = tintedSpriteImage(base: spriteImage, cacheKey: cacheKey, sample: sample)
-        let tileW = max(4.0, tileWorldSize * IsoProjection.s)
-        let tileH = max(4.0, tileW * CGFloat(tinted.height) / CGFloat(max(1, tinted.width)))
+        let worldSize = tileWorldSize ?? Self.groundTileWorldSize(pixelWidth: spriteImage.width)
+        let unitW = max(1.0, worldSize * IsoProjection.s)
+        let unitH = max(1.0, unitW * CGFloat(tinted.height) / CGFloat(max(1, tinted.width)))
+        let unitCount = ceil(bounds.width / unitW + 1) * ceil(bounds.height / unitH + 1)
+        let mosaic = Self.mosaicFactor(tileCount: unitCount)
+        let tileImage = mosaic > 1 ? mosaicImage(tinted, factor: mosaic) : tinted
+        let tileW = unitW * CGFloat(mosaic)
+        let tileH = unitH * CGFloat(mosaic)
 
         let startCol = Int(floor((bounds.minX - origin.x) / tileW))
         let endCol = Int(ceil((bounds.maxX - origin.x) / tileW))
@@ -657,7 +685,11 @@ final class CitySpriteAtlas: @unchecked Sendable {
         var clipped = context
         clipped.clip(to: path)
         clipped.opacity *= opacity
-        let resolvedTile = clipped.resolve(Image(decorative: tinted, scale: 1).interpolation(.none))
+        let transform = context.transform
+        let screenScale = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
+        let texelPoints = unitW / CGFloat(max(1, tinted.width)) * screenScale
+        let interpolation: Image.Interpolation = texelPoints >= 0.5 ? .none : .medium
+        let resolvedTile = clipped.resolve(Image(decorative: tileImage, scale: 1).interpolation(interpolation))
         for row in startRow..<endRow {
             let ty = origin.y + CGFloat(row) * tileH
             for col in startCol..<endCol {
@@ -666,6 +698,133 @@ final class CitySpriteAtlas: @unchecked Sendable {
             }
         }
         return true
+    }
+
+    /// k for a k×k mosaic that keeps `tileCount` unit tiles within
+    /// `maxTileDrawsPerCall` draws (capped at 8, i.e. a 2048px mosaic).
+    static func mosaicFactor(tileCount: CGFloat) -> Int {
+        guard tileCount > CGFloat(maxTileDrawsPerCall) else { return 1 }
+        return min(8, Int(ceil(sqrt(tileCount / CGFloat(maxTileDrawsPerCall)))))
+    }
+
+    /// `image` repeated k×k at 1:1 texels, cached per tinted source.
+    private func mosaicImage(_ image: CGImage, factor: Int) -> CGImage {
+        let key = "mosaic:\(ObjectIdentifier(image).hashValue):\(factor)" as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        let w = image.width, h = image.height
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: w * factor,
+                  height: h * factor,
+                  bitsPerComponent: 8,
+                  bytesPerRow: w * factor * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return image }
+        ctx.interpolationQuality = .none
+        ctx.setAllowsAntialiasing(false)
+        for row in 0..<factor {
+            for col in 0..<factor {
+                ctx.draw(image, in: CGRect(x: col * w, y: row * h, width: w, height: h))
+            }
+        }
+        guard let merged = ctx.makeImage() else { return image }
+        imageCache.setObject(merged, forKey: key)
+        return merged
+    }
+
+    // MARK: - Accent Recolor
+
+    /// Sprite families whose baked jacket takes the actor's accent colour.
+    /// Every researcher sheet is drawn in one rust jacket, so without this
+    /// pairs read as clones; other families keep their authored colours.
+    static let accentRecolorKeyPrefix = "actor.researcher."
+    static let accentHueBuckets = 24
+
+    /// The baked rust jacket: saturated red-orange cloth. Skin (s ≲ 0.5),
+    /// dark hair and outlines (v < 0.25) and highlights stay untouched.
+    static func isAccentJacketPixel(hueDegrees: Double, saturation: Double, value: Double) -> Bool {
+        (hueDegrees <= 28 || hueDegrees >= 340) && saturation >= 0.55 && value >= 0.25 && value <= 0.92
+    }
+
+    /// Hue bucket (`accentHueBuckets` per turn) of `color`; nil for greys.
+    static func accentHueBucket(_ color: Color) -> Int? {
+        guard let rgb = NSColor(color).usingColorSpace(.sRGB),
+              rgb.saturationComponent >= 0.15 else { return nil }
+        return Int((rgb.hueComponent * Double(accentHueBuckets)).rounded()) % accentHueBuckets
+    }
+
+    /// `image` with its jacket pixels rotated to the bucket's hue, keeping
+    /// each pixel's saturation and value so the baked shading survives.
+    func accentRecoloredImage(_ image: CGImage, cacheKey: String, hueBucket: Int) -> CGImage {
+        let key = cacheKey as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        let w = image.width, h = image.height
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: w,
+                  height: h,
+                  bitsPerComponent: 8,
+                  bytesPerRow: w * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+              ),
+              let data = ctx.data else { return image }
+        ctx.interpolationQuality = .none
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        let targetHue = Double(hueBucket) / Double(Self.accentHueBuckets)
+        for index in stride(from: 0, to: w * h * 4, by: 4) {
+            let alpha = Double(pixels[index + 3]) / 255
+            guard alpha > 0.04 else { continue }
+            // Premultiplied channels share hue and saturation with the
+            // straight colour; only value scales with alpha.
+            let r = Double(pixels[index]) / 255
+            let g = Double(pixels[index + 1]) / 255
+            let b = Double(pixels[index + 2]) / 255
+            let maxC = max(r, g, b), minC = min(r, g, b)
+            guard maxC > 0 else { continue }
+            let delta = maxC - minC
+            let saturation = delta / maxC
+            guard delta > 0 else { continue }
+            var hue: Double
+            if maxC == r {
+                hue = (g - b) / delta
+            } else if maxC == g {
+                hue = (b - r) / delta + 2
+            } else {
+                hue = (r - g) / delta + 4
+            }
+            hue = (hue * 60).truncatingRemainder(dividingBy: 360)
+            if hue < 0 { hue += 360 }
+            guard Self.isAccentJacketPixel(hueDegrees: hue, saturation: saturation, value: maxC / alpha) else { continue }
+            let (nr, ng, nb) = Self.hsvToRGB(hue: targetHue, saturation: saturation, value: maxC)
+            pixels[index] = UInt8(max(0, min(255, (nr * 255).rounded())))
+            pixels[index + 1] = UInt8(max(0, min(255, (ng * 255).rounded())))
+            pixels[index + 2] = UInt8(max(0, min(255, (nb * 255).rounded())))
+        }
+        guard let recolored = ctx.makeImage() else { return image }
+        imageCache.setObject(recolored, forKey: key)
+        return recolored
+    }
+
+    private static func hsvToRGB(hue: Double, saturation: Double, value: Double) -> (Double, Double, Double) {
+        let h = (hue - floor(hue)) * 6
+        let sector = Int(h) % 6
+        let f = h - floor(h)
+        let p = value * (1 - saturation)
+        let q = value * (1 - saturation * f)
+        let t = value * (1 - saturation * (1 - f))
+        switch sector {
+        case 0: return (value, t, p)
+        case 1: return (q, value, p)
+        case 2: return (p, value, t)
+        case 3: return (p, q, value)
+        case 4: return (t, p, value)
+        default: return (value, p, q)
+        }
     }
 
     // MARK: - Geometry & Quantization Helpers
@@ -1068,13 +1227,19 @@ final class CitySpriteAtlas: @unchecked Sendable {
             )
         }
 
-        let tintedBase = tintedSpriteImage(base: base, cacheKey: baseCacheKey, sample: sample)
+        var source = base
+        var sourceKey = baseCacheKey
+        if let accentColor,
+           baseCacheKey.hasPrefix(Self.accentRecolorKeyPrefix),
+           let bucket = Self.accentHueBucket(accentColor) {
+            sourceKey = "\(baseCacheKey)#accent:\(bucket)"
+            source = accentRecoloredImage(base, cacheKey: sourceKey, hueBucket: bucket)
+        }
+        let tintedBase = tintedSpriteImage(base: source, cacheKey: sourceKey, sample: sample)
         let resolvedBase = drawContext.resolve(Image(decorative: tintedBase, scale: 1).interpolation(.none))
         var direct = drawContext
         direct.opacity *= opacity
         direct.draw(resolvedBase, in: rect)
-
-        _ = accentColor
 
         if let emissive {
             let clampedLit = min(1, max(0, litFraction))

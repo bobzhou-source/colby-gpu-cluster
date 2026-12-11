@@ -23,47 +23,87 @@ import XCTest
         XCTAssertEqual(CityWhimsy.searchlightAngle(plotID: "plot-a", date: date), CityWhimsy.searchlightAngle(plotID: "plot-a", date: date))
     }
 
-    func testActivitySceneIsDeterministicAndClearsFootprints() throws {
-        let footprints = [CGRect(x: 12, y: 12, width: 6, height: 6)]
-        let first = CityWhimsy.activityScene(plotID: "plot-a", x: 10, y: 10, w: 14, d: 12, footprints: footprints)
-        let second = CityWhimsy.activityScene(plotID: "plot-a", x: 10, y: 10, w: 14, d: 12, footprints: footprints)
+    private func colbyStaticPaths() -> (CityScape, CitySceneStaticPaths) {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000)))
+        return (scape, CitySceneStaticPaths(scape: scape))
+    }
 
-        XCTAssertEqual(first, second)
-        let scene = try XCTUnwrap(first)
-        XCTAssertGreaterThanOrEqual(scene.x, 10)
-        XCTAssertLessThanOrEqual(scene.x, 24)
-        XCTAssertGreaterThanOrEqual(scene.y, 10)
-        XCTAssertLessThanOrEqual(scene.y, 22)
-        for footprint in footprints {
-            XCTAssertFalse(
-                footprint
-                    .insetBy(dx: -CityWhimsy.activityClearance, dy: -CityWhimsy.activityClearance)
-                    .contains(CGPoint(x: scene.x, y: scene.y)),
-                "activity anchor sits inside an inflated building footprint"
-            )
+    func testActivitiesSitOnOpenGroundClearOfSlabsAndRoads() throws {
+        let (scape, paths) = colbyStaticPaths()
+        XCTAssertEqual(paths.placement.activities, CitySceneStaticPaths(scape: scape).placement.activities)
+        XCTAssertGreaterThan(paths.placement.activities.count, scape.plots.filter { !$0.isCivic }.count / 2)
+        let margin = CityWhimsy.activityMargin - 0.001
+        let hard = paths.occupancy.footprints.filter {
+            [.road, .entryPath, .avenue, .river, .bridge, .building, .shop, .tree].contains($0.tag)
+        }
+        for (plotID, scene) in paths.placement.activities {
+            let plot = try XCTUnwrap(scape.plots.first { $0.id == plotID })
+            let ground = scene.footprint
+            XCTAssertTrue(paths.groundWorldBounds.contains(ground), "\(plotID) activity runs off the diorama")
+            for footprint in hard {
+                XCTAssertFalse(ground.intersects(footprint.rect), "\(plotID) activity on a \(footprint.tag)")
+            }
+            let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+            if scene.z == 0 {
+                // Meadow: off every slab, with a curb gap.
+                for other in scape.plots {
+                    let otherSlab = CGRect(x: other.x, y: other.y, width: other.w, height: other.d)
+                    XCTAssertFalse(
+                        ground.intersects(otherSlab.insetBy(dx: -margin, dy: -margin)),
+                        "\(plotID) meadow activity overhangs \(other.id)'s slab"
+                    )
+                }
+            } else {
+                // Plaza: on the slab top, inside the curb and off the curb lane.
+                XCTAssertEqual(scene.z, CityWhimsy.plotSlabHeight)
+                let inner = CGRect(
+                    x: slab.minX + margin, y: slab.minY + margin,
+                    width: slab.width - 2 * margin,
+                    height: slab.height - margin - CityWhimsy.plotCurbLaneDepth + 0.002
+                )
+                XCTAssertTrue(inner.contains(ground), "\(plotID) plaza activity overhangs the slab curb")
+            }
         }
     }
 
-    func testActivitySceneReturnsNilWhenEveryCornerIsBlocked() {
-        // One footprint covering the whole plot leaves no clear apron corner.
-        let blocked = CityWhimsy.activityScene(
-            plotID: "plot-b",
-            x: 0,
-            y: 0,
-            w: 10,
-            d: 10,
-            footprints: [CGRect(x: -2, y: -2, width: 14, height: 14)]
-        )
-        XCTAssertNil(blocked)
+    func testPicnicFootprintCoversBlanketSpriteAndSitters() throws {
+        let extent = CityWhimsy.ActivityKind.picnic.extent
+        // A ground sprite worldWidth w wide covers a ±w/4 iso diamond.
+        let blanket = CitySpriteAtlas.shared.entry(forKey: "prop.picnic.blanket")?.worldWidth ?? 4.4
+        let half = CGFloat(blanket) / 4
+        XCTAssertTrue(extent.contains(CGRect(x: -half, y: -half, width: 2 * half, height: 2 * half)))
+        for sitter in [CGPoint(x: -1.15, y: 1.15), CGPoint(x: 1.15, y: -1.15)] {
+            XCTAssertTrue(extent.contains(CGRect(x: sitter.x - 0.3, y: sitter.y - 0.3, width: 0.6, height: 0.6)))
+        }
+    }
 
-        // Plots too small for the apron inset never host a scene.
-        XCTAssertNil(CityWhimsy.activityScene(plotID: "plot-c", x: 0, y: 0, w: 3.5, d: 8, footprints: []))
+    func testActivityFallsBackInsideThePlazaWhenTheMeadowIsFull() throws {
+        let (scape, _) = colbyStaticPaths()
+        let base = CityOccupancy(scape: scape)
+        let margin = CityWhimsy.activityMargin - 0.001
+        var plazaScenes = 0
+        for plot in scape.plots where !plot.isCivic {
+            let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+            // Ground bounds no larger than the slab leave no meadow to use.
+            guard let scene = CityWhimsy.activityScene(for: plot, occupancy: base, groundBounds: slab) else { continue }
+            plazaScenes += 1
+            XCTAssertEqual(scene.z, CityWhimsy.plotSlabHeight, "\(plot.id) fallback must draw on the slab top")
+            XCTAssertTrue(slab.insetBy(dx: margin, dy: margin).contains(scene.footprint), "\(plot.id) plaza scene overhangs")
+            XCTAssertLessThanOrEqual(scene.footprint.maxY, slab.maxY - CityWhimsy.plotCurbLaneDepth + 0.001)
+            XCTAssertTrue(base.isClear(rect: scene.footprint, blockedBy: [.building, .shop, .tree, .lotCorner]))
+        }
+        XCTAssertGreaterThan(plazaScenes, 0)
+
+        // A plot whose whole slab is built over hosts no scene at all.
+        let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
+        let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+        var packed = base
+        packed.register(rect: slab, tag: .building)
+        XCTAssertNil(CityWhimsy.activityScene(for: plot, occupancy: packed, groundBounds: slab))
     }
 
     func testActivityKindVariesAcrossPlotIDs() {
-        let kinds = Set((0..<24).compactMap { index in
-            CityWhimsy.activityScene(plotID: "plot-\(index)", x: 0, y: 0, w: 16, d: 14, footprints: []).map(\.kind)
-        })
+        let kinds = Set((0..<24).map { CityWhimsy.activityKind(plotID: "plot-\($0)") })
         XCTAssertGreaterThanOrEqual(kinds.count, 3, "hash should spread scenes across several activity kinds")
     }
 

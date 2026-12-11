@@ -806,33 +806,70 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(first.geometrySignature, second.geometrySignature)
     }
 
-    func testPlacementPlanResolvesDeterministicCommuteSeatsClearOfOccupancy() throws {
-        let scape = CityScape.build(snapshot: try snapshot(sinfo: """
-        h200-01|alloc|gpu:H200:4
-        a100-01|alloc|gpu:A100:4
-        l40s-01|alloc|gpu:L40S:4
-        """))
-        let first = CitySceneStaticPaths(scape: scape)
-        let second = CitySceneStaticPaths(scape: scape)
+    func testCommuteSeatsParkInTheCurbLaneNotOnThePlaza() throws {
+        for scape in [
+            CityScape.build(snapshot: try snapshot(sinfo: """
+            h200-01|alloc|gpu:H200:4
+            a100-01|alloc|gpu:A100:4
+            l40s-01|alloc|gpu:L40S:4
+            """)),
+            CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))),
+        ] {
+            let first = CitySceneStaticPaths(scape: scape)
+            let second = CitySceneStaticPaths(scape: scape)
 
-        XCTAssertEqual(first.placement, second.placement)
-        XCTAssertFalse(first.placement.commuteSpots.isEmpty)
-        for (plotID, spots) in first.placement.commuteSpots {
-            let plot = try XCTUnwrap(scape.plots.first { $0.id == plotID })
-            for spot in spots {
-                let footprint = CGRect(x: spot.x - 0.75, y: spot.y - 0.35, width: 1.5, height: 0.7)
-                XCTAssertTrue(
-                    first.occupancy.isClear(rect: footprint, blockedBy: [.building]),
-                    "\(plotID) seat intersects a building"
+            XCTAssertEqual(first.placement, second.placement)
+            XCTAssertFalse(first.placement.commuteSpots.isEmpty)
+            let blockers = first.occupancy.footprints.filter { [.building, .activity, .lotCorner].contains($0.tag) }
+            let staticCars = first.placement.parkedCars.map {
+                CityPlacementResolver.curbCarFootprint(x: $0.x, y: $0.y)
+            }
+            for (plotID, spots) in first.placement.commuteSpots {
+                let plot = try XCTUnwrap(scape.plots.first { $0.id == plotID })
+                let curbY = plot.y + plot.d - CityPlacementResolver.curbLaneInset
+                var seatRects: [CGRect] = []
+                for spot in spots {
+                    XCTAssertEqual(spot.y, curbY, accuracy: 0.001, "\(plotID) seat left the curb lane")
+                    XCTAssertTrue((plot.x + 1.3...plot.x + plot.w - 1.3).contains(spot.x), "\(plotID) seat overhangs the slab")
+                    let rect = CityPlacementResolver.curbCarFootprint(x: spot.x, y: spot.y)
+                    for blocker in blockers {
+                        XCTAssertFalse(rect.intersects(blocker.rect), "\(plotID) seat hits a \(blocker.tag)")
+                    }
+                    for car in staticCars {
+                        XCTAssertFalse(rect.intersects(car), "\(plotID) seat stacks on a parked car")
+                    }
+                    for other in seatRects {
+                        XCTAssertFalse(rect.intersects(other), "\(plotID) seats overlap")
+                    }
+                    seatRects.append(rect)
+                }
+            }
+        }
+    }
+
+    func testPropsAndCarsNeverLandOnActivities() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000)))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let activities = paths.placement.activities
+        XCTAssertFalse(activities.isEmpty)
+        let registered = paths.occupancy.footprints.filter { $0.tag == .activity }.map(\.rect)
+        for (plotID, scene) in activities {
+            XCTAssertTrue(registered.contains(scene.footprint), "\(plotID) activity not registered in occupancy")
+            let ground = scene.footprint
+            for prop in paths.placement.props {
+                XCTAssertFalse(ground.contains(CGPoint(x: prop.x, y: prop.y)), "prop on \(plotID) activity")
+            }
+            for car in paths.placement.parkedCars {
+                XCTAssertFalse(
+                    ground.intersects(CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)),
+                    "parked car on \(plotID) activity"
                 )
-                XCTAssertTrue(
-                    first.occupancy.isClear(
-                        point: (spot.x, spot.y),
-                        clearances: CityOccupancy.parkedCarBlockers
-                    ),
-                    "\(plotID) seat conflicts with resolved occupancy"
+            }
+            for spot in paths.placement.commuteSpots.values.flatMap({ $0 }) {
+                XCTAssertFalse(
+                    ground.intersects(CityPlacementResolver.curbCarFootprint(x: spot.x, y: spot.y)),
+                    "commute car on \(plotID) activity"
                 )
-                XCTAssertTrue(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).contains(spot))
             }
         }
     }
@@ -1474,21 +1511,17 @@ final class CitySceneTests: XCTestCase {
             """
         )
         let scape = CityScape.build(snapshot: snap)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
         let date = Date(timeIntervalSinceReferenceDate: 120)
         guard let target = scape.plots.compactMap({ plot -> (CityPlot, CityWhimsy.ActivityScene, CGPoint)? in
-            guard !plot.isCivic, plot.mode != .closed else { return nil }
-            let footprints = plot.buildings.map {
-                CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
-            }
-            guard let scene = CityWhimsy.activityScene(
-                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d, footprints: footprints
-            ),
-            let worldPt = CityRenderer.activityCorgiWorldPoint(
-                scene: scene,
-                plotID: plot.id,
-                time: date.timeIntervalSinceReferenceDate,
-                z: 0.35
-            ) else { return nil }
+            guard !plot.isCivic, plot.mode != .closed,
+                  let scene = staticPaths.placement.activities[plot.id],
+                  let worldPt = CityRenderer.activityCorgiWorldPoint(
+                      scene: scene,
+                      plotID: plot.id,
+                      time: date.timeIntervalSinceReferenceDate,
+                      z: scene.z + 0.35
+                  ) else { return nil }
             return (plot, scene, worldPt)
         }).first else {
             XCTFail("Expected at least one picnic or dogWalk activity plot")
@@ -1499,14 +1532,14 @@ final class CitySceneTests: XCTestCase {
         let provinceCam = CityCamera(scale: 0.9, translation: .zero)
         let provincePt = provinceCam.apply(targetWorld)
         XCTAssertNil(
-            CitySceneHitTest.picnicOrCorgiPlotID(at: provincePt, in: scape, date: date, reduceMotion: false, camera: provinceCam),
+            CitySceneHitTest.picnicOrCorgiPlotID(at: provincePt, in: scape, staticPaths: staticPaths, date: date, reduceMotion: false, camera: provinceCam),
             "Province zoom must not swallow plot selection on invisible corgis"
         )
 
         let streetCam = CityCamera(scale: 2.2, translation: .zero)
         let streetPt = streetCam.apply(targetWorld)
         XCTAssertEqual(
-            CitySceneHitTest.picnicOrCorgiPlotID(at: streetPt, in: scape, date: date, reduceMotion: false, camera: streetCam),
+            CitySceneHitTest.picnicOrCorgiPlotID(at: streetPt, in: scape, staticPaths: staticPaths, date: date, reduceMotion: false, camera: streetCam),
             plot.id,
             "Street zoom tap on the corgi sprite should trigger corgi joy"
         )

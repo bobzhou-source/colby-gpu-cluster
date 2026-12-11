@@ -9,6 +9,7 @@ import SwiftUI
 ///                   [--city-size 1600x1000] [--city-scale 2] [--city-date <unix>]
 ///                   [--city-scenario default|idle|full|allocated|free|drained|unknown|civic]
 ///                   [--city-camera-scale 1.8] [--theme system|graphite|blueprint|terminal]
+///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
 /// retained base world, live overlay) against a synthetic snapshot, so the
@@ -35,6 +36,9 @@ enum CityRenderHarness {
         var focusKaiju = false
         /// Centers the camera on the patrolling UFO at the render date.
         var focusUFO = false
+        /// Centers the camera on the first plot whose leisure vignette is
+        /// this `CityWhimsy.ActivityKind` (`picnic`, `kite`, `dogWalk`, ...).
+        var focusActivity: String?
         /// `full` marks every non-drain GPU used: titan wakes, balloon
         /// celebrates, fireflies vanish, UFO scans the busiest plot.
         /// `allocated`/`free`/`drained`/`unknown` render one compact plot
@@ -109,6 +113,8 @@ enum CityRenderHarness {
             case "--city-focus-ufo":
                 options.focusUFO = true
                 index -= 1
+            case "--city-focus-activity":
+                options.focusActivity = value
             case "--city-scenario":
                 options.scenario = value
             case "--city-construct":
@@ -165,6 +171,13 @@ enum CityRenderHarness {
         )
         audit(
             plan.parkedCars.map { (x: $0.x, y: $0.y, label: "car@\($0.plotID)") },
+            clearances: CityOccupancy.parkedCarBlockers,
+            ownTag: .parkedCar
+        )
+        audit(
+            plan.commuteSpots.flatMap { plotID, spots in
+                spots.map { (x: $0.x, y: $0.y, label: "commute@\(plotID)") }
+            },
             clearances: CityOccupancy.parkedCarBlockers,
             ownTag: .parkedCar
         )
@@ -362,6 +375,23 @@ enum CityRenderHarness {
                 width: options.size.width / 2 - center.x * camera.scale,
                 height: options.size.height / 2 - center.y * camera.scale
             )
+        }
+        if let kind = options.focusActivity {
+            let match = scape.plots.lazy.compactMap { plot -> CityWhimsy.ActivityScene? in
+                guard let scene = staticPaths.placement.activities[plot.id],
+                      "\(scene.kind)" == kind else { return nil }
+                return scene
+            }.first
+            if let match {
+                let center = IsoProjection.project(match.x, match.y, match.z + 0.7)
+                camera.translation = CGSize(
+                    width: options.size.width / 2 - center.x * camera.scale,
+                    height: options.size.height / 2 - center.y * camera.scale
+                )
+                print("render-city: focus-activity \(kind) at world(\(match.x), \(match.y))")
+            } else {
+                print("render-city: focus-activity \(kind) not found")
+            }
         }
         let band = ZoomBand(scale: camera.scale)
         // Reconcile in the recent past so eased transitions (titan wake)

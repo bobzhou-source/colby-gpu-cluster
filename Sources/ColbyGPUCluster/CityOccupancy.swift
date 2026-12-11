@@ -60,9 +60,9 @@ func cityStreetIntersectionPoints(scape: CityScape) -> [(CGFloat, CGFloat)] {
 struct CityOccupancy: Sendable, Equatable {
     enum Tag: String, Sendable, Hashable, CaseIterable {
         case road, entryPath, avenue, river, bridge
-        case plotCore, building, shop, tree
+        case plot, plotCore, building, shop, tree
         case lamp, intersection, lotCorner, furniture
-        case campground, terrain, prop, parkedCar
+        case campground, terrain, prop, parkedCar, activity
     }
 
     struct Footprint: Sendable, Equatable {
@@ -132,6 +132,7 @@ extension CityOccupancy {
         .plotCore: 0, .building: 0.2, .shop: 0.4, .tree: 0.5,
         .lamp: 0.9, .intersection: 0.5, .furniture: 0.5,
         .campground: 0.2, .terrain: 0.5, .prop: 0.7, .parkedCar: 0.9,
+        .activity: 0.4,
     ]
 
     /// What a curb-parked car must clear. Roads and plot cores are absent by
@@ -140,6 +141,7 @@ extension CityOccupancy {
         .building: 0.8, .shop: 1.1, .tree: 0.8,
         .lamp: 0.9, .intersection: 1.5, .lotCorner: 1.3, .furniture: 0.6,
         .campground: 0.2, .terrain: 0.5, .prop: 0.9, .parkedCar: 0.5,
+        .activity: 0.9,
     ]
 
     /// Registers everything derivable from the scape alone. Campground
@@ -156,8 +158,10 @@ extension CityOccupancy {
             if let entry = scape.entryPath(for: plot.id) {
                 register(polyline: entry, halfWidth: 1.5, tag: .entryPath)
             }
-            let core = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).insetBy(dx: 0.8, dy: 0.8)
-            register(rect: core, tag: .plotCore)
+            let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+            // Civic plots float over the works chasm, which opens past the slab.
+            register(rect: plot.isCivic ? slab.insetBy(dx: -4.5, dy: -4.5) : slab, tag: .plot)
+            register(rect: slab.insetBy(dx: 0.8, dy: 0.8), tag: .plotCore)
             for building in plot.buildings {
                 register(
                     rect: CGRect(x: plot.x + building.ox, y: plot.y + building.oy, width: building.bw, height: building.bd),
@@ -217,17 +221,54 @@ struct CityPlacementPlan: Sendable, Equatable {
         let hash: Int
     }
 
+    /// Leisure vignette per plot id (picnic, kite, dog walk, ...).
+    var activities: [String: CityWhimsy.ActivityScene] = [:]
     let props: [Prop]
     let parkedCars: [ParkedCar]
+    /// Curb-lane seats for parked commute cars, nearest the lot corner first.
     let commuteSpots: [String: [CGPoint]]
 }
 
 enum CityPlacementResolver {
+    /// Curb lane: parked cars sit this far inside a plot's street-facing edge.
+    static let curbLaneInset: CGFloat = 0.8
+    /// Nose-to-tail spacing between commute seats along the curb lane.
+    static let commuteSeatPitch: CGFloat = 2.2
+
+    /// Ground rect of a car parked nose-to-tail along x in the curb lane.
+    static func curbCarFootprint(x: CGFloat, y: CGFloat) -> CGRect {
+        CGRect(x: x - 1.0, y: y - 0.35, width: 2.0, height: 0.7)
+    }
+
+    /// A curb car keeps the props' parked-car clearance from its whole
+    /// body, not just its centre: hydrants and mailboxes share the lane.
+    private static func isClearOfProps(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
+        let gap = CityOccupancy.propBlockers[.parkedCar] ?? 0
+        return occupancy.isClear(rect: footprint.insetBy(dx: -gap, dy: -gap), blockedBy: [.prop])
+    }
+
     /// Ports the former render-time placement loops, replacing their
     /// hand-rolled keepouts with occupancy queries. Props resolve first and
     /// register, so parked cars yield to them; both yield to everything the
     /// scape registered. Draw-time culling/occlusion stays in the renderer.
-    static func resolve(scape: CityScape, occupancy: inout CityOccupancy) -> CityPlacementPlan {
+    static func resolve(
+        scape: CityScape,
+        occupancy: inout CityOccupancy,
+        groundBounds: CGRect? = nil
+    ) -> CityPlacementPlan {
+        // Activities claim their ground first, so every prop and car placed
+        // below yields to the picnic blanket, kite flyer or dog-walk orbit.
+        var activities: [String: CityWhimsy.ActivityScene] = [:]
+        for plot in scape.plots where !plot.isCivic {
+            guard let scene = CityWhimsy.activityScene(
+                for: plot,
+                occupancy: occupancy,
+                groundBounds: groundBounds
+            ) else { continue }
+            occupancy.register(rect: scene.footprint, tag: .activity)
+            activities[plot.id] = scene
+        }
+
         var props: [CityPlacementPlan.Prop] = []
 
         // Benches and planters step along each street every 3.5 world units,
@@ -331,41 +372,39 @@ enum CityPlacementResolver {
             let plotHash = cityStableByteHash(plot.id) & Int.max
             let count = plotHash % 3
             guard count > 0 else { continue }
-            let curbY = plot.y + plot.d - 0.8
+            let curbY = plot.y + plot.d - curbLaneInset
             let midX = plot.x + plot.w / 2
             for index in 0..<count {
                 let cx = midX + (CGFloat(index) - CGFloat(count - 1) / 2) * 2.5
                 guard cx >= plot.x + 1.35, cx <= plot.x + plot.w - 1.35 else { continue }
-                guard occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers) else { continue }
+                guard occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers),
+                      isClearOfProps(curbCarFootprint(x: cx, y: curbY), in: occupancy)
+                else { continue }
                 let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
-                occupancy.register(center: (cx, curbY), half: 0.7, tag: .parkedCar)
+                occupancy.register(rect: curbCarFootprint(x: cx, y: curbY), tag: .parkedCar)
                 parkedCars.append(.init(plotID: plot.id, x: cx, y: curbY, hash: hash))
             }
         }
 
-        // Commute-car curb seats are resolved once against the complete
-        // occupancy registry, after props and static parked cars.
+        // Commute cars park in the same curb lane as the static parked cars:
+        // nose-to-tail along the street-facing (y + d) rim, starting at the
+        // lot-corner end where the entry path arrives and stepping back
+        // along x. Seats register as parked cars so they never stack on a
+        // static car, an activity, or each other.
         var commuteSpots: [String: [CGPoint]] = [:]
         for plot in scape.plots {
-            let cx = plot.x + plot.w - 1.2
+            let curbY = plot.y + plot.d - curbLaneInset
             var seats: [CGPoint] = []
-            var index = 0
-            while index < 14 {
-                let cy = plot.y + plot.d - 2.8 - CGFloat(index) * 2
-                index += 1
-                guard cy >= plot.y + 1 else { break }
-                let footprint = CGRect(
-                    x: cx - 0.75,
-                    y: cy - 0.35,
-                    width: 1.5,
-                    height: 0.7
-                )
-                guard occupancy.isClear(rect: footprint, blockedBy: [.building]) else { continue }
-                guard occupancy.isClear(
-                    point: (cx, cy),
-                    clearances: CityOccupancy.parkedCarBlockers
-                ) else { continue }
-                seats.append(CGPoint(x: cx, y: cy))
+            var cx = plot.x + plot.w - 1.35
+            while cx >= plot.x + 1.35, seats.count < 14 {
+                defer { cx -= commuteSeatPitch }
+                let footprint = curbCarFootprint(x: cx, y: curbY)
+                guard occupancy.isClear(rect: footprint, blockedBy: [.building, .activity, .parkedCar]),
+                      occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers),
+                      isClearOfProps(footprint, in: occupancy)
+                else { continue }
+                occupancy.register(rect: footprint, tag: .parkedCar)
+                seats.append(CGPoint(x: cx, y: curbY))
             }
             if !seats.isEmpty {
                 commuteSpots[plot.id] = seats
@@ -373,6 +412,7 @@ enum CityPlacementResolver {
         }
 
         return CityPlacementPlan(
+            activities: activities,
             props: props,
             parkedCars: parkedCars,
             commuteSpots: commuteSpots

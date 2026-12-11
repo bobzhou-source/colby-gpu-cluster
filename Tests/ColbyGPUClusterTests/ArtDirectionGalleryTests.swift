@@ -123,16 +123,10 @@ final class ArtDirectionGalleryTests: XCTestCase {
         }
 
         if let picnicPlot = scape.plots.first(where: { plot in
-            !plot.isCivic && plot.mode != .closed && CityWhimsy.activityScene(
-                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d,
-                footprints: plot.buildings.map { CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd) }
-            )?.kind == .picnic
+            plot.mode != .closed && staticPaths.placement.activities[plot.id]?.kind == .picnic
         }) {
-            let footprints = picnicPlot.buildings.map { CGRect(x: picnicPlot.x + $0.ox, y: picnicPlot.y + $0.oy, width: $0.bw, height: $0.bd) }
-            let scene = try XCTUnwrap(CityWhimsy.activityScene(
-                plotID: picnicPlot.id, x: picnicPlot.x, y: picnicPlot.y, w: picnicPlot.w, d: picnicPlot.d, footprints: footprints
-            ))
-            let center = IsoProjection.project(scene.x, scene.y, 0.3)
+            let scene = try XCTUnwrap(staticPaths.placement.activities[picnicPlot.id])
+            let center = IsoProjection.project(scene.x, scene.y, scene.z + 0.3)
             let cam = CityCamera(scale: 4.8, translation: CGSize(width: size.width / 2 - center.x * 4.8, height: size.height / 2 - center.y * 4.8))
             let closeDir = CityDirector()
             closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)

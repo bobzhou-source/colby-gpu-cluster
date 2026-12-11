@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -1074,6 +1075,118 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertEqual(nonTransparentPixelCount(in: disabledImg), 0)
     }
 
+    func testGroundTilesDefaultToTheSpritesTexelDensity() throws {
+        unsetenv("CGC_DISABLE_SPRITES")
+        let dir = try makeTempDir(prefix: "ground-density")
+        // 72 texels wide: one red marker column, the rest grass.
+        let tile = makePixelImage(width: 72, height: 8) { x, _ in
+            x == 0 ? (255, 0, 0, 255) : (120, 190, 90, 255)
+        }
+        try writePNG(tile, to: dir.appendingPathComponent("meadow.png"))
+        let manifestObj: [String: Any] = [
+            "schemaVersion": 1,
+            "sprites": [
+                "ground.meadow": [
+                    "kind": "static", "file": "meadow.png",
+                    "pixelWidth": 72, "pixelHeight": 8, "worldWidth": 26.0,
+                ],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifestObj).write(to: dir.appendingPathComponent("manifest.json"))
+        let atlas = CitySpriteAtlas(directoryURL: dir)
+        let zoom: CGFloat = 8
+        let size = CGSize(width: 400, height: 16)
+        let image = try renderCityLayer(size: size) { ctx, _ in
+            ctx.scaleBy(x: zoom, y: zoom)
+            _ = atlas.drawTiledTexture(
+                key: "ground.meadow",
+                context: &ctx,
+                in: Path(CGRect(x: 0, y: 0, width: size.width / zoom, height: size.height / zoom)),
+                sample: CityPalette.sample(t: 0.5)
+            )
+        }
+        let bytes = try rgbaBytes(of: image)
+        let row = 8
+        var markerStarts: [Int] = []
+        for x in 0..<image.width {
+            let idx = (row * image.width + x) * 4
+            let isRed = bytes[idx] > 200 && bytes[idx + 1] < 80
+            let prevRed = x > 0 && bytes[idx - 4] > 200 && bytes[idx - 3] < 80
+            if isRed && !prevRed { markerStarts.append(x) }
+        }
+        // The manifest's worldWidth (26u, the old ~10 texel/u scale) is
+        // ignored: one tile spans 72 / groundTexelsPerWorldUnit world units.
+        let expected = 72 / CitySpriteAtlas.groundTexelsPerWorldUnit * IsoProjection.s * zoom
+        XCTAssertGreaterThanOrEqual(markerStarts.count, 3)
+        for (a, b) in zip(markerStarts, markerStarts.dropFirst()) {
+            XCTAssertEqual(CGFloat(b - a), expected, accuracy: 1.5)
+        }
+
+        // Shipped ground textures land within 1.5x of the sprites on them.
+        let shipped = CitySpriteAtlas.shared
+        let blanket = try XCTUnwrap(shipped.entry(forKey: "prop.picnic.blanket"))
+        let blanketDensity = CGFloat(try XCTUnwrap(blanket.pixelWidth)) / CGFloat(try XCTUnwrap(blanket.worldWidth))
+        let actor = try XCTUnwrap(shipped.entry(forKey: "actor.researcher.idle"))
+        let actorDensity = CGFloat(try XCTUnwrap(actor.pixelHeight)) / CGFloat(try XCTUnwrap(actor.worldHeight))
+        for key in ["ground.meadow", "ground.pasture", "ground.gravel", "ground.plaza"] {
+            let entry = try XCTUnwrap(shipped.entry(forKey: key), key)
+            let width = try XCTUnwrap(entry.pixelWidth)
+            let density = CGFloat(width) / CitySpriteAtlas.groundTileWorldSize(pixelWidth: width)
+            XCTAssertLessThanOrEqual(max(density, blanketDensity) / min(density, blanketDensity), 1.5, key)
+            XCTAssertLessThanOrEqual(max(density, actorDensity) / min(density, actorDensity), 1.6, key)
+        }
+    }
+
+    func testResearcherJacketTakesTheAccentHueAndSkinStays() throws {
+        let rust: (UInt8, UInt8, UInt8, UInt8) = (195, 104, 76, 255)
+        let skin: (UInt8, UInt8, UInt8, UInt8) = (241, 196, 160, 255)
+        let hair: (UInt8, UInt8, UInt8, UInt8) = (52, 34, 30, 255)
+        let source = makePixelImage(width: 3, height: 1) { x, _ in [rust, skin, hair][x] }
+        let atlas = CitySpriteAtlas(directoryURL: try makeTempDir(prefix: "accent"))
+        let blue = try XCTUnwrap(CitySpriteAtlas.accentHueBucket(Color(red: 0.30, green: 0.52, blue: 0.95)))
+        let recolored = atlas.accentRecoloredImage(source, cacheKey: "unit#accent:\(blue)", hueBucket: blue)
+        let jacket = try rgbaPixel(at: CGPoint(x: 0, y: 0), in: recolored)
+        XCTAssertGreaterThan(Int(jacket.b), Int(jacket.r) + 60, "rust jacket should turn blue")
+        let skinOut = try rgbaPixel(at: CGPoint(x: 1, y: 0), in: recolored)
+        XCTAssertEqual([skinOut.r, skinOut.g, skinOut.b], [skin.0, skin.1, skin.2])
+        let hairOut = try rgbaPixel(at: CGPoint(x: 2, y: 0), in: recolored)
+        XCTAssertEqual([hairOut.r, hairOut.g, hairOut.b], [hair.0, hair.1, hair.2])
+        XCTAssertNil(CitySpriteAtlas.accentHueBucket(Color(white: 0.5)), "greys must not recolor")
+
+        // The shipped researcher art actually has a jacket for the predicate to find.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let url = repoRoot.appendingPathComponent("Sources/ColbyGPUCluster/Resources/Sprites/actor_researcher_sit.png")
+        let sit = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        let pixels = try rgbaBytes(of: sit)
+        var opaque = 0, jacketPixels = 0
+        for idx in stride(from: 0, to: pixels.count, by: 4) where pixels[idx + 3] == 255 {
+            opaque += 1
+            let color = NSColor(
+                srgbRed: CGFloat(pixels[idx]) / 255, green: CGFloat(pixels[idx + 1]) / 255,
+                blue: CGFloat(pixels[idx + 2]) / 255, alpha: 1
+            )
+            if CitySpriteAtlas.isAccentJacketPixel(
+                hueDegrees: Double(color.hueComponent) * 360,
+                saturation: Double(color.saturationComponent),
+                value: Double(color.brightnessComponent)
+            ) { jacketPixels += 1 }
+        }
+        XCTAssertGreaterThan(Double(jacketPixels) / Double(max(1, opaque)), 0.1)
+    }
+
+    func testPairedActivityActorsNeverShareOrNeighbourAHue() {
+        let count = CityRenderer.actorShirtPalette.count
+        var seen = Set<Int>()
+        for index in 0..<60 {
+            let (a, b) = CityRenderer.pairedShirtIndexes(plotID: "n\(index)-gpu\(index % 7)")
+            let gap = (b - a + count) % count
+            XCTAssertTrue(gap == 2 || gap == 3, "pair \(a),\(b) too close in hue")
+            seen.insert(a)
+        }
+        XCTAssertEqual(seen.count, count, "pairs should use the whole palette across the city")
+    }
+
     func testSkyIslandsAndWorksChasmRenderInBaseLayerNotLiveOverlay() throws {
         unsetenv("CGC_DISABLE_SPRITES")
         let repoRoot = URL(fileURLWithPath: #filePath)
@@ -1602,10 +1715,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
 
         let picnicPlot = try XCTUnwrap(scape.plots.first { plot in
-            !plot.isCivic && CityWhimsy.activityScene(
-                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d,
-                footprints: plot.buildings.map { CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd) }
-            )?.kind == .picnic
+            staticPaths.placement.activities[plot.id]?.kind == .picnic
         })
 
         director.triggerKaijuRoar(at: t0)
@@ -1632,11 +1742,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertEqual(baseKeyBefore, baseKeyAfter)
 
         // Frame-to-frame overlay motion at picnic close-up (t=0.0 vs t=0.35s)
-        let footprints = picnicPlot.buildings.map { CGRect(x: picnicPlot.x + $0.ox, y: picnicPlot.y + $0.oy, width: $0.bw, height: $0.bd) }
-        let scene = try XCTUnwrap(CityWhimsy.activityScene(
-            plotID: picnicPlot.id, x: picnicPlot.x, y: picnicPlot.y, w: picnicPlot.w, d: picnicPlot.d, footprints: footprints
-        ))
-        let focus = IsoProjection.project(scene.x, scene.y, 0.2)
+        let scene = try XCTUnwrap(staticPaths.placement.activities[picnicPlot.id])
+        let focus = IsoProjection.project(scene.x, scene.y, scene.z + 0.2)
         let size = CGSize(width: 240, height: 180)
         let closeCam = CityCamera(scale: 4.5, translation: CGSize(width: size.width / 2 - focus.x * 4.5, height: size.height / 2 - focus.y * 4.5))
         let sample = CityPalette.sample(t: 0.50)

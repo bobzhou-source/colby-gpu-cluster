@@ -659,50 +659,141 @@ enum CityWhimsy {
 
     enum ActivityKind: CaseIterable, Equatable, Sendable {
         case picnic, kite, dogWalk, ballGame, gardening
+
+        /// Ground extent the scene covers, relative to its anchor, in world
+        /// units: every seated/standing actor's sprite half-width, the
+        /// blanket, the corgi, the kite stake, the dog-walk orbit, the ball
+        /// players and the sprout row. Airborne pieces (kite, ball) are not
+        /// ground clutter and stay out of it.
+        var extent: CGRect {
+            switch self {
+            case .picnic:
+                // Blanket (4.4u-wide sprite) covers a ±1.1 ground diamond;
+                // sitters at (∓1.15, ±1.15) and the corgi at (+0.35, +1.55)
+                // add their sprite half-widths; the kite stake sits at x +1.25.
+                CGRect(x: -1.6, y: -1.6, width: 3.2, height: 3.65)
+            case .kite:
+                CGRect(x: -0.6, y: -0.9, width: 1.8, height: 1.5)
+            case .dogWalk:
+                // Walker orbits ±1.1 × ±0.7; the corgi trails one more unit.
+                CGRect(x: -2.45, y: -1.75, width: 4.9, height: 3.5)
+            case .ballGame:
+                CGRect(x: -2.25, y: -0.5, width: 4.5, height: 1.0)
+            case .gardening:
+                CGRect(x: -0.5, y: -0.5, width: 3.1, height: 1.5)
+            }
+        }
+
+        func footprint(x: CGFloat, y: CGFloat) -> CGRect {
+            extent.offsetBy(dx: x, dy: y)
+        }
     }
 
     struct ActivityScene: Equatable, Sendable {
         let kind: ActivityKind
-        /// World-space anchor on the plot apron, clear of every building footprint.
+        /// World-space anchor: open meadow beside the plot when there is
+        /// room, otherwise well inside the plaza slab.
         let x: CGFloat
         let y: CGFloat
+        /// Ground elevation under the anchor: 0 on the meadow, the slab
+        /// top on a plaza.
+        var z: CGFloat = 0
+
+        /// World rect the scene's actors and props occupy on the ground.
+        var footprint: CGRect { kind.footprint(x: x, y: y) }
     }
 
-    /// Required clear radius around an activity anchor, in world units.
-    static let activityClearance: CGFloat = 1.6
+    /// Height of the stone slab every plot sits on; plaza-top props draw here.
+    static let plotSlabHeight: CGFloat = 0.7
+    /// Extra gap between an activity and roads, sidewalks and plot curbs.
+    static let activityMargin: CGFloat = 1.0
+    /// The plot rim along the street-facing (y + d) edge is the curb lane
+    /// parked cars use; plaza activities stay this far inside it.
+    static let plotCurbLaneDepth: CGFloat = 1.6
 
-    /// Deterministic leisure vignette for a plot. The kind and the preferred
-    /// corner both hash from the plot id; the anchor is the first apron corner
-    /// whose clearance disc misses every building footprint. Returns nil when
-    /// the plot is too crowded to host a scene.
-    static func activityScene(
-        plotID: String,
-        x: CGFloat,
-        y: CGFloat,
-        w: CGFloat,
-        d: CGFloat,
-        footprints: [CGRect]
-    ) -> ActivityScene? {
+    static func activityKind(plotID: String) -> ActivityKind {
         let seed = unitSeed("\(plotID)-activity")
         let kinds = ActivityKind.allCases
-        let kind = kinds[min(kinds.count - 1, Int(seed * Double(kinds.count)))]
-        let inset: CGFloat = 2.0
-        guard w > inset * 2, d > inset * 2 else { return nil }
-        let candidates: [(CGFloat, CGFloat)] = [
-            (x + inset, y + d - inset),
-            (x + w - inset, y + d - inset),
-            (x + inset, y + inset),
-            (x + w - inset, y + inset),
-            (x + w / 2, y + d - inset),
+        return kinds[min(kinds.count - 1, Int(seed * Double(kinds.count)))]
+    }
+
+    /// Footprints an activity must clear when it sits on the open meadow.
+    static let meadowActivityBlockers: Set<CityOccupancy.Tag> = [
+        .road, .entryPath, .avenue, .river, .bridge, .plot, .building, .shop, .tree,
+        .lamp, .intersection, .furniture, .campground, .terrain, .prop, .parkedCar, .activity,
+    ]
+
+    /// Footprints an activity must clear when it falls back onto its plaza.
+    static let plazaActivityBlockers: Set<CityOccupancy.Tag> = [
+        .building, .shop, .tree, .lamp, .lotCorner, .furniture, .prop, .parkedCar, .activity,
+    ]
+
+    /// Deterministic leisure vignette for a plot, resolved against the
+    /// placement registry. The kind hashes from the plot id. The scene
+    /// prefers open meadow just outside the plot's camera-facing edges (so
+    /// picnics, kites and dog walks sit on grass, not stone), then any other
+    /// meadow edge, then a plaza spot whose whole extent stays inside the
+    /// curb and clear of every building, tree and the curb parking lane.
+    /// Returns nil when nothing fits.
+    static func activityScene(
+        for plot: CityPlot,
+        occupancy: CityOccupancy,
+        groundBounds: CGRect?
+    ) -> ActivityScene? {
+        guard !plot.isCivic else { return nil }
+        let kind = activityKind(plotID: plot.id)
+        let extent = kind.extent
+        let plotRect = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+        let gap = activityMargin
+        let rotation = Int(unitSeed("\(plot.id)-activity-corner") * 3)
+        func along(_ count: Int) -> [CGFloat] {
+            let fractions: [CGFloat] = [0.3, 0.55, 0.8]
+            return (0..<count).map { fractions[(rotation + $0) % fractions.count] }
+        }
+        // Meadow candidates, camera-facing edges first (+y, +x), then the
+        // far edges, each sampled at three hash-rotated stations.
+        var meadow: [(CGFloat, CGFloat)] = []
+        for fraction in along(3) {
+            meadow.append((plot.x + plot.w * fraction, plotRect.maxY + gap - extent.minY))
+        }
+        for fraction in along(3) {
+            meadow.append((plotRect.maxX + gap - extent.minX, plot.y + plot.d * fraction))
+        }
+        for fraction in along(3) {
+            meadow.append((plot.x + plot.w * fraction, plotRect.minY - gap - extent.maxY))
+        }
+        for fraction in along(3) {
+            meadow.append((plotRect.minX - gap - extent.maxX, plot.y + plot.d * fraction))
+        }
+        let safeGround = groundBounds?.insetBy(dx: 3, dy: 3)
+        for (cx, cy) in meadow {
+            let rect = kind.footprint(x: cx, y: cy)
+            if let safeGround, !safeGround.contains(rect) { continue }
+            guard occupancy.isClear(rect: rect.insetBy(dx: -gap, dy: -gap), blockedBy: meadowActivityBlockers) else { continue }
+            return ActivityScene(kind: kind, x: cx, y: cy, z: 0)
+        }
+        // Plaza fallback: the whole extent inside the curb stroke, off the
+        // street-facing curb lane, clear of buildings and trees.
+        let inner = CGRect(
+            x: plotRect.minX + gap,
+            y: plotRect.minY + gap,
+            width: plotRect.width - gap - gap,
+            height: plotRect.height - gap - plotCurbLaneDepth
+        )
+        guard inner.width >= extent.width, inner.height >= extent.height else { return nil }
+        let minX = inner.minX - extent.minX, maxX = inner.maxX - extent.maxX
+        let minY = inner.minY - extent.minY, maxY = inner.maxY - extent.maxY
+        let plaza: [(CGFloat, CGFloat)] = [
+            (minX, maxY), (maxX, maxY), ((minX + maxX) / 2, maxY),
+            (maxX, (minY + maxY) / 2), (minX, (minY + maxY) / 2),
+            (minX, minY), (maxX, minY), ((minX + maxX) / 2, minY),
         ]
-        let start = Int(unitSeed("\(plotID)-activity-corner") * Double(candidates.count))
-        for offset in 0..<candidates.count {
-            let (cx, cy) = candidates[(start + offset) % candidates.count]
-            let clear = footprints.allSatisfy { footprint in
-                !footprint.insetBy(dx: -activityClearance, dy: -activityClearance)
-                    .contains(CGPoint(x: cx, y: cy))
-            }
-            if clear { return ActivityScene(kind: kind, x: cx, y: cy) }
+        let start = Int(unitSeed("\(plot.id)-activity-corner") * Double(plaza.count))
+        for offset in 0..<plaza.count {
+            let (cx, cy) = plaza[(start + offset) % plaza.count]
+            let rect = kind.footprint(x: cx, y: cy)
+            guard occupancy.isClear(rect: rect.insetBy(dx: -0.4, dy: -0.4), blockedBy: plazaActivityBlockers) else { continue }
+            return ActivityScene(kind: kind, x: cx, y: cy, z: plotSlabHeight)
         }
         return nil
     }

@@ -336,8 +336,7 @@ struct MenuBarPanel: View {
         if let fallback = store.statusPageFallbackMessage {
             entries.append(.init(text: fallback, detail: fallback, status: .partial))
         }
-        if !store.snapshot.incomplete.isEmpty {
-            let text = "Partial snapshot · \(store.snapshot.incomplete.joined(separator: ", "))"
+        if let text = store.snapshot.partialSnapshotRibbonText {
             entries.append(.init(text: text, detail: text, status: .partial))
         }
         if isLastKnown {

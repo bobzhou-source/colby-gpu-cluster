@@ -1061,7 +1061,6 @@ struct CityRenderer {
                             context: &context,
                             in: patchPath,
                             sample: sample,
-                            tileWorldSize: 22.0,
                             opacity: 0.45
                         )
                     } else {
@@ -1144,8 +1143,7 @@ struct CityRenderer {
             key: "ground.meadow",
             context: &context,
             in: staticPaths.ground,
-            sample: sample,
-            tileWorldSize: 26.0
+            sample: sample
         ) {
             // Aerial perspective baked into the lawn itself: the far rim washes
             // toward the horizon sky while the near rim settles a half-step
@@ -1267,8 +1265,7 @@ struct CityRenderer {
                 key: "ground.gravel",
                 context: &context,
                 in: combinedRoad,
-                sample: sample,
-                tileWorldSize: 14.0
+                sample: sample
             ) {
                 context.fill(combinedRoad, with: .color(roadFill))
             }
@@ -1518,8 +1515,7 @@ struct CityRenderer {
                 key: "ground.plaza",
                 context: &context,
                 in: landingPath,
-                sample: sample,
-                tileWorldSize: 16.0
+                sample: sample
             ) {
                 context.fill(landingPath, with: .color(nightified(DistrictStyle.Civic.plazaTop, sample: sample)))
             }
@@ -2190,18 +2186,14 @@ struct CityRenderer {
                 }
             }
             // Row 5: Activities
-            if !plot.isCivic, let scene = CityWhimsy.activityScene(
-                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d, footprints: plot.buildings.map {
-                    CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
-                }
-            ) {
+            if !plot.isCivic, let scene = staticPaths.placement.activities[plot.id] {
                 let corgiJoyful = director.isCorgiJoyful(plotID: plot.id, at: date)
                 queue.enqueue(
                     CityLiveItemDescriptor(
                         id: "activity-\(plot.id)",
                         layer: .world,
                         mode: .none,
-                        anchor: CityWorldAnchor(x: scene.x, y: scene.y, z: 0.05),
+                        anchor: CityWorldAnchor(x: scene.x, y: scene.y, z: scene.z + 0.05),
                         sortKey: IsoProjection.sortKey(x: scene.x, y: scene.y),
                         probeBounds: nil
                     )
@@ -2210,7 +2202,7 @@ struct CityRenderer {
                     drawActivities(
                         context: &context,
                         plot: plot,
-                        scape: scape,
+                        scene: scene,
                         date: date,
                         sample: sample,
                         band: band,
@@ -4266,8 +4258,7 @@ struct CityRenderer {
                     key: "ground.plaza",
                     context: &context,
                     in: plazaTop,
-                    sample: sample,
-                    tileWorldSize: 16.0
+                    sample: sample
                 )
             } else {
                 let settTop = Self.mixed(DistrictStyle.Civic.plazaTop, CalmCityStyle.paper, 0.35)
@@ -7228,6 +7219,32 @@ struct CityRenderer {
         }
     }
 
+    /// Jacket colours researchers are recoloured into (see
+    /// `CitySpriteAtlas.accentRecolorKeyPrefix`), in hue order: yellow,
+    /// green, blue, violet, pink.
+    static let actorShirtPalette: [Color] = [
+        Color(red: 1, green: 0.82, blue: 0.25),
+        Color(red: 0.45, green: 0.78, blue: 0.35),
+        Color(red: 0.30, green: 0.52, blue: 0.95),
+        Color(red: 0.62, green: 0.42, blue: 0.92),
+        Color(red: 1, green: 0.31, blue: 0.63),
+    ]
+
+    /// Palette indexes for a paired activity (picnic sitters, ball players):
+    /// two or three steps apart around the hue wheel, so the pair never
+    /// shares or neighbours a hue; seeded by plot so pairs vary by city.
+    static func pairedShirtIndexes(plotID: String) -> (Int, Int) {
+        let count = actorShirtPalette.count
+        let first = (byteHash("\(plotID)-pair-shirt") & Int.max) % count
+        let step = 2 + (byteHash("\(plotID)-pair-step") & Int.max) % 2
+        return (first, (first + step) % count)
+    }
+
+    static func pairedShirts(plotID: String) -> (Color, Color) {
+        let (a, b) = pairedShirtIndexes(plotID: plotID)
+        return (actorShirtPalette[a], actorShirtPalette[b])
+    }
+
     private func drawBlob(
         context: inout GraphicsContext,
         at point: CGPoint,
@@ -7248,13 +7265,7 @@ struct CityRenderer {
         let resolvedRole: ActorRole = (role == .researcher && identity.isOwn(key)) ? .own : role
         let actorKeys = Self.actorSpriteCandidates(role: resolvedRole, action: action)
         if let actorKey = spriteAtlas.firstAvailableKey(actorKeys) {
-            let shirt = shirtColor ?? [
-                Color(red: 1, green: 0.31, blue: 0.63),
-                Color(red: 0.30, green: 0.52, blue: 0.95),
-                Color(red: 1, green: 0.82, blue: 0.25),
-                Color(red: 0.45, green: 0.78, blue: 0.35),
-                Color(red: 1, green: 0.55, blue: 0.20),
-            ][(hash & Int.max) % 5]
+            let shirt = shirtColor ?? Self.actorShirtPalette[(hash & Int.max) % Self.actorShirtPalette.count]
             var spriteContext = context
             spriteContext.opacity *= opacity
             spriteContext.fill(
@@ -7275,7 +7286,8 @@ struct CityRenderer {
                 reduceMotion: reduceMotion,
                 sample: sample,
                 litFraction: (action == .work || action == .cheer) ? 1.0 : 0.35,
-                accentColor: resolvedRole == .own ? CalmCityStyle.marigold.color : shirt
+                // The operator's own avatar keeps its authored marigold kit.
+                accentColor: resolvedRole == .own ? nil : shirt
             ) {
                 if let emoteKey {
                     let bubbleHeight: CGFloat = action == .sit ? 1.55 : (action == .cheer ? 2.10 : 1.85)
@@ -11316,7 +11328,7 @@ struct CityRenderer {
     private func drawActivities(
         context: inout GraphicsContext,
         plot: CityPlot,
-        scape: CityScape,
+        scene: CityWhimsy.ActivityScene,
         date: Date,
         sample: CityPalette.Sample,
         band: ZoomBand,
@@ -11329,11 +11341,7 @@ struct CityRenderer {
         guard plot.mode != .closed else { return }
         let opacity = Self.dynamicActorOpacity(lod: lod)
         guard opacity > 0 else { return }
-        let footprints = plot.buildings.map { building in
-            CGRect(x: plot.x + building.ox, y: plot.y + building.oy, width: building.bw, height: building.bd)
-        }
-        guard let scene = CityWhimsy.activityScene(plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d, footprints: footprints) else { return }
-        guard !occlusionField.isHidden(worldX: scene.x, worldY: scene.y, z: 0.05, boundsOnly: Self.actorOcclusionUsesBoundsOnly(in: band)) else { return }
+        guard !occlusionField.isHidden(worldX: scene.x, worldY: scene.y, z: scene.z + 0.05, boundsOnly: Self.actorOcclusionUsesBoundsOnly(in: band)) else { return }
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         switch scene.kind {
         case .picnic:
@@ -11416,19 +11424,20 @@ struct CityRenderer {
            spriteAtlas.drawStaticSprite(
                key: blanketKey,
                context: &context,
-               at: IsoProjection.project(scene.x, scene.y, 0.02),
+               at: IsoProjection.project(scene.x, scene.y, scene.z + 0.02),
                sample: sample,
                litFraction: 0.0,
                opacity: opacity
            ) {
             let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
             let sitSeed = abs(Self.byteHash("\(plotID)-picnic-emote"))
+            let shirts = Self.pairedShirts(plotID: plotID)
             let sitterOffsets: [(dx: CGFloat, dy: CGFloat, faceX: CGFloat, label: String)] = [
                 (-1.15, 1.15, 1, "w"),
                 (1.15, -1.15, -1, "e"),
             ]
             for (idx, sitter) in sitterOffsets.enumerated() {
-                let p = IsoProjection.project(scene.x + sitter.dx, scene.y + sitter.dy, 0.05)
+                let p = IsoProjection.project(scene.x + sitter.dx, scene.y + sitter.dy, scene.z + 0.05)
                 let screenP = camera?.apply(p) ?? p
                 let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
                 let heading = nearPointer
@@ -11445,12 +11454,13 @@ struct CityRenderer {
                     date: date,
                     sample: sample,
                     opacity: opacity,
+                    shirtColor: idx == 0 ? shirts.0 : shirts.1,
                     action: action,
                     emoteKey: emote
                 )
             }
             if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]) {
-                let corgiPt = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, 0.05)
+                let corgiPt = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, scene.z + 0.05)
                 let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
                 let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
                 let excited = corgiJoyful || nearCorgi
@@ -11484,7 +11494,7 @@ struct CityRenderer {
             }
             if let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"]) {
                 let windSpeed = 0.65 + 1.6 * windAllocation
-                let stakePt = IsoProjection.project(scene.x + 1.25, scene.y - 0.25, 0.02)
+                let stakePt = IsoProjection.project(scene.x + 1.25, scene.y - 0.25, scene.z + 0.02)
                 context.fill(
                     Path(CGRect(x: stakePt.x - 0.9, y: stakePt.y - 3.0, width: 1.8, height: 3.4)),
                     with: .color(nightColor(124, 86, 52, sample: sample).opacity(opacity))
@@ -11492,7 +11502,7 @@ struct CityRenderer {
                 let kSeed = Double(abs(Self.byteHash("\(plotID)-kite")) % 19)
                 let sway = CGFloat(sin(t * 1.35 * windSpeed + kSeed)) * 0.45
                 let bob = 3.05 + 0.32 * CGFloat(sin(t * 2.1 * windSpeed + kSeed))
-                let kitePt = IsoProjection.project(scene.x + 1.85 + sway, scene.y - 0.75, bob)
+                let kitePt = IsoProjection.project(scene.x + 1.85 + sway, scene.y - 0.75, scene.z + bob)
                 var tether = Path()
                 tether.move(to: CGPoint(x: stakePt.x, y: stakePt.y - 2.6))
                 tether.addLine(to: CGPoint(x: kitePt.x - 1.1, y: kitePt.y - 3.5))
@@ -11512,37 +11522,23 @@ struct CityRenderer {
             }
             return
         }
-        if let picnicKey = spriteAtlas.firstAvailableKey(["prop.picnic"]),
-           spriteAtlas.drawStaticSprite(
-               key: picnicKey,
-               context: &context,
-               at: IsoProjection.project(scene.x, scene.y, 0.02),
-               sample: sample,
-               litFraction: 0.0,
-               opacity: opacity
-           ) {
-            for side: CGFloat in [-2.1, 2.1] {
-                let p = IsoProjection.project(scene.x + side, scene.y, 0.05)
-                drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity, action: .sit)
-            }
-            return
-        }
         let corners = [(-1.4, -1.0), (1.4, -1.0), (1.4, 1.0), (-1.4, 1.0)].map {
-            IsoProjection.project(scene.x + CGFloat($0.0), scene.y + CGFloat($0.1), 0.02)
+            IsoProjection.project(scene.x + CGFloat($0.0), scene.y + CGFloat($0.1), scene.z + 0.02)
         }
         var blanket = Path()
         blanket.addLines(corners)
         blanket.closeSubpath()
         context.fill(blanket, with: .color(Color(red: 1, green: 0.62, blue: 0.66).opacity(0.9 * opacity)))
         context.stroke(blanket, with: .color(Self.outlineInk.opacity(0.7 * opacity)), lineWidth: 0.7)
-        let basket = IsoProjection.project(scene.x, scene.y, 0.18)
+        let basket = IsoProjection.project(scene.x, scene.y, scene.z + 0.18)
         context.fill(
             Path(ellipseIn: CGRect(x: basket.x - 1.1, y: basket.y - 0.85, width: 2.2, height: 1.7)),
             with: .color(Color(red: 0.72, green: 0.42, blue: 0.18).opacity(opacity))
         )
-        for side: CGFloat in [-2.1, 2.1] {
-            let p = IsoProjection.project(scene.x + side, scene.y, 0.05)
-            drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity, action: .sit)
+        for side: CGFloat in [-1.35, 1.35] {
+            let p = IsoProjection.project(scene.x + side, scene.y, scene.z + 0.05)
+            let shirts = Self.pairedShirts(plotID: plotID)
+            drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, opacity: opacity, shirtColor: side > 0 ? shirts.1 : shirts.0, action: .sit)
         }
     }
 
@@ -11556,7 +11552,7 @@ struct CityRenderer {
         opacity: Double,
         windAllocation: Double = 0.5
     ) {
-        let anchor = IsoProjection.project(scene.x, scene.y, 0.05)
+        let anchor = IsoProjection.project(scene.x, scene.y, scene.z + 0.05)
         let windSpeed = 0.65 + 1.6 * windAllocation
         let seed = Double(abs(Self.byteHash("\(plotID)-kite")) % 7)
         let gust = !reduceMotion && sin(time * 0.9 + seed) > 0.75
@@ -11572,7 +11568,7 @@ struct CityRenderer {
         )
         let sway = CGFloat(sin(time * 0.8 * windSpeed + seed)) * 1.1
         let lift = 4.6 + 0.4 * CGFloat(sin(time * 1.7 * windSpeed + seed))
-        let tip = IsoProjection.project(scene.x + 1.6 + sway, scene.y - 0.6, lift)
+        let tip = IsoProjection.project(scene.x + 1.6 + sway, scene.y - 0.6, scene.z + lift)
         let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"])
         var string = Path()
         string.move(to: CGPoint(x: anchor.x, y: anchor.y - 4.4))
@@ -11617,14 +11613,14 @@ struct CityRenderer {
         let angle = time * 0.45 + Double(stableByteHash("\(plotID)-dog") % 13)
         let wx = scene.x + CGFloat(cos(angle)) * 1.1
         let wy = scene.y + CGFloat(sin(angle)) * 0.7
-        let walker = IsoProjection.project(wx, wy, 0.05)
+        let walker = IsoProjection.project(wx, wy, scene.z + 0.05)
         let dogX = wx + CGFloat(cos(angle + 0.9))
         let dogY = wy + CGFloat(sin(angle + 0.9)) * 0.7
-        let dog = IsoProjection.project(dogX, dogY, 0.05)
+        let dog = IsoProjection.project(dogX, dogY, scene.z + 0.05)
         let prevDog = IsoProjection.project(
             wx + CGFloat(cos(angle + 0.75)),
             wy + CGFloat(sin(angle + 0.75)) * 0.7,
-            0.05
+            scene.z + 0.05
         )
         var leash = Path()
         leash.move(to: CGPoint(x: walker.x, y: walker.y - 2.2))
@@ -11674,7 +11670,7 @@ struct CityRenderer {
             w: 0.7,
             d: 0.45,
             h: 0.42,
-            z0: 0.02,
+            z0: scene.z + 0.02,
             top: Color(red: 0.72, green: 0.5, blue: 0.28).opacity(opacity),
             se: Color(red: 0.6, green: 0.4, blue: 0.2).opacity(opacity),
             sw: Color(red: 0.52, green: 0.34, blue: 0.16).opacity(opacity),
@@ -11684,24 +11680,25 @@ struct CityRenderer {
     }
 
     private func drawBallGame(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double) {
-        let west = IsoProjection.project(scene.x - 1.9, scene.y, 0.05)
-        let east = IsoProjection.project(scene.x + 1.9, scene.y, 0.05)
+        let west = IsoProjection.project(scene.x - 1.9, scene.y, scene.z + 0.05)
+        let east = IsoProjection.project(scene.x + 1.9, scene.y, scene.z + 0.05)
         let cycle = CityWhimsy.positiveRemainder(time * 0.55, 1)
         let shuttle = reduceMotion ? 0.5 : CGFloat(cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2)
         let westAction: ActorActionState = (!reduceMotion && shuttle < 0.18) ? .cheer : .idle
         let eastAction: ActorActionState = (!reduceMotion && shuttle > 0.82) ? .cheer : .idle
-        drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, opacity: opacity, action: westAction)
-        drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, opacity: opacity, action: eastAction)
+        let shirts = Self.pairedShirts(plotID: plotID)
+        drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, opacity: opacity, shirtColor: shirts.0, action: westAction)
+        drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, opacity: opacity, shirtColor: shirts.1, action: eastAction)
         let ballX = scene.x - 1.9 + 3.8 * shuttle
         let ballZ = 0.6 + 1.8 * 4 * shuttle * (1 - shuttle)
-        let ball = IsoProjection.project(ballX, scene.y, ballZ)
+        let ball = IsoProjection.project(ballX, scene.y, scene.z + ballZ)
         let rect = CGRect(x: ball.x - 0.9, y: ball.y - 0.9, width: 1.8, height: 1.8)
         context.fill(Path(ellipseIn: rect), with: .color(Color(red: 1, green: 0.82, blue: 0.25).opacity(opacity)))
         context.stroke(Path(ellipseIn: rect), with: .color(Self.outlineInk.opacity(0.8 * opacity)), lineWidth: 0.5)
     }
 
     private func drawGardening(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double) {
-        let gardener = IsoProjection.project(scene.x, scene.y, 0.05)
+        let gardener = IsoProjection.project(scene.x, scene.y, scene.z + 0.05)
         let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let seed = abs(Self.byteHash("\(plotID)-garden"))
         let showEmote = !reduceMotion && ((Int(floor(t / 5.0)) + seed) % 5 == 0)
@@ -11718,7 +11715,7 @@ struct CityRenderer {
             emoteKey: showEmote ? "emote.heart" : nil
         )
         for index in 0..<3 {
-            let sprout = IsoProjection.project(scene.x + 1.0 + CGFloat(index) * 0.7, scene.y + 0.7, 0.16)
+            let sprout = IsoProjection.project(scene.x + 1.0 + CGFloat(index) * 0.7, scene.y + 0.7, scene.z + 0.16)
             let color = index == 1
                 ? Color(red: 1, green: 0.62, blue: 0.24)
                 : Color(red: 0.42, green: 0.76, blue: 0.34)

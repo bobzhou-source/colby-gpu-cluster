@@ -309,11 +309,23 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
 
-    // These optional hub sections can be absent even when the scheduler batch is current.
-    var hasMissingHubSchedulerData: Bool {
-        incomplete.contains { field in
-            field != "capacity.topology" && field != "capacity.telemetry" && field != "leases.leases"
-        }
+    /// Hub sections that may be absent even when the scheduler batch is
+    /// current: topology and telemetry are best-effort, leases are optional.
+    static let optionalHubFields: Set<String> = ["capacity.topology", "capacity.telemetry", "leases.leases"]
+
+    /// `incomplete` minus the optional sections, in the hub's order.
+    var missingHubSchedulerFields: [String] {
+        incomplete.filter { !Self.optionalHubFields.contains($0) }
+    }
+
+    var hasMissingHubSchedulerData: Bool { !missingHubSchedulerFields.isEmpty }
+
+    /// Status-ribbon text when scheduler data is actually missing; nil when
+    /// only optional sections are absent.
+    var partialSnapshotRibbonText: String? {
+        let missing = missingHubSchedulerFields
+        guard !missing.isEmpty else { return nil }
+        return "Partial snapshot · \(missing.joined(separator: ", "))"
     }
 
     var freeGPUs: Int { nodes.reduce(0) { $0 + $1.freeGPUCount } }

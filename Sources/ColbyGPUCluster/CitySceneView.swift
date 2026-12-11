@@ -790,7 +790,11 @@ struct CitySceneStaticPaths {
             )
         }
         occupancy.register(rect: titanKeepout, tag: .terrain)
-        self.placement = CityPlacementResolver.resolve(scape: scape, occupancy: &occupancy)
+        self.placement = CityPlacementResolver.resolve(
+            scape: scape,
+            occupancy: &occupancy,
+            groundBounds: terrainBounds
+        )
         self.occupancy = occupancy
     }
 
@@ -1045,6 +1049,7 @@ enum CitySceneHitTest {
     static func picnicOrCorgiPlotID(
         at screenPoint: CGPoint,
         in scape: CityScape,
+        staticPaths: CitySceneStaticPaths,
         date: Date = Date(timeIntervalSinceReferenceDate: 0),
         reduceMotion: Bool = false,
         camera: CityCamera
@@ -1054,18 +1059,13 @@ enum CitySceneHitTest {
         let hitRadius = min(22, max(10, 1.35 * IsoProjection.s * camera.scale))
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         for plot in scape.plots where !plot.isCivic && plot.mode != .closed {
-            let footprints = plot.buildings.map {
-                CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
-            }
-            guard let scene = CityWhimsy.activityScene(
-                plotID: plot.id, x: plot.x, y: plot.y, w: plot.w, d: plot.d, footprints: footprints
-            ),
-            let targetWorld = CityRenderer.activityCorgiWorldPoint(
-                scene: scene,
-                plotID: plot.id,
-                time: time,
-                z: 0.35
-            ) else { continue }
+            guard let scene = staticPaths.placement.activities[plot.id],
+                  let targetWorld = CityRenderer.activityCorgiWorldPoint(
+                      scene: scene,
+                      plotID: plot.id,
+                      time: time,
+                      z: scene.z + 0.35
+                  ) else { continue }
             let center = camera.apply(targetWorld)
             if hypot(screenPoint.x - center.x, screenPoint.y - center.y) <= hitRadius {
                 return plot.id
@@ -2011,6 +2011,7 @@ struct CitySceneView: View {
         } else if let corgiPlotID = CitySceneHitTest.picnicOrCorgiPlotID(
             at: point,
             in: scape,
+            staticPaths: staticPaths,
             date: date,
             reduceMotion: reduceMotion,
             camera: camera

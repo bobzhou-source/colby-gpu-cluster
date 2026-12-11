@@ -8,6 +8,21 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertTrue(ClusterSnapshot.empty.menuBarSummary.towers.isEmpty)
     }
 
+    func testPartialSnapshotRibbonIgnoresOptionalHubSections() {
+        var snapshot = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
+        XCTAssertNil(snapshot.partialSnapshotRibbonText)
+
+        snapshot.incomplete = ["capacity.topology", "capacity.telemetry", "leases.leases"]
+        XCTAssertEqual(snapshot.missingHubSchedulerFields, [])
+        XCTAssertFalse(snapshot.hasMissingHubSchedulerData)
+        XCTAssertNil(snapshot.partialSnapshotRibbonText, "optional sections alone must not raise the ribbon")
+
+        snapshot.incomplete = ["capacity.telemetry", "snapshot.jobs", "leases.leases", "capacity.nodes"]
+        XCTAssertEqual(snapshot.missingHubSchedulerFields, ["snapshot.jobs", "capacity.nodes"])
+        XCTAssertTrue(snapshot.hasMissingHubSchedulerData)
+        XCTAssertEqual(snapshot.partialSnapshotRibbonText, "Partial snapshot · snapshot.jobs, capacity.nodes")
+    }
+
     func testCPUCoreTotalsIgnoreNodesWithUnreportedTotals() {
         let node = ClusterNode(
             name: "n3", gres: [], state: "mixed", status: .partial, stateLabel: "Partial", jobs: [],
