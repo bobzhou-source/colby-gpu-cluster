@@ -121,6 +121,61 @@ final class CityDepthScratch: @unchecked Sendable {
     }
 }
 
+enum CityHitTarget: Equatable {
+    case plot(String)
+    case agent(String)
+    case kaiju
+    case titan
+    case tree(x: CGFloat, y: CGFloat, z: CGFloat)
+    case parkedCar(String)
+    case commuteCar(String)
+    case picnic(String)
+    case civicIsland(String)
+
+    var plotID: String? {
+        switch self {
+        case let .plot(id), let .civicIsland(id): id
+        default: nil
+        }
+    }
+}
+
+/// Last completed paint pass, independent of SwiftUI observation. Only
+/// interactive regions are retained and capacity is reused across frames.
+@MainActor
+final class CitySceneHitSink {
+    private var entities: [CitySceneEntity] = []
+    private var camera = CityCamera(scale: 1, translation: .zero)
+
+    func beginFrame(camera: CityCamera) {
+        self.camera = camera
+        entities.removeAll(keepingCapacity: true)
+    }
+
+    func record(_ entity: CitySceneEntity) {
+        guard entity.hitTarget != nil, !entity.projectedVisualBounds.isEmpty else { return }
+        entities.append(entity.onScreen(camera: camera))
+    }
+
+    func target(at point: CGPoint) -> CityHitTarget? {
+        for entity in entities.reversed() where entity.hitBounds.contains(point) {
+            if entity.hitsProjectedBox {
+                // Along the isometric sightline, increasing z increases
+                // x and y equally. One shared offset must intersect all three
+                // world-axis intervals, not just the screen bounding rect.
+                let p = IsoProjection.unproject(camera.invert(point))
+                let box = entity.box
+                let zToXY = IsoProjection.fz / (2 * IsoProjection.fy)
+                let far = max(box.minX - p.x, box.minY - p.y, box.minZ * zToXY)
+                let near = min(box.maxX - p.x, box.maxY - p.y, box.maxZ * zToXY)
+                if far > near { continue }
+            }
+            return entity.hitTarget
+        }
+        return nil
+    }
+}
+
 /// One frame's vertical world: every building, tree, prop, vehicle, actor
 /// and landmark is added with its world box and projected screen bounds,
 /// then drawn once in a topological back-to-front order. Pairs are related
@@ -129,12 +184,13 @@ final class CityDepthScratch: @unchecked Sendable {
 /// the order is deterministic and degrades to the centroid key on cycles.
 struct CityDepthScene<Payload> {
     struct Item {
-        let box: CityWorldBox
-        let screenBounds: CGRect
-        let layer: CityLiveLayer
-        /// Tie-break key among unrelated or interpenetrating items.
-        let priority: CGFloat
+        let entity: CitySceneEntity
         let payload: Payload
+
+        var box: CityWorldBox { entity.box }
+        var screenBounds: CGRect { entity.depthBounds }
+        var layer: CityLiveLayer { entity.layer }
+        var priority: CGFloat { entity.sortKey }
     }
 
     private(set) var items: [Item] = []
@@ -156,14 +212,16 @@ struct CityDepthScene<Payload> {
         priority: CGFloat? = nil,
         payload: Payload
     ) {
-        let bounds = screenBounds ?? box.projectedBounds
-        items.append(Item(
-            box: box,
-            screenBounds: bounds.isNull ? box.projectedBounds : bounds,
+        add(CitySceneEntity(
             layer: layer,
-            priority: priority ?? box.centroidKey,
-            payload: payload
-        ))
+            sortKey: priority ?? box.centroidKey,
+            box: box,
+            screenBounds: screenBounds
+        ), payload: payload)
+    }
+
+    mutating func add(_ entity: CitySceneEntity, payload: Payload) {
+        items.append(Item(entity: entity, payload: payload))
     }
 
     /// Item indices in paint order.

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// What the renderer wants the crowd to reflect this frame. Geometry stays on
+/// Scheduler and interaction inputs for the crowd. Geometry stays on
 /// the nav graph; only these knobs retarget agents.
 struct CityAgentDrivers: Sendable, Equatable {
     var isStorm: Bool = false
@@ -152,11 +152,15 @@ final class CityAgentSystem {
         var homeEmote: String?
         var reportedSpeed: CGFloat
         var leapUntil: Date?
+        var leapPlotID: String? = nil
         var cheerUntil: Date?
         var shuttleA: Int?
         var shuttleB: Int?
     }
 
+    private let localStreets: [[(CGFloat, CGFloat)]]
+    private let campgrounds: [CGPoint]
+    private let corgiActivities: [String: CityWhimsy.ActivityScene]
     private let graph: CityNavGraph
     private let plots: [PlotBox]
     private let plotByID: [String: PlotBox]
@@ -174,10 +178,22 @@ final class CityAgentSystem {
     private var drivers = CityAgentDrivers()
     private var agents: [String: Agent] = [:]
     private var lastDate: Date?
+    private var agentIDs: [String] = []
+    private var corgiIDs: [String] = []
     private(set) var frames: [CityAgentFrame] = []
 
-    init(scape: CityScape, graph: CityNavGraph, placement: CityPlacementPlan) {
+    init(scape: CityScape, graph: CityNavGraph, placement: CityPlacementPlan,
+         campgrounds: [CGPoint] = [], civicChasm: CGRect? = nil) {
         self.graph = graph
+        self.campgrounds = campgrounds
+        self.corgiActivities = placement.activities.filter { $0.value.kind == .picnic || $0.value.kind == .dogWalk }
+        if let civicChasm {
+            self.localStreets = scape.localStreets.filter { street in
+                !street.contains { CityRenderer.isCivicRoadPoint($0, chasm: civicChasm, gate: scape.worksGate) }
+            }
+        } else {
+            self.localStreets = scape.localStreets
+        }
         let boxes = scape.plots.map { plot in
             PlotBox(
                 id: plot.id,
@@ -247,13 +263,15 @@ final class CityAgentSystem {
     /// Later calls integrate `date - last`. Gaps over a couple of seconds fast-forward
     /// along the current polyline instead of teleporting.
     func advance(to date: Date, drivers: CityAgentDrivers) {
-        self.drivers = drivers
-        reconcile()
+        if lastDate == nil || self.drivers != drivers {
+            self.drivers = drivers
+            reconcile()
+        }
         if let lastDate {
             var dt = date.timeIntervalSince(lastDate)
             if !dt.isFinite || dt < 0 { dt = 0 }
             if dt > 0 {
-                for id in agents.keys.sorted() {
+                for id in agentIDs {
                     guard var agent = agents[id] else { continue }
                     let beforeX = agent.x
                     let beforeY = agent.y
@@ -288,6 +306,7 @@ final class CityAgentSystem {
             }
         }
         self.lastDate = date
+        fixChatHeadings()
         publish(at: date)
     }
 
@@ -301,6 +320,7 @@ final class CityAgentSystem {
             case .corgiLeap:
                 guard agent.archetype == .corgi else { continue }
                 agent.leapUntil = date.addingTimeInterval(2.5)
+                agent.leapPlotID = nil
             case .cheer:
                 agent.cheerUntil = date.addingTimeInterval(2.5)
             }
@@ -322,6 +342,199 @@ final class CityAgentSystem {
             }
         }
         return best
+    }
+
+    struct LocalWalkers {
+        let strollers: [Stroller]
+        let runners: [WoodlandRunner]
+    }
+
+    func localWalkers(runningJobs: Int, at date: Date, reduceMotion: Bool, visible: Bool) -> LocalWalkers {
+        guard visible else { return LocalWalkers(strollers: [], runners: []) }
+        return LocalWalkers(
+            strollers: Self.strollers(localStreets: localStreets, runningJobCount: runningJobs, date: date, reduceMotion: reduceMotion),
+            runners: Self.woodlandRunners(centers: campgrounds, date: date, reduceMotion: reduceMotion)
+        )
+    }
+
+    func reactToActivityCorgi(plotID: String, at date: Date) {
+        guard let scene = corgiActivities[plotID] else { return }
+        if lastDate == nil { advance(to: date, drivers: drivers) }
+        var nearest: String?
+        var best = CGFloat.infinity
+        for id in agentIDs {
+            guard let agent = agents[id], agent.archetype == .corgi else { continue }
+            let distance = hypot(agent.x - scene.x, agent.y - scene.y)
+            if distance < best { best = distance; nearest = id }
+        }
+        guard let nearest, var agent = agents[nearest] else { return }
+        agent.leapUntil = date.addingTimeInterval(2.8)
+        agent.leapPlotID = plotID
+        agents[nearest] = agent
+        publish(at: date)
+    }
+
+    func corgiLeapingPlotIDs(at date: Date) -> Set<String> {
+        var result = Set<String>()
+        for id in corgiIDs {
+            guard let agent = agents[id], let until = agent.leapUntil, date < until,
+                  let plotID = agent.leapPlotID else { continue }
+            result.insert(plotID)
+        }
+        return result
+    }
+
+    struct WoodlandRunner: Equatable, Sendable {
+        let x: CGFloat
+        let y: CGFloat
+        let headingX: CGFloat
+        let headingY: CGFloat
+        let bobPhase: Double
+        let colorKey: String
+    }
+
+    struct Stroller: Equatable, Sendable {
+        let x: CGFloat
+        let y: CGFloat
+        let colorKey: String
+        let headingX: CGFloat
+        let headingY: CGFloat
+    }
+
+    /// City and street: two deterministic runners circle each woodland campground.
+    /// Every loop stays within 3.8 world units of its supplied center.
+    static func woodlandRunners(
+        centers: [CGPoint],
+        date: Date,
+        reduceMotion: Bool
+    ) -> [WoodlandRunner] {
+        let seconds = date.timeIntervalSinceReferenceDate
+        var runners: [WoodlandRunner] = []
+        runners.reserveCapacity(centers.count * 2)
+
+        for (centerIndex, center) in centers.enumerated() {
+            for slot in 0..<2 {
+                let identity = "woodland-runner-\(centerIndex)-\(slot)"
+                let seed = CityWhimsy.unitSeed(identity)
+                let radiusSeed = CityWhimsy.positiveRemainder(seed * 7.13 + 0.23, 1)
+                let minorRadiusSeed = CityWhimsy.positiveRemainder(seed * 11.17 + 0.37, 1)
+                let majorRadius = CGFloat(3 + radiusSeed * 0.8)
+                let minorRadius = CGFloat(1.8 + minorRadiusSeed * 0.5)
+                let rotation = CityWhimsy.positiveRemainder(seed * 5.19 + 0.41, 1) * .pi * 2
+                let direction: Double = slot.isMultiple(of: 2) ? 1 : -1
+                let loopSpeed = 0.105 + seed * 0.02
+                let phase = reduceMotion
+                    ? seed
+                    : CityWhimsy.positiveRemainder(seconds * loopSpeed * direction + seed, 1)
+                let angle = phase * .pi * 2
+                let cosAngle = CGFloat(cos(angle))
+                let sinAngle = CGFloat(sin(angle))
+                let cosRotation = CGFloat(cos(rotation))
+                let sinRotation = CGFloat(sin(rotation))
+
+                let localX = majorRadius * cosAngle
+                let localY = minorRadius * sinAngle
+                let travelDirection = CGFloat(direction)
+                let localTangentX = -majorRadius * sinAngle * travelDirection
+                let localTangentY = minorRadius * cosAngle * travelDirection
+                let tangentX = localTangentX * cosRotation - localTangentY * sinRotation
+                let tangentY = localTangentX * sinRotation + localTangentY * cosRotation
+                let tangentLength = hypot(tangentX, tangentY)
+
+                runners.append(WoodlandRunner(
+                    x: center.x + localX * cosRotation - localY * sinRotation,
+                    y: center.y + localX * sinRotation + localY * cosRotation,
+                    headingX: tangentX / tangentLength,
+                    headingY: tangentY / tangentLength,
+                    bobPhase: reduceMotion
+                        ? 0
+                        : CityWhimsy.positiveRemainder(seconds * 12 + seed * .pi * 2, .pi * 2),
+                    colorKey: identity
+                ))
+            }
+        }
+        return runners
+    }
+
+    /// Street band only: deterministic sidewalk walkers that ping-pong along local streets.
+    static func strollers(
+        localStreets: [[(CGFloat, CGFloat)]],
+        runningJobCount: Int,
+        date: Date,
+        reduceMotion: Bool
+    ) -> [Stroller] {
+        guard !localStreets.isEmpty else { return [] }
+
+        let totalCount = min(4 + max(0, runningJobCount) * 3, 28)
+        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        var strollers: [Stroller] = []
+        strollers.reserveCapacity(totalCount)
+
+        for index in 0..<totalCount {
+            let streetIndex = index % localStreets.count
+            let slot = index / localStreets.count
+            let street = localStreets[streetIndex]
+            let length = polylineLength(street)
+            guard length > 0 else { continue }
+
+            let seed = CityWhimsy.unitSeed("stroller:\(streetIndex):\(slot)")
+            let phase = reduceMotion
+                ? seed
+                : CityWhimsy.positiveRemainder(seconds * 0.45 / Double(length) + seed, 1)
+            let forward = phase < 0.5
+            let distance = CGFloat(1 - abs(2 * CityWhimsy.positiveRemainder(phase, 1) - 1)) * length
+            let pose = strollerPose(on: street, distance: distance, length: length)
+            let side: CGFloat = slot.isMultiple(of: 2) ? 1 : -1
+            let offsetX = -pose.pathHeadingY * 0.6 * side
+            let offsetY = pose.pathHeadingX * 0.6 * side
+
+            strollers.append(Stroller(
+                x: pose.x + offsetX,
+                y: pose.y + offsetY,
+                colorKey: "stroller-\(streetIndex)-\(slot)",
+                headingX: reduceMotion ? 1 : (forward ? pose.pathHeadingX : -pose.pathHeadingX),
+                headingY: reduceMotion ? 0 : (forward ? pose.pathHeadingY : -pose.pathHeadingY)
+            ))
+        }
+        return strollers
+    }
+
+    private static func polylineLength(_ path: [(CGFloat, CGFloat)]) -> CGFloat {
+        zip(path, path.dropFirst()).reduce(0) { total, segment in
+            total + hypot(segment.1.0 - segment.0.0, segment.1.1 - segment.0.1)
+        }
+    }
+
+    private static func strollerPose(
+        on path: [(CGFloat, CGFloat)],
+        distance: CGFloat,
+        length: CGFloat
+    ) -> (x: CGFloat, y: CGFloat, pathHeadingX: CGFloat, pathHeadingY: CGFloat) {
+        var remaining = min(max(0, distance), length)
+        var lastDirection: (x: CGFloat, y: CGFloat)?
+
+        for (start, end) in zip(path, path.dropFirst()) {
+            let dx = end.0 - start.0
+            let dy = end.1 - start.1
+            let segmentLength = hypot(dx, dy)
+            guard segmentLength > 0 else { continue }
+            let direction = (x: dx / segmentLength, y: dy / segmentLength)
+            lastDirection = direction
+            if remaining <= segmentLength {
+                let fraction = remaining / segmentLength
+                return (
+                    start.0 + dx * fraction,
+                    start.1 + dy * fraction,
+                    direction.x,
+                    direction.y
+                )
+            }
+            remaining -= segmentLength
+        }
+
+        let endpoint = path.last ?? (0, 0)
+        let direction = lastDirection ?? (x: 1, y: 0)
+        return (endpoint.0, endpoint.1, direction.x, direction.y)
     }
 
     // MARK: - Sprites
@@ -429,7 +642,8 @@ final class CityAgentSystem {
                 agents[spec.id] = agent
             }
         }
-        fixChatHeadings()
+        agentIDs = agents.keys.sorted()
+        corgiIDs = agentIDs.filter { agents[$0]?.archetype == .corgi }
     }
 
     private func roster() -> [Spawn] {

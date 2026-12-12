@@ -54,14 +54,14 @@ func cityStreetIntersectionPoints(scape: CityScape) -> [(CGFloat, CGFloat)] {
 /// (roads, buildings, trees, lamps, campgrounds, props, parked cars)
 /// registers a footprint, and every placement query asks before committing.
 /// Built once per scape next to `CitySceneStaticPaths`; placement order is
-/// fixed (infrastructure → nature → street furniture → vehicles) so results
+/// fixed (infrastructure → nature → props → vehicles) so results
 /// never depend on frame timing or job data. Future systems register their
 /// own tag and query against everything already here.
 struct CityOccupancy: Sendable, Equatable {
     enum Tag: String, Sendable, Hashable, CaseIterable {
         case road, entryPath, avenue, river, bridge
         case plot, plotCore, building, shop, tree
-        case lamp, intersection, lotCorner, furniture
+        case lamp, intersection, lotCorner
         case campground, terrain, prop, parkedCar, activity
     }
 
@@ -126,11 +126,11 @@ struct CityOccupancy: Sendable, Equatable {
 extension CityOccupancy {
     /// What a sidewalk prop (bench/planter/hydrant/mailbox) must clear.
     /// Numbers reproduce the former hand-rolled keepouts, plus new tree,
-    /// shop, campground, furniture, prop, and parked-car awareness.
+    /// shop, campground, prop, and parked-car awareness.
     static let propBlockers: [Tag: CGFloat] = [
         .road: 0.15, .entryPath: 0.15, .avenue: 0.3,
         .plotCore: 0, .building: 0.2, .shop: 0.4, .tree: 0.5,
-        .lamp: 0.9, .intersection: 0.5, .furniture: 0.5,
+        .lamp: 0.9, .intersection: 0.5,
         .campground: 0.2, .terrain: 0.5, .prop: 0.7, .parkedCar: 0.9,
         .activity: 0.4,
     ]
@@ -139,7 +139,7 @@ extension CityOccupancy {
     /// design: the curb lane sits between the plot apron and the asphalt.
     static let parkedCarBlockers: [Tag: CGFloat] = [
         .building: 0.8, .shop: 1.1, .tree: 0.8,
-        .lamp: 0.9, .intersection: 1.5, .lotCorner: 1.3, .furniture: 0.6,
+        .lamp: 0.9, .intersection: 1.5, .lotCorner: 1.3,
         .campground: 0.2, .terrain: 0.5, .prop: 0.9, .parkedCar: 0.5,
         .activity: 0.9,
     ]
@@ -190,9 +190,6 @@ extension CityOccupancy {
         for point in cityStreetIntersectionPoints(scape: scape) {
             register(center: point, half: 0.5, tag: .intersection)
         }
-        for item in scape.furniture {
-            register(center: (item.x, item.y), half: 0.4, tag: .furniture)
-        }
     }
 }
 
@@ -214,12 +211,7 @@ struct CityPlacementPlan: Sendable, Equatable {
         let kind: Kind
     }
 
-    struct ParkedCar: Sendable, Equatable {
-        let plotID: String
-        let x: CGFloat
-        let y: CGFloat
-        let hash: Int
-    }
+    typealias ParkedCar = CityVehicle
 
     /// Leisure vignette per plot id (picnic, kite, dog walk, ...).
     var activities: [String: CityWhimsy.ActivityScene] = [:]
@@ -382,7 +374,7 @@ enum CityPlacementResolver {
                 else { continue }
                 let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
                 occupancy.register(rect: curbCarFootprint(x: cx, y: curbY), tag: .parkedCar)
-                parkedCars.append(.init(plotID: plot.id, x: cx, y: curbY, hash: hash))
+                parkedCars.append(CityVehicleSystem.parked(plotID: plot.id, x: cx, y: curbY, hash: hash))
             }
         }
 

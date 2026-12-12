@@ -420,8 +420,8 @@ final class CityRenderSnapshotTests: XCTestCase {
         let renderDate = frameDate ?? date
         let scape = CityScape.build(snapshot: snapshot ?? self.snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: date, reduceMotion: false, band: band)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date, reduceMotion: false)
         let scene = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
         let sample = CityPalette.sample(t: t)
         let content = ZStack {
@@ -441,9 +441,9 @@ final class CityRenderSnapshotTests: XCTestCase {
                         palette: AppTheme.graphite.palette,
                         camera: camera,
                         band: band,
-                        director: director,
+                        frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
+                                             date: renderDate, band: band, reduceMotion: scene.reduceMotion),
                         refreshState: refreshState,
-                        pending: [],
                         hoverPoint: nil,
                         hoveredPlotID: nil,
                         selectedPlotID: nil,

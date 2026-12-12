@@ -7,19 +7,13 @@ import XCTest
 
     func testWhimsyOutputsAreDeterministicForIdenticalInputs() {
         let building = BuildingSpec(ox: 2, oy: 3, bw: 4, bd: 5, h: 9, crackSeed: false, facade: RGB(r: 100, g: 100, b: 100))
-        let path: [(CGFloat, CGFloat)] = [(1, 2), (5, 2), (5, 6)]
-        let routeMetrics = CityWhimsy.RouteMetrics(path)
 
         XCTAssertEqual(
             CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.75, date: date, reduceMotion: false),
             CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.75, date: date, reduceMotion: false)
         )
-        XCTAssertEqual(CityWhimsy.ferry(date: date, reduceMotion: false), CityWhimsy.ferry(date: date, reduceMotion: false))
+        XCTAssertEqual(CityVehicleSystem.ferry(date: date, reduceMotion: false), CityVehicleSystem.ferry(date: date, reduceMotion: false))
         XCTAssertEqual(CityWhimsy.antennaBlink(plotID: "plot-a", date: date), CityWhimsy.antennaBlink(plotID: "plot-a", date: date))
-        XCTAssertEqual(
-            CityWhimsy.pedestrians(plotID: "plot-a", count: 3, routeMetrics: routeMetrics, date: date, reduceMotion: false),
-            CityWhimsy.pedestrians(plotID: "plot-a", count: 3, routeMetrics: routeMetrics, date: date, reduceMotion: false)
-        )
         XCTAssertEqual(CityWhimsy.searchlightAngle(plotID: "plot-a", date: date), CityWhimsy.searchlightAngle(plotID: "plot-a", date: date))
     }
 
@@ -170,122 +164,27 @@ import XCTest
     func testReduceMotionUsesStaticRepresentativePoses() {
         let later = date.addingTimeInterval(99)
         let building = BuildingSpec(ox: 2, oy: 3, bw: 4, bd: 5, h: 9, crackSeed: false, facade: RGB(r: 100, g: 100, b: 100))
-        let path: [(CGFloat, CGFloat)] = [(1, 2), (5, 2), (5, 6)]
-        let routeMetrics = CityWhimsy.RouteMetrics(path)
 
         XCTAssertEqual(
             CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.8, date: date, reduceMotion: true),
             CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.8, date: later, reduceMotion: true)
         )
-        XCTAssertEqual(CityWhimsy.ferry(date: date, reduceMotion: true), CityWhimsy.ferry(date: later, reduceMotion: true))
-        XCTAssertEqual(
-            CityWhimsy.pedestrians(plotID: "plot-a", count: 3, routeMetrics: routeMetrics, date: date, reduceMotion: true),
-            CityWhimsy.pedestrians(plotID: "plot-a", count: 3, routeMetrics: routeMetrics, date: later, reduceMotion: true)
-        )
+        XCTAssertEqual(CityVehicleSystem.ferry(date: date, reduceMotion: true), CityVehicleSystem.ferry(date: later, reduceMotion: true))
         XCTAssertEqual(
             CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: true),
             CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 3.5, reduceMotion: true)
         )
     }
 
-    func testPedestrianTriangleWaveStaysWithinPathBounds() {
-        let path: [(CGFloat, CGFloat)] = [(0, 0), (10, 0)]
-        let routeMetrics = CityWhimsy.RouteMetrics(path)
-        for second in stride(from: 0.0, through: 100.0, by: 0.25) {
-            let walkers = CityWhimsy.pedestrians(
-                plotID: "plot-a", count: 3, routeMetrics: routeMetrics,
-                date: Date(timeIntervalSinceReferenceDate: second), reduceMotion: false
-            )
-            XCTAssertEqual(walkers.count, 3)
-            for walker in walkers {
-                XCTAssertGreaterThanOrEqual(walker.progress, 0)
-                XCTAssertLessThanOrEqual(walker.progress, 1)
-                XCTAssertGreaterThanOrEqual(walker.x, 0)
-                XCTAssertLessThanOrEqual(walker.x, 10)
-                XCTAssertGreaterThanOrEqual(walker.y, -0.22 - 1e-9)
-                XCTAssertLessThanOrEqual(walker.y, 0.22 + 1e-9)
-            }
-        }
-    }
 
-    func testPedestriansMatchRouteMetricsSamplingDeterministically() {
-        let routeMetrics = CityWhimsy.RouteMetrics([(0, 0), (8, 0), (8, 6)])
-        let walkers = CityWhimsy.pedestrians(
-            plotID: "plot-a",
-            count: 3,
-            routeMetrics: routeMetrics,
-            date: date,
-            reduceMotion: false
-        )
 
-        XCTAssertEqual(
-            walkers,
-            CityWhimsy.pedestrians(
-                plotID: "plot-a",
-                count: 3,
-                routeMetrics: routeMetrics,
-                date: date,
-                reduceMotion: false
-            )
-        )
-        for walker in walkers {
-            let expected = routeMetrics.sample(progress: walker.progress)
-            if expected.alongX {
-                XCTAssertEqual(walker.x, expected.x, accuracy: 1e-9)
-                XCTAssertLessThanOrEqual(abs(walker.y - expected.y), 0.22 + 1e-9)
-            } else {
-                XCTAssertLessThanOrEqual(abs(walker.x - expected.x), 0.22 + 1e-9)
-                XCTAssertEqual(walker.y, expected.y, accuracy: 1e-9)
-            }
-        }
-    }
-
-    func testPedestriansKeepRightAndConvergeToCenterAtTurnarounds() {
-        let routeMetrics = CityWhimsy.RouteMetrics([(0, 0), (10, 0)])
-        var previousByIndex: [Int: CityWhimsy.Walker] = [:]
-        var sawOutbound = false
-        var sawReturning = false
-        var sawTurnaround = false
-
-        for second in stride(from: 0.0, through: 100.0, by: 0.02) {
-            let walkers = CityWhimsy.pedestrians(
-                plotID: "plot-a",
-                count: 3,
-                routeMetrics: routeMetrics,
-                date: Date(timeIntervalSinceReferenceDate: second),
-                reduceMotion: false
-            )
-
-            for (index, walker) in walkers.enumerated() {
-                if walker.progress > 0.05, walker.progress < 0.95 {
-                    if walker.isReturning {
-                        sawReturning = true
-                        XCTAssertGreaterThan(walker.y, 0)
-                    } else {
-                        sawOutbound = true
-                        XCTAssertLessThan(walker.y, 0)
-                    }
-                }
-                if let previous = previousByIndex[index],
-                   previous.isReturning != walker.isReturning {
-                    sawTurnaround = true
-                    XCTAssertLessThan(abs(walker.y - previous.y), 0.02)
-                }
-                previousByIndex[index] = walker
-            }
-        }
-
-        XCTAssertTrue(sawOutbound)
-        XCTAssertTrue(sawReturning)
-        XCTAssertTrue(sawTurnaround)
-    }
 
     func testStrollersAreDeterministicForFixedDate() {
         let streets: [[(CGFloat, CGFloat)]] = [
             [(0, 0), (12, 0), (12, 8)],
             [(20, 4), (20, 18)],
         ]
-        let strollers = CityWhimsy.strollers(
+        let strollers = CityAgentSystem.strollers(
             localStreets: streets,
             runningJobCount: 3,
             date: date,
@@ -294,7 +193,7 @@ import XCTest
 
         XCTAssertEqual(
             strollers,
-            CityWhimsy.strollers(
+            CityAgentSystem.strollers(
                 localStreets: streets,
                 runningJobCount: 3,
                 date: date,
@@ -309,9 +208,9 @@ import XCTest
             [(20, 4), (20, 18)],
         ]
 
-        XCTAssertEqual(CityWhimsy.strollers(localStreets: streets, runningJobCount: 0, date: date, reduceMotion: false).count, 4)
-        XCTAssertEqual(CityWhimsy.strollers(localStreets: streets, runningJobCount: 3, date: date, reduceMotion: false).count, 13)
-        XCTAssertEqual(CityWhimsy.strollers(localStreets: streets, runningJobCount: 99, date: date, reduceMotion: false).count, 28)
+        XCTAssertEqual(CityAgentSystem.strollers(localStreets: streets, runningJobCount: 0, date: date, reduceMotion: false).count, 4)
+        XCTAssertEqual(CityAgentSystem.strollers(localStreets: streets, runningJobCount: 3, date: date, reduceMotion: false).count, 13)
+        XCTAssertEqual(CityAgentSystem.strollers(localStreets: streets, runningJobCount: 99, date: date, reduceMotion: false).count, 28)
     }
 
     func testStrollersStayWithinStreetBoundsExpandedBySidewalkOffset() {
@@ -321,7 +220,7 @@ import XCTest
         ]
 
         for second in stride(from: 0.0, through: 100.0, by: 0.25) {
-            let strollers = CityWhimsy.strollers(
+            let strollers = CityAgentSystem.strollers(
                 localStreets: streets,
                 runningJobCount: 8,
                 date: Date(timeIntervalSinceReferenceDate: second),
@@ -348,44 +247,13 @@ import XCTest
         ]
 
         XCTAssertEqual(
-            CityWhimsy.strollers(localStreets: streets, runningJobCount: 4, date: date, reduceMotion: true),
-            CityWhimsy.strollers(localStreets: streets, runningJobCount: 4, date: date.addingTimeInterval(100), reduceMotion: true)
+            CityAgentSystem.strollers(localStreets: streets, runningJobCount: 4, date: date, reduceMotion: true),
+            CityAgentSystem.strollers(localStreets: streets, runningJobCount: 4, date: date.addingTimeInterval(100), reduceMotion: true)
         )
     }
-    func testShoppersAreDeterministicForFixedDate() {
-        let stops: [(CGFloat, CGFloat)] = [(0, 0), (12, 0), (12, 8)]
-        let shoppers = CityWhimsy.shoppers(shopStops: stops, runningJobCount: 3, date: date, reduceMotion: false)
 
-        XCTAssertEqual(shoppers, CityWhimsy.shoppers(shopStops: stops, runningJobCount: 3, date: date, reduceMotion: false))
-    }
 
-    func testShopperCountScalesWithRunningJobsAndIsEmptyWithoutStops() {
-        let stops: [(CGFloat, CGFloat)] = [(0, 0), (12, 0)]
 
-        XCTAssertEqual(CityWhimsy.shoppers(shopStops: stops, runningJobCount: 0, date: date, reduceMotion: false).count, 2)
-        XCTAssertEqual(CityWhimsy.shoppers(shopStops: stops, runningJobCount: 6, date: date, reduceMotion: false).count, 8)
-        XCTAssertEqual(CityWhimsy.shoppers(shopStops: stops, runningJobCount: 99, date: date, reduceMotion: false).count, 10)
-        XCTAssertTrue(CityWhimsy.shoppers(shopStops: [], runningJobCount: 99, date: date, reduceMotion: false).isEmpty)
-    }
-
-    func testShopperDwellFlagTogglesAcrossWalkCycle() {
-        let stops: [(CGFloat, CGFloat)] = [(0, 0), (12, 0)]
-        let poses = stride(from: 0.0, through: 20.0, by: 0.1).map {
-            CityWhimsy.shoppers(shopStops: stops, runningJobCount: 0, date: Date(timeIntervalSinceReferenceDate: $0), reduceMotion: false)[0]
-        }
-
-        XCTAssertTrue(poses.contains(where: \.dwelling))
-        XCTAssertTrue(poses.contains { !$0.dwelling })
-    }
-
-    func testShoppersFreezeAcrossDatesForReducedMotion() {
-        let stops: [(CGFloat, CGFloat)] = [(0, 0), (12, 0), (12, 8)]
-
-        XCTAssertEqual(
-            CityWhimsy.shoppers(shopStops: stops, runningJobCount: 4, date: date, reduceMotion: true),
-            CityWhimsy.shoppers(shopStops: stops, runningJobCount: 4, date: date.addingTimeInterval(100), reduceMotion: true)
-        )
-    }
 
     func testFireworkHasRocketAndBurstThenFadesToZero() {
         let launch = CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: false)
@@ -399,25 +267,41 @@ import XCTest
     }
 
 
+    func testFerrySamplesRiverCenterOnBothLegs() throws {
+        for time in [0.0, 10, 20, 30, 39] {
+            let ferry = CityVehicleSystem.ferry(date: Date(timeIntervalSinceReferenceDate: time), reduceMotion: false)
+            guard case let .ferry(ahead, behind, station) = ferry.kind else { return XCTFail("Expected ferry") }
+            let direction: CGFloat = time <= 20 ? 1 : -1
+            let center = CityScape.riverCenter(station)
+            let next = CityScape.riverCenter(station + 0.02 * direction)
+            let previous = CityScape.riverCenter(station - 0.02 * direction)
+            XCTAssertEqual(ferry.x, center.x, accuracy: 1e-9)
+            XCTAssertEqual(ferry.y, center.y, accuracy: 1e-9)
+            XCTAssertEqual(ahead, CGPoint(x: next.x, y: next.y))
+            XCTAssertEqual(behind, CGPoint(x: previous.x, y: previous.y))
+        }
+    }
+
     func testFarTrafficIsDeterministicAdvancesAndFreezesForReducedMotion() {
         let routes: [[(CGFloat, CGFloat)]] = [
             [(0, 0), (10, 0), (10, 10)],
             [(20, 0), (20, 20)],
         ]
         let later = date.addingTimeInterval(1)
-        let first = CityWhimsy.farTraffic(routes: routes, date: date, reduceMotion: false)
+        let traffic = CityVehicleSystem.AmbientTraffic(routes: routes)
+        let first = traffic.sample(at: date, reduceMotion: false)
 
-        XCTAssertEqual(first, CityWhimsy.farTraffic(routes: routes, date: date, reduceMotion: false))
+        XCTAssertEqual(first, traffic.sample(at: date, reduceMotion: false))
         XCTAssertLessThanOrEqual(first.count, 40)
         let denseRoutes = (0..<20).map { index in
             [(CGFloat(index) * 20, CGFloat.zero), (CGFloat(index) * 20 + 100, CGFloat.zero)]
         }
-        XCTAssertEqual(CityWhimsy.farTraffic(routes: denseRoutes, date: date, reduceMotion: false).count, 40)
+        XCTAssertEqual(CityVehicleSystem.AmbientTraffic(routes: denseRoutes).sample(at: date, reduceMotion: false).count, 40)
 
-        XCTAssertNotEqual(first.map { [$0.x, $0.y] }, CityWhimsy.farTraffic(routes: routes, date: later, reduceMotion: false).map { [$0.x, $0.y] })
+        XCTAssertNotEqual(first.map { [$0.x, $0.y] }, traffic.sample(at: later, reduceMotion: false).map { [$0.x, $0.y] })
         XCTAssertEqual(
-            CityWhimsy.farTraffic(routes: routes, date: date, reduceMotion: true),
-            CityWhimsy.farTraffic(routes: routes, date: later, reduceMotion: true)
+            traffic.sample(at: date, reduceMotion: true),
+            traffic.sample(at: later, reduceMotion: true)
         )
         for car in first {
             XCTAssertTrue(routes.contains { route in point(car.x, car.y, liesOn: route) })
@@ -443,25 +327,6 @@ import XCTest
     }
 
 
-    func testAllBandFlickerModelsAreDeterministicAndHaveTheirExpectedStates() {
-        XCTAssertEqual(CityWhimsy.starTwinkle(index: 3, date: date), CityWhimsy.starTwinkle(index: 3, date: date))
-        XCTAssertEqual(CityWhimsy.lampFlicker(lampIndex: 3, date: date), CityWhimsy.lampFlicker(lampIndex: 3, date: date))
-        XCTAssertEqual(CityWhimsy.neonFlicker(seed: 3, broken: false, date: date), CityWhimsy.neonFlicker(seed: 3, broken: false, date: date))
-
-        let lamps = (0...30).flatMap { lamp in
-            stride(from: 0.0, through: 60.0, by: 0.04).map {
-                CityWhimsy.lampFlicker(lampIndex: lamp, date: Date(timeIntervalSinceReferenceDate: $0))
-            }
-        }
-        XCTAssertGreaterThan(lamps.filter { $0 == 1 }.count, lamps.count * 4 / 5)
-        XCTAssertTrue(lamps.contains(0.35))
-
-        let broken = stride(from: 0.0, through: 30.0, by: 0.4).map {
-            CityWhimsy.neonFlicker(seed: 3, broken: true, date: Date(timeIntervalSinceReferenceDate: $0))
-        }
-        XCTAssertTrue(broken.contains(0.15))
-        XCTAssertTrue(broken.contains(1))
-    }
 
     func testCreatureEventsAreDeterministicBoundedAndFreezeForReducedMotion() {
         let bounds = CGRect(x: -20, y: 10, width: 180, height: 120)

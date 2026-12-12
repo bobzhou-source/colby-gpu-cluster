@@ -66,8 +66,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         let sample = CityPalette.sample(t: 0.55)
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
 
-        let directorA = CityDirector()
-        directorA.reconcile(scape: scape, date: date, reduceMotion: true, band: .city)
+        let directorA = CityWorldSimulation()
+        directorA.reconcile(scape: scape, date: date, reduceMotion: true)
         let emptyDir = try makeTempDir(prefix: "empty-sprites")
         try Data("{\"schemaVersion\": 1, \"sprites\": {}}".utf8)
             .write(to: emptyDir.appendingPathComponent("manifest.json"))
@@ -115,9 +115,9 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette,
                 camera: camera,
                 band: .city,
-                director: directorA,
+                frame: directorA.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
-                pending: [],
                 hoverPoint: nil,
                 hoveredPlotID: nil,
                 selectedPlotID: nil,
@@ -135,9 +135,9 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette,
                 camera: camera,
                 band: .city,
-                director: directorA,
+                frame: directorA.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
-                pending: [],
                 hoverPoint: nil,
                 hoveredPlotID: nil,
                 selectedPlotID: nil,
@@ -282,31 +282,33 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         // 3. Reactive touches: own-job motes, courier patrol, thermal motes, and river/ferry tempo scaling
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let ferrySlow = CityWhimsy.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 1.0)
-        let ferryFast = CityWhimsy.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 2.2)
+        let ferrySlow = CityVehicleSystem.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 1.0)
+        let ferryFast = CityVehicleSystem.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 2.2)
         XCTAssertNotEqual(ferrySlow.y, ferryFast.y)
 
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: date, reduceMotion: false, band: .city)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date, reduceMotion: false)
         let liveStranger = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-            r.identity = ClusterIdentity(clusterUsername: "someone_else")
+            director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "someone_else"))
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: date, sample: nightSample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
-                director: director, refreshState: .fresh, pending: [],
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let liveOwn = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-            r.identity = ClusterIdentity(clusterUsername: "alice")
+            director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "alice"))
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: date, sample: nightSample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
-                director: director, refreshState: .fresh, pending: [],
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -574,8 +576,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
         let sample = CityPalette.sample(t: 0.55)
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: date, reduceMotion: true, band: .city)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date, reduceMotion: true)
 
         let withSprites = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
@@ -589,9 +591,9 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette,
                 camera: camera,
                 band: .city,
-                director: director,
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
-                pending: [],
                 hoverPoint: nil,
                 hoveredPlotID: nil,
                 selectedPlotID: nil,
@@ -611,9 +613,9 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette,
                 camera: camera,
                 band: .city,
-                director: director,
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
-                pending: [],
                 hoverPoint: nil,
                 hoveredPlotID: nil,
                 selectedPlotID: nil,
@@ -758,8 +760,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             margin: 16,
             labelInset: 20
         )
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: t0, reduceMotion: false, band: .street)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: t0, reduceMotion: false)
         let renderedWorldA = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             r.spriteAtlas = atlas
@@ -772,9 +774,9 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette,
                 camera: camera,
                 band: .street,
-                director: director,
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
-                pending: [],
                 hoverPoint: nil,
                 hoveredPlotID: nil,
                 selectedPlotID: nil,
@@ -793,9 +795,9 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette,
                 camera: camera,
                 band: .street,
-                director: director,
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
-                pending: [],
                 hoverPoint: nil,
                 hoveredPlotID: nil,
                 selectedPlotID: nil,
@@ -1232,15 +1234,16 @@ final class CitySpriteAtlasTests: XCTestCase {
                         scale: scale,
                         translation: CGSize(width: size.width / 2 - trunk.x * scale, height: size.height / 2 - trunk.y * scale)
                     )
-                    let director = CityDirector()
-                    director.reconcile(scape: scape, date: date, reduceMotion: true, band: band)
+                    let director = CityWorldSimulation()
+                    director.reconcile(scape: scape, date: date, reduceMotion: true)
                     let image = try renderCityLayer(size: size) { ctx, sz in
                         var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
                         r.spriteAtlas = atlas
                         r.drawLiveOverlay(
                             context: &ctx, size: sz, date: date, sample: sample,
                             palette: AppTheme.graphite.palette, camera: camera, band: band,
-                            director: director, refreshState: .fresh, pending: [],
+                            frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                                 date: date, band: band, reduceMotion: r.reduceMotion), refreshState: .fresh,
                             hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
@@ -1317,8 +1320,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
         let sample = CityPalette.sample(t: 0.50)
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: date, reduceMotion: true, band: .city)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date, reduceMotion: true)
 
         let baseOpaque = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
@@ -1344,23 +1347,28 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
         XCTAssertNotEqual(try rgbaBytes(of: baseTransparent), try rgbaBytes(of: baseDisabled))
 
+        let hits = CitySceneHitSink()
         let liveOpaque = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
             r.spriteAtlas = opaqueAtlas
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: date, sample: sample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
-                director: director, refreshState: .fresh, pending: [],
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, hitSink: hits
             )
         }
+        let islandFace = camera.apply(CGPoint(x: focus.x, y: focus.y + 46))
+        XCTAssertEqual(hits.target(at: islandFace), .civicIsland(cpuPlot.id))
         let liveTransparent = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
             r.spriteAtlas = transparentAtlas
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: date, sample: sample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
-                director: director, refreshState: .fresh, pending: [],
+                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1371,7 +1379,44 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
     }
 
-    func testTitanSpriteSynchronizesOcclusionFieldAndSkipsBaseContacts() throws {
+    func testUnrevealedDensityBuildingsDoNotClaimTheirRoofs() throws {
+        let snapshot = sampleSnapshot()
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let plot = try XCTUnwrap(scape.plots.first(where: { $0.buildings.contains(where: { $0.revealStage > 0 }) }))
+        let futureRoofs = plot.buildings.filter { $0.revealStage > 0 }.map { building in
+            IsoProjection.project(plot.x + building.ox + building.bw / 2, plot.y + building.oy + building.bd / 2,
+                                  0.5 + min(building.h, CityRenderer.maxBuildingWorldHeight))
+        }
+        let size = CGSize(width: 340, height: 270)
+        let camera = CityCamera.fitting(worldScreenBounds: plot.screenBounds(), in: size, margin: 12)
+        let date = snapshot.generatedAt
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date, reduceMotion: true)
+        let atlas = CitySpriteAtlas(directoryURL: try makeTempDir(prefix: "density-hit"), enabled: false)
+        func render(stage: Int) throws -> CitySceneHitSink {
+            let sink = CitySceneHitSink()
+            _ = try renderCityLayer(size: size) { ctx, sz in
+                var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: [plot.id: stage])
+                renderer.spriteAtlas = atlas
+                renderer.drawLiveOverlay(
+                    context: &ctx, size: sz, date: date, sample: CityPalette.sample(t: 0.5),
+                    palette: AppTheme.graphite.palette, camera: camera, band: .city,
+                    frame: director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths,
+                                          date: date, band: .city, reduceMotion: renderer.reduceMotion), refreshState: .fresh,
+                    hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, hitSink: sink
+                )
+            }
+            return sink
+        }
+        let emptyStage = try render(stage: 0)
+        let fullStage = try render(stage: CityDensity.stageCount)
+        XCTAssertTrue(futureRoofs.map(camera.apply).contains { point in
+            emptyStage.target(at: point) != .plot(plot.id) && fullStage.target(at: point) == .plot(plot.id)
+        }, "Only a roof painted by the current density stage may win the hit.")
+    }
+
+    func testTitanSpriteSkipsProceduralBaseContacts() throws {
         unsetenv("CGC_DISABLE_SPRITES")
         unsetenv("CGC_SPRITE_DIR")
         let dir = try makeTempDir(prefix: "titan-occlusion-sync")
@@ -1401,31 +1446,6 @@ final class CitySpriteAtlasTests: XCTestCase {
         let scape = CityScape.build(snapshot: sampleSnapshot())
         let staticPaths = CitySceneStaticPaths(scape: scape)
         let titan = CityRenderer.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
-        let probeX = titan.torso.worldBounds.midX - 0.5
-        let probeY = titan.torso.worldBounds.midY - 0.5
-        let probePoint = IsoProjection.project(probeX, probeY, 0.5)
-        let probeBounds = CGRect(x: probePoint.x - 2, y: probePoint.y - 4, width: 4, height: 6)
-
-        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
-        renderer.spriteAtlas = disabledAtlas
-        XCTAssertTrue(renderer.occlusionField.occluders.contains { $0.plotID == "titan" })
-        XCTAssertTrue(renderer.occlusionField.isHidden(worldX: probeX, worldY: probeY, z: 0.5))
-        XCTAssertNotNil(renderer.occlusionField.punchMask(worldX: probeX, worldY: probeY, spriteBounds: probeBounds))
-
-        renderer.spriteAtlas = titanAtlas
-        XCTAssertFalse(
-            renderer.occlusionField.occluders.contains { $0.plotID == "titan" },
-            "Unshifted procedural titan occluders must be excluded when titan sprite is active"
-        )
-        XCTAssertFalse(
-            renderer.occlusionField.isHidden(worldX: probeX, worldY: probeY, z: 0.5),
-            "Actors walking over the unshifted titan footprint must not be occluded when titan sprite is active"
-        )
-        XCTAssertNil(
-            renderer.occlusionField.punchMask(worldX: probeX, worldY: probeY, spriteBounds: probeBounds),
-            "No phantom titan punch mask should exist at the old unshifted footprint"
-        )
-
         // Also verify drawBaseWorld skips drawTitanContacts when landmark.titan is present:
         // compare base renders zoomed directly on the unshifted titan footprint between
         // a titan-only atlas (draws grass only) and an empty atlas (draws contacts + titan solids).
@@ -1451,62 +1471,6 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertNotEqual(try rgbaBytes(of: baseWithTitanSprite), try rgbaBytes(of: baseWithoutTitanSprite))
     }
 
-    func testHumanSpriteBoundsExpandsWhenActorSpritesEnabled() throws {
-        unsetenv("CGC_DISABLE_SPRITES")
-        let dir = try makeTempDir(prefix: "human-sprite-bounds")
-        let actorImg = makePixelImage(width: 32, height: 32) { x, y in
-            (x >= 8 && x < 24 && y >= 4 && y < 30) ? (220, 120, 80, 255) : (0, 0, 0, 0)
-        }
-        try writePNG(actorImg, to: dir.appendingPathComponent("actor.png"))
-        let manifestObj: [String: Any] = [
-            "schemaVersion": 1,
-            "sprites": [
-                "actor.researcher.walk": [
-                    "kind": "sheet",
-                    "file": "actor.png",
-                    "cols": 2,
-                    "rows": 2,
-                    "frameCount": 4,
-                    "fps": 5.0,
-                    "pixelWidth": 16,
-                    "pixelHeight": 16,
-                    "anchorX": 0.5,
-                    "anchorY": 0.94,
-                    "worldHeight": 1.78,
-                ],
-            ],
-        ]
-        try JSONSerialization.data(withJSONObject: manifestObj, options: [.prettyPrinted])
-            .write(to: dir.appendingPathComponent("manifest.json"))
-
-        let actorAtlas = CitySpriteAtlas(directoryURL: dir)
-        let disabledAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-        let point = CGPoint(x: 100, y: 200)
-
-        let proceduralBounds = CityRenderer.humanSpriteBounds(at: point, spriteAtlas: disabledAtlas)
-        XCTAssertEqual(proceduralBounds, CGRect(x: 98.4, y: 195.9, width: 3.2, height: 4.7))
-
-        let spriteBounds = CityRenderer.humanSpriteBounds(at: point, spriteAtlas: actorAtlas)
-        XCTAssertEqual(spriteBounds, CGRect(x: 95.8, y: 189.2, width: 8.4, height: 11.4))
-
-        // An upper canopy/building occluder covering y in [188, 194.5] only overlaps the actor's
-        // upper torso/head (above y = 195.9): disabled keeps nil, sprite-aware returns a punch mask.
-        let upperWallRect = CGRect(x: 92, y: 188, width: 16, height: 6.5)
-        var upperWall = Path()
-        upperWall.addRect(upperWallRect)
-        let occluder = CitySceneStaticPaths.CachedOccluder(
-            bounds: upperWallRect,
-            silhouette: upperWall,
-            rightWallX: 50,
-            frontWallY: 50,
-            plotID: "upper-canopy",
-            revealStage: 0
-        )
-        let field = CityOcclusionField(occluders: [occluder], densityStages: [:])
-        XCTAssertNil(field.punchMask(worldX: 40, worldY: 40, spriteBounds: proceduralBounds))
-        let mask = try XCTUnwrap(field.punchMask(worldX: 40, worldY: 40, spriteBounds: spriteBounds))
-        XCTAssertTrue(mask.contains(CGPoint(x: 100, y: 191)))
-    }
 
     func testPackSpritesTrimEmissivePreservesExactDimensionParity() throws {
         let dir = try makeTempDir(prefix: "pack-trim-emissive")
@@ -1778,8 +1742,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         let snapshot = CityRenderHarness.colbySnapshot(date: t0)
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: t0, reduceMotion: false, band: .street)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: t0, reduceMotion: false)
 
         let camera = CityCamera(scale: 1.8, translation: CGSize(width: 20, height: -40))
         let baseKeyBefore = CityBaseRenderKey.make(
@@ -1799,14 +1763,13 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         director.triggerKaijuRoar(at: t0)
         director.triggerTitanWink(at: t0)
+        let agents = director.agentSystem(scape: scape, staticPaths: staticPaths)
         director.triggerCorgiJoy(plotID: picnicPlot.id, at: t0)
 
-        XCTAssertTrue(director.isKaijuRoaring(at: t0.addingTimeInterval(1.0)))
-        XCTAssertFalse(director.isKaijuRoaring(at: t0.addingTimeInterval(2.7)))
-        XCTAssertTrue(director.isCorgiJoyful(plotID: picnicPlot.id, at: t0.addingTimeInterval(1.0)))
-        XCTAssertFalse(director.isCorgiJoyful(plotID: picnicPlot.id, at: t0.addingTimeInterval(2.9)))
-        XCTAssertTrue(director.isTitanWinking(at: t0.addingTimeInterval(2.5)))
-        XCTAssertFalse(director.isTitanWinking(at: t0.addingTimeInterval(3.6)))
+        XCTAssertEqual(director.kaijuRoarUntil, t0.addingTimeInterval(2.6))
+        XCTAssertEqual(director.titanWinkUntil, t0.addingTimeInterval(3.5))
+        XCTAssertTrue(agents.corgiLeapingPlotIDs(at: t0.addingTimeInterval(1)).contains(picnicPlot.id))
+        XCTAssertFalse(agents.corgiLeapingPlotIDs(at: t0.addingTimeInterval(2.9)).contains(picnicPlot.id))
 
         let baseKeyAfter = CityBaseRenderKey.make(
             scape: scape,
@@ -1828,32 +1791,32 @@ final class CitySpriteAtlasTests: XCTestCase {
         let sample = CityPalette.sample(t: 0.50)
 
         let calmFrame = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
-            r.gpuTelemetry = snapshot.telemetry ?? .empty
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            let calmSimulation = CityWorldSimulation()
+            calmSimulation.reconcile(scape: scape, date: t0, reduceMotion: false, telemetry: snapshot.telemetry ?? .empty,
+                                     pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
-                camera: closeCam, band: .street, director: CityDirector(), refreshState: .fresh,
-                pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                camera: closeCam, band: .street, frame: calmSimulation.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let joyfulFrameT0 = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
-            r.gpuTelemetry = snapshot.telemetry ?? .empty
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
-                camera: closeCam, band: .street, director: director, refreshState: .fresh,
-                pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let joyfulFrameT35 = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
-            r.gpuTelemetry = snapshot.telemetry ?? .empty
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0.addingTimeInterval(0.35), sample: sample, palette: AppTheme.graphite.palette,
-                camera: closeCam, band: .street, director: director, refreshState: .fresh,
-                pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0.addingTimeInterval(0.35), band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1871,8 +1834,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         let snapshot = CityRenderHarness.colbySnapshot(date: t0)
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: t0, reduceMotion: false, band: .street)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: t0, reduceMotion: false)
         let sample = CityPalette.sample(t: 0.50)
 
         let bridgeFocus = IsoProjection.project(76.4, 96.0, 0.2)
@@ -1886,19 +1849,21 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         let sparseQueueImg = try renderCityLayer(size: size) { ctx, sz in
             let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            director.reconcile(scape: scape, date: t0, reduceMotion: false, pending: onePending, cpuPending: onePending)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
-                camera: bridgeCam, band: .street, director: director, refreshState: .fresh,
-                pending: onePending, cpuPending: onePending,
+                camera: bridgeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let crowdedQueueImg = try renderCityLayer(size: size) { ctx, sz in
             let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            director.reconcile(scape: scape, date: t0, reduceMotion: false, pending: manyPending, cpuPending: manyPending)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
-                camera: bridgeCam, band: .street, director: director, refreshState: .fresh,
-                pending: manyPending, cpuPending: manyPending,
+                camera: bridgeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1930,8 +1895,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
-                camera: citizenCam, band: .street, director: director, refreshState: .fresh,
-                pending: [], cpuPending: [],
+                camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1939,8 +1904,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
-                camera: citizenCam, band: .street, director: director, refreshState: .fresh,
-                pending: [], cpuPending: [],
+                camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
                 hoverPoint: pointerOnCitizen, hoveredPlotID: busyPlot.id, selectedPlotID: nil, bubble: nil
             )
         }

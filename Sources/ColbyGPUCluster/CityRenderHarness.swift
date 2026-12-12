@@ -176,7 +176,7 @@ enum CityRenderHarness {
             ownTag: .prop
         )
         audit(
-            plan.parkedCars.map { (x: $0.x, y: $0.y, label: "car@\($0.plotID)") },
+            plan.parkedCars.map { (x: $0.x, y: $0.y, label:  $0.id) },
             clearances: CityOccupancy.parkedCarBlockers,
             ownTag: .parkedCar
         )
@@ -301,7 +301,9 @@ enum CityRenderHarness {
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
 
-        let director = CityDirector()
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: options.date.addingTimeInterval(-10), reduceMotion: false,
+                           pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
         var camera = CityCamera.fitting(
             worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
             in: options.size,
@@ -362,21 +364,11 @@ enum CityRenderHarness {
             )
         }
         if options.focusUFO {
-            // Mirror drawLiveOverlay's mission assembly so the focus tracks
-            // the saucer on sorties, not just the idle patrol lane.
-            let vitals = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count)
-            var mission = CityWhimsy.UFOMission()
-            mission.scanTarget = vitals.busiestAnchor
-            mission.scanIntensity = vitals.busiestJobPressure
-            if vitals.pendingJobs > 0, let anchor = scape.commuterQueueAnchors(count: 1).first {
-                mission.queueTarget = CGPoint(x: anchor.0, y: anchor.1)
-                mission.queueDepth = vitals.pendingJobs
-            }
             let event = CityWhimsy.ufoEvent(
                 date: options.date,
                 reduceMotion: false,
                 bounds: staticPaths.groundWorldBounds,
-                mission: mission
+                mission: director.ufoMission
             )
             // Frame halfway down the beam: saucer above center, the ground
             // and any beam-riding alien below.
@@ -404,10 +396,6 @@ enum CityRenderHarness {
             }
         }
         let band = ZoomBand(scale: camera.scale)
-        // Reconcile in the recent past so eased transitions (titan wake)
-        // have settled by the render date; first reconcile is otherwise
-        // time-neutral (cars parked, density silent).
-        director.reconcile(scape: scape, date: options.date.addingTimeInterval(-10), reduceMotion: false, band: band)
         var stages = director.effectiveStages(at: options.date)
         // State-comparison fixtures hold massing constant: only architectural
         // treatment changes, not job-progress-driven construction density.
@@ -428,51 +416,13 @@ enum CityRenderHarness {
         if ProcessInfo.processInfo.environment["CITY_LAMP_DEBUG"] != nil {
             auditLampBurial(scape: scape, staticPaths: staticPaths, camera: camera, size: options.size)
         }
-        if ProcessInfo.processInfo.environment["CITY_CAR_DEBUG"] != nil {
-            let renderScale = options.renderScale
-            let field = CityOcclusionField(occluders: staticPaths.occluders, densityStages: stages)
-            var slotsByPlot: [String: Int] = [:]
-            let spacedByPlot = Dictionary(
-                uniqueKeysWithValues: Set(director.cars.map(\.plotID)).map { plotID in
-                    (
-                        plotID,
-                        director.spacedCarPositions(
-                            plotID: plotID,
-                            scape: scape,
-                            date: options.date
-                        )
-                    )
-                }
-            )
-            for car in director.cars {
-                var world: (x: CGFloat, y: CGFloat)?
-                if case .parked = car.phase {
-                    let slot = slotsByPlot[car.plotID, default: 0]
-                    slotsByPlot[car.plotID] = slot + 1
-                    if let spots = staticPaths.placement.commuteSpots[car.plotID],
-                       slot < spots.count {
-                        let spot = spots[slot]
-                        world = (spot.x, spot.y)
-                    }
-                } else if let position = spacedByPlot[car.plotID]?[car.id] {
-                    world = (position.x, position.y)
-                }
-                guard let world else { continue }
-                let occluded = field.isHidden(worldX: world.x, worldY: world.y, z: 0.5)
-                let projected = IsoProjection.project(world.x, world.y, 0.5)
-                let px = Int((projected.x * camera.scale + camera.translation.width) * renderScale)
-                let py = Int((projected.y * camera.scale + camera.translation.height) * renderScale)
-                print(String(format: "car-pos: %@ %@ world(%.2f,%.2f) png=(%d,%d) occluded=%@", car.plotID, car.jobID, world.x, world.y, px, py, occluded ? "true" : "false"))
-            }
-        }
-
         var baseRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
         baseRenderer.densityStages = stages
         var liveRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
         liveRenderer.densityStages = stages
 
         let cameraSnapshot = camera
-        let backdropLoad = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
+        let backdropLoad = director.vitals.allocationFraction
         let content = ZStack {
             Canvas { context, size in
                 baseRenderer.drawBackdrop(
@@ -519,6 +469,8 @@ enum CityRenderHarness {
                 }
             }
             Canvas { context, size in
+                let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
+                                           band: band, reduceMotion: false, construction: construction)
                 liveRenderer.drawLiveOverlay(
                     context: &context,
                     size: size,
@@ -527,15 +479,12 @@ enum CityRenderHarness {
                     palette: options.theme.palette,
                     camera: cameraSnapshot,
                     band: band,
-                    director: director,
+                    frame: frame,
                     refreshState: .fresh,
-                    pending: snapshot.gpuPending,
-                    cpuPending: snapshot.allCPUPending,
                     hoverPoint: nil,
                     hoveredPlotID: nil,
                     selectedPlotID: nil,
-                    bubble: nil,
-                    construction: construction
+                    bubble: nil
                 )
             }
         }
@@ -560,7 +509,6 @@ enum CityRenderHarness {
                 band: band,
                 sample: sample,
                 director: director,
-                snapshot: snapshot,
                 construction: construction
             )
         }
@@ -578,9 +526,8 @@ enum CityRenderHarness {
         camera: CityCamera,
         band: ZoomBand,
         sample: CityPalette.Sample,
-        director: CityDirector,
-        snapshot: ClusterSnapshot,
-        construction: [String: CityDirector.DensityTransition]
+        director: CityWorldSimulation,
+        construction: [String: CityWorldSimulation.DensityTransition]
     ) {
         func stats(_ label: String, _ samples: [Double]) {
             let sorted = samples.sorted()
@@ -602,8 +549,9 @@ enum CityRenderHarness {
             panned.translation.height += CGFloat(frame) * 1.5
             let date = options.date.addingTimeInterval(Double(frame) / 60)
             let overlayContent = Canvas { context, size in
-                var live = renderer
-                live.drawLiveOverlay(
+                let frame = director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths, date: date,
+                                           band: band, reduceMotion: renderer.reduceMotion, construction: construction)
+                renderer.drawLiveOverlay(
                     context: &context,
                     size: size,
                     date: date,
@@ -611,15 +559,12 @@ enum CityRenderHarness {
                     palette: options.theme.palette,
                     camera: panned,
                     band: band,
-                    director: director,
+                    frame: frame,
                     refreshState: .fresh,
-                    pending: snapshot.gpuPending,
-                    cpuPending: snapshot.allCPUPending,
                     hoverPoint: nil,
                     hoveredPlotID: nil,
                     selectedPlotID: nil,
-                    bubble: nil,
-                    construction: construction
+                    bubble: nil
                 )
             }
             .frame(width: options.size.width, height: options.size.height)
@@ -666,7 +611,7 @@ enum CityRenderHarness {
     /// `--city-construct <node|plot>[:from:to[@progress]]`: the named node
     /// or plot rises between the given stages, frozen at `progress`
     /// (default 0.55) through the transition animation.
-    private static func constructionTransitions(options: Options, stages: [String: Int], scape: CityScape) -> [String: CityDirector.DensityTransition] {
+    private static func constructionTransitions(options: Options, stages: [String: Int], scape: CityScape) -> [String: CityWorldSimulation.DensityTransition] {
         guard let spec = options.constructPlot else { return [:] }
         var query = spec
         var fromOverride: Int?
@@ -689,10 +634,10 @@ enum CityRenderHarness {
         guard toStage > fromStage else { return [:] }
         print("render-city: construct plot=\(plotID) from=\(fromStage) to=\(toStage) progress=\(progress)")
         return [
-            plotID: CityDirector.DensityTransition(
+            plotID: CityWorldSimulation.DensityTransition(
                 fromStage: fromStage,
                 toStage: toStage,
-                start: options.date.addingTimeInterval(-CityDirector.densityTransitionDuration * progress)
+                start: options.date.addingTimeInterval(-CityWorldSimulation.densityTransitionDuration * progress)
             )
         ]
     }

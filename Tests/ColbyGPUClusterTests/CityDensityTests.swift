@@ -121,7 +121,7 @@ final class CityDensityTests: XCTestCase {
 
     @MainActor
     func testDirectorAnimatesRisesAndSettlesDropsImmediately() {
-        let director = CityDirector()
+        let director = CityWorldSimulation()
         let t0 = Date(timeIntervalSinceReferenceDate: 700_000_000)
         let first = scape(progress: 0.25)
         guard let plotID = first.plots.first(where: { $0.node.name == "n1" })?.id else {
@@ -130,28 +130,28 @@ final class CityDensityTests: XCTestCase {
 
         // First reconcile adopts the current stage silently: relaunching the
         // app over a half-done job must not replay construction.
-        director.reconcile(scape: first, date: t0, reduceMotion: false, band: .city)
+        director.reconcile(scape: first, date: t0, reduceMotion: false)
         XCTAssertEqual(director.effectiveStages(at: t0)[plotID], 2)
         XCTAssertTrue(director.activeDensityTransitions(at: t0).isEmpty)
 
         // A later rise starts one animated transition toward the target.
         let t1 = t0.addingTimeInterval(30)
-        director.reconcile(scape: scape(progress: 0.55), date: t1, reduceMotion: false, band: .city)
+        director.reconcile(scape: scape(progress: 0.55), date: t1, reduceMotion: false)
         XCTAssertEqual(director.activeDensityTransitions(at: t1)[plotID]?.fromStage, 2)
         XCTAssertEqual(director.activeDensityTransitions(at: t1)[plotID]?.toStage, 5)
         XCTAssertEqual(director.effectiveStages(at: t1)[plotID], 2, "base keeps the settled stage while rising")
 
         // Expiry folds the finished stage into effective stages even before
         // the next reconcile, then reconcile retires the transition.
-        let t2 = t1.addingTimeInterval(CityDirector.densityTransitionDuration + 0.1)
+        let t2 = t1.addingTimeInterval(CityWorldSimulation.densityTransitionDuration + 0.1)
         XCTAssertEqual(director.effectiveStages(at: t2)[plotID], 5)
         XCTAssertTrue(director.activeDensityTransitions(at: t2).isEmpty)
-        director.reconcile(scape: scape(progress: 0.55), date: t2, reduceMotion: false, band: .city)
+        director.reconcile(scape: scape(progress: 0.55), date: t2, reduceMotion: false)
         XCTAssertEqual(director.effectiveStages(at: t2)[plotID], 5)
 
         // A drop (job finished/vanished) settles down at once - no demolition.
         let t3 = t2.addingTimeInterval(30)
-        director.reconcile(scape: scape(progress: nil), date: t3, reduceMotion: false, band: .city)
+        director.reconcile(scape: scape(progress: nil), date: t3, reduceMotion: false)
         XCTAssertEqual(director.effectiveStages(at: t3)[plotID], 0)
         XCTAssertTrue(director.activeDensityTransitions(at: t3).isEmpty)
     }

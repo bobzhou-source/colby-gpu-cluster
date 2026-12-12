@@ -139,26 +139,6 @@ final class CityTerrainVisibilityTests: XCTestCase {
         XCTAssertTrue(paths.forest.contains(paths.giantTree))
     }
 
-    func testStaticTerrainRegistersMountainTitanAndForestOccluders() {
-        let paths = CitySceneStaticPaths(scape: makeScape())
-        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: paths.groundWorldBounds)
-        let mountainOccluders = paths.occluders.filter { $0.plotID == "terrain-mountain" }
-        let titanOccluders = paths.occluders.filter { $0.plotID == "titan" }
-        let forestOccluders = paths.occluders.filter { $0.plotID == "terrain-forest" }
-        let giantTreeOccluders = paths.occluders.filter { $0.plotID == "terrain-giant-tree" }
-
-        XCTAssertEqual(mountainOccluders.count, paths.mountains.count * 2)
-        XCTAssertEqual(titanOccluders.count, titan.groundedSolids.count)
-        XCTAssertEqual(
-            forestOccluders.count,
-            paths.forest.filter { $0 != paths.giantTree && $0.size >= 3 }.count
-        )
-        XCTAssertEqual(giantTreeOccluders.count, 1)
-        XCTAssertEqual(
-            paths.occupancy.footprints.filter { $0.tag == .terrain }.count,
-            paths.mountains.count * 2 + 1
-        )
-    }
 
     func testProvinceFramingShowsBraidedIslandAwayFromViewportEdge() {
         let scape = makeScape()

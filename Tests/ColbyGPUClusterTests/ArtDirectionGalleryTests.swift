@@ -46,12 +46,11 @@ final class ArtDirectionGalleryTests: XCTestCase {
         ]
         for (name, camera) in cameras {
             let band = ZoomBand(scale: camera.scale)
-            let director = CityDirector()
-            director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, band: band)
+            let director = CityWorldSimulation()
+            director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
             var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             renderer.densityStages = director.effectiveStages(at: date)
-            renderer.gpuTelemetry = snapshot.telemetry ?? .empty
-            let load = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
+            let load = ClusterVitals.build(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
             for (time, label) in dayparts {
                 let sample = CityPalette.sample(t: time)
                 let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(time * 86_400)
@@ -72,8 +71,9 @@ final class ArtDirectionGalleryTests: XCTestCase {
                     Canvas { context, canvasSize in
                         scene.drawLiveOverlay(
                             context: &context, size: canvasSize, date: frameDate, sample: sample,
-                            palette: AppTheme.graphite.palette, camera: camera, band: band, director: director,
-                            refreshState: .fresh, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                            palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
+                                                 date: frameDate, band: band, reduceMotion: scene.reduceMotion),
+                            refreshState: .fresh,
                             hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
@@ -89,12 +89,11 @@ final class ArtDirectionGalleryTests: XCTestCase {
         // Zoomed-in close-up animation pairs (t=0.0s and t=0.35s) for Wave 6 verification
         let noonSample = CityPalette.sample(t: 0.50)
         let baseNoon = Calendar.current.startOfDay(for: date).addingTimeInterval(0.50 * 86_400)
-        let load = CityRenderer.clusterVitals(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
-        func renderCloseup(name: String, camera: CityCamera, director: CityDirector) throws {
+        let load = ClusterVitals.build(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
+        func renderCloseup(name: String, camera: CityCamera, director: CityWorldSimulation) throws {
             let band = ZoomBand(scale: camera.scale)
             var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             closeRenderer.densityStages = director.effectiveStages(at: baseNoon)
-            closeRenderer.gpuTelemetry = snapshot.telemetry ?? .empty
             for (dt, tag) in [(0.0, "t000"), (0.35, "t035")] {
                 let frameDate = baseNoon.addingTimeInterval(dt)
                 let scene = closeRenderer
@@ -108,8 +107,9 @@ final class ArtDirectionGalleryTests: XCTestCase {
                     Canvas { context, canvasSize in
                         scene.drawLiveOverlay(
                             context: &context, size: canvasSize, date: frameDate, sample: noonSample,
-                            palette: AppTheme.graphite.palette, camera: camera, band: band, director: director,
-                            refreshState: .fresh, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                            palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
+                                                 date: frameDate, band: band, reduceMotion: scene.reduceMotion),
+                            refreshState: .fresh,
                             hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
@@ -128,16 +128,17 @@ final class ArtDirectionGalleryTests: XCTestCase {
             let scene = try XCTUnwrap(staticPaths.placement.activities[picnicPlot.id])
             let center = IsoProjection.project(scene.x, scene.y, scene.z + 0.3)
             let cam = CityCamera(scale: 4.8, translation: CGSize(width: size.width / 2 - center.x * 4.8, height: size.height / 2 - center.y * 4.8))
-            let closeDir = CityDirector()
-            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)
+            let closeDir = CityWorldSimulation()
+            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
+            _ = closeDir.agentSystem(scape: scape, staticPaths: staticPaths)
             closeDir.triggerCorgiJoy(plotID: picnicPlot.id, at: baseNoon)
             try renderCloseup(name: "picnic", camera: cam, director: closeDir)
         }
         if let plaza = scape.plazas.first {
             let center = IsoProjection.project(plaza.x, plaza.y, 0.4)
             let cam = CityCamera(scale: 4.5, translation: CGSize(width: size.width / 2 - center.x * 4.5, height: size.height / 2 - center.y * 4.5))
-            let closeDir = CityDirector()
-            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)
+            let closeDir = CityWorldSimulation()
+            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
             try renderCloseup(name: "plaza", camera: cam, director: closeDir)
         }
         if let assemblyIsland = scape.plots.first(where: {
@@ -145,8 +146,8 @@ final class ArtDirectionGalleryTests: XCTestCase {
         }) {
             let center = IsoProjection.project(assemblyIsland.x + assemblyIsland.w * 0.55, assemblyIsland.y + assemblyIsland.d * 0.55, 0.8)
             let cam = CityCamera(scale: 3.6, translation: CGSize(width: size.width / 2 - center.x * 3.6, height: size.height / 2 - center.y * 3.6))
-            let closeDir = CityDirector()
-            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, band: .street)
+            let closeDir = CityWorldSimulation()
+            closeDir.reconcile(scape: scape, date: baseNoon.addingTimeInterval(-5), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
             try renderCloseup(name: "waterfall", camera: cam, director: closeDir)
         }
     }
@@ -339,11 +340,10 @@ final class ArtDirectionGalleryTests: XCTestCase {
             in: size, margin: 24, labelInset: 30
         )
         let band = ZoomBand(scale: camera.scale)
-        let director = CityDirector()
-        director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, band: band)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
         var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
         renderer.densityStages = director.effectiveStages(at: date)
-        renderer.gpuTelemetry = snapshot.telemetry ?? .empty
         let sample = CityPalette.sample(t: 0.5)
         let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(0.5 * 86_400)
         for fixture in [RouterFixture.race, .backfill] {
@@ -359,8 +359,9 @@ final class ArtDirectionGalleryTests: XCTestCase {
                 Canvas { context, canvasSize in
                     scene.drawLiveOverlay(
                         context: &context, size: canvasSize, date: frameDate, sample: sample,
-                        palette: AppTheme.graphite.palette, camera: camera, band: band, director: director,
-                        refreshState: .fresh, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending,
+                        palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
+                                             date: frameDate, band: band, reduceMotion: scene.reduceMotion),
+                        refreshState: .fresh,
                         hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, route: route
                     )
                 }

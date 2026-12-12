@@ -23,16 +23,6 @@ enum CityWhimsy {
     }
 
 
-    struct FarCar: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        /// Unit direction of travel along the route, used for renderer-side lane offsets.
-        let dirX: CGFloat
-        let dirY: CGFloat
-        let forward: Bool
-        let brightness: Double
-    }
-
     /// Immutable polyline data prepared once and sampled repeatedly by animation frames.
     struct RouteMetrics: Sendable {
         struct Segment: Sendable {
@@ -127,58 +117,6 @@ enum CityWhimsy {
         }
     }
 
-    struct Wake: Equatable, Sendable {
-        let start: (x: CGFloat, y: CGFloat, z: CGFloat)
-        let end: (x: CGFloat, y: CGFloat, z: CGFloat)
-
-        static func == (lhs: Wake, rhs: Wake) -> Bool {
-            lhs.start.x == rhs.start.x && lhs.start.y == rhs.start.y && lhs.start.z == rhs.start.z && lhs.end.x == rhs.end.x && lhs.end.y == rhs.end.y && lhs.end.z == rhs.end.z
-        }
-    }
-
-    struct Ferry: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        let z: CGFloat
-        let wake: [Wake]
-        let cabinLight: Tint
-    }
-
-    struct Walker: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        let progress: CGFloat
-        let isReturning: Bool
-        let bobPhase: Double
-        let colorKey: String
-    }
-
-    struct WoodlandRunner: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        let headingX: CGFloat
-        let headingY: CGFloat
-        let bobPhase: Double
-        let colorKey: String
-    }
-
-    struct Stroller: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        let colorKey: String
-        let headingX: CGFloat
-        let headingY: CGFloat
-    }
-
-    struct Shopper: Equatable, Sendable {
-        let id: String
-        let x: CGFloat
-        let y: CGFloat
-        let colorKey: String
-        let dwelling: Bool
-        var headingX: CGFloat = 1
-        var headingY: CGFloat = 0
-    }
 
 
 
@@ -225,234 +163,13 @@ enum CityWhimsy {
         }
     }
 
-    /// Province band and closer: glides a ferry through the river. City and street retain it.
-    static func ferry(date: Date, reduceMotion: Bool, speedMultiplier: Double = 1.0) -> Ferry {
-        let cycle = positiveRemainder(
-            (reduceMotion ? 0 : date.timeIntervalSinceReferenceDate * max(0.1, speedMultiplier)) / 40,
-            1
-        )
-        let travel = 0.5 - 0.5 * cos(cycle * .pi * 2)
-        let y = CGFloat(10 + travel * 80)
-        let direction: CGFloat = sin(cycle * .pi * 2) >= 0 ? 1 : -1
-        return Ferry(x: 10, y: y, z: 0.18, wake: [Wake(start: (9.72, y - direction * 0.25, 0.12), end: (9.15, y - direction * 1.35, 0.06)), Wake(start: (10.28, y - direction * 0.25, 0.12), end: (10.85, y - direction * 1.35, 0.06))], cabinLight: Tint(red: 1, green: 0.72, blue: 0.30, opacity: 0.9))
-    }
-
     /// City and street: red aviation-light opacity for towers at least 8 world units high.
     static func antennaBlink(plotID: String, date: Date) -> Double {
         let phase = positiveRemainder(date.timeIntervalSinceReferenceDate / 2.4 + unitSeed("\(plotID):blink"), 1)
         return 0.15 + 0.85 * pow(max(0, sin(phase * .pi * 2)), 3)
     }
 
-    /// Street detail: returns up to three walkers interpolated along a precomputed plot entry route.
-    static func pedestrians(
-        plotID: String,
-        count: Int,
-        routeMetrics: RouteMetrics,
-        date: Date,
-        reduceMotion: Bool
-    ) -> [Walker] {
-        guard count > 0, routeMetrics.length > 0 else { return [] }
-        return (0..<min(3, count)).map { index in
-            let seed = unitSeed("\(plotID):walker:\(index)")
-            let normalized = reduceMotion
-                ? positiveRemainder(seed + 0.17, 1)
-                : positiveRemainder(
-                    date.timeIntervalSinceReferenceDate * (0.045 + seed * 0.025) + seed,
-                    1
-                )
-            let progress = triangleWave(normalized)
-            let position = routeMetrics.sample(progress: progress)
-            let isReturning = !reduceMotion && normalized > 0.5
-            let laneMagnitude: CGFloat = index % 2 == 0 ? 0.18 : 0.22
-            let turnBlend = CGFloat(sin(.pi * Double(progress)))
-            let travelSide: CGFloat = isReturning ? 1 : -1
-            let lane = travelSide * laneMagnitude * turnBlend
-            return Walker(
-                x: position.x + (position.alongX ? 0 : lane),
-                y: position.y + (position.alongX ? lane : 0),
-                progress: progress,
-                isReturning: isReturning,
-                bobPhase: reduceMotion
-                    ? 0
-                    : positiveRemainder(
-                        date.timeIntervalSinceReferenceDate * 5 + seed * 10,
-                        .pi * 2
-                    ),
-                colorKey: "walker-\(Int(seed * 5))"
-            )
-        }
-    }
 
-    /// City and street: two deterministic runners circle each woodland campground.
-    /// Every loop stays within 3.8 world units of its supplied center.
-    static func woodlandRunners(
-        centers: [CGPoint],
-        date: Date,
-        reduceMotion: Bool
-    ) -> [WoodlandRunner] {
-        let seconds = date.timeIntervalSinceReferenceDate
-        var runners: [WoodlandRunner] = []
-        runners.reserveCapacity(centers.count * 2)
-
-        for (centerIndex, center) in centers.enumerated() {
-            for slot in 0..<2 {
-                let identity = "woodland-runner-\(centerIndex)-\(slot)"
-                let seed = unitSeed(identity)
-                let radiusSeed = positiveRemainder(seed * 7.13 + 0.23, 1)
-                let minorRadiusSeed = positiveRemainder(seed * 11.17 + 0.37, 1)
-                let majorRadius = CGFloat(3 + radiusSeed * 0.8)
-                let minorRadius = CGFloat(1.8 + minorRadiusSeed * 0.5)
-                let rotation = positiveRemainder(seed * 5.19 + 0.41, 1) * .pi * 2
-                let direction: Double = slot.isMultiple(of: 2) ? 1 : -1
-                let loopSpeed = 0.105 + seed * 0.02
-                let phase = reduceMotion
-                    ? seed
-                    : positiveRemainder(seconds * loopSpeed * direction + seed, 1)
-                let angle = phase * .pi * 2
-                let cosAngle = CGFloat(cos(angle))
-                let sinAngle = CGFloat(sin(angle))
-                let cosRotation = CGFloat(cos(rotation))
-                let sinRotation = CGFloat(sin(rotation))
-
-                let localX = majorRadius * cosAngle
-                let localY = minorRadius * sinAngle
-                let travelDirection = CGFloat(direction)
-                let localTangentX = -majorRadius * sinAngle * travelDirection
-                let localTangentY = minorRadius * cosAngle * travelDirection
-                let tangentX = localTangentX * cosRotation - localTangentY * sinRotation
-                let tangentY = localTangentX * sinRotation + localTangentY * cosRotation
-                let tangentLength = hypot(tangentX, tangentY)
-
-                runners.append(WoodlandRunner(
-                    x: center.x + localX * cosRotation - localY * sinRotation,
-                    y: center.y + localX * sinRotation + localY * cosRotation,
-                    headingX: tangentX / tangentLength,
-                    headingY: tangentY / tangentLength,
-                    bobPhase: reduceMotion
-                        ? 0
-                        : positiveRemainder(seconds * 12 + seed * .pi * 2, .pi * 2),
-                    colorKey: identity
-                ))
-            }
-        }
-        return runners
-    }
-
-    /// Street band only: deterministic sidewalk walkers that ping-pong along local streets.
-    static func strollers(
-        localStreets: [[(CGFloat, CGFloat)]],
-        runningJobCount: Int,
-        date: Date,
-        reduceMotion: Bool
-    ) -> [Stroller] {
-        guard !localStreets.isEmpty else { return [] }
-
-        let totalCount = min(4 + max(0, runningJobCount) * 3, 28)
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        var strollers: [Stroller] = []
-        strollers.reserveCapacity(totalCount)
-
-        for index in 0..<totalCount {
-            let streetIndex = index % localStreets.count
-            let slot = index / localStreets.count
-            let street = localStreets[streetIndex]
-            let length = polylineLength(street)
-            guard length > 0 else { continue }
-
-            let seed = unitSeed("stroller:\(streetIndex):\(slot)")
-            let phase = reduceMotion
-                ? seed
-                : positiveRemainder(seconds * 0.45 / Double(length) + seed, 1)
-            let forward = phase < 0.5
-            let distance = triangleWave(phase) * length
-            let pose = strollerPose(on: street, distance: distance, length: length)
-            let side: CGFloat = slot.isMultiple(of: 2) ? 1 : -1
-            let offsetX = -pose.pathHeadingY * 0.6 * side
-            let offsetY = pose.pathHeadingX * 0.6 * side
-
-            strollers.append(Stroller(
-                x: pose.x + offsetX,
-                y: pose.y + offsetY,
-                colorKey: "stroller-\(streetIndex)-\(slot)",
-                headingX: reduceMotion ? 1 : (forward ? pose.pathHeadingX : -pose.pathHeadingX),
-                headingY: reduceMotion ? 0 : (forward ? pose.pathHeadingY : -pose.pathHeadingY)
-            ))
-        }
-        return strollers
-    }
-
-    /// City band and closer: shop-door visitors ping-pong between deterministic stop pairs,
-    /// pausing for 1.2 seconds at each door. Reduced motion freezes the complete pose.
-    static func shoppers(
-        shopStops: [(CGFloat, CGFloat)],
-        runningJobCount: Int,
-        date: Date,
-        reduceMotion: Bool
-    ) -> [Shopper] {
-        guard !shopStops.isEmpty else { return [] }
-
-        let totalCount = min(10, 2 + max(0, runningJobCount))
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        let dwellDuration: Double = 1.2
-
-        return (0..<totalCount).map { index in
-            let id = "shopper-\(index)"
-            let seed = unitSeed(id)
-            let startIndex = Int(unitSeed("\(id):start") * Double(shopStops.count)) % shopStops.count
-            let endOffset = shopStops.count > 1
-                ? 1 + Int(unitSeed("\(id):end") * Double(shopStops.count - 1))
-                : 0
-            let endIndex = (startIndex + endOffset) % shopStops.count
-            let start = shopStops[startIndex]
-            let end = shopStops[endIndex]
-            let distance = hypot(end.0 - start.0, end.1 - start.1)
-
-            guard distance > 0 else {
-                return Shopper(id: id, x: start.0, y: start.1, colorKey: id, dwelling: true)
-            }
-
-            let travelDuration = Double(distance / 1.8)
-            let cycleDuration = dwellDuration * 2 + travelDuration * 2
-            var phase = positiveRemainder(seconds + seed * cycleDuration, cycleDuration)
-            let dirX = (end.0 - start.0) / distance
-            let dirY = (end.1 - start.1) / distance
-
-            if phase < dwellDuration {
-                return Shopper(id: id, x: start.0, y: start.1, colorKey: id, dwelling: true, headingX: dirX, headingY: dirY)
-            }
-            phase -= dwellDuration
-
-            if phase < travelDuration {
-                let progress = shopperEase(phase / travelDuration)
-                return Shopper(
-                    id: id,
-                    x: start.0 + (end.0 - start.0) * progress,
-                    y: start.1 + (end.1 - start.1) * progress,
-                    colorKey: id,
-                    dwelling: false,
-                    headingX: dirX,
-                    headingY: dirY
-                )
-            }
-            phase -= travelDuration
-
-            if phase < dwellDuration {
-                return Shopper(id: id, x: end.0, y: end.1, colorKey: id, dwelling: true, headingX: -dirX, headingY: -dirY)
-            }
-            phase -= dwellDuration
-
-            let progress = shopperEase(phase / travelDuration)
-            return Shopper(
-                id: id,
-                x: end.0 + (start.0 - end.0) * progress,
-                y: end.1 + (start.1 - end.1) * progress,
-                colorKey: id,
-                dwelling: false,
-                headingX: -dirX,
-                headingY: -dirY
-            )
-        }
-    }
 
     /// All bands: returns a five-bird flock crossing the world sky diagonally. Renderers draw
     /// sky life in their dynamic layer, so province, city, and street all retain the flock.
@@ -546,63 +263,8 @@ enum CityWhimsy {
         return .radians(-0.85 + sin(phase * .pi * 2) * 0.7)
     }
 
-    /// All bands: returns deterministic cars travelling along the supplied world-space routes.
-    static func farTraffic(routes: [[(CGFloat, CGFloat)]], date: Date, reduceMotion: Bool) -> [FarCar] {
-        farTraffic(routeMetrics: routes.map(RouteMetrics.init), date: date, reduceMotion: reduceMotion)
-    }
 
-    /// Samples precomputed route metrics without rebuilding polyline segments during a frame.
-    static func farTraffic(routeMetrics: [RouteMetrics], date: Date, reduceMotion: Bool) -> [FarCar] {
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        var cars: [FarCar] = []
-        cars.reserveCapacity(min(40, routeMetrics.count * 6))
-        for (routeIndex, metrics) in routeMetrics.enumerated() where cars.count < 40 {
-            let length = metrics.length
-            guard length > 0 else { continue }
-            let count = min(6, max(2, Int(length / 14)))
-            for carIndex in 0..<min(count, 40 - cars.count) {
-                let prefix = "far-traffic:\(routeIndex):\(carIndex)"
-                let speed = 2.2 + unitSeed("\(prefix):speed") * 2
-                let start = unitSeed("\(prefix):start") * Double(length)
-                let forward = unitSeed("\(prefix):direction") >= 0.5
-                let distance = positiveRemainder(start + (forward ? speed * seconds : -speed * seconds), Double(length))
-                let position = metrics.sample(distance: CGFloat(distance))
-                let ahead = metrics.sample(distance: CGFloat(positiveRemainder(distance + 0.5, Double(length))))
-                var dirX = ahead.x - position.x, dirY = ahead.y - position.y
-                let magnitude = max(0.0001, hypot(dirX, dirY))
-                dirX /= magnitude
-                dirY /= magnitude
-                if !forward { dirX = -dirX; dirY = -dirY }
-                cars.append(FarCar(x: position.x, y: position.y, dirX: dirX, dirY: dirY, forward: forward, brightness: 0.4 + unitSeed("\(prefix):brightness") * 0.6))
-            }
-        }
-        return cars
-    }
 
-    /// All bands: deterministic 0.3-second-quantized star brightness.
-    static func starTwinkle(index: Int, date: Date) -> Double {
-        let step = Int(floor(date.timeIntervalSinceReferenceDate / 0.3))
-        return unitSeed("star:\(index):\(step)")
-    }
-
-    /// All bands: deterministic lamp level, normally 1.0 with rare 0.12-second dips.
-    static func lampFlicker(lampIndex: Int, date: Date) -> Double {
-        let windowLength = 7 + unitSeed("lamp:\(lampIndex):window-length") * 4
-        let seconds = date.timeIntervalSinceReferenceDate
-        let window = Int(floor(seconds / windowLength))
-        guard unitSeed("lamp:\(lampIndex):window:\(window)") < 1.0 / 6.0 else { return 1 }
-        let phase = positiveRemainder(seconds, windowLength)
-        let start = unitSeed("lamp:\(lampIndex):dip:\(window)") * max(0, windowLength - 0.12)
-        return phase >= start && phase < start + 0.12 ? 0.35 : 1
-    }
-
-    /// All bands: deterministic 0.4-second neon brightness; broken signs strobe continuously.
-    static func neonFlicker(seed: Int, broken: Bool, date: Date) -> Double {
-        let step = Int(floor(date.timeIntervalSinceReferenceDate / 0.4))
-        let value = unitSeed("neon:\(seed):\(step)")
-        if broken { return value > 0.5 ? 1 : 0.15 }
-        return value < 0.06 ? 0.25 : 1
-    }
 
     private static func sparks(plotID: String, origin: (x: CGFloat, y: CGFloat), elapsed: TimeInterval, opacity: Double) -> [Spark] {
         let count = 12 + Int(unitSeed("\(plotID):firework-count") * 4.999)
@@ -617,44 +279,6 @@ enum CityWhimsy {
     private static func shopperEase(_ progress: Double) -> CGFloat {
         let value = min(1, max(0, progress))
         return CGFloat(value * value * (3 - 2 * value))
-    }
-
-    private static func polylineLength(_ path: [(CGFloat, CGFloat)]) -> CGFloat {
-        zip(path, path.dropFirst()).reduce(0) { total, segment in
-            total + hypot(segment.1.0 - segment.0.0, segment.1.1 - segment.0.1)
-        }
-    }
-
-    private static func strollerPose(
-        on path: [(CGFloat, CGFloat)],
-        distance: CGFloat,
-        length: CGFloat
-    ) -> (x: CGFloat, y: CGFloat, pathHeadingX: CGFloat, pathHeadingY: CGFloat) {
-        var remaining = min(max(0, distance), length)
-        var lastDirection: (x: CGFloat, y: CGFloat)?
-
-        for (start, end) in zip(path, path.dropFirst()) {
-            let dx = end.0 - start.0
-            let dy = end.1 - start.1
-            let segmentLength = hypot(dx, dy)
-            guard segmentLength > 0 else { continue }
-            let direction = (x: dx / segmentLength, y: dy / segmentLength)
-            lastDirection = direction
-            if remaining <= segmentLength {
-                let fraction = remaining / segmentLength
-                return (
-                    start.0 + dx * fraction,
-                    start.1 + dy * fraction,
-                    direction.x,
-                    direction.y
-                )
-            }
-            remaining -= segmentLength
-        }
-
-        let endpoint = path.last ?? (0, 0)
-        let direction = lastDirection ?? (x: 1, y: 0)
-        return (endpoint.0, endpoint.1, direction.x, direction.y)
     }
 
     enum ActivityKind: CaseIterable, Equatable, Sendable {
@@ -720,12 +344,12 @@ enum CityWhimsy {
     /// Footprints an activity must clear when it sits on the open meadow.
     static let meadowActivityBlockers: Set<CityOccupancy.Tag> = [
         .road, .entryPath, .avenue, .river, .bridge, .plot, .building, .shop, .tree,
-        .lamp, .intersection, .furniture, .campground, .terrain, .prop, .parkedCar, .activity,
+        .lamp, .intersection, .campground, .terrain, .prop, .parkedCar, .activity,
     ]
 
     /// Footprints an activity must clear when it falls back onto its plaza.
     static let plazaActivityBlockers: Set<CityOccupancy.Tag> = [
-        .building, .shop, .tree, .lamp, .lotCorner, .furniture, .prop, .parkedCar, .activity,
+        .building, .shop, .tree, .lamp, .lotCorner, .prop, .parkedCar, .activity,
     ]
 
     /// Deterministic leisure vignette for a plot, resolved against the
@@ -972,7 +596,7 @@ enum CityWhimsy {
 
     private static func triangleWave(_ value: Double) -> CGFloat { CGFloat(1 - abs(2 * positiveRemainder(value, 1) - 1)) }
 
-    private static func unitSeed(_ value: String) -> Double {
+    static func unitSeed(_ value: String) -> Double {
         let hash = value.utf8.reduce(UInt64(1_469_598_103_934_665_603)) { partial, byte in (partial ^ UInt64(byte)) &* 1_099_511_628_211 }
         return Double(hash % 1_000_000) / 1_000_000
     }

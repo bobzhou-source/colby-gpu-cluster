@@ -39,8 +39,7 @@ struct NodeMood: Sendable, Equatable {
     }
 }
 
-/// One frame of cluster weather. Built from the scape; the renderer reads it,
-/// it does not subscribe to the clock.
+/// Cluster weather derived at scheduler or telemetry ingress.
 struct ClusterMood: Sendable, Equatable {
     let load: Double
     let pendingGPU: Int
@@ -51,6 +50,9 @@ struct ClusterMood: Sendable, Equatable {
     let nodesByPlotID: [String: NodeMood]
     /// Civic plots only, 0...1. Missing fraction is stored as 0.
     let cpuLoadByPlotID: [String: Double]
+    let ownJobPlotIDs: [String]
+    let activePlotIDs: [String]
+    let drainedPlotIDs: [String]
 
     /// Storm wins over surge, surge over active. Pending GPU can promote a tier
     /// without the allocation fraction moving.
@@ -81,12 +83,10 @@ struct ClusterMood: Sendable, Equatable {
         telemetry: GPUTelemetrySnapshot,
         pendingGPU: Int,
         pendingCPU: Int,
-        now: Date
+        now: Date,
+        vitals: ClusterVitals? = nil
     ) -> ClusterMood {
-        // Same ratio as `CityRenderer.clusterVitals(...).allocationFraction`.
-        // Inlined so this stays nonisolated; that helper lives on the main-actor renderer.
-        let fraction = allocationFraction(of: scape)
-        let load = fraction.isFinite ? min(1, max(0, fraction)) : 0
+        let load = (vitals ?? ClusterVitals.build(scape: scape, pendingCount: pendingGPU)).allocationFraction
         let tier = tier(load: load, pendingGPU: pendingGPU)
         let fresh = telemetry.freshness(at: now) == .fresh
         var nodes: [String: NodeMood] = [:]
@@ -95,6 +95,9 @@ struct ClusterMood: Sendable, Equatable {
         if !scape.plots.isEmpty {
             cpuLoad.reserveCapacity(min(scape.plots.count, 32))
         }
+        var ownIDs: [String] = []
+        var activeIDs: [String] = []
+        var drainedIDs: [String] = []
         for plot in scape.plots {
             let node = plot.node
             let gpuTier: GPUTier = plot.isCivic ? .other : (GPUTier(rawValue: node.profile) ?? .other)
@@ -118,6 +121,9 @@ struct ClusterMood: Sendable, Equatable {
                 if job.state == "RUNNING" { running += 1 }
                 if !own && identity.isOwn(job.user) { own = true }
             }
+            if own { ownIDs.append(plot.id) }
+            if running > 0 && !plot.isCivic { activeIDs.append(plot.id) }
+            if node.status == .drain { drainedIDs.append(plot.id) }
             nodes[plot.id] = NodeMood(
                 plotID: plot.id,
                 nodeName: node.name,
@@ -138,7 +144,10 @@ struct ClusterMood: Sendable, Equatable {
             tier: tier,
             wind: wind(tier: tier, load: load),
             nodesByPlotID: nodes,
-            cpuLoadByPlotID: cpuLoad
+            cpuLoadByPlotID: cpuLoad,
+            ownJobPlotIDs: ownIDs.sorted(),
+            activePlotIDs: activeIDs.sorted(),
+            drainedPlotIDs: drainedIDs.sorted()
         )
     }
 
@@ -149,23 +158,11 @@ struct ClusterMood: Sendable, Equatable {
         tier: .calm,
         wind: wind(tier: .calm, load: 0),
         nodesByPlotID: [:],
-        cpuLoadByPlotID: [:]
+        cpuLoadByPlotID: [:],
+        ownJobPlotIDs: [],
+        activePlotIDs: [],
+        drainedPlotIDs: []
     )
-
-    var ownJobPlotIDs: [String] {
-        sortedPlotIDs { $0.hasOwnJob }
-    }
-
-    /// GPU plots whose node has at least one RUNNING job.
-    var activePlotIDs: [String] {
-        nodesByPlotID.compactMap { id, mood in
-            mood.runningJobs > 0 && cpuLoadByPlotID[id] == nil ? id : nil
-        }.sorted()
-    }
-
-    var drainedPlotIDs: [String] {
-        sortedPlotIDs { $0.isDrained }
-    }
 
     var hotPlotIDs: [String] {
         sortedPlotIDs { $0.isHot }
@@ -204,20 +201,6 @@ struct ClusterMood: Sendable, Equatable {
 
     private func sortedPlotIDs(_ include: (NodeMood) -> Bool) -> [String] {
         nodesByPlotID.compactMap { include($0.value) ? $0.key : nil }.sorted()
-    }
-
-    /// Lit and half plots over lit, half, and vacant GPU plots. Closed and unknown plots are omitted.
-    private static func allocationFraction(of scape: CityScape) -> Double {
-        var total = 0
-        var used = 0
-        for plot in scape.plots where !plot.isCivic {
-            if plot.mode == .vacant { total += 1 }
-            guard plot.mode == .lit || plot.mode == .half else { continue }
-            total += 1
-            used += 1
-        }
-        guard total > 0 else { return 0 }
-        return Double(used) / Double(total)
     }
 
     private static func gpuAllocation(_ node: ClusterNode) -> Double {

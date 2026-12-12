@@ -278,19 +278,6 @@ struct CityBlock: Identifiable, Sendable {
     var id: String { district == .civic ? CityAtlasLayout.civicPlotID(for: node) : node.id }
 }
 
-struct StreetFurniture: Sendable, Equatable {
-    enum Kind: Sendable, Equatable {
-        case bench
-        case hydrant
-        case planter
-        case busStop
-    }
-
-    let kind: Kind
-    let x: CGFloat
-    let y: CGFloat
-    let alongX: Bool
-}
 
 enum CityAtlasLayout {
     static let buildingHeightScale: CGFloat = 1.2
@@ -657,64 +644,6 @@ enum CityAtlasLayout {
     }
 
 
-    static func streetFurniture(
-        localStreets: [[(CGFloat, CGFloat)]],
-        avenue: [(CGFloat, CGFloat)],
-        plots: [CityPlot]
-    ) -> [StreetFurniture] {
-        let expandedPlots = plots.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).insetBy(dx: -0.3, dy: -0.3) }
-        var furniture: [StreetFurniture] = []
-
-        func isClear(_ point: (CGFloat, CGFloat)) -> Bool {
-            !expandedPlots.contains { $0.contains(CGPoint(x: point.0, y: point.1)) }
-                && localStreets.allSatisfy { distance(from: point, to: $0) >= 0.55 }
-        }
-
-        for (streetIndex, street) in localStreets.enumerated() {
-            var distanceToNextPiece: CGFloat = 3.5
-            var slotIndex = 0
-            for (start, end) in zip(street, street.dropFirst()) {
-                let dx = end.0 - start.0, dy = end.1 - start.1
-                let length = hypot(dx, dy)
-                guard length > 0 else { continue }
-                let nx = -dy / length, ny = dx / length
-                var travelled: CGFloat = 0
-                while travelled + distanceToNextPiece <= length {
-                    travelled += distanceToNextPiece
-                    let side: CGFloat = slotIndex.isMultiple(of: 2) ? 1 : -1
-                    let point = (
-                        start.0 + dx * travelled / length + nx * 0.7 * side,
-                        start.1 + dy * travelled / length + ny * 0.7 * side
-                    )
-                    if isClear(point) {
-                        let selection = CityRandom.hashFraction(streetIndex, slotIndex)
-                        let kind: StreetFurniture.Kind
-                        switch selection {
-                        case ..<0.35: kind = .bench
-                        case ..<0.65: kind = .planter
-                        case ..<0.90: kind = .hydrant
-                        default: kind = .busStop
-                        }
-                        furniture.append(StreetFurniture(kind: kind, x: point.0, y: point.1, alongX: abs(dx) >= abs(dy)))
-                    }
-                    slotIndex += 1
-                    distanceToNextPiece = 7
-                }
-                distanceToNextPiece -= length - travelled
-            }
-        }
-
-        for index in 1..<(max(1, avenue.count - 1)) where index.isMultiple(of: 3) {
-            let previous = avenue[index - 1], intersection = avenue[index]
-            let dx = intersection.0 - previous.0, dy = intersection.1 - previous.1
-            let length = hypot(dx, dy)
-            guard length > 0 else { continue }
-            let point = (intersection.0 - dy / length, intersection.1 + dx / length)
-            guard isClear(point) else { continue }
-            furniture.append(StreetFurniture(kind: .busStop, x: point.0, y: point.1, alongX: abs(dx) >= abs(dy)))
-        }
-        return furniture
-    }
 
     private static func distance(from point: (CGFloat, CGFloat), to street: [(CGFloat, CGFloat)]) -> CGFloat {
         zip(street, street.dropFirst()).map { start, end in
@@ -1093,20 +1022,13 @@ struct CityScape: Sendable {
     let blocks: [CityBlock]
     let localStreets: [[(CGFloat, CGFloat)]]
     let lamps: [(CGFloat, CGFloat)]
-    let furniture: [StreetFurniture]
     /// Painter order is stable scene geometry, not a per-frame render concern.
-    let sortedFurniture: [StreetFurniture]
     let avenue: [(CGFloat, CGFloat)]
     let worksGate: CGPoint?
-    /// Precomputed routes for ambient traffic; avoids rebuilding segment metrics per frame.
-    let trafficRouteMetrics: [CityWhimsy.RouteMetrics]
+    let ambientTraffic: CityVehicleSystem.AmbientTraffic
     let bridgeDeck: (min: (CGFloat, CGFloat), max: (CGFloat, CGFloat))
     let river: [(CGFloat, CGFloat)]
     let plazas: [CityPlaza]
-    private static let authoredCommuterQueueAnchors: [(CGFloat, CGFloat)] = [
-        (76.4, 91.5), (78.2, 93.5), (77.2, 95.6), (79.4, 97.2),
-    ]
-
     private let entryPaths: [String: [(CGFloat, CGFloat)]]
     /// Immutable entry-route metrics built with the scene; commute frames only sample these.
     let entryRouteMetricsByPlotID: [String: CityWhimsy.RouteMetrics]
@@ -1117,17 +1039,6 @@ struct CityScape: Sendable {
 
     func entryRouteMetrics(for plotID: String) -> CityWhimsy.RouteMetrics? {
         entryRouteMetricsByPlotID[plotID]
-    }
-
-    func commuterQueueAnchors(count: Int) -> [(CGFloat, CGFloat)] {
-        guard count > 0 else { return [] }
-        var anchors = Array(Self.authoredCommuterQueueAnchors.prefix(count))
-        for index in anchors.count..<count {
-            let extra = CGFloat(index - Self.authoredCommuterQueueAnchors.count)
-            let laneOffset: CGFloat = index.isMultiple(of: 2) ? 0 : 1.1
-            anchors.append((76.4 + laneOffset + extra * 0.4, 99.0 + extra * 2.0))
-        }
-        return anchors
     }
 
     /// Authored meandering river. The center line wanders around the legacy
@@ -1308,11 +1219,9 @@ struct CityScape: Sendable {
             blocks: updatedBlocks,
             localStreets: localStreets,
             lamps: lamps,
-            furniture: furniture,
-            sortedFurniture: sortedFurniture,
             avenue: avenue,
             worksGate: worksGate,
-            trafficRouteMetrics: trafficRouteMetrics,
+            ambientTraffic: ambientTraffic,
             bridgeDeck: bridgeDeck,
             river: river,
             plazas: plazas,
@@ -1336,11 +1245,6 @@ struct CityScape: Sendable {
         let sortedPlots = layout.plots.sorted {
             IsoProjection.sortKey(x: $0.x, y: $0.y) < IsoProjection.sortKey(x: $1.x, y: $1.y)
         }
-        let furniture = CityAtlasLayout.streetFurniture(
-            localStreets: layout.localStreets,
-            avenue: layout.avenue,
-            plots: layout.plots
-        )
 
         return CityScape(
             plots: layout.plots,
@@ -1349,11 +1253,9 @@ struct CityScape: Sendable {
             blocks: layout.blocks,
             localStreets: layout.localStreets,
             lamps: CityAtlasLayout.lampPositions(localStreets: layout.localStreets, plots: layout.plots),
-            furniture: furniture,
-            sortedFurniture: furniture.sorted { $0.x + $0.y < $1.x + $1.y },
             avenue: layout.avenue,
             worksGate: layout.worksGate,
-            trafficRouteMetrics: ([layout.avenue] + layout.localStreets).map(CityWhimsy.RouteMetrics.init),
+            ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: [layout.avenue] + layout.localStreets),
             bridgeDeck: (min: (74, 84), max: (82, 94)),
             river: Self.riverPolygon(),
             plazas: CityAtlasLayout.plazas(plots: layout.plots, blocks: layout.blocks),

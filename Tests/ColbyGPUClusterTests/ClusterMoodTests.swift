@@ -68,7 +68,8 @@ final class ClusterMoodTests: XCTestCase {
                 tier: tier,
                 wind: ClusterMood.wind(tier: tier, load: 0.2),
                 nodesByPlotID: [:],
-                cpuLoadByPlotID: [:]
+                cpuLoadByPlotID: [:],
+                ownJobPlotIDs: [], activePlotIDs: [], drainedPlotIDs: []
             )
             switch tier {
             case .calm:
@@ -148,7 +149,7 @@ final class ClusterMoodTests: XCTestCase {
     @MainActor
     func testLoadMatchesClusterVitals() {
         let built = mood(pendingGPU: 4, pendingCPU: 0)
-        let expected = CityRenderer.clusterVitals(scape: Self.scape, pendingCount: 4).allocationFraction
+        let expected = ClusterVitals.build(scape: Self.scape, pendingCount: 4).allocationFraction
         XCTAssertEqual(built.load, expected, accuracy: 1e-9)
         XCTAssertEqual(built.pendingGPU, 4)
     }

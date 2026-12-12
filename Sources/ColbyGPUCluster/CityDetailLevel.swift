@@ -1,9 +1,7 @@
 import CoreGraphics
 
 struct CityDetailLevel: Equatable, Sendable {
-    static let windows: ClosedRange<CGFloat> = 1.05...1.35
     static let streetDetail: ClosedRange<CGFloat> = 1.2...1.6
-    static let shopDressing: ClosedRange<CGFloat> = 2.0...2.6
     /// Actors fade in from mid city zoom so the data-driven life (workers,
     /// shoppers) is visible well before street level.
     static let actors: ClosedRange<CGFloat> = 1.15...1.6

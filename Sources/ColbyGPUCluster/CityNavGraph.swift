@@ -36,7 +36,6 @@ struct CityNavGraph: Sendable {
         .shop: 0.16,
         .tree: 0.10,
         .lamp: 0.10,
-        .furniture: 0.12,
         .prop: 0.16,
         .parkedCar: 0.05,
         .campground: 0.05,
@@ -319,7 +318,7 @@ private struct OccupancyIndex: Sendable {
         let expanded = footprint.rect.insetBy(dx: -clearance, dy: -clearance)
         guard expanded.contains(point) else { return }
         switch footprint.tag {
-        case .building, .shop, .tree, .lamp, .furniture, .prop, .parkedCar, .campground, .terrain:
+        case .building, .shop, .tree, .lamp, .prop, .parkedCar, .campground, .terrain:
             mask.hard = true
         case .road: mask.road = true
         case .avenue: mask.avenue = true
@@ -837,7 +836,7 @@ private final class NavGraphBuilder {
     func chooseHub() -> Int? {
         let components = componentLists()
         guard let largest = components.max(by: { $0.count < $1.count }) else { return nil }
-        let anchors = scape.commuterQueueAnchors(count: 4).map { CGPoint(x: $0.0, y: $0.1) }
+        let anchors = CityVehicleSystem.queueAnchors(count: 4)
         let east = CGPoint(x: deck.maxX, y: deck.midY)
         var best: Int?
         var bestScore = CGFloat.greatestFiniteMagnitude
@@ -1345,7 +1344,7 @@ private final class NavGraphBuilder {
             let expanded = footprint.rect.insetBy(dx: -clearance, dy: -clearance)
             guard segmentIntersects(a, b, expanded) else { return true }
             switch footprint.tag {
-            case .building, .shop, .tree, .lamp, .furniture, .prop, .parkedCar, .campground, .terrain:
+            case .building, .shop, .tree, .lamp, .prop, .parkedCar, .campground, .terrain:
                 mask.hard = true
             case .road: mask.road = true
             case .avenue: mask.avenue = true

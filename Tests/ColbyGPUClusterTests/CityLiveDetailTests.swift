@@ -53,14 +53,13 @@ import XCTest
         ])
     }
     func testCommuterQueueAnchorsPreserveAuthoredPositionsAndExtendForEveryPendingJob() {
-        let scape = CityScape.build(snapshot: ClusterSnapshot(generatedAt: .distantPast, nodes: [], pending: []))
-        let anchors = scape.commuterQueueAnchors(count: 6)
+        let anchors = CityVehicleSystem.queueAnchors(count: 6)
 
         XCTAssertEqual(anchors.count, 6)
-        XCTAssertEqual(anchors[0].0, 76.4, accuracy: 1e-12)
-        XCTAssertEqual(anchors[3].1, 97.2, accuracy: 1e-12)
-        XCTAssertEqual(anchors[4].0, 76.4, accuracy: 1e-12)
-        XCTAssertEqual(anchors[5].1, 101.0, accuracy: 1e-12)
+        XCTAssertEqual(anchors[0].x, 76.4, accuracy: 1e-12)
+        XCTAssertEqual(anchors[3].y, 97.2, accuracy: 1e-12)
+        XCTAssertEqual(anchors[4].x, 76.4, accuracy: 1e-12)
+        XCTAssertEqual(anchors[5].y, 101.0, accuracy: 1e-12)
     }
 
     func testSceneDimmingMapsEveryFreshnessStateExactly() {
@@ -109,76 +108,15 @@ import XCTest
             ])],
             pending: []
         ))
-        let director = CityDirector()
+        let director = CityWorldSimulation()
 
-        director.reconcile(scape: scape, date: date, reduceMotion: false, band: .street)
+        director.reconcile(scape: scape, date: date, reduceMotion: false)
 
-        XCTAssertEqual(director.cars.count, 2)
-        XCTAssertEqual(Set(director.cars.map { colorSignature($0.colorToken.color) }), Set([colorSignature(carColor(for: "alice"))]))
+        XCTAssertEqual(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.count, 2)
+        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map { colorSignature($0.colorToken.color) }), Set([colorSignature(carColor(for: "alice"))]))
     }
 
 
-    func testBlockScopedStreetLifeUsesLocalDeduplicatedRunningJobs() {
-        let date = Date(timeIntervalSinceReferenceDate: 1_000)
-        let busyJobs = [
-            job(id: "busy-a", user: "alice"),
-            job(id: "busy-b", user: "bob"),
-        ]
-        let busyNode = node(name: "busy-node", jobs: busyJobs)
-        let idleNode = node(name: "idle-node", status: .idle, jobs: [])
-        let busyBlock = CityBlock(
-            node: busyNode,
-            district: .mid,
-            plotIDs: ["busy-a", "busy-b"],
-            bounds: (x: 0, y: 0, w: 40, d: 20)
-        )
-        let idleBlock = CityBlock(
-            node: idleNode,
-            district: .mid,
-            plotIDs: ["idle"],
-            bounds: (x: 50, y: 0, w: 20, d: 20)
-        )
-        let plots = [
-            plot(node: busyNode, id: "busy-a", x: 0, y: 0, shops: [shop(x: 3, y: 4)]),
-            plot(node: busyNode, id: "busy-b", x: 20, y: 0, shops: [shop(x: 23, y: 4)]),
-            plot(node: idleNode, id: "idle", x: 50, y: 0, shops: [shop(x: 53, y: 4)]),
-        ]
-
-        let busyCount = CityRenderer.runningJobCount(in: busyBlock, plots: plots)
-        let idleCount = CityRenderer.runningJobCount(in: idleBlock, plots: plots)
-        let routeMetrics = CityWhimsy.RouteMetrics([(0, 0), (10, 0)])
-        let busyPedestrians = CityWhimsy.pedestrians(
-            plotID: "busy-a",
-            count: busyCount,
-            routeMetrics: routeMetrics,
-            date: date,
-            reduceMotion: true
-        )
-        let idlePedestrians = CityWhimsy.pedestrians(
-            plotID: "idle",
-            count: idleCount,
-            routeMetrics: routeMetrics,
-            date: date,
-            reduceMotion: true
-        )
-        let busyShoppers = CityWhimsy.shoppers(
-            shopStops: CityRenderer.shopStops(in: busyBlock, plots: plots),
-            runningJobCount: busyCount,
-            date: date,
-            reduceMotion: true
-        )
-        let idleShoppers = CityWhimsy.shoppers(
-            shopStops: CityRenderer.shopStops(in: idleBlock, plots: plots),
-            runningJobCount: idleCount,
-            date: date,
-            reduceMotion: true
-        )
-
-        XCTAssertEqual(busyCount, 2)
-        XCTAssertEqual(idleCount, 0)
-        XCTAssertGreaterThan(busyPedestrians.count, idlePedestrians.count)
-        XCTAssertGreaterThan(busyShoppers.count, idleShoppers.count)
-    }
 
     func testDirectorKeepsSeparateCarsForSameJobAcrossGPUPlots() {
         let date = Date(timeIntervalSinceReferenceDate: 1_000)
@@ -199,15 +137,15 @@ import XCTest
             ],
             pending: []
         ))
-        let director = CityDirector()
+        let director = CityWorldSimulation()
 
-        director.reconcile(scape: scape, date: date, reduceMotion: false, band: .street)
-        director.reconcile(scape: scape, date: date.addingTimeInterval(1), reduceMotion: false, band: .street)
+        director.reconcile(scape: scape, date: date, reduceMotion: false)
+        director.reconcile(scape: scape, date: date.addingTimeInterval(1), reduceMotion: false)
 
-        XCTAssertEqual(director.cars.count, 2)
-        XCTAssertEqual(Set(director.cars.map(\.id)).count, 2)
-        XCTAssertEqual(Set(director.cars.map(\.jobID)), ["shared-job"])
-        XCTAssertEqual(Set(director.cars.map(\.plotID)).count, 2)
+        XCTAssertEqual(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.count, 2)
+        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.id)).count, 2)
+        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.jobID)), ["shared-job"])
+        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.plotID)).count, 2)
     }
 
     private func node(name: String = "a100-01", status: NodeStatus = .busy, jobs: [ClusterJob]) -> ClusterNode {

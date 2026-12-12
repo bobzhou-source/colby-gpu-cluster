@@ -82,7 +82,7 @@ final class CityNavGraphTests: XCTestCase {
             return
         }
         let hardTags: Set<CityOccupancy.Tag> = [
-            .building, .shop, .tree, .lamp, .furniture, .prop, .parkedCar, .campground, .terrain,
+            .building, .shop, .tree, .lamp, .prop, .parkedCar, .campground, .terrain,
         ]
         var hardRects: [CGRect] = []
         var roadRects: [CGRect] = []
@@ -221,11 +221,11 @@ final class CityNavGraphTests: XCTestCase {
         XCTAssertNotNil(CityNavGraph.blockers[.terrain])
     }
 
-    func testDemoSnapshotGraphMatchesBaseCommitFingerprint() {
+    func testDemoSnapshotGraphMatchesPlacementFingerprint() {
         let fingerprint = navGraphFingerprint(graph)
-        XCTAssertEqual(fingerprint.nodes, 4020)
-        XCTAssertEqual(fingerprint.links, 5021)
-        XCTAssertEqual(fingerprint.hash, 2_556_519_974_480_576_202)
+        XCTAssertEqual(fingerprint.nodes, 4058)
+        XCTAssertEqual(fingerprint.links, 5086)
+        XCTAssertEqual(fingerprint.hash, 1_971_306_189_442_388_700)
     }
 
     func testNavGraphInitIsSafeOffTheMainActor() async {
@@ -236,9 +236,9 @@ final class CityNavGraphTests: XCTestCase {
             CityNavGraph(scape: scape, occupancy: occupancy, groundBounds: bounds)
         }.value
         let fingerprint = navGraphFingerprint(built)
-        XCTAssertEqual(fingerprint.nodes, 4020)
-        XCTAssertEqual(fingerprint.links, 5021)
-        XCTAssertEqual(fingerprint.hash, 2_556_519_974_480_576_202)
+        XCTAssertEqual(fingerprint.nodes, 4058)
+        XCTAssertEqual(fingerprint.links, 5086)
+        XCTAssertEqual(fingerprint.hash, 1_971_306_189_442_388_700)
         XCTAssertEqual(built.nodes.map(\.id), graph.nodes.map(\.id))
         XCTAssertEqual(built.neighbors, graph.neighbors)
     }

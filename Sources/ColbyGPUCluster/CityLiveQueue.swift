@@ -17,56 +17,79 @@ struct CityWorldAnchor: Equatable, Sendable {
     let z: CGFloat
 }
 
-struct CityLiveItemDescriptor: Equatable {
+struct CitySceneEntity: Equatable {
     let id: String
     let layer: CityLiveLayer
     let anchor: CityWorldAnchor
     let sortKey: CGFloat
-    /// World volume used for topological depth ordering.
     let box: CityWorldBox
-    /// Projected (pre-camera) paint bounds; overlap detection uses these.
-    let screenBounds: CGRect?
+    /// Conservative pre-camera rectangle for depth overlap (including overhangs).
+    let depthBounds: CGRect
+    /// Pre-camera rectangle of the interactive artwork, excluding effects like shadows.
+    let projectedVisualBounds: CGRect
+    let hitTarget: CityHitTarget?
+    let hitsProjectedBox: Bool
+    let minimumHitRadius: CGFloat
+    /// View-local rectangles under the camera of the recorded paint pass.
+    private(set) var visualBounds: CGRect = .null
+    private(set) var hitBounds: CGRect = .null
 
-    /// An actor-sized default box sits on the anchor (0.22wu half-size,
-    /// 1.3wu tall) so walkers sort correctly against walls and trees.
     init(
-        id: String,
-        layer: CityLiveLayer,
-        anchor: CityWorldAnchor,
+        id: String = "",
+        layer: CityLiveLayer = .world,
+        anchor: CityWorldAnchor = CityWorldAnchor(x: 0, y: 0, z: 0),
         sortKey: CGFloat,
         box: CityWorldBox? = nil,
-        screenBounds: CGRect? = nil
+        screenBounds: CGRect? = nil,
+        projectedVisualBounds: CGRect? = nil,
+        hitTarget: CityHitTarget? = nil,
+        hitsProjectedBox: Bool = false,
+        minimumHitRadius: CGFloat = 0
     ) {
         self.id = id
         self.layer = layer
         self.anchor = anchor
         self.sortKey = sortKey
         self.box = box ?? .around(x: anchor.x, y: anchor.y, radius: 0.22, z0: anchor.z, z1: anchor.z + 1.3)
-        self.screenBounds = screenBounds
+        self.depthBounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
+        self.projectedVisualBounds = projectedVisualBounds ?? depthBounds
+        self.hitTarget = hitTarget
+        self.hitsProjectedBox = hitsProjectedBox
+        self.minimumHitRadius = minimumHitRadius
+    }
+
+    func onScreen(camera: CityCamera) -> Self {
+        var entity = self
+        entity.visualBounds = CGRect(
+            origin: camera.apply(projectedVisualBounds.origin),
+            size: CGSize(width: projectedVisualBounds.width * camera.scale, height: projectedVisualBounds.height * camera.scale)
+        )
+        entity.hitBounds = entity.visualBounds.insetBy(
+            dx: -max(0, minimumHitRadius - entity.visualBounds.width / 2),
+            dy: -max(0, minimumHitRadius - entity.visualBounds.height / 2)
+        )
+        return entity
     }
 }
 
-struct CityLiveItem {
-    let descriptor: CityLiveItemDescriptor
-    let draw: @MainActor (inout GraphicsContext) -> Void
-}
+typealias CityLiveDraw = @MainActor (inout GraphicsContext) -> Void
 
 /// Recycled `CityDepthScene` buffers for the per-frame live queue.
 private enum CityLiveQueuePool {
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var spare: [CityDepthScene<CityLiveItem>] = []
+    nonisolated(unsafe) private static var spare: [CityDepthScene<CityLiveDraw>] = []
 
-    static func take() -> CityDepthScene<CityLiveItem> {
+    static func take() -> CityDepthScene<CityLiveDraw> {
         lock.lock()
         defer { lock.unlock() }
         if var scene = spare.popLast() {
             scene.reset(keepingCapacity: true)
             return scene
         }
-        return CityDepthScene<CityLiveItem>(reservingCapacity: 512)
+        return CityDepthScene<CityLiveDraw>(reservingCapacity: 512)
     }
 
-    static func giveBack(_ scene: inout CityDepthScene<CityLiveItem>) {
+    static func giveBack(_ scene: inout CityDepthScene<CityLiveDraw>) {
         scene.reset(keepingCapacity: true)
         lock.lock()
         if spare.count < 4 {
@@ -83,19 +106,19 @@ private enum CityLiveQueuePool {
 /// nearer objects simply paint later.
 struct CityLiveQueue {
     private final class Box {
-        var scene: CityDepthScene<CityLiveItem>
+        var scene: CityDepthScene<CityLiveDraw>
 
         init() {
             scene = CityLiveQueuePool.take()
         }
 
-        init(copying scene: CityDepthScene<CityLiveItem>) {
+        init(copying scene: CityDepthScene<CityLiveDraw>) {
             self.scene = scene
         }
 
         deinit {
             // Move the scene out so the pooled buffers stay uniquely owned.
-            var recycled = CityDepthScene<CityLiveItem>()
+            var recycled = CityDepthScene<CityLiveDraw>()
             swap(&recycled, &scene)
             CityLiveQueuePool.giveBack(&recycled)
         }
@@ -103,28 +126,15 @@ struct CityLiveQueue {
 
     private var box = Box()
 
-    private var scene: CityDepthScene<CityLiveItem> { box.scene }
-
     private mutating func ensureUnique() {
         if !isKnownUniquelyReferenced(&box) {
             box = Box(copying: box.scene)
         }
     }
 
-    var items: [CityLiveItem] { scene.items.map(\.payload) }
-
-    mutating func enqueue(
-        _ descriptor: CityLiveItemDescriptor,
-        draw: @escaping @MainActor (inout GraphicsContext) -> Void
-    ) {
+    mutating func enqueue(_ entity: CitySceneEntity, draw: @escaping CityLiveDraw) {
         ensureUnique()
-        self.box.scene.add(
-            box: descriptor.box,
-            screenBounds: descriptor.screenBounds,
-            layer: descriptor.layer,
-            priority: descriptor.sortKey,
-            payload: CityLiveItem(descriptor: descriptor, draw: draw)
-        )
+        box.scene.add(entity, payload: draw)
     }
 
     /// Adds a stationary world object (building, tree, lamp, ...).
@@ -132,37 +142,25 @@ struct CityLiveQueue {
         box: CityWorldBox,
         screenBounds: CGRect?,
         priority: CGFloat,
-        draw: @escaping @MainActor (inout GraphicsContext) -> Void
+        draw: @escaping CityLiveDraw
     ) {
-        ensureUnique()
-        let descriptor = CityLiveItemDescriptor(
-            id: "",
-            layer: .world,
-            anchor: CityWorldAnchor(x: box.maxX, y: box.maxY, z: box.minZ),
-            sortKey: priority,
-            box: box,
-            screenBounds: screenBounds
-        )
-        self.box.scene.add(
-            box: box,
-            screenBounds: screenBounds,
-            layer: .world,
-            priority: priority,
-            payload: CityLiveItem(descriptor: descriptor, draw: draw)
-        )
+        enqueue(CitySceneEntity(sortKey: priority, box: box, screenBounds: screenBounds), draw: draw)
     }
 
-    func sortedItems() -> [CityLiveItem] {
+    func sortedItems() -> [CitySceneEntity] {
         let scene = box.scene
-        return scene.paintOrder().map { scene.items[$0].payload }
+        return scene.paintOrder().map { scene.items[$0].entity }
     }
 
     @MainActor
-    func draw(context: inout GraphicsContext) {
+    func draw(context: inout GraphicsContext, camera: CityCamera, hitSink: CitySceneHitSink?) {
         let scene = box.scene
         let items = scene.items
+        hitSink?.beginFrame(camera: camera)
         for index in scene.paintOrder() {
-            items[index].payload.draw(&context)
+            let item = items[index]
+            hitSink?.record(item.entity)
+            item.payload(&context)
         }
     }
 }

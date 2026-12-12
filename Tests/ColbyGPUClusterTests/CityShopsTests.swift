@@ -73,26 +73,7 @@ final class CityShopsTests: XCTestCase {
         }
     }
 
-    func testShopDressingAndPlazaPoliciesFollowLODFade() {
-        let lower = CityDetailLevel(scale: 2.0, band: .province)
-        let middleProvince = CityDetailLevel(scale: 2.3, band: .province)
-        let full = CityDetailLevel(scale: 2.6, band: .street)
 
-        XCTAssertEqual(CityRenderPolicies.shopDressingOpacity(lod: lower), 0, accuracy: 1e-12)
-        XCTAssertEqual(CityRenderPolicies.plazaOpacity(lod: lower), 0, accuracy: 1e-12)
-        XCTAssertEqual(CityRenderPolicies.shopDressingOpacity(lod: middleProvince), 0.5, accuracy: 1e-12)
-        XCTAssertEqual(CityRenderPolicies.plazaOpacity(lod: middleProvince), 0.5, accuracy: 1e-12)
-        XCTAssertEqual(CityRenderPolicies.shopAwningOpacity(isOpen: true, lod: middleProvince), 0.46, accuracy: 1e-12)
-        XCTAssertEqual(CityRenderPolicies.shopAwningOpacity(isOpen: false, lod: middleProvince), 0.175, accuracy: 1e-12)
-        XCTAssertEqual(CityRenderPolicies.shopDressingOpacity(lod: full), 1, accuracy: 1e-12)
-    }
-
-    func testDoorGlowKeepsExistingBandGateForOpenShops() {
-        XCTAssertFalse(CityRenderPolicies.shouldDrawShopDoorGlow(isOpen: true, band: .province))
-        XCTAssertTrue(CityRenderPolicies.shouldDrawShopDoorGlow(isOpen: true, band: .city))
-        XCTAssertTrue(CityRenderPolicies.shouldDrawShopDoorGlow(isOpen: true, band: .street))
-        XCTAssertFalse(CityRenderPolicies.shouldDrawShopDoorGlow(isOpen: false, band: .street))
-    }
 
     private func snapshot(_ nodes: [ClusterNode]) -> ClusterSnapshot {
         ClusterSnapshot(generatedAt: .distantPast, nodes: nodes, pending: [])

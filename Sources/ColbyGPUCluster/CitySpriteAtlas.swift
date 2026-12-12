@@ -64,6 +64,44 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let sliceSpacing: Double?
         let squash: Double?
         let angleOffset: Double?
+
+        func projectedRect(
+            at point: CGPoint, pixelWidth: Int, pixelHeight: Int,
+            scaleMultiplier: CGFloat, defaultAnchorY: Double = 1, flipX: Bool = false
+        ) -> CGRect {
+            let aspect = CGFloat(pixelHeight) / CGFloat(max(1, pixelWidth))
+            let width: CGFloat
+            let height: CGFloat
+            if let worldWidth {
+                width = CGFloat(worldWidth) * IsoProjection.s * scaleMultiplier
+                height = worldHeight.map { CGFloat($0) * IsoProjection.fz * scaleMultiplier } ?? width * aspect
+            } else if let worldHeight {
+                height = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
+                width = height / max(0.000_1, aspect)
+            } else {
+                width = CGFloat(pixelWidth) * 0.25 * scaleMultiplier
+                height = CGFloat(pixelHeight) * 0.25 * scaleMultiplier
+            }
+            let ax = CGFloat(anchorX ?? 0.5)
+            return CGRect(
+                x: point.x - (flipX ? 1 - ax : ax) * width,
+                y: point.y - CGFloat(anchorY ?? defaultAnchorY) * height,
+                width: width,
+                height: height
+            )
+        }
+    }
+
+    /// Sprite entries describe one drawable frame, not the whole sheet.
+    func projectedSpriteBounds(
+        key: String, at point: CGPoint, scaleMultiplier: CGFloat = 1, flipX: Bool = false
+    ) -> CGRect? {
+        guard let entry = entry(forKey: key), entry.kind != .stack,
+              let width = entry.pixelWidth, let height = entry.pixelHeight else { return nil }
+        return entry.projectedRect(
+            at: point, pixelWidth: width, pixelHeight: height, scaleMultiplier: scaleMultiplier,
+            flipX: flipX && (entry.kind == .static || entry.kind == .sheet)
+        )
     }
 
     struct SpriteManifest: Codable, Equatable, Sendable {
@@ -1586,31 +1624,9 @@ final class CitySpriteAtlas: @unchecked Sendable {
         accentColor: Color?
     ) {
         guard opacity > 0.001 else { return }
-        let aspect = CGFloat(base.height) / CGFloat(max(1, base.width))
-        let widthPoints: CGFloat
-        let heightPoints: CGFloat
-        if let worldWidth = entry.worldWidth {
-            widthPoints = CGFloat(worldWidth) * IsoProjection.s * scaleMultiplier
-            if let worldHeight = entry.worldHeight {
-                heightPoints = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
-            } else {
-                heightPoints = widthPoints * aspect
-            }
-        } else if let worldHeight = entry.worldHeight {
-            heightPoints = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
-            widthPoints = heightPoints / max(0.000_1, aspect)
-        } else {
-            widthPoints = CGFloat(base.width) * 0.25 * scaleMultiplier
-            heightPoints = CGFloat(base.height) * 0.25 * scaleMultiplier
-        }
-
-        let ax = CGFloat(entry.anchorX ?? 0.5)
-        let ay = CGFloat(entry.anchorY ?? defaultAnchorY)
-        let rect = CGRect(
-            x: point.x - ax * widthPoints,
-            y: point.y - ay * heightPoints,
-            width: widthPoints,
-            height: heightPoints
+        let rect = entry.projectedRect(
+            at: point, pixelWidth: base.width, pixelHeight: base.height,
+            scaleMultiplier: scaleMultiplier, defaultAnchorY: defaultAnchorY
         )
 
         var drawContext = context

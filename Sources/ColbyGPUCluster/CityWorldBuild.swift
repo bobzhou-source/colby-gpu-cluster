@@ -22,9 +22,7 @@ struct CityWorldBuildResult: @unchecked Sendable {
     let scape: CityScape
     let staticPaths: CitySceneStaticPaths
     let geometrySignature: String
-    let generatedAt: Date
     let agentSystem: CityAgentSystem
-    let agentKey: Int
 }
 
 enum CityWorldBuild {
@@ -35,16 +33,13 @@ enum CityWorldBuild {
     ) -> CityWorldBuildResult {
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
-        let agentKey = CityDirector.agentSystemKey(scape: scape, staticPaths: staticPaths)
-        let agentSystem = CityDirector.makeAgentSystem(scape: scape, staticPaths: staticPaths)
+        let agentSystem = CityWorldSimulation.makeAgentSystem(scape: scape, staticPaths: staticPaths)
         return CityWorldBuildResult(
             generation: generation,
             scape: scape,
             staticPaths: staticPaths,
             geometrySignature: geometrySignature,
-            generatedAt: snapshot.generatedAt,
-            agentSystem: agentSystem,
-            agentKey: agentKey
+            agentSystem: agentSystem
         )
     }
 }
