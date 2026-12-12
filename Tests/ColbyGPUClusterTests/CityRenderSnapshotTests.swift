@@ -41,10 +41,11 @@ final class CityRenderSnapshotTests: XCTestCase {
         XCTAssertEqual(cpuThree.plot.cpuBucket, 3)
         XCTAssertEqual(cpuFour.plot.cpuBucket, 4)
         XCTAssertEqual(memoryFour.plot.memoryBucket, 4)
-        XCTAssertNotEqual(initial.key, cpuThree.key)
-        XCTAssertNotEqual(initial.key, cpuFour.key)
-        XCTAssertNotEqual(cpuThree.key, cpuFour.key)
-        XCTAssertNotEqual(initial.key, memoryFour.key)
+        // Ground plate key ignores occupancy: job/utilization polls must not rebuild it.
+        XCTAssertEqual(initial.key, cpuThree.key)
+        XCTAssertEqual(initial.key, cpuFour.key)
+        XCTAssertEqual(cpuThree.key, cpuFour.key)
+        XCTAssertEqual(initial.key, memoryFour.key)
     }
 
     func test_snapshotGallery() throws {

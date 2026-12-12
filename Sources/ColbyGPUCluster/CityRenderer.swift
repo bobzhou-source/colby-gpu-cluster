@@ -11,25 +11,17 @@ struct CityRenderer {
     /// Local user identity for distinguishing own-job citizen sprites.
     var identity: ClusterIdentity = ClusterIdentity()
     /// Thread-safe sprite atlas; absent keys seamlessly fall back to procedural rendering.
-    var spriteAtlas: CitySpriteAtlas = .shared {
-        didSet { rebuildOcclusionField() }
-    }
+    var spriteAtlas: CitySpriteAtlas = .shared
     /// Settled per-plot density stages (0...10); missing plots are baseline.
-    var densityStages: [String: Int] = [:] {
-        didSet { rebuildOcclusionField() }
-    }
-    private var _occlusionField: CityOcclusionField
-    private var _occlusionFieldHasTitanSprite: Bool
+    var densityStages: [String: Int] = [:]
 
+    /// Built on demand. Production drawing does not consult this field;
+    /// tests and debug harnesses that still need it pay the cost only then.
     var occlusionField: CityOcclusionField {
-        let hideHoist = hidesIncompleteHoistOccluders
-        if hasTitanSprite == _occlusionFieldHasTitanSprite {
-            return _occlusionField
-        }
-        return CityOcclusionField(
+        CityOcclusionField(
             occluders: effectiveStaticOccluders(),
             densityStages: densityStages,
-            hideIncompleteHoistOccluders: hideHoist
+            hideIncompleteHoistOccluders: hidesIncompleteHoistOccluders
         )
     }
 
@@ -45,23 +37,6 @@ struct CityRenderer {
         self.reduceMotion = reduceMotion
         self.densityStages = densityStages
         self.spriteAtlas = spriteAtlas
-        let titanSpriteActive = Self.hasTitanSprite(in: spriteAtlas)
-        self._occlusionFieldHasTitanSprite = titanSpriteActive
-        self._occlusionField = CityOcclusionField(
-            occluders: titanSpriteActive ? staticPaths.nonTitanOccluders : staticPaths.occluders,
-            densityStages: densityStages,
-            hideIncompleteHoistOccluders: Self.hidesIncompleteHoistOccluders(in: spriteAtlas)
-        )
-    }
-
-    private mutating func rebuildOcclusionField() {
-        let titanSpriteActive = hasTitanSprite
-        _occlusionFieldHasTitanSprite = titanSpriteActive
-        _occlusionField = CityOcclusionField(
-            occluders: titanSpriteActive ? staticPaths.nonTitanOccluders : staticPaths.occluders,
-            densityStages: densityStages,
-            hideIncompleteHoistOccluders: hidesIncompleteHoistOccluders
-        )
     }
 
     private var hidesIncompleteHoistOccluders: Bool {
@@ -76,7 +51,7 @@ struct CityRenderer {
         hasTitanSprite ? staticPaths.nonTitanOccluders : staticPaths.occluders
     }
 
-    static func hasTitanSprite(in atlas: CitySpriteAtlas) -> Bool {
+    nonisolated static func hasTitanSprite(in atlas: CitySpriteAtlas) -> Bool {
         atlas.firstAvailableKey([
             "landmark.titan.awake",
             "landmark.titan.sleeping",
@@ -209,7 +184,7 @@ struct CityRenderer {
         }
     }
 
-    static func civicIslandSpriteKey(for plot: CityPlot, spriteAtlas: CitySpriteAtlas) -> String? {
+    nonisolated static func civicIslandSpriteKey(for plot: CityPlot, spriteAtlas: CitySpriteAtlas) -> String? {
         guard plot.isCivic else { return nil }
         let isOOD = plot.node.partitions.contains { $0.localizedCaseInsensitiveContains("ood") }
             || plot.node.name.localizedCaseInsensitiveContains("ood")
@@ -289,7 +264,7 @@ struct CityRenderer {
         let item: WorldDepthItem
     }
 
-    private nonisolated static func byteHash(_ value: String) -> Int {
+    nonisolated static func byteHash(_ value: String) -> Int {
         value.utf8.reduce(2_166_136_261) { ($0 ^ Int($1)) &* 16_777_619 }
     }
 
@@ -434,7 +409,7 @@ struct CityRenderer {
         )
     }
 
-    static func voxelTreeCanopyCount(x: CGFloat, y: CGFloat) -> Int {
+    nonisolated static func voxelTreeCanopyCount(x: CGFloat, y: CGFloat) -> Int {
         Int(UInt(bitPattern: Self.byteHash("\(x)-\(y)-canopy")) % 3) + 1
     }
 
@@ -537,7 +512,7 @@ struct CityRenderer {
     static let outlineInk = CalmCityStyle.ink.color.opacity(0.66)
 
     /// Mixes two token colors in the 0...255 domain.
-    nonisolated private static func mixed(_ lower: RGB, _ upper: RGB, _ amount: Double) -> RGB {
+    nonisolated static func mixed(_ lower: RGB, _ upper: RGB, _ amount: Double) -> RGB {
         RGB(
             r: lower.r + (upper.r - lower.r) * amount,
             g: lower.g + (upper.g - lower.g) * amount,
@@ -1136,66 +1111,15 @@ struct CityRenderer {
             size: size,
             band: band
         )
-        let lighting = CityLighting.sample(palette: sample)
-        let chasm = worksChasmBounds()
-        let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
-        drawDioramaBase(context: &context, sample: sample)
-        if !spriteAtlas.drawTiledTexture(
-            key: "ground.meadow",
-            context: &context,
-            in: staticPaths.ground,
-            sample: sample
-        ) {
-            // Aerial perspective baked into the lawn itself: the far rim washes
-            // toward the horizon sky while the near rim settles a half-step
-            // deeper, so the diorama reads depth before any object is drawn.
-            let worldBounds = staticPaths.groundWorldBounds
-            let farCorner = IsoProjection.project(worldBounds.minX, worldBounds.minY)
-            let nearCorner = IsoProjection.project(worldBounds.maxX, worldBounds.maxY)
-            let horizonWash = Self.mixed(sample.skyHorizon, sample.skyTop, 0.3)
-            let farGround = Self.mixed(CalmCityStyle.ground, horizonWash, 0.34)
-            let nearGround = Self.mixed(CalmCityStyle.ground, CalmCityStyle.ink, 0.06)
-            context.fill(
-                staticPaths.ground,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        nightified(farGround, sample: sample, attenuation: 0.85),
-                        nightified(nearGround, sample: sample),
-                    ]),
-                    startPoint: farCorner,
-                    endPoint: nearCorner
-                )
-            )
-        }
-        drawFieldParcels(context: &context, sample: sample, band: band, chasm: chasm)
-        drawWildflowerDrifts(context: &context, sample: sample, chasm: chasm)
-        drawHills(context: &context, sample: sample, visibleRect: plan.visibleRect, chasm: chasm)
-        drawMountains(context: &context, sample: sample, visibleRect: plan.visibleRect)
-
-        let hasBridgeSprite = spriteAtlas.hasSprite(key: "prop.bridge")
-        if hasBridgeSprite || pixelArtActive {
-            drawMainlandRoads(context: &context, sample: sample, chasm: chasm, cleanBridgeApproach: hasBridgeSprite)
-            drawWater(context: &context, sample: sample, band: band)
-            drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
-        } else {
-            drawWater(context: &context, sample: sample, band: band)
-            drawMainlandRoads(context: &context, sample: sample, chasm: chasm, cleanBridgeApproach: false)
-            drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
-        }
-        drawCityDetail(context: &context, staticPaths: staticPaths, plan: plan, sample: sample, chasm: chasm)
-        if band != .province {
-            drawStreetLampPools(
-                context: &context,
+        var drawing = CityDrawingContext(graphicsContext: context)
+        CityGroundPlatePainter(scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
+            .drawBaseWorld(
+                context: &drawing,
                 visibleRect: plan.visibleRect,
-                lighting: lighting,
-                multiplier: band == .street ? 1 : 0.7,
-                chasm: chasm
+                sample: sample,
+                band: band
             )
-        }
-        if let chasm {
-            drawWorksSkyChasm(context: &context, chasm: chasm, sample: sample, band: band)
-        }
-        drawWorldGroundShadows(context: &context, plan: plan, sample: sample, chasm: chasm)
+        drawing.apply(to: &context)
     }
 
     /// Layer 0 holds only the ground: every vertical object (buildings,
@@ -7489,18 +7413,6 @@ struct CityRenderer {
             sample: sample,
             nightAttenuation: detail == .silhouette ? 0.38 : 0.48
         )
-        let rig = CityActorFootprints.kaiju(
-            center: CGPoint(x: pose.x, y: pose.y),
-            heading: heading,
-            bob: pose.bob,
-            step: pose.step,
-            tailPhase: pose.tailPhase,
-            jawDrop: pose.jawDrop,
-            headRear: pose.headRear,
-            liveliness: pose.liveliness,
-            stride: pose.stride,
-            sway: pose.sway
-        )
 
         if !clay {
             let shadowCenter = IsoProjection.project(pose.x, pose.y, 0.02)
@@ -7559,6 +7471,19 @@ struct CityRenderer {
             }
             return
         }
+
+        let rig = CityActorFootprints.kaiju(
+            center: CGPoint(x: pose.x, y: pose.y),
+            heading: heading,
+            bob: pose.bob,
+            step: pose.step,
+            tailPhase: pose.tailPhase,
+            jawDrop: pose.jawDrop,
+            headRear: pose.headRear,
+            liveliness: pose.liveliness,
+            stride: pose.stride,
+            sway: pose.sway
+        )
 
         // Stomp dust: a puff blooms at each foot right after it lands.
         if !clay, detail != .silhouette {
@@ -9580,12 +9505,11 @@ struct CityRenderer {
         wind: TreeWind,
         golemPose: CityIsometricTitanGeometry
     ) {
-        let forestCullRect = plan.visibleRect.insetBy(dx: -24, dy: -24)
-        let forest = (staticPaths.forest + Self.riverIslandTrees).filter { tree in
+        let forest = (plan.visibleForest + Self.riverIslandTrees).filter { tree in
             if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(CGPoint(x: tree.x, y: tree.y)) {
                 return false
             }
-            return forestCullRect.contains(IsoProjection.project(tree.x, tree.y, 0))
+            return CitySceneStaticPaths.forestTreeProjectedBounds(tree).intersects(plan.visibleRect)
         }
         var lamps: [CGPoint] = []
         if band != .province {
@@ -9598,22 +9522,20 @@ struct CityRenderer {
         }
         var props: [CityPlacementPlan.Prop] = []
         if band == .street {
-            let cullRect = plan.visibleRect.insetBy(dx: -6, dy: -6)
-            props = staticPaths.placement.props.filter { prop in
+            props = plan.visibleProps.filter { prop in
                 if isCivicRoadPoint((prop.x, prop.y), chasm: chasm) { return false }
-                return cullRect.contains(IsoProjection.project(prop.x, prop.y, 0))
+                return CitySceneStaticPaths.propProjectedBounds(prop).intersects(plan.visibleRect)
             }
         }
         let civicPlotIDs: Set<String> = chasm != nil
             ? Set(scape.plots.filter(\.isCivic).map(\.id))
             : []
-        let visiblePlotIDs = Set(plan.visiblePlots.map(\.id))
         let parkedCars = band == .street
-            ? staticPaths.placement.parkedCars.filter { car in
+            ? plan.visibleParkedCars.filter { car in
                 if civicPlotIDs.contains(car.plotID) || isCivicRoadPoint((car.x, car.y), chasm: chasm) {
                     return false
                 }
-                return visiblePlotIDs.contains(car.plotID)
+                return CitySceneStaticPaths.parkedCarProjectedBounds(car).intersects(plan.visibleRect)
             }
             : []
         let titanVisible = !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)

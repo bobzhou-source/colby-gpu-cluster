@@ -309,6 +309,21 @@ struct CitySceneStaticPaths {
     /// Rolling interior mounds between town and mountain ring, far-to-near
     /// painter order. Pure scape geometry.
     let hills: [Hill]
+    /// Default camera frame, computed once from the build scape.
+    let framedWorldBounds: CGRect
+    /// Plot screen bounds of the scape this cache was built from.
+    let framedPlotScreenBounds: [CGRect]
+    /// Padded projected bounds, parallel to `forest`, covering full sprite height.
+    let forestProjectedBounds: [CGRect]
+    let propProjectedBounds: [CGRect]
+    let parkedCarProjectedBounds: [CGRect]
+    let roadProjectedBounds: [CGRect]
+    let localStreetProjectedBounds: [CGRect]
+    let forestIndex: ProjectedCullIndex
+    let propIndex: ProjectedCullIndex
+    let parkedCarIndex: ProjectedCullIndex
+    let roadIndex: ProjectedCullIndex
+    let localStreetIndex: ProjectedCullIndex
     var gridPathCount: Int { 1 }
     var roadPathCount: Int { roads.count }
     var localStreetPathCount: Int { localStreets.count }
@@ -796,6 +811,206 @@ struct CitySceneStaticPaths {
             groundBounds: terrainBounds
         )
         self.occupancy = occupancy
+
+        let plotBounds = scape.plots.map { $0.screenBounds() }
+        self.framedPlotScreenBounds = plotBounds
+        self.framedWorldBounds = Self.computeFramedWorldBounds(
+            plotScreenBounds: plotBounds,
+            ground: self.ground,
+            mountains: self.mountains
+        )
+        let forestProjected = self.forest.map(Self.forestTreeProjectedBounds)
+        self.forestProjectedBounds = forestProjected
+        self.forestIndex = ProjectedCullIndex(bounds: forestProjected)
+        let propBounds = self.placement.props.map(Self.propProjectedBounds)
+        self.propProjectedBounds = propBounds
+        self.propIndex = ProjectedCullIndex(bounds: propBounds)
+        let carBounds = self.placement.parkedCars.map(Self.parkedCarProjectedBounds)
+        self.parkedCarProjectedBounds = carBounds
+        self.parkedCarIndex = ProjectedCullIndex(bounds: carBounds)
+        let roadBounds = self.roads.map { $0.fill.boundingRect.insetBy(dx: -6, dy: -6) }
+        self.roadProjectedBounds = roadBounds
+        self.roadIndex = ProjectedCullIndex(bounds: roadBounds)
+        let streetBounds = self.localStreets.map { $0.bounds.insetBy(dx: -8, dy: -8) }
+        self.localStreetProjectedBounds = streetBounds
+        self.localStreetIndex = ProjectedCullIndex(bounds: streetBounds)
+    }
+
+    func matchesFramedScape(_ scape: CityScape) -> Bool {
+        guard scape.plots.count == framedPlotScreenBounds.count else { return false }
+        for (plot, cached) in zip(scape.plots, framedPlotScreenBounds) where plot.screenBounds() != cached {
+            return false
+        }
+        return true
+    }
+
+    func forestIndices(intersecting rect: CGRect) -> [Int] {
+        forestIndex.indices(intersecting: rect)
+    }
+
+    func propIndices(intersecting rect: CGRect) -> [Int] {
+        propIndex.indices(intersecting: rect)
+    }
+
+    func parkedCarIndices(intersecting rect: CGRect) -> [Int] {
+        parkedCarIndex.indices(intersecting: rect)
+    }
+
+    func roadIndices(intersecting rect: CGRect) -> [Int] {
+        roadIndex.indices(intersecting: rect)
+    }
+
+    func localStreetIndices(intersecting rect: CGRect) -> [Int] {
+        localStreetIndex.indices(intersecting: rect)
+    }
+
+    static func computeFramedWorldBounds(
+        plotScreenBounds: [CGRect],
+        ground: Path,
+        mountains: [Mountain]
+    ) -> CGRect {
+        let plotBounds = plotScreenBounds.reduce(CGRect.null) { $0.union($1) }
+        let groundRect = ground.boundingRect
+        let groundedSlab = CGRect(
+            x: groundRect.minX,
+            y: groundRect.minY,
+            width: groundRect.width,
+            height: groundRect.height + 64
+        )
+        let terrainAndPlots = plotBounds.union(groundedSlab)
+        return mountains.reduce(terrainAndPlots) { rect, mountain in
+            rect.union(mountain.projectedBounds)
+        }
+    }
+
+    /// Projected paint bounds of a forest tree, padded to the tallest sprite
+    /// (giant canopy) so zoomed street views never drop a visible crown.
+    static func forestTreeProjectedBounds(_ tree: Tree) -> CGRect {
+        let foot = IsoProjection.project(tree.x, tree.y, 0)
+        let giant = tree.size >= 10
+        let halfW: CGFloat = giant ? 72 : 32
+        let up: CGFloat = giant ? 128 : 52
+        let down: CGFloat = giant ? 20 : 12
+        var rect = CGRect(x: foot.x - halfW, y: foot.y - up, width: halfW * 2, height: up + down)
+        let depth = CityRenderer.treeDepthBox(x: tree.x, y: tree.y, size: tree.size, baseZ: 0).screen
+        rect = rect.union(depth)
+        return rect.insetBy(dx: -8, dy: -8)
+    }
+
+    static func propProjectedBounds(_ prop: CityPlacementPlan.Prop) -> CGRect {
+        let foot = IsoProjection.project(prop.x, prop.y, 0)
+        return CGRect(x: foot.x - 20, y: foot.y - 24, width: 40, height: 36)
+    }
+
+    static func parkedCarProjectedBounds(_ car: CityPlacementPlan.ParkedCar) -> CGRect {
+        let footprint = CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)
+        let box = CityWorldBox(
+            x: footprint.minX,
+            y: footprint.minY,
+            w: footprint.width,
+            d: footprint.height,
+            z0: 0,
+            z1: 1.5
+        )
+        return box.projectedBounds.insetBy(dx: -12, dy: -14)
+    }
+
+    /// Uniform grid over projected space. Query returns original indices in
+    /// ascending order so painter insertion order stays stable.
+    struct ProjectedCullIndex: Sendable {
+        let origin: CGPoint
+        let cellW: CGFloat
+        let cellH: CGFloat
+        let cols: Int
+        let rows: Int
+        let buckets: [[Int]]
+        let bounds: [CGRect]
+
+        init(bounds: [CGRect], cellSize: CGFloat = 32) {
+            self.bounds = bounds
+            let pitch = max(8, cellSize)
+            var union = CGRect.null
+            for rect in bounds where !rect.isNull {
+                union = union.union(rect)
+            }
+            if union.isNull || bounds.isEmpty {
+                self.origin = .zero
+                self.cellW = pitch
+                self.cellH = pitch
+                self.cols = 1
+                self.rows = 1
+                self.buckets = [[]]
+                return
+            }
+            self.origin = CGPoint(x: union.minX, y: union.minY)
+            let cols = max(1, min(128, Int(ceil(union.width / pitch)) + 1))
+            let rows = max(1, min(128, Int(ceil(union.height / pitch)) + 1))
+            self.cols = cols
+            self.rows = rows
+            let cellW = max(pitch, union.width / CGFloat(cols))
+            let cellH = max(pitch, union.height / CGFloat(rows))
+            self.cellW = cellW
+            self.cellH = cellH
+            var buckets = Array(repeating: [Int](), count: cols * rows)
+            for (index, rect) in bounds.enumerated() where !rect.isNull {
+                let span = Self.span(
+                    rect,
+                    origin: self.origin,
+                    cellW: cellW,
+                    cellH: cellH,
+                    cols: cols,
+                    rows: rows
+                )
+                for r in span.r0...span.r1 {
+                    for c in span.c0...span.c1 {
+                        buckets[r * cols + c].append(index)
+                    }
+                }
+            }
+            self.buckets = buckets
+        }
+
+        func indices(intersecting rect: CGRect) -> [Int] {
+            guard !bounds.isEmpty, !rect.isNull else { return [] }
+            let span = Self.span(
+                rect,
+                origin: origin,
+                cellW: cellW,
+                cellH: cellH,
+                cols: cols,
+                rows: rows
+            )
+            var seen = [Bool](repeating: false, count: bounds.count)
+            var hits: [Int] = []
+            hits.reserveCapacity(32)
+            for r in span.r0...span.r1 {
+                for c in span.c0...span.c1 {
+                    for index in buckets[r * cols + c] where !seen[index] {
+                        seen[index] = true
+                        if bounds[index].intersects(rect) {
+                            hits.append(index)
+                        }
+                    }
+                }
+            }
+            hits.sort()
+            return hits
+        }
+
+        private static func span(
+            _ rect: CGRect,
+            origin: CGPoint,
+            cellW: CGFloat,
+            cellH: CGFloat,
+            cols: Int,
+            rows: Int
+        ) -> (c0: Int, c1: Int, r0: Int, r1: Int) {
+            let c0 = max(0, min(cols - 1, Int(floor((rect.minX - origin.x) / cellW))))
+            let c1 = max(0, min(cols - 1, Int(floor((rect.maxX - origin.x) / cellW))))
+            let r0 = max(0, min(rows - 1, Int(floor((rect.minY - origin.y) / cellH))))
+            let r1 = max(0, min(rows - 1, Int(floor((rect.maxY - origin.y) / cellH))))
+            return (c0, max(c0, c1), r0, max(r0, r1))
+        }
     }
 
     private static func appendRoadStrips(
@@ -1148,8 +1363,15 @@ enum CityBaseInvalidation: Equatable {
 }
 
 enum CitySceneRenderPolicy {
+    static let interactionCadence: TimeInterval = 1 / 60
+    static let scrollZoomHold: TimeInterval = 0.25
+
     static func liveCadence(reduceMotion: Bool) -> TimeInterval {
         reduceMotion ? 1 : 1 / 12
+    }
+
+    static func sceneCadence(reduceMotion: Bool, interacting: Bool) -> TimeInterval {
+        interacting ? interactionCadence : liveCadence(reduceMotion: reduceMotion)
     }
 
     static func baseDelay(for invalidation: CityBaseInvalidation, isVisible: Bool) -> Duration? {
@@ -1161,16 +1383,21 @@ enum CitySceneRenderPolicy {
 extension CityBaseRenderKey {
     static func make(
         scape: CityScape, geometrySignature: String, stages: [String: Int],
-        viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand
+        viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand,
+        content: CGRect = .infinite
     ) -> Self {
-        Self(
-            geometrySignature: "\(geometrySignature)|occupancy:\(CityWindows.occupancySignature(for: scape))",
-            densitySignature: CityDensity.signature(stages: stages),
-            viewport: viewport,
-            displayScale: displayScale,
+        _ = scape
+        _ = stages
+        _ = band
+        let bucket = CityBaseLayerPolicy.scaleBucket(for: camera.scale)
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
+        return Self(
+            geometrySignature: geometrySignature,
             paletteBucket: paletteBucket,
-            camera: camera,
-            band: band
+            displayScale: displayScale,
+            scaleBucket: bucket,
+            tile: CityBaseLayerPolicy.tileRect(visible: visible, content: content),
+            content: content
         )
     }
 }
@@ -1316,17 +1543,23 @@ struct CitySceneView: View {
     @State private var band: ZoomBand = .province
     @State private var fittedCamera: CityCamera?
     @State private var isDragging = false
+    @State private var isMagnifying = false
     @State private var lastDragTranslation = CGSize.zero
     @State private var lastMagnification: CGFloat = 1
     @State private var viewportSize = CGSize.zero
     @State private var hover = HoverState()
-    @State private var interactionStartDate: Date?
+    @State private var scrollZoomHoldUntil: Date?
     @FocusState private var isSceneFocused: Bool
     @State private var bubble: Bubble?
     @State private var scape = CitySceneView.initialScape
     @State private var scapeGeometrySignature = CityScape.geometrySignature(of: .empty)
-    @State private var staticPaths = CitySceneStaticPaths(scape: CitySceneView.initialScape)
+    @State private var staticPaths = CitySceneStaticPaths.empty
     @State private var scapeGeneratedAt: Date?
+    @State private var hasLiveWorld = false
+    @State private var worldBuildGate = CityWorldBuildGate()
+    @State private var worldBuildTask: Task<Void, Never>?
+    @State private var pendingWorldGeneratedAt: Date?
+    @State private var pendingWorldSignature: String?
     @State private var isWindowVisible = true
     @State private var frozenRenderDate = Date()
     @State private var frozenCamera = CityCamera(scale: 1, translation: .zero)
@@ -1363,6 +1596,12 @@ struct CitySceneView: View {
         CityRenderUpdatePolicy(isWindowVisible: isWindowVisible, isObscured: isObscured) == .liveTimelines
     }
 
+    private var isSceneInteracting: Bool {
+        if isDragging || isMagnifying || cameraFlight != nil { return true }
+        if let scrollZoomHoldUntil, scrollZoomHoldUntil > Date() { return true }
+        return false
+    }
+
     private var queues: (gpu: [PendingJob], cpu: [PendingJob]) {
         (store.snapshot.gpuPending, store.snapshot.allCPUPending)
     }
@@ -1374,11 +1613,15 @@ struct CitySceneView: View {
         GeometryReader { proxy in
             Group {
                 if isSceneLive {
-                    TimelineView(.periodic(from: .now, by: cameraFlight == nil
-                        ? CitySceneRenderPolicy.liveCadence(reduceMotion: reduceMotion)
-                        : 1 / 60)) { timeline in
+                    TimelineView(.periodic(
+                        from: .now,
+                        by: CitySceneRenderPolicy.sceneCadence(
+                            reduceMotion: reduceMotion,
+                            interacting: isSceneInteracting
+                        )
+                    )) { timeline in
                         sceneLayers(
-                            date: interactionStartDate ?? timeline.date,
+                            date: timeline.date,
                             viewport: proxy.size,
                             displayCamera: cameraFlight?.camera(at: timeline.date) ?? camera,
                             pending: queues,
@@ -1395,12 +1638,14 @@ struct CitySceneView: View {
                 viewportSize = nextSize
                 if isInitial || isSceneLive { updateScene(at: .now) }
                 if isInitial && !isSceneLive { freezeScene(at: .now) }
-                if isWindowVisible && isObscured { primeFrozenBase(at: frozenRenderDate) }
+                if hasLiveWorld && isWindowVisible && isObscured { primeFrozenBase(at: frozenRenderDate) }
             }
         }
         .background(ScrollWheelZoomCapture { location, deltaY in
-            guard isSceneLive, viewportSize.width > 0, viewportSize.height > 0 else { return }
+            guard isSceneLive, viewportSize.width > 0, viewportSize.height > 0 else { return false }
+            noteScrollZoom()
             zoom(by: exp(-deltaY * 0.01), anchor: location, scape: scape, viewport: viewportSize)
+            return true
         })
         .background(WindowVisibilityReader(isVisible: $isWindowVisible))
         .onChange(of: isSceneLive) { _, live in
@@ -1413,7 +1658,7 @@ struct CitySceneView: View {
             }
         }
         .onChange(of: isWindowVisible) { _, visible in
-            if visible && isObscured { primeFrozenBase(at: frozenRenderDate) }
+            if hasLiveWorld && visible && isObscured { primeFrozenBase(at: frozenRenderDate) }
         }
         .onChange(of: store.snapshot.generatedAt) { _, _ in
             guard isSceneLive else { return }
@@ -1428,6 +1673,16 @@ struct CitySceneView: View {
             guard !Task.isCancelled, cameraFlight == flight else { return }
             cameraFlight = nil
         }
+        .task(id: scrollZoomHoldUntil) {
+            guard let until = scrollZoomHoldUntil else { return }
+            let remaining = until.timeIntervalSinceNow
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard !Task.isCancelled, scrollZoomHoldUntil == until else { return }
+            scrollZoomHoldUntil = nil
+        }
+        .onDisappear { cancelWorldBuild() }
         .allowsHitTesting(!isObscured)
         .accessibilityHidden(isObscured)
         .clipped()
@@ -1440,7 +1695,7 @@ struct CitySceneView: View {
     ) -> some View {
         let paletteFrame = CityPalette.frame(date: date, demo: cityCycleDemo)
         let densityStages = director.effectiveStages(at: date)
-        let key = desiredBaseKey(frame: paletteFrame, size: viewport, stages: densityStages)
+        let key = desiredBaseKey(frame: paletteFrame, size: viewport, camera: displayCamera)
         let displayBand = ZoomBand.next(from: band, scale: displayCamera.scale)
         let refreshState = store.refreshState(
             at: date,
@@ -1452,57 +1707,58 @@ struct CitySceneView: View {
         )
         let backdropLoad = CityRenderer.clusterVitals(scape: scape, pendingCount: pending.gpu.count).allocationFraction
         ZStack(alignment: .bottomTrailing) {
-            Canvas { context, size in
-                CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
-                    .drawBackdrop(
-                        context: &context,
-                        size: size,
-                        sample: paletteFrame.sample,
-                        date: date,
-                        allocationFraction: backdropLoad
-                    )
-            }
+            CityBackdropView(
+                scape: scape,
+                staticPaths: staticPaths,
+                geometrySignature: scapeGeometrySignature,
+                sample: paletteFrame.sample,
+                date: date,
+                allocationFraction: backdropLoad,
+                reduceMotion: reduceMotion
+            )
+            .equatable()
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
-            Canvas { context, size in
-                var renderer = CityRenderer(
-                    scape: scape,
-                    staticPaths: staticPaths,
-                    reduceMotion: reduceMotion,
-                    densityStages: densityStages
-                )
-                // Measured telemetry belongs to the live overlay only: the
-                // retained base is keyed on geometry and palette, so feeding
-                // it a changing sample would rebuild the whole city every poll.
-                renderer.gpuTelemetry = store.gpuTelemetry
-                renderer.identity = identity
-                // Construction keeps animating (clamped at its final frame)
-                // until the retained base actually displays the finished
-                // stage, so finished geometry never blinks out between the
-                // transition's end and the next base render landing.
-                let displayedDensitySignature = baseFrame?.key.densitySignature
-                let construction = displayedDensitySignature == key.densitySignature
-                    ? director.activeDensityTransitions(at: date)
-                    : director.densityTransitions
-                renderer
-                    .drawLiveOverlay(
-                        context: &context,
-                        size: size,
-                        date: date,
-                        sample: paletteFrame.sample,
-                        palette: palette,
-                        camera: displayCamera,
-                        band: displayBand,
-                        director: director,
-                        refreshState: refreshState,
-                        pending: pending.gpu,
-                        cpuPending: pending.cpu,
-                        hoverPoint: hover.point,
-                        hoveredPlotID: hover.plotID,
-                        selectedPlotID: selectedPlotID,
-                        bubble: bubble.map { ($0.plotID, $0.agentID, $0.text, $0.shownAt) },
-                        construction: construction,
-                        route: routeLink.flatMap { $0.isShown.wrappedValue ? $0.route : nil }
+            if hasLiveWorld {
+                Canvas { context, size in
+                    var renderer = CityRenderer(
+                        scape: scape,
+                        staticPaths: staticPaths,
+                        reduceMotion: reduceMotion,
+                        densityStages: densityStages
                     )
+                    // Measured telemetry belongs to the live overlay only: the
+                    // retained base is keyed on geometry and palette, so feeding
+                    // it a changing sample would rebuild the whole city every poll.
+                    renderer.gpuTelemetry = store.gpuTelemetry
+                    renderer.identity = identity
+                    // Construction keeps animating (clamped at its final frame)
+                    // until the retained base actually displays the finished
+                    // stage, so finished geometry never blinks out between the
+                    // transition's end and the next base render landing.
+                    let construction = baseFrame == nil
+                        ? director.densityTransitions
+                        : director.activeDensityTransitions(at: date)
+                    renderer
+                        .drawLiveOverlay(
+                            context: &context,
+                            size: size,
+                            date: date,
+                            sample: paletteFrame.sample,
+                            palette: palette,
+                            camera: displayCamera,
+                            band: displayBand,
+                            director: director,
+                            refreshState: refreshState,
+                            pending: pending.gpu,
+                            cpuPending: pending.cpu,
+                            hoverPoint: hover.point,
+                            hoveredPlotID: hover.plotID,
+                            selectedPlotID: selectedPlotID,
+                            bubble: bubble.map { ($0.plotID, $0.agentID, $0.text, $0.shownAt) },
+                            construction: construction,
+                            route: routeLink.flatMap { $0.isShown.wrappedValue ? $0.route : nil }
+                        )
+                }
             }
             Color.clear
                 .contentShape(Rectangle())
@@ -1522,7 +1778,6 @@ struct CitySceneView: View {
                 .gesture(DragGesture(minimumDistance: 2).onChanged { value in
                     if !isDragging {
                         lastDragTranslation = .zero
-                        interactionStartDate = date
                     }
                     isDragging = true
                     hover.point = nil
@@ -1539,16 +1794,15 @@ struct CitySceneView: View {
                 }.onEnded { _ in
                     isDragging = false
                     lastDragTranslation = .zero
-                    interactionStartDate = nil
                 })
                 .simultaneousGesture(MagnifyGesture().onChanged { value in
-                    if interactionStartDate == nil { interactionStartDate = date }
+                    isMagnifying = true
                     let anchor = CGPoint(x: value.startAnchor.x * viewportSize.width, y: value.startAnchor.y * viewportSize.height)
                     zoom(by: value.magnification / lastMagnification, anchor: anchor, scape: scape, viewport: viewportSize)
                     lastMagnification = value.magnification
                 }.onEnded { _ in
                     lastMagnification = 1
-                    interactionStartDate = nil
+                    isMagnifying = false
                 })
                 .simultaneousGesture(
                     SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture(count: 1)).onEnded { result in
@@ -1578,30 +1832,44 @@ struct CitySceneView: View {
             if let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
                 hud(for: selectedPlot, isStale: refreshState == .stale || refreshState == .unavailable,
                     now: date, viewportHeight: viewport.height)
+                    .background(CitySceneScrollOccluder())
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             if selectedPlotID == nil {
                 sceneStateChip(refreshState: refreshState)
+                    .background(CitySceneScrollOccluder())
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             // Bottom-leading keeps the controls clear of the top-trailing
             // inspector regardless of how tall its job list grows.
             zoomControls
+                .background(CitySceneScrollOccluder())
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             if let routeLink, selectedPlotID == nil {
                 routeChip(routeLink)
             }
         }
         .onAppear { isSceneFocused = isSceneLive }
-        .onChange(of: key, initial: true) { previous, current in
+        .onChange(of: key, initial: true) { _, current in
             guard isSceneLive else { return }
-            let moved = current.camera != previous.camera && current.viewport == previous.viewport
-            let invalidation: CityBaseInvalidation = moved && CityBaseLayerPolicy.canDisplay(previous, for: current)
-                ? .camera : .geometry
+            let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: displayCamera, viewport: viewport)
+            let bandChanged = baseCoordinator.frame.map { $0.band != ZoomBand(scale: displayCamera.scale) } ?? true
+            guard bandChanged || CityBaseLayerPolicy.needsRequest(
+                displayed: baseCoordinator.frame?.key,
+                desired: current,
+                visible: visible,
+                scale: displayCamera.scale
+            ) else { return }
+            let structural = baseCoordinator.frame.map {
+                $0.key.geometrySignature != current.geometrySignature
+                    || $0.key.paletteBucket != current.paletteBucket
+                    || $0.key.displayScale != current.displayScale
+            } ?? true
+            let invalidation: CityBaseInvalidation = structural ? .geometry : .camera
             guard let delay = CitySceneRenderPolicy.baseDelay(for: invalidation, isVisible: isSceneLive) else { return }
-            requestBase(key: current, stages: densityStages, delay: delay)
+            requestBase(key: current, band: ZoomBand(scale: displayCamera.scale), cameraScale: displayCamera.scale, delay: delay)
         }
         .onChange(of: band) { _, nextBand in
             if isSceneLive { director.reconcile(scape: scape, date: date, reduceMotion: reduceMotion, band: nextBand) }
@@ -1609,26 +1877,33 @@ struct CitySceneView: View {
     }
 
     private func freezeScene(at date: Date) {
-        frozenRenderDate = interactionStartDate ?? date
+        frozenRenderDate = date
         frozenCamera = cameraFlight?.camera(at: date) ?? camera
         frozenQueues = queues
         cameraFlight = nil
     }
 
     private func updateScene(at date: Date) {
-        let updated = rebuildScapeIfNeeded(snapshot: store.snapshot)
-        if fittedCamera == nil, !updated.plots.isEmpty, viewportSize.width > 0, viewportSize.height > 0 {
-            let fit = cameraFit(for: updated, viewport: viewportSize)
+        rebuildScapeIfNeeded(snapshot: store.snapshot)
+        settleScene(at: date)
+    }
+
+    /// Fits, reconciles and consumes focus against the applied world. Until
+    /// the first detached build lands there is nothing real to settle on.
+    private func settleScene(at date: Date) {
+        guard hasLiveWorld else { return }
+        if fittedCamera == nil, !scape.plots.isEmpty, viewportSize.width > 0, viewportSize.height > 0 {
+            let fit = cameraFit(for: scape, viewport: viewportSize)
             camera = fit
             fittedCamera = fit
             updateBand()
         }
-        director.reconcile(scape: updated, date: date, reduceMotion: reduceMotion, band: band)
+        director.reconcile(scape: scape, date: date, reduceMotion: reduceMotion, band: band)
         consumeFocusCommand()
     }
 
     private func consumeFocusCommand() {
-        guard !isObscured, viewportSize.width > 0, viewportSize.height > 0, let id = focusPlotID else { return }
+        guard hasLiveWorld, !isObscured, viewportSize.width > 0, viewportSize.height > 0, let id = focusPlotID else { return }
         focusPlotID = nil
         guard let plot = scape.plots.first(where: { $0.id == id }) else { return }
         selectedPlotID = id
@@ -1638,24 +1913,30 @@ struct CitySceneView: View {
     private func primeFrozenBase(at date: Date) {
         guard baseCoordinator.frame == nil else { return }
         let frame = CityPalette.frame(date: date, demo: cityCycleDemo)
-        let stages = director.effectiveStages(at: date)
-        requestBase(key: desiredBaseKey(frame: frame, size: viewportSize, stages: stages), stages: stages, delay: .zero)
+        let cameraForPlate = frozenCamera
+        requestBase(
+            key: desiredBaseKey(frame: frame, size: viewportSize, camera: cameraForPlate),
+            band: ZoomBand(scale: cameraForPlate.scale),
+            cameraScale: cameraForPlate.scale,
+            delay: .zero
+        )
     }
 
     private func desiredBaseKey(
         frame: CityPaletteFrame,
         size: CGSize,
-        stages: [String: Int]
+        camera: CityCamera
     ) -> CityBaseRenderKey {
         CityBaseRenderKey.make(
             scape: scape,
             geometrySignature: scapeGeometrySignature,
-            stages: stages,
+            stages: [:],
             viewport: size,
             displayScale: displayScale,
             paletteBucket: frame.key,
             camera: camera,
-            band: band
+            band: ZoomBand(scale: camera.scale),
+            content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
         )
     }
 
@@ -1663,61 +1944,37 @@ struct CitySceneView: View {
     private func cachedBaseCanvas(
         frame: CityBaseFrame?, key: CityBaseRenderKey, displayCamera: CityCamera, holdsFrame: Bool
     ) -> some View {
-        if let frame, holdsFrame || CityBaseLayerPolicy.canDisplay(frame.key, for: key) {
+        let _ = key
+        let _ = holdsFrame
+        if let frame {
             Canvas { context, _ in
-                context.concatenate(CityBaseLayerPolicy.screenTransform(from: frame.key.camera, to: displayCamera))
-                let image = context.resolve(Image(decorative: frame.image, scale: frame.key.displayScale))
-                // The frame is rendered with overscan; its key camera is
-                // already shifted by the margin, so the image draws from the
-                // rendered-screen origin at its full padded size.
-                let padded = CGSize(
-                    width: CGFloat(frame.image.width) / frame.key.displayScale,
-                    height: CGFloat(frame.image.height) / frame.key.displayScale
+                let exact = CityBaseLayerPolicy.samplesOneToOne(
+                    pixelScale: frame.pixelScale,
+                    cameraScale: displayCamera.scale,
+                    displayScale: displayScale
                 )
-                context.draw(image, in: CGRect(origin: .zero, size: padded))
+                let image = context.resolve(
+                    Image(decorative: frame.image, scale: 1).interpolation(exact ? .none : .medium)
+                )
+                context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: frame.key.tile, camera: displayCamera))
             }
+        } else {
+            Color.clear
         }
     }
 
-    private func requestBase(key: CityBaseRenderKey, stages: [String: Int], delay: Duration) {
-        guard key.viewport.width > 0, key.viewport.height > 0 else { return }
-        let renderScape = scape
-        let renderPaths = staticPaths
-        // Overscan: render a margin beyond the viewport so fast drags keep
-        // sliding real terrain (not sky) under the live overlay until the
-        // next throttled frame lands. The stored key keeps the *requested*
-        // viewport for canDisplay, and carries the margin-shifted camera so
-        // screenTransform anchors the padded image correctly.
-        let pad = CityBaseLayerPolicy.overscan
-        let paddedSize = CGSize(width: key.viewport.width + pad * 2, height: key.viewport.height + pad * 2)
-        let renderKey = CityBaseRenderKey(
-            geometrySignature: key.geometrySignature,
-            densitySignature: key.densitySignature,
-            viewport: key.viewport,
-            displayScale: key.displayScale,
-            paletteBucket: key.paletteBucket,
-            camera: CityCamera(
-                scale: key.camera.scale,
-                translation: CGSize(
-                    width: key.camera.translation.width + pad,
-                    height: key.camera.translation.height + pad
-                )
-            ),
-            band: key.band
+    private func requestBase(key: CityBaseRenderKey, band: ZoomBand, cameraScale: CGFloat, delay: Duration) {
+        guard key.tile.width > 0, key.tile.height > 0 else { return }
+        let request = CityGroundPlateRequest(
+            scape: scape,
+            staticPaths: staticPaths,
+            sample: CityPalette.sample(for: key.paletteBucket),
+            key: key,
+            band: band,
+            cameraScale: cameraScale
         )
-        baseCoordinator.request(key: renderKey, delay: delay) {
-            let content = Canvas { context, size in
-                let renderer = CityRenderer(
-                    scape: renderScape,
-                    staticPaths: renderPaths,
-                    reduceMotion: false,
-                    densityStages: stages
-                )
-                renderer.drawBaseWorld(context: &context, size: size, sample: CityPalette.sample(for: renderKey.paletteBucket), camera: renderKey.camera, band: renderKey.band)
-            }
-            let renderer = ImageRenderer(content: content.frame(width: paddedSize.width, height: paddedSize.height))
-            renderer.scale = renderKey.displayScale
-            return renderer.cgImage
+        baseCoordinator.request(key: key, delay: delay) {
+            CityGroundPlate.render(request)
         }
     }
 
@@ -1850,6 +2107,7 @@ struct CitySceneView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)
         )
+        .background(CitySceneScrollOccluder())
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     }
@@ -1910,35 +2168,95 @@ struct CitySceneView: View {
     }
 
 
-    @discardableResult
-    private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> CityScape {
+    private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) {
         let plan = CityScapeUpdatePolicy.plan(
             currentGeneratedAt: scapeGeneratedAt,
             currentGeometrySignature: scapeGeometrySignature,
             snapshot: snapshot
         )
-        let updatedScape: CityScape
         switch plan {
         case .unchanged:
-            return scape
+            return
         case let .activityOnly(nextGeometrySignature):
-            updatedScape = scape.updatingActivity(from: snapshot)
-            scapeGeometrySignature = nextGeometrySignature
-        case let .fullBuild(nextGeometrySignature):
-            let rebuiltScape = CityScape.build(snapshot: snapshot)
-            updatedScape = rebuiltScape
-            staticPaths = CitySceneStaticPaths(scape: rebuiltScape)
-            scapeGeometrySignature = nextGeometrySignature
-            // A full rebuild can retire per-GPU plot IDs; a selection that no
-            // longer resolves would leave an invisible HUD and eat Esc presses.
-            if let selectedPlotID,
-               !rebuiltScape.plots.contains(where: { $0.id == selectedPlotID }) {
-                self.selectedPlotID = nil
+            // The placeholder world has no crowd or static paths worth
+            // keeping; the first real world always comes from a full build.
+            guard hasLiveWorld else {
+                startWorldBuild(snapshot: snapshot, geometrySignature: nextGeometrySignature)
+                return
             }
+            // A newer snapshot that keeps the current geometry supersedes any
+            // in-flight build of an older layout.
+            cancelWorldBuild()
+            scape = scape.updatingActivity(from: snapshot)
+            scapeGeometrySignature = nextGeometrySignature
+            scapeGeneratedAt = snapshot.generatedAt
+        case let .fullBuild(nextGeometrySignature):
+            startWorldBuild(snapshot: snapshot, geometrySignature: nextGeometrySignature)
         }
-        scapeGeneratedAt = snapshot.generatedAt
-        scape = updatedScape
-        return updatedScape
+    }
+
+    private func cancelWorldBuild() {
+        guard worldBuildTask != nil else { return }
+        _ = worldBuildGate.begin()
+        worldBuildTask?.cancel()
+        worldBuildTask = nil
+        pendingWorldGeneratedAt = nil
+        pendingWorldSignature = nil
+    }
+
+    private func startWorldBuild(snapshot: ClusterSnapshot, geometrySignature: String) {
+        if worldBuildTask != nil,
+           pendingWorldGeneratedAt == snapshot.generatedAt,
+           pendingWorldSignature == geometrySignature {
+            return
+        }
+        let generation = worldBuildGate.begin()
+        pendingWorldGeneratedAt = snapshot.generatedAt
+        pendingWorldSignature = geometrySignature
+        worldBuildTask?.cancel()
+        worldBuildTask = Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) {
+                CityWorldBuild.build(
+                    snapshot: snapshot,
+                    generation: generation,
+                    geometrySignature: geometrySignature
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            applyWorldBuild(result)
+        }
+    }
+
+    private func applyWorldBuild(_ result: CityWorldBuildResult) {
+        guard worldBuildGate.accepts(result.generation) else { return }
+        scape = result.scape
+        staticPaths = result.staticPaths
+        scapeGeometrySignature = result.geometrySignature
+        scapeGeneratedAt = result.generatedAt
+        director.installAgentSystem(result.agentSystem, key: result.agentKey)
+        hasLiveWorld = true
+        pendingWorldGeneratedAt = nil
+        pendingWorldSignature = nil
+        worldBuildTask = nil
+        // A full rebuild can retire per-GPU plot IDs; a selection that no
+        // longer resolves would leave an invisible HUD and eat Esc presses.
+        if let selectedPlotID,
+           !result.scape.plots.contains(where: { $0.id == selectedPlotID }) {
+            self.selectedPlotID = nil
+        }
+        // A snapshot that arrived mid-build is applied on top (activity-only
+        // or a fresh build); an unchanged one just settles the new world.
+        if isSceneLive {
+            updateScene(at: .now)
+        } else {
+            settleScene(at: .now)
+            frozenCamera = camera
+            if isWindowVisible && isObscured { primeFrozenBase(at: frozenRenderDate) }
+        }
+    }
+
+    private func noteScrollZoom() {
+        scrollZoomHoldUntil = Date().addingTimeInterval(CitySceneRenderPolicy.scrollZoomHold)
     }
 
 
@@ -1955,22 +2273,14 @@ struct CitySceneView: View {
     /// perimeter mountain ring, so the map reads as an enclosed diorama
     /// instead of a town floating on an unbounded meadow.
     static func framedWorldBounds(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CGRect {
-        let plotBounds = scape.plots
-            .map { $0.screenBounds() }
-            .reduce(CGRect.null) { $0.union($1) }
-        // The diorama base extrudes up to 9.5 units of soil/bedrock strata below
-        // the lawn plus its umbra; reserve that room so the fit never crops the walls.
-        let ground = staticPaths.ground.boundingRect
-        let groundedSlab = CGRect(
-            x: ground.minX,
-            y: ground.minY,
-            width: ground.width,
-            height: ground.height + 64
-        )
-        let terrainAndPlots = plotBounds.union(groundedSlab)
-        return staticPaths.mountains.reduce(terrainAndPlots) { rect, mountain in
-            rect.union(mountain.projectedBounds)
+        if staticPaths.matchesFramedScape(scape) {
+            return staticPaths.framedWorldBounds
         }
+        return CitySceneStaticPaths.computeFramedWorldBounds(
+            plotScreenBounds: scape.plots.map { $0.screenBounds() },
+            ground: staticPaths.ground,
+            mountains: staticPaths.mountains
+        )
     }
 
     private func sceneBounds(for scape: CityScape) -> CGRect {
@@ -2012,6 +2322,7 @@ struct CitySceneView: View {
     }
 
     private func handleTap(at point: CGPoint, scape: CityScape, date: Date, camera: CityCamera) {
+        guard hasLiveWorld else { return }
         let agents = director.agentSystem(scape: scape, staticPaths: staticPaths)
         if let agent = CitySceneHitTest.agent(at: point, frames: agents.frames, camera: camera) {
             agents.react(
@@ -2129,8 +2440,86 @@ func quantizedLocalDayFraction(date: Date, cadence: TimeInterval, calendar: Cale
 
 
 
+/// Marks HUD chrome that sits above the diorama so scroll-wheel zoom
+/// leaves inspector lists, zoom keys, and the route chip alone.
+struct CitySceneScrollOccluder: NSViewRepresentable {
+    func makeNSView(context: Context) -> CitySceneScrollOccluderView {
+        CitySceneScrollOccluderView()
+    }
+
+    func updateNSView(_ nsView: CitySceneScrollOccluderView, context: Context) {}
+}
+
+final class CitySceneScrollOccluderView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+enum CitySceneScrollZoom {
+    static func occluderContains(_ locationInWindow: NSPoint, in root: NSView) -> Bool {
+        if let occluder = root as? CitySceneScrollOccluderView {
+            let local = occluder.convert(locationInWindow, from: nil)
+            if !occluder.isHiddenOrHasHiddenAncestor, occluder.bounds.contains(local) {
+                return true
+            }
+        }
+        for subview in root.subviews where occluderContains(locationInWindow, in: subview) {
+            return true
+        }
+        return false
+    }
+
+    static func shouldZoom(
+        eventWindow: NSWindow?,
+        sceneWindow: NSWindow?,
+        locationInScene: CGPoint,
+        sceneBounds: CGRect,
+        locationInWindow: NSPoint,
+        contentView: NSView?
+    ) -> Bool {
+        guard eventWindow === sceneWindow, sceneWindow != nil else { return false }
+        guard sceneBounds.contains(locationInScene) else { return false }
+        if let contentView, occluderContains(locationInWindow, in: contentView) {
+            return false
+        }
+        return true
+    }
+}
+
+/// Sky, stars, and cloud banks. Inputs exclude the camera so pan and zoom
+/// do not re-evaluate this canvas.
+struct CityBackdropView: View, Equatable {
+    let scape: CityScape
+    let staticPaths: CitySceneStaticPaths
+    let geometrySignature: String
+    let sample: CityPalette.Sample
+    let date: Date
+    let allocationFraction: Double
+    let reduceMotion: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.geometrySignature == rhs.geometrySignature
+            && lhs.sample == rhs.sample
+            && lhs.date == rhs.date
+            && lhs.allocationFraction == rhs.allocationFraction
+            && lhs.reduceMotion == rhs.reduceMotion
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
+                .drawBackdrop(
+                    context: &context,
+                    size: size,
+                    sample: sample,
+                    date: date,
+                    allocationFraction: allocationFraction
+                )
+        }
+    }
+}
+
 private struct ScrollWheelZoomCapture: NSViewRepresentable {
-    let onScroll: (CGPoint, CGFloat) -> Void
+    let onScroll: (CGPoint, CGFloat) -> Bool
 
     func makeNSView(context: Context) -> ScrollView {
         let view = ScrollView()
@@ -2145,7 +2534,7 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable {
     final class ScrollView: NSView {
         override var isFlipped: Bool { true }
 
-        var onScroll: ((CGPoint, CGFloat) -> Void)?
+        var onScroll: ((CGPoint, CGFloat) -> Bool)?
         nonisolated(unsafe) private var scrollMonitor: Any?
         private weak var monitoredWindow: NSWindow?
 
@@ -2156,11 +2545,8 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable {
             guard let window else { return }
             monitoredWindow = window
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
-                guard let self, event.window === self.window else { return event }
-                let location = self.convert(event.locationInWindow, from: nil)
-                guard self.bounds.contains(location) else { return event }
-                self.onScroll?(location, event.scrollingDeltaY)
-                return event
+                guard let self else { return event }
+                return self.handleScroll(event) ? nil : event
             }
         }
 
@@ -2169,11 +2555,23 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable {
         }
 
         override func scrollWheel(with event: NSEvent) {
-            if scrollMonitor == nil {
-                let location = convert(event.locationInWindow, from: nil)
-                onScroll?(location, event.scrollingDeltaY)
+            if scrollMonitor == nil, handleScroll(event) {
+                return
             }
             super.scrollWheel(with: event)
+        }
+
+        private func handleScroll(_ event: NSEvent) -> Bool {
+            let location = convert(event.locationInWindow, from: nil)
+            guard CitySceneScrollZoom.shouldZoom(
+                eventWindow: event.window,
+                sceneWindow: window,
+                locationInScene: location,
+                sceneBounds: bounds,
+                locationInWindow: event.locationInWindow,
+                contentView: window?.contentView
+            ) else { return false }
+            return onScroll?(location, event.scrollingDeltaY) ?? false
         }
 
         private func removeScrollMonitor() {

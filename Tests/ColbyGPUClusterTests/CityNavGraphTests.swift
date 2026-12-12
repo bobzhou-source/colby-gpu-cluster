@@ -220,6 +220,61 @@ final class CityNavGraphTests: XCTestCase {
         XCTAssertNotNil(CityNavGraph.blockers[.prop])
         XCTAssertNotNil(CityNavGraph.blockers[.terrain])
     }
+
+    func testDemoSnapshotGraphMatchesBaseCommitFingerprint() {
+        let fingerprint = navGraphFingerprint(graph)
+        XCTAssertEqual(fingerprint.nodes, 4020)
+        XCTAssertEqual(fingerprint.links, 5021)
+        XCTAssertEqual(fingerprint.hash, 2_556_519_974_480_576_202)
+    }
+
+    func testNavGraphInitIsSafeOffTheMainActor() async {
+        let scape = CityDioramaFixture.scape
+        let occupancy = CityDioramaFixture.paths.occupancy
+        let bounds = CityDioramaFixture.paths.groundWorldBounds
+        let built = await Task.detached {
+            CityNavGraph(scape: scape, occupancy: occupancy, groundBounds: bounds)
+        }.value
+        let fingerprint = navGraphFingerprint(built)
+        XCTAssertEqual(fingerprint.nodes, 4020)
+        XCTAssertEqual(fingerprint.links, 5021)
+        XCTAssertEqual(fingerprint.hash, 2_556_519_974_480_576_202)
+        XCTAssertEqual(built.nodes.map(\.id), graph.nodes.map(\.id))
+        XCTAssertEqual(built.neighbors, graph.neighbors)
+    }
+}
+
+private func navGraphFingerprint(_ graph: CityNavGraph) -> (nodes: Int, links: Int, hash: UInt64) {
+    var links = 0
+    var hash: UInt64 = 1_469_598_103_934_665_603
+    func mix(_ value: UInt64) {
+        hash ^= value
+        hash = hash &* 1_099_511_628_211
+    }
+    mix(UInt64(graph.nodes.count))
+    for node in graph.nodes {
+        mix(UInt64(node.id))
+        mix(UInt64(node.x.bitPattern))
+        mix(UInt64(node.y.bitPattern))
+        mix(UInt64(node.z.bitPattern))
+        for byte in node.kind.rawValue.utf8 { mix(UInt64(byte)) }
+        mix(0x9e)
+        if let plotID = node.plotID {
+            for byte in plotID.utf8 { mix(UInt64(byte)) }
+        }
+        mix(0x9f)
+    }
+    for (index, list) in graph.neighbors.enumerated() {
+        mix(UInt64(index))
+        mix(UInt64(list.count))
+        for next in list {
+            mix(UInt64(next))
+            links += 1
+        }
+    }
+    links /= 2
+    mix(UInt64(links))
+    return (graph.nodes.count, links, hash)
 }
 
 private struct RectGrid {

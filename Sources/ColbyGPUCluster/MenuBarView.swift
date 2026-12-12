@@ -108,6 +108,19 @@ struct PanelClock: TimelineSchedule {
     }
 }
 
+/// Per-second clock leaf. The panel body stays outside this view so the
+/// diorama is not re-evaluated on every tick.
+private struct PanelClockView<Content: View>: View {
+    let isRunning: Bool
+    @ViewBuilder var content: (Date) -> Content
+
+    var body: some View {
+        TimelineView(PanelClock(isRunning: isRunning)) { timeline in
+            content(timeline.date)
+        }
+    }
+}
+
 struct MenuBarPanel: View {
     let store: ClusterStore
     private let themeOverride: AppTheme?
@@ -216,77 +229,82 @@ struct MenuBarPanel: View {
         let palette = palette
         let ownership = PanelOwnership(snapshot: snapshot, identity: identity)
 
-        TimelineView(PanelClock(isRunning: isWindowVisible)) { timeline in
-            let isLastKnown = matchesSource && (store.isCachedSnapshot
-                || store.refreshState(at: timeline.date, staleAfter: staleAfter) == .stale)
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            PanelClockView(isRunning: isWindowVisible) { now in
+                let isLastKnown = lastKnown(at: now)
                 PanelHeader(
                     snapshot: snapshot, queues: queues, identity: identity,
                     transportBadge: matchesSource ? store.activeTransportBadge : nil,
                     lastSuccessfulAt: matchesSource ? store.lastSuccessfulAt : nil,
                     health: matchesSource && store.errorMessage != nil ? .busy : isLastKnown ? .partial : .idle,
                     ownership: ownership,
-                    isLastKnown: isLastKnown, now: timeline.date, isRefreshing: store.isRefreshing,
+                    isLastKnown: isLastKnown, now: now, isRefreshing: store.isRefreshing,
                     palette: palette, onRefresh: refresh
                 )
-                Hairline(palette: palette)
-                StatusRibbon(entries: ribbons(at: timeline.date, isLastKnown: isLastKnown), palette: palette)
+            }
+            Hairline(palette: palette)
+            PanelClockView(isRunning: isWindowVisible) { now in
+                StatusRibbon(entries: ribbons(at: now, isLastKnown: lastKnown(at: now)), palette: palette)
+            }
 
-                ZStack(alignment: .bottom) {
-                    CitySceneView(
-                        store: store, palette: palette, isObscured: mode != .diorama,
-                        selectedPlotID: $selectedPlotID, focusPlotID: $focusPlotID, identity: identity,
-                        routeLink: routeLink
-                    )
-                    .id(source)
-                    .allowsHitTesting(mode == .diorama)
-                    .accessibilityHidden(mode != .diorama)
-                    sceneMessage(snapshot: snapshot, palette: palette)
-                    GeometryReader { proxy in
-                        VStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            if mode != .diorama {
-                                DrawerSurface(palette: palette) {
-                                    switch mode {
-                                    case .diorama:
-                                        EmptyView()
-                                    case .nodes:
-                                        NodesDrawer(snapshot: snapshot, ownership: ownership, palette: palette, onSelect: selectNode)
-                                    case .queue:
-                                        QueueDrawer(
-                                            queues: queues, scope: $queueScope, identity: identity,
-                                            queuePublished: snapshot?.queuePublished == true || !queues.isEmpty, palette: palette
-                                        )
-                                    case .router:
+            ZStack(alignment: .bottom) {
+                CitySceneView(
+                    store: store, palette: palette, isObscured: mode != .diorama,
+                    selectedPlotID: $selectedPlotID, focusPlotID: $focusPlotID, identity: identity,
+                    routeLink: routeLink
+                )
+                .id(source)
+                .allowsHitTesting(mode == .diorama)
+                .accessibilityHidden(mode != .diorama)
+                sceneMessage(snapshot: snapshot, palette: palette)
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        if mode != .diorama {
+                            DrawerSurface(palette: palette) {
+                                switch mode {
+                                case .diorama:
+                                    EmptyView()
+                                case .nodes:
+                                    NodesDrawer(snapshot: snapshot, ownership: ownership, palette: palette, onSelect: selectNode)
+                                case .queue:
+                                    QueueDrawer(
+                                        queues: queues, scope: $queueScope, identity: identity,
+                                        queuePublished: snapshot?.queuePublished == true || !queues.isEmpty, palette: palette
+                                    )
+                                case .router:
+                                    PanelClockView(isRunning: isWindowVisible) { now in
                                         RouterView(
                                             store: routerStore, socketPath: routerSocketPath,
-                                            sourceName: source.displayName, now: timeline.date, palette: palette,
+                                            sourceName: source.displayName, now: now, palette: palette,
                                             onUseHub: { dataSourceKind = ClusterSourceKind.hubSocket.rawValue },
                                             onRetry: refresh
                                         )
                                     }
                                 }
-                                .frame(height: proxy.size.height)
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                             }
+                            .frame(height: proxy.size.height)
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom))
                         }
-                        .animation(.easeOut(duration: 0.22), value: mode != .diorama)
                     }
-                    .allowsHitTesting(mode != .diorama)
-                    .accessibilityHidden(mode == .diorama)
+                    .animation(.easeOut(duration: 0.22), value: mode != .diorama)
                 }
-                .frame(minHeight: 360, maxHeight: .infinity)
-                .clipped()
+                .allowsHitTesting(mode != .diorama)
+                .accessibilityHidden(mode == .diorama)
+            }
+            .frame(minHeight: 360, maxHeight: .infinity)
+            .clipped()
 
-                if mode == .diorama, !queues.isEmpty {
+            if mode == .diorama, !queues.isEmpty {
+                PanelClockView(isRunning: isWindowVisible) { now in
                     QueueEntranceLane(
                         queues: queues, scope: $queueScope, identity: identity,
-                        palette: palette, isLastKnown: isLastKnown
+                        palette: palette, isLastKnown: lastKnown(at: now)
                     )
                 }
-                Hairline(palette: palette)
-                PanelFooter(mode: $mode, palette: palette)
             }
+            Hairline(palette: palette)
+            PanelFooter(mode: $mode, palette: palette)
         }
         .frame(width: 460, height: 600)
         .background(palette.background)
@@ -322,6 +340,11 @@ struct MenuBarPanel: View {
         selectedPlotID = plotID
         focusPlotID = plotID
         mode = .diorama
+    }
+
+    private func lastKnown(at now: Date) -> Bool {
+        matchesSource && (store.isCachedSnapshot
+            || store.refreshState(at: now, staleAfter: staleAfter) == .stale)
     }
 
     private func ribbons(at now: Date, isLastKnown: Bool) -> [StatusRibbon.Entry] {

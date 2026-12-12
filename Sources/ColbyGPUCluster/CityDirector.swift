@@ -56,9 +56,8 @@ final class CityDirector {
     /// Advancing it per frame must not invalidate observers.
     @ObservationIgnored private var agentCache: (key: Int, system: CityAgentSystem)?
 
-    /// The crowd for this layout. Building the nav graph is the only
-    /// expensive step, so it runs once per plot arrangement.
-    func agentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
+    /// Layout hash used by the live cache and the detached world builder.
+    nonisolated static func agentSystemKey(scape: CityScape, staticPaths: CitySceneStaticPaths) -> Int {
         var hasher = Hasher()
         for plot in scape.plots {
             hasher.combine(plot.id)
@@ -69,16 +68,35 @@ final class CityDirector {
         }
         hasher.combine(staticPaths.groundWorldBounds.width)
         hasher.combine(staticPaths.groundWorldBounds.height)
-        let key = hasher.finalize()
-        if let agentCache, agentCache.key == key {
-            return agentCache.system
-        }
+        return hasher.finalize()
+    }
+
+    /// Builds the nav graph and crowd without touching the director cache.
+    /// Safe to call from a detached task; the live path installs the result.
+    nonisolated static func makeAgentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
         let graph = CityNavGraph(
             scape: scape,
             occupancy: staticPaths.occupancy,
             groundBounds: staticPaths.groundWorldBounds
         )
-        let system = CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement)
+        return CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement)
+    }
+
+    /// Installs a crowd built off the main actor so the next `agentSystem`
+    /// lookup is a cache hit.
+    func installAgentSystem(_ system: CityAgentSystem, key: Int) {
+        agentCache = (key, system)
+    }
+
+    /// The crowd for this layout. Building the nav graph is the only
+    /// expensive step, so it runs once per plot arrangement. Harness and
+    /// tests still call this synchronously; the live scene installs first.
+    func agentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
+        let key = Self.agentSystemKey(scape: scape, staticPaths: staticPaths)
+        if let agentCache, agentCache.key == key {
+            return agentCache.system
+        }
+        let system = Self.makeAgentSystem(scape: scape, staticPaths: staticPaths)
         agentCache = (key, system)
         return system
     }

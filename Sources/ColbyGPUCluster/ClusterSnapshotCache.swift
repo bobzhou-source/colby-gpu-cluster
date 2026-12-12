@@ -18,6 +18,10 @@ enum ClusterSnapshotCache {
     }
 
     static func load(from url: URL, source: ClusterSource) -> ClusterSnapshot? {
+        loadRecord(from: url, source: source)?.snapshot
+    }
+
+    static func loadRecord(from url: URL, source: ClusterSource) -> (snapshot: ClusterSnapshot, fromHub: Bool)? {
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -25,7 +29,7 @@ enum ClusterSnapshotCache {
               let entry = try? JSONDecoder().decode(Envelope.self, from: data),
               entry.version == version, entry.source == source.identity,
               isGood(entry.snapshot, fromHub: entry.fromHub == true) else { return nil }
-        return entry.snapshot
+        return (entry.snapshot, entry.fromHub == true)
     }
 
     static func save(_ snapshot: ClusterSnapshot, to url: URL, source: ClusterSource, fromHub: Bool = false) {

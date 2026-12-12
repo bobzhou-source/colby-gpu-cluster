@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -967,11 +968,95 @@ final class CitySceneTests: XCTestCase {
     func testRetainedBasePolicyUsesBoundedCadenceAndInvalidationDelays() {
         XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: false), 1 / 12, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: true), 1, accuracy: 1e-12)
-        XCTAssertEqual(CitySceneRenderPolicy.baseDelay(for: .camera, isVisible: true), .milliseconds(120))
+        XCTAssertEqual(CitySceneRenderPolicy.sceneCadence(reduceMotion: false, interacting: true), 1 / 60, accuracy: 1e-12)
+        XCTAssertEqual(CitySceneRenderPolicy.sceneCadence(reduceMotion: true, interacting: true), 1 / 60, accuracy: 1e-12)
+        XCTAssertEqual(CitySceneRenderPolicy.sceneCadence(reduceMotion: false, interacting: false), 1 / 12, accuracy: 1e-12)
+        XCTAssertEqual(CitySceneRenderPolicy.scrollZoomHold, 0.25, accuracy: 1e-12)
+        XCTAssertEqual(CitySceneRenderPolicy.baseDelay(for: .camera, isVisible: true), .milliseconds(100))
         for invalidation in [CityBaseInvalidation.geometry, .palette, .displayScale, .visibility, .viewport] {
             XCTAssertEqual(CitySceneRenderPolicy.baseDelay(for: invalidation, isVisible: true), .zero)
         }
         XCTAssertNil(CitySceneRenderPolicy.baseDelay(for: .camera, isVisible: false))
+    }
+
+    func testWorldBuildGateDropsStaleGenerations() {
+        var gate = CityWorldBuildGate()
+        let first = gate.begin()
+        let second = gate.begin()
+        XCTAssertFalse(gate.accepts(first))
+        XCTAssertTrue(gate.accepts(second))
+        XCTAssertEqual(gate.generation, second)
+    }
+
+    func testAgentSystemCacheHitsAfterInstall() throws {
+        let snapshot = try snapshot(sinfo: """
+        h200-01|idle|gpu:H200:1|gpu:H200:0(IDX:N/A)
+        """)
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let key = CityDirector.agentSystemKey(scape: scape, staticPaths: staticPaths)
+        let built = CityDirector.makeAgentSystem(scape: scape, staticPaths: staticPaths)
+        let director = CityDirector()
+        director.installAgentSystem(built, key: key)
+        let cached = director.agentSystem(scape: scape, staticPaths: staticPaths)
+        XCTAssertTrue(cached === built)
+        XCTAssertEqual(CityDirector.agentSystemKey(scape: scape, staticPaths: staticPaths), key)
+    }
+
+    func testDetachedWorldBuildInstallsMatchingAgentKey() throws {
+        let snapshot = try snapshot(sinfo: """
+        a100-01|idle|gpu:A100:1|gpu:A100:0(IDX:N/A)
+        """)
+        let signature = CityScape.geometrySignature(of: snapshot)
+        let result = CityWorldBuild.build(snapshot: snapshot, generation: 3, geometrySignature: signature)
+        XCTAssertEqual(result.generation, 3)
+        XCTAssertEqual(result.geometrySignature, signature)
+        XCTAssertEqual(result.generatedAt, snapshot.generatedAt)
+        XCTAssertEqual(
+            result.agentKey,
+            CityDirector.agentSystemKey(scape: result.scape, staticPaths: result.staticPaths)
+        )
+        let director = CityDirector()
+        director.installAgentSystem(result.agentSystem, key: result.agentKey)
+        XCTAssertTrue(director.agentSystem(scape: result.scape, staticPaths: result.staticPaths) === result.agentSystem)
+    }
+
+    func testScrollZoomYieldsToOccludingHUDViewsAndOtherWindows() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: .borderless, backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        window.contentView = root
+        let card = NSView(frame: NSRect(x: 120, y: 20, width: 60, height: 80))
+        let occluder = CitySceneScrollOccluderView(frame: card.bounds)
+        card.addSubview(occluder)
+        root.addSubview(card)
+        let other = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: .borderless, backing: .buffered, defer: true
+        )
+        other.isReleasedWhenClosed = false
+        let sceneBounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+
+        func zooms(at point: NSPoint, eventWindow: NSWindow? = nil) -> Bool {
+            CitySceneScrollZoom.shouldZoom(
+                eventWindow: eventWindow ?? window,
+                sceneWindow: window,
+                locationInScene: point,
+                sceneBounds: sceneBounds,
+                locationInWindow: point,
+                contentView: root
+            )
+        }
+
+        XCTAssertTrue(zooms(at: NSPoint(x: 20, y: 20)), "Open diorama ground zooms")
+        XCTAssertFalse(zooms(at: NSPoint(x: 140, y: 40)), "Scrolls over the HUD card stay with the card")
+        XCTAssertFalse(zooms(at: NSPoint(x: 20, y: 20), eventWindow: other), "Other windows never zoom the scene")
+        XCTAssertFalse(zooms(at: NSPoint(x: 260, y: 20)), "Outside the scene bounds passes through")
+        card.isHidden = true
+        XCTAssertTrue(zooms(at: NSPoint(x: 140, y: 40)), "A hidden HUD no longer occludes")
     }
 
     func testRendererDetailPolicyKeepsFarTrafficAtEveryZoomBandAndScalesProvinceLife() {

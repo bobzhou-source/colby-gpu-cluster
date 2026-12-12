@@ -16,6 +16,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         super.setUp()
         Self.savedSpriteDir = getenv("CGC_SPRITE_DIR").map { String(cString: $0) }
         Self.savedDisableSprites = getenv("CGC_DISABLE_SPRITES").map { String(cString: $0) }
+        CitySpriteAtlas.refreshEnvironment()
     }
 
     override func tearDown() {
@@ -30,8 +31,14 @@ final class CitySpriteAtlasTests: XCTestCase {
             unsetenv("CGC_DISABLE_SPRITES")
         }
         CitySpriteAtlas.enabled = true
+        CitySpriteAtlas.refreshEnvironment()
         CitySpriteAtlas.shared.reload()
         super.tearDown()
+    }
+
+    private func syncSpriteEnvironment() {
+        CitySpriteAtlas.refreshEnvironment()
+        CitySpriteAtlas.shared.refreshEnvironment()
     }
 
     private func makeTempDir(prefix: String = "CitySpriteAtlasTests") throws -> URL {
@@ -170,6 +177,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         unsetenv("CGC_SPRITE_DIR")
         unsetenv("CGC_DISABLE_SPRITES")
         CitySpriteAtlas.enabled = true
+        syncSpriteEnvironment()
         CitySpriteAtlas.shared.reload()
 
         XCTAssertGreaterThanOrEqual(CitySpriteAtlas.shared.spriteCount, 81)
@@ -181,6 +189,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "prop.hoist"))
 
         setenv("CGC_DISABLE_SPRITES", "1", 1)
+        syncSpriteEnvironment()
         XCTAssertFalse(CitySpriteAtlas.shared.isEnabled)
         XCTAssertFalse(CitySpriteAtlas.shared.hasSprite(key: "building.metropolis.v0.allocated"))
     }
@@ -311,6 +320,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         setenv("CGC_SPRITE_DIR", dir.path, 1)
         unsetenv("CGC_DISABLE_SPRITES")
         CitySpriteAtlas.enabled = true
+        syncSpriteEnvironment()
 
         XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
         XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.sheet"))
@@ -320,10 +330,12 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         // Verify CGC_DISABLE_SPRITES=1 cleanly disables sprite lookup without removing entries.
         setenv("CGC_DISABLE_SPRITES", "1", 1)
+        syncSpriteEnvironment()
         XCTAssertFalse(CitySpriteAtlas.shared.isEnabled)
         XCTAssertFalse(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
 
         unsetenv("CGC_DISABLE_SPRITES")
+        syncSpriteEnvironment()
         XCTAssertTrue(CitySpriteAtlas.shared.hasSprite(key: "test.static"))
 
         // Verify static global toggle disables and restores sprites.
@@ -1061,6 +1073,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertNotEqual(try rgbaBytes(of: noonImg), try rgbaBytes(of: nightImg))
 
         setenv("CGC_DISABLE_SPRITES", "1", 1)
+        CitySpriteAtlas.refreshEnvironment()
         var disabledDrew = true
         let disabledImg = try renderCityLayer(size: canvasSize) { ctx, _ in
             disabledDrew = atlas.drawTiledTexture(

@@ -25,157 +25,342 @@ final class CityBaseLayerTests: XCTestCase {
         )
     }
 
-    func testCanDisplayRequiresSharedStructuralKey() {
-        let rendered = key(camera: CityCamera(scale: 1, translation: .zero), band: .province)
-        let transientCamera = key(camera: CityCamera(scale: 2, translation: CGSize(width: 20, height: 8)), band: .street)
-        let newGeometry = CityBaseRenderKey(
-            geometrySignature: "new-city",
-            densitySignature: rendered.densitySignature,
-            viewport: rendered.viewport,
-            displayScale: rendered.displayScale,
-            paletteBucket: rendered.paletteBucket,
-            camera: rendered.camera,
-            band: rendered.band
+    func testKeyExcludesCameraOccupancyAndDensity() {
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let node = ClusterNode(
+            name: "n4", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed",
+            jobs: [], cpu: SchedulerAllocation(total: 64, allocated: 8),
+            memoryMB: SchedulerAllocation(total: 100, allocated: 20), kind: .cpu
         )
-        let newDensity = CityBaseRenderKey(
-            geometrySignature: rendered.geometrySignature,
-            densitySignature: "b:4",
-            viewport: rendered.viewport,
-            displayScale: rendered.displayScale,
-            paletteBucket: rendered.paletteBucket,
-            camera: rendered.camera,
-            band: rendered.band
+        let snapshot = ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [node])
+        let scape = CityScape.build(snapshot: snapshot)
+        let busyNode = ClusterNode(
+            name: "n4", gres: [], state: "MIXED", status: .busy, stateLabel: "Busy",
+            jobs: [],
+            cpu: SchedulerAllocation(total: 64, allocated: 40),
+            memoryMB: SchedulerAllocation(total: 100, allocated: 90), kind: .cpu
         )
+        let busy = ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [busyNode])
+        let busyScape = CityScape.build(snapshot: busy)
+        let viewport = CGSize(width: 800, height: 600)
+        let camera = CityCamera(scale: 1.1, translation: CGSize(width: 12, height: -4))
+        let moved = CityCamera(scale: 1.15, translation: CGSize(width: 40, height: 18))
 
-        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(rendered, for: transientCamera))
-        XCTAssertFalse(CityBaseLayerPolicy.canDisplay(rendered, for: newGeometry))
-        XCTAssertFalse(
-            CityBaseLayerPolicy.canDisplay(rendered, for: newDensity),
-            "crossing a density stage must force a fresh base render"
+        let idleKey = CityBaseRenderKey.make(
+            scape: scape, geometrySignature: CityScape.geometrySignature(of: snapshot),
+            stages: ["n4": 1], viewport: viewport, displayScale: 2, paletteBucket: 40,
+            camera: camera, band: .province
         )
-    }
-
-    func testCachedBaseCoversPanelResizeWithinItsOverscan() {
-        let original = key(camera: CityCamera(scale: 1, translation: .zero), band: .province)
-        func expanded(by points: CGFloat) -> CityBaseRenderKey {
-            CityBaseRenderKey(
-                geometrySignature: original.geometrySignature,
-                densitySignature: original.densitySignature,
-                viewport: CGSize(width: original.viewport.width, height: original.viewport.height + points),
-                displayScale: original.displayScale, paletteBucket: original.paletteBucket,
-                camera: original.camera, band: original.band
-            )
+        let jobKey = CityBaseRenderKey.make(
+            scape: busyScape, geometrySignature: CityScape.geometrySignature(of: busy),
+            stages: ["n4": 9], viewport: viewport, displayScale: 2, paletteBucket: 40,
+            camera: moved, band: .city
+        )
+        XCTAssertEqual(idleKey.geometrySignature, jobKey.geometrySignature)
+        XCTAssertFalse(idleKey.geometrySignature.contains("occupancy"))
+        // A small camera nudge that stays inside the same scale bucket and
+        // snapped tile must not change the plate key. Job/density changes never do.
+        if idleKey.scaleBucket == jobKey.scaleBucket, idleKey.tile == jobKey.tile {
+            XCTAssertEqual(idleKey, jobKey)
+        } else {
+            XCTAssertEqual(idleKey.geometrySignature, jobKey.geometrySignature)
+            XCTAssertEqual(idleKey.paletteBucket, jobKey.paletteBucket)
         }
-        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(original, for: expanded(by: 46)))
-        XCTAssertFalse(CityBaseLayerPolicy.canDisplay(original, for: expanded(by: CityBaseLayerPolicy.overscan + 1)))
+
+        let jobOnly = CityBaseRenderKey.make(
+            scape: busyScape, geometrySignature: CityScape.geometrySignature(of: snapshot),
+            stages: ["n4": 9], viewport: viewport, displayScale: 2, paletteBucket: 40,
+            camera: camera, band: .province
+        )
+        XCTAssertEqual(idleKey, jobOnly, "job-only snapshot change must keep the plate key")
     }
 
-    func testRequestBurstRendersOnlyFinalKey() async {
-        let coordinator = CityBaseRenderCoordinator()
-        var renderKeys: [Int] = []
+    func testRequestOnlyOnTileExitOrScaleDivergence() {
+        let camera = CityCamera(scale: 1, translation: .zero)
+        let viewport = CGSize(width: 800, height: 600)
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
+        let key = CityBaseRenderKey(
+            geometrySignature: "campus",
+            paletteBucket: 12,
+            displayScale: 2,
+            scaleBucket: CityBaseLayerPolicy.scaleBucket(for: 1),
+            tile: CityBaseLayerPolicy.tileRect(visible: visible, content: .infinite),
+            content: .infinite
+        )
+        XCTAssertFalse(
+            CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: visible, scale: 1)
+        )
 
-        for index in 0..<100 {
-            let requested = key(camera: CityCamera(scale: 1, translation: CGSize(width: index, height: 0)), band: .city)
-            coordinator.request(key: requested, delay: .milliseconds(120)) {
-                renderKeys.append(index)
-                return self.image(color: UInt8(index))
+        let ribbon = CGSize(width: 800, height: 640)
+        let ribbonVisible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: ribbon)
+        XCTAssertFalse(
+            CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: ribbonVisible, scale: 1),
+            "ribbon-sized viewport growth must stay inside the cached tile margin"
+        )
+
+        let panned = CityCamera(scale: 1, translation: CGSize(width: 900, height: 0))
+        let pannedVisible = CityBaseLayerPolicy.visibleProjectedRect(camera: panned, viewport: viewport)
+        XCTAssertTrue(
+            CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: pannedVisible, scale: 1)
+        )
+
+        XCTAssertFalse(CityBaseLayerPolicy.scaleDiverges(1, from: 1.3))
+        XCTAssertTrue(CityBaseLayerPolicy.scaleDiverges(1, from: 1.5))
+        XCTAssertTrue(
+            CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: visible, scale: 1.5)
+        )
+    }
+
+    func testStaleFrameKeepsDisplayingWhileReplacementIsPending() async {
+        let coordinator = CityBaseRenderCoordinator()
+        let first = key(scale: 1)
+        coordinator.request(key: first, delay: .zero) { Self.plate(key: first, color: 1) }
+        for _ in 0..<40 where coordinator.frame == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(coordinator.frame?.key, first)
+
+        let second = key(scale: 2)
+        coordinator.request(key: second, delay: .milliseconds(80)) {
+            Thread.sleep(forTimeInterval: 0.05)
+            return Self.plate(key: second, color: 2)
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(coordinator.frame?.key, first, "stale plate stays visible while the next plate is pending")
+        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(first, for: second))
+
+        for _ in 0..<40 where coordinator.frame?.key != second {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(coordinator.frame?.key, second)
+    }
+
+    func testDebounceCoalescesBurstsAndRenderRunsOffMainThread() async {
+        let coordinator = CityBaseRenderCoordinator()
+        let probe = RenderProbe()
+
+        for index in 0..<12 {
+            let requested = key(scale: 1, tileShift: CGFloat(index))
+            coordinator.request(key: requested, delay: .milliseconds(80)) {
+                probe.record(tileX: requested.tile.minX, onMain: Thread.isMainThread)
+                return Self.plate(key: requested, color: UInt8(index))
             }
         }
-        try? await Task.sleep(for: .milliseconds(180))
+        try? await Task.sleep(for: .milliseconds(220))
 
-        XCTAssertEqual(renderKeys, [99])
-        XCTAssertEqual(coordinator.frame?.key.camera.translation.width, 99)
+        XCTAssertEqual(probe.renderCount, 1, "debounce must coalesce a burst into the final request")
+        XCTAssertEqual(coordinator.frame?.key.tile.minX, 11)
+        XCTAssertFalse(probe.sawMainThread, "plate render work must run off the main thread")
+    }
+
+    func testReferenceViewsRasterizeOneToOneWithinTextureAndMemoryBudget() {
+        let scape = CityDioramaFixture.scape
+        let paths = CityDioramaFixture.paths
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: paths)
+        func camera(_ size: CGSize, scale: CGFloat?, focus: String? = nil, titan: Bool = false) -> CityCamera {
+            var camera = CityCamera.fitting(
+                worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: paths),
+                in: size,
+                margin: 24,
+                labelInset: 30
+            )
+            camera.zoom(by: (scale ?? camera.scale) / camera.scale, anchor: CGPoint(x: size.width / 2, y: size.height / 2))
+            var center: CGPoint?
+            if let focus, let plot = scape.plots.first(where: { $0.node.name == focus }) {
+                center = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
+            }
+            if titan {
+                let bounds = CityRenderer.sleepingTitanGeometry(worldBounds: paths.groundWorldBounds, wake: 0, breath: 0).renderBounds
+                center = CGPoint(x: bounds.midX, y: bounds.midY)
+            }
+            if let center {
+                camera.translation = CGSize(
+                    width: size.width / 2 - center.x * camera.scale,
+                    height: size.height / 2 - center.y * camera.scale
+                )
+            }
+            return camera
+        }
+        let cases: [(name: String, size: CGSize, camera: CityCamera)] = [
+            ("default", CGSize(width: 1600, height: 1000), camera(CGSize(width: 1600, height: 1000), scale: nil)),
+            ("panel", CGSize(width: 460, height: 420), camera(CGSize(width: 460, height: 420), scale: nil)),
+            ("street-n5", CGSize(width: 1200, height: 800), camera(CGSize(width: 1200, height: 800), scale: 3.5, focus: "n5")),
+            ("drained-n10", CGSize(width: 1200, height: 800), camera(CGSize(width: 1200, height: 800), scale: 3, focus: "n10")),
+            ("titan", CGSize(width: 1200, height: 800), camera(CGSize(width: 1200, height: 800), scale: 2.5, titan: true)),
+        ]
+        for (name, size, camera) in cases {
+            let key = CityBaseRenderKey.make(
+                scape: scape, geometrySignature: "fixture", stages: [:], viewport: size,
+                displayScale: 2, paletteBucket: 0, camera: camera, band: ZoomBand(scale: camera.scale),
+                content: content
+            )
+            let raster = CityBaseLayerPolicy.rasterSize(tile: key.tile, scaleBucket: camera.scale, displayScale: 2)
+            XCTAssertEqual(raster.pixelScale, camera.scale * 2, accuracy: 0.000_1, "\(name) must stay 1:1")
+            XCTAssertLessThanOrEqual(max(raster.width, raster.height), CityBaseLayerPolicy.maxTextureSide, name)
+            if name == "default" {
+                XCTAssertLessThanOrEqual(raster.width * raster.height * 4, 40 << 20, "default-fit plate must stay under 40 MB")
+            }
+            let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
+            XCTAssertFalse(
+                CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: visible, scale: camera.scale),
+                "\(name): a freshly keyed plate must cover its own view"
+            )
+        }
+    }
+
+    func testOversizedTileDropsDensityInsteadOfExceedingTextureCap() {
+        let tile = CGRect(x: 0, y: 0, width: 3000, height: 1500)
+        let raster = CityBaseLayerPolicy.rasterSize(tile: tile, scaleBucket: 1, displayScale: 2)
+        XCTAssertEqual(raster.width, 4096)
+        XCTAssertLessThanOrEqual(raster.height, 4096)
+        XCTAssertEqual(raster.pixelScale, 4096.0 / 3000.0, accuracy: 0.001)
+    }
+
+    func testTileSidesClampedToContentAlwaysCover() {
+        let content = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        let viewport = CGSize(width: 800, height: 600)
+        let nearLeft = CityCamera(scale: 1, translation: CGSize(width: 100, height: -1000))
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: nearLeft, viewport: viewport)
+        let key = CityBaseRenderKey(
+            geometrySignature: "campus", paletteBucket: 0, displayScale: 2, scaleBucket: 1,
+            tile: CityBaseLayerPolicy.tileRect(visible: visible, content: content),
+            content: content
+        )
+        XCTAssertEqual(key.tile.minX, content.minX, "tile must clamp to the content edge instead of rasterizing sky")
+        XCTAssertTrue(content.contains(key.tile))
+
+        // Panning far past the clamped left edge reveals only empty sky there.
+        let pastEdge = CityCamera(scale: 1, translation: CGSize(width: 450, height: -1000))
+        let pastVisible = CityBaseLayerPolicy.visibleProjectedRect(camera: pastEdge, viewport: viewport)
+        XCTAssertFalse(CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: pastVisible, scale: 1))
+        let unclamped = CityBaseRenderKey(
+            geometrySignature: "campus", paletteBucket: 0, displayScale: 2, scaleBucket: 1,
+            tile: key.tile, content: .infinite
+        )
+        XCTAssertTrue(CityBaseLayerPolicy.needsRequest(displayed: unclamped, desired: unclamped, visible: pastVisible, scale: 1))
+
+        // A non-clamped side still re-requests once the view nears it.
+        let pannedRight = CityCamera(scale: 1, translation: CGSize(width: -200, height: -1000))
+        let rightVisible = CityBaseLayerPolicy.visibleProjectedRect(camera: pannedRight, viewport: viewport)
+        XCTAssertTrue(CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: rightVisible, scale: 1))
+
+        // A view entirely off the content needs no plate pixels at all.
+        let offWorld = CityCamera(scale: 1, translation: CGSize(width: 5000, height: -1000))
+        let offVisible = CityBaseLayerPolicy.visibleProjectedRect(camera: offWorld, viewport: viewport)
+        XCTAssertFalse(CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: offVisible, scale: 1))
+    }
+
+    func testKeepMarginLeavesPanSlackBeforeRerequest() {
+        let viewport = CGSize(width: 800, height: 600)
+        let camera = CityCamera(scale: 1, translation: .zero)
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
+        let key = CityBaseRenderKey(
+            geometrySignature: "campus", paletteBucket: 0, displayScale: 2, scaleBucket: 1,
+            tile: CityBaseLayerPolicy.tileRect(visible: visible, content: .infinite), content: .infinite
+        )
+        let slack = (CityBaseLayerPolicy.panMarginFraction - CityBaseLayerPolicy.keepMarginFraction) * 800
+        for direction in [CGSize(width: 1, height: 0), CGSize(width: -1, height: 0), CGSize(width: 0, height: 1), CGSize(width: 0, height: -1)] {
+            let small = CityCamera(scale: 1, translation: CGSize(width: direction.width * slack * 0.9, height: direction.height * slack * 0.9))
+            XCTAssertFalse(CityBaseLayerPolicy.needsRequest(
+                displayed: key, desired: key,
+                visible: CityBaseLayerPolicy.visibleProjectedRect(camera: small, viewport: viewport), scale: 1
+            ), "pan of 90% of the slack toward \(direction) must reuse the plate")
+            let large = CityCamera(scale: 1, translation: CGSize(width: direction.width * 800 * 0.3, height: direction.height * 800 * 0.3))
+            XCTAssertTrue(CityBaseLayerPolicy.needsRequest(
+                displayed: key, desired: key,
+                visible: CityBaseLayerPolicy.visibleProjectedRect(camera: large, viewport: viewport), scale: 1
+            ), "pan past the pan margin toward \(direction) must re-request")
+        }
+    }
+
+    func testNearestSamplingOnlyWhenPlateMapsOneToOne() {
+        XCTAssertTrue(CityBaseLayerPolicy.samplesOneToOne(pixelScale: 0.5253376803078758, cameraScale: 0.2626688401539379, displayScale: 2))
+        XCTAssertFalse(CityBaseLayerPolicy.samplesOneToOne(pixelScale: 2, cameraScale: 1.3, displayScale: 2))
+        XCTAssertFalse(CityBaseLayerPolicy.samplesOneToOne(pixelScale: 2, cameraScale: 0.75, displayScale: 2))
+    }
+
+    func testPlatePaintsNothingOutsideContentBounds() throws {
+        let scape = CityDioramaFixture.scape
+        let paths = CityDioramaFixture.paths
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: paths)
+        let outer = content.insetBy(dx: -content.width * 0.1, dy: -content.height * 0.1)
+        let key = CityBaseRenderKey(
+            geometrySignature: "fixture", paletteBucket: 0, displayScale: 1, scaleBucket: 0.1,
+            tile: outer, content: .infinite
+        )
+        let sample = CityPalette.frame(date: Date(timeIntervalSince1970: 1_765_400_000), demo: false).sample
+        let plate = try XCTUnwrap(CityGroundPlate.render(CityGroundPlateRequest(
+            scape: scape, staticPaths: paths, sample: sample, key: key, band: .province, cameraScale: 0.1
+        )))
+        let image = plate.image
+        let width = image.width, height = image.height
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        // Content rect in plate pixels (row 0 = top), padded by one pixel.
+        let minX = Int(floor((content.minX - outer.minX) * plate.pixelScale)) - 1
+        let maxX = Int(ceil((content.maxX - outer.minX) * plate.pixelScale)) + 1
+        let minY = Int(floor((content.minY - outer.minY) * plate.pixelScale)) - 1
+        let maxY = Int(ceil((content.maxY - outer.minY) * plate.pixelScale)) + 1
+        var painted = 0, outside = 0
+        for y in 0..<height {
+            for x in 0..<width where pixels[(y * width + x) * 4 + 3] > 0 {
+                painted += 1
+                if x < minX || x > maxX || y < minY || y > maxY { outside += 1 }
+            }
+        }
+        XCTAssertGreaterThan(painted, 0)
+        XCTAssertEqual(outside, 0, "content bounds must enclose every painted plate pixel")
     }
 
     func testCancellationBeforeDelayDoesNotRender() async {
         let coordinator = CityBaseRenderCoordinator()
-        var renderCount = 0
-
-        coordinator.request(key: key(camera: CityCamera(scale: 1, translation: .zero), band: .city), delay: .milliseconds(120)) {
-            renderCount += 1
-            return self.image(color: 1)
+        let probe = RenderProbe()
+        let requestedKey = key(scale: 1)
+        coordinator.request(key: requestedKey, delay: .milliseconds(80)) {
+            probe.record(tileX: 0, onMain: Thread.isMainThread)
+            return Self.plate(key: requestedKey, color: 1)
         }
         coordinator.cancel()
-        try? await Task.sleep(for: .milliseconds(180))
-
-        XCTAssertEqual(renderCount, 0)
+        try? await Task.sleep(for: .milliseconds(140))
+        XCTAssertEqual(probe.renderCount, 0)
         XCTAssertNil(coordinator.frame)
     }
 
-    func testObsoleteRenderCannotReplaceNewerKey() async {
-        let coordinator = CityBaseRenderCoordinator()
-        let old = key(camera: CityCamera(scale: 1, translation: .zero), band: .city)
-        let new = key(camera: CityCamera(scale: 2, translation: .zero), band: .city)
-
-        coordinator.request(key: old, delay: .zero) {
-            await Task.yield()
-            return self.image(color: 1)
-        }
-        await Task.yield()
-        coordinator.request(key: new, delay: .zero) {
-            self.image(color: 2)
-        }
-        try? await Task.sleep(for: .milliseconds(300))
-
-        XCTAssertEqual(coordinator.frame?.key, new)
-    }
-
-    func testReturningToVisibleKeyCancelsObsoletePendingRender() async {
-        let coordinator = CityBaseRenderCoordinator()
-        let visible = key(camera: CityCamera(scale: 1, translation: .zero), band: .city)
-        let obsolete = key(camera: CityCamera(scale: 2, translation: .zero), band: .city)
-        coordinator.request(key: visible, delay: .zero) { self.image(color: 1) }
-        for _ in 0..<10 where coordinator.frame == nil { await Task.yield() }
-        XCTAssertEqual(coordinator.frame?.key, visible)
-
-        var rerendered = false
-        coordinator.request(key: obsolete, delay: .milliseconds(20)) { self.image(color: 2) }
-        coordinator.request(key: visible, delay: .zero) {
-            rerendered = true
-            return self.image(color: 1)
-        }
-        try? await Task.sleep(for: .milliseconds(50))
-
-        XCTAssertEqual(coordinator.frame?.key, visible)
-        XCTAssertFalse(rerendered)
-    }
-
-    func testContinuousRequestStreamStillLandsFrames() async {
-        // Fast drags stream camera changes far longer than the settle delay.
-        // The coordinator must throttle (render mid-stream), not debounce
-        // (postpone forever): the retained base otherwise slides away and
-        // leaves labels floating over empty sky.
-        let coordinator = CityBaseRenderCoordinator()
-        var renderCount = 0
-        var last = key(camera: CityCamera(scale: 1, translation: .zero), band: .city)
-
-        for index in 0..<10 {
-            last = key(camera: CityCamera(scale: 1, translation: CGSize(width: index, height: 0)), band: .city)
-            coordinator.request(key: last, delay: .milliseconds(60)) {
-                renderCount += 1
-                return self.image(color: UInt8(index))
-            }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        try? await Task.sleep(for: .milliseconds(300))
-
-        XCTAssertGreaterThanOrEqual(renderCount, 2, "renders must land during the stream, not only after it ends")
-        XCTAssertEqual(coordinator.frame?.key, last)
-    }
-
-    private func key(camera: CityCamera, band: ZoomBand) -> CityBaseRenderKey {
+    private func key(scale: CGFloat, tileShift: CGFloat = 0) -> CityBaseRenderKey {
         CityBaseRenderKey(
             geometrySignature: "campus",
-            densitySignature: "",
-            viewport: CGSize(width: 460, height: 600),
-            displayScale: 2,
             paletteBucket: 42,
-            camera: camera,
-            band: band
+            displayScale: 2,
+            scaleBucket: scale,
+            tile: CGRect(x: tileShift, y: 0, width: 400, height: 300),
+            content: .infinite
         )
     }
 
-    private func image(color: UInt8) -> CGImage {
+    private nonisolated final class RenderProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var renderCount = 0
+        private(set) var sawMainThread = false
+
+        func record(tileX: CGFloat, onMain: Bool) {
+            lock.lock()
+            renderCount += 1
+            sawMainThread = onMain
+            lock.unlock()
+            _ = tileX
+        }
+    }
+
+    nonisolated private static func plate(key: CityBaseRenderKey, color: UInt8) -> CityBaseFrame {
+        CityBaseFrame(key: key, image: image(color: color), pixelScale: 2, band: .city)
+    }
+
+    nonisolated private static func image(color: UInt8) -> CGImage {
         let data = Data([color, color, color, 255])
         let provider = CGDataProvider(data: data as CFData)!
         return CGImage(

@@ -50,6 +50,10 @@ enum CityRenderHarness {
         /// transition, so the site vignette (tape, crew, props) renders
         /// offline without a live density reconciliation.
         var constructPlot: String?
+        /// When > 0, after writing the PNG, times this many consecutive
+        /// 60 Hz frames (live overlay, and a panned base world) and prints
+        /// median / p95 frame cost in milliseconds.
+        var benchFrames = 0
     }
 
     /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
@@ -119,6 +123,8 @@ enum CityRenderHarness {
                 options.scenario = value
             case "--city-construct":
                 options.constructPlot = value
+            case "--bench-frames":
+                options.benchFrames = max(0, Int(value) ?? 0)
             default:
                 break
             }
@@ -478,7 +484,39 @@ enum CityRenderHarness {
                 )
             }
             Canvas { context, size in
-                baseRenderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band)
+                let plateKey = CityBaseRenderKey.make(
+                    scape: scape,
+                    geometrySignature: CityScape.geometrySignature(of: snapshot),
+                    stages: stages,
+                    viewport: size,
+                    displayScale: options.renderScale,
+                    paletteBucket: CityPalette.frame(date: options.date, demo: false).key,
+                    camera: cameraSnapshot,
+                    band: band,
+                    content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
+                )
+                if let plate = CityGroundPlate.render(
+                    CityGroundPlateRequest(
+                        scape: scape,
+                        staticPaths: staticPaths,
+                        sample: sample,
+                        key: plateKey,
+                        band: band,
+                        cameraScale: cameraSnapshot.scale
+                    )
+                ) {
+                    let exact = CityBaseLayerPolicy.samplesOneToOne(
+                        pixelScale: plate.pixelScale,
+                        cameraScale: cameraSnapshot.scale,
+                        displayScale: options.renderScale
+                    )
+                    let image = context.resolve(
+                        Image(decorative: plate.image, scale: 1).interpolation(exact ? .none : .medium)
+                    )
+                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.key.tile, camera: cameraSnapshot))
+                } else {
+                    baseRenderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band)
+                }
             }
             Canvas { context, size in
                 liveRenderer.drawLiveOverlay(
@@ -514,9 +552,114 @@ enum CityRenderHarness {
         }
         try data.write(to: URL(fileURLWithPath: options.outputPath), options: Data.WritingOptions.atomic)
         print("render-city: t=\(options.dayFraction) phase=\(CityPalette.phaseName(t: options.dayFraction)) zoom=\(options.zoom) scale=\(cameraSnapshot.scale) band=\(band)")
+        if options.benchFrames > 0 {
+            benchmarkFrames(
+                options: options,
+                renderer: liveRenderer,
+                camera: cameraSnapshot,
+                band: band,
+                sample: sample,
+                director: director,
+                snapshot: snapshot,
+                construction: construction
+            )
+        }
         let titan = CityRenderer.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
         let titanScreen = camera.apply(titan.renderBounds.origin)
         print("render-city: ground=\(staticPaths.groundWorldBounds) titanScreenOrigin=\(titanScreen) titanSize=\(titan.renderBounds.width * cameraSnapshot.scale)x\(titan.renderBounds.height * cameraSnapshot.scale)")
+    }
+
+    /// Frame-cost benchmark (`--bench-frames N`): rasterizes N consecutive
+    /// 60 Hz live-overlay frames while the camera pans like a drag, then N
+    /// panned base-world frames, and prints median / p95 / max milliseconds.
+    private static func benchmarkFrames(
+        options: Options,
+        renderer: CityRenderer,
+        camera: CityCamera,
+        band: ZoomBand,
+        sample: CityPalette.Sample,
+        director: CityDirector,
+        snapshot: ClusterSnapshot,
+        construction: [String: CityDirector.DensityTransition]
+    ) {
+        func stats(_ label: String, _ samples: [Double]) {
+            let sorted = samples.sorted()
+            let median = sorted[sorted.count / 2]
+            let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+            print(String(format: "bench-frames: %@ n=%d median=%.2fms p95=%.2fms max=%.2fms", label, sorted.count, median, p95, sorted.last ?? 0))
+        }
+        func time(_ body: () -> Void) -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            body()
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        }
+        var overlay: [Double] = []
+        var base: [Double] = []
+        var plate: CityBaseFrame?
+        for frame in 0..<options.benchFrames {
+            var panned = camera
+            panned.translation.width += CGFloat(frame) * 3
+            panned.translation.height += CGFloat(frame) * 1.5
+            let date = options.date.addingTimeInterval(Double(frame) / 60)
+            let overlayContent = Canvas { context, size in
+                var live = renderer
+                live.drawLiveOverlay(
+                    context: &context,
+                    size: size,
+                    date: date,
+                    sample: sample,
+                    palette: options.theme.palette,
+                    camera: panned,
+                    band: band,
+                    director: director,
+                    refreshState: .fresh,
+                    pending: snapshot.gpuPending,
+                    cpuPending: snapshot.allCPUPending,
+                    hoverPoint: nil,
+                    hoveredPlotID: nil,
+                    selectedPlotID: nil,
+                    bubble: nil,
+                    construction: construction
+                )
+            }
+            .frame(width: options.size.width, height: options.size.height)
+            let overlayRenderer = ImageRenderer(content: overlayContent)
+            overlayRenderer.scale = options.renderScale
+            overlay.append(time { _ = overlayRenderer.cgImage })
+
+            base.append(time {
+                let plateKey = CityBaseRenderKey.make(
+                    scape: renderer.scape,
+                    geometrySignature: "bench",
+                    stages: [:],
+                    viewport: options.size,
+                    displayScale: options.renderScale,
+                    paletteBucket: 0,
+                    camera: panned,
+                    band: band,
+                    content: CityBaseLayerPolicy.contentBounds(staticPaths: renderer.staticPaths)
+                )
+                plate = CityGroundPlate.render(
+                    CityGroundPlateRequest(
+                        scape: renderer.scape,
+                        staticPaths: renderer.staticPaths,
+                        sample: sample,
+                        key: plateKey,
+                        band: ZoomBand(scale: panned.scale),
+                        cameraScale: panned.scale
+                    )
+                )
+            })
+        }
+        stats("liveOverlay", overlay)
+        stats("baseWorld", base)
+        if let plate {
+            print(String(
+                format: "bench-plate: %dx%d pixelScale=%.4f %.1fMB",
+                plate.image.width, plate.image.height, plate.pixelScale,
+                Double(plate.image.bytesPerRow * plate.image.height) / 1_048_576
+            ))
+        }
     }
 
     /// Builds the synthetic construction-transition map for

@@ -62,6 +62,48 @@ final class CityRenderPlanTests: XCTestCase {
         XCTAssertLessThan(provincePlan.lifeScale.fireworkRadius, streetPlan.lifeScale.fireworkRadius)
     }
 
+    func testFramedWorldBoundsReturnsTheCachedBuildValue() throws {
+        let scape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        XCTAssertEqual(
+            CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            staticPaths.framedWorldBounds
+        )
+    }
+
+    func testForestCullKeepsTreesWhoseCanopyOverlapsTheViewport() throws {
+        let scape = CityScape.build(snapshot: try snapshot(sinfo: """
+        h200-01|idle|gpu:H200:1
+        a100-01|idle|gpu:A100:1
+        l40s-01|idle|gpu:L40S:1
+        """))
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let tree = try XCTUnwrap(staticPaths.forest.max(by: { $0.size < $1.size }))
+        let bounds = CitySceneStaticPaths.forestTreeProjectedBounds(tree)
+        XCTAssertGreaterThan(bounds.height, 40, "Padding must cover the tallest sprite crown.")
+        let camera = CityCamera(
+            scale: 3.5,
+            translation: CGSize(
+                width: -bounds.midX * 3.5 + 80,
+                height: -bounds.minY * 3.5 + 20
+            )
+        )
+        let plan = CityRenderPlan(
+            scape: scape,
+            staticPaths: staticPaths,
+            camera: camera,
+            size: CGSize(width: 160, height: 120),
+            band: .street
+        )
+        XCTAssertTrue(
+            plan.visibleForest.contains(tree),
+            "A tree whose padded crown intersects the street viewport must survive culling."
+        )
+        XCTAssertEqual(plan.visibleForest, plan.visibleForest.sorted {
+            ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
+        })
+    }
+
     private func snapshot(sinfo: String, squeue: String = "") throws -> ClusterSnapshot {
         try SlurmParser.parseSnapshot(
             """

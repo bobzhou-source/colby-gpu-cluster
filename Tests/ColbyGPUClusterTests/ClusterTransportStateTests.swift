@@ -17,6 +17,7 @@ final class ClusterTransportStateTests: XCTestCase {
         let restored = ClusterStore(fetchSnapshot: { _ in throw URLError(.notConnectedToInternet) }, cacheURL: cache)
         let attempt = restored.configureRefresh(RefreshConfiguration(source: page, enabled: false, interval: 30))
         XCTAssertTrue(restored.isRefreshing)
+        await restored.settleCacheRestore()
         XCTAssertTrue(restored.isCachedSnapshot)
         XCTAssertEqual(restored.snapshot.nodes.first?.name, "cached")
         XCTAssertEqual(restored.lastSuccessfulAt, observed)
@@ -343,6 +344,51 @@ final class ClusterTransportStateTests: XCTestCase {
         invalid.cpuNodes[0].kind = .gpu
         ClusterSnapshotCache.save(invalid, to: url, source: page, fromHub: true)
         XCTAssertEqual(ClusterSnapshotCache.load(from: url, source: page), snapshot)
+    }
+
+    func testLoadReturnsLastSavedSnapshot() {
+        let cache = temporaryCacheURL()
+        let first = fixture(node: "first")
+        let second = fixture(node: "second", offset: 8)
+        ClusterSnapshotCache.save(first, to: cache, source: page)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page), first)
+        ClusterSnapshotCache.save(second, to: cache, source: page)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page), second)
+    }
+
+    func testUnchangedContentPollDoesNotRewriteCache() async throws {
+        let cache = temporaryCacheURL()
+        let first = fixture(node: "same")
+        var laterSnapshot = first
+        laterSnapshot.generatedAt = first.generatedAt.addingTimeInterval(12)
+        let later = laterSnapshot
+        let store = ClusterStore(fetchSnapshot: { _ in first }, cacheURL: cache)
+        await store.refresh(source: page)
+        let before = try Data(contentsOf: cache)
+        let beforeDate = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: cache.path)[.modificationDate] as? Date
+        )
+        store.fetchSnapshot = { _ in later }
+        await store.refresh(source: page)
+        XCTAssertEqual(store.snapshot.generatedAt, later.generatedAt)
+        XCTAssertEqual(try Data(contentsOf: cache), before)
+        XCTAssertEqual(
+            try FileManager.default.attributesOfItem(atPath: cache.path)[.modificationDate] as? Date,
+            beforeDate
+        )
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page), first)
+    }
+
+    func testChangedContentPollRewritesCache() async throws {
+        let cache = temporaryCacheURL()
+        let first = fixture(node: "before")
+        let changed = fixture(node: "after", offset: 4)
+        let store = ClusterStore(fetchSnapshot: { _ in first }, cacheURL: cache)
+        await store.refresh(source: page)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page), first)
+        store.fetchSnapshot = { _ in changed }
+        await store.refresh(source: page)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page), changed)
     }
 
     private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {

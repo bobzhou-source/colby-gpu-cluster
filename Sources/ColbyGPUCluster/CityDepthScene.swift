@@ -61,6 +61,66 @@ struct CityWorldBox: Equatable, Sendable {
     }
 }
 
+/// Persistent scratch for `CityDepthScene.paintOrder`. The scene itself is a
+/// value rebuilt every frame; this pool keeps the 256×256 bucket grid,
+/// successor lists, and Kahn buffers alive across frames.
+final class CityDepthScratch: @unchecked Sendable {
+    static let shared = CityDepthScratch()
+
+    let lock = NSLock()
+    var buckets: [[Int32]] = []
+    var successors: [[Int32]] = []
+    var indegree: [Int] = []
+    var lastSeen: [Int] = []
+    var emitted: [Bool] = []
+    var extents: [CGFloat] = []
+    var order: [Int] = []
+    var heapStorage: [Int] = []
+    var fallback: [Int] = []
+
+    func prepareBuckets(count: Int) {
+        if buckets.count < count {
+            buckets.reserveCapacity(count)
+            while buckets.count < count {
+                buckets.append([])
+            }
+        }
+        for index in 0..<count {
+            buckets[index].removeAll(keepingCapacity: true)
+        }
+    }
+
+    func prepareNodes(count: Int) {
+        if successors.count < count {
+            successors.reserveCapacity(count)
+            while successors.count < count {
+                successors.append([])
+            }
+        }
+        for index in 0..<count {
+            successors[index].removeAll(keepingCapacity: true)
+        }
+        if indegree.count < count {
+            indegree.append(contentsOf: repeatElement(0, count: count - indegree.count))
+        }
+        if lastSeen.count < count {
+            lastSeen.append(contentsOf: repeatElement(-1, count: count - lastSeen.count))
+        }
+        if emitted.count < count {
+            emitted.append(contentsOf: repeatElement(false, count: count - emitted.count))
+        }
+        for index in 0..<count {
+            indegree[index] = 0
+            lastSeen[index] = -1
+            emitted[index] = false
+        }
+        extents.removeAll(keepingCapacity: true)
+        order.removeAll(keepingCapacity: true)
+        heapStorage.removeAll(keepingCapacity: true)
+        fallback.removeAll(keepingCapacity: true)
+    }
+}
+
 /// One frame's vertical world: every building, tree, prop, vehicle, actor
 /// and landmark is added with its world box and projected screen bounds,
 /// then drawn once in a topological back-to-front order. Pairs are related
@@ -84,6 +144,10 @@ struct CityDepthScene<Payload> {
     }
 
     var count: Int { items.count }
+
+    mutating func reset(keepingCapacity: Bool = true) {
+        items.removeAll(keepingCapacity: keepingCapacity)
+    }
 
     mutating func add(
         box: CityWorldBox,
@@ -115,10 +179,46 @@ struct CityDepthScene<Payload> {
             }
         }
 
+        let scratch = CityDepthScratch.shared
+        scratch.lock.lock()
+        defer { scratch.lock.unlock() }
+        scratch.prepareNodes(count: n)
+
+        // Move the persistent buffers into locals for the hot loops (no
+        // class-property exclusivity checks, unique buffers, no COW), and
+        // hand them back at the end so their capacity survives the frame.
+        var buckets: [[Int32]] = []
+        var successors: [[Int32]] = []
+        var indegree: [Int] = []
+        var lastSeen: [Int] = []
+        var emitted: [Bool] = []
+        var extents: [CGFloat] = []
+        var order: [Int] = []
+        var heapStorage: [Int] = []
+        var fallback: [Int] = []
+        swap(&successors, &scratch.successors)
+        swap(&indegree, &scratch.indegree)
+        swap(&lastSeen, &scratch.lastSeen)
+        swap(&emitted, &scratch.emitted)
+        swap(&extents, &scratch.extents)
+        swap(&order, &scratch.order)
+        swap(&heapStorage, &scratch.heapStorage)
+        swap(&fallback, &scratch.fallback)
+        defer {
+            swap(&buckets, &scratch.buckets)
+            swap(&successors, &scratch.successors)
+            swap(&indegree, &scratch.indegree)
+            swap(&lastSeen, &scratch.lastSeen)
+            swap(&emitted, &scratch.emitted)
+            swap(&extents, &scratch.extents)
+            swap(&order, &scratch.order)
+            swap(&heapStorage, &scratch.heapStorage)
+            swap(&fallback, &scratch.fallback)
+        }
+
         // Bucket screen bounds into a coarse grid sized from the median
         // item extent, so overlap candidates stay local.
         var union = CGRect.null
-        var extents: [CGFloat] = []
         extents.reserveCapacity(n)
         for item in items where item.layer == .world {
             union = union.union(item.screenBounds)
@@ -130,7 +230,9 @@ struct CityDepthScene<Payload> {
         let rows = max(1, min(256, Int(ceil(union.height / cell)) + 1))
         let cellW = max(cell, union.width / CGFloat(cols))
         let cellH = max(cell, union.height / CGFloat(rows))
-        var buckets = [[Int32]](repeating: [], count: cols * rows)
+        let bucketCount = cols * rows
+        scratch.prepareBuckets(count: bucketCount)
+        swap(&buckets, &scratch.buckets)
         func span(_ rect: CGRect) -> (c0: Int, c1: Int, r0: Int, r1: Int) {
             let c0 = max(0, min(cols - 1, Int((rect.minX - union.minX) / cellW)))
             let c1 = max(0, min(cols - 1, Int((rect.maxX - union.minX) / cellW)))
@@ -138,8 +240,8 @@ struct CityDepthScene<Payload> {
             let r1 = max(0, min(rows - 1, Int((rect.maxY - union.minY) / cellH)))
             return (c0, c1, r0, r1)
         }
-        for (index, item) in items.enumerated() where item.layer == .world {
-            let s = span(item.screenBounds)
+        for index in 0..<n where items[index].layer == .world {
+            let s = span(items[index].screenBounds)
             for r in s.r0...s.r1 {
                 for c in s.c0...s.c1 {
                     buckets[r * cols + c].append(Int32(index))
@@ -147,10 +249,8 @@ struct CityDepthScene<Payload> {
             }
         }
 
-        var successors = [[Int32]](repeating: [], count: n)
-        var indegree = [Int](repeating: 0, count: n)
-        var lastSeen = [Int](repeating: -1, count: n)
-        for (i, item) in items.enumerated() where item.layer == .world {
+        for i in 0..<n where items[i].layer == .world {
+            let item = items[i]
             let s = span(item.screenBounds)
             for r in s.r0...s.r1 {
                 for c in s.c0...s.c1 {
@@ -180,8 +280,8 @@ struct CityDepthScene<Payload> {
             return a < b
         }
 
-        var heap = MinHeap(precedes: precedes)
-        var emitted = [Bool](repeating: false, count: n)
+        var heap = MinHeap(storage: heapStorage, precedes: precedes)
+        heapStorage = []
         var worldCount = 0
         for index in 0..<n {
             if items[index].layer == .world {
@@ -191,10 +291,9 @@ struct CityDepthScene<Payload> {
                 emitted[index] = true
             }
         }
-        var order: [Int] = []
         order.reserveCapacity(n)
         // Cycle breaking: remaining items by priority, consumed lazily.
-        var fallback: [Int]?
+        var fallbackReady = false
         var fallbackCursor = 0
         while order.count < worldCount {
             let next: Int
@@ -202,9 +301,15 @@ struct CityDepthScene<Payload> {
                 guard !emitted[popped] else { continue }
                 next = popped
             } else {
-                if fallback == nil { fallback = (0..<n).filter { items[$0].layer == .world }.sorted(by: precedes) }
-                while emitted[fallback![fallbackCursor]] { fallbackCursor += 1 }
-                next = fallback![fallbackCursor]
+                if !fallbackReady {
+                    for index in 0..<n where items[index].layer == .world {
+                        fallback.append(index)
+                    }
+                    fallback.sort(by: precedes)
+                    fallbackReady = true
+                }
+                while emitted[fallback[fallbackCursor]] { fallbackCursor += 1 }
+                next = fallback[fallbackCursor]
             }
             emitted[next] = true
             order.append(next)
@@ -214,17 +319,21 @@ struct CityDepthScene<Payload> {
                 if indegree[s] == 0, !emitted[s] { heap.push(s) }
             }
         }
+        heapStorage = heap.storage
         // Aerial and UI layers paint above the whole world, by priority.
-        order += (0..<n).filter { items[$0].layer != .world }.sorted(by: precedes)
+        if worldCount < n {
+            order += (0..<n).filter { items[$0].layer != .world }.sorted(by: precedes)
+        }
         return order
     }
 }
 
 private struct MinHeap {
-    private var storage: [Int] = []
+    var storage: [Int]
     let precedes: (Int, Int) -> Bool
 
-    init(precedes: @escaping (Int, Int) -> Bool) {
+    init(storage: [Int] = [], precedes: @escaping (Int, Int) -> Bool) {
+        self.storage = storage
         self.precedes = precedes
     }
 

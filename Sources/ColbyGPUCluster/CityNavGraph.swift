@@ -507,17 +507,18 @@ private final class NavGraphBuilder {
     let deckNear: CGRect
     let intersections: [CGPoint]
     let intersectionBuckets: [Int: [Int]]
-    let prepareSeconds: Double
 
     var nodes: [Draft] = []
     var links: [Link] = []
     var linkKeys = Set<UInt64>()
     var buckets: [Int: [Int]] = [:]
+    var adjacency: [[Int]] = []
+    var adjacencyNodeCount = -1
+    var adjacencyLinkCount = -1
     let hashCell: CGFloat = 4
     let maxLink: CGFloat = 16
 
     init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect) {
-        let started = CFAbsoluteTimeGetCurrent()
         self.scape = scape
         self.groundBounds = groundBounds.insetBy(dx: -1, dy: -1)
         self.index = OccupancyIndex.make(occupancy: occupancy)
@@ -564,7 +565,6 @@ private final class NavGraphBuilder {
             intersectionBuckets[key, default: []].append(index)
         }
         self.intersectionBuckets = intersectionBuckets
-        self.prepareSeconds = CFAbsoluteTimeGetCurrent() - started
     }
 
     static func cellKey(_ x: Int, _ y: Int) -> Int {
@@ -574,38 +574,21 @@ private final class NavGraphBuilder {
     func build() -> NavBuilt {
         nodes.reserveCapacity(4096)
         links.reserveCapacity(8192)
-        var log: [(String, Double, Int, Int)] = []
-        func phase(_ name: String, _ body: () -> Void) {
-            let start = CFAbsoluteTimeGetCurrent()
-            body()
-            log.append((name, CFAbsoluteTimeGetCurrent() - start, nodes.count, links.count))
-        }
-        print(
-            String(format: "TIMING phase prepare %.4f large %d entries %d", prepareSeconds, index.large.count, index.indices.count)
-        )
-        phase("layStreets") { layStreets() }
-        phase("layCrosswalks") { layCrosswalks() }
-        phase("joinStreets") { joinLooseEnds(radius: 8) }
-        var hub: Int?
-        phase("chooseHub") { hub = chooseHub() }
-        phase("layAprons") { layAprons() }
-        phase("linkAprons") { linkAprons() }
-        phase("layParks") { layParks() }
-        phase("linkParks") { linkParks() }
-        phase("layDoorways") { layDoorways() }
-        phase("linkDoorways") { linkDoorways() }
-        phase("layLandings") { layLandings() }
-        phase("linkLandings") { linkLandings() }
-        phase("joinLoose") { joinLooseEnds(radius: 7) }
-        phase("attach") {
-            if let hub { attachToHub(hub) }
-        }
-        var built: NavBuilt?
-        phase("compact") { built = compact(hub: hub) }
-        for item in log {
-            print(String(format: "TIMING phase %@ %.4f nodes %d links %d", item.0, item.1, item.2, item.3))
-        }
-        return built ?? emptyBuilt()
+        layStreets()
+        layCrosswalks()
+        joinLooseEnds(radius: 8)
+        let hub = chooseHub()
+        layAprons()
+        linkAprons()
+        layParks()
+        linkParks()
+        layDoorways()
+        linkDoorways()
+        layLandings()
+        linkLandings()
+        joinLooseEnds(radius: 7)
+        if let hub { attachToHub(hub) }
+        return compact(hub: hub)
     }
 
     // MARK: - Streets
@@ -1071,6 +1054,7 @@ private final class NavGraphBuilder {
             return emptyBuilt()
         }
         let keep = Set(self.component(of: hub))
+        let orderedKeep = keep.sorted()
         // A doorway that failed to join is dropped with its fragment. Re-home it
         // onto the nearest kept sidewalk/apron node inside the same plot so every
         // GPU plot still has a doorway on the hub component.
@@ -1080,7 +1064,7 @@ private final class NavGraphBuilder {
                 keep.contains(id) && node.kind == .doorway && node.plotID == plot.id
             }
             if existing { continue }
-            if let host = nearestKeptNode(in: plot, keep: keep), !claimed.contains(host) {
+            if let host = nearestKeptNode(in: plot, orderedKeep: orderedKeep), !claimed.contains(host) {
                 claimed.insert(host)
                 nodes[host].kind = .doorway
                 nodes[host].plotID = plot.id
@@ -1149,12 +1133,12 @@ private final class NavGraphBuilder {
         )
     }
 
-    func nearestKeptNode(in plot: PlotBox, keep: Set<Int>) -> Int? {
+    func nearestKeptNode(in plot: PlotBox, orderedKeep: [Int]) -> Int? {
         let search = plot.rect.insetBy(dx: -1.2, dy: -1.2)
         var best: Int?
         var bestDistance = CGFloat.greatestFiniteMagnitude
         let center = CGPoint(x: plot.rect.midX, y: plot.rect.maxY - 1)
-        for id in keep.sorted() {
+        for id in orderedKeep {
             let point = CGPoint(x: nodes[id].x, y: nodes[id].y)
             guard search.contains(point) else { continue }
             switch nodes[id].kind {
@@ -1474,13 +1458,24 @@ private final class NavGraphBuilder {
         return degree
     }
 
-    func componentLists() -> [[Int]] {
-        var seen = [Bool](repeating: false, count: nodes.count)
-        var adjacency = Array(repeating: [Int](), count: nodes.count)
-        for link in links {
-            adjacency[link.a].append(link.b)
-            adjacency[link.b].append(link.a)
+    func cachedAdjacency() -> [[Int]] {
+        if adjacencyNodeCount == nodes.count, adjacencyLinkCount == links.count, adjacency.count == nodes.count {
+            return adjacency
         }
+        var next = Array(repeating: [Int](), count: nodes.count)
+        for link in links {
+            next[link.a].append(link.b)
+            next[link.b].append(link.a)
+        }
+        adjacency = next
+        adjacencyNodeCount = nodes.count
+        adjacencyLinkCount = links.count
+        return next
+    }
+
+    func componentLists() -> [[Int]] {
+        let adjacency = cachedAdjacency()
+        var seen = [Bool](repeating: false, count: nodes.count)
         var components: [[Int]] = []
         for start in nodes.indices where !seen[start] {
             var component: [Int] = []
@@ -1499,11 +1494,7 @@ private final class NavGraphBuilder {
     }
 
     func component(of start: Int) -> [Int] {
-        var adjacency = Array(repeating: [Int](), count: nodes.count)
-        for link in links {
-            adjacency[link.a].append(link.b)
-            adjacency[link.b].append(link.a)
-        }
+        let adjacency = cachedAdjacency()
         var seen = [Bool](repeating: false, count: nodes.count)
         var stack = [start]
         var component: [Int] = []

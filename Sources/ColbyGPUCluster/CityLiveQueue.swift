@@ -51,13 +51,65 @@ struct CityLiveItem {
     let draw: @MainActor (inout GraphicsContext) -> Void
 }
 
+/// Recycled `CityDepthScene` buffers for the per-frame live queue.
+private enum CityLiveQueuePool {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var spare: [CityDepthScene<CityLiveItem>] = []
+
+    static func take() -> CityDepthScene<CityLiveItem> {
+        lock.lock()
+        defer { lock.unlock() }
+        if var scene = spare.popLast() {
+            scene.reset(keepingCapacity: true)
+            return scene
+        }
+        return CityDepthScene<CityLiveItem>(reservingCapacity: 512)
+    }
+
+    static func giveBack(_ scene: inout CityDepthScene<CityLiveItem>) {
+        scene.reset(keepingCapacity: true)
+        lock.lock()
+        if spare.count < 4 {
+            spare.append(scene)
+        }
+        lock.unlock()
+    }
+}
+
 /// One frame's depth pass. Static world objects and live actors are added
 /// with their world boxes; `CityDepthScene` orders them topologically
 /// (layer first, then separating-axis relations among overlapping items,
 /// then sort key, then enqueue order). Nothing is clipped or skipped:
 /// nearer objects simply paint later.
 struct CityLiveQueue {
-    private var scene = CityDepthScene<CityLiveItem>(reservingCapacity: 512)
+    private final class Box {
+        var scene: CityDepthScene<CityLiveItem>
+
+        init() {
+            scene = CityLiveQueuePool.take()
+        }
+
+        init(copying scene: CityDepthScene<CityLiveItem>) {
+            self.scene = scene
+        }
+
+        deinit {
+            // Move the scene out so the pooled buffers stay uniquely owned.
+            var recycled = CityDepthScene<CityLiveItem>()
+            swap(&recycled, &scene)
+            CityLiveQueuePool.giveBack(&recycled)
+        }
+    }
+
+    private var box = Box()
+
+    private var scene: CityDepthScene<CityLiveItem> { box.scene }
+
+    private mutating func ensureUnique() {
+        if !isKnownUniquelyReferenced(&box) {
+            box = Box(copying: box.scene)
+        }
+    }
 
     var items: [CityLiveItem] { scene.items.map(\.payload) }
 
@@ -65,7 +117,8 @@ struct CityLiveQueue {
         _ descriptor: CityLiveItemDescriptor,
         draw: @escaping @MainActor (inout GraphicsContext) -> Void
     ) {
-        scene.add(
+        ensureUnique()
+        self.box.scene.add(
             box: descriptor.box,
             screenBounds: descriptor.screenBounds,
             layer: descriptor.layer,
@@ -81,6 +134,7 @@ struct CityLiveQueue {
         priority: CGFloat,
         draw: @escaping @MainActor (inout GraphicsContext) -> Void
     ) {
+        ensureUnique()
         let descriptor = CityLiveItemDescriptor(
             id: "",
             layer: .world,
@@ -89,7 +143,7 @@ struct CityLiveQueue {
             box: box,
             screenBounds: screenBounds
         )
-        scene.add(
+        self.box.scene.add(
             box: box,
             screenBounds: screenBounds,
             layer: .world,
@@ -99,13 +153,16 @@ struct CityLiveQueue {
     }
 
     func sortedItems() -> [CityLiveItem] {
-        scene.paintOrder().map { scene.items[$0].payload }
+        let scene = box.scene
+        return scene.paintOrder().map { scene.items[$0].payload }
     }
 
     @MainActor
     func draw(context: inout GraphicsContext) {
+        let scene = box.scene
+        let items = scene.items
         for index in scene.paintOrder() {
-            scene.items[index].payload.draw(&context)
+            items[index].payload.draw(&context)
         }
     }
 }

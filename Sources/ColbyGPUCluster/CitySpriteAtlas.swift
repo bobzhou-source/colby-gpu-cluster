@@ -82,22 +82,87 @@ final class CitySpriteAtlas: @unchecked Sendable {
     private let instanceEnabled: Bool?
     private var loadedDirectoryURL: URL?
     private var loadedEnvDirectory: String?
-    private var loadedEnvCString: [CChar] = []
     private var entries: [String: ResolvedEntry] = [:]
-    private let imageCache: NSCache<NSString, CGImage>
+    /// Decoded source PNGs. Kept separate so tint/recolor churn cannot evict them.
+    private let sourceCache: NSCache<NSString, CGImage>
+    /// Tints, hue recolors, mosaics, slices, and stack bakes.
+    private let variantCache: NSCache<NSString, CGImage>
+
+    /// Process-wide sprite env snapshot. Hot paths read these; they refresh
+    /// only from `refreshEnvironment()` / `reload()`.
+    private static let envLock = NSLock()
+    nonisolated(unsafe) private static var cachedDisableSprites = false
+    nonisolated(unsafe) private static var cachedSpriteDir: String?
+    nonisolated(unsafe) private static var envSnapshotReady = false
+    /// Ground-plate tiles pre-resampled to their device-pixel size. Entries
+    /// keep their source so a recycled image address can never alias.
+    private let resampledTileCache: NSCache<NSString, ResampledTile> = {
+        let cache = NSCache<NSString, ResampledTile>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    private final class ResampledTile {
+        let source: CGImage
+        let image: CGImage
+
+        init(source: CGImage, image: CGImage) {
+            self.source = source
+            self.image = image
+        }
+    }
 
     init(directoryURL: URL? = nil, enabled: Bool? = nil) {
         self.explicitDirectoryURL = directoryURL
         self.instanceEnabled = enabled
-        let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 1024
-        cache.totalCostLimit = 128 * 1024 * 1024
-        self.imageCache = cache
+        let sources = NSCache<NSString, CGImage>()
+        sources.countLimit = 512
+        sources.totalCostLimit = 128 * 1024 * 1024
+        self.sourceCache = sources
+        let variants = NSCache<NSString, CGImage>()
+        // A full frame's working set (tints + accents + mosaics + slices)
+        // stays well under this, so NSCache does not evict mid-frame.
+        variants.countLimit = 8192
+        variants.totalCostLimit = 256 * 1024 * 1024
+        self.variantCache = variants
+        Self.refreshEnvironment()
         loadManifestLocked(force: true)
+    }
+
+    /// Snapshot `CGC_DISABLE_SPRITES` / `CGC_SPRITE_DIR`. Tests that `setenv`
+    /// must call this (or `reload()`) before the next atlas lookup.
+    static func refreshEnvironment() {
+        envLock.lock()
+        if let raw = getenv("CGC_DISABLE_SPRITES"), raw[0] == 49 /* '1' */, raw[1] == 0 {
+            cachedDisableSprites = true
+        } else {
+            cachedDisableSprites = false
+        }
+        if let raw = getenv("CGC_SPRITE_DIR"), raw[0] != 0 {
+            cachedSpriteDir = String(cString: raw)
+        } else {
+            cachedSpriteDir = nil
+        }
+        envSnapshotReady = true
+        envLock.unlock()
+    }
+
+    /// Re-read env flags and, for the shared atlas, reload if the sprite
+    /// directory changed. Instance atlases with an explicit directory only
+    /// pick up the disable flag.
+    func refreshEnvironment() {
+        Self.refreshEnvironment()
+        lock.lock()
+        defer { lock.unlock() }
+        if explicitDirectoryURL == nil {
+            loadManifestLocked(force: true)
+        }
     }
 
     /// Forces a manifest reload and cache flush (useful for live asset iteration).
     func reload(from directoryURL: URL? = nil) {
+        Self.refreshEnvironment()
         lock.lock()
         defer { lock.unlock() }
         if let directoryURL {
@@ -111,16 +176,15 @@ final class CitySpriteAtlas: @unchecked Sendable {
             return false
         }
         guard Self.enabled else { return false }
-        if let raw = getenv("CGC_DISABLE_SPRITES"), raw[0] == 49 /* '1' */, raw[1] == 0 {
-            return false
+        if !Self.envSnapshotReady {
+            Self.refreshEnvironment()
         }
-        return true
+        return !Self.cachedDisableSprites
     }
 
     var spriteCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        refreshEnvironmentIfNeededLocked()
         return entries.count
     }
 
@@ -128,7 +192,6 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard isEnabled else { return false }
         lock.lock()
         defer { lock.unlock() }
-        refreshEnvironmentIfNeededLocked()
         return entries[key] != nil
     }
 
@@ -136,7 +199,6 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard isEnabled else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        refreshEnvironmentIfNeededLocked()
         for key in keys where entries[key] != nil {
             return key
         }
@@ -147,8 +209,11 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard isEnabled else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        refreshEnvironmentIfNeededLocked()
         return entries[key]?.entry
+    }
+
+    private static func imageCost(_ image: CGImage) -> Int {
+        image.width * image.height * 4
     }
 
     // MARK: - Public Draw APIs
@@ -700,6 +765,333 @@ final class CitySpriteAtlas: @unchecked Sendable {
         return true
     }
 
+    /// Ground-plate overload: same tile math as the SwiftUI path, targeting
+    /// either a `GraphicsContext` adapter or a background `CGContext`.
+    @discardableResult
+    func drawTiledTexture(
+        key: String,
+        context: inout CityDrawingContext,
+        in path: Path,
+        sample: CityPalette.Sample,
+        tileWorldSize: CGFloat? = nil,
+        opacity: Double = 1.0,
+        origin: CGPoint = .zero
+    ) -> Bool {
+        guard opacity > 0.001,
+              !path.isEmpty,
+              let resolved = resolvedEntry(forKey: key),
+              let baseImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
+            return false
+        }
+        let spriteImage: CGImage
+        let cacheKey: String
+        switch resolved.entry.kind {
+        case .static, .stack:
+            spriteImage = baseImage
+            cacheKey = "\(key)#static"
+        case .sheet:
+            let cols = max(1, resolved.entry.cols ?? 1)
+            let rows = max(1, resolved.entry.rows ?? 1)
+            cacheKey = "\(key)#frame:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: cacheKey) ?? baseImage
+        case .turntable:
+            let angles = max(1, resolved.entry.angles ?? resolved.entry.cols ?? resolved.entry.frameCount ?? 16)
+            let cols = max(1, resolved.entry.cols ?? angles)
+            let rows = max(1, resolved.entry.rows ?? ((angles + cols - 1) / cols))
+            cacheKey = "\(key)#angle:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: cacheKey) ?? baseImage
+        }
+
+        let bounds = path.boundingRect
+        guard !bounds.isNull, bounds.width > 0, bounds.height > 0 else { return false }
+
+        let tinted = tintedSpriteImage(base: spriteImage, cacheKey: cacheKey, sample: sample)
+        let worldSize = tileWorldSize ?? Self.groundTileWorldSize(pixelWidth: spriteImage.width)
+        let unitW = max(1.0, worldSize * IsoProjection.s)
+        let unitH = max(1.0, unitW * CGFloat(tinted.height) / CGFloat(max(1, tinted.width)))
+        let unitCount = ceil(bounds.width / unitW + 1) * ceil(bounds.height / unitH + 1)
+        let mosaic = Self.mosaicFactor(tileCount: unitCount)
+        let tileImage = mosaic > 1 ? mosaicImage(tinted, factor: mosaic) : tinted
+        let tileW = unitW * CGFloat(mosaic)
+        let tileH = unitH * CGFloat(mosaic)
+
+        let startCol = Int(floor((bounds.minX - origin.x) / tileW))
+        let endCol = Int(ceil((bounds.maxX - origin.x) / tileW))
+        let startRow = Int(floor((bounds.minY - origin.y) / tileH))
+        let endRow = Int(ceil((bounds.maxY - origin.y) / tileH))
+        guard endCol > startCol, endRow > startRow, (endCol - startCol) <= 256, (endRow - startRow) <= 256 else {
+            return false
+        }
+
+        let transform = context.transform
+        let transformScale = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
+        let screenScale = context.logicalScreenScale ?? transformScale
+        let texelPoints = unitW / CGFloat(max(1, tinted.width)) * screenScale
+        let interpolation: CGInterpolationQuality = texelPoints >= 0.5 ? .none : .medium
+        // A bitmap CGContext re-filters the whole source on every minified
+        // draw; resample the tile to its device size once so each draw is a
+        // near-1:1 blit instead.
+        var drawImage = tileImage
+        if interpolation != .none, context.isBitmapBacked {
+            let pixelW = Int((tileW * transformScale).rounded())
+            let pixelH = Int((tileH * transformScale).rounded())
+            if pixelW >= 1, pixelH >= 1, pixelW < tileImage.width, pixelH < tileImage.height {
+                drawImage = resampledTile(tileImage, width: pixelW, height: pixelH)
+            }
+        }
+        let previousOpacity = context.opacity
+        context.saveGState()
+        context.clip(to: path)
+        context.opacity = previousOpacity * opacity
+        // Skip tiles outside the clip (plate bands, off-tile path extents).
+        let clip = context.clipBoundingBox
+        func span(_ start: Int, _ end: Int, _ lo: CGFloat, _ hi: CGFloat, _ base: CGFloat, _ step: CGFloat) -> Range<Int> {
+            guard !clip.isNull else { return start..<end }
+            let first = max(start, Int(floor((lo - base) / step)))
+            return first..<max(first, min(end, Int(ceil((hi - base) / step))))
+        }
+        let rows = span(startRow, endRow, clip.minY, clip.maxY, origin.y, tileH)
+        let cols = span(startCol, endCol, clip.minX, clip.maxX, origin.x, tileW)
+        for row in rows {
+            let ty = origin.y + CGFloat(row) * tileH
+            for col in cols {
+                let tx = origin.x + CGFloat(col) * tileW
+                context.draw(drawImage, in: CGRect(x: tx, y: ty, width: tileW, height: tileH), interpolation: interpolation)
+            }
+        }
+        context.restoreGState()
+        context.opacity = previousOpacity
+        return true
+    }
+
+    @discardableResult
+    func drawStaticSprite(
+        key: String,
+        context: inout CityDrawingContext,
+        at point: CGPoint,
+        sample: CityPalette.Sample,
+        litFraction: Double = 1.0,
+        opacity: Double = 1.0,
+        scaleMultiplier: CGFloat = 1.0,
+        flipX: Bool = false,
+        accentColor: Color? = nil
+    ) -> Bool {
+        guard let resolved = resolvedEntry(forKey: key) else { return false }
+        return drawPlateSprite(
+            resolved: resolved,
+            key: key,
+            context: &context,
+            at: point,
+            sample: sample,
+            litFraction: litFraction,
+            opacity: opacity,
+            scaleMultiplier: scaleMultiplier,
+            flipX: flipX,
+            accentColor: accentColor
+        )
+    }
+
+    @discardableResult
+    func drawAnySprite(
+        key: String,
+        context: inout CityDrawingContext,
+        at point: CGPoint,
+        headingRadians theta: Double = Double.pi / 4,
+        flipX: Bool = false,
+        sample: CityPalette.Sample,
+        litFraction: Double = 1.0,
+        opacity: Double = 1.0,
+        scaleMultiplier: CGFloat = 1.0
+    ) -> Bool {
+        guard let resolved = resolvedEntry(forKey: key) else { return false }
+        switch resolved.entry.kind {
+        case .static, .sheet:
+            return drawPlateSprite(
+                resolved: resolved,
+                key: key,
+                context: &context,
+                at: point,
+                sample: sample,
+                litFraction: litFraction,
+                opacity: opacity,
+                scaleMultiplier: scaleMultiplier,
+                flipX: flipX,
+                accentColor: nil
+            )
+        case .turntable, .stack:
+            let mirror = cos(theta + (resolved.entry.angleOffset ?? 0)) < 0
+            return drawPlateSprite(
+                resolved: resolved,
+                key: key,
+                context: &context,
+                at: point,
+                sample: sample,
+                litFraction: litFraction,
+                opacity: opacity,
+                scaleMultiplier: scaleMultiplier,
+                flipX: mirror,
+                accentColor: nil
+            )
+        }
+    }
+
+    @discardableResult
+    private func drawPlateSprite(
+        resolved: ResolvedEntry,
+        key: String,
+        context: inout CityDrawingContext,
+        at point: CGPoint,
+        sample: CityPalette.Sample,
+        litFraction: Double,
+        opacity: Double,
+        scaleMultiplier: CGFloat,
+        flipX: Bool,
+        accentColor: Color?
+    ) -> Bool {
+        guard let baseImage = loadSourceImage(url: resolved.fileURL, cacheKey: "src:\(key)") else {
+            return false
+        }
+        let emissiveImage = resolved.emissiveURL.flatMap {
+            loadSourceImage(url: $0, cacheKey: "src-emissive:\(key)")
+        }
+        let entry = resolved.entry
+        let spriteImage: CGImage
+        let emissiveSpriteImage: CGImage?
+        let baseCacheKey: String
+        switch entry.kind {
+        case .static:
+            spriteImage = baseImage
+            emissiveSpriteImage = emissiveImage
+            baseCacheKey = "\(key)#static"
+        case .sheet:
+            let cols = max(1, entry.cols ?? 1)
+            let rows = max(1, entry.rows ?? 1)
+            baseCacheKey = "\(key)#frame:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: baseCacheKey) ?? baseImage
+            emissiveSpriteImage = emissiveImage.flatMap {
+                sliceImage($0, index: 0, cols: cols, rows: rows, cacheKey: "\(key)#emissiveFrame:0")
+            }
+        case .turntable:
+            let angles = max(1, entry.angles ?? entry.cols ?? entry.frameCount ?? 16)
+            let cols = max(1, entry.cols ?? angles)
+            let rows = max(1, entry.rows ?? ((angles + cols - 1) / cols))
+            baseCacheKey = "\(key)#angle:0"
+            spriteImage = sliceImage(baseImage, index: 0, cols: cols, rows: rows, cacheKey: baseCacheKey) ?? baseImage
+            emissiveSpriteImage = emissiveImage.flatMap {
+                sliceImage($0, index: 0, cols: cols, rows: rows, cacheKey: "\(key)#emissiveAngle:0")
+            }
+        case .stack:
+            let baked = renderStackView(
+                entry: entry,
+                strip: baseImage,
+                emissiveStrip: emissiveImage,
+                key: key,
+                bucket: 0,
+                bucketCount: max(1, entry.angles ?? 24)
+            )
+            guard let baked else { return false }
+            drawPlateBakedSprite(
+                base: baked.base,
+                baseCacheKey: "\(key)#stack:0",
+                emissive: baked.emissive,
+                entry: entry,
+                context: &context,
+                at: point,
+                sample: sample,
+                litFraction: litFraction,
+                opacity: opacity,
+                scaleMultiplier: scaleMultiplier,
+                flipX: flipX,
+                defaultAnchorY: baked.defaultAnchorY,
+                accentColor: accentColor
+            )
+            return true
+        }
+        drawPlateBakedSprite(
+            base: spriteImage,
+            baseCacheKey: baseCacheKey,
+            emissive: emissiveSpriteImage,
+            entry: entry,
+            context: &context,
+            at: point,
+            sample: sample,
+            litFraction: litFraction,
+            opacity: opacity,
+            scaleMultiplier: scaleMultiplier,
+            flipX: flipX,
+            defaultAnchorY: 1.0,
+            accentColor: accentColor
+        )
+        return true
+    }
+
+    private func drawPlateBakedSprite(
+        base: CGImage,
+        baseCacheKey: String,
+        emissive: CGImage?,
+        entry: SpriteEntry,
+        context: inout CityDrawingContext,
+        at point: CGPoint,
+        sample: CityPalette.Sample,
+        litFraction: Double,
+        opacity: Double,
+        scaleMultiplier: CGFloat,
+        flipX: Bool,
+        defaultAnchorY: Double,
+        accentColor: Color?
+    ) {
+        guard opacity > 0.001 else { return }
+        let aspect = CGFloat(base.height) / CGFloat(max(1, base.width))
+        let widthPoints: CGFloat
+        let heightPoints: CGFloat
+        if let worldWidth = entry.worldWidth {
+            widthPoints = CGFloat(worldWidth) * IsoProjection.s * scaleMultiplier
+            if let worldHeight = entry.worldHeight {
+                heightPoints = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
+            } else {
+                heightPoints = widthPoints * aspect
+            }
+        } else if let worldHeight = entry.worldHeight {
+            heightPoints = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
+            widthPoints = heightPoints / max(0.000_1, aspect)
+        } else {
+            widthPoints = CGFloat(base.width) * 0.25 * scaleMultiplier
+            heightPoints = CGFloat(base.height) * 0.25 * scaleMultiplier
+        }
+        let ax = CGFloat(entry.anchorX ?? 0.5)
+        let ay = CGFloat(entry.anchorY ?? defaultAnchorY)
+        let rect = CGRect(
+            x: point.x - ax * widthPoints,
+            y: point.y - ay * heightPoints,
+            width: widthPoints,
+            height: heightPoints
+        )
+        var source = base
+        var sourceKey = baseCacheKey
+        if let accentColor,
+           baseCacheKey.hasPrefix(Self.accentRecolorKeyPrefix),
+           let bucket = Self.accentHueBucket(accentColor) {
+            sourceKey = "\(baseCacheKey)#accent:\(bucket)"
+            source = accentRecoloredImage(base, cacheKey: sourceKey, hueBucket: bucket)
+        }
+        let tintedBase = tintedSpriteImage(base: source, cacheKey: sourceKey, sample: sample)
+        let previousOpacity = context.opacity
+        context.opacity = previousOpacity * opacity
+        context.draw(tintedBase, in: rect, interpolation: .none, flipX: flipX, flipAroundX: point.x)
+        if let emissive {
+            let clampedLit = min(1, max(0, litFraction))
+            let emissiveAlpha = (0.15 + 0.85 * min(1, max(0, sample.night))) * clampedLit
+            if emissiveAlpha > 0.005 {
+                let previousBlend = context.blendMode
+                context.opacity = previousOpacity * opacity * emissiveAlpha
+                context.blendMode = .plusLighter
+                context.draw(emissive, in: rect, interpolation: .none, flipX: flipX, flipAroundX: point.x)
+                context.blendMode = previousBlend
+            }
+        }
+        context.opacity = previousOpacity
+    }
+
     /// k for a k×k mosaic that keeps `tileCount` unit tiles within
     /// `maxTileDrawsPerCall` draws (capped at 8, i.e. a 2048px mosaic).
     static func mosaicFactor(tileCount: CGFloat) -> Int {
@@ -707,10 +1099,33 @@ final class CitySpriteAtlas: @unchecked Sendable {
         return min(8, Int(ceil(sqrt(tileCount / CGFloat(maxTileDrawsPerCall)))))
     }
 
+    /// `image` filtered down to `width`×`height` pixels, cached per source.
+    private func resampledTile(_ image: CGImage, width: Int, height: Int) -> CGImage {
+        let key = "\(ObjectIdentifier(image).hashValue):\(width)x\(height)" as NSString
+        if let cached = resampledTileCache.object(forKey: key), cached.source === image {
+            return cached.image
+        }
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: width * 4,
+                  space: colorSpace,
+                  bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return image }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let resampled = ctx.makeImage() else { return image }
+        resampledTileCache.setObject(ResampledTile(source: image, image: resampled), forKey: key, cost: width * height * 4)
+        return resampled
+    }
+
     /// `image` repeated k×k at 1:1 texels, cached per tinted source.
     private func mosaicImage(_ image: CGImage, factor: Int) -> CGImage {
         let key = "mosaic:\(ObjectIdentifier(image).hashValue):\(factor)" as NSString
-        if let cached = imageCache.object(forKey: key) { return cached }
+        if let cached = variantCache.object(forKey: key) { return cached }
         let w = image.width, h = image.height
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
@@ -730,7 +1145,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             }
         }
         guard let merged = ctx.makeImage() else { return image }
-        imageCache.setObject(merged, forKey: key)
+        variantCache.setObject(merged, forKey: key, cost: Self.imageCost(merged))
         return merged
     }
 
@@ -759,7 +1174,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
     /// each pixel's saturation and value so the baked shading survives.
     func accentRecoloredImage(_ image: CGImage, cacheKey: String, hueBucket: Int) -> CGImage {
         let key = cacheKey as NSString
-        if let cached = imageCache.object(forKey: key) { return cached }
+        if let cached = variantCache.object(forKey: key) { return cached }
         let w = image.width, h = image.height
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
@@ -806,7 +1221,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             pixels[index + 2] = UInt8(max(0, min(255, (nb * 255).rounded())))
         }
         guard let recolored = ctx.makeImage() else { return image }
-        imageCache.setObject(recolored, forKey: key)
+        variantCache.setObject(recolored, forKey: key, cost: Self.imageCost(recolored))
         return recolored
     }
 
@@ -851,39 +1266,20 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard isEnabled else { return nil }
         lock.lock()
         defer { lock.unlock() }
-        refreshEnvironmentIfNeededLocked()
         return entries[key]
-    }
-
-    private func refreshEnvironmentIfNeededLocked() {
-        guard explicitDirectoryURL == nil else { return }
-        let rawEnv = getenv("CGC_SPRITE_DIR")
-        let hasEnv = rawEnv != nil && rawEnv![0] != 0
-        if !hasEnv {
-            if !loadedEnvCString.isEmpty {
-                loadManifestLocked(force: true)
-            }
-            return
-        }
-        if loadedEnvCString.isEmpty || strcmp(rawEnv!, loadedEnvCString) != 0 {
-            loadManifestLocked(force: true)
-        }
     }
 
     private func loadManifestLocked(force: Bool, overrideURL: URL? = nil) {
         if !force && loadedDirectoryURL != nil { return }
         entries.removeAll()
-        imageCache.removeAllObjects()
+        sourceCache.removeAllObjects()
+        variantCache.removeAllObjects()
+        resampledTileCache.removeAllObjects()
 
-        let rawEnv = getenv("CGC_SPRITE_DIR")
-        let normalizedEnv: String?
-        if let rawEnv, rawEnv[0] != 0 {
-            normalizedEnv = String(cString: rawEnv)
-            loadedEnvCString = Array(normalizedEnv!.utf8CString)
-        } else {
-            normalizedEnv = nil
-            loadedEnvCString = []
+        if !Self.envSnapshotReady {
+            Self.refreshEnvironment()
         }
+        let normalizedEnv = Self.cachedSpriteDir
         loadedEnvDirectory = normalizedEnv
 
         let baseDir: URL?
@@ -929,15 +1325,14 @@ final class CitySpriteAtlas: @unchecked Sendable {
 
     private func loadSourceImage(url: URL, cacheKey: String) -> CGImage? {
         let key = cacheKey as NSString
-        if let cached = imageCache.object(forKey: key) {
+        if let cached = sourceCache.object(forKey: key) {
             return cached
         }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             return nil
         }
-        let cost = image.width * image.height * 4
-        imageCache.setObject(image, forKey: key, cost: cost)
+        sourceCache.setObject(image, forKey: key, cost: Self.imageCost(image))
         return image
     }
 
@@ -949,7 +1344,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         cacheKey: String
     ) -> CGImage? {
         let key = cacheKey as NSString
-        if let cached = imageCache.object(forKey: key) {
+        if let cached = variantCache.object(forKey: key) {
             return cached
         }
         let cellWidth = sheet.width / max(1, cols)
@@ -968,7 +1363,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
               let cropped = sheet.cropping(to: rect) else {
             return nil
         }
-        imageCache.setObject(cropped, forKey: key, cost: cropped.width * cropped.height * 4)
+        variantCache.setObject(cropped, forKey: key, cost: Self.imageCost(cropped))
         return cropped
     }
 
@@ -994,8 +1389,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
 
         let cacheKey = "\(key)#stack:\(bucket)" as NSString
         let emissiveCacheKey = "\(key)#stackEmissive:\(bucket)" as NSString
-        if let cachedBase = imageCache.object(forKey: cacheKey) {
-            let cachedEmissive = emissiveStrip != nil ? imageCache.object(forKey: emissiveCacheKey) : nil
+        if let cachedBase = variantCache.object(forKey: cacheKey) {
+            let cachedEmissive = emissiveStrip != nil ? variantCache.object(forKey: emissiveCacheKey) : nil
             return (cachedBase, cachedEmissive, defaultAnchorY)
         }
 
@@ -1014,7 +1409,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         ) else {
             return nil
         }
-        imageCache.setObject(renderedBase, forKey: cacheKey, cost: outW * outH * 4)
+        variantCache.setObject(renderedBase, forKey: cacheKey, cost: outW * outH * 4)
 
         var renderedEmissive: CGImage?
         if let emissiveStrip {
@@ -1031,7 +1426,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
                 baseCenterY: baseCenterY
             )
             if let renderedEmissive {
-                imageCache.setObject(renderedEmissive, forKey: emissiveCacheKey, cost: outW * outH * 4)
+                variantCache.setObject(renderedEmissive, forKey: emissiveCacheKey, cost: outW * outH * 4)
             }
         }
         return (renderedBase, renderedEmissive, defaultAnchorY)
@@ -1115,7 +1510,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let tbQ = Int(min(15, max(0, (sample.tint.b / 16.0).rounded(.down))))
         let tintRGBHash = (trQ << 8) | (tgQ << 4) | tbQ
         let fullKey = "\(cacheKey)#atm:\(nightBucket):\(tintBucket):\(tintRGBHash)" as NSString
-        if let cached = imageCache.object(forKey: fullKey) {
+        if let cached = variantCache.object(forKey: fullKey) {
             return cached
         }
 
@@ -1171,7 +1566,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard let tinted = ctx.makeImage() else {
             return base
         }
-        imageCache.setObject(tinted, forKey: fullKey, cost: w * h * 4)
+        variantCache.setObject(tinted, forKey: fullKey, cost: w * h * 4)
         return tinted
     }
 
