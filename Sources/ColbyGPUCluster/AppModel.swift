@@ -6,12 +6,13 @@ import Observation
 final class ClusterStore {
     static let shared = ClusterStore(cacheURL: ClusterSnapshotCache.defaultURL)
 
-    var fetchSnapshot: @Sendable (ClusterSource) async throws -> ClusterSnapshot
+    let preferences: AppPreferences
+    @ObservationIgnored var fetchSnapshot: @Sendable (ClusterSource) async throws -> ClusterSnapshot
     private(set) var activeSource: ClusterSource?
     private(set) var gpuTelemetry: GPUTelemetrySnapshot = .empty
 
     var snapshot: ClusterSnapshot = .empty
-    private var schedulerSnapshot: ClusterSnapshot = .empty
+    @ObservationIgnored private var schedulerSnapshot: ClusterSnapshot = .empty
     @ObservationIgnored private var localGPUTelemetry: GPUTelemetrySnapshot = .empty
     var isStatusPageFallback: Bool { snapshotTransport == .pageFallback }
     private var snapshotTransport: SnapshotTransport?
@@ -27,13 +28,12 @@ final class ClusterStore {
     private(set) var consecutiveSnapshotFailures = 0
     private(set) var isCachedSnapshot = false
     private(set) var menuBarStatus = MenuBarStatusPresentation.checking
-    private var lastCompleteGeneration: Date?
+    @ObservationIgnored private var lastCompleteGeneration: Date?
     private let cacheURL: URL?
     private let sleep: @Sendable (Duration) async throws -> Void
     private let streamSnapshots: @Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>
     private let privateSSH: ClusterClient
-    private var privateSSHHosts: Set<String> = []
-    private let telemetryDefaults: UserDefaults
+    @ObservationIgnored private var privateSSHHosts: Set<String> = []
     private let telemetryNow: @Sendable () -> Date
     private let readGPUTelemetry: @Sendable (String) async throws -> GPUTelemetrySnapshot
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -48,13 +48,13 @@ final class ClusterStore {
     @ObservationIgnored private var hubStreamLive = false
     @ObservationIgnored private var isSleeping = false
     @ObservationIgnored private var reconnectAfterWakeFetch = false
-    @ObservationIgnored private var configuration: RefreshConfiguration?
+    private var configuration: RefreshConfiguration?
     @ObservationIgnored private var menuBarClock: Task<Void, Never>?
     @ObservationIgnored private var networkPath = RefreshNetworkPath()
     /// Identity of the feed the current reading is attributed to: source plus bound host.
-    private var gpuTelemetryAttribution: GPUTelemetryAttribution?
+    @ObservationIgnored private var gpuTelemetryAttribution: GPUTelemetryAttribution?
     /// Bumped whenever the source or host changes so a slow in-flight read cannot land late.
-    private var gpuTelemetryGeneration = 0
+    @ObservationIgnored private var gpuTelemetryGeneration = 0
     @ObservationIgnored private var cacheLoadTask: Task<Void, Never>?
     @ObservationIgnored private var cacheWriteTask: Task<Void, Never>?
     @ObservationIgnored private var cacheEpoch = 0
@@ -66,7 +66,7 @@ final class ClusterStore {
         fetchSnapshot: (@Sendable (ClusterSource) async throws -> ClusterSnapshot)? = nil,
         cacheURL: URL? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-        telemetryDefaults: UserDefaults = .standard,
+        preferences: AppPreferences = .shared,
         telemetryNow: @escaping @Sendable () -> Date = { .now },
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
@@ -92,7 +92,7 @@ final class ClusterStore {
         }
         self.cacheURL = cacheURL
         self.sleep = sleep
-        self.telemetryDefaults = telemetryDefaults
+        self.preferences = preferences
         self.telemetryNow = telemetryNow
         self.readGPUTelemetry = readGPUTelemetry
         self.streamSnapshots = streamSnapshots
@@ -119,6 +119,9 @@ final class ClusterStore {
         configuration = next
         defer { updateMenuBarStatus() }
         if selectSource(next.source) { return requestRefresh() }
+        if next.sshFallback?.sshHost != previous?.sshFallback?.sshHost {
+            gpuTelemetryGeneration &+= 1
+        }
 
         let routeChanged = next.hubSource != previous?.hubSource
             || next.sshFallback != previous?.sshFallback
@@ -151,32 +154,33 @@ final class ClusterStore {
         scheduledRefresh = nil
         invalidateRefresh()
 
-        snapshot = .empty
+        if snapshot != .empty { snapshot = .empty }
         schedulerSnapshot = .empty
-        snapshotTransport = nil
-        lastSuccessfulAt = nil
+        if snapshotTransport != nil { snapshotTransport = nil }
+        if lastSuccessfulAt != nil { lastSuccessfulAt = nil }
         lastCompleteGeneration = nil
-        lastErrorAt = nil
-        errorMessage = nil
         gpuTelemetryGeneration &+= 1
         gpuTelemetryAttribution = nil
         localGPUTelemetry = .empty
-        gpuTelemetry = .empty
-        consecutiveSnapshotFailures = 0
-        isCachedSnapshot = false
-        hasLoaded = false
+        if gpuTelemetry != .empty { gpuTelemetry = .empty }
+        if consecutiveSnapshotFailures != 0 { consecutiveSnapshotFailures = 0 }
+        if isCachedSnapshot { isCachedSnapshot = false }
         lastCachedContent = nil
         lastCachedSource = nil
         lastCachedFromHub = nil
         cacheEpoch &+= 1
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
-        if !source.isConfigured {
-            errorMessage = source.unconfiguredMessage
-            lastErrorAt = .now
-            hasLoaded = true
-        } else {
+        if source.isConfigured {
+            if errorMessage != nil { errorMessage = nil }
+            if lastErrorAt != nil { lastErrorAt = nil }
+            if hasLoaded { hasLoaded = false }
             restoreCachedSnapshot(for: source)
+        } else {
+            let message = source.unconfiguredMessage
+            if errorMessage != message { errorMessage = message }
+            lastErrorAt = .now
+            if !hasLoaded { hasLoaded = true }
         }
         return true
     }
@@ -226,7 +230,7 @@ final class ClusterStore {
             }
             return refreshTask
         }
-        isRefreshing = true
+        if !isRefreshing { isRefreshing = true }
         let generation = refreshGeneration
         let fetch = fetchSnapshot
         let task = Task { [weak self] in
@@ -234,7 +238,7 @@ final class ClusterStore {
             await self.fetchAndAccept(source: source, fetch: fetch, generation: generation, afterHubFailure: afterHubFailure)
             self.refreshTask = nil
             self.isPollingFallback = false
-            self.isRefreshing = self.isSettlingWake
+            if self.isRefreshing != self.isSettlingWake { self.isRefreshing = self.isSettlingWake }
             let hubFailure = self.hubStreamLive ? nil : self.queuedHubFailure
             self.queuedHubFailure = nil
             if self.refreshQueued || hubFailure != nil {
@@ -272,10 +276,11 @@ final class ClusterStore {
             return
         } catch {
             guard generation == refreshGeneration, !Task.isCancelled, !hubStreamLive else { return }
-            errorMessage = error.localizedDescription
+            let message = error.localizedDescription
+            if errorMessage != message { errorMessage = message }
             lastErrorAt = .now
-            consecutiveSnapshotFailures = min(consecutiveSnapshotFailures + 1, 64)
-            hasLoaded = true
+            if consecutiveSnapshotFailures < 64 { consecutiveSnapshotFailures += 1 }
+            if !hasLoaded { hasLoaded = true }
         }
         updateMenuBarStatus()
         await separateTelemetry
@@ -369,11 +374,10 @@ final class ClusterStore {
     }
 
     private func validateHubSnapshot(_ snapshot: ClusterSnapshot, for source: ClusterSource) throws {
-        let interval = RefreshLoopPolicy.effectiveInterval(
-            configuration?.interval ?? 60, minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
-        )
-        let age = Date.now.timeIntervalSince(snapshot.generatedAt)
-        guard age >= -5, age <= min(120, Double(interval) * 2) else { throw HubSnapshotError.stale }
+        let maximumAge = min(120, RefreshLoopPolicy.staleAfter(interval: configuration?.interval, source: source))
+        guard RefreshLoopPolicy.isCurrent(snapshot.generatedAt, at: .now, maximumAge: maximumAge) else {
+            throw HubSnapshotError.stale
+        }
         guard !snapshot.hasMissingHubSchedulerData else { throw HubSnapshotError.incomplete }
     }
 
@@ -382,12 +386,12 @@ final class ClusterStore {
         let fallback = transport == .pageFallback
         // Public fallback must not set the ordering floor for an authenticated recovery.
         if !fallback, let lastCompleteGeneration, next.generatedAt < lastCompleteGeneration { return false }
-        snapshotTransport = transport
+        if snapshotTransport != transport { snapshotTransport = transport }
         accept(next, for: source)
-        isCachedSnapshot = false
-        errorMessage = nil
-        lastErrorAt = nil
-        consecutiveSnapshotFailures = 0
+        if isCachedSnapshot { isCachedSnapshot = false }
+        if errorMessage != nil { errorMessage = nil }
+        if lastErrorAt != nil { lastErrorAt = nil }
+        if consecutiveSnapshotFailures != 0 { consecutiveSnapshotFailures = 0 }
         if !fallback, transport.isHub || next.incomplete.isEmpty {
             lastCompleteGeneration = next.generatedAt
             enqueueCacheSaveIfNeeded(next, source: source, fromHub: transport.isHub)
@@ -448,7 +452,7 @@ final class ClusterStore {
                             self.hubStreamLive = true
                             if self.isPollingFallback {
                                 self.refreshTask?.cancel()
-                                self.isRefreshing = false
+                                if self.isRefreshing { self.isRefreshing = false }
                             }
                             self.scheduleNextRefresh()
                             self.updateMenuBarStatus()
@@ -481,18 +485,20 @@ final class ClusterStore {
     }
 
     private func accept(_ next: ClusterSnapshot, for source: ClusterSource) {
-        schedulerSnapshot = next
+        let schedulerChanged = schedulerSnapshot != next
+        if schedulerChanged { schedulerSnapshot = next }
         if source.localSnapshotPath != nil {
-            gpuTelemetry = next.telemetry ?? .empty
-            snapshot = next
+            let telemetry = next.telemetry ?? .empty
+            if gpuTelemetry != telemetry { gpuTelemetry = telemetry }
+            if snapshot != next { snapshot = next }
         } else {
-            updateDisplayedTelemetry()
+            updateDisplayedTelemetry(schedulerChanged: schedulerChanged)
         }
-        hasLoaded = true
-        lastSuccessfulAt = next.generatedAt
+        if !hasLoaded { hasLoaded = true }
+        if lastSuccessfulAt != next.generatedAt { lastSuccessfulAt = next.generatedAt }
     }
 
-    private func updateDisplayedTelemetry() {
+    private func updateDisplayedTelemetry(schedulerChanged: Bool = false) {
         let selected: GPUTelemetrySnapshot
         if isStatusPageFallback {
             selected = .empty
@@ -507,9 +513,12 @@ final class ClusterStore {
         } else {
             selected = localGPUTelemetry
         }
-        gpuTelemetry = selected
-        snapshot = selected.nodes.isEmpty
+        let telemetryChanged = gpuTelemetry != selected
+        guard schedulerChanged || telemetryChanged else { return }
+        if telemetryChanged { gpuTelemetry = selected }
+        let enriched = selected.nodes.isEmpty
             ? schedulerSnapshot : StatusFeedMapper.enrichingVRAM(schedulerSnapshot, with: selected)
+        if snapshot != enriched { snapshot = enriched }
     }
 
     private func scheduleNextRefresh() {
@@ -542,9 +551,7 @@ final class ClusterStore {
 
     private func readSeparateTelemetry(for source: ClusterSource) async {
         guard source.localSnapshotPath == nil, source == activeSource, !Task.isCancelled else { return }
-        let host = source.sshHost ?? configuration?.sshFallback?.sshHost
-            ?? telemetryDefaults.string(forKey: GPUTelemetrySettings.hostKey)
-            ?? GPUTelemetrySettings.defaultHost
+        let host = source.sshHost ?? configuration?.sshFallback?.sshHost ?? preferences.gpuTelemetryHost
         await refreshGPUTelemetry(host: host)
     }
 
@@ -552,12 +559,10 @@ final class ClusterStore {
     func refreshGPUTelemetry(host: String) async {
         guard activeSource?.localSnapshotPath == nil, !Task.isCancelled else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source = GPUTelemetryReader.resolvedPath(
-            telemetryDefaults.string(forKey: GPUTelemetrySettings.pathKey) ?? ""
-        )
-        let boundHost = (telemetryDefaults.string(forKey: GPUTelemetrySettings.hostKey)
-            ?? GPUTelemetrySettings.defaultHost)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let pathPreference = preferences.gpuTelemetryPath
+        let hostPreference = preferences.gpuTelemetryHost
+        let source = GPUTelemetryReader.resolvedPath(pathPreference)
+        let boundHost = hostPreference.trimmingCharacters(in: .whitespacesAndNewlines)
         let attribution = GPUTelemetryAttribution(
             sourcePath: source,
             host: host,
@@ -576,6 +581,10 @@ final class ClusterStore {
         // old binding, or simply an earlier overlapping refresh — can never land last.
         gpuTelemetryGeneration &+= 1
         let generation = gpuTelemetryGeneration
+        func isCurrentRead() -> Bool {
+            generation == gpuTelemetryGeneration && !Task.isCancelled
+                && pathPreference == preferences.gpuTelemetryPath && hostPreference == preferences.gpuTelemetryHost
+        }
 
         guard !source.isEmpty,
               !boundHost.isEmpty,
@@ -586,12 +595,12 @@ final class ClusterStore {
 
         do {
             let next = try await readGPUTelemetry(source)
-            guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
+            guard isCurrentRead() else { return }
             localGPUTelemetry = next
             updateDisplayedTelemetry()
         } catch is CancellationError {
         } catch {
-            guard generation == gpuTelemetryGeneration, !Task.isCancelled else { return }
+            guard isCurrentRead() else { return }
             // Keep the last good reading visible, flagged as no longer updating.
             var failed = localGPUTelemetry.markingReadError(error.localizedDescription)
             failed.sourcePath = source
@@ -600,7 +609,7 @@ final class ClusterStore {
         }
     }
 
-    private var isSettlingWake = false
+    @ObservationIgnored private var isSettlingWake = false
 
     private func cancelWakeRefresh() {
         guard let wakeRefresh else { return }
@@ -608,7 +617,8 @@ final class ClusterStore {
         self.wakeRefresh = nil
         reconnectAfterWakeFetch = false
         isSettlingWake = false
-        isRefreshing = refreshTask != nil
+        let stillRefreshing = refreshTask != nil
+        if isRefreshing != stillRefreshing { isRefreshing = stillRefreshing }
     }
 
     func systemWillSleep() {
@@ -630,7 +640,7 @@ final class ClusterStore {
         cancelHubStream()
         invalidateRefresh()
         isSettlingWake = true
-        isRefreshing = true
+        if !isRefreshing { isRefreshing = true }
         let task = Task { [weak self, sleep] in
             do { try await sleep(.seconds(4)) } catch { return }
             guard let self, !Task.isCancelled else { return }
@@ -640,10 +650,11 @@ final class ClusterStore {
             self.wakeRefresh = nil
             if self.reconnectAfterWakeFetch {
                 self.reconnectAfterWakeFetch = false
-                self.consecutiveSnapshotFailures = 0
+                if self.consecutiveSnapshotFailures != 0 { self.consecutiveSnapshotFailures = 0 }
                 await self.requestRefresh()?.value
             } else {
-                self.isRefreshing = self.refreshTask != nil
+                let stillRefreshing = self.refreshTask != nil
+                if self.isRefreshing != stillRefreshing { self.isRefreshing = stillRefreshing }
                 self.scheduleNextRefresh()
             }
         }
@@ -667,7 +678,7 @@ final class ClusterStore {
         if refreshTask?.isCancelled == false, let reconnectPath {
             startHubStream(path: reconnectPath, needsFallbackOnDisconnect: false)
         }
-        consecutiveSnapshotFailures = 0
+        if consecutiveSnapshotFailures != 0 { consecutiveSnapshotFailures = 0 }
         return requestRefresh()
     }
 
@@ -683,18 +694,15 @@ final class ClusterStore {
     }
 
     func updateMenuBarStatus(at now: Date = .now) {
-        let interval = RefreshLoopPolicy.effectiveInterval(
-            configuration?.interval ?? 60,
-            minimum: activeSource.map(RefreshLoopPolicy.minimumInterval(forSource:)) ?? 60
-        )
-        let next = MenuBarStatusPresentation(store: self, staleAfter: Double(interval) * 2, now: now)
+        let next = MenuBarStatusPresentation(store: self, now: now)
         if next != menuBarStatus { menuBarStatus = next }
     }
 
     func shutdown() {
         menuBarClock?.cancel()
         menuBarClock = nil
-        configuration = nil
+        if configuration != nil { configuration = nil }
+        gpuTelemetryGeneration &+= 1
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
         cancelWakeRefresh()
@@ -729,13 +737,16 @@ final class ClusterStore {
         }
     }
 
-    func refreshState(at now: Date, staleAfter: TimeInterval) -> SnapshotRefreshState {
+    func refreshState(at now: Date) -> SnapshotRefreshState {
         let hasNodes = !snapshot.nodes.isEmpty || !snapshot.cpuNodes.isEmpty
         let hasSnapshot = lastSuccessfulAt != nil || (hasLoaded && (errorMessage == nil || hasNodes))
         guard hasSnapshot else { return isRefreshing ? .refreshing : .unavailable }
-        let age = now.timeIntervalSince(snapshot.generatedAt)
         let incomplete = snapshotTransport?.isHub == true ? snapshot.hasMissingHubSchedulerData : !snapshot.incomplete.isEmpty
-        if isCachedSnapshot || errorMessage != nil || incomplete || age > staleAfter || age < -5 {
+        if isCachedSnapshot || errorMessage != nil || incomplete
+            || !RefreshLoopPolicy.isCurrent(
+                snapshot.generatedAt, at: now,
+                maximumAge: RefreshLoopPolicy.staleAfter(interval: configuration?.interval, source: activeSource)
+            ) {
             return .stale
         }
         return isRefreshing ? .refreshing : .fresh
@@ -811,6 +822,16 @@ enum RefreshLoopPolicy: Equatable {
 
     static func effectiveInterval(_ storedInterval: Int, minimum: Int = minimumInterval) -> Int {
         max(minimum, storedInterval)
+    }
+
+    static func staleAfter(interval: Int?, source: ClusterSource?) -> TimeInterval {
+        let minimum = source.map(minimumInterval(forSource:)) ?? minimumInterval
+        return TimeInterval(effectiveInterval(interval ?? minimumInterval, minimum: minimum)) * 2
+    }
+
+    static func isCurrent(_ observedAt: Date, at now: Date, maximumAge: TimeInterval) -> Bool {
+        let age = now.timeIntervalSince(observedAt)
+        return age >= -5 && age <= maximumAge
     }
 
     static func automaticDelay(

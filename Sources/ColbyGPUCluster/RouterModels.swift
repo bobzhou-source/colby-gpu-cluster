@@ -79,7 +79,7 @@ struct RouterQuery: Hashable, Sendable {
 
     /// The question in a breath, for the diorama's route chip: "24G · 3h".
     var brief: String {
-        var parts = ["\(minVRAMGB)G", RouterText.duration(Double(durationMinutes) * 60)]
+        var parts = ["\(minVRAMGB)G", DurationText.precise(Double(durationMinutes) * 60)]
         if gpus > 1 { parts.append("×\(gpus)") }
         if role == .eval { parts.append("eval") }
         return parts.joined(separator: " · ")
@@ -633,23 +633,6 @@ struct HarnessLeaseRow: Equatable, Identifiable, Sendable {
 }
 
 enum RouterText {
-    /// Minute-exact durations: a 20-minute compute must not round into a 1.2 h wait.
-    static func duration(_ seconds: Double) -> String {
-        let total = Int(max(0, seconds).rounded())
-        if total < 60 { return "\(total)s" }
-        let minutes = Int((Double(total) / 60).rounded())
-        if minutes < 60 { return "\(minutes)m" }
-        if minutes < 24 * 60 {
-            return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
-        }
-        let hours = Int((Double(minutes) / 60).rounded())
-        return hours % 24 == 0 ? "\(hours / 24)d" : "\(hours / 24)d \(hours % 24)h"
-    }
-
-    static func signedDuration(_ seconds: Double) -> String {
-        (seconds < 0 ? "−" : "+") + duration(abs(seconds))
-    }
-
     static func percent(_ fraction: Double) -> String {
         "\(Int((min(max(fraction, 0), 9.99) * 100).rounded()))%"
     }
@@ -664,11 +647,5 @@ enum RouterText {
     static func profile(_ profile: String, short: Bool = false) -> String {
         guard let tier = GPUTier(rawValue: profile), tier != .other else { return profile.uppercased() }
         return short ? tier.shortLabel : tier.displayName
-    }
-
-    /// `expires_at` as time remaining; an elapsed expiry reads as such.
-    static func remaining(until expiry: Date, now: Date) -> String {
-        let seconds = expiry.timeIntervalSince(now)
-        return seconds <= 0 ? "expired" : "\(duration(seconds)) left"
     }
 }

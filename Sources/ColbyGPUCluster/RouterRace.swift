@@ -33,7 +33,7 @@ struct RouterTimeRule: Equatable, Sendable {
 
     var ticks: [Tick] {
         let majors = Self.majors.filter { $0 <= horizon }
-        var ticks = [Tick(seconds: 0, label: "NOW")] + majors.map { Tick(seconds: $0, label: Self.label($0)) }
+        var ticks = [Tick(seconds: 0, label: "NOW")] + majors.map { Tick(seconds: $0, label: DurationText.axisOffset($0)) }
         var from = 0.0
         for graduation in Self.graduations where from < horizon {
             var seconds = from + graduation.step
@@ -44,13 +44,6 @@ struct RouterTimeRule: Equatable, Sendable {
             from = graduation.until
         }
         return ticks.sorted { $0.seconds < $1.seconds }
-    }
-
-    static func label(_ seconds: Double) -> String {
-        let minutes = Int((seconds / 60).rounded())
-        if minutes < 60 { return "+\(minutes)m" }
-        let hours = minutes / 60
-        return hours >= 48 && hours % 24 == 0 ? "+\(hours / 24)d" : "+\(hours)h"
     }
 }
 
@@ -157,36 +150,36 @@ struct RouterRace: Equatable, Sendable {
         let place = gap?.node.map { " on \($0)" } ?? ""
         if pick.startsNow {
             if let gap {
-                let size = RouterText.duration(gap.seconds)
+                let size = DurationText.precise(gap.seconds)
                 return gap.sliceOnly
                     ? "Starts now in a \(size) slice\(place), until a queued peer starts."
                     : "Starts now in a \(size) idle gap\(place), before a queued peer starts."
             }
             let faster = rivals.filter { ($0.speed ?? 0) > (pick.speed ?? 0) * 1.05 }.min { $0.finish < $1.finish }
             if let faster, let speed = faster.speed, faster.finish > pick.finish {
-                return "Starts now. \(faster.name) runs \(RouterText.speed(speed)) but finishes \(RouterText.duration(faster.finish - pick.finish)) later."
+                return "Starts now. \(faster.name) runs \(RouterText.speed(speed)) but finishes \(DurationText.precise(faster.finish - pick.finish)) later."
             }
             return rivals.isEmpty ? "Starts now on the only tier that fits." : "Starts now on the fastest tier that fits."
         }
         // The race can hand the lease to a lane the ranking did not lead with.
         if let starter, starter.id != pick.id {
             return starter.finish > pick.finish
-                ? "Done \(RouterText.duration(starter.finish - pick.finish)) before \(starter.name), but \(starter.name) starts first and keeps the lease."
+                ? "Done \(DurationText.precise(starter.finish - pick.finish)) before \(starter.name), but \(starter.name) starts first and keeps the lease."
                 : "\(starter.name) starts first and keeps the lease; its penalties rank it lower."
         }
         let pace = pick.speed.map { " at \(RouterText.speed($0))" } ?? ""
-        let lead = "Waits \(RouterText.duration(pick.start)), runs \(RouterText.duration(pick.candidate.computeSeconds))\(pace)"
+        let lead = "Waits \(DurationText.precise(pick.start)), runs \(DurationText.precise(pick.candidate.computeSeconds))\(pace)"
         if let gap {
-            return "\(lead); a \(RouterText.duration(gap.seconds)) \(gap.sliceOnly ? "slice" : "idle gap") is open\(place) now."
+            return "\(lead); a \(DurationText.precise(gap.seconds)) \(gap.sliceOnly ? "slice" : "idle gap") is open\(place) now."
         }
         if let open = rivals.first(where: \.startsNow) {
             return open.finish > pick.finish
-                ? "\(lead): \(RouterText.duration(open.finish - pick.finish)) ahead of \(open.name), free now."
+                ? "\(lead): \(DurationText.precise(open.finish - pick.finish)) ahead of \(open.name), free now."
                 : "\(open.name) is free now but ranks lower once its penalties count."
         }
         if let next = rivals.first {
             return next.finish > pick.finish
-                ? "\(lead): \(RouterText.duration(next.finish - pick.finish)) ahead of \(next.name)."
+                ? "\(lead): \(DurationText.precise(next.finish - pick.finish)) ahead of \(next.name)."
                 : "\(lead). \(next.name) ranks lower on penalties."
         }
         return "\(lead) on the only tier that fits."
@@ -225,7 +218,7 @@ struct CityRoute: Equatable, Sendable {
         gapNodes = Set(winner.gaps.compactMap(\.node))
         question = query.brief
         pick = winner.name
-        finish = RouterText.duration(winner.finish)
+        finish = DurationText.precise(winner.finish)
     }
 
     func stop(profile: String?) -> Stop? {

@@ -421,7 +421,6 @@ final class HubMenuBarSourceRegressionTests: XCTestCase {
                 }
                 .menuBarExtraStyle(.window)
         """), "Keep the complete MenuBarExtra label limited to the status helper")
-        XCTAssertTrue(app.contains("ClusterStore.shared.startMenuBarClock()"))
         XCTAssertTrue(app.contains("ClusterStore.shared.shutdown()"))
 
         let menu = try source("MenuBarView.swift")

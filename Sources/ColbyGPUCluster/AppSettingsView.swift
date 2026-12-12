@@ -41,39 +41,33 @@ enum LaunchAtLoginToggleState: Equatable {
 
 
 struct AppSettingsView: View {
-    @AppStorage("sshHost") private var sshHost = ""
-    @AppStorage(ClusterIdentity.preferenceKey) private var clusterUsername = ""
-    @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
-    @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
-    @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
-    @AppStorage("hubSocketPath") private var hubSocketPath = ClusterSourceDefaults.hubSocketPath
-    @AppStorage("preferHubSocket") private var preferHubSocket = true
-    @AppStorage("privateSSHMux") private var privateSSHMux = false
-    @AppStorage("fallbackToStatusPage") private var fallbackToStatusPage = false
-    @AppStorage("autoRefresh") private var autoRefresh = true
-    @AppStorage("refreshInterval") private var refreshInterval = 60
-    @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
-    @AppStorage("cityCycleDemo") private var cityCycleDemo = false
-    @AppStorage(GPUTelemetrySettings.pathKey) private var gpuTelemetryPath = ""
-    @AppStorage(GPUTelemetrySettings.hostKey) private var gpuTelemetryHost = GPUTelemetrySettings.defaultHost
+    private let store: ClusterStore
+    @Bindable private var preferences: AppPreferences
     @State private var launchAtLoginState = LaunchAtLoginToggleState.current
     @State private var launchAtLoginError: String?
-    @State private var store = ClusterStore.shared
-    @State private var telemetryReloadTask: Task<Void, Never>?
+    @State private var telemetryReloadRevision = 0
 
-    private var source: ClusterSource {
-        ClusterSourceResolution.source(
-            kind: dataSourceKind, url: statusPageURL, host: sshHost,
-            localPath: localSnapshotPath, privateMux: privateSSHMux, hubPath: hubSocketPath
-        )
+    private struct TelemetryReload: Equatable {
+        let source: ClusterSource
+        let file: String
+        let host: String
+        let boundHost: String
+        let revision: Int
     }
+
+    init(store: ClusterStore = .shared) {
+        self.store = store
+        preferences = store.preferences
+    }
+
+    private var source: ClusterSource { preferences.source }
 
     private var isHubSource: Bool {
         if case .hubSocket = source { true } else { false }
     }
 
     private var usesHubSocket: Bool {
-        isHubSource || (source.usesSSH && preferHubSocket)
+        preferences.refreshConfiguration.hubSource != nil
     }
 
     private var refreshMinimum: Int {
@@ -93,32 +87,33 @@ struct AppSettingsView: View {
     }
 
     private var effectiveRefreshInterval: Int {
-        RefreshLoopPolicy.effectiveInterval(refreshInterval, minimum: refreshMinimum)
+        RefreshLoopPolicy.effectiveInterval(preferences.refreshInterval, minimum: refreshMinimum)
     }
 
     private var refreshIntervalBinding: Binding<Int> {
         Binding(
             get: { effectiveRefreshInterval },
-            set: { refreshInterval = $0 }
+            set: { preferences.refreshInterval = $0 }
         )
     }
 
     var body: some View {
+        let telemetryReload = telemetryReload
         TabView {
             Form {
                 Section("Data source") {
-                    Picker("Source", selection: $dataSourceKind) {
+                    Picker("Source", selection: $preferences.dataSourceKind) {
                         ForEach(ClusterSourceKind.allCases, id: \.rawValue) { kind in
-                            Text(kind.title).tag(kind.rawValue)
+                            Text(kind.title).tag(kind)
                         }
                     }
                     .pickerStyle(.menu)
 
                     if source.usesSSH {
-                        Toggle("Prefer local hub", isOn: $preferHubSocket)
+                        Toggle("Prefer local hub", isOn: $preferences.preferHubSocket)
                     }
                     if usesHubSocket {
-                        TextField("Hub socket path", text: $hubSocketPath, prompt: Text(ClusterSourceDefaults.hubSocketPath))
+                        TextField("Hub socket path", text: $preferences.hubSocketPath, prompt: Text(ClusterSourceDefaults.hubSocketPath))
                             .textFieldStyle(.roundedBorder)
                             .help("Clear the field to use the default socket path.")
                     }
@@ -126,25 +121,25 @@ struct AppSettingsView: View {
                     if source.usesSSH || isHubSource {
                         TextField(
                             source.usesSSH ? "SSH host" : "Fallback SSH host",
-                            text: $sshHost,
+                            text: $preferences.sshHost,
                             prompt: Text("login-node.example.edu")
                         )
                         .textFieldStyle(.roundedBorder)
-                        Toggle("Use an app-private SSH connection", isOn: $privateSSHMux)
+                        Toggle("Use an app-private SSH connection", isOn: $preferences.privateSSHMux)
                             .help("Otherwise, the app reuses the shared SSH connection.")
-                        Toggle("Fall back to Colby’s public status page", isOn: $fallbackToStatusPage)
+                        Toggle("Fall back to Colby’s public status page", isOn: $preferences.fallbackToStatusPage)
                             .help("Public status has GPU counts but no jobs or queue.")
                         Text(connectionDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if source.localSnapshotPath != nil {
-                        TextField("Snapshot file", text: $localSnapshotPath, prompt: Text(ClusterSourceDefaults.localSnapshotPath))
+                        TextField("Snapshot file", text: $preferences.localSnapshotPath, prompt: Text(ClusterSourceDefaults.localSnapshotPath))
                             .textFieldStyle(.roundedBorder)
                         Text("Reads an existing harness snapshot without SSH or HTTP. Clear the field to use the default path.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
-                        TextField("Status page URL", text: $statusPageURL, prompt: Text(ClusterSourceDefaults.statusPageURL))
+                        TextField("Status page URL", text: $preferences.statusPageURL, prompt: Text(ClusterSourceDefaults.statusPageURL))
                             .textFieldStyle(.roundedBorder)
                         Text("Recommended. Colby HPC's public GPU page or a colby-gpu-status/1 JSON feed. No SSH login needed.")
                             .font(.caption)
@@ -162,14 +157,14 @@ struct AppSettingsView: View {
                 }
 
                 Section("Refresh") {
-                    Toggle("Refresh automatically", isOn: $autoRefresh)
+                    Toggle("Refresh automatically", isOn: $preferences.autoRefresh)
                     Stepper(
                         "Every \(effectiveRefreshInterval) seconds",
                         value: refreshIntervalBinding,
                         in: refreshMinimum...RefreshLoopPolicy.maximumInterval,
                         step: 30
                     )
-                        .disabled(!autoRefresh)
+                        .disabled(!preferences.autoRefresh)
                     Text("With automatic refresh on, the hub streams updates while connected. SSH polls at least 60 seconds apart; pages and files at least 30 seconds apart. Failures back off up to 15 minutes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -191,7 +186,7 @@ struct AppSettingsView: View {
                 }
 
                 Section("Advanced") {
-                    TextField("Cluster username", text: $clusterUsername, prompt: Text(NSUserName()))
+                    TextField("Cluster username", text: $preferences.clusterUsername, prompt: Text(NSUserName()))
                         .textFieldStyle(.roundedBorder)
                     Text("Highlights your jobs. Leave blank to detect your SSH username automatically.")
                         .font(.caption)
@@ -203,13 +198,13 @@ struct AppSettingsView: View {
 
             Form {
                 Section("Display") {
-                    Picker("Theme", selection: $appTheme) {
+                    Picker("Theme", selection: $preferences.appTheme) {
                         ForEach(AppTheme.allCases) { theme in
-                            Text(theme.title).tag(theme.rawValue)
+                            Text(theme.title).tag(theme)
                         }
                     }
                     .pickerStyle(.menu)
-                    Toggle(isOn: $cityCycleDemo) {
+                    Toggle(isOn: $preferences.cityCycleDemo) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Preview day and night")
                             Text("Shows a full day in 90 seconds")
@@ -231,14 +226,14 @@ struct AppSettingsView: View {
                     } else {
                         TextField(
                             "Telemetry file",
-                            text: $gpuTelemetryPath,
+                            text: $preferences.gpuTelemetryPath,
                             prompt: Text("~/path/to/gpu-telemetry.json")
                         )
                         .textFieldStyle(.roundedBorder)
                         Text(telemetryDescription)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        TextField("Feed's cluster", text: $gpuTelemetryHost)
+                        TextField("Feed's cluster", text: $preferences.gpuTelemetryHost)
                             .textFieldStyle(.roundedBorder)
                         Text("Readings only appear when the connection's host matches this one. For a status page, set it to the host the feed describes.")
                             .font(.caption)
@@ -251,15 +246,14 @@ struct AppSettingsView: View {
             }
             .formStyle(.grouped)
             .tabItem { Label("Telemetry", systemImage: "waveform.path.ecg") }
-            .task { await store.refreshGPUTelemetry(host: telemetryHost) }
         }
-        // Attached to the whole window: the connection fields live on another tab, and
-        // an unselected tab's modifiers do not run.
-        .onChange(of: gpuTelemetryPath) { _, _ in reloadTelemetry() }
-        .onChange(of: gpuTelemetryHost) { _, _ in reloadTelemetry(afterTyping: false) }
-        .onChange(of: sshHost) { _, _ in reloadTelemetry(afterTyping: false) }
-        .onChange(of: statusPageURL) { _, _ in reloadTelemetry(afterTyping: false) }
-        .onChange(of: dataSourceKind) { _, _ in reloadTelemetry(afterTyping: false) }
+        // Own the reload in the window's lifecycle. Replacing its inputs or closing
+        // Settings cancels both the typing debounce and any outstanding file read.
+        .task(id: telemetryReload) {
+            guard let telemetryReload else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            await store.refreshGPUTelemetry(host: telemetryReload.host)
+        }
         .scenePadding()
         .frame(width: 470, height: 392)
     }
@@ -268,7 +262,7 @@ struct AppSettingsView: View {
         if isHubSource {
             return "Streams from the local hub. Leave the fallback SSH host blank to skip SSH if the hub is unavailable."
         }
-        if preferHubSocket {
+        if preferences.preferHubSocket {
             return "Streams from the local hub when available; otherwise uses SSH. Ask the HPC admin before polling the login node."
         }
         return "Reads GPU and queue status and cached GPU readings. Ask the HPC admin before polling the login node."
@@ -293,7 +287,7 @@ struct AppSettingsView: View {
             let freshness = snapshot.freshness(at: timeline.date)
             VStack(alignment: .leading, spacing: 5) {
                 LabeledContent("File") {
-                    Text(snapshot.sourcePath ?? source.localSnapshotPath ?? GPUTelemetryReader.resolvedPath(gpuTelemetryPath))
+                    Text(snapshot.sourcePath ?? source.localSnapshotPath ?? GPUTelemetryReader.resolvedPath(preferences.gpuTelemetryPath))
                         .font(.caption)
                         .textSelection(.enabled)
                         .lineLimit(2)
@@ -306,7 +300,7 @@ struct AppSettingsView: View {
                 ))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(GPUTelemetrySummaryView.tint(
-                    freshness, palette: (AppTheme(rawValue: appTheme) ?? .graphite).palette,
+                    freshness, palette: preferences.appTheme.palette,
                     hasReadError: snapshot.readError != nil
                 ))
                 Text(telemetryMeasurementSummary(snapshot))
@@ -328,7 +322,7 @@ struct AppSettingsView: View {
                     if source.localSnapshotPath != nil {
                         Task { await store.refresh(source: source) }
                     } else {
-                        reloadTelemetry(afterTyping: false)
+                        telemetryReloadRevision &+= 1
                     }
                 }
                     .buttonStyle(.borderless)
@@ -348,43 +342,29 @@ struct AppSettingsView: View {
     }
 
     private var telemetryConnectionHost: String? {
-        if let host = source.sshHost { return host }
-        if isHubSource {
-            let host = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !host.isEmpty { return host }
-        }
-        return nil
+        let configuration = preferences.refreshConfiguration
+        return configuration.source.sshHost ?? configuration.sshFallback?.sshHost
     }
 
-    /// The host a stored reading is attributed to, mirroring `ClusterStore`.
-    private var telemetryHost: String {
-        telemetryConnectionHost ?? gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var telemetryReload: TelemetryReload? {
+        let source = source
+        guard source.localSnapshotPath == nil else { return nil }
+        let feed = preferences.gpuTelemetryHost
+        return TelemetryReload(
+            source: source, file: preferences.gpuTelemetryPath, host: telemetryConnectionHost ?? feed,
+            boundHost: feed, revision: telemetryReloadRevision
+        )
     }
 
     private var isHostMismatched: Bool {
         guard source.localSnapshotPath == nil else { return false }
-        let feed = gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !gpuTelemetryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let feed = preferences.gpuTelemetryHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !preferences.gpuTelemetryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         guard !feed.isEmpty else { return true }
         if let host = telemetryConnectionHost {
             return host.caseInsensitiveCompare(feed) != .orderedSame
         }
         return false
-    }
-
-    /// Settings changes only re-read the configured file; they never start a
-    /// collection run on the cluster. Typed edits settle briefly first so one
-    /// keystroke per character does not mean one file read per character.
-    private func reloadTelemetry(afterTyping: Bool = true) {
-        telemetryReloadTask?.cancel()
-        let host = telemetryHost
-        telemetryReloadTask = Task {
-            if afterTyping {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled else { return }
-            }
-            await store.refreshGPUTelemetry(host: host)
-        }
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {

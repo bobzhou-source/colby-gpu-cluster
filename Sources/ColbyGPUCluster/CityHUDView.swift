@@ -233,11 +233,6 @@ enum InspectorText {
         String(format: "%.0f", (mib / 1_024).rounded())
     }
 
-    static func spacedDuration(_ compact: String) -> String {
-        guard let unit = compact.last, "smhd".contains(unit), compact.first?.isNumber == true else { return compact }
-        return "\(compact.dropLast()) \(unit)"
-    }
-
     private static func cpu(cpus: Int?, memoryMB: Int?) -> String? {
         let cores = cpus.flatMap { $0 > 0 ? "\($0)c" : nil }
         let memory = memoryMB.flatMap { $0 > 0 ? "\(gibibytes(Double($0)))G" : nil }
@@ -347,7 +342,7 @@ struct GPUTelemetrySummaryView: View {
     static func ageText(sampledAt: Date, now: Date, spaced: Bool = false) -> String {
         let seconds = now.timeIntervalSince(sampledAt)
         let compact = DurationText.compact(Int(abs(seconds)))
-        let duration = spaced ? InspectorText.spacedDuration(compact) : compact
+        let duration = spaced ? DurationText.spaced(compact) : compact
         return seconds < 0 ? "\(duration) ahead of this Mac's clock" : "\(duration) ago"
     }
 
@@ -480,7 +475,7 @@ private struct JobList: View {
             }
             MeterBar(fraction: job.progress ?? 0, tint: isOwn ? palette.own : palette.secondary, track: palette.track)
                 .frame(width: 42)
-            Text(InspectorText.spacedDuration(job.remainingText))
+            Text(DurationText.spaced(job.remainingText))
                 .font(palette.text(11))
                 .foregroundStyle(palette.secondary)
                 .minimumScaleFactor(0.82)

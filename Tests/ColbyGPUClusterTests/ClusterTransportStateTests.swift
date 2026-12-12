@@ -21,17 +21,17 @@ final class ClusterTransportStateTests: XCTestCase {
         XCTAssertTrue(restored.isCachedSnapshot)
         XCTAssertEqual(restored.snapshot.nodes.first?.name, "cached")
         XCTAssertEqual(restored.lastSuccessfulAt, observed)
-        XCTAssertEqual(restored.refreshState(at: observed, staleAfter: 120), .stale)
+        XCTAssertEqual(restored.refreshState(at: observed), .stale)
         await attempt?.value
         XCTAssertNotNil(restored.errorMessage)
         XCTAssertEqual(restored.snapshot.generatedAt, observed)
-        XCTAssertEqual(restored.refreshState(at: observed.addingTimeInterval(1_000), staleAfter: 120), .stale)
+        XCTAssertEqual(restored.refreshState(at: observed.addingTimeInterval(1_000)), .stale)
 
         let other = ClusterSource.statusPage(url: "https://cluster.example/other.json")
         await restored.refresh(source: other)
         XCTAssertTrue(restored.snapshot.nodes.isEmpty)
         XCTAssertNil(restored.lastSuccessfulAt)
-        XCTAssertEqual(restored.refreshState(at: observed, staleAfter: 120), .unavailable)
+        XCTAssertEqual(restored.refreshState(at: observed), .unavailable)
         XCTAssertNotNil(ClusterSnapshotCache.load(from: cache, source: page))
     }
 
@@ -45,7 +45,7 @@ final class ClusterTransportStateTests: XCTestCase {
         await store.refresh(source: page)
 
         XCTAssertEqual(store.snapshot.nodes.first?.name, "partial")
-        XCTAssertEqual(store.refreshState(at: partial.generatedAt, staleAfter: 120), .stale)
+        XCTAssertEqual(store.refreshState(at: partial.generatedAt), .stale)
         XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page)?.nodes.first?.name, "complete")
 
         try Data("{broken".utf8).write(to: cache)
@@ -96,8 +96,8 @@ final class ClusterTransportStateTests: XCTestCase {
         let wake = store.systemDidWake()
         let wakeDelay = await clock.request(1)
         XCTAssertEqual(wakeDelay, .seconds(4))
-        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .refreshing)
-        XCTAssertEqual(store.refreshState(at: observed.addingTimeInterval(121), staleAfter: 120), .stale)
+        XCTAssertEqual(store.refreshState(at: observed), .refreshing)
+        XCTAssertEqual(store.refreshState(at: observed.addingTimeInterval(121)), .stale)
         XCTAssertNotNil(store.systemDidWake())
         XCTAssertNil(store.networkPathChanged(isSatisfied: false))
         XCTAssertNil(store.networkPathChanged(isSatisfied: true))
@@ -110,7 +110,7 @@ final class ClusterTransportStateTests: XCTestCase {
         let totalFetches = await fetches.count
         XCTAssertEqual(afterWakeDelay, .seconds(30))
         XCTAssertEqual(totalFetches, 2)
-        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
+        XCTAssertEqual(store.refreshState(at: observed), .fresh)
     }
 
     func testNetworkRecoveryDuringWakeFetchRetriesImmediatelyAndCoalescesEdges() async {
@@ -190,7 +190,7 @@ final class ClusterTransportStateTests: XCTestCase {
         }
         await change.value
         XCTAssertEqual(store.snapshot.nodes.first?.name, "current")
-        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
+        XCTAssertEqual(store.refreshState(at: observed), .fresh)
 
         _ = await clock.request(1)
         let newWake = store.systemDidWake()
@@ -201,7 +201,7 @@ final class ClusterTransportStateTests: XCTestCase {
             XCTFail("The replacement source must be able to start its own wake refresh.")
             return
         }
-        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .refreshing)
+        XCTAssertEqual(store.refreshState(at: observed), .refreshing)
         let settleDelay = await clock.request(2)
         XCTAssertEqual(settleDelay, .seconds(4))
         await clock.release(2)
@@ -210,7 +210,7 @@ final class ClusterTransportStateTests: XCTestCase {
         let totalFetches = await fetches.count
         XCTAssertEqual(totalFetches, 3)
         XCTAssertEqual(store.snapshot.nodes.first?.name, "current")
-        XCTAssertEqual(store.refreshState(at: observed, staleAfter: 120), .fresh)
+        XCTAssertEqual(store.refreshState(at: observed), .fresh)
     }
 
     func testSourceSwitchDropsReconnectQueuedForSupersededWakeFetch() async {

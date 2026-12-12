@@ -36,9 +36,87 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(store.snapshot.freeGPUs, 1)
         XCTAssertEqual(store.snapshot.totalGPUs, 1)
         XCTAssertNotNil(store.lastErrorAt)
-        XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 1_100), staleAfter: 500), .stale)
+        XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 1_100)), .stale)
         XCTAssertEqual(store.menuBarStatus.text, "1/1")
         XCTAssertEqual(store.menuBarStatus.symbolName, "exclamationmark.triangle")
+    }
+
+    func testIdenticalSnapshotDoesNotPublishContentChanges() async throws {
+        let expected = try SlurmParser.parseSnapshot("""
+        ===SINFO===
+        n7|idle|gpu:L4:1|gpu:L4:0(IDX:N/A)
+        ===SQUEUE===
+        ===RC=== 0 0
+        """)
+        let store = ClusterStore(fetchSnapshot: { _ in expected }, preferences: AppPreferences(defaults: nil))
+        await store.refresh(host: "colby")
+        XCTAssertEqual(store.snapshot, expected)
+
+        // A manual poll still starts/stops its spinner; its unchanged data must
+        // not invalidate the menu label, scene, or other readers of the payload.
+        withObservationTracking {
+            _ = (store.snapshot, store.lastSuccessfulAt, store.gpuTelemetry, store.hasLoaded,
+                 store.isCachedSnapshot, store.errorMessage, store.lastErrorAt, store.activeTransportBadge,
+                 store.menuBarStatus)
+        } onChange: {
+            XCTFail("An identical snapshot invalidated observable content")
+        }
+        await store.refresh(host: "colby")
+    }
+
+    func testStoredPreferencesRoundTripAndOnlyConnectionEditsReconfigureRefresh() throws {
+        let suite = "AppShellTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("ssh", forKey: "dataSourceKind")
+        defaults.set(" colby ", forKey: "sshHost")
+        defaults.set(false, forKey: "preferHubSocket")
+        defaults.set("blueprint", forKey: "appTheme")
+        defaults.set("router", forKey: "panelViewMode")
+        defaults.set("eval", forKey: "routerRole")
+        defaults.set("/tmp/telemetry.json", forKey: GPUTelemetrySettings.pathKey)
+
+        let preferences = AppPreferences(defaults: defaults)
+        XCTAssertEqual(preferences.refreshConfiguration.source, .ssh(host: "colby"))
+        XCTAssertNil(preferences.refreshConfiguration.hubSource)
+        XCTAssertEqual(preferences.appTheme, .blueprint)
+        XCTAssertEqual(preferences.mode, .router)
+        XCTAssertEqual(preferences.routerQuery.role, .eval)
+        XCTAssertEqual(preferences.gpuTelemetryPath, "/tmp/telemetry.json")
+
+        var refreshes: [RefreshConfiguration] = []
+        preferences.onRefreshConfigurationChanged = { refreshes.append($0) }
+        preferences.appTheme = .terminal
+        preferences.routerGPUs = 2
+        preferences.gpuTelemetryHost = "other-cluster"
+        preferences.preferHubSocket = false
+        XCTAssertTrue(refreshes.isEmpty)
+
+        preferences.preferHubSocket = true
+        preferences.refreshInterval = 90
+        XCTAssertEqual(refreshes.map(\.interval), [60, 90])
+        XCTAssertEqual(refreshes.last?.hubSource?.hubSocketPath, ClusterSourceDefaults.hubSocketPath)
+
+        let reopened = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reopened.appTheme, .terminal)
+        XCTAssertEqual(reopened.routerQuery.gpus, 2)
+        XCTAssertEqual(reopened.gpuTelemetryHost, "other-cluster")
+        XCTAssertEqual(reopened.refreshConfiguration, refreshes.last)
+    }
+
+    func testSnapshotFreshnessUsesTheConfiguredSourcesMinimumInterval() async {
+        let observed = Date(timeIntervalSince1970: 1_000)
+        let snapshot = ClusterSnapshot(generatedAt: observed, nodes: [], pending: [])
+        let store = ClusterStore(fetchSnapshot: { _ in snapshot }, preferences: AppPreferences(defaults: nil))
+        let source = ClusterSource.statusPage(url: "https://example.org/status")
+        await store.configureRefresh(.init(source: source, enabled: false, interval: 5))?.value
+        XCTAssertEqual(store.refreshState(at: observed - 5), .fresh)
+        XCTAssertEqual(store.refreshState(at: observed - 6), .stale)
+        XCTAssertEqual(store.refreshState(at: observed + 60), .fresh)
+        XCTAssertEqual(store.refreshState(at: observed + 61), .stale)
+        store.configureRefresh(.init(source: source, enabled: false, interval: 90))
+        XCTAssertEqual(store.refreshState(at: observed + 61), .fresh)
+        XCTAssertEqual(store.refreshState(at: observed + 181), .stale)
     }
 
     func testStatusClockPublishesOnlyWhenTheVisibleBadgeChanges() async throws {
@@ -172,7 +250,7 @@ final class AppShellTests: XCTestCase {
         XCTAssertFalse(store.snapshot.queuePublished)
         XCTAssertTrue(store.snapshot.pending.isEmpty)
         XCTAssertTrue(store.snapshot.nodes.allSatisfy { $0.jobs.isEmpty })
-        XCTAssertEqual(store.refreshState(at: fallbackSnapshot.generatedAt, staleAfter: 120), .fresh)
+        XCTAssertEqual(store.refreshState(at: fallbackSnapshot.generatedAt), .fresh)
         XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: ssh), cached)
 
         await sshOffline.set(false)
@@ -211,7 +289,7 @@ final class AppShellTests: XCTestCase {
         let hosts = await recorder.hosts
         XCTAssertEqual(hosts, [ssh.identity, "http:\(ClusterSourceDefaults.statusPageURL)", ssh.identity])
         XCTAssertNil(store.statusPageFallbackMessage)
-        XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 10_000), staleAfter: 120), .unavailable)
+        XCTAssertEqual(store.refreshState(at: Date(timeIntervalSince1970: 10_000)), .unavailable)
         XCTAssertNotNil(store.errorMessage)
     }
 
@@ -234,7 +312,7 @@ final class AppShellTests: XCTestCase {
 
         XCTAssertEqual(store.snapshot, previous)
         XCTAssertNil(store.statusPageFallbackMessage)
-        XCTAssertEqual(store.refreshState(at: time, staleAfter: 120), .stale)
+        XCTAssertEqual(store.refreshState(at: time), .stale)
         XCTAssertNotNil(store.errorMessage)
     }
 
@@ -370,7 +448,7 @@ final class AppShellTests: XCTestCase {
         XCTAssertTrue(hosts.isEmpty)
         XCTAssertTrue(store.hasLoaded)
         XCTAssertFalse(store.isRefreshing)
-        XCTAssertEqual(store.refreshState(at: .now, staleAfter: 60), .unavailable)
+        XCTAssertEqual(store.refreshState(at: .now), .unavailable)
         XCTAssertEqual(store.errorMessage, "No SSH host configured — set one in Settings.")
     }
 

@@ -1,0 +1,1331 @@
+import AppKit
+import SwiftUI
+
+extension CityRenderer {
+    nonisolated static func voxelTreeCanopyCount(x: CGFloat, y: CGFloat) -> Int {
+        Int(UInt(bitPattern: Self.byteHash("\(x)-\(y)-canopy")) % 3) + 1
+    }
+
+    /// Sidewalk furniture for the street band: benches and planters alternate
+    /// along the local-street sidewalks, hydrants hug intersection corners,
+    /// and mailboxes stand at every second plot corner. Placement derives only
+    /// from world geometry (streets, plots, lamps) so the set is stable
+    /// regardless of job data. Drawn from the depth-sorted pass so props in
+    /// front of a plot podium paint over it instead of being buried.
+    func drawStreetProp(
+        context: inout GraphicsContext,
+        prop: CityPlacementPlan.Prop,
+        sample: CityPalette.Sample
+    ) {
+        switch prop.kind {
+        case let .bench(alongX, rearX, rearY):
+            drawStreetPropBench(context: &context, x: prop.x, y: prop.y, alongX: alongX, rearX: rearX, rearY: rearY, sample: sample)
+        case let .planter(seed):
+            drawStreetPropPlanter(context: &context, x: prop.x, y: prop.y, seed: seed, sample: sample)
+        case .hydrant:
+            drawStreetPropHydrant(context: &context, x: prop.x, y: prop.y, sample: sample)
+        case .mailbox:
+            drawStreetPropMailbox(context: &context, x: prop.x, y: prop.y, sample: sample)
+        }
+    }
+    /// Tiny ink contact shadow: world radii mapped through the iso scale so
+    /// the ellipse hugs the prop footprint at every zoom.
+    private func streetPropShadow(
+        context: inout GraphicsContext,
+        x: CGFloat, y: CGFloat,
+        worldRX: CGFloat, worldRY: CGFloat,
+        sample: CityPalette.Sample
+    ) {
+        let center = IsoProjection.project(x, y, 0.01)
+        let radiusX = worldRX * IsoProjection.s, radiusY = worldRY * IsoProjection.fy
+        context.fill(
+            Path(ellipseIn: CGRect(x: center.x - radiusX, y: center.y - radiusY, width: radiusX * 2, height: radiusY * 2)),
+            with: .color(nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.8).opacity(0.12))
+        )
+    }
+
+    /// Wood-slat bench facing the road: a seat box on two stubby legs with a
+    /// back slat standing at the edge away from the asphalt.
+    private func drawStreetPropBench(
+        context: inout GraphicsContext,
+        x: CGFloat, y: CGFloat,
+        alongX: Bool,
+        rearX: CGFloat, rearY: CGFloat,
+        sample: CityPalette.Sample
+    ) {
+        let wood = Self.mixed(CalmCityStyle.marigold, CalmCityStyle.soilTop, 0.45)
+        let leg = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.8)
+        let top = nightified(wood, sample: sample, attenuation: 0.8)
+        let se = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
+        let sw = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.34), sample: sample, attenuation: 0.8)
+        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.6, worldRY: 0.25, sample: sample)
+        let halfLength: CGFloat = 0.5, halfDepth: CGFloat = 0.175, legSize: CGFloat = 0.08
+        for end in [-1 as CGFloat, 1] {
+            let legX = alongX ? x + end * (halfLength - 0.06 - legSize) : x - legSize / 2
+            let legY = alongX ? y - legSize / 2 : y + end * (halfLength - 0.06 - legSize)
+            box(context: &context, x: legX, y: legY, w: legSize, d: legSize, h: 0.28, top: leg, se: leg, sw: leg)
+        }
+        box(
+            context: &context,
+            x: alongX ? x - halfLength : x - halfDepth,
+            y: alongX ? y - halfDepth : y - halfLength,
+            w: alongX ? halfLength * 2 : halfDepth * 2,
+            d: alongX ? halfDepth * 2 : halfLength * 2,
+            h: 0.40, z0: 0.28, top: top, se: se, sw: sw
+        )
+        let backCenterX = x + rearX * (halfDepth - 0.05), backCenterY = y + rearY * (halfDepth - 0.05)
+        box(
+            context: &context,
+            x: alongX ? backCenterX - halfLength : backCenterX - 0.05,
+            y: alongX ? backCenterY - 0.05 : backCenterY - halfLength,
+            w: alongX ? halfLength * 2 : 0.1,
+            d: alongX ? 0.1 : halfLength * 2,
+            h: 0.75, z0: 0.40, top: top, se: se, sw: sw
+        )
+    }
+
+    /// Paper-tone planter tub with tiny leaf tufts and a single blossom dot;
+    /// tuft offsets derive from the placement hash so each pot differs.
+    private func drawStreetPropPlanter(
+        context: inout GraphicsContext,
+        x: CGFloat, y: CGFloat,
+        seed: Int,
+        sample: CityPalette.Sample
+    ) {
+        let tub = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.3)
+        let top = nightified(tub, sample: sample, attenuation: 0.8)
+        let se = nightified(Self.mixed(tub, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
+        let sw = nightified(Self.mixed(tub, CalmCityStyle.ink, 0.34), sample: sample, attenuation: 0.8)
+        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.3, worldRY: 0.2, sample: sample)
+        box(context: &context, x: x - 0.225, y: y - 0.225, w: 0.45, d: 0.45, h: 0.35, top: top, se: se, sw: sw)
+        let leaf = nightified(CalmCityStyle.leaf, sample: sample, attenuation: 0.8)
+        let leafDeep = nightified(CalmCityStyle.leafDeep, sample: sample, attenuation: 0.8)
+        for tuft in 0..<3 {
+            let dx = (CGFloat((seed >> (tuft * 5)) % 13) / 13 - 0.5) * 0.24
+            let dy = (CGFloat((seed >> (tuft * 5 + 7)) % 11) / 11 - 0.5) * 0.24
+            let z = 0.5 + CGFloat((seed >> (tuft * 3 + 12)) % 5) / 5 * 0.2
+            let point = IsoProjection.project(x + dx, y + dy, z)
+            context.fill(
+                Path(ellipseIn: CGRect(x: point.x - 0.8, y: point.y - 0.45, width: 1.6, height: 0.9)),
+                with: .color(tuft % 2 == 0 ? leaf : leafDeep)
+            )
+        }
+        let bloom = IsoProjection.project(x, y, 0.68)
+        context.fill(
+            Path(ellipseIn: CGRect(x: bloom.x - 0.5, y: bloom.y - 0.5, width: 1, height: 1)),
+            with: .color(nightified(CalmCityStyle.blossom, sample: sample, attenuation: 0.8))
+        )
+    }
+
+    /// Coral hydrant: a small voxel body with a dome cap and two side nubs.
+    private func drawStreetPropHydrant(
+        context: inout GraphicsContext,
+        x: CGFloat, y: CGFloat,
+        sample: CityPalette.Sample
+    ) {
+        let coral = Self.mixed(CalmCityStyle.coral, CalmCityStyle.ink, 0.1)
+        let top = nightified(Self.mixed(CalmCityStyle.coral, CalmCityStyle.paper, 0.2), sample: sample, attenuation: 0.8)
+        let body = nightified(coral, sample: sample, attenuation: 0.8)
+        let se = nightified(Self.mixed(coral, CalmCityStyle.ink, 0.25), sample: sample, attenuation: 0.8)
+        let sw = nightified(Self.mixed(coral, CalmCityStyle.ink, 0.38), sample: sample, attenuation: 0.8)
+        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.16, worldRY: 0.12, sample: sample)
+        box(context: &context, x: x - 0.11, y: y - 0.11, w: 0.22, d: 0.22, h: 0.5, top: body, se: se, sw: sw)
+        box(context: &context, x: x - 0.07, y: y - 0.07, w: 0.14, d: 0.14, h: 0.62, z0: 0.5, top: top, se: se, sw: sw)
+        box(context: &context, x: x + 0.11, y: y - 0.03, w: 0.06, d: 0.06, h: 0.36, z0: 0.28, top: top, se: se, sw: sw)
+        box(context: &context, x: x - 0.03, y: y + 0.11, w: 0.06, d: 0.06, h: 0.36, z0: 0.28, top: top, se: se, sw: sw)
+    }
+
+    /// Water-blue mailbox on a dark ink-blue post with a tiny paper flag.
+    private func drawStreetPropMailbox(
+        context: inout GraphicsContext,
+        x: CGFloat, y: CGFloat,
+        sample: CityPalette.Sample
+    ) {
+        let post = nightified(Self.mixed(CalmCityStyle.ink, CalmCityStyle.water, 0.2), sample: sample, attenuation: 0.8)
+        let top = nightified(CalmCityStyle.water, sample: sample, attenuation: 0.8)
+        let se = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
+        let sw = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.34), sample: sample, attenuation: 0.8)
+        let flag = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.8)
+        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.15, worldRY: 0.1, sample: sample)
+        box(context: &context, x: x - 0.035, y: y - 0.035, w: 0.07, d: 0.07, h: 0.55, top: post, se: post, sw: post)
+        box(context: &context, x: x - 0.17, y: y - 0.12, w: 0.34, d: 0.24, h: 0.79, z0: 0.55, top: top, se: se, sw: sw)
+        box(context: &context, x: x + 0.15, y: y - 0.015, w: 0.03, d: 0.03, h: 0.93, z0: 0.79, top: flag, se: flag, sw: flag)
+        box(context: &context, x: x + 0.15, y: y - 0.015, w: 0.11, d: 0.03, h: 0.95, z0: 0.92, top: flag, se: flag, sw: flag)
+    }
+
+    func drawCampground(
+        context: inout GraphicsContext,
+        campground: CitySceneStaticPaths.Campground,
+        sample: CityPalette.Sample,
+        lighting: CityLighting.Sample,
+        band: ZoomBand
+    ) {
+        let center = campground.center
+        let projectedCenter = IsoProjection.project(center.x, center.y, 0)
+        let clearing = Path(ellipseIn: CGRect(
+            x: projectedCenter.x - 6.5,
+            y: projectedCenter.y - 3.1,
+            width: 13,
+            height: 6.2
+        ))
+        context.fill(
+            clearing,
+            with: .color(
+                nightified(
+                    Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.14),
+                    sample: sample
+                ).opacity(0.82)
+            )
+        )
+        if let campgroundKey = spriteAtlas.firstAvailableKey(["prop.campground"]),
+           spriteAtlas.drawStaticSprite(
+               key: campgroundKey,
+               context: &context,
+               at: projectedCenter,
+               sample: sample,
+               litFraction: sample.night > 0.3 ? 1.0 : 0.45
+           ) {
+            return
+        }
+
+        let cosine = cos(campground.heading)
+        let sine = sin(campground.heading)
+        func worldPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(
+                x: center.x + x * cosine - y * sine,
+                y: center.y + x * sine + y * cosine
+            )
+        }
+
+        let tentOffsets = [
+            CGPoint(x: -2.2, y: -0.8),
+            CGPoint(x: 2.2, y: -0.4),
+            CGPoint(x: 0.8, y: 1.9),
+        ]
+        if band == .province {
+            // Far zoom keeps only soft tent silhouettes on the clearing.
+            for index in 0..<min(2, min(campground.tentCount, tentOffsets.count)) {
+                let offset = tentOffsets[index]
+                let tent = worldPoint(offset.x, offset.y)
+                let north = IsoProjection.project(tent.x, tent.y - 0.8, 0.04)
+                let east = IsoProjection.project(tent.x + 1.0, tent.y, 0.04)
+                let south = IsoProjection.project(tent.x, tent.y + 0.8, 0.04)
+                let west = IsoProjection.project(tent.x - 1.0, tent.y, 0.04)
+                let peak = IsoProjection.project(tent.x, tent.y, 1.45)
+                let faces = CityPalette.faceColors(
+                    base: campgroundTentAccent(seed: campground.seed, index: index),
+                    sample: sample,
+                    lighting: lighting,
+                    nightAttenuation: 0.76
+                )
+                fill(context: &context, [north, east, peak], color: faces.right.color)
+                fill(context: &context, [east, south, peak], color: faces.right.color.opacity(0.88))
+                fill(context: &context, [south, west, peak], color: faces.left.color)
+                fill(context: &context, [west, north, peak], color: faces.top.color)
+            }
+            return
+        }
+
+        // Painter order inside the camp: far tents, the central fire, near
+        // tents, then the bench arc on the camera-near rim.
+        let fireWorld = worldPoint(0, 0)
+        let fireKey = fireWorld.x + fireWorld.y
+        var tents: [(index: Int, world: CGPoint, key: CGFloat)] = []
+        for index in 0..<min(campground.tentCount, tentOffsets.count) {
+            let world = worldPoint(tentOffsets[index].x, tentOffsets[index].y)
+            tents.append((index, world, world.x + world.y))
+        }
+        tents.sort { $0.key < $1.key }
+
+        var fireDrawn = false
+        for tent in tents {
+            if !fireDrawn, tent.key >= fireKey {
+                drawCampgroundFire(context: &context, center: fireWorld, seed: campground.seed, sample: sample)
+                fireDrawn = true
+            }
+            drawCampgroundRidgeTent(
+                context: &context,
+                center: tent.world,
+                heading: campground.heading,
+                accent: campgroundTentAccent(seed: campground.seed, index: tent.index),
+                sample: sample,
+                band: band
+            )
+            if tent.index == 1 {
+                drawCampgroundBackpack(context: &context, center: worldPoint(2.0, 0.55), sample: sample)
+            }
+        }
+        if !fireDrawn {
+            drawCampgroundFire(context: &context, center: fireWorld, seed: campground.seed, sample: sample)
+        }
+
+        // Two log benches arc the camera-near side at radius 2.2, each
+        // rotated to face the fire: long axis tangent to its radius. The
+        // 14/76-degree spread keeps one bench in the open sight channel at
+        // densely forested sites, where near-rim canopies (painted after
+        // the whole camp) overhang the clearing's near edge.
+        for degrees in [14.0, 76.0] {
+            let angle = CGFloat(degrees) * .pi / 180
+            drawCampgroundRotatedBox(
+                context: &context,
+                cx: center.x + cos(angle) * 2.2,
+                cy: center.y + sin(angle) * 2.2,
+                z0: 0.02,
+                w: 1.1,
+                d: 0.3,
+                h: 0.25,
+                angle: angle + .pi / 2,
+                top: nightColor(168, 128, 80, sample: sample, attenuation: 0.9),
+                se: nightColor(150, 112, 70, sample: sample),
+                sw: nightColor(132, 96, 58, sample: sample)
+            )
+        }
+    }
+
+    /// Per-tent canvas accent, shared across zoom bands so a tent keeps its
+    /// color while the camera dives from province to street.
+    private func campgroundTentAccent(seed: Int, index: Int) -> RGB {
+        let accents = [CalmCityStyle.coral, CalmCityStyle.water, CalmCityStyle.marigold]
+        return accents[(seed % 3 + index) % accents.count]
+    }
+
+    /// One crafted ridge tent: two-tone fabric panels over a wooden ridge
+    /// pole with uprights, an ink door triangle on the near panel, guy ropes
+    /// with stake dots (street zoom), and a soft groundsheet underneath.
+    private func drawCampgroundRidgeTent(
+        context: inout GraphicsContext,
+        center: CGPoint,
+        heading: CGFloat,
+        accent: RGB,
+        sample: CityPalette.Sample,
+        band: ZoomBand
+    ) {
+        let halfLength: CGFloat = 0.95
+        let halfDepth: CGFloat = 0.7
+        let ridgeHeight: CGFloat = 1.1
+        let eaveZ: CGFloat = 0.03
+        let cosine = cos(heading)
+        let sine = sin(heading)
+        func point(_ lx: CGFloat, _ ly: CGFloat, _ z: CGFloat) -> CGPoint {
+            IsoProjection.project(
+                center.x + lx * cosine - ly * sine,
+                center.y + lx * sine + ly * cosine,
+                z
+            )
+        }
+
+        // Soft groundsheet peeking out from under the canvas.
+        let sheet = point(0, 0, 0.02)
+        context.fill(
+            Path(ellipseIn: CGRect(x: sheet.x - 10.5, y: sheet.y - 5.6, width: 21, height: 11.2)),
+            with: .color(
+                nightified(Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.5), sample: sample)
+                    .opacity(0.5)
+            )
+        )
+
+        let ridgeA = point(-halfLength, 0, ridgeHeight)
+        let ridgeB = point(halfLength, 0, ridgeHeight)
+        let eaveNW = point(-halfLength, -halfDepth, eaveZ)
+        let eaveNE = point(halfLength, -halfDepth, eaveZ)
+        let eaveSW = point(-halfLength, halfDepth, eaveZ)
+        let eaveSE = point(halfLength, halfDepth, eaveZ)
+
+        let southNear = (eaveSW.y + eaveSE.y) / 2 > (eaveNW.y + eaveNE.y) / 2
+        let westNear = (eaveNW.y + eaveSW.y) / 2 > (eaveNE.y + eaveSE.y) / 2
+        let nearPanelColor = nightified(Self.mixed(CalmCityStyle.paper, accent, 0.55), sample: sample, attenuation: 0.85)
+        let farPanelColor = nightified(Self.mixed(CalmCityStyle.paper, accent, 0.72), sample: sample, attenuation: 0.95)
+        let nearGableColor = nightified(Self.mixed(CalmCityStyle.paper, accent, 0.62), sample: sample, attenuation: 0.9)
+        let farGableColor = nightified(Self.mixed(CalmCityStyle.paper, accent, 0.72), sample: sample, attenuation: 1)
+        let wood = nightColor(150, 112, 70, sample: sample)
+
+        // Far upright first so the canvas overlaps its foot.
+        let farUprightX = westNear ? halfLength + 0.05 : -halfLength - 0.05
+        stroke(
+            context: &context,
+            [point(farUprightX, 0, 0.02), point(farUprightX, 0, ridgeHeight + 0.05)],
+            color: wood,
+            width: 0.55
+        )
+
+        fill(context: &context, westNear ? [eaveSE, eaveNE, ridgeB] : [eaveNW, eaveSW, ridgeA], color: farGableColor)
+        fill(context: &context, southNear ? [eaveNW, eaveNE, ridgeB, ridgeA] : [eaveSW, eaveSE, ridgeB, ridgeA], color: farPanelColor)
+        fill(context: &context, southNear ? [eaveSW, eaveSE, ridgeB, ridgeA] : [eaveNW, eaveNE, ridgeB, ridgeA], color: nearPanelColor)
+        fill(context: &context, westNear ? [eaveNW, eaveSW, ridgeA] : [eaveSE, eaveNE, ridgeB], color: nearGableColor)
+
+        // Ink door triangle sitting on the near panel's slope.
+        let side: CGFloat = southNear ? 1 : -1
+        func panelPoint(_ lx: CGFloat, _ fraction: CGFloat) -> CGPoint {
+            point(
+                lx,
+                side * halfDepth * (1 - fraction),
+                eaveZ + fraction * (ridgeHeight - eaveZ)
+            )
+        }
+        fill(
+            context: &context,
+            [panelPoint(-0.225, 0.02), panelPoint(0.225, 0.02), panelPoint(0, 0.68)],
+            color: nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.8).opacity(0.55)
+        )
+
+        // Street zoom adds guy ropes from each ridge end to a stake set
+        // 0.55 out beyond the near corner, dotted with an ink stake.
+        if band == .street {
+            let ropeColor = nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.75).opacity(0.5)
+            for end in [-halfLength, halfLength] {
+                let corner = CGPoint(x: end, y: side * halfDepth)
+                let length = hypot(corner.x, corner.y)
+                let stake = CGPoint(
+                    x: corner.x + corner.x / length * 0.55,
+                    y: corner.y + corner.y / length * 0.55
+                )
+                let stakePoint = point(stake.x, stake.y, 0.02)
+                stroke(
+                    context: &context,
+                    [point(end, 0, ridgeHeight), stakePoint],
+                    color: ropeColor,
+                    width: 0.4
+                )
+                context.fill(
+                    Path(ellipseIn: CGRect(x: stakePoint.x - 0.22, y: stakePoint.y - 0.12, width: 0.44, height: 0.24)),
+                    with: .color(nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.75).opacity(0.65))
+                )
+            }
+        }
+
+        // Near upright and the ridge pole with its 0.25 overhang per end.
+        let nearUprightX = westNear ? -halfLength - 0.05 : halfLength + 0.05
+        stroke(
+            context: &context,
+            [point(nearUprightX, 0, 0.02), point(nearUprightX, 0, ridgeHeight + 0.05)],
+            color: wood,
+            width: 0.55
+        )
+        stroke(
+            context: &context,
+            [point(-halfLength - 0.25, 0, ridgeHeight + 0.04), point(halfLength + 0.25, 0, ridgeHeight + 0.04)],
+            color: wood,
+            width: 0.6
+        )
+    }
+
+    /// Stone-ring campfire at the clearing's heart: six stones, two crossed
+    /// logs, and once dusk settles an ember glow with two flame teardrops
+    /// over a warm ground pool. Both the site and palette bucket are stable
+    /// retained-base inputs; a wall clock must never enter this draw.
+    private func drawCampgroundFire(
+        context: inout GraphicsContext,
+        center: CGPoint,
+        seed: Int,
+        sample: CityPalette.Sample
+    ) {
+        let hearth = IsoProjection.project(center.x, center.y, 0.06)
+        let night = sample.night
+        let ember = min(max((night - 0.3) / 0.7, 0), 1)
+
+        if night > 0.3 {
+            fillSoftRadialEllipse(
+                context: &context,
+                center: IsoProjection.project(center.x, center.y, 0.02),
+                radiusX: 13.75,
+                radiusY: 6.9,
+                color: Color(red: 1, green: 0.62, blue: 0.30).opacity(0.10 * night)
+            )
+            fillSoftRadialEllipse(
+                context: &context,
+                center: hearth,
+                radiusX: 8.8,
+                radiusY: 4.4,
+                color: Color(red: 1, green: 0.55, blue: 0.2).opacity(0.5 * ember)
+            )
+        }
+
+        // Ring of six small stone boxes.
+        let stoneTop = nightColor(158, 156, 168, sample: sample, attenuation: 0.9)
+        let stoneSE = nightColor(150, 148, 160, sample: sample)
+        let stoneSW = nightColor(128, 126, 140, sample: sample)
+        let ringOffset = CGFloat(seed % 60) * .pi / 180
+        for index in 0..<6 {
+            let angle = ringOffset + CGFloat(index) * .pi / 3
+            let sx = center.x + cos(angle) * 0.5
+            let sy = center.y + sin(angle) * 0.5
+            box(
+                context: &context,
+                x: sx - 0.08,
+                y: sy - 0.08,
+                w: 0.16,
+                d: 0.16,
+                h: 0.18,
+                z0: 0.02,
+                top: stoneTop,
+                se: stoneSE,
+                sw: stoneSW
+            )
+        }
+
+        // Two crossed logs, rotated 60 degrees apart.
+        let logTop = nightColor(136, 100, 62, sample: sample, attenuation: 0.9)
+        let logSE = nightColor(118, 84, 50, sample: sample)
+        let logSW = nightColor(104, 72, 42, sample: sample)
+        let logAngle = CGFloat((seed >> 5) % 60) * .pi / 180
+        for index in 0..<2 {
+            drawCampgroundRotatedBox(
+                context: &context,
+                cx: center.x,
+                cy: center.y,
+                z0: 0.04 + CGFloat(index) * 0.05,
+                w: 0.7,
+                d: 0.14,
+                h: 0.14,
+                angle: logAngle + CGFloat(index) * .pi / 3,
+                top: logTop,
+                se: logSE,
+                sw: logSW
+            )
+        }
+
+        guard night > 0.3 else { return }
+        // Two teardrop flames flickering with a deterministic per-site phase.
+        let phase = Double(seed % 6_283) / 1_000
+        for index in 0..<2 {
+            let flicker = 1 + 0.15 * sin(sample.t * 2 * .pi + phase + Double(index) * 2.1)
+            let height = CGFloat(1.375 * flicker)
+            let halfWidth = CGFloat(0.42 * flicker)
+            let base = CGPoint(
+                x: hearth.x + (index == 0 ? -0.5 : 0.5),
+                y: hearth.y - 1.1 + CGFloat(index) * 0.25
+            )
+            var flame = Path()
+            flame.move(to: base)
+            flame.addCurve(
+                to: CGPoint(x: base.x, y: base.y - height),
+                control1: CGPoint(x: base.x + halfWidth, y: base.y - height * 0.2),
+                control2: CGPoint(x: base.x + halfWidth * 0.5, y: base.y - height * 0.75)
+            )
+            flame.addCurve(
+                to: base,
+                control1: CGPoint(x: base.x - halfWidth * 0.5, y: base.y - height * 0.75),
+                control2: CGPoint(x: base.x - halfWidth, y: base.y - height * 0.2)
+            )
+            context.fill(
+                flame,
+                with: .color(Color(red: 1, green: 0.72, blue: 0.30).opacity(0.9 * ember))
+            )
+        }
+    }
+
+    /// A little coral backpack resting beside one tent, darker flap on top.
+    private func drawCampgroundBackpack(
+        context: inout GraphicsContext,
+        center: CGPoint,
+        sample: CityPalette.Sample
+    ) {
+        box(
+            context: &context,
+            x: center.x - 0.15,
+            y: center.y - 0.11,
+            w: 0.3,
+            d: 0.22,
+            h: 0.4,
+            z0: 0.02,
+            top: nightified(Self.mixed(CalmCityStyle.coral, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.9),
+            se: nightified(CalmCityStyle.coral, sample: sample, attenuation: 0.85),
+            sw: nightified(CalmCityStyle.coral, sample: sample)
+        )
+    }
+
+    /// A small axis-free box: top plus the two camera-facing sides, used for
+    /// benches and fire logs that sit rotated on the clearing floor.
+    private func drawCampgroundRotatedBox(
+        context: inout GraphicsContext,
+        cx: CGFloat,
+        cy: CGFloat,
+        z0: CGFloat,
+        w: CGFloat,
+        d: CGFloat,
+        h: CGFloat,
+        angle: CGFloat,
+        top: Color,
+        se: Color,
+        sw: Color
+    ) {
+        let cosine = cos(angle)
+        let sine = sin(angle)
+        let hw = w / 2
+        let hd = d / 2
+        let corners: [(x: CGFloat, y: CGFloat)] = [(hw, hd), (-hw, hd), (-hw, -hd), (hw, -hd)]
+        func world(_ local: (x: CGFloat, y: CGFloat)) -> CGPoint {
+            CGPoint(
+                x: cx + local.x * cosine - local.y * sine,
+                y: cy + local.x * sine + local.y * cosine
+            )
+        }
+        let topFace = corners.map { IsoProjection.project(world($0).x, world($0).y, z0 + h) }
+        let bottomFace = corners.map { IsoProjection.project(world($0).x, world($0).y, z0) }
+        // Edges 0-1, 1-2, 2-3, 3-0 carry outward normals for the local
+        // +y, -x, -y, +x faces; a face is visible when its world normal
+        // points toward the camera at (+x, +y).
+        let faces: [(from: Int, to: Int, normalX: CGFloat, normalY: CGFloat, isSE: Bool)] = [
+            (0, 1, -sine, cosine, false),
+            (1, 2, -cosine, -sine, true),
+            (2, 3, sine, -cosine, false),
+            (3, 0, cosine, sine, true),
+        ]
+        for face in faces where face.normalX + face.normalY > 0 {
+            fill(
+                context: &context,
+                [bottomFace[face.from], bottomFace[face.to], topFace[face.to], topFace[face.from]],
+                color: face.isSE ? se : sw
+            )
+        }
+        fill(context: &context, topFace, color: top)
+    }
+
+    private func drawStreetLampPools(
+        context: inout GraphicsContext,
+        visibleRect: CGRect,
+        lighting: CityLighting.Sample,
+        multiplier: Double,
+        chasm: CGRect?
+    ) {
+        let usesPixelPools = spriteAtlas.hasSprite(key: "prop.lantern")
+        let poolColor = Color(red: 1, green: 0.80, blue: 0.47)
+        for lamp in scape.lamps {
+            if isCivicRoadPoint(lamp, chasm: chasm) { continue }
+            let ground = IsoProjection.project(lamp.0, lamp.1, 0)
+            guard visibleRect.insetBy(dx: -8, dy: -8).contains(ground) else { continue }
+            let poolOpacity = CityLighting.streetLampPoolOpacity(
+                for: lighting,
+                detailScale: multiplier
+            )
+            if usesPixelPools {
+                let outerRX = 5.5 * multiplier
+                let outerRY = 3.0 * multiplier
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: ground.x - outerRX,
+                        y: ground.y - outerRY,
+                        width: outerRX * 2,
+                        height: outerRY * 2
+                    )),
+                    with: .color(poolColor.opacity(poolOpacity * 0.45))
+                )
+                let innerRX = 2.8 * multiplier
+                let innerRY = 1.5 * multiplier
+                context.fill(
+                    Path(ellipseIn: CGRect(
+                        x: ground.x - innerRX,
+                        y: ground.y - innerRY,
+                        width: innerRX * 2,
+                        height: innerRY * 2
+                    )),
+                    with: .color(poolColor.opacity(poolOpacity * 0.85))
+                )
+            } else {
+                fillSoftRadialEllipse(
+                    context: &context,
+                    center: ground,
+                    radiusX: 8 * multiplier,
+                    radiusY: 4 * multiplier,
+                    color: poolColor.opacity(poolOpacity)
+                )
+            }
+        }
+    }
+
+    func drawStreetLampFixture(
+        context: inout GraphicsContext,
+        point: CGPoint,
+        sample: CityPalette.Sample,
+        lighting: CityLighting.Sample,
+        multiplier: Double
+    ) {
+        let ground = IsoProjection.project(point.x, point.y, 0)
+        let top = IsoProjection.project(point.x, point.y, 2.6)
+        let headGlow = IsoProjection.project(point.x, point.y, 3.1)
+        let haloRadius = 3.2 * multiplier
+        context.fill(
+            Path(
+                ellipseIn: CGRect(
+                    x: headGlow.x - haloRadius,
+                    y: headGlow.y - haloRadius,
+                    width: haloRadius * 2,
+                    height: haloRadius * 2
+                )
+            ),
+            with: .radialGradient(
+                Gradient(colors: [
+                    Color(red: 1, green: 0.74, blue: 0.30).opacity(
+                        CityLighting.streetLampHeadOpacity(for: lighting, detailScale: multiplier)
+                    ),
+                    .clear,
+                ]),
+                center: headGlow,
+                startRadius: 0,
+                endRadius: haloRadius
+            )
+        )
+        if let lanternKey = spriteAtlas.firstAvailableKey(["prop.lantern"]),
+           spriteAtlas.drawStaticSprite(
+               key: lanternKey,
+               context: &context,
+               at: ground,
+               sample: sample,
+               litFraction: lighting.localLightIntensity,
+               scaleMultiplier: CGFloat(multiplier)
+           ) {
+            return
+        }
+        stroke(
+            context: &context,
+            [ground, top],
+            color: Color(red: 0.10, green: 0.09, blue: 0.13).opacity(0.95),
+            width: 1.05 * multiplier
+        )
+        let head = 0.62 * multiplier
+        outlinedVoxelBox(
+            context: &context,
+            x: point.x - head / 2,
+            y: point.y - head / 2,
+            w: head,
+            d: head,
+            h: 2.6 + head,
+            z0: 2.6,
+            top: Color(red: 1, green: 0.80, blue: 0.38)
+                .opacity(0.70 + 0.30 * lighting.localLightIntensity),
+            se: Color(red: 0.98, green: 0.60, blue: 0.20)
+                .opacity(0.70 + 0.30 * lighting.localLightIntensity),
+            sw: Color(red: 0.80, green: 0.44, blue: 0.12)
+                .opacity(0.70 + 0.30 * lighting.localLightIntensity),
+            outlineWidth: 0.8 * multiplier
+        )
+        // Dark lantern cap: a small hat above the emissive head so the lamp
+        // reads as one object even when the pole thins out at distance.
+        let cap = 0.40 * multiplier
+        outlinedVoxelBox(
+            context: &context,
+            x: point.x - cap / 2,
+            y: point.y - cap / 2,
+            w: cap,
+            d: cap,
+            h: 2.6 + head + 0.16,
+            z0: 2.6 + head,
+            top: Color(red: 0.22, green: 0.20, blue: 0.26).opacity(0.95),
+            se: Color(red: 0.15, green: 0.13, blue: 0.18).opacity(0.95),
+            sw: Color(red: 0.12, green: 0.10, blue: 0.15).opacity(0.95),
+            outlineWidth: 0.5 * multiplier
+        )
+    }
+
+    // MARK: - Trees
+
+    /// Toy woodland trees with deterministic species variety keyed off the
+    /// stable position hash: spruces, poplars, and birches join the original
+    /// candy lollipop (which keeps its blooming pink quarter) so plots and
+    /// forest belts read as mixed woodland. All species share the sun-tracking
+    /// contact shadow, keep canopies anchored to their trunk tips, and
+    /// night-attenuate with the renderer's attenuation.
+    static func treeSpecies(for tree: Tree, lollipop: Bool = false) -> (speciesKey: Int, blooming: Bool, isGiant: Bool, staticKeys: [String], animatedKey: String?) {
+        let speciesKey = lollipop ? 19 : Int(UInt(bitPattern: Self.byteHash("\(tree.x)-\(tree.y)-species")) % 20)
+        let blooming = speciesKey > 10 && tree.size < 4 && Int(UInt(bitPattern: Self.byteHash("\(tree.x)-\(tree.y)-blossom")) % 4) == 0
+        let isGiant = tree.size >= 10
+        if isGiant {
+            return (speciesKey, blooming, true, ["tree.giant"], nil)
+        }
+        switch speciesKey {
+        case 0...4:
+            return (speciesKey, blooming, false, ["tree.pine"], "tree.pine.anim")
+        case 5...7:
+            return (speciesKey, blooming, false, ["tree.poplar"], nil)
+        case 8...10:
+            return (speciesKey, blooming, false, ["tree.birch"], nil)
+        default:
+            if blooming {
+                return (speciesKey, true, false, ["tree.blossom"], "tree.blossom.anim")
+            }
+            return (speciesKey, false, false, ["tree.lollipop", "tree.oak", "tree.canopy"], nil)
+        }
+    }
+
+    func drawTreeShadow(context: inout GraphicsContext, tree: Tree, sample: CityPalette.Sample, z: CGFloat = 0.02) {
+        let canopySize = 0.65 + tree.size * 0.6
+        let plumpness = CGFloat(Self.voxelTreeCanopyCount(x: tree.x, y: tree.y))
+        let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
+        let nightShrink = 1 - 0.45 * sample.night
+        let shadowLean = 0.22 * nightShrink
+        let shadowCenter = IsoProjection.project(
+            tree.x + shadowLean * (1 - 0.7 * sunSkew),
+            tree.y + shadowLean * (1 + 0.7 * sunSkew),
+            z
+        )
+        let shadowR = canopySize * (2.0 + plumpness * 0.35) * nightShrink
+        context.fill(
+            Path(ellipseIn: CGRect(x: shadowCenter.x - shadowR, y: shadowCenter.y - shadowR * 0.5, width: shadowR * 2, height: shadowR)),
+            with: .color(CalmCityStyle.ink.color.opacity(0.07 + 0.12 * sample.dayAmount))
+        )
+    }
+
+    /// Wind clock for animated tree sheets; nil renders the settled frame.
+    struct TreeWind {
+        let date: Date
+        let speed: Double
+    }
+
+    /// Every species draws at every band. At city and street zoom, pine and
+    /// blossom trees play their wind-sway sheet (driven by `wind`, scaled
+    /// by cluster load); everywhere else they use the static sprite or the
+    /// procedural voxel tree, so no zoom level can drop a tree.
+    func drawTree(
+        context: inout GraphicsContext,
+        tree: Tree,
+        sample: CityPalette.Sample,
+        nightAttenuation: Double = 0.6,
+        lollipop: Bool = false,
+        band: ZoomBand = .province,
+        wind: TreeWind? = nil,
+        includeShadow: Bool = true
+    ) {
+        let species = Self.treeSpecies(for: tree, lollipop: lollipop)
+        let canopySize = 0.65 + tree.size * 0.6
+        if includeShadow { drawTreeShadow(context: &context, tree: tree, sample: sample) }
+        if band != .province, let animKey = species.animatedKey, spriteAtlas.hasSprite(key: animKey) {
+            let phase = Double(abs(stableByteHash("\(tree.x)-\(tree.y)-wind")) % 41) * 0.17
+            if spriteAtlas.drawAnySprite(
+                key: animKey,
+                context: &context,
+                at: IsoProjection.project(tree.x, tree.y, 0),
+                time: wind?.date.timeIntervalSinceReferenceDate ?? 0,
+                phaseOffset: phase,
+                speedMultiplier: wind?.speed ?? 1,
+                reduceMotion: reduceMotion || wind == nil,
+                sample: sample,
+                litFraction: 0.0,
+                scaleMultiplier: species.isGiant ? 1.0 : max(0.65, canopySize / 2.75)
+            ) {
+                return
+            }
+        }
+        let plumpness = CGFloat(Self.voxelTreeCanopyCount(x: tree.x, y: tree.y))
+        let landmarkGrowth = max(0, tree.size - 3)
+        let trunk: CGFloat = 0.12 + landmarkGrowth * 0.07
+        let trunkHeight: CGFloat = 0.95 + landmarkGrowth * 0.22
+        let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
+        let speciesKey = species.speciesKey
+        let isGiant = species.isGiant
+        let candidateTreeKeys = species.staticKeys
+        if let treeKey = spriteAtlas.firstAvailableKey(candidateTreeKeys),
+           spriteAtlas.drawStaticSprite(
+               key: treeKey,
+               context: &context,
+               at: IsoProjection.project(tree.x, tree.y, 0),
+               sample: sample,
+               litFraction: 0.0,
+               scaleMultiplier: isGiant ? 1.0 : max(0.65, canopySize / 2.75)
+           ) {
+            return
+        }
+        switch speciesKey {
+        case 0...4:
+            // Pine/spruce: three stacked triangles of decreasing width on a
+            // short dark trunk, bottom tier darkest, with a faint paper
+            // snow-dust facet on the top tier's sun-side slope by day.
+            let pineTrunk = 0.14 + landmarkGrowth * 0.07
+            let pineTrunkHeight = 0.8 + landmarkGrowth * 0.22
+            outlinedVoxelBox(
+                context: &context, x: tree.x - pineTrunk / 2, y: tree.y - pineTrunk / 2, w: pineTrunk, d: pineTrunk, h: pineTrunkHeight,
+                top: nightColor(126, 92, 66, sample: sample, attenuation: nightAttenuation),
+                se: nightColor(101, 72, 50, sample: sample, attenuation: nightAttenuation),
+                sw: nightColor(84, 60, 42, sample: sample, attenuation: nightAttenuation),
+                outlineWidth: 0.55
+            )
+            let trunkTip = IsoProjection.project(tree.x, tree.y, pineTrunkHeight)
+            let tierHeight = canopySize * 0.9
+            let tierStep = tierHeight - canopySize * 0.25
+            let tierWidths: [CGFloat] = [2.2, 1.7, 1.2]
+            let tierTones = [0.5, 0.3, 0.15]
+            for tier in 0..<3 {
+                let baseY = trunkTip.y - CGFloat(tier) * tierStep
+                let halfW = canopySize * tierWidths[tier]
+                var triangle = Path()
+                triangle.move(to: CGPoint(x: trunkTip.x, y: baseY - tierHeight))
+                triangle.addLine(to: CGPoint(x: trunkTip.x - halfW, y: baseY))
+                triangle.addLine(to: CGPoint(x: trunkTip.x + halfW, y: baseY))
+                triangle.closeSubpath()
+                context.fill(
+                    triangle,
+                    with: .color(nightified(Self.mixed(CalmCityStyle.spruce, CalmCityStyle.leafDeep, tierTones[tier]), sample: sample, attenuation: nightAttenuation))
+                )
+            }
+            if sample.dayAmount > 0.01 {
+                let topBaseY = trunkTip.y - 2 * tierStep
+                let topApexY = topBaseY - tierHeight
+                let topHalfW = canopySize * 1.2
+                // Sun side mirrors the contact-shadow lean direction below.
+                let sunDirX = -(1 - 0.7 * sunSkew)
+                var facet = Path()
+                facet.move(to: CGPoint(x: trunkTip.x, y: topApexY))
+                facet.addLine(to: CGPoint(x: trunkTip.x + sunDirX * topHalfW * 0.55, y: topApexY + tierHeight * 0.45))
+                facet.addLine(to: CGPoint(x: trunkTip.x + sunDirX * topHalfW * 0.14, y: topApexY + tierHeight * 0.34))
+                facet.closeSubpath()
+                context.fill(
+                    facet,
+                    with: .color(nightified(CalmCityStyle.paper, sample: sample, attenuation: nightAttenuation).opacity(0.18 * sample.dayAmount))
+                )
+            }
+        case 5...7:
+            // Poplar/cypress: a tall narrow column on a slim trunk, with a
+            // paler stripe ellipse offset toward the sun.
+            let poplarTrunk = 0.1 + landmarkGrowth * 0.07
+            let poplarTrunkHeight = 0.8 + landmarkGrowth * 0.22
+            outlinedVoxelBox(
+                context: &context, x: tree.x - poplarTrunk / 2, y: tree.y - poplarTrunk / 2, w: poplarTrunk, d: poplarTrunk, h: poplarTrunkHeight,
+                top: nightColor(126, 92, 66, sample: sample, attenuation: nightAttenuation),
+                se: nightColor(101, 72, 50, sample: sample, attenuation: nightAttenuation),
+                sw: nightColor(84, 60, 42, sample: sample, attenuation: nightAttenuation),
+                outlineWidth: 0.55
+            )
+            let trunkTip = IsoProjection.project(tree.x, tree.y, poplarTrunkHeight)
+            let halfW = canopySize * 0.55
+            let halfH = canopySize * 1.6 * (0.9 + tree.size * 0.2)
+            // The column bottom sits well under the trunk tip so the ellipse
+            // visibly overlaps its stick and never floats.
+            let columnBottom = IsoProjection.project(tree.x, tree.y, poplarTrunkHeight - 0.18)
+            let center = CGPoint(x: trunkTip.x, y: columnBottom.y - halfH)
+            let column = CGRect(x: center.x - halfW, y: center.y - halfH, width: halfW * 2, height: halfH * 2)
+            context.fill(
+                Path(ellipseIn: column),
+                with: .color(nightified(Self.mixed(CalmCityStyle.leafDeep, CalmCityStyle.spruce, 0.4), sample: sample, attenuation: nightAttenuation))
+            )
+            let sunDirX = -(1 - 0.7 * sunSkew)
+            let sunDirY = -(1 + 0.7 * sunSkew)
+            let stripe = CGRect(
+                x: center.x - halfW * 0.22 + sunDirX * halfW * 0.3,
+                y: center.y - halfH * 0.9 + sunDirY * halfH * 0.1,
+                width: halfW * 0.44,
+                height: halfH * 1.8
+            )
+            context.fill(
+                Path(ellipseIn: stripe),
+                with: .color(nightified(Self.mixed(CalmCityStyle.leafDeep, CalmCityStyle.paper, 0.15), sample: sample, attenuation: nightAttenuation))
+            )
+        case 8...10:
+            // Birch: smaller, paler round canopy on a paper-white trunk
+            // carrying three tiny ink tick marks, alternating sides.
+            outlinedVoxelBox(
+                context: &context, x: tree.x - trunk / 2, y: tree.y - trunk / 2, w: trunk, d: trunk, h: trunkHeight,
+                top: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.05), sample: sample, attenuation: nightAttenuation),
+                se: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.14), sample: sample, attenuation: nightAttenuation),
+                sw: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.22), sample: sample, attenuation: nightAttenuation),
+                outlineWidth: 0.55
+            )
+            let tickInk = nightified(CalmCityStyle.ink, sample: sample, attenuation: nightAttenuation).opacity(0.55)
+            // Heights sit on the visible part of every trunk size: the
+            // canopy seat swallows the upper trunk, so the three dashes
+            // live on the lower half where they stay readable.
+            let tickFractions: [CGFloat] = [0.22, 0.36, 0.5]
+            for (index, fraction) in tickFractions.enumerated() {
+                let edge = IsoProjection.project(tree.x + trunk / 2, tree.y + trunk / 2, trunkHeight * fraction)
+                let side: CGFloat = index.isMultiple(of: 2) ? -1 : 1
+                context.fill(
+                    Path(ellipseIn: CGRect(x: edge.x + side * 0.2 - 0.29, y: edge.y - 0.09, width: 0.58, height: 0.18)),
+                    with: .color(tickInk)
+                )
+            }
+            let trunkTip = IsoProjection.project(tree.x, tree.y, trunkHeight)
+            let radius = canopySize * (2.4 + plumpness * 0.5) * 0.75
+            // Seat matches the lollipop's 30%-radius overlap, but never less
+            // than the trunk top diamond's drop plus margin, so even the
+            // smallest pale canopy visibly swallows its stick (no floating).
+            let seat = max(radius * 0.3, 2 * trunk * IsoProjection.fy + 0.35)
+            let center = CGPoint(x: trunkTip.x, y: trunkTip.y - radius + seat)
+            let bright = nightified(Self.mixed(CalmCityStyle.leaf, CalmCityStyle.paper, 0.35), sample: sample, attenuation: nightAttenuation)
+            let deep = nightified(Self.mixed(CalmCityStyle.leafDeep, CalmCityStyle.paper, 0.35), sample: sample, attenuation: nightAttenuation)
+            let canopyRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            context.fill(
+                Path(ellipseIn: canopyRect.offsetBy(dx: radius * 0.16, dy: radius * 0.18)),
+                with: .color(deep)
+            )
+            context.fill(Path(ellipseIn: canopyRect), with: .color(bright))
+            let dimple = CGRect(x: center.x - radius * 0.42, y: center.y - radius * 0.52, width: radius * 0.5, height: radius * 0.4)
+            context.fill(Path(ellipseIn: dimple), with: .color(.white.opacity(0.16)))
+        default:
+            // Candy lollipop: a round canopy on a stubby trunk, with a
+            // deterministic quarter blooming pink so plots read as playful
+            // gardens.
+            outlinedVoxelBox(
+                context: &context, x: tree.x - trunk / 2, y: tree.y - trunk / 2, w: trunk, d: trunk, h: trunkHeight,
+                top: nightColor(126, 92, 66, sample: sample), se: nightColor(101, 72, 50, sample: sample), sw: nightColor(84, 60, 42, sample: sample),
+                outlineWidth: 0.55
+            )
+            let blooming = tree.size < 4
+                && Int(UInt(bitPattern: Self.byteHash("\(tree.x)-\(tree.y)-blossom")) % 4) == 0
+            let brightToken = blooming ? CalmCityStyle.blossom : CalmCityStyle.leaf
+            let deepToken = blooming ? Self.mixed(CalmCityStyle.blossom, CalmCityStyle.ink, 0.22) : CalmCityStyle.leafDeep
+            let radius = canopySize * (2.4 + plumpness * 0.5)
+            // Anchor the canopy to the trunk tip: the ball's bottom overlaps
+            // the trunk by ~30% of its radius, so the lollipop never floats
+            // free of its stick regardless of size/plumpness combination.
+            let trunkTip = IsoProjection.project(tree.x, tree.y, trunkHeight)
+            let center = CGPoint(x: trunkTip.x, y: trunkTip.y - radius * 0.7)
+            let bright = nightified(brightToken, sample: sample, attenuation: nightAttenuation)
+            let deep = nightified(deepToken, sample: sample, attenuation: nightAttenuation)
+            let canopyRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+            context.fill(
+                Path(ellipseIn: canopyRect.offsetBy(dx: radius * 0.16, dy: radius * 0.18)),
+                with: .color(deep)
+            )
+            context.fill(Path(ellipseIn: canopyRect), with: .color(bright))
+            let dimple = CGRect(x: center.x - radius * 0.42, y: center.y - radius * 0.52, width: radius * 0.5, height: radius * 0.4)
+            context.fill(Path(ellipseIn: dimple), with: .color(.white.opacity(0.16)))
+        }
+    }
+
+    // MARK: - Traffic
+
+    static func drawsFarTraffic(in _: ZoomBand) -> Bool { true }
+
+    nonisolated static func parkedCarID(_ car: CityPlacementPlan.ParkedCar) -> String {
+        car.id
+    }
+
+    /// A car body: 2wu long along its heading, 0.8wu wide, 0.9wu tall.
+    nonisolated static func carDepthBox(x: CGFloat, y: CGFloat, alongX: Bool) -> CityWorldBox {
+        alongX
+            ? CityWorldBox(x: x - 1.0, y: y - 0.4, w: 2.0, d: 0.8, z0: 0, z1: 0.9)
+            : CityWorldBox(x: x - 0.4, y: y - 1.0, w: 0.8, d: 2.0, z0: 0, z1: 0.9)
+    }
+
+    func drawFarTrafficSprite(
+        context: inout GraphicsContext,
+        car: CityVehicle,
+        sample: CityPalette.Sample,
+        radius: CGFloat,
+        band: ZoomBand
+    ) {
+        guard case let .ambient(direction, forward, brightness) = car.kind else { return }
+        let point = IsoProjection.project(
+            car.x - direction.dy * 0.45,
+            car.y + direction.dx * 0.45,
+            0.15
+        )
+        let rect = CGRect(
+            x: point.x - radius * 0.75,
+            y: point.y - radius * 0.75,
+            width: radius * 1.5,
+            height: radius * 1.5
+        )
+        let color = forward
+            ? Color(red: 1, green: 0.957, blue: 0.82)
+            : Color(red: 1, green: 0.36, blue: 0.29)
+        context.fill(
+            Path(rect),
+            with: .color(
+                color.opacity((0.20 + 0.25 * sample.night) * brightness)
+            )
+        )
+        if band != .province, sample.night >= 0.3 {
+            if spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0 {
+                let haloRect = rect.insetBy(dx: -1.2, dy: -1.2)
+                context.fill(Path(haloRect), with: .color(color.opacity(0.20 * sample.night)))
+            } else {
+                context.drawLayer { layer in
+                    layer.addFilter(.blur(radius: 2.2))
+                    layer.fill(
+                        Path(rect),
+                        with: .color(color.opacity(0.35 * sample.night))
+                    )
+                }
+            }
+        }
+    }
+
+    func drawHeadlightCone(context: inout GraphicsContext, at world: (CGFloat, CGFloat), alongX: Bool, cone: CityRenderPolicies.HeadlightCone) {
+        let forward: (CGFloat, CGFloat) = alongX ? (cone.length, 0) : (0, cone.length)
+        let lateral: (CGFloat, CGFloat) = alongX ? (0, cone.length * 0.36) : (cone.length * 0.36, 0)
+        let coneColor = Color(red: 1, green: 0.86, blue: 0.48)
+        if spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0 {
+            let bands: [(f0: CGFloat, f1: CGFloat, w0: CGFloat, w1: CGFloat, alphaScale: Double)] = [
+                (0.05, 0.38, 0.16, 0.42, 1.0),
+                (0.38, 0.72, 0.46, 0.74, 0.68),
+                (0.72, 1.00, 0.78, 1.00, 0.38),
+            ]
+            for band in bands {
+                let pts = [
+                    IsoProjection.project(world.0 + forward.0 * band.f0 + lateral.0 * band.w0, world.1 + forward.1 * band.f0 + lateral.1 * band.w0, 0.08),
+                    IsoProjection.project(world.0 + forward.0 * band.f1 + lateral.0 * band.w1, world.1 + forward.1 * band.f1 + lateral.1 * band.w1, 0.08),
+                    IsoProjection.project(world.0 + forward.0 * band.f1 - lateral.0 * band.w1, world.1 + forward.1 * band.f1 - lateral.1 * band.w1, 0.08),
+                    IsoProjection.project(world.0 + forward.0 * band.f0 - lateral.0 * band.w0, world.1 + forward.1 * band.f0 - lateral.1 * band.w0, 0.08),
+                ]
+                fill(context: &context, pts, color: coneColor.opacity(cone.alpha * band.alphaScale))
+            }
+            return
+        }
+        let points = [
+            IsoProjection.project(world.0, world.1, 0.08),
+            IsoProjection.project(world.0 + forward.0 + lateral.0, world.1 + forward.1 + lateral.1, 0.08),
+            IsoProjection.project(world.0 + forward.0 - lateral.0, world.1 + forward.1 - lateral.1, 0.08),
+        ]
+        fill(context: &context, points, color: coneColor.opacity(cone.alpha))
+    }
+
+
+    /// One car silhouette, split off the car hash into calm sedans, marigold
+    /// taxis with a roof sign, and two-tone delivery vans. `desaturate`
+    /// pulls curb-parked bodies toward paper so moving traffic keeps the
+    /// brighter job-driven colors; wheels and ground shadow stay identical
+    /// across kinds.
+    private func carSpriteKey(_ kind: CarKind) -> String? {
+        spriteAtlas.firstAvailableKey(["vehicle.\(kind.rawValue)", "vehicle.sedan"])
+    }
+
+    func carVisualBounds(x: CGFloat, y: CGFloat, alongX: Bool, kind: CarKind) -> CGRect {
+        if let key = carSpriteKey(kind), let rect = spriteAtlas.projectedSpriteBounds(
+            key: key, at: IsoProjection.project(x, y), flipX: !alongX
+        ) {
+            return rect
+        }
+        let center = CGPoint(x: x, y: y)
+        let body = CityActorFootprints.carBody(center: center, alongX: alongX)
+        let scale = CityActorFootprints.carScale
+        return projectedBounds(for: body.flatMap {
+            [IsoProjection.project($0.x, $0.y, 0.14 * scale), IsoProjection.project($0.x, $0.y, 1.24 * scale)]
+        })
+    }
+
+    func drawCar(
+        context: inout GraphicsContext,
+        at world: (CGFloat, CGFloat),
+        alongX: Bool,
+        colorToken: RGB,
+        sample: CityPalette.Sample,
+        kind: CarKind = .sedan,
+        bodyToken: RGB? = nil,
+        desaturate: Double = 0
+    ) {
+        let center = CGPoint(x: world.0, y: world.1)
+        let carScale = CityActorFootprints.carScale
+        let bodyRGB = bodyToken.map { desaturate > 0 ? Self.mixed($0, CalmCityStyle.paper, desaturate) : $0 }
+        let bodyTokenResolved: RGB
+        switch kind {
+        case .sedan, .van:
+            bodyTokenResolved = bodyRGB ?? colorToken
+        case .taxi:
+            bodyTokenResolved = Self.mixed(Self.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, 0.05), CalmCityStyle.paper, desaturate)
+        }
+        // Bodies join the nocturne; only lamps and headlight cones stay emissive.
+        let bodyColor = nightified(bodyTokenResolved, sample: sample, attenuation: 0.85).opacity(0.98)
+        let glassToken = kind == .taxi ? Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.3) : CalmCityStyle.water
+        let glass = nightified(glassToken, sample: sample, attenuation: 0.7)
+        let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.92)
+
+        let ground = IsoProjection.project(world.0, world.1, 0.02)
+        context.fill(
+            Path(ellipseIn: CGRect(x: ground.x - 8.5 * carScale, y: ground.y - 1.6 * carScale, width: 17 * carScale, height: 4.4 * carScale)),
+            with: .color(Color.black.opacity(0.22))
+        )
+
+        if let carKey = carSpriteKey(kind),
+           spriteAtlas.drawAnySprite(
+               key: carKey,
+               context: &context,
+               at: IsoProjection.project(world.0, world.1, 0),
+               headingRadians: alongX ? (Double.pi / 4) : (3 * Double.pi / 4),
+               flipX: !alongX,
+               sample: sample,
+               litFraction: sample.night > 0.2 ? 1.0 : 0.25,
+               opacity: desaturate > 0 ? 0.90 : 1.0,
+               accentColor: bodyColor
+           ) {
+            return
+        }
+
+        for wheel in CityActorFootprints.carVisibleWheelCenters(center: center, alongX: alongX) {
+            let point = IsoProjection.project(wheel.x, wheel.y, 0.22 * carScale)
+            let tire = CGRect(x: point.x - 1.7 * carScale, y: point.y - 1.9 * carScale, width: 3.4 * carScale, height: 3.8 * carScale)
+            context.fill(Path(ellipseIn: tire), with: .color(ink))
+            context.fill(
+                Path(ellipseIn: tire.insetBy(dx: 1.05 * carScale, dy: 1.2 * carScale)),
+                with: .color(Color(red: 0.58, green: 0.63, blue: 0.68).opacity(0.95))
+            )
+        }
+
+        let body = CityActorFootprints.carBody(center: center, alongX: alongX)
+        drawExtrudedFootprint(
+            context: &context,
+            vertices: body,
+            lowerZ: 0.14 * carScale,
+            upperZ: 0.70 * carScale,
+            top: bodyColor,
+            right: bodyColor.opacity(0.78),
+            left: bodyColor.opacity(0.62),
+            rimWidth: 0.50
+        )
+
+        switch kind {
+        case .sedan, .taxi:
+            let cabin = CityActorFootprints.carCabin(center: center, alongX: alongX)
+            drawExtrudedFootprint(
+                context: &context,
+                vertices: cabin,
+                lowerZ: 0.70 * carScale,
+                upperZ: 1.12 * carScale,
+                top: bodyColor,
+                right: glass.opacity(0.92),
+                left: glass.opacity(0.78),
+                rimWidth: 0.45
+            )
+
+            let cabinSolid = CityExtrudedFootprint(vertices: cabin, lowerZ: 0.70 * carScale, upperZ: 1.12 * carScale)
+            for side in cabinSolid.visibleSides {
+                guard side.points.count == 4 else { continue }
+                let dividerTop = CGPoint(
+                    x: (side.points[0].x + side.points[3].x) * 0.5,
+                    y: (side.points[0].y + side.points[3].y) * 0.5
+                )
+                let dividerBottom = CGPoint(
+                    x: (side.points[1].x + side.points[2].x) * 0.5,
+                    y: (side.points[1].y + side.points[2].y) * 0.5
+                )
+                stroke(context: &context, [dividerTop, dividerBottom], color: ink.opacity(0.72), width: 0.65)
+            }
+
+            if kind == .taxi {
+                // Tiny paper roof sign with an ink dot, centered on the cabin top.
+                let signLength: CGFloat = 0.3 * carScale
+                let signWidth: CGFloat = 0.18 * carScale
+                box(
+                    context: &context,
+                    x: world.0 - (alongX ? signLength : signWidth) / 2,
+                    y: world.1 - (alongX ? signWidth : signLength) / 2,
+                    w: alongX ? signLength : signWidth,
+                    d: alongX ? signWidth : signLength,
+                    h: (1.12 + 0.12) * carScale,
+                    z0: 1.12 * carScale,
+                    top: nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.75),
+                    se: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.10), sample: sample, attenuation: 0.75),
+                    sw: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.18), sample: sample, attenuation: 0.75)
+                )
+                let signTop = IsoProjection.project(world.0, world.1, (1.12 + 0.13) * carScale)
+                context.fill(
+                    Path(ellipseIn: CGRect(x: signTop.x - 0.6 * carScale, y: signTop.y - 0.35 * carScale, width: 1.2 * carScale, height: 0.7 * carScale)),
+                    with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.6))
+                )
+            }
+        case .van:
+            // Boxy cargo over the rear 60% of the body footprint; the cab
+            // keeps the body color with one windshield band up front and no
+            // glass divider.
+            let heading = CGVector(dx: alongX ? 1 : 0, dy: alongX ? 0 : 1)
+            let cargo = CityActorFootprints.orientedRectangle(
+                center: CGPoint(x: center.x - heading.dx * 0.46 * carScale, y: center.y - heading.dy * 0.46 * carScale),
+                heading: heading,
+                length: 1.38 * carScale,
+                width: 0.96 * carScale
+            )
+            let cargoColor = nightified(bodyRGB.map { Self.mixed(CalmCityStyle.paper, $0, 0.55) } ?? CalmCityStyle.paper, sample: sample, attenuation: 0.85)
+            drawExtrudedFootprint(
+                context: &context,
+                vertices: cargo,
+                lowerZ: 0.70 * carScale,
+                upperZ: 1.35 * carScale,
+                top: cargoColor,
+                right: cargoColor.opacity(0.78),
+                left: cargoColor.opacity(0.62),
+                rimWidth: 0.45
+            )
+            let cab = CityActorFootprints.orientedRectangle(
+                center: CGPoint(x: center.x + heading.dx * 0.60 * carScale, y: center.y + heading.dy * 0.60 * carScale),
+                heading: heading,
+                length: 0.70 * carScale,
+                width: 0.68 * carScale
+            )
+            drawExtrudedFootprint(
+                context: &context,
+                vertices: cab,
+                lowerZ: 0.70 * carScale,
+                upperZ: 1.35 * carScale,
+                top: bodyColor,
+                right: bodyColor.opacity(0.78),
+                left: bodyColor.opacity(0.62),
+                rimWidth: 0.45
+            )
+            let face = CGPoint(x: center.x + heading.dx * 0.96 * carScale, y: center.y + heading.dy * 0.96 * carScale)
+            let side = CGVector(dx: -heading.dy * 0.28 * carScale, dy: heading.dx * 0.28 * carScale)
+            fill(
+                context: &context,
+                [
+                    IsoProjection.project(face.x + side.dx, face.y + side.dy, 0.94 * carScale),
+                    IsoProjection.project(face.x - side.dx, face.y - side.dy, 0.94 * carScale),
+                    IsoProjection.project(face.x - side.dx, face.y - side.dy, 1.24 * carScale),
+                    IsoProjection.project(face.x + side.dx, face.y + side.dy, 1.24 * carScale),
+                ],
+                color: glass.opacity(0.85)
+            )
+        }
+
+        let length: CGFloat = 2.30 * carScale
+        let width: CGFloat = 1.0 * carScale
+        let front = alongX
+            ? (x: world.0 + length / 2 + 0.03, y: world.1)
+            : (x: world.0, y: world.1 + length / 2 + 0.03)
+        let rear = alongX
+            ? (x: world.0 - length / 2 - 0.03, y: world.1)
+            : (x: world.0, y: world.1 - length / 2 - 0.03)
+        let lateral: (CGFloat, CGFloat) = alongX
+            ? (0, width * 0.28)
+            : (width * 0.28, 0)
+        for multiplier: CGFloat in [-1, 1] {
+            drawCarLamp(
+                context: &context,
+                at: (front.x + lateral.0 * multiplier, front.y + lateral.1 * multiplier),
+                sideFace: alongX,
+                color: Color(red: 1, green: 0.88, blue: 0.55)
+            )
+            drawCarLamp(
+                context: &context,
+                at: (rear.x + lateral.0 * multiplier, rear.y + lateral.1 * multiplier),
+                sideFace: alongX,
+                color: Color(red: 1, green: 0.30, blue: 0.20)
+            )
+        }
+    }
+
+    /// Vehicle silhouette keyed off the stable car hash: roughly 60% calm
+    /// sedans, 20% taxis, 20% delivery vans.
+    enum CarKind: String {
+        case sedan
+        case taxi
+        case van
+    }
+
+    /// The `carColor(for:)` palette restated as 0...255 RGB tokens so van
+    /// two-tone and curb desaturation mixes stay in token space.
+    static let carBodyTokens: [RGB] = [
+        RGB(r: 63.75, g: 224.4, b: 234.6),
+        RGB(r: 255, g: 79.05, b: 160.65),
+        RGB(r: 255, g: 209.1, b: 63.75),
+        RGB(r: 234.6, g: 239.7, b: 249.9),
+        RGB(r: 76.5, g: 132.6, b: 242.25),
+    ]
+
+    /// Hash % 10 split: 0-5 sedan, 6-7 taxi, 8-9 van.
+    static func carKind(forHash hash: Int) -> CarKind {
+        switch (hash & Int.max) % 10 {
+        case 0...5: return .sedan
+        case 6...7: return .taxi
+        default: return .van
+        }
+    }
+
+
+    /// Street endpoints, corners, and axis crossings — the spots curb
+    /// parking must yield to.
+
+    private func drawCarLamp(context: inout GraphicsContext, at world: (CGFloat, CGFloat), sideFace: Bool, color: Color) {
+        let lampScale = CityActorFootprints.carScale
+        let point = IsoProjection.project(world.0, world.1, 0.42 * lampScale)
+        var lamp = Path()
+        Self.addFacadeCell(&lamp, center: point, halfW: 0.22 * lampScale, halfH: 0.22 * lampScale, sideFace: sideFace)
+        context.fill(lamp, with: .color(color))
+    }
+}

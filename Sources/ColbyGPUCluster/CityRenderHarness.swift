@@ -54,6 +54,8 @@ enum CityRenderHarness {
         /// 60 Hz frames (live overlay, and a panned base world) and prints
         /// median / p95 frame cost in milliseconds.
         var benchFrames = 0
+        /// Cluster username whose jobs render as "own" (lanterns, motes).
+        var identity = ClusterIdentity()
     }
 
     /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
@@ -125,6 +127,8 @@ enum CityRenderHarness {
                 options.constructPlot = value
             case "--bench-frames":
                 options.benchFrames = max(0, Int(value) ?? 0)
+            case "--city-identity":
+                options.identity = ClusterIdentity(clusterUsername: value)
             default:
                 break
             }
@@ -303,6 +307,7 @@ enum CityRenderHarness {
 
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: options.date.addingTimeInterval(-10), reduceMotion: false,
+                           identity: options.identity,
                            pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
         var camera = CityCamera.fitting(
             worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),

@@ -1,6 +1,27 @@
 import Foundation
 import Observation
 
+/// During a manual refresh, the panel waits for the cluster attempt to finish
+/// instead of racing a Router request against the snapshot's new timestamp.
+struct RouterRefreshCycle {
+    private var revision = 0
+    private var inFlight = false
+
+    var readyRevision: Int? { inFlight ? nil : revision }
+
+    mutating func begin() -> Bool {
+        guard !inFlight else { return false }
+        inFlight = true
+        return true
+    }
+
+    mutating func finish() {
+        revision &+= 1
+        inFlight = false
+    }
+}
+
+
 /// Smart Router and harness state for the Router tab. Nothing here polls: the
 /// tab asks while it is on screen, so a closed panel costs no I/O at all.
 @MainActor
@@ -28,7 +49,7 @@ final class RouterStore {
     private(set) var hasLoadedHarness = false
 
     @ObservationIgnored private let feeds: Feeds
-    @ObservationIgnored private var socketPath: String?
+    private var socketPath: String?
     @ObservationIgnored private var routeGeneration = 0
     @ObservationIgnored private var harnessGeneration = 0
 
@@ -36,30 +57,35 @@ final class RouterStore {
         self.feeds = feeds
     }
 
+    func answersFrom(_ path: String) -> Bool { socketPath == path }
+
     /// Latest call wins: an answer to a superseded or cancelled question is dropped.
     func route(_ query: RouterQuery, socketPath: String) async {
+        guard !Task.isCancelled else { return }
         select(socketPath)
         routeGeneration &+= 1
         let generation = routeGeneration
         do {
             let next = try await feeds.router(socketPath, query)
             guard generation == routeGeneration, !Task.isCancelled else { return }
-            routing = next
-            routedQuery = query
-            routerError = nil
+            if routing != next { routing = next }
+            if routedQuery != query { routedQuery = query }
+            if routerError != nil { routerError = nil }
         } catch is CancellationError {
         } catch {
             guard generation == routeGeneration, !Task.isCancelled else { return }
             // A ranking for a different question would mislead; the same question's stays as last known.
             if routedQuery != query {
-                routing = nil
-                routedQuery = nil
+                if routing != nil { routing = nil }
+                if routedQuery != nil { routedQuery = nil }
             }
-            routerError = Self.message(for: error)
+            let message = Self.message(for: error)
+            if routerError != message { routerError = message }
         }
     }
 
     func refreshHarness(socketPath: String) async {
+        guard !Task.isCancelled else { return }
         select(socketPath)
         harnessGeneration &+= 1
         let generation = harnessGeneration
@@ -69,15 +95,16 @@ final class RouterStore {
             async let brief = feeds.board(socketPath)
             let next = try await (leaseStatus, brief)
             guard generation == harnessGeneration, !Task.isCancelled else { return }
-            leases = next.0
-            board = next.1
-            harnessError = nil
-            hasLoadedHarness = true
+            if leases != next.0 { leases = next.0 }
+            if board != next.1 { board = next.1 }
+            if harnessError != nil { harnessError = nil }
+            if !hasLoadedHarness { hasLoadedHarness = true }
         } catch is CancellationError {
         } catch {
             guard generation == harnessGeneration, !Task.isCancelled else { return }
-            harnessError = Self.message(for: error)
-            hasLoadedHarness = true
+            let message = Self.message(for: error)
+            if harnessError != message { harnessError = message }
+            if !hasLoadedHarness { hasLoadedHarness = true }
         }
     }
 
@@ -87,13 +114,13 @@ final class RouterStore {
         socketPath = path
         routeGeneration &+= 1
         harnessGeneration &+= 1
-        routing = nil
-        routedQuery = nil
-        routerError = nil
-        leases = nil
-        board = nil
-        harnessError = nil
-        hasLoadedHarness = false
+        if routing != nil { routing = nil }
+        if routedQuery != nil { routedQuery = nil }
+        if routerError != nil { routerError = nil }
+        if leases != nil { leases = nil }
+        if board != nil { board = nil }
+        if harnessError != nil { harnessError = nil }
+        if hasLoadedHarness { hasLoadedHarness = false }
     }
 
     nonisolated static func message(for error: Error) -> String {

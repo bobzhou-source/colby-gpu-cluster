@@ -1203,7 +1203,7 @@ struct WindowVisibilityReader: NSViewRepresentable {
             guard let window else {
                 // Detached, the view gets no further occlusion notices; it must not go on reading as visible.
                 state.detach()
-                isVisible.wrappedValue = state.isVisible
+                publishVisibility()
                 return
             }
             updateVisibility(for: window)
@@ -1222,7 +1222,11 @@ struct WindowVisibilityReader: NSViewRepresentable {
 
         private func updateVisibility(for window: NSWindow) {
             state.update(occlusionState: window.occlusionState)
-            isVisible.wrappedValue = state.isVisible
+            publishVisibility()
+        }
+
+        private func publishVisibility() {
+            if isVisible.wrappedValue != state.isVisible { isVisible.wrappedValue = state.isVisible }
         }
     }
 
@@ -1237,14 +1241,33 @@ struct WindowVisibilityReader: NSViewRepresentable {
 }
 
 
-/// The diorama's tie to the Router tab: the shortlist to stake out on the
-/// ground, and the chip that shows, hides and explains it.
-struct CityRouteLink {
-    /// `nil` until the router has answered.
-    var route: CityRoute?
-    var isShown: Binding<Bool>
-    /// Opens the Router tab on the same question.
-    var open: () -> Void
+private struct CityWindowVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct OpenCityRouterKey: EnvironmentKey {
+    static let defaultValue: OpenCityRouter? = nil
+}
+
+extension EnvironmentValues {
+    var cityWindowVisible: Bool {
+        get { self[CityWindowVisibleKey.self] }
+        set { self[CityWindowVisibleKey.self] = newValue }
+    }
+
+    var openCityRouter: OpenCityRouter? {
+        get { self[OpenCityRouterKey.self] }
+        set { self[OpenCityRouterKey.self] = newValue }
+    }
+}
+
+/// Stable action from the panel; the scene's route input carries only data.
+@MainActor
+final class OpenCityRouter {
+    private let open: () -> Void
+
+    init(_ open: @escaping () -> Void) { self.open = open }
+    func callAsFunction() { open() }
 }
 
 /// Keep raw scheduler publications in an inert observer, outside the tracked
@@ -1286,13 +1309,13 @@ struct CitySceneView: View {
     @Binding var selectedPlotID: String?
     @Binding var focusPlotID: String?
     let identity: ClusterIdentity
-    /// `nil` when no router is in reach; the diorama then carries no route chip.
-    let routeLink: CityRouteLink?
+    let route: CityRoute?
+    let canRoute: Bool
 
     init(
         store: ClusterStore, palette: AppPalette, isObscured: Bool = false,
         selectedPlotID: Binding<String?> = .constant(nil), focusPlotID: Binding<String?> = .constant(nil),
-        identity: ClusterIdentity = ClusterIdentity(), routeLink: CityRouteLink? = nil
+        identity: ClusterIdentity = ClusterIdentity(), route: CityRoute? = nil, canRoute: Bool = false
     ) {
         self.store = store
         self.palette = palette
@@ -1300,15 +1323,18 @@ struct CitySceneView: View {
         self._selectedPlotID = selectedPlotID
         self._focusPlotID = focusPlotID
         self.identity = identity
-        self.routeLink = routeLink
+        self.route = route
+        self.canRoute = canRoute
     }
 
     private static let initialScape = CityScape.build(snapshot: .empty)
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
-    @AppStorage("refreshInterval") private var refreshInterval = 60
-    @AppStorage("cityCycleDemo") private var cityCycleDemo = false
+    @Environment(\.cityWindowVisible) private var isWindowVisible
+    @Environment(\.openCityRouter) private var openRouter
+
+    private var cityCycleDemo: Bool { store.preferences.cityCycleDemo }
     @State private var director = CityWorldSimulation()
     @State private var camera = CityCamera(scale: 1, translation: .zero)
     @State private var cameraFlight: CityCameraFlight?
@@ -1332,9 +1358,9 @@ struct CitySceneView: View {
     @State private var worldBuildGate = CityWorldBuildGate()
     @State private var worldBuildTask: Task<Void, Never>?
     @State private var pendingWorld: PendingWorld?
-    @State private var isWindowVisible = true
     @State private var frozenRenderDate = Date()
     @State private var frozenCamera = CityCamera(scale: 1, translation: .zero)
+    @State private var frozenRefreshState = SnapshotRefreshState.unavailable
     @State private var baseCoordinator = CityBaseRenderCoordinator()
 
 
@@ -1419,7 +1445,6 @@ struct CitySceneView: View {
             zoom(by: exp(-deltaY * 0.01), anchor: location, scape: scape, viewport: viewportSize)
             return true
         })
-        .background(WindowVisibilityReader(isVisible: $isWindowVisible))
         .onChange(of: isSceneLive) { _, live in
             let now = Date()
             if live {
@@ -1476,14 +1501,7 @@ struct CitySceneView: View {
         let densityStages = director.effectiveStages(at: date)
         let key = desiredBaseKey(frame: paletteFrame, size: viewport, camera: displayCamera)
         let displayBand = ZoomBand.next(from: band, scale: displayCamera.scale)
-        let refreshState = store.refreshState(
-            at: date,
-            staleAfter: Double(RefreshLoopPolicy.effectiveInterval(
-                refreshInterval,
-                minimum: store.activeSource.map(RefreshLoopPolicy.minimumInterval(forSource:))
-                    ?? RefreshLoopPolicy.minimumInterval
-            ) * 2)
-        )
+        let refreshState = holdsFrame ? frozenRefreshState : store.refreshState(at: date)
         let backdropLoad = director.vitals.allocationFraction
         ZStack(alignment: .bottomTrailing) {
             CityBackdropView(
@@ -1529,7 +1547,7 @@ struct CitySceneView: View {
                             hoveredPlotID: hover.plotID,
                             selectedPlotID: selectedPlotID,
                             bubble: bubble.map { ($0.plotID, $0.agentID, $0.text, $0.shownAt) },
-                            route: routeLink.flatMap { $0.isShown.wrappedValue ? $0.route : nil },
+                            route: route,
                             hitSink: hitSink
                         )
                 }
@@ -1607,14 +1625,14 @@ struct CitySceneView: View {
                 .onKeyPress("+") { zoomFromControl(by: 1.4); return .handled }
                 .onKeyPress("-") { zoomFromControl(by: 1 / 1.4); return .handled }
                 .onKeyPress("0") { resetFromControl(); return .handled }
-            if let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
+            if !holdsFrame, let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
                 hud(for: selectedPlot, isStale: refreshState == .stale || refreshState == .unavailable,
                     now: date, viewportHeight: viewport.height)
                     .background(CitySceneScrollOccluder())
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
-            if selectedPlotID == nil {
+            if !holdsFrame, selectedPlotID == nil {
                 sceneStateChip(refreshState: refreshState)
                     .background(CitySceneScrollOccluder())
                     .padding(12)
@@ -1625,8 +1643,8 @@ struct CitySceneView: View {
             zoomControls
                 .background(CitySceneScrollOccluder())
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            if let routeLink, selectedPlotID == nil {
-                routeChip(routeLink)
+            if !holdsFrame, canRoute, selectedPlotID == nil {
+                routeChip
             }
         }
         .onAppear { isSceneFocused = isSceneLive }
@@ -1654,6 +1672,7 @@ struct CitySceneView: View {
     private func freezeScene(at date: Date) {
         frozenRenderDate = date
         frozenCamera = cameraFlight?.camera(at: date) ?? camera
+        frozenRefreshState = store.refreshState(at: date)
         cameraFlight = nil
     }
 
@@ -1838,11 +1857,11 @@ struct CitySceneView: View {
 
     /// The router's answer as one line on a paper tab: the glyph hides or
     /// shows the stakes, the text opens the Router on the same question.
-    private func routeChip(_ link: CityRouteLink) -> some View {
-        let shown = link.isShown.wrappedValue
+    private var routeChip: some View {
+        let shown = store.preferences.dioramaShowsRoute
         return HStack(spacing: 0) {
             Button {
-                link.isShown.wrappedValue.toggle()
+                store.preferences.dioramaShowsRoute.toggle()
             } label: {
                 Image(systemName: "scope")
                     .font(.system(size: 11, weight: .medium))
@@ -1854,9 +1873,9 @@ struct CitySceneView: View {
             .help(shown ? "Hide the Smart Router's route" : "Show the Smart Router's route")
             .accessibilityLabel("Route overlay")
             .accessibilityValue(shown ? "On" : "Off")
-            if shown, let route = link.route {
+            if shown, let route, let openRouter {
                 Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 0.5, height: 14)
-                Button(action: link.open) {
+                Button(action: { openRouter() }) {
                     HStack(spacing: 5) {
                         Text(route.question)
                             .foregroundStyle(palette.sceneForeground.opacity(0.72))
@@ -2183,6 +2202,7 @@ final class CitySceneScrollOccluderView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+@MainActor
 enum CitySceneScrollZoom {
     static func occluderContains(_ locationInWindow: NSPoint, in root: NSView) -> Bool {
         if let occluder = root as? CitySceneScrollOccluderView {

@@ -41,8 +41,10 @@ final class RouterRaceTests: XCTestCase {
         XCTAssertTrue(minors.contains(18_000))
         XCTAssertFalse(minors.contains(16_200))
 
-        XCTAssertEqual(RouterTimeRule.label(2_880 * 60), "+2d")
-        XCTAssertEqual(RouterTimeRule.label(2_160 * 60), "+36h")
+        let longRule = RouterTimeRule(covering: 2_880 * 60)
+        let labels = longRule.ticks.compactMap(\.label)
+        XCTAssertTrue(labels.contains("+2d"))
+        XCTAssertTrue(labels.contains("+36h"))
     }
 
     // MARK: Lanes

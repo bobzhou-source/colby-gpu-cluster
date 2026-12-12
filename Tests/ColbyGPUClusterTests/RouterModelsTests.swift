@@ -316,25 +316,25 @@ final class RouterModelsTests: XCTestCase {
     // MARK: Text
 
     func testDurationsStayMinuteExact() {
-        XCTAssertEqual(RouterText.duration(0), "0s")
-        XCTAssertEqual(RouterText.duration(42.4), "42s")
-        XCTAssertEqual(RouterText.duration(600), "10m")
-        XCTAssertEqual(RouterText.duration(3_600), "1h")
-        XCTAssertEqual(RouterText.duration(5_438.5), "1h 31m")
-        XCTAssertEqual(RouterText.duration(3_599), "1h", "59.98 minutes rounds up into the hour, not to 60m.")
-        XCTAssertEqual(RouterText.duration(86_400), "1d")
-        XCTAssertEqual(RouterText.duration(100_000), "1d 4h")
-        XCTAssertEqual(RouterText.duration(-5), "0s")
-        XCTAssertEqual(RouterText.signedDuration(-12), "−12s")
-        XCTAssertEqual(RouterText.signedDuration(90), "+2m")
+        XCTAssertEqual(DurationText.precise(0), "0s")
+        XCTAssertEqual(DurationText.precise(42.4), "42s")
+        XCTAssertEqual(DurationText.precise(600), "10m")
+        XCTAssertEqual(DurationText.precise(3_600), "1h")
+        XCTAssertEqual(DurationText.precise(5_438.5), "1h 31m")
+        XCTAssertEqual(DurationText.precise(3_599), "1h", "59.98 minutes rounds up into the hour, not to 60m.")
+        XCTAssertEqual(DurationText.precise(86_400), "1d")
+        XCTAssertEqual(DurationText.precise(100_000), "1d 4h")
+        XCTAssertEqual(DurationText.precise(-5), "0s")
+        XCTAssertEqual(DurationText.signed(-12), "−12s")
+        XCTAssertEqual(DurationText.signed(90), "+2m")
         XCTAssertEqual(RouterText.percent(0.8), "80%")
         XCTAssertEqual(RouterText.percent(1), "100%")
     }
 
     func testLeaseExpiryReadsAsTimeRemaining() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        XCTAssertEqual(RouterText.remaining(until: now.addingTimeInterval(5_400), now: now), "1h 30m left")
-        XCTAssertEqual(RouterText.remaining(until: now.addingTimeInterval(-1), now: now), "expired")
+        XCTAssertEqual(DurationText.remaining(until: now.addingTimeInterval(5_400), now: now), "1h 30m left")
+        XCTAssertEqual(DurationText.remaining(until: now.addingTimeInterval(-1), now: now), "expired")
     }
 
     // MARK: Fixtures

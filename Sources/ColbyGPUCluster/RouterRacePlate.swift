@@ -42,7 +42,7 @@ struct RouterRacePlate: View {
             }
             if let winner = race.winner {
                 RouterRaceFoot(rule: race.rule, winner: winner) {
-                    Text("\(winner.name) done \(RouterText.duration(winner.finish))")
+                    Text("\(winner.name) done \(DurationText.precise(winner.finish))")
                         .font(palette.text(8.5, weight: .bold))
                         .tracking(0.3)
                         .foregroundStyle(palette.accent)
@@ -58,12 +58,12 @@ struct RouterRacePlate: View {
 
     static func summary(_ lane: RouterRace.Lane, raceK: Int) -> String {
         var parts = ["Rank \(lane.rank), \(RouterText.profile(lane.candidate.gpuProfile))"]
-        parts.append(lane.startsNow ? "starts now" : "waits \(RouterText.duration(lane.start))")
-        parts.append("runs \(RouterText.duration(lane.candidate.computeSeconds))")
-        parts.append("done in \(RouterText.duration(lane.finish))")
-        if lane.candidate.penaltySeconds > 0 { parts.append("penalty \(RouterText.duration(lane.candidate.penaltySeconds))") }
+        parts.append(lane.startsNow ? "starts now" : "waits \(DurationText.precise(lane.start))")
+        parts.append("runs \(DurationText.precise(lane.candidate.computeSeconds))")
+        parts.append("done in \(DurationText.precise(lane.finish))")
+        if lane.candidate.penaltySeconds > 0 { parts.append("penalty \(DurationText.precise(lane.candidate.penaltySeconds))") }
         if let gap = lane.gaps.first {
-            parts.append("\(RouterText.duration(gap.seconds)) \(gap.sliceOnly ? "slice" : "gap")\(gap.node.map { " on \($0)" } ?? "")")
+            parts.append("\(DurationText.precise(gap.seconds)) \(gap.sliceOnly ? "slice" : "gap")\(gap.node.map { " on \($0)" } ?? "")")
         }
         if lane.candidate.quotaThrottled { parts.append("held by quota") }
         if raceK > 1, lane.isRacer { parts.append("in the hedge race") }
@@ -261,7 +261,7 @@ struct RouterRacePlate: View {
             let inGap = gapEnd.map { lane.startsNow && $0 > finish } ?? false
             let after = inGap ? (gapEnd ?? finish) + 3 : finish
             let total = context.resolve(label(
-                RouterText.duration(lane.finish), size: 9.5, weight: lane.rank == 1 ? .bold : .semibold,
+                DurationText.precise(lane.finish), size: 9.5, weight: lane.rank == 1 ? .bold : .semibold,
                 color: lane.rank == 1 ? palette.primary : palette.secondary.opacity(lane.isRacer ? 1 : 0.8)
             ))
             let width = total.measure(in: CGSize(width: 120, height: 20)).width
@@ -288,7 +288,7 @@ struct RouterRacePlate: View {
                     (x0 + 5, gapEnd - 5)
                 }
                 let node = (gap.node ?? "gap") + (lane.gaps.count > 1 ? " +\(lane.gaps.count - 1)" : "")
-                let names = ["\(node) \(gap.sliceOnly ? "slice" : "idle") \(RouterText.duration(gap.seconds))", node]
+                let names = ["\(node) \(gap.sliceOnly ? "slice" : "idle") \(DurationText.precise(gap.seconds))", node]
                 if let room {
                     for name in names {
                         let text = context.resolve(label(

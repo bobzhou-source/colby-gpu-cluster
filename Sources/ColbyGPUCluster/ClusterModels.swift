@@ -546,6 +546,7 @@ struct ServiceSnapshotGate: Sendable {
 }
 
 enum DurationText {
+    /// A scheduler wall limit, with fractional hours or days.
     static func compact(_ seconds: Int?) -> String {
         guard var seconds else { return "Unlimited" }
         seconds = max(0, seconds)
@@ -553,5 +554,47 @@ enum DurationText {
         if seconds < 3_600 { return "\(seconds / 60)m" }
         if seconds < 86_400 { return String(format: "%.1fh", Double(seconds) / 3_600) }
         return String(format: "%.1fd", Double(seconds) / 86_400)
+    }
+
+    static func spaced(_ compact: String) -> String {
+        guard let unit = compact.last, "smhd".contains(unit), compact.first?.isNumber == true else { return compact }
+        return "\(compact.dropLast()) \(unit)"
+    }
+
+    /// Relative panel timestamps show a single unit without rounding up.
+    static func age(from timestamp: Date, to now: Date) -> String {
+        let seconds = Int(max(0, now.timeIntervalSince(timestamp)))
+        if seconds >= 3_600 { return "\(seconds / 3_600)h" }
+        if seconds >= 60 { return "\(seconds / 60)m" }
+        return "\(seconds)s"
+    }
+
+    /// Router estimates use minutes expressed exactly instead of tenths of an hour.
+    static func precise(_ seconds: Double) -> String {
+        let total = Int(max(0, seconds).rounded())
+        if total < 60 { return "\(total)s" }
+        let minutes = Int((Double(total) / 60).rounded())
+        if minutes < 60 { return "\(minutes)m" }
+        if minutes < 24 * 60 {
+            return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+        }
+        let hours = Int((Double(minutes) / 60).rounded())
+        return hours % 24 == 0 ? "\(hours / 24)d" : "\(hours / 24)d \(hours % 24)h"
+    }
+
+    static func axisOffset(_ seconds: Double) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        if minutes < 60 { return "+\(minutes)m" }
+        let hours = minutes / 60
+        return hours >= 48 && hours % 24 == 0 ? "+\(hours / 24)d" : "+\(hours)h"
+    }
+
+    static func signed(_ seconds: Double) -> String {
+        (seconds < 0 ? "−" : "+") + precise(abs(seconds))
+    }
+
+    static func remaining(until expiry: Date, now: Date) -> String {
+        let seconds = expiry.timeIntervalSince(now)
+        return seconds <= 0 ? "expired" : "\(precise(seconds)) left"
     }
 }

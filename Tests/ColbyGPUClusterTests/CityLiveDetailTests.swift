@@ -71,19 +71,19 @@ import XCTest
     func testStoreRefreshStateUsesLoadingErrorAgeAndRefreshingFacts() {
         let now = Date(timeIntervalSince1970: 10_000)
         let store = ClusterStore()
-        XCTAssertEqual(store.refreshState(at: now, staleAfter: 40), .unavailable)
+        XCTAssertEqual(store.refreshState(at: now), .unavailable)
         store.isRefreshing = true
-        XCTAssertEqual(store.refreshState(at: now, staleAfter: 40), .refreshing)
+        XCTAssertEqual(store.refreshState(at: now), .refreshing)
         store.hasLoaded = true
         store.isRefreshing = false
-        store.snapshot = ClusterSnapshot(generatedAt: now.addingTimeInterval(-41), nodes: [], pending: [])
-        XCTAssertEqual(store.refreshState(at: now, staleAfter: 40), .stale)
+        store.snapshot = ClusterSnapshot(generatedAt: now.addingTimeInterval(-121), nodes: [], pending: [])
+        XCTAssertEqual(store.refreshState(at: now), .stale)
         store.snapshot = ClusterSnapshot(generatedAt: now, nodes: [node(jobs: [])], pending: [])
-        XCTAssertEqual(store.refreshState(at: now, staleAfter: 40), .fresh)
+        XCTAssertEqual(store.refreshState(at: now), .fresh)
         store.isRefreshing = true
-        XCTAssertEqual(store.refreshState(at: now, staleAfter: 40), .refreshing)
+        XCTAssertEqual(store.refreshState(at: now), .refreshing)
         store.errorMessage = "ssh unavailable"
-        XCTAssertEqual(store.refreshState(at: now, staleAfter: 40), .stale)
+        XCTAssertEqual(store.refreshState(at: now), .stale)
     }
 
 

@@ -16,6 +16,15 @@ final class LocalClusterSnapshotTests: XCTestCase {
                        .ssh(host: "colby", privateMux: true))
     }
 
+    func testSharedTimestampParserKeepsFractionsAndRequiresACompleteZonedTimestamp() throws {
+        let seconds = try XCTUnwrap(ISO8601Parsing.date("2026-10-05T14:30:00-04:00"))
+        let fraction = try XCTUnwrap(ISO8601Parsing.date(" 2026-10-05T18:30:00.293089Z "))
+        XCTAssertEqual(seconds, ISO8601Parsing.date("2026-10-05T18:30:00Z"))
+        XCTAssertEqual(fraction.timeIntervalSince(seconds), 0.293089, accuracy: 0.000001)
+        XCTAssertNil(ISO8601Parsing.date("2026-10-05T18:30:00.293089"))
+        XCTAssertNil(ISO8601Parsing.date("2026-10-05T18:30:00Zgarbage"))
+    }
+
     func testReadsHarnessFileAndAttributesOptionalMetricsAndLeaseDataToIt() async throws {
         let path = try makeFile("""
         {
@@ -59,7 +68,7 @@ final class LocalClusterSnapshotTests: XCTestCase {
         let generatedAt = try XCTUnwrap(ISO8601Parsing.date("2026-12-05T14:00:00Z"))
         XCTAssertEqual(store.lastSuccessfulAt, generatedAt)
         XCTAssertEqual(store.gpuTelemetry.sampledAt, generatedAt.addingTimeInterval(-1))
-        XCTAssertEqual(store.refreshState(at: generatedAt, staleAfter: 120), .stale)
+        XCTAssertEqual(store.refreshState(at: generatedAt), .stale)
     }
 
     func testGeneratedHarnessSnapshotMapsNodeAliasesAndBlockingFlags() async throws {

@@ -25,7 +25,7 @@ final class HubTransportTests: XCTestCase {
         await store.configureRefresh(.init(source: hub, enabled: false, interval: 30, sshHost: "colby"))?.value
         XCTAssertEqual(store.snapshot, fresh)
         XCTAssertEqual(store.activeTransportBadge, "Hub")
-        XCTAssertEqual(store.refreshState(at: fresh.generatedAt, staleAfter: 60), .fresh)
+        XCTAssertEqual(store.refreshState(at: fresh.generatedAt), .fresh)
         XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: hub), fresh)
 
         await store.refresh(source: hub)
@@ -286,7 +286,7 @@ final class HubTransportTests: XCTestCase {
         XCTAssertEqual(attempts, [hub, .ssh(host: "colby")])
         XCTAssertEqual(store.snapshot, initial)
         XCTAssertEqual(store.activeTransportBadge, "Hub")
-        XCTAssertEqual(store.refreshState(at: initial.generatedAt, staleAfter: 60), .stale)
+        XCTAssertEqual(store.refreshState(at: initial.generatedAt), .stale)
     }
 
     func testFreshStreamWinsOverInFlightSSHFallback() async throws {

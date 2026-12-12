@@ -301,18 +301,6 @@ final class GPUTelemetryFreshnessTests: XCTestCase {
 
 @MainActor
 final class GPUTelemetryStoreTests: XCTestCase {
-    /// Each test gets its own defaults suite, created inside the test body so no state is shared
-    /// across the nonisolated XCTest lifecycle hooks. Only the suite name — a `Sendable` value —
-    /// is captured for cleanup.
-    private func isolatedDefaults() throws -> UserDefaults {
-        let suiteName = "GPUTelemetryStoreTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock {
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
-        return defaults
-    }
-
     private func reading(node: String, at seconds: TimeInterval = 1_787_701_369) -> GPUTelemetrySnapshot {
         GPUTelemetrySnapshot(
             sampledAt: Date(timeIntervalSince1970: seconds),
@@ -324,13 +312,13 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testOrdinaryRefreshLoadsLocalFeedEvenWhenTheSchedulerFetchFails() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let expected = reading(node: "n1")
         let store = ClusterStore(
             fetchSnapshot: { _ in throw ClusterClientError.sshFailed(code: 255, message: "unreachable") },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in expected }
         )
 
@@ -341,9 +329,9 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testSeparateTelemetryEnrichesUnknownVRAMAndClearsOnUnbind() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let payload = """
         {"schema":"colby-gpu-status/1",
          "nodes":[{"name":"n1","state":"idle","gpus":[{"type":"B200","total":1,"used":0}]}],
@@ -357,23 +345,23 @@ final class GPUTelemetryStoreTests: XCTestCase {
             )]
         )
         let store = ClusterStore(
-            fetchSnapshot: { _ in scheduler }, telemetryDefaults: defaults,
+            fetchSnapshot: { _ in scheduler }, preferences: preferences,
             readGPUTelemetry: { _ in measured }
         )
         await store.refresh(host: "colby")
         XCTAssertEqual(store.snapshot.nodes.first?.gres.first?.vramGB, 180)
-        defaults.set("", forKey: GPUTelemetrySettings.hostKey)
+        preferences.gpuTelemetryHost = ""
         await store.refreshGPUTelemetry(host: "colby")
         XCTAssertEqual(store.snapshot.nodes.first?.gres.first?.vramGB, 0)
     }
 
     func testSSHReadsRemoteTelemetryWithoutALocalFileAndEnrichesVRAM() async throws {
-        let defaults = try isolatedDefaults()
+        let preferences = AppPreferences(defaults: nil)
         let now = Date(timeIntervalSince1970: 1_787_701_369)
         let remote = measuredReading(at: now.addingTimeInterval(-10), memoryMiB: 184_320)
         let scheduler = try sshSnapshot(at: now, remote: remote)
         let store = ClusterStore(
-            fetchSnapshot: { _ in scheduler }, telemetryDefaults: defaults,
+            fetchSnapshot: { _ in scheduler }, preferences: preferences,
             telemetryNow: { now },
             readGPUTelemetry: { _ in
                 XCTFail("An unconfigured local file must not be read")
@@ -404,13 +392,13 @@ final class GPUTelemetryStoreTests: XCTestCase {
             ("invalid future timestamp", .distantFuture, 160),
         ]
         for (label, timestamp, expectedVRAM) in cases {
-            let defaults = try isolatedDefaults()
-            defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-            defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+            let preferences = AppPreferences(defaults: nil)
+            preferences.gpuTelemetryHost = "colby"
+            preferences.gpuTelemetryPath = "/tmp/feed.json"
             let remote = measuredReading(at: timestamp, memoryMiB: 184_320)
             let scheduler = try sshSnapshot(at: now, remote: remote)
             let store = ClusterStore(
-                fetchSnapshot: { _ in scheduler }, telemetryDefaults: defaults,
+                fetchSnapshot: { _ in scheduler }, preferences: preferences,
                 telemetryNow: { now },
                 readGPUTelemetry: { _ in local }
             )
@@ -421,15 +409,15 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testMissingLocalFileDoesNotMarkRemoteReadStaleAndSourceChangeDropsIt() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/missing.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/missing.json"
         let now = Date(timeIntervalSince1970: 1_787_701_369)
         let remote = measuredReading(at: now, memoryMiB: 184_320)
         let scheduler = try sshSnapshot(at: now, remote: remote)
         let store = ClusterStore(
             fetchSnapshot: { $0.sshHost == "colby" ? scheduler : .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             telemetryNow: { now },
             readGPUTelemetry: { throw GPUTelemetryError.missingFile(path: $0) }
         )
@@ -463,14 +451,14 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testReadFailureKeepsTheLastGoodReadingVisiblyStale() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let good = reading(node: "n1")
         let failures = FailureSwitch()
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in
                 if await failures.shouldFail {
                     throw GPUTelemetryError.unreadable(path: "/tmp/feed.json", reason: "permission denied")
@@ -493,13 +481,13 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testFeedBoundToAnotherHostIsNotShown() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let colbyReading = reading(node: "n1")
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in colbyReading }
         )
 
@@ -512,16 +500,16 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testSourceChangeDropsOldAttributionAndIgnoresTheLateRead() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed-a.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed-a.json"
         let slowReadStarted = Gate()
         let releaseSlowRead = Gate()
         let oldReading = reading(node: "old-cluster-node")
         let newReading = reading(node: "new-cluster-node", at: 1_787_701_400)
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { path in
                 guard path == "/tmp/feed-a.json" else { return newReading }
                 await slowReadStarted.open()
@@ -532,7 +520,7 @@ final class GPUTelemetryStoreTests: XCTestCase {
 
         let slowRefresh = Task { await store.refreshGPUTelemetry(host: "colby") }
         await slowReadStarted.wait()
-        defaults.set("/tmp/feed-b.json", forKey: GPUTelemetrySettings.pathKey)
+        preferences.gpuTelemetryPath = "/tmp/feed-b.json"
         await store.refreshGPUTelemetry(host: "colby")
         await releaseSlowRead.open()
         await slowRefresh.value
@@ -542,15 +530,15 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testBindingChangedDuringPendingReadDropsTheLateResult() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let slowReadStarted = Gate()
         let releaseSlowRead = Gate()
         let pendingReading = reading(node: "colby-node")
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in
                 await slowReadStarted.open()
                 await releaseSlowRead.wait()
@@ -560,26 +548,25 @@ final class GPUTelemetryStoreTests: XCTestCase {
 
         let slowRefresh = Task { await store.refreshGPUTelemetry(host: "colby") }
         await slowReadStarted.wait()
-        // The feed is rebound to another cluster while the read is still in flight.
-        defaults.set("other-cluster", forKey: GPUTelemetrySettings.hostKey)
-        await store.refreshGPUTelemetry(host: "colby")
-        XCTAssertEqual(store.gpuTelemetry, .empty)
-
+        // A read may finish after the edit but before the replacement's debounce ends.
+        preferences.gpuTelemetryHost = "other-cluster"
         await releaseSlowRead.open()
         await slowRefresh.value
+        XCTAssertEqual(store.gpuTelemetry, .empty)
 
+        await store.refreshGPUTelemetry(host: "colby")
         XCTAssertEqual(store.gpuTelemetry, .empty)
     }
 
     func testClearedBindingHidesReadingsAndDoesNotReadTheFeed() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let counter = ReadCounter()
         let colbyReading = reading(node: "n1")
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in
                 _ = await counter.record()
                 return colbyReading
@@ -591,7 +578,7 @@ final class GPUTelemetryStoreTests: XCTestCase {
         let readsWhileBound = await counter.count
 
         // An empty binding is unconfigured, not a wildcard.
-        defaults.set("", forKey: GPUTelemetrySettings.hostKey)
+        preferences.gpuTelemetryHost = ""
         await store.refreshGPUTelemetry(host: "colby")
 
         XCTAssertEqual(store.gpuTelemetry, .empty)
@@ -600,13 +587,13 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testUnconfiguredTelemetryPathHidesReadingsAndNeverReads() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
         let counter = ReadCounter()
         let value = reading(node: "n1")
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in
                 _ = await counter.record()
                 return value
@@ -621,9 +608,9 @@ final class GPUTelemetryStoreTests: XCTestCase {
     }
 
     func testLatestRefreshWinsWhenReadsOfTheSameSourceOverlap() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("colby", forKey: GPUTelemetrySettings.hostKey)
-        defaults.set("/tmp/feed.json", forKey: GPUTelemetrySettings.pathKey)
+        let preferences = AppPreferences(defaults: nil)
+        preferences.gpuTelemetryHost = "colby"
+        preferences.gpuTelemetryPath = "/tmp/feed.json"
         let slowReadStarted = Gate()
         let releaseSlowRead = Gate()
         let order = ReadCounter()
@@ -631,7 +618,7 @@ final class GPUTelemetryStoreTests: XCTestCase {
         let latest = reading(node: "second-request", at: 1_787_701_400)
         let store = ClusterStore(
             fetchSnapshot: { _ in .empty },
-            telemetryDefaults: defaults,
+            preferences: preferences,
             readGPUTelemetry: { _ in
                 guard await order.record() > 1 else {
                     await slowReadStarted.open()

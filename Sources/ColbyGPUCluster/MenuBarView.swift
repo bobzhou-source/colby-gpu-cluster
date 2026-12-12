@@ -4,13 +4,6 @@ import SwiftUI
 enum AppShellTimestampLabel {
     static let failurePrefix = "Failed "
     static let successPrefix = "Last updated "
-
-    static func age(from timestamp: Date, to now: Date) -> String {
-        let seconds = Int(max(0, now.timeIntervalSince(timestamp)))
-        if seconds >= 3_600 { return "\(seconds / 3_600)h" }
-        if seconds >= 60 { return "\(seconds / 60)m" }
-        return "\(seconds)s"
-    }
 }
 
 
@@ -28,24 +21,23 @@ struct MenuBarStatusPresentation: Equatable {
         self.accessibilityLabel = accessibilityLabel
     }
 
-    init(store: ClusterStore, source: ClusterSource? = nil, staleAfter: TimeInterval = 120, now: Date = .now) {
-        let matchesSource = source == nil || store.activeSource == nil || store.activeSource == source
-        let hasCounts = matchesSource && store.hasLoaded && !store.snapshot.nodes.isEmpty
+    init(store: ClusterStore, now: Date = .now) {
+        let hasCounts = store.hasLoaded && !store.snapshot.nodes.isEmpty
         text = hasCounts ? store.snapshot.menuBarAvailabilityText : "—"
         let availabilityLabel: String
-        if matchesSource, let error = store.errorMessage {
+        if let error = store.errorMessage {
             symbolName = "exclamationmark.triangle"
             availabilityLabel = !hasCounts
                 ? "GPU availability unavailable: \(error)"
                 : "GPU availability may be outdated: \(error)"
-        } else if hasCounts, store.refreshState(at: now, staleAfter: staleAfter) == .stale {
+        } else if hasCounts, store.refreshState(at: now) == .stale {
             symbolName = "clock.arrow.circlepath"
             availabilityLabel = "Last known GPU availability: \(text)"
         } else {
             symbolName = "building.2.fill"
             availabilityLabel = hasCounts ? text : "Checking GPU availability"
         }
-        if matchesSource, let fallback = store.statusPageFallbackMessage {
+        if let fallback = store.statusPageFallbackMessage {
             accessibilityLabel = "\(availabilityLabel) · \(fallback)"
         } else {
             accessibilityLabel = availabilityLabel
@@ -66,13 +58,13 @@ struct MenuBarStatusLabel: View {
     }
 }
 
-private enum PanelViewMode: String, CaseIterable {
+enum PanelViewMode: String, CaseIterable {
     case diorama, nodes, queue, router
 
     var title: String { rawValue.capitalized }
 }
 
-private enum QueueLaneScope: String, CaseIterable {
+enum QueueLaneScope: String, CaseIterable {
     case gpu, cpu
 
     var title: String { rawValue.uppercased() }
@@ -126,26 +118,14 @@ struct MenuBarPanel: View {
     private let themeOverride: AppTheme?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("sshHost") private var sshHost = ""
-    @AppStorage("statusPageURL") private var statusPageURL = ClusterSourceDefaults.statusPageURL
-    @AppStorage("dataSourceKind") private var dataSourceKind = ClusterSourceKind.statusPage.rawValue
-    @AppStorage("localSnapshotPath") private var localSnapshotPath = ClusterSourceDefaults.localSnapshotPath
-    @AppStorage("hubSocketPath") private var hubSocketPath = ClusterSourceDefaults.hubSocketPath
-    @AppStorage("preferHubSocket") private var preferHubSocket = true
-    @AppStorage("privateSSHMux") private var privateSSHMux = false
-    @AppStorage("appTheme") private var appTheme = AppTheme.graphite.rawValue
-    @AppStorage("refreshInterval") private var refreshInterval = 60
-    @AppStorage("panelViewMode") private var mode = PanelViewMode.diorama
-    @AppStorage("queueLaneScope") private var queueScope = QueueLaneScope.gpu
-    @AppStorage(ClusterIdentity.preferenceKey) private var clusterUsername = ""
-    @AppStorage("dioramaShowsRoute") private var dioramaShowsRoute = true
-    private var routerPreferences = RouterQueryPreferences()
+    @Bindable private var preferences: AppPreferences
     @State private var selectedPlotID: String?
     @State private var focusPlotID: String?
     @State private var resolvedSSHUser: (host: String, user: String?)?
     @State private var routerStore: RouterStore
-    @State private var routerRefreshToken = 0
-    @State private var isWindowVisible = true
+    @State private var routerRefreshCycle = RouterRefreshCycle()
+    @State private var openRouter: OpenCityRouter
+    @State private var isWindowVisible = false
 
     /// One reading of the hub's router or harness; a change of any field asks again.
     private struct RouterRequest: Hashable {
@@ -161,84 +141,76 @@ struct MenuBarPanel: View {
     ) {
         self.store = store
         self.themeOverride = themeOverride
+        let preferences = store.preferences
+        self.preferences = preferences
         _selectedPlotID = State(initialValue: initialSelection)
         _routerStore = State(initialValue: routerStore)
+        _openRouter = State(initialValue: OpenCityRouter { preferences.mode = .router })
     }
 
-    private var source: ClusterSource {
-        ClusterSourceResolution.source(
-            kind: dataSourceKind, url: statusPageURL, host: sshHost,
-            localPath: localSnapshotPath, privateMux: privateSSHMux, hubPath: hubSocketPath
-        )
-    }
-
-    private var palette: AppPalette { (themeOverride ?? AppTheme(rawValue: appTheme) ?? .graphite).palette }
+    private var source: ClusterSource { preferences.source }
+    private var mode: PanelViewMode { preferences.mode }
+    private var palette: AppPalette { (themeOverride ?? preferences.appTheme).palette }
     private var matchesSource: Bool { store.activeSource == nil || store.activeSource == source }
     /// The socket the Router tab may read: the hub source itself, or the hub an SSH source prefers.
     private var routerSocketPath: String? {
-        RefreshConfiguration(
-            source: source, enabled: false, interval: refreshInterval,
-            hubSocketPath: hubSocketPath, preferHubSocket: preferHubSocket
-        ).hubSource?.hubSocketPath
+        preferences.refreshConfiguration.hubSource?.hubSocketPath
     }
 
     /// The router is asked only while its answer is on screen: on the Router
     /// tab, or staked out on the diorama. A closed panel asks nothing.
     private var routeRequest: RouterRequest? {
-        guard isWindowVisible, let socketPath = routerSocketPath,
-              mode == .router || (mode == .diorama && dioramaShowsRoute) else { return nil }
+        guard isWindowVisible, let revision = routerRefreshCycle.readyRevision,
+              let socketPath = routerSocketPath,
+              mode == .router || (mode == .diorama && preferences.dioramaShowsRoute) else { return nil }
         return RouterRequest(
-            socketPath: socketPath, query: routerPreferences.query,
-            tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: routerRefreshToken
+            socketPath: socketPath, query: preferences.routerQuery,
+            tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: revision
         )
     }
 
     /// Leases and the board are read for the Router tab's ledger alone.
     private var harnessRequest: RouterRequest? {
-        guard isWindowVisible, let socketPath = routerSocketPath, mode == .router else { return nil }
+        guard isWindowVisible, let revision = routerRefreshCycle.readyRevision,
+              let socketPath = routerSocketPath, mode == .router else { return nil }
         return RouterRequest(
             socketPath: socketPath, query: nil,
-            tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: routerRefreshToken
+            tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: revision
         )
     }
 
-    private var routeLink: CityRouteLink? {
-        guard routerSocketPath != nil else { return nil }
-        let query = routerStore.routedQuery ?? routerPreferences.query
-        let route = routerStore.routing.flatMap {
-            CityRoute(race: RouterRace(estimate: $0.estimate, query: query), query: query)
-        }
-        return CityRouteLink(route: route, isShown: $dioramaShowsRoute, open: { mode = .router })
-    }
-
-    private var staleAfter: TimeInterval {
-        Double(RefreshLoopPolicy.effectiveInterval(
-            refreshInterval, minimum: RefreshLoopPolicy.minimumInterval(forSource: source)
-        ) * 2)
+    private var cityRoute: CityRoute? {
+        guard isWindowVisible, mode == .diorama, preferences.dioramaShowsRoute,
+              let socketPath = routerSocketPath, routerStore.answersFrom(socketPath),
+              let answer = routerStore.routing, let query = routerStore.routedQuery else { return nil }
+        return CityRoute(race: RouterRace(estimate: answer.estimate, query: query), query: query)
     }
 
     var body: some View {
-        let snapshot = matchesSource && store.hasLoaded ? store.snapshot : nil
+        let snapshot = isWindowVisible && matchesSource && store.hasLoaded ? store.snapshot : nil
         let queues = PanelQueues(snapshot: snapshot)
-        let host = ClusterIdentity.trimmed(sshHost)
-        let lookupHost = ClusterIdentity.trimmed(clusterUsername).isEmpty ? host : ""
+        let host = ClusterIdentity.trimmed(preferences.sshHost)
+        let clusterUsername = preferences.clusterUsername
+        let lookupHost = isWindowVisible && ClusterIdentity.trimmed(clusterUsername).isEmpty ? host : ""
         let identity = ClusterIdentity(
             clusterUsername: clusterUsername, sshHost: host,
             resolvedSSHUser: resolvedSSHUser?.host == host ? resolvedSSHUser?.user : nil
         )
         let palette = palette
         let ownership = PanelOwnership(snapshot: snapshot, identity: identity)
+        let routeRequest = routeRequest
+        let harnessRequest = harnessRequest
 
         VStack(spacing: 0) {
             PanelClockView(isRunning: isWindowVisible) { now in
                 let isLastKnown = lastKnown(at: now)
                 PanelHeader(
                     snapshot: snapshot, queues: queues, identity: identity,
-                    transportBadge: matchesSource ? store.activeTransportBadge : nil,
-                    lastSuccessfulAt: matchesSource ? store.lastSuccessfulAt : nil,
-                    health: matchesSource && store.errorMessage != nil ? .busy : isLastKnown ? .partial : .idle,
+                    transportBadge: isWindowVisible && matchesSource ? store.activeTransportBadge : nil,
+                    lastSuccessfulAt: isWindowVisible && matchesSource ? store.lastSuccessfulAt : nil,
+                    health: isWindowVisible && matchesSource && store.errorMessage != nil ? .busy : isLastKnown ? .partial : .idle,
                     ownership: ownership,
-                    isLastKnown: isLastKnown, now: now, isRefreshing: store.isRefreshing,
+                    isLastKnown: isLastKnown, now: now, isRefreshing: isWindowVisible && store.isRefreshing,
                     palette: palette, onRefresh: refresh
                 )
             }
@@ -251,8 +223,10 @@ struct MenuBarPanel: View {
                 CitySceneView(
                     store: store, palette: palette, isObscured: mode != .diorama,
                     selectedPlotID: $selectedPlotID, focusPlotID: $focusPlotID, identity: identity,
-                    routeLink: routeLink
+                    route: cityRoute, canRoute: routerSocketPath != nil
                 )
+                .environment(\.cityWindowVisible, isWindowVisible)
+                .environment(\.openCityRouter, openRouter)
                 .id(source)
                 .allowsHitTesting(mode == .diorama)
                 .accessibilityHidden(mode != .diorama)
@@ -269,7 +243,7 @@ struct MenuBarPanel: View {
                                     NodesDrawer(snapshot: snapshot, ownership: ownership, palette: palette, onSelect: selectNode)
                                 case .queue:
                                     QueueDrawer(
-                                        queues: queues, scope: $queueScope, identity: identity,
+                                        queues: queues, scope: $preferences.queueScope, identity: identity,
                                         queuePublished: snapshot?.queuePublished == true || !queues.isEmpty, palette: palette
                                     )
                                 case .router:
@@ -277,7 +251,8 @@ struct MenuBarPanel: View {
                                         RouterView(
                                             store: routerStore, socketPath: routerSocketPath,
                                             sourceName: source.displayName, now: now, palette: palette,
-                                            onUseHub: { dataSourceKind = ClusterSourceKind.hubSocket.rawValue },
+                                            preferences: preferences,
+                                            onUseHub: { preferences.dataSourceKind = .hubSocket },
                                             onRetry: refresh
                                         )
                                     }
@@ -298,13 +273,13 @@ struct MenuBarPanel: View {
             if mode == .diorama, !queues.isEmpty {
                 PanelClockView(isRunning: isWindowVisible) { now in
                     QueueEntranceLane(
-                        queues: queues, scope: $queueScope, identity: identity,
+                        queues: queues, scope: $preferences.queueScope, identity: identity,
                         palette: palette, isLastKnown: lastKnown(at: now)
                     )
                 }
             }
             Hairline(palette: palette)
-            PanelFooter(mode: $mode, palette: palette)
+            PanelFooter(mode: $preferences.mode, palette: palette)
         }
         .frame(width: 460, height: 600)
         .background(palette.background)
@@ -331,28 +306,30 @@ struct MenuBarPanel: View {
     }
 
     private func refresh() {
-        routerRefreshToken &+= 1
-        Task { await store.refresh(source: source) }
+        guard routerRefreshCycle.begin() else { return }
+        Task { [source] in
+            await store.refresh(source: source)
+            routerRefreshCycle.finish()
+        }
     }
 
     private func selectNode(_ node: ClusterNode) {
         guard let plotID = CityAtlasLayout.firstPlotID(for: node) else { return }
         selectedPlotID = plotID
         focusPlotID = plotID
-        mode = .diorama
+        preferences.mode = .diorama
     }
 
     private func lastKnown(at now: Date) -> Bool {
-        matchesSource && (store.isCachedSnapshot
-            || store.refreshState(at: now, staleAfter: staleAfter) == .stale)
+        isWindowVisible && matchesSource && store.refreshState(at: now) == .stale
     }
 
     private func ribbons(at now: Date, isLastKnown: Bool) -> [StatusRibbon.Entry] {
-        guard matchesSource else { return [] }
+        guard isWindowVisible, matchesSource else { return [] }
         var entries: [StatusRibbon.Entry] = []
         if let error = store.errorMessage {
             let failureAge = store.lastErrorAt.map {
-                " · \(AppShellTimestampLabel.failurePrefix)\(AppShellTimestampLabel.age(from: $0, to: now)) ago"
+                " · \(AppShellTimestampLabel.failurePrefix)\(DurationText.age(from: $0, to: now)) ago"
             } ?? ""
             entries.append(.init(text: error, detail: error + failureAge, status: .busy))
         }
@@ -365,7 +342,7 @@ struct MenuBarPanel: View {
         if isLastKnown {
             let text = store.isCachedSnapshot ? "Cached snapshot · last known" : "Last known · data may be outdated"
             let updated = store.lastSuccessfulAt.map {
-                " · \(AppShellTimestampLabel.successPrefix)\(AppShellTimestampLabel.age(from: $0, to: now)) ago"
+                " · \(AppShellTimestampLabel.successPrefix)\(DurationText.age(from: $0, to: now)) ago"
             } ?? ""
             entries.append(.init(text: text, detail: text + updated, status: .partial))
         }
@@ -535,7 +512,7 @@ private struct PanelHeader: View {
 
     private func transport(_ badge: String) -> some View {
         let age = lastSuccessfulAt.map {
-            (isLastKnown ? "last known " : "") + AppShellTimestampLabel.age(from: $0, to: now)
+            (isLastKnown ? "last known " : "") + DurationText.age(from: $0, to: now)
         }
         let title = badge == "Hub Live" ? "Hub · live" : badge
         return HStack(spacing: 6) {
@@ -1034,7 +1011,7 @@ private struct QueueDrawer: View {
                 .minimumScaleFactor(0.88)
                 .frame(width: 96, alignment: .leading)
                 .accessibilityLabel(isStuck ? "May be stuck: \(job.reason)" : job.reason)
-            Text(InspectorText.spacedDuration(DurationText.compact(job.limitSeconds)))
+            Text(DurationText.spaced(DurationText.compact(job.limitSeconds)))
                 .minimumScaleFactor(0.7)
                 .frame(width: 44, alignment: .trailing)
         }

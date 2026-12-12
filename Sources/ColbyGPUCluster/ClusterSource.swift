@@ -657,19 +657,13 @@ enum StatusFeedMapper {
 // MARK: - Dates
 
 enum ISO8601Parsing {
-    /// Parses an RFC 3339 / ISO 8601 instant with a zone offset. A zone-less
-    /// string is not a timestamp (it would be a guess), so it returns `nil`.
-    ///
-    /// The formatter is created per call: `ISO8601DateFormatter` is not
-    /// `Sendable`, and one document parses exactly one timestamp.
+    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let seconds = Date.ISO8601FormatStyle()
+
+    /// Accepts a complete zoned timestamp with or without fractional seconds.
     static func date(_ raw: Any?) -> Date? {
         guard let text = raw as? String else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = formatter.date(from: trimmed) { return parsed }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: trimmed)
+        return trimmed.wholeMatch(of: fractional)?.output ?? trimmed.wholeMatch(of: seconds)?.output
     }
 }

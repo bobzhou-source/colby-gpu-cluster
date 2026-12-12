@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import os
 import XCTest
 @testable import ColbyGPUCluster
@@ -21,6 +22,36 @@ final class RouterStoreTests: XCTestCase {
         board: @escaping @Sendable (String) async throws -> BoardBrief? = { _ in nil }
     ) -> RouterStore.Feeds {
         RouterStore.Feeds(router: router, leases: leases, board: board)
+    }
+
+    func testIdenticalRouterAndLedgerPayloadsDoNotInvalidateTheirReaders() async {
+        let leases = HarnessLeaseStatus(leases: [.init(id: "lease", profile: "a100", state: "held")])
+        let store = RouterStore(feeds: Self.feeds(leases: { _ in leases }, board: { _ in BoardBrief() }))
+        await store.route(Self.fast, socketPath: "hub")
+        await store.refreshHarness(socketPath: "hub")
+        XCTAssertEqual(store.routing, Self.answer(Self.fast))
+        XCTAssertEqual(store.leases, leases)
+
+        withObservationTracking {
+            _ = (store.answersFrom("hub"), store.routing, store.routedQuery, store.routerError,
+                 store.leases, store.board, store.harnessError, store.hasLoadedHarness)
+        } onChange: {
+            XCTFail("An identical Router or ledger response invalidated its readers")
+        }
+        await store.route(Self.fast, socketPath: "hub")
+        await store.refreshHarness(socketPath: "hub")
+    }
+
+    func testManualRefreshSuppressesIntermediateRequestsAndResumesEvenIfNoSnapshotArrives() {
+        var cycle = RouterRefreshCycle()
+        let previous = cycle.readyRevision
+        XCTAssertTrue(cycle.begin())
+        XCTAssertNil(cycle.readyRevision, "A new cluster timestamp cannot ask Router while the refresh is running.")
+        XCTAssertFalse(cycle.begin(), "A concurrent click must not start another refresh.")
+
+        cycle.finish()
+        XCTAssertNotNil(cycle.readyRevision)
+        XCTAssertNotEqual(cycle.readyRevision, previous, "An unchanged snapshot or failure still allows Router to retry.")
     }
 
     func testALateAnswerToAnEarlierQuestionNeverReplacesTheCurrentOne() async {

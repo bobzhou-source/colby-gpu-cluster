@@ -154,28 +154,21 @@ final class ArtDirectionGalleryTests: XCTestCase {
 
     func test_panelGallery() async throws {
         let directory = try galleryDirectory()
-        let defaults = UserDefaults.standard
-        let keys = [
-            "panelViewMode", "dataSourceKind", "queueLaneScope", ClusterIdentity.preferenceKey, "hubSocketPath",
-            "dioramaShowsRoute",
-        ]
-        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        let preferences = AppPreferences(defaults: nil)
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
         defer {
-            for (key, value) in saved { defaults.set(value, forKey: key) }
             CityPalette.pinnedDayFraction = previousPin
             WindowVisibilityState.captureOverride = nil
         }
-        defaults.set(ClusterSourceKind.hubSocket.rawValue, forKey: "dataSourceKind")
-        defaults.set(ClusterSourceDefaults.hubSocketPath, forKey: "hubSocketPath")
-        defaults.set("qzhou29", forKey: ClusterIdentity.preferenceKey)
+        preferences.dataSourceKind = .hubSocket
+        preferences.clusterUsername = "qzhou29"
         // These plates show the diorama by itself; `test_routerGallery` shows it with a route staked out.
-        defaults.set(false, forKey: "dioramaShowsRoute")
+        preferences.dioramaShowsRoute = false
 
         let snapshot = CityRenderHarness.colbySnapshot(date: .now)
         let store = ClusterStore(
-            fetchSnapshot: { _ in snapshot },
+            fetchSnapshot: { _ in snapshot }, preferences: preferences,
             streamSnapshots: { _ in AsyncThrowingStream { _ in } }
         )
         await store.refresh(source: .hubSocket(path: ClusterSourceDefaults.hubSocketPath))
@@ -189,8 +182,8 @@ final class ArtDirectionGalleryTests: XCTestCase {
 
         struct Shot {
             let name: String
-            let mode: String
-            var scope = "gpu"
+            let mode: PanelViewMode
+            var scope = QueueLaneScope.gpu
             var selection: String?
             var theme = AppTheme.graphite
             var dayFraction = 0.5
@@ -202,29 +195,29 @@ final class ArtDirectionGalleryTests: XCTestCase {
         let board = try JSONDecoder().decode(BoardBrief.self, from: Data(RouterModelsTests.boardBrief.utf8))
         let routerFeeds = RouterStore.Feeds(router: { _, _ in routing }, leases: { _ in leases }, board: { _ in board })
         var shots = [
-            Shot(name: "panel-diorama-noon", mode: "diorama"),
-            Shot(name: "panel-diorama-golden", mode: "diorama", dayFraction: 0.75),
-            Shot(name: "panel-diorama-night", mode: "diorama", dayFraction: 0),
-            Shot(name: "panel-inspector-gpu", mode: "diorama", selection: plotID("n16")),
-            Shot(name: "panel-inspector-gpu-own", mode: "diorama", selection: plotID("n15"), dayFraction: 0.75),
-            Shot(name: "panel-inspector-cpu", mode: "diorama", selection: plotID("n12"), dayFraction: 0),
-            Shot(name: "panel-nodes", mode: "nodes"),
-            Shot(name: "panel-queue-gpu", mode: "queue"),
-            Shot(name: "panel-queue-cpu", mode: "queue", scope: "cpu"),
-            Shot(name: "panel-router", mode: "router"),
-            Shot(name: "panel-router-off-hub", mode: "router", source: .statusPage),
+            Shot(name: "panel-diorama-noon", mode: .diorama),
+            Shot(name: "panel-diorama-golden", mode: .diorama, dayFraction: 0.75),
+            Shot(name: "panel-diorama-night", mode: .diorama, dayFraction: 0),
+            Shot(name: "panel-inspector-gpu", mode: .diorama, selection: plotID("n16")),
+            Shot(name: "panel-inspector-gpu-own", mode: .diorama, selection: plotID("n15"), dayFraction: 0.75),
+            Shot(name: "panel-inspector-cpu", mode: .diorama, selection: plotID("n12"), dayFraction: 0),
+            Shot(name: "panel-nodes", mode: .nodes),
+            Shot(name: "panel-queue-gpu", mode: .queue),
+            Shot(name: "panel-queue-cpu", mode: .queue, scope: .cpu),
+            Shot(name: "panel-router", mode: .router),
+            Shot(name: "panel-router-off-hub", mode: .router, source: .statusPage),
         ]
         for theme in AppTheme.allCases where theme != .graphite {
-            shots.append(Shot(name: "panel-diorama-\(theme.rawValue)", mode: "diorama", theme: theme))
-            shots.append(Shot(name: "panel-nodes-\(theme.rawValue)", mode: "nodes", theme: theme))
-            shots.append(Shot(name: "panel-inspector-\(theme.rawValue)", mode: "diorama", selection: plotID("n16"), theme: theme))
-            shots.append(Shot(name: "panel-router-\(theme.rawValue)", mode: "router", theme: theme))
+            shots.append(Shot(name: "panel-diorama-\(theme.rawValue)", mode: .diorama, theme: theme))
+            shots.append(Shot(name: "panel-nodes-\(theme.rawValue)", mode: .nodes, theme: theme))
+            shots.append(Shot(name: "panel-inspector-\(theme.rawValue)", mode: .diorama, selection: plotID("n16"), theme: theme))
+            shots.append(Shot(name: "panel-router-\(theme.rawValue)", mode: .router, theme: theme))
         }
 
         for shot in shots {
-            defaults.set(shot.mode, forKey: "panelViewMode")
-            defaults.set(shot.source.rawValue, forKey: "dataSourceKind")
-            defaults.set(shot.scope, forKey: "queueLaneScope")
+            preferences.mode = shot.mode
+            preferences.dataSourceKind = shot.source
+            preferences.queueScope = shot.scope
             CityPalette.pinnedDayFraction = shot.dayFraction
             let window = NSWindow(
                 contentRect: NSRect(x: 80, y: 80, width: 460, height: 600),
@@ -238,7 +231,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
             ))
             window.contentView = view
             window.orderFrontRegardless()
-            try await Task.sleep(for: .seconds(shot.mode == "diorama" ? 4 : 2))
+            try await Task.sleep(for: .seconds(shot.mode == .diorama ? 4 : 2))
             view.layoutSubtreeIfNeeded()
             window.display()
             let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -253,29 +246,20 @@ final class ArtDirectionGalleryTests: XCTestCase {
     /// explain, and the same answer staked out on the diorama.
     func test_routerGallery() async throws {
         let directory = try galleryDirectory()
-        let defaults = UserDefaults.standard
-        let keys = [
-            "panelViewMode", "dataSourceKind", "hubSocketPath", ClusterIdentity.preferenceKey, "dioramaShowsRoute",
-            "routerShowsLedger", "routerMinVRAMGB", "routerDurationMinutes", "routerRole", "routerGPUs",
-            "routerHostMemoryGB", "routerCheckpointable",
-        ]
-        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        let preferences = AppPreferences(defaults: nil)
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
         defer {
-            for (key, value) in saved { defaults.set(value, forKey: key) }
             CityPalette.pinnedDayFraction = previousPin
             WindowVisibilityState.captureOverride = nil
         }
-        defaults.set(ClusterSourceKind.hubSocket.rawValue, forKey: "dataSourceKind")
-        defaults.set(ClusterSourceDefaults.hubSocketPath, forKey: "hubSocketPath")
-        defaults.set("qzhou29", forKey: ClusterIdentity.preferenceKey)
-        defaults.set(true, forKey: "dioramaShowsRoute")
+        preferences.dataSourceKind = .hubSocket
+        preferences.clusterUsername = "qzhou29"
         CityPalette.pinnedDayFraction = 0.5
 
         let snapshot = CityRenderHarness.colbySnapshot(date: .now)
         let store = ClusterStore(
-            fetchSnapshot: { _ in snapshot },
+            fetchSnapshot: { _ in snapshot }, preferences: preferences,
             streamSnapshots: { _ in AsyncThrowingStream { _ in } }
         )
         await store.refresh(source: .hubSocket(path: ClusterSourceDefaults.hubSocketPath))
@@ -286,26 +270,26 @@ final class ArtDirectionGalleryTests: XCTestCase {
         struct Shot {
             let name: String
             let fixture: RouterFixture
-            var mode = "router"
+            var mode = PanelViewMode.router
             var ledger = false
         }
         var shots = RouterFixture.all.map { Shot(name: "router-\($0.name)", fixture: $0) }
         shots.append(Shot(name: "router-congested-ledger", fixture: .congested, ledger: true))
-        shots.append(Shot(name: "route-diorama-race", fixture: .race, mode: "diorama"))
-        shots.append(Shot(name: "route-diorama-backfill", fixture: .backfill, mode: "diorama"))
+        shots.append(Shot(name: "route-diorama-race", fixture: .race, mode: .diorama))
+        shots.append(Shot(name: "route-diorama-backfill", fixture: .backfill, mode: .diorama))
 
         for (theme, label) in [(AppTheme.graphite, "graphite"), (AppTheme.system, "paper")] {
             for shot in shots {
                 let query = shot.fixture.query
                 let routing = try shot.fixture.state()
-                defaults.set(shot.mode, forKey: "panelViewMode")
-                defaults.set(shot.ledger, forKey: "routerShowsLedger")
-                defaults.set(query.minVRAMGB, forKey: "routerMinVRAMGB")
-                defaults.set(query.durationMinutes, forKey: "routerDurationMinutes")
-                defaults.set(query.role.rawValue, forKey: "routerRole")
-                defaults.set(query.gpus, forKey: "routerGPUs")
-                defaults.set(query.hostMemoryGB ?? 0, forKey: "routerHostMemoryGB")
-                defaults.set(query.checkpointable, forKey: "routerCheckpointable")
+                preferences.mode = shot.mode
+                preferences.routerShowsLedger = shot.ledger
+                preferences.routerMinVRAMGB = query.minVRAMGB
+                preferences.routerDurationMinutes = query.durationMinutes
+                preferences.routerRole = query.role
+                preferences.routerGPUs = query.gpus
+                preferences.routerHostMemoryGB = query.hostMemoryGB ?? 0
+                preferences.routerCheckpointable = query.checkpointable
                 let window = NSWindow(
                     contentRect: NSRect(x: 80, y: 80, width: 460, height: 600),
                     styleMask: .borderless, backing: .buffered, defer: false
@@ -320,7 +304,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                 ))
                 window.contentView = view
                 window.orderFrontRegardless()
-                try await Task.sleep(for: .seconds(shot.mode == "diorama" ? 4 : 2))
+                try await Task.sleep(for: .seconds(shot.mode == .diorama ? 4 : 2))
                 view.layoutSubtreeIfNeeded()
                 window.display()
                 let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))

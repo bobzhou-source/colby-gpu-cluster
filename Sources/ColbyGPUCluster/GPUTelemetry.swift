@@ -217,8 +217,10 @@ enum GPUTelemetryReader {
     }
 
     static func read(path: String) async throws -> GPUTelemetrySnapshot {
+        try Task.checkCancellation()
         let source = resolvedPath(path)
         let data = try loadBounded(at: source)
+        try Task.checkCancellation()
         return try snapshot(from: data, sourcePath: source)
     }
 
@@ -342,13 +344,7 @@ enum GPUTelemetryReader {
     /// Only the sample's canonical `timestamp` counts as a measurement time, and only when it
     /// carries a zone: a zone-less string would be a guess about when the GPUs were read.
     private static func timestamp(of sample: [String: Any]) -> Date? {
-        guard let text = sample["timestamp"] as? String else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(trimmed) {
-            return date
-        }
-        return try? Date.ISO8601FormatStyle().parse(trimmed)
+        ISO8601Parsing.date(sample["timestamp"])
     }
 
     // MARK: - Node and device decoding

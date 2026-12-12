@@ -1,25 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The router question as stored preferences. The Router tab sets it and the
-/// diorama's route overlay reads the same one.
-struct RouterQueryPreferences: DynamicProperty {
-    @AppStorage("routerMinVRAMGB") var minVRAMGB = 40
-    @AppStorage("routerDurationMinutes") var durationMinutes = 30
-    @AppStorage("routerRole") var role = RouterQuery.Role.train
-    @AppStorage("routerGPUs") var gpus = 1
-    /// 0 stores "Auto".
-    @AppStorage("routerHostMemoryGB") var hostMemoryGB = 0
-    @AppStorage("routerCheckpointable") var checkpointable = false
-
-    var query: RouterQuery {
-        RouterQuery(
-            minVRAMGB: minVRAMGB, durationMinutes: durationMinutes, role: role, gpus: gpus,
-            hostMemoryGB: hostMemoryGB, checkpointable: checkpointable
-        )
-    }
-}
-
 /// The Router drawer: set a job's shape on the dials and watch the Smart
 /// Router's ranking play out as a race. The panel that hosts it does the reading.
 struct RouterView: View {
@@ -32,21 +13,21 @@ struct RouterView: View {
     let onUseHub: () -> Void
     let onRetry: () -> Void
 
-    private var preferences = RouterQueryPreferences()
-    @AppStorage("routerShowsLedger") private var showsLedger = false
+    @Bindable private var preferences: AppPreferences
     @State private var hoveredLane: String?
     @State private var pinnedLane: String?
     @State private var copiedCommand: String?
 
     init(
         store: RouterStore, socketPath: String?, sourceName: String, now: Date, palette: AppPalette,
-        onUseHub: @escaping () -> Void, onRetry: @escaping () -> Void
+        preferences: AppPreferences, onUseHub: @escaping () -> Void, onRetry: @escaping () -> Void
     ) {
         self.store = store
         self.socketPath = socketPath
         self.sourceName = sourceName
         self.now = now
         self.palette = palette
+        self.preferences = preferences
         self.onUseHub = onUseHub
         self.onRetry = onRetry
     }
@@ -55,7 +36,7 @@ struct RouterView: View {
         if socketPath == nil {
             notice
         } else {
-            let query = preferences.query
+            let query = preferences.routerQuery
             VStack(spacing: 0) {
                 dials
                 Hairline(palette: palette)
@@ -68,7 +49,7 @@ struct RouterView: View {
                         .padding(.bottom, 8)
                     }
                     // An opened ledger is brought into view whole, not left under the fold.
-                    .onChange(of: showsLedger) { _, isOpen in
+                    .onChange(of: preferences.routerShowsLedger) { _, isOpen in
                         guard isOpen else { return }
                         Task { @MainActor in scroll.scrollTo(Self.ledgerID, anchor: .bottom) }
                     }
@@ -119,37 +100,37 @@ struct RouterView: View {
     private var dials: some View {
         HStack(spacing: 0) {
             RouterDial(
-                title: "VRAM", options: RouterQuery.vramOptions, selection: preferences.$minVRAMGB,
+                title: "VRAM", options: RouterQuery.vramOptions, selection: $preferences.routerMinVRAMGB,
                 palette: palette, hint: "Least VRAM per GPU"
             ) { "\($0)G" }
             .frame(width: 62)
             Hairline(palette: palette, vertical: true)
             RouterDial(
-                title: "Run time", options: RouterQuery.durationOptions, selection: preferences.$durationMinutes,
+                title: "Run time", options: RouterQuery.durationOptions, selection: $preferences.routerDurationMinutes,
                 palette: palette, hint: "How long the job runs on the baseline GPU"
-            ) { RouterText.duration(Double($0) * 60) }
+            ) { DurationText.precise(Double($0) * 60) }
             .frame(width: 80)
             Hairline(palette: palette, vertical: true)
             RouterDial(
-                title: "GPUs", options: RouterQuery.gpuOptions, selection: preferences.$gpus,
+                title: "GPUs", options: RouterQuery.gpuOptions, selection: $preferences.routerGPUs,
                 palette: palette, hint: "GPUs on one node"
             ) { "×\($0)" }
             .frame(width: 56)
             Hairline(palette: palette, vertical: true)
             RouterDial(
-                title: "Role", options: RouterQuery.Role.allCases, selection: preferences.$role,
+                title: "Role", options: RouterQuery.Role.allCases, selection: $preferences.routerRole,
                 palette: palette, hint: "Eval jobs prefer the small tiers"
             ) { $0.title }
             .frame(width: 60)
             Hairline(palette: palette, vertical: true)
             RouterDial(
-                title: "Host RAM", options: RouterQuery.hostMemoryOptions.map { $0 ?? 0 }, selection: preferences.$hostMemoryGB,
+                title: "Host RAM", options: RouterQuery.hostMemoryOptions.map { $0 ?? 0 }, selection: $preferences.routerHostMemoryGB,
                 palette: palette, hint: "Host memory; Auto takes each profile's default"
             ) { $0 > 0 ? "\($0)G" : "Auto" }
             .frame(width: 76)
             Hairline(palette: palette, vertical: true)
             RouterDial(
-                title: "Checkpoint", options: [false, true], selection: preferences.$checkpointable,
+                title: "Checkpoint", options: [false, true], selection: $preferences.routerCheckpointable,
                 palette: palette,
                 hint: "A checkpointable job may run in idle gaps of \(RouterQuery.sliceMinutes) minutes or more"
             ) { $0 ? "≥\(RouterQuery.sliceMinutes)m" : "Off" }
@@ -246,7 +227,7 @@ struct RouterView: View {
     /// The answer in display type, and one line on why.
     private func verdict(_ race: RouterRace, pick: RouterRace.Lane) -> some View {
         let name = RouterText.profile(pick.candidate.gpuProfile)
-        let total = RouterText.duration(pick.finish)
+        let total = DurationText.precise(pick.finish)
         return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -282,8 +263,8 @@ struct RouterView: View {
             ? candidate.quotaReason ?? "held by a scheduler quota"
             : candidate.softYieldRecommended ? "soft yield recommended" : nil
         let brief = [
-            candidate.liveWaitSeconds.map { $0 < 60 ? "no queue now" : "queue \(RouterText.duration($0)) now" },
-            candidate.histWaitSeconds.map { "typically \(RouterText.duration($0))" },
+            candidate.liveWaitSeconds.map { $0 < 60 ? "no queue now" : "queue \(DurationText.precise($0)) now" },
+            candidate.histWaitSeconds.map { "typically \(DurationText.precise($0))" },
             candidate.uncertainty.map { "±\(RouterText.percent($0))" },
         ].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
@@ -336,14 +317,14 @@ struct RouterView: View {
         ].compactMap { $0 }.joined(separator: " · ")
         let penalty = [
             candidate.fragmentationPenaltySeconds > 0
-                ? "fragmenting \(RouterText.duration(candidate.fragmentationPenaltySeconds))" : nil,
-            candidate.peerImpactPenaltySeconds > 0 ? "peers \(RouterText.duration(candidate.peerImpactPenaltySeconds))" : nil,
+                ? "fragmenting \(DurationText.precise(candidate.fragmentationPenaltySeconds))" : nil,
+            candidate.peerImpactPenaltySeconds > 0 ? "peers \(DurationText.precise(candidate.peerImpactPenaltySeconds))" : nil,
         ].compactMap { $0 }.joined(separator: " · ")
         let gap = lane.gaps.first.map {
-            "\($0.node ?? "node") \(RouterText.duration($0.seconds))\($0.sliceOnly ? " slice" : "")"
+            "\($0.node ?? "node") \(DurationText.precise($0.seconds))\($0.sliceOnly ? " slice" : "")"
         }
         let typical = [
-            candidate.histWaitSeconds.map { RouterText.duration($0) },
+            candidate.histWaitSeconds.map { DurationText.precise($0) },
             candidate.uncertainty.map { "±\(RouterText.percent($0))" },
         ].compactMap { $0 }.joined(separator: " ")
         let history = [
@@ -354,10 +335,10 @@ struct RouterView: View {
             Hairline(palette: palette)
             HStack(alignment: .top, spacing: 16) {
                 VStack(spacing: 0) {
-                    figure("Queue now", candidate.liveWaitSeconds.map { RouterText.duration($0) } ?? dash, label: 78)
+                    figure("Queue now", candidate.liveWaitSeconds.map { DurationText.precise($0) } ?? dash, label: 78)
                     figure("Typical", typical.isEmpty ? dash : typical, label: 78)
                     figure("History", history.isEmpty ? dash : history, label: 78)
-                    figure("Walltime", candidate.recommendedWalltimeSeconds.map { RouterText.duration($0) } ?? dash, label: 78)
+                    figure("Walltime", candidate.recommendedWalltimeSeconds.map { DurationText.precise($0) } ?? dash, label: 78)
                 }
                 VStack(spacing: 0) {
                     figure("Free GPUs", free.isEmpty ? dash : free, label: 66)
@@ -454,22 +435,22 @@ struct RouterView: View {
         let claims = store.board?.claims ?? []
         let calibration = store.routing?.calibration.flatMap { $0.n > 0 ? $0 : nil }
         let summary = [
-            calibration?.maeSeconds.map { "forecast ±\(RouterText.duration($0))" },
+            calibration?.maeSeconds.map { "forecast ±\(DurationText.precise($0))" },
             store.hasLoadedHarness ? Self.count(rows.count, "lease") : nil,
             agents.isEmpty ? nil : Self.count(agents.count, "agent"),
             claims.isEmpty ? nil : Self.count(claims.count, "claim"),
-            store.routing?.observedAt.map { "seen \(AppShellTimestampLabel.age(from: $0, to: now)) ago" },
+            store.routing?.observedAt.map { "seen \(DurationText.age(from: $0, to: now)) ago" },
         ].compactMap { $0 }.joined(separator: " · ")
         return VStack(spacing: 0) {
             Hairline(palette: palette).padding(.horizontal, panelInset)
             Button {
-                showsLedger.toggle()
+                preferences.routerShowsLedger.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(palette.tertiary)
-                        .rotationEffect(.degrees(showsLedger ? 90 : 0))
+                        .rotationEffect(.degrees(preferences.routerShowsLedger ? 90 : 0))
                     MicroLabel("Ledger", palette: palette)
                     Spacer(minLength: 8)
                     Text(summary)
@@ -482,9 +463,9 @@ struct RouterView: View {
             }
             .buttonStyle(AtlasButtonStyle(palette: palette))
             .accessibilityLabel("Ledger: \(summary)")
-            .accessibilityHint(showsLedger ? "Collapse" : "Expand")
+            .accessibilityHint(preferences.routerShowsLedger ? "Collapse" : "Expand")
 
-            if showsLedger {
+            if preferences.routerShowsLedger {
                 if let routing = store.routing {
                     calibrationRow(routing)
                     if store.hasLoadedHarness || store.harnessError != nil {
@@ -528,8 +509,8 @@ struct RouterView: View {
             if let calibration = routing.calibration, calibration.n > 0 {
                 HStack(spacing: 11) {
                     metric("n", calibration.n.formatted())
-                    if let mae = calibration.maeSeconds { metric("MAE", RouterText.duration(mae)) }
-                    if let bias = calibration.biasSeconds { metric("bias", RouterText.signedDuration(bias)) }
+                    if let mae = calibration.maeSeconds { metric("MAE", DurationText.precise(mae)) }
+                    if let bias = calibration.biasSeconds { metric("bias", DurationText.signed(bias)) }
                     if let rate = calibration.within5mRate { metric("≤5m", RouterText.percent(rate)) }
                     if let rate = calibration.within2xRate { metric("≤2×", RouterText.percent(rate)) }
                 }
@@ -583,7 +564,7 @@ struct RouterView: View {
         let expiry: String = if row.isStale {
             "stale"
         } else if let expiresAt = row.expiresAt {
-            RouterText.remaining(until: expiresAt, now: now)
+            DurationText.remaining(until: expiresAt, now: now)
         } else {
             row.timeLeft.map { "\($0) left" } ?? "—"
         }
