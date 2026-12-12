@@ -191,8 +191,13 @@ extension CityRenderer {
             ))
         }
         for prop in props {
-            let box = CityWorldBox.around(x: prop.x, y: prop.y, radius: 0.35, z0: 0, z1: 1.0)
-            entries.append(WorldDepthEntry(box: box, screenBounds: nil, priority: box.centroidKey, item: .prop(prop)))
+            let box = prop.worldBox
+            entries.append(WorldDepthEntry(
+                box: box,
+                screenBounds: box.projectedBounds.insetBy(dx: -3, dy: -3),
+                priority: box.centroidKey,
+                item: .prop(prop)
+            ))
         }
         for car in parkedCars {
             let footprint = CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)

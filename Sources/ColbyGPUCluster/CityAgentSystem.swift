@@ -211,12 +211,8 @@ final class CityAgentSystem {
         self.graph = graph
         self.campgrounds = campgrounds
         self.corgiActivities = placement.activities.filter { $0.value.kind == .picnic || $0.value.kind == .dogWalk }
-        if let civicChasm {
-            self.localStreets = scape.localStreets.filter { street in
-                !street.contains { CityRenderer.isCivicRoadPoint($0, chasm: civicChasm, gate: scape.worksGate) }
-            }
-        } else {
-            self.localStreets = scape.localStreets
+        self.localStreets = scape.localStreets.filter { street in
+            !CityRenderer.isUnpaintedCivicStreet(street, chasm: civicChasm, gate: scape.worksGate)
         }
         let boxes = scape.plots.map { plot in
             PlotBox(

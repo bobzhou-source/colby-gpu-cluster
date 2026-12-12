@@ -245,48 +245,55 @@ enum CityRenderHarness {
     }
 
     /// Deterministic placement audit (CITY_PLACEMENT_AUDIT=1): verifies every
-    /// resolved prop and parked car honors its occupancy clearances against
-    /// every registered footprint. Ground truth for art-direction passes —
-    /// screen-space inspection cannot distinguish iso adjacency from overlap.
-    private static func auditPlacement(staticPaths: CitySceneStaticPaths) {
+    /// resolved prop footprint and parked car honors its occupancy clearances
+    /// against every registered footprint, and that every prop stands wholly
+    /// on one surface. Ground truth for art-direction passes — screen-space
+    /// inspection cannot distinguish iso adjacency from overlap.
+    private static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths) {
         let plan = staticPaths.placement
         let footprints = staticPaths.occupancy.footprints
-        func distance(_ x: CGFloat, _ y: CGFloat, to rect: CGRect) -> CGFloat {
-            let dx = max(rect.minX - x, 0, x - rect.maxX)
-            let dy = max(rect.minY - y, 0, y - rect.maxY)
+        func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
+            let dx = max(b.minX - a.maxX, 0, a.minX - b.maxX)
+            let dy = max(b.minY - a.maxY, 0, a.minY - b.maxY)
             return hypot(dx, dy)
         }
-        func audit(_ points: [(x: CGFloat, y: CGFloat, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag) {
+        func audit(_ items: [(rect: CGRect, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag) {
             var violations = 0
             var worst: (margin: CGFloat, label: String)?
-            for point in points {
+            for item in items {
                 for footprint in footprints {
                     guard let clearance = clearances[footprint.tag] else { continue }
-                    let dist = distance(point.x, point.y, to: footprint.rect)
-                    if footprint.tag == ownTag, dist == 0 { continue } // its own registration
-                    let margin = dist - clearance
+                    if footprint.tag == ownTag, footprint.rect.contains(item.rect) { continue } // its own registration
+                    let margin = distance(item.rect, footprint.rect) - clearance
                     if margin < -0.001 {
                         violations += 1
-                        print("placement-audit VIOLATION: \(point.label) vs \(footprint.tag.rawValue) rect \(footprint.rect) — margin \(margin)")
+                        print("placement-audit VIOLATION: \(item.label) vs \(footprint.tag.rawValue) rect \(footprint.rect) — margin \(margin)")
                     }
-                    if worst == nil || margin < worst!.margin { worst = (margin, point.label) }
+                    if worst == nil || margin < worst!.margin { worst = (margin, item.label) }
                 }
             }
-            print("placement-audit: \(points.count) \(ownTag.rawValue)s, violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
+            print("placement-audit: \(items.count) \(ownTag.rawValue)s, violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
         }
         audit(
-            plan.props.map { (x: $0.x, y: $0.y, label: "prop@\($0.x),\($0.y)") },
+            plan.props.map { (rect: $0.rotatedFootprintRect, label: "prop@\($0.x),\($0.y),\($0.z)") },
             clearances: CityOccupancy.propBlockers,
             ownTag: .prop
         )
+        let offSurface = plan.props.filter {
+            CityPlacementResolver.surfaceZ(of: $0.rotatedFootprintRect, scape: scape, occupancy: staticPaths.occupancy) != $0.z
+        }
+        for prop in offSurface {
+            print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)")
+        }
+        print("placement-audit: \(offSurface.count) props off their surface")
         audit(
-            plan.parkedCars.map { (x: $0.x, y: $0.y, label:  $0.id) },
+            plan.parkedCars.map { (rect: CGRect(x: $0.x, y: $0.y, width: 0, height: 0), label: $0.id) },
             clearances: CityOccupancy.parkedCarBlockers,
             ownTag: .parkedCar
         )
         audit(
             plan.commuteSpots.flatMap { plotID, spots in
-                spots.map { (x: $0.x, y: $0.y, label: "commute@\(plotID)") }
+                spots.map { (rect: CGRect(x: $0.x, y: $0.y, width: 0, height: 0), label: "commute@\(plotID)") }
             },
             clearances: CityOccupancy.parkedCarBlockers,
             ownTag: .parkedCar
@@ -501,7 +508,7 @@ enum CityRenderHarness {
         print(String(format: "render-city: titanWakeTarget=%.3f wakeAtRender=%.3f", director.titanWakeTarget, director.titanWake(at: options.date)))
 
         if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
-            auditPlacement(staticPaths: staticPaths)
+            auditPlacement(scape: scape, staticPaths: staticPaths)
         }
         if ProcessInfo.processInfo.environment["CITY_LAMP_DEBUG"] != nil {
             auditLampBurial(scape: scape, staticPaths: staticPaths, camera: camera, size: options.size)

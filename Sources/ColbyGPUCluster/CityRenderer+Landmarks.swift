@@ -482,18 +482,18 @@ extension CityRenderer {
     }
 
     func worksChasmBounds() -> CGRect? {
-        Self.worksChasmBounds(scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
+        Self.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas)
     }
 
     nonisolated static func worksChasmBounds(
-        scape: CityScape, staticPaths: CitySceneStaticPaths, spriteAtlas: CitySpriteAtlas
+        scape: CityScape, groundWorldBounds: CGRect, spriteAtlas: CitySpriteAtlas
     ) -> CGRect? {
         let floatingCivic = scape.plots.filter { civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil }
         guard !floatingCivic.isEmpty else { return nil }
         let civicBounds = floatingCivic.reduce(CGRect.null) { rect, plot in
             rect.union(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d))
         }
-        let safeTerrain = staticPaths.groundWorldBounds.insetBy(dx: 3.5, dy: 3.5)
+        let safeTerrain = groundWorldBounds.insetBy(dx: 3.5, dy: 3.5)
         let gateMinX = scape.worksGate.map { $0.x + 2.8 } ?? (civicBounds.minX - 4.0)
         let minX = max(safeTerrain.minX, max(gateMinX, civicBounds.minX - 4.5))
         let minY = max(safeTerrain.minY, civicBounds.minY - 2.6)
@@ -505,6 +505,12 @@ extension CityRenderer {
 
     func isCivicRoadPoint(_ point: (CGFloat, CGFloat), chasm: CGRect?) -> Bool {
         Self.isCivicRoadPoint(point, chasm: chasm, gate: scape.worksGate)
+    }
+
+    /// A local street reaching into the civic works zone is never painted,
+    /// so nothing (pavement, crowd routes, street furniture) dresses it.
+    nonisolated static func isUnpaintedCivicStreet(_ street: [(CGFloat, CGFloat)], chasm: CGRect?, gate: CGPoint?) -> Bool {
+        chasm != nil && street.contains { isCivicRoadPoint($0, chasm: chasm, gate: gate) }
     }
 
     nonisolated static func isCivicRoadPoint(_ point: (CGFloat, CGFloat), chasm: CGRect?, gate: CGPoint?) -> Bool {

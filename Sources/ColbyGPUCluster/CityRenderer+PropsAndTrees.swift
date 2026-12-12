@@ -6,28 +6,50 @@ extension CityRenderer {
         Int(UInt(bitPattern: Self.byteHash("\(x)-\(y)-canopy")) % 3) + 1
     }
 
-    /// Sidewalk furniture for the street band: benches and planters alternate
-    /// along the local-street sidewalks, hydrants hug intersection corners,
-    /// and mailboxes stand at every second plot corner. Placement derives only
-    /// from world geometry (streets, plots, lamps) so the set is stable
-    /// regardless of job data. Drawn from the depth-sorted pass so props in
-    /// front of a plot podium paint over it instead of being buried.
+    /// Sidewalk and podium furniture resolved by `CityPlacementResolver`:
+    /// benches and planters along the streets, corner planters on each GPU
+    /// podium, hydrants at intersection corners, mailboxes at plot corners.
+    /// Draws at the prop's own surface height and stamp angle, exactly the
+    /// oriented footprint occupancy and the depth scene hold, from the
+    /// depth-sorted pass so props in front of a podium paint over it.
     func drawStreetProp(
         context: inout GraphicsContext,
         prop: CityPlacementPlan.Prop,
         sample: CityPalette.Sample
     ) {
+        if renderStyle == .voxel {
+            let anchor = IsoProjection.project(prop.x, prop.y, prop.z)
+            switch prop.kind {
+            case .bench:
+                drawVoxel(context: &context, key: "prop.bench", at: anchor, angle: prop.angleStep) { CityVoxelProps.bench() }
+            case let .planter(seed):
+                let variant = Self.planterVariant(seed: seed)
+                drawVoxel(context: &context, key: "prop.planter.\(variant)", at: anchor, angle: prop.angleStep) {
+                    CityVoxelProps.planter(variant: variant)
+                }
+            case .hydrant:
+                drawVoxel(context: &context, key: "prop.hydrant", at: anchor, angle: prop.angleStep) { CityVoxelProps.hydrant() }
+            case .mailbox:
+                drawVoxel(context: &context, key: "prop.mailbox", at: anchor, angle: prop.angleStep) { CityVoxelProps.mailbox() }
+            }
+            return
+        }
+        var lifted = context
+        lifted.translateBy(x: 0, y: IsoProjection.project(0, 0, prop.z).y - IsoProjection.project(0, 0, 0).y)
         switch prop.kind {
-        case let .bench(alongX, rearX, rearY):
-            drawStreetPropBench(context: &context, x: prop.x, y: prop.y, alongX: alongX, rearX: rearX, rearY: rearY, sample: sample)
+        case .bench:
+            drawStreetPropBench(context: &lifted, prop: prop, sample: sample)
         case let .planter(seed):
-            drawStreetPropPlanter(context: &context, x: prop.x, y: prop.y, seed: seed, sample: sample)
+            drawStreetPropPlanter(context: &lifted, x: prop.x, y: prop.y, seed: seed, sample: sample)
         case .hydrant:
-            drawStreetPropHydrant(context: &context, x: prop.x, y: prop.y, sample: sample)
+            drawStreetPropHydrant(context: &lifted, x: prop.x, y: prop.y, sample: sample)
         case .mailbox:
-            drawStreetPropMailbox(context: &context, x: prop.x, y: prop.y, sample: sample)
+            drawStreetPropMailbox(context: &lifted, x: prop.x, y: prop.y, sample: sample)
         }
     }
+
+    nonisolated static func planterVariant(seed: Int) -> Int { (seed >> 8) & 3 }
+
     /// Tiny ink contact shadow: world radii mapped through the iso scale so
     /// the ellipse hugs the prop footprint at every zoom.
     private func streetPropShadow(
@@ -45,22 +67,17 @@ extension CityRenderer {
     }
 
     /// Wood-slat bench facing the road: a seat box on two stubby legs with a
-    /// back slat standing at the edge away from the asphalt.
+    /// back slat standing on the side the stamp angle turns local +Y onto.
     private func drawStreetPropBench(
         context: inout GraphicsContext,
-        x: CGFloat, y: CGFloat,
-        alongX: Bool,
-        rearX: CGFloat, rearY: CGFloat,
+        prop: CityPlacementPlan.Prop,
         sample: CityPalette.Sample
     ) {
-        if renderStyle == .voxel {
-            let steps = (atan2(rearY, rearX) - .pi / 2) * (8 / .pi)
-            let angle = Int(steps.rounded()) & 15
-            drawVoxel(context: &context, key: "prop.bench", at: IsoProjection.project(x, y), angle: angle) {
-                CityVoxelProps.bench()
-            }
-            return
-        }
+        let x = prop.x, y = prop.y
+        let alongX = prop.angleStep % 8 == 0
+        let rear = prop.rearNormal
+        let rearX = alongX ? 0 : (rear.dx < 0 ? -1 : 1) as CGFloat
+        let rearY = alongX ? (rear.dy < 0 ? -1 : 1) as CGFloat : 0
         let wood = Self.mixed(CalmCityStyle.marigold, CalmCityStyle.soilTop, 0.45)
         let leg = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.8)
         let top = nightified(wood, sample: sample, attenuation: 0.8)
@@ -100,13 +117,6 @@ extension CityRenderer {
         seed: Int,
         sample: CityPalette.Sample
     ) {
-        if renderStyle == .voxel {
-            let variant = (seed >> 8) & 3
-            drawVoxel(context: &context, key: "prop.planter.\(variant)", at: IsoProjection.project(x, y)) {
-                CityVoxelProps.planter(variant: variant)
-            }
-            return
-        }
         let tub = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.3)
         let top = nightified(tub, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(tub, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
@@ -138,12 +148,6 @@ extension CityRenderer {
         x: CGFloat, y: CGFloat,
         sample: CityPalette.Sample
     ) {
-        if renderStyle == .voxel {
-            drawVoxel(context: &context, key: "prop.hydrant", at: IsoProjection.project(x, y)) {
-                CityVoxelProps.hydrant()
-            }
-            return
-        }
         let coral = Self.mixed(CalmCityStyle.coral, CalmCityStyle.ink, 0.1)
         let top = nightified(Self.mixed(CalmCityStyle.coral, CalmCityStyle.paper, 0.2), sample: sample, attenuation: 0.8)
         let body = nightified(coral, sample: sample, attenuation: 0.8)
@@ -162,12 +166,6 @@ extension CityRenderer {
         x: CGFloat, y: CGFloat,
         sample: CityPalette.Sample
     ) {
-        if renderStyle == .voxel {
-            drawVoxel(context: &context, key: "prop.mailbox", at: IsoProjection.project(x, y)) {
-                CityVoxelProps.mailbox()
-            }
-            return
-        }
         let post = nightified(Self.mixed(CalmCityStyle.ink, CalmCityStyle.water, 0.2), sample: sample, attenuation: 0.8)
         let top = nightified(CalmCityStyle.water, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)

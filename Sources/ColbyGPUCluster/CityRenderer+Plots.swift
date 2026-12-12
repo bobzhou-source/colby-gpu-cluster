@@ -806,9 +806,18 @@ extension CityRenderer {
         for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) {
             drawTreeShadow(context: &context, tree: tree, sample: sample, z: voxelFrame == nil ? 0.02 : 0.7)
         }
-        if band != .province {
-            drawFlowerDots(context: &context, plot: plot, sample: sample)
-            drawCornerPlanters(context: &context, plot: plot, sample: sample, lighting: lighting)
+        drawPlotSlabDecorations(context: &context, plot: plot, sample: sample, band: band)
+    }
+
+    /// Flat painted podium dressing. Corner planters are resolved props
+    /// (`CityPlacementResolver`) that paint through the depth scene.
+    private func drawPlotSlabDecorations(
+        context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample, band: ZoomBand
+    ) {
+        for decoration in CityRenderPolicies.plotSlabDecorations(style: renderStyle, band: band) {
+            switch decoration {
+            case .flowerDots: drawFlowerDots(context: &context, plot: plot, sample: sample)
+            }
         }
     }
 
@@ -1581,9 +1590,8 @@ extension CityRenderer {
             drawCivicSilo(context: &ctx, silo: shiftedSilo, memoryBucket: plot.memoryBucket, sample: sample, lighting: lighting)
             recordMass(shiftedSilo)
         }
-        if band != .province, !onFloatingIsland {
-            drawFlowerDots(context: &context, plot: plot, sample: sample)
-            drawCornerPlanters(context: &context, plot: plot, sample: sample, lighting: lighting)
+        if !onFloatingIsland {
+            drawPlotSlabDecorations(context: &context, plot: plot, sample: sample, band: band)
         }
     }
 
@@ -1966,38 +1974,6 @@ extension CityRenderer {
     }
 
 
-
-    /// Boxy street-corner planters with a leafy mound soften the empty plot
-    /// aprons. Placement is pure plot geometry, so the retained base stays
-    /// byte-identical when jobs change.
-    private func drawCornerPlanters(
-        context: inout GraphicsContext,
-        plot: CityPlot,
-        sample: CityPalette.Sample,
-        lighting: CityLighting.Sample
-    ) {
-        let planterTone = Self.mixed(CalmCityStyle.paper, CalmCityStyle.coral, 0.35)
-        let faces = CityPalette.faceColors(base: planterTone, sample: sample, lighting: lighting, nightAttenuation: 0.92)
-        for corner in 0..<2 {
-            let hash = UInt(bitPattern: Self.byteHash("\(plot.id)-planter-\(corner)"))
-            guard hash % 3 != 0 else { continue }
-            let px = corner == 0 ? plot.x + 0.55 : plot.x + plot.w - 1.3
-            let py = plot.y + plot.d - 1.3
-            outlinedVoxelBox(
-                context: &context,
-                x: px, y: py, w: 0.75, d: 0.75,
-                h: 1.25, z0: 0.7,
-                top: faces.top.color, se: faces.right.color, sw: faces.left.color,
-                outlineWidth: 0.55
-            )
-            let mound = IsoProjection.project(px + 0.38, py + 0.38, 1.55)
-            let leaf = hash % 2 == 0 ? CalmCityStyle.leaf : CalmCityStyle.blossom
-            context.fill(
-                Path(ellipseIn: CGRect(x: mound.x - 0.95, y: mound.y - 0.85, width: 1.9, height: 1.7)),
-                with: .color(nightified(leaf, sample: sample, attenuation: 0.6))
-            )
-        }
-    }
 
     /// A pinch of confetti flora on the plot apron. Positions hash from the
     /// stable plot id, so the retained base stays byte-identical when jobs

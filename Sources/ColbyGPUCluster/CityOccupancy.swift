@@ -63,6 +63,8 @@ struct CityOccupancy: Sendable, Equatable {
         case plot, plotCore, building, shop, tree
         case lamp, intersection, lotCorner
         case campground, terrain, prop, parkedCar, activity
+        /// Band a GPU plot keeps for curb cars; props stay out of it.
+        case curbLane
     }
 
     struct Footprint: Sendable, Equatable {
@@ -114,6 +116,16 @@ struct CityOccupancy: Sendable, Equatable {
         !isBlocked(point: point, clearances: clearances)
     }
 
+    /// Rect query: false when any footprint whose tag appears in
+    /// `clearances`, grown by that tag's clearance, overlaps `rect`.
+    func isClear(rect: CGRect, clearances: [Tag: CGFloat]) -> Bool {
+        for footprint in footprints {
+            guard let clearance = clearances[footprint.tag] else { continue }
+            if footprint.rect.insetBy(dx: -clearance, dy: -clearance).intersects(rect) { return false }
+        }
+        return true
+    }
+
     /// Rect query for future bulk placements (tents, structures).
     func isClear(rect: CGRect, blockedBy tags: Set<Tag>) -> Bool {
         for footprint in footprints where tags.contains(footprint.tag) {
@@ -124,15 +136,16 @@ struct CityOccupancy: Sendable, Equatable {
 }
 
 extension CityOccupancy {
-    /// What a sidewalk prop (bench/planter/hydrant/mailbox) must clear.
-    /// Numbers reproduce the former hand-rolled keepouts, plus new tree,
-    /// shop, campground, prop, and parked-car awareness.
+    /// Gap a prop's whole rotated footprint keeps from each footprint
+    /// (rect to rect). Podium walls are not here: `CityPlacementResolver`
+    /// decides the surface separately, so a prop is either wholly on a slab
+    /// or wholly on open ground.
     static let propBlockers: [Tag: CGFloat] = [
-        .road: 0.15, .entryPath: 0.15, .avenue: 0.3,
-        .plotCore: 0, .building: 0.2, .shop: 0.4, .tree: 0.5,
-        .lamp: 0.9, .intersection: 0.5,
-        .campground: 0.2, .terrain: 0.5, .prop: 0.7, .parkedCar: 0.9,
-        .activity: 0.4,
+        .road: 0.2, .entryPath: 0.2, .avenue: 0.3, .river: 0.25, .bridge: 0.25,
+        .building: 0.15, .shop: 0.3, .tree: 0.25,
+        .lamp: 0.3, .intersection: 0.3, .lotCorner: 0.2,
+        .campground: 0.2, .terrain: 0.5, .prop: 0.4, .parkedCar: 0.4,
+        .activity: 0.3, .curbLane: 0.05,
     ]
 
     /// What a curb-parked car must clear. Roads and plot cores are absent by
@@ -162,6 +175,9 @@ extension CityOccupancy {
             // Civic plots float over the works chasm, which opens past the slab.
             register(rect: plot.isCivic ? slab.insetBy(dx: -4.5, dy: -4.5) : slab, tag: .plot)
             register(rect: slab.insetBy(dx: 0.8, dy: 0.8), tag: .plotCore)
+            if !plot.isCivic {
+                register(rect: CityPlacementResolver.curbLaneRect(for: plot), tag: .curbLane)
+            }
             for building in plot.buildings {
                 register(
                     rect: CGRect(x: plot.x + building.ox, y: plot.y + building.oy, width: building.bw, height: building.bd),
@@ -203,16 +219,97 @@ extension CityOccupancy {
 /// base stays byte-identical when cluster state changes. Per-frame concerns
 /// (viewport culling, occlusion probes, palette) stay in the renderer.
 struct CityPlacementPlan: Sendable, Equatable {
+    /// One oriented static prop. Occupancy, the nav graph, the depth scene
+    /// and the renderer all read the same position, surface height, stamp
+    /// angle and voxel-sized footprint, so what blocks feet is exactly what
+    /// paints.
     struct Prop: Sendable, Equatable {
         enum Kind: Sendable, Equatable {
-            case bench(alongX: Bool, rearX: CGFloat, rearY: CGFloat)
+            /// Seat length along local +X, backrest on local +Y.
+            case bench
             case planter(seed: Int)
             case hydrant
             case mailbox
+
+            var extent: Extent {
+                switch self {
+                case .bench: Extent.bench
+                case .planter: Extent.planter
+                case .hydrant: Extent.hydrant
+                case .mailbox: Extent.mailbox
+                }
+            }
         }
+
+        /// Half extents along the prop's local X/Y and its height, in world
+        /// units, enclosing every box of its voxel stamp.
+        struct Extent: Sendable, Equatable {
+            let halfWidth: CGFloat
+            let halfDepth: CGFloat
+            let height: CGFloat
+
+            init(halfWidth: CGFloat, halfDepth: CGFloat, height: CGFloat) {
+                self.halfWidth = halfWidth
+                self.halfDepth = halfDepth
+                self.height = height
+            }
+
+            init(enclosing stacks: [CityVoxelStack]) {
+                let extents = stacks.map(\.worldExtent)
+                self.init(
+                    halfWidth: extents.map(\.halfX).max() ?? 0,
+                    halfDepth: extents.map(\.halfY).max() ?? 0,
+                    height: extents.map(\.height).max() ?? 0
+                )
+            }
+
+            static let bench = Extent(enclosing: [CityVoxelProps.bench()])
+            static let planter = Extent(enclosing: (0..<4).map { CityVoxelProps.planter(variant: $0) })
+            static let hydrant = Extent(enclosing: [CityVoxelProps.hydrant()])
+            static let mailbox = Extent(enclosing: [CityVoxelProps.mailbox()])
+        }
+
         let x: CGFloat
         let y: CGFloat
+        /// Surface the prop stands on: `slabZ` on a GPU plot podium, 0 on open ground.
+        let z: CGFloat
+        /// Stamp heading in sixteenths of a turn, the `CityVoxelStack` convention.
+        let angleStep: Int
         let kind: Kind
+
+        init(x: CGFloat, y: CGFloat, z: CGFloat, angleStep: Int, kind: Kind) {
+            self.x = x
+            self.y = y
+            self.z = z
+            self.angleStep = angleStep & 15
+            self.kind = kind
+        }
+
+        var extent: Extent { kind.extent }
+        var heading: CGFloat { CityVoxelStack.heading(angleStep: angleStep) }
+
+        /// Local +Y turned by the stamp angle: where a bench's backrest sits.
+        var rearNormal: CGVector {
+            CGVector(dx: -sin(heading), dy: cos(heading))
+        }
+
+        /// Stamp angle that turns local +Y (the backrest) onto `rear`.
+        static func angleStep(rear: CGVector) -> Int {
+            CityVoxelStack.angleStep(heading: atan2(rear.dy, rear.dx) - .pi / 2)
+        }
+
+        /// World ground AABB of the footprint rotated by `angleStep`.
+        var rotatedFootprintRect: CGRect {
+            let c = abs(cos(heading)), s = abs(sin(heading))
+            let halfX = c * extent.halfWidth + s * extent.halfDepth
+            let halfY = s * extent.halfWidth + c * extent.halfDepth
+            return CGRect(x: x - halfX, y: y - halfY, width: halfX * 2, height: halfY * 2)
+        }
+
+        var worldBox: CityWorldBox {
+            let rect = rotatedFootprintRect
+            return CityWorldBox(x: rect.minX, y: rect.minY, w: rect.width, d: rect.height, z0: z, z1: z + extent.height)
+        }
     }
 
     typealias ParkedCar = CityVehicle
@@ -230,27 +327,109 @@ enum CityPlacementResolver {
     static let curbLaneInset: CGFloat = 0.8
     /// Nose-to-tail spacing between commute seats along the curb lane.
     static let commuteSeatPitch: CGFloat = 2.2
+    /// Height of a GPU plot podium top, where slab props stand.
+    static let slabZ: CGFloat = CityWhimsy.plotSlabHeight
+    /// A slab prop keeps its whole footprint this far inside the podium wall.
+    static let slabEdgeInset: CGFloat = 0.35
+    /// A ground prop keeps this far off asphalt...
+    static let roadClearance: CGFloat = 0.20
+    /// ...and this far off every podium wall.
+    static let slabClearance: CGFloat = 0.25
 
     /// Ground rect of a car parked nose-to-tail along x in the curb lane.
     static func curbCarFootprint(x: CGFloat, y: CGFloat) -> CGRect {
         CGRect(x: x - 1.0, y: y - 0.35, width: 2.0, height: 0.7)
     }
 
+    /// Every spot a curb car may take on a plot: the band along the
+    /// street-facing (y + d) edge between the outermost car seats.
+    static func curbLaneRect(for plot: CityPlot) -> CGRect {
+        CGRect(x: plot.x + 0.35, y: plot.y + plot.d - curbLaneInset - 0.35, width: plot.w - 0.7, height: 0.7)
+    }
+
+    /// The walkable surface a prop footprint stands on wholly: `slabZ`
+    /// when it lies inside a GPU podium at least `slabEdgeInset` from the
+    /// wall, 0 when it is on open ground `slabClearance` off every podium.
+    /// Nil when it touches asphalt or water, straddles a podium wall, or
+    /// sits in a gutter too narrow for it.
+    static func surfaceZ(of rect: CGRect, scape: CityScape, occupancy: CityOccupancy) -> CGFloat? {
+        var nearSlab = false
+        for footprint in occupancy.footprints {
+            switch footprint.tag {
+            case .road, .avenue, .entryPath:
+                if footprint.rect.insetBy(dx: -roadClearance, dy: -roadClearance).intersects(rect) { return nil }
+            case .river, .bridge:
+                if footprint.rect.insetBy(dx: -slabClearance, dy: -slabClearance).intersects(rect) { return nil }
+            case .plot:
+                if !nearSlab, footprint.rect.insetBy(dx: -slabClearance, dy: -slabClearance).intersects(rect) {
+                    nearSlab = true
+                }
+            default:
+                break
+            }
+        }
+        guard nearSlab else { return 0 }
+        for plot in scape.plots where !plot.isCivic {
+            let inner = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+                .insetBy(dx: slabEdgeInset, dy: slabEdgeInset)
+            if inner.contains(rect) { return slabZ }
+        }
+        return nil
+    }
+
+    /// Ground dressing a voxel building paints around its walls (plinth and
+    /// door steps past the +y façade, the right-front yard) plus the door
+    /// apron walkers use. Props stand clear of all of it.
+    static func buildingDressing(_ rect: CGRect) -> [CGRect] {
+        var front = rect
+        front.size.height += CityNavGraph.buildingFrontDepth
+        let door = CGRect(x: rect.midX - 0.9, y: rect.maxY, width: 1.8, height: 1.2)
+        return [front, CityNavGraph.buildingYard(rect), door]
+    }
+
+    /// The prop at the first candidate whose rotated footprint stands
+    /// wholly on a walkable surface and clears everything already placed;
+    /// the returned prop carries that surface height.
+    private static func firstFit(
+        _ candidates: [(x: CGFloat, y: CGFloat, angleStep: Int)],
+        kind: CityPlacementPlan.Prop.Kind,
+        scape: CityScape,
+        occupancy: CityOccupancy,
+        dressing: [CGRect]
+    ) -> CityPlacementPlan.Prop? {
+        let buildingGap = CityOccupancy.propBlockers[.building] ?? 0
+        for candidate in candidates {
+            let probe = CityPlacementPlan.Prop(x: candidate.x, y: candidate.y, z: 0, angleStep: candidate.angleStep, kind: kind)
+            let rect = probe.rotatedFootprintRect
+            guard occupancy.isClear(rect: rect, clearances: CityOccupancy.propBlockers),
+                  !dressing.contains(where: { $0.insetBy(dx: -buildingGap, dy: -buildingGap).intersects(rect) }),
+                  let z = surfaceZ(of: rect, scape: scape, occupancy: occupancy)
+            else { continue }
+            return CityPlacementPlan.Prop(x: candidate.x, y: candidate.y, z: z, angleStep: candidate.angleStep, kind: kind)
+        }
+        return nil
+    }
+
     /// A curb car keeps the props' parked-car clearance from its whole
-    /// body, not just its centre: hydrants and mailboxes share the lane.
-    private static func isClearOfProps(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
+    /// body, not just its centre, and never noses onto a road strip that
+    /// crosses its curb lane (entry paths run down plot edges).
+    private static func isClearOfPropsAndAsphalt(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
         let gap = CityOccupancy.propBlockers[.parkedCar] ?? 0
         return occupancy.isClear(rect: footprint.insetBy(dx: -gap, dy: -gap), blockedBy: [.prop])
+            && occupancy.isClear(rect: footprint, blockedBy: [.road, .entryPath, .avenue])
     }
 
     /// Ports the former render-time placement loops, replacing their
     /// hand-rolled keepouts with occupancy queries. Props resolve first and
     /// register, so parked cars yield to them; both yield to everything the
     /// scape registered. Draw-time culling/occlusion stays in the renderer.
+    /// `undressedStreets` are local-street indices the ground painter leaves
+    /// unpainted; they get no benches, planters or hydrants.
     static func resolve(
         scape: CityScape,
         occupancy: inout CityOccupancy,
-        groundBounds: CGRect? = nil
+        groundBounds: CGRect? = nil,
+        undressedStreets: Set<Int> = []
     ) -> CityPlacementPlan {
         // Activities claim their ground first, so every prop and car placed
         // below yields to the picnic blanket, kite flyer or dog-walk orbit.
@@ -265,13 +444,47 @@ enum CityPlacementResolver {
             activities[plot.id] = scene
         }
 
+        let dressing = occupancy.footprints.filter { $0.tag == .building }.flatMap { buildingDressing($0.rect) }
         var props: [CityPlacementPlan.Prop] = []
+        func place(_ candidates: [(x: CGFloat, y: CGFloat, angleStep: Int)], kind: CityPlacementPlan.Prop.Kind) -> Bool {
+            guard let prop = firstFit(candidates, kind: kind, scape: scape, occupancy: occupancy, dressing: dressing) else {
+                return false
+            }
+            occupancy.register(rect: prop.rotatedFootprintRect, tag: .prop)
+            props.append(prop)
+            return true
+        }
+
+        // Corner planters dress each GPU podium: the front pair stands just
+        // behind the curb lane, the back pair in the far corners. A corner
+        // taken by a building or the entry drive slides inward along its
+        // edge until the planter clears it.
+        let planterExtent = CityPlacementPlan.Prop.Extent.planter
+        for plot in scape.plots where !plot.isCivic {
+            let inset = slabEdgeInset + planterExtent.halfWidth + 0.02
+            let frontY = curbLaneRect(for: plot).minY - (CityOccupancy.propBlockers[.curbLane] ?? 0) - planterExtent.halfDepth - 0.02
+            let corners: [(CGFloat, CGFloat)] = [
+                (plot.x + inset, frontY),
+                (plot.x + plot.w - inset, frontY),
+                (plot.x + inset, plot.y + inset),
+                (plot.x + plot.w - inset, plot.y + inset),
+            ]
+            for (corner, point) in corners.enumerated() {
+                let seed = cityStableByteHash("\(plot.id)-planter-\(corner)") & Int.max
+                guard seed % 3 != 0 else { continue }
+                let inward: CGFloat = corner.isMultiple(of: 2) ? 1 : -1
+                _ = place((0..<8).map { (point.0 + inward * CGFloat($0) * 0.5, point.1, 0) }, kind: .planter(seed: seed))
+            }
+        }
 
         // Benches and planters step along each street every 3.5 world units,
-        // alternating kinds per slot and picking a sidewalk side by hash.
+        // alternating kinds per slot. Each tries its hash-picked side first,
+        // stepping outward from the asphalt until its whole footprint stands
+        // on open ground or inside a podium. A bench runs along the street,
+        // seat facing it, backrest away from it.
         let roadHalfWidth: CGFloat = 0.5
-        let offset = roadHalfWidth + 0.55
-        for (streetIndex, street) in scape.localStreets.enumerated() where street.count > 1 {
+        for (streetIndex, street) in scape.localStreets.enumerated()
+        where street.count > 1 && !undressedStreets.contains(streetIndex) {
             var distanceToNext: CGFloat = 3.5
             var slot = 0
             for (start, end) in zip(street, street.dropFirst()) {
@@ -287,34 +500,28 @@ enum CityPlacementResolver {
                     let seed = cityStableByteHash("street-prop-\(streetIndex)-\(slot)") & Int.max
                     slot += 1
                     let side: CGFloat = seed % 2 == 0 ? 1 : -1
-                    let isBench = slot % 2 == 1
-                    // A prop backing onto the plot edge nearer the camera must
-                    // sit fully on the sidewalk or the plot slab (drawn later)
-                    // buries it; backing onto the far edge it may tuck against
-                    // the lot at the full curb offset.
-                    let halfDepth: CGFloat = isBench ? 0.175 : 0.225
-                    let towardCamera = nx * side + ny * side < 0
-                    let propOffset = towardCamera ? 1.0 - halfDepth - 0.05 : offset
-                    let point = (
-                        start.0 + dx * progress + nx * propOffset * side,
-                        start.1 + dy * progress + ny * propOffset * side
-                    )
-                    guard occupancy.isClear(point: point, clearances: CityOccupancy.propBlockers) else { continue }
-                    occupancy.register(center: point, half: 0.3, tag: .prop)
-                    if isBench {
-                        props.append(.init(x: point.0, y: point.1, kind: .bench(alongX: abs(dx) >= abs(dy), rearX: nx * side, rearY: ny * side)))
-                    } else {
-                        props.append(.init(x: point.0, y: point.1, kind: .planter(seed: seed)))
+                    let kind: CityPlacementPlan.Prop.Kind = slot % 2 == 1 ? .bench : .planter(seed: seed)
+                    let halfDepth = kind.extent.halfDepth
+                    let center = (start.0 + dx * progress, start.1 + dy * progress)
+                    var candidates: [(x: CGFloat, y: CGFloat, angleStep: Int)] = []
+                    for sign in [side, -side] {
+                        let rear = CGVector(dx: nx * sign, dy: ny * sign)
+                        let angle = kind == .bench ? CityPlacementPlan.Prop.angleStep(rear: rear) : 0
+                        for step in 0..<14 {
+                            let offset = roadHalfWidth + roadClearance + halfDepth + 0.02 + CGFloat(step) * 0.1
+                            candidates.append((center.0 + rear.dx * offset, center.1 + rear.dy * offset, angle))
+                        }
                     }
+                    _ = place(candidates, kind: kind)
                 }
                 distanceToNext -= length - travelled
             }
         }
 
-        // Hydrants: sparse, and only ever near intersection corners. The
-        // corner side away from the camera is tried first so the piece is not
-        // buried under the plot it fronts.
-        for (streetIndex, street) in scape.localStreets.enumerated() {
+        // Hydrants: sparse, and only ever near intersection corners, stepping
+        // out along the corner diagonal (far-from-camera side first) until
+        // the base stands clear of the asphalt and any podium wall.
+        for (streetIndex, street) in scape.localStreets.enumerated() where !undressedStreets.contains(streetIndex) {
             for (vertexIndex, vertex) in street.enumerated() {
                 let seed = cityStableByteHash("hydrant-\(streetIndex)-\(vertexIndex)") & Int.max
                 guard seed % 2 == 0 else { continue }
@@ -328,36 +535,41 @@ enum CityPlacementResolver {
                     let len = max(0.001, hypot(sx, sy)); nx += -sy / len; ny += sx / len
                 }
                 let cornerLen = max(0.001, hypot(nx, ny)); nx /= cornerLen; ny /= cornerLen
-                let preferred: CGFloat = nx + ny > 0 ? 1 : -1
-                let sides: [CGFloat] = seed % 2 == 0 ? [preferred, -preferred] : [-preferred, preferred]
-                for side in sides {
-                    let point = (vertex.0 + nx * (roadHalfWidth + 0.3) * side, vertex.1 + ny * (roadHalfWidth + 0.3) * side)
-                    guard occupancy.isClear(point: point, clearances: CityOccupancy.propBlockers) else { continue }
-                    occupancy.register(center: point, half: 0.3, tag: .prop)
-                    props.append(.init(x: point.0, y: point.1, kind: .hydrant))
-                    break
+                let preferred: CGFloat = nx + ny > 0 ? -1 : 1
+                var candidates: [(x: CGFloat, y: CGFloat, angleStep: Int)] = []
+                for side in [preferred, -preferred] {
+                    for step in 0..<10 {
+                        let offset = roadHalfWidth + 0.3 + CGFloat(step) * 0.15
+                        candidates.append((vertex.0 + nx * offset * side, vertex.1 + ny * offset * side, 0))
+                    }
                 }
+                _ = place(candidates, kind: .hydrant)
             }
         }
 
         // Mailboxes: one near every second plot, at the first corner (in a
-        // hash-rotated order) that clears everything already placed.
+        // hash-rotated order) where it fits just outside the podium on open
+        // ground or just inside it.
+        let mailbox = CityPlacementPlan.Prop.Extent.mailbox
         for plot in scape.plots {
             let seed = cityStableByteHash("mailbox-\(plot.id)") & Int.max
             guard seed % 2 == 0 else { continue }
-            let corners: [(CGFloat, CGFloat)] = [
-                (plot.x + plot.w + 0.28, plot.y + plot.d + 0.28),
-                (plot.x - 0.28, plot.y + plot.d + 0.28),
-                (plot.x + plot.w + 0.28, plot.y - 0.28),
-                (plot.x - 0.28, plot.y - 0.28),
+            let outside = (x: slabClearance + mailbox.halfWidth + 0.05, y: slabClearance + mailbox.halfDepth + 0.05)
+            let inside = (x: -(slabEdgeInset + mailbox.halfWidth + 0.05), y: -(slabEdgeInset + mailbox.halfDepth + 0.05))
+            let corners: [(x: CGFloat, y: CGFloat, sx: CGFloat, sy: CGFloat)] = [
+                (plot.x + plot.w, plot.y + plot.d, 1, 1),
+                (plot.x, plot.y + plot.d, -1, 1),
+                (plot.x + plot.w, plot.y, 1, -1),
+                (plot.x, plot.y, -1, -1),
             ]
+            var candidates: [(x: CGFloat, y: CGFloat, angleStep: Int)] = []
             for offsetIndex in 0..<4 {
-                let point = corners[((seed >> 3) + offsetIndex) % 4]
-                guard occupancy.isClear(point: point, clearances: CityOccupancy.propBlockers) else { continue }
-                occupancy.register(center: point, half: 0.3, tag: .prop)
-                props.append(.init(x: point.0, y: point.1, kind: .mailbox))
-                break
+                let corner = corners[((seed >> 3) + offsetIndex) % 4]
+                for offset in [outside, inside] {
+                    candidates.append((corner.x + corner.sx * offset.x, corner.y + corner.sy * offset.y, 0))
+                }
             }
+            _ = place(candidates, kind: .mailbox)
         }
 
         // Curb-parked cars along each plot's street-facing (y + d) edge:
@@ -374,7 +586,7 @@ enum CityPlacementResolver {
                 let cx = midX + (CGFloat(index) - CGFloat(count - 1) / 2) * 2.5
                 guard cx >= plot.x + 1.35, cx <= plot.x + plot.w - 1.35 else { continue }
                 guard occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers),
-                      isClearOfProps(curbCarFootprint(x: cx, y: curbY), in: occupancy)
+                      isClearOfPropsAndAsphalt(curbCarFootprint(x: cx, y: curbY), in: occupancy)
                 else { continue }
                 let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
                 occupancy.register(rect: curbCarFootprint(x: cx, y: curbY), tag: .parkedCar)
@@ -397,7 +609,7 @@ enum CityPlacementResolver {
                 let footprint = curbCarFootprint(x: cx, y: curbY)
                 guard occupancy.isClear(rect: footprint, blockedBy: [.building, .activity, .parkedCar]),
                       occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers),
-                      isClearOfProps(footprint, in: occupancy)
+                      isClearOfPropsAndAsphalt(footprint, in: occupancy)
                 else { continue }
                 occupancy.register(rect: footprint, tag: .parkedCar)
                 seats.append(CGPoint(x: cx, y: curbY))

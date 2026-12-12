@@ -119,7 +119,7 @@ final class CityWorldSimulation {
             groundBounds: staticPaths.groundWorldBounds,
             campgrounds: staticPaths.campgrounds
         )
-        let chasm = CityRenderer.worksChasmBounds(scape: scape, staticPaths: staticPaths, spriteAtlas: .shared)
+        let chasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: .shared)
         return CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement,
                                campgrounds: staticPaths.campgrounds.map(\.center), civicChasm: chasm)
     }

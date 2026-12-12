@@ -598,8 +598,19 @@ enum CityAtlasLayout {
         }
     }
 
-    static func lampPositions(localStreets: [[(CGFloat, CGFloat)]], plots: [CityPlot]) -> [(CGFloat, CGFloat)] {
+    /// Lamp posts along the local-street sidewalks. `wideRoads` (entry
+    /// paths, the avenue) are other painted asphalt the cast foot must clear.
+    static func lampPositions(
+        localStreets: [[(CGFloat, CGFloat)]],
+        plots: [CityPlot],
+        wideRoads: [(polyline: [(CGFloat, CGFloat)], halfWidth: CGFloat)] = []
+    ) -> [(CGFloat, CGFloat)] {
         let spacing: CGFloat = 6
+        // Half the voxel lantern's cast foot, plus the gap it keeps from any
+        // asphalt edge.
+        let footHalf = CityVoxelProps.lantern(emission: 0).groundFootHalfExtent
+        let asphaltGap: CGFloat = 0.05
+        let localRoadHalfWidth: CGFloat = 0.5
         let vertexClearance: CGFloat = 1
         // Mid-sidewalk: the painted strip spans roadHalf+0.155...roadHalf+0.505
         // (center 0.83 for the 0.5 local-road half-width). The previous 0.55
@@ -607,6 +618,10 @@ enum CityAtlasLayout {
         let sidewalkOffset: CGFloat = 0.83
         let plotClearance: CGFloat = 0.4
         let plotFootprints = plots.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
+        func clearsAsphalt(_ point: (CGFloat, CGFloat)) -> Bool {
+            localStreets.allSatisfy { distance(from: point, to: $0) >= localRoadHalfWidth + footHalf + asphaltGap }
+                && wideRoads.allSatisfy { distance(from: point, to: $0.polyline) >= $0.halfWidth + footHalf + asphaltGap }
+        }
         var lamps: [(CGFloat, CGFloat)] = []
 
         for (streetIndex, street) in localStreets.enumerated() where street.count > 1 {
@@ -631,21 +646,18 @@ enum CityAtlasLayout {
                         let distances = sides.map { point in
                             plotFootprints.map { distance(from: point, to: $0) }.min() ?? .greatestFiniteMagnitude
                         }
-                        let eligible = sides.indices.filter { distances[$0] >= plotClearance }
-                        guard !eligible.isEmpty else {
-                            distanceToNextLamp = spacing
-                            continue
-                        }
-                        let preferredSide = streetIndex & 1
-                        let selectedIndex = eligible.max { lhs, rhs in
-                            if distances[lhs] == distances[rhs] {
-                                return lhs != preferredSide && rhs == preferredSide
-                            }
-                            return distances[lhs] < distances[rhs]
-                        }!
-                        let selected = sides[selectedIndex]
-                        if localStreets.allSatisfy({ distance(from: selected, to: $0) >= 0.4 }) {
-                            lamps.append(selected)
+                        // A side whose sidewalk lies under a wider painted
+                        // strip (an entry path along this street) gets no pole.
+                        let eligible = sides.indices.filter { distances[$0] >= plotClearance && clearsAsphalt(sides[$0]) }
+                        if !eligible.isEmpty {
+                            let preferredSide = streetIndex & 1
+                            let selectedIndex = eligible.max { lhs, rhs in
+                                if distances[lhs] == distances[rhs] {
+                                    return lhs != preferredSide && rhs == preferredSide
+                                }
+                                return distances[lhs] < distances[rhs]
+                            }!
+                            lamps.append(sides[selectedIndex])
                         }
                     }
                     distanceToNextLamp = spacing
@@ -933,8 +945,22 @@ enum CityAtlasLayout {
         }
     }
 
-    static func plazas(plots: [CityPlot], blocks: [CityBlock]) -> [CityPlaza] {
-        blocks.compactMap { block in
+    /// One fountain plaza per non-civic block, in the clearing nearest a
+    /// plot's center that clears every building and every road strip.
+    static func plazas(
+        plots: [CityPlot],
+        blocks: [CityBlock],
+        roads: [(polyline: [(CGFloat, CGFloat)], halfWidth: CGFloat)]
+    ) -> [CityPlaza] {
+        let roadStrips = roads.flatMap { road in
+            zip(road.polyline, road.polyline.dropFirst()).map { start, end in
+                CGRect(
+                    x: min(start.0, end.0), y: min(start.1, end.1),
+                    width: abs(end.0 - start.0), height: abs(end.1 - start.1)
+                ).insetBy(dx: -road.halfWidth - 0.3, dy: -road.halfWidth - 0.3)
+            }
+        }
+        return blocks.compactMap { block in
             guard block.district != .civic else { return nil }
             // Plots fill their blocks edge to edge, so open space only exists
             // between buildings INSIDE a plot. Scan each plot's courtyard for
@@ -944,6 +970,7 @@ enum CityAtlasLayout {
                 .sorted { $0.id < $1.id }
             for plot in blockPlots {
                 guard plot.w > 5, plot.d > 5 else { continue }
+                let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
                 let obstacles = plot.buildings.map {
                     CGRect(
                         x: plot.x + $0.ox - 0.3,
@@ -951,7 +978,7 @@ enum CityAtlasLayout {
                         width: $0.bw + 0.6,
                         height: $0.bd + 0.6
                     )
-                }
+                } + roadStrips.filter { $0.intersects(slab) }
                 let center = CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2)
                 let steps = 7
                 var candidates: [CGPoint] = []
@@ -1277,13 +1304,21 @@ struct CityScape: Sendable {
             runningJobs: Self.runningJobs(from: snapshot),
             blocks: layout.blocks,
             localStreets: layout.localStreets,
-            lamps: CityAtlasLayout.lampPositions(localStreets: layout.localStreets, plots: layout.plots),
+            lamps: CityAtlasLayout.lampPositions(
+                localStreets: layout.localStreets,
+                plots: layout.plots,
+                wideRoads: [(layout.avenue, 3.0)] + layout.plots.compactMap { paths[$0.id].map { ($0, 1.5) } }
+            ),
             avenue: layout.avenue,
             worksGate: layout.worksGate,
             ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: [layout.avenue] + layout.localStreets),
             bridgeDeck: (min: (74, 84), max: (82, 94)),
             river: Self.riverPolygon(),
-            plazas: CityAtlasLayout.plazas(plots: layout.plots, blocks: layout.blocks),
+            plazas: CityAtlasLayout.plazas(
+                plots: layout.plots,
+                blocks: layout.blocks,
+                roads: layout.localStreets.map { ($0, 0.5) } + layout.plots.compactMap { paths[$0.id].map { ($0, 1.5) } }
+            ),
             entryPaths: paths,
             entryRouteMetricsByPlotID: entryRouteMetricsByPlotID
         )

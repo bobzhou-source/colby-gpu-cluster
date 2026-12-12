@@ -55,6 +55,12 @@ enum CityRenderPolicies {
         max(0, buildingCount)
     }
     static func shouldDrawStrollers(band: ZoomBand) -> Bool { band != .province }
+    enum PlotSlabDecoration: Equatable { case flowerDots }
+    /// Flat ground dressing painted with a plot's podium. Voxel mode paints
+    /// none: its podium dressing is the depth-sorted corner-planter props.
+    static func plotSlabDecorations(style: CityRenderStyle, band: ZoomBand) -> [PlotSlabDecoration] {
+        style == .voxel || band == .province ? [] : [.flowerDots]
+    }
     static let streetFixtureCompositeOrder: [StreetFixtureCompositeLayer] = [
         .groundLightPools,
         .depthSortedGeometry,
@@ -732,10 +738,14 @@ struct CitySceneStaticPaths {
             )
         }
         occupancy.register(rect: titanKeepout, tag: .terrain)
+        let chasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: terrainBounds, spriteAtlas: .shared)
         self.placement = CityPlacementResolver.resolve(
             scape: scape,
             occupancy: &occupancy,
-            groundBounds: terrainBounds
+            groundBounds: terrainBounds,
+            undressedStreets: Set(scape.localStreets.indices.filter {
+                CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: chasm, gate: scape.worksGate)
+            })
         )
         self.occupancy = occupancy
 
@@ -825,8 +835,8 @@ struct CitySceneStaticPaths {
     }
 
     static func propProjectedBounds(_ prop: CityPlacementPlan.Prop) -> CGRect {
-        let foot = IsoProjection.project(prop.x, prop.y, 0)
-        return CGRect(x: foot.x - 20, y: foot.y - 24, width: 40, height: 36)
+        // The voxel stamp's sun shadow falls a few pixels past the box.
+        prop.worldBox.projectedBounds.insetBy(dx: -12, dy: -12)
     }
 
     static func parkedCarProjectedBounds(_ car: CityPlacementPlan.ParkedCar) -> CGRect {

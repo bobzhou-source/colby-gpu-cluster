@@ -381,6 +381,7 @@ enum CityWhimsy {
 
     /// Footprints an activity must clear when it falls back onto its plaza.
     static let plazaActivityBlockers: Set<CityOccupancy.Tag> = [
+        .road, .entryPath, .avenue,
         .building, .shop, .tree, .lamp, .lotCorner, .prop, .parkedCar, .activity,
     ]
 

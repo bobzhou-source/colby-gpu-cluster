@@ -366,3 +366,46 @@ struct CityVoxelStack {
         private static func sampleStart(_ edge: Float) -> Int { Int((edge - 0.5).rounded(.up)) }
     }
 }
+
+extension CityVoxelStack {
+    /// Snaps a heading (radians, counter-clockwise from +X) to one of the
+    /// 16 stamp angles `rasterize(angle:)` accepts.
+    static func angleStep(heading: CGFloat) -> Int {
+        Int((heading * 8 / .pi).rounded()) & 15
+    }
+
+    /// The heading a stamp angle turns the asset's local +X onto.
+    static func heading(angleStep: Int) -> CGFloat {
+        CGFloat(angleStep & 15) * .pi / 8
+    }
+
+    /// Screen offset (stamp pixels per texel, before scale) the rasterizer
+    /// draws one texel along the local ground vector `local` at `angleStep`.
+    static func screenDirection(local: CGVector, angleStep: Int) -> CGVector {
+        let projection = Projection(angle: angleStep, z: .zero)
+        let offset = projection.x * Float(local.dx) + projection.y * Float(local.dy)
+        return CGVector(dx: CGFloat(offset.x), dy: CGFloat(offset.y))
+    }
+
+    /// Ground half extents about the stamp origin along the asset's own
+    /// X/Y axes, and the top of the tallest box, in world units.
+    var worldExtent: (halfX: CGFloat, halfY: CGFloat, height: CGFloat) {
+        var halfX: Float = 0, halfY: Float = 0, top: Float = 0
+        for box in boxes {
+            halfX = max(halfX, abs(box.low.x), abs(box.high.x))
+            halfY = max(halfY, abs(box.low.y), abs(box.high.y))
+            top = max(top, box.high.z)
+        }
+        let unit = CitySpriteAtlas.groundTexelsPerWorldUnit
+        return (CGFloat(halfX) / unit, CGFloat(halfY) / unit, CGFloat(top) / unit)
+    }
+
+    /// Largest half-extent, in world units, of the boxes standing on the
+    /// ground plane: the part of the stack that actually touches the plate.
+    var groundFootHalfExtent: CGFloat {
+        let half = boxes.filter { $0.low.z == 0 }
+            .map { max(abs($0.low.x), abs($0.high.x), abs($0.low.y), abs($0.high.y)) }
+            .max() ?? 0
+        return CGFloat(half) / CitySpriteAtlas.groundTexelsPerWorldUnit
+    }
+}

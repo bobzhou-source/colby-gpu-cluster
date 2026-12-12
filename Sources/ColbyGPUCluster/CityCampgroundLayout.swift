@@ -6,10 +6,10 @@ import CoreGraphics
 extension CitySceneStaticPaths.Campground {
     /// A camp's heading snapped to the 16 voxel stamp angles.
     var headingStep: Int { Self.headingStep(heading) }
-    var quantizedHeading: CGFloat { CGFloat(headingStep) * .pi / 8 }
+    var quantizedHeading: CGFloat { CityVoxelStack.heading(angleStep: headingStep) }
 
     static func headingStep(_ heading: CGFloat) -> Int {
-        Int((heading * 8 / .pi).rounded()) & 15
+        CityVoxelStack.angleStep(heading: heading)
     }
 
     /// Rotates a camp-local offset by the quantized heading.

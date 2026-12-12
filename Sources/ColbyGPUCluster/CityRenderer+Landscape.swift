@@ -1180,7 +1180,7 @@ extension CityRenderer {
             var lightFlecks = Path()
             var darkFlecks = Path()
             for (streetIndex, street) in scape.localStreets.enumerated() where street.count > 1 {
-                if chasm != nil && street.contains(where: { isCivicRoadPoint($0, chasm: chasm) }) { continue }
+                if Self.isUnpaintedCivicStreet(street, chasm: chasm, gate: scape.worksGate) { continue }
                 for segIndex in 0..<(street.count - 1) {
                     let a = street[segIndex], b = street[segIndex + 1]
                     let len = hypot(b.0 - a.0, b.1 - a.1)
@@ -1213,7 +1213,7 @@ extension CityRenderer {
         if plan.band == .street {
             let manholeInk = nightified(CalmCityStyle.ink, sample: sample).opacity(0.16)
             for street in scape.localStreets where street.count > 1 {
-                if chasm != nil && street.contains(where: { isCivicRoadPoint($0, chasm: chasm) }) { continue }
+                if Self.isUnpaintedCivicStreet(street, chasm: chasm, gate: scape.worksGate) { continue }
                 for index in 0..<(street.count - 1) {
                     let a = street[index], b = street[index + 1]
                     let mid = IsoProjection.project((a.0 + b.0) / 2, (a.1 + b.1) / 2, 0.04)
