@@ -1,0 +1,408 @@
+import CoreGraphics
+import Foundation
+
+/// Small painted metal vehicles, built nose-first along +X. Keep the geometry
+/// and emitter sockets in the same texel space so lights follow the actual turn.
+enum CityVoxelVehicles {
+    private static let texelsPerWorldUnit = CitySpriteAtlas.groundTexelsPerWorldUnit
+    private static let undercarriage: UInt32 = 0x303139
+    private static let rubber: UInt32 = 0x25272d
+    private static let chrome: UInt32 = 0x97a0a3
+    private static let glass: UInt32 = 0x41616d
+    private static let brass: UInt32 = 0xcbb477
+    private static let headlight: UInt32 = 0xffe6af
+    private static let taillight: UInt32 = 0xff644d
+    private static let amberLight: UInt32 = 0xffad47
+
+    private static let townCoats: [UInt32] = [
+        0x508b8c, 0xb85e51, 0xc49b4f, 0xd4ccba, 0x65799e, 0x6a8262,
+    ]
+
+    fileprivate enum Style: String {
+        case sedan, taxi, van, serviceTruck
+
+        var profile: Profile {
+            switch self {
+            case .sedan: return Profile(halfLength: 25, halfWidth: 11, height: 24, tireRadius: 5, axle: 16, lampY: 7)
+            case .taxi: return Profile(halfLength: 25, halfWidth: 11, height: 28, tireRadius: 5, axle: 16, lampY: 7)
+            case .van: return Profile(halfLength: 28, halfWidth: 12, height: 31, tireRadius: 5, axle: 18, lampY: 8)
+            case .serviceTruck: return Profile(halfLength: 31, halfWidth: 12, height: 31, tireRadius: 6, axle: 20, lampY: 8)
+            }
+        }
+    }
+
+    fileprivate struct Profile {
+        let halfLength: Int
+        let halfWidth: Int
+        let height: Int
+        let tireRadius: Int
+        let axle: Int
+        let lampY: Int
+
+        var lampZ: Int { tireRadius + 6 }
+        // Include the outer lenses, bumper, mirrors and wheel hubs.
+        var extentX: CGFloat { CGFloat(halfLength + 2) / CityVoxelVehicles.texelsPerWorldUnit }
+        var extentY: CGFloat { CGFloat(halfWidth + 2) / CityVoxelVehicles.texelsPerWorldUnit }
+        var extentZ: CGFloat { CGFloat(height) / CityVoxelVehicles.texelsPerWorldUnit }
+    }
+
+    fileprivate enum LampState: UInt8 {
+        case off, running, hazard
+    }
+
+    struct Appearance {
+        fileprivate let style: Style
+        fileprivate let paint: UInt32
+        fileprivate let lamps: LampState
+
+        var cacheKey: String { "road-vehicle.\(style.rawValue).\(paint).\(lamps.rawValue)" }
+
+        func build() -> CityVoxelStack {
+            let profile = style.profile
+            var stack = CityVoxelStack()
+            CityVoxelVehicles.wheelsAndChassis(&stack, profile: profile, paint: paint)
+            switch style {
+            case .sedan, .taxi:
+                CityVoxelVehicles.sedan(&stack, paint: paint, taxi: style == .taxi, lamps: lamps)
+            case .van:
+                CityVoxelVehicles.van(&stack, paint: paint)
+            case .serviceTruck:
+                CityVoxelVehicles.serviceTruck(&stack, paint: paint, lamps: lamps)
+            }
+            CityVoxelVehicles.lampsAndBumpers(&stack, profile: profile, lamps: lamps)
+            return stack
+        }
+    }
+
+    static func appearance(for car: CityVehicle, hazardOn: Bool = false) -> Appearance {
+        let (style, hash) = design(for: car)
+        let paint: UInt32
+        switch car.kind {
+        case .curb: paint = mix(townCoats[(hash / 10) % townCoats.count], 0xc0b6a1, 0.27)
+        case let .commute(color), let .queued(color): paint = coat(color)
+        case .ambient: paint = townCoats[(hash / 10) % townCoats.count]
+        case .ferry: preconditionFailure("The ferry is not a road vehicle")
+        }
+        let lamps: LampState = car.lampsOn ? (hazardOn ? .hazard : .running) : .off
+        let body = style == .taxi ? mix(0xdca746, paint, 0.16) : paint
+        return Appearance(style: style, paint: body, lamps: lamps)
+    }
+
+    static func hazardIsOn(at date: Date, reduceMotion: Bool, index: Int) -> Bool {
+        if reduceMotion { return true }
+        let seconds = date.timeIntervalSinceReferenceDate + Double(index) * 0.17
+        return CityWhimsy.positiveRemainder(seconds, 0.7) < 0.32
+    }
+
+    /// Visitors receive world-space positions and world-unit radii. The frame
+    /// light grid does the conversion to anchor-relative texels for shading.
+    static func forEachLight(
+        for car: CityVehicle, hazardOn: Bool = false,
+        _ visit: (SIMD3<Float>, UInt32, Float, Float) -> Void
+    ) {
+        guard car.lampsOn else { return }
+        let style = design(for: car).style
+        let profile = style.profile
+        let center = car.voxelCenter
+        let direction = car.voxelHeading.direction
+        let dx = Float(direction.dx), dy = Float(direction.dy)
+        let x = Float(center.x), y = Float(center.y)
+        let scale = Float(texelsPerWorldUnit)
+        let ambientStrength: Float
+        if case let .ambient(_, _, brightness) = car.kind {
+            ambientStrength = 0.55 + 0.45 * Float(brightness)
+        } else {
+            ambientStrength = 1
+        }
+        func socket(_ f: Float, _ lateral: Float, _ z: Float, _ color: UInt32, _ radius: Float, _ strength: Float) {
+            visit(SIMD3(x + (f * dx - lateral * dy) / scale,
+                        y + (f * dy + lateral * dx) / scale, z / scale),
+                  color, radius, strength * ambientStrength)
+        }
+        let front = Float(profile.halfLength) + 0.5
+        let lateral = Float(profile.lampY)
+        for side in 0..<2 {
+            let sign: Float = side == 0 ? -1 : 1
+            socket(front, sign * lateral, Float(profile.lampZ) + 1.5, headlight, 1.85, 0.95)
+            socket(-front, sign * lateral, Float(profile.lampZ) + 1.5, taillight, 0.78, 0.46)
+            if hazardOn {
+                let marker = Float(profile.halfWidth) - 1
+                socket(front, sign * marker, Float(profile.lampZ) + 0.5, amberLight, 0.58, 0.50)
+                socket(-front, sign * marker, Float(profile.lampZ) + 0.5, amberLight, 0.58, 0.50)
+            }
+        }
+        if style == .serviceTruck {
+            socket(12, 0, 30, amberLight, 0.52, 0.38)
+        } else if style == .taxi {
+            socket(-2, 0, 26, headlight, 0.42, 0.28)
+        }
+    }
+
+    static func depthBox(for car: CityVehicle) -> CityWorldBox {
+        let profile = design(for: car).style.profile
+        let direction = car.voxelHeading.direction
+        let center = car.voxelCenter
+        let x = abs(direction.dx) * profile.extentX + abs(direction.dy) * profile.extentY
+        let y = abs(direction.dy) * profile.extentX + abs(direction.dx) * profile.extentY
+        return CityWorldBox(x: center.x - x, y: center.y - y, w: x * 2, d: y * 2, z0: 0, z1: profile.extentZ)
+    }
+
+    static func projectedBounds(for car: CityVehicle) -> CGRect {
+        let profile = design(for: car).style.profile
+        let direction = car.voxelHeading.direction
+        let center = car.voxelCenter
+        let anchor = IsoProjection.project(center.x, center.y)
+        let slope = abs(direction.dx + direction.dy), rise = abs(direction.dx - direction.dy)
+        let x = (rise * profile.extentX + slope * profile.extentY) * IsoProjection.s
+        let y = (slope * profile.extentX + rise * profile.extentY) * IsoProjection.fy
+        let h = profile.extentZ * IsoProjection.fz
+        let pixel = IsoProjection.s / texelsPerWorldUnit
+        return CGRect(x: anchor.x - x, y: anchor.y - y - h, width: x * 2, height: y * 2 + h)
+            .insetBy(dx: -pixel, dy: -pixel)
+    }
+
+    private static func design(for car: CityVehicle) -> (style: Style, hash: Int) {
+        let hash: Int
+        switch car.kind {
+        case let .curb(_, curbHash): hash = curbHash & Int.max
+        case .commute, .ambient: hash = cityStableByteHash(car.id) & Int.max
+        case .queued: return (.sedan, 0)
+        case .ferry: preconditionFailure("The ferry is not a road vehicle")
+        }
+        let style: Style
+        switch hash % 10 {
+        case 0...4: style = .sedan
+        case 5...6: style = .taxi
+        case 7...8: style = .van
+        default: style = .serviceTruck
+        }
+        return (style, hash)
+    }
+
+    private static func coat(_ token: RGB) -> UInt32 {
+        let color = UInt32(token.r.rounded()) << 16 | UInt32(token.g.rounded()) << 8 | UInt32(token.b.rounded())
+        return mix(color, 0x827d73, 0.37)
+    }
+
+    private static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
+        func channel(_ shift: Int) -> UInt32 {
+            let start = Double((a >> shift) & 0xff), end = Double((b >> shift) & 0xff)
+            return UInt32((start + (end - start) * t).rounded()) << shift
+        }
+        return channel(16) | channel(8) | channel(0)
+    }
+
+    /// Horizontal beveled panel. The inset noses and successive tiers give the
+    /// hood and roof distinct silhouettes without leaving a grid of brick seams.
+    private static func shell(
+        _ stack: inout CityVoxelStack, x0: Int, x1: Int, halfWidth: Int, z: Int, h: Int, bevel: Int, paint: UInt32
+    ) {
+        stack.box(x0 + bevel, -halfWidth, z, x1 - x0 - bevel * 2, halfWidth * 2, h, paint, material: .metal)
+        stack.box(x0, -halfWidth + bevel, z, bevel, (halfWidth - bevel) * 2, h, paint, material: .metal)
+        stack.box(x1 - bevel, -halfWidth + bevel, z, bevel, (halfWidth - bevel) * 2, h, paint, material: .metal)
+    }
+
+    private static func wheelsAndChassis(_ stack: inout CityVoxelStack, profile: Profile, paint: UInt32) {
+        let end = profile.halfLength, width = profile.halfWidth, axle = profile.axle, radius = profile.tireRadius
+        let tread = mix(rubber, 0x686571, 0.23)
+        // A shallow center pan instead of a full-width skirt leaves all four
+        // wheel wells open under the fender line.
+        stack.box(-end + 3, -width + 4, radius - 2, (end - 3) * 2, (width - 4) * 2, 6, undercarriage, material: .metal)
+        for side in 0..<2 {
+            let sign = side == 0 ? -1 : 1
+            let runnerY = side == 0 ? -width : width - 2
+            let between = axle - radius
+            stack.box(-between, runnerY, radius + 1, between * 2, 2, 3, mix(paint, undercarriage, 0.43), material: .metal)
+            let outerY = (width + 1) * sign
+            for ax in 0..<2 {
+                let centerX = ax == 0 ? -axle : axle
+                let wheelY = side == 0 ? outerY : outerY - 4
+                let hubY = side == 0 ? outerY - 1 : outerY
+                disk(&stack, x: centerX, y: wheelY, z: radius, radius: radius, width: 4, coat: rubber)
+                disk(&stack, x: centerX, y: hubY, z: radius, radius: radius - 1, width: 1, coat: tread)
+                // The small cross-shaped alloy plate picks out the hub.
+                stack.box(centerX - 2, hubY, radius - 1, 4, 1, 2, chrome, material: .metal)
+                stack.box(centerX - 1, hubY, radius - 2, 2, 1, 4, chrome, material: .metal)
+            }
+        }
+        shell(&stack, x0: -end, x1: end, halfWidth: width, z: radius * 2 - 1, h: 4, bevel: 2, paint: paint)
+        shell(&stack, x0: -end + 1, x1: end - 1, halfWidth: width, z: radius * 2 + 3, h: 2, bevel: 2,
+              paint: mix(paint, 0xf2dfbc, 0.18))
+    }
+
+    private static func disk(
+        _ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, radius: Int, width: Int, coat: UInt32
+    ) {
+        func span(_ row: Int) -> Int {
+            let dy = Double(row) + 0.5
+            return Int((sqrt(Double(radius * radius) - dy * dy) + 0.5).rounded(.down))
+        }
+        var first = -radius
+        var half = span(first)
+        for row in (-radius + 1)...radius {
+            let next = row == radius ? 0 : span(row)
+            guard next != half else { continue }
+            stack.box(x - half, y, z + first, half * 2, width, row - first, coat, ao: 21)
+            first = row
+            half = next
+        }
+    }
+
+    /// Narrow stepped panes with dark edges, a side divider and a raked
+    /// windscreen; only the glass front/rear panels use tilted normals.
+    private static func cab(
+        _ stack: inout CityVoxelStack, rear: Int, front: Int, base: Int, steps: Int,
+        halfWidth: Int, paint: UInt32, rearRake: Bool, pillars: Bool
+    ) {
+        let shadowGlass = mix(glass, 0x202e3c, 0.30)
+        let windshield = mix(glass, 0xa1bab9, 0.18)
+        let roofPaint = mix(paint, 0xf6e2b7, 0.21)
+        let frame = mix(paint, undercarriage, 0.46)
+        for step in 0..<steps {
+            let x0 = rear + (rearRake ? step : 0)
+            let x1 = front - step * 2
+            let z = base + step * 2
+            let w = halfWidth - (step == steps - 1 ? 1 : 0)
+            let mullion = (x0 + x1) / 2
+            stack.box(x0 + 1, -w + 1, z, x1 - x0 - 2, (w - 1) * 2, 2, shadowGlass, material: .glass)
+            stack.box(x0, -w + 1, z, 1, (w - 1) * 2, 2, rearRake ? shadowGlass : frame, material: rearRake ? .glass : .metal,
+                      normal: rearRake ? SIMD3<Float>(-0.86, 0, 0.51) : nil)
+            stack.box(x1 - 1, -w + 1, z, 1, (w - 1) * 2, 2, windshield, material: .glass, normal: SIMD3<Float>(0.71, 0, 0.71))
+            for side in 0..<2 {
+                let y = side == 0 ? -w : w - 1
+                let shade = side == 0 ? shadowGlass : glass
+                stack.box(x0, y, z, 1, 1, 2, frame, material: .metal)
+                stack.box(x1 - 1, y, z, 1, 1, 2, frame, material: .metal)
+                if pillars {
+                    stack.box(x0 + 1, y, z, mullion - x0 - 1, 1, 2, shade, material: .glass)
+                    stack.box(mullion, y, z, 1, 1, 2, frame, material: .metal)
+                    stack.box(mullion + 1, y, z, x1 - mullion - 2, 1, 2, shade, material: .glass)
+                } else {
+                    stack.box(x0 + 1, y, z, x1 - x0 - 2, 1, 2, shade, material: .glass)
+                }
+            }
+            if step == steps - 1 {
+                // A short off-center reflection, with the lower edge left dark.
+                stack.box(x1, -w + 2, z + 1, 1, 3, 1, 0x94b2b3, material: .glass, normal: SIMD3<Float>(0.71, 0, 0.71))
+                shell(&stack, x0: x0, x1: x1, halfWidth: w, z: z + 2, h: 1, bevel: 1, paint: roofPaint)
+                stack.box(x0 + 2, -w + 1, z + 3, x1 - x0 - 4, (w - 1) * 2, 1,
+                          mix(roofPaint, 0xf3e3bf, 0.13), material: .metal)
+            }
+        }
+        for side in 0..<2 {
+            let y = side == 0 ? -halfWidth - 3 : halfWidth + 1
+            stack.box(front - 4, y, base + 1, 3, 2, 2, frame, material: .metal)
+            stack.box(front - 4, y, base + 2, 2, 2, 1, chrome, material: .metal)
+            stack.box(front - 4, side == 0 ? -halfWidth - 1 : halfWidth, base + 1,
+                      1, 1, 1, frame, material: .metal)
+        }
+    }
+
+    private static func sedan(_ stack: inout CityVoxelStack, paint: UInt32, taxi: Bool, lamps: LampState) {
+        let highlight = mix(paint, 0xe9d5b9, 0.26)
+        shell(&stack, x0: -24, x1: -10, halfWidth: 10, z: 14, h: 2, bevel: 2, paint: highlight)
+        shell(&stack, x0: 9, x1: 23, halfWidth: 10, z: 14, h: 2, bevel: 2, paint: highlight)
+        stack.box(12, -4, 16, 8, 8, 1, mix(highlight, paint, 0.38), material: .metal)
+        cab(&stack, rear: -15, front: 15, base: 16, steps: 3, halfWidth: 8, paint: paint, rearRake: true, pillars: true)
+        for side in 0..<2 {
+            let y = side == 0 ? -12 : 11
+            let seam = mix(paint, undercarriage, 0.40)
+            stack.box(-2, y, 11, 1, 1, 3, seam, material: .metal)
+            stack.box(-10, y, 13, 3, 1, 1, brass, material: .metal)
+            stack.box(2, y, 13, 3, 1, 1, brass, material: .metal)
+            if taxi {
+                for x in stride(from: -19, to: 18, by: 4) {
+                    stack.box(x, y, 11, 2, 1, 1, undercarriage, material: .metal)
+                    stack.box(x + 2, y, 12, 2, 1, 1, undercarriage, material: .metal)
+                }
+            }
+        }
+        if taxi {
+            stack.box(-7, -3, 24, 10, 6, 1, undercarriage, material: .metal)
+            stack.box(-6, -2, 25, 8, 4, 2, 0xf1d692, material: .glass, emission: lamps == .off ? 0 : 160)
+            stack.box(-5, -1, 27, 6, 2, 1, 0xffeac2, material: .metal)
+        }
+    }
+
+    private static func van(_ stack: inout CityVoxelStack, paint: UInt32) {
+        let warmPanel = mix(paint, 0xece2c8, 0.72)
+        let darker = mix(paint, 0x34343c, 0.40)
+        shell(&stack, x0: -28, x1: 6, halfWidth: 12, z: 14, h: 5, bevel: 2, paint: paint)
+        shell(&stack, x0: -28, x1: 6, halfWidth: 12, z: 19, h: 9, bevel: 2, paint: warmPanel)
+        shell(&stack, x0: -27, x1: 7, halfWidth: 11, z: 28, h: 2, bevel: 2, paint: mix(warmPanel, 0xf5efd9, 0.45))
+        stack.box(-25, -7, 30, 29, 14, 1, warmPanel, material: .metal)
+        shell(&stack, x0: 5, x1: 26, halfWidth: 11, z: 14, h: 3, bevel: 2, paint: paint)
+        cab(&stack, rear: 5, front: 24, base: 17, steps: 4, halfWidth: 10, paint: paint, rearRake: false, pillars: false)
+        for side in 0..<2 {
+            let y = side == 0 ? -13 : 12
+            // Sliding-door track and the courier's painted stripe.
+            stack.box(-24, y, 17, 28, 1, 1, darker, material: .metal)
+            stack.box(-21, y, 19, 22, 1, 2, paint, material: .metal)
+            stack.box(-6, y, 21, 1, 1, 6, mix(warmPanel, darker, 0.40), material: .metal)
+            stack.box(-3, y, 22, 4, 1, 1, brass, material: .metal)
+            stack.box(-19, y, 23, 6, 1, 2, mix(warmPanel, paint, 0.68), material: .metal)
+        }
+        stack.box(-29, -9, 20, 1, 18, 7, mix(warmPanel, paint, 0.20), material: .metal)
+        stack.box(-30, -1, 20, 1, 1, 7, darker, material: .metal)
+        stack.box(-30, -5, 22, 1, 3, 1, brass, material: .metal)
+    }
+
+    private static func serviceTruck(_ stack: inout CityVoxelStack, paint: UInt32, lamps: LampState) {
+        let sage = mix(paint, 0x62715b, 0.45)
+        let wood: UInt32 = 0x9f7652
+        let cap: UInt32 = 0xceba8c
+        shell(&stack, x0: 1, x1: 29, halfWidth: 12, z: 16, h: 3, bevel: 2, paint: sage)
+        cab(&stack, rear: 2, front: 23, base: 19, steps: 4, halfWidth: 10, paint: sage, rearRake: false, pillars: false)
+        stack.box(7, -4, 29, 10, 8, 1, undercarriage, material: .metal)
+        stack.box(8, -3, 30, 8, 6, 1, amberLight, material: .glass, emission: lamps == .off ? 0 : 202)
+        stack.box(-29, -11, 15, 30, 22, 2, undercarriage, material: .metal)
+        // A real open utility bed: boards, corner stakes, a strapped toolbox
+        // and an offset coil housing remain legible from either side.
+        for plank in 0..<4 {
+            stack.box(-28, -9 + 5 * plank, 17, 28, 4, 1, wood, material: .wood)
+        }
+        stack.box(-28, -9, 18, 26, 2, 3, wood, material: .wood)
+        stack.box(-28, 7, 18, 26, 2, 3, wood, material: .wood)
+        stack.box(-29, -9, 18, 2, 18, 4, sage, material: .metal)
+        stack.box(-2, -9, 18, 2, 18, 5, sage, material: .metal)
+        stack.box(-13, -6, 18, 10, 12, 4, mix(sage, undercarriage, 0.22), material: .metal)
+        stack.box(-14, -6, 22, 11, 12, 1, cap, material: .metal)
+        stack.box(-12, -7, 19, 2, 1, 3, brass, material: .metal)
+        stack.box(-22, 0, 18, 7, 5, 4, undercarriage, material: .metal)
+        stack.box(-21, 1, 22, 5, 3, 1, wood, material: .wood)
+        for side in 0..<2 {
+            let y = side == 0 ? -10 : 8
+            stack.box(-29, y, 17, 2, 2, 5, undercarriage, material: .metal)
+            stack.box(-12, y, 17, 2, 2, 5, undercarriage, material: .metal)
+            stack.box(-2, y, 17, 2, 2, 5, undercarriage, material: .metal)
+            let doorY = side == 0 ? -13 : 12
+            stack.box(7, doorY, 17, 12, 1, 2, cap, material: .metal)
+            stack.box(8, doorY, 19, 3, 1, 1, brass, material: .metal)
+        }
+        for y in stride(from: -8, to: 9, by: 4) {
+            stack.box(-30, y, 18, 1, 2, 2, cap, material: .metal)
+        }
+    }
+
+    private static func lampsAndBumpers(_ stack: inout CityVoxelStack, profile: Profile, lamps: LampState) {
+        let end = profile.halfLength, width = profile.halfWidth, y = profile.lampY
+        for face in 0..<2 {
+            let front = face == 0
+            let x = front ? end : -end - 1
+            let z = profile.lampZ
+            let lens = front ? headlight : taillight
+            let trim: UInt32 = front ? 0xb8b4a2 : 0x9e685f
+            stack.box(x, -width + 2, z - 4, 1, (width - 2) * 2, 2, chrome, material: .metal)
+            stack.box(x, -4, z, 1, 8, 2, undercarriage, material: .metal)
+            stack.box(x + (front ? 1 : -1), -2, z - 3, 1, 4, 1, 0xc9c4ad, material: .metal)
+            for side in 0..<2 {
+                let lampY = side == 0 ? -y - 2 : y - 2
+                let markerY = side == 0 ? -width : width - 2
+                stack.box(x, lampY, z, 1, 4, 3, lamps == .off ? trim : lens, material: .glass,
+                          emission: lamps == .off ? 0 : (front ? 255 : 220))
+                stack.box(x, markerY, z, 1, 2, 1, lamps == .hazard ? amberLight : 0xb98347, material: .glass,
+                          emission: lamps == .hazard ? 235 : 0)
+            }
+        }
+    }
+}

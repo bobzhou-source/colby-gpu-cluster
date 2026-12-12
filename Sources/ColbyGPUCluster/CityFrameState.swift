@@ -23,8 +23,14 @@ struct CityFrameState {
     let plotPulseByPlot: [String: Date]
     let leafBursts: [CityWorldSimulation.LeafBurst]
     let carHonks: [String: Date]
+    let lightningFlashOverride: Double?
 
     var riverTempo: Double { 1 + 1.2 * vitals.allocationFraction }
+
+    func lightningFlash(time: TimeInterval, reduceMotion: Bool) -> Double {
+        guard !reduceMotion else { return 0 }
+        return lightningFlashOverride ?? CityWeatherFX.lightningFlash(time: time, tier: mood.tier, reduceMotion: false)
+    }
 }
 
 struct ClusterVitals: Equatable, Sendable {

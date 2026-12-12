@@ -79,12 +79,12 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertFalse(atlasDefault.hasSprite(key: "landmark.titan"))
 
         let defaultBase = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDefault
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
         let disabledBase = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDisabled
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
@@ -93,19 +93,19 @@ final class CitySpriteAtlasTests: XCTestCase {
         assertProceduralFallbackMatches(defaultBaseBytes, disabledBaseBytes, label: "drawBaseWorld")
 
         let defaultBackdrop = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDefault
             r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, allocationFraction: 0.85)
         }
         let disabledBackdrop = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDisabled
             r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, allocationFraction: 0.85)
         }
         assertProceduralFallbackMatches(try rgbaBytes(of: defaultBackdrop), try rgbaBytes(of: disabledBackdrop), label: "drawBackdrop")
 
         let defaultLive = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDefault
             r.drawLiveOverlay(
                 context: &ctx,
@@ -125,7 +125,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let disabledLive = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDisabled
             r.drawLiveOverlay(
                 context: &ctx,
@@ -253,12 +253,12 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         // 1. When weather.cloud.calm is present, procedural suyari-gasumi mist bars are omitted cleanly
         let bdWithSpriteClouds = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: Date(timeIntervalSinceReferenceDate: 700_000_000), allocationFraction: 0.1)
         }
         let bdNoClouds = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
             r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: Date(timeIntervalSinceReferenceDate: 700_000_000), allocationFraction: 0.1)
         }
@@ -267,13 +267,13 @@ final class CitySpriteAtlasTests: XCTestCase {
         // 2. Density stage 1 renders incomplete pad via prop.hoist rather than beige box
         let plotID = try XCTUnwrap(scape.plots.first(where: { !$0.isCivic })?.id)
         let baseWithHoist = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.densityStages = [plotID: 1]
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .city)
         }
         let baseProceduralIncomplete = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
             r.densityStages = [plotID: 1]
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .city)
@@ -289,7 +289,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: date, reduceMotion: false)
         let liveStranger = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
             director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "someone_else"))
             r.drawLiveOverlay(
@@ -301,7 +301,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let liveOwn = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
             director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "alice"))
             r.drawLiveOverlay(
@@ -580,7 +580,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         director.reconcile(scape: scape, date: date, reduceMotion: true)
 
         let withSprites = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
             r.drawLiveOverlay(
@@ -602,7 +602,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         }
 
         let procedural = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
             r.drawLiveOverlay(
@@ -736,17 +736,17 @@ final class CitySpriteAtlasTests: XCTestCase {
         let tLater = t0.addingTimeInterval(3.0)
 
         let calmImg = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, allocationFraction: 0.1)
         }
         let stormImg = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, allocationFraction: 0.9)
         }
         let stormMovedImg = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: tLater, allocationFraction: 0.9)
         }
@@ -763,7 +763,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: t0, reduceMotion: false)
         let renderedWorldA = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .street)
             r.drawLiveOverlay(
@@ -784,7 +784,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let renderedProcedural = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .street)
             r.drawLiveOverlay(
@@ -1237,7 +1237,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                     let director = CityWorldSimulation()
                     director.reconcile(scape: scape, date: date, reduceMotion: true)
                     let image = try renderCityLayer(size: size) { ctx, sz in
-                        var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+                        var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
                         r.spriteAtlas = atlas
                         r.drawLiveOverlay(
                             context: &ctx, size: sz, date: date, sample: sample,
@@ -1324,17 +1324,17 @@ final class CitySpriteAtlasTests: XCTestCase {
         director.reconcile(scape: scape, date: date, reduceMotion: true)
 
         let baseOpaque = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = opaqueAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
         let baseTransparent = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = transparentAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
         let baseDisabled = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = disabledAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
@@ -1349,7 +1349,7 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         let hits = CitySceneHitSink()
         let liveOpaque = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = opaqueAtlas
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: date, sample: sample,
@@ -1362,7 +1362,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         let islandFace = camera.apply(CGPoint(x: focus.x, y: focus.y + 46))
         XCTAssertEqual(hits.target(at: islandFace), .civicIsland(cpuPlot.id))
         let liveTransparent = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = transparentAtlas
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: date, sample: sample,
@@ -1397,7 +1397,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         func render(stage: Int) throws -> CitySceneHitSink {
             let sink = CitySceneHitSink()
             _ = try renderCityLayer(size: size) { ctx, sz in
-                var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: [plot.id: stage])
+                var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: [plot.id: stage], renderStyle: .sprites)
                 renderer.spriteAtlas = atlas
                 renderer.drawLiveOverlay(
                     context: &ctx, size: sz, date: date, sample: CityPalette.sample(t: 0.5),
@@ -1459,12 +1459,12 @@ final class CitySpriteAtlasTests: XCTestCase {
         )
         let daySample = CityPalette.sample(t: 0.50)
         let baseWithTitanSprite = try renderCityLayer(size: focusSize) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = titanAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: titanCam, band: .city)
         }
         let baseWithoutTitanSprite = try renderCityLayer(size: focusSize) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = disabledAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: titanCam, band: .city)
         }
@@ -1791,7 +1791,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         let sample = CityPalette.sample(t: 0.50)
 
         let calmFrame = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             let calmSimulation = CityWorldSimulation()
             calmSimulation.reconcile(scape: scape, date: t0, reduceMotion: false, telemetry: snapshot.telemetry ?? .empty,
                                      pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
@@ -1803,7 +1803,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let joyfulFrameT0 = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
@@ -1812,7 +1812,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let joyfulFrameT35 = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0.addingTimeInterval(0.35), sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
@@ -1848,7 +1848,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         }
 
         let sparseQueueImg = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             director.reconcile(scape: scape, date: t0, reduceMotion: false, pending: onePending, cpuPending: onePending)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
@@ -1858,7 +1858,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let crowdedQueueImg = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             director.reconcile(scape: scape, date: t0, reduceMotion: false, pending: manyPending, cpuPending: manyPending)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
@@ -1892,7 +1892,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         let pointerOnCitizen = citizenCam.apply(citizenWorldScreen)
 
         let unhoveredCitizenImg = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
@@ -1901,7 +1901,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             )
         }
         let hoveredCitizenImg = try renderCityLayer(size: size) { ctx, sz in
-            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true)
+            let r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,

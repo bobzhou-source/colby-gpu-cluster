@@ -405,7 +405,8 @@ final class CityRenderSnapshotTests: XCTestCase {
         let scene = CityRenderer(
             scape: scape,
             staticPaths: CitySceneStaticPaths(scape: scape),
-            reduceMotion: false
+            reduceMotion: false,
+            renderStyle: .sprites
         )
         let sample = CityPalette.sample(t: t)
         let content = Canvas { context, canvasSize in
@@ -422,7 +423,7 @@ final class CityRenderSnapshotTests: XCTestCase {
         let staticPaths = CitySceneStaticPaths(scape: scape)
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: date, reduceMotion: false)
-        let scene = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+        let scene = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
         let sample = CityPalette.sample(t: t)
         let content = ZStack {
             Canvas { context, canvasSize in
@@ -462,7 +463,8 @@ final class CityRenderSnapshotTests: XCTestCase {
         let scene = CityRenderer(
             scape: scape,
             staticPaths: CitySceneStaticPaths(scape: scape),
-            reduceMotion: false
+            reduceMotion: false,
+            renderStyle: .sprites
         )
         let content = Canvas { context, canvasSize in
             scene.drawBaseWorld(

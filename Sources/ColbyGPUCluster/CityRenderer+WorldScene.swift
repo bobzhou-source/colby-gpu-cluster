@@ -69,6 +69,15 @@ extension CityRenderer {
         )
     }
 
+    func voxelTrafficDescriptor(_ car: CityVehicle) -> CitySceneEntity {
+        let center = car.voxelCenter
+        return CitySceneEntity(
+            id: car.id, anchor: CityWorldAnchor(x: center.x, y: center.y, z: 0),
+            sortKey: center.x + center.y, box: vehicleDepthBox(car),
+            screenBounds: vehicleVisualBounds(car)
+        )
+    }
+
     func renderBounds(for plot: CityPlot) -> CGRect {
         let maximumHeight = max(10, plot.buildings.map { $0.h * constructionGrowScaleMaximum }.max() ?? 0)
         return projectedBounds(for: [
@@ -107,6 +116,7 @@ extension CityRenderer {
         campgrounds: [CitySceneStaticPaths.Campground] = [],
         props: [CityPlacementPlan.Prop] = [],
         parkedCars: [CityPlacementPlan.ParkedCar] = [],
+        voxel: Bool = false,
         titan: CityIsometricTitanGeometry? = nil,
         titanSolids: [CityTitanSolid] = [],
         pavilions: (CityPlot) -> [BuildingSpec] = { $0.buildings },
@@ -137,18 +147,19 @@ extension CityRenderer {
             ))
             for building in pavilions(plot) {
                 let height = min(building.h, maxBuildingWorldHeight)
+                let envelope = voxel ? CityVoxelBuildings.worldBounds(plot: plot, building: building) : nil
                 let box = CityWorldBox(
                     x: plot.x + building.ox,
                     y: plot.y + building.oy,
                     w: building.bw,
                     d: building.bd,
                     z0: 0.7,
-                    z1: 0.7 + height + 1.4
+                    z1: envelope?.maxZ ?? (0.7 + height + 1.4)
                 )
                 entries.append(WorldDepthEntry(
                     box: box,
                     // Pixel-art roofs and gables overhang the extruded box.
-                    screenBounds: box.projectedBounds.insetBy(dx: -4, dy: -8),
+                    screenBounds: envelope?.projectedBounds ?? box.projectedBounds.insetBy(dx: -4, dy: -8),
                     priority: box.centroidKey,
                     item: .building(plot, building)
                 ))
@@ -195,7 +206,8 @@ extension CityRenderer {
         }
         for car in parkedCars {
             let footprint = CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)
-            let box = CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height, z0: 0, z1: 0.9)
+            let box = voxel ? CityVoxelVehicles.depthBox(for: car)
+                : CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height, z0: 0, z1: 0.9)
             entries.append(WorldDepthEntry(
                 box: box,
                 screenBounds: box.projectedBounds.insetBy(dx: -3, dy: -3),
@@ -308,6 +320,7 @@ extension CityRenderer {
             },
             props: props,
             parkedCars: parkedCars,
+            voxel: renderStyle == .voxel,
             titan: titanVisible ? golemPose : nil,
             titanSolids: titanSolids,
             pavilions: { visiblePavilions(for: $0) },
@@ -351,7 +364,8 @@ extension CityRenderer {
             target = treeHitTarget(tree, bounds: body)
         case let .parkedCar(car):
             if case let .curb(_, hash) = car.kind {
-                bounds = carVisualBounds(x: car.x, y: car.y, alongX: true, kind: Self.carKind(forHash: hash))
+                bounds = renderStyle == .voxel ? vehicleVisualBounds(car)
+                    : carVisualBounds(x: car.x, y: car.y, alongX: true, kind: Self.carKind(forHash: hash))
                 target = .parkedCar(Self.parkedCarID(car))
             }
         case .titan:
@@ -366,6 +380,7 @@ extension CityRenderer {
     }
 
     private func buildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect? {
+        if renderStyle == .voxel { return voxelBuildingVisualBounds(plot: plot, building: building) }
         let tiers = max(1, building.tiers.count)
         let visible = CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tiers, stage: densityStage(for: plot))
         let complete = visible >= tiers
@@ -442,18 +457,7 @@ extension CityRenderer {
         case let .prop(prop):
             drawStreetProp(context: &context, prop: prop, sample: sample)
         case let .parkedCar(car):
-            guard case let .curb(_, hash) = car.kind else { return }
-            let token = Self.carBodyTokens[(hash / 10) % Self.carBodyTokens.count]
-            drawCar(
-                context: &context,
-                at: (car.x, car.y),
-                alongX: true,
-                colorToken: token,
-                sample: sample,
-                kind: Self.carKind(forHash: hash),
-                bodyToken: token,
-                desaturate: 0.25
-            )
+            drawVehicle(context: &context, car: car, sample: sample, hazardOn: false)
         case let .titan(geometry, solid):
             if solid.baseZ > 0.001 {
                 drawTitanContactPatch(context: &context, solid: solid, opacity: 0.05)

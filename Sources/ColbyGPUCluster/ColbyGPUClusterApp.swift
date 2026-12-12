@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Network
 import SwiftUI
 
@@ -18,9 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CityRenderHarness.runIfRequested() {
-            NSApp.terminate(nil)
-            return
+        if let status = CityRenderHarness.runIfRequested() {
+            exit(status)
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification,

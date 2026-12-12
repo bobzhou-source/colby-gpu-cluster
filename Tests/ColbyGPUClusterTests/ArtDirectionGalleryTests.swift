@@ -5,11 +5,19 @@ import XCTest
 
 /// Art-direction gallery: renders the production diorama and the real
 /// `MenuBarPanel` against Colby's 7 GPU + 21 CPU topology. Skipped unless
-/// `CGC_GALLERY_DIR` names an output directory.
+/// `CGC_GALLERY_DIR` names an output directory. Set
+/// `CGC_GALLERY_RENDER_STYLE=sprites` for classic-sprite comparisons.
 @MainActor
 final class ArtDirectionGalleryTests: XCTestCase {
     private let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let dayparts: [(Double, String)] = [(0.50, "noon"), (0.75, "golden"), (0.0, "night")]
+    private let renderStyle = ProcessInfo.processInfo.environment["CGC_GALLERY_RENDER_STYLE"]
+        .flatMap(CityRenderStyle.init(rawValue:)) ?? .voxel
+
+    private var galleryStart: Date {
+        // Midnight UTC, independent of the machine's calendar and time zone.
+        Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 86_400) * 86_400)
+    }
 
     private func galleryDirectory() throws -> URL {
         guard let directory = ProcessInfo.processInfo.environment["CGC_GALLERY_DIR"] else {
@@ -48,12 +56,12 @@ final class ArtDirectionGalleryTests: XCTestCase {
             let band = ZoomBand(scale: camera.scale)
             let director = CityWorldSimulation()
             director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
-            var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
             renderer.densityStages = director.effectiveStages(at: date)
             let load = ClusterVitals.build(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
             for (time, label) in dayparts {
                 let sample = CityPalette.sample(t: time)
-                let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(time * 86_400)
+                let frameDate = galleryStart.addingTimeInterval(time * 86_400)
                 let scene = renderer
                 let content = ZStack {
                     Canvas { context, canvasSize in
@@ -88,11 +96,11 @@ final class ArtDirectionGalleryTests: XCTestCase {
 
         // Zoomed-in close-up animation pairs (t=0.0s and t=0.35s) for Wave 6 verification
         let noonSample = CityPalette.sample(t: 0.50)
-        let baseNoon = Calendar.current.startOfDay(for: date).addingTimeInterval(0.50 * 86_400)
+        let baseNoon = galleryStart.addingTimeInterval(0.50 * 86_400)
         let load = ClusterVitals.build(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
         func renderCloseup(name: String, camera: CityCamera, director: CityWorldSimulation) throws {
             let band = ZoomBand(scale: camera.scale)
-            var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+            var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
             closeRenderer.densityStages = director.effectiveStages(at: baseNoon)
             for (dt, tag) in [(0.0, "t000"), (0.35, "t035")] {
                 let frameDate = baseNoon.addingTimeInterval(dt)
@@ -155,6 +163,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
     func test_panelGallery() async throws {
         let directory = try galleryDirectory()
         let preferences = AppPreferences(defaults: nil)
+        preferences.cityRenderStyle = renderStyle
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
         defer {
@@ -247,6 +256,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
     func test_routerGallery() async throws {
         let directory = try galleryDirectory()
         let preferences = AppPreferences(defaults: nil)
+        preferences.cityRenderStyle = renderStyle
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
         defer {
@@ -326,10 +336,10 @@ final class ArtDirectionGalleryTests: XCTestCase {
         let band = ZoomBand(scale: camera.scale)
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
-        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
+        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
         renderer.densityStages = director.effectiveStages(at: date)
         let sample = CityPalette.sample(t: 0.5)
-        let frameDate = Calendar.current.startOfDay(for: date).addingTimeInterval(0.5 * 86_400)
+        let frameDate = galleryStart.addingTimeInterval(0.5 * 86_400)
         for fixture in [RouterFixture.race, .backfill] {
             let route = try XCTUnwrap(CityRoute(race: try fixture.race(), query: fixture.query))
             let scene = renderer

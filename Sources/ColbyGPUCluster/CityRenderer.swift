@@ -10,6 +10,9 @@ struct CityRenderer {
     var spriteAtlas: CitySpriteAtlas = .shared
     /// Settled per-plot density stages (0...10); missing plots are baseline.
     var densityStages: [String: Int] = [:]
+    let renderStyle: CityRenderStyle
+    let isInteracting: Bool
+    private(set) var voxelFrame: CityVoxelFrame?
 
 
     init(
@@ -17,13 +20,17 @@ struct CityRenderer {
         staticPaths: CitySceneStaticPaths,
         reduceMotion: Bool,
         densityStages: [String: Int] = [:],
-        spriteAtlas: CitySpriteAtlas = .shared
+        spriteAtlas: CitySpriteAtlas = .shared,
+        renderStyle: CityRenderStyle = .voxel,
+        isInteracting: Bool = false
     ) {
         self.scape = scape
         self.staticPaths = staticPaths
         self.reduceMotion = reduceMotion
         self.densityStages = densityStages
         self.spriteAtlas = spriteAtlas
+        self.renderStyle = renderStyle
+        self.isInteracting = isInteracting
     }
 
     func drawLiveOverlay(
@@ -42,6 +49,30 @@ struct CityRenderer {
         bubble: (plotID: String, agentID: String, text: String, shownAt: Date)?,
         route: CityRoute? = nil,
         hitSink: CitySceneHitSink? = nil
+    ) {
+        var renderer = self
+        let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let flash = frame.lightningFlash(time: time, reduceMotion: reduceMotion)
+        if renderStyle == .voxel {
+            renderer.voxelFrame = CityVoxelFrame(sample: sample, frame: frame, time: time, flash: flash,
+                                                 cameraScale: camera.scale, interacting: isInteracting)
+        }
+        CitySpriteAtlas.withHeroLighting(renderer.voxelFrame) {
+            renderer.paintLiveOverlay(
+                context: &context, size: size, date: date, sample: sample, palette: palette,
+                camera: camera, band: band, frame: frame, refreshState: refreshState,
+                hoverPoint: hoverPoint, hoveredPlotID: hoveredPlotID, selectedPlotID: selectedPlotID,
+                bubble: bubble, route: route, hitSink: hitSink, flash: flash
+            )
+        }
+    }
+
+    private func paintLiveOverlay(
+        context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample,
+        palette: AppPalette, camera: CityCamera, band: ZoomBand, frame: CityFrameState,
+        refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, hoveredPlotID: String?,
+        selectedPlotID: String?, bubble: (plotID: String, agentID: String, text: String, shownAt: Date)?,
+        route: CityRoute?, hitSink: CitySceneHitSink?, flash: Double
     ) {
         let construction = frame.construction
         var overlayContext = context
@@ -87,6 +118,12 @@ struct CityRenderer {
         let fxTime = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let windSpeed = (0.55 + 2.0 * vitals.allocationFraction) * mood.windSpeedMultiplier
         drawMoodGround(context: &context, mood: mood, plan: plan, sample: sample, time: fxTime)
+        let bounds = staticPaths.groundWorldBounds
+        let kaiju = CityWhimsy.kaijuPose(date: date, reduceMotion: reduceMotion, bounds: bounds, energy: vitals.allocationFraction)
+        if let voxelFrame {
+            gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date, kaiju: kaiju)
+            voxelFrame.drawPools(context: &context)
+        }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
         enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date)
         enqueueStaticWorld(
@@ -103,14 +140,15 @@ struct CityRenderer {
         let farTrafficRadius = max(0.5, 1.0 / max(camera.scale, 0.01))
         for car in frame.vehicles.ambient {
             if isCivicRoadPoint((car.x, car.y), chasm: chasm) { continue }
-            let descriptor = Self.farTrafficDescriptor(for: car)
+            let descriptor = renderStyle == .voxel ? voxelTrafficDescriptor(car) : Self.farTrafficDescriptor(for: car)
             let point = IsoProjection.project(
                 descriptor.anchor.x,
                 descriptor.anchor.y,
                 descriptor.anchor.z
             )
             guard plan.visibleRect
-                .insetBy(dx: -farTrafficRadius, dy: -farTrafficRadius)
+                .insetBy(dx: renderStyle == .voxel ? -16 : -farTrafficRadius,
+                         dy: renderStyle == .voxel ? -16 : -farTrafficRadius)
                 .contains(point)
             else { continue }
             queue.enqueue(descriptor) { [self] ctx in
@@ -126,10 +164,10 @@ struct CityRenderer {
         }
 
         let hasAnimatedFountain = band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim")
-        let hasAnimatedHoist = spriteAtlas.hasSprite(key: "prop.hoist.anim")
+        let hasAnimatedHoist = renderStyle == .sprites && spriteAtlas.hasSprite(key: "prop.hoist.anim")
         let hasCampfireAnim = spriteAtlas.hasSprite(key: "prop.campfire.anim")
         let hasWaterfallAnim = spriteAtlas.hasSprite(key: "fx.waterfall.anim")
-        let hasVentAnim = band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
+        let hasVentAnim = renderStyle == .sprites && band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
 
         for plot in plan.visiblePlots {
             // Row 1: Construction
@@ -333,7 +371,12 @@ struct CityRenderer {
                     let anchorPt = IsoProjection.project(midX, midY, floatZ)
 
                     if islandKey == "island.assembly", hasWaterfallAnim {
-                        let wfPt = CGPoint(x: anchorPt.x + 0.293 * islandW, y: anchorPt.y + 0.125 * islandH)
+                        // The painted island's waterfall socket is inset. The
+                        // generated slab instead drops at its near-facing rim.
+                        let wfPt = renderStyle == .voxel
+                            ? IsoProjection.project(plot.x + plot.w, plot.y + 0.42 * plot.d,
+                                                    floatZ + CivicArchetype.slabHeight)
+                            : CGPoint(x: anchorPt.x + 0.293 * islandW, y: anchorPt.y + 0.125 * islandH)
                         if plan.visibleRect.insetBy(dx: -24, dy: -24).contains(wfPt) {
                             let wfSpeed = 1.0 + 0.35 * Double(plot.cpuBucket ?? 0)
                             let wfPhase = Double(abs(Self.byteHash("\(plot.id)-wf")) % 19) * 0.2
@@ -392,7 +435,7 @@ struct CityRenderer {
                         }
                     }
                 }
-            } else if plot.mode == .lit || plot.mode == .half,
+            } else if renderStyle == .sprites, plot.mode == .lit || plot.mode == .half,
                UInt(bitPattern: Self.byteHash("\(plot.id)-smokes")) % 2 == 0,
                let building = completedChimneyHost(for: plot) {
                 let height = min(building.h, Self.maxBuildingWorldHeight)
@@ -490,33 +533,29 @@ struct CityRenderer {
             if band == .street && !(chasm != nil && plot.isCivic) {
                 let cone = CityRenderPolicies.headlightCone(band: band)
                 for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] {
-                    if case let .commute(colorToken) = car.kind {
+                    if case .commute = car.kind {
                         let seat = (x: car.x, y: car.y, alongX: car.alongX)
                         let hash = stableByteHash(car.id) & Int.max
                         let kind = Self.carKind(forHash: hash)
-                        let carBounds = hitSink != nil ? carVisualBounds(x: seat.x, y: seat.y, alongX: seat.alongX, kind: kind) : nil
+                        let carBounds = hitSink == nil ? nil : (renderStyle == .voxel
+                            ? vehicleVisualBounds(car)
+                            : carVisualBounds(x: seat.x, y: seat.y, alongX: seat.alongX, kind: kind))
                         queue.enqueue(
                             CitySceneEntity(
                                 id: "car-\(car.id)",
                                 layer: .world,
                                 anchor: CityWorldAnchor(x: seat.x, y: seat.y, z: 0.5),
                                 sortKey: IsoProjection.sortKey(x: seat.x, y: seat.y),
-                                box: Self.carDepthBox(x: seat.x, y: seat.y, alongX: seat.alongX),
+                                box: renderStyle == .voxel ? vehicleDepthBox(car) : Self.carDepthBox(x: seat.x, y: seat.y, alongX: seat.alongX),
                                 projectedVisualBounds: carBounds,
                                 hitTarget: .commuteCar(car.id)
                             )
                         ) { [self] ctx in
                             var context = ctx
-                            drawCar(
-                                context: &context,
-                                at: (seat.x, seat.y),
-                                alongX: seat.alongX,
-                                colorToken: colorToken,
-                                sample: sample,
-                                kind: kind,
-                                bodyToken: kind == .van ? Self.carBodyTokens[(hash / 10) % Self.carBodyTokens.count] : nil
-                            )
-                            if let cone { drawHeadlightCone(context: &context, at: (seat.x, seat.y), alongX: seat.alongX, cone: cone) }
+                            drawVehicle(context: &context, car: car, sample: sample, hazardOn: false)
+                            if renderStyle == .sprites, let cone {
+                                drawHeadlightCone(context: &context, at: (seat.x, seat.y), alongX: seat.alongX, cone: cone)
+                            }
                         }
                         if let start = frame.carHonks[car.id],
                            let progress = CityWorldSimulation.eventProgress(since: start, duration: CityWorldSimulation.carHonkDuration, at: date) {
@@ -822,7 +861,7 @@ struct CityRenderer {
         // cars still idle along the commuter lane at city and street zoom.
         if band != .province {
             for (index, car) in frame.vehicles.queue.enumerated() {
-                guard case let .queued(colorToken) = car.kind else { continue }
+                guard case .queued = car.kind else { continue }
                 let anchor = (car.x, car.y)
                 queue.enqueue(
                     CitySceneEntity(
@@ -830,12 +869,14 @@ struct CityRenderer {
                         layer: .world,
                         anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: 0.5),
                         sortKey: IsoProjection.sortKey(x: anchor.0, y: anchor.1),
-                        box: Self.carDepthBox(x: anchor.0, y: anchor.1, alongX: false),
+                        box: renderStyle == .voxel ? vehicleDepthBox(car) : Self.carDepthBox(x: anchor.0, y: anchor.1, alongX: false),
                         screenBounds: nil
                     )
                 ) { [self] ctx in
                     var context = ctx
-                    drawCar(context: &context, at: anchor, alongX: false, colorToken: colorToken, sample: sample)
+                    let hazard = CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index)
+                    drawVehicle(context: &context, car: car, sample: sample, hazardOn: hazard)
+                    guard renderStyle == .sprites else { return }
                     if let cone = CityRenderPolicies.headlightCone(band: band) { drawHeadlightCone(context: &context, at: anchor, alongX: false, cone: cone) }
                     // Queued cars idle with hazard blinkers on.
                     CityWeatherFX.drawHazardBlinker(
@@ -1059,9 +1100,7 @@ struct CityRenderer {
         }
 
         // Rows 14-16: Creature Events (Kaiju, UFO Beam, UFO Hull)
-        let bounds = staticPaths.groundWorldBounds
         let kaijuRoaring = frame.kaijuRoarUntil.map { date < $0 } ?? false
-        let kaiju = CityWhimsy.kaijuPose(date: date, reduceMotion: reduceMotion, bounds: bounds, energy: vitals.allocationFraction)
         let kaijuDrawBounds = spriteAtlas.projectedSpriteBounds(
             key: "landmark.kaiju", at: IsoProjection.project(kaiju.x, kaiju.y, kaiju.bob), flipX: kaiju.heading < 0
         )
@@ -1353,7 +1392,8 @@ struct CityRenderer {
             plan: plan,
             sample: sample,
             time: fxTime,
-            cameraScale: camera.scale
+            cameraScale: camera.scale,
+            flash: flash
         )
         
         

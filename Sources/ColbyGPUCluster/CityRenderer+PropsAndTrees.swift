@@ -53,6 +53,14 @@ extension CityRenderer {
         rearX: CGFloat, rearY: CGFloat,
         sample: CityPalette.Sample
     ) {
+        if renderStyle == .voxel {
+            let steps = (atan2(rearY, rearX) - .pi / 2) * (8 / .pi)
+            let angle = Int(steps.rounded()) & 15
+            drawVoxel(context: &context, key: "prop.bench", at: IsoProjection.project(x, y), angle: angle) {
+                CityVoxelProps.bench()
+            }
+            return
+        }
         let wood = Self.mixed(CalmCityStyle.marigold, CalmCityStyle.soilTop, 0.45)
         let leg = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.8)
         let top = nightified(wood, sample: sample, attenuation: 0.8)
@@ -92,6 +100,13 @@ extension CityRenderer {
         seed: Int,
         sample: CityPalette.Sample
     ) {
+        if renderStyle == .voxel {
+            let variant = (seed >> 8) & 3
+            drawVoxel(context: &context, key: "prop.planter.\(variant)", at: IsoProjection.project(x, y)) {
+                CityVoxelProps.planter(variant: variant)
+            }
+            return
+        }
         let tub = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.3)
         let top = nightified(tub, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(tub, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
@@ -123,6 +138,12 @@ extension CityRenderer {
         x: CGFloat, y: CGFloat,
         sample: CityPalette.Sample
     ) {
+        if renderStyle == .voxel {
+            drawVoxel(context: &context, key: "prop.hydrant", at: IsoProjection.project(x, y)) {
+                CityVoxelProps.hydrant()
+            }
+            return
+        }
         let coral = Self.mixed(CalmCityStyle.coral, CalmCityStyle.ink, 0.1)
         let top = nightified(Self.mixed(CalmCityStyle.coral, CalmCityStyle.paper, 0.2), sample: sample, attenuation: 0.8)
         let body = nightified(coral, sample: sample, attenuation: 0.8)
@@ -141,6 +162,12 @@ extension CityRenderer {
         x: CGFloat, y: CGFloat,
         sample: CityPalette.Sample
     ) {
+        if renderStyle == .voxel {
+            drawVoxel(context: &context, key: "prop.mailbox", at: IsoProjection.project(x, y)) {
+                CityVoxelProps.mailbox()
+            }
+            return
+        }
         let post = nightified(Self.mixed(CalmCityStyle.ink, CalmCityStyle.water, 0.2), sample: sample, attenuation: 0.8)
         let top = nightified(CalmCityStyle.water, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
@@ -641,8 +668,8 @@ extension CityRenderer {
         multiplier: Double
     ) {
         let ground = IsoProjection.project(point.x, point.y, 0)
-        let top = IsoProjection.project(point.x, point.y, 2.6)
-        let headGlow = IsoProjection.project(point.x, point.y, 3.1)
+        let glowZ = renderStyle == .voxel ? CGFloat(CityVoxelProps.lanternLightHeight) : 3.1
+        let headGlow = IsoProjection.project(point.x, point.y, glowZ)
         let haloRadius = 3.2 * multiplier
         context.fill(
             Path(
@@ -665,6 +692,13 @@ extension CityRenderer {
                 endRadius: haloRadius
             )
         )
+        if renderStyle == .voxel {
+            let emissionStep = Int((lighting.localLightIntensity * 8).rounded())
+            drawVoxel(context: &context, key: "prop.lantern.\(emissionStep)", at: ground) {
+                CityVoxelProps.lantern(emission: UInt8(emissionStep * 30))
+            }
+            return
+        }
         if let lanternKey = spriteAtlas.firstAvailableKey(["prop.lantern"]),
            spriteAtlas.drawStaticSprite(
                key: lanternKey,
@@ -676,6 +710,7 @@ extension CityRenderer {
            ) {
             return
         }
+        let top = IsoProjection.project(point.x, point.y, 2.6)
         stroke(
             context: &context,
             [ground, top],
@@ -995,6 +1030,57 @@ extension CityRenderer {
             : CityWorldBox(x: x - 0.4, y: y - 1.0, w: 0.8, d: 2.0, z0: 0, z1: 0.9)
     }
 
+    func vehicleDepthBox(_ car: CityVehicle) -> CityWorldBox {
+        if renderStyle == .voxel { return CityVoxelVehicles.depthBox(for: car) }
+        if case .ambient = car.kind { return Self.farTrafficDescriptor(for: car).box }
+        return Self.carDepthBox(x: car.x, y: car.y, alongX: car.alongX)
+    }
+
+    func vehicleVisualBounds(_ car: CityVehicle) -> CGRect {
+        if renderStyle == .voxel { return CityVoxelVehicles.projectedBounds(for: car) }
+        let kind: CarKind
+        switch car.kind {
+        case let .curb(_, hash): kind = Self.carKind(forHash: hash)
+        case .commute: kind = Self.carKind(forHash: stableByteHash(car.id))
+        case .queued: kind = .sedan
+        case .ambient: return Self.farTrafficDescriptor(for: car).depthBounds
+        case .ferry: preconditionFailure("The ferry is not a road vehicle")
+        }
+        return carVisualBounds(x: car.x, y: car.y, alongX: car.alongX, kind: kind)
+    }
+
+    func drawVehicle(
+        context: inout GraphicsContext, car: CityVehicle, sample: CityPalette.Sample, hazardOn: Bool = false
+    ) {
+        if renderStyle == .voxel {
+            let center = car.voxelCenter
+            let appearance = CityVoxelVehicles.appearance(for: car, hazardOn: hazardOn)
+            drawVoxel(context: &context, key: appearance.cacheKey, at: IsoProjection.project(center.x, center.y),
+                      angle: car.voxelHeading.angle) {
+                appearance.build()
+            }
+            return
+        }
+
+        let world = (car.x, car.y)
+        switch car.kind {
+        case let .curb(_, hash):
+            let token = Self.carBodyTokens[(hash / 10) % Self.carBodyTokens.count]
+            drawCar(context: &context, at: world, alongX: car.alongX, colorToken: token, sample: sample,
+                    kind: Self.carKind(forHash: hash), bodyToken: token, desaturate: 0.25)
+        case let .commute(color):
+            let hash = stableByteHash(car.id) & Int.max
+            let kind = Self.carKind(forHash: hash)
+            let body = kind == .van ? Self.carBodyTokens[(hash / 10) % Self.carBodyTokens.count] : nil
+            drawCar(context: &context, at: world, alongX: car.alongX, colorToken: color, sample: sample,
+                    kind: kind, bodyToken: body)
+        case let .queued(color):
+            drawCar(context: &context, at: world, alongX: car.alongX, colorToken: color, sample: sample)
+        case .ambient, .ferry:
+            break // The atlas paths for distant traffic and the ferry are separate.
+        }
+    }
+
     func drawFarTrafficSprite(
         context: inout GraphicsContext,
         car: CityVehicle,
@@ -1003,6 +1089,10 @@ extension CityRenderer {
         band: ZoomBand
     ) {
         guard case let .ambient(direction, forward, brightness) = car.kind else { return }
+        if renderStyle == .voxel {
+            drawVehicle(context: &context, car: car, sample: sample)
+            return
+        }
         let point = IsoProjection.project(
             car.x - direction.dy * 0.45,
             car.y + direction.dx * 0.45,
@@ -1069,11 +1159,6 @@ extension CityRenderer {
     }
 
 
-    /// One car silhouette, split off the car hash into calm sedans, marigold
-    /// taxis with a roof sign, and two-tone delivery vans. `desaturate`
-    /// pulls curb-parked bodies toward paper so moving traffic keeps the
-    /// brighter job-driven colors; wheels and ground shadow stay identical
-    /// across kinds.
     private func carSpriteKey(_ kind: CarKind) -> String? {
         spriteAtlas.firstAvailableKey(["vehicle.\(kind.rawValue)", "vehicle.sedan"])
     }
@@ -1092,7 +1177,8 @@ extension CityRenderer {
         })
     }
 
-    func drawCar(
+    /// Legacy atlas or flat car, with muted paint for the curb-parked fleet.
+    private func drawCar(
         context: inout GraphicsContext,
         at world: (CGFloat, CGFloat),
         alongX: Bool,
@@ -1317,9 +1403,6 @@ extension CityRenderer {
         }
     }
 
-
-    /// Street endpoints, corners, and axis crossings — the spots curb
-    /// parking must yield to.
 
     private func drawCarLamp(context: inout GraphicsContext, at world: (CGFloat, CGFloat), sideFace: Bool, color: Color) {
         let lampScale = CityActorFootprints.carScale

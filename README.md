@@ -255,9 +255,10 @@ Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay
 unknown rather than becoming zero.
 
-Settings also manages theme, a 24-hour day/night preview, start-at-login, and
-refresh cadence. Set **Cluster username** in Advanced to highlight your running
-and pending jobs. Leave it blank to use the username from your SSH config.
+Settings also manages theme, **Diorama style** (Voxel or Classic sprites), a
+day/night preview, start-at-login, and refresh cadence. Set **Cluster username**
+in Advanced to highlight your running and pending jobs. Leave it blank to use
+the username from your SSH config.
 
 ## Repository layout
 
@@ -284,9 +285,17 @@ The `allocated`, `free`, `drained`, and `unknown` scenarios hold the featured
 night. Character close-ups use `--city-focus-kaiju`, `--city-focus-titan`,
 `--city-focus-ufo`, or `--city-focus-balloon` instead of `--city-focus n1`.
 
-Use `--city-scenario civic` for the GPU atlas plus the Works Quarter fixture.
-Use `--city-camera-scale 0.9`, `1.8`, or `3.0` for the province, city, and street
-bands at fixed scales, and `--theme` to compare overlay styling.
+Use `--city-scenario colby` for Colby's topology or `--city-scenario civic`
+for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use
+`--city-camera-scale` for a fixed scale and `--city-center x,y[,z]` to center
+on a world coordinate, or `--city-focus n15` to center on a node. The default
+animation date is fixed; `--city-date` takes Unix seconds.
+
+Use `--render-style voxel` (default) or `--render-style sprites` to compare
+the two renderers. `--city-weather auto` derives weather from the fixture;
+`clear`, `active`, `rain`, `storm`, and `lightning` override it without changing
+the jobs. `--bench-frames N` reports median, p95, and maximum frame costs for
+the live overlay during a pan and a separate ground-plate raster.
 
 ## Data contract
 

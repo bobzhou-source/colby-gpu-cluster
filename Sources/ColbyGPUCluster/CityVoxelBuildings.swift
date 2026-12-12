@@ -1,0 +1,792 @@
+import CoreGraphics
+
+/// GPU pavilions share a stone plinth and timber joinery; the slot seed changes
+/// the roof form, fabric, paint and bay rhythm without changing the lot plan.
+enum CityVoxelBuildings {
+    static let texels: CGFloat = 36
+    private static let slab = 25 // 25 / 36, just into the 0.7wu plaza surface
+    static var foundationZ: CGFloat { CGFloat(slab) / texels }
+    private static let plinth = 14
+    private static let ink: UInt32 = 0x343443
+    private static let timber: UInt32 = 0x684437
+    private static let brass: UInt32 = 0xad7946
+    private static let iron: UInt32 = 0x58616d
+    private static let stone: UInt32 = 0x989387
+    private static let paper: UInt32 = 0xeed9ad
+    private static let gold: UInt32 = 0xffbe63
+    private static let windowGold: UInt32 = 0xffcf8a
+
+    enum State: String {
+        case free, allocated, drained, unknown, building
+    }
+
+    struct Activity {
+        let state: State
+        /// Discrete so an updated reading does not churn the geometry cache.
+        let heat: Int
+        let occupancy: Int
+        let owner: Bool
+    }
+
+    struct Design {
+        let district: CityDistrict
+        let slot: Int
+        let seed: UInt32
+        let w: Int
+        let d: Int
+        let height: Int
+        let facade: UInt32
+        let variants: Int
+
+        init(plot: CityPlot, building: BuildingSpec, slot: Int) {
+            district = CityAtlasLayout.kind(for: plot.node)
+            self.slot = slot
+            seed = CityRandom.stringHash(plot.id) &+ UInt32(truncatingIfNeeded: slot) &* 0x9e37_79b9
+            w = max(36, CityVoxelBuildings.units(building.bw))
+            d = max(36, CityVoxelBuildings.units(building.bd))
+            height = max(32, CityVoxelBuildings.units(min(building.h, CityRenderer.maxBuildingWorldHeight)))
+            let pigment = CalmCityStyle.pavilionBase(facade: building.facade)
+            facade = UInt32(clamping: Int(pigment.r.rounded())) << 16
+                | UInt32(clamping: Int(pigment.g.rounded())) << 8
+                | UInt32(clamping: Int(pigment.b.rounded()))
+            variants = Int((seed ^ (seed >> 12)) % 6)
+        }
+
+        var doorX: Int { w * (variants.isMultiple(of: 2) ? 44 : 56) / 100 }
+        var doorW: Int { min(46, max(20, w * 27 / 100)) }
+        var doorH: Int { min(60, max(22, height * (district == .hamlet ? 43 : 30) / 100)) }
+        var doorLamp: SIMD3<Float> { SIMD3(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
+        var diodeX: Int { doorX - doorW / 2 - 8 }
+        var diodeZ: Int { slab + plinth + doorH - 11 }
+        var wing: RoofSpan { RoofSpan(x: 0, y: 0, w: w, d: d, z: slab + height) }
+        var pitched: Bool { district == .hamlet || district == .town || district == .mid || variants % 3 != 0 }
+        var ridgeAlongX: Bool { variants % 3 != 1 }
+
+        func top(building: BuildingSpec) -> RoofSpan {
+            let inset = min((min(w, d) - 32) / 2, units(building.tiers.last?.inset ?? 0))
+            return RoofSpan(x: inset, y: inset, w: w - 2 * inset, d: d - 2 * inset, z: slab + height)
+        }
+
+        func rise(of roof: RoofSpan) -> Int {
+            guard pitched else { return 12 }
+            let span = ridgeAlongX ? roof.d : roof.w
+            let pitch = switch district {
+            case .hamlet: variants % 2 == 0 ? 33 : 26
+            case .town: 28
+            case .mid: 23
+            case .large: 18
+            case .metropolis, .civic: 21
+            }
+            return max(15, min(60, span * pitch / 100))
+        }
+
+        var coolerCount: Int {
+            switch district {
+            case .metropolis: 2
+            case .large, .mid: 1
+            default: 0
+            }
+        }
+
+        func cooler(on roof: RoofSpan, index: Int) -> SIMD3<Int> {
+            let x = roof.x + roof.w * (ridgeAlongX ? 52 + index * 23 : 75) / 100
+            let y = roof.y + roof.d * (ridgeAlongX ? 77 : 48 + index * 24) / 100
+            return SIMD3(x, y, roof.z + roofSlope(atX: x, y: y, on: roof) - 3)
+        }
+
+        func roofSlope(atX x: Int, y: Int, on roof: RoofSpan) -> Int {
+            guard pitched else { return 7 }
+            let cross = ridgeAlongX ? y - roof.y : x - roof.x
+            let length = ridgeAlongX ? roof.d : roof.w
+            let peak = rise(of: roof)
+            return max(0, peak - abs(cross * 2 - length) * peak / max(1, length)) + 7
+        }
+
+        func chimney(on roof: RoofSpan) -> SIMD3<Int> {
+            let x = roof.x + roof.w * (ridgeAlongX ? 28 : 48) / 100
+            let y = roof.y + roof.d * (ridgeAlongX ? 50 : 25) / 100
+            return SIMD3(x, y, roof.z + rise(of: roof) + (district == .hamlet ? 23 : 28))
+        }
+
+        func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture]) -> Int {
+            let rise = rise(of: roof)
+            let hasMast = fixtures.contains {
+                if case .antennaMast = $0 { return true }
+                return false
+            }
+            let detail = hasMast ? 87 : district == .metropolis ? 75 : 43
+            return roof.z + rise + detail
+        }
+
+        func ownerLamp(on roof: RoofSpan) -> SIMD3<Int> {
+            SIMD3(roof.x + roof.w * 65 / 100, roof.y + roof.d * 53 / 100, roof.z + rise(of: roof) + 15)
+        }
+
+        func representativeWindow(building: BuildingSpec) -> SIMD3<Float> {
+            let baseHeight = min(height, units(CGFloat(height) / texels * (building.tiers.first?.f1 ?? 1)))
+            let rowCenter = rowLayout(baseHeight - plinth, ground: true).center(0) + slab + plinth
+            let bays = bayCount(w, base: true)
+            return SIMD3(Float(w / (2 * bays)), Float(d + 9), Float(rowCenter))
+        }
+
+        func bayCount(_ width: Int, base: Bool) -> Int {
+            let rhythm = switch district {
+            case .hamlet, .town: 52
+            case .mid: 57
+            case .large: 61
+            case .metropolis, .civic: 49
+            }
+            return min(6, max(base ? 2 : 1, (width + (variants % 2) * 16) / rhythm))
+        }
+
+        func rowLayout(_ h: Int, ground: Bool) -> Rows {
+            let count = min(5, max(1, (h + 19) / (district == .metropolis ? 59 : 68)))
+            let bay = max(1, h / count)
+            return Rows(count: count, bay: bay, head: min(42, max(12, bay * (ground ? 52 : 62) / 100)))
+        }
+    }
+
+    struct RoofSpan {
+        let x: Int
+        let y: Int
+        let w: Int
+        let d: Int
+        let z: Int
+    }
+
+    struct Rows {
+        let count: Int
+        let bay: Int
+        let head: Int
+        func center(_ row: Int) -> Int { bay * row + bay * 54 / 100 }
+    }
+
+    static func origin(plot: CityPlot, building: BuildingSpec) -> CGPoint {
+        CGPoint(x: plot.x + building.ox, y: plot.y + building.oy)
+    }
+
+    static func worldBounds(plot: CityPlot, building: BuildingSpec) -> CityWorldBox {
+        let at = origin(plot: plot, building: building)
+        let height = min(building.h, CityRenderer.maxBuildingWorldHeight)
+        return CityWorldBox(x: at.x - 0.40, y: at.y - 0.40, w: building.bw + 0.80,
+                            d: building.bd + 1.55, z0: 0.69, z1: 0.70 + height + 4.2)
+    }
+
+    static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec,
+                             height: Int, complete: Bool, scaffold: Bool, drained: Bool) -> CGRect {
+        let roof = design.top(building: building)
+        let front = scaffold ? 41 : drained ? 36 : 21
+        let top = complete ? design.maximumZ(on: roof, fixtures: building.fixtures) : slab + height + 18
+        return CityWorldBox(
+            x: origin.x - 12 / texels, y: origin.y - 12 / texels,
+            w: CGFloat(design.w + 24) / texels, d: CGFloat(design.d + 12 + front) / texels,
+            z0: CGFloat(slab) / texels, z1: CGFloat(top) / texels
+        ).projectedBounds
+    }
+
+    static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double) -> [CityPixelLight] {
+        guard night > 0.02, activity.state != .drained, activity.state != .unknown else { return [] }
+        var lights = [CityPixelLight(position: design.doorLamp, color: gold, radius: 116,
+                                     intensity: Float(night) * (activity.state == .allocated ? 0.60 : 0.40))]
+        if activity.occupancy > 0 {
+            let warm = mix(windowGold, 0xffa851, activity.heat, 4)
+            lights.append(CityPixelLight(position: design.representativeWindow(building: building), color: warm,
+                                         radius: 105, intensity: Float(night) * (0.18 + 0.06 * Float(activity.heat))))
+        }
+        if activity.owner {
+            let point = design.ownerLamp(on: design.top(building: building))
+            lights.append(CityPixelLight(position: SIMD3(Float(point.x), Float(point.y), Float(point.z)), color: 0xffb43b,
+                                         radius: 110, intensity: Float(night) * 0.78))
+        }
+        return lights
+    }
+
+    static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool) -> CityVoxelStack {
+        var painter = Painter(design: design, activity: activity)
+        painter.foundation()
+        if !complete {
+            painter.risingShell(height: height)
+            return painter.stack
+        }
+
+        let roof = design.top(building: building)
+        if building.tiers.isEmpty {
+            painter.storey(design.wing, bottom: slab + plinth, index: 0)
+        } else {
+            for (index, tier) in building.tiers.enumerated() {
+                let inset = min((min(design.w, design.d) - 32) / 2, units(tier.inset))
+                let tierTop = slab + Int((CGFloat(height) * tier.f1).rounded())
+                let tierBottom = slab + max(plinth, Int((CGFloat(height) * tier.f0).rounded()))
+                let span = RoofSpan(x: inset, y: inset, w: design.w - 2 * inset, d: design.d - 2 * inset, z: tierTop)
+                painter.storey(span, bottom: tierBottom, index: index)
+                if index + 1 < building.tiers.count { painter.ledge(span, depth: 4 + index) }
+            }
+        }
+        painter.entry()
+        painter.roof(roof)
+        painter.equipment(roof, fixtures: building.fixtures)
+        if activity.state == .drained {
+            painter.barrier()
+            if design.slot == 0 { painter.scaffold(height: slab + height, repair: true) }
+        } else if activity.state == .building {
+            painter.barrier()
+            painter.scaffold(height: slab + (plinth + height) * 2 / 3, repair: false)
+        }
+        return painter.stack
+    }
+
+    static func units(_ world: CGFloat) -> Int { Int((world * texels).rounded()) }
+
+    private static func mix(_ a: UInt32, _ b: UInt32, _ n: Int, _ d: Int = 100) -> UInt32 {
+        func channel(_ shift: Int) -> UInt32 {
+            let x = Int((a >> shift) & 255), y = Int((b >> shift) & 255)
+            return UInt32(clamping: x + (y - x) * n / d)
+        }
+        return channel(16) << 16 | channel(8) << 8 | channel(0)
+    }
+
+    private struct Painter {
+        let design: Design
+        let activity: Activity
+        var stack = CityVoxelStack()
+
+        private var w: Int { design.w }
+        private var d: Int { design.d }
+        private var variant: Int { design.variants }
+        private var drained: Bool { activity.state == .drained }
+        private var unknown: Bool { activity.state == .unknown }
+        private var wall: UInt32 {
+            if unknown { return mix(design.facade, 0xa5afb7, 76) }
+            if drained { return mix(design.facade, 0x8c8490, 25) }
+            return mix(design.facade, 0xf4b76f, 4 + activity.heat * 4)
+        }
+        private var slate: UInt32 {
+            let pigment: UInt32 = switch variant {
+            case 0: 0x48556c
+            case 1: 0x5b566e
+            case 2: 0x45615f
+            case 3: 0x615065
+            case 4: 0x526179
+            default: 0x455364
+            }
+            return unknown ? mix(pigment, 0x8d9ba6, 52) : pigment
+        }
+
+        private func hash(_ index: Int) -> Double { CityRandom.hashFraction(Int(design.seed), index) }
+
+        private mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int,
+                                  _ color: UInt32, _ material: CityVoxelMaterial = .matte,
+                                  emission: UInt8 = 0, normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
+            guard w > 0, d > 0, h > 0 else { return }
+            stack.box(x, y, z, w, d, h, color, material: material, emission: emission, normal: normal, ao: ao)
+        }
+
+        /// Paints a small solid on one of the two street-facing façades.
+        private mutating func face(_ span: RoofSpan, side: Bool, along: Int, at z: Int, width: Int, height: Int,
+                                   offset: Int = 0, depth: Int = 2, _ color: UInt32,
+                                   _ material: CityVoxelMaterial = .wood, emission: UInt8 = 0, ao: UInt8 = 0) {
+            if side {
+                box(span.x + span.w + offset, span.y + along, z, depth, width, height, color, material, emission: emission, ao: ao)
+            } else {
+                box(span.x + along, span.y + span.d + offset, z, width, depth, height, color, material, emission: emission, ao: ao)
+            }
+        }
+
+        mutating func foundation() {
+            box(-4, -4, slab, w + 8, d + 8, 4, 0x666168, .stone, ao: 70)
+            box(-2, -2, slab + 4, w + 4, d + 4, plinth - 4, stone, .stone)
+            let span = RoofSpan(x: -2, y: -2, w: w + 4, d: d + 4, z: slab + plinth)
+            for side in [false, true] {
+                let length = side ? span.d : span.w
+                for course in 0..<2 {
+                    face(span, side: side, along: 2, at: slab + 5 + course * 5, width: length - 4, height: 1, 0x6f6c66, .stone)
+                    for start in stride(from: 10 + course * 8, to: length - 5, by: 21) {
+                        let brightness = Int(hash(start + course * 177) * 27)
+                        face(span, side: side, along: start, at: slab + 6 + course * 5,
+                             width: 13, height: 3, mix(stone, paper, brightness), .stone)
+                    }
+                }
+            }
+            box(-4, -4, span.z - 2, w + 8, d + 8, 4, mix(stone, paper, 30), .stone)
+        }
+
+        mutating func storey(_ span: RoofSpan, bottom: Int, index: Int) {
+            let height = span.z - bottom
+            guard height > 3 else { return }
+            let upper = index > 0
+            let plaster = mix(wall, paper, index * 11)
+            box(span.x, span.y, bottom, span.w, span.d, height, plaster, .stone)
+            let lightBeam = mix(timber, 0xb98960, 21 + variant * 4)
+            let frameWidth = design.district == .hamlet ? 7 : 5
+            let rows = design.rowLayout(height, ground: !upper)
+            let masonry = design.district == .large || design.district == .metropolis
+            for side in [false, true] {
+                let length = side ? span.d : span.w
+                let bays = design.bayCount(length, base: !upper)
+                for rail in 0...rows.count {
+                    let level = min(span.z - 4, bottom + rows.bay * rail)
+                    let railTone = masonry ? mix(plaster, stone, 45) : lightBeam
+                    face(span, side: side, along: 0, at: level, width: length, height: 4, depth: 4, railTone, masonry ? .stone : .wood)
+                    face(span, side: side, along: 0, at: level + 3, width: length, height: 1, depth: 5,
+                         mix(railTone, paper, 30), masonry ? .stone : .wood)
+                }
+                for bay in 0...bays {
+                    let pos = min(length - frameWidth, length * bay / bays)
+                    let post = masonry && bay != 0 && bay != bays ? mix(plaster, stone, 38) : lightBeam
+                    face(span, side: side, along: pos, at: bottom, width: frameWidth, height: height,
+                         depth: 5, post, masonry && bay != 0 && bay != bays ? .stone : .wood)
+                    if design.district == .hamlet || design.district == .town {
+                        for z in stride(from: bottom + 5, to: span.z - 3, by: 19) {
+                            if hash(z &+ pos &+ index * 133) < 0.52 {
+                                face(span, side: side, along: pos + 1, at: z, width: 1, height: 8, offset: 5, depth: 1, timber)
+                            }
+                        }
+                    }
+                }
+                for row in 0..<rows.count {
+                    let centerZ = bottom + rows.center(row)
+                    let head = rows.head
+                    for bay in 0..<bays {
+                        let center = length * (2 * bay + 1) / (2 * bays)
+                        let width = min(42, max(9, length / bays * (masonry ? 61 : 54) / 100))
+                        let sill = centerZ - head / 2
+                        if !side && !upper && row == 0 && abs(center - design.doorX) < (design.doorW + width) / 2 + 2 {
+                            continue
+                        }
+                        let seq = 1013 * index + (side ? 397 : 0) + row * 13 + bay
+                        glazing(span, side: side, along: center - width / 2, at: sill, width: width, height: head,
+                                sequence: seq, plaster: plaster)
+                    }
+                }
+                let fleckCount = min(48, height * length / (masonry ? 550 : 850))
+                for index in 0..<fleckCount {
+                    let position = Int(hash(index * 7 + (side ? 159 : 0)) * Double(max(1, length - 12)))
+                    let z = bottom + Int(hash(index * 13 + 401) * Double(max(1, height - 5)))
+                    let shade = hash(index * 23 + 835) < 0.5 ? mix(plaster, ink, 8) : mix(plaster, paper, 34)
+                    face(span, side: side, along: position, at: z, width: 3 + index % 8, height: 1 + index % 2,
+                         depth: 1, shade, .stone)
+                }
+            }
+        }
+
+        private mutating func glazing(_ span: RoofSpan, side: Bool, along x: Int, at z: Int, width: Int, height: Int,
+                                      sequence: Int, plaster: UInt32, dormer: Bool = false) {
+            let casing = mix(timber, paper, unknown ? 39 : 15)
+            let lit = !drained && !unknown && activity.occupancy > 0
+                && (sequence == 0 || hash(sequence + 181) < Double(activity.occupancy) * 0.245)
+            let glass = lit ? mix(windowGold, 0xffa851, activity.heat, 4) : (unknown ? 0x99a8ae : 0x496474)
+            let amber = lit ? UInt8(124 + activity.heat * 21 + (sequence % 3) * 9) : 0
+            if drained {
+                face(span, side: side, along: x - 2, at: z - 2, width: width + 4, height: height + 5, depth: 5, ink)
+                for slat in stride(from: 0, to: height, by: 5) {
+                    face(span, side: side, along: x, at: z + slat, width: width, height: min(4, height - slat),
+                         offset: 5, depth: 2, slat % 10 == 0 ? 0x898992 : 0x72777d, .metal)
+                }
+                return
+            }
+            face(span, side: side, along: x - 2, at: z - 2, width: width + 4, height: height + 5, depth: 2, ink, ao: 75)
+            face(span, side: side, along: x + 1, at: z + 1, width: width - 2, height: height - 2, offset: 2, depth: 1,
+                 glass, .glass, emission: amber, ao: 34)
+            if lit {
+                // Upper transom in shadow; brighter desk lamps below the rail.
+                face(span, side: side, along: x + 1, at: z + height * 2 / 3, width: width - 2,
+                     height: height / 3 - 1, offset: 3, depth: 1, 0xf39855, .glass, emission: amber - 22)
+                face(span, side: side, along: x + 2, at: z + 2, width: width - 4,
+                     height: max(2, height / 6), offset: 3, depth: 1, 0xffdc92, .glass, emission: amber + 24)
+            }
+            let lintel = mix(plaster, paper, 30)
+            face(span, side: side, along: x - 4, at: z + height, width: width + 8, height: 4, depth: 6, lintel, .stone)
+            face(span, side: side, along: x - 5, at: z - 3, width: width + 10, height: 4, depth: 8, lintel, .stone)
+            face(span, side: side, along: x, at: z, width: 2, height: height, depth: 5, casing)
+            face(span, side: side, along: x + width - 2, at: z, width: 2, height: height, depth: 5, casing)
+            face(span, side: side, along: x + width / 2 - 1, at: z, width: 2, height: height, depth: 5, casing)
+            face(span, side: side, along: x + 2, at: z + height * 63 / 100, width: width - 4, height: 2, depth: 5, casing)
+            if !lit && !unknown && width > 14 {
+                face(span, side: side, along: x + 4, at: z + height / 2 + 1, width: 3, height: max(2, height / 5 - 1),
+                     offset: 3, depth: 1, 0x89a5ae, .glass)
+            }
+            if !dormer && !unknown && width > 19 && hash(sequence + 131) < 0.31 {
+                face(span, side: side, along: x - 2, at: z - 6, width: width + 4, height: 6,
+                     offset: 7, depth: 7, 0x9b583c)
+                face(span, side: side, along: x - 3, at: z - 2, width: width + 6, height: 2,
+                     offset: 7, depth: 8, 0xdd9960)
+                for branch in stride(from: 0, to: width - 2, by: 5) {
+                    let leaf = Int(hash(sequence + branch + 46) * 5)
+                    face(span, side: side, along: x + branch - 1, at: z - 2, width: 6, height: 4 + leaf,
+                         offset: 8, depth: 6, leaf < 2 ? 0x487354 : 0x77984e, .foliage)
+                    if leaf > 1 {
+                        face(span, side: side, along: x + branch, at: z + leaf, width: 3, height: 3,
+                             offset: 13, depth: 2, variant % 2 == 0 ? 0xf68461 : 0xffce62, .foliage)
+                    }
+                }
+            }
+            if !dormer && design.district == .hamlet && width > 15 && sequence.isMultiple(of: 2) {
+                face(span, side: side, along: x - 8, at: z + 1, width: 5, height: height - 1, depth: 4, 0x507464)
+                face(span, side: side, along: x + width + 3, at: z + 1, width: 5, height: height - 1, depth: 4, 0x507464)
+            }
+        }
+
+        mutating func ledge(_ roof: RoofSpan, depth: Int) {
+            box(roof.x - depth, roof.y - depth, roof.z - 4, roof.w + 2 * depth, roof.d + 2 * depth, 6,
+                mix(slate, paper, 28), .stone, ao: 24)
+            box(roof.x - depth - 2, roof.y - depth - 2, roof.z, roof.w + 2 * depth + 4, roof.d + 2 * depth + 4, 2,
+                mix(slate, paper, 50), .stone)
+        }
+
+        mutating func entry() {
+            let x = design.doorX - design.doorW / 2, width = design.doorW
+            let z = slab + plinth, h = design.doorH
+            if !unknown {
+                box(design.diodeX - 4, d, design.diodeZ - 4, 9, 8, 8, iron, .metal)
+                box(design.diodeX - 3, d + 8, design.diodeZ - 2, 6, 1, 4, ink, .glass)
+            }
+            if drained {
+                glazing(design.wing, side: false, along: x, at: z, width: width, height: h, sequence: 993, plaster: wall)
+                return
+            }
+            box(x - 4, d, z - 1, width + 8, 5, h + 8, timber, .wood)
+            let door: UInt32 = switch activity.state {
+            case .allocated: 0x944f3c
+            case .free: 0x3d5e54
+            case .unknown: 0x899798
+            default: 0x78634a
+            }
+            box(x + 2, d + 5, z + 1, width - 4, 3, h, door, .wood, ao: 44)
+            for u in stride(from: 6, to: width - 2, by: 6) {
+                box(x + u, d + 8, z + 3, 1, 1, h - 5, mix(door, ink, 40), .wood)
+            }
+            box(x + width / 2 - 1, d + 8, z + h / 2 - 2, 3, 4, 3, brass, .metal)
+            box(x - 7, d, slab, width + 14, 16, 3, stone, .stone)
+            box(x - 5, d, slab + 3, width + 10, 11, 4, mix(stone, paper, 24), .stone)
+            box(x - 4, d, slab + 7, width + 8, 7, 5, mix(stone, paper, 36), .stone)
+
+            if !unknown {
+                let p = design.doorLamp
+                lantern(x: Int(p.x), y: Int(p.y), z: Int(p.z), color: gold, wide: false)
+            }
+            awning(x: x - 7, z: z + h + 7, width: width + 14)
+            if design.district == .hamlet || design.district == .town {
+                // Carved diagonal braces on either side of the porch.
+                for step in 0..<6 {
+                    box(x - 7 - step * 2, d + 2, z + h - step * 2, 3, 4, 3, timber, .wood)
+                    box(x + width + 4 + step * 2, d + 2, z + h - step * 2, 3, 4, 3, timber, .wood)
+                }
+            }
+        }
+
+        private mutating func awning(x: Int, z: Int, width: Int) {
+            let accent: UInt32 = switch variant % 3 {
+            case 0: 0xb14d39
+            case 1: 0x40776c
+            default: 0x526e93
+            }
+            let neutral: UInt32 = unknown ? 0xb5b9ad : 0xe8d2aa
+            let span = design.district == .metropolis ? 14 : 19
+            box(x, d, z - 2, width, span, 2, timber, .wood)
+            for stripe in stride(from: 0, to: width, by: 7) {
+                let pigment = stripe % 14 == 0 && !unknown ? accent : neutral
+                let strip = min(7, width - stripe)
+                for run in stride(from: 0, to: span, by: 4) {
+                    box(x + stripe, d + run, z + (span - run) / 3, strip, min(4, span - run), 2, pigment)
+                }
+                box(x + stripe, d + span, z - stripe % 2, strip, 1, 4, mix(pigment, ink, 12))
+            }
+        }
+
+        private mutating func lantern(x: Int, y: Int, z: Int, color: UInt32, wide: Bool) {
+            let size = wide ? 13 : 8
+            box(x - size / 2, y - size / 2, z - 6, size, size, 3, iron, .metal)
+            box(x - size / 2 + 1, y - size / 2 + 1, z - 3, size - 2, size - 2, 8, color, .glass, emission: 215)
+            box(x - size / 2 - 1, y - size / 2 - 1, z + 5, size + 2, size + 2, 3, timber, .wood)
+            for ox in [-size / 2, size / 2 - 1] {
+                box(x + ox, y + size / 2 - 1, z - 3, 1, 1, 8, iron, .metal)
+            }
+            box(x - 1, y - 1, z + 8, 2, 2, 3, brass, .metal)
+        }
+
+        mutating func roof(_ span: RoofSpan) {
+            let rise = design.rise(of: span)
+            if !design.pitched {
+                ledge(span, depth: 8)
+                box(span.x + 4, span.y + 4, span.z + 2, span.w - 8, span.d - 8, 4, slate, .slate)
+                for n in stride(from: 5, to: span.w - 4, by: 14) {
+                    box(span.x + n, span.y + 5, span.z + 6, 1, span.d - 10, 1, mix(slate, paper, 19), .slate)
+                }
+                box(span.x - 1, span.y + span.d - 5, span.z + 2, span.w + 2, 5, rise, mix(slate, paper, 24), .stone)
+                box(span.x + span.w - 5, span.y - 1, span.z + 2, 5, span.d + 2, rise, mix(slate, paper, 19), .stone)
+                // A small offset monitor roof breaks the parapet's flat skyline.
+                let monitor = RoofSpan(x: span.x + span.w / 6, y: span.y + span.d / 5,
+                                       w: span.w * 47 / 100, d: span.d * 33 / 100, z: span.z + 19)
+                box(monitor.x, monitor.y, span.z + 4, monitor.w, monitor.d, 15, wall, .stone)
+                glazing(monitor, side: false, along: 7, at: span.z + 6, width: monitor.w - 14, height: 10,
+                        sequence: 732, plaster: wall, dormer: true)
+                gable(monitor, alongX: true, rise: 15, overhang: 4, textured: false)
+                return
+            }
+            gable(span, alongX: design.ridgeAlongX, rise: rise, overhang: 10, textured: true)
+            let minSpan = min(span.w, span.d)
+            if minSpan > 76 && (design.district != .hamlet || variant % 2 == 0) {
+                dormer(span, rise: rise, offset: variant % 2 == 0 ? 31 : 57)
+                if design.district == .metropolis && minSpan > 155 { dormer(span, rise: rise, offset: 69) }
+            }
+        }
+
+        /// Stepped slate courses hug a solid plaster gable; each course has
+        /// staggered tile joints and a rounded ridge flashing.
+        private mutating func gable(_ span: RoofSpan, alongX: Bool, rise: Int, overhang: Int, textured: Bool) {
+            let run = alongX ? span.d : span.w
+            let length = alongX ? span.w : span.d
+            let rowSize = textured ? 7 : 5
+            let step = max(1, rise * rowSize / max(1, run / 2))
+            let tilt = Float(rise) / Float(max(1, run / 2))
+            func tileTop(_ c: Int) -> Int { max(0, rise - abs(2 * c - run) * rise / max(1, run)) }
+            for cross in stride(from: -overhang, to: run + overhang, by: rowSize) {
+                let band = min(rowSize, run + overhang - cross)
+                let center = cross + band / 2
+                let h = tileTop(center)
+                let core = max(0, cross)
+                let coreWidth = min(run, cross + band) - core
+                if alongX {
+                    box(span.x, span.y + core, span.z - 2, length, coreWidth, h + 3, wall, .stone)
+                } else {
+                    box(span.x + core, span.y, span.z - 2, coreWidth, length, h + 3, wall, .stone)
+                }
+                let bend: Float = center > run / 2 ? tilt : -tilt
+                let normal = alongX ? SIMD3<Float>(0, bend, 1) : SIMD3<Float>(bend, 0, 1)
+                let base = mix(slate, paper, (cross + overhang).isMultiple(of: rowSize * 2) ? 13 : 3)
+                let roofZ = span.z + h
+                if alongX {
+                    box(span.x - overhang, span.y + cross, roofZ, length + overhang * 2, band, step + 4, base, .slate, normal: normal)
+                } else {
+                    box(span.x + cross, span.y - overhang, roofZ, band, length + overhang * 2, step + 4, base, .slate, normal: normal)
+                }
+                guard textured else { continue }
+                // Carved verge boards and a narrow copper lip follow the
+                // stair-stepped roof edge instead of shading it as a slope.
+                let verge = mix(timber, paper, 24)
+                if alongX {
+                    box(span.x + length + overhang, span.y + cross, roofZ - 3, 2, band, step + 7, verge, .wood)
+                    box(span.x + length + overhang, span.y + cross, roofZ + step + 3, 3, band, 2, brass, .metal)
+                } else {
+                    box(span.x + cross, span.y + length + overhang, roofZ - 3, band, 2, step + 7, verge, .wood)
+                    box(span.x + cross, span.y + length + overhang, roofZ + step + 3, band, 3, 2, brass, .metal)
+                }
+                // Small staggered chips rather than a uniform speckle filter.
+                let offset = ((cross + overhang) / rowSize).isMultiple(of: 2) ? -overhang + 3 : -overhang + 9
+                for p in stride(from: offset, to: length + overhang - 2, by: 14) {
+                    let tint = Int(hash(p + cross * 29 + 763) * 22)
+                    let cut = min(5 + tint % 5, length + overhang - p)
+                    if alongX {
+                        box(span.x + p, span.y + cross + 1, roofZ + step + 4, cut, min(3, band - 1), 1,
+                            mix(base, paper, tint), .slate, normal: normal)
+                    } else {
+                        box(span.x + cross + 1, span.y + p, roofZ + step + 4, min(3, band - 1), cut, 1,
+                            mix(base, paper, tint), .slate, normal: normal)
+                    }
+                }
+            }
+            let ridge = mix(slate, design.district == .metropolis ? 0x8fb6a5 : paper, 27)
+            if alongX {
+                box(span.x - overhang - 1, span.y + span.d / 2 - 3, span.z + rise + step + 2,
+                    span.w + overhang * 2 + 2, 7, 4, ridge, .slate)
+                box(span.x - overhang, span.y - overhang, span.z - 2, span.w + overhang * 2, 4, 5, timber, .wood)
+                box(span.x - overhang, span.y + span.d + overhang - 4, span.z - 2, span.w + overhang * 2, 4, 5, timber, .wood)
+            } else {
+                box(span.x + span.w / 2 - 3, span.y - overhang - 1, span.z + rise + step + 2,
+                    7, span.d + overhang * 2 + 2, 4, ridge, .slate)
+                box(span.x - overhang, span.y - overhang, span.z - 2, 4, span.d + overhang * 2, 5, timber, .wood)
+                box(span.x + span.w + overhang - 4, span.y - overhang, span.z - 2, 4, span.d + overhang * 2, 5, timber, .wood)
+            }
+        }
+
+        private mutating func dormer(_ roof: RoofSpan, rise: Int, offset: Int) {
+            let width = min(35, (design.ridgeAlongX ? roof.w : roof.d) / 4)
+            let foot = roof.z + rise / 3
+            let dormer: RoofSpan
+            if design.ridgeAlongX {
+                dormer = RoofSpan(x: roof.x + roof.w * offset / 100 - width / 2,
+                                  y: roof.y + roof.d * 67 / 100, w: width, d: roof.d * 24 / 100, z: foot + 28)
+            } else {
+                dormer = RoofSpan(x: roof.x + roof.w * 67 / 100,
+                                  y: roof.y + roof.d * offset / 100 - width / 2, w: roof.w * 24 / 100, d: width, z: foot + 28)
+            }
+            box(dormer.x, dormer.y, foot - 7, dormer.w, dormer.d, 35, mix(wall, paper, 21), .stone)
+            glazing(dormer, side: !design.ridgeAlongX, along: 6, at: foot + 5, width: width - 12, height: 19,
+                    sequence: 609 + offset, plaster: wall, dormer: true)
+            gable(dormer, alongX: !design.ridgeAlongX, rise: 13, overhang: 5, textured: false)
+        }
+
+        mutating func equipment(_ roof: RoofSpan, fixtures: [RoofFixture]) {
+            let vent = design.chimney(on: roof)
+            chimney(x: vent.x, y: vent.y, from: roof.z + design.rise(of: roof) / 2, to: vent.z)
+            for index in 0..<design.coolerCount {
+                let p = design.cooler(on: roof, index: index)
+                cooler(x: p.x, y: p.y, z: p.z)
+            }
+            var hasMast = false
+            for fixture in fixtures {
+                switch fixture {
+                case let .antennaMast(height):
+                    mast(on: roof, height: min(82, max(38, units(height))))
+                    hasMast = true
+                case let .waterTower(dx, dy):
+                    let p = roofPoint(roof, dx: dx, dy: dy)
+                    cistern(x: p.x, y: p.y, z: p.z)
+                case let .acUnit(dx, dy):
+                    let p = roofPoint(roof, dx: dx, dy: dy)
+                    cooler(x: p.x, y: p.y, z: p.z)
+                case let .smokestack(dx, dy):
+                    let p = roofPoint(roof, dx: dx, dy: dy)
+                    if abs(p.x - vent.x) + abs(p.y - vent.y) > 28 {
+                        chimney(x: p.x, y: p.y, from: p.z - 5, to: p.z + 24)
+                    }
+                case let .radarDish(dx, dy):
+                    let p = roofPoint(roof, dx: dx, dy: dy)
+                    box(p.x - 3, p.y - 3, p.z, 6, 6, 17, iron, .metal)
+                    for n in 0..<5 {
+                        box(p.x - 12 + n * 4, p.y - 9, p.z + 13 + abs(n - 2) * 3,
+                            4, 18, 3, 0x91a9ad, .metal)
+                    }
+                }
+            }
+            if design.district == .metropolis && !hasMast { mast(on: roof, height: 49 + variant * 4) }
+            if activity.owner {
+                let p = design.ownerLamp(on: roof)
+                let foot = roof.z + design.roofSlope(atX: p.x, y: p.y, on: roof) - 3
+                box(p.x - 2, p.y - 2, foot, 4, 4, p.z - foot - 3, brass, .metal)
+                lantern(x: p.x, y: p.y, z: p.z, color: 0xffb43b, wide: true)
+            }
+        }
+
+
+        private func roofPoint(_ roof: RoofSpan, dx: CGFloat, dy: CGFloat) -> SIMD3<Int> {
+            let x = min(roof.x + roof.w - 12, max(roof.x + 12, roof.x + roof.w / 2 + units(dx)))
+            let y = min(roof.y + roof.d - 12, max(roof.y + 12, roof.y + roof.d / 2 + units(dy)))
+            return SIMD3(x, y, roof.z + design.roofSlope(atX: x, y: y, on: roof) - 3)
+        }
+
+        private mutating func chimney(x: Int, y: Int, from: Int, to: Int) {
+            box(x - 8, y - 8, from, 16, 16, to - from - 4, 0x9c6252, .stone)
+            for z in stride(from: from + 3, to: to - 5, by: 6) {
+                box(x - 8, y + 8, z, 16, 1, 1, 0xbd8b73, .stone)
+                box(x + 8, y - 8, z, 1, 16, 1, 0xbd8b73, .stone)
+                box(x - 5 + z % 7, y + 8, z - 3, 1, 1, 3, 0x754f4c, .stone)
+            }
+            box(x - 10, y - 10, to - 5, 20, 20, 2, slate, .slate)
+            for off in [-10, 7] {
+                box(x + off, y - 10, to - 3, 3, 20, 3, 0xa0a09b, .stone)
+                box(x - 7, y + off, to - 3, 14, 3, 3, 0xa0a09b, .stone)
+            }
+        }
+
+        private mutating func cooler(x: Int, y: Int, z: Int) {
+            box(x - 10, y - 7, z, 20, 14, 13, iron, .metal)
+            box(x - 11, y - 8, z + 11, 22, 16, 3, 0x9aaab0, .metal)
+            box(x - 7, y - 5, z + 14, 14, 10, 1, ink, .metal)
+            for rung in stride(from: -6, through: 6, by: 3) {
+                box(x + rung, y - 4, z + 15, 1, 8, 1, 0x8da3a6, .metal)
+            }
+            for slat in 0..<3 { box(x - 7, y + 7, z + 3 + slat * 3, 12, 1, 1, ink, .metal) }
+            box(x + 6, y + 8, z + 4, 3, 2, 2, activity.state == .allocated ? 0x7bc7a7 : 0x75827b, .metal,
+                emission: activity.state == .allocated ? 70 : 0)
+        }
+
+        private mutating func mast(on roof: RoofSpan, height: Int) {
+            let x = roof.x + roof.w * (design.ridgeAlongX ? 79 : 50) / 100
+            let y = roof.y + roof.d * (design.ridgeAlongX ? 50 : 76) / 100
+            let z = roof.z + design.roofSlope(atX: x, y: y, on: roof) - 2
+            box(x - 6, y - 6, z - 5, 12, 12, 9, iron, .metal)
+            box(x - 1, y - 1, z, 3, 3, height - 3, 0x8b9ba3, .metal)
+            for e in [height / 2, height * 3 / 4] {
+                box(x - 10, y, z + e, 21, 2, 2, iron, .metal)
+                box(x + 1, y - 7, z + e, 2, 15, 2, iron, .metal)
+            }
+            box(x - 2, y - 2, z + height - 3, 5, 5, 4, 0xec7950, .glass, emission: 105)
+        }
+
+        private mutating func cistern(x: Int, y: Int, z: Int) {
+            for dx in [-7, 5] {
+                for dy in [-7, 5] { box(x + dx, y + dy, z - 5, 3, 3, 15, timber, .wood) }
+            }
+            box(x - 9, y - 8, z + 8, 18, 16, 17, 0xa98459, .wood)
+            box(x - 10, y - 9, z + 12, 20, 18, 2, iron, .metal)
+            box(x - 10, y - 9, z + 21, 20, 18, 2, iron, .metal)
+            box(x - 10, y - 9, z + 25, 20, 18, 2, slate, .slate)
+            box(x - 7, y - 6, z + 27, 14, 12, 3, mix(slate, paper, 23), .slate)
+        }
+
+        mutating func risingShell(height: Int) {
+            let h = max(plinth, height)
+            let top = slab + h
+            let core = slab + plinth + (h - plinth) * 55 / 100
+            let span = RoofSpan(x: 0, y: 0, w: w, d: d, z: core)
+            let sheeting = mix(wall, 0xbc9c6f, 58)
+            box(0, 0, slab + plinth, w, d, core - slab - plinth, sheeting, .stone)
+            for side in [false, true] {
+                let length = side ? d : w
+                for u in stride(from: 6, to: length, by: 15) {
+                    face(span, side: side, along: u, at: slab + plinth, width: 2, height: core - slab - plinth,
+                         depth: 2, mix(sheeting, paper, 31), .wood)
+                }
+            }
+            for a in [4, w / 2, w - 9] {
+                for b in [5, d - 9] { box(a, b, core, 5, 5, top - core, timber, .wood) }
+            }
+            for z in stride(from: top - 3, through: core, by: -40) {
+                for b in [5, d - 9] { box(4, b, z, w - 8, 5, 4, 0xa58051, .wood) }
+                for a in [4, w / 2, w - 9] { box(a, 5, z, 5, d - 9, 4, 0xa58051, .wood) }
+            }
+            barrier()
+            scaffold(height: top, repair: false)
+        }
+
+        mutating func scaffold(height: Int, repair: Bool) {
+            let z0 = slab + 4, h = max(18, height - z0)
+            let color: UInt32 = repair ? 0x8b9891 : 0x9a7953
+            let deck: UInt32 = repair ? 0xa78b67 : 0xc59e62
+            let a = w / 9, b = w * 8 / 9, outer = d + 27
+            for x in [a, w / 2, b] {
+                box(x - 3, outer - 3, slab, 8, 8, 4, stone, .stone)
+                box(x, outer, z0, 3, 3, h + 10, color, .metal)
+                box(x, d + 6, z0, 3, 3, h + 9, mix(color, ink, 24), .metal)
+            }
+            let levels = min(5, max(1, h / 58))
+            for level in 1...levels {
+                let deckZ = z0 + h * level / levels - 5
+                let below = z0 + h * (level - 1) / levels
+                box(a - 3, d + 4, deckZ, b - a + 9, 29, 3, deck, .wood)
+                for depth in [8, 15, 22] { box(a - 3, d + depth, deckZ + 3, b - a + 9, 1, 1, timber, .wood) }
+                box(a, outer, deckZ + 13, b - a + 3, 3, 3, color, .metal)
+                let lo = level % 2 == 0 ? a : w / 2
+                let hi = level % 2 == 0 ? w / 2 : b
+                for step in 0..<max(1, (hi - lo) / 5) {
+                    let x = lo + step * 5
+                    let z = below + max(0, deckZ - below) * (x - lo) / max(1, hi - lo)
+                    box(x, outer + 2, z, 6, 2, 3, color, .metal)
+                }
+            }
+            let ladderX = a + (b - a) / 6
+            for x in [ladderX, ladderX + 11] { box(x, outer + 7, slab, 2, 3, h + 6, deck, .wood) }
+            for z in stride(from: z0 + 6, to: z0 + h, by: 8) { box(ladderX, outer + 7, z, 13, 3, 2, deck, .wood) }
+        }
+
+        mutating func barrier() {
+            let width = min(62, max(18, w / 2))
+            let x = design.doorX - width / 2, y = d + (drained && design.slot != 0 ? 25 : 33)
+            for dx in [2, width - 5] {
+                box(x + dx - 3, y - 3, slab, 9, 10, 3, 0x68616b, .stone)
+                box(x + dx, y, slab + 3, 3, 5, 24, timber, .wood)
+            }
+            box(x, y, slab + 13, width, 4, 10, 0xe5ad50, .wood)
+            if drained {
+                box(x - 1, y - 1, slab + 27, 7, 7, 3, iron, .metal)
+                box(x, y, slab + 30, 5, 5, 6, 0xff922c, .glass, emission: 205)
+            }
+            for row in 0..<5 {
+                for strip in stride(from: row + 3, to: width, by: 11) {
+                    box(x + strip, y + 4, slab + 13 + row * 2, min(4, width - strip), 1, 2, ink)
+                }
+            }
+        }
+    }
+}

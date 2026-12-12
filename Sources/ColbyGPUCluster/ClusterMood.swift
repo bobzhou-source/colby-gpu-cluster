@@ -164,6 +164,15 @@ struct ClusterMood: Sendable, Equatable {
         drainedPlotIDs: []
     )
 
+    func withWeatherTier(_ tier: WeatherTier) -> Self {
+        Self(
+            load: load, pendingGPU: pendingGPU, pendingCPU: pendingCPU,
+            tier: tier, wind: Self.wind(tier: tier, load: load),
+            nodesByPlotID: nodesByPlotID, cpuLoadByPlotID: cpuLoadByPlotID,
+            ownJobPlotIDs: ownJobPlotIDs, activePlotIDs: activePlotIDs, drainedPlotIDs: drainedPlotIDs
+        )
+    }
+
     var hotPlotIDs: [String] {
         sortedPlotIDs { $0.isHot }
     }

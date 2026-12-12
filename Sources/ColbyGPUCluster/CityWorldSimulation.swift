@@ -318,7 +318,9 @@ final class CityWorldSimulation {
     }
 
     func frame(scape: CityScape, staticPaths: CitySceneStaticPaths, date: Date,
-               band: ZoomBand, reduceMotion: Bool, construction: [String: DensityTransition] = [:]) -> CityFrameState {
+               band: ZoomBand, reduceMotion: Bool, construction: [String: DensityTransition] = [:],
+               moodOverride: ClusterMood? = nil, lightningFlashOverride: Double? = nil) -> CityFrameState {
+        let mood = moodOverride ?? self.mood
         let agents = agentSystem(scape: scape, staticPaths: staticPaths)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
@@ -342,7 +344,8 @@ final class CityWorldSimulation {
             titanWake: reduceMotion ? titanWakeTarget : titanWake(at: date),
             kaijuRoarUntil: kaijuRoarUntil, titanWinkUntil: titanWinkUntil,
             celebrationsByPlot: celebrationsByPlot, arrivalsByPlot: arrivalsByPlot, statusRingsByPlot: statusRingsByPlot,
-            plotPulseByPlot: plotPulseByPlot, leafBursts: leafBursts, carHonks: carHonks
+            plotPulseByPlot: plotPulseByPlot, leafBursts: leafBursts, carHonks: carHonks,
+            lightningFlashOverride: lightningFlashOverride
         )
     }
 

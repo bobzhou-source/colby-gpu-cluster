@@ -125,6 +125,46 @@ final class CitySpriteAtlas: @unchecked Sendable {
     private let sourceCache: NSCache<NSString, CGImage>
     /// Tints, hue recolors, mosaics, slices, and stack bakes.
     private let variantCache: NSCache<NSString, CGImage>
+    private let heroReliefCache: NSCache<NSString, CityHeroRelief> = {
+        let cache = NSCache<NSString, CityHeroRelief>()
+        cache.countLimit = 160
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    @MainActor private static var heroFrame: CityVoxelFrame?
+    @MainActor private static var heroLightOffset: (projected: CGPoint, worldZ: CGFloat) = (.zero, 0)
+
+    /// Relight only eligible hero sprites drawn synchronously in this frame.
+    /// The detached Core Graphics plate retains its original atlas path.
+    @MainActor
+    static func withHeroLighting<Result>(_ frame: CityVoxelFrame?, _ draw: () throws -> Result) rethrows -> Result {
+        let previous = heroFrame
+        let previousOffset = heroLightOffset
+        heroFrame = frame
+        heroLightOffset = (.zero, 0)
+        defer {
+            heroFrame = previous
+            heroLightOffset = previousOffset
+        }
+        return try draw()
+    }
+
+    /// A translated composite can keep drawing at its local coordinates while
+    /// querying lights at its actual world-XY ground point and elevation.
+    @MainActor
+    static func withHeroLightOriginOffset<Result>(
+        _ projected: CGPoint, worldZ: CGFloat, _ draw: () throws -> Result
+    ) rethrows -> Result {
+        guard heroFrame != nil else { return try draw() }
+        let previous = heroLightOffset
+        heroLightOffset = (
+            CGPoint(x: previous.projected.x + projected.x, y: previous.projected.y + projected.y),
+            previous.worldZ + worldZ
+        )
+        defer { heroLightOffset = previous }
+        return try draw()
+    }
 
     /// Process-wide sprite env snapshot. Hot paths read these; they refresh
     /// only from `refreshEnvironment()` / `reload()`.
@@ -1313,6 +1353,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         sourceCache.removeAllObjects()
         variantCache.removeAllObjects()
         resampledTileCache.removeAllObjects()
+        heroReliefCache.removeAllObjects()
 
         if !Self.envSnapshotReady {
             Self.refreshEnvironment()
@@ -1629,15 +1670,6 @@ final class CitySpriteAtlas: @unchecked Sendable {
             scaleMultiplier: scaleMultiplier, defaultAnchorY: defaultAnchorY
         )
 
-        var drawContext = context
-        if flipX {
-            drawContext.concatenate(
-                CGAffineTransform(translationX: point.x, y: 0)
-                    .scaledBy(x: -1, y: 1)
-                    .translatedBy(x: -point.x, y: 0)
-            )
-        }
-
         var source = base
         var sourceKey = baseCacheKey
         if let accentColor,
@@ -1645,6 +1677,27 @@ final class CitySpriteAtlas: @unchecked Sendable {
            let bucket = Self.accentHueBucket(accentColor) {
             sourceKey = "\(baseCacheKey)#accent:\(bucket)"
             source = accentRecoloredImage(base, cacheKey: sourceKey, hueBucket: bucket)
+        }
+        if let shaded = heroLitImage(
+            base: base, baseCacheKey: baseCacheKey, emissive: emissive,
+            source: source, sourceKey: sourceKey, rect: rect, point: point,
+            mirrored: flipX, litFraction: litFraction
+        ) {
+            var direct = context
+            direct.opacity *= opacity
+            let destination = flipX ? rect.offsetBy(dx: 2 * (point.x - rect.midX), dy: 0) : rect
+            let image = direct.resolve(Image(decorative: shaded, scale: 1).interpolation(.none))
+            direct.draw(image, in: destination)
+            return
+        }
+
+        var drawContext = context
+        if flipX {
+            drawContext.concatenate(
+                CGAffineTransform(translationX: point.x, y: 0)
+                    .scaledBy(x: -1, y: 1)
+                    .translatedBy(x: -point.x, y: 0)
+            )
         }
         let tintedBase = tintedSpriteImage(base: source, cacheKey: sourceKey, sample: sample)
         let resolvedBase = drawContext.resolve(Image(decorative: tintedBase, scale: 1).interpolation(.none))
@@ -1662,6 +1715,63 @@ final class CitySpriteAtlas: @unchecked Sendable {
                 glowContext.blendMode = .plusLighter
                 glowContext.draw(resolvedEmissive, in: rect)
             }
+        }
+    }
+
+    private func heroLitImage(
+        base: CGImage, baseCacheKey: String, emissive: CGImage?,
+        source: CGImage, sourceKey: String, rect: CGRect, point: CGPoint,
+        mirrored: Bool, litFraction: Double
+    ) -> CGImage? {
+        guard let profile = CityHeroRelief.Profile(cacheKey: baseCacheKey),
+              Thread.isMainThread, rect.width > 0, rect.height > 0 else { return nil }
+        // The atlas remains callable off-main for retained and legacy draws.
+        // Only the synchronous Canvas entry point can install a hero frame.
+        return MainActor.assumeIsolated {
+            guard let frame = Self.heroFrame else { return nil }
+            // A camera gesture moves the viewport, not the local light field.
+            // Pin the last shade per pose and world cell until the gesture ends.
+            let offset = Self.heroLightOffset
+            let ground = CGPoint(x: point.x + offset.projected.x, y: point.y + offset.projected.y)
+            let phase = Int((frame.sample.t * 192).rounded())
+            let emission = Int((max(0, min(1, litFraction)) * 8).rounded())
+            let alias = "gesture:\(sourceKey):\(mirrored):\(emission):\(Int(ground.x)):\(Int(ground.y)):\(phase):\(frame.storm):\(frame.flash)" as NSString
+            if frame.interacting, let image = variantCache.object(forKey: alias) { return image }
+            let key = baseCacheKey as NSString
+            let relief: CityHeroRelief
+            if let cached = heroReliefCache.object(forKey: key), cached.source === base {
+                relief = cached
+            } else {
+                let anchor = CGPoint(
+                    x: (point.x - rect.minX) * CGFloat(base.width) / rect.width,
+                    y: (point.y - rect.minY) * CGFloat(base.height) / rect.height
+                )
+                guard let baked = CityHeroRelief(source: base, emissive: emissive, anchor: anchor, profile: profile)
+                else { return nil }
+                relief = baked
+                heroReliefCache.setObject(baked, forKey: key, cost: baked.cost)
+            }
+            // The shared shader projects a raster pixel as one texel. These
+            // authored frames have their own pixel density, independent of zoom.
+            let density = Self.groundTexelsPerWorldUnit
+            let scale = Float(IsoProjection.s * CGFloat(base.width) / (density * rect.width))
+            let extent = min(4, max(1.8, Float(rect.width / (4 * IsoProjection.s))))
+            let originZ = SIMD3<Float>(0, 0, Float(offset.worldZ * density))
+            let lights = frame.lights(at: ground, extent: extent).map {
+                CityPixelLight(
+                    position: ($0.position - originZ) * scale, color: $0.color,
+                    radius: $0.radius * scale, intensity: $0.intensity
+                )
+            }
+            let step = relief.emits ? emission : 0
+            let image = CityVoxelCache.shared.sprite(
+                key: "hero:\(relief.cacheID):\(sourceKey):\(step)", angle: mirrored ? 1 : 0,
+                sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash
+            ) {
+                relief.buffer(mirrored: mirrored, accentImage: source === base ? nil : source, emissionStep: step)
+            }.image
+            variantCache.setObject(image, forKey: alias, cost: image.bytesPerRow * image.height)
+            return image
         }
     }
 

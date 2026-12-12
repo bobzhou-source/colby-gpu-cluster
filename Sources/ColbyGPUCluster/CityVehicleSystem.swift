@@ -1,6 +1,22 @@
 import CoreGraphics
 import Foundation
 
+/// Sixteen physical yaw bins in world space; the vehicle model's nose is +X.
+struct CityVehicleHeading: Equatable, Sendable {
+    let angle: Int
+
+    init(direction: CGVector) {
+        angle = Int((atan2(direction.dy, direction.dx) * (8 / .pi)).rounded()) & 15
+    }
+
+    var direction: CGVector { Self.directions[angle] }
+
+    private static let directions: [CGVector] = (0..<16).map { angle in
+        let radians = CGFloat(angle) * .pi / 8
+        return CGVector(dx: cos(radians), dy: sin(radians))
+    }
+}
+
 /// One posed world vehicle, from a persistent commuter trip or authored traffic.
 struct CityVehicle: Equatable, Identifiable, Sendable {
     enum Kind: Equatable, Sendable {
@@ -16,6 +32,35 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     let y: CGFloat
     var alongX: Bool = true
     let kind: Kind
+    /// Real travel direction, independent of the legacy atlas's two poses.
+    var voxelDirection: CGVector? = nil
+    var parked: Bool = false
+
+    var voxelHeading: CityVehicleHeading {
+        let direction: CGVector
+        if let voxelDirection {
+            direction = voxelDirection
+        } else if case let .ambient(ambientDirection, _, _) = kind {
+            direction = ambientDirection
+        } else {
+            direction = alongX ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1)
+        }
+        return CityVehicleHeading(direction: direction)
+    }
+
+    var voxelCenter: CGPoint {
+        guard case let .ambient(ambientDirection, _, _) = kind else { return CGPoint(x: x, y: y) }
+        let direction = voxelDirection ?? ambientDirection
+        return CGPoint(x: x - direction.dy * 0.45, y: y + direction.dx * 0.45)
+    }
+
+    var lampsOn: Bool {
+        switch kind {
+        case .curb, .ferry: return false
+        case .commute: return !parked
+        case .queued, .ambient: return true
+        }
+    }
 }
 
 struct CityVehicleFrame: Sendable {
@@ -43,7 +88,7 @@ struct CityVehicleSystem {
         var id: String { "\(plotID)|\(jobID)" }
     }
 
-    typealias Seat = (x: CGFloat, y: CGFloat, alongX: Bool)
+    typealias Seat = (x: CGFloat, y: CGFloat, alongX: Bool, direction: CGVector)
     static let commuteDuration: TimeInterval = 2.4
 
     private var carsByPlotID: [String: [CommuteCar]] = [:]
@@ -58,7 +103,10 @@ struct CityVehicleSystem {
     mutating func setQueue(_ jobs: [PendingJob]) {
         queue = zip(Self.queueAnchors(count: queueCarCount(pending: jobs)), jobs).enumerated().map { index, entry in
             let (anchor, job) = entry
-            return CityVehicle(id: "commuter-\(index)", x: anchor.x, y: anchor.y, alongX: false, kind: .queued(carColorRGB(for: job.user)))
+            return CityVehicle(
+                id: "commuter-\(index)", x: anchor.x, y: anchor.y, alongX: false,
+                kind: .queued(carColorRGB(for: job.user)), voxelDirection: CGVector(dx: 0, dy: -1)
+            )
         }
     }
 
@@ -144,9 +192,13 @@ struct CityVehicleSystem {
                 let clamped = min(car.progress, leaderProgress - minGap)
                 guard clamped >= 0 else { break }
                 leaderProgress = clamped
-                let seat = metrics.sample(progress: arriving ? clamped : 1 - clamped)
+                let progress = arriving ? clamped : 1 - clamped
+                let seat = metrics.sample(progress: progress)
                 let lane: CGFloat = arriving ? -0.28 : 0.28
-                result[car.id] = (seat.x + (seat.alongX ? 0 : lane), seat.y + (seat.alongX ? lane : 0), seat.alongX)
+                result[car.id] = (
+                    seat.x + (seat.alongX ? 0 : lane), seat.y + (seat.alongX ? lane : 0), seat.alongX,
+                    Self.routeDirection(metrics, distance: progress * metrics.length, forward: arriving)
+                )
             }
         }
         space(&arrivals, arriving: true)
@@ -158,20 +210,21 @@ struct CityVehicleSystem {
         let spaced = reduceMotion ? [:] : spacedCarPositions(plotID: plotID, scape: scape, date: date)
         var slot = 0
         return commuters(in: plotID).compactMap { car in
-            let seat: Seat
             switch Self.effectivePhase(car.phase, at: date, reduceMotion: reduceMotion) {
             case .parked:
                 guard slot < spots.count else { return nil }
                 let spot = spots[slot]
                 slot += 1
-                seat = (spot.x, spot.y, true)
+                return CityVehicle(id: car.id, x: spot.x, y: spot.y, kind: .commute(car.colorToken), parked: true)
             case .arriving, .leaving:
-                guard let moving = spaced[car.id] else { return nil }
-                seat = moving
+                guard let seat = spaced[car.id] else { return nil }
+                return CityVehicle(
+                    id: car.id, x: seat.x, y: seat.y, alongX: seat.alongX,
+                    kind: .commute(car.colorToken), voxelDirection: seat.direction
+                )
             case nil:
                 return nil
             }
-            return CityVehicle(id: car.id, x: seat.x, y: seat.y, alongX: seat.alongX, kind: .commute(car.colorToken))
         }
     }
 
@@ -274,12 +327,33 @@ struct CityVehicleSystem {
                 let magnitude = max(0.0001, hypot(dx, dy))
                 let direction = driver.forward ? CGVector(dx: dx / magnitude, dy: dy / magnitude)
                     : CGVector(dx: -dx / magnitude, dy: -dy / magnitude)
-                return CityVehicle(id: driver.id, x: position.x, y: position.y,
-                                   kind: .ambient(direction: direction, forward: driver.forward, brightness: driver.brightness))
+                return CityVehicle(
+                    id: driver.id, x: position.x, y: position.y,
+                    kind: .ambient(direction: direction, forward: driver.forward, brightness: driver.brightness),
+                    voxelDirection: CityVehicleSystem.routeDirection(route, distance: CGFloat(distance), forward: driver.forward)
+                )
             }
         }
     }
 
+
+    /// A wheelbase-sized chord eases the nose around a polyline turn. The
+    /// endpoints clamp individually so an open route never points across its
+    /// wrap seam, and reverse traffic faces its own direction of travel.
+    private static func routeDirection(_ route: CityWhimsy.RouteMetrics, distance: CGFloat, forward: Bool) -> CGVector {
+        let behind = route.sample(distance: distance - 0.52)
+        let ahead = route.sample(distance: distance + 0.52)
+        var dx = ahead.x - behind.x
+        var dy = ahead.y - behind.y
+        var length = hypot(dx, dy)
+        if length < 0.0001, let segment = route.segmentEndpoints(progress: distance / route.length) {
+            dx = segment.end.x - segment.start.x
+            dy = segment.end.y - segment.start.y
+            length = hypot(dx, dy)
+        }
+        let sign: CGFloat = forward ? 1 : -1
+        return length > 0 ? CGVector(dx: sign * dx / length, dy: sign * dy / length) : CGVector(dx: sign, dy: 0)
+    }
 
     private static func easedProgress(since start: Date, at date: Date) -> CGFloat {
         let t = CGFloat(max(0, min(1, date.timeIntervalSince(start) / commuteDuration)))

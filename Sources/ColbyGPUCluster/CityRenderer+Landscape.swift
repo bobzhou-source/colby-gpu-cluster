@@ -378,6 +378,26 @@ extension CityRenderer {
         }
     }
 
+    /// Render the island in the same depth item as its halls, with the rock
+    /// crown at the plinth height so trees and equipment stand on the soil.
+    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat) {
+        let texels = CityVoxelProps.islandTexelsPerUnit
+        let width = max(1, Int((plot.w * texels).rounded()))
+        let depth = max(1, Int((plot.d * texels).rounded()))
+        let variant = Self.byteHash(plot.id) & 7
+        let anchor = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
+        let night = ((voxelFrame?.sample.night ?? 0) * 16).rounded() / 16
+        let spill = CityVoxelProps.chasmBounce(width: width, depth: depth, night: night)
+        var floating = context
+        floating.translateBy(x: 0, y: -(floatZ + CivicArchetype.slabHeight) * IsoProjection.fz)
+        drawVoxel(
+            context: &floating, key: "island.slate.\(width).\(depth).\(variant)",
+            at: anchor, shadow: false, scale: CityVoxelProps.islandScale, extraLights: spill
+        ) {
+            CityVoxelProps.island(width: width, depth: depth, variant: variant)
+        }
+    }
+
     /// The plate's cut edge on the two near rims: a thin shaded lip under the
     /// field, then pale board over a darker core, with one soft contact
     /// shadow on the paper. Drawn before the ground fill so the field caps

@@ -581,7 +581,8 @@ extension CityRenderer {
         plan: CityRenderPlan,
         sample: CityPalette.Sample,
         time: TimeInterval,
-        cameraScale: CGFloat
+        cameraScale: CGFloat,
+        flash: Double
     ) {
         let anchors = staticPaths.forest.lazy
             .map { CGPoint(x: $0.x, y: $0.y + 0.6) }
@@ -622,7 +623,7 @@ extension CityRenderer {
         CityWeatherFX.drawLightningScreen(
             context: &screenContext,
             size: size,
-            flash: CityWeatherFX.lightningFlash(time: time, tier: mood.tier, reduceMotion: reduceMotion)
+            flash: flash
         )
     }
 

@@ -204,6 +204,11 @@ struct AppSettingsView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    Picker("Diorama style", selection: $preferences.cityRenderStyle) {
+                        Text("Voxel").tag(CityRenderStyle.voxel)
+                        Text("Classic sprites").tag(CityRenderStyle.sprites)
+                    }
+                    .pickerStyle(.menu)
                     Toggle(isOn: $preferences.cityCycleDemo) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Preview day and night")

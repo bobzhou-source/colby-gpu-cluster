@@ -106,7 +106,7 @@ enum CityClayExporter {
 
         let emptyScape = CityScape.build(snapshot: .empty)
         let staticPaths = CitySceneStaticPaths(scape: emptyScape)
-        let renderer = CityRenderer(scape: emptyScape, staticPaths: staticPaths, reduceMotion: true)
+        let renderer = CityRenderer(scape: emptyScape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
         let sample = CityPalette.sample(t: 0.5)
         let lighting = CityLighting.sample(palette: sample)
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)

@@ -1,6 +1,10 @@
 import Foundation
 import Observation
 
+enum CityRenderStyle: String, Sendable {
+    case voxel, sprites
+}
+
 /// The app's live settings. Only connection and scheduling settings reconfigure
 /// the refresh loop; appearance, telemetry and Router controls have their own consumers.
 @MainActor
@@ -28,6 +32,9 @@ final class AppPreferences {
 
     var clusterUsername: String { didSet { save(clusterUsername, oldValue, ClusterIdentity.preferenceKey) } }
     var appTheme: AppTheme { didSet { save(appTheme.rawValue, oldValue.rawValue, "appTheme") } }
+    var cityRenderStyle: CityRenderStyle {
+        didSet { save(cityRenderStyle.rawValue, oldValue.rawValue, "cityRenderStyle") }
+    }
     var cityCycleDemo: Bool { didSet { save(cityCycleDemo, oldValue, "cityCycleDemo") } }
     var mode: PanelViewMode { didSet { save(mode.rawValue, oldValue.rawValue, "panelViewMode") } }
     var queueScope: QueueLaneScope { didSet { save(queueScope.rawValue, oldValue.rawValue, "queueLaneScope") } }
@@ -66,6 +73,7 @@ final class AppPreferences {
         refreshInterval = value("refreshInterval", 60)
         clusterUsername = value(ClusterIdentity.preferenceKey, "")
         appTheme = choice("appTheme", .graphite)
+        cityRenderStyle = choice("cityRenderStyle", .voxel)
         cityCycleDemo = value("cityCycleDemo", false)
         mode = choice("panelViewMode", .diorama)
         queueScope = choice("queueLaneScope", .gpu)

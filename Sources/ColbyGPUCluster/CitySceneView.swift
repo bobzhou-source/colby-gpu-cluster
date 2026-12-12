@@ -688,7 +688,13 @@ struct CitySceneStaticPaths {
         }
         self.avenuePath = avenuePath
         self.renderBoundsByPlotID = Dictionary(uniqueKeysWithValues: scape.plots.map { plot in
-            (plot.id, Self.renderBounds(for: plot))
+            var bounds = Self.renderBounds(for: plot)
+            if !plot.isCivic {
+                for building in plot.buildings {
+                    bounds = bounds.union(CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds)
+                }
+            }
+            return (plot.id, bounds)
         })
 
         // Placement awareness: register woodland + campgrounds alongside the
@@ -1408,6 +1414,7 @@ struct CitySceneView: View {
         // Observe frame publication in the scene, not inside TimelineView's
         // separately evaluated content closure.
         let baseFrame = baseCoordinator.frame
+        let renderStyle = store.preferences.cityRenderStyle
         GeometryReader { proxy in
             Group {
                 if isSceneLive {
@@ -1422,12 +1429,13 @@ struct CitySceneView: View {
                             date: timeline.date,
                             viewport: proxy.size,
                             displayCamera: cameraFlight?.camera(at: timeline.date) ?? camera,
-                            baseFrame: baseFrame
+                            baseFrame: baseFrame,
+                            renderStyle: renderStyle
                         )
                     }
                 } else {
                     sceneLayers(date: frozenRenderDate, viewport: proxy.size, displayCamera: frozenCamera,
-                                baseFrame: baseFrame, holdsFrame: true)
+                                baseFrame: baseFrame, renderStyle: renderStyle, holdsFrame: true)
                 }
             }
             .onChange(of: proxy.size, initial: true) { previous, nextSize in
@@ -1495,7 +1503,7 @@ struct CitySceneView: View {
     @ViewBuilder
     private func sceneLayers(
         date: Date, viewport: CGSize, displayCamera: CityCamera,
-        baseFrame: CityBaseFrame?, holdsFrame: Bool = false
+        baseFrame: CityBaseFrame?, renderStyle: CityRenderStyle, holdsFrame: Bool = false
     ) -> some View {
         let paletteFrame = CityPalette.frame(date: date, demo: cityCycleDemo)
         let densityStages = director.effectiveStages(at: date)
@@ -1511,7 +1519,8 @@ struct CitySceneView: View {
                 sample: paletteFrame.sample,
                 date: date,
                 allocationFraction: backdropLoad,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                renderStyle: renderStyle
             )
             .equatable()
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
@@ -1521,7 +1530,9 @@ struct CitySceneView: View {
                         scape: scape,
                         staticPaths: staticPaths,
                         reduceMotion: reduceMotion,
-                        densityStages: densityStages
+                        densityStages: densityStages,
+                        renderStyle: renderStyle,
+                        isInteracting: isSceneInteracting
                     )
                     // Construction keeps animating (clamped at its final frame)
                     // until the retained base actually displays the finished
@@ -2244,6 +2255,7 @@ struct CityBackdropView: View, Equatable {
     let date: Date
     let allocationFraction: Double
     let reduceMotion: Bool
+    let renderStyle: CityRenderStyle
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.geometrySignature == rhs.geometrySignature
@@ -2251,11 +2263,12 @@ struct CityBackdropView: View, Equatable {
             && lhs.date == rhs.date
             && lhs.allocationFraction == rhs.allocationFraction
             && lhs.reduceMotion == rhs.reduceMotion
+            && lhs.renderStyle == rhs.renderStyle
     }
 
     var body: some View {
         Canvas { context, size in
-            CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
+            CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion, renderStyle: renderStyle)
                 .drawBackdrop(
                     context: &context,
                     size: size,

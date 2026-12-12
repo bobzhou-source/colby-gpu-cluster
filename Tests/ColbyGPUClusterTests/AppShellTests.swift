@@ -80,6 +80,7 @@ final class AppShellTests: XCTestCase {
         XCTAssertEqual(preferences.refreshConfiguration.source, .ssh(host: "colby"))
         XCTAssertNil(preferences.refreshConfiguration.hubSource)
         XCTAssertEqual(preferences.appTheme, .blueprint)
+        XCTAssertEqual(preferences.cityRenderStyle, .voxel)
         XCTAssertEqual(preferences.mode, .router)
         XCTAssertEqual(preferences.routerQuery.role, .eval)
         XCTAssertEqual(preferences.gpuTelemetryPath, "/tmp/telemetry.json")
@@ -87,6 +88,7 @@ final class AppShellTests: XCTestCase {
         var refreshes: [RefreshConfiguration] = []
         preferences.onRefreshConfigurationChanged = { refreshes.append($0) }
         preferences.appTheme = .terminal
+        preferences.cityRenderStyle = .sprites
         preferences.routerGPUs = 2
         preferences.gpuTelemetryHost = "other-cluster"
         preferences.preferHubSocket = false
@@ -99,6 +101,7 @@ final class AppShellTests: XCTestCase {
 
         let reopened = AppPreferences(defaults: defaults)
         XCTAssertEqual(reopened.appTheme, .terminal)
+        XCTAssertEqual(reopened.cityRenderStyle, .sprites)
         XCTAssertEqual(reopened.routerQuery.gpus, 2)
         XCTAssertEqual(reopened.gpuTelemetryHost, "other-cluster")
         XCTAssertEqual(reopened.refreshConfiguration, refreshes.last)
