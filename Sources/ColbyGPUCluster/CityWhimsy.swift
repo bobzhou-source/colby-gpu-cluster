@@ -135,6 +135,10 @@ enum CityWhimsy {
         let tint: Tint
         /// 0..1 festival state: at 1 the balloon tows a pennant string.
         let celebration: Double
+        var wind: Double = 0
+        var sway: CGFloat = 0
+        var burner: Double = 0
+        var burnerProgress: Double?
     }
 
     struct Spark: Equatable, Sendable {
@@ -173,7 +177,9 @@ enum CityWhimsy {
 
     /// All bands: returns a five-bird flock crossing the world sky diagonally. Renderers draw
     /// sky life in their dynamic layer, so province, city, and street all retain the flock.
-    static func birds(date: Date, reduceMotion: Bool) -> [Bird] {
+    static func birds(date: Date, reduceMotion: Bool, night: Double = 0,
+                      storm: Bool = false, scatterSince: Date? = nil) -> [Bird] {
+        guard night <= 0.5, !storm else { return [] }
         let seconds = date.timeIntervalSinceReferenceDate
         let progress = reduceMotion ? 0.35 : positiveRemainder(seconds / 45, 1)
         let leaderX = CGFloat(-20 + 200 * progress)
@@ -187,26 +193,52 @@ enum CityWhimsy {
             flock.append(Bird(x: leaderX - 2.2 * distance, y: leaderY + 1.6 * distance, z: 15 - 0.3 * distance, flapPhase: flapPhase))
             flock.append(Bird(x: leaderX - 2.2 * distance, y: leaderY - 1.6 * distance, z: 15 - 0.3 * distance, flapPhase: flapPhase))
         }
+        guard !reduceMotion, let scatterSince else { return flock }
+        let elapsed = date.timeIntervalSince(scatterSince)
+        guard (0..<3).contains(elapsed) else { return flock }
+        let spread = CGFloat(sin(elapsed / 3 * .pi))
+        for index in flock.indices {
+            let bird = flock[index]
+            let side = index.isMultiple(of: 2) ? -1.0 : 1.0
+            let lane = CGFloat((index + 1) / 2)
+            flock[index] = Bird(
+                x: bird.x - lane * spread * 5, y: bird.y + side * lane * spread * 7,
+                z: bird.z + spread * (2 + lane), flapPhase: bird.flapPhase + elapsed * 10
+            )
+        }
         return flock
     }
 
     /// All bands: returns a warm hot-air balloon crossing the world sky. Renderers draw it in
     /// their dynamic layer, applying `bob` to `z`, so province, city, and street all retain it.
     /// `celebration` (0..1) tows a pennant string when the cluster is fully taken.
-    static func balloon(date: Date, reduceMotion: Bool, celebration: Double = 0) -> Balloon {
+    static func balloon(date: Date, reduceMotion: Bool, celebration: Double = 0,
+                        wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
         let seconds = date.timeIntervalSinceReferenceDate
-        let progress = reduceMotion ? 0.4 : positiveRemainder(seconds / 70, 1)
-        let loop = reduceMotion ? 0 : Int(floor(seconds / 70))
+        let gust = min(1, max(0, wind))
+        // Wind changes the instantaneous drift without multiplying a weather
+        // change by the epoch clock and teleporting the balloon on ingress.
+        let clock = seconds / 70
+        let base = positiveRemainder(clock, 1)
+        let drift = base + 0.5 * gust * sin(base * 2 * .pi) / (2 * .pi)
+        let progress = reduceMotion ? 0.4 : drift
+        let loop = reduceMotion ? 0 : Int(floor(clock))
+        let elapsed = burnerSince.map { date.timeIntervalSince($0) }
+        let burst = elapsed.flatMap { (0..<3.2).contains($0) ? $0 / 3.2 : nil }
+        let climb = burst.map { pow(sin($0 * .pi), 0.75) } ?? 0
+        let burner = burst.map { min(1, (1 - $0) * 2.4) } ?? 0
+        let sway = reduceMotion ? 0 : CGFloat(sin(seconds * (0.63 + gust * 0.4)) * gust)
         let tint = loop.isMultiple(of: 2)
             ? Tint(red: 1, green: 0.58, blue: 0.24, opacity: 0.92)
             : Tint(red: 0.96, green: 0.34, blue: 0.28, opacity: 0.92)
         return Balloon(
             x: CGFloat(-10 + 180 * progress),
             y: CGFloat(110 - 60 * progress),
-            z: 20,
-            bob: reduceMotion ? 0 : CGFloat(2 * sin(progress * .pi * 6)),
+            z: 20 + (reduceMotion ? 0 : 5.5 * climb),
+            bob: reduceMotion ? 0 : CGFloat(2 * sin(progress * .pi * 6)) + sway * 0.8,
             tint: tint,
-            celebration: min(1, max(0, celebration))
+            celebration: min(1, max(0, celebration, burner * 0.8, gust * 0.8)),
+            wind: gust, sway: sway, burner: burner, burnerProgress: burst
         )
     }
 
@@ -444,6 +476,10 @@ enum CityWhimsy {
         var roar: CGFloat = 0
         /// Cluster-derived liveliness 0...1; scales every motion amplitude.
         var liveliness: CGFloat = 1
+        var state: KaijuState = .meadowLounge
+        var dorsalCharge: Double = 0
+        var roarProgress: Double?
+        var reasonText = "Lounging by the river"
 
         /// Jaw lower-z drop while roaring.
         var jawDrop: CGFloat { roar * 0.62 }
@@ -451,11 +487,275 @@ enum CityWhimsy {
         var headRear: CGFloat { roar * 0.95 }
     }
 
+    enum KaijuState: Equatable, Sendable {
+        case meadowLounge, heatPatrol, roarSalute, stormFlinch
+    }
+
+    struct KaijuHabitat: Sendable {
+        let corridor: RouteMetrics
+
+        init(bounds: CGRect, occupancy: CityOccupancy) {
+            // A bank entrance leads into the eastern meadow, then follows
+            // the pad perimeter toward the southern meadow. Sweep the
+            // largest art footprint along every accepted segment, rather
+            // than trusting endpoints or collision-testing animation frames.
+            let obstacles = occupancy.footprints.filter {
+                switch $0.tag {
+                case .plot, .building, .shop, .bridge, .campground, .terrain: true
+                default: false
+                }
+            }
+            let shore: [(CGFloat, CGFloat)] = [0.16, 0.12, 0.08, 0.04].map { s in
+                CityScape.riverPoint(s, lateral: CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s) + 5)
+            }
+            let east = bounds.maxX - 5
+            let south = bounds.maxY - 8.5
+            let north = min(south, bounds.minY + CityCreatureGeometry.Kaiju.tailReach + 0.5)
+            let lane = max(bounds.minX + 5, min(east, shore.last?.0 ?? east))
+            let bank = shore.map { (max(bounds.minX + 5, min(east, $0.0)), max(north, min(south, $0.1))) }
+            let approachY = bank.last?.1 ?? north
+            let southWest = max(bounds.minX + 20, obstacles.lazy.filter { $0.tag == .plot }.map(\.rect.minX).min() ?? lane)
+            let waypoints = bank + [(east, approachY), (east, south), (min(east, southWest), south)]
+
+            func clear(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) -> Bool {
+                let swept = CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: a.0, y: a.1, heading: -1, bob: 0))
+                    .union(CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: b.0, y: b.1, heading: -1, bob: 0)))
+                    .insetBy(dx: -0.25, dy: -0.25)
+                return bounds.contains(swept) && !obstacles.contains { $0.rect.intersects(swept) }
+            }
+
+            var route: [(CGFloat, CGFloat)] = []
+            var best: [(CGFloat, CGFloat)] = []
+            var length: CGFloat = 0
+            var bestLength: CGFloat = -1
+            for (a, b) in zip(waypoints, waypoints.dropFirst()) {
+                let steps = max(1, Int(ceil(hypot(b.0 - a.0, b.1 - a.1) / 3)))
+                for step in 0..<steps {
+                    func point(_ step: Int) -> (CGFloat, CGFloat) {
+                        let t = CGFloat(step) / CGFloat(steps)
+                        return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+                    }
+                    let start = point(step), end = point(step + 1)
+                    if clear(start, end) {
+                        if route.isEmpty { route.append(start) }
+                        route.append(end)
+                        length += hypot(end.0 - start.0, end.1 - start.1)
+                    } else if !route.isEmpty {
+                        if length > bestLength {
+                            bestLength = length
+                            swap(&best, &route)
+                        }
+                        route.removeAll(keepingCapacity: true)
+                        length = 0
+                    }
+                }
+            }
+            if length > bestLength && !route.isEmpty { best = route }
+            if let entry = best.first {
+                let connector = Self.connectShore(to: entry, bounds: bounds, obstacles: obstacles, clear: clear)
+                corridor = RouteMetrics(connector + best)
+            } else {
+                corridor = RouteMetrics(waypoints.first { clear($0, $0) }.map { [$0] } ?? [(lane, approachY)])
+            }
+        }
+
+        /// Find a route through open ground where a straight approach from the
+        /// river is blocked. Rasterize swept keep-outs just once per map, then
+        /// trace the shortest walk from the perimeter to an unobstructed bank.
+        private static func connectShore(
+            to entry: (CGFloat, CGFloat), bounds: CGRect, obstacles: [CityOccupancy.Footprint],
+            clear: ((CGFloat, CGFloat), (CGFloat, CGFloat)) -> Bool
+        ) -> [(CGFloat, CGFloat)] {
+            func bank(at y: CGFloat) -> (station: CGFloat, x: CGFloat) {
+                let s = min(1, max(0, (y - 28) / 112))
+                return (s, CityScape.riverPoint(s, lateral: CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)).x)
+            }
+            let entryBank = bank(at: entry.1)
+            if entry.0 >= entryBank.x - 1, entry.0 <= entryBank.x + 12, (28...140).contains(entry.1) { return [] }
+            let footprint = CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: 0, y: 0, heading: -1, bob: 0))
+            let west = bounds.minX - footprint.minX + 0.5
+            let north = bounds.minY - footprint.minY + 0.5
+            let east = bounds.maxX - footprint.maxX - 0.5
+            let south = bounds.maxY - footprint.maxY - 0.5
+            guard east > west, south > north else { return [] }
+            let width = max(2, Int(ceil((east - west) / 3)) + 1)
+            let height = max(2, Int(ceil((south - north) / 3)) + 1)
+            let dx = (east - west) / CGFloat(width - 1)
+            let dy = (south - north) / CGFloat(height - 1)
+            func point(_ cell: Int) -> (CGFloat, CGFloat) {
+                (west + CGFloat(cell % width) * dx, north + CGFloat(cell / width) * dy)
+            }
+            let unvisited = -1, blocked = -2
+            var parents = [Int](repeating: unvisited, count: width * height)
+            for obstacle in obstacles {
+                // Include half a grid step around every sampled center. With
+                // axis-aligned neighbors this checks the entire swept segment,
+                // not just its endpoints.
+                let box = obstacle.rect
+                let left = max(0, Int(ceil((box.minX - footprint.maxX - dx / 2 - west) / dx)))
+                let right = min(width - 1, Int(floor((box.maxX - footprint.minX + dx / 2 - west) / dx)))
+                let top = max(0, Int(ceil((box.minY - footprint.maxY - dy / 2 - north) / dy)))
+                let bottom = min(height - 1, Int(floor((box.maxY - footprint.minY + dy / 2 - north) / dy)))
+                if left > right || top > bottom { continue }
+                for row in top...bottom {
+                    for cell in (row * width + left)...(row * width + right) { parents[cell] = blocked }
+                }
+            }
+            var shoreColumns = [Int](repeating: -1, count: height)
+            for row in 0..<height {
+                let y = north + CGFloat(row) * dy
+                let (s, bankX) = bank(at: y)
+                let first = min(width, max(0, Int(ceil((bankX - 1 - west) / dx))))
+                for column in 0..<first { parents[row * width + column] = blocked }
+                if (28...140).contains(y), !(0.30...0.70).contains(s), first < width {
+                    shoreColumns[row] = min(width - 1, Int(floor((bankX + 11 - west) / dx)))
+                }
+            }
+
+            let column = min(width - 1, max(0, Int(((entry.0 - west) / dx).rounded())))
+            let row = min(height - 1, max(0, Int(((entry.1 - north) / dy).rounded())))
+            var frontier: [Int] = []
+            for y in max(0, row - 1)...min(height - 1, row + 1) {
+                for x in max(0, column - 1)...min(width - 1, column + 1) {
+                    let cell = y * width + x
+                    guard parents[cell] == unvisited, clear(entry, point(cell)) else { continue }
+                    parents[cell] = cell
+                    frontier.append(cell)
+                }
+            }
+            var head = 0
+            while head < frontier.count {
+                let cell = frontier[head]
+                let x = cell % width, y = cell / width
+                if x <= shoreColumns[y] {
+                    var path = [point(cell)]
+                    var current = cell
+                    while parents[current] != current {
+                        current = parents[current]
+                        path.append(point(current))
+                    }
+                    return path
+                }
+                func visit(_ next: Int) {
+                    guard parents[next] == unvisited else { return }
+                    parents[next] = cell
+                    frontier.append(next)
+                }
+                if x > 0 { visit(cell - 1) }
+                if y > 0 { visit(cell - width) }
+                if y + 1 < height { visit(cell + width) }
+                if x + 1 < width { visit(cell + 1) }
+                head += 1
+            }
+            return []
+        }
+
+        func distance(nearest target: CGPoint) -> CGFloat {
+            var result: CGFloat = 0
+            var best = CGFloat.infinity
+            for segment in corridor.segments {
+                let dx = segment.endX - segment.startX, dy = segment.endY - segment.startY
+                let tx = target.x - segment.startX, ty = target.y - segment.startY
+                let t = min(1, max(0, (tx * dx + ty * dy) / (segment.length * segment.length)))
+                let x = tx - dx * t, y = ty - dy * t
+                let distance = x * x + y * y
+                if distance < best {
+                    best = distance
+                    result = segment.prefixLength + t * segment.length
+                }
+            }
+            return result
+        }
+    }
+
+    struct KaijuLure: Equatable, Sendable {
+        let anchor: CGPoint
+        let dorsalCharge: Double
+        let reasonText: String
+
+        static func hottest(in scape: CityScape, mood: ClusterMood, vitals: ClusterVitals) -> Self? {
+            var best: (plot: CityPlot, temperature: Double?, utilization: Double?, power: Double?, score: Double)?
+            for plot in scape.plots where !plot.isCivic {
+                guard let node = mood.nodesByPlotID[plot.id], !node.isDrained else { continue }
+                let slot = mood.slotTelemetry(plotID: plot.id)
+                let temperature = slot?.temperatureCelsius ?? node.temperatureCelsius
+                let utilization = slot?.utilizationPercent.map { $0 / 100 } ?? node.utilization
+                let power = slot?.powerDrawWatts ?? node.powerDrawWatts
+                let hot = (temperature ?? 0) >= 72, busy = (utilization ?? 0) >= 0.80
+                guard hot || busy || plot.id == vitals.busiestPlotID else { continue }
+                let score = hot ? 2 + (temperature ?? 0) / 100 : busy ? 1 + (utilization ?? 0) : 0
+                if score > (best?.score ?? -.infinity) {
+                    best = (plot, temperature, utilization, power, score)
+                }
+            }
+            guard let best else { return nil }
+            let plot = best.plot
+            var reason = "Drawn to \(plot.node.name)"
+            if let temperature = best.temperature { reason += " · \(Int(temperature.rounded()))°C" }
+            if let utilization = best.utilization { reason += " · \(Int((utilization * 100).rounded()))% GPU" }
+            let utilization = best.utilization ?? mood.nodesByPlotID[plot.id]?.load ?? mood.load
+            let charge = min(1, max(0, best.power.map { 0.65 * utilization + 0.35 * min(1, $0 / 400) } ?? utilization))
+            return Self(anchor: CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2),
+                        dorsalCharge: charge, reasonText: reason)
+        }
+    }
+
+    struct KaijuSalute: Equatable, Sendable {
+        static let duration: TimeInterval = 2.6
+        let start: Date
+        let reasonText: String
+    }
+
+    static func kaijuRoamer(date: Date, reduceMotion: Bool, habitat: KaijuHabitat,
+                            patrolAnchor: CGFloat?, load: Double, charge: Double,
+                            patrolReason: String?, salute: KaijuSalute?, flash: Double,
+                            travelCenter: CGFloat? = nil) -> KaijuPose {
+        let seconds = date.timeIntervalSinceReferenceDate
+        let patrol = patrolAnchor != nil || load >= 0.35
+        let roarProgress = salute.flatMap {
+            let elapsed = date.timeIntervalSince($0.start)
+            return (0..<KaijuSalute.duration).contains(elapsed) ? elapsed / KaijuSalute.duration : nil
+        }
+        let state: KaijuState = flash > 0.04 ? .stormFlinch
+            : roarProgress != nil ? .roarSalute : patrol ? .heatPatrol : .meadowLounge
+        let length = habitat.corridor.length
+        let range = min(length / 2, 5)
+        let center = travelCenter ?? patrolAnchor ?? (patrol ? length * 0.65 : range)
+        let period = 64.0
+        let gaitDate = roarProgress == nil ? date : salute?.start ?? date
+        let gaitTime = gaitDate.timeIntervalSinceReferenceDate
+        let phase = positiveRemainder(gaitTime / period, 1)
+        let offset = reduceMotion ? 0 : (2 * triangleWave(phase) - 1) * range
+        let distance = center + offset
+        let point = habitat.corridor.sample(distance: distance)
+        let motion = !reduceMotion && state != .stormFlinch && state != .roarSalute && range > 0
+        let walkPeriod = 2.6
+        let step = motion ? CGFloat(positiveRemainder(gaitTime / walkPeriod, 1)) : 0
+        let flinch = reduceMotion ? 0 : CGFloat(min(1, flash))
+        let roar = roarProgress.map { reduceMotion ? 0.85 : min(1, $0 * 8, (1 - $0) * 5) } ?? 0
+        let reason = switch state {
+        case .meadowLounge: "Lounging by the river"
+        case .heatPatrol: patrolReason ?? "Patrolling the meadow"
+        case .roarSalute: salute?.reasonText ?? "Saluting the city"
+        case .stormFlinch: "Startled by lightning"
+        }
+        return KaijuPose(
+            x: point.x, y: point.y, heading: -1,
+            bob: (motion ? 0.16 * sin(step * .pi * 2) : 0) - 0.62 * flinch,
+            step: step, stride: motion && (0..<length).contains(distance) ? range * CGFloat(walkPeriod / period) : 0,
+            sway: 0, tailPhase: reduceMotion ? 1.1 : CGFloat(seconds * .pi * 2 / 5.2),
+            roar: state == .stormFlinch ? 0 : CGFloat(roar), liveliness: patrol ? 0.85 : 0.32,
+            state: state, dorsalCharge: charge, roarProgress: state == .roarSalute ? roarProgress : nil,
+            reasonText: reason
+        )
+    }
+
     /// What the saucer should look at this cycle, derived from cluster data.
     /// All fields optional: a fully idle cluster leaves the UFO on patrol.
     struct UFOMission: Equatable, Sendable {
         /// World-space center of the busiest lit plot (most jobs, then load).
         var scanTarget: CGPoint?
+        var scanSite: String?
         /// Scheduler job pressure at the scan target; drives beam strength while hovering.
         var scanIntensity: Double = 0
         /// World-space anchor of the pending-job queue.
@@ -463,87 +763,86 @@ enum CityWhimsy {
         var queueDepth: Int = 0
     }
 
+    enum UFOBeamTint: Equatable, Sendable {
+        case cyan, marigold, amber, coral
+
+        var rgb: UInt32 {
+            switch self {
+            case .cyan: 0x59E8F6
+            case .marigold: 0xFFDB68
+            case .amber: 0xFFAC43
+            case .coral: 0xFF7970
+            }
+        }
+
+        var pigment: RGB {
+            RGB(r: Double((rgb >> 16) & 255), g: Double((rgb >> 8) & 255), b: Double(rgb & 255))
+        }
+    }
+
+    struct UFOInvestigation: Equatable, Sendable {
+        static let duration: TimeInterval = 15
+        let start: Date
+        let target: CGPoint
+        let tint: UFOBeamTint
+        let reasonText: String
+    }
+
     struct UFOEvent: Equatable, Sendable {
         let x: CGFloat
         let y: CGFloat
         let altitude: CGFloat
         let beam: CGFloat
+        var tint: UFOBeamTint = .cyan
+        var reasonText = "Patrolling the river"
+
+        var worldCenter: CGPoint { CGPoint(x: x, y: y) }
+        var projectedCenter: CGPoint { IsoProjection.project(x, y, altitude) }
+
+        var groundLight: CityPixelLight {
+            let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
+            // The wide lower cone catches both ground and elevated roofs.
+            return CityPixelLight(position: SIMD3(Float(x), Float(y), 3.5) * density,
+                                  color: tint.rgb, radius: (6 + 3 * Float(beam)) * density,
+                                  intensity: 1.45 * Float(beam))
+        }
     }
 
-    /// A friendly kaiju patrols a narrow meadow habitat beside the city core,
-    /// remaining discoverable as the camera moves through every zoom band.
-    /// `energy` (0..1) follows cluster activity: a busy cluster keeps the
-    /// kaiju lively; an empty one leaves it dozing with a barely-there bob.
-    /// Reduced motion freezes it at a stable, fully connected stance.
-    static func kaijuPose(date: Date, reduceMotion: Bool, bounds: CGRect, energy: Double = 1) -> KaijuPose {
-        let patrolPeriod: Double = 36
-        let phase = reduceMotion
-            ? 0.31
-            : positiveRemainder(date.timeIntervalSinceReferenceDate / patrolPeriod, 1)
+    /// The 90-second patrol can detour to the busiest plot or pending queue.
+    /// New scheduler events interrupt it for a dedicated inspection.
+    static func ufoEvent(date: Date, reduceMotion: Bool, bounds: CGRect, mission: UFOMission? = nil,
+                         investigation: UFOInvestigation? = nil) -> UFOEvent {
+        let patrol = ufoPatrol(date: date, reduceMotion: reduceMotion, bounds: bounds, mission: mission)
+        guard let investigation else { return patrol }
+        let elapsed = date.timeIntervalSince(investigation.start)
+        guard (0..<UFOInvestigation.duration).contains(elapsed) else { return patrol }
+        let approach = min(1, elapsed / 2.6)
+        let depart = max(0, min(1, (elapsed - 11) / (UFOInvestigation.duration - 11)))
+        func smooth(_ value: Double) -> Double { value * value * (3 - 2 * value) }
+        let toward = reduceMotion ? 1 : smooth(approach) * (1 - smooth(depart))
+        let target = investigation.target
+        return UFOEvent(
+            x: patrol.x + (target.x - patrol.x) * toward,
+            y: patrol.y + (target.y - patrol.y) * toward,
+            altitude: patrol.altitude + (15.8 - patrol.altitude) * toward,
+            beam: patrol.beam + (0.94 - patrol.beam) * toward,
+            tint: investigation.tint, reasonText: investigation.reasonText
+        )
+    }
+
+    private static func ufoPatrol(date: Date, reduceMotion: Bool, bounds: CGRect, mission: UFOMission?) -> UFOEvent {
         let seconds = date.timeIntervalSinceReferenceDate
-        let travel = triangleWave(phase)
-        let safe = bounds.insetBy(
-            dx: CityCreatureGeometry.Kaiju.tailReach,
-            dy: CityCreatureGeometry.Kaiju.footprint.height / 2 + 1
-        )
-        let liveliness = CGFloat(0.25 + 0.75 * min(1, max(0, energy)))
-        // Lateral carriage sway rides on the patrol lane; the rig subtracts
-        // it from the feet so planted toes never drift with the body roll.
-        // Capped so lanes minus sway plus half a foot stay inside the
-        // culled footprint depth.
-        let sway = CGFloat(sin(phase * .pi * 4)) * min(0.25, safe.height * 0.008) * liveliness
-        // Bound the patrol excursion rather than clipping stride after the
-        // speed calculation. Every stance then cancels actual world travel,
-        // including on large maps, without overstretching the leg rig.
-        let walkPeriod: Double = 2.6
-        let maximumStride: CGFloat = 0.5
-        let patrolSpan = min(safe.width * 0.04, maximumStride * 2 * CGFloat(patrolPeriod / walkPeriod))
-        let travelRate = reduceMotion ? CGFloat(0) : patrolSpan * 2 / CGFloat(patrolPeriod)
-        let stride = travelRate * CGFloat(walkPeriod) / 4
-        let x = safe.minX + safe.width * 0.75 + patrolSpan * (travel - 0.5)
-        let y = safe.minY + safe.height * 0.454 + sway
-        // Roar: a ~2s smooth pulse once per 36s patrol loop, while facing +x.
-        let roarDistance = min(abs(phase - 0.22), 1 - abs(phase - 0.22))
-        let roarRaw = max(0, 1 - roarDistance / 0.055)
-        let roarEnvelope = roarRaw * roarRaw * (3 - 2 * roarRaw)
-        return KaijuPose(
-            x: x,
-            y: y,
-            heading: phase < 0.5 ? 1 : -1,
-            bob: reduceMotion ? 0 : CGFloat(sin(phase * .pi * 8)) * 0.35 * liveliness,
-            // Reduced motion freezes locomotion at a connected neutral
-            // stance: step 0 parks both lift clocks at zero crossings, so
-            // both feet ground on their stations with the chains level.
-            step: reduceMotion ? 0 : CGFloat(positiveRemainder(seconds / walkPeriod, 1)),
-            stride: reduceMotion ? 0 : stride,
-            sway: sway,
-            tailPhase: reduceMotion ? 1.1 : CGFloat(seconds * .pi * 2 / 5.2),
-            roar: reduceMotion ? 0 : CGFloat(roarEnvelope) * liveliness,
-            liveliness: liveliness
-        )
-    }
-
-    /// A recurring saucer crosses the near-city sky where its ground beam and
-    /// hull remain discoverable at every zoom band. Without a mission it
-    /// patrols the legacy lane; with one it runs 90-second sorties - easing
-    /// out to the busiest plot (or the pending queue every other loop),
-    /// hovering low with a beam scaled to the target's load, then returning.
-    static func ufoEvent(date: Date, reduceMotion: Bool, bounds: CGRect, mission: UFOMission? = nil) -> UFOEvent {
-        let phase = reduceMotion
-            ? 0.58
-            : positiveRemainder(date.timeIntervalSinceReferenceDate / 28, 1)
-        let kaijuPhase = reduceMotion
-            ? 0.31
-            : positiveRemainder(date.timeIntervalSinceReferenceDate / 36, 1)
-        let companionLaneOffset: CGFloat = sin(kaijuPhase * .pi * 2) >= 0 ? 0.012 : 0
+        let sortieLength: Double = 90
+        let phase = reduceMotion ? 0.58 : positiveRemainder(seconds / sortieLength, 1)
+        let sweep = 0.5 - 0.5 * cos(phase * .pi * 2)
         let safe = bounds.insetBy(
             dx: CityCreatureGeometry.UFO.diameter / 2,
             dy: CityCreatureGeometry.UFO.diameter / 2
         )
-        // Legacy patrol lane; also the anchor sorties depart from and return to.
+        // The quiet flight lane also anchors sortie departures and returns.
         let patrol = (
-            x: safe.minX + safe.width * (0.793 + companionLaneOffset + 0.03 * CGFloat(phase)),
-            y: safe.minY + safe.height * 0.446 - safe.width * companionLaneOffset
+            x: safe.minX + safe.width * (0.799 + 0.03 * sweep),
+            y: safe.minY + safe.height * 0.446
         )
         guard let mission, mission.scanTarget != nil || mission.queueTarget != nil else {
             return UFOEvent(
@@ -556,10 +855,8 @@ enum CityWhimsy {
             )
         }
 
-        let seconds = date.timeIntervalSinceReferenceDate
-        let sortieLength: Double = 90
         let loop = reduceMotion ? 0 : Int(floor(seconds / sortieLength))
-        let sortie = reduceMotion ? 0.5 : positiveRemainder(seconds / sortieLength, 1)
+        let sortie = reduceMotion ? 0.5 : phase
         // Alternate between scanning the busiest plot and inspecting the queue.
         let visitQueue = mission.queueDepth > 0
             && mission.queueTarget != nil
@@ -591,7 +888,15 @@ enum CityWhimsy {
         let altitude = 22.4 - 5.6 * hover + CGFloat(sin(seconds * 1.7)) * 0.5 * hover
         let pulse = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(seconds * 2.3)
         let beam = 0.15 + (beamStrength - 0.15) * hover * (0.75 + 0.25 * pulse)
-        return UFOEvent(x: x, y: y, altitude: altitude, beam: beam)
+        let reason: String
+        if toward < 0.25 {
+            reason = "Patrolling the river"
+        } else if visitQueue {
+            reason = "Surveying the queue · \(mission.queueDepth) pending"
+        } else {
+            reason = mission.scanSite.map { "Scanning busy district · \($0)" } ?? "Scanning the busiest district"
+        }
+        return UFOEvent(x: x, y: y, altitude: altitude, beam: beam, reasonText: reason)
     }
 
     private static func triangleWave(_ value: Double) -> CGFloat { CGFloat(1 - abs(2 * positiveRemainder(value, 1) - 1)) }

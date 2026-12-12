@@ -4,14 +4,20 @@ import SwiftUI
 extension CityRenderer {
     // MARK: - Backdrop
 
-    private static let starPositions: [(x: CGFloat, y: CGFloat)] = (0..<90).map { index in
-        (
-            CGFloat(Self.byteHash("57A7-x-\(index)") & 0xffff) / 65_535,
-            CGFloat(Self.byteHash("57A7-y-\(index)") & 0xffff) / 65_535
-        )
+    private static let starPositions: [(x: CGFloat, y: CGFloat, radius: CGFloat)] = (0..<46).map { index in
+        let hash = UInt(bitPattern: Self.byteHash("atlas-star-\(index)"))
+        return (CGFloat(hash % 997) / 997, CGFloat((hash >> 10) % 991) / 991,
+                0.0011 + CGFloat((hash >> 20) % 3) * 0.0005)
     }
 
-    private static var cachedStarTwinkles: (step: Int, values: [Double])?
+    private static var cachedStarTwinkles = (step: Int.min, values: [Double](repeating: 0, count: starPositions.count))
+
+    private static let backdropCloudKeys = ["weather.cloud.storm", "weather.cloud.active", "weather.cloud.calm"]
+    private static let backdropCloudRows: [(seed: Double, y: CGFloat, pace: Double, scale: CGFloat, opacity: Double)] = [
+        (0.14, 0.10, 0.85, 0.85, 0.80),
+        (0.78, 0.14, 1.05, 0.95, 0.85),
+        (0.34, 0.22, 0.95, 0.75, 0.72),
+    ]
 
     /// The sheet behind the plate. A bokashi wash runs from the hour's
     /// zenith pigment to bare paper by mid-frame, so the land sits on paper
@@ -21,7 +27,9 @@ extension CityRenderer {
         size: CGSize,
         sample: CityPalette.Sample,
         date: Date = Date(timeIntervalSinceReferenceDate: 0),
-        allocationFraction: Double = 0
+        tier: WeatherTier = .calm,
+        wind: Double = ClusterMood.calm.wind,
+        cloudTravel: Double? = nil
     ) {
         // The lower sheet stays close to bare paper at every daylight hour;
         // only the band behind the far rim takes the hour's pigment.
@@ -42,49 +50,54 @@ extension CityRenderer {
         )
         let unit = min(size.width, size.height)
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
+        let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let celestialVisibility = CityWeatherFX.celestialVisibility(tier: tier)
+        let travel = reduceMotion ? 0 : cloudTravel ?? time * CityWeatherFX.cloudDriftSpeed(wind: wind)
         if sample.night > 0.3 {
-            // A fixed scatter of small stars; the count stays low so the
-            // night reads as dyed cloth, not a planetarium.
-            let strength = min(1, (sample.night - 0.3) / 0.5)
-            for star in 0..<46 {
-                let hash = UInt(bitPattern: Self.byteHash("atlas-star-\(star)"))
-                let x = CGFloat(hash % 997) / 997 * size.width
-                let y = CGFloat((hash >> 10) % 991) / 991 * size.height * 0.46
-                let r = unit * (0.0011 + CGFloat((hash >> 20) % 3) * 0.0005)
-                let fade = 1 - Double(y / (size.height * 0.46)) * 0.6
+            let step = Int(floor(time * 8))
+            if Self.cachedStarTwinkles.step != step {
+                Self.cachedStarTwinkles.step = step
+                for index in Self.starPositions.indices {
+                    Self.cachedStarTwinkles.values[index] = CityWeatherFX.starTwinkle(index: index, time: Double(step) / 8)
+                }
+            }
+            let strength = 0.62 * min(1, (sample.night - 0.3) / 0.5) * celestialVisibility
+            let pigment = CalmCityStyle.moon.color
+            for (index, star) in Self.starPositions.enumerated() {
+                let x = star.x * size.width, y = star.y * size.height * 0.46
+                let r = unit * star.radius
+                let fade = 1 - Double(star.y) * 0.6
                 let starRect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
                 context.fill(
                     pixelArtActive ? Path(starRect) : Path(ellipseIn: starRect),
-                    with: .color(CalmCityStyle.moon.color.opacity(0.62 * strength * fade))
+                    with: .color(pigment.opacity(strength * fade * Self.cachedStarTwinkles.values[index]))
                 )
             }
         }
-        if let cloudKey = reactiveCloudSpriteKey(allocationFraction: allocationFraction) {
+        if let cloudKey = reactiveCloudSpriteKey(tier: tier) {
             drawReactiveCloudSprites(
                 cloudKey: cloudKey,
                 context: &context,
                 size: size,
                 sample: sample,
-                date: date,
-                allocationFraction: allocationFraction
+                time: time,
+                travel: travel,
+                tier: tier
             )
         } else {
             // Suyari-gasumi: stepped mist, each bank a stack of touching bars
             // fused into one flat shape. It takes the horizon pigment, so it is
             // paper by day, amber at golden hour, and a paler indigo at night.
-            let mist = Self.mixed(sample.skyHorizon, sample.night > 0.5 ? CalmCityStyle.lavender : CalmCityStyle.paper, 0.35)
+            let wash = Self.mixed(sample.skyHorizon, sample.night > 0.5 ? CalmCityStyle.lavender : CalmCityStyle.paper, 0.35)
+            let mist = Self.mixed(wash, CalmCityStyle.ink, (1 - celestialVisibility) * 0.44)
             let bar = unit * 0.0105
-            let banks: [(x: CGFloat, y: CGFloat, bars: [(dx: CGFloat, w: CGFloat)])] = [
-                (-0.04, 0.150, [(0.10, 0.20), (0.0, 0.36), (0.05, 0.24), (0.16, 0.10)]),
-                (0.60, 0.080, [(0.0, 0.22), (0.05, 0.46), (0.12, 0.20)]),
-                (0.76, 0.262, [(0.05, 0.30), (0.0, 0.18)]),
-            ]
             var fog = Path()
-            for bank in banks {
+            for (index, bank) in Self.backdropMistBanks.enumerated() {
+                let x = CityWeatherFX.wrappedCloudX(seed: bank.x, travel: travel * (0.85 + 0.1 * Double(index)), padding: 0.52)
                 for (row, piece) in bank.bars.enumerated() {
                     fog.addRoundedRect(
                         in: CGRect(
-                            x: size.width * (bank.x + piece.dx),
+                            x: size.width * (CGFloat(x) + piece.dx),
                             y: size.height * bank.y + CGFloat(row) * bar,
                             width: size.width * piece.w,
                             height: bar + 0.5
@@ -93,7 +106,7 @@ extension CityRenderer {
                     )
                 }
             }
-            context.fill(fog, with: .color(mist.color.opacity(0.74 - 0.5 * sample.night)))
+            context.fill(fog, with: .color(mist.color.opacity(0.74 - 0.5 * sample.night + 0.1 * (1 - celestialVisibility))))
         }
         drawSheetKey(context: &context, size: size, sample: sample)
         if sample.t > 0.25 && sample.t < 0.75 {
@@ -102,7 +115,7 @@ extension CityRenderer {
         }
         // The moon prints only once the sky has gone to indigo, so it never
         // shows as a pale disc against the dusk wash.
-        let presence = min(1, max(0, (sample.night - 0.3) / 0.3))
+        let presence = min(1, max(0, (sample.night - 0.3) / 0.3)) * celestialVisibility
         if presence > 0 {
             let diameter = unit * 0.11
             let position = CityLighting.celestialPosition(palette: sample)
@@ -118,17 +131,21 @@ extension CityRenderer {
         }
     }
 
-    private func reactiveCloudSpriteKey(allocationFraction: Double) -> String? {
-        let clampedLoad = min(1, max(0, allocationFraction))
-        let candidates: [String]
-        if clampedLoad >= 0.75 {
-            candidates = ["weather.cloud.storm", "weather.cloud.active", "weather.cloud.calm"]
-        } else if clampedLoad >= 0.35 {
-            candidates = ["weather.cloud.active", "weather.cloud.calm"]
-        } else {
-            candidates = ["weather.cloud.calm"]
+    private static let backdropMistBanks: [(x: Double, y: CGFloat, bars: [(dx: CGFloat, w: CGFloat)])] = [
+        (-0.04, 0.150, [(0.10, 0.20), (0.0, 0.36), (0.05, 0.24), (0.16, 0.10)]),
+        (0.60, 0.080, [(0.0, 0.22), (0.05, 0.46), (0.12, 0.20)]),
+        (0.76, 0.262, [(0.05, 0.30), (0.0, 0.18)]),
+    ]
+
+    private func reactiveCloudSpriteKey(tier: WeatherTier) -> String? {
+        switch tier {
+        case .surge, .storm:
+            spriteAtlas.firstAvailableKey(Self.backdropCloudKeys)
+        case .active:
+            spriteAtlas.firstAvailableKey(["weather.cloud.active", "weather.cloud.calm"])
+        case .calm:
+            spriteAtlas.firstAvailableKey(["weather.cloud.calm"])
         }
-        return spriteAtlas.firstAvailableKey(candidates)
     }
 
     private func drawReactiveCloudSprites(
@@ -136,40 +153,156 @@ extension CityRenderer {
         context: inout GraphicsContext,
         size: CGSize,
         sample: CityPalette.Sample,
-        date: Date,
-        allocationFraction: Double
+        time: TimeInterval,
+        travel: Double,
+        tier: WeatherTier
     ) {
-        let clampedLoad = min(1, max(0, allocationFraction))
-
-        let driftTime = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        let cloudRows: [(seed: Double, yFrac: CGFloat, speedScale: Double, scale: CGFloat, opacity: Double)] = [
-            (0.14, 0.10, 0.85, 0.85, 0.80),
-            (0.78, 0.14, 1.05, 0.95, 0.85),
-            (0.34, 0.22, 0.95, 0.75, 0.72),
-        ]
-        let swayAmp = Double(size.width) * 0.032
-        let freq = 0.07 + 0.14 * clampedLoad
-        for (idx, row) in cloudRows.enumerated() {
-            let sway = reduceMotion
-                ? 0
-                : sin(driftTime * freq * row.speedScale + Double(idx) * 2.1) * swayAmp
-            let x = size.width * CGFloat(row.seed) + CGFloat(sway)
-            let y = size.height * row.yFrac
-            let effectiveOpacity = row.opacity * (1.0 - sample.night) + 0.42 * sample.night
+        guard size.width > 0 else { return }
+        // Every tier uses the same wrap span, so changing the cloud art
+        // doesn't move a bank to a new phase.
+        let cloudWidth = Self.backdropCloudKeys.reduce(CGFloat.zero) { width, key in
+            max(width, spriteAtlas.projectedSpriteBounds(key: key, at: .zero)?.width ?? 0)
+        }
+        let padding = max(0.12, Double(cloudWidth / size.width))
+        let nightOpacity = tier >= .surge ? 0.62 : 0.42
+        for (idx, row) in Self.backdropCloudRows.enumerated() {
+            let x = size.width * CGFloat(CityWeatherFX.wrappedCloudX(seed: row.seed, travel: travel * row.pace, padding: padding))
+            let y = size.height * row.y
+            let effectiveOpacity = row.opacity * (1.0 - sample.night) + nightOpacity * sample.night
             _ = spriteAtlas.drawAnySprite(
                 key: cloudKey,
                 context: &context,
                 at: CGPoint(x: x, y: y),
                 flipX: idx % 2 == 1,
-                time: driftTime,
+                time: time,
                 phaseOffset: Double(idx) * 1.3,
                 reduceMotion: reduceMotion,
                 sample: sample,
-                litFraction: clampedLoad >= 0.75 ? 0.8 : 0.15,
+                litFraction: tier >= .surge ? 0.8 : 0.15,
                 opacity: effectiveOpacity,
                 scaleMultiplier: row.scale
             )
         }
+    }
+
+    /// All floating pieces (including their hit boxes and emitters) use the
+    /// same lift. The retained ground shadow uses the settled base height.
+    func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval) -> CGFloat {
+        let base = civicIslandFloatZ(for: plot)
+        guard !reduceMotion else { return base }
+        let load = Double(plot.cpuBucket ?? 0) / 4
+        let phase = Double(plot.x * 0.13 + plot.y * 0.21)
+        return base + CGFloat(0.23 * (1 - 0.80 * load) * sin(time * 0.85 + phase))
+    }
+
+    private static let chasmMistKeys = ["chasm.mist.0", "chasm.mist.1"]
+    private static let chasmMistBanks: [(x: Double, y: CGFloat, pace: Double, scale: CGFloat, flip: Bool)] =
+        (0..<9).map { index in
+            let row = index / 3, column = index % 3
+            let hash = UInt(bitPattern: Self.byteHash("chasm-cloud-bank-\(row)-\(column)"))
+            return (
+                (Double(column) + 0.5 + (Double(hash % 47) / 47 - 0.5) * 0.46) / 3,
+                0.22 + 0.62 * (CGFloat(row) + 0.5) / 3,
+                0.54 + 0.20 * Double(row), 1.0 + CGFloat((hash >> 12) % 5) * 0.1,
+                (hash >> 16) % 2 == 1
+            )
+        }
+
+    private static let chasmMistMaxScale = chasmMistBanks.reduce(1) { max($0, $1.scale) }
+
+    private static let chasmMistStamp: (body: Path, shadow: Path, highlight: Path) = {
+        var body = Path(), shadow = Path(), highlight = Path()
+        for lobe in 0..<4 {
+            let hash = UInt(bitPattern: Self.byteHash("chasm-mist-lobe-\(lobe)"))
+            let x = CGFloat(lobe * 20 - 30), y = CGFloat(Int(hash % 5) - 2) * 2
+            let rx = CGFloat(17 + (hash >> 6) % 15), ry = CGFloat(6 + (hash >> 12) % 5)
+            for dy in stride(from: -ry + 1, to: ry, by: 2) {
+                let half = (rx * sqrt(1 - dy * dy / (ry * ry)) / 2).rounded() * 2
+                let rect = CGRect(x: x - half, y: y + dy, width: half * 2, height: 2)
+                body.addRect(rect)
+                if dy > ry * 0.28 { shadow.addRect(rect.offsetBy(dx: 2, dy: 2)) }
+                if dy < -ry * 0.42 { highlight.addRect(rect.insetBy(dx: 2, dy: 0)) }
+            }
+        }
+        return (body, shadow, highlight)
+    }()
+
+    func drawChasmMist(context: inout GraphicsContext, chasm: CGRect, visibleRect: CGRect,
+                       sample: CityPalette.Sample, travel: Double) {
+        let interior = chasm.insetBy(dx: 0.23, dy: 0.23)
+        guard !interior.isEmpty else { return }
+        let nw = IsoProjection.project(interior.minX, interior.minY)
+        let ne = IsoProjection.project(interior.maxX, interior.minY)
+        let se = IsoProjection.project(interior.maxX, interior.maxY)
+        let sw = IsoProjection.project(interior.minX, interior.maxY)
+        let width = ne.x - sw.x, height = se.y - nw.y
+        let rect = CGRect(x: sw.x, y: nw.y, width: width, height: height)
+        guard rect.intersects(visibleRect) else { return }
+        let clip = Path { path in
+            path.addLines([nw, ne, se, sw])
+            path.closeSubpath()
+        }
+        var mist = context
+        mist.clip(to: clip)
+        let opacity = 0.66 - 0.30 * sample.night
+        let firstKey = spriteAtlas.firstAvailableKey(Self.chasmMistKeys)
+        let secondKey = spriteAtlas.hasSprite(key: "chasm.mist.1") ? "chasm.mist.1" : firstKey
+        var radiusX: CGFloat = 88
+        var radiusY: CGFloat = 22
+        for key in Self.chasmMistKeys {
+            guard let bounds = spriteAtlas.projectedSpriteBounds(key: key, at: .zero) else { continue }
+            radiusX = max(radiusX, max(-bounds.minX, bounds.maxX) * Self.chasmMistMaxScale)
+            radiusY = max(radiusY, max(-bounds.minY, bounds.maxY) * Self.chasmMistMaxScale)
+        }
+        let visible = visibleRect.insetBy(dx: -radiusX, dy: -radiusY)
+        let padding = Double(radiusX / width)
+        let stamp = Self.chasmMistStamp
+        let body = nightified(Self.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.45), sample: sample, attenuation: 0.42)
+        let shade = nightified(Self.mixed(sample.skyTop, CalmCityStyle.lavender, 0.45), sample: sample, attenuation: 0.48)
+        let rim = nightified(Self.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.15), sample: sample, attenuation: 0.36)
+        for (index, bank) in Self.chasmMistBanks.enumerated() {
+            let x = CityWeatherFX.wrappedCloudX(seed: bank.x, travel: travel * bank.pace, padding: padding)
+            let point = CGPoint(x: rect.minX + CGFloat(x) * width, y: rect.minY + bank.y * height)
+            guard visible.contains(point) else { continue }
+            if let key = index.isMultiple(of: 2) ? firstKey : secondKey,
+               spriteAtlas.drawStaticSprite(key: key, context: &mist, at: point, sample: sample, litFraction: 0.15,
+                                           opacity: opacity, scaleMultiplier: bank.scale, flipX: bank.flip) {
+                continue
+            }
+            var cloud = mist
+            cloud.translateBy(x: point.x, y: point.y)
+            cloud.scaleBy(x: bank.flip ? -bank.scale : bank.scale, y: bank.scale)
+            cloud.fill(stamp.shadow, with: .color(shade.opacity(opacity * 0.48)))
+            cloud.fill(stamp.body, with: .color(body.opacity(opacity * 0.65)))
+            cloud.fill(stamp.highlight, with: .color(rim.opacity(opacity * 0.56)))
+        }
+    }
+
+    func lightningTargets(mood: ClusterMood, plan: CityRenderPlan, camera: CityCamera, size: CGSize,
+                          kaiju: CityWhimsy.KaijuPose, titan: CGRect, time: TimeInterval) -> (CGFloat?, CGFloat?) {
+        func visibleX(_ projected: CGPoint) -> CGFloat? {
+            let point = camera.apply(projected)
+            guard CGRect(origin: .zero, size: size).contains(point) else { return nil }
+            return point.x
+        }
+        var hotX: CGFloat?
+        var hottest = -Double.infinity
+        for plot in plan.visiblePlots {
+            guard let node = mood.nodesByPlotID[plot.id], node.isHot,
+                  let x = visibleX(IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)) else { continue }
+            let temperature = mood.slotTelemetry(plotID: plot.id)?.temperatureCelsius ?? node.temperatureCelsius ?? 0
+            if temperature > hottest {
+                hotX = x
+                hottest = temperature
+            }
+        }
+        let monster = visibleX(IsoProjection.project(kaiju.x, kaiju.y, 2))
+        let golem = visibleX(CGPoint(x: titan.midX, y: titan.midY))
+        if let hotX {
+            let preferGolem = CityWeatherFX.lightningPrefersTitan(time: time)
+            return (hotX, preferGolem ? golem ?? monster : monster ?? golem)
+        }
+        return (monster ?? golem, monster == nil ? nil : golem)
     }
 
     /// The plate's printed key in the lower-right margin: one pigment square

@@ -44,9 +44,8 @@ struct CityRenderer {
         frame: CityFrameState,
         refreshState: SnapshotRefreshState,
         hoverPoint: CGPoint?,
-        hoveredPlotID: String?,
         selectedPlotID: String?,
-        bubble: (plotID: String, agentID: String, text: String, shownAt: Date)?,
+        bubble: CityWhyBubble?,
         route: CityRoute? = nil,
         hitSink: CitySceneHitSink? = nil
     ) {
@@ -61,7 +60,7 @@ struct CityRenderer {
             renderer.paintLiveOverlay(
                 context: &context, size: size, date: date, sample: sample, palette: palette,
                 camera: camera, band: band, frame: frame, refreshState: refreshState,
-                hoverPoint: hoverPoint, hoveredPlotID: hoveredPlotID, selectedPlotID: selectedPlotID,
+                hoverPoint: hoverPoint, selectedPlotID: selectedPlotID,
                 bubble: bubble, route: route, hitSink: hitSink, flash: flash
             )
         }
@@ -70,8 +69,8 @@ struct CityRenderer {
     private func paintLiveOverlay(
         context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample,
         palette: AppPalette, camera: CityCamera, band: ZoomBand, frame: CityFrameState,
-        refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, hoveredPlotID: String?,
-        selectedPlotID: String?, bubble: (plotID: String, agentID: String, text: String, shownAt: Date)?,
+        refreshState: SnapshotRefreshState, hoverPoint: CGPoint?,
+        selectedPlotID: String?, bubble: CityWhyBubble?,
         route: CityRoute?, hitSink: CitySceneHitSink?, flash: Double
     ) {
         let construction = frame.construction
@@ -92,7 +91,8 @@ struct CityRenderer {
         let lod = CityDetailLevel(scale: camera.scale, band: band)
         let vitals = frame.vitals
         let wake = frame.titanWake
-        let ufoMission = frame.ufoMission
+        let kaiju = frame.kaiju
+        let ufo = frame.ufo
         // The golem's pose is resolved once per overlay pass so the posed
         // masses, their depth bounds, and their capture phases all agree.
         // Under Reduce Motion the breath phase pins to mid-swell: the
@@ -105,23 +105,28 @@ struct CityRenderer {
             wake: CGFloat(wake),
             breath: golemBreath
         )
-        // Ambient world life: animated river sparkle and distant avenue traffic.
-        drawWaterShimmer(context: &context, date: date, sample: sample, speedMultiplier: frame.riverTempo)
+        let mood = frame.mood
+        hitSink?.beginFrame(camera: camera)
+        drawWaterShimmer(context: &context, date: date, sample: sample, speedMultiplier: frame.riverTempo,
+                         mood: mood, visibleRect: plan.visibleRect, hitSink: hitSink)
         let chasm = worksChasmBounds()
+        if let chasm {
+            drawChasmMist(context: &context, chasm: chasm, visibleRect: plan.visibleRect,
+                          sample: sample, travel: frame.cloudTravel)
+        }
         // Layer 1: one depth-sorted pass for every vertical object. The
         // stationary world (buildings, civic islands, trees, lamps, props,
         // parked cars, golem masses) joins the live actors here, so nothing
         // is clipped, skipped or punched: nearer objects paint later.
         var queue = CityLiveQueue()
         // One cluster mood drives weather, node FX, wind and walkers.
-        let mood = frame.mood
         let fxTime = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let windSpeed = (0.55 + 2.0 * vitals.allocationFraction) * mood.windSpeedMultiplier
         drawMoodGround(context: &context, mood: mood, plan: plan, sample: sample, time: fxTime)
         let bounds = staticPaths.groundWorldBounds
-        let kaiju = CityWhimsy.kaijuPose(date: date, reduceMotion: reduceMotion, bounds: bounds, energy: vitals.allocationFraction)
+        drawCampgroundClearings(context: &context, plan: plan, chasm: chasm, sample: sample)
         if let voxelFrame {
-            gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date, kaiju: kaiju)
+            gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date)
             voxelFrame.drawPools(context: &context)
         }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
@@ -134,10 +139,14 @@ struct CityRenderer {
             lighting: lighting,
             band: band,
             chasm: chasm,
-            wind: TreeWind(date: date, speed: windSpeed),
+            wind: TreeWind(date: date, speed: windSpeed, gust: mood.wind),
+            cpuLoadByPlotID: mood.cpuLoadByPlotID,
             golemPose: golemPose,
             hitSink: hitSink
         )
+        enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
+        enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample,
+                           band: band, date: date, hitTesting: hitSink != nil)
         let farTrafficRadius = max(0.5, 1.0 / max(camera.scale, 0.01))
         for car in frame.vehicles.ambient {
             if isCivicRoadPoint((car.x, car.y), chasm: chasm) { continue }
@@ -166,7 +175,6 @@ struct CityRenderer {
 
         let hasAnimatedFountain = band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim")
         let hasAnimatedHoist = renderStyle == .sprites && spriteAtlas.hasSprite(key: "prop.hoist.anim")
-        let hasCampfireAnim = spriteAtlas.hasSprite(key: "prop.campfire.anim")
         let hasWaterfallAnim = spriteAtlas.hasSprite(key: "fx.waterfall.anim")
         let hasVentAnim = renderStyle == .sprites && band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
 
@@ -350,7 +358,7 @@ struct CityRenderer {
             
             if plot.isCivic {
                 let islandKey = civicIslandSpriteKey(for: plot)
-                let floatZ: CGFloat = islandKey != nil ? civicIslandFloatZ(for: plot) : 0
+                let floatZ: CGFloat = islandKey != nil ? liveCivicIslandFloatZ(for: plot, time: fxTime) : 0
                 enqueueCivicMachinery(
                     queue: &queue,
                     plot: plot,
@@ -448,20 +456,28 @@ struct CityRenderer {
             }
             
             // Row 5: Activities
-            if !plot.isCivic, let scene = staticPaths.placement.activities[plot.id] {
+            if !plot.isCivic, plot.mode != .closed, let scene = staticPaths.placement.activities[plot.id] {
+                let activityID = "activity-\(plot.id)"
+                let hasCorgi = scene.kind == .picnic || scene.kind == .dogWalk
+                let target: CityHitTarget = hasCorgi ? .picnic(plot.id) : .activity(scene.kind)
                 let corgiJoyful = frame.corgiLeapingPlotIDs.contains(plot.id)
+                let clicked = !hasCorgi && bubble?.entityID == activityID && bubble.map {
+                    CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) > 0
+                } == true
                 let hitBounds = hitSink != nil && Self.dynamicActorOpacity(lod: lod) > 0
-                    ? activityHitBounds(scene: scene, plotID: plot.id, time: fxTime, corgiJoyful: corgiJoyful)
+                    ? activityHitBounds(scene: scene, plotID: plot.id, time: fxTime, corgiJoyful: corgiJoyful,
+                                        windAllocation: vitals.allocationFraction)
                     : nil
                 queue.enqueue(
                     CitySceneEntity(
-                        id: "activity-\(plot.id)",
+                        id: activityID,
                         layer: .world,
                         anchor: CityWorldAnchor(x: scene.x, y: scene.y, z: scene.z + 0.05),
                         sortKey: IsoProjection.sortKey(x: scene.x, y: scene.y),
                         box: .around(x: scene.x, y: scene.y, radius: 1.2, z0: scene.z, z1: scene.z + 1.6),
                         projectedVisualBounds: hitBounds,
-                        hitTarget: hitBounds.map { _ in .picnic(plot.id) }
+                        hitTarget: hitBounds.map { _ in target },
+                        minimumHitRadius: 4
                     )
                 ) { [self] ctx in
                     var context = ctx
@@ -475,6 +491,7 @@ struct CityRenderer {
                         lod: lod,
                         windAllocation: vitals.allocationFraction,
                         corgiJoyful: corgiJoyful,
+                        clicked: clicked,
                         hoverPoint: hoverPoint,
                         camera: camera
                     )
@@ -530,41 +547,6 @@ struct CityRenderer {
             }
             
             
-            // Row 8: Cars - per-car extraction
-            if band == .street && !(chasm != nil && plot.isCivic) {
-                let cone = CityRenderPolicies.headlightCone(band: band)
-                for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] {
-                    if case .commute = car.kind {
-                        let seat = (x: car.x, y: car.y, alongX: car.alongX)
-                        let hash = stableByteHash(car.id) & Int.max
-                        let kind = Self.carKind(forHash: hash)
-                        let carBounds = hitSink == nil ? nil : (renderStyle == .voxel
-                            ? vehicleVisualBounds(car)
-                            : carVisualBounds(x: seat.x, y: seat.y, alongX: seat.alongX, kind: kind))
-                        queue.enqueue(
-                            CitySceneEntity(
-                                id: "car-\(car.id)",
-                                layer: .world,
-                                anchor: CityWorldAnchor(x: seat.x, y: seat.y, z: 0.5),
-                                sortKey: IsoProjection.sortKey(x: seat.x, y: seat.y),
-                                box: renderStyle == .voxel ? vehicleDepthBox(car) : Self.carDepthBox(x: seat.x, y: seat.y, alongX: seat.alongX),
-                                projectedVisualBounds: carBounds,
-                                hitTarget: .commuteCar(car.id)
-                            )
-                        ) { [self] ctx in
-                            var context = ctx
-                            drawVehicle(context: &context, car: car, sample: sample, hazardOn: false)
-                            if renderStyle == .sprites, let cone {
-                                drawHeadlightCone(context: &context, at: (seat.x, seat.y), alongX: seat.alongX, cone: cone)
-                            }
-                        }
-                        if let start = frame.carHonks[car.id],
-                           let progress = CityWorldSimulation.eventProgress(since: start, duration: CityWorldSimulation.carHonkDuration, at: date) {
-                            enqueueHonk(queue: &queue, id: car.id, x: seat.x, y: seat.y, alongX: seat.alongX, progress: progress)
-                        }
-                    }
-                }
-            }
             // Row 17: Searchlight
             if !plot.isCivic, band != .province,
                plot.mode == .lit, GPUTier(rawValue: plot.node.profile) == .h200,
@@ -699,7 +681,21 @@ struct CityRenderer {
                 }
             }
             
-            // Row 18: Fireworks - per-spark extraction
+            // Job exit FX share this overlay in voxel and sprite modes.
+            if band != .province {
+                let hazard = frame.hazardSighsByPlot[plot.id]
+                let gentle = frame.gentlePuffsByPlot[plot.id]
+                if let progress = CityWorldSimulation.eventProgress(
+                    since: hazard, duration: CityWorldSimulation.exitPuffDuration, at: date
+                ) {
+                    enqueueExitPuff(plot: plot, progress: progress, hazard: true, reduceMotion: reduceMotion, queue: &queue)
+                }
+                if let progress = CityWorldSimulation.eventProgress(
+                    since: gentle, duration: CityWorldSimulation.exitPuffDuration, at: date
+                ) {
+                    enqueueExitPuff(plot: plot, progress: progress, hazard: false, reduceMotion: reduceMotion, queue: &queue)
+                }
+            }
             if band != .province, let launch = frame.celebrationsByPlot[plot.id] {
                 let fireworkScale = plan.lifeScale.fireworkRadius
                 for (sparkIndex, spark) in CityWhimsy.fireworkParticles(
@@ -861,8 +857,9 @@ struct CityRenderer {
         // Province waiters and the GPU-queue line are agents now; queued
         // cars still idle along the commuter lane at city and street zoom.
         if band != .province {
+            let queueCull = plan.visibleRect.insetBy(dx: -32, dy: -32)
             for (index, car) in frame.vehicles.queue.enumerated() {
-                guard case .queued = car.kind else { continue }
+                guard case .queued = car.kind, queueCull.contains(IsoProjection.project(car.x, car.y)) else { continue }
                 let anchor = (car.x, car.y)
                 queue.enqueue(
                     CitySceneEntity(
@@ -870,8 +867,10 @@ struct CityRenderer {
                         layer: .world,
                         anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: 0.5),
                         sortKey: IsoProjection.sortKey(x: anchor.0, y: anchor.1),
-                        box: renderStyle == .voxel ? vehicleDepthBox(car) : Self.carDepthBox(x: anchor.0, y: anchor.1, alongX: false),
-                        screenBounds: nil
+                        box: vehicleDepthBox(car),
+                        projectedVisualBounds: hitSink == nil ? nil : vehicleVisualBounds(car),
+                        hitTarget: .queuedCar(car.id),
+                        minimumHitRadius: 4
                     )
                 ) { [self] ctx in
                     var context = ctx
@@ -886,59 +885,16 @@ struct CityRenderer {
                         time: reduceMotion ? 0.1 : date.timeIntervalSinceReferenceDate + Double(index) * 0.17
                     )
                 }
+                if let start = frame.carHonks[car.id],
+                   let progress = CityWorldSimulation.eventProgress(since: start, duration: CityWorldSimulation.carHonkDuration, at: date) {
+                    enqueueHonk(queue: &queue, id: car.id, x: car.x, y: car.y, alongX: car.alongX, progress: progress)
+                }
             }
         }
 
         if let gate = scape.worksGate {
             enqueueWorksEntrance(queue: &queue, gate: gate, pending: frame.cpuPending, identity: frame.identity, camera: camera, band: band,
                                  date: date, sample: sample, lighting: lighting, visibleRect: plan.visibleRect)
-        }
-
-        // Animated crackling campfires on visible campgrounds
-        if hasCampfireAnim {
-            let hasCampSprite = spriteAtlas.hasSprite(key: "prop.campground")
-            for (campIdx, campground) in staticPaths.campgrounds.enumerated() {
-                if let chasm, chasm.insetBy(dx: -6, dy: -6).contains(campground.center) { continue }
-                let basePt = IsoProjection.project(campground.center.x, campground.center.y, hasCampSprite ? 0.0 : 0.06)
-                let firePt = hasCampSprite ? CGPoint(x: basePt.x, y: basePt.y - 3.2) : basePt
-                guard plan.visibleRect.insetBy(dx: -24, dy: -24).contains(firePt) else { continue }
-                let firePhase = Double(campIdx) * 0.35
-                queue.enqueue(
-                    CitySceneEntity(
-                        id: "campground-fire-\(campIdx)",
-                        layer: .world,
-                        anchor: CityWorldAnchor(x: campground.center.x, y: campground.center.y, z: 0.06),
-                        sortKey: IsoProjection.sortKey(x: campground.center.x, y: campground.center.y) + 0.02,
-                        box: .around(x: campground.center.x, y: campground.center.y, radius: 0.4, z0: 0.06, z1: 1.5),
-                        screenBounds: nil
-                    )
-                ) { [self] ctx in
-                    var context = ctx
-                    _ = spriteAtlas.drawAnySprite(
-                        key: "prop.campfire.anim",
-                        context: &context,
-                        at: firePt,
-                        time: date.timeIntervalSinceReferenceDate,
-                        phaseOffset: firePhase,
-                        speedMultiplier: 0.9 + 0.4 * vitals.allocationFraction,
-                        reduceMotion: reduceMotion,
-                        sample: sample,
-                        litFraction: sample.night > 0.2 ? 1.0 : 0.75,
-                        scaleMultiplier: hasCampSprite ? 0.96 : 1.0
-                    )
-                    let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-                    for emberIdx in 0..<3 {
-                        let frac = reduceMotion ? (0.3 + Double(emberIdx) * 0.22) : ((t * 0.7 + Double(emberIdx) * 0.33 + firePhase).truncatingRemainder(dividingBy: 1.0))
-                        let ex = firePt.x + CGFloat(sin(frac * .pi * 2 + Double(emberIdx) * 2.0)) * 2.2
-                        let ey = firePt.y - 4.0 - CGFloat(frac) * 9.0
-                        let fade = sin(min(1, max(0, frac)) * .pi)
-                        context.fill(
-                            Path(CGRect(x: ex - 0.75, y: ey - 0.75, width: 1.5, height: 1.5)),
-                            with: .color(Color(red: 1.0, green: 0.72, blue: 0.24).opacity(0.85 * fade))
-                        )
-                    }
-                }
-            }
         }
 
         // Row 13: Strollers - per-stroller extraction
@@ -1023,9 +979,10 @@ struct CityRenderer {
         }
         
         let ferry = frame.vehicles.ferry
-        if let ferryKey = spriteAtlas.firstAvailableKey(["vehicle.ferry"]),
+        let ferryBounds = ferryVisualBounds(for: ferry)
+        if plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22)),
            case let .ferry(ahead, behind, _) = ferry.kind {
-            let pos = CGPoint(x: ferry.x, y: ferry.y)
+            let pos = ferry.worldPosition
             let theta = CitySpriteAtlas.headingRadians(dx: ahead.x - pos.x, dy: ahead.y - pos.y)
             let ferryPoint = IsoProjection.project(pos.x, pos.y, 0.05)
             let aheadPoint = IsoProjection.project(ahead.x, ahead.y, 0.04)
@@ -1038,8 +995,10 @@ struct CityRenderer {
                     layer: .world,
                     anchor: CityWorldAnchor(x: pos.x, y: pos.y, z: 0.05),
                     sortKey: IsoProjection.sortKey(x: pos.x, y: pos.y),
-                    box: .around(x: pos.x, y: pos.y, radius: 1.0, z0: 0, z1: 1.0),
-                    screenBounds: CGRect(x: ferryPoint.x - 16, y: ferryPoint.y - 16, width: 32, height: 32)
+                    box: .around(x: pos.x, y: pos.y, radius: 1.65, z0: 0, z1: 1.1),
+                    screenBounds: ferryBounds,
+                    projectedVisualBounds: ferryBounds,
+                    hitTarget: staticPaths.bridgeTop.contains(ferryPoint) ? nil : .ferry
                 )
             ) { [self] ctx in
                 var context = ctx
@@ -1051,7 +1010,7 @@ struct CityRenderer {
                 let rawTrailX = behindPoint.x - aheadPoint.x
                 let rawTrailY = behindPoint.y - aheadPoint.y
                 let trailLen = hypot(rawTrailX, rawTrailY)
-                if trailLen > 0.001 {
+                if !ferry.isDocked, trailLen > 0.001 {
                     let tx = rawTrailX / trailLen
                     let ty = rawTrailY / trailLen
                     let px = -ty
@@ -1087,29 +1046,28 @@ struct CityRenderer {
                         }
                     }
                 }
-                _ = spriteAtlas.drawAnySprite(
-                    key: ferryKey,
-                    context: &context,
-                    at: ferryPoint,
-                    headingRadians: theta,
-                    time: date.timeIntervalSinceReferenceDate,
-                    reduceMotion: reduceMotion,
-                    sample: sample,
-                    litFraction: sample.night > 0.2 ? 1.0 : 0.4
-                )
+                if !spriteAtlas.drawAnySprite(
+                    key: "vehicle.ferry", context: &context, at: ferryPoint, headingRadians: theta,
+                    time: date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion, sample: sample,
+                    litFraction: sample.night > 0.25 ? 1.0 : 0
+                ) {
+                    drawFerryHull(context: &context, at: ferryPoint,
+                                  axis: CGVector(dx: -rawTrailX, dy: -rawTrailY), sample: sample)
+                }
+                drawFerryFX(context: &context, ferry: ferry, horn: frame.ferryHorn, date: date, sample: sample)
             }
         }
 
         // Rows 14-16: Creature Events (Kaiju, UFO Beam, UFO Hull)
-        let kaijuRoaring = frame.kaijuRoarUntil.map { date < $0 } ?? false
+        let kaijuRoaring = kaiju.state == .roarSalute
         let kaijuDrawBounds = voxelFrame != nil
             ? CityVoxelKaiju.bounds(at: IsoProjection.project(kaiju.x, kaiju.y))
             : spriteAtlas.projectedSpriteBounds(
                 key: "landmark.kaiju", at: IsoProjection.project(kaiju.x, kaiju.y, kaiju.bob), flipX: kaiju.heading < 0
             )
-        let kaijuBounds = CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
+        let kaijuBounds = kaijuDrawBounds ?? CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
         // The beam can enter the viewport before the creature; it is not a hit target.
-        let kaijuCull = (kaijuDrawBounds ?? kaijuBounds).insetBy(dx: voxelFrame == nil ? 0 : -64, dy: 0)
+        let kaijuCull = kaijuBounds.insetBy(dx: kaijuRoaring ? -100 : 0, dy: kaijuRoaring ? -62 : 0)
         if plan.visibleRect.intersects(kaijuCull) {
             queue.enqueue(
                 CitySceneEntity(
@@ -1118,14 +1076,14 @@ struct CityRenderer {
                     anchor: CityWorldAnchor(x: kaiju.x, y: kaiju.y, z: 0),
                     sortKey: IsoProjection.sortKey(x: kaiju.x, y: kaiju.y),
                     box: .around(x: kaiju.x, y: kaiju.y, radius: 3.0, z0: 0, z1: 10),
-                    screenBounds: voxelFrame == nil ? kaijuBounds : kaijuCull,
-                    projectedVisualBounds: kaijuDrawBounds,
+                    screenBounds: kaijuCull,
+                    projectedVisualBounds: kaijuBounds,
                     hitTarget: .kaiju
                 )
             ) { [self] ctx in
                 var context = ctx
                 if voxelFrame != nil {
-                    drawVoxelKaiju(context: &context, pose: kaiju, roaring: kaijuRoaring)
+                    drawVoxelKaiju(context: &context, pose: kaiju)
                     return
                 }
                 drawKaiju(
@@ -1139,16 +1097,11 @@ struct CityRenderer {
                 drawKaijuMoodFX(
                     context: &context,
                     pose: kaiju,
-                    load: vitals.allocationFraction,
-                    roarProgress: frame.kaijuRoarUntil.flatMap {
-                        CityWorldSimulation.eventProgress(since: $0.addingTimeInterval(-2.6), duration: 2.6, at: date)
-                    },
                     time: fxTime
                 )
             }
         }
         
-        let ufo = CityWhimsy.ufoEvent(date: date, reduceMotion: reduceMotion, bounds: bounds, mission: ufoMission)
         if plan.visibleRect.intersects(CityCreatureGeometry.ufoProjectedBounds(for: ufo)) {
             let detail = CityCreatureDetail(band: band)
             
@@ -1190,14 +1143,22 @@ struct CityRenderer {
                 drawUFOBeam(context: &context, event: ufo, sample: sample, detail: detail)
             }
             
-            // Row 16: UFO Hull (aerial layer, skip)
+            // Only the hull is interactive, not the beam or ground shadow.
+            let ufoHullBounds = hitSink.map { _ in
+                spriteAtlas.projectedSpriteBounds(key: "landmark.ufo", at: IsoProjection.project(ufo.x, ufo.y, ufo.altitude))
+                    ?? CityWorldBox.around(x: ufo.x, y: ufo.y, radius: CityCreatureGeometry.UFO.diameter * 0.43,
+                                           z0: ufo.altitude - 1.55, z1: ufo.altitude + CityCreatureGeometry.UFO.domeHeight)
+                    .projectedBounds
+            }
             queue.enqueue(
                 CitySceneEntity(
                     id: "ufo-hull",
                     layer: .aerial,
                     anchor: CityWorldAnchor(x: ufo.x, y: ufo.y, z: ufo.altitude),
                     sortKey: IsoProjection.sortKey(x: ufo.x, y: ufo.y),
-                    screenBounds: nil
+                    projectedVisualBounds: ufoHullBounds,
+                    hitTarget: .ufo,
+                    minimumHitRadius: 6
                 )
             ) { [self] ctx in
                 var context = ctx
@@ -1208,21 +1169,35 @@ struct CityRenderer {
         // Row 22: Golem. Every posed mass is a static depth item (see
         // `enqueueStaticWorld`); the neck and head assembly draw here as
         // one item so the neck never paints over the face.
-        let titanWinking = frame.titanWinkUntil.map { date < $0 } ?? false
-        let effectiveTitanWake = titanWinking ? max(wake, 1.0) : wake
-        let titanKey = spriteAtlas.firstAvailableKey([
-            effectiveTitanWake > 0.35 ? "landmark.titan.awake" : "landmark.titan.sleeping",
+        let winkProgress = frame.titanWinkUntil.flatMap {
+            CityWorldSimulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date)
+        }
+        let titanWinking = winkProgress != nil
+        let effectiveTitanWake = titanWinking ? 1 : wake
+        let gazeTarget = CityTitanGaze.target(hover: hoverPoint.map(camera.invert), busyCPU: frame.titanWatchPoint,
+                                              ufo: ufo, kaiju: kaiju, seconds: fxTime)
+        let titanKey = voxelFrame == nil ? spriteAtlas.firstAvailableKey([
+            effectiveTitanWake >= 0.5 ? "landmark.titan.awake" : "landmark.titan.sleeping",
             "landmark.titan",
-        ])
+        ]) : nil
+        let golemOffset = voxelFrame != nil || titanKey != nil ? titanSpriteWorldOffset(for: golemPose) : .zero
+        var leafCanopy: CGPoint?
         if voxelFrame != nil || titanKey != nil {
-            let titanOffset = titanSpriteWorldOffset(for: golemPose)
-            let offsetX = titanOffset.width
-            let offsetY = titanOffset.height
+            let offsetX = golemOffset.width
+            let offsetY = golemOffset.height
             let anchor = IsoProjection.project(
                 golemPose.worldFootprintBounds.midX + offsetX,
                 golemPose.worldFootprintBounds.midY + offsetY,
                 0
             )
+            let atlasTitanBounds = titanKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: anchor) }
+            if titanWinking {
+                if voxelFrame != nil {
+                    leafCanopy = CityVoxelTitan.shoulderCanopy(at: anchor, wake: effectiveTitanWake, winking: true)
+                } else if let rect = atlasTitanBounds, titanKey == "landmark.titan.awake" {
+                    leafCanopy = CGPoint(x: rect.minX + rect.width * 0.78, y: rect.minY + rect.height * 0.24)
+                }
+            }
             queue.enqueue(
                 CitySceneEntity(
                     id: "titan-sprite",
@@ -1243,14 +1218,14 @@ struct CityRenderer {
                     ),
                     projectedVisualBounds: voxelFrame != nil
                         ? CityVoxelTitan.bounds(at: anchor, wake: effectiveTitanWake, winking: titanWinking)
-                        : titanKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: anchor) },
+                        : atlasTitanBounds,
                     hitTarget: .titan
                 )
             ) { [self] ctx in
                 var context = ctx
                 if voxelFrame != nil {
-                    drawVoxelTitan(context: &context, at: anchor, wake: effectiveTitanWake,
-                                   winking: titanWinking, date: date)
+                    drawVoxelTitan(context: &context, at: anchor, wake: effectiveTitanWake, load: frame.titanLoad,
+                                   winking: titanWinking, gazeTarget: gazeTarget, date: date)
                 } else if let titanKey {
                     _ = spriteAtlas.drawAnySprite(
                         key: titanKey,
@@ -1259,8 +1234,12 @@ struct CityRenderer {
                         time: date.timeIntervalSinceReferenceDate,
                         reduceMotion: reduceMotion,
                         sample: sample,
-                        litFraction: effectiveTitanWake
+                        litFraction: (0.25 + 0.75 * frame.titanLoad) * CityTitanGaze.eyelidOpenness(wake: effectiveTitanWake)
                     )
+                    if let rect = atlasTitanBounds, titanKey == "landmark.titan.awake" || titanKey == "landmark.titan.sleeping" {
+                        drawTitanSpriteEye(context: &context, in: rect, awake: titanKey == "landmark.titan.awake",
+                                           wake: effectiveTitanWake, load: frame.titanLoad, gazeTarget: gazeTarget)
+                    }
                 }
                 if titanWinking {
                     let headPt = CGPoint(x: anchor.x - 16, y: anchor.y - 36)
@@ -1273,20 +1252,6 @@ struct CityRenderer {
                         sample: sample,
                         scaleMultiplier: 1.5
                     )
-                    let t = reduceMotion ? 0.4 : date.timeIntervalSinceReferenceDate
-                    for leafIdx in 0..<7 {
-                        let frac = reduceMotion ? (0.2 + Double(leafIdx) * 0.1) : ((t * 0.65 + Double(leafIdx) * 0.14).truncatingRemainder(dividingBy: 1.0))
-                        let lx = anchor.x + CGFloat(leafIdx - 3) * 7.5 + CGFloat(sin(frac * .pi * 2 + Double(leafIdx))) * 3.0
-                        let ly = anchor.y - 42 + CGFloat(frac) * 34.0
-                        let fade = sin(min(1, max(0, frac)) * .pi)
-                        let leafColor = leafIdx.isMultiple(of: 2)
-                            ? nightified(CalmCityStyle.leaf, sample: sample)
-                            : nightified(CalmCityStyle.spruce, sample: sample)
-                        context.fill(
-                            Path(CGRect(x: lx - 1.0, y: ly - 0.8, width: 2.0, height: 1.6)),
-                            with: .color(leafColor.opacity(0.9 * fade))
-                        )
-                    }
                 }
             }
         } else {
@@ -1323,7 +1288,8 @@ struct CityRenderer {
                     date: date,
                     geometry: golemPose,
                     wake: effectiveTitanWake,
-                    band: band
+                    band: band,
+                    gazeTarget: gazeTarget
                 )
             }
         }
@@ -1331,19 +1297,16 @@ struct CityRenderer {
         enqueueGolemMoodFX(
             queue: &queue,
             golemPose: golemPose,
-            spriteOffset: voxelFrame != nil || titanKey != nil
-                ? titanSpriteWorldOffset(for: golemPose)
-                : .zero,
-            wake: effectiveTitanWake,
-            load: vitals.allocationFraction,
-            winkProgress: frame.titanWinkUntil.flatMap {
-                CityWorldSimulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date)
-            },
+            spriteOffset: golemOffset,
+            load: frame.titanLoad,
+            winkProgress: winkProgress,
+            leafCanopy: leafCanopy,
+            sample: sample,
             time: fxTime
         )
 
         // Rows 19-21: Balloon shadow, envelope, and birds
-        let balloon = CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: wake)
+        let balloon = frame.balloon
         let balloonGeometry = Self.balloonGeometry(model: balloon, bounds: bounds)
         // Ground decal: painted now, before the depth pass draws anything
         // that stands on the ground.
@@ -1351,23 +1314,35 @@ struct CityRenderer {
         drawDirectorGroundEvents(context: &context, frame: frame, date: date, sample: sample)
         enqueueDirectorEvents(queue: &queue, frame: frame, date: date, sample: sample, band: band)
         
-        // Row 19: Balloon envelope
+        // Envelope and basket, without the detached ground shadow.
+        let balloonVisualBounds = hitSink.map { _ in
+            spriteAtlas.projectedSpriteBounds(
+                key: "landmark.balloon",
+                at: IsoProjection.project(balloonGeometry.x, balloonGeometry.y, balloonGeometry.z - balloonGeometry.radius * 1.45)
+            ) ?? balloonGeometry.projectedBounds
+        }
         queue.enqueue(
             CitySceneEntity(
                 id: "balloon",
                 layer: .aerial,
                 anchor: CityWorldAnchor(x: balloonGeometry.x, y: balloonGeometry.y, z: balloonGeometry.z),
                 sortKey: IsoProjection.sortKey(x: balloonGeometry.x, y: balloonGeometry.y),
-                screenBounds: nil
+                projectedVisualBounds: balloonVisualBounds,
+                hitTarget: .balloon,
+                minimumHitRadius: 6
             )
         ) { [self] ctx in
             var context = ctx
-            drawHotAirBalloon(context: &context, visibleRect: plan.visibleRect, date: date, sample: sample, lighting: lighting, band: band, celebration: wake)
+            drawHotAirBalloon(context: &context, visibleRect: plan.visibleRect, date: date, sample: sample,
+                              lighting: lighting, band: band, liveModel: balloon, liveGeometry: balloonGeometry)
         }
         
         // Row 21: Birds - per-bird extraction without calling drawSkyWhimsy
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)
-        for (birdIndex, bird) in CityWhimsy.birds(date: date, reduceMotion: reduceMotion).enumerated() {
+        for (birdIndex, bird) in CityWhimsy.birds(
+            date: date, reduceMotion: reduceMotion, night: sample.night,
+            storm: mood.tier == .storm, scatterSince: frame.birdScatterAt
+        ).enumerated() {
             let wx = bounds.minX + (bird.x + 20) / 200 * bounds.width
             let wy = bounds.minY + (bird.y - 6) / 48 * bounds.height
             let point = IsoProjection.project(wx, wy, bird.z)
@@ -1400,7 +1375,7 @@ struct CityRenderer {
         }
         
         // Draw the unified queue
-        queue.draw(context: &context, camera: camera, hitSink: hitSink)
+        queue.draw(context: &context, hitSink: hitSink)
         drawMoodSky(
             worldContext: &context,
             screenContext: &overlayContext,
@@ -1410,7 +1385,14 @@ struct CityRenderer {
             sample: sample,
             time: fxTime,
             cameraScale: camera.scale,
-            flash: flash
+            flash: flash,
+            lightningTargets: flash > 0.02
+                ? lightningTargets(mood: mood, plan: plan, camera: camera, size: size, kaiju: kaiju,
+                                   titan: golemPose.renderBounds.offsetBy(
+                                    dx: (golemOffset.width - golemOffset.height) * IsoProjection.s,
+                                    dy: (golemOffset.width + golemOffset.height) * IsoProjection.fy),
+                                   time: fxTime)
+                : (nil, nil)
         )
         
         
@@ -1443,16 +1425,24 @@ struct CityRenderer {
             visibleRect: plan.visibleRect,
             telemetry: frame.telemetry,
             // A label gives way to the titan and to a route pennant rather than run under either.
-            exclusionRects: (band == .province ? [titanLabelExclusion] : []) + pennants.map(\.reach),
-            hoveredPlotID: hoveredPlotID
+            exclusionRects: (band == .province ? [titanLabelExclusion] : []) + pennants.map(\.reach)
         )
         drawRoutePennants(context: &overlayContext, pennants: pennants)
-        drawHoverTooltip(context: &overlayContext, point: hoverPoint, plotID: hoveredPlotID, scape: scape, band: band, size: size)
+        let bubbleOpacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) } ?? 0
+        if let hoverPoint, let entity = hitSink?.entity(at: hoverPoint), let target = entity.hitTarget,
+           bubbleOpacity == 0 || bubble?.target != target || bubble?.entityID != entity.id,
+           let text = CityWhyText.text(for: target, frame: frame, scape: scape, band: band) {
+            drawWhyBubble(context: &overlayContext, text: text, at: hoverPoint, size: size)
+        }
         if let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
             drawSelectionOutline(context: &context, plot: selectedPlot)
         }
-        if let bubble, let agent = frame.agents.first(where: { $0.id == bubble.agentID }) {
-            drawAgentBubble(context: &overlayContext, agent: agent, text: bubble.text, shownAt: bubble.shownAt, date: date, camera: camera, size: size)
+        if let bubble, bubbleOpacity > 0,
+           let bounds = hitSink?.visualBounds(for: bubble.target, entityID: bubble.entityID),
+           bounds.intersects(CGRect(origin: .zero, size: size)),
+           let text = CityWhyText.text(for: bubble.target, frame: frame, scape: scape, band: band) {
+            drawWhyBubble(context: &overlayContext, text: text, at: CGPoint(x: bounds.midX, y: bounds.minY),
+                          size: size, opacity: bubbleOpacity, pointer: true)
         }
         drawFreshnessOverlay(context: &overlayContext, size: size, state: refreshState, date: date)
     }
@@ -1579,6 +1569,33 @@ struct CityRenderer {
                 color: .white.opacity(0.16),
                 width: rimWidth
             )
+        }
+    }
+
+    private func enqueueExitPuff(plot: CityPlot, progress: Double, hazard: Bool,
+                                 reduceMotion: Bool, queue: inout CityLiveQueue) {
+        let x = plot.x + plot.w * 0.82
+        let y = plot.y + plot.d * 0.84
+        let t = reduceMotion ? 0.32 : progress
+        let fade = reduceMotion ? 0.72 : min(1, progress * 12) * (1 - progress)
+        let voxel = renderStyle == .voxel
+        let base = hazard ? Color(red: 0.98, green: 0.41, blue: 0.30) : Color(red: 0.79, green: 0.88, blue: 0.86)
+        let light = hazard ? Color(red: 1.0, green: 0.73, blue: 0.30) : Color(red: 0.96, green: 0.97, blue: 0.88)
+        queue.enqueue(CitySceneEntity(
+            id: hazard ? "hazard-sigh-\(plot.id)" : "exit-puff-\(plot.id)",
+            layer: .aerial, anchor: CityWorldAnchor(x: x, y: y, z: 1.2),
+            sortKey: IsoProjection.sortKey(x: x, y: y), screenBounds: nil
+        )) { context in
+            for i in 0..<(hazard ? 5 : 3) {
+                let offset = CGFloat(i) - (hazard ? 2 : 1)
+                let drift = CGFloat(0.42 + t * 0.9)
+                let rise = CGFloat(0.35 + t * (hazard ? 3.1 : 2.1)) - abs(offset) * 0.16
+                let p = IsoProjection.project(x + offset * drift, y - offset * drift * 0.35, rise)
+                let r = CGFloat(hazard ? 0.95 : 0.75) + CGFloat(t * 0.7)
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+                context.fill(voxel ? Path(rect) : Path(ellipseIn: rect),
+                             with: .color((i.isMultiple(of: 2) ? light : base).opacity(fade * 0.9)))
+            }
         }
     }
 

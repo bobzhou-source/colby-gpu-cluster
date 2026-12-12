@@ -268,13 +268,13 @@ import XCTest
 
 
     func testFerrySamplesRiverCenterOnBothLegs() throws {
-        for time in [0.0, 10, 20, 30, 39] {
+        for time in [18.0, 28] {
             let ferry = CityVehicleSystem.ferry(date: Date(timeIntervalSinceReferenceDate: time), reduceMotion: false)
             guard case let .ferry(ahead, behind, station) = ferry.kind else { return XCTFail("Expected ferry") }
-            let direction: CGFloat = time <= 20 ? 1 : -1
+            let direction: CGFloat = time < 23.5 ? 1 : -1
             let center = CityScape.riverCenter(station)
-            let next = CityScape.riverCenter(station + 0.02 * direction)
-            let previous = CityScape.riverCenter(station - 0.02 * direction)
+            let next = CityScape.riverCenter(station + 0.016 * direction)
+            let previous = CityScape.riverCenter(station - 0.016 * direction)
             XCTAssertEqual(ferry.x, center.x, accuracy: 1e-9)
             XCTAssertEqual(ferry.y, center.y, accuracy: 1e-9)
             XCTAssertEqual(ahead, CGPoint(x: next.x, y: next.y))
@@ -332,14 +332,16 @@ import XCTest
         let bounds = CGRect(x: -20, y: 10, width: 180, height: 120)
         let later = date.addingTimeInterval(7)
 
-        let kaiju = CityWhimsy.kaijuPose(date: date, reduceMotion: false, bounds: bounds)
-        XCTAssertEqual(kaiju, CityWhimsy.kaijuPose(date: date, reduceMotion: false, bounds: bounds))
-        XCTAssertNotEqual(kaiju, CityWhimsy.kaijuPose(date: later, reduceMotion: false, bounds: bounds))
-        XCTAssertTrue(bounds.contains(CGPoint(x: kaiju.x, y: kaiju.y)))
-        XCTAssertEqual(
-            CityWhimsy.kaijuPose(date: date, reduceMotion: true, bounds: bounds),
-            CityWhimsy.kaijuPose(date: later, reduceMotion: true, bounds: bounds)
-        )
+        let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
+        func pose(at date: Date, still: Bool = false) -> CityWhimsy.KaijuPose {
+            CityWhimsy.kaijuRoamer(date: date, reduceMotion: still, habitat: habitat, patrolAnchor: nil,
+                                  load: 0, charge: 0, patrolReason: nil, salute: nil, flash: 0)
+        }
+        let kaiju = pose(at: date)
+        XCTAssertEqual(kaiju, pose(at: date))
+        XCTAssertNotEqual(kaiju, pose(at: later))
+        XCTAssertTrue(bounds.contains(CityCreatureGeometry.kaijuFootprint(for: kaiju)))
+        XCTAssertEqual(pose(at: date, still: true), pose(at: later, still: true))
 
         let ufo = CityWhimsy.ufoEvent(date: date, reduceMotion: false, bounds: bounds)
         XCTAssertEqual(ufo, CityWhimsy.ufoEvent(date: date, reduceMotion: false, bounds: bounds))

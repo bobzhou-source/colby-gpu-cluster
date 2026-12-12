@@ -685,6 +685,14 @@ enum CityAtlasLayout {
         return plotID(for: node, resource: resource, ordinal: 1)
     }
 
+    static func plotIDs(for node: ClusterNode) -> [String] {
+        if node.kind == .cpu { return [civicPlotID(for: node)] }
+        return node.gres.flatMap { resource in
+            guard resource.count > 0 else { return [String]() }
+            return (1...resource.count).map { plotID(for: node, resource: resource, ordinal: $0) }
+        }
+    }
+
     fileprivate static func plotID(for node: ClusterNode, resource: GPUResource, ordinal: Int) -> String {
         if let first = node.gres.first, resource == first {
             return node.gres.count == 1 && resource.count == 1

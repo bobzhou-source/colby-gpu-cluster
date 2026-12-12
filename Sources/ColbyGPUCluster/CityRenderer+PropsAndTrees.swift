@@ -180,41 +180,61 @@ extension CityRenderer {
         box(context: &context, x: x + 0.15, y: y - 0.015, w: 0.11, d: 0.03, h: 0.95, z0: 0.92, top: flag, se: flag, sw: flag)
     }
 
-    func drawCampground(
-        context: inout GraphicsContext,
-        campground: CitySceneStaticPaths.Campground,
-        sample: CityPalette.Sample,
-        lighting: CityLighting.Sample,
-        band: ZoomBand
-    ) {
-        let center = campground.center
-        let projectedCenter = IsoProjection.project(center.x, center.y, 0)
-        let clearing = Path(ellipseIn: CGRect(
-            x: projectedCenter.x - 6.5,
-            y: projectedCenter.y - 3.1,
-            width: 13,
-            height: 6.2
-        ))
-        context.fill(
-            clearing,
-            with: .color(
-                nightified(
-                    Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.14),
-                    sample: sample
-                ).opacity(0.82)
-            )
-        )
-        if let campgroundKey = spriteAtlas.firstAvailableKey(["prop.campground"]),
-           spriteAtlas.drawStaticSprite(
-               key: campgroundKey,
-               context: &context,
-               at: projectedCenter,
-               sample: sample,
-               litFraction: sample.night > 0.3 ? 1.0 : 0.45
-           ) {
-            return
-        }
+    private static let campgroundTentOffsets = [CGPoint(x: -2.2, y: -0.8), CGPoint(x: 2.2, y: -0.4),
+                                                CGPoint(x: 0.8, y: 1.9)]
+    private static let campgroundVoxelKeys = (0...3).map { "campground-\($0)" }
 
+    func drawCampgroundClearings(context: inout GraphicsContext, plan: CityRenderPlan,
+                                 chasm: CGRect?, sample: CityPalette.Sample) {
+        let cull = plan.visibleRect.insetBy(dx: -34, dy: -18)
+        let sunnyGrass = Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.14)
+        let color = nightified(sunnyGrass, sample: sample).opacity(0.74)
+        for camp in staticPaths.campgrounds {
+            if chasm?.insetBy(dx: -6, dy: -6).contains(camp.center) == true { continue }
+            let point = IsoProjection.project(camp.center.x, camp.center.y)
+            guard cull.contains(point) else { continue }
+            context.fill(Path(ellipseIn: CGRect(x: point.x - 24, y: point.y - 11, width: 48, height: 22)),
+                         with: .color(color))
+        }
+    }
+
+    func enqueueCampgrounds(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
+                            sample: CityPalette.Sample, band: ZoomBand, date: Date) {
+        for (index, camp) in staticPaths.campgrounds.enumerated() {
+            if chasm?.insetBy(dx: -6, dy: -6).contains(camp.center) == true { continue }
+            let center = camp.center
+            let anchor = CityWorldAnchor(x: center.x, y: center.y, z: 0)
+            let box = CityWorldBox.around(x: center.x, y: center.y, radius: frame.campground.tentCount == 0 ? 1.5 : 3.3,
+                                          z0: 0, z1: frame.campground.tentCount == 0 ? 0.25 : 1.4)
+            let bounds = box.projectedBounds
+            guard plan.visibleRect.intersects(bounds.insetBy(dx: -10, dy: -10)) else { continue }
+            let state = frame.campgroundState(index: index, center: center, seed: camp.seed,
+                                              sample: sample, date: date, reduceMotion: reduceMotion)
+            queue.enqueue(CitySceneEntity(
+                id: "campground-\(index)", layer: .world, anchor: anchor, sortKey: box.centroidKey,
+                box: box, projectedVisualBounds: bounds, hitTarget: .campground(index)
+            )) { [self] context in
+                if voxelFrame != nil {
+                    let angle = Int((camp.heading * (8 / .pi)).rounded()) & 15
+                    drawVoxel(context: &context, key: Self.campgroundVoxelKeys[state.tentCount],
+                              at: IsoProjection.project(center.x, center.y), angle: angle,
+                              shadow: false, scale: CityVoxelProps.campgroundScale) {
+                        CityVoxelProps.campground(tentCount: state.tentCount)
+                    }
+                } else {
+                    drawCampground(context: &context, campground: camp, tentCount: state.tentCount,
+                                   sample: sample, band: band)
+                }
+                if state.campfireLit {
+                    drawCampgroundFlame(context: &context, center: center, state: state, date: date, seed: camp.seed)
+                }
+            }
+        }
+    }
+
+    private func drawCampground(context: inout GraphicsContext, campground: CitySceneStaticPaths.Campground,
+                                tentCount: Int, sample: CityPalette.Sample, band: ZoomBand) {
+        let center = campground.center
         let cosine = cos(campground.heading)
         let sine = sin(campground.heading)
         func worldPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
@@ -224,66 +244,33 @@ extension CityRenderer {
             )
         }
 
-        let tentOffsets = [
-            CGPoint(x: -2.2, y: -0.8),
-            CGPoint(x: 2.2, y: -0.4),
-            CGPoint(x: 0.8, y: 1.9),
-        ]
-        if band == .province {
-            // Far zoom keeps only soft tent silhouettes on the clearing.
-            for index in 0..<min(2, min(campground.tentCount, tentOffsets.count)) {
-                let offset = tentOffsets[index]
-                let tent = worldPoint(offset.x, offset.y)
-                let north = IsoProjection.project(tent.x, tent.y - 0.8, 0.04)
-                let east = IsoProjection.project(tent.x + 1.0, tent.y, 0.04)
-                let south = IsoProjection.project(tent.x, tent.y + 0.8, 0.04)
-                let west = IsoProjection.project(tent.x - 1.0, tent.y, 0.04)
-                let peak = IsoProjection.project(tent.x, tent.y, 1.45)
-                let faces = CityPalette.faceColors(
-                    base: campgroundTentAccent(seed: campground.seed, index: index),
-                    sample: sample,
-                    lighting: lighting,
-                    nightAttenuation: 0.76
-                )
-                fill(context: &context, [north, east, peak], color: faces.right.color)
-                fill(context: &context, [east, south, peak], color: faces.right.color.opacity(0.88))
-                fill(context: &context, [south, west, peak], color: faces.left.color)
-                fill(context: &context, [west, north, peak], color: faces.top.color)
-            }
+        drawCampgroundHearth(context: &context, center: center, seed: campground.seed, sample: sample)
+        if tentCount == 0 {
+            let tarp = worldPoint(1.25, 0.5)
+            drawCampgroundRotatedBox(context: &context, cx: tarp.x, cy: tarp.y, z0: 0.03,
+                                     w: 0.8, d: 0.46, h: 0.13, angle: campground.heading,
+                                     top: nightColor(148, 185, 160, sample: sample),
+                                     se: nightColor(105, 145, 126, sample: sample),
+                                     sw: nightColor(80, 115, 101, sample: sample))
+            let seam = worldPoint(1.34, 0.5)
+            drawCampgroundRotatedBox(context: &context, cx: seam.x, cy: seam.y, z0: 0.14,
+                                     w: 0.08, d: 0.52, h: 0.04, angle: campground.heading,
+                                     top: nightColor(86, 109, 99, sample: sample),
+                                     se: nightColor(68, 94, 80, sample: sample),
+                                     sw: nightColor(65, 87, 77, sample: sample))
             return
         }
-
-        // Painter order inside the camp: far tents, the central fire, near
-        // tents, then the bench arc on the camera-near rim.
-        let fireWorld = worldPoint(0, 0)
-        let fireKey = fireWorld.x + fireWorld.y
-        var tents: [(index: Int, world: CGPoint, key: CGFloat)] = []
-        for index in 0..<min(campground.tentCount, tentOffsets.count) {
-            let world = worldPoint(tentOffsets[index].x, tentOffsets[index].y)
-            tents.append((index, world, world.x + world.y))
-        }
-        tents.sort { $0.key < $1.key }
-
-        var fireDrawn = false
+        let tents = Self.campgroundTentOffsets.prefix(tentCount).enumerated().map { index, off in
+            (index: index, world: worldPoint(off.x, off.y))
+        }.sorted { $0.world.x + $0.world.y < $1.world.x + $1.world.y }
         for tent in tents {
-            if !fireDrawn, tent.key >= fireKey {
-                drawCampgroundFire(context: &context, center: fireWorld, seed: campground.seed, sample: sample)
-                fireDrawn = true
+            let off = Self.campgroundTentOffsets[tent.index]
+            drawCampgroundRidgeTent(context: &context, center: tent.world, heading: campground.heading,
+                                    accent: campgroundTentAccent(seed: campground.seed, index: tent.index),
+                                    sample: sample, band: band)
+            if band != .province {
+                drawCampgroundBackpack(context: &context, center: worldPoint(off.x + 0.72, off.y + 0.78), sample: sample)
             }
-            drawCampgroundRidgeTent(
-                context: &context,
-                center: tent.world,
-                heading: campground.heading,
-                accent: campgroundTentAccent(seed: campground.seed, index: tent.index),
-                sample: sample,
-                band: band
-            )
-            if tent.index == 1 {
-                drawCampgroundBackpack(context: &context, center: worldPoint(2.0, 0.55), sample: sample)
-            }
-        }
-        if !fireDrawn {
-            drawCampgroundFire(context: &context, center: fireWorld, seed: campground.seed, sample: sample)
         }
 
         // Two log benches arc the camera-near side at radius 2.2, each
@@ -436,37 +423,13 @@ extension CityRenderer {
         )
     }
 
-    /// Stone-ring campfire at the clearing's heart: six stones, two crossed
-    /// logs, and once dusk settles an ember glow with two flame teardrops
-    /// over a warm ground pool. Both the site and palette bucket are stable
-    /// retained-base inputs; a wall clock must never enter this draw.
-    private func drawCampgroundFire(
+    /// Six stones and two crossed logs; the ring remains visible when the fire is out.
+    private func drawCampgroundHearth(
         context: inout GraphicsContext,
         center: CGPoint,
         seed: Int,
         sample: CityPalette.Sample
     ) {
-        let hearth = IsoProjection.project(center.x, center.y, 0.06)
-        let night = sample.night
-        let ember = min(max((night - 0.3) / 0.7, 0), 1)
-
-        if night > 0.3 {
-            fillSoftRadialEllipse(
-                context: &context,
-                center: IsoProjection.project(center.x, center.y, 0.02),
-                radiusX: 13.75,
-                radiusY: 6.9,
-                color: Color(red: 1, green: 0.62, blue: 0.30).opacity(0.10 * night)
-            )
-            fillSoftRadialEllipse(
-                context: &context,
-                center: hearth,
-                radiusX: 8.8,
-                radiusY: 4.4,
-                color: Color(red: 1, green: 0.55, blue: 0.2).opacity(0.5 * ember)
-            )
-        }
-
         // Ring of six small stone boxes.
         let stoneTop = nightColor(158, 156, 168, sample: sample, attenuation: 0.9)
         let stoneSE = nightColor(150, 148, 160, sample: sample)
@@ -511,33 +474,46 @@ extension CityRenderer {
             )
         }
 
-        guard night > 0.3 else { return }
-        // Two teardrop flames flickering with a deterministic per-site phase.
+    }
+
+    private func drawCampgroundFlame(context: inout GraphicsContext, center: CGPoint, state: CityCampgroundState,
+                                    date: Date, seed: Int) {
+        let point = IsoProjection.project(center.x, center.y, 0.24)
+        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let phase = Double(seed % 6_283) / 1_000
-        for index in 0..<2 {
-            let flicker = 1 + 0.15 * sin(sample.t * 2 * .pi + phase + Double(index) * 2.1)
-            let height = CGFloat(1.375 * flicker)
-            let halfWidth = CGFloat(0.42 * flicker)
-            let base = CGPoint(
-                x: hearth.x + (index == 0 ? -0.5 : 0.5),
-                y: hearth.y - 1.1 + CGFloat(index) * 0.25
-            )
-            var flame = Path()
-            flame.move(to: base)
-            flame.addCurve(
-                to: CGPoint(x: base.x, y: base.y - height),
-                control1: CGPoint(x: base.x + halfWidth, y: base.y - height * 0.2),
-                control2: CGPoint(x: base.x + halfWidth * 0.5, y: base.y - height * 0.75)
-            )
-            flame.addCurve(
-                to: base,
-                control1: CGPoint(x: base.x - halfWidth * 0.5, y: base.y - height * 0.75),
-                control2: CGPoint(x: base.x - halfWidth, y: base.y - height * 0.2)
-            )
-            context.fill(
-                flame,
-                with: .color(Color(red: 1, green: 0.72, blue: 0.30).opacity(0.9 * ember))
-            )
+        let height = CGFloat(state.flicker) * (5.0 + CGFloat(state.stokeProgress.map { sin($0 * .pi) } ?? 0))
+        let gold = Color(red: 1, green: 0.69, blue: 0.25)
+        if voxelFrame == nil {
+            fillSoftRadialEllipse(context: &context, center: point, radiusX: 18, radiusY: 8.5,
+                                  color: gold.opacity(0.26 * state.flicker))
+        }
+        // Three faceted orange/yellow layers read like the pixel-lit scene in both styles.
+        let tips = [CGPoint(x: point.x - 2.2, y: point.y - height * 0.57),
+                    CGPoint(x: point.x + 0.8, y: point.y - height),
+                    CGPoint(x: point.x + 2.5, y: point.y - height * 0.51)]
+        fill(context: &context, [CGPoint(x: point.x - 2.7, y: point.y), tips[0],
+                                 CGPoint(x: point.x - 0.7, y: point.y - height * 0.39),
+                                 tips[1], tips[2], CGPoint(x: point.x + 2.8, y: point.y)],
+             color: Color(red: 1, green: 0.39, blue: 0.11))
+        fill(context: &context, [CGPoint(x: point.x - 1.5, y: point.y), tips[1],
+                                 CGPoint(x: point.x + 1.9, y: point.y)], color: gold)
+        context.fill(Path(CGRect(x: point.x - 0.7, y: point.y - 1.7, width: 1.4, height: 1.4)),
+                     with: .color(Color(red: 1, green: 0.91, blue: 0.52)))
+        for i in 0..<3 {
+            let t = CityWhimsy.positiveRemainder(seconds * 0.75 + Double(i) / 3 + phase, 1)
+            let x = point.x + 2.5 * sin(t * .pi * 2 + Double(i))
+            let y = point.y - height - 7 * t
+            context.fill(Path(CGRect(x: x, y: y, width: 0.9, height: 0.9)),
+                         with: .color(gold.opacity(0.8 * sin(t * .pi))))
+        }
+        if let t = state.stokeProgress {
+            for i in 0..<9 {
+                let s = Double(i - 4)
+                let x = point.x + s * (1 + 3.2 * t)
+                let y = point.y - height - (9 + Double((i * 7) % 13)) * t + 8 * t * t
+                context.fill(Path(CGRect(x: x, y: y, width: 1.25, height: 1.25)),
+                             with: .color(gold.opacity(1 - t)))
+            }
         }
     }
 
@@ -809,6 +785,7 @@ extension CityRenderer {
     struct TreeWind {
         let date: Date
         let speed: Double
+        var gust: Double = 0
     }
 
     /// Every species draws at every band. At city and street zoom, pine and
@@ -826,7 +803,7 @@ extension CityRenderer {
         includeShadow: Bool = true
     ) {
         if voxelFrame != nil {
-            drawVoxelTree(context: &context, tree: tree, lollipop: lollipop, includeShadow: includeShadow)
+            drawVoxelTree(context: &context, tree: tree, lollipop: lollipop, includeShadow: includeShadow, wind: wind)
             return
         }
         let species = Self.treeSpecies(for: tree, lollipop: lollipop)
@@ -1079,7 +1056,7 @@ extension CityRenderer {
                     kind: Self.carKind(forHash: hash), bodyToken: token, desaturate: 0.25)
         case let .commute(color):
             let hash = stableByteHash(car.id) & Int.max
-            let kind = Self.carKind(forHash: hash)
+            let kind = car.usesQueueSedan ? .sedan : Self.carKind(forHash: hash)
             let body = kind == .van ? Self.carBodyTokens[(hash / 10) % Self.carBodyTokens.count] : nil
             drawCar(context: &context, at: world, alongX: car.alongX, colorToken: color, sample: sample,
                     kind: kind, bodyToken: body)

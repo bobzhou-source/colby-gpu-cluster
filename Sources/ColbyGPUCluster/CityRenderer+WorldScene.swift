@@ -4,7 +4,6 @@ import SwiftUI
 extension CityRenderer {
     enum WorldDepthKind: Equatable {
         case forestTree
-        case campground
         case plotSlab
         case building
         case plotTree
@@ -20,7 +19,6 @@ extension CityRenderer {
     /// actors, vehicles and landmarks.
     enum WorldDepthItem {
         case forestTree(Tree)
-        case campground(CitySceneStaticPaths.Campground)
         case plotSlab(CityPlot)
         case building(CityPlot, BuildingSpec)
         case plotTree(CityPlot, Tree, lollipop: Bool, z: CGFloat)
@@ -33,7 +31,6 @@ extension CityRenderer {
         var kind: WorldDepthKind {
             switch self {
             case .forestTree: .forestTree
-            case .campground: .campground
             case .plotSlab: .plotSlab
             case .building: .building
             case .plotTree: .plotTree
@@ -113,7 +110,6 @@ extension CityRenderer {
         plots: [CityPlot],
         forest: [Tree],
         lamps: [CGPoint],
-        campgrounds: [CitySceneStaticPaths.Campground] = [],
         props: [CityPlacementPlan.Prop] = [],
         parkedCars: [CityPlacementPlan.ParkedCar] = [],
         voxel: Bool = false,
@@ -124,7 +120,7 @@ extension CityRenderer {
         civicFloatZ: (CityPlot) -> CGFloat? = { _ in nil }
     ) -> [WorldDepthEntry] {
         var entries: [WorldDepthEntry] = []
-        entries.reserveCapacity(plots.count * 6 + forest.count + lamps.count + campgrounds.count + props.count + parkedCars.count + titanSolids.count)
+        entries.reserveCapacity(plots.count * 6 + forest.count + lamps.count + props.count + parkedCars.count + titanSolids.count)
         for plot in plots {
             if plot.isCivic {
                 let floatZ = civicFloatZ(plot)
@@ -183,14 +179,6 @@ extension CityRenderer {
                 screenBounds: geometry.screen,
                 priority: geometry.box.centroidKey,
                 item: .forestTree(tree)
-            ))
-        }
-        for campground in campgrounds {
-            entries.append(WorldDepthEntry(
-                box: .around(x: campground.center.x, y: campground.center.y, radius: 2.0, z0: 0, z1: 1.8),
-                screenBounds: nil,
-                priority: campground.center.x + campground.center.y,
-                item: .campground(campground)
             ))
         }
         for lamp in lamps {
@@ -270,6 +258,7 @@ extension CityRenderer {
         band: ZoomBand,
         chasm: CGRect?,
         wind: TreeWind,
+        cpuLoadByPlotID: [String: Double],
         golemPose: CityIsometricTitanGeometry,
         hitSink: CitySceneHitSink?
     ) {
@@ -314,6 +303,7 @@ extension CityRenderer {
                 return CitySceneStaticPaths.parkedCarProjectedBounds(car).intersects(plan.visibleRect)
             }
             : []
+        let time = wind.date.timeIntervalSinceReferenceDate
         let titanVisible = voxelFrame == nil && !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)
         let titanSolids = titanVisible
             ? (golemPose.groundedSolids + golemPose.dynamicSolids).filter { $0 != golemPose.neck && $0 != golemPose.head }
@@ -322,12 +312,6 @@ extension CityRenderer {
             plots: plan.visiblePlots,
             forest: forest,
             lamps: lamps,
-            campgrounds: staticPaths.campgrounds.filter {
-                if let chasm, chasm.insetBy(dx: -6, dy: -6).contains($0.center) { return false }
-                return plan.visibleRect.insetBy(dx: -16, dy: -10).contains(
-                    IsoProjection.project($0.center.x, $0.center.y, 0)
-                )
-            },
             props: props,
             parkedCars: parkedCars,
             voxel: renderStyle == .voxel,
@@ -339,16 +323,19 @@ extension CityRenderer {
                 return plot.trees.filter { CityDensity.isRevealed($0.revealStage, at: stage) }
             },
             civicFloatZ: { plot in
-                civicIslandSpriteKey(for: plot) != nil ? civicIslandFloatZ(for: plot) : nil
+                civicIslandSpriteKey(for: plot) != nil ? liveCivicIslandFloatZ(for: plot, time: time) : nil
             }
         )
         for entry in entries {
             let item = entry.item
+            let cpuLoad: Double
+            if case let .civicPlot(plot) = item { cpuLoad = cpuLoadByPlotID[plot.id] ?? 0 } else { cpuLoad = 0 }
             let entity = hitSink == nil
                 ? CitySceneEntity(sortKey: entry.priority, box: entry.box, screenBounds: entry.screenBounds)
                 : worldEntity(entry, band: band)
             queue.enqueue(entity) { [self] ctx in
-                drawWorldDepthItem(item, context: &ctx, sample: sample, lighting: lighting, band: band, wind: wind, hitSink: hitSink)
+                drawWorldDepthItem(item, context: &ctx, sample: sample, lighting: lighting, band: band,
+                                   wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
             }
         }
     }
@@ -371,7 +358,7 @@ extension CityRenderer {
         case let .plotTree(_, tree, lollipop, z):
             let body = treeVisualBounds(tree, band: band, lollipop: lollipop).offsetBy(dx: 0, dy: -z * IsoProjection.fz)
             bounds = body
-            target = treeHitTarget(tree, bounds: body)
+            target = treeHitTarget(tree, bounds: body, lollipop: lollipop)
         case let .parkedCar(car):
             if case let .curb(_, hash) = car.kind {
                 bounds = renderStyle == .voxel ? vehicleVisualBounds(car)
@@ -416,9 +403,10 @@ extension CityRenderer {
         ).projectedBounds
     }
 
-    private func treeHitTarget(_ tree: Tree, bounds: CGRect) -> CityHitTarget {
+    private func treeHitTarget(_ tree: Tree, bounds: CGRect, lollipop: Bool = false) -> CityHitTarget {
         let groundY = IsoProjection.project(tree.x, tree.y).y
-        return .tree(x: tree.x, y: tree.y, z: (groundY - bounds.midY) / IsoProjection.fz)
+        return .tree(x: tree.x, y: tree.y, z: (groundY - bounds.midY) / IsoProjection.fz,
+                     bloomingCherry: Self.treeSpecies(for: tree, lollipop: lollipop).blooming)
     }
 
     func treeVisualBounds(_ tree: Tree, band: ZoomBand, lollipop: Bool = false) -> CGRect {
@@ -440,14 +428,13 @@ extension CityRenderer {
         lighting: CityLighting.Sample,
         band: ZoomBand,
         wind: TreeWind?,
+        cpuLoad: Double,
         hitSink: CitySceneHitSink?
     ) {
         switch item {
         case let .forestTree(tree):
             // The ground pass has already painted the shadow.
             drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band, wind: wind, includeShadow: false)
-        case let .campground(campground):
-            drawCampground(context: &context, campground: campground, sample: sample, lighting: lighting, band: band)
         case let .plotSlab(plot):
             drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band)
         case let .building(plot, building):
@@ -458,7 +445,8 @@ extension CityRenderer {
             if z != 0 { canopy.translateBy(x: 0, y: -z * IsoProjection.fz) }
             drawTree(context: &canopy, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, includeShadow: false)
         case let .civicPlot(plot):
-            drawBasePlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, wind: wind, hitSink: hitSink)
+            drawBasePlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band,
+                         wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
         case let .lamp(point):
             drawStreetLampFixture(
                 context: &context,

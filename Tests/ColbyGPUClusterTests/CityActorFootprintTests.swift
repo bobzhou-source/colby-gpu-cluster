@@ -203,32 +203,22 @@ final class CityActorFootprintTests: XCTestCase {
         }
     }
 
-    func testKaijuPlantedFeetHoldWorldPositionOnSmallAndLargePatrols() {
-        for width: CGFloat in [180, 670] {
-            let bounds = CGRect(x: -20, y: 10, width: width, height: 340)
-            func rig(at seconds: Double) -> CityKaijuFootprints {
-                let pose = CityWhimsy.kaijuPose(
-                    date: Date(timeIntervalSinceReferenceDate: seconds),
-                    reduceMotion: false, bounds: bounds
-                )
-                return CityActorFootprints.kaiju(
-                    center: CGPoint(x: pose.x, y: pose.y), heading: pose.heading,
-                    bob: pose.bob, step: pose.step, tailPhase: pose.tailPhase,
-                    jawDrop: pose.jawDrop, headRear: pose.headRear,
-                    liveliness: pose.liveliness, stride: pose.stride, sway: pose.sway
+    func testKaijuPlantedFeetHoldWorldPositionDuringStraightTravel() {
+        for heading: CGFloat in [-1, 1] {
+            let stride: CGFloat = 0.32
+            func rig(at phase: CGFloat) -> CityKaijuFootprints {
+                CityActorFootprints.kaiju(
+                    center: CGPoint(x: heading * 4 * stride * phase, y: 22),
+                    heading: heading, bob: 0, step: phase, stride: stride
                 )
             }
-            // Cycles zero and eight face opposite directions. Sample the
-            // stance interval of each foot using actual moving-world poses.
-            for cycle in [0.0, 8.0] {
-                for (foot, phase) in [(0, 0.65), (1, 0.15)] {
-                    let first = rig(at: (cycle + phase) * 2.6).feet[foot]
-                    let later = rig(at: (cycle + phase + 0.2) * 2.6).feet[foot]
-                    XCTAssertEqual(first.lowerZ, 0, accuracy: 0.000001)
-                    XCTAssertEqual(later.lowerZ, 0, accuracy: 0.000001)
-                    XCTAssertEqual(later.center.x, first.center.x, accuracy: 0.000001)
-                    XCTAssertEqual(later.center.y, first.center.y, accuracy: 0.000001)
-                }
+            for (foot, phase) in [(0, CGFloat(0.65)), (1, CGFloat(0.15))] {
+                let first = rig(at: phase).feet[foot]
+                let later = rig(at: phase + 0.2).feet[foot]
+                XCTAssertEqual(first.lowerZ, 0, accuracy: 0.000001)
+                XCTAssertEqual(later.lowerZ, 0, accuracy: 0.000001)
+                XCTAssertEqual(later.center.x, first.center.x, accuracy: 0.000001)
+                XCTAssertEqual(later.center.y, first.center.y, accuracy: 0.000001)
             }
         }
     }
@@ -259,11 +249,11 @@ final class CityActorFootprintTests: XCTestCase {
     /// walk at a connected neutral stance with both feet on their stations.
     func testKaijuPoseGaitFeedsRigAndFreezesConnected() {
         let bounds = CGRect(x: -20, y: 10, width: 180, height: 120)
-        let moving = CityWhimsy.kaijuPose(
-            date: Date(timeIntervalSinceReferenceDate: 100),
-            reduceMotion: false,
-            bounds: bounds
-        )
+        let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
+        let date = Date(timeIntervalSinceReferenceDate: 100)
+        let moving = CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+                                           patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
+                                           salute: nil, flash: 0)
         XCTAssertGreaterThan(moving.stride, 0)
         let movingRig = CityActorFootprints.kaiju(
             center: CGPoint(x: moving.x, y: moving.y),
@@ -278,7 +268,9 @@ final class CityActorFootprintTests: XCTestCase {
             sway: moving.sway
         )
         XCTAssertEqual(movingRig.feet.count, 2)
-        let frozen = CityWhimsy.kaijuPose(date: Date(), reduceMotion: true, bounds: bounds)
+        let frozen = CityWhimsy.kaijuRoamer(date: date, reduceMotion: true, habitat: habitat,
+                                           patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
+                                           salute: nil, flash: 0)
         XCTAssertEqual(frozen.step, 0)
         XCTAssertEqual(frozen.stride, 0)
         XCTAssertEqual(frozen.bob, 0)

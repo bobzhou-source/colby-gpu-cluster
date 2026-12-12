@@ -126,10 +126,18 @@ enum CityHitTarget: Equatable {
     case agent(String)
     case kaiju
     case titan
-    case tree(x: CGFloat, y: CGFloat, z: CGFloat)
+    case ufo
+    case balloon
+    case ferry
+    case duck(Int)
+    case campground(Int)
+    case worksGate
+    case tree(x: CGFloat, y: CGFloat, z: CGFloat, bloomingCherry: Bool = false)
     case parkedCar(String)
     case commuteCar(String)
+    case queuedCar(String)
     case picnic(String)
+    case activity(CityWhimsy.ActivityKind)
     case civicIsland(String)
 
     var plotID: String? {
@@ -158,6 +166,10 @@ final class CitySceneHitSink {
     }
 
     func target(at point: CGPoint) -> CityHitTarget? {
+        entity(at: point)?.hitTarget
+    }
+
+    func entity(at point: CGPoint) -> CitySceneEntity? {
         for entity in entities.reversed() where entity.hitBounds.contains(point) {
             if entity.hitsProjectedBox {
                 // Along the isometric sightline, increasing z increases
@@ -170,9 +182,13 @@ final class CitySceneHitSink {
                 let near = min(box.maxX - p.x, box.maxY - p.y, box.maxZ * zToXY)
                 if far > near { continue }
             }
-            return entity.hitTarget
+            return entity
         }
         return nil
+    }
+
+    func visualBounds(for target: CityHitTarget, entityID: String) -> CGRect? {
+        entities.last(where: { $0.hitTarget == target && $0.id == entityID })?.visualBounds
     }
 }
 

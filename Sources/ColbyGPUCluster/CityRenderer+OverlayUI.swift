@@ -1,6 +1,85 @@
 import AppKit
 import SwiftUI
 
+struct CityWhyBubble {
+    let target: CityHitTarget
+    let entityID: String
+    let shownAt: Date
+}
+
+enum CityWhyText {
+    static func text(for target: CityHitTarget, frame: CityFrameState, scape: CityScape, band: ZoomBand) -> String? {
+        switch target {
+        case let .plot(id), let .civicIsland(id):
+            return scape.plots.first(where: { $0.id == id }).map {
+                plotTooltipText(for: $0, band: band, mood: frame.mood)
+            }
+        case let .agent(id):
+            return frame.agents.first(where: { $0.id == id })?.reasonText
+        case let .commuteCar(id):
+            for cars in frame.vehicles.commuteByPlotID.values {
+                if let car = cars.first(where: { $0.id == id }) { return car.reasonText }
+            }
+            return nil
+        case let .queuedCar(id):
+            return frame.vehicles.queue.first(where: { $0.id == id })?.reasonText
+        case .campground: return frame.campground.reasonText
+        case .kaiju: return frame.kaijuReasonText
+        case .titan: return frame.titanReasonText
+        case .ufo: return frame.ufoReasonText
+        case .ferry: return frame.vehicles.ferry.reasonText
+        case .balloon:
+            if frame.balloon.burnerProgress != nil { return "Balloon · firing the burner" }
+            if frame.mood.tier == .storm { return "Balloon · buffeted by storm winds" }
+            if frame.balloon.celebration > 0.5 { return "Balloon · flying the festival pennants" }
+            return "Balloon · drifting with the wind"
+        case .duck: return "Duck · drifting downriver"
+        case .worksGate:
+            guard let first = frame.cpuPending.first else { return "Works Gate · no CPU jobs queued" }
+            let count = frame.cpuPending.count
+            return "\(count) CPU \(count == 1 ? "job" : "jobs") queued · \(first.reason)"
+        case let .picnic(id):
+            return CityWhimsy.activityKind(plotID: id) == .dogWalk ? "Corgi · out for a walk" : "Picnic · taking a break"
+        case .activity(.picnic): return "Picnic · taking a break"
+        case .activity(.kite): return "Kite · catching the breeze"
+        case .activity(.dogWalk): return "Corgi · out for a walk"
+        case .activity(.ballGame): return "Ball game · playing catch"
+        case .activity(.gardening): return "Gardening · tending the sprouts"
+        case .tree, .parkedCar: return nil
+        }
+    }
+
+    private static func plotTooltipText(for plot: CityPlot, band: ZoomBand, mood: ClusterMood) -> String {
+        if plot.isCivic {
+            let allocated = plot.node.cpu?.allocated.map(String.init) ?? "?"
+            let total = plot.node.cpu?.total.map(String.init) ?? "?"
+            let state = plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel
+            return "\(plot.node.name) · \(allocated)/\(total) cores · \(state)"
+        }
+        let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
+        var text = name
+        // Slurm reports jobs on the node, not which hardware slot runs them.
+        if let job = plot.node.jobs.first(where: { $0.state == "RUNNING" }) {
+            if band == .province { text += " · \(plot.node.jobs.count { $0.state == "RUNNING" }) running" }
+            text += " · \(job.name) · \(job.user)"
+            if let remaining = job.remainingSeconds {
+                text += " · \(DurationText.compact(remaining)) left"
+            }
+        } else {
+            text += " · \(band == .province ? plot.node.freeInText : CalmCityStyle.buildingState(for: plot).rawValue)"
+        }
+        if let telemetry = mood.slotTelemetry(plotID: plot.id) {
+            if let utilization = telemetry.utilizationPercent, utilization.isFinite {
+                text += " · \(utilization.formatted(.number.precision(.fractionLength(0))))% util"
+            }
+            if let temperature = telemetry.temperatureCelsius, temperature.isFinite {
+                text += " · \(temperature.formatted(.number.precision(.fractionLength(0))))°C"
+            }
+        }
+        return text
+    }
+}
+
 extension CityRenderer {
     static func nonOverlappingLabelRects(_ candidates: [CGRect]) -> [CGRect] {
         candidates.reduce(into: []) { placed, candidate in
@@ -154,8 +233,7 @@ extension CityRenderer {
         palette: AppPalette,
         visibleRect: CGRect,
         telemetry: GPUTelemetrySnapshot,
-        exclusionRects: [CGRect],
-        hoveredPlotID: String? = nil
+        exclusionRects: [CGRect]
     ) {
         var activityLabels: [String: String?] = [:]
         let labels = plots.enumerated().map { index, plot in
@@ -263,38 +341,51 @@ extension CityRenderer {
 
 
 
-    func drawHoverTooltip(
-        context: inout GraphicsContext,
-        point: CGPoint?,
-        plotID: String?,
-        scape: CityScape,
-        band: ZoomBand,
-        size: CGSize
+    func drawWhyBubble(
+        context: inout GraphicsContext, text: String, at anchor: CGPoint, size: CGSize,
+        opacity: Double = 1, pointer: Bool = false
     ) {
-        guard let point,
-              let plotID,
-              let plot = scape.plots.first(where: { $0.id == plotID }) else { return }
-        let text: String
-        if plot.isCivic {
-            let allocated = plot.node.cpu?.allocated.map(String.init) ?? "?"
-            let total = plot.node.cpu?.total.map(String.init) ?? "?"
-            let state = plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel
-            text = "\(plot.node.name) · \(allocated)/\(total) cores · \(state)"
-        } else if band == .province {
-            text = "\(plot.node.name) · \(plot.node.jobs.count { $0.state == "RUNNING" }) running · \(plot.node.freeInText)"
-        } else {
-            let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU \(plot.gpuIndex) of \(plot.gpuCount)" : plot.node.name
-            text = "\(name) · \(CalmCityStyle.buildingState(for: plot).rawValue)"
+        let width = size.width - 22
+        guard !text.isEmpty, width > 0 else { return }
+        let font = Self.labelFont(size: 10.5, weight: .medium)
+        func resolve(_ line: String) -> GraphicsContext.ResolvedText {
+            context.resolve(Text(line).font(font).foregroundStyle(CityTooltipStyle.foreground.color))
         }
-        let resolved = context.resolve(Text(text).font(Self.labelFont(size: 10.5, weight: .medium)).foregroundStyle(CityTooltipStyle.foreground.color))
-        let measured = resolved.measure(in: CGSize(width: size.width - 8, height: size.height))
+        let unconstrained = CGSize(width: CGFloat.greatestFiniteMagnitude, height: 24)
+        var resolved = resolve(text)
+        var measured = resolved.measure(in: unconstrained)
+        if measured.width > width {
+            var low = 0
+            var high = text.count
+            resolved = resolve("…")
+            while low < high {
+                let middle = (low + high + 1) / 2
+                let candidate = resolve(String(text.prefix(middle)) + "…")
+                if candidate.measure(in: unconstrained).width <= width {
+                    resolved = candidate
+                    low = middle
+                } else {
+                    high = middle - 1
+                }
+            }
+            measured = resolved.measure(in: unconstrained)
+        }
         let plate = CityTooltipLayout.plate(
             preferredSize: CGSize(width: measured.width + 14, height: max(22, measured.height + 8)),
-            anchoredAt: point,
-            canvasSize: size
+            anchoredAt: anchor, canvasSize: size
         )
-        context.fill(Path(roundedRect: plate, cornerRadius: 3), with: .color(CalmCityStyle.ink.color.opacity(0.94)))
-        context.draw(resolved, at: CGPoint(x: plate.minX + 7, y: plate.midY), anchor: .leading)
+        var layer = context
+        layer.opacity *= opacity
+        let paper = CalmCityStyle.ink.color.opacity(0.94)
+        layer.fill(Path(roundedRect: plate, cornerRadius: 3), with: .color(paper))
+        if pointer && plate.maxY < anchor.y {
+            let tailX = min(max(plate.minX + 7, anchor.x), plate.maxX - 7)
+            var tail = Path()
+            tail.addLines([CGPoint(x: tailX - 4, y: plate.maxY), CGPoint(x: tailX + 4, y: plate.maxY), anchor])
+            tail.closeSubpath()
+            layer.fill(tail, with: .color(paper))
+        }
+        layer.draw(resolved, at: CGPoint(x: plate.minX + 7, y: plate.midY), anchor: .leading)
     }
 
     func drawSelectionOutline(context: inout GraphicsContext, plot: CityPlot) {
@@ -446,42 +537,6 @@ extension CityRenderer {
             drawSlip(context: &context, at: pennant.anchor, layout: pennant.slip)
         }
     }
-
-    func drawAgentBubble(
-        context: inout GraphicsContext,
-        agent: CityAgentFrame,
-        text: String,
-        shownAt: Date,
-        date: Date,
-        camera: CityCamera,
-        size: CGSize
-    ) {
-        let opacity = CityBubbleTiming.opacity(shownAt: shownAt, now: date)
-        guard opacity > 0 else { return }
-        let anchor = camera.apply(IsoProjection.project(agent.x, agent.y, agent.z + 1.75))
-        let resolved = context.resolve(Text(text).font(.caption2.monospaced().weight(.semibold)).foregroundStyle(CalmCityStyle.paper.color))
-        let measured = resolved.measure(in: CGSize(width: size.width - 8, height: size.height))
-        let plate = CityTooltipLayout.plate(
-            preferredSize: CGSize(width: measured.width + 14, height: max(22, measured.height + 8)),
-            anchoredAt: anchor,
-            canvasSize: size
-        )
-        context.fill(Path(roundedRect: plate, cornerRadius: 5), with: .color(CalmCityStyle.ink.color.opacity(0.94 * opacity)))
-        let tailBase = CGPoint(x: min(max(plate.minX + 8, anchor.x), plate.maxX - 8), y: plate.maxY)
-        var tail = Path()
-        tail.move(to: CGPoint(x: tailBase.x - 4, y: tailBase.y))
-        tail.addLine(to: CGPoint(x: tailBase.x + 4, y: tailBase.y))
-        tail.addLine(to: anchor)
-        tail.closeSubpath()
-        context.fill(tail, with: .color(CalmCityStyle.ink.color.opacity(0.94 * opacity)))
-        context.opacity = opacity
-        context.draw(resolved, at: CGPoint(x: plate.minX + 7, y: plate.midY), anchor: .leading)
-        context.opacity = 1
-    }
-
-
-
-
 
     func drawEmoteBubble(
         key: String,

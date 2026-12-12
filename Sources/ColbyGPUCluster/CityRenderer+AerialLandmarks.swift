@@ -79,7 +79,7 @@ extension CityRenderer {
         if policy.drawBeam {
             let maxGroundSize = (detail == .silhouette ? 10.5 : 6.2) * (0.75 + 0.5 * event.beam)
             let beamColor = nightified(
-                detail == .silhouette ? CalmCityStyle.coral : CalmCityStyle.marigold,
+                event.tint.pigment,
                 sample: sample,
                 attenuation: 0.05
             )
@@ -567,7 +567,7 @@ extension CityRenderer {
         let flightProgress = (model.x + 10) / 180
         return CityIsometricBalloonGeometry(
             x: bounds.minX + (0.12 + 0.76 * flightProgress) * bounds.width,
-            y: bounds.minY + (0.78 - 0.56 * flightProgress) * bounds.height,
+            y: bounds.minY + (0.78 - 0.56 * flightProgress) * bounds.height + model.sway * 1.8,
             z: model.z + model.bob + 2.2,
             radius: 5.0
         )
@@ -614,14 +614,16 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
         band: ZoomBand,
-        celebration: Double,
+        celebration: Double = 0,
+        liveModel: CityWhimsy.Balloon? = nil,
+        liveGeometry: CityIsometricBalloonGeometry? = nil,
         clayGeometry: CityIsometricBalloonGeometry? = nil
     ) {
         let clay = clayGeometry != nil
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)
         let bounds = staticPaths.groundWorldBounds
-        let balloon = CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: celebration)
-        let geometry = clayGeometry ?? Self.balloonGeometry(model: balloon, bounds: bounds)
+        let balloon = liveModel ?? CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: celebration)
+        let geometry = clayGeometry ?? liveGeometry ?? Self.balloonGeometry(model: balloon, bounds: bounds)
 
         guard clay || visibleRect.insetBy(dx: -64, dy: -64).intersects(geometry.projectedBounds) else { return }
 
@@ -634,8 +636,12 @@ extension CityRenderer {
                 time: date.timeIntervalSinceReferenceDate,
                 reduceMotion: reduceMotion,
                 sample: sample,
-                litFraction: max(0.25, celebration)
+                litFraction: max(0.25, balloon.celebration, balloon.burner)
             ) {
+                drawBalloonReactions(context: &context, balloon: balloon,
+                                     burner: geometry.burnerCenter.projected,
+                                     basket: geometry.basketTopCenter.projected,
+                                     sample: sample, date: date)
                 return
             }
         }
@@ -696,7 +702,8 @@ extension CityRenderer {
         // Sun-azimuth panel response: a gore's horizontal position against
         // the sun's side of the sky picks lit paper or ink shade; at night
         // all gores deepen uniformly toward ink.
-        let panelBase = Self.mixed(CalmCityStyle.coral, CalmCityStyle.paper, 0.38)
+        let tint = RGB(r: balloon.tint.red * 255, g: balloon.tint.green * 255, b: balloon.tint.blue * 255)
+        let panelBase = Self.mixed(tint, CalmCityStyle.paper, 0.38)
         let sunH = 1 - sample.sunProgress
         let daylight = sample.dayAmount
         let panelCount = 8
@@ -850,7 +857,7 @@ extension CityRenderer {
 
         // Pendulum sway: the basket and everything it carries slides
         // laterally along world x on a slow sine, frozen under reduceMotion.
-        let swayPhase: CGFloat = reduceMotion ? 0 : CGFloat(sin(date.timeIntervalSinceReferenceDate * 0.7))
+        let swayPhase: CGFloat = reduceMotion ? 0 : CGFloat(sin(date.timeIntervalSinceReferenceDate * 0.7)) + balloon.sway * 1.8
         let sway = CGSize(
             width: 0.3 * swayPhase * IsoProjection.s,
             height: 0.3 * swayPhase * IsoProjection.fy
@@ -1090,11 +1097,37 @@ extension CityRenderer {
             )
         }
 
-        // Festival pennant: when every GPU is taken the balloon tows a
-        // string of small flags that sag and flutter on a deterministic wind.
-        if !clay, balloon.celebration > 0.01 {
-            let phase = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-            let anchor = swayed(geometry.basketTopCenter.projected)
+        if !clay {
+            drawBalloonReactions(context: &context, balloon: balloon, burner: burner,
+                                 basket: basketTop, sample: sample, date: date)
+        }
+    }
+
+    private func drawBalloonReactions(context: inout GraphicsContext, balloon: CityWhimsy.Balloon,
+                                      burner: CGPoint, basket: CGPoint, sample: CityPalette.Sample, date: Date) {
+        if let progress = balloon.burnerProgress {
+            let flame = 5 + 13 * balloon.burner
+            var fire = Path()
+            fire.addLines([CGPoint(x: burner.x - 2.1, y: burner.y), CGPoint(x: burner.x + 1, y: burner.y - flame),
+                           CGPoint(x: burner.x + 3.8, y: burner.y), CGPoint(x: burner.x - 2.1, y: burner.y)])
+            context.fill(fire, with: .color(CalmCityStyle.marigold.color.opacity(balloon.burner * 0.9)))
+            let t = reduceMotion ? 0.45 : progress
+            for index in 0..<9 {
+                let fraction = Double(index) / 8
+                let wind = balloon.wind * t * 15
+                let x = basket.x + CGFloat((fraction - 0.5) * t * 46 + wind + sin(fraction * 20 + t * 15) * 3)
+                let y = basket.y + CGFloat(t * t * (14 + 20 * fraction) - sin(t * .pi) * 8)
+                let color = index.isMultiple(of: 2) ? CalmCityStyle.coral : CalmCityStyle.marigold
+                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 2.1, height: 1.25)),
+                             with: .color(color.color.opacity(sin(t * .pi) * 0.95)))
+            }
+        }
+        if balloon.celebration > 0.01 {
+            let phase = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate * (1 + balloon.wind)
+            let anchor = basket
+            let trail = 24 + 13 * balloon.wind
+            let sag = 8.5 - 4.5 * balloon.wind
+            let amplitude = 0.8 + 2.5 * balloon.wind
             let tints = [
                 CalmCityStyle.coral, CalmCityStyle.marigold, CalmCityStyle.spruce,
                 CalmCityStyle.lavender, CalmCityStyle.water, CalmCityStyle.paper,
@@ -1102,10 +1135,10 @@ extension CityRenderer {
             let flags = 5
             func pennantPoint(_ index: Int) -> CGPoint {
                 let t = CGFloat(index) / CGFloat(flags)
-                let flutter = CGFloat(sin(phase * 2.1 + Double(index) * 0.9)) * 1.2 * t
+                let flutter = CGFloat(sin(phase * 2.1 + Double(index) * 0.9)) * amplitude * t
                 return CGPoint(
-                    x: anchor.x - t * 30,
-                    y: anchor.y + 2.0 + t * 8.5 + flutter
+                    x: anchor.x - t * trail,
+                    y: anchor.y + 2.0 + t * sag + flutter
                 )
             }
             stroke(
@@ -1116,9 +1149,9 @@ extension CityRenderer {
             )
             for index in 0..<flags {
                 let t = (CGFloat(index) + 0.5) / CGFloat(flags)
-                let flutter = CGFloat(sin(phase * 2.1 + Double(index) * 0.9 + 0.45)) * 1.2 * t
-                let cx = anchor.x - t * 30
-                let cy = anchor.y + 2.0 + t * 8.5 + flutter
+                let flutter = CGFloat(sin(phase * 2.1 + Double(index) * 0.9 + 0.45)) * amplitude * t
+                let cx = anchor.x - t * trail
+                let cy = anchor.y + 2.0 + t * sag + flutter
                 fill(
                     context: &context,
                     [

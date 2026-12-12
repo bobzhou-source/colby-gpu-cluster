@@ -171,7 +171,7 @@ final class CityVoxelFrame {
 
 extension CityRenderer {
     func gatherLights(into field: CityVoxelFrame, plan: CityRenderPlan, band: ZoomBand, chasm: CGRect?,
-                      frame: CityFrameState, date: Date, kaiju: CityWhimsy.KaijuPose) {
+                      frame: CityFrameState, date: Date) {
         let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
         let visible = plan.visibleRect.insetBy(dx: -55, dy: -55)
         func carLights(_ car: CityVehicle, hazard: Bool = false) {
@@ -202,11 +202,36 @@ extension CityRenderer {
                                              radius: light.radius, intensity: light.intensity))
                 }
             }
-            if band == .street {
-                for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] { carLights(car) }
+        }
+        if !frame.vehicles.commuteByPlotID.isEmpty {
+            for plot in scape.sortedPlots where chasm == nil || !plot.isCivic {
+                guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
+                for car in cars { carLights(car) }
             }
         }
+        if frame.campground.tentCount > 0 {
+            let campKeepout = chasm?.insetBy(dx: -6, dy: -6)
+            for (index, camp) in staticPaths.campgrounds.enumerated()
+            where campKeepout?.contains(camp.center) != true && visible.contains(IsoProjection.project(camp.center.x, camp.center.y)) {
+                let state = frame.campgroundState(index: index, center: camp.center, seed: camp.seed,
+                                                  sample: field.sample, date: date, reduceMotion: reduceMotion)
+                if let light = state.light { field.add(light) }
+            }
+        }
+        let ferry = frame.vehicles.ferry
+        let ferryPoint = IsoProjection.project(ferry.x, ferry.y, 0.05)
+        if visible.contains(ferryPoint), !staticPaths.bridgeTop.contains(ferryPoint),
+           let light = CityVoxelVehicles.ferryLantern(for: ferry, night: field.sample.night) {
+            field.add(light)
+        }
         for car in frame.vehicles.ambient where !isCivicRoadPoint((car.x, car.y), chasm: chasm) { carLights(car) }
-        gatherKaijuLights(into: field, pose: kaiju, roaring: frame.kaijuRoarUntil.map { date < $0 } ?? false)
+        let kaiju = frame.kaiju
+        if visible.insetBy(dx: -50, dy: -75).contains(IsoProjection.project(kaiju.x, kaiju.y)) {
+            gatherKaijuLights(into: field, pose: kaiju)
+        }
+        let ufo = frame.ufo
+        if visible.contains(IsoProjection.project(ufo.x, ufo.y)) {
+            field.add(ufo.groundLight)
+        }
     }
 }

@@ -66,8 +66,7 @@ enum CityCreatureGeometry {
         /// Tallest point of the rig: brow crown plus the roar head lift and
         /// the walk bob, rounded up.
         static let height: CGFloat = 22
-        /// Body-only plan extent. The tail, muzzle, and roar breath are added
-        /// separately in `kaijuFootprint`; the depth covers the swung arms.
+        /// Body-only plan extent; add the swept limbs, muzzle and tail for culling.
         static let footprint = CGSize(width: 5, height: 6)
         /// Distance from the body center to the far tail tip, including wag
         /// and a conservative margin.
@@ -85,22 +84,16 @@ enum CityCreatureGeometry {
         static let particleCount = 2
     }
 
-    static func kaijuFootprint(
-        for pose: CityWhimsy.KaijuPose
-    ) -> CGRect {
-        let bodyMinX = pose.x - Kaiju.footprint.width / 2
-        let bodyMaxX = pose.x + Kaiju.footprint.width / 2
-        let tailTipX = pose.x - pose.heading * Kaiju.tailReach
-        // Roar breath drifts forward of the snout; keep it inside the cull.
-        let breathTipX = pose.x + pose.heading * 13.5
-        let minX = min(bodyMinX, tailTipX, breathTipX)
-        let maxX = max(bodyMaxX, tailTipX, breathTipX)
-        return CGRect(
-            x: minX,
-            y: pose.y - Kaiju.footprint.height / 2,
-            width: maxX - minX,
-            height: Kaiju.footprint.height
-        )
+    /// The mirrored rig swaps world X/Y (which preserves isometric depth).
+    /// Breath is airborne and culled separately from the body and tail.
+    static func kaijuFootprint(for pose: CityWhimsy.KaijuPose) -> CGRect {
+        let halfDepth = Kaiju.footprint.height / 2 + 1.5
+        let front: CGFloat = 8
+        let span = Kaiju.tailReach + front
+        if pose.heading < 0 {
+            return CGRect(x: pose.x - halfDepth, y: pose.y - Kaiju.tailReach, width: 2 * halfDepth, height: span)
+        }
+        return CGRect(x: pose.x - Kaiju.tailReach, y: pose.y - halfDepth, width: span, height: 2 * halfDepth)
     }
 
     static func ufoFootprint(

@@ -65,6 +65,8 @@ enum CityRenderHarness {
         var focusNode: String?
         /// Centers the camera on the corner titan rather than a plot.
         var focusTitan = false
+        /// Centers the camera on the first campground.
+        var focusCamp = false
         /// Centers the camera on the hot-air balloon's position at the
         /// render date instead of a plot.
         var focusBalloon = false
@@ -202,6 +204,8 @@ enum CityRenderHarness {
                 options.focusNode = try readValue(key)
             case "--city-focus-titan":
                 options.focusTitan = true
+            case "--city-focus-camp":
+                options.focusCamp = true
             case "--city-focus-balloon":
                 options.focusBalloon = true
             case "--city-focus-kaiju":
@@ -424,6 +428,9 @@ enum CityRenderHarness {
             }
             centerCamera(on: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2))
         }
+        if options.focusCamp, let camp = staticPaths.campgrounds.first {
+            centerCamera(on: IsoProjection.project(camp.center.x, camp.center.y, 0))
+        }
         if options.focusTitan {
             let titan = CityRenderer.sleepingTitanGeometry(
                 worldBounds: staticPaths.groundWorldBounds,
@@ -441,34 +448,20 @@ enum CityRenderHarness {
             let bounds = CitySpriteAtlas.shared.projectedSpriteBounds(key: key, at: anchor) ?? titan.renderBounds
             centerCamera(on: CGPoint(x: bounds.midX, y: bounds.midY))
         }
-        if options.focusBalloon {
-            let celebration = options.scenario == "full" ? 1.0 : 0.0
-            let balloon = CityWhimsy.balloon(date: options.date, reduceMotion: false, celebration: celebration)
-            let geometry = CityRenderer.balloonGeometry(model: balloon, bounds: staticPaths.groundWorldBounds)
-            centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
-        }
-        if options.focusKaiju {
-            let energy = director.vitals.allocationFraction
-            let pose = CityWhimsy.kaijuPose(
-                date: options.date,
-                reduceMotion: false,
-                bounds: staticPaths.groundWorldBounds,
-                energy: energy
-            )
-            // Frame at mid-torso so the head, stomping feet, and tail all
-            // land inside the crop at street zoom.
-            centerCamera(on: IsoProjection.project(pose.x, pose.y, 8))
-        }
-        if options.focusUFO {
-            let event = CityWhimsy.ufoEvent(
-                date: options.date,
-                reduceMotion: false,
-                bounds: staticPaths.groundWorldBounds,
-                mission: director.ufoMission
-            )
-            // Frame halfway down the beam: saucer above center, the ground
-            // and any beam-riding alien below.
-            centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
+        if options.focusBalloon || options.focusKaiju || options.focusUFO {
+            let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
+                                       band: .province, reduceMotion: false, moodOverride: moodOverride)
+            if options.focusBalloon {
+                let geometry = CityRenderer.balloonGeometry(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
+                centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
+            }
+            if options.focusKaiju {
+                centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8))
+            }
+            if options.focusUFO {
+                let event = frame.ufo
+                centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
+            }
         }
         if let kind = options.focusActivity {
             let match = scape.plots.lazy.compactMap { plot -> CityWhimsy.ActivityScene? in
@@ -518,13 +511,6 @@ enum CityRenderHarness {
             centerCamera(on: center)
         }
         let cameraSnapshot = camera
-        let backdropLoad: Double = switch options.weather {
-        case .auto: director.vitals.allocationFraction
-        case .clear: 0.1
-        case .active: 0.5
-        case .rain: 0.75
-        case .storm, .lightning: 1
-        }
         let geometrySignature = CityScape.geometrySignature(of: snapshot)
         let plateBounds = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
         let content = ZStack {
@@ -534,7 +520,9 @@ enum CityRenderHarness {
                     size: size,
                     sample: sample,
                     date: options.date,
-                    allocationFraction: backdropLoad
+                    tier: frame.mood.tier,
+                    wind: frame.mood.wind,
+                    cloudTravel: frame.cloudTravel
                 )
             }
             Canvas { context, size in
@@ -584,7 +572,6 @@ enum CityRenderHarness {
                     frame: frame,
                     refreshState: .fresh,
                     hoverPoint: nil,
-                    hoveredPlotID: nil,
                     selectedPlotID: nil,
                     bubble: nil
                 )
@@ -679,7 +666,6 @@ enum CityRenderHarness {
                     frame: frame,
                     refreshState: .fresh,
                     hoverPoint: nil,
-                    hoveredPlotID: nil,
                     selectedPlotID: nil,
                     bubble: nil
                 )

@@ -10,6 +10,7 @@ final class ClusterStore {
     @ObservationIgnored var fetchSnapshot: @Sendable (ClusterSource) async throws -> ClusterSnapshot
     private(set) var activeSource: ClusterSource?
     private(set) var gpuTelemetry: GPUTelemetrySnapshot = .empty
+    private(set) var hubEvents: [HubWatchEvent] = []
 
     var snapshot: ClusterSnapshot = .empty
     @ObservationIgnored private var schedulerSnapshot: ClusterSnapshot = .empty
@@ -31,7 +32,7 @@ final class ClusterStore {
     @ObservationIgnored private var lastCompleteGeneration: Date?
     private let cacheURL: URL?
     private let sleep: @Sendable (Duration) async throws -> Void
-    private let streamSnapshots: @Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>
+    private let streamHubEvents: @Sendable (String) -> AsyncThrowingStream<HubStreamEvent, Error>
     private let privateSSH: ClusterClient
     @ObservationIgnored private var privateSSHHosts: Set<String> = []
     private let telemetryNow: @Sendable () -> Date
@@ -71,9 +72,7 @@ final class ClusterStore {
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
         },
-        streamSnapshots: @escaping @Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error> = {
-            HubSocketClient().streamSnapshots(socketPath: $0)
-        }
+        streamSnapshots: (@Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>)? = nil
     ) {
         let sharedSSH = ClusterClient()
         let privateSSH = ClusterClient(muxMode: .private)
@@ -95,7 +94,25 @@ final class ClusterStore {
         self.preferences = preferences
         self.telemetryNow = telemetryNow
         self.readGPUTelemetry = readGPUTelemetry
-        self.streamSnapshots = streamSnapshots
+        if let streamSnapshots {
+            streamHubEvents = { path in
+                AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+                    let consumer = Task {
+                        do {
+                            for try await snapshot in streamSnapshots(path) {
+                                if case .terminated = continuation.yield(.snapshot(snapshot)) { return }
+                            }
+                            continuation.finish()
+                        } catch {
+                            continuation.finish(throwing: error)
+                        }
+                    }
+                    continuation.onTermination = { _ in consumer.cancel() }
+                }
+            }
+        } else {
+            streamHubEvents = { HubSocketClient().streamEvents(socketPath: $0) }
+        }
     }
 
     func refresh(host: String) async {
@@ -123,6 +140,7 @@ final class ClusterStore {
             gpuTelemetryGeneration &+= 1
         }
 
+        if next.hubSource != previous?.hubSource, !hubEvents.isEmpty { hubEvents = [] }
         let routeChanged = next.hubSource != previous?.hubSource
             || next.sshFallback != previous?.sshFallback
             || next.allowsStatusPageFallback != (previous?.allowsStatusPageFallback ?? false)
@@ -150,6 +168,7 @@ final class ClusterStore {
         cancelWakeRefresh()
         cancelHubStream()
         activeSource = source
+        if !hubEvents.isEmpty { hubEvents = [] }
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
         invalidateRefresh()
@@ -431,7 +450,7 @@ final class ClusterStore {
         let generation = hubStreamGeneration
         let source = configuration.source
         let retryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(30)]
-        hubStream = Task { [weak self, streamSnapshots, sleep] in
+        hubStream = Task { [weak self, streamHubEvents, sleep] in
             var needsFallback = needsFallbackOnDisconnect
             var retry = 0
             if retryAfterDelay {
@@ -442,8 +461,21 @@ final class ClusterStore {
                 var firstLiveFrame: ContinuousClock.Instant?
                 let failure: Error
                 do {
-                    for try await next in streamSnapshots(path) {
+                    for try await event in streamHubEvents(path) {
                         guard let self, !Task.isCancelled, self.hubStreamGeneration == generation else { return }
+                        let next: ClusterSnapshot
+                        switch event {
+                        case let .watch(watch):
+                            if !self.hubEvents.contains(watch) {
+                                var events = self.hubEvents
+                                if events.count == 64 { events.removeFirst() }
+                                events.append(watch)
+                                self.hubEvents = events
+                            }
+                            continue
+                        case let .snapshot(snapshot):
+                            next = snapshot
+                        }
                         try self.validateHubSnapshot(next, for: source)
                         if self.publish(next, for: source, transport: .hubLive) {
                             await self.flushCacheWrites()

@@ -132,38 +132,42 @@ final class CityRenderSnapshotTests: XCTestCase {
         }
         let safeViewport = CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20)
 
+        let habitat = CityWhimsy.KaijuHabitat(bounds: worldBounds, occupancy: staticPaths.occupancy)
         for frameDate in frameDates {
-            let kaiju = CityWhimsy.kaijuPose(
-                date: frameDate,
-                reduceMotion: false,
-                bounds: worldBounds
-            )
+            let kaiju = CityWhimsy.kaijuRoamer(date: frameDate, reduceMotion: false, habitat: habitat,
+                                              patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
+                                              salute: nil, flash: 0)
             let ufo = CityWhimsy.ufoEvent(
                 date: frameDate,
                 reduceMotion: false,
                 bounds: worldBounds
             )
-            for (name, camera, _) in cameras(size: size) {
-                let anchors = [
-                    ("kaiju feet", camera.apply(IsoProjection.project(kaiju.x, kaiju.y, 0))),
-                    (
-                        "kaiju head",
-                        camera.apply(IsoProjection.project(
-                            kaiju.x + (kaiju.heading >= 0 ? 1.8 : -1.8),
-                            kaiju.y - 1.2,
-                            20 + kaiju.bob
-                        ))
-                    ),
-                    ("UFO hull", camera.apply(IsoProjection.project(ufo.x, ufo.y, ufo.altitude))),
-                    ("UFO beam", camera.apply(IsoProjection.project(ufo.x, ufo.y, 0))),
-                ]
-                for (actor, anchor) in anchors {
-                    XCTAssertTrue(
-                        safeViewport.contains(anchor),
-                        "\(name) must contain the \(actor) on \(frameDate): \(anchor)"
-                    )
-                }
+            let feet = IsoProjection.project(kaiju.x, kaiju.y)
+            let head = IsoProjection.project(kaiju.x - 1.2, kaiju.y + 1.8, 20 + kaiju.bob)
+            let hull = ufo.projectedCenter
+            let beam = IsoProjection.project(ufo.x, ufo.y)
+            let gallery = cameras(size: size)
+            let province = gallery[0].1
+            for anchor in [feet, head, hull, beam] {
+                XCTAssertTrue(safeViewport.contains(province.apply(anchor)),
+                              "The overview must contain the whole habitat and flight lane on \(frameDate)")
             }
+            // Fixed city/street shots follow n15, not the eastern meadow.
+            // Closeups track each creature's center like the render harness.
+            let city = gallery[1].1
+            XCTAssertTrue(safeViewport.contains(city.apply(hull)))
+            XCTAssertTrue(safeViewport.contains(city.apply(beam)))
+            let streetScale = gallery[2].1.scale
+            func focus(_ point: CGPoint) -> CityCamera {
+                CityCamera(scale: streetScale, translation: CGSize(width: size.width / 2 - point.x * streetScale,
+                                                                    height: size.height / 2 - point.y * streetScale))
+            }
+            let kaijuCloseup = focus(IsoProjection.project(kaiju.x, kaiju.y, 8))
+            XCTAssertTrue(safeViewport.contains(kaijuCloseup.apply(feet)))
+            XCTAssertTrue(safeViewport.contains(kaijuCloseup.apply(head)))
+            let ufoCloseup = focus(IsoProjection.project(ufo.x, ufo.y, ufo.altitude * 0.45))
+            XCTAssertTrue(safeViewport.contains(ufoCloseup.apply(hull)))
+            XCTAssertTrue(safeViewport.contains(ufoCloseup.apply(beam)))
         }
     }
 
@@ -446,7 +450,6 @@ final class CityRenderSnapshotTests: XCTestCase {
                                              date: renderDate, band: band, reduceMotion: scene.reduceMotion),
                         refreshState: refreshState,
                         hoverPoint: nil,
-                        hoveredPlotID: nil,
                         selectedPlotID: nil,
                         bubble: nil
                     )

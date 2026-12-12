@@ -1,10 +1,19 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// Small painted metal vehicles, built nose-first along +X. Keep the geometry
 /// and emitter sockets in the same texel space so lights follow the actual turn.
 enum CityVoxelVehicles {
     private static let texelsPerWorldUnit = CitySpriteAtlas.groundTexelsPerWorldUnit
+    static let ferryLanternZ: CGFloat = 0.8
+
+    static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? {
+        guard night > 0.25 else { return nil }
+        let unit = Float(texelsPerWorldUnit)
+        return CityPixelLight(position: SIMD3(Float(ferry.x), Float(ferry.y), Float(ferryLanternZ)) * unit,
+                              color: 0xFFC171, radius: 4.2 * unit, intensity: 1.25)
+    }
     private static let undercarriage: UInt32 = 0x303139
     private static let rubber: UInt32 = 0x25272d
     private static let chrome: UInt32 = 0x97a0a3
@@ -163,8 +172,9 @@ enum CityVoxelVehicles {
         let hash: Int
         switch car.kind {
         case let .curb(_, curbHash): hash = curbHash & Int.max
-        case .commute, .ambient: hash = cityStableByteHash(car.id) & Int.max
         case .queued: return (.sedan, 0)
+        case .commute where car.usesQueueSedan: return (.sedan, 0)
+        case .commute, .ambient: hash = cityStableByteHash(car.id) & Int.max
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
         let style: Style
@@ -402,5 +412,90 @@ enum CityVoxelVehicles {
                           emission: lamps == .hazard ? 235 : 0)
             }
         }
+    }
+}
+
+extension CityRenderer {
+    func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?,
+                            frame: CityFrameState, sample: CityPalette.Sample, band: ZoomBand,
+                            date: Date, hitTesting: Bool) {
+        guard !frame.vehicles.commuteByPlotID.isEmpty else { return }
+        let cull = plan.visibleRect.insetBy(dx: -19, dy: -19)
+        let cone = CityRenderPolicies.headlightCone(band: band)
+        for plot in scape.sortedPlots where chasm == nil || !plot.isCivic {
+            guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
+            for car in cars where cull.contains(IsoProjection.project(car.x, car.y)) {
+                let voxel = renderStyle == .voxel
+                let carBounds: CGRect?
+                if !hitTesting { carBounds = nil }
+                else if voxel { carBounds = vehicleVisualBounds(car) }
+                else {
+                    let kind = car.usesQueueSedan ? .sedan : Self.carKind(forHash: stableByteHash(car.id))
+                    carBounds = carVisualBounds(x: car.x, y: car.y, alongX: car.alongX, kind: kind)
+                }
+                let box = voxel ? vehicleDepthBox(car) : Self.carDepthBox(x: car.x, y: car.y, alongX: car.alongX)
+                queue.enqueue(CitySceneEntity(
+                    id: "car-\(car.id)", layer: .world, anchor: CityWorldAnchor(x: car.x, y: car.y, z: 0.5),
+                    sortKey: IsoProjection.sortKey(x: car.x, y: car.y), box: box,
+                    projectedVisualBounds: carBounds, hitTarget: .commuteCar(car.id)
+                )) { [self] context in
+                    drawVehicle(context: &context, car: car, sample: sample)
+                    if !voxel, car.lampsOn, let cone {
+                        drawHeadlightCone(context: &context, at: (car.x, car.y), alongX: car.alongX, cone: cone)
+                    }
+                }
+                if let progress = CityWorldSimulation.eventProgress(since: frame.carHonks[car.id],
+                                                                     duration: CityWorldSimulation.carHonkDuration, at: date) {
+                    enqueueHonk(queue: &queue, id: car.id, x: car.x, y: car.y, alongX: car.alongX, progress: progress)
+                }
+            }
+        }
+    }
+
+    func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {
+        let p = IsoProjection.project(ferry.x, ferry.y, 0.05)
+        return spriteAtlas.projectedSpriteBounds(key: "vehicle.ferry", at: p)
+            ?? CGRect(x: p.x - 12, y: p.y - 11, width: 24, height: 15)
+    }
+
+    func drawFerryHull(context: inout GraphicsContext, at point: CGPoint, axis: CGVector, sample: CityPalette.Sample) {
+        let length = max(0.001, hypot(axis.dx, axis.dy))
+        let x = axis.dx / length, y = axis.dy / length
+        func p(_ along: CGFloat, _ sideways: CGFloat, _ rise: CGFloat = 0) -> CGPoint {
+            CGPoint(x: point.x + x * along - y * sideways, y: point.y + y * along + x * sideways - rise)
+        }
+        let hull = [p(-8, -3), p(-8, 3), p(4, 3), p(10, 0), p(4, -3)]
+        fill(context: &context, hull, color: nightColor(72, 109, 120, sample: sample))
+        fill(context: &context, [p(-6, -2, 1), p(-6, 2, 1), p(4, 2, 1), p(7, 0, 1), p(4, -2, 1)],
+             color: nightColor(192, 163, 124, sample: sample))
+        fill(context: &context, [p(-3, -2, 1), p(-3, 2, 1), p(-3, 2, 5), p(-3, -2, 5)],
+             color: nightColor(166, 157, 132, sample: sample))
+        fill(context: &context, [p(-3, 2, 1), p(3, 2, 1), p(3, 2, 5), p(-3, 2, 5)],
+             color: nightColor(217, 190, 159, sample: sample))
+        fill(context: &context, [p(-4, -2, 5), p(-4, 2, 5), p(4, 2, 5), p(4, -2, 5)],
+             color: nightColor(154, 84, 69, sample: sample))
+    }
+
+    func drawFerryFX(context: inout GraphicsContext, ferry: CityVehicle, horn: Date?, date: Date, sample: CityPalette.Sample) {
+        let lantern = IsoProjection.project(ferry.x, ferry.y, CityVoxelVehicles.ferryLanternZ)
+        if sample.night > 0.25 {
+            let warm = Color(red: 1, green: 0.75, blue: 0.38)
+            fillSoftRadialEllipse(context: &context, center: lantern, radiusX: 6.5, radiusY: 5,
+                                  color: warm.opacity(0.5))
+            context.fill(Path(CGRect(x: lantern.x - 0.7, y: lantern.y - 0.7, width: 1.4, height: 1.4)),
+                         with: .color(warm))
+        }
+        guard let progress = CityWorldSimulation.eventProgress(since: horn, duration: 1.2, at: date) else { return }
+        let t = reduceMotion ? 0.3 : progress
+        let whistle = CGPoint(x: lantern.x, y: lantern.y - 4)
+        for i in 0..<4 {
+            let lag = max(0, t - Double(i) * 0.07)
+            let x = whistle.x + Double(i - 1) * lag * 6
+            let y = whistle.y - lag * 21
+            let spread = 1.3 + lag * 3
+            context.fill(Path(ellipseIn: CGRect(x: x - spread, y: y - spread, width: spread * 2, height: spread * 2)),
+                         with: .color(Color.white.opacity((0.46 - Double(i) * 0.07) * (1 - t))))
+        }
+        CityWeatherFX.drawHornSpark(context: &context, at: whistle, progress: t)
     }
 }

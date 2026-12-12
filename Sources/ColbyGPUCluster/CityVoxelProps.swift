@@ -13,6 +13,51 @@ enum CityVoxelProps {
     static let lanternLightHeight: Float = 101.0 / 36.0
     static let lanternLightColor: UInt32 = 0xFFC779
 
+    static let campgroundScale: CGFloat = 2
+    private static let tentSites = [(-39, -14), (39, -7), (14, 35)]
+    private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
+
+    /// Four reusable static camp layouts; the flame is a separate clocked overlay.
+    static func campground(tentCount: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        for (x, y) in [(9, 0), (4, 8), (-5, 8), (-9, 0), (-4, -8), (5, -8)] {
+            stack.box(x - 2, y - 2, 0, 4, 4, 3, 0xA39C8D, material: .stone)
+            stack.box(x - 1, y - 2, 3, 3, 3, 1, 0xC1B4A1, material: .stone)
+        }
+        stack.box(-6, -1, 0, 12, 3, 2, 0x58483E, material: .wood)
+        stack.box(-1, -6, 2, 3, 12, 2, 0x6B5141, material: .wood)
+        guard tentCount > 0 else {
+            stack.box(15, 6, 0, 14, 9, 2, 0x719A8D)
+            stack.box(17, 6, 2, 10, 9, 1, 0x94B6A2)
+            stack.box(22, 5, 1, 2, 11, 3, 0x5C7469)
+            return stack
+        }
+        for (index, site) in tentSites.prefix(tentCount).enumerated() {
+            let (x, y) = site
+            let canvas = tentColors[index]
+            stack.box(x - 17, y - 14, 0, 34, 28, 1, 0xA69C77)
+            stack.box(x - 15, y - 12, 1, 30, 24, 1, canvas)
+            for lift in 0..<12 {
+                let half = 12 - lift
+                let z = 2 + lift * 2
+                stack.box(x - 15, y - half, z, 30, 2 * half, 2, canvas)
+                if half > 7 {
+                    stack.box(x + 14, y - half + 7, z, 1, 2 * (half - 7), 2, 0x424A49)
+                }
+            }
+            stack.box(x - 17, y, 23, 34, 2, 2, endGrain, material: .wood)
+            stack.box(x + 19, y + 13, 0, 5, 5, 7, 0x9B5C53)
+            stack.box(x + 18, y + 13, 6, 7, 5, 2, 0xBC7564)
+        }
+        // Seats, a waiting mug and a thermos cluster around the hearth.
+        stack.box(16, -27, 0, 19, 5, 4, endGrain, material: .wood)
+        stack.box(18, -28, 4, 17, 6, 2, wood, material: .wood)
+        stack.box(-17, 24, 0, 17, 5, 5, wood, material: .wood)
+        stack.box(-3, 25, 5, 3, 3, 3, 0xDED2B6)
+        stack.box(18, -16, 0, 4, 4, 7, 0x698F83, material: .metal)
+        return stack
+    }
+
     static func lantern(emission: UInt8) -> CityVoxelStack {
         var stack = CityVoxelStack()
         // Cast foot, fluted post, and brass ferrules under the glass housing.
@@ -148,7 +193,7 @@ enum CityVoxelProps {
             let z = 5 + 5 * row
             stack.box(-6, 9, z, 12, 1, 3, 0x646570, material: .metal)
             stack.box(-4, 10, z + 1, 5, 1, 1, 0x333640, material: .metal)
-            stack.box(3, 10, z + 1, 2, 1, 1, row == 1 ? 0xEDB365 : 0x8BC7B1, material: .glass, emission: 64)
+            stack.box(3, 10, z + 1, 2, 1, 1, 0x556665, material: .glass)
         }
         stack.box(9, -6, 7, 1, 2, 18, 0x3D3E49, material: .metal)
         stack.box(9, -2, 7, 1, 2, 18, 0x3D3E49, material: .metal)

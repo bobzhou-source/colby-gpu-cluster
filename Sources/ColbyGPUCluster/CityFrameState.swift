@@ -5,19 +5,35 @@ import Foundation
 struct CityFrameState {
     let vitals: ClusterVitals
     let mood: ClusterMood
+    let cloudTravel: Double
     let identity: ClusterIdentity
     let telemetry: GPUTelemetrySnapshot
-    let ufoMission: CityWhimsy.UFOMission
     let agents: [CityAgentFrame]
     let localWalkers: CityAgentSystem.LocalWalkers
     let vehicles: CityVehicleFrame
+    let campground: CityCampgroundQueue
+    let campfireStokes: [Int: Date]
+    let ferryHorn: Date?
     let cpuPending: [PendingJob]
     let construction: [String: CityWorldSimulation.DensityTransition]
     let corgiLeapingPlotIDs: Set<String>
     let titanWake: Double
-    let kaijuRoarUntil: Date?
+    let titanLoad: Double
+    let titanReasonText: String
+    let titanWatchPoint: CGPoint?
+    let kaiju: CityWhimsy.KaijuPose
+    let ufo: CityWhimsy.UFOEvent
+    let balloon: CityWhimsy.Balloon
+    let birdScatterAt: Date?
+
+    var kaijuReasonText: String { kaiju.reasonText }
+    var ufoReasonText: String { ufo.reasonText }
     let titanWinkUntil: Date?
     let celebrationsByPlot: [String: Date]
+    let gentlePuffsByPlot: [String: Date]
+    let hazardSighsByPlot: [String: Date]
+    let recentEvents: [StampedWorldEvent]
+    let eventSerial: Int
     let arrivalsByPlot: [String: Date]
     let statusRingsByPlot: [String: CityWorldSimulation.StatusRing]
     let plotPulseByPlot: [String: Date]
@@ -26,6 +42,13 @@ struct CityFrameState {
     let lightningFlashOverride: Double?
 
     var riverTempo: Double { 1 + 1.2 * vitals.allocationFraction }
+
+    func campgroundState(index: Int, center: CGPoint, seed: Int, sample: CityPalette.Sample, date: Date,
+                         reduceMotion: Bool) -> CityCampgroundState {
+        CityCampgroundState(queue: campground, center: center, seed: seed, night: sample.night,
+                            storm: mood.tier == .storm, date: date, stokedAt: campfireStokes[index],
+                            reduceMotion: reduceMotion)
+    }
 
     func lightningFlash(time: TimeInterval, reduceMotion: Bool) -> Double {
         guard !reduceMotion else { return 0 }

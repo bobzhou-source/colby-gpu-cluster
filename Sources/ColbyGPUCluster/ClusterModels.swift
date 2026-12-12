@@ -289,6 +289,7 @@ struct SnapshotLease: Identifiable, Hashable, Codable, Sendable {
     let jobState: String?
     let node: String?
     let expiresAt: Date?
+    var successorJobID: String? = nil
 }
 
 struct ClusterSnapshot: Codable, Equatable, Sendable {

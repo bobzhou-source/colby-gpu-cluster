@@ -95,12 +95,12 @@ final class CitySpriteAtlasTests: XCTestCase {
         let defaultBackdrop = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDefault
-            r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, allocationFraction: 0.85)
+            r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, tier: .surge)
         }
         let disabledBackdrop = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlasDisabled
-            r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, allocationFraction: 0.85)
+            r.drawBackdrop(context: &ctx, size: sz, sample: sample, date: date, tier: .surge)
         }
         assertProceduralFallbackMatches(try rgbaBytes(of: defaultBackdrop), try rgbaBytes(of: disabledBackdrop), label: "drawBackdrop")
 
@@ -119,7 +119,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                                      date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
                 hoverPoint: nil,
-                hoveredPlotID: nil,
                 selectedPlotID: nil,
                 bubble: nil
             )
@@ -139,7 +138,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                                      date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
                 hoverPoint: nil,
-                hoveredPlotID: nil,
                 selectedPlotID: nil,
                 bubble: nil
             )
@@ -255,12 +253,12 @@ final class CitySpriteAtlasTests: XCTestCase {
         let bdWithSpriteClouds = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = atlas
-            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: Date(timeIntervalSinceReferenceDate: 700_000_000), allocationFraction: 0.1)
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample)
         }
         let bdNoClouds = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: Date(timeIntervalSinceReferenceDate: 700_000_000), allocationFraction: 0.1)
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample)
         }
         XCTAssertFalse(try rgbaBytes(of: bdWithSpriteClouds) == rgbaBytes(of: bdNoClouds))
 
@@ -282,8 +280,9 @@ final class CitySpriteAtlasTests: XCTestCase {
 
         // 3. Reactive touches: own-job motes, courier patrol, thermal motes, and river/ferry tempo scaling
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
-        let ferrySlow = CityVehicleSystem.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 1.0)
-        let ferryFast = CityVehicleSystem.ferry(date: date.addingTimeInterval(5), reduceMotion: false, speedMultiplier: 2.2)
+        let ferryTravel = Date(timeIntervalSinceReferenceDate: 9.3)
+        let ferrySlow = CityVehicleSystem.ferry(date: ferryTravel, reduceMotion: false, speedMultiplier: 1.0)
+        let ferryFast = CityVehicleSystem.ferry(date: ferryTravel, reduceMotion: false, speedMultiplier: 2.2)
         XCTAssertNotEqual(ferrySlow.y, ferryFast.y)
 
         let director = CityWorldSimulation()
@@ -297,7 +296,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let liveOwn = try renderCityLayer(size: size) { ctx, sz in
@@ -309,7 +308,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         XCTAssertFalse(try rgbaBytes(of: liveStranger) == rgbaBytes(of: liveOwn))
@@ -595,7 +594,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                                      date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
                 hoverPoint: nil,
-                hoveredPlotID: nil,
                 selectedPlotID: nil,
                 bubble: nil
             )
@@ -617,7 +615,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                                      date: date, band: .city, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
                 hoverPoint: nil,
-                hoveredPlotID: nil,
                 selectedPlotID: nil,
                 bubble: nil
             )
@@ -728,7 +725,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertGreaterThan(leftOfSeam.r, 240, "Nearest-neighbor upscaling must keep crisp pixel edges right up to seam")
         XCTAssertLessThan(rightOfSeam.r, 25, "Nearest-neighbor upscaling must step crisply across seam without blur")
 
-        // 2. Reactive Clouds test (calm vs storm at different allocationFraction, and drift over time)
+        // 2. Weather tier changes clouds at one anchor; wind moves them as time advances.
         let scape = CityScape.build(snapshot: sampleSnapshot())
         let staticPaths = CitySceneStaticPaths(scape: scape)
         let size = CGSize(width: 480, height: 360)
@@ -738,17 +735,18 @@ final class CitySpriteAtlasTests: XCTestCase {
         let calmImg = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
-            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, allocationFraction: 0.1)
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, tier: .calm, cloudTravel: 0)
         }
         let stormImg = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
-            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, allocationFraction: 0.9)
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: t0, tier: .storm, wind: 1, cloudTravel: 0)
         }
         let stormMovedImg = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
             r.spriteAtlas = atlas
-            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: tLater, allocationFraction: 0.9)
+            r.drawBackdrop(context: &ctx, size: sz, sample: daySample, date: tLater, tier: .storm, wind: 1,
+                           cloudTravel: tLater.timeIntervalSince(t0) * CityWeatherFX.cloudDriftSpeed(wind: 1))
         }
         XCTAssertFalse(try rgbaBytes(of: calmImg) == rgbaBytes(of: stormImg))
         XCTAssertFalse(try rgbaBytes(of: stormImg) == rgbaBytes(of: stormMovedImg))
@@ -778,7 +776,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                                      date: t0, band: .street, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
                 hoverPoint: nil,
-                hoveredPlotID: nil,
                 selectedPlotID: nil,
                 bubble: nil
             )
@@ -799,7 +796,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                                      date: t0, band: .street, reduceMotion: r.reduceMotion),
                 refreshState: .fresh,
                 hoverPoint: nil,
-                hoveredPlotID: nil,
                 selectedPlotID: nil,
                 bubble: nil
             )
@@ -1244,7 +1240,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                             palette: AppTheme.graphite.palette, camera: camera, band: band,
                             frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                                  date: date, band: band, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                            hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                            hoverPoint: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
                     let bytes = try rgbaBytes(of: image)
@@ -1356,7 +1352,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, hitSink: hits
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: hits
             )
         }
         let islandFace = camera.apply(CGPoint(x: focus.x, y: focus.y + 46))
@@ -1369,7 +1365,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         XCTAssertNotEqual(
@@ -1404,7 +1400,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                     palette: AppTheme.graphite.palette, camera: camera, band: .city,
                     frame: director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths,
                                           date: date, band: .city, reduceMotion: renderer.reduceMotion), refreshState: .fresh,
-                    hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, hitSink: sink
+                    hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: sink
                 )
             }
             return sink
@@ -1799,7 +1795,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: calmSimulation.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let joyfulFrameT0 = try renderCityLayer(size: size) { ctx, sz in
@@ -1808,7 +1804,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let joyfulFrameT35 = try renderCityLayer(size: size) { ctx, sz in
@@ -1817,7 +1813,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0.addingTimeInterval(0.35), sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0.addingTimeInterval(0.35), band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         XCTAssertNotEqual(try rgbaBytes(of: calmFrame), try rgbaBytes(of: joyfulFrameT0))
@@ -1854,7 +1850,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: bridgeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let crowdedQueueImg = try renderCityLayer(size: size) { ctx, sz in
@@ -1864,7 +1860,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: bridgeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let sparseBytes = try rgbaBytes(of: sparseQueueImg)
@@ -1897,7 +1893,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
         let hoveredCitizenImg = try renderCityLayer(size: size) { ctx, sz in
@@ -1906,7 +1902,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
                                      date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
-                hoverPoint: pointerOnCitizen, hoveredPlotID: busyPlot.id, selectedPlotID: nil, bubble: nil
+                hoverPoint: pointerOnCitizen, selectedPlotID: nil, bubble: nil, hitSink: CitySceneHitSink()
             )
         }
         XCTAssertNotEqual(try rgbaBytes(of: unhoveredCitizenImg), try rgbaBytes(of: hoveredCitizenImg))

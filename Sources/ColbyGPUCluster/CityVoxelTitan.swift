@@ -9,18 +9,22 @@ struct CityVoxelTitan {
     private let rise: Int
     private let wave: Int
     private let wink: Bool
-    private var awake: Bool { rise > 0 }
+    private let lidStage: Int
+    private let load: Float
+    private var awake: Bool { lidStage > 0 }
     private var shoulder: Int { 56 + rise * 7 }
     private var head: Int { 70 + rise * 9 }
     private var chinY: Int { 25 - rise * 2 }
     private var core: Int { 30 + rise * 6 }
-    private var glow: UInt8 { awake ? 232 : 54 }
+    private var glow: UInt8 { UInt8(54 + rise * 42 + lidStage * 4) }
     private var rune: UInt32 { awake ? 0x63E5DD : 0xD08B51 }
 
     // Only these distinct joint poses enter the shared geometry and shadow caches.
-    init(wake: Double, winking: Bool, date: Date, reduceMotion: Bool) {
+    init(wake: Double, load: Double, winking: Bool, date: Date, reduceMotion: Bool) {
         rise = Self.pose(wake, winking)
         wink = winking
+        lidStage = winking ? 4 : Int(ceil(CityTitanGaze.eyelidOpenness(wake: wake) * 4))
+        self.load = Float(load)
         if rise == 4 && !reduceMotion {
             let beat = Int(date.timeIntervalSinceReferenceDate * 3) & 7
             wave = beat == 1 || beat == 3 ? -1 : beat == 2 ? 1 : 0
@@ -32,7 +36,36 @@ struct CityVoxelTitan {
     private static func pose(_ wake: Double, _ winking: Bool) -> Int {
         winking ? 4 : min(4, max(0, Int((wake * 4).rounded())))
     }
-    var key: String { "titan.\(rise).\(wave).\(wink)" }
+    var key: String { "titan.\(rise).\(wave).\(lidStage).\(wink)" }
+
+    private static func turned(_ x: Float, _ y: Float, _ z: Int) -> SIMD3<Float> {
+        SIMD3<Float>(0.92388 * x + 0.38268 * y, -0.38268 * x + 0.92388 * y, Float(z))
+    }
+
+    private static func point(_ position: SIMD3<Float>, at anchor: CGPoint) -> CGPoint {
+        let pitch = scale / CitySpriteAtlas.groundTexelsPerWorldUnit
+        let offset = IsoProjection.project(CGFloat(position.x) * pitch, CGFloat(position.y) * pitch, CGFloat(position.z) * pitch)
+        return CGPoint(x: anchor.x + offset.x, y: anchor.y + offset.y)
+    }
+
+    static func shoulderCanopy(at anchor: CGPoint, wake: Double, winking: Bool) -> CGPoint {
+        let shoulder = 56 + Self.pose(wake, winking) * 7
+        return point(turned(51, -21, shoulder + 63), at: anchor)
+    }
+
+    func drawPupils(context: inout GraphicsContext, at anchor: CGPoint, target: CGPoint?,
+                    wake: Double, reduceMotion: Bool) {
+        guard awake else { return }
+        for side: Float in [-1, 1] where side > 0 || !wink {
+            let center = Self.point(Self.turned(-8 + side * 9, Float(chinY + 4), head + 1), at: anchor)
+            let shift = CityTitanGaze.pupilOffset(from: center, toward: target, wake: wake, reduceMotion: reduceMotion)
+            let iris = CGRect(x: center.x + shift.x - 0.85, y: center.y + shift.y - 0.65,
+                              width: 1.7, height: 0.65 + 0.23 * CGFloat(lidStage))
+            context.fill(Path(iris), with: .color(Color(red: 0.25, green: 0.16, blue: 0.17)))
+            context.fill(Path(CGRect(x: iris.minX, y: iris.minY, width: 0.6, height: 0.6)),
+                         with: .color(Color(red: 1, green: 0.95, blue: 0.73)))
+        }
+    }
 
     static func bounds(at anchor: CGPoint, wake: Double, winking: Bool) -> CGRect {
         let pitch = scale * IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit
@@ -46,15 +79,15 @@ struct CityVoxelTitan {
     var lights: [CityPixelLight] {
         // Extra lights are in raster axes, not the pre-turn carving axes.
         func light(_ x: Float, _ y: Float, _ z: Int, _ color: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight {
-            let point = SIMD3<Float>(0.92388 * x + 0.38268 * y, -0.38268 * x + 0.92388 * y, Float(z))
-            return CityPixelLight(position: point, color: color, radius: radius, intensity: power)
+            CityPixelLight(position: Self.turned(x, y, z), color: color, radius: radius, intensity: power)
         }
-        let heart = light(12, 23, core + 2, rune, 23, awake ? 0.86 : 0.30)
+        let heart = light(12, 23, core + 2, rune, 20 + 7 * load, 0.18 + 0.80 * load)
         guard awake else { return [heart] }
         let y = Float(chinY + 7)
-        let near = light(1, y, head + 2, 0xFFAC42, 15, 0.95)
+        let eyePower = wink ? 1 : (0.20 + 0.72 * load) * Float(lidStage) / 4
+        let near = light(1, y, head + 2, 0xFFAC42, 15, eyePower)
         if wink { return [heart, near] }
-        return [heart, near, light(-17, y, head + 2, 0xFFAC42, 14, 0.8)]
+        return [heart, near, light(-17, y, head + 2, 0xFFAC42, 14, 0.85 * eyePower)]
     }
 
     func stack() -> CityVoxelStack {
@@ -184,9 +217,8 @@ struct CityVoxelTitan {
                 c.stack.box(eye - 3, y + 3, z - 2, 6, 1, 1, 0xAD784F, emission: 35)
             } else {
                 c.rock(eye, y, z + 1, 6, 3, 5, 0x3E394A)
-                c.stack.box(eye - 4, y + 3, z - 1, 8, 1, 4, 0xF5A036, emission: 224)
-                c.stack.box(eye - 3, y + 3, z - 2, 6, 1, 6, 0xFFCA55, emission: 245)
-                c.stack.box(eye - 2, y + 4, z, 4, 1, 3, 0xFFF2A9, emission: 255)
+                c.stack.box(eye - 4, y + 3, z, 8, 1, lidStage, 0xF5A036, emission: glow)
+                c.stack.box(eye - 3, y + 4, z, 6, 1, lidStage, 0xFFCA55, emission: glow)
             }
             // Corners of the broad smile curve up into the cheeks.
             c.stack.box(x + side * 11 - 2, y - 2, z - 16, 4, 5, 2, 0x434152)
@@ -327,9 +359,11 @@ struct CityVoxelTitan {
 }
 
 extension CityRenderer {
-    func drawVoxelTitan(context: inout GraphicsContext, at anchor: CGPoint, wake: Double, winking: Bool, date: Date) {
-        let titan = CityVoxelTitan(wake: wake, winking: winking, date: date, reduceMotion: reduceMotion)
+    func drawVoxelTitan(context: inout GraphicsContext, at anchor: CGPoint, wake: Double,
+                        load: Double, winking: Bool, gazeTarget: CGPoint?, date: Date) {
+        let titan = CityVoxelTitan(wake: wake, load: load, winking: winking, date: date, reduceMotion: reduceMotion)
         drawVoxel(context: &context, key: titan.key, at: anchor, angle: CityVoxelTitan.angle,
                   scale: CityVoxelTitan.scale, extraLights: titan.lights) { titan.stack() }
+        titan.drawPupils(context: &context, at: anchor, target: gazeTarget, wake: wake, reduceMotion: reduceMotion)
     }
 }

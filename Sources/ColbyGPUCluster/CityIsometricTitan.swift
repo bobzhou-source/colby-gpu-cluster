@@ -837,36 +837,29 @@ struct CityIsometricTitanGeometry: Equatable, Sendable {
     }
 }
 
-/// Organic hold-and-saccade drift for the titan's pupil, in screen points.
-/// Holds a fixation for one 2.8s interval, then eases to the next target
-/// over 0.22s. Bounded so the pupil never leaves the eye inlay
-/// (±1.1 × ±0.45 pt). Deterministic; frozen under Reduce Motion and scaled
-/// by eye openness.
+/// Gaze in projected screen points. Motion is confined to the eye inlay
+/// (±1.1 × ±0.45 pt) and scales with how far the titan has opened its lids.
 enum CityTitanGaze {
-    static func pupilOffset(
-        seconds: Double,
-        wake: CGFloat,
-        reduceMotion: Bool
-    ) -> CGPoint {
-        guard !reduceMotion, wake > 0.1 else { return .zero }
-        let openness = min(1, (wake - 0.1) / 0.35)
-        func target(_ interval: Int) -> CGPoint {
-            let seed = cityStableByteHash("titan-gaze-\(interval)")
-            return CGPoint(
-                x: CGFloat((seed >> 3) & 0xff) / 255 * 2.2 - 1.1,
-                y: CGFloat((seed >> 11) & 0xff) / 255 * 0.9 - 0.45
-            )
-        }
-        let period = 2.8
-        let interval = Int(floor(seconds / period))
-        let phase = seconds - Double(interval) * period
-        let from = target(interval - 1)
-        let to = target(interval)
-        let t = phase < 0.22 ? CGFloat(phase / 0.22) : 1
-        let eased = t * t * (3 - 2 * t)
-        return CGPoint(
-            x: (from.x + (to.x - from.x) * eased) * openness,
-            y: (from.y + (to.y - from.y) * eased) * openness
-        )
+    static func eyelidOpenness(wake: Double) -> Double {
+        min(1, max(0, wake * 2))
     }
+
+    static func pupilOffset(from eyes: CGPoint, toward target: CGPoint?, wake: Double,
+                            reduceMotion: Bool) -> CGPoint {
+        guard !reduceMotion, let target else { return .zero }
+        let openness = eyelidOpenness(wake: wake)
+        return CGPoint(x: 1.1 * openness * min(1, max(-1, (target.x - eyes.x) / 32)),
+                       y: 0.45 * openness * min(1, max(-1, (target.y - eyes.y) / 32)))
+    }
+
+    static func target(hover: CGPoint?, busyCPU: CGPoint?, ufo: CityWhimsy.UFOEvent,
+                       kaiju: CityWhimsy.KaijuPose, seconds: Double) -> CGPoint {
+        if let hover { return hover }
+        let monster = IsoProjection.project(kaiju.x, kaiju.y, 12)
+        if kaiju.state == .roarSalute { return monster }
+        if ufo.beam > 0.72 { return ufo.projectedCenter }
+        if let busyCPU { return IsoProjection.project(busyCPU.x, busyCPU.y, CivicArchetype.slabHeight) }
+        return CityWhimsy.positiveRemainder(seconds, 12) < 7 ? ufo.projectedCenter : monster
+    }
+
 }

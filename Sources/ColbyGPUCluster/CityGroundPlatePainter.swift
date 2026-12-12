@@ -683,94 +683,20 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             width: 1.2
         )
 
-        // 3. Layered stepped-pixel chasm mist / cloud-sea banks underneath the Sky Islands
-        let mistKeys = ["chasm.mist.0", "chasm.mist.1"].filter { spriteAtlas.hasSprite(key: $0) }
-        if !mistKeys.isEmpty {
-            let cols = 4
-            let rows = 3
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let mh = UInt(bitPattern: CityRenderer.byteHash("chasm-mist-\(r)-\(c)"))
-                    let mx = chasm.minX + chasm.width * (CGFloat(c) + 0.5 + (CGFloat(mh % 41) / 41 - 0.5) * 0.35) / CGFloat(cols)
-                    let my = chasm.minY + chasm.height * (CGFloat(r) + 0.55 + (CGFloat((mh >> 6) % 41) / 41 - 0.5) * 0.30) / CGFloat(rows)
-                    let key = mistKeys[Int(mh % UInt(mistKeys.count))]
-                    _ = spriteAtlas.drawStaticSprite(
-                        key: key,
-                        context: &context,
-                        at: IsoProjection.project(mx, my, -0.6),
-                        sample: sample,
-                        litFraction: 0.15,
-                        opacity: 0.74 - 0.32 * sample.night,
-                        scaleMultiplier: 1.05 + CGFloat((mh >> 12) % 5) * 0.10,
-                        flipX: (mh >> 16) % 2 == 1
-                    )
-                }
-            }
-        } else {
-            // Soft layered pixel cloud-sea fallback underneath the Sky Islands
-            let cloudShadow = CityRenderer.mixed(sample.skyTop, CalmCityStyle.lavender, 0.45)
-            let cloudBody = CityRenderer.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.45)
-            let cloudHighlight = CityRenderer.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.15)
-            let nightFade = 1.0 - 0.48 * sample.night
-
-            let veilColor = CityRenderer.mixed(dayChasmBottom, cloudBody, 0.50)
-            context.fill(
-                chasmPath,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        veilColor.color.opacity(0.06),
-                        nightified(veilColor, sample: sample, attenuation: 0.45).opacity(0.38 * nightFade),
-                    ]),
-                    startPoint: nw,
-                    endPoint: se
-                )
+        // The diffuse sea stays on the plate; individual banks drift in the live pass.
+        let cloudBody = CityRenderer.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.45)
+        let veilColor = CityRenderer.mixed(dayChasmBottom, cloudBody, 0.50)
+        context.fill(
+            chasmPath,
+            with: .linearGradient(
+                Gradient(colors: [
+                    veilColor.color.opacity(0.06),
+                    nightified(veilColor, sample: sample, attenuation: 0.45).opacity(0.38 * (1 - 0.48 * sample.night)),
+                ]),
+                startPoint: nw,
+                endPoint: se
             )
-
-            let bankRows = 3
-            let bankCols = 3
-            let px: CGFloat = 2.0
-            func snap(_ v: CGFloat) -> CGFloat { (v / px).rounded() * px }
-            for r in 0..<bankRows {
-                for c in 0..<bankCols {
-                    let bh = UInt(bitPattern: CityRenderer.byteHash("chasm-cloud-bank-\(r)-\(c)"))
-                    let wx = chasm.minX + chasm.width * (CGFloat(c) + 0.5 + (CGFloat(bh % 47) / 47 - 0.5) * 0.46) / CGFloat(bankCols)
-                    let wy = chasm.minY + chasm.height * (0.28 + 0.64 * (CGFloat(r) + 0.4 + (CGFloat((bh >> 7) % 43) / 43 - 0.5) * 0.36) / CGFloat(bankRows))
-                    let origin = IsoProjection.project(wx, wy, -0.5)
-                    let puffCount = 3 + Int((bh >> 11) % 3)
-                    var shadowPath = Path()
-                    var bodyPath = Path()
-                    var hiPath = Path()
-                    for p in 0..<puffCount {
-                        let ph = UInt(bitPattern: CityRenderer.byteHash("chasm-puff-\(r)-\(c)-\(p)"))
-                        let lobeDX = snap((CGFloat(ph % 41) / 41 - 0.5) * 64.0)
-                        let lobeDY = snap((CGFloat((ph >> 6) % 29) / 29 - 0.5) * 14.0)
-                        let rx = snap(18.0 + CGFloat((ph >> 12) % 5) * 5.0)
-                        let ry = snap(5.0 + CGFloat((ph >> 15) % 3) * 2.0)
-                        var yOff: CGFloat = -ry
-                        while yOff <= ry {
-                            let norm = max(-1.0, min(1.0, yOff / ry))
-                            let halfW = snap(rx * sqrt(max(0.0, 1.0 - norm * norm)))
-                            if halfW >= px {
-                                let rowX = snap(origin.x + lobeDX) - halfW
-                                let rowY = snap(origin.y + lobeDY + yOff)
-                                let rowW = halfW * 2
-                                bodyPath.addRect(CGRect(x: rowX, y: rowY, width: rowW, height: px))
-                                if yOff >= ry * 0.25 {
-                                    shadowPath.addRect(CGRect(x: rowX + px, y: rowY + px, width: rowW, height: px))
-                                } else if yOff <= -ry * 0.45 {
-                                    hiPath.addRect(CGRect(x: rowX + px, y: rowY, width: max(px, rowW - px * 2), height: px))
-                                }
-                            }
-                            yOff += px
-                        }
-                    }
-                    context.fill(shadowPath, with: .color(nightified(cloudShadow, sample: sample, attenuation: 0.48).opacity(0.32 * nightFade)))
-                    context.fill(bodyPath, with: .color(nightified(cloudBody, sample: sample, attenuation: 0.42).opacity(0.42 * nightFade)))
-                    context.fill(hiPath, with: .color(nightified(cloudHighlight, sample: sample, attenuation: 0.36).opacity(0.36 * nightFade)))
-                }
-            }
-        }
-
+        )
         context.restoreGState()
 
         // 4. Stone landing terrace cleanly meeting the WORKS gate outside the chasm coping
@@ -1021,101 +947,22 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 context.fill(Path(ellipseIn: CGRect(x: point.x - 0.8, y: point.y - 0.9, width: 1.6, height: 1.6)), with: .color(nightified(CalmCityStyle.blossom, sample: sample)))
             }
         }
-        // One moored rowboat rests in the lagoon.
-        let boatHash = UInt(bitPattern: CityRenderer.byteHash("rowboat"))
-        let boatS = 0.85 + CGFloat(boatHash % 5) * 0.008
-        let boat = spot(boatS, bankOffsets(boatS).east * 0.55)
-        if let boatKey = spriteAtlas.firstAvailableKey(["vehicle.rowboat"]),
-           spriteAtlas.drawAnySprite(
-               key: boatKey,
-               context: &context,
-               at: boat,
-               headingRadians: Double.pi / 4,
-               sample: sample,
-               litFraction: 0.0
-           ) {
-            // Rendered via sprite atlas.
-        } else {
-            let hull = CGRect(x: boat.x - 4.6, y: boat.y - 2.1, width: 9.2, height: 4.2)
-            context.fill(Path(ellipseIn: hull), with: .color(nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.85)))
-            context.stroke(Path(ellipseIn: hull), with: .color(nightified(CalmCityStyle.coral, sample: sample, attenuation: 0.85)), lineWidth: 1)
-            var bench = Path()
-            bench.move(to: CGPoint(x: boat.x - 2.2, y: boat.y))
-            bench.addLine(to: CGPoint(x: boat.x + 2.2, y: boat.y))
-            context.stroke(bench, with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.7)), lineWidth: 1)
-        }
-        // Station-hashed quiet life: lily clusters, reed clumps, one dock.
+        // Reeds and the lagoon rowboat draw in the live river pass.
         drawRiverBankLife(context: &context, sample: sample)
     }
 
-    private func riverLifeStations() -> [(index: Int, s: CGFloat, x: CGFloat, y: CGFloat)] {
-        let stations = CityScape.riverStations
-        var result: [(index: Int, s: CGFloat, x: CGFloat, y: CGFloat)] = []
-        var nextMark: CGFloat = 0
-        var travelled: CGFloat = 0
-        var index = 0
-        for (a, b) in zip(stations, stations.dropFirst()) {
-            let segment = ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).squareRoot()
-            while segment > 0, travelled + segment >= nextMark {
-                let t = (nextMark - travelled) / segment
-                result.append((
-                    index: index,
-                    s: a.s + (b.s - a.s) * t,
-                    x: a.x + (b.x - a.x) * t,
-                    y: a.y + (b.y - a.y) * t
-                ))
-                index += 1
-                nextMark += 2.5
-            }
-            travelled += segment
-        }
-        return result
-    }
-
-    /// The bridge deck hides the river beneath it: nothing is placed within
-    /// 6 world units of the deck centerline.
-    private func riverLifeNearBridge(x: CGFloat, y: CGFloat) -> Bool {
-        let deck = scape.bridgeDeck
-        let midY = (deck.min.1 + deck.max.1) / 2
-        let clampedX = min(max(x, deck.min.0), deck.max.0)
-        let dx = x - clampedX, dy = y - midY
-        return dx * dx + dy * dy < 36
-    }
-
-    /// Projected length of one ground-plane world unit (pre-camera), for
-    /// sizing screen-space sprites in world terms.
-    private var riverLifeUnit: CGFloat {
-        (IsoProjection.s * IsoProjection.s + IsoProjection.fy * IsoProjection.fy).squareRoot()
-    }
-
-    /// Hash-jittered open-water lateral offset that stays clear of the
-    /// braided island lens (same clamp as the sparkle pass).
-    private func riverLifeOpenLateral(s: CGFloat, hash: UInt) -> CGFloat {
-        let fraction = CGFloat((hash >> 12) % 101) / 101
-        var lateral = (fraction - 0.5) * 2 * (CityScape.riverHalfWidth(s) - 1.5)
-        let lens = CityScape.riverIslandHalfLens(s)
-        if lens > 0, lateral > CityScape.riverIslandLateral - lens - 1 {
-            lateral = CityScape.riverIslandLateral - lens - 1.5
-        }
-        return lateral
-    }
-
     private func drawRiverBankLife(context: inout CityDrawingContext, sample: CityPalette.Sample) {
-        let unit = riverLifeUnit
+        let unit = CityRiverLife.unit
         let padColor = nightified(CityRenderer.mixed(CalmCityStyle.leaf, CalmCityStyle.water, 0.25), sample: sample, attenuation: 0.8)
         let blossomColor = nightified(CalmCityStyle.blossom, sample: sample, attenuation: 0.8)
-        let reedColor = nightified(CalmCityStyle.spruce, sample: sample, attenuation: 0.8).opacity(0.8)
-        let cattailColor = nightified(CityRenderer.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.8)
-        // Reed tips lean 0.08 down-sun: west at sunrise, east at sunset.
-        let lean = (x: 0.08 * CGFloat(sample.sunProgress * 2 - 1), y: CGFloat(0.03))
-        for station in riverLifeStations() {
-            guard !riverLifeNearBridge(x: station.x, y: station.y) else { continue }
-            let hash = UInt(bitPattern: CityRenderer.byteHash("river-life-\(station.index)"))
+        for station in CityRiverLife.stations {
+            guard !CityRiverLife.isNearBridge(x: station.x, y: station.y, scape: scape) else { continue }
+            let hash = station.hash
             switch hash % 6 {
             case 0, 1, 2:
                 // Lily cluster: 2-4 small pads scattered around the station.
                 let count = 2 + Int((hash >> 6) % 3)
-                let baseLateral = riverLifeOpenLateral(s: station.s, hash: hash)
+                let baseLateral = CityRiverLife.openLateral(s: station.s, hash: hash)
                 for pad in 0..<count {
                     let padHash = UInt(bitPattern: CityRenderer.byteHash("river-life-\(station.index)-pad-\(pad)"))
                     let lateral = baseLateral + (CGFloat((padHash >> 4) % 61) / 61 - 0.5) * 1.6
@@ -1135,50 +982,18 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                         )
                     }
                 }
-            case 3:
-                // Reed clump: 4 thin stems on the hash-picked bank, some
-                // tipped with a cattail.
-                let side: CGFloat = (hash >> 9) % 2 == 0 ? -1 : 1
-                let bankLateral = side * (CityScape.riverHalfWidth(station.s) + 0.15)
-                let world = CityScape.riverPoint(station.s, lateral: bankLateral)
-                for stem in 0..<4 {
-                    let stemHash = UInt(bitPattern: CityRenderer.byteHash("river-life-\(station.index)-reed-\(stem)"))
-                    let spread = (CGFloat((stemHash >> 4) % 61) / 61 - 0.5) * 0.7
-                    let height = 0.6 + CGFloat((stemHash >> 10) % 41) / 41 * 0.4
-                    let base = IsoProjection.project(world.x, world.y + spread, 0)
-                    let tip = IsoProjection.project(world.x + lean.x * height, world.y + spread + lean.y * height, height)
-                    stroke(context: &context, [base, tip], color: reedColor, width: 0.7)
-                    if stemHash % 10 < 3 {
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: tip.x - 0.55, y: tip.y - 2.1, width: 1.1, height: 2.2)),
-                            with: .color(cattailColor)
-                        )
-                    }
-                }
             default:
                 break
             }
         }
-        drawRiverDock(context: &context, stations: riverLifeStations(), sample: sample)
+        drawRiverDock(context: &context, sample: sample)
     }
 
-    /// One small wooden dock on a hash-picked station: a 1.6 x 1.0 plank
-    /// platform on four posts, reaching from the bank into the water
-    /// perpendicular to the shore. Wood tones match the tree trunks.
-    private func drawRiverDock(
-        context: inout CityDrawingContext,
-        stations: [(index: Int, s: CGFloat, x: CGFloat, y: CGFloat)],
-        sample: CityPalette.Sample
-    ) {
-        let eligible = stations.filter { !riverLifeNearBridge(x: $0.x, y: $0.y) }
-        guard !eligible.isEmpty else { return }
-        let hash = UInt(bitPattern: CityRenderer.byteHash("river-life-dock"))
-        let station = eligible[Int(hash % UInt(eligible.count))]
-        let side: CGFloat = (hash >> 8) % 2 == 0 ? -1 : 1
-        // The lagoon bulge widens the east bank; the dock must meet dry land.
-        let bulge = side > 0 ? CityScape.riverLagoonBulge(station.s) : 0
-        let bankLateral = side * (CityScape.riverHalfWidth(station.s) + bulge + 0.15)
-        let anchor = CityScape.riverPoint(station.s, lateral: bankLateral)
+    /// The ferry and the retained shoreline use the same mooring geometry.
+    private func drawRiverDock(context: inout CityDrawingContext, sample: CityPalette.Sample) {
+        let dock = CityVehicleSystem.ferryDock
+        let side = dock.side
+        let anchor = dock.anchor
         if let dockKey = spriteAtlas.firstAvailableKey(["prop.dock"]),
            spriteAtlas.drawAnySprite(
                key: dockKey,

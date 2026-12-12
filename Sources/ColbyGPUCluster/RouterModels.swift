@@ -436,6 +436,7 @@ struct HarnessLease: Decodable, Equatable, Identifiable, Sendable {
     var jobLabel: String?
     var schedulerState: String?
     var expiresAt: Date?
+    var successorJobID: String?
     var isStale = false
 
     init(id: String, profile: String? = nil, state: String? = nil) {
@@ -459,6 +460,7 @@ struct HarnessLease: Decodable, Equatable, Identifiable, Sendable {
         jobLabel = values.text("job_label")
         schedulerState = values.text("scheduler_state") ?? values.text("current_job_state")
         expiresAt = values.date("expires_at")
+        successorJobID = values.text("successor_job_id")
         isStale = values.flag("stale")
     }
 }

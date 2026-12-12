@@ -9,8 +9,32 @@ enum WeatherTier: Int, CaseIterable, Equatable, Comparable, Sendable {
     }
 }
 
-/// Per-plot reading of one scheduler node. GPU plots that share a node share
-/// the same load, jobs, and heat; `plotID` is what differs.
+struct SlotTelemetry: Sendable, Equatable {
+    let utilizationPercent: Double?
+    let temperatureCelsius: Double?
+    let powerDrawWatts: Double?
+    let memoryUsedMiB: Double?
+    let memoryTotalMiB: Double?
+
+    fileprivate init(device: GPUDeviceTelemetry) {
+        utilizationPercent = device.utilizationPercent
+        temperatureCelsius = device.temperatureCelsius
+        powerDrawWatts = device.powerDrawWatts
+        memoryUsedMiB = device.memoryUsedMiB
+        memoryTotalMiB = device.memoryTotalMiB
+    }
+
+    fileprivate init(node: GPUNodeTelemetry) {
+        utilizationPercent = node.utilizationPercent
+        temperatureCelsius = node.temperatureCelsius
+        powerDrawWatts = node.powerDrawWatts
+        memoryUsedMiB = node.memoryUsedMiB
+        memoryTotalMiB = node.memoryTotalMiB
+    }
+}
+
+/// Per-plot reading of one scheduler node. Plots share the same aggregate readings,
+/// but only the slot reading is narrowed to one device when the topology matches.
 struct NodeMood: Sendable, Equatable {
     let plotID: String
     let nodeName: String
@@ -19,6 +43,11 @@ struct NodeMood: Sendable, Equatable {
     let load: Double
     /// Fresh telemetry utilization in 0...1. Nil when the sample is missing or not fresh.
     let utilization: Double?
+    let temperatureCelsius: Double?
+    let powerDrawWatts: Double?
+    let memoryUsedMiB: Double?
+    let memoryTotalMiB: Double?
+    fileprivate let slotTelemetry: SlotTelemetry?
     let hasOwnJob: Bool
     let isHot: Bool
     let isDrained: Bool
@@ -31,6 +60,11 @@ struct NodeMood: Sendable, Equatable {
             && lhs.gpuTier.rawValue == rhs.gpuTier.rawValue
             && lhs.load == rhs.load
             && lhs.utilization == rhs.utilization
+            && lhs.temperatureCelsius == rhs.temperatureCelsius
+            && lhs.powerDrawWatts == rhs.powerDrawWatts
+            && lhs.memoryUsedMiB == rhs.memoryUsedMiB
+            && lhs.memoryTotalMiB == rhs.memoryTotalMiB
+            && lhs.slotTelemetry == rhs.slotTelemetry
             && lhs.hasOwnJob == rhs.hasOwnJob
             && lhs.isHot == rhs.isHot
             && lhs.isDrained == rhs.isDrained
@@ -53,6 +87,8 @@ struct ClusterMood: Sendable, Equatable {
     let ownJobPlotIDs: [String]
     let activePlotIDs: [String]
     let drainedPlotIDs: [String]
+
+    static let hotTemperatureCelsius = 72.0
 
     /// Storm wins over surge, surge over active. Pending GPU can promote a tier
     /// without the allocation fraction moving.
@@ -88,7 +124,8 @@ struct ClusterMood: Sendable, Equatable {
     ) -> ClusterMood {
         let load = (vitals ?? ClusterVitals.build(scape: scape, pendingCount: pendingGPU)).allocationFraction
         let tier = tier(load: load, pendingGPU: pendingGPU)
-        let fresh = telemetry.freshness(at: now) == .fresh
+        let readings = telemetry.freshness(at: now) == .fresh ? telemetry.nodes : [:]
+        let aggregates = readings.mapValues(SlotTelemetry.init(node:))
         var nodes: [String: NodeMood] = [:]
         nodes.reserveCapacity(scape.plots.count)
         var cpuLoad: [String: Double] = [:]
@@ -108,8 +145,17 @@ struct ClusterMood: Sendable, Equatable {
             } else {
                 nodeLoad = gpuAllocation(node)
             }
-            let utilization = fresh ? telemetryUnit(telemetry.nodes[node.name]?.utilizationPercent) : nil
-            let hot = !plot.isCivic && (nodeLoad >= 0.75 || (utilization ?? 0) >= 0.8)
+            let aggregate = aggregates[node.name]
+            let utilization = telemetryUnit(aggregate?.utilizationPercent)
+            let hot = !plot.isCivic && ((aggregate?.temperatureCelsius ?? 0) >= hotTemperatureCelsius
+                || (utilization ?? 0) >= 0.85 || (aggregate == nil && nodeLoad >= 0.75))
+            let slot: SlotTelemetry?
+            if !plot.isCivic, let devices = readings[node.name]?.devices,
+               devices.count == plot.gpuCount, devices.indices.contains(plot.gpuIndex - 1) {
+                slot = SlotTelemetry(device: devices[plot.gpuIndex - 1])
+            } else {
+                slot = aggregate
+            }
             let domeTier: Bool
             switch gpuTier {
             case .h200, .rtxpro6000: domeTier = true
@@ -130,6 +176,11 @@ struct ClusterMood: Sendable, Equatable {
                 gpuTier: gpuTier,
                 load: nodeLoad,
                 utilization: utilization,
+                temperatureCelsius: aggregate?.temperatureCelsius,
+                powerDrawWatts: aggregate?.powerDrawWatts,
+                memoryUsedMiB: aggregate?.memoryUsedMiB,
+                memoryTotalMiB: aggregate?.memoryTotalMiB,
+                slotTelemetry: slot,
                 hasOwnJob: own,
                 isHot: hot,
                 isDrained: node.status == .drain,
@@ -172,6 +223,8 @@ struct ClusterMood: Sendable, Equatable {
             ownJobPlotIDs: ownJobPlotIDs, activePlotIDs: activePlotIDs, drainedPlotIDs: drainedPlotIDs
         )
     }
+
+    func slotTelemetry(plotID: String) -> SlotTelemetry? { nodesByPlotID[plotID]?.slotTelemetry }
 
     var hotPlotIDs: [String] {
         sortedPlotIDs { $0.isHot }

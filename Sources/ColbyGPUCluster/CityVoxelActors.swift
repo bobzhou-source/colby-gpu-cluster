@@ -28,8 +28,8 @@ struct CityVoxelActors {
     @MainActor
     init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool) {
         self.init(role: agent.archetype, state: agent.state, angle: Self.angle(agent.heading),
-                  seed: cityStableByteHash(agent.id), phase: agent.animationPhase, field: field,
-                  reduceMotion: reduceMotion, nightWalk: field.sample.night >= 0.28)
+                  seed: agent.appearanceSeed, phase: agent.animationPhase, field: field,
+                  reduceMotion: reduceMotion, nightWalk: agent.carriesLantern && field.sample.night >= 0.28)
     }
 
     @MainActor
@@ -41,7 +41,7 @@ struct CityVoxelActors {
         let walking = state == .walk || state == .hurry || state == .umbrellaWalk
         if role == .corgi {
             self.state = walking ? .walk : state == .cheer ? .cheer : .sit
-        } else if walking && field.mood.tier >= .surge {
+        } else if walking && field.mood.tier >= .surge && role != .worker && role != .courier && state != .hurry {
             self.state = .umbrellaWalk
         } else {
             self.state = state == .repair ? .work : state
@@ -82,7 +82,7 @@ struct CityVoxelActors {
     @MainActor
     static func forEachLight(for agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool,
                              _ emit: (SIMD3<Float>, UInt32, Float, Float) -> Void) {
-        guard field.sample.night >= 0.28, agent.archetype == .own || agent.archetype == .courier else { return }
+        guard field.sample.night >= 0.28, agent.carriesLantern else { return }
         let pose = Self(agent: agent, field: field, reduceMotion: reduceMotion)
         guard pose.lantern else { return }
         let p = SIMD3<Float>(pose.lamp) / Float(CitySpriteAtlas.groundTexelsPerWorldUnit)

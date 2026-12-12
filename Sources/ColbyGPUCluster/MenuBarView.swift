@@ -169,10 +169,10 @@ struct MenuBarPanel: View {
         )
     }
 
-    /// Leases and the board are read for the Router tab's ledger alone.
+    /// The visible world and Router ledger share one read; a closed panel costs no I/O.
     private var harnessRequest: RouterRequest? {
         guard isWindowVisible, let revision = routerRefreshCycle.readyRevision,
-              let socketPath = routerSocketPath, mode == .router else { return nil }
+              let socketPath = routerSocketPath, mode == .router || mode == .diorama else { return nil }
         return RouterRequest(
             socketPath: socketPath, query: nil,
             tick: matchesSource ? store.lastSuccessfulAt : nil, refreshToken: revision
@@ -223,7 +223,8 @@ struct MenuBarPanel: View {
                 CitySceneView(
                     store: store, palette: palette, isObscured: mode != .diorama,
                     selectedPlotID: $selectedPlotID, focusPlotID: $focusPlotID, identity: identity,
-                    route: cityRoute, canRoute: routerSocketPath != nil
+                    route: cityRoute, canRoute: routerSocketPath != nil,
+                    routerStore: routerStore, routerSocketPath: routerSocketPath
                 )
                 .environment(\.cityWindowVisible, isWindowVisible)
                 .environment(\.openCityRouter, openRouter)

@@ -50,9 +50,12 @@ struct CityNavGraph: Sendable {
     private let doorwayIDs: [String: Int]
     private let landingIDs: [String: Int]
     private let hubID: Int?
+    let campSeats: [Int]
 
-    init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect) {
-        let built = NavGraphBuilder(scape: scape, occupancy: occupancy, groundBounds: groundBounds).build()
+    init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect,
+         campgrounds: [CitySceneStaticPaths.Campground] = []) {
+        let built = NavGraphBuilder(scape: scape, occupancy: occupancy, groundBounds: groundBounds,
+                                    campgrounds: campgrounds).build()
         nodes = built.nodes
         neighbors = built.neighbors
         index = built.index
@@ -63,6 +66,7 @@ struct CityNavGraph: Sendable {
         doorwayIDs = built.doorwayIDs
         landingIDs = built.landingIDs
         hubID = built.hubID
+        campSeats = built.campSeats
     }
 
     func nearestNode(to point: CGPoint, kinds: Set<Kind>? = nil) -> Int? {
@@ -329,9 +333,38 @@ private struct OccupancyIndex: Sendable {
         }
     }
 
-    static func make(occupancy: CityOccupancy) -> OccupancyIndex {
+    static func make(occupancy: CityOccupancy, campgrounds: [CitySceneStaticPaths.Campground]) -> OccupancyIndex {
         let cell: CGFloat = 4
-        let footprints = occupancy.footprints.map { Footprint(rect: $0.rect, tag: $0.tag) }
+        // The reservation keeps lots and props off the clearing, but only
+        // the equipment itself blocks feet. Keep woodland and roads intact.
+        var footprints = occupancy.footprints.compactMap { footprint -> Footprint? in
+            let rect = footprint.rect
+            if footprint.tag == .campground, campgrounds.contains(where: { rect.contains($0.center) }) {
+                return nil
+            }
+            if footprint.tag == .tree, rect.width < 2.3, campgrounds.contains(where: {
+                hypot(rect.midX - $0.center.x, rect.midY - $0.center.y) < 17
+            }) {
+                // Feet pass under the woodland canopy, but still route
+                // around each trunk. Keep the wider placement reservation.
+                return Footprint(rect: rect.insetBy(dx: rect.width * 0.27, dy: rect.height * 0.27), tag: .tree)
+            }
+            return Footprint(rect: rect, tag: footprint.tag)
+        }
+        func obstacle(_ center: CGPoint, halfX: CGFloat, halfY: CGFloat) {
+            footprints.append(Footprint(rect: CGRect(x: center.x - halfX, y: center.y - halfY,
+                                                     width: halfX * 2, height: halfY * 2), tag: .campground))
+        }
+        for camp in campgrounds {
+            obstacle(camp.center, halfX: 0.62, halfY: 0.62)
+            let c = cos(camp.heading), s = sin(camp.heading)
+            let halfX = abs(c) * 0.95 + abs(s) * 0.70
+            let halfY = abs(s) * 0.95 + abs(c) * 0.70
+            for (x, y) in [(-2.2, -0.8), (2.2, -0.4), (0.8, 1.9)] as [(CGFloat, CGFloat)] {
+                obstacle(CGPoint(x: camp.center.x + x * c - y * s, y: camp.center.y + x * s + y * c),
+                         halfX: halfX, halfY: halfY)
+            }
+        }
         var spans: [Span] = []
         spans.reserveCapacity(footprints.count)
         var large: [Int] = []
@@ -469,6 +502,7 @@ private struct NavBuilt {
     var doorwayIDs: [String: Int]
     var landingIDs: [String: Int]
     var hubID: Int?
+    var campSeats: [Int] = []
 }
 
 private final class NavGraphBuilder {
@@ -499,6 +533,7 @@ private final class NavGraphBuilder {
     let scape: CityScape
     let groundBounds: CGRect
     let index: OccupancyIndex
+    let campgrounds: [CitySceneStaticPaths.Campground]
     let plots: [PlotBox]
     let plotBuckets: [Int: [Int]]
     let chasms: [CGRect]
@@ -509,6 +544,7 @@ private final class NavGraphBuilder {
 
     var nodes: [Draft] = []
     var links: [Link] = []
+    var campSeats: [Int] = []
     var linkKeys = Set<UInt64>()
     var buckets: [Int: [Int]] = [:]
     var adjacency: [[Int]] = []
@@ -517,10 +553,12 @@ private final class NavGraphBuilder {
     let hashCell: CGFloat = 4
     let maxLink: CGFloat = 16
 
-    init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect) {
+    init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect,
+         campgrounds: [CitySceneStaticPaths.Campground]) {
         self.scape = scape
         self.groundBounds = groundBounds.insetBy(dx: -1, dy: -1)
-        self.index = OccupancyIndex.make(occupancy: occupancy)
+        self.campgrounds = campgrounds
+        self.index = OccupancyIndex.make(occupancy: occupancy, campgrounds: campgrounds)
         let plots = scape.plots.map {
             PlotBox(id: $0.id, rect: CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d), civic: $0.isCivic)
         }
@@ -586,8 +624,132 @@ private final class NavGraphBuilder {
         layLandings()
         linkLandings()
         joinLooseEnds(radius: 7)
-        if let hub { attachToHub(hub) }
+        if let hub {
+            attachToHub(hub)
+            layCampgrounds(hub: hub)
+        }
         return compact(hub: hub)
+    }
+
+    /// Graft a checked footpath onto the city graph; keep the search grid
+    /// temporary so city-wide A* never has to visit the rest of the woodland.
+    func layCampgrounds(hub: Int) {
+        guard !campgrounds.isEmpty else { return }
+        let city = Set(component(of: hub))
+        for camp in campgrounds {
+            var seats: [Int] = []
+            for ring in [1.6, 2.75] as [CGFloat] {
+                for degrees in [14, 76, 110, 156, 198, 240, 284, 332] {
+                    let angle = CGFloat(degrees) * .pi / 180
+                    let p = CGPoint(x: camp.center.x + cos(angle) * ring, y: camp.center.y + sin(angle) * ring)
+                    guard let placed = accept(p), placed.kind == .sidewalk else { continue }
+                    seats.append(addNode(p, kind: .park, z: placed.z, plotID: nil))
+                }
+            }
+            guard !seats.isEmpty else { continue }
+            // Connect neighboring seats plus the open grass between tents.
+            // This makes seating on either side of the fire accessible from
+            // the one path into camp without walking over the fire itself.
+            var clearing = seats
+            for y in -3...3 {
+                for x in -3...3 where x * x + y * y <= 10 {
+                    let p = CGPoint(x: camp.center.x + CGFloat(x), y: camp.center.y + CGFloat(y))
+                    guard let placed = accept(p), placed.kind == .sidewalk else { continue }
+                    clearing.append(addNode(p, kind: .sidewalk, z: placed.z, plotID: nil))
+                }
+            }
+            for (index, a) in clearing.enumerated() {
+                for b in clearing.prefix(index) where dist2(a, b) <= 2.6 {
+                    _ = tryConnect(a, b)
+                }
+            }
+            var seatingComponent = Set<Int>()
+            for seat in seats where !seatingComponent.contains(seat) {
+                seatingComponent.formUnion(component(of: seat))
+            }
+            connectCamp(clearing.filter(seatingComponent.contains), to: city, center: camp.center)
+            let connected = Set(component(of: hub))
+            campSeats.append(contentsOf: seats.lazy.filter(connected.contains).prefix(9))
+        }
+    }
+
+    private func connectCamp(_ roots: [Int], to city: Set<Int>, center: CGPoint) {
+        // The finer spacing fits the gaps between spruce trunks. A route
+        // follows only the chosen cells, not the whole search neighborhood.
+        let stepSize: CGFloat = 0.75
+        let left = Int(floor((groundBounds.minX - center.x) / stepSize))
+        let top = Int(floor((groundBounds.minY - center.y) / stepSize))
+        let width = Int(ceil((groundBounds.maxX - center.x) / stepSize)) - left + 1
+        let height = Int(ceil((groundBounds.maxY - center.y) / stepSize)) - top + 1
+        var parents = [Int](repeating: -1, count: width * height)
+        var queue: [Int] = []
+
+        func point(_ cell: Int) -> CGPoint {
+            CGPoint(x: center.x + CGFloat(left + cell % width) * stepSize,
+                    y: center.y + CGFloat(top + cell / width) * stepSize)
+        }
+        func walkable(_ point: CGPoint) -> Bool {
+            guard let kind = accept(point)?.kind else { return false }
+            return kind == .sidewalk || kind == .apron
+        }
+        for root in roots {
+            let node = nodes[root]
+            let p = CGPoint(x: node.x, y: node.y)
+            let col = Int(((p.x - center.x) / stepSize).rounded()) - left
+            let row = Int(((p.y - center.y) / stepSize).rounded()) - top
+            for y in max(0, row - 1)...min(height - 1, row + 1) {
+                for x in max(0, col - 1)...min(width - 1, col + 1) {
+                    let cell = y * width + x
+                    guard parents[cell] == -1 else { continue }
+                    let candidate = point(cell)
+                    guard walkable(candidate), let kind = classify(p, candidate),
+                          confirm(p, candidate, proposed: kind) != nil else { continue }
+                    parents[cell] = -root - 2
+                    queue.append(cell)
+                }
+            }
+        }
+
+        let steps = [(-1, 0), (0, -1), (1, 0), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)]
+        var cursor = 0
+        while cursor < queue.count {
+            let cell = queue[cursor]
+            let p = point(cell)
+            cursor += 1
+            for goal in nearestExistingList(p, radius: 5) where city.contains(goal) {
+                let node = nodes[goal]
+                let target = CGPoint(x: node.x, y: node.y)
+                guard let kind = classify(p, target), confirm(p, target, proposed: kind) != nil else { continue }
+                var trail = [cell]
+                while let last = trail.last, parents[last] >= 0 {
+                    trail.append(parents[last])
+                }
+                guard let source = trail.last else { return }
+                var previous = -parents[source] - 2
+                for step in trail.reversed() {
+                    let point = point(step)
+                    let from = nodes[previous]
+                    if hypot(from.x - point.x, from.y - point.y) < 0.000_1 { continue }
+                    guard let placed = accept(point) else { break }
+                    let node = addNode(point, kind: placed.kind, z: placed.z, plotID: placed.plotID, merge: false)
+                    _ = tryConnect(previous, node)
+                    previous = node
+                }
+                _ = tryConnect(previous, goal)
+                return
+            }
+            let col = cell % width, row = cell / width
+            for (dx, dy) in steps {
+                let x = col + dx, y = row + dy
+                guard x >= 0, x < width, y >= 0, y < height else { continue }
+                let next = y * width + x
+                guard parents[next] == -1 else { continue }
+                let target = point(next)
+                guard walkable(target), classify(p, target) == .strict else { continue }
+                parents[next] = cell
+                queue.append(next)
+            }
+        }
     }
 
     // MARK: - Streets
@@ -1128,7 +1290,8 @@ private final class NavGraphBuilder {
             nodeHash: NodeHash.make(nodes: finalNodes),
             doorwayIDs: doors,
             landingIDs: landings,
-            hubID: hubID
+            hubID: hubID,
+            campSeats: campSeats.compactMap { remap[$0] >= 0 ? remap[$0] : nil }
         )
     }
 
@@ -1172,8 +1335,8 @@ private final class NavGraphBuilder {
     // MARK: - Nodes and links
 
     @discardableResult
-    func addNode(_ point: CGPoint, kind: CityNavGraph.Kind, z: CGFloat, plotID: String?) -> Int {
-        if let existing = nearestExisting(point, radius: 0.46), canMerge(nodes[existing], kind: kind, plotID: plotID) {
+    func addNode(_ point: CGPoint, kind: CityNavGraph.Kind, z: CGFloat, plotID: String?, merge: Bool = true) -> Int {
+        if merge, let existing = nearestExisting(point, radius: 0.46), canMerge(nodes[existing], kind: kind, plotID: plotID) {
             if kind == .doorway {
                 nodes[existing].kind = .doorway
                 nodes[existing].z = z

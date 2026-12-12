@@ -24,23 +24,18 @@ private struct KaijuRig {
     var angle: Int { pose.heading < 0 ? 4 : 0 }
     var side: Int { pose.heading < 0 ? -1 : 1 }
 
-    @MainActor init(_ pose: CityWhimsy.KaijuPose, _ frame: CityVoxelFrame, roaring: Bool, still: Bool) {
+    @MainActor init(_ pose: CityWhimsy.KaijuPose, _ frame: CityVoxelFrame, still: Bool) {
         self.pose = pose
         clock = pose.step * 2 * .pi
-        let load = CGFloat(frame.mood.load)
-        let excited = frame.mood.tier >= .surge
-        let period: Double = frame.storm ? 6 : 9
-        let cycle = CGFloat(frame.time.truncatingRemainder(dividingBy: period))
-        let charge = excited && !still ? max(0, min(1, cycle * 2, (3.2 - cycle) * 2)) : 0
-        rear = roaring ? 1 : max(pose.roar, charge)
-        let firing = frame.storm || load >= 0.85
-        beam = roaring ? 1 : firing ? (still ? 1 : max(0, min(1, (cycle - 0.55) * 3, (2.7 - cycle) * 3))) : 0
-        let breath = still ? 0 : sin(pose.tailPhase * 1.45) * (0.9 + load)
+        let charge = CGFloat(pose.dorsalCharge)
+        rear = pose.roar
+        beam = pose.state == .roarSalute ? rear : 0
+        let breath = still ? 0 : sin(pose.tailPhase * 1.45) * (0.9 + charge)
         heave = pose.bob * 3 + breath + abs(sin(clock)) * pose.liveliness * 1.5
-        wag = still ? 0 : sin(pose.tailPhase) * (2 + 3 * load)
-        curl = still ? 0 : sin(pose.tailPhase - 0.65) * (3 + 5 * load)
+        wag = still ? 0 : sin(pose.tailPhase) * (2 + 3 * charge)
+        curl = still ? 0 : sin(pose.tailPhase - 0.65) * (3 + 5 * charge)
         let night = Float(frame.sample.night)
-        power = (0.50 + 0.55 * Float(load) + 0.42 * Float(rear)) * (1 + 0.42 * night)
+        power = (0.18 + 0.86 * Float(charge) + 0.46 * Float(rear)) * (1 + 0.42 * night)
     }
 
     func world(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> SIMD3<Float> {
@@ -57,7 +52,7 @@ private struct KaijuRig {
     var headLift: CGFloat { heave * 1.32 + rear * 6 }
     var headShift: CGFloat { -rear * 2 + sin(clock) * pose.liveliness }
     var mouth: SIMD3<Float> { world(36 + headShift, 1, 65 + headLift) }
-    var beamTip: SIMD3<Float> { world(36 + headShift + 73 * beam, 1 - 14 * beam, 65 + headLift - 9 * beam) }
+    var beamTip: SIMD3<Float> { world(36 + headShift + 73 * beam, 1 - 14 * beam, 65 + headLift + 58 * beam) }
 }
 
 /// Each articulated piece is sliced once, independently of the animation
@@ -230,8 +225,8 @@ private struct KaijuSculpt {
 }
 
 extension CityRenderer {
-    func gatherKaijuLights(into field: CityVoxelFrame, pose: CityWhimsy.KaijuPose, roaring: Bool) {
-        let rig = KaijuRig(pose, field, roaring: roaring, still: reduceMotion)
+    func gatherKaijuLights(into field: CityVoxelFrame, pose: CityWhimsy.KaijuPose) {
+        let rig = KaijuRig(pose, field, still: reduceMotion)
         let cyan: UInt32 = 0x39E6FF
         field.emit(rig.world(-11 + rig.headShift, 5, 98 + rig.headLift), cyan, 8, rig.power)
         field.emit(rig.world(-27, 6, 51 + rig.heave), cyan, 11, rig.power)
@@ -242,9 +237,9 @@ extension CityRenderer {
         }
     }
 
-    func drawVoxelKaiju(context: inout GraphicsContext, pose: CityWhimsy.KaijuPose, roaring: Bool) {
+    func drawVoxelKaiju(context: inout GraphicsContext, pose: CityWhimsy.KaijuPose) {
         guard let frame = voxelFrame else { return }
-        let rig = KaijuRig(pose, frame, roaring: roaring, still: reduceMotion)
+        let rig = KaijuRig(pose, frame, still: reduceMotion)
         let scale = CitySpriteAtlas.groundTexelsPerWorldUnit / KaijuRig.density
         let base = rig.point()
         func piece(_ key: String, _ anchor: CGPoint, _ build: () -> CityVoxelStack) {
@@ -274,7 +269,7 @@ extension CityRenderer {
             let x = travel * pose.stride * KaijuRig.density
             let foot = rig.point(x, lane, lift * 6)
             piece("leg", foot, KaijuSculpt.leg)
-            if !reduceMotion, phase >= 0.5, phase < 0.72 {
+            if !reduceMotion, pose.stride > 0, pose.state != .stormFlinch, phase >= 0.5, phase < 0.72 {
                 CityWeatherFX.drawArrivalDust(context: &context, at: rig.point(x + 15, lane),
                                               progress: Double((phase - 0.5) / 0.22))
             }
@@ -294,7 +289,7 @@ extension CityRenderer {
             let tip = IsoProjection.project(CGFloat(end.x), CGFloat(end.y), CGFloat(end.z))
             let dx = tip.x - mouth.x, dy = tip.y - mouth.y
             CityWeatherFX.drawAtomicBeam(context: &context, mouth: mouth, direction: CGVector(dx: dx, dy: dy),
-                                         length: hypot(dx, dy), time: frame.time, intensity: 1)
+                                         length: hypot(dx, dy), time: frame.time, intensity: Double(rig.beam))
             var glow = context
             glow.blendMode = .screen
             let phase = CGFloat(frame.time.truncatingRemainder(dividingBy: 1)) * 2 * .pi
@@ -313,9 +308,8 @@ extension CityRenderer {
             }
             glow.fill(core, with: .color(Color(red: 0.54, green: 0.99, blue: 1)))
             glow.fill(sparks, with: .color(.cyan))
-            if !reduceMotion {
-                CityWeatherFX.drawRoarShockwave(context: &context, center: base,
-                                                progress: frame.time.truncatingRemainder(dividingBy: 1))
+            if !reduceMotion, let progress = pose.roarProgress {
+                CityWeatherFX.drawRoarShockwave(context: &context, center: base, progress: progress)
             }
         }
     }

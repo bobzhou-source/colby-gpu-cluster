@@ -56,6 +56,30 @@ enum CityWeatherFX {
 
     // MARK: Clouds
 
+    /// Backdrop widths travelled per second.
+    static func cloudDriftSpeed(wind: Double) -> Double {
+        0.004 + 0.016 * unitClamp(wind)
+    }
+
+    /// Allow the whole stamp to leave one edge before it re-enters the other.
+    static func wrappedCloudX(seed: Double, travel: Double, padding: Double) -> Double {
+        wrap(seed + travel + padding, 1 + 2 * padding) - padding
+    }
+
+    static func celestialVisibility(tier: WeatherTier) -> Double {
+        switch tier {
+        case .calm, .active: 1
+        case .surge: 0.55
+        case .storm: 0.20
+        }
+    }
+
+    static func starTwinkle(index: Int, time: TimeInterval) -> Double {
+        let phase = unit(mixHash(index, 31)) * 2 * .pi
+        let pace = 0.65 + 0.6 * unit(mixHash(index, 77))
+        return 0.83 + 0.17 * sin(finite(time) * pace + phase)
+    }
+
     static func cloudShadows(
         time: TimeInterval,
         tier: WeatherTier,
@@ -227,13 +251,20 @@ enum CityWeatherFX {
 
     // MARK: Lightning
 
+    private static let lightningWindow: TimeInterval = 6.5
+    private static let lightningStride = 4
+
+    private static func lightningBucket(time: TimeInterval) -> Int {
+        Int(floor(finite(time) / lightningWindow))
+    }
+
     /// 0 except a short storm flash. Reduced motion and every quieter tier stay dark.
     static func lightningFlash(time: TimeInterval, tier: WeatherTier, reduceMotion: Bool) -> Double {
         guard tier == .storm, !reduceMotion, time.isFinite else { return 0 }
-        let window = 6.5
-        let bucket = Int(floor(time / window))
+        let window = lightningWindow
+        let bucket = lightningBucket(time: time)
         let gate = mixHash(bucket, 91)
-        let slot = gate == Int.min ? 0 : abs(gate) % 4
+        let slot = gate == Int.min ? 0 : abs(gate) % lightningStride
         guard slot == 0 else { return 0 }
         let offset = 0.35 + unit(mixHash(bucket, 17)) * (window - 1.1)
         let local = time - Double(bucket) * window
@@ -245,7 +276,26 @@ enum CityWeatherFX {
         return 0
     }
 
-    static func drawLightningScreen(context: inout GraphicsContext, size: CGSize, flash: Double) {
+    static func lightningPrefersTitan(time: TimeInterval) -> Bool {
+        (lightningBucket(time: time) / lightningStride).isMultiple(of: 2)
+    }
+
+    private static func lightningSeed(time: TimeInterval, bolt: Int) -> Int {
+        mixHash(lightningBucket(time: time), bolt)
+    }
+
+    static func lightningX(time: TimeInterval, bolt: Int, width: CGFloat, targetX: CGFloat? = nil) -> CGFloat {
+        let placement = CGFloat(unit(mixHash(lightningSeed(time: time, bolt: bolt), 3)))
+        if let targetX, targetX.isFinite {
+            return min(width * 0.97, max(width * 0.03, targetX + width * (placement - 0.5) * 0.20))
+        }
+        return width * (0.12 + 0.76 * placement)
+    }
+
+    static func drawLightningScreen(
+        context: inout GraphicsContext, size: CGSize, flash: Double, time: TimeInterval = 0,
+        targets: (CGFloat?, CGFloat?) = (nil, nil)
+    ) {
         guard flash > 0.02, flash.isFinite, size.width > 2, size.height > 2 else { return }
         let wash = min(1, flash)
         context.fill(
@@ -254,14 +304,14 @@ enum CityWeatherFX {
         )
         let core = mix(CalmCityStyle.paper, CalmCityStyle.water, 0.18)
         let edge = CalmCityStyle.water
-        let bolts = 2
-        for bolt in 0..<bolts {
-            var x = size.width * CGFloat(0.22 + 0.56 * unit(mixHash(bolt, 3)))
+        for bolt in 0..<2 {
+            let seed = lightningSeed(time: time, bolt: bolt)
+            var x = lightningX(time: time, bolt: bolt, width: size.width, targetX: bolt == 0 ? targets.0 : targets.1)
             var y = CGFloat(0)
             let segments = 9
             let dy = size.height / CGFloat(segments)
             for segment in 0..<segments {
-                let jag = CGFloat(unit(mixHash(bolt, segment + 8)) - 0.5) * 16
+                let jag = CGFloat(unit(mixHash(seed, segment + 8)) - 0.5) * 16
                 let next = CGPoint(x: min(size.width, max(0, x + jag)), y: y + dy)
                 let steps = 3
                 for step in 0..<steps {
@@ -683,15 +733,19 @@ enum CityWeatherFX {
         drawScreenIsoRing(&context, at: point, radius: radius, dots: 14, color: color.pigment, alpha: alpha * 0.9)
     }
 
+    static func leafBurstPigment(bloomingCherry: Bool) -> RGB {
+        bloomingCherry ? CalmCityStyle.blossom : CalmCityStyle.leaf
+    }
+
     static func drawLeafBurst(
         context: inout GraphicsContext,
         at point: CGPoint,
         progress: Double,
-        petals: Bool
+        bloomingCherry: Bool
     ) {
         let alpha = fade(progress)
         guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
-        let pigment = petals ? CalmCityStyle.blossom : CalmCityStyle.leaf
+        let pigment = leafBurstPigment(bloomingCherry: bloomingCherry)
         let travel = CGFloat(unitClamp(progress)) * 16
         for index in 0..<8 {
             let angle = Double(index) / 8 * Double.pi * 2 + 0.2

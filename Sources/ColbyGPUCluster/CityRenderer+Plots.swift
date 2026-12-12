@@ -527,11 +527,12 @@ extension CityRenderer {
         lighting: CityLighting.Sample,
         band: ZoomBand,
         wind: TreeWind?,
+        cpuLoad: Double,
         hitSink: CitySceneHitSink?
     ) {
         if plot.isCivic, let islandKey = civicIslandSpriteKey(for: plot) {
             let bucket = Double(plot.cpuBucket ?? 0)
-            let floatZ = civicIslandFloatZ(for: plot)
+            let floatZ = liveCivicIslandFloatZ(for: plot, time: wind?.date.timeIntervalSinceReferenceDate ?? 0)
             let midX = plot.x + plot.w / 2
             let midY = plot.y + plot.d / 2
             var lifted = context
@@ -575,6 +576,7 @@ extension CityRenderer {
                 band: band,
                 wind: wind,
                 floatZ: floatZ,
+                cpuLoad: cpuLoad,
                 hitSink: hitSink
             )
             return
@@ -583,7 +585,8 @@ extension CityRenderer {
             let box = CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z1: CivicArchetype.slabHeight)
             hitSink.record(CitySceneEntity(sortKey: box.centroidKey, box: box, hitTarget: .plot(plot.id), hitsProjectedBox: true))
         }
-        drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, wind: wind, hitSink: hitSink)
+        drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band,
+                     wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
     }
 
     /// Plot podium: the 0.7wu slab with its plaza surface, cobble flecks,
@@ -596,6 +599,7 @@ extension CityRenderer {
         lighting: CityLighting.Sample,
         band: ZoomBand,
         wind: TreeWind? = nil,
+        cpuLoad: Double = 0,
         hitSink: CitySceneHitSink? = nil
     ) {
         let hasPlazaTexture = !plot.isCivic && spriteAtlas.hasSprite(key: "ground.plaza")
@@ -664,7 +668,8 @@ extension CityRenderer {
                 : nightified(Self.mixed(CalmCityStyle.road, CalmCityStyle.paper, 0.4), sample: sample),
                width: 0.6)
         if plot.isCivic {
-            drawCivicPlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, wind: wind, hitSink: hitSink)
+            drawCivicPlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band,
+                          wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
             return
         }
         // Same pavilion set at every zoom band: culling to the tallest at
@@ -1278,7 +1283,7 @@ extension CityRenderer {
     /// also the hit geometry and the anchors used by live machinery.
     private func drawCivicPlot(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample,
                                lighting: CityLighting.Sample, band: ZoomBand, wind: TreeWind?,
-                               floatZ: CGFloat = 0, hitSink: CitySceneHitSink?) {
+                               floatZ: CGFloat = 0, cpuLoad: Double, hitSink: CitySceneHitSink?) {
         let type = plot.civicArchetype, halls = type.halls
         let glass = CivicGlazing(plot: plot, sample: sample)
         let state = CalmCityStyle.buildingState(for: plot)
@@ -1335,6 +1340,7 @@ extension CityRenderer {
             }
         }
         var ctx = context
+        let time = reduceMotion ? 0 : wind?.date.timeIntervalSinceReferenceDate ?? 0
         let slabZ = CivicArchetype.slabHeight + floatZ
         let dx = (plot.x - plot.y) * IsoProjection.s
         let dy = (plot.x + plot.y) * IsoProjection.fy
@@ -1399,7 +1405,8 @@ extension CityRenderer {
                 let box = Self.treeDepthBox(x: x, y: y, size: local.size, baseZ: slabZ).box
                 hitSink.record(CitySceneEntity(
                     sortKey: box.centroidKey, box: box, projectedVisualBounds: rect,
-                    hitTarget: .tree(x: x, y: y, z: leafZ)
+                    hitTarget: .tree(x: x, y: y, z: leafZ,
+                                     bloomingCherry: Self.treeSpecies(for: local, lollipop: formal).blooming)
                 ))
             }
         }
@@ -1429,6 +1436,9 @@ extension CityRenderer {
                         sortKey: box.centroidKey, box: box, projectedVisualBounds: rect.offsetBy(dx: dx, dy: hitDY),
                         hitTarget: onFloatingIsland ? .civicIsland(plot.id) : .plot(plot.id)
                     ))
+                }
+                if type == .courtyard {
+                    drawCivicFountain(context: &ctx, sample: sample, band: band, time: time)
                 }
                 for t in plot.trees {
                     tree(t, formal: t.y >= plot.y + 12, compact: onFloatingIsland)
@@ -1485,21 +1495,7 @@ extension CityRenderer {
                 operation(back, main: true)
                 shell(left, flatLid: true)
                 operation(left, main: false)
-                if band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim") {
-                    // Animated brass gear-fountain renders in drawLiveOverlay.
-                } else if let fountainKey = spriteAtlas.firstAvailableKey(["prop.fountain"]) {
-                    _ = spriteAtlas.drawStaticSprite(
-                        key: fountainKey,
-                        context: &ctx,
-                        at: IsoProjection.project(11, 10.6, 0),
-                        sample: sample,
-                        litFraction: sample.night > 0.2 ? 0.5 : 0.0
-                    )
-                } else {
-                    let fountain = Self.civicEllipse(x: 11, y: 10.6, z: 0.04, width: 1.2, height: 0.6, vertical: false)
-                    ctx.fill(fountain, with: .color(nightified(CalmCityStyle.water, sample: sample)))
-                    ctx.stroke(fountain, with: .color(Self.outlineInk), lineWidth: 0.8)
-                }
+                drawCivicFountain(context: &ctx, sample: sample, band: band, time: time)
                 for t in plot.trees where t.y < plot.y + 12 { tree(t, formal: false) }
                 shell(right, flatLid: true)
                 operation(right, main: false)
@@ -1507,9 +1503,9 @@ extension CityRenderer {
             for t in plot.trees where t.y >= plot.y + 12 { tree(t, formal: true) }
         }
         if renderStyle == .voxel, band == .street, type == .workshop {
-            let x = plot.x + plot.w * 0.69, y = plot.y + plot.d * 0.74
-            drawVoxel(context: &context, key: "prop.server-rack", at: IsoProjection.project(x, y, CivicArchetype.slabHeight), shadow: false) {
-                CityVoxelProps.serverRack()
+            let x = plot.w * 0.69, y = plot.d * 0.74
+            CitySpriteAtlas.withHeroLightOriginOffset(CGPoint(x: dx, y: dy), worldZ: slabZ) {
+                drawWorkshopRack(context: &ctx, x: x, y: y, load: cpuLoad, time: time)
             }
         }
         let silo = type.silo
@@ -1584,6 +1580,71 @@ extension CityRenderer {
                 civicFace(context: &context, x: x + 0.08, y: y, w: 1.44, bottom: h * 0.73, top: h - 0.05,
                           color: CalmCityStyle.marigold.color)
             }
+        }
+    }
+
+    private func drawCivicFountain(context: inout GraphicsContext, sample: CityPalette.Sample, band: ZoomBand,
+                                   time: TimeInterval) {
+        let x: CGFloat = 11, y: CGFloat = 10.6
+        let anchor = IsoProjection.project(x, y)
+        let light = sample.night > 0.2 ? 0.5 : 0
+        if renderStyle == .sprites {
+            if band != .province,
+               spriteAtlas.drawAnySprite(key: "prop.fountain.anim", context: &context, at: anchor,
+                                         time: time, reduceMotion: reduceMotion, sample: sample, litFraction: light) {
+                return
+            }
+            if spriteAtlas.drawStaticSprite(key: "prop.fountain", context: &context, at: anchor, sample: sample, litFraction: light) {
+                return
+            }
+        }
+        let basin = Self.civicEllipse(x: x, y: y, z: 0.10, width: 2.05, height: 1.08, vertical: false)
+        let water = Self.civicEllipse(x: x, y: y, z: 0.14, width: 1.62, height: 0.81, vertical: false)
+        let foam = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.8), sample: sample, attenuation: 0.62)
+        context.fill(basin, with: .color(nightified(DistrictStyle.Civic.limestone, sample: sample)))
+        context.stroke(basin, with: .color(Self.outlineInk), lineWidth: 0.7)
+        context.fill(water, with: .color(nightified(CalmCityStyle.water, sample: sample)))
+        let mouth = IsoProjection.project(x, y, 0.42)
+        stroke(context: &context, [IsoProjection.project(x, y, 0.13), mouth],
+               color: nightified(DistrictStyle.Civic.limestone, sample: sample), width: 1.1)
+        var jets = Path(), spray = Path()
+        for jet in 0..<3 {
+            let angle = Double(jet) * 2 * .pi / 3
+            let u = CGFloat(cos(angle)), v = CGFloat(sin(angle))
+            let fall = IsoProjection.project(x + u * 0.6, y + v * 0.6, 0.14)
+            let arc = IsoProjection.project(x + u * 0.35, y + v * 0.35, 1.03)
+            jets.move(to: mouth)
+            jets.addQuadCurve(to: fall, control: arc)
+            let pulse = time * 1.9 + Double(jet) / 3
+            let t = CGFloat(reduceMotion ? 0.55 : pulse - floor(pulse))
+            let p = 1 - t
+            let dropX = p * p * mouth.x + 2 * p * t * arc.x + t * t * fall.x
+            let dropY = p * p * mouth.y + 2 * p * t * arc.y + t * t * fall.y
+            spray.addRect(CGRect(x: dropX - 0.39, y: dropY - 0.39, width: 0.78, height: 0.78))
+        }
+        context.stroke(jets, with: .color(foam.opacity(0.62)), lineWidth: 0.58)
+        context.fill(spray, with: .color(foam))
+    }
+
+    private func drawWorkshopRack(context: inout GraphicsContext, x: CGFloat, y: CGFloat, load: Double, time: TimeInterval) {
+        drawVoxel(context: &context, key: "prop.server-rack", at: IsoProjection.project(x, y), shadow: false) {
+            CityVoxelProps.serverRack()
+        }
+        let texels = CitySpriteAtlas.groundTexelsPerWorldUnit
+        let pitch = IsoProjection.s / texels
+        // LED coordinates share the rack's authored front face. Paint in the
+        // civic composite so the lights ride the island without a new stamp.
+        for row in 0..<5 {
+            let level = min(1, max(0, load * 5 - Double(row)))
+            guard level > 0 else { break }
+            let pulse = reduceMotion ? 0.86 : 0.75 + 0.25 * sin(time * (3.5 + 8 * load) + Double(row) * 2.7)
+            let point = IsoProjection.project(x + 4 / texels, y + 11 / texels, CGFloat(6 + row * 5) / texels)
+            let color = row == 1 ? CalmCityStyle.marigold.color : Color(red: 0.50, green: 1, blue: 0.83)
+            let alpha = (0.3 + 0.7 * level) * pulse
+            context.fill(Path(CGRect(x: point.x - pitch * 2, y: point.y - pitch * 1.2, width: pitch * 4, height: pitch * 2.4)),
+                         with: .color(color.opacity(alpha * 0.24)))
+            context.fill(Path(CGRect(x: point.x - pitch, y: point.y - pitch * 0.5, width: pitch * 2, height: pitch)),
+                         with: .color(color.opacity(alpha)))
         }
     }
 

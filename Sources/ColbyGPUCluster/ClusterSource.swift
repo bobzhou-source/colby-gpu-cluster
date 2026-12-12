@@ -507,7 +507,8 @@ enum StatusFeedMapper {
             id: id, profile: string(entry["profile"]), state: state,
             jobID: string(entry["current_job_id"]) ?? integer(entry["current_job_id"]).map(String.init),
             jobState: string(entry["current_job_state"]), node: string(entry["current_node"]),
-            expiresAt: ISO8601Parsing.date(entry["expires_at"])
+            expiresAt: ISO8601Parsing.date(entry["expires_at"]),
+            successorJobID: string(entry["successor_job_id"]) ?? integer(entry["successor_job_id"]).map(String.init)
         )
     }
 

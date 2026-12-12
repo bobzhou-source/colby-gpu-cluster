@@ -152,11 +152,11 @@ struct CityLiveQueue {
         return scene.paintOrder().map { scene.items[$0].entity }
     }
 
+    /// Appends to the current hit frame, after ground-layer targets such as ducks.
     @MainActor
-    func draw(context: inout GraphicsContext, camera: CityCamera, hitSink: CitySceneHitSink?) {
+    func draw(context: inout GraphicsContext, hitSink: CitySceneHitSink?) {
         let scene = box.scene
         let items = scene.items
-        hitSink?.beginFrame(camera: camera)
         for index in scene.paintOrder() {
             let item = items[index]
             hitSink?.record(item.entity)

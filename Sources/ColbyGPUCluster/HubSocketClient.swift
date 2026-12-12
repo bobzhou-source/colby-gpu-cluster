@@ -41,6 +41,70 @@ enum HubSocketError: LocalizedError, Equatable, Sendable {
     }
 }
 
+struct HubWatchEvent: Equatable, Sendable, Decodable {
+    enum Kind: String, Decodable, Sendable {
+        case jobTerminal = "job.terminal"
+        case leaseClosed = "lease.closed"
+        case leaseExpiring = "lease.expiring"
+    }
+
+    let type: Kind
+    var jobID: String? = nil
+    var state: String? = nil
+    var leaseID: String? = nil
+    var node: String? = nil
+    var profile: String? = nil
+    var expiresAt: Date? = nil
+    var remainingSeconds: Int? = nil
+    var observedAt: Date? = nil
+    var eventID: Int? = nil
+    var hubEpoch: String? = nil
+
+    init(type: Kind, jobID: String? = nil, state: String? = nil, leaseID: String? = nil,
+         node: String? = nil, profile: String? = nil, expiresAt: Date? = nil) {
+        self.type = type
+        self.jobID = jobID
+        self.state = state
+        self.leaseID = leaseID
+        self.node = node
+        self.profile = profile
+        self.expiresAt = expiresAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: HubKey.self)
+        guard values.text("schema") == "mleh-hub-event/v1" else {
+            throw DecodingError.dataCorruptedError(forKey: "schema", in: values, debugDescription: "Unsupported watch event schema")
+        }
+        type = try values.decode(Kind.self, forKey: "type")
+        let details = values.child("details")
+        func text(_ keys: HubKey...) -> String? {
+            for key in keys {
+                if let value = details?.text(key) ?? values.text(key) { return value }
+            }
+            return nil
+        }
+        jobID = text("job_id", "jobID", "jobId", "current_job_id", "slurm_job_id")
+        state = text("job_state", "jobState", "scheduler_state", "state", "final_state")
+        leaseID = text("lease_id", "leaseID", "leaseId")
+        node = text("node", "current_node", "node_name")
+        profile = text("profile")
+        let expiry = text("expires_at", "expiresAt")
+        expiresAt = ISO8601Parsing.date(expiry) ?? expiry.flatMap(Double.init).flatMap {
+            $0.isFinite ? Date(timeIntervalSince1970: $0) : nil
+        }
+        remainingSeconds = text("remaining_s", "remainingSeconds").flatMap(Int.init)
+        observedAt = values.date("observed_at") ?? values.date("observedAt")
+        eventID = values.integer("event_id") ?? values.integer("eventID")
+        hubEpoch = values.text("hub_epoch") ?? values.text("hubEpoch")
+    }
+}
+
+enum HubStreamEvent: Equatable, Sendable {
+    case snapshot(ClusterSnapshot)
+    case watch(HubWatchEvent)
+}
+
 struct HubSocketClient: Sendable {
     fileprivate static let maximumPayloadBytes = 2 * 1_024 * 1_024
     private static let streamConnectTimeout: TimeInterval = 2
@@ -102,8 +166,21 @@ struct HubSocketClient: Sendable {
     }
 
     func streamSnapshots(socketPath: String) -> AsyncThrowingStream<ClusterSnapshot, Error> {
+        stream(socketPath: socketPath, includesWatch: false) {
+            if case let .snapshot(snapshot) = $0 { return snapshot }
+            return nil
+        }
+    }
+
+    func streamEvents(socketPath: String) -> AsyncThrowingStream<HubStreamEvent, Error> {
+        stream(socketPath: socketPath, includesWatch: true) { $0 }
+    }
+
+    private func stream<Value: Sendable>(socketPath: String, includesWatch: Bool,
+                                         transform: @escaping @Sendable (HubStreamEvent) -> Value?)
+        -> AsyncThrowingStream<Value, Error> {
         let path = Self.resolvedPath(socketPath)
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(includesWatch ? 64 : 8)) { continuation in
             let cancellation: HubSocketCancellation
             do {
                 cancellation = try HubSocketCancellation()
@@ -114,22 +191,40 @@ struct HubSocketClient: Sendable {
             continuation.onTermination = { _ in cancellation.cancel() }
             DispatchQueue.global(qos: .utility).async {
                 do {
-                    let connection = try HubHTTPConnection.open(
-                        path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation
-                    )
-                    let framing = try connection.request("/v1/events", accept: "text/event-stream", keepAlive: true)
-                    connection.beginStreaming()
-                    var decoder = HubSSEDecoder()
-                    try connection.readBody(framing) { bytes in
-                        try decoder.feed(bytes) { data in
-                            // Each SSE line was already checked as UTF-8; never let Foundation
-                            // auto-detect a different JSON encoding from embedded zero bytes.
-                            guard !data.contains(0) else { throw HubSocketError.invalidUTF8 }
-                            let snapshot = try StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true)
-                            if case .terminated = continuation.yield(snapshot) { throw CancellationError() }
+                    func consume(_ endpoint: String) throws {
+                        let connection = try HubHTTPConnection.open(
+                            path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation
+                        )
+                        let framing = try connection.request(endpoint, accept: "text/event-stream", keepAlive: true)
+                        connection.beginStreaming()
+                        var decoder = HubSSEDecoder()
+                        try connection.readBody(framing) { bytes in
+                            try decoder.feed(bytes) { message in
+                                let event: HubStreamEvent
+                                switch message {
+                                case let .snapshot(data):
+                                    // SSE lines are UTF-8; don't let Foundation infer another JSON encoding.
+                                    guard !data.contains(0) else { throw HubSocketError.invalidUTF8 }
+                                    event = .snapshot(try StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true))
+                                case let .watch(watch):
+                                    event = .watch(watch)
+                                }
+                                if let value = transform(event), case .terminated = continuation.yield(value) {
+                                    throw CancellationError()
+                                }
+                            }
                         }
+                        try decoder.finish()
                     }
-                    try decoder.finish()
+                    if includesWatch {
+                        do {
+                            try consume("/v1/events?types=snapshot,watch")
+                        } catch HubSocketError.badStatus(400), HubSocketError.badStatus(404) {
+                            try consume("/v1/events")
+                        }
+                    } else {
+                        try consume("/v1/events")
+                    }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -524,18 +619,24 @@ private final class HubHTTPConnection {
     }
 }
 
-private struct HubSSEDecoder {
+struct HubSSEDecoder {
+    enum Message: Equatable {
+        case snapshot(Data)
+        case watch(HubWatchEvent)
+    }
+
+    private enum EventName { case snapshot, watch }
     private static let limit = HubSocketClient.maximumPayloadBytes
     // Permit the longest legal data line plus its field prefix and an initial BOM.
     private static let lineLimit = limit + 9
     private var line = Data()
     private var eventData = Data()
     private var hasData = false
-    private var isSnapshot = false
+    private var eventName: EventName?
     private var firstLine = true
     private var skipLF = false
 
-    mutating func feed(_ bytes: ArraySlice<UInt8>, emit: (Data) throws -> Void) throws {
+    mutating func feed(_ bytes: ArraySlice<UInt8>, emit: (Message) throws -> Void) throws {
         var cursor = bytes.startIndex
         while cursor < bytes.endIndex {
             if skipLF {
@@ -560,17 +661,29 @@ private struct HubSSEDecoder {
         guard String(data: line, encoding: .utf8) != nil else { throw HubSocketError.invalidUTF8 }
     }
 
-    private mutating func endLine(emit: (Data) throws -> Void) throws {
+    private mutating func endLine(emit: (Message) throws -> Void) throws {
         if firstLine {
             firstLine = false
             if line.starts(with: [0xEF, 0xBB, 0xBF]) { line.removeFirst(3) }
         }
         defer { line.removeAll(keepingCapacity: true) }
         if line.isEmpty {
-            if isSnapshot && hasData { try emit(eventData) }
+            if hasData {
+                switch eventName {
+                case .snapshot:
+                    try emit(.snapshot(eventData))
+                case .watch:
+                    // Unsupported or malformed watch records must not interrupt snapshots.
+                    if !eventData.contains(0), let watch = try? JSONDecoder().decode(HubWatchEvent.self, from: eventData) {
+                        try emit(.watch(watch))
+                    }
+                case nil:
+                    break
+                }
+            }
             eventData.removeAll(keepingCapacity: true)
             hasData = false
-            isSnapshot = false
+            eventName = nil
             return
         }
         guard String(data: line, encoding: .utf8) != nil else { throw HubSocketError.invalidUTF8 }
@@ -580,7 +693,9 @@ private struct HubSSEDecoder {
         if valueStart < line.endIndex && line[valueStart] == 32 { valueStart += 1 }
         let value = line[valueStart...]
         if field.elementsEqual("event".utf8) {
-            isSnapshot = value.elementsEqual("snapshot".utf8)
+            if value.elementsEqual("snapshot".utf8) { eventName = .snapshot }
+            else if value.elementsEqual("watch".utf8) { eventName = .watch }
+            else { eventName = nil }
         } else if field.elementsEqual("data".utf8) {
             let separator = hasData ? 1 : 0
             guard value.count <= Self.limit - eventData.count - separator else { throw HubSocketError.payloadTooLarge }

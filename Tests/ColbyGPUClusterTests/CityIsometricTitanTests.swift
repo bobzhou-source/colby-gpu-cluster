@@ -270,28 +270,18 @@ struct CityIsometricTitanTests {
         }
     }
 
-    @Test("Gaze drift is bounded, deterministic, and still under Reduce Motion")
-    func gazeDrift() {
-        let a = CityTitanGaze.pupilOffset(seconds: 100, wake: 1, reduceMotion: false)
-        #expect(a == CityTitanGaze.pupilOffset(seconds: 100, wake: 1, reduceMotion: false))
-        for seconds in stride(from: 0.0, through: 120.0, by: 0.1) {
-            let point = CityTitanGaze.pupilOffset(
-                seconds: seconds,
-                wake: 1,
-                reduceMotion: false
-            )
-            #expect(abs(point.x) <= 1.1 + 0.001)
-            #expect(abs(point.y) <= 0.45 + 0.001)
+    @Test("Pupils turn toward their target without leaving the socket")
+    func directionalGaze() {
+        let eyes = CGPoint(x: 8, y: 16)
+        let left = CGPoint(x: -100, y: 600)
+        let right = CGPoint(x: 500, y: -500)
+        func gaze(_ target: CGPoint, wake: Double = 1, reduceMotion: Bool = false) -> CGPoint {
+            CityTitanGaze.pupilOffset(from: eyes, toward: target, wake: wake, reduceMotion: reduceMotion)
         }
-        #expect(CityTitanGaze.pupilOffset(seconds: 100, wake: 1, reduceMotion: true) == .zero)
-        #expect(CityTitanGaze.pupilOffset(seconds: 100, wake: 0, reduceMotion: false) == .zero)
-        let moved = (0..<60).contains {
-            CityTitanGaze.pupilOffset(
-                seconds: Double($0),
-                wake: 1,
-                reduceMotion: false
-            ) != a
-        }
-        #expect(moved)
+        #expect(gaze(left) == CGPoint(x: -1.1, y: 0.45))
+        #expect(gaze(right) == CGPoint(x: 1.1, y: -0.45))
+        #expect(gaze(right, wake: 0.25) == CGPoint(x: 0.55, y: -0.225))
+        #expect(gaze(left, reduceMotion: true) == .zero)
+        #expect(gaze(left, wake: 0) == .zero)
     }
 }

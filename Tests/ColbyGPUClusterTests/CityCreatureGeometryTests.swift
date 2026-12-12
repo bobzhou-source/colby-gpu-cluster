@@ -18,7 +18,7 @@ final class CityCreatureGeometryTests: XCTestCase {
             )
             let rig = CityActorFootprints.kaiju(
                 center: CGPoint(x: pose.x, y: pose.y),
-                heading: pose.heading,
+                heading: 1,
                 bob: pose.bob,
                 step: pose.step,
                 tailPhase: pose.tailPhase,
@@ -35,9 +35,11 @@ final class CityCreatureGeometryTests: XCTestCase {
                 // Lofted limbs and tail segments carry a second ring, so
                 // the cull has to contain both rings, not just the base.
                 for vertex in solid.allVertices {
+                    let world = pose.heading > 0 ? vertex
+                        : CGPoint(x: pose.x + vertex.y - pose.y, y: pose.y + vertex.x - pose.x)
                     XCTAssertTrue(
-                        footprint.insetBy(dx: -0.0001, dy: -0.0001).contains(vertex),
-                        "Rig vertex \(vertex) escapes the culled footprint \(footprint)"
+                        footprint.insetBy(dx: -0.0001, dy: -0.0001).contains(world),
+                        "Rig vertex \(world) escapes the culled footprint \(footprint)"
                     )
                 }
                 XCTAssertLessThanOrEqual(
@@ -121,13 +123,12 @@ final class CityCreatureGeometryTests: XCTestCase {
 
     func testPoseFootprintsRemainInsideTerrainBounds() {
         let bounds = CGRect(x: -20, y: 10, width: 40, height: 30)
+        let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
         for seconds in stride(from: 0.0, through: 72.0, by: 1.0) {
             let date = Date(timeIntervalSinceReferenceDate: seconds)
-            let kaiju = CityWhimsy.kaijuPose(
-                date: date,
-                reduceMotion: false,
-                bounds: bounds
-            )
+            let kaiju = CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+                                              patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
+                                              salute: nil, flash: 0)
             let ufo = CityWhimsy.ufoEvent(
                 date: date,
                 reduceMotion: false,

@@ -13,10 +13,25 @@ extension CityRenderer {
         }
     }
 
-    func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, includeShadow: Bool = true) {
+    func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, includeShadow: Bool = true, wind: TreeWind? = nil) {
         let model = voxelTree(tree, lollipop: lollipop)
-        drawVoxel(context: &context, key: model.rawValue, at: IsoProjection.project(tree.x, tree.y),
-                  shadow: includeShadow, scale: model.scale(tree), build: model.build)
+        let anchor = IsoProjection.project(tree.x, tree.y)
+        let scale = model.scale(tree)
+        if includeShadow {
+            drawVoxelShadow(context: &context, key: model.rawValue, at: anchor, scale: scale, build: model.build)
+        }
+        var crown = context
+        if let wind, !reduceMotion {
+            let time = wind.date.timeIntervalSinceReferenceDate
+            let phase = Double(tree.x * 0.17 + tree.y * 0.11)
+            let wave = 0.56 + 0.32 * sin(time * 1.24 + phase) + 0.12 * sin(time * 2.74 + phase)
+            let stiffness = model == .giant ? 0.30 : 1.0
+            let bend = CGFloat((0.025 + 0.14 * wind.gust) * wave * stiffness)
+            // Shear the already-lit stamp above its planted trunk without
+            // changing the geometry, lighting cache or ground shadow.
+            crown.concatenate(CGAffineTransform(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0))
+        }
+        drawVoxel(context: &crown, key: model.rawValue, at: anchor, shadow: false, scale: scale, build: model.build)
     }
 
     func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, z: CGFloat = 0.02) {

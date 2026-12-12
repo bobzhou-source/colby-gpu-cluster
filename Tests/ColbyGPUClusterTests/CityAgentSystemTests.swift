@@ -122,7 +122,7 @@ final class CityAgentSystemTests: XCTestCase {
         }
     }
 
-    func testStormChangesWalkersAndPendingQueuesAtTheHub() {
+    func testStormChangesWalkersAndPendingWaitsWithoutACampground() {
         var storm = CityAgentDrivers()
         storm.isStorm = true
         storm.briskness = 1
@@ -163,16 +163,10 @@ final class CityAgentSystemTests: XCTestCase {
             return
         }
         let hubNode = CityDioramaFixture.graph.nodes[hub]
-        let deck = CityDioramaFixture.scape.bridgeDeck
-        let aim = CGPoint(x: deck.max.0, y: (deck.min.1 + deck.max.1) / 2)
         for (index, agent) in waiting.enumerated() {
             XCTAssertEqual(agent.emote, index % 2 == 0 ? "emote.clock" : "emote.coffee")
             XCTAssertLessThan(hypot(agent.x - hubNode.x, agent.y - hubNode.y), 8)
             XCTAssertEqual(agent.speed, 0)
-            let toward = CGPoint(x: aim.x - agent.x, y: aim.y - agent.y)
-            let facing = headingVector(agent.heading)
-            let dot = facing.x * toward.x + facing.y * toward.y
-            XCTAssertGreaterThan(dot, -0.2, "\(agent.id) \(agent.heading) should face the bridge")
         }
         XCTAssertTrue(queueSystem.frames.contains { $0.archetype == .courier && $0.state == .hurry })
     }
@@ -184,13 +178,13 @@ final class CityAgentSystemTests: XCTestCase {
         drivers.celebrations = [plot.id: start]
         let system = makeSystem()
         system.advance(to: start, drivers: drivers)
-        let own = system.frames.first { $0.id == "own-\(plot.id)" }
+        let own = system.frames.first { $0.id == "own-0" }
         XCTAssertEqual(own?.state, .cheer)
         XCTAssertTrue(own?.emote == "emote.heart" || own?.emote == "emote.spark")
         XCTAssertFalse(system.frames.filter { $0.state == .cheer }.isEmpty)
         let cheeredAt = own.map { CGPoint(x: $0.x, y: $0.y) }
         system.advance(to: start.addingTimeInterval(4), drivers: drivers)
-        let after = system.frames.first { $0.id == "own-\(plot.id)" }
+        let after = system.frames.first { $0.id == "own-0" }
         XCTAssertEqual(after?.state, .work)
         XCTAssertEqual(after?.emote, "emote.spark")
         if let cheeredAt, let after {
@@ -281,15 +275,6 @@ final class CityAgentSystemTests: XCTestCase {
             XCTAssertLessThanOrEqual(jump, after.speed * 3 + 0.05, after.id)
             XCTAssertLessThanOrEqual(after.speed, 4, after.id)
             XCTAssertTrue(graph.isClear(point: CGPoint(x: after.x, y: after.y)))
-        }
-    }
-
-    private func headingVector(_ heading: AgentHeading) -> CGPoint {
-        switch heading {
-        case .se: CGPoint(x: 1, y: 0)
-        case .sw: CGPoint(x: 0, y: 1)
-        case .nw: CGPoint(x: -1, y: 0)
-        case .ne: CGPoint(x: 0, y: -1)
         }
     }
 

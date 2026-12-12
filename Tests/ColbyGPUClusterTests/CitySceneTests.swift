@@ -493,7 +493,7 @@ final class CitySceneTests: XCTestCase {
 
         let scape = CityScape.build(snapshot: first)
         let director = CityWorldSimulation()
-        director.reconcile(scape: scape, date: first.generatedAt, reduceMotion: false, activity: current.activity)
+        director.reconcile(scape: scape, date: first.generatedAt, reduceMotion: false, observation: WorldObservation(snapshot: first))
         withObservationTracking {
             _ = director.vitals
             _ = director.mood
@@ -513,7 +513,7 @@ final class CitySceneTests: XCTestCase {
             XCTFail("A poll with identical city content notified observers")
         }
         director.reconcile(scape: scape.updatingActivity(from: poll), date: poll.generatedAt,
-                           reduceMotion: false, activity: next.activity)
+                           reduceMotion: false, observation: WorldObservation(snapshot: poll))
     }
 
     func testEntryPathsStartAtBridgeSideAvenueEndpointAndEndAtPlotLotCorner() throws {

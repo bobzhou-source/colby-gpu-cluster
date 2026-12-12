@@ -155,11 +155,11 @@ final class ClusterMoodTests: XCTestCase {
     }
 
     func testHotFromFreshUtilizationOnly() {
-        let hot = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 80, age: 10))
+        let hot = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 85, age: 10))
         XCTAssertTrue(plots(named: "n4", in: hot).allSatisfy {
-            $0.isHot && $0.hasDome && abs(($0.utilization ?? -1) - 0.8) < 1e-9 && $0.load == 0
+            $0.isHot && $0.hasDome && abs(($0.utilization ?? -1) - 0.85) < 1e-9 && $0.load == 0
         })
-        let warm = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 79, age: 10))
+        let warm = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 84, age: 10))
         XCTAssertTrue(plots(named: "n4", in: warm).allSatisfy { !$0.isHot && !$0.hasDome })
         let stale = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, age: 120))
         XCTAssertTrue(plots(named: "n4", in: stale).allSatisfy { $0.utilization == nil && !$0.isHot })

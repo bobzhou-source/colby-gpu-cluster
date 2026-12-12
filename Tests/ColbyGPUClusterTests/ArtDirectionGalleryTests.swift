@@ -58,7 +58,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
             director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
             var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
             renderer.densityStages = director.effectiveStages(at: date)
-            let load = ClusterVitals.build(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
+            let mood = director.mood
             for (time, label) in dayparts {
                 let sample = CityPalette.sample(t: time)
                 let frameDate = galleryStart.addingTimeInterval(time * 86_400)
@@ -70,7 +70,9 @@ final class ArtDirectionGalleryTests: XCTestCase {
                             size: canvasSize,
                             sample: sample,
                             date: frameDate,
-                            allocationFraction: load
+                            tier: mood.tier,
+                            wind: mood.wind,
+                            cloudTravel: director.cloudTravel(at: frameDate)
                         )
                     }
                     Canvas { context, canvasSize in
@@ -82,7 +84,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                             palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
                                                  date: frameDate, band: band, reduceMotion: scene.reduceMotion),
                             refreshState: .fresh,
-                            hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                            hoverPoint: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
                 }
@@ -97,9 +99,9 @@ final class ArtDirectionGalleryTests: XCTestCase {
         // Zoomed-in close-up animation pairs (t=0.0s and t=0.35s) for Wave 6 verification
         let noonSample = CityPalette.sample(t: 0.50)
         let baseNoon = galleryStart.addingTimeInterval(0.50 * 86_400)
-        let load = ClusterVitals.build(scape: scape, pendingCount: snapshot.gpuPending.count).allocationFraction
         func renderCloseup(name: String, camera: CityCamera, director: CityWorldSimulation) throws {
             let band = ZoomBand(scale: camera.scale)
+            let mood = director.mood
             var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
             closeRenderer.densityStages = director.effectiveStages(at: baseNoon)
             for (dt, tag) in [(0.0, "t000"), (0.35, "t035")] {
@@ -107,7 +109,8 @@ final class ArtDirectionGalleryTests: XCTestCase {
                 let scene = closeRenderer
                 let content = ZStack {
                     Canvas { context, canvasSize in
-                        scene.drawBackdrop(context: &context, size: canvasSize, sample: noonSample, date: frameDate, allocationFraction: load)
+                        scene.drawBackdrop(context: &context, size: canvasSize, sample: noonSample, date: frameDate,
+                                           tier: mood.tier, wind: mood.wind, cloudTravel: director.cloudTravel(at: frameDate))
                     }
                     Canvas { context, canvasSize in
                         scene.drawBaseWorld(context: &context, size: canvasSize, sample: noonSample, camera: camera, band: band)
@@ -118,7 +121,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                             palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
                                                  date: frameDate, band: band, reduceMotion: scene.reduceMotion),
                             refreshState: .fresh,
-                            hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil
+                            hoverPoint: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
                 }
@@ -356,7 +359,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                         palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
                                              date: frameDate, band: band, reduceMotion: scene.reduceMotion),
                         refreshState: .fresh,
-                        hoverPoint: nil, hoveredPlotID: nil, selectedPlotID: nil, bubble: nil, route: route
+                        hoverPoint: nil, selectedPlotID: nil, bubble: nil, route: route
                     )
                 }
             }

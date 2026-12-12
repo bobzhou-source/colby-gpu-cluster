@@ -50,9 +50,10 @@ extension CityRenderer {
         queue: inout CityLiveQueue,
         golemPose: CityIsometricTitanGeometry,
         spriteOffset: CGSize,
-        wake: Double,
         load: Double,
         winkProgress: Double?,
+        leafCanopy: CGPoint?,
+        sample: CityPalette.Sample,
         time: TimeInterval
     ) {
         // The stack carries its own surface runes, including their local light.
@@ -64,14 +65,14 @@ extension CityRenderer {
         let headTop = golemPose.head.baseZ + golemPose.head.height + golemPose.head.domePeak
         let torsoTop = golemPose.torso.baseZ + golemPose.torso.height
         let eyeZ = golemPose.eyeOpen.baseZ + golemPose.eyeOpen.height
-        let glow = 0.35 + 0.65 * max(wake, load)
+        let glow = 0.16 + 0.84 * load
         // Runes sit on the head and torso surfaces, so the item hovers just
         // above them; anything standing in front of the golem stays in front.
         queue.add(
             box: CityWorldBox(x: head.minX, y: head.minY, w: head.width, d: head.height, z0: headTop, z1: headTop + 3),
             screenBounds: nil,
             priority: head.maxX + head.maxY + 0.1
-        ) { [reduceMotion] ctx in
+        ) { [self] ctx in
             if paintedRunes {
                 CityWeatherFX.drawRuneGlow(
                     context: &ctx,
@@ -95,6 +96,13 @@ extension CityRenderer {
                 intensity: glow
             )
             if let winkProgress {
+                let shoulder = golemPose.shoulderUp
+                let canopy = leafCanopy ?? IsoProjection.project(
+                    shoulder.worldBounds.midX + spriteOffset.width,
+                    shoulder.worldBounds.midY + spriteOffset.height,
+                    shoulder.baseZ + shoulder.height + 3
+                )
+                drawTitanFallingLeaves(context: &ctx, from: canopy, progress: winkProgress, sample: sample)
                 CityWeatherFX.drawStatusRingPulse(
                     context: &ctx,
                     at: IsoProjection.project(torso.midX, torso.maxY + 1, 0.1),
@@ -107,6 +115,36 @@ extension CityRenderer {
                     progress: winkProgress
                 )
             }
+        }
+    }
+
+    func drawTitanSpriteEye(context: inout GraphicsContext, in bounds: CGRect, awake: Bool,
+                           wake: Double, load: Double, gazeTarget: CGPoint?) {
+        let openness = CityTitanGaze.eyelidOpenness(wake: wake)
+        guard openness > 0 else { return }
+        // Right-visible eye coordinates on the sleeping and awake plates.
+        let eye = CGPoint(x: bounds.minX + bounds.width * (awake ? 0.433 : 0.414),
+                          y: bounds.minY + bounds.height * (awake ? 0.389 : 0.484))
+        let gaze = CityTitanGaze.pupilOffset(from: eye, toward: gazeTarget, wake: wake, reduceMotion: reduceMotion)
+        let height = (0.4 + 1.3 * openness) * bounds.height / 53
+        let width = 2.2 * bounds.width / 78
+        let iris = CGRect(x: eye.x + gaze.x - width / 2, y: eye.y + gaze.y - height / 2,
+                          width: width, height: height)
+        context.fill(Path(iris), with: .color(Color(red: 1, green: 0.75 + 0.2 * load, blue: 0.33)
+            .opacity(openness * (0.55 + 0.45 * load))))
+    }
+
+    private func drawTitanFallingLeaves(context: inout GraphicsContext, from canopy: CGPoint, progress: Double,
+                                       sample: CityPalette.Sample) {
+        for index in 0..<7 {
+            let t = max(0, min(1, progress * 1.65 - Double(index) * 0.10))
+            guard t > 0, t < 1 else { continue }
+            let x = canopy.x + (CGFloat(index) - 3) * (2 + t * 3)
+                + CGFloat(sin(t * .pi * 3 + Double(index))) * 4 * t
+            let y = canopy.y + 34 * t
+            let color = index.isMultiple(of: 2) ? CalmCityStyle.leaf : CalmCityStyle.spruce
+            context.fill(Path(CGRect(x: x - 1, y: y - 0.7, width: 2, height: 1.4)),
+                         with: .color(nightified(color, sample: sample).opacity(sin(t * .pi) * 0.9)))
         }
     }
 
@@ -301,7 +339,8 @@ extension CityRenderer {
         date: Date,
         geometry: CityIsometricTitanGeometry,
         wake: Double,
-        band: ZoomBand
+        band: ZoomBand,
+        gazeTarget: CGPoint?
     ) {
         let seconds = date.timeIntervalSinceReferenceDate
         // Ground patch first: as the head lifts off its slumped rest, its
@@ -351,15 +390,13 @@ extension CityRenderer {
         if let browTop = geometry.brow.facets.first(where: { $0.light == .top }) {
             context.stroke(browTop.path, with: .color(featureInk.opacity(0.32)), lineWidth: 0.55)
         }
-        if wake > 0.1 {
-            let openness = min(1, (wake - 0.1) / 0.35)
-            let gaze = CityTitanGaze.pupilOffset(
-                seconds: seconds,
-                wake: wake,
-                reduceMotion: reduceMotion
-            )
+        if wake > 0 {
+            let openness = CityTitanGaze.eyelidOpenness(wake: wake)
             let eyeCenter = Self.titanEyeGlowCenter(for: geometry)
-            fillTitanFacets(context: &context, sample: sample, facets: geometry.eyeOpen.facets, tint: inlay)
+            let gaze = CityTitanGaze.pupilOffset(from: eyeCenter, toward: gazeTarget, wake: wake, reduceMotion: reduceMotion)
+            var eyeContext = context
+            eyeContext.opacity = openness
+            fillTitanFacets(context: &eyeContext, sample: sample, facets: geometry.eyeOpen.facets, tint: inlay)
             // The head lies on its cheek, so the sockets stack along the
             // world up axis: the pupil pair separates vertically and the
             // neck's ground-plane yaw never tilts that separation.
@@ -383,7 +420,7 @@ extension CityRenderer {
                         )
                     )
                 }
-                var gazeContext = context
+                var gazeContext = eyeContext
                 gazeContext.translateBy(x: offset.x, y: offset.y)
                 fillTitanFacets(
                     context: &gazeContext, sample: sample, facets: geometry.pupil.facets,
@@ -513,288 +550,6 @@ extension CityRenderer {
         Self.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas)
     }
 
-    private func drawWorksSkyChasm(
-        context: inout GraphicsContext,
-        chasm: CGRect,
-        sample: CityPalette.Sample,
-        band: ZoomBand
-    ) {
-        let nw = IsoProjection.project(chasm.minX, chasm.minY, 0)
-        let ne = IsoProjection.project(chasm.maxX, chasm.minY, 0)
-        let se = IsoProjection.project(chasm.maxX, chasm.maxY, 0)
-        let sw = IsoProjection.project(chasm.minX, chasm.maxY, 0)
-        var chasmPath = Path()
-        chasmPath.addLines([nw, ne, se, sw])
-        chasmPath.closeSubpath()
-
-        // 1. Recessed sky-chasm basin (lighter than island rock undersides at night)
-        let dayChasmTop = Self.mixed(sample.skyTop, CalmCityStyle.water, 0.22)
-        let dayChasmBottom = Self.mixed(sample.skyHorizon, CalmCityStyle.skyTop, 0.52)
-        let nightChasmTop = RGB(r: 44, g: 60, b: 106)
-        let nightChasmBottom = RGB(r: 62, g: 82, b: 134)
-        let chasmTop = Self.mixed(dayChasmTop, nightChasmTop, sample.night).color
-        let chasmBottom = Self.mixed(dayChasmBottom, nightChasmBottom, sample.night).color
-        context.fill(
-            chasmPath,
-            with: .linearGradient(
-                Gradient(colors: [chasmTop, chasmBottom]),
-                startPoint: nw,
-                endPoint: se
-            )
-        )
-
-        // 2. Interior stepped cut-limestone cliff rim & bedrock walls (north & west faces)
-        var chasmClip = context
-        chasmClip.clip(to: chasmPath)
-        let fz = IsoProjection.fz
-        let corniceH = 0.65 * fz
-        let ashlarH = 2.1 * fz
-        let cliffBottom = 5.4 * fz
-
-        func wallQuad(_ a: CGPoint, _ b: CGPoint, _ top: CGFloat, _ bottom: CGFloat) -> Path {
-            var p = Path()
-            p.move(to: CGPoint(x: a.x, y: a.y + top))
-            p.addLine(to: CGPoint(x: b.x, y: b.y + top))
-            p.addLine(to: CGPoint(x: b.x, y: b.y + bottom))
-            p.addLine(to: CGPoint(x: a.x, y: a.y + bottom))
-            p.closeSubpath()
-            return p
-        }
-
-        for (faceIdx, (a, b, shade)) in [(nw, ne, 0.0), (nw, sw, 0.16)].enumerated() {
-            let cornice = Self.mixed(DistrictStyle.Civic.limestone, CalmCityStyle.ink, shade * 0.7)
-            let ashlar = Self.mixed(DistrictStyle.Civic.limestone, CalmCityStyle.soilDeep, 0.25 + shade)
-            let rockUpper = Self.mixed(RGB(r: 86, g: 92, b: 112), CalmCityStyle.ink, shade)
-            let rockLower = Self.mixed(RGB(r: 62, g: 68, b: 88), CalmCityStyle.ink, shade)
-
-            chasmClip.fill(wallQuad(a, b, ashlarH, cliffBottom * 0.72), with: .color(nightified(rockUpper, sample: sample)))
-            chasmClip.fill(wallQuad(a, b, cliffBottom * 0.72, cliffBottom), with: .color(nightified(rockLower, sample: sample)))
-            chasmClip.fill(wallQuad(a, b, corniceH, ashlarH), with: .color(nightified(ashlar, sample: sample)))
-            chasmClip.fill(wallQuad(a, b, 0, corniceH), with: .color(nightified(cornice, sample: sample)))
-
-            let blocks = 18
-            for idx in 0..<blocks {
-                let bh = UInt(bitPattern: Self.byteHash("chasm-wall-\(faceIdx)-\(idx)"))
-                let t0 = CGFloat(idx) / CGFloat(blocks)
-                let t1 = CGFloat(idx + 1) / CGFloat(blocks)
-                let p0 = CGPoint(x: a.x + (b.x - a.x) * t0, y: a.y + (b.y - a.y) * t0)
-                let p1 = CGPoint(x: a.x + (b.x - a.x) * t1, y: a.y + (b.y - a.y) * t1)
-                if bh % 3 == 0 {
-                    chasmClip.fill(
-                        wallQuad(p0, p1, ashlarH, cliffBottom - CGFloat(bh % 4) * 2.5),
-                        with: .color(nightified(Self.mixed(rockUpper, CalmCityStyle.ink, 0.22), sample: sample))
-                    )
-                }
-                if bh % 4 == 1 {
-                    chasmClip.fill(
-                        wallQuad(p0, p1, corniceH, corniceH + 2.4),
-                        with: .color(nightified(CalmCityStyle.leafDeep, sample: sample))
-                    )
-                }
-            }
-            stroke(
-                context: &chasmClip,
-                [CGPoint(x: a.x, y: a.y + corniceH), CGPoint(x: b.x, y: b.y + corniceH)],
-                color: nightified(CalmCityStyle.ink, sample: sample).opacity(0.35),
-                width: 0.7
-            )
-            stroke(
-                context: &chasmClip,
-                [CGPoint(x: a.x, y: a.y + ashlarH), CGPoint(x: b.x, y: b.y + ashlarH)],
-                color: nightified(CalmCityStyle.ink, sample: sample).opacity(0.45),
-                width: 0.8
-            )
-        }
-        stroke(
-            context: &chasmClip,
-            [nw, CGPoint(x: nw.x, y: nw.y + cliffBottom)],
-            color: nightified(CalmCityStyle.ink, sample: sample).opacity(0.55),
-            width: 1.2
-        )
-
-        // 3. Layered stepped-pixel chasm mist / cloud-sea banks underneath the Sky Islands
-        let mistKeys = ["chasm.mist.0", "chasm.mist.1"].filter { spriteAtlas.hasSprite(key: $0) }
-        if !mistKeys.isEmpty {
-            let cols = 4
-            let rows = 3
-            for r in 0..<rows {
-                for c in 0..<cols {
-                    let mh = UInt(bitPattern: Self.byteHash("chasm-mist-\(r)-\(c)"))
-                    let mx = chasm.minX + chasm.width * (CGFloat(c) + 0.5 + (CGFloat(mh % 41) / 41 - 0.5) * 0.35) / CGFloat(cols)
-                    let my = chasm.minY + chasm.height * (CGFloat(r) + 0.55 + (CGFloat((mh >> 6) % 41) / 41 - 0.5) * 0.30) / CGFloat(rows)
-                    let key = mistKeys[Int(mh % UInt(mistKeys.count))]
-                    _ = spriteAtlas.drawStaticSprite(
-                        key: key,
-                        context: &chasmClip,
-                        at: IsoProjection.project(mx, my, -0.6),
-                        sample: sample,
-                        litFraction: 0.15,
-                        opacity: 0.74 - 0.32 * sample.night,
-                        scaleMultiplier: 1.05 + CGFloat((mh >> 12) % 5) * 0.10,
-                        flipX: (mh >> 16) % 2 == 1
-                    )
-                }
-            }
-        } else {
-            // Soft layered pixel cloud-sea fallback underneath the Sky Islands
-            let cloudShadow = Self.mixed(sample.skyTop, CalmCityStyle.lavender, 0.45)
-            let cloudBody = Self.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.45)
-            let cloudHighlight = Self.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.15)
-            let nightFade = 1.0 - 0.48 * sample.night
-
-            let veilColor = Self.mixed(dayChasmBottom, cloudBody, 0.50)
-            chasmClip.fill(
-                chasmPath,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        veilColor.color.opacity(0.06),
-                        nightified(veilColor, sample: sample, attenuation: 0.45).opacity(0.38 * nightFade),
-                    ]),
-                    startPoint: nw,
-                    endPoint: se
-                )
-            )
-
-            let bankRows = 3
-            let bankCols = 3
-            let px: CGFloat = 2.0
-            func snap(_ v: CGFloat) -> CGFloat { (v / px).rounded() * px }
-            for r in 0..<bankRows {
-                for c in 0..<bankCols {
-                    let bh = UInt(bitPattern: Self.byteHash("chasm-cloud-bank-\(r)-\(c)"))
-                    let wx = chasm.minX + chasm.width * (CGFloat(c) + 0.5 + (CGFloat(bh % 47) / 47 - 0.5) * 0.46) / CGFloat(bankCols)
-                    let wy = chasm.minY + chasm.height * (0.28 + 0.64 * (CGFloat(r) + 0.4 + (CGFloat((bh >> 7) % 43) / 43 - 0.5) * 0.36) / CGFloat(bankRows))
-                    let origin = IsoProjection.project(wx, wy, -0.5)
-                    let puffCount = 3 + Int((bh >> 11) % 3)
-                    var shadowPath = Path()
-                    var bodyPath = Path()
-                    var hiPath = Path()
-                    for p in 0..<puffCount {
-                        let ph = UInt(bitPattern: Self.byteHash("chasm-puff-\(r)-\(c)-\(p)"))
-                        let lobeDX = snap((CGFloat(ph % 41) / 41 - 0.5) * 64.0)
-                        let lobeDY = snap((CGFloat((ph >> 6) % 29) / 29 - 0.5) * 14.0)
-                        let rx = snap(18.0 + CGFloat((ph >> 12) % 5) * 5.0)
-                        let ry = snap(5.0 + CGFloat((ph >> 15) % 3) * 2.0)
-                        var yOff: CGFloat = -ry
-                        while yOff <= ry {
-                            let norm = max(-1.0, min(1.0, yOff / ry))
-                            let halfW = snap(rx * sqrt(max(0.0, 1.0 - norm * norm)))
-                            if halfW >= px {
-                                let rowX = snap(origin.x + lobeDX) - halfW
-                                let rowY = snap(origin.y + lobeDY + yOff)
-                                let rowW = halfW * 2
-                                bodyPath.addRect(CGRect(x: rowX, y: rowY, width: rowW, height: px))
-                                if yOff >= ry * 0.25 {
-                                    shadowPath.addRect(CGRect(x: rowX + px, y: rowY + px, width: rowW, height: px))
-                                } else if yOff <= -ry * 0.45 {
-                                    hiPath.addRect(CGRect(x: rowX + px, y: rowY, width: max(px, rowW - px * 2), height: px))
-                                }
-                            }
-                            yOff += px
-                        }
-                    }
-                    chasmClip.fill(shadowPath, with: .color(nightified(cloudShadow, sample: sample, attenuation: 0.48).opacity(0.32 * nightFade)))
-                    chasmClip.fill(bodyPath, with: .color(nightified(cloudBody, sample: sample, attenuation: 0.42).opacity(0.42 * nightFade)))
-                    chasmClip.fill(hiPath, with: .color(nightified(cloudHighlight, sample: sample, attenuation: 0.36).opacity(0.36 * nightFade)))
-                }
-            }
-        }
-
-        // 4. Stone landing terrace cleanly meeting the WORKS gate outside the chasm coping
-        if let gate = scape.worksGate {
-            let landing = CGRect(
-                x: min(gate.x - 2.2, chasm.minX),
-                y: gate.y - 2.0,
-                width: max(3.5, (chasm.minX + 5.5) - min(gate.x - 2.2, chasm.minX)),
-                height: max(1.8, chasm.minY - (gate.y - 2.0))
-            )
-            let landingPath = Path { p in
-                p.addLines([
-                    IsoProjection.project(landing.minX, landing.minY, 0.04),
-                    IsoProjection.project(landing.maxX, landing.minY, 0.04),
-                    IsoProjection.project(landing.maxX, landing.maxY, 0.04),
-                    IsoProjection.project(landing.minX, landing.maxY, 0.04),
-                ])
-                p.closeSubpath()
-            }
-            if !spriteAtlas.drawTiledTexture(
-                key: "ground.plaza",
-                context: &context,
-                in: landingPath,
-                sample: sample
-            ) {
-                context.fill(landingPath, with: .color(nightified(DistrictStyle.Civic.plazaTop, sample: sample)))
-            }
-            context.stroke(
-                landingPath,
-                with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.24)),
-                lineWidth: 0.9
-            )
-        }
-
-        let copingTone = nightified(DistrictStyle.Civic.limestone, sample: sample)
-        let copingInk = nightified(CalmCityStyle.ink, sample: sample).opacity(0.45)
-        context.stroke(chasmPath, with: .color(copingInk), style: StrokeStyle(lineWidth: 4.8, lineJoin: .miter))
-        context.stroke(chasmPath, with: .color(copingTone), style: StrokeStyle(lineWidth: 3.2, lineJoin: .miter))
-
-        // Stone overlook balustrade along North (minY) and East (maxX) borders
-        let postSpacing: CGFloat = 4.0
-        let railBaseZ: CGFloat = 0.48
-        let railTopZ: CGFloat = 0.72
-        let northRailStart = IsoProjection.project(chasm.minX, chasm.minY, railTopZ)
-        let northRailEnd = IsoProjection.project(chasm.maxX, chasm.minY, railTopZ)
-        let eastRailEnd = IsoProjection.project(chasm.maxX, chasm.maxY, railTopZ)
-        let railColor = nightified(DistrictStyle.Civic.trimPaper, sample: sample, attenuation: 0.88)
-        let railShadow = nightified(Self.mixed(DistrictStyle.Civic.limestone, CalmCityStyle.ink, 0.25), sample: sample)
-
-        for (p0, p1) in [(northRailStart, northRailEnd), (northRailEnd, eastRailEnd)] {
-            stroke(
-                context: &context,
-                [CGPoint(x: p0.x, y: p0.y + 1.4), CGPoint(x: p1.x, y: p1.y + 1.4)],
-                color: railShadow.opacity(0.85),
-                width: 1.5
-            )
-            stroke(context: &context, [p0, p1], color: railColor, width: 1.2)
-        }
-
-        let pillarFaces = CityPalette.faceColors(base: DistrictStyle.Civic.limestone, sample: sample, nightAttenuation: 0.92)
-        let stepX = max(1, Int((chasm.width / postSpacing).rounded()))
-        for i in 0...stepX {
-            let px = chasm.minX + chasm.width * CGFloat(i) / CGFloat(stepX)
-            box(
-                context: &context,
-                x: px - 0.22,
-                y: chasm.minY - 0.22,
-                w: 0.44,
-                d: 0.44,
-                h: band == .province ? 0.85 : 0.95,
-                z0: 0,
-                top: pillarFaces.top.color,
-                se: pillarFaces.right.color,
-                sw: pillarFaces.left.color,
-                topStroke: copingInk
-            )
-            _ = railBaseZ
-        }
-        let stepY = max(1, Int((chasm.height / postSpacing).rounded()))
-        for j in 1...stepY {
-            let py = chasm.minY + chasm.height * CGFloat(j) / CGFloat(stepY)
-            box(
-                context: &context,
-                x: chasm.maxX - 0.22,
-                y: py - 0.22,
-                w: 0.44,
-                d: 0.44,
-                h: band == .province ? 0.85 : 0.95,
-                z0: 0,
-                top: pillarFaces.top.color,
-                se: pillarFaces.right.color,
-                sw: pillarFaces.left.color,
-                topStroke: copingInk
-            )
-        }
-    }
-
     static let annexVents = [CGPoint(x: 4.6, y: 13.2), CGPoint(x: 7.4, y: 13.2)]
 
     func enqueueCivicMachinery(
@@ -870,10 +625,16 @@ extension CityRenderer {
         let p = IsoProjection.project(x, y)
         let bounds = CGRect(x: p.x - 32, y: p.y - 40, width: 75, height: 50)
         guard visibleRect.intersects(bounds) else { return }
+        let gateBox = CityWorldBox(x: x - 1.6, y: y - 0.25, w: 3.2, d: 0.5, z0: 0, z1: 3.0)
+        let sign = IsoProjection.project(x, y + 0.25, 2.8)
+        let gateHitBounds = band == .province ? gateBox.projectedBounds : gateBox.projectedBounds.union(
+            CGRect(x: sign.x - 22 / camera.scale, y: sign.y - 7 / camera.scale,
+                   width: 44 / camera.scale, height: 14 / camera.scale)
+        )
         queue.enqueue(.init(id: "works-gate", layer: .world, anchor: .init(x: x, y: y, z: 0),
                             sortKey: IsoProjection.sortKey(x: x, y: y),
-                            box: CityWorldBox(x: x - 1.6, y: y - 0.25, w: 3.2, d: 0.5, z0: 0, z1: 3.0),
-                            screenBounds: bounds)) { ctx in
+                            box: gateBox, screenBounds: bounds, projectedVisualBounds: gateHitBounds,
+                            hitTarget: .worksGate, minimumHitRadius: 5)) { ctx in
             for offset: CGFloat in [-1.6, 1.2] {
                 civicBox(context: &ctx, x: x + offset, y: y - 0.2, w: 0.4, d: 0.4, bottom: 0, top: 2.6,
                          token: DistrictStyle.Civic.clayBrick, sample: sample, lighting: lighting)
@@ -1045,13 +806,10 @@ extension CityRenderer {
         CGPoint(x: 0.24, y: 0.70), CGPoint(x: 0.13, y: 0.72),
     ]
 
-    /// Kaiju energy: stomp dust, cyan dorsal plates scaled by load, and an
-    /// atomic beam with a roar shockwave at ≥ 85% load or on click.
+    /// Stomp dust, telemetry-charged dorsal plates and the salute's atomic breath.
     func drawKaijuMoodFX(
         context: inout GraphicsContext,
         pose: CityWhimsy.KaijuPose,
-        load: Double,
-        roarProgress: Double?,
         time: TimeInterval
     ) {
         let bounds = CityCreatureGeometry.kaijuProjectedBounds(for: pose)
@@ -1060,11 +818,13 @@ extension CityRenderer {
         let ground = IsoProjection.project(pose.x, pose.y, 0.05)
         // Stride dust: one puff per footfall, two footfalls per cycle.
         let footfall = Double(pose.step * 2).truncatingRemainder(dividingBy: 1)
-        CityWeatherFX.drawArrivalDust(
-            context: &context,
-            at: CGPoint(x: ground.x + facing * (footfall < 0.5 ? 6 : -4), y: ground.y + 2),
-            progress: footfall
-        )
+        if pose.stride > 0, pose.state != .stormFlinch {
+            CityWeatherFX.drawArrivalDust(
+                context: &context,
+                at: CGPoint(x: ground.x + facing * (footfall < 0.5 ? 6 : -4), y: ground.y + 2),
+                progress: footfall
+            )
+        }
         // Dorsal plates run along the back, behind the head. With the
         // landmark sheet, follow its painted plates (fractions of the frame,
         // drawn facing right; mirrored when the sprite flips).
@@ -1093,24 +853,20 @@ extension CityRenderer {
                 y: bounds.minY + bounds.height * 0.2
             )
         }
-        let charged = load >= 0.85
         CityWeatherFX.drawDorsalGlow(
             context: &context,
             points: ridge,
-            intensity: max(Double(pose.roar), 0.25 + 0.75 * min(1, load)),
+            intensity: max(Double(pose.roar), 0.12 + 0.82 * pose.dorsalCharge),
             time: time
         )
-        // At high load the beam fires on a slow cycle; a click roar fires it now.
-        let cycle = time.truncatingRemainder(dividingBy: 9) / 9
-        let beamProgress = roarProgress ?? (charged && (reduceMotion || cycle < 0.3) ? (reduceMotion ? 0.4 : cycle / 0.3) : nil)
-        guard let beamProgress else { return }
+        guard let beamProgress = pose.roarProgress, pose.roar > 0 else { return }
         CityWeatherFX.drawAtomicBeam(
             context: &context,
             mouth: mouth,
-            direction: CGVector(dx: facing * IsoProjection.s, dy: IsoProjection.fy * 0.6),
+            direction: CGVector(dx: facing * IsoProjection.s, dy: -IsoProjection.fz * 0.8),
             length: 40 + 50 * CGFloat(min(1, beamProgress * 2)),
             time: time,
-            intensity: 1 - beamProgress * 0.5
+            intensity: Double(pose.roar)
         )
         CityWeatherFX.drawRoarShockwave(context: &context, center: ground, progress: beamProgress)
     }
@@ -1130,8 +886,6 @@ extension CityRenderer {
         isRoaring: Bool = false,
         date: Date = .distantPast
     ) {
-        let heading = pose.heading >= 0 ? CGFloat(1) : -1
-        let forward = CGVector(dx: heading, dy: 0)
         let attenuation = detail == .silhouette ? 0.52 : 0.58
         let bodyBase = detail == .silhouette
             ? Self.mixed(CalmCityStyle.spruce, CalmCityStyle.ink, 0.54)
@@ -1229,6 +983,15 @@ extension CityRenderer {
             return
         }
 
+        // Mirror the projection about the pivot, equivalent to swapping
+        // world X/Y, so the fallback rig occupies the same corridor as voxels.
+        let mirror = pose.heading < 0
+        let pivot = IsoProjection.project(pose.x, pose.y)
+        let reflection = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 2 * pivot.x, ty: 0)
+        if mirror { context.concatenate(reflection) }
+        defer { if mirror { context.concatenate(reflection) } }
+        let heading: CGFloat = 1
+        let forward = CGVector(dx: 1, dy: 0)
         let rig = CityActorFootprints.kaiju(
             center: CGPoint(x: pose.x, y: pose.y),
             heading: heading,
@@ -1243,7 +1006,7 @@ extension CityRenderer {
         )
 
         // Stomp dust: a puff blooms at each foot right after it lands.
-        if !clay, detail != .silhouette {
+        if !clay, detail != .silhouette, pose.stride > 0, pose.state != .stormFlinch {
             for (index, foot) in rig.feet.enumerated() {
                 let landPhase: CGFloat = index == 0 ? 0.5 : 0.0
                 let rawAge = (pose.step - landPhase).truncatingRemainder(dividingBy: 1)

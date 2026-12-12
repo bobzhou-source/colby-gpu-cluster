@@ -233,6 +233,27 @@ final class HubSocketClientTests: XCTestCase {
         XCTAssertEqual(request.headers["connection"], "keep-alive")
     }
 
+    func testMixedEventsSocketSubscribesToWatchAndDeliversTerminalBeforeSnapshot() async throws {
+        let terminal = #"{"schema":"mleh-hub-event/v1","type":"job.terminal","details":{"job_id":"42","state":"FAILED"}}"#
+        let snapshot = Self.snapshotJSON(node: "n1")
+        let (messages, request) = try await withServer({ peer in
+            try peer.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            try peer.send("event: watch\ndata: \(terminal)\n\nevent: snapshot\ndata: \(snapshot)\n\n")
+        }) { path in
+            var messages: [HubStreamEvent] = []
+            for try await message in HubSocketClient().streamEvents(socketPath: path) { messages.append(message) }
+            return messages
+        }
+        XCTAssertEqual(request.line, "GET /v1/events?types=snapshot,watch HTTP/1.1")
+        XCTAssertEqual(messages.count, 2)
+        guard messages.count == 2, case let .watch(event) = messages[0], case let .snapshot(update) = messages[1] else {
+            return XCTFail("Expected terminal proof, then the corresponding scheduler snapshot")
+        }
+        XCTAssertEqual(event.jobID, "42")
+        XCTAssertEqual(event.state, "FAILED")
+        XCTAssertEqual(update.nodes.map(\.name), ["n1"])
+    }
+
     func testCancellingSSEConsumerClosesAStillOpenSocket() async throws {
         let body = Self.snapshotJSON(node: "held-open")
         let cancelRequested = DispatchSemaphore(value: 0)

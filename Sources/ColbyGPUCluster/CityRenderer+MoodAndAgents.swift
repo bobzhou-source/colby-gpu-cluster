@@ -185,7 +185,7 @@ extension CityRenderer {
                     context: &ctx,
                     at: IsoProjection.project(burst.x, burst.y, burst.z),
                     progress: p,
-                    petals: index.isMultiple(of: 2)
+                    bloomingCherry: burst.bloomingCherry
                 )
             }
         }
@@ -281,7 +281,7 @@ extension CityRenderer {
             if plot.isCivic {
                 guard civicIslandSpriteKey(for: plot) != nil else { continue }
                 let load = mood.cpuLoadByPlotID[plot.id] ?? 0
-                let floatZ = civicIslandFloatZ(for: plot)
+                let floatZ = liveCivicIslandFloatZ(for: plot, time: time)
                 let cx = plot.x + plot.w * 0.5
                 let cy = plot.y + plot.d * 0.5
                 islandTops.append((plot, IsoProjection.project(cx, cy, floatZ + 2.4), load))
@@ -588,6 +588,15 @@ extension CityRenderer {
                 scale: 0.55
             )
         }
+        if frame.carriesLantern, sample.night >= 0.28 {
+            let side: CGFloat = frame.heading.flipX ? -1 : 1
+            let swing = reduceMotion ? 0 : CGFloat(sin((time + frame.animationPhase) * 9)) * 0.12
+            let x = foot.x + side * (0.7 + swing), y = foot.y - 0.93 * IsoProjection.fz
+            context.fill(Path(ellipseIn: CGRect(x: x - 0.6, y: y - 0.54, width: 1.2, height: 1.08)),
+                         with: .color(.orange.opacity(0.3)))
+            context.fill(Path(CGRect(x: x - 0.15, y: y - 0.21, width: 0.3, height: 0.42)),
+                         with: .color(Color(red: 1, green: 0.76, blue: 0.35)))
+        }
         if let emote = frame.emote {
             let height: CGFloat = frame.state == .sit ? 1.55 : (frame.state == .cheer ? 2.10 : 1.85)
             drawEmoteBubble(key: emote, context: &context, at: foot, aboveWorldHeight: height, date: date, sample: sample, phaseSeed: frame.animationPhase)
@@ -605,7 +614,8 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         time: TimeInterval,
         cameraScale: CGFloat,
-        flash: Double
+        flash: Double,
+        lightningTargets: (CGFloat?, CGFloat?)
     ) {
         let anchors = staticPaths.forest.lazy
             .map { CGPoint(x: $0.x, y: $0.y + 0.6) }
@@ -646,7 +656,9 @@ extension CityRenderer {
         CityWeatherFX.drawLightningScreen(
             context: &screenContext,
             size: size,
-            flash: flash
+            flash: flash,
+            time: time,
+            targets: lightningTargets
         )
     }
 
@@ -927,10 +939,10 @@ extension CityRenderer {
         lod: CityDetailLevel,
         windAllocation: Double = 0.5,
         corgiJoyful: Bool = false,
+        clicked: Bool,
         hoverPoint: CGPoint? = nil,
         camera: CityCamera? = nil
     ) {
-        guard plot.mode != .closed else { return }
         let opacity = Self.dynamicActorOpacity(lod: lod)
         guard opacity > 0 else { return }
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -957,7 +969,8 @@ extension CityRenderer {
                 date: date,
                 sample: sample,
                 opacity: opacity,
-                windAllocation: windAllocation
+                windAllocation: windAllocation,
+                clicked: clicked
             )
         case .dogWalk:
             drawDogWalk(
@@ -972,16 +985,37 @@ extension CityRenderer {
                 corgiJoyful: corgiJoyful
             )
         case .ballGame:
-            drawBallGame(context: &context, scene: scene, plotID: plot.id, time: time, date: date, sample: sample, opacity: opacity)
+            drawBallGame(context: &context, scene: scene, plotID: plot.id, time: time, date: date, sample: sample, opacity: opacity, clicked: clicked)
         case .gardening:
-            drawGardening(context: &context, scene: scene, plotID: plot.id, date: date, sample: sample, opacity: opacity)
+            drawGardening(context: &context, scene: scene, plotID: plot.id, date: date, sample: sample, opacity: opacity, clicked: clicked)
         }
     }
 
     func activityHitBounds(
-        scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, corgiJoyful: Bool
-    ) -> CGRect? {
+        scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, corgiJoyful: Bool, windAllocation: Double
+    ) -> CGRect {
         let z = scene.z + 0.05
+        switch scene.kind {
+        case .kite:
+            let flyer = Self.humanSpriteBounds(at: IsoProjection.project(scene.x, scene.y, z), spriteAtlas: spriteAtlas)
+            let tip = kitePose(scene: scene, plotID: plotID, time: time, windAllocation: windAllocation).tip
+            let kite = spriteAtlas.projectedSpriteBounds(key: "prop.kite.anim", at: tip)
+                ?? CGRect(x: tip.x - 2.4, y: tip.y - 3.4, width: 4.8, height: 6.8)
+            return flyer.union(kite)
+        case .ballGame:
+            let pose = ballGamePose(scene: scene, time: time)
+            return Self.humanSpriteBounds(at: pose.west, spriteAtlas: spriteAtlas)
+                .union(Self.humanSpriteBounds(at: pose.east, spriteAtlas: spriteAtlas))
+                .union(pose.ball)
+        case .gardening:
+            let gardener = Self.humanSpriteBounds(at: IsoProjection.project(scene.x, scene.y, z), spriteAtlas: spriteAtlas)
+            let first = IsoProjection.project(scene.x + 1, scene.y + 0.7, scene.z + 0.16)
+            let last = IsoProjection.project(scene.x + 2.4, scene.y + 0.7, scene.z + 0.16)
+            return gardener.union(CGRect(x: first.x - 0.7, y: first.y - 0.7,
+                                         width: last.x - first.x + 1.4, height: last.y - first.y + 1.4))
+        case .picnic, .dogWalk:
+            break
+        }
         if scene.kind == .picnic {
             let anchor = IsoProjection.project(scene.x, scene.y, scene.z + 0.02)
             guard var rect = spriteAtlas.projectedSpriteBounds(key: "prop.picnic.blanket", at: anchor) else {
@@ -997,7 +1031,6 @@ extension CityRenderer {
             }
             return rect
         }
-        guard scene.kind == .dogWalk else { return nil }
         let pose = dogWalkPose(scene: scene, plotID: plotID, time: time)
         let dog = pose.dog
         if let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: pose.heading) {
@@ -1174,6 +1207,16 @@ extension CityRenderer {
         }
     }
 
+    private func kitePose(
+        scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, windAllocation: Double
+    ) -> (tip: CGPoint, seed: Double, windSpeed: Double) {
+        let windSpeed = 0.65 + 1.6 * windAllocation
+        let seed = Double(abs(Self.byteHash("\(plotID)-kite")) % 7)
+        let sway = CGFloat(sin(time * 0.8 * windSpeed + seed)) * 1.1
+        let lift = 4.6 + 0.4 * CGFloat(sin(time * 1.7 * windSpeed + seed))
+        return (IsoProjection.project(scene.x + 1.6 + sway, scene.y - 0.6, scene.z + lift), seed, windSpeed)
+    }
+
     private func drawKite(
         context: inout GraphicsContext,
         scene: CityWhimsy.ActivityScene,
@@ -1182,12 +1225,12 @@ extension CityRenderer {
         date: Date,
         sample: CityPalette.Sample,
         opacity: Double,
-        windAllocation: Double = 0.5
+        windAllocation: Double,
+        clicked: Bool
     ) {
         let anchor = IsoProjection.project(scene.x, scene.y, scene.z + 0.05)
-        let windSpeed = 0.65 + 1.6 * windAllocation
-        let seed = Double(abs(Self.byteHash("\(plotID)-kite")) % 7)
-        let gust = !reduceMotion && sin(time * 0.9 + seed) > 0.75
+        let (tip, seed, windSpeed) = kitePose(scene: scene, plotID: plotID, time: time, windAllocation: windAllocation)
+        let gust = clicked || (!reduceMotion && sin(time * 0.9 + seed) > 0.75)
         drawBlob(
             context: &context,
             at: anchor,
@@ -1198,9 +1241,6 @@ extension CityRenderer {
             opacity: opacity,
             action: gust ? .cheer : .idle
         )
-        let sway = CGFloat(sin(time * 0.8 * windSpeed + seed)) * 1.1
-        let lift = 4.6 + 0.4 * CGFloat(sin(time * 1.7 * windSpeed + seed))
-        let tip = IsoProjection.project(scene.x + 1.6 + sway, scene.y - 0.6, scene.z + lift)
         let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"])
         var string = Path()
         string.move(to: CGPoint(x: anchor.x, y: anchor.y - 4.4))
@@ -1306,25 +1346,31 @@ extension CityRenderer {
         )
     }
 
-    private func drawBallGame(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double) {
+    private func ballGamePose(
+        scene: CityWhimsy.ActivityScene, time: TimeInterval
+    ) -> (west: CGPoint, east: CGPoint, shuttle: CGFloat, ball: CGRect) {
         let west = IsoProjection.project(scene.x - 1.9, scene.y, scene.z + 0.05)
         let east = IsoProjection.project(scene.x + 1.9, scene.y, scene.z + 0.05)
         let cycle = CityWhimsy.positiveRemainder(time * 0.55, 1)
         let shuttle = reduceMotion ? 0.5 : CGFloat(cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2)
-        let westAction: ActorActionState = (!reduceMotion && shuttle < 0.18) ? .cheer : .idle
-        let eastAction: ActorActionState = (!reduceMotion && shuttle > 0.82) ? .cheer : .idle
-        let shirts = Self.pairedShirts(plotID: plotID)
-        drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, opacity: opacity, shirtColor: shirts.0, action: westAction)
-        drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, opacity: opacity, shirtColor: shirts.1, action: eastAction)
         let ballX = scene.x - 1.9 + 3.8 * shuttle
         let ballZ = 0.6 + 1.8 * 4 * shuttle * (1 - shuttle)
         let ball = IsoProjection.project(ballX, scene.y, scene.z + ballZ)
-        let rect = CGRect(x: ball.x - 0.9, y: ball.y - 0.9, width: 1.8, height: 1.8)
+        return (west, east, shuttle, CGRect(x: ball.x - 0.9, y: ball.y - 0.9, width: 1.8, height: 1.8))
+    }
+
+    private func drawBallGame(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
+        let (west, east, shuttle, rect) = ballGamePose(scene: scene, time: time)
+        let westAction: ActorActionState = (clicked || (!reduceMotion && shuttle < 0.18)) ? .cheer : .idle
+        let eastAction: ActorActionState = (clicked || (!reduceMotion && shuttle > 0.82)) ? .cheer : .idle
+        let shirts = Self.pairedShirts(plotID: plotID)
+        drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, opacity: opacity, shirtColor: shirts.0, action: westAction)
+        drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, opacity: opacity, shirtColor: shirts.1, action: eastAction)
         context.fill(Path(ellipseIn: rect), with: .color(Color(red: 1, green: 0.82, blue: 0.25).opacity(opacity)))
         context.stroke(Path(ellipseIn: rect), with: .color(Self.outlineInk.opacity(0.8 * opacity)), lineWidth: 0.5)
     }
 
-    private func drawGardening(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double) {
+    private func drawGardening(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
         let gardener = IsoProjection.project(scene.x, scene.y, scene.z + 0.05)
         let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let seed = abs(Self.byteHash("\(plotID)-garden"))
@@ -1337,9 +1383,9 @@ extension CityRenderer {
             date: date,
             sample: sample,
             opacity: opacity,
-            action: .work,
+            action: clicked ? .cheer : .work,
             speedMultiplier: 0.75,
-            emoteKey: showEmote ? "emote.heart" : nil
+            emoteKey: clicked || showEmote ? "emote.heart" : nil
         )
         for index in 0..<3 {
             let sprout = IsoProjection.project(scene.x + 1.0 + CGFloat(index) * 0.7, scene.y + 0.7, scene.z + 0.16)
