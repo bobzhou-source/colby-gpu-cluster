@@ -16,6 +16,30 @@ final class CityWorldSimulation {
 
     static let densityTransitionDuration: TimeInterval = 1.15
 
+    /// A mature plot (campus era or older) whose job just completed: its
+    /// visible era and density step down over `eraWindDownDuration` instead
+    /// of vanishing in one reconcile, while the festival lights fade out.
+    struct EraWindDown: Equatable {
+        let fromEra: CityRuntimeEra
+        let fromStage: Int
+        let start: Date
+
+        func progress(at date: Date) -> Double {
+            min(1, max(0, date.timeIntervalSince(start) / CityWorldSimulation.eraWindDownDuration))
+        }
+
+        /// The stepped era shown at `date`, never below the live target.
+        func era(at date: Date, target: CityRuntimeEra) -> CityRuntimeEra {
+            let held = Int((Double(fromEra.rawValue) * (1 - progress(at: date))).rounded(.up))
+            return max(target, CityRuntimeEra(rawValue: held) ?? .idle)
+        }
+
+        func stage(at date: Date) -> Int {
+            Int((Double(fromStage) * (1 - progress(at: date))).rounded(.up))
+        }
+    }
+
+    nonisolated static let eraWindDownDuration: TimeInterval = 45
 
     /// Plots whose node recently finished a job: plot id -> launch date for
     /// the celebratory firework. Entries expire after the burst plays out.
@@ -49,6 +73,10 @@ final class CityWorldSimulation {
     private(set) var settledStages: [String: Int] = [:]
     /// Active construction animations keyed by plot id.
     private(set) var densityTransitions: [String: DensityTransition] = [:]
+    /// Runtime era of every plot (civic islands included) at the last reconcile.
+    private(set) var settledEras: [String: CityRuntimeEra] = [:]
+    /// Mature plots stepping down after a completed job, keyed by plot id.
+    private(set) var windDownByPlot: [String: EraWindDown] = [:]
 
     @ObservationIgnored private var seenJobIDsByPlot: [String: Set<String>] = [:]
     @ObservationIgnored private(set) var previousObservation: WorldObservation?
@@ -287,9 +315,13 @@ final class CityWorldSimulation {
             vehicles.setQueue(snapshot.gpuPending, at: date, reduceMotion: reduceMotion)
         }
         var endedJobs: [String: Set<String>] = [:]
+        var completedPlots: Set<String> = []
         for event in events {
             switch event {
-            case let .jobCompleted(job, plots, _, _, _), let .jobFailedOrCancelled(job, plots, _):
+            case let .jobCompleted(job, plots, _, _, _):
+                for id in plots { endedJobs[id, default: []].insert(job.id) }
+                completedPlots.formUnion(plots)
+            case let .jobFailedOrCancelled(job, plots, _):
                 for id in plots { endedJobs[id, default: []].insert(job.id) }
             default:
                 break
@@ -297,7 +329,7 @@ final class CityWorldSimulation {
         }
         if nodesChanged || !queuedOrigins.isEmpty || !endedJobs.isEmpty {
             reconcilePlots(scape: scape, at: date, reduceMotion: reduceMotion, hasReconciled: previous != nil,
-                           queuedOrigins: queuedOrigins, endedJobs: endedJobs)
+                           queuedOrigins: queuedOrigins, endedJobs: endedJobs, completedPlots: completedPlots)
         }
         if !events.isEmpty || nodesChanged { apply(events, scape: scape, date: date) }
         consumeCreatureEvents(scape: scape, at: date)
@@ -309,14 +341,16 @@ final class CityWorldSimulation {
     }
 
     private func reconcilePlots(scape: CityScape, at date: Date, reduceMotion: Bool, hasReconciled: Bool,
-                                queuedOrigins: [String: [String: CityVehicle]], endedJobs: [String: Set<String>]) {
+                                queuedOrigins: [String: [String: CityVehicle]], endedJobs: [String: Set<String>],
+                                completedPlots: Set<String>) {
         vehicles.settle(at: date, reduceMotion: reduceMotion)
         let slots = Set(scape.plots.map(\.id))
         for id in Set(seenJobIDsByPlot.keys).subtracting(slots) {
             seenJobIDsByPlot[id] = nil
             vehicles.removePlot(id)
         }
-        reconcileDensity(scape: scape, slots: slots, date: date, hasReconciled: hasReconciled)
+        reconcileDensity(scape: scape, slots: slots, date: date, hasReconciled: hasReconciled,
+                         completedPlots: reduceMotion ? [] : completedPlots)
         for plot in scape.plots {
             let id = plot.id
             let current = Set(plot.node.jobs.lazy.filter(CityVehicleSystem.occupiesCurb).map(\.id))
@@ -448,10 +482,38 @@ final class CityWorldSimulation {
     /// adopts targets silently; later rises start a construction animation
     /// that the settled base picks up once the transition expires, and drops
     /// (job finished or vanished) settle immediately - the city calmly thins
-    /// out rather than playing a demolition.
-    private func reconcileDensity(scape: CityScape, slots: Set<String>, date: Date, hasReconciled: Bool) {
+    /// out rather than playing a demolition. A completed job on a mature
+    /// plot instead starts a 45 s era wind-down that holds the old era and
+    /// stage and steps them down.
+    private func reconcileDensity(scape: CityScape, slots: Set<String>, date: Date, hasReconciled: Bool,
+                                  completedPlots: Set<String>) {
         var stages = settledStages.filter { slots.contains($0.key) }
         var transitions = densityTransitions.filter { slots.contains($0.key) }
+        var eras: [String: CityRuntimeEra] = [:]
+        eras.reserveCapacity(scape.plots.count)
+        var windDowns = windDownByPlot.filter {
+            slots.contains($0.key) && date.timeIntervalSince($0.value.start) < Self.eraWindDownDuration
+        }
+        for plot in scape.plots {
+            let plotID = plot.id
+            let era = CityRuntimeEra(node: plot.node)
+            eras[plotID] = era
+            guard hasReconciled else { continue }
+            let previous = settledEras[plotID] ?? .idle
+            let shown = windDowns[plotID]?.era(at: date, target: previous) ?? previous
+            if completedPlots.contains(plotID), shown >= .campus, era < shown {
+                let stage = transitions[plotID].map {
+                    date.timeIntervalSince($0.start) >= Self.densityTransitionDuration ? $0.toStage : $0.fromStage
+                } ?? stages[plotID] ?? 0
+                let heldStage = windDowns[plotID]?.stage(at: date) ?? 0
+                windDowns[plotID] = EraWindDown(fromEra: shown, fromStage: max(stage, heldStage), start: date)
+            } else if let windDown = windDowns[plotID], era >= windDown.era(at: date, target: era), era > .idle {
+                // New work outgrew the fading era: the plot is live again.
+                windDowns[plotID] = nil
+            }
+        }
+        if settledEras != eras { settledEras = eras }
+        if windDownByPlot != windDowns { windDownByPlot = windDowns }
         for plot in scape.plots where !plot.isCivic {
             let plotID = plot.id
             let target = CityDensity.stage(for: plot.node)
@@ -495,13 +557,38 @@ final class CityWorldSimulation {
     /// Settled stages with any expired transitions folded in at `date`, so
     /// per-frame consumers see the finished stage even between reconciles.
     func effectiveStages(at date: Date) -> [String: Int] {
-        guard !densityTransitions.isEmpty else { return settledStages }
+        guard !densityTransitions.isEmpty || !windDownByPlot.isEmpty else { return settledStages }
         var stages = settledStages
         for (plotID, transition) in densityTransitions
         where date.timeIntervalSince(transition.start) >= Self.densityTransitionDuration {
             stages[plotID] = transition.toStage
         }
+        for (plotID, windDown) in windDownByPlot where stages[plotID] != nil {
+            stages[plotID] = max(stages[plotID] ?? 0, windDown.stage(at: date))
+        }
         return stages
+    }
+
+    /// Visible runtime era per plot at `date`, with wind-downs stepping down.
+    func effectiveEras(at date: Date) -> [String: CityRuntimeEra] {
+        guard !windDownByPlot.isEmpty else { return settledEras }
+        var eras = settledEras
+        for (plotID, windDown) in windDownByPlot {
+            eras[plotID] = windDown.era(at: date, target: settledEras[plotID] ?? .idle)
+        }
+        return eras
+    }
+
+    /// Courtyard festival string-light strength per plot at `date`: full on
+    /// citadel plots, fading to zero across a citadel's wind-down.
+    func festivalLights(at date: Date) -> [String: Double] {
+        var lights: [String: Double] = [:]
+        for (plotID, era) in settledEras where era == .citadel { lights[plotID] = 1 }
+        for (plotID, windDown) in windDownByPlot where windDown.fromEra == .citadel && lights[plotID] == nil {
+            let fade = 1 - windDown.progress(at: date)
+            if fade > 0 { lights[plotID] = fade }
+        }
+        return lights
     }
 
     /// Transitions still animating at `date`.
@@ -676,7 +763,9 @@ final class CityWorldSimulation {
             recentEvents: recentEvents, eventSerial: eventSerial,
             arrivalsByPlot: arrivalsByPlot, statusRingsByPlot: statusRingsByPlot,
             plotPulseByPlot: plotPulseByPlot, leafBursts: leafBursts, carHonks: carHonks,
-            lightningFlashOverride: lightningFlashOverride
+            lightningFlashOverride: lightningFlashOverride,
+            runtimeEras: effectiveEras(at: date),
+            festivalLights: festivalLights(at: date)
         )
     }
 

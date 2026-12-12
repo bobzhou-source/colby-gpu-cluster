@@ -16,6 +16,9 @@ final class CityVoxelFrame {
     /// fall inside one display pixel. Zoom never changes the model itself.
     let rasterStride: Int
     let interacting: Bool
+    /// Visible runtime era and festival-light strength per plot id.
+    let runtimeEras: [String: CityRuntimeEra]
+    let festivalLights: [String: Double]
     var storm: Bool { mood.tier == .storm }
     private static let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
     private static let cellSize = density * 8
@@ -31,6 +34,8 @@ final class CityVoxelFrame {
         mood = frame.mood
         localIntensity = CityPixelLighting.localIntensity(lighting, storm: frame.mood.tier == .storm)
         identity = frame.identity
+        runtimeEras = frame.runtimeEras
+        festivalLights = frame.festivalLights
         self.time = time
         self.flash = flash > 0.04
     }
@@ -203,6 +208,7 @@ extension CityRenderer {
                 }
             }
         }
+        gatherFestivalLights(into: field, plan: plan)
         if !frame.vehicles.commuteByPlotID.isEmpty {
             for plot in scape.sortedPlots where chasm == nil || !plot.isCivic {
                 guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }

@@ -131,6 +131,24 @@ enum CityScapeUpdatePolicy {
 }
 
 struct CitySceneStaticPaths {
+    /// Forest trees are cleared within this radius of every camp center.
+    static let campClearingRadius: CGFloat = 6.0
+    /// The tents, firepit and camper ring fit inside this radius.
+    static let campRingRadius: CGFloat = 3.3
+    /// Drawn canopy radius of a tree of `size`.
+    static func treeCanopyRadius(size: CGFloat) -> CGFloat { 0.65 + size * 0.6 }
+    /// Extra clearing toward the viewer: a tree standing in front of the camp
+    /// projects its crown up over the tents, so the front arc opens wider.
+    static let campFrontClearance: CGFloat = 2.5
+
+    /// Whether a forest tree at (`x`, `y`) stands inside a camp's clearing.
+    static func campClearingExcludes(treeX x: CGFloat, y: CGFloat, size: CGFloat, camp: CGPoint) -> Bool {
+        let dx = x - camp.x, dy = y - camp.y
+        let distance = hypot(dx, dy)
+        let frontness = distance > 0 ? max(0, (dx + dy) / (distance * 2.squareRoot())) : 0
+        let reach = distance - campFrontClearance * frontness
+        return reach < campClearingRadius || reach - treeCanopyRadius(size: size) < campRingRadius + 0.3
+    }
     let agentLayoutID = UUID()
     struct CulledPath {
         let path: Path
@@ -586,11 +604,12 @@ struct CitySceneStaticPaths {
                 seed: Int(siteHash & UInt(Int.max))
             ))
         }
-        let clearingRadius: CGFloat = 2.8
+        // The tents, firepit and camper ring stand in open grass: no trunk
+        // inside the clearing and no canopy reaching over the ring. Trees
+        // beyond it stay as the clearing's framing ring.
         forest.removeAll { tree in
             campgrounds.contains {
-                hypot(tree.x - $0.center.x, tree.y - $0.center.y)
-                    < clearingRadius
+                Self.campClearingExcludes(treeX: tree.x, y: tree.y, size: tree.size, camp: $0.center)
             }
         }
         self.campgrounds = campgrounds

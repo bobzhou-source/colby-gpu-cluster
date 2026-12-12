@@ -12,7 +12,7 @@ import SwiftUI
 ///                   [--render-style voxel|sprites] [--city-weather auto|clear|active|rain|storm|lightning]
 ///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
 ///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening]
-///                   [--city-focus-agent <id>]
+///                   [--city-focus-agent <id>] [--city-job-elapsed-seconds <sec>]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
 /// retained base world, live overlay) against a synthetic snapshot, so the
@@ -95,6 +95,9 @@ enum CityRenderHarness {
         var benchFrames = 0
         /// Cluster username whose jobs render as "own" (lanterns, motes).
         var identity = ClusterIdentity(localUsername: "")
+        /// Rewrites every RUNNING job's elapsed time (GPU and CPU nodes), so
+        /// one runtime era renders deterministically across the city.
+        var jobElapsedSeconds: Int?
     }
 
     /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
@@ -220,6 +223,12 @@ enum CityRenderHarness {
                 options.scenario = try readValue(key)
             case "--city-construct":
                 options.constructPlot = try readValue(key)
+            case "--city-job-elapsed-seconds":
+                let value = try readValue(key)
+                guard let seconds = Int(value), seconds >= 0 else {
+                    throw ArgumentError("\(key) expects a nonnegative integer, got \(value)")
+                }
+                options.jobElapsedSeconds = seconds
             case "--bench-frames":
                 let value = try readValue(key)
                 guard let count = Int(value), count >= 0 else {
@@ -393,6 +402,9 @@ enum CityRenderHarness {
                 },
                 pending: snapshot.pending
             )
+        }
+        if let seconds = options.jobElapsedSeconds {
+            snapshot = withRunningElapsed(snapshot, seconds: seconds)
         }
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
@@ -990,6 +1002,27 @@ enum CityRenderHarness {
             "n7": devices("n7", 1, util: [55], memory: 9_800, total: 23_034, watts: 48, temp: 49),
             "n8": devices("n8", 1, util: [0], memory: 310, total: 23_034, watts: 16, temp: 33),
         ])
+        return snapshot
+    }
+
+    /// Every RUNNING job reports `seconds` elapsed, with its wall limit
+    /// widened past it so progress stays below one.
+    static func withRunningElapsed(_ snapshot: ClusterSnapshot, seconds: Int) -> ClusterSnapshot {
+        func retime(_ node: ClusterNode) -> ClusterNode {
+            var node = node
+            node.jobs = node.jobs.map { job in
+                guard job.state == "RUNNING" else { return job }
+                let limit = max(job.limitSeconds ?? 0, seconds + 1)
+                return ClusterJob(id: job.id, user: job.user, name: job.name, state: job.state,
+                                  elapsedSeconds: seconds, limitSeconds: limit, remainingSeconds: limit - seconds,
+                                  nodeList: job.nodeList, reason: job.reason, gpuRequests: job.gpuRequests,
+                                  partition: job.partition, cpus: job.cpus, memoryMB: job.memoryMB)
+            }
+            return node
+        }
+        var snapshot = snapshot
+        snapshot.nodes = snapshot.nodes.map(retime)
+        snapshot.cpuNodes = snapshot.cpuNodes.map(retime)
         return snapshot
     }
 

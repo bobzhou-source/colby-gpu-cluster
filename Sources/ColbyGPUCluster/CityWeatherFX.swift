@@ -636,13 +636,15 @@ enum CityWeatherFX {
         context: inout GraphicsContext,
         at point: CGPoint,
         load: Double,
-        time: TimeInterval
+        time: TimeInterval,
+        era: CityRuntimeEra = .idle
     ) {
         guard point.x.isFinite, point.y.isFinite else { return }
         let charge = unitClamp(load)
+        let maturity = Double(era.rawValue) / 5
         let pulse = 0.85 + 0.15 * sin(finite(time) * 2.2)
-        let glow = (0.16 + 0.62 * charge) * pulse
-        fillGlow(&context, point, 7, 5, CalmCityStyle.water, glow * 0.55)
+        let glow = min(1, (0.16 + 0.62 * charge + 0.24 * maturity) * pulse)
+        fillGlow(&context, point, 7 + 4 * maturity, 5 + 3 * maturity, CalmCityStyle.water, glow * 0.55)
         fillPixel(&context, point.x - 1, point.y - 4, 2, 2, mix(CalmCityStyle.paper, CalmCityStyle.water, 0.3), glow)
         fillPixel(&context, point.x - 3, point.y - 1, 6, 3, CalmCityStyle.water, min(1, glow + 0.2))
         fillPixel(&context, point.x - 1, point.y + 2, 2, 3, mix(CalmCityStyle.water, CalmCityStyle.ink, 0.25), glow)

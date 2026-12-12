@@ -215,8 +215,12 @@ enum CityVoxelProps {
         return CGFloat(keel(w, d) + 17) / islandTexelsPerUnit
     }
 
-    static func island(width: Int, depth: Int, variant: Int, waterfall: Bool = false) -> CityVoxelStack {
+    /// `era` is the CPU node's runtime era: longer runs grow bigger, brighter
+    /// crystal clusters, a taller machinery stack and a thicker waterfall mist.
+    static func island(width: Int, depth: Int, variant: Int, waterfall: Bool = false,
+                       era: CityRuntimeEra = .idle) -> CityVoxelStack {
         var stack = CityVoxelStack()
+        let rank = era.rawValue
         let x0 = -width / 2, y0 = -depth / 2
         let x1 = x0 + width, y1 = y0 + depth
         let length = keel(width, depth)
@@ -249,7 +253,9 @@ enum CityVoxelProps {
                     moss(&stack, x: x + w / 2, y: y1 - insetY, acrossX: true, seed: seed)
                 }
                 if (nearY && col == cols / 3) || (nearX && row == rows * 2 / 3 && !inSpill) {
-                    crystal(&stack, x: x + w / 2, y: y + d / 2, z: -height, blue: nearX)
+                    crystal(&stack, x: x + w / 2, y: y + d / 2, z: -height, blue: nearX, rank: rank)
+                } else if rank >= 2, (nearY && col == cols * 2 / 3) || (nearX && row == rows / 3 && !inSpill) {
+                    crystal(&stack, x: x + w / 2, y: y + d / 2, z: -height, blue: !nearX, rank: rank - 1)
                 }
             }
         }
@@ -300,8 +306,49 @@ enum CityVoxelProps {
                 let color: UInt32 = reach < 5 ? 0xD0EFF0 : 0x91CBD7
                 stack.box(x1 - reach, spillY + dy, -2, reach + 1, 3, 3, color, material: .glass)
             }
+            // Mist off the lip: a plume per era step, drifting outward as it falls.
+            for puff in 0..<(1 + rank * 2) {
+                let y = spillY - channel + (puff * 7 + variant * 3) % max(1, 2 * channel)
+                let fall = 6 + puff * 5
+                let size = 3 + puff % 3 + rank / 2
+                let color: UInt32 = puff.isMultiple(of: 2) ? 0xE4F5F6 : 0xC6E6EC
+                stack.box(x1 + 1 + puff % 4, y - size / 2, -fall - size, size, size, size, color,
+                          material: .glass, emission: UInt8(min(90, 18 + rank * 12)))
+            }
         }
+        if rank > 0 { machinery(&stack, x: x1 - 20, y: y0 + 10, rank: rank) }
         return stack
+    }
+
+    /// The island's compute shed on its back-right shoulder, growing with the
+    /// era: plinth, louvred housing, roof fans, status LEDs and a signal mast.
+    private static func machinery(_ stack: inout CityVoxelStack, x: Int, y: Int, rank: Int) {
+        let w = 10 + rank * 2, d = 8 + rank, housing = 4 + rank * 2
+        let x0 = x - w / 2, y0 = y - d / 2
+        let lamp: UInt32 = rank >= 4 ? 0x9FE7FF : 0xFFB45E
+        stack.box(x0 - 1, y0 - 1, 0, w + 2, d + 2, 1, 0x4A4F5E, material: .stone)
+        stack.box(x0, y0, 1, w, d, housing, 0x5D6272, material: .metal)
+        for louvre in stride(from: 2, to: w - 2, by: 3) {
+            stack.box(x0 + louvre, y0 + d, 2, 1, 1, housing - 3, 0x9AA1AF, material: .metal)
+        }
+        for led in 0..<rank {
+            stack.box(x0 + w, y0 + 2 + led * 2, housing - 2, 1, 1, 1, lamp, material: .glass, emission: 170)
+        }
+        stack.box(x0 - 1, y0 - 1, housing + 1, w + 2, d + 2, 1, 0x7B8191, material: .metal)
+        for fan in 0..<max(1, min(3, (rank + 1) / 2)) {
+            let fx = x0 + 4 + fan * 6, fy = y0 + d / 2
+            stack.box(fx - 2, fy - 2, housing + 2, 5, 5, 1, 0x3D4150, material: .metal)
+            stack.box(fx - 1, fy, housing + 3, 3, 1, 1, 0xA9B0BD, material: .metal)
+            stack.box(fx, fy - 1, housing + 3, 1, 3, 1, 0xA9B0BD, material: .metal)
+        }
+        let mast = 3 + rank * 4
+        let mx = x0 + w - 3, my = y0 + 2
+        stack.box(mx, my, housing + 2, 2, 2, mast, 0x3D4150, material: .metal)
+        if rank >= 3 {
+            stack.box(mx - 3, my, housing + 2 + mast * 2 / 3, 8, 1, 1, 0x8C93A3, material: .metal)
+        }
+        stack.box(mx - 1, my - 1, housing + 2 + mast, 4, 4, 2, lamp, material: .glass,
+                  emission: UInt8(min(255, 120 + rank * 26)))
     }
 
     private static func crag(_ stack: inout CityVoxelStack, x: Int, y: Int, w: Int, d: Int, height: Int, seed: Int) {
@@ -353,13 +400,20 @@ enum CityVoxelProps {
         }
     }
 
-    private static func crystal(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, blue: Bool) {
+    /// A hanging crystal cluster; `rank` (the runtime era) lengthens the
+    /// shards, adds two more from Campus on, and brightens them.
+    private static func crystal(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, blue: Bool, rank: Int = 0) {
         let body: UInt32 = blue ? 0x67A7BE : 0x968ACD
         let glint: UInt32 = blue ? 0xACDFE3 : 0xD4C5F7
-        for (dx, dy, h) in [(0, 0, 14), (-4, 3, 7), (3, -3, 9)] {
-            stack.box(x + dx - 2, y + dy - 2, z - h, 5, 5, h + 4, body, material: .glass, emission: 64)
-            stack.box(x + dx, y + dy + 2, z - h, 2, 1, h, glint, material: .glass, emission: 98)
-            stack.box(x + dx - 1, y + dy - 1, z - h - 3, 3, 3, 3, body, material: .glass, emission: 74)
+        let grow = 100 + 16 * rank
+        let glow = UInt8(min(160, 64 + rank * 18)), shine = UInt8(min(220, 98 + rank * 24))
+        var shards = [(0, 0, 14), (-4, 3, 7), (3, -3, 9)]
+        if rank >= 3 { shards += [(5, 3, 6), (-3, -4, 8)] }
+        for (dx, dy, base) in shards {
+            let h = base * grow / 100
+            stack.box(x + dx - 2, y + dy - 2, z - h, 5, 5, h + 4, body, material: .glass, emission: glow)
+            stack.box(x + dx, y + dy + 2, z - h, 2, 1, h, glint, material: .glass, emission: shine)
+            stack.box(x + dx - 1, y + dy - 1, z - h - 3, 3, 3, 3, body, material: .glass, emission: glow &+ 10)
         }
     }
 

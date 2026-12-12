@@ -54,7 +54,8 @@ enum CityWhyText {
             let allocated = plot.node.cpu?.allocated.map(String.init) ?? "?"
             let total = plot.node.cpu?.total.map(String.init) ?? "?"
             let state = plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel
-            return "\(plot.node.name) · \(allocated)/\(total) cores · \(state)"
+            let era = CityRuntimeEra.label(for: plot.node).map { " · \($0)" } ?? ""
+            return "\(plot.node.name) · \(allocated)/\(total) cores · \(state)\(era)"
         }
         let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
         var text = name
@@ -62,6 +63,7 @@ enum CityWhyText {
         if let job = plot.node.jobs.first(where: { $0.state == "RUNNING" }) {
             if band == .province { text += " · \(plot.node.jobs.count { $0.state == "RUNNING" }) running" }
             text += " · \(job.name) · \(job.user)"
+            if let era = CityRuntimeEra.label(for: plot.node) { text += " · \(era)" }
             if let remaining = job.remainingSeconds {
                 text += " · \(DurationText.compact(remaining)) left"
             }
@@ -268,14 +270,17 @@ extension CityRenderer {
                 ))
             }
             rows.append(SlipRow(text: Self.hardwareSignText(for: plot), font: Self.labelFont(weight: .medium), alpha: signageOpacity))
+            let era = CityRuntimeEra.label(for: plot.node)
             if band == .street {
                 for line in Self.jobPlateLines(node: plot.node) {
                     rows.append(SlipRow(text: line, font: Self.labelFont(weight: .regular), alpha: 0.78))
                 }
+                if let era { rows.append(SlipRow(text: era, font: Self.labelFont(weight: .medium), alpha: 0.86)) }
             }
             if showsPlate {
                 let status = plateStatus(for: plot, palette: palette)
-                rows.append(SlipRow(text: status.0, font: Self.labelFont(weight: .medium), alpha: plateOpacity, mark: status.1))
+                let suffix = band != .street ? era.map { " · \($0)" } ?? "" : ""
+                rows.append(SlipRow(text: status.0 + suffix, font: Self.labelFont(weight: .medium), alpha: plateOpacity, mark: status.1))
                 // One measured cue per visible node, never per inferred GPU plot.
                 if let activity = label.activity, telemetryNodes.insert(plot.node.name).inserted {
                     rows.append(SlipRow(text: activity, font: Self.labelFont(weight: .regular), alpha: plateOpacity * 0.78))
@@ -305,13 +310,16 @@ extension CityRenderer {
     /// Fixed-size text requires screen-space collision bounds at every zoom.
     private func labelGroupRect(for plot: CityPlot, band: ZoomBand, camera: CityCamera, activity: String?) -> CGRect {
         let sign = camera.apply(labelAnchor(for: plot))
-        let jobLineCount = band == .street ? Self.jobPlateLines(node: plot.node).count : 0
+        let era = CityRuntimeEra.label(for: plot.node)
+        let streetLines = band == .street ? Self.jobPlateLines(node: plot.node) + (era.map { [$0] } ?? []) : []
+        let jobLineCount = streetLines.count
         let lines = [
             plotLabel(for: plot),
             Self.hardwareSignText(for: plot),
-            plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel,
+            (plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel)
+                + (band != .street ? era.map { " · \($0)" } ?? "" : ""),
             activity ?? "",
-        ] + (band == .street ? Self.jobPlateLines(node: plot.node) : [])
+        ] + streetLines
         let width = CGFloat(lines.map(\.count).max() ?? 0) * 7 + 4
         let minY = sign.y - 14
         let maxY = sign.y + 24 + CGFloat(jobLineCount) * 10 + 12

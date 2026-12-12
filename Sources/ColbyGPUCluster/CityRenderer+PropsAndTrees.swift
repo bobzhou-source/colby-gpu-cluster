@@ -186,14 +186,14 @@ extension CityRenderer {
 
     func drawCampgroundClearings(context: inout GraphicsContext, plan: CityRenderPlan,
                                  chasm: CGRect?, sample: CityPalette.Sample) {
-        let cull = plan.visibleRect.insetBy(dx: -34, dy: -18)
+        let cull = plan.visibleRect.insetBy(dx: -44, dy: -24)
         let sunnyGrass = Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.14)
         let color = nightified(sunnyGrass, sample: sample).opacity(0.74)
         for camp in staticPaths.campgrounds {
             if chasm?.insetBy(dx: -6, dy: -6).contains(camp.center) == true { continue }
             let point = IsoProjection.project(camp.center.x, camp.center.y)
             guard cull.contains(point) else { continue }
-            context.fill(Path(ellipseIn: CGRect(x: point.x - 24, y: point.y - 11, width: 48, height: 22)),
+            context.fill(Path(ellipseIn: CGRect(x: point.x - 40, y: point.y - 20, width: 80, height: 40)),
                          with: .color(color))
         }
     }

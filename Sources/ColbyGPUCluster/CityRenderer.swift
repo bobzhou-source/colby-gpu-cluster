@@ -145,6 +145,7 @@ struct CityRenderer {
             hitSink: hitSink
         )
         enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
+        enqueueFestivalLights(queue: &queue, plan: plan, frame: frame, sample: sample, band: band)
         enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample,
                            band: band, date: date, hitTesting: hitSink != nil)
         let farTrafficRadius = max(0.5, 1.0 / max(camera.scale, 0.01))

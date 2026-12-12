@@ -15,6 +15,9 @@ enum CityVoxelBuildings {
     private static let paper: UInt32 = 0xeed9ad
     private static let gold: UInt32 = 0xffbe63
     private static let windowGold: UInt32 = 0xffcf8a
+    private static let beaconGold: UInt32 = 0xffd27a
+    /// Texels above the top tier that `worldBounds` reserves for roofs.
+    private static let crownHeadroom = 151
 
     enum State: String {
         case free, allocated, drained, unknown, building
@@ -154,6 +157,83 @@ enum CityVoxelBuildings {
             return roof.z + rise + detail
         }
 
+        /// Era-aware top for visual bounds: campus antennas, the thriving
+        /// cupola and the citadel spire rise above the plain roof detail.
+        func maximumZ(on roof: RoofSpan, fixtures: [RoofFixture], era: CityRuntimeEra) -> Int {
+            var top = maximumZ(on: roof, fixtures: fixtures)
+            if era >= .campus { top = max(top, roof.z + rise(of: roof) + 60) }
+            if era >= .thriving { top = max(top, crown(on: roof).top + 2) }
+            if era == .citadel { top = max(top, spireTop(on: roof) + 2) }
+            return top
+        }
+
+        /// Where the thriving cupola stands (or the existing bell/turret, for
+        /// designs that already carry one) and the top it reaches.
+        struct Crown {
+            let x: Int
+            let y: Int
+            let foot: Int
+            let top: Int
+            let tower: Bool
+        }
+
+        func crown(on roof: RoofSpan) -> Crown {
+            let rise = rise(of: roof)
+            if cupola || turret {
+                let r = min(cupola ? 18 : 25, min(roof.w, roof.d) / 5)
+                let x = roof.x + (cupola ? roof.w * 40 / 100 : r)
+                let y = roof.y + (cupola ? roof.d / 2 : roof.d - r)
+                let top = roof.z + rise + 75
+                return Crown(x: x, y: y, foot: top, top: top, tower: true)
+            }
+            let x: Int, y: Int
+            if !pitched {
+                x = roof.x + roof.w * 35 / 100
+                y = roof.y + roof.d * 78 / 100
+            } else if crossWing {
+                x = roof.x + roof.frontWidth / 2
+                y = roof.y + roof.d * 84 / 100
+            } else if mansard {
+                // Clear of the owner lamp on the ridge's midpoint.
+                x = roof.x + roof.w * (ridgeAlongX ? 44 : 50) / 100
+                y = roof.y + roof.d * (ridgeAlongX ? 50 : 78) / 100
+            } else if ridgeAlongX {
+                x = roof.x + max(16, roof.w * 13 / 100)
+                y = roof.y + roof.d / 2
+            } else {
+                x = roof.x + roof.w / 2
+                y = roof.y + roof.d * 82 / 100
+            }
+            let foot = roof.z + roofSlope(atX: x, y: y, on: roof) - 4
+            return Crown(x: x, y: y, foot: foot, top: foot + 46, tower: false)
+        }
+
+        /// Ridge point of the antenna mast.
+        func mastPoint(on roof: RoofSpan) -> (x: Int, y: Int) {
+            (roof.x + roof.w * (ridgeAlongX ? 79 : 50) / 100,
+             roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 76) / 100))
+        }
+
+        /// A thriving crown standing where the antenna mast would: the crown
+        /// replaces the mast instead of sharing its footing.
+        func crownDisplacesMast(on roof: RoofSpan) -> Bool {
+            let crown = crown(on: roof), mast = mastPoint(on: roof)
+            return abs(crown.x - mast.x) + abs(crown.y - mast.y) < 40
+        }
+
+        /// The citadel spire sits on the crown and stays inside the headroom
+        /// `worldBounds` reserves, so depth sorting and culling still hold.
+        func spireTop(on roof: RoofSpan) -> Int {
+            let base = crown(on: roof).top
+            let available = slab + height + crownHeadroom - 2 - base
+            return base + max(18, min(64, available))
+        }
+
+        func beacon(on roof: RoofSpan) -> SIMD3<Float> {
+            let crown = crown(on: roof)
+            return SIMD3(Float(crown.x), Float(crown.y), Float(spireTop(on: roof) - 8))
+        }
+
         func ownerLamp(on roof: RoofSpan) -> SIMD3<Int> {
             let fraction = !pitched ? 72 : cupola ? 65 : ridgeAlongX ? 59 : 50
             let x = roof.x + roof.w * fraction / 100
@@ -216,11 +296,20 @@ enum CityVoxelBuildings {
                             d: building.bd + 1.55, z0: 0.69, z1: 0.70 + height + 4.2)
     }
 
+    /// The era layers a pavilion paints. Kickoff scaffolding and the
+    /// thriving/citadel crown belong to the plot's host building only; the
+    /// rest of the lot keeps the shared settling/campus dressing.
+    static func layerEra(_ era: CityRuntimeEra, host: Bool) -> CityRuntimeEra {
+        if host { return era }
+        return era == .kickoff ? .idle : min(era, .campus)
+    }
+
     static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec,
-                             height: Int, complete: Bool, scaffold: Bool, drained: Bool) -> CGRect {
+                             height: Int, complete: Bool, scaffold: Bool, drained: Bool,
+                             era: CityRuntimeEra = .idle) -> CGRect {
         let roof = design.top(building: building)
-        let front = scaffold ? 41 : drained ? 36 : design.arcade ? 33 : 23
-        let top = complete ? design.maximumZ(on: roof, fixtures: building.fixtures) : slab + height + 18
+        let front = scaffold || era == .kickoff ? 41 : drained ? 36 : design.arcade ? 33 : 23
+        let top = complete ? design.maximumZ(on: roof, fixtures: building.fixtures, era: era) : slab + height + 18
         return CityWorldBox(
             x: origin.x - 12 / texels, y: origin.y - 12 / texels,
             w: CGFloat(design.w + 28) / texels, d: CGFloat(design.d + 12 + front) / texels,
@@ -228,7 +317,8 @@ enum CityVoxelBuildings {
         ).projectedBounds
     }
 
-    static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double) -> [CityPixelLight] {
+    static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double,
+                       era: CityRuntimeEra = .idle) -> [CityPixelLight] {
         guard night > 0.02, activity.state != .drained, activity.state != .unknown else { return [] }
         var lights = [CityPixelLight(position: design.doorLamp, color: gold, radius: 116,
                                      intensity: Float(night) * (activity.state == .allocated ? 0.60 : 0.40))]
@@ -242,11 +332,16 @@ enum CityVoxelBuildings {
             lights.append(CityPixelLight(position: SIMD3(Float(point.x), Float(point.y), Float(point.z)), color: 0xffb43b,
                                          radius: 110, intensity: Float(night) * 0.78))
         }
+        if era == .citadel {
+            lights.append(CityPixelLight(position: design.beacon(on: design.top(building: building)), color: beaconGold,
+                                         radius: 170, intensity: Float(night) * 0.95))
+        }
         return lights
     }
 
-    static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool) -> CityVoxelStack {
-        var painter = Painter(design: design, activity: activity)
+    static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
+                      era: CityRuntimeEra = .idle) -> CityVoxelStack {
+        var painter = Painter(design: design, activity: activity, era: complete ? era : .idle)
         painter.foundation()
         if !complete {
             painter.risingShell(height: height)
@@ -268,6 +363,7 @@ enum CityVoxelBuildings {
         painter.entry()
         painter.roof(roof)
         painter.equipment(roof, fixtures: building.fixtures)
+        painter.eraLayers(roof, fixtures: building.fixtures)
         if activity.state == .drained {
             painter.barrier()
             if design.slot == 0 { painter.scaffold(height: slab + height, repair: true) }
@@ -291,7 +387,12 @@ enum CityVoxelBuildings {
     private struct Painter {
         let design: Design
         let activity: Activity
+        /// Runtime era layers this pavilion paints (see `layerEra`).
+        let era: CityRuntimeEra
         var stack = CityVoxelStack()
+
+        /// Thriving plots dress every window box and centre balcony in planters.
+        private var lush: Bool { era >= .thriving && !drained && !unknown }
 
         private var w: Int { design.w }
         private var d: Int { design.d }
@@ -423,7 +524,7 @@ enum CityVoxelBuildings {
                         glazing(span, side: side, along: center - width / 2, at: sill, width: width, height: head,
                                 sequence: seq, plaster: plaster)
                         if !side && (upper || row > 0) && width >= 22 && !design.arcade && !drained
-                            && bay == bays / 2 && hash(seq + 42) < 0.50 {
+                            && bay == bays / 2 && (lush || hash(seq + 42) < 0.50) {
                             balcony(x: span.x + center - width / 2 - 5, y: span.y + span.d,
                                     z: sill - 5, width: width + 10, depth: 21)
                         }
@@ -476,7 +577,7 @@ enum CityVoxelBuildings {
                 face(span, side: side, along: x + 4, at: z + height / 2 + 1, width: 3, height: max(2, height / 5 - 1),
                      offset: 3, depth: 1, 0x89a5ae, .glass)
             }
-            if !dormer && !unknown && width > 19 && hash(sequence + 131) < 0.31 {
+            if !dormer && !unknown && width > 19 && (lush || hash(sequence + 131) < 0.31) {
                 face(span, side: side, along: x - 2, at: z - 6, width: width + 4, height: 6,
                      offset: 7, depth: 7, 0x9b583c)
                 face(span, side: side, along: x - 3, at: z - 2, width: width + 6, height: 2,
@@ -535,6 +636,14 @@ enum CityVoxelBuildings {
                 for v in stride(from: 4, to: depth - 5, by: 7) {
                     box(u, y + v, z + 4, 3, 3, 12, timber, .wood)
                 }
+            }
+            guard lush else { return }
+            // Terracotta planters peek over the rail, each with a bloom.
+            for (n, u) in stride(from: x + 6, to: x + width - 10, by: 12).enumerated() {
+                box(u, y + depth - 11, z + 4, 9, 6, 8, 0x9b583c)
+                box(u - 1, y + depth - 12, z + 11, 11, 8, 2, 0xc77a4c)
+                box(u, y + depth - 11, z + 13, 9, 6, 5, n % 2 == 0 ? 0x487354 : 0x5f8a4e, .foliage)
+                box(u + 3, y + depth - 7, z + 17, 3, 3, 2, n % 2 == 0 ? 0xf68461 : 0xffce62, .foliage)
             }
         }
 
@@ -710,12 +819,36 @@ enum CityVoxelBuildings {
             if design.clock { dial(span, rise: rise) }
             if design.cupola || design.turret { tower(span, rise: rise) }
             let minSpan = min(span.w, span.d)
+            let primary = design.turret ? 44 : 27
+            // A thriving plot's plain gable grows a full cross-gable where its
+            // first dormer would sit; a mansard grows a second dormer instead.
+            let crossGabled = era >= .thriving && !design.mansard
+            if crossGabled { crossGable(span, rise: rise, offset: primary) }
             if minSpan > 82 && (design.district != .hamlet || variant % 2 == 0) {
-                dormer(span, rise: rise, offset: design.turret ? 44 : 27)
+                if !crossGabled { dormer(span, rise: rise, offset: primary) }
                 if !design.masonry && minSpan > 142 && (design.gambrel || design.mansard) {
+                    dormer(span, rise: rise, offset: 73)
+                } else if era >= .thriving && design.mansard && minSpan > 100 {
                     dormer(span, rise: rise, offset: 73)
                 }
             }
+        }
+
+        /// A street-facing gable wing crossing the main ridge, with its own
+        /// slate courses, verge boards and a gable window.
+        private mutating func crossGable(_ roof: RoofSpan, rise: Int, offset: Int) {
+            let along = design.ridgeAlongX ? roof.w : roof.d
+            let width = min(56, max(26, along * 34 / 100))
+            let center = min(along - width / 2 - 4, max(width / 2 + 4, along * offset / 100))
+            let span: RoofSpan = design.ridgeAlongX
+                ? RoofSpan(x: roof.x + center - width / 2, y: roof.y + roof.d / 2, w: width, d: roof.d - roof.d / 2, z: roof.z)
+                : RoofSpan(x: roof.x + roof.w / 2, y: roof.y + center - width / 2, w: roof.w - roof.w / 2, d: width, z: roof.z)
+            let peak = min(rise, max(14, width * 55 / 100))
+            gable(span, alongX: !design.ridgeAlongX, rise: peak, overhang: 6, textured: true)
+            let windowHeight = min(18, peak - 6)
+            guard windowHeight >= 8 else { return }
+            glazing(span, side: !design.ridgeAlongX, along: width / 2 - 7, at: roof.z + 3, width: 14,
+                    height: windowHeight, sequence: 0, plaster: wall, dormer: true)
         }
 
         /// Each course is an open rectangular ring. The narrow steep skirt
@@ -932,10 +1065,11 @@ enum CityVoxelBuildings {
                 cooler(x: p.x, y: p.y, z: p.z)
             }
             var hasMast = false
+            let mastAllowed = era < .thriving || !design.crownDisplacesMast(on: roof)
             for fixture in fixtures {
                 switch fixture {
                 case let .antennaMast(height):
-                    mast(on: roof, height: min(82, max(38, units(height))))
+                    if mastAllowed { mast(on: roof, height: min(82, max(38, units(height)))) }
                     hasMast = true
                 case let .waterTower(dx, dy):
                     let p = roofPoint(roof, dx: dx, dy: dy)
@@ -957,7 +1091,7 @@ enum CityVoxelBuildings {
                     }
                 }
             }
-            if design.district == .metropolis && !hasMast { mast(on: roof, height: 49 + (variant % 6) * 4) }
+            if design.district == .metropolis && !hasMast && mastAllowed { mast(on: roof, height: 49 + (variant % 6) * 4) }
             if activity.owner {
                 let p = design.ownerLamp(on: roof)
                 let foot = roof.z + design.roofSlope(atX: p.x, y: p.y, on: roof) - 3
@@ -1007,8 +1141,7 @@ enum CityVoxelBuildings {
         }
 
         private mutating func mast(on roof: RoofSpan, height: Int) {
-            let x = roof.x + roof.w * (design.ridgeAlongX ? 79 : 50) / 100
-            let y = roof.y + (design.crossWing ? roof.rearDepth / 2 : roof.d * (design.ridgeAlongX ? 50 : 76) / 100)
+            let (x, y) = design.mastPoint(on: roof)
             let z = roof.z + design.roofSlope(atX: x, y: y, on: roof) - 2
             box(x - 6, y - 6, z - 5, 12, 12, 9, iron, .metal)
             box(x - 1, y - 1, z, 3, 3, height - 3, 0x8b9ba3, .metal)
@@ -1021,6 +1154,130 @@ enum CityVoxelBuildings {
                 }
             }
             box(x - 2, y - 2, z + height - 3, 5, 5, 4, 0xec7950, .glass, emission: 105)
+        }
+
+        /// Runtime-era dressing: kickoff scaffolding and crates, settling
+        /// courtyard walls and awnings, campus coolers and antennas, a
+        /// thriving cupola and the citadel's lit spire.
+        mutating func eraLayers(_ roof: RoofSpan, fixtures: [RoofFixture]) {
+            guard era > .idle, !unknown, activity.state != .building else { return }
+            if era == .kickoff {
+                guard !drained else { return }
+                scaffold(height: slab + plinth + (design.height - plinth) * 55 / 100, repair: false)
+                crates()
+                return
+            }
+            courtyard()
+            guard era >= .campus else { return }
+            let crowned = era >= .thriving
+            if design.coolerCount < 2 {
+                let p = design.cooler(on: roof, index: design.coolerCount)
+                cooler(x: p.x, y: p.y, z: p.z)
+            }
+            let hasMast = design.district == .metropolis || fixtures.contains {
+                if case .antennaMast = $0 { return true }
+                return false
+            }
+            if !hasMast && !crowned { mast(on: roof, height: 40 + (variant % 4) * 3) }
+            guard crowned else { return }
+            let crown = design.crown(on: roof)
+            if !crown.tower { cupola(crown) }
+            if era == .citadel { spire(crown, top: design.spireTop(on: roof)) }
+        }
+
+        /// Stacked supply crates on a pallet beside the new scaffold.
+        private mutating func crates() {
+            let x = w + 1, y = d - 9
+            box(x - 1, y - 1, slab, 16, 30, 2, timber, .wood, ao: 40)
+            for (dy, z, size) in [(0, slab + 2, 13), (15, slab + 2, 12), (2, slab + 15, 10)] {
+                let tone: UInt32 = z > slab + 2 ? 0xc79a5d : 0xb08250
+                box(x, y + dy, z, size, size, size, tone, .wood, ao: 22)
+                box(x, y + dy + size, z + 2, size, 1, 1, mix(tone, ink, 30), .wood)
+                box(x, y + dy + size, z + size - 3, size, 1, 1, mix(tone, ink, 30), .wood)
+                box(x + size, y + dy, z + size / 2, 1, size, 1, mix(tone, ink, 30), .wood)
+                box(x + size / 2 - 1, y + dy + size, z, 2, 1, size, mix(tone, ink, 18), .wood)
+            }
+        }
+
+        /// A low stone courtyard wall along the right façade and street edge,
+        /// a gate pier, a potted shrub, and a second striped awning.
+        private mutating func courtyard() {
+            let wallTone = mix(stone, paper, 22)
+            let cap = mix(stone, paper, 52)
+            let sx = w + 6, y0 = d * 40 / 100, y1 = d + 23
+            box(sx, y0, slab, 6, y1 - y0, 9, wallTone, .stone, ao: 30)
+            box(sx - 1, y0 - 1, slab + 9, 8, y1 - y0 + 2, 2, cap, .stone)
+            for v in stride(from: y0 + 4, to: y1 - 8, by: 13) {
+                box(sx + 6, v, slab + 3, 1, 7, 3, mix(wallTone, ink, 10), .stone)
+            }
+            if !design.arcade {
+                let x0 = max(w * 76 / 100, design.doorX + design.doorW / 2 + 15)
+                if sx + 6 - x0 >= 12 {
+                    box(x0, d + 17, slab, sx + 6 - x0, 6, 9, wallTone, .stone, ao: 30)
+                    box(x0 - 1, d + 16, slab + 9, sx + 8 - x0, 8, 2, cap, .stone)
+                    box(x0 - 4, d + 15, slab, 8, 10, 15, cap, .stone)
+                    box(x0 - 5, d + 14, slab + 15, 10, 12, 2, mix(stone, paper, 66), .stone)
+                }
+            }
+            box(sx - 1, d + 15, slab + 11, 9, 9, 7, 0x4f7a50, .foliage)
+            box(sx + 1, d + 17, slab + 17, 5, 5, 3, 0x7fa25a, .foliage)
+            guard !design.arcade else { return }
+            let doorLeft = design.doorX - design.doorW / 2, doorRight = design.doorX + design.doorW / 2
+            let frontRight = design.crossWing ? design.wing.frontWidth : w
+            let left = doorLeft - 14 - 8, right = frontRight - 8 - (doorRight + 14)
+            let width = min(46, max(left, right))
+            guard width >= 26 else { return }
+            let x = left >= right ? doorLeft - 14 - width : doorRight + 14
+            awning(x: x, z: slab + plinth + design.doorH + 4, width: width)
+        }
+
+        /// A thriving plot's copper or slate cupola on the ridge: pedestal,
+        /// glazed octagonal drum, cornice, stepped dome and brass finial.
+        private mutating func cupola(_ crown: Design.Crown) {
+            let x = crown.x, y = crown.y, foot = crown.foot
+            let copper = design.seed.isMultiple(of: 2)
+            let dome: UInt32 = copper ? 0x5f9f8a : mix(slate, paper, 8)
+            let trim = mix(stone, paper, 60)
+            let drum = foot + 10
+            box(x - 10, y - 10, foot, 20, 20, 10, mix(wall, stone, 25), .stone, ao: 30)
+            box(x - 11, y - 11, drum - 2, 22, 22, 2, trim, .stone)
+            octagon(x: x, y: y, z: drum, r: 8, h: 14, color: mix(wall, paper, 18), material: .stone)
+            let lit = !drained && activity.occupancy > 0
+            let glass: UInt32 = lit ? windowGold : 0x496474
+            box(x - 3, y + 7, drum + 3, 6, 2, 8, glass, .glass, emission: lit ? 176 : 0)
+            box(x + 7, y - 3, drum + 3, 2, 6, 8, glass, .glass, emission: lit ? 150 : 0)
+            for u in [-8, 6] {
+                for v in [-8, 6] { box(x + u, y + v, drum, 2, 2, 14, timber, .wood) }
+            }
+            octagon(x: x, y: y, z: drum + 14, r: 11, h: 3, color: trim, material: .stone)
+            for n in 0..<5 {
+                octagon(x: x, y: y, z: drum + 17 + n * 3, r: 10 - n * 2, h: 3,
+                        color: n.isMultiple(of: 2) ? dome : mix(dome, paper, 16), material: copper ? .metal : .slate)
+            }
+            box(x - 1, y - 1, drum + 32, 3, 3, 4, brass, .metal)
+            box(x - 2, y - 2, drum + 34, 5, 5, 2, 0xe7ac55, .metal)
+        }
+
+        /// The citadel's spire: a tapering brass-collared needle carrying an
+        /// emissive beacon lantern under a flared cap.
+        private mutating func spire(_ crown: Design.Crown, top: Int) {
+            let x = crown.x, y = crown.y, base = crown.top - 2
+            let lantern = top - 15
+            octagon(x: x, y: y, z: base, r: 6, h: 4, color: brass, material: .metal)
+            let shaft = max(0, lantern - (base + 4))
+            for (n, half) in [3, 2, 1].enumerated() {
+                let z = base + 4 + shaft * n / 3
+                let h = base + 4 + shaft * (n + 1) / 3 - z
+                box(x - half, y - half, z, half * 2 + 1, half * 2 + 1, h, n == 1 ? mix(slate, paper, 20) : slate, .slate)
+            }
+            box(x - 6, y - 6, lantern, 12, 12, 2, 0xe8a644, .metal)
+            box(x - 4, y - 4, lantern + 2, 8, 8, 8, beaconGold, .glass, emission: 252)
+            for u in [-5, 3] {
+                for v in [-5, 3] { box(x + u, y + v, lantern + 2, 2, 2, 8, brass, .metal) }
+            }
+            box(x - 6, y - 6, lantern + 10, 12, 12, 2, 0x805133, .metal)
+            box(x - 4, y - 4, lantern + 12, 8, 8, 2, 0xe3a241, .metal)
+            box(x - 1, y - 1, lantern + 14, 3, 3, top - lantern - 14, brass, .metal)
         }
 
         private mutating func cistern(x: Int, y: Int, z: Int) {

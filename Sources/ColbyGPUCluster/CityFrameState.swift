@@ -40,6 +40,12 @@ struct CityFrameState {
     let leafBursts: [CityWorldSimulation.LeafBurst]
     let carHonks: [String: Date]
     let lightningFlashOverride: Double?
+    /// Visible runtime era per plot id (civic islands included).
+    let runtimeEras: [String: CityRuntimeEra]
+    /// Festival string-light strength (0...1) per plot id; absent means dark.
+    let festivalLights: [String: Double]
+
+    func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
 
     var riverTempo: Double { 1 + 1.2 * vitals.allocationFraction }
 

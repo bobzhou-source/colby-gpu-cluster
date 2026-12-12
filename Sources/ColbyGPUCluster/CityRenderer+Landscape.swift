@@ -521,13 +521,14 @@ extension CityRenderer {
         let anchor = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
         let night = ((voxelFrame?.sample.night ?? 0) * 16).rounded() / 16
         let spill = CityVoxelProps.chasmBounce(width: width, depth: depth, night: night)
+        let era = runtimeEra(for: plot)
         var floating = context
         floating.translateBy(x: 0, y: -(floatZ + CivicArchetype.slabHeight) * IsoProjection.fz)
         drawVoxel(
-            context: &floating, key: "island.slate.\(width).\(depth).\(variant).\(waterfall)",
+            context: &floating, key: "island.slate.\(width).\(depth).\(variant).\(waterfall).e\(era.rawValue)",
             at: anchor, shadow: false, scale: CityVoxelProps.islandScale, extraLights: spill
         ) {
-            CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall)
+            CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
         }
     }
 

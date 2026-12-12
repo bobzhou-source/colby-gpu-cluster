@@ -24,11 +24,15 @@ enum CityDensity {
         return min(stageCount, Int(min(1, progress) * 10))
     }
 
-    /// Highest stage among the node's running jobs, so a nearly complete job
-    /// keeps its district visibly dense while younger jobs run alongside.
+    /// Highest wall-limit progress stage among the node's jobs, held inside
+    /// the band of its runtime era: elapsed runtime decides structural
+    /// maturity on GPU and CPU nodes alike, and progress only picks a stage
+    /// within that band. Jobs without elapsed time fall back to the kickoff
+    /// band; nodes without running jobs keep the progress-only stage.
     static func stage(for node: ClusterNode) -> Int {
-        guard node.kind != .cpu else { return 0 }
-        return node.jobs.compactMap(\.progress).map { stage(progress: $0) }.max() ?? 0
+        let progressStage = node.jobs.compactMap(\.progress).map { stage(progress: $0) }.max() ?? 0
+        let band = CityRuntimeEra(node: node).stages
+        return min(band.upperBound, max(band.lowerBound, progressStage))
     }
 
     /// Whether an element with `revealStage` is visible at `stage`.

@@ -43,16 +43,20 @@ final class CityDensityTests: XCTestCase {
 
     func testNodeStageUsesHighestValidRunningJobProgress() {
         XCTAssertEqual(CityDensity.stage(for: node(jobs: [])), 0)
-        // Jobs without a wall-time limit contribute nothing.
+        // A short job without a wall-time limit stays at the kickoff floor.
         XCTAssertEqual(CityDensity.stage(for: node(jobs: [job(id: "a", elapsed: 500, limit: nil)])), 0)
         XCTAssertEqual(
             CityDensity.stage(for: node(jobs: [
-                job(id: "a", elapsed: 20, limit: 100),
-                job(id: "b", elapsed: 87, limit: 100),
-                job(id: "c", elapsed: nil, limit: 100),
+                job(id: "a", elapsed: 20_000, limit: 100_000),
+                job(id: "b", elapsed: 87_000, limit: 100_000),
+                job(id: "c", elapsed: nil, limit: 100_000),
             ])),
             8
         )
+        // A three-minute job sits in the kickoff band whatever its progress.
+        XCTAssertEqual(CityDensity.stage(for: node(jobs: [job(id: "a", elapsed: 180, limit: 200)])), 3)
+        // An all-day job without a wall limit still reads as a citadel.
+        XCTAssertEqual(CityDensity.stage(for: node(jobs: [job(id: "a", elapsed: 64_800, limit: nil)])), 8)
     }
 
     func testRevealStagesKeepBaselineAndSpreadExtrasMonotonically() {
@@ -108,8 +112,9 @@ final class CityDensityTests: XCTestCase {
 
     @MainActor
     private func scape(progress: Double?) -> CityScape {
+        // A 100-minute wall keeps 25%..55% inside the settling era (stages 2...5).
         let jobs = progress.map { p in
-            [job(id: "j", elapsed: Int(p * 1_000), limit: 1_000)]
+            [job(id: "j", elapsed: Int(p * 6_000), limit: 6_000)]
         } ?? []
         let snapshot = ClusterSnapshot(
             generatedAt: Date(timeIntervalSinceReferenceDate: 700_000_000),

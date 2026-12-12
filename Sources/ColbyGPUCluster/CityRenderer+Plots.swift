@@ -23,6 +23,16 @@ extension CityRenderer {
         return visible >= tierCount ? building : nil
     }
 
+    /// The tallest fully built pavilion: it carries the plot's era crown
+    /// (scaffold, cupola, spire) even while taller towers are still rising.
+    func eraHost(for plot: CityPlot) -> BuildingSpec? {
+        let stage = densityStage(for: plot)
+        return visiblePavilions(for: plot).filter {
+            let tiers = max(1, $0.tiers.count)
+            return CityDensity.visibleTierCount(revealStage: $0.revealStage, tierCount: tiers, stage: stage) >= tiers
+        }.max { $0.h < $1.h }
+    }
+
     func buildingSpriteKey(for plot: CityPlot, buildingIndex: Int) -> String? {
         guard !plot.isCivic else { return nil }
         let district = CityAtlasLayout.kind(for: plot.node)
@@ -1049,14 +1059,29 @@ extension CityRenderer {
         let activity: CityVoxelBuildings.Activity
         let height: Int
         let complete: Bool
+        /// Runtime-era layers painted on this pavilion: one of six cache keys.
+        var era: CityRuntimeEra = .idle
 
         func key(plotID: String) -> String {
-            "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(design.facade):\(complete):\(activity.state.rawValue):\(activity.heat):\(activity.occupancy):\(activity.owner)"
+            "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(design.facade):\(complete):\(activity.state.rawValue):\(activity.heat):\(activity.occupancy):\(activity.owner):e\(era.rawValue)"
         }
 
         func stack(building: BuildingSpec) -> CityVoxelStack {
-            CityVoxelBuildings.stack(design: design, building: building, activity: activity, height: height, complete: complete)
+            CityVoxelBuildings.stack(design: design, building: building, activity: activity, height: height,
+                                     complete: complete, era: era)
         }
+    }
+
+    /// The plot's visible runtime era in the current voxel frame.
+    func runtimeEra(for plot: CityPlot) -> CityRuntimeEra {
+        voxelFrame?.runtimeEras[plot.id] ?? .idle
+    }
+
+    /// Era layers for one pavilion: host-only kickoff and crown layers.
+    private func pavilionEra(for plot: CityPlot, building: BuildingSpec, complete: Bool) -> CityRuntimeEra {
+        let era = runtimeEra(for: plot)
+        guard complete, era != .idle else { return .idle }
+        return CityVoxelBuildings.layerEra(era, host: building == eraHost(for: plot))
     }
 
     private func voxelPavilion(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample, stage: Int) -> VoxelPavilion {
@@ -1087,7 +1112,8 @@ extension CityRenderer {
         let owner = allocated && complete && ownsJob && building == completedChimneyHost(for: plot)
         let activity = CityVoxelBuildings.Activity(state: complete ? pavilionState : .building,
                                                    heat: complete ? heat : 0, occupancy: complete ? occupancy : 0, owner: owner)
-        return VoxelPavilion(design: design, activity: activity, height: height, complete: complete)
+        return VoxelPavilion(design: design, activity: activity, height: height, complete: complete,
+                             era: pavilionEra(for: plot, building: building, complete: complete))
     }
 
     private func voxelPavilionIsStarting(plot: CityPlot, slot: Int, state: CalmCityStyle.BuildingState) -> Bool {
@@ -1100,7 +1126,8 @@ extension CityRenderer {
         guard sample.night > 0.02 else { return [] }
         let pavilion = voxelPavilion(for: plot, building: building, sample: sample, stage: densityStage(for: plot))
         guard pavilion.complete else { return [] }
-        return CityVoxelBuildings.lights(pavilion.design, building: building, activity: pavilion.activity, night: sample.night)
+        return CityVoxelBuildings.lights(pavilion.design, building: building, activity: pavilion.activity,
+                                         night: sample.night, era: pavilion.era)
     }
 
     func voxelBuildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect {
@@ -1116,7 +1143,8 @@ extension CityRenderer {
         let scaffold = !complete || (state == .drained && slot == 0) || voxelPavilionIsStarting(plot: plot, slot: slot, state: state)
         return CityVoxelBuildings.visualBounds(at: CityVoxelBuildings.origin(plot: plot, building: building),
                                                design: design, building: building, height: height, complete: complete,
-                                               scaffold: scaffold, drained: state == .drained)
+                                               scaffold: scaffold, drained: state == .drained,
+                                               era: pavilionEra(for: plot, building: building, complete: complete))
     }
 
     private func drawVoxelPavilion(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec, pavilion: VoxelPavilion) {

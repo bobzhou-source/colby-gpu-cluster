@@ -287,6 +287,7 @@ extension CityRenderer {
                 islandTops.append((plot, IsoProjection.project(cx, cy, floatZ + 2.4), load))
                 let crystalX = plot.x + plot.w - 1.2
                 let crystalY = plot.y + plot.d - 1.2
+                let era = runtimeEra(for: plot)
                 queue.add(
                     box: .around(x: crystalX, y: crystalY, radius: 0.4, z0: floatZ + 1.0, z1: floatZ + 2.6),
                     screenBounds: nil,
@@ -296,7 +297,8 @@ extension CityRenderer {
                         context: &ctx,
                         at: IsoProjection.project(crystalX, crystalY, floatZ + 1.4),
                         load: load,
-                        time: time
+                        time: time,
+                        era: era
                     )
                 }
                 continue
