@@ -41,7 +41,8 @@ enum CityVoxelBuildings {
         init(plot: CityPlot, building: BuildingSpec, slot: Int) {
             district = CityAtlasLayout.kind(for: plot.node)
             self.slot = slot
-            seed = CityRandom.stringHash(plot.id) &+ UInt32(truncatingIfNeeded: slot) &* 0x9e37_79b9
+            let plotSeed = CityRandom.stringHash(plot.id)
+            seed = plotSeed &+ UInt32(truncatingIfNeeded: slot) &* 0x9e37_79b9
             w = max(36, CityVoxelBuildings.units(building.bw))
             d = max(36, CityVoxelBuildings.units(building.bd))
             height = max(32, CityVoxelBuildings.units(min(building.h, CityRenderer.maxBuildingWorldHeight)))
@@ -49,26 +50,43 @@ enum CityVoxelBuildings {
             facade = UInt32(clamping: Int(pigment.r.rounded())) << 16
                 | UInt32(clamping: Int(pigment.g.rounded())) << 8
                 | UInt32(clamping: Int(pigment.b.rounded()))
-            variants = Int((seed ^ (seed >> 12)) % 6)
+            // Consecutive lots on an island get distinct silhouettes, even on
+            // the three permanent lots before the density reveal starts.
+            variants = (Int(plotSeed % 10) + slot * 3) % 10
         }
 
-        var doorX: Int { w * (variants.isMultiple(of: 2) ? 44 : 56) / 100 }
+        var crossWing: Bool { (variants == 4 || variants == 7) && w >= 146 && d >= 94 }
+        var masonry: Bool { district == .large || district == .metropolis }
+        var gambrel: Bool { variants == 2 || variants == 9 }
+        var mansard: Bool { variants == 3 || variants == 5 }
+        var cupola: Bool { masonry && variants == 5 }
+        var turret: Bool { masonry && variants == 8 }
+        var clock: Bool { masonry && variants == 1 }
+        var arcade: Bool { !crossWing && (variants == 1 || variants == 3 || variants == 8) && w >= 140 }
+        var doorX: Int { crossWing ? w / 3 : w * (variants.isMultiple(of: 2) ? 44 : 56) / 100 }
         var doorW: Int { min(46, max(20, w * 27 / 100)) }
         var doorH: Int { min(60, max(22, height * (district == .hamlet ? 43 : 30) / 100)) }
         var doorLamp: SIMD3<Float> { SIMD3(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
         var diodeX: Int { doorX - doorW / 2 - 8 }
         var diodeZ: Int { slab + plinth + doorH - 11 }
         var wing: RoofSpan { RoofSpan(x: 0, y: 0, w: w, d: d, z: slab + height) }
-        var pitched: Bool { district == .hamlet || district == .town || district == .mid || variants % 3 != 0 }
-        var ridgeAlongX: Bool { variants % 3 != 1 }
+        var pitched: Bool { !masonry || variants != 0 }
+        var ridgeAlongX: Bool { variants != 1 && variants != 6 && variants != 9 }
+
+        func tier(inset: CGFloat, z: Int) -> RoofSpan {
+            let amount = min((min(w, d) - 32) / 2, units(inset))
+            // Keep the street edge of the gallery clear on stepped terraces.
+            let shift = variants == 6 || variants == 9 ? amount * 2 / 3 : 0
+            return RoofSpan(x: amount + shift, y: amount - shift, w: w - 2 * amount, d: d - 2 * amount, z: z)
+        }
 
         func top(building: BuildingSpec) -> RoofSpan {
-            let inset = min((min(w, d) - 32) / 2, units(building.tiers.last?.inset ?? 0))
-            return RoofSpan(x: inset, y: inset, w: w - 2 * inset, d: d - 2 * inset, z: slab + height)
+            tier(inset: building.tiers.last?.inset ?? 0, z: slab + height)
         }
 
         func rise(of roof: RoofSpan) -> Int {
             guard pitched else { return 12 }
+            if mansard || gambrel || clock { return min(60, max(24, min(roof.w, roof.d) * 39 / 100)) }
             let span = ridgeAlongX ? roof.d : roof.w
             let pitch = switch district {
             case .hamlet: variants % 2 == 0 ? 33 : 26
@@ -89,22 +107,40 @@ enum CityVoxelBuildings {
         }
 
         func cooler(on roof: RoofSpan, index: Int) -> SIMD3<Int> {
-            let x = roof.x + roof.w * (ridgeAlongX ? 52 + index * 23 : 75) / 100
-            let y = roof.y + roof.d * (ridgeAlongX ? 77 : 48 + index * 24) / 100
+            let x = roof.x + roof.w * (crossWing ? 74 + index * 17 : ridgeAlongX ? 53 + index * 23 : 75) / 100
+            let y = roof.y + roof.d * (crossWing ? 49 : ridgeAlongX ? 77 : 48 + index * 24) / 100
             return SIMD3(x, y, roof.z + roofSlope(atX: x, y: y, on: roof) - 3)
         }
 
         func roofSlope(atX x: Int, y: Int, on roof: RoofSpan) -> Int {
             guard pitched else { return 7 }
-            let cross = ridgeAlongX ? y - roof.y : x - roof.x
-            let length = ridgeAlongX ? roof.d : roof.w
+            let u = x - roof.x, v = y - roof.y
             let peak = rise(of: roof)
-            return max(0, peak - abs(cross * 2 - length) * peak / max(1, length)) + 7
+            if crossWing {
+                let rear = profile(v, run: roof.rearDepth, peak: peak)
+                let front = v >= roof.rearDepth / 2 ? profile(u, run: roof.frontWidth, peak: peak) : 0
+                return max(rear, front) + 7
+            }
+            if mansard {
+                let edge = min(u, roof.w - u, v, roof.d - v)
+                return profile(edge, run: min(roof.w, roof.d), peak: peak) + 7
+            }
+            return profile(ridgeAlongX ? v : u, run: ridgeAlongX ? roof.d : roof.w, peak: peak) + 7
+        }
+
+        func profile(_ cross: Int, run: Int, peak: Int) -> Int {
+            let distance = max(0, min(cross, run - cross))
+            let half = max(1, run / 2)
+            guard gambrel || mansard else { return distance * peak / half }
+            let knee = max(1, half / 3)
+            let shoulder = peak * 3 / 4
+            if distance <= knee { return shoulder * distance / knee }
+            return shoulder + (peak - shoulder) * (distance - knee) / max(1, half - knee)
         }
 
         func chimney(on roof: RoofSpan) -> SIMD3<Int> {
-            let x = roof.x + roof.w * (ridgeAlongX ? 28 : 48) / 100
-            let y = roof.y + roof.d * (ridgeAlongX ? 50 : 25) / 100
+            let x = roof.x + roof.w * (cupola ? 19 : ridgeAlongX ? 28 : 48) / 100
+            let y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d * (ridgeAlongX ? 50 : 25) / 100)
             return SIMD3(x, y, roof.z + rise(of: roof) + (district == .hamlet ? 23 : 28))
         }
 
@@ -114,19 +150,25 @@ enum CityVoxelBuildings {
                 if case .antennaMast = $0 { return true }
                 return false
             }
-            let detail = hasMast ? 87 : district == .metropolis ? 75 : 43
+            let detail = hasMast || district == .metropolis ? 89 : cupola || turret ? 81 : 45
             return roof.z + rise + detail
         }
 
         func ownerLamp(on roof: RoofSpan) -> SIMD3<Int> {
-            SIMD3(roof.x + roof.w * 65 / 100, roof.y + roof.d * 53 / 100, roof.z + rise(of: roof) + 15)
+            let fraction = !pitched ? 72 : cupola ? 65 : ridgeAlongX ? 59 : 50
+            let x = roof.x + roof.w * fraction / 100
+            let y = roof.y + (crossWing ? roof.rearDepth / 2 : roof.d / 2)
+            return SIMD3(x, y, roof.z + rise(of: roof) + 28)
         }
 
         func representativeWindow(building: BuildingSpec) -> SIMD3<Float> {
-            let baseHeight = min(height, units(CGFloat(height) / texels * (building.tiers.first?.f1 ?? 1)))
-            let rowCenter = rowLayout(baseHeight - plinth, ground: true).center(0) + slab + plinth
-            let bays = bayCount(w, base: true)
-            return SIMD3(Float(w / (2 * bays)), Float(d + 9), Float(rowCenter))
+            let baseHeight = min(height, Int((CGFloat(height) * (building.tiers.first?.f1 ?? 1)).rounded())) - plinth
+            let recessed = arcade && baseHeight >= 86
+            let ground = recessed ? min(78, baseHeight * 2 / 3) : baseHeight
+            let rowCenter = rowLayout(ground, ground: true).center(0) + slab + plinth
+            let width = crossWing ? wing.frontWidth : recessed ? w - 31 : w
+            let bays = bayCount(width, base: true)
+            return SIMD3(Float(width / (2 * bays)), Float(d + 9), Float(rowCenter))
         }
 
         func bayCount(_ width: Int, base: Bool) -> Int {
@@ -152,6 +194,8 @@ enum CityVoxelBuildings {
         let w: Int
         let d: Int
         let z: Int
+        var frontWidth: Int { w * 65 / 100 }
+        var rearDepth: Int { d * 63 / 100 }
     }
 
     struct Rows {
@@ -175,11 +219,11 @@ enum CityVoxelBuildings {
     static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec,
                              height: Int, complete: Bool, scaffold: Bool, drained: Bool) -> CGRect {
         let roof = design.top(building: building)
-        let front = scaffold ? 41 : drained ? 36 : 21
+        let front = scaffold ? 41 : drained ? 36 : design.arcade ? 33 : 23
         let top = complete ? design.maximumZ(on: roof, fixtures: building.fixtures) : slab + height + 18
         return CityWorldBox(
             x: origin.x - 12 / texels, y: origin.y - 12 / texels,
-            w: CGFloat(design.w + 24) / texels, d: CGFloat(design.d + 12 + front) / texels,
+            w: CGFloat(design.w + 28) / texels, d: CGFloat(design.d + 12 + front) / texels,
             z0: CGFloat(slab) / texels, z1: CGFloat(top) / texels
         ).projectedBounds
     }
@@ -214,12 +258,11 @@ enum CityVoxelBuildings {
             painter.storey(design.wing, bottom: slab + plinth, index: 0)
         } else {
             for (index, tier) in building.tiers.enumerated() {
-                let inset = min((min(design.w, design.d) - 32) / 2, units(tier.inset))
                 let tierTop = slab + Int((CGFloat(height) * tier.f1).rounded())
                 let tierBottom = slab + max(plinth, Int((CGFloat(height) * tier.f0).rounded()))
-                let span = RoofSpan(x: inset, y: inset, w: design.w - 2 * inset, d: design.d - 2 * inset, z: tierTop)
+                let span = design.tier(inset: tier.inset, z: tierTop)
                 painter.storey(span, bottom: tierBottom, index: index)
-                if index + 1 < building.tiers.count { painter.ledge(span, depth: 4 + index) }
+                if index + 1 < building.tiers.count { painter.terrace(span, depth: 4 + index) }
             }
         }
         painter.entry()
@@ -261,13 +304,14 @@ enum CityVoxelBuildings {
             return mix(design.facade, 0xf4b76f, 4 + activity.heat * 4)
         }
         private var slate: UInt32 {
-            let pigment: UInt32 = switch variant {
-            case 0: 0x48556c
-            case 1: 0x5b566e
-            case 2: 0x45615f
-            case 3: 0x615065
-            case 4: 0x526179
-            default: 0x455364
+            let pigment: UInt32 = switch (design.seed >> 16) % 8 {
+            case 0, 1: 0x40516b
+            case 2: 0x647862
+            case 3: 0x46756f
+            case 4: 0xa35740
+            case 5: 0x715762
+            case 6: 0x985e44
+            default: 0x495460
             }
             return unknown ? mix(pigment, 0x8d9ba6, 52) : pigment
         }
@@ -311,6 +355,26 @@ enum CityVoxelBuildings {
         }
 
         mutating func storey(_ span: RoofSpan, bottom: Int, index: Int) {
+            if design.crossWing {
+                let front = RoofSpan(x: span.x, y: span.y, w: span.frontWidth, d: span.d, z: span.z)
+                let rear = RoofSpan(x: span.x + front.w, y: span.y, w: span.w - front.w, d: span.rearDepth, z: span.z)
+                hall(front, bottom: bottom, index: index, sideStart: rear.d)
+                hall(rear, bottom: bottom, index: index)
+            } else if design.arcade && index == 0 && span.z - bottom >= 86 {
+                // The right-hand bay is open at ground level. The upper floor
+                // spans the walkway and the columns actually support its edge.
+                let deck = bottom + min(78, (span.z - bottom) * 2 / 3)
+                let inset = RoofSpan(x: span.x, y: span.y, w: span.w - 31, d: span.d, z: deck)
+                hall(inset, bottom: bottom, index: index)
+                hall(span, bottom: deck, index: index + 1)
+                colonnade(span, side: true, start: 5, length: span.d - 10, floor: bottom, deck: deck, offset: -8)
+                box(span.w - 31, 0, deck - 4, 33, span.d, 5, mix(stone, paper, 47), .stone)
+            } else {
+                hall(span, bottom: bottom, index: index)
+            }
+        }
+
+        private mutating func hall(_ span: RoofSpan, bottom: Int, index: Int, sideStart: Int = 0) {
             let height = span.z - bottom
             guard height > 3 else { return }
             let upper = index > 0
@@ -319,10 +383,12 @@ enum CityVoxelBuildings {
             let lightBeam = mix(timber, 0xb98960, 21 + variant * 4)
             let frameWidth = design.district == .hamlet ? 7 : 5
             let rows = design.rowLayout(height, ground: !upper)
-            let masonry = design.district == .large || design.district == .metropolis
+            let masonry = design.masonry
             for side in [false, true] {
+                let start = side ? sideStart : 0
+                let span = RoofSpan(x: span.x, y: span.y + start, w: span.w, d: span.d - start, z: span.z)
                 let length = side ? span.d : span.w
-                let bays = design.bayCount(length, base: !upper)
+                let bays = design.bayCount(length, base: !upper && length >= 78)
                 for rail in 0...rows.count {
                     let level = min(span.z - 4, bottom + rows.bay * rail)
                     let railTone = masonry ? mix(plaster, stone, 45) : lightBeam
@@ -350,12 +416,17 @@ enum CityVoxelBuildings {
                         let center = length * (2 * bay + 1) / (2 * bays)
                         let width = min(42, max(9, length / bays * (masonry ? 61 : 54) / 100))
                         let sill = centerZ - head / 2
-                        if !side && !upper && row == 0 && abs(center - design.doorX) < (design.doorW + width) / 2 + 2 {
+                        if !side && !upper && row == 0 && abs(span.x + center - design.doorX) < (design.doorW + width) / 2 + 2 {
                             continue
                         }
                         let seq = 1013 * index + (side ? 397 : 0) + row * 13 + bay
                         glazing(span, side: side, along: center - width / 2, at: sill, width: width, height: head,
                                 sequence: seq, plaster: plaster)
+                        if !side && (upper || row > 0) && width >= 22 && !design.arcade && !drained
+                            && bay == bays / 2 && hash(seq + 42) < 0.50 {
+                            balcony(x: span.x + center - width / 2 - 5, y: span.y + span.d,
+                                    z: sill - 5, width: width + 10, depth: 21)
+                        }
                     }
                 }
                 let fleckCount = min(48, height * length / (masonry ? 550 : 850))
@@ -426,6 +497,78 @@ enum CityVoxelBuildings {
             }
         }
 
+        mutating func terrace(_ span: RoofSpan, depth: Int) {
+            if design.crossWing {
+                ledge(RoofSpan(x: span.x, y: span.y, w: span.w, d: span.rearDepth, z: span.z), depth: depth)
+                ledge(RoofSpan(x: span.x, y: span.y + span.rearDepth, w: span.frontWidth,
+                               d: span.d - span.rearDepth, z: span.z), depth: depth)
+            } else {
+                ledge(span, depth: depth)
+            }
+            if variant == 6 || variant == 9 {
+                railing(x: span.x + 3, y: span.y + span.d - 3, z: span.z + 2, width: span.w - 6)
+            }
+        }
+
+        private mutating func railing(x: Int, y: Int, z: Int, width: Int) {
+            let wrought = variant.isMultiple(of: 2)
+            let frame = wrought ? ink : timber
+            let material: CityVoxelMaterial = wrought ? .metal : .wood
+            let spacing = wrought ? 7 : 10
+            for u in stride(from: 2, to: width - 3, by: spacing) {
+                box(x + u, y, z, wrought ? 2 : 3, 3, 13, frame, material)
+                if !wrought { box(x + u - 1, y - 1, z + 5, 5, 5, 4, mix(timber, brass, 40), .wood) }
+            }
+            box(x, y - 1, z + 12, width, 5, 3, wrought ? brass : 0xae7248, material)
+            for u in [0, width - 4] {
+                box(x + u, y - 1, z, 4, 5, 16, frame, material)
+                box(x + u - 1, y - 2, z + 16, 6, 7, 2, brass, .metal)
+            }
+        }
+
+        private mutating func balcony(x: Int, y: Int, z: Int, width: Int, depth: Int) {
+            box(x - 2, y, z - 3, width + 4, depth, 5, mix(stone, paper, 54), .stone)
+            box(x, y, z + 2, width, depth, 2, 0x986046, .wood)
+            railing(x: x, y: y + depth - 4, z: z + 4, width: width)
+            for u in [x, x + width - 4] {
+                box(u, y, z + 16, 4, depth - 3, 3, brass, .metal)
+                for v in stride(from: 4, to: depth - 5, by: 7) {
+                    box(u, y + v, z + 4, 3, 3, 12, timber, .wood)
+                }
+            }
+        }
+
+        /// A run of open arches, with stepped voussoirs and a proud keystone.
+        private mutating func colonnade(_ span: RoofSpan, side: Bool, start: Int, length: Int,
+                                         floor: Int, deck: Int, offset: Int) {
+            let count = side ? max(1, length / 48) : 3
+            let limestone = mix(stone, paper, 68)
+            let spring = deck - 19
+            for i in 0...count {
+                let p = start + length * i / count
+                face(span, side: side, along: p - 4, at: floor, width: 8, height: spring - floor,
+                     offset: offset, depth: 9, limestone, .stone)
+                for level in [floor, spring - 5] {
+                    face(span, side: side, along: p - 6, at: level, width: 12, height: 6,
+                         offset: offset - 2, depth: 13, mix(stone, paper, 42), .stone)
+                }
+                guard i < count else { break }
+                let width = start + length * (i + 1) / count - p
+                for step in 0..<6 {
+                    let open = Int(Double(width / 2 - 4) * (1 - Double(step * step) / 36).squareRoot())
+                    let lip = width / 2 - open
+                    for edge in [p, p + width - lip] {
+                        face(span, side: side, along: edge, at: spring + step * 3, width: lip, height: 3,
+                             offset: offset, depth: 9, step == 3 ? mix(stone, paper, 50) : limestone, .stone)
+                    }
+                }
+                face(span, side: side, along: p, at: deck - 5, width: width, height: 5,
+                     offset: offset, depth: 9, limestone, .stone)
+                face(span, side: side, along: p + width / 2 - 4, at: deck - 8, width: 8, height: 8,
+                     offset: offset - 1, depth: 12, paper, .stone)
+            }
+        }
+
         mutating func ledge(_ roof: RoofSpan, depth: Int) {
             box(roof.x - depth, roof.y - depth, roof.z - 4, roof.w + 2 * depth, roof.d + 2 * depth, 6,
                 mix(slate, paper, 28), .stone, ao: 24)
@@ -464,6 +607,15 @@ enum CityVoxelBuildings {
                 let p = design.doorLamp
                 lantern(x: Int(p.x), y: Int(p.y), z: Int(p.z), color: gold, wide: false)
             }
+            if design.arcade {
+                let deck = z + h + 11
+                let radius = min(69, design.doorX - 8, w - design.doorX - 8)
+                let left = design.doorX - radius
+                colonnade(design.wing, side: false, start: left, length: radius * 2,
+                           floor: slab, deck: deck, offset: 20)
+                balcony(x: left - 5, y: d, z: deck + 2, width: radius * 2 + 10, depth: 32)
+                return
+            }
             awning(x: x - 7, z: z + h + 7, width: width + 14)
             if design.district == .hamlet || design.district == .town {
                 // Carved diagonal braces on either side of the porch.
@@ -494,7 +646,22 @@ enum CityVoxelBuildings {
         }
 
         private mutating func lantern(x: Int, y: Int, z: Int, color: UInt32, wide: Bool) {
-            let size = wide ? 13 : 8
+            if wide {
+                // The owner's beacon has its own gilded cage and flared cap.
+                box(x - 11, y - 11, z - 12, 22, 22, 4, timber, .wood)
+                box(x - 10, y - 10, z - 8, 20, 20, 2, 0xe8a644, .metal)
+                box(x - 7, y - 7, z - 6, 14, 14, 15, color, .glass, emission: 242)
+                for u in [-9, 6] {
+                    for v in [-9, 6] { box(x + u, y + v, z - 6, 3, 3, 15, brass, .metal) }
+                }
+                for n in 0..<4 {
+                    let r = 12 - n * 3
+                    box(x - r, y - r, z + 9 + n * 2, r * 2, r * 2, 2,
+                        n == 0 ? 0x805133 : 0xe3a241, .metal)
+                }
+                return
+            }
+            let size = 8
             box(x - size / 2, y - size / 2, z - 6, size, size, 3, iron, .metal)
             box(x - size / 2 + 1, y - size / 2 + 1, z - 3, size - 2, size - 2, 8, color, .glass, emission: 215)
             box(x - size / 2 - 1, y - size / 2 - 1, z + 5, size + 2, size + 2, 3, timber, .wood)
@@ -523,11 +690,142 @@ enum CityVoxelBuildings {
                 gable(monitor, alongX: true, rise: 15, overhang: 4, textured: false)
                 return
             }
-            gable(span, alongX: design.ridgeAlongX, rise: rise, overhang: 10, textured: true)
+            if design.crossWing {
+                let rear = RoofSpan(x: span.x, y: span.y, w: span.w, d: span.rearDepth, z: span.z)
+                let front = RoofSpan(x: span.x, y: span.y + rear.d / 2, w: span.frontWidth,
+                                     d: span.d - rear.d / 2, z: span.z)
+                gable(rear, alongX: true, rise: rise, overhang: 9, textured: true)
+                gable(front, alongX: false, rise: rise, overhang: 9, textured: true)
+                if front.w > 80 && rise >= 29 {
+                    glazing(front, side: false, along: front.w / 2 - 11, at: front.z + 2, width: 22, height: 17,
+                            sequence: 610, plaster: wall, dormer: true)
+                }
+                return
+            }
+            if design.mansard {
+                mansard(span, rise: rise)
+            } else {
+                gable(span, alongX: design.ridgeAlongX, rise: rise, overhang: 10, textured: true)
+            }
+            if design.clock { dial(span, rise: rise) }
+            if design.cupola || design.turret { tower(span, rise: rise) }
             let minSpan = min(span.w, span.d)
-            if minSpan > 76 && (design.district != .hamlet || variant % 2 == 0) {
-                dormer(span, rise: rise, offset: variant % 2 == 0 ? 31 : 57)
-                if design.district == .metropolis && minSpan > 155 { dormer(span, rise: rise, offset: 69) }
+            if minSpan > 82 && (design.district != .hamlet || variant % 2 == 0) {
+                dormer(span, rise: rise, offset: design.turret ? 44 : 27)
+                if !design.masonry && minSpan > 142 && (design.gambrel || design.mansard) {
+                    dormer(span, rise: rise, offset: 73)
+                }
+            }
+        }
+
+        /// Each course is an open rectangular ring. The narrow steep skirt
+        /// folds at the copper belt into a shallow, four-sided upper roof.
+        private mutating func mansard(_ roof: RoofSpan, rise: Int) {
+            let run = min(roof.w, roof.d)
+            let half = run / 2
+            let knee = half / 3
+            let flashing = mix(slate, 0x99c4ac, 61)
+            ledge(roof, depth: 7)
+            var edge = 0
+            while edge < half {
+                let next = min(half, edge + (edge < knee ? 4 : 7))
+                let low = design.profile(edge, run: run, peak: rise)
+                let high = design.profile(next, run: run, peak: rise)
+                let band = next - edge
+                let x = roof.x + edge, y = roof.y + edge
+                let w = roof.w - 2 * edge, d = roof.d - 2 * edge
+                let h = high - low + 6, z = roof.z + low
+                let belt = edge < knee && next >= knee
+                let shade = belt ? flashing : mix(slate, paper, edge.isMultiple(of: 8) ? 12 : 3)
+                let slope = Float(high - low) / Float(band)
+                for sign in [-1, 1] {
+                    let u = sign < 0 ? x : x + w - band
+                    let v = sign < 0 ? y : y + d - band
+                    let bend = Float(sign) * slope
+                    box(x, v, z, w, band, h, shade, .slate, normal: SIMD3(0, bend, 1))
+                    box(u, y + band, z, band, d - 2 * band, h, shade, .slate, normal: SIMD3(bend, 0, 1))
+                    box(u, v, z + h - 1, band, band, 3, flashing, .metal)
+                }
+                if !belt {
+                    for u in stride(from: x + band + edge % 11, to: x + w - band, by: 15) {
+                        box(u, y + d - band, z + h, min(8, x + w - u), 2, 1, mix(shade, paper, 16), .slate)
+                    }
+                }
+                edge = next
+            }
+            box(roof.x + half - 2, roof.y + half - 2, roof.z + rise + 4,
+                roof.w - 2 * half + 4, roof.d - 2 * half + 4, 5, flashing, .metal)
+        }
+
+        private mutating func dial(_ span: RoofSpan, rise: Int) {
+            let x = span.x + span.w / 2, y = span.y + span.d
+            let z = span.z + rise * 40 / 100
+            let r = min(22, rise / 3, span.w / 5)
+            let lit = !unknown && !drained && activity.occupancy > 0
+            for v in -r...r {
+                let half = Int(Double(r * r - v * v).squareRoot())
+                box(x - half, y, z + v, half * 2 + 1, 6, 1, brass, .metal)
+                if abs(v) <= r - 3 {
+                    let inside = Int(Double((r - 3) * (r - 3) - v * v).squareRoot())
+                    box(x - inside, y + 6, z + v, inside * 2 + 1, 1, 1, lit ? windowGold : paper,
+                        .glass, emission: lit ? 149 : 0)
+                }
+            }
+            for sign in [-1, 1] {
+                box(x - 1, y + 7, z + sign * (r - 5) - 1, 3, 1, 3, timber)
+                box(x + sign * (r - 5) - 1, y + 7, z - 1, 3, 1, 3, timber)
+            }
+            for step in 0...r / 2 {
+                box(x + step, y + 7, z + step, 2, 2, 2, ink, .metal)
+                box(x - step, y + 7, z + step / 2, 2, 2, 2, ink, .metal)
+            }
+            box(x - 2, y + 8, z - 2, 5, 2, 5, brass, .metal)
+        }
+
+        private mutating func tower(_ span: RoofSpan, rise: Int) {
+            let bell = design.cupola
+            let r = min(bell ? 18 : 25, min(span.w, span.d) / 5)
+            let x = span.x + (bell ? span.w * 40 / 100 : r)
+            let y = span.y + (bell ? span.d / 2 : span.d - r)
+            let base = span.z + rise + 6
+            let trim = mix(stone, paper, 60)
+            let foot = bell ? span.z + rise / 2 : span.z - 31
+            octagon(x: x, y: y, z: foot, r: r, h: base - foot, color: mix(wall, stone, 20), material: .stone)
+            octagon(x: x, y: y, z: base - 5, r: r + 3, h: 6, color: trim, material: .stone)
+            if bell {
+                for u in [-r + 4, r - 8] {
+                    for v in [-r + 4, r - 8] { box(x + u, y + v, base, 5, 5, 26, timber, .wood) }
+                }
+                box(x - 2, y - 2, base + 16, 4, 4, 10, iron, .metal)
+                octagon(x: x, y: y, z: base + 11, r: 7, h: 10, color: brass, material: .metal)
+                octagon(x: x, y: y, z: base + 7, r: 10, h: 5, color: 0xe8ac54, material: .metal)
+                box(x - 2, y - 2, base + 4, 5, 5, 4, ink, .metal)
+            } else {
+                octagon(x: x, y: y, z: base, r: r, h: 26, color: wall, material: .stone)
+                let drum = RoofSpan(x: x - r, y: y - r, w: 2 * r, d: 2 * r, z: base + 26)
+                for side in [false, true] {
+                    glazing(drum, side: side, along: r - 7, at: base + 4, width: 14, height: 18,
+                            sequence: 615, plaster: wall, dormer: true)
+                }
+            }
+            octagon(x: x, y: y, z: base + 25, r: r + 4, h: 4, color: trim, material: .stone)
+            let tint = mix(slate, 0x81b79f, bell ? 60 : 18)
+            for n in 0..<10 {
+                let radius = 2 + (r + 4) * (10 - n) / 10
+                octagon(x: x, y: y, z: base + 29 + n * 3, r: radius, h: 3,
+                        color: n.isMultiple(of: 3) ? mix(tint, paper, 14) : tint, material: .slate)
+            }
+            box(x - 1, y - 1, base + 59, 3, 3, 13, brass, .metal)
+            box(x - 3, y - 3, base + 63, 7, 7, 6, 0xe7ac55, .metal)
+        }
+
+        private mutating func octagon(x: Int, y: Int, z: Int, r: Int, h: Int, color: UInt32, material: CityVoxelMaterial) {
+            let bevel = r / 2
+            box(x - r, y - r + bevel, z, r * 2, (r - bevel) * 2, h, color, material)
+            for offset in stride(from: 0, to: bevel, by: 2) {
+                let width = r - offset - 1, band = min(2, bevel - offset)
+                box(x - width, y + r - bevel + offset, z, width * 2, band, h, color, material)
+                box(x - width, y - r + bevel - offset - band, z, width * 2, band, h, color, material)
             }
         }
 
@@ -536,14 +834,18 @@ enum CityVoxelBuildings {
         private mutating func gable(_ span: RoofSpan, alongX: Bool, rise: Int, overhang: Int, textured: Bool) {
             let run = alongX ? span.d : span.w
             let length = alongX ? span.w : span.d
-            let rowSize = textured ? 7 : 5
-            let step = max(1, rise * rowSize / max(1, run / 2))
-            let tilt = Float(rise) / Float(max(1, run / 2))
-            func tileTop(_ c: Int) -> Int { max(0, rise - abs(2 * c - run) * rise / max(1, run)) }
+            let brokenPitch = textured && design.gambrel
+            let rowSize = textured && !brokenPitch ? 7 : 5
+            let pitchStep = max(1, rise * rowSize / max(1, run / 2))
+            let ridgeStep = brokenPitch ? max(1, pitchStep / 3) : pitchStep
             for cross in stride(from: -overhang, to: run + overhang, by: rowSize) {
                 let band = min(rowSize, run + overhang - cross)
                 let center = cross + band / 2
-                let h = tileTop(center)
+                let h = brokenPitch ? design.profile(center, run: run, peak: rise)
+                    : max(0, rise - abs(2 * center - run) * rise / run)
+                let steep = brokenPitch && min(center, run - center) <= run / 6
+                let step = steep ? max(2, rise * rowSize * 9 / (run * 2)) : ridgeStep
+                let tilt = Float(step) / Float(rowSize)
                 let core = max(0, cross)
                 let coreWidth = min(run, cross + band) - core
                 if alongX {
@@ -587,12 +889,12 @@ enum CityVoxelBuildings {
             }
             let ridge = mix(slate, design.district == .metropolis ? 0x8fb6a5 : paper, 27)
             if alongX {
-                box(span.x - overhang - 1, span.y + span.d / 2 - 3, span.z + rise + step + 2,
+                box(span.x - overhang - 1, span.y + span.d / 2 - 3, span.z + rise + ridgeStep + 2,
                     span.w + overhang * 2 + 2, 7, 4, ridge, .slate)
                 box(span.x - overhang, span.y - overhang, span.z - 2, span.w + overhang * 2, 4, 5, timber, .wood)
                 box(span.x - overhang, span.y + span.d + overhang - 4, span.z - 2, span.w + overhang * 2, 4, 5, timber, .wood)
             } else {
-                box(span.x + span.w / 2 - 3, span.y - overhang - 1, span.z + rise + step + 2,
+                box(span.x + span.w / 2 - 3, span.y - overhang - 1, span.z + rise + ridgeStep + 2,
                     7, span.d + overhang * 2 + 2, 4, ridge, .slate)
                 box(span.x - overhang, span.y - overhang, span.z - 2, 4, span.d + overhang * 2, 5, timber, .wood)
                 box(span.x + span.w + overhang - 4, span.y - overhang, span.z - 2, 4, span.d + overhang * 2, 5, timber, .wood)
@@ -601,7 +903,8 @@ enum CityVoxelBuildings {
 
         private mutating func dormer(_ roof: RoofSpan, rise: Int, offset: Int) {
             let width = min(35, (design.ridgeAlongX ? roof.w : roof.d) / 4)
-            let foot = roof.z + rise / 3
+            let steep = design.mansard || design.gambrel
+            let foot = roof.z + (steep ? rise / 2 : rise / 3)
             let dormer: RoofSpan
             if design.ridgeAlongX {
                 dormer = RoofSpan(x: roof.x + roof.w * offset / 100 - width / 2,
@@ -610,10 +913,15 @@ enum CityVoxelBuildings {
                 dormer = RoofSpan(x: roof.x + roof.w * 67 / 100,
                                   y: roof.y + roof.d * offset / 100 - width / 2, w: roof.w * 24 / 100, d: width, z: foot + 28)
             }
-            box(dormer.x, dormer.y, foot - 7, dormer.w, dormer.d, 35, mix(wall, paper, 21), .stone)
+            box(dormer.x, dormer.y, roof.z, dormer.w, dormer.d, dormer.z - roof.z, mix(wall, paper, 21), .stone)
             glazing(dormer, side: !design.ridgeAlongX, along: 6, at: foot + 5, width: width - 12, height: 19,
                     sequence: 609 + offset, plaster: wall, dormer: true)
-            gable(dormer, alongX: !design.ridgeAlongX, rise: 13, overhang: 5, textured: false)
+            if design.gambrel || variant == 3 {
+                ledge(dormer, depth: 3)
+                box(dormer.x - 4, dormer.y - 4, dormer.z + 2, dormer.w + 8, dormer.d + 8, 4, slate, .slate)
+            } else {
+                gable(dormer, alongX: !design.ridgeAlongX, rise: 13, overhang: 5, textured: false)
+            }
         }
 
         mutating func equipment(_ roof: RoofSpan, fixtures: [RoofFixture]) {
@@ -649,7 +957,7 @@ enum CityVoxelBuildings {
                     }
                 }
             }
-            if design.district == .metropolis && !hasMast { mast(on: roof, height: 49 + variant * 4) }
+            if design.district == .metropolis && !hasMast { mast(on: roof, height: 49 + (variant % 6) * 4) }
             if activity.owner {
                 let p = design.ownerLamp(on: roof)
                 let foot = roof.z + design.roofSlope(atX: p.x, y: p.y, on: roof) - 3
@@ -661,7 +969,8 @@ enum CityVoxelBuildings {
 
         private func roofPoint(_ roof: RoofSpan, dx: CGFloat, dy: CGFloat) -> SIMD3<Int> {
             let x = min(roof.x + roof.w - 12, max(roof.x + 12, roof.x + roof.w / 2 + units(dx)))
-            let y = min(roof.y + roof.d - 12, max(roof.y + 12, roof.y + roof.d / 2 + units(dy)))
+            let depth = design.crossWing && x > roof.x + roof.frontWidth - 12 ? roof.rearDepth : roof.d
+            let y = min(roof.y + depth - 12, max(roof.y + 12, roof.y + roof.d / 2 + units(dy)))
             return SIMD3(x, y, roof.z + design.roofSlope(atX: x, y: y, on: roof) - 3)
         }
 
@@ -680,26 +989,36 @@ enum CityVoxelBuildings {
         }
 
         private mutating func cooler(x: Int, y: Int, z: Int) {
-            box(x - 10, y - 7, z, 20, 14, 13, iron, .metal)
+            box(x - 10, y - 7, z - 4, 20, 14, 17, iron, .metal)
             box(x - 11, y - 8, z + 11, 22, 16, 3, 0x9aaab0, .metal)
-            box(x - 7, y - 5, z + 14, 14, 10, 1, ink, .metal)
-            for rung in stride(from: -6, through: 6, by: 3) {
-                box(x + rung, y - 4, z + 15, 1, 8, 1, 0x8da3a6, .metal)
+            let fins = mix(0x75969b, 0xdd864b, activity.heat, 4)
+            for u in [-5, 5] {
+                octagon(x: x + u, y: y, z: z + 14, r: 5, h: 1, color: ink, material: .metal)
+                box(x + u - 4, y - 1, z + 15, 8, 2, 1, fins, .metal)
+                box(x + u - 1, y - 4, z + 15, 2, 8, 1, fins, .metal)
+                box(x + u - 1, y - 1, z + 16, 3, 3, 1, iron, .metal)
             }
-            for slat in 0..<3 { box(x - 7, y + 7, z + 3 + slat * 3, 12, 1, 1, ink, .metal) }
+            for slat in 0..<3 {
+                box(x - 7, y + 7, z + 3 + slat * 3, 12, 1, 1, ink, .metal)
+                box(x + 10, y - 5, z + 3 + slat * 3, 1, 10, 1, fins, .metal)
+            }
             box(x + 6, y + 8, z + 4, 3, 2, 2, activity.state == .allocated ? 0x7bc7a7 : 0x75827b, .metal,
                 emission: activity.state == .allocated ? 70 : 0)
         }
 
         private mutating func mast(on roof: RoofSpan, height: Int) {
             let x = roof.x + roof.w * (design.ridgeAlongX ? 79 : 50) / 100
-            let y = roof.y + roof.d * (design.ridgeAlongX ? 50 : 76) / 100
+            let y = roof.y + (design.crossWing ? roof.rearDepth / 2 : roof.d * (design.ridgeAlongX ? 50 : 76) / 100)
             let z = roof.z + design.roofSlope(atX: x, y: y, on: roof) - 2
             box(x - 6, y - 6, z - 5, 12, 12, 9, iron, .metal)
             box(x - 1, y - 1, z, 3, 3, height - 3, 0x8b9ba3, .metal)
             for e in [height / 2, height * 3 / 4] {
-                box(x - 10, y, z + e, 21, 2, 2, iron, .metal)
+                let radius = e == height / 2 ? 13 : 9
+                box(x - radius, y, z + e, radius * 2 + 1, 2, 2, iron, .metal)
                 box(x + 1, y - 7, z + e, 2, 15, 2, iron, .metal)
+                for sign in [-1, 1] {
+                    box(x + sign * radius - 1, y - 1, z + e - 2, 3, 4, 6, brass, .metal)
+                }
             }
             box(x - 2, y - 2, z + height - 3, 5, 5, 4, 0xec7950, .glass, emission: 105)
         }

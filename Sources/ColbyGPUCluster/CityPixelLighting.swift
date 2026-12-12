@@ -8,6 +8,8 @@ struct CityPixelLight: Hashable, Sendable {
     let color: UInt32
     let radius: Float
     let intensity: Float
+    /// Sixteen world-space vehicle headings. Other light sources are omnidirectional.
+    var beamHeading: Int? = nil
 }
 
 /// Relights the visible surface rather than tinting an already shaded sprite.
@@ -22,7 +24,17 @@ enum CityPixelLighting {
     private static let rgba = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         .union(.byteOrder32Big)
     private static let flashDirection = simd_normalize(SIMD3<Float>(0.38, -0.47, 0.80))
-    private static let flashTint = SIMD3<Float>(210, 226, 255)
+    private static let flashTint = SIMD3<Float>(220, 241, 255)
+    private static let wetEdge = SIMD3<Float>(139, 204, 246)
+    static let beamDirections: [SIMD2<Float>] = (0..<16).map {
+        let angle = Float($0) * .pi / 8
+        return SIMD2(cosf(angle), sinf(angle))
+    }
+
+    static func localIntensity(_ lighting: CityLighting.Sample, storm: Bool) -> Double {
+        let local = lighting.localLightIntensity
+        return storm ? 0.47 + 0.53 * local : min(1, local * (1.36 - 0.36 * local))
+    }
 
     private struct Pigment {
         let scale: SIMD3<Float>
@@ -94,22 +106,23 @@ enum CityPixelLighting {
 
             let night = powf(Float(sample.night), 1.18)
             let moon = night * (0.09 + 0.41 * aboveHorizon)
-            ambient = Float(lighting.ambientIntensity) * (storm ? 0.89 : 1)
-            directional = (Float(lighting.directionalIntensity) + moon) * (storm ? 0.56 : 1)
-            local = Float(lighting.localLightIntensity)
+            ambient = Float(lighting.ambientIntensity) * (storm ? 0.76 : 1)
+            directional = (Float(lighting.directionalIntensity) + moon) * (storm ? 0.68 : 1)
+            local = Float(localIntensity(lighting, storm: storm))
             let diffuse = SIMD3<Float>(
                 Float(lighting.southeastIntensity), Float(lighting.southwestIntensity), Float(lighting.topIntensity)
             ) - SIMD3(repeating: Float(lighting.ambientIntensity))
             face = diffuse * (storm ? 0.59 : 1)
-            ink = mix(SIMD3(41, 35, 62), SIMD3(15, 19, 41), night)
+            ink = storm ? SIMD3(7, 15, 35) : mix(SIMD3(41, 35, 62), SIMD3(15, 19, 41), night)
             edge = mix(SIMD3(255, 240, 202), SIMD3(128, 163, 226), night)
 
             // Daylight color follows the same paper/apricot/coral keyframes
             // as the sky, leaving cool shadows in the low end of the ramp.
             let tint = SIMD3<Float>(Float(sample.tint.r), Float(sample.tint.g), Float(sample.tint.b))
             let tintAmount = Float(sample.tintAmount)
-            let rain = storm ? mix(SIMD3(84, 102, 133), SIMD3(30, 43, 73), night) : .zero
-            let rainMix: Float = storm ? 0.15 - night * 0.07 : 0
+            // Keep the darkest cel steps close to navy ink. Let the upper
+            // bands open out into skylight instead of applying a gray veil.
+            let rainScale = mix(SIMD3<Float>(0.42, 0.55, 0.70), SIMD3(0.76, 0.86, 0.96), night)
             let materials: [CityVoxelMaterial] = [.matte, .stone, .wood, .glass, .metal, .slate, .foliage]
             var table: [Pigment] = []
             table.reserveCapacity(materials.count * bandCount)
@@ -122,9 +135,13 @@ enum CityPixelLighting {
                         + (tint - SIMD3(198, 193, 196)) * (tintAmount * (0.23 + 0.57 * rank))
                     let moonScale = SIMD3<Float>(0.24, 0.32, 0.46) * (0.55 + 1.08 * rank)
                     let moonLift = SIMD3<Float>(8, 11, 28) + SIMD3<Float>(12, 22, 35) * rank
-                    let scale = mix(day.scale, moonScale, night) * (1 - rainMix)
-                    let lift = mix(mix(dayLift, moonLift, night), rain, rainMix)
-                    table.append(Pigment(scale: scale, lift: lift))
+                    let scale = mix(day.scale, moonScale, night)
+                    if storm {
+                        let lift = SIMD3<Float>(5, 12, 29) + SIMD3<Float>(23, 41, 59) * (rank * rank)
+                        table.append(Pigment(scale: scale * rainScale, lift: lift))
+                    } else {
+                        table.append(Pigment(scale: scale, lift: mix(dayLift, moonLift, night)))
+                    }
                 }
             }
             ramps = table
@@ -137,6 +154,7 @@ enum CityPixelLighting {
         let radiusSquared: Float
         let inverseRadiusSquared: Float
         let strength: Float
+        let beam: SIMD3<Float>?
 
         init?(_ light: CityPixelLight, anchor: CGPoint, width: Int, height: Int, local: Float) {
             guard light.radius > 0, light.intensity > 0 else { return nil }
@@ -153,6 +171,7 @@ enum CityPixelLighting {
             radiusSquared = light.radius * light.radius
             inverseRadiusSquared = 1 / radiusSquared
             strength = light.intensity * local
+            beam = light.beamHeading.map { SIMD3(beamDirections[$0], light.radius * 0.12) }
         }
     }
 
@@ -219,6 +238,12 @@ enum CityPixelLighting {
                         let glint = rim * direction * sky.directional * response.glint
                         color += simd_max(.zero, sky.edge - color) * glint
                     }
+                    if storm {
+                        // Rain beads on exposed bevels, not on recessed seams.
+                        let wet = axes.z * (1 - ao) * response.glint
+                        let sparkle = wet * (0.32 + 1.85 * rim) + rim * axes.x * 0.11
+                        color += simd_max(.zero, wetEdge - color) * sparkle
+                    }
                     if !nearby.isEmpty {
                         let sx = Float(x) + 0.5 - originX
                         let sum = (sy + px.z * heightY) * inverseFloorY
@@ -227,7 +252,7 @@ enum CityPixelLighting {
                     }
                     if flash {
                         let catchLight = max(0, simd_dot(n, flashDirection))
-                        let exposure = 0.075 + 0.26 * catchLight + rim * (0.16 + 0.23 * catchLight)
+                        let exposure = 0.045 + 0.32 * catchLight + rim * (0.30 + 0.41 * catchLight)
                         color += simd_max(.zero, flashTint - color) * exposure
                     }
                     if px.emission != 0 {
@@ -264,7 +289,16 @@ enum CityPixelLighting {
             let incidence = distanceSquared > 0.0001
                 ? unit(simd_dot(normal, delta) / sqrtf(distanceSquared)) : 1
             let falloff = 1 - distanceSquared * light.inverseRadiusSquared
-            let amount = falloff * falloff * (0.08 + 0.92 * incidence) * light.strength
+            var amount = falloff * falloff * (0.12 + 0.88 * incidence) * light.strength
+            if let beam = light.beam {
+                let forward = -(beam.x * delta.x + beam.y * delta.y)
+                guard forward > 0 else { continue }
+                let offset = abs(beam.x * delta.y - beam.y * delta.x)
+                // The pair of lamps projects one widening fan onto facades.
+                let width = beam.z + 0.42 * forward
+                let aperture = unit(1 - (offset + abs(delta.z) * 0.72) / width)
+                amount *= aperture * (2 - aperture)
+            }
             total += amount
             spectrum += light.color * amount
         }
@@ -361,11 +395,15 @@ enum CityPixelLighting {
         for light in lights where light.radius > 0 {
             let intensity = (light.intensity * 32).rounded() * (1 / 32)
             guard intensity > 0 else { continue }
+            // Bucket by a fraction of the falloff radius, independent of
+            // zoom. Continuous ground pools still track each moving socket.
             let step: Float = light.radius < 8 ? 0.5 : 2
-            let p = light.position / step
+            let spacing = max(step, light.radius * 0.10)
+            let p = light.position / spacing
             snapped.append(CityPixelLight(
-                position: SIMD3(p.x.rounded(), p.y.rounded(), p.z.rounded()) * step,
-                color: light.color, radius: max(step, (light.radius / step).rounded() * step), intensity: intensity
+                position: SIMD3(p.x.rounded(), p.y.rounded(), p.z.rounded()) * spacing,
+                color: light.color, radius: max(step, (light.radius / step).rounded() * step), intensity: intensity,
+                beamHeading: light.beamHeading
             ))
         }
         snapped.sort {

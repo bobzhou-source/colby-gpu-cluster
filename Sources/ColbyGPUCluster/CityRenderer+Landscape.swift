@@ -380,7 +380,7 @@ extension CityRenderer {
 
     /// Render the island in the same depth item as its halls, with the rock
     /// crown at the plinth height so trees and equipment stand on the soil.
-    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat) {
+    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat, waterfall: Bool) {
         let texels = CityVoxelProps.islandTexelsPerUnit
         let width = max(1, Int((plot.w * texels).rounded()))
         let depth = max(1, Int((plot.d * texels).rounded()))
@@ -391,10 +391,10 @@ extension CityRenderer {
         var floating = context
         floating.translateBy(x: 0, y: -(floatZ + CivicArchetype.slabHeight) * IsoProjection.fz)
         drawVoxel(
-            context: &floating, key: "island.slate.\(width).\(depth).\(variant)",
+            context: &floating, key: "island.slate.\(width).\(depth).\(variant).\(waterfall)",
             at: anchor, shadow: false, scale: CityVoxelProps.islandScale, extraLights: spill
         ) {
-            CityVoxelProps.island(width: width, depth: depth, variant: variant)
+            CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall)
         }
     }
 

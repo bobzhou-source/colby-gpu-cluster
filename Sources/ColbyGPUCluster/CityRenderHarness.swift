@@ -12,6 +12,7 @@ import SwiftUI
 ///                   [--render-style voxel|sprites] [--city-weather auto|clear|active|rain|storm|lightning]
 ///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
 ///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening]
+///                   [--city-focus-agent <id>]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
 /// retained base world, live overlay) against a synthetic snapshot, so the
@@ -74,6 +75,7 @@ enum CityRenderHarness {
         /// Centers the camera on the first plot whose leisure vignette is
         /// this `CityWhimsy.ActivityKind` (`picnic`, `kite`, `dogWalk`, ...).
         var focusActivity: String?
+        var focusAgent: String?
         /// `full` marks every non-drain GPU used: titan wakes, balloon
         /// celebrates, fireflies vanish, UFO scans the busiest plot.
         /// `allocated`/`free`/`drained`/`unknown` render one compact plot
@@ -208,6 +210,8 @@ enum CityRenderHarness {
                 options.focusUFO = true
             case "--city-focus-activity":
                 options.focusActivity = try readValue(key)
+            case "--city-focus-agent":
+                options.focusAgent = try readValue(key)
             case "--city-scenario":
                 options.scenario = try readValue(key)
             case "--city-construct":
@@ -429,7 +433,12 @@ enum CityRenderHarness {
             // Center the whole reclining figure, not its model origin: the
             // body sprawls screen-left/down of (baseX, baseY), so anchoring
             // there clipped head and feet out of frame.
-            let bounds = titan.renderBounds
+            let offset = CityRenderer.titanSpriteWorldOffset(for: titan, scape: scape, staticPaths: staticPaths)
+            let anchor = IsoProjection.project(titan.worldFootprintBounds.midX + offset.width,
+                                               titan.worldFootprintBounds.midY + offset.height)
+            let awake = director.titanWake(at: options.date) > 0.35
+            let key = awake ? "landmark.titan.awake" : "landmark.titan.sleeping"
+            let bounds = CitySpriteAtlas.shared.projectedSpriteBounds(key: key, at: anchor) ?? titan.renderBounds
             centerCamera(on: CGPoint(x: bounds.midX, y: bounds.midY))
         }
         if options.focusBalloon {
@@ -439,7 +448,7 @@ enum CityRenderHarness {
             centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
         }
         if options.focusKaiju {
-            let energy = options.scenario == "full" ? 1.0 : 0.45
+            let energy = director.vitals.allocationFraction
             let pose = CityWhimsy.kaijuPose(
                 date: options.date,
                 reduceMotion: false,
@@ -448,7 +457,7 @@ enum CityRenderHarness {
             )
             // Frame at mid-torso so the head, stomping feet, and tail all
             // land inside the crop at street zoom.
-            centerCamera(on: IsoProjection.project(pose.x, pose.y, 11))
+            centerCamera(on: IsoProjection.project(pose.x, pose.y, 8))
         }
         if options.focusUFO {
             let event = CityWhimsy.ufoEvent(
@@ -470,9 +479,6 @@ enum CityRenderHarness {
             guard let match else { throw ArgumentError("No scene matches --city-focus-activity \(kind)") }
             centerCamera(on: IsoProjection.project(match.x, match.y, match.z + 0.7))
             print("render-city: focus-activity \(kind) at world(\(match.x), \(match.y))")
-        }
-        if let center = options.cameraCenter {
-            centerCamera(on: center)
         }
         let band = ZoomBand(scale: camera.scale)
         var stages = director.effectiveStages(at: options.date)
@@ -498,6 +504,19 @@ enum CityRenderHarness {
         let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
                                     densityStages: stages, renderStyle: options.renderStyle)
 
+        let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
+                                   band: band, reduceMotion: false, construction: construction,
+                                   moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash)
+        if let id = options.focusAgent {
+            guard let agent = frame.agents.first(where: { $0.id == id }) else {
+                throw ArgumentError("No agent \(id). Available: \(frame.agents.map(\.id).joined(separator: ", "))")
+            }
+            centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75))
+            print("render-city: \(id) \(agent.state) at world(\(agent.x), \(agent.y), \(agent.z))")
+        }
+        if let center = options.cameraCenter {
+            centerCamera(on: center)
+        }
         let cameraSnapshot = camera
         let backdropLoad: Double = switch options.weather {
         case .auto: director.vitals.allocationFraction
@@ -554,9 +573,6 @@ enum CityRenderHarness {
                 }
             }
             Canvas { context, size in
-                let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
-                                           band: band, reduceMotion: false, construction: construction,
-                                           moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash)
                 renderer.drawLiveOverlay(
                     context: &context,
                     size: size,

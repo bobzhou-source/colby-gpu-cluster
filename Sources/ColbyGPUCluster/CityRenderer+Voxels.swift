@@ -57,24 +57,26 @@ private final class CityStackLibrary {
         let pitch = Float(scale) * Float(stride)
         let asset = "\(key)@\(stride)"
         let bucket = Int((frame.sample.t * 192).rounded())
-        let id = "\(key):\(angle):\(Int(origin.x)):\(Int(origin.y)):\(bucket):\(frame.storm):\(frame.flash)" as NSString
+        let offset = CitySpriteAtlas.heroLightOffset
+        let ground = CGPoint(x: origin.x + offset.projected.x, y: origin.y + offset.projected.y)
+        let id = "\(asset):\(angle):\(Int(ground.x)):\(Int(ground.y)):\(bucket):\(frame.storm):\(frame.flash)" as NSString
         let previous = recent.object(forKey: id)
         if frame.interacting, let previous { return previous }
-        var lights = frame.lights(at: lightCenter ?? origin, extent: lightCenter == nil ? 1.8 : 4)
-        if pitch != 1 || lightCenter != nil {
-            let center = IsoProjection.unproject(lightCenter ?? origin)
-            let base = IsoProjection.unproject(origin)
-            let delta = SIMD3(Float(center.x - base.x), Float(center.y - base.y), 0)
+        var lights = frame.lights(at: lightCenter ?? ground, extent: lightCenter == nil ? 1.8 : 4)
+        if !lights.isEmpty && (pitch != 1 || lightCenter != nil || offset.worldZ != 0) {
+            let center = IsoProjection.unproject(lightCenter ?? ground)
+            let base = IsoProjection.unproject(ground)
+            let delta = SIMD3(Float(center.x - base.x), Float(center.y - base.y), -Float(offset.worldZ))
                 * Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
             for i in lights.indices {
                 let light = lights[i]
                 lights[i] = CityPixelLight(position: (light.position + delta) / pitch, color: light.color,
-                                           radius: light.radius / pitch, intensity: light.intensity)
+                                           radius: light.radius / pitch, intensity: light.intensity, beamHeading: light.beamHeading)
             }
         }
         for light in extraLights {
             lights.append(CityPixelLight(position: light.position / Float(stride), color: light.color,
-                                         radius: light.radius / Float(stride), intensity: light.intensity))
+                                         radius: light.radius / Float(stride), intensity: light.intensity, beamHeading: light.beamHeading))
         }
         let result = CityVoxelCache.shared.sprite(key: asset, angle: angle, sample: frame.sample, lights: lights,
                                                  storm: frame.storm, flash: frame.flash) {

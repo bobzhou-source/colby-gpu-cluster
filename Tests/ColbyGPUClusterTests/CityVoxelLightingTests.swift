@@ -66,6 +66,22 @@ final class CityVoxelLightingTests: XCTestCase {
         XCTAssertGreaterThan(pixels(edge, at: 0, storm: true, flash: true)[2], pixels(edge, at: 0, storm: true)[2])
     }
 
+    func testHeadlightDoesNotIlluminateWallsBehindOrBesideCar() {
+        let wall = CityVoxelPixel(color: 0xA79886, alpha: 255, normal: SIMD3(-1, 0, 0), z: 0,
+                                  material: .stone, ao: 0, emission: 0, rim: 0)
+        let surface = CityVoxelBuffer(width: 1, height: 1, anchor: CGPoint(x: 0.5, y: 0.5), pixels: [wall])
+        let dark = pixels(surface, at: 0)
+        func beam(_ heading: Int) -> Data {
+            let light = CityPixelLight(position: SIMD3(-12, 0, 0), color: 0xFFCA81,
+                                       radius: 40, intensity: 1, beamHeading: heading)
+            return pixels(surface, at: 0, lights: [light])
+        }
+        XCTAssertGreaterThan(beam(0)[0], dark[0] + 40)
+        XCTAssertEqual(beam(4), dark)
+        XCTAssertEqual(beam(8), dark)
+        XCTAssertEqual(beam(12), dark)
+    }
+
     func testVehicleHasSixteenDistinctViewsAndWraps() {
         let car = CityVehicle(id: "commuter", x: 0, y: 0, kind: .queued(RGB(r: 202, g: 71, b: 43)))
         let stack = CityVoxelVehicles.appearance(for: car).build()

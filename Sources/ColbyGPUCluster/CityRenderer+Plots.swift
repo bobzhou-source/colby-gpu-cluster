@@ -336,6 +336,7 @@ extension CityRenderer {
                 drawWorkerBlob(
                     context: &context,
                     at: wp,
+                    key: "\(plot.id)-crew-\(buildingIndex)",
                     heading: walker.heading,
                     date: date,
                     sample: sample
@@ -352,6 +353,7 @@ extension CityRenderer {
                 drawWorkerBlob(
                     context: &context,
                     at: hp,
+                    key: "\(plot.id)-hammer",
                     heading: CGSize(width: 0, height: -1),
                     date: date,
                     sample: sample
@@ -449,10 +451,18 @@ extension CityRenderer {
     private func drawWorkerBlob(
         context: inout GraphicsContext,
         at point: CGPoint,
+        key: String,
         heading: CGSize,
         date: Date,
         sample: CityPalette.Sample
     ) {
+        if voxelFrame != nil {
+            let projected = CGSize(width: (heading.width - heading.height) * IsoProjection.s,
+                                   height: (heading.width + heading.height) * IsoProjection.fy)
+            drawBlob(context: &context, at: point, key: key, heading: projected, date: date,
+                     sample: sample, role: .agent, action: .work)
+            return
+        }
         if let workerKey = spriteAtlas.firstAvailableKey(["actor.worker.work"]) {
             context.fill(
                 Path(ellipseIn: CGRect(x: point.x - 0.27, y: point.y - 0.10, width: 0.54, height: 0.20)),
@@ -531,10 +541,11 @@ extension CityRenderer {
                 $0 > 0 ? (plot.w + plot.d) / CGFloat($0) : 1
             } ?? 1
             if renderStyle == .voxel {
-                drawVoxelCivicIsland(context: &context, plot: plot, floatZ: floatZ)
+                drawVoxelCivicIsland(context: &context, plot: plot, floatZ: floatZ, waterfall: islandKey == "island.assembly")
                 if let hitSink {
                     let top = floatZ + CivicArchetype.slabHeight
-                    let box = CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: top - 7, z1: top)
+                    let box = CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d,
+                                           z0: top - CityVoxelProps.islandDepth(for: plot), z1: top)
                     hitSink.record(CitySceneEntity(
                         sortKey: box.centroidKey, box: box, hitTarget: .civicIsland(plot.id), hitsProjectedBox: true
                     ))
@@ -637,6 +648,9 @@ extension CityRenderer {
                     }
                     context.stroke(joints, with: .color(CalmCityStyle.ink.color.opacity(0.065)), lineWidth: 0.45)
                 }
+            }
+            if let field = voxelFrame, field.storm {
+                context.fill(plazaTop, with: .color(stormShade(field)))
             }
             context.stroke(plazaTop, with: .color(CalmCityStyle.ink.color.opacity(0.18)), lineWidth: 0.9)
         }
@@ -775,7 +789,7 @@ extension CityRenderer {
         lighting: CityLighting.Sample, band: ZoomBand
     ) {
         for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) {
-            drawTreeShadow(context: &context, tree: tree, sample: sample)
+            drawTreeShadow(context: &context, tree: tree, sample: sample, z: voxelFrame == nil ? 0.02 : 0.7)
         }
         if band != .province {
             drawFlowerDots(context: &context, plot: plot, sample: sample)

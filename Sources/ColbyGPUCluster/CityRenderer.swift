@@ -128,6 +128,7 @@ struct CityRenderer {
         enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date)
         enqueueStaticWorld(
             queue: &queue,
+            ground: &context,
             plan: plan,
             sample: sample,
             lighting: lighting,
@@ -1101,11 +1102,15 @@ struct CityRenderer {
 
         // Rows 14-16: Creature Events (Kaiju, UFO Beam, UFO Hull)
         let kaijuRoaring = frame.kaijuRoarUntil.map { date < $0 } ?? false
-        let kaijuDrawBounds = spriteAtlas.projectedSpriteBounds(
-            key: "landmark.kaiju", at: IsoProjection.project(kaiju.x, kaiju.y, kaiju.bob), flipX: kaiju.heading < 0
-        )
+        let kaijuDrawBounds = voxelFrame != nil
+            ? CityVoxelKaiju.bounds(at: IsoProjection.project(kaiju.x, kaiju.y))
+            : spriteAtlas.projectedSpriteBounds(
+                key: "landmark.kaiju", at: IsoProjection.project(kaiju.x, kaiju.y, kaiju.bob), flipX: kaiju.heading < 0
+            )
         let kaijuBounds = CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
-        if plan.visibleRect.intersects(kaijuDrawBounds ?? kaijuBounds) {
+        // The beam can enter the viewport before the creature; it is not a hit target.
+        let kaijuCull = (kaijuDrawBounds ?? kaijuBounds).insetBy(dx: voxelFrame == nil ? 0 : -64, dy: 0)
+        if plan.visibleRect.intersects(kaijuCull) {
             queue.enqueue(
                 CitySceneEntity(
                     id: "kaiju",
@@ -1113,12 +1118,16 @@ struct CityRenderer {
                     anchor: CityWorldAnchor(x: kaiju.x, y: kaiju.y, z: 0),
                     sortKey: IsoProjection.sortKey(x: kaiju.x, y: kaiju.y),
                     box: .around(x: kaiju.x, y: kaiju.y, radius: 3.0, z0: 0, z1: 10),
-                    screenBounds: kaijuBounds,
+                    screenBounds: voxelFrame == nil ? kaijuBounds : kaijuCull,
                     projectedVisualBounds: kaijuDrawBounds,
                     hitTarget: .kaiju
                 )
             ) { [self] ctx in
                 var context = ctx
+                if voxelFrame != nil {
+                    drawVoxelKaiju(context: &context, pose: kaiju, roaring: kaijuRoaring)
+                    return
+                }
                 drawKaiju(
                     context: &context,
                     pose: kaiju,
@@ -1201,10 +1210,11 @@ struct CityRenderer {
         // one item so the neck never paints over the face.
         let titanWinking = frame.titanWinkUntil.map { date < $0 } ?? false
         let effectiveTitanWake = titanWinking ? max(wake, 1.0) : wake
-        if let titanKey = spriteAtlas.firstAvailableKey([
+        let titanKey = spriteAtlas.firstAvailableKey([
             effectiveTitanWake > 0.35 ? "landmark.titan.awake" : "landmark.titan.sleeping",
             "landmark.titan",
-        ]) {
+        ])
+        if voxelFrame != nil || titanKey != nil {
             let titanOffset = titanSpriteWorldOffset(for: golemPose)
             let offsetX = titanOffset.width
             let offsetY = titanOffset.height
@@ -1231,20 +1241,27 @@ struct CityRenderer {
                         dx: (offsetX - offsetY) * IsoProjection.s,
                         dy: (offsetX + offsetY) * IsoProjection.fy
                     ),
-                    projectedVisualBounds: spriteAtlas.projectedSpriteBounds(key: titanKey, at: anchor),
+                    projectedVisualBounds: voxelFrame != nil
+                        ? CityVoxelTitan.bounds(at: anchor, wake: effectiveTitanWake, winking: titanWinking)
+                        : titanKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: anchor) },
                     hitTarget: .titan
                 )
             ) { [self] ctx in
                 var context = ctx
-                _ = spriteAtlas.drawAnySprite(
-                    key: titanKey,
-                    context: &context,
-                    at: anchor,
-                    time: date.timeIntervalSinceReferenceDate,
-                    reduceMotion: reduceMotion,
-                    sample: sample,
-                    litFraction: effectiveTitanWake
-                )
+                if voxelFrame != nil {
+                    drawVoxelTitan(context: &context, at: anchor, wake: effectiveTitanWake,
+                                   winking: titanWinking, date: date)
+                } else if let titanKey {
+                    _ = spriteAtlas.drawAnySprite(
+                        key: titanKey,
+                        context: &context,
+                        at: anchor,
+                        time: date.timeIntervalSinceReferenceDate,
+                        reduceMotion: reduceMotion,
+                        sample: sample,
+                        litFraction: effectiveTitanWake
+                    )
+                }
                 if titanWinking {
                     let headPt = CGPoint(x: anchor.x - 16, y: anchor.y - 36)
                     drawEmoteBubble(
@@ -1314,7 +1331,7 @@ struct CityRenderer {
         enqueueGolemMoodFX(
             queue: &queue,
             golemPose: golemPose,
-            spriteOffset: spriteAtlas.firstAvailableKey(["landmark.titan.awake", "landmark.titan.sleeping", "landmark.titan"]) != nil
+            spriteOffset: voxelFrame != nil || titanKey != nil
                 ? titanSpriteWorldOffset(for: golemPose)
                 : .zero,
             wake: effectiveTitanWake,

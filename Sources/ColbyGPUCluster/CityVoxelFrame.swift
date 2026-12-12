@@ -7,6 +7,7 @@ import simd
 final class CityVoxelFrame {
     let sample: CityPalette.Sample
     let lighting: CityLighting.Sample
+    let localIntensity: Double
     let mood: ClusterMood
     let identity: ClusterIdentity
     let time: TimeInterval
@@ -28,12 +29,18 @@ final class CityVoxelFrame {
         self.sample = sample
         lighting = CityLighting.sample(palette: sample)
         mood = frame.mood
+        localIntensity = CityPixelLighting.localIntensity(lighting, storm: frame.mood.tier == .storm)
         identity = frame.identity
         self.time = time
         self.flash = flash > 0.04
     }
 
     private func cell(_ v: Float) -> Int { Int(floor(v / Self.cellSize)) }
+
+    func emit(_ position: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float) {
+        add(CityPixelLight(position: position * Self.density, color: color,
+                           radius: radius * Self.density, intensity: power))
+    }
 
     func add(_ light: CityPixelLight) {
         let p = light.position, r = light.radius
@@ -61,11 +68,20 @@ final class CityVoxelFrame {
             let reach = source.radius + extent * Self.density
             let distance2 = delta.x * delta.x + delta.y * delta.y
             guard distance2 < reach * reach else { continue }
+            if let heading = source.beamHeading {
+                let beam = CityPixelLighting.beamDirections[heading]
+                let forward = -(beam.x * delta.x + beam.y * delta.y)
+                let offset = abs(beam.x * delta.y - beam.y * delta.x)
+                guard forward > -extent * Self.density,
+                      offset < 0.12 * source.radius + 0.42 * forward + 1.1 * extent * Self.density else { continue }
+            }
             let score = source.intensity * (1 - distance2 / (reach * reach))
+            guard score * Float(localIntensity) > 0.05 else { continue }
             let slot = result.count < 4 ? result.count : scores.indices.min { scores[$0] < scores[$1] }!
             guard score > scores[slot] else { continue }
             scores[slot] = score
-            let relative = CityPixelLight(position: delta, color: source.color, radius: source.radius, intensity: source.intensity)
+            let relative = CityPixelLight(position: delta, color: source.color, radius: source.radius,
+                                          intensity: source.intensity, beamHeading: source.beamHeading)
             if slot == result.count { result.append(relative) } else { result[slot] = relative }
         }
         return result
@@ -95,27 +111,46 @@ final class CityVoxelFrame {
             let vertical = (light.position.z - Float(z) * Self.density) / light.radius
             let section = 1 - vertical * vertical
             guard section > 0 else { continue }
-            let opacity = Double(section * section * light.intensity) * lighting.localLightIntensity * 0.56
+            let opacity = Double(section * section * light.intensity) * localIntensity * 0.66
             guard opacity > 0.012 else { continue }
             let radius = bounds.width * 0.5 * CGFloat(sqrt(2 * section))
             let cx = IsoProjection.project(bounds.midX, bounds.midY, z)
             let rx = radius * IsoProjection.s, ry = radius * IsoProjection.fy
-            canvas.opacity = min(0.78, opacity)
-            canvas.draw(Self.stamp(light.color), in: CGRect(x: cx.x - rx, y: cx.y - ry, width: 2 * rx, height: 2 * ry))
+            canvas.opacity = min(0.88, opacity)
+            canvas.draw(Self.stamp(light.color, heading: light.beamHeading),
+                        in: CGRect(x: cx.x - rx, y: cx.y - ry, width: 2 * rx, height: 2 * ry))
         }
     }
 
-    private static var stamps: [UInt32: Image] = [:]
+    private struct StampKey: Hashable {
+        let color: UInt32
+        let heading: Int?
+    }
+    private static var stamps: [StampKey: Image] = [:]
 
-    private static func stamp(_ color: UInt32) -> Image {
-        if let image = stamps[color] { return image }
+    private static func stamp(_ color: UInt32, heading: Int?) -> Image {
+        let key = StampKey(color: color, heading: heading)
+        if let image = stamps[key] { return image }
+        let beam = heading.map { CityPixelLighting.beamDirections[$0] }
         let n = 65
         var bytes = [UInt8](repeating: 0, count: n * n * 4)
         for y in 0..<n {
             for x in 0..<n {
                 let dx = Float(x - 32) / 32, dy = Float(y - 32) / 32
                 let f = max(0, 1 - dx * dx - dy * dy)
-                let alpha = UInt32((f * f * 15).rounded()) * 17
+                var strength = f * f
+                if let beam {
+                    // Inverse of the diamond projection, normalized by the
+                    // light radius. The two hot cores spread into a soft fan.
+                    let u = (dy + dx) * 0.70710677, v = (dy - dx) * 0.70710677
+                    let forward = u * beam.x + v * beam.y
+                    guard forward > 0 else { continue }
+                    let cross = abs(u * beam.y - v * beam.x)
+                    let lateral = (cross - 0.052) / (0.066 + 0.40 * forward)
+                    let aperture = max(0, 1 - lateral * lateral)
+                    strength = f * aperture * aperture * min(1, forward * 14)
+                }
+                let alpha = UInt32((strength * 15).rounded()) * 17
                 let i = (y * n + x) * 4
                 for channel in 0..<3 {
                     bytes[i + channel] = UInt8(((color >> (16 - 8 * channel)) & 255) * alpha / 255)
@@ -129,7 +164,7 @@ final class CityVoxelFrame {
                             provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil,
                             shouldInterpolate: false, intent: .defaultIntent)!
         let stamp = Image(decorative: image, scale: 1).interpolation(.none)
-        stamps[color] = stamp
+        stamps[key] = stamp
         return stamp
     }
 }
@@ -139,17 +174,20 @@ extension CityRenderer {
                       frame: CityFrameState, date: Date, kaiju: CityWhimsy.KaijuPose) {
         let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
         let visible = plan.visibleRect.insetBy(dx: -55, dy: -55)
-        func emit(_ p: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float) {
-            field.add(CityPixelLight(position: p * density, color: color, radius: radius * density, intensity: power))
-        }
         func carLights(_ car: CityVehicle, hazard: Bool = false) {
             guard visible.contains(IsoProjection.project(car.x, car.y)) else { return }
-            CityVoxelVehicles.forEachLight(for: car, hazardOn: hazard, emit)
+            CityVoxelVehicles.forEachLight(for: car, hazardOn: hazard) { point, color, radius, power, beam in
+                field.add(CityPixelLight(position: point * density, color: color, radius: radius * density,
+                                         intensity: power, beamHeading: beam))
+            }
+        }
+        for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
+            CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion, field.emit)
         }
         if band != .province {
             for lamp in scape.lamps where visible.contains(IsoProjection.project(lamp.0, lamp.1)) && !isCivicRoadPoint(lamp, chasm: chasm) {
-                emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
-                     CityVoxelProps.lanternLightColor, 5.4, 1.15)
+                field.emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
+                           0xffad51, 6.6, 1.72)
             }
             for (index, car) in frame.vehicles.queue.enumerated() {
                 carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
@@ -169,10 +207,6 @@ extension CityRenderer {
             }
         }
         for car in frame.vehicles.ambient where !isCivicRoadPoint((car.x, car.y), chasm: chasm) { carLights(car) }
-        let facing: Float = kaiju.heading < 0 ? -1 : 1
-        let foot = SIMD3(Float(kaiju.x), Float(kaiju.y), Float(kaiju.bob))
-        let power: Float = frame.kaijuRoarUntil.map { date < $0 } == true ? 1.5 : 0.9
-        emit(foot + SIMD3(-1.75 * facing, 1.75 * facing, 10.6), 0x4A9BFF, 13, power)
-        emit(foot + SIMD3(-2.8 * facing, 2.8 * facing, 4), 0x36BEFF, 8, power)
+        gatherKaijuLights(into: field, pose: kaiju, roaring: frame.kaijuRoarUntil.map { date < $0 } ?? false)
     }
 }

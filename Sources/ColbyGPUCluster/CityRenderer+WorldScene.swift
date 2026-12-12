@@ -128,7 +128,9 @@ extension CityRenderer {
         for plot in plots {
             if plot.isCivic {
                 let floatZ = civicFloatZ(plot)
-                let z0: CGFloat = floatZ.map { $0 - 3.5 } ?? 0
+                let z0: CGFloat = floatZ.map {
+                    voxel ? $0 + CivicArchetype.slabHeight - CityVoxelProps.islandDepth(for: plot) : $0 - 3.5
+                } ?? 0
                 let z1: CGFloat = (floatZ ?? 0) + 14
                 let box = CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: z0, z1: z1)
                 entries.append(WorldDepthEntry(
@@ -170,7 +172,7 @@ extension CityRenderer {
                     box: geometry.box,
                     screenBounds: geometry.screen,
                     priority: geometry.box.centroidKey,
-                    item: .plotTree(plot, tree, lollipop: false, z: 0)
+                    item: .plotTree(plot, tree, lollipop: false, z: voxel ? 0.7 : 0)
                 ))
             }
         }
@@ -261,6 +263,7 @@ extension CityRenderer {
     /// frame's depth scene alongside the live items.
     func enqueueStaticWorld(
         queue: inout CityLiveQueue,
+        ground: inout GraphicsContext,
         plan: CityRenderPlan,
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
@@ -275,6 +278,13 @@ extension CityRenderer {
                 return false
             }
             return CitySceneStaticPaths.forestTreeProjectedBounds(tree).intersects(plan.visibleRect)
+        }
+        // Keep the small contact patch on the ground plate, but lay out the
+        // directional silhouette before any nearby trunk or wall can cover it.
+        if let field = voxelFrame, field.lighting.shadowOpacity > 0 {
+            for tree in forest {
+                drawVoxelTreeShadow(context: &ground, tree: tree)
+            }
         }
         var lamps: [CGPoint] = []
         if band != .province {
@@ -304,7 +314,7 @@ extension CityRenderer {
                 return CitySceneStaticPaths.parkedCarProjectedBounds(car).intersects(plan.visibleRect)
             }
             : []
-        let titanVisible = !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)
+        let titanVisible = voxelFrame == nil && !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)
         let titanSolids = titanVisible
             ? (golemPose.groundedSolids + golemPose.dynamicSolids).filter { $0 != golemPose.neck && $0 != golemPose.head }
             : []
@@ -358,8 +368,8 @@ extension CityRenderer {
             let body = treeVisualBounds(tree, band: band)
             bounds = body
             target = treeHitTarget(tree, bounds: body)
-        case let .plotTree(_, tree, lollipop, _):
-            let body = treeVisualBounds(tree, band: band, lollipop: lollipop)
+        case let .plotTree(_, tree, lollipop, z):
+            let body = treeVisualBounds(tree, band: band, lollipop: lollipop).offsetBy(dx: 0, dy: -z * IsoProjection.fz)
             bounds = body
             target = treeHitTarget(tree, bounds: body)
         case let .parkedCar(car):
@@ -412,6 +422,7 @@ extension CityRenderer {
     }
 
     func treeVisualBounds(_ tree: Tree, band: ZoomBand, lollipop: Bool = false) -> CGRect {
+        if renderStyle == .voxel { return voxelTreeVisualBounds(tree, lollipop: lollipop) }
         let species = Self.treeSpecies(for: tree, lollipop: lollipop)
         let scale = species.isGiant ? 1 : max(0.65, (0.65 + tree.size * 0.6) / 2.75)
         let anchor = IsoProjection.project(tree.x, tree.y)
@@ -433,7 +444,7 @@ extension CityRenderer {
     ) {
         switch item {
         case let .forestTree(tree):
-            // Forest ground shadows are part of the retained ground layer.
+            // The ground pass has already painted the shadow.
             drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band, wind: wind, includeShadow: false)
         case let .campground(campground):
             drawCampground(context: &context, campground: campground, sample: sample, lighting: lighting, band: band)
@@ -441,9 +452,11 @@ extension CityRenderer {
             drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band)
         case let .building(plot, building):
             drawPlotBuilding(context: &context, plot: plot, building: building, sample: sample, lighting: lighting, wind: wind)
-        case let .plotTree(_, tree, lollipop, _):
+        case let .plotTree(_, tree, lollipop, z):
             // The podium item paints this tree's shadow onto the slab top.
-            drawTree(context: &context, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, includeShadow: false)
+            var canopy = context
+            if z != 0 { canopy.translateBy(x: 0, y: -z * IsoProjection.fz) }
+            drawTree(context: &canopy, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, includeShadow: false)
         case let .civicPlot(plot):
             drawBasePlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, wind: wind, hitSink: hitSink)
         case let .lamp(point):

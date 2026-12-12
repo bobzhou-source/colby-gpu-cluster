@@ -133,7 +133,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
     }()
 
     @MainActor private static var heroFrame: CityVoxelFrame?
-    @MainActor private static var heroLightOffset: (projected: CGPoint, worldZ: CGFloat) = (.zero, 0)
+    @MainActor private(set) static var heroLightOffset: (projected: CGPoint, worldZ: CGFloat) = (.zero, 0)
 
     /// Relight only eligible hero sprites drawn synchronously in this frame.
     /// The detached Core Graphics plate retains its original atlas path.
@@ -1760,7 +1760,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
             let lights = frame.lights(at: ground, extent: extent).map {
                 CityPixelLight(
                     position: ($0.position - originZ) * scale, color: $0.color,
-                    radius: $0.radius * scale, intensity: $0.intensity
+                    radius: $0.radius * scale, intensity: $0.intensity, beamHeading: $0.beamHeading
                 )
             }
             let step = relief.emits ? emission : 0

@@ -284,6 +284,8 @@ The `allocated`, `free`, `drained`, and `unknown` scenarios hold the featured
 `n1` plot's massing and the surrounding atlas constant. Use `--city-t 0.95` for
 night. Character close-ups use `--city-focus-kaiju`, `--city-focus-titan`,
 `--city-focus-ufo`, or `--city-focus-balloon` instead of `--city-focus n1`.
+Use `--city-focus-agent corgi-0` (or `courier-0`, `worker-0`, `scholar-0`)
+with `--city-camera-scale 8` for a street-level portrait.
 
 Use `--city-scenario colby` for Colby's topology or `--city-scenario civic`
 for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use
@@ -292,7 +294,10 @@ on a world coordinate, or `--city-focus n15` to center on a node. The default
 animation date is fixed; `--city-date` takes Unix seconds.
 
 Use `--render-style voxel` (default) or `--render-style sprites` to compare
-the two renderers. `--city-weather auto` derives weather from the fixture;
+the two renderers. Voxel mode sculpts the campus buildings, island crags,
+trees, walkers, corgis and both guardians. Try `--city-scenario full` to
+wake the stone guardian, or `--city-identity avery --city-t 0.95` to see
+the demo's own-job lights. `--city-weather auto` derives weather from the fixture;
 `clear`, `active`, `rain`, `storm`, and `lightning` override it without changing
 the jobs. `--bench-frames N` reports median, p95, and maximum frame costs for
 the live overlay during a pan and a separate ground-plate raster.

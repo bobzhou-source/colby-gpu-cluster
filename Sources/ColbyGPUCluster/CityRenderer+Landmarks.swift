@@ -55,6 +55,9 @@ extension CityRenderer {
         winkProgress: Double?,
         time: TimeInterval
     ) {
+        // The stack carries its own surface runes, including their local light.
+        let paintedRunes = voxelFrame == nil
+        guard paintedRunes || winkProgress != nil else { return }
         let head = golemPose.head.worldBounds.offsetBy(dx: spriteOffset.width, dy: spriteOffset.height)
         let torso = golemPose.torso.worldBounds.offsetBy(dx: spriteOffset.width, dy: spriteOffset.height)
         let eye = golemPose.eyeOpen.worldBounds.offsetBy(dx: spriteOffset.width, dy: spriteOffset.height)
@@ -69,18 +72,20 @@ extension CityRenderer {
             screenBounds: nil,
             priority: head.maxX + head.maxY + 0.1
         ) { [reduceMotion] ctx in
-            CityWeatherFX.drawRuneGlow(
-                context: &ctx,
-                at: IsoProjection.project(eye.midX, eye.midY, eyeZ),
-                radius: 5,
-                intensity: winkProgress != nil ? 1 : glow
-            )
-            CityWeatherFX.drawRuneGlow(
-                context: &ctx,
-                at: IsoProjection.project(torso.midX, torso.midY, torsoTop),
-                radius: 9,
-                intensity: glow * 0.8
-            )
+            if paintedRunes {
+                CityWeatherFX.drawRuneGlow(
+                    context: &ctx,
+                    at: IsoProjection.project(eye.midX, eye.midY, eyeZ),
+                    radius: 5,
+                    intensity: winkProgress != nil ? 1 : glow
+                )
+                CityWeatherFX.drawRuneGlow(
+                    context: &ctx,
+                    at: IsoProjection.project(torso.midX, torso.midY, torsoTop),
+                    radius: 9,
+                    intensity: glow * 0.8
+                )
+            }
             CityWeatherFX.drawRunePebbles(
                 context: &ctx,
                 center: IsoProjection.project(head.midX, head.midY, headTop + 0.8),

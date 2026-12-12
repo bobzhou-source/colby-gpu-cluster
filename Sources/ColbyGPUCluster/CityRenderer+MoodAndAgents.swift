@@ -221,6 +221,11 @@ extension CityRenderer {
 
     // MARK: Cluster mood
 
+    func stormShade(_ field: CityVoxelFrame) -> Color {
+        let strength = field.flash ? 0.16 : 0.48 - 0.25 * field.sample.night
+        return Color(red: 0.055, green: 0.115, blue: 0.225).opacity(strength)
+    }
+
     /// Ground decals of the weather: cloud shadows always drift; surge and
     /// storm add puddle ripples on sidewalks and plazas.
     func drawMoodGround(
@@ -230,6 +235,11 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         time: TimeInterval
     ) {
+        // Darken the retained terrain before light pools, not the lit windows,
+        // lanterns or wet edges that the depth pass will paint over it.
+        if let field = voxelFrame, field.storm {
+            context.fill(Path(plan.visibleRect), with: .color(stormShade(field)))
+        }
         let shadows = CityWeatherFX.cloudShadows(
             time: time,
             tier: mood.tier,
@@ -431,13 +441,27 @@ extension CityRenderer {
         for frame in frames {
             let foot = IsoProjection.project(frame.x, frame.y, frame.z)
             guard visible.contains(foot) else { continue }
-            let sprite = CityAgentSystem.spriteCandidates(archetype: frame.archetype, state: frame.state, heading: frame.heading)
-            let isCorgi = frame.archetype == .corgi
-            let key = spriteAtlas.firstAvailableKey(isCorgi ? sprite.candidates.filter { $0.hasPrefix("prop.corgi") } : sprite.candidates)
-            let time = date.timeIntervalSinceReferenceDate
-            let leap = isCorgi && frame.state == .cheer && !reduceMotion ? 0.55 * CGFloat(abs(sin(time * 7.5))) : 0
-            let bodyAnchor = isCorgi ? IsoProjection.project(frame.x, frame.y, frame.z + 0.05 + leap) : foot
-            let visualBounds = key.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: bodyAnchor, flipX: sprite.flipX) }
+            let visualBounds: CGRect?
+            let draw: CityLiveDraw
+            if let voxelFrame {
+                let actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
+                visualBounds = actor.bounds(at: foot)
+                draw = { [self] ctx in
+                    drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample,
+                                   emote: frame.emote, phase: frame.animationPhase)
+                }
+            } else {
+                let sprite = CityAgentSystem.spriteCandidates(archetype: frame.archetype, state: frame.state, heading: frame.heading)
+                let isCorgi = frame.archetype == .corgi
+                let key = spriteAtlas.firstAvailableKey(isCorgi ? sprite.candidates.filter { $0.hasPrefix("prop.corgi") } : sprite.candidates)
+                let time = date.timeIntervalSinceReferenceDate
+                let leap = isCorgi && frame.state == .cheer && !reduceMotion ? 0.55 * CGFloat(abs(sin(time * 7.5))) : 0
+                let bodyAnchor = isCorgi ? IsoProjection.project(frame.x, frame.y, frame.z + 0.05 + leap) : foot
+                visualBounds = key.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: bodyAnchor, flipX: sprite.flipX) }
+                draw = { [self] ctx in
+                    drawAgent(frame, context: &ctx, foot: foot, at: bodyAnchor, sprite: sprite, key: key, sample: sample, date: date)
+                }
+            }
             queue.enqueue(
                 CitySceneEntity(
                     id: "agent-\(frame.id)",
@@ -448,10 +472,9 @@ extension CityRenderer {
                     projectedVisualBounds: visualBounds,
                     hitTarget: .agent(frame.id),
                     minimumHitRadius: 8
-                )
-            ) { [self] ctx in
-                drawAgent(frame, context: &ctx, foot: foot, at: bodyAnchor, sprite: sprite, key: key, sample: sample, date: date)
-            }
+                ),
+                draw: draw
+            )
         }
     }
 
@@ -604,7 +627,7 @@ extension CityRenderer {
             pixelScale: min(1, 1.6 / max(0.01, cameraScale))
         )
         let overcast: Double = switch mood.tier {
-        case .storm: 0.20
+        case .storm: voxelFrame == nil ? 0.20 : 0.045
         case .surge: 0.07
         default: 0
         }
@@ -752,6 +775,29 @@ extension CityRenderer {
     ) {
         guard opacity > 0 else { return }
         let hash = stableByteHash(key)
+        if let voxelFrame {
+            let archetype: AgentArchetype = switch role {
+            case .own: .own
+            case .researcher: .researcher
+            case .agent: action == .work ? .worker : .courier
+            case .shopper: .visitor
+            }
+            let state: AgentState = switch action {
+            case .walk: speedMultiplier >= 1.25 ? .hurry : .walk
+            case .idle: .idle
+            case .sit: .sit
+            case .work: .work
+            case .wait: .wait
+            case .cheer: .cheer
+            }
+            let phase = Double((hash & Int.max) % 97) / 17
+            let actor = CityVoxelActors(role: archetype, state: state, angle: CityVoxelActors.angle(projected: heading),
+                                        seed: hash, phase: phase, field: voxelFrame, reduceMotion: reduceMotion,
+                                        speed: speedMultiplier)
+            drawVoxelActor(actor, context: &context, at: point, date: date, sample: sample,
+                           opacity: opacity, emote: emoteKey, phase: phase)
+            return
+        }
         let actorKeys = Self.actorSpriteCandidates(role: role, action: action)
         if let actorKey = spriteAtlas.firstAvailableKey(actorKeys) {
             let shirt = shirtColor ?? Self.actorShirtPalette[(hash & Int.max) % Self.actorShirtPalette.count]
@@ -941,6 +987,9 @@ extension CityRenderer {
             guard var rect = spriteAtlas.projectedSpriteBounds(key: "prop.picnic.blanket", at: anchor) else {
                 return CityWorldBox(x: scene.x - 1.4, y: scene.y - 1, w: 2.8, d: 2, z0: scene.z + 0.02, z1: scene.z + 0.02).projectedBounds
             }
+            if let dog = activityCorgi(plotID: plotID, walking: false, joyful: corgiJoyful) {
+                return rect.union(dog.bounds(at: IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z)))
+            }
             let leap = corgiJoyful && !reduceMotion ? 0.55 * CGFloat(abs(sin(time * 7.5))) : 0
             let dog = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z + leap)
             if let dogRect = spriteAtlas.projectedSpriteBounds(key: "prop.corgi.anim", at: dog, flipX: true) {
@@ -951,13 +1000,24 @@ extension CityRenderer {
         guard scene.kind == .dogWalk else { return nil }
         let pose = dogWalkPose(scene: scene, plotID: plotID, time: time)
         let dog = pose.dog
+        if let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: pose.heading) {
+            return actor.bounds(at: dog)
+        }
         return spriteAtlas.projectedSpriteBounds(key: "prop.corgi.anim", at: dog, flipX: pose.flipX)
             ?? CGRect(x: dog.x - 3.2, y: dog.y - 4.3, width: 6.4, height: 6.3)
     }
 
+    private func activityCorgi(plotID: String, walking: Bool, joyful: Bool, heading: Int = 4) -> CityVoxelActors? {
+        guard let voxelFrame else { return nil }
+        let seed = Self.byteHash(plotID)
+        return CityVoxelActors(role: .corgi, state: joyful ? .cheer : walking ? .walk : .sit,
+                               angle: heading, seed: seed, phase: Double(seed % 17) * 0.2,
+                               field: voxelFrame, reduceMotion: reduceMotion)
+    }
+
     private func dogWalkPose(
         scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval
-    ) -> (walker: CGPoint, dog: CGPoint, flipX: Bool) {
+    ) -> (walker: CGPoint, dog: CGPoint, flipX: Bool, heading: Int) {
         let angle = time * 0.45 + Double(stableByteHash("\(plotID)-dog") % 13)
         let wx = scene.x + CGFloat(cos(angle)) * 1.1
         let wy = scene.y + CGFloat(sin(angle)) * 0.7
@@ -965,7 +1025,10 @@ extension CityRenderer {
         let walker = IsoProjection.project(wx, wy, z)
         let dog = IsoProjection.project(wx + CGFloat(cos(angle + 0.9)), wy + CGFloat(sin(angle + 0.9)) * 0.7, z)
         let previousX = IsoProjection.project(wx + CGFloat(cos(angle + 0.75)), wy + CGFloat(sin(angle + 0.75)) * 0.7, z).x
-        return (walker, dog, dog.x < previousX)
+        let dx = -1.1 * sin(angle) - sin(angle + 0.9)
+        let dy = 0.7 * (cos(angle) + cos(angle + 0.9))
+        let heading = (Int((atan2(dy, dx) * 4 / .pi).rounded()) * 2) & 15
+        return (walker, dog, dog.x < previousX, heading)
     }
 
     private func drawPicnic(
@@ -1019,34 +1082,40 @@ extension CityRenderer {
                     emoteKey: emote
                 )
             }
-            if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]) {
-                // A clicked corgi leaps: two quick hops off the blanket.
-                let leap = corgiJoyful && !reduceMotion ? 0.55 * CGFloat(abs(sin(t * 7.5))) : 0
+            let actor = activityCorgi(plotID: plotID, walking: false, joyful: corgiJoyful)
+            let corgiKey = actor == nil ? spriteAtlas.firstAvailableKey(["prop.corgi.anim"]) : nil
+            if actor != nil || corgiKey != nil {
+                // Voxel jumps are articulated relative to a fixed ground pivot.
+                let leap = actor == nil && corgiJoyful && !reduceMotion ? 0.55 * CGFloat(abs(sin(t * 7.5))) : 0
                 let corgiPt = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, scene.z + 0.05 + leap)
                 let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
                 let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
                 let excited = corgiJoyful || nearCorgi
                 let corgiPhase = Double(sitSeed % 23) * 0.25
-                _ = spriteAtlas.drawAnySprite(
-                    key: corgiKey,
-                    context: &context,
-                    at: corgiPt,
-                    flipX: true,
-                    time: date.timeIntervalSinceReferenceDate,
-                    phaseOffset: corgiPhase,
-                    speedMultiplier: excited ? 2.0 : 1.0,
-                    reduceMotion: reduceMotion,
-                    sample: sample,
-                    litFraction: 0.0,
-                    opacity: opacity
-                )
+                if let actor {
+                    drawVoxelActor(actor, context: &context, at: corgiPt, date: date, sample: sample, opacity: opacity)
+                } else if let corgiKey {
+                    _ = spriteAtlas.drawAnySprite(
+                        key: corgiKey,
+                        context: &context,
+                        at: corgiPt,
+                        flipX: true,
+                        time: date.timeIntervalSinceReferenceDate,
+                        phaseOffset: corgiPhase,
+                        speedMultiplier: excited ? 2.0 : 1.0,
+                        reduceMotion: reduceMotion,
+                        sample: sample,
+                        litFraction: 0.0,
+                        opacity: opacity
+                    )
+                }
                 let periodicHeart = !reduceMotion && ((Int(floor(t / 5.5)) + sitSeed) % 5 == 0)
                 if excited || periodicHeart {
                     drawEmoteBubble(
                         key: "emote.heart",
                         context: &context,
                         at: corgiPt,
-                        aboveWorldHeight: 1.25,
+                        aboveWorldHeight: actor?.height ?? 1.25,
                         date: date,
                         sample: sample,
                         opacity: opacity,
@@ -1173,10 +1242,11 @@ extension CityRenderer {
         windAllocation: Double = 0.5,
         corgiJoyful: Bool = false
     ) {
-        let (walker, dog, flipX) = dogWalkPose(scene: scene, plotID: plotID, time: time)
+        let (walker, dog, flipX, heading) = dogWalkPose(scene: scene, plotID: plotID, time: time)
+        let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: heading)
         var leash = Path()
-        leash.move(to: CGPoint(x: walker.x, y: walker.y - 2.2))
-        leash.addLine(to: CGPoint(x: dog.x, y: dog.y - 0.8))
+        leash.move(to: CGPoint(x: walker.x, y: walker.y - (actor == nil ? 2.2 : 3.5)))
+        leash.addLine(to: CGPoint(x: dog.x, y: dog.y - (actor.map { ($0.height - 0.55) * IsoProjection.fz } ?? 0.8)))
         context.stroke(leash, with: .color(Self.outlineInk.opacity(0.4 * opacity)), lineWidth: 0.5)
         drawBlob(
             context: &context,
@@ -1189,6 +1259,11 @@ extension CityRenderer {
             action: .walk,
             speedMultiplier: 0.85 + 0.5 * windAllocation
         )
+        if let actor {
+            drawVoxelActor(actor, context: &context, at: dog, date: date, sample: sample, opacity: opacity,
+                           emote: corgiJoyful ? "emote.heart" : nil)
+            return
+        }
         if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]),
            spriteAtlas.drawAnySprite(
                key: corgiKey,

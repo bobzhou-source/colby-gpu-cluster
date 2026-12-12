@@ -11,7 +11,7 @@ enum CityVoxelVehicles {
     private static let glass: UInt32 = 0x41616d
     private static let brass: UInt32 = 0xcbb477
     private static let headlight: UInt32 = 0xffe6af
-    private static let taillight: UInt32 = 0xff644d
+    private static let taillight: UInt32 = 0xff3028
     private static let amberLight: UInt32 = 0xffad47
 
     private static let townCoats: [UInt32] = [
@@ -98,13 +98,14 @@ enum CityVoxelVehicles {
     /// light grid does the conversion to anchor-relative texels for shading.
     static func forEachLight(
         for car: CityVehicle, hazardOn: Bool = false,
-        _ visit: (SIMD3<Float>, UInt32, Float, Float) -> Void
+        _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void
     ) {
         guard car.lampsOn else { return }
         let style = design(for: car).style
         let profile = style.profile
         let center = car.voxelCenter
-        let direction = car.voxelHeading.direction
+        let heading = car.voxelHeading
+        let direction = heading.direction
         let dx = Float(direction.dx), dy = Float(direction.dy)
         let x = Float(center.x), y = Float(center.y)
         let scale = Float(texelsPerWorldUnit)
@@ -114,27 +115,24 @@ enum CityVoxelVehicles {
         } else {
             ambientStrength = 1
         }
-        func socket(_ f: Float, _ lateral: Float, _ z: Float, _ color: UInt32, _ radius: Float, _ strength: Float) {
-            visit(SIMD3(x + (f * dx - lateral * dy) / scale,
-                        y + (f * dy + lateral * dx) / scale, z / scale),
-                  color, radius, strength * ambientStrength)
+        func socket(_ f: Float, _ z: Float, _ color: UInt32, _ radius: Float, _ strength: Float, beam: Int? = nil) {
+            visit(SIMD3(x + f * dx / scale, y + f * dy / scale, z / scale),
+                  color, radius, strength * ambientStrength, beam)
         }
+        // One paired-beam stamp at the bumper and one shared red reflection
+        // keep a single car from occupying all four wall-light slots.
         let front = Float(profile.halfLength) + 0.5
-        let lateral = Float(profile.lampY)
-        for side in 0..<2 {
-            let sign: Float = side == 0 ? -1 : 1
-            socket(front, sign * lateral, Float(profile.lampZ) + 1.5, headlight, 1.85, 0.95)
-            socket(-front, sign * lateral, Float(profile.lampZ) + 1.5, taillight, 0.78, 0.46)
-            if hazardOn {
-                let marker = Float(profile.halfWidth) - 1
-                socket(front, sign * marker, Float(profile.lampZ) + 0.5, amberLight, 0.58, 0.50)
-                socket(-front, sign * marker, Float(profile.lampZ) + 0.5, amberLight, 0.58, 0.50)
-            }
+        let height = Float(profile.lampZ) + 1.5
+        socket(front, height, 0xffce83, 4.2, 1.42, beam: heading.angle)
+        socket(-front, height, taillight, 1.48, 1.04)
+        if hazardOn {
+            socket(front, height, amberLight, 0.90, 0.75)
+            socket(-front, height, amberLight, 0.90, 0.75)
         }
         if style == .serviceTruck {
-            socket(12, 0, 30, amberLight, 0.52, 0.38)
+            socket(12, 30, amberLight, 0.52, 0.38)
         } else if style == .taxi {
-            socket(-2, 0, 26, headlight, 0.42, 0.28)
+            socket(-2, 26, headlight, 0.42, 0.28)
         }
     }
 

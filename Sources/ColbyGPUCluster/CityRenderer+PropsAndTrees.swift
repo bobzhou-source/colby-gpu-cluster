@@ -693,7 +693,8 @@ extension CityRenderer {
             )
         )
         if renderStyle == .voxel {
-            let emissionStep = Int((lighting.localLightIntensity * 8).rounded())
+            let intensity = voxelFrame?.localIntensity ?? lighting.localLightIntensity
+            let emissionStep = min(8, Int((intensity * 8).rounded()))
             drawVoxel(context: &context, key: "prop.lantern.\(emissionStep)", at: ground) {
                 CityVoxelProps.lantern(emission: UInt8(emissionStep * 30))
             }
@@ -783,6 +784,10 @@ extension CityRenderer {
     }
 
     func drawTreeShadow(context: inout GraphicsContext, tree: Tree, sample: CityPalette.Sample, z: CGFloat = 0.02) {
+        if voxelFrame != nil {
+            drawVoxelTreeShadow(context: &context, tree: tree, z: z)
+            return
+        }
         let canopySize = 0.65 + tree.size * 0.6
         let plumpness = CGFloat(Self.voxelTreeCanopyCount(x: tree.x, y: tree.y))
         let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
@@ -820,6 +825,10 @@ extension CityRenderer {
         wind: TreeWind? = nil,
         includeShadow: Bool = true
     ) {
+        if voxelFrame != nil {
+            drawVoxelTree(context: &context, tree: tree, lollipop: lollipop, includeShadow: includeShadow)
+            return
+        }
         let species = Self.treeSpecies(for: tree, lollipop: lollipop)
         let canopySize = 0.65 + tree.size * 0.6
         if includeShadow { drawTreeShadow(context: &context, tree: tree, sample: sample) }

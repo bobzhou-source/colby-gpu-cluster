@@ -689,7 +689,10 @@ struct CitySceneStaticPaths {
         self.avenuePath = avenuePath
         self.renderBoundsByPlotID = Dictionary(uniqueKeysWithValues: scape.plots.map { plot in
             var bounds = Self.renderBounds(for: plot)
-            if !plot.isCivic {
+            if plot.isCivic {
+                // The rim may be off screen while the suspended crag is still visible.
+                bounds.size.height += CityVoxelProps.islandDepth(for: plot) * IsoProjection.fz
+            } else {
                 for building in plot.buildings {
                     bounds = bounds.union(CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds)
                 }

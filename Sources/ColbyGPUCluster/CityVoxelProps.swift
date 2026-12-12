@@ -158,71 +158,174 @@ enum CityVoxelProps {
     static let islandScale: CGFloat = 3
     static let islandTexelsPerUnit: CGFloat = 12
 
-    /// A fractured slate shelf under each civic yard: cross-sections retreat
-    /// toward an off-centre spine, interrupted by short outcrops rather than
-    /// an even pyramid taper. The grass crown is at z=0.
-    static func island(width: Int, depth: Int, variant: Int) -> CityVoxelStack {
-        let section: [(z: Int, h: Int, span: Int, shiftX: Int, shiftY: Int, color: UInt32)] = [
-            (-81, 12, 33, -10, 4, 0x485264),
-            (-69, 10, 48, -8, 3, 0x526075),
-            (-59, 13, 59, -6, 1, 0x485367),
-            (-46, 12, 69, -4, 0, 0x626B7A),
-            (-34, 10, 82, -2, 2, 0x515A70),
-            (-24, 9, 89, -1, 0, 0x6B7281),
-            (-15, 7, 95, 0, 0, 0x777580),
-            (-8, 5, 97, 0, 0, 0x88735E),
-            (-3, 3, 99, 0, 0, 0x7D8A60),
-        ]
+    /// The deep keel sits toward the near corner: a centred point would
+    /// disappear behind the lawn at the camera's 3.4:5.5 pitch.
+    private static func keel(_ width: Int, _ depth: Int) -> Int {
+        max(100, min(width, depth) * 69 / 100)
+    }
+
+    nonisolated static func islandDepth(for plot: CityPlot) -> CGFloat {
+        let w = Int((plot.w * islandTexelsPerUnit).rounded())
+        let d = Int((plot.d * islandTexelsPerUnit).rounded())
+        return CGFloat(keel(w, d) + 17) / islandTexelsPerUnit
+    }
+
+    static func island(width: Int, depth: Int, variant: Int, waterfall: Bool = false) -> CityVoxelStack {
         var stack = CityVoxelStack()
-        for (index, layer) in section.enumerated() {
-            let wholeWidth = max(1, width * layer.span / 100)
-            let wholeDepth = max(1, depth * layer.span / 100)
-            let centerX = width * layer.shiftX / 100
-            let centerY = depth * layer.shiftY / 100
-            let firstY = centerY - wholeDepth / 2
-            let stripCount = min(wholeDepth, 11)
-            let material: CityVoxelMaterial = index < 7 ? .slate : index == 7 ? .stone : .foliage
-            for strip in 0..<stripCount {
-                let y0 = firstY + wholeDepth * strip / stripCount
-                let y1 = firstY + wholeDepth * (strip + 1) / stripCount
-                let endDistance = min(strip, stripCount - 1 - strip)
-                let cut = wholeWidth * max(0, 2 - endDistance) / 21
-                // Use neighbouring strata's same seam seed for the upper two
-                // profiles so the turf overhang stays attached to the soil.
-                let seed = (index < 7 ? index : 7) * 71 + strip * 43 + variant * 151
-                let edgeWidth = max(1, wholeWidth / (index >= 7 ? 52 : 19))
-                let pull = (seed * seed % 97) * edgeWidth / 97
-                let push = (seed * 37 % 83) * edgeWidth / 83
-                let x0 = centerX - wholeWidth / 2 + cut + pull
-                let x1 = centerX + wholeWidth / 2 - cut - push
-                guard x1 > x0 else { continue }
-                stack.box(x0, y0, layer.z, x1 - x0, y1 - y0, layer.h, layer.color, material: material, ao: index < 7 ? 12 : 3)
-                if index < 7 && strip % 3 == 1 && y1 - y0 > 4 {
-                    let ledge = max(1, min(edgeWidth, (width + depth) / 80))
-                    let tint: UInt32 = index.isMultiple(of: 2) ? 0x626B83 : 0x76798B
-                    stack.box(x1, y0 + 1, layer.z + 2, ledge, y1 - y0 - 3, 3, tint, material: .slate, ao: 8)
+        let x0 = -width / 2, y0 = -depth / 2
+        let x1 = x0 + width, y1 = y0 + depth
+        let length = keel(width, depth)
+        let cols = max(1, width / 27), rows = max(1, depth / 27)
+        let spillY = y0 + depth * 42 / 100
+        let channel = max(4, depth / 23)
+
+        // Deep shadow in the joints, then a field of uneven basalt teeth.
+        stack.box(x0 + 2, y0 + 2, -23, width - 4, depth - 4, 16, 0x393B4E, material: .slate)
+        for row in 0..<rows {
+            let y = y0 + depth * row / rows
+            let d = y0 + depth * (row + 1) / rows - y
+            for col in 0..<cols {
+                let x = x0 + width * col / cols
+                let w = x0 + width * (col + 1) / cols - x
+                let seed = ((col * 47 + row * 137 + variant * 59 + 17) * 7919) % 1009
+                let dx = abs(100 * (2 * col + 1) / (2 * cols) - 78)
+                let dy = abs(100 * (2 * row + 1) / (2 * rows) - 77)
+                let retreat = max(dx, dy) + (dx + dy) / 3
+                let height = min(100, max(24, 112 - retreat - seed % 22)) * length / 100
+                let nearX = col == cols - 1, nearY = row == rows - 1
+                let inSpill = waterfall && nearX && y + d > spillY - channel && y < spillY + channel
+                let insetX = nearX ? (inSpill ? 5 : seed % 4) : 0
+                let insetY = nearY ? seed / 5 % 4 : 0
+                crag(&stack, x: x, y: y, w: w - insetX, d: d - insetY, height: height, seed: seed)
+                if nearX && !inSpill && (row + variant) % 3 != 1 {
+                    moss(&stack, x: x1 - insetX, y: y + d / 2, acrossX: false, seed: seed)
+                }
+                if nearY && (col + variant) % 3 != 2 {
+                    moss(&stack, x: x + w / 2, y: y1 - insetY, acrossX: true, seed: seed)
+                }
+                if (nearY && col == cols / 3) || (nearX && row == rows * 2 / 3 && !inSpill) {
+                    crystal(&stack, x: x + w / 2, y: y + d / 2, z: -height, blue: nearX)
                 }
             }
         }
-        // Flat limestone setts on a narrow path, not a second full platform.
-        let pathY = depth / 3
-        let tileWidth = max(1, width / 14)
-        let tileDepth = max(1, depth / 12)
-        for tile in -4...4 {
-            let stone: UInt32 = (tile + variant).isMultiple(of: 3) ? 0xA69A86 : 0xB6A992
-            stack.box(tile * tileWidth, pathY, 0, max(1, tileWidth - 2), tileDepth, 1, stone, material: .stone)
+
+        // Individually jointed coping above a recessed dark drip moulding.
+        stack.box(x0, y0, -9, width, depth, 3, 0x474A55, material: .stone)
+        stack.box(x0, y0, -6, width, depth, 6, 0xA5AA70, material: .foliage)
+        for side in [false, true] {
+            let span = side ? width : depth
+            let count = max(1, span / 12)
+            for i in 0..<count {
+                let a = span * i / count
+                let b = span * (i + 1) / count
+                let color: UInt32 = (i + variant) % 3 == 0 ? 0x8A909D : 0x797F8D
+                for edge in [0, (side ? depth : width) - 5] {
+                    let x = x0 + (side ? a : edge), y = y0 + (side ? edge : a)
+                    stack.box(x, y, -6, side ? b - a : 5, side ? 5 : b - a, 6, color, material: .stone)
+                    stack.box(x, y, -6, side ? 1 : 5, side ? 5 : 1, 6, 0x525967, material: .stone)
+                }
+            }
+        }
+        for i in 0..<(width * depth / 180) {
+            let seed = i * 173 + variant * 71
+            let x = x0 + 7 + (seed * 37 % max(1, width - 18))
+            let y = y0 + 7 + (seed * seed % 10007) % max(1, depth - 18)
+            let tint: UInt32 = i % 3 == 0 ? 0xB9B979 : 0x959E62
+            stack.box(x, y, -1, 2 + seed % 4, 1 + i % 3, 1, tint, material: .foliage)
+            if i % 4 == 0 {
+                stack.box(x + 1, y, 0, 1, 1, 2, 0x85934F, material: .foliage)
+                stack.box(x + 3, y + 1, 0, 1, 1, 1, 0xD0C887, material: .foliage)
+            }
+        }
+        let tile = max(1, width / 14)
+        for i in -4...4 {
+            let stone: UInt32 = (i + variant).isMultiple(of: 3) ? 0xA69A86 : 0xB6A992
+            stack.box(i * tile, depth / 3, 0, tile - 2, depth / 12, 1, stone, material: .stone)
+        }
+        if waterfall {
+            let run = max(10, width / 9)
+            for bank in [-1, 1] {
+                let y = spillY + bank * (channel + 2)
+                stack.box(x1 - run, y - 2, 0, run - 1, 4, 2, 0x717F58, material: .foliage)
+                stack.box(x1 - 8, y - 2, 1, 5, 4, 3, 0x8E956D, material: .stone)
+            }
+            stack.box(x1 - run, spillY - channel, 0, run, 2 * channel, 1, 0x5A93AD, material: .glass)
+            for dy in stride(from: -channel, to: channel, by: 3) {
+                let reach = 2 + (dy + channel) % 7
+                let color: UInt32 = reach < 5 ? 0xD0EFF0 : 0x91CBD7
+                stack.box(x1 - reach, spillY + dy, -2, reach + 1, 3, 3, color, material: .glass)
+            }
         }
         return stack
     }
 
-    /// Cool, low-angle spill onto the cliff's two inward-facing profiles.
+    private static func crag(_ stack: inout CityVoxelStack, x: Int, y: Int, w: Int, d: Int, height: Int, seed: Int) {
+        let upper: UInt32 = seed % 3 == 0 ? 0x747787 : 0x676D80
+        let lower: UInt32 = seed % 2 == 0 ? 0x494F68 : 0x555E76
+        let shoulder = min(height / 2, 22 + seed % 14)
+        let breakZ = shoulder + (height - shoulder) * (4 + seed % 3) / 10
+        var top = 8
+        for (bottom, cut, tone) in [(shoulder, 1, upper), (breakZ, 2, lower),
+                                    (height - (height - breakZ) / 2, 4, UInt32(0x434C65)),
+                                    (height, 8, UInt32(0x3C435D))] {
+            let bevel = max(2, min(w, d) / 6)
+            let left = x + cut, back = y + cut
+            let span = w - 2 * cut, depth = d - 2 * cut
+            let h = bottom - top
+            // Chamfered cross section; offset highlights fracture each
+            // exposed face instead of striping the entire island.
+            stack.box(left + bevel, back, -bottom, span - 2 * bevel, depth, h, tone, material: .slate)
+            stack.box(left, back + bevel, -bottom, span, depth - 2 * bevel, h, tone, material: .slate)
+            stack.box(left + 2, back + 2, -bottom, span - 4, depth - 4, h, tone, material: .slate)
+            if h > 7 {
+                let facet: UInt32 = cut == 1 ? 0x848897 : 0x626C85
+                let z = -bottom + h / 4
+                stack.box(left + bevel + seed % 3, back + depth, z, span / 3, 1, h / 2, facet, material: .slate)
+                stack.box(left + span, back + bevel, z + 2, 1, depth / 3, h / 3, facet, material: .slate)
+                stack.box(left + bevel, back + depth - 1, -bottom, span - 2 * bevel, 1, 2, 0x373F56, material: .slate)
+            }
+            top = bottom
+        }
+    }
+
+    private static func moss(_ stack: inout CityVoxelStack, x: Int, y: Int, acrossX: Bool, seed: Int) {
+        func tuft(_ along: Int, _ out: Int, _ z: Int, _ span: Int, _ depth: Int, _ h: Int, _ color: UInt32) {
+            stack.box(x + (acrossX ? along : out), y + (acrossX ? out : along), z,
+                      acrossX ? span : depth, acrossX ? depth : span, h, color, material: .foliage)
+        }
+        let base = -13 - seed % 12
+        tuft(-8, -5, base, 16, 7, 3, 0x667748)
+        tuft(-6, -3, base + 3, 9, 5, 2, 0x99A761)
+        for i in 0..<3 {
+            let steps = 3 + (seed / (i + 1)) % 9
+            for j in 0..<steps {
+                let t = seed + i * 19 + j
+                let along = i * 5 - 6 + (t / 3) % 2
+                tuft(along, 1, base - 4 * (j + 1), 1 + (j < 3 ? 1 : 0), 1, 5, 0x506346)
+                let leaf: UInt32 = t % 3 == 0 ? 0x90A159 : 0x71844C
+                tuft(along + (t % 2 == 0 ? -2 : 1), 1, base - 4 * j - 3, 2, 2, 2, leaf)
+            }
+        }
+    }
+
+    private static func crystal(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, blue: Bool) {
+        let body: UInt32 = blue ? 0x67A7BE : 0x968ACD
+        let glint: UInt32 = blue ? 0xACDFE3 : 0xD4C5F7
+        for (dx, dy, h) in [(0, 0, 14), (-4, 3, 7), (3, -3, 9)] {
+            stack.box(x + dx - 2, y + dy - 2, z - h, 5, 5, h + 4, body, material: .glass, emission: 64)
+            stack.box(x + dx, y + dy + 2, z - h, 2, 1, h, glint, material: .glass, emission: 98)
+            stack.box(x + dx - 1, y + dy - 1, z - h - 3, 3, 3, 3, body, material: .glass, emission: 74)
+        }
+    }
+
     static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] {
-        let w = Float(width), d = Float(depth)
-        let radius = max(w, d) * 0.72
-        let intensity = 0.10 + 0.38 * Float(night)
+        let w = Float(width), d = Float(depth), drop = Float(keel(width, depth))
+        let intensity = 0.15 + 0.39 * Float(night)
         return [
-            CityPixelLight(position: SIMD3(w * 0.67, d * 0.02, -61), color: 0xA3BEFF, radius: radius, intensity: intensity),
-            CityPixelLight(position: SIMD3(w * 0.08, d * 0.76, -49), color: 0xB6A5F3, radius: radius, intensity: intensity * 0.7),
+            CityPixelLight(position: SIMD3(w * 0.61, d * 0.17, -drop * 0.77), color: 0x8ACDE9,
+                           radius: drop * 0.88, intensity: intensity),
+            CityPixelLight(position: SIMD3(-w * 0.15, d * 0.62, -drop * 0.61), color: 0xB9A6F5,
+                           radius: drop * 0.84, intensity: intensity * 0.8),
         ]
     }
 }
