@@ -1320,9 +1320,11 @@ enum CityVoxelBuildings {
             let z0 = slab + 4, h = max(18, height - z0)
             let color: UInt32 = repair ? 0x8b9891 : 0x9a7953
             let deck: UInt32 = repair ? 0xa78b67 : 0xc59e62
-            let a = w / 9, b = w * 8 / 9, outer = d + 27
+            // The rig stays inside the façade's 0.3-unit nav stand-off (+ clearance)
+            // so walkers reaching the door never stand among posts or ladders.
+            let a = w / 9, b = w * 8 / 9, outer = d + 10
             for x in [a, w / 2, b] {
-                box(x - 3, outer - 3, slab, 8, 8, 4, stone, .stone)
+                box(x - 2, outer - 2, slab, 6, 6, 4, stone, .stone)
                 box(x, outer, z0, 3, 3, h + 10, color, .metal)
                 box(x, d + 6, z0, 3, 3, h + 9, mix(color, ink, 24), .metal)
             }
@@ -1330,20 +1332,20 @@ enum CityVoxelBuildings {
             for level in 1...levels {
                 let deckZ = z0 + h * level / levels - 5
                 let below = z0 + h * (level - 1) / levels
-                box(a - 3, d + 4, deckZ, b - a + 9, 29, 3, deck, .wood)
-                for depth in [8, 15, 22] { box(a - 3, d + depth, deckZ + 3, b - a + 9, 1, 1, timber, .wood) }
+                box(a - 3, d + 4, deckZ, b - a + 9, 9, 3, deck, .wood)
+                for depth in [7, 10] { box(a - 3, d + depth, deckZ + 3, b - a + 9, 1, 1, timber, .wood) }
                 box(a, outer, deckZ + 13, b - a + 3, 3, 3, color, .metal)
                 let lo = level % 2 == 0 ? a : w / 2
                 let hi = level % 2 == 0 ? w / 2 : b
                 for step in 0..<max(1, (hi - lo) / 5) {
                     let x = lo + step * 5
                     let z = below + max(0, deckZ - below) * (x - lo) / max(1, hi - lo)
-                    box(x, outer + 2, z, 6, 2, 3, color, .metal)
+                    box(x, outer + 1, z, 6, 2, 3, color, .metal)
                 }
             }
             let ladderX = a + (b - a) / 6
-            for x in [ladderX, ladderX + 11] { box(x, outer + 7, slab, 2, 3, h + 6, deck, .wood) }
-            for z in stride(from: z0 + 6, to: z0 + h, by: 8) { box(ladderX, outer + 7, z, 13, 3, 2, deck, .wood) }
+            for x in [ladderX, ladderX + 11] { box(x, outer, slab, 2, 3, h + 6, deck, .wood) }
+            for z in stride(from: z0 + 6, to: z0 + h, by: 8) { box(ladderX, outer, z, 13, 3, 2, deck, .wood) }
         }
 
         mutating func barrier() {

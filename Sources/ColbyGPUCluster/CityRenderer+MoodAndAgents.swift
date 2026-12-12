@@ -444,10 +444,12 @@ extension CityRenderer {
             let foot = IsoProjection.project(frame.x, frame.y, frame.z)
             guard visible.contains(foot) else { continue }
             let visualBounds: CGRect?
+            let actorHeight: CGFloat
             let draw: CityLiveDraw
             if let voxelFrame {
                 let actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
                 visualBounds = actor.bounds(at: foot)
+                actorHeight = actor.height
                 draw = { [self] ctx in
                     drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample,
                                    emote: frame.emote, phase: frame.animationPhase)
@@ -460,6 +462,7 @@ extension CityRenderer {
                 let leap = isCorgi && frame.state == .cheer && !reduceMotion ? 0.55 * CGFloat(abs(sin(time * 7.5))) : 0
                 let bodyAnchor = isCorgi ? IsoProjection.project(frame.x, frame.y, frame.z + 0.05 + leap) : foot
                 visualBounds = key.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: bodyAnchor, flipX: sprite.flipX) }
+                actorHeight = Self.spriteActorHeight
                 draw = { [self] ctx in
                     drawAgent(frame, context: &ctx, foot: foot, at: bodyAnchor, sprite: sprite, key: key, sample: sample, date: date)
                 }
@@ -470,7 +473,8 @@ extension CityRenderer {
                     layer: .world,
                     anchor: CityWorldAnchor(x: frame.x, y: frame.y, z: frame.z),
                     sortKey: IsoProjection.sortKey(x: frame.x, y: frame.y),
-                    box: .around(x: frame.x, y: frame.y, radius: 0.22, z0: frame.z, z1: frame.z + 1.3),
+                    box: .around(x: frame.x, y: frame.y, radius: 0.22, z0: frame.z, z1: frame.z + actorHeight),
+                    screenBounds: visualBounds,
                     projectedVisualBounds: visualBounds,
                     hitTarget: .agent(frame.id),
                     minimumHitRadius: 8
@@ -770,6 +774,21 @@ extension CityRenderer {
     static func pairedShirts(plotID: String) -> (Color, Color) {
         let (a, b) = pairedShirtIndexes(plotID: plotID)
         return (actorShirtPalette[a], actorShirtPalette[b])
+    }
+
+    /// World height of a canvas-sprite actor, hat to heel.
+    static let spriteActorHeight: CGFloat = 1.45
+
+    /// Depth box and screen bounds for a `drawBlob` actor standing at
+    /// (x, y, z). Voxel actors are sized for the tallest pose they can strike
+    /// (an umbrella walk), so nothing behind them paints over their head.
+    func blobDepth(x: CGFloat, y: CGFloat, z: CGFloat, foot: CGPoint) -> (box: CityWorldBox, bounds: CGRect) {
+        let voxel = voxelFrame != nil
+        let height = voxel ? 86 / CitySpriteAtlas.groundTexelsPerWorldUnit : Self.spriteActorHeight
+        let half: CGFloat = voxel ? 7 : 4.5
+        let rise = height * IsoProjection.fz
+        return (.around(x: x, y: y, radius: 0.22, z0: z, z1: z + height),
+                CGRect(x: foot.x - half, y: foot.y - rise, width: 2 * half, height: rise + 1.5))
     }
 
     func drawBlob(

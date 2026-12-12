@@ -159,6 +159,23 @@ struct CityPlaza: Sendable, Equatable {
     let blockID: String
     let x: CGFloat
     let y: CGFloat
+
+    static let fountainRadius: CGFloat = 1.35
+    static let cartRadius: CGFloat = 0.65
+    /// The balloon cart parks off the basin's +x/+y rim.
+    var cart: CGPoint { CGPoint(x: x + 1.85, y: y + 1.05) }
+}
+
+extension CityScape {
+    /// Ground height under a point: the raised slab of a non-civic plot
+    /// (where its walkers stand), else the street grade.
+    func groundZ(x: CGFloat, y: CGFloat) -> CGFloat {
+        let point = CGPoint(x: x, y: y)
+        let onSlab = plots.contains {
+            !$0.isCivic && CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).contains(point)
+        }
+        return onSlab ? 0.7 : 0.05
+    }
 }
 
 /// World-space lot geometry and its deterministic visual props.

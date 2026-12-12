@@ -223,9 +223,9 @@ final class CityNavGraphTests: XCTestCase {
 
     func testDemoSnapshotGraphMatchesPlacementFingerprint() {
         let fingerprint = navGraphFingerprint(graph)
-        XCTAssertEqual(fingerprint.nodes, 4058)
-        XCTAssertEqual(fingerprint.links, 5086)
-        XCTAssertEqual(fingerprint.hash, 1_971_306_189_442_388_700)
+        XCTAssertEqual(fingerprint.nodes, 3882)
+        XCTAssertEqual(fingerprint.links, 4922)
+        XCTAssertEqual(fingerprint.hash, 6_677_597_819_286_789_404)
     }
 
     func testNavGraphInitIsSafeOffTheMainActor() async {
@@ -236,9 +236,9 @@ final class CityNavGraphTests: XCTestCase {
             CityNavGraph(scape: scape, occupancy: occupancy, groundBounds: bounds)
         }.value
         let fingerprint = navGraphFingerprint(built)
-        XCTAssertEqual(fingerprint.nodes, 4058)
-        XCTAssertEqual(fingerprint.links, 5086)
-        XCTAssertEqual(fingerprint.hash, 1_971_306_189_442_388_700)
+        XCTAssertEqual(fingerprint.nodes, 3882)
+        XCTAssertEqual(fingerprint.links, 4922)
+        XCTAssertEqual(fingerprint.hash, 6_677_597_819_286_789_404)
         XCTAssertEqual(built.nodes.map(\.id), graph.nodes.map(\.id))
         XCTAssertEqual(built.neighbors, graph.neighbors)
     }

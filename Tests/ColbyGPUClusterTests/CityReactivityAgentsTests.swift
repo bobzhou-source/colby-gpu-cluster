@@ -152,7 +152,7 @@ final class CityReactivityAgentsTests: XCTestCase {
         let returnTime = try XCTUnwrap(delivered)
         drivers.activePlotIDs = [a.id, b.id]
         drivers.arrivals[a.id] = start.addingTimeInterval(returnTime)
-        for tick in 1...400 {
+        for tick in 1...600 {
             system.advance(to: start.addingTimeInterval(returnTime + Double(tick) / 4), drivers: drivers)
             let courier = try agent(before.id, in: system)
             if courier.plotID != nil {

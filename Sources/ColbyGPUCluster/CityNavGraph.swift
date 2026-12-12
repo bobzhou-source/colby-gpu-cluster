@@ -38,9 +38,22 @@ struct CityNavGraph: Sendable {
         .lamp: 0.10,
         .prop: 0.16,
         .parkedCar: 0.05,
-        .campground: 0.05,
+        .campground: 0.18,
         .terrain: 0.08,
     ]
+
+    /// Ground-level dressing a voxel building paints past its +y façade
+    /// (plinth, door steps, kickoff scaffold posts). Short of the 0.48
+    /// doorway stand-off, so every door stays reachable.
+    static let buildingFrontDepth: CGFloat = 0.3
+
+    /// The right-front yard: courtyard walls, gate pier and kickoff crates
+    /// stand right of the door (x ≥ 76% of the façade) and up to 0.72 units
+    /// past the right and front faces.
+    static func buildingYard(_ rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX + rect.width * 0.76, y: rect.minY + rect.height * 0.4,
+               width: rect.width * 0.24 + 0.5, height: rect.height * 0.6 + 0.75)
+    }
 
     private let index: OccupancyIndex
     private let chasms: [CGRect]
@@ -349,21 +362,18 @@ private struct OccupancyIndex: Sendable {
                 // around each trunk. Keep the wider placement reservation.
                 return Footprint(rect: rect.insetBy(dx: rect.width * 0.27, dy: rect.height * 0.27), tag: .tree)
             }
+            if footprint.tag == .building {
+                var front = rect
+                front.size.height += CityNavGraph.buildingFrontDepth
+                return Footprint(rect: front, tag: .building)
+            }
             return Footprint(rect: rect, tag: footprint.tag)
         }
-        func obstacle(_ center: CGPoint, halfX: CGFloat, halfY: CGFloat) {
-            footprints.append(Footprint(rect: CGRect(x: center.x - halfX, y: center.y - halfY,
-                                                     width: halfX * 2, height: halfY * 2), tag: .campground))
+        for footprint in occupancy.footprints where footprint.tag == .building {
+            footprints.append(Footprint(rect: CityNavGraph.buildingYard(footprint.rect), tag: .building))
         }
         for camp in campgrounds {
-            obstacle(camp.center, halfX: 0.62, halfY: 0.62)
-            let c = cos(camp.heading), s = sin(camp.heading)
-            let halfX = abs(c) * 0.95 + abs(s) * 0.70
-            let halfY = abs(s) * 0.95 + abs(c) * 0.70
-            for (x, y) in [(-2.2, -0.8), (2.2, -0.4), (0.8, 1.9)] as [(CGFloat, CGFloat)] {
-                obstacle(CGPoint(x: camp.center.x + x * c - y * s, y: camp.center.y + x * s + y * c),
-                         halfX: halfX, halfY: halfY)
-            }
+            footprints.append(contentsOf: camp.obstacles.map { Footprint(rect: $0, tag: .campground) })
         }
         var spans: [Span] = []
         spans.reserveCapacity(footprints.count)
@@ -907,10 +917,14 @@ private final class NavGraphBuilder {
     }
 
     func layParks() {
+        // Loiterers ring the fountain basin; `addPark` drops any spot the
+        // fountain or balloon cart footprint claims.
         for plaza in scape.plazas {
-            addPark(CGPoint(x: plaza.x, y: plaza.y), plotID: plazaPlot(near: CGPoint(x: plaza.x, y: plaza.y)))
-            for offset in [CGPoint(x: 1.15, y: 0), CGPoint(x: -1.15, y: 0), CGPoint(x: 0, y: 1.15), CGPoint(x: 0, y: -1.15)] {
-                addPark(CGPoint(x: plaza.x + offset.x, y: plaza.y + offset.y), plotID: plazaPlot(near: CGPoint(x: plaza.x, y: plaza.y)))
+            let plotID = plazaPlot(near: CGPoint(x: plaza.x, y: plaza.y))
+            for step in 0..<16 {
+                let angle = CGFloat(step) * .pi / 8
+                let radius: CGFloat = step.isMultiple(of: 2) ? 2.2 : 2.6
+                addPark(CGPoint(x: plaza.x + cos(angle) * radius, y: plaza.y + sin(angle) * radius), plotID: plotID)
             }
         }
         for footprint in index.footprints where footprint.tag == .activity {

@@ -180,9 +180,8 @@ extension CityRenderer {
         box(context: &context, x: x + 0.15, y: y - 0.015, w: 0.11, d: 0.03, h: 0.95, z0: 0.92, top: flag, se: flag, sw: flag)
     }
 
-    private static let campgroundTentOffsets = [CGPoint(x: -2.2, y: -0.8), CGPoint(x: 2.2, y: -0.4),
-                                                CGPoint(x: 0.8, y: 1.9)]
-    private static let campgroundVoxelKeys = (0...3).map { "campground-\($0)" }
+    private static let campTentVoxelKeys = (0..<3).map { "camp-tent-\($0)" }
+    private static let campBenchVoxelKeys = (0..<2).map { "camp-bench-\($0)" }
 
     func drawCampgroundClearings(context: inout GraphicsContext, plan: CityRenderPlan,
                                  chasm: CGRect?, sample: CityPalette.Sample) {
@@ -198,102 +197,146 @@ extension CityRenderer {
         }
     }
 
+    /// One clearing paints as separately depth-sorted parts (hearth, each
+    /// tent, each log), each with a tight world box, so a camper seated
+    /// behind a tent sorts behind that tent rather than behind the camp.
     func enqueueCampgrounds(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
                             sample: CityPalette.Sample, band: ZoomBand, date: Date) {
+        let tentCount = frame.campground.tentCount
         for (index, camp) in staticPaths.campgrounds.enumerated() {
             if chasm?.insetBy(dx: -6, dy: -6).contains(camp.center) == true { continue }
             let center = camp.center
-            let anchor = CityWorldAnchor(x: center.x, y: center.y, z: 0)
-            let box = CityWorldBox.around(x: center.x, y: center.y, radius: frame.campground.tentCount == 0 ? 1.5 : 3.3,
-                                          z0: 0, z1: frame.campground.tentCount == 0 ? 0.25 : 1.4)
-            let bounds = box.projectedBounds
-            guard plan.visibleRect.intersects(bounds.insetBy(dx: -10, dy: -10)) else { continue }
+            let extent = CityWorldBox.around(x: center.x, y: center.y, radius: tentCount == 0 ? 1.8 : 3.4,
+                                             z0: 0, z1: tentCount == 0 ? 0.8 : 1.4)
+            guard plan.visibleRect.intersects(extent.projectedBounds.insetBy(dx: -10, dy: -10)) else { continue }
             let state = frame.campgroundState(index: index, center: center, seed: camp.seed,
                                               sample: sample, date: date, reduceMotion: reduceMotion)
-            queue.enqueue(CitySceneEntity(
-                id: "campground-\(index)", layer: .world, anchor: anchor, sortKey: box.centroidKey,
-                box: box, projectedVisualBounds: bounds, hitTarget: .campground(index)
-            )) { [self] context in
-                if voxelFrame != nil {
-                    let angle = Int((camp.heading * (8 / .pi)).rounded()) & 15
-                    drawVoxel(context: &context, key: Self.campgroundVoxelKeys[state.tentCount],
-                              at: IsoProjection.project(center.x, center.y), angle: angle,
-                              shadow: false, scale: CityVoxelProps.campgroundScale) {
-                        CityVoxelProps.campground(tentCount: state.tentCount)
+            let angle = camp.headingStep
+            let heading = camp.quantizedHeading
+            let voxel = voxelFrame != nil
+
+            func part(_ id: String, _ rect: CGRect, height: CGFloat, draw: @escaping CityLiveDraw) {
+                let box = CityWorldBox(minX: rect.minX, maxX: rect.maxX, minY: rect.minY, maxY: rect.maxY,
+                                       minZ: 0, maxZ: height)
+                let bounds = box.projectedBounds
+                queue.enqueue(CitySceneEntity(
+                    id: id, layer: .world, anchor: CityWorldAnchor(x: rect.midX, y: rect.midY, z: 0),
+                    sortKey: box.centroidKey, box: box, screenBounds: bounds,
+                    projectedVisualBounds: bounds.insetBy(dx: -2, dy: -2), hitTarget: .campground(index)
+                ), draw: draw)
+            }
+            func pivot(_ texel: (Int, Int)) -> CGPoint {
+                let p = camp.world(CGPoint(x: CGFloat(texel.0) / CityCampgroundLayout.texelsPerUnit,
+                                           y: CGFloat(texel.1) / CityCampgroundLayout.texelsPerUnit))
+                return IsoProjection.project(p.x, p.y)
+            }
+
+            let hearth = CityCampgroundLayout.hearth
+            let hearthRect = CGRect(x: center.x - 0.65, y: center.y - 0.65, width: 1.3, height: 1.3)
+            part("campground-\(index)-fire", hearthRect, height: hearth.height) { [self] context in
+                if voxel {
+                    drawVoxel(context: &context, key: "camp-hearth", at: IsoProjection.project(center.x, center.y),
+                              angle: angle, shadow: false, scale: CityVoxelProps.campgroundScale) {
+                        CityVoxelProps.campHearth()
                     }
                 } else {
-                    drawCampground(context: &context, campground: camp, tentCount: state.tentCount,
-                                   sample: sample, band: band)
+                    drawCampgroundHearth(context: &context, center: center, seed: camp.seed, sample: sample)
                 }
                 if state.campfireLit {
                     drawCampgroundFlame(context: &context, center: center, state: state, date: date, seed: camp.seed)
                 }
             }
+
+            guard state.tentCount > 0 else {
+                let bedroll = CityCampgroundLayout.bedroll
+                part("campground-\(index)-bedroll", camp.worldRect(bedroll), height: bedroll.height) { [self] context in
+                    if voxel {
+                        drawVoxel(context: &context, key: "camp-bedroll", at: pivot(CityVoxelProps.campBedrollPivot),
+                                  angle: angle, shadow: false, scale: CityVoxelProps.campgroundScale) {
+                            CityVoxelProps.campBedroll()
+                        }
+                    } else {
+                        drawCampgroundBedroll(context: &context, campground: camp, sample: sample)
+                    }
+                }
+                continue
+            }
+            for tentIndex in 0..<min(state.tentCount, CityCampgroundLayout.tents.count) {
+                let tent = CityCampgroundLayout.tents[tentIndex]
+                let rect = camp.worldRect(tent).union(camp.worldRect(tent.backpack))
+                let site = camp.world(tent.center)
+                part("campground-\(index)-tent-\(tentIndex)", rect, height: tent.height) { [self] context in
+                    if voxel {
+                        drawVoxel(context: &context, key: Self.campTentVoxelKeys[tentIndex],
+                                  at: IsoProjection.project(site.x, site.y), angle: angle,
+                                  shadow: false, scale: CityVoxelProps.campgroundScale) {
+                            CityVoxelProps.campTent(index: tentIndex)
+                        }
+                    } else {
+                        drawCampgroundRidgeTent(context: &context, center: site, heading: heading,
+                                                accent: campgroundTentAccent(seed: camp.seed, index: tentIndex),
+                                                sample: sample, band: band)
+                        if band != .province {
+                            drawCampgroundBackpack(context: &context, center: camp.world(tent.backpack.center),
+                                                   sample: sample)
+                        }
+                    }
+                }
+            }
+            for (benchIndex, bench) in CityCampgroundLayout.benches.enumerated() {
+                part("campground-\(index)-bench-\(benchIndex)", camp.worldRect(bench),
+                     height: bench.height) { [self] context in
+                    if voxel {
+                        drawVoxel(context: &context, key: Self.campBenchVoxelKeys[benchIndex],
+                                  at: pivot(CityVoxelProps.campBenchPivots[benchIndex]), angle: angle,
+                                  shadow: false, scale: CityVoxelProps.campgroundScale) {
+                            CityVoxelProps.campBench(index: benchIndex)
+                        }
+                    } else {
+                        drawCampgroundLog(context: &context, campground: camp, part: bench, sample: sample)
+                    }
+                }
+            }
+            if voxel {
+                let thermos = CityCampgroundLayout.thermos
+                part("campground-\(index)-thermos", camp.worldRect(thermos), height: thermos.height) { [self] context in
+                    drawVoxel(context: &context, key: "camp-thermos", at: pivot(CityVoxelProps.campThermosPivot),
+                              angle: angle, shadow: false, scale: CityVoxelProps.campgroundScale) {
+                        CityVoxelProps.campThermos()
+                    }
+                }
+            }
         }
     }
 
-    private func drawCampground(context: inout GraphicsContext, campground: CitySceneStaticPaths.Campground,
-                                tentCount: Int, sample: CityPalette.Sample, band: ZoomBand) {
-        let center = campground.center
-        let cosine = cos(campground.heading)
-        let sine = sin(campground.heading)
-        func worldPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(
-                x: center.x + x * cosine - y * sine,
-                y: center.y + x * sine + y * cosine
-            )
-        }
+    private func drawCampgroundBedroll(context: inout GraphicsContext, campground: CitySceneStaticPaths.Campground,
+                                       sample: CityPalette.Sample) {
+        let bedroll = CityCampgroundLayout.bedroll
+        let heading = campground.quantizedHeading
+        let tarp = campground.world(bedroll.center)
+        drawCampgroundRotatedBox(context: &context, cx: tarp.x, cy: tarp.y, z0: 0.03,
+                                 w: bedroll.half.width * 2, d: bedroll.half.height * 2, h: 0.13, angle: heading,
+                                 top: nightColor(148, 185, 160, sample: sample),
+                                 se: nightColor(105, 145, 126, sample: sample),
+                                 sw: nightColor(80, 115, 101, sample: sample))
+        let seam = campground.world(CGPoint(x: bedroll.center.x + 0.09, y: bedroll.center.y))
+        drawCampgroundRotatedBox(context: &context, cx: seam.x, cy: seam.y, z0: 0.14,
+                                 w: 0.08, d: bedroll.half.height * 2 + 0.06, h: 0.04, angle: heading,
+                                 top: nightColor(86, 109, 99, sample: sample),
+                                 se: nightColor(68, 94, 80, sample: sample),
+                                 sw: nightColor(65, 87, 77, sample: sample))
+    }
 
-        drawCampgroundHearth(context: &context, center: center, seed: campground.seed, sample: sample)
-        if tentCount == 0 {
-            let tarp = worldPoint(1.25, 0.5)
-            drawCampgroundRotatedBox(context: &context, cx: tarp.x, cy: tarp.y, z0: 0.03,
-                                     w: 0.8, d: 0.46, h: 0.13, angle: campground.heading,
-                                     top: nightColor(148, 185, 160, sample: sample),
-                                     se: nightColor(105, 145, 126, sample: sample),
-                                     sw: nightColor(80, 115, 101, sample: sample))
-            let seam = worldPoint(1.34, 0.5)
-            drawCampgroundRotatedBox(context: &context, cx: seam.x, cy: seam.y, z0: 0.14,
-                                     w: 0.08, d: 0.52, h: 0.04, angle: campground.heading,
-                                     top: nightColor(86, 109, 99, sample: sample),
-                                     se: nightColor(68, 94, 80, sample: sample),
-                                     sw: nightColor(65, 87, 77, sample: sample))
-            return
-        }
-        let tents = Self.campgroundTentOffsets.prefix(tentCount).enumerated().map { index, off in
-            (index: index, world: worldPoint(off.x, off.y))
-        }.sorted { $0.world.x + $0.world.y < $1.world.x + $1.world.y }
-        for tent in tents {
-            let off = Self.campgroundTentOffsets[tent.index]
-            drawCampgroundRidgeTent(context: &context, center: tent.world, heading: campground.heading,
-                                    accent: campgroundTentAccent(seed: campground.seed, index: tent.index),
-                                    sample: sample, band: band)
-            if band != .province {
-                drawCampgroundBackpack(context: &context, center: worldPoint(off.x + 0.72, off.y + 0.78), sample: sample)
-            }
-        }
-
-        // Two log benches arc the camera-near side at radius 2.2, each
-        // rotated to face the fire: long axis tangent to its radius. The
-        // 14/76-degree spread keeps one bench in the open sight channel at
-        // densely forested sites, where near-rim canopies (painted after
-        // the whole camp) overhang the clearing's near edge.
-        for degrees in [14.0, 76.0] {
-            let angle = CGFloat(degrees) * .pi / 180
-            drawCampgroundRotatedBox(
-                context: &context,
-                cx: center.x + cos(angle) * 2.2,
-                cy: center.y + sin(angle) * 2.2,
-                z0: 0.02,
-                w: 1.1,
-                d: 0.3,
-                h: 0.25,
-                angle: angle + .pi / 2,
-                top: nightColor(168, 128, 80, sample: sample, attenuation: 0.9),
-                se: nightColor(150, 112, 70, sample: sample),
-                sw: nightColor(132, 96, 58, sample: sample)
-            )
-        }
+    private func drawCampgroundLog(context: inout GraphicsContext, campground: CitySceneStaticPaths.Campground,
+                                   part: CityCampgroundLayout.Part, sample: CityPalette.Sample) {
+        let mid = campground.world(part.center)
+        drawCampgroundRotatedBox(
+            context: &context, cx: mid.x, cy: mid.y, z0: 0.02,
+            w: part.half.width * 2, d: part.half.height * 2, h: 0.25, angle: campground.quantizedHeading,
+            top: nightColor(168, 128, 80, sample: sample, attenuation: 0.9),
+            se: nightColor(150, 112, 70, sample: sample),
+            sw: nightColor(132, 96, 58, sample: sample)
+        )
     }
 
     /// Per-tent canvas accent, shared across zoom bands so a tent keeps its

@@ -12,7 +12,7 @@ struct CityRenderer {
     var densityStages: [String: Int] = [:]
     let renderStyle: CityRenderStyle
     let isInteracting: Bool
-    private(set) var voxelFrame: CityVoxelFrame?
+    var voxelFrame: CityVoxelFrame?
 
 
     init(
@@ -174,7 +174,6 @@ struct CityRenderer {
             }
         }
 
-        let hasAnimatedFountain = band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim")
         let hasAnimatedHoist = renderStyle == .sprites && spriteAtlas.hasSprite(key: "prop.hoist.anim")
         let hasWaterfallAnim = spriteAtlas.hasSprite(key: "fx.waterfall.anim")
         let hasVentAnim = renderStyle == .sprites && band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
@@ -733,14 +732,18 @@ struct CityRenderer {
                 let outward = shop.facingX ? (x: CGFloat(0), y: CGFloat(0.9)) : (x: CGFloat(0.9), y: CGFloat(0))
                 let seatAxis = shop.facingX ? (x: CGFloat(0.7), y: CGFloat(0)) : (x: CGFloat(0), y: CGFloat(0.7))
                 let tableWorld = (x: shop.x + outward.x, y: shop.y + outward.y)
-                let tableProjected = IsoProjection.project(tableWorld.x, tableWorld.y, 0.2)
+                // Cafés front buildings on the plot slab; seat everyone on it.
+                let baseZ = scape.groundZ(x: tableWorld.x, y: tableWorld.y)
+                let tableBox = CityWorldBox.around(x: tableWorld.x, y: tableWorld.y, radius: 0.3, z0: baseZ, z1: baseZ + 0.45)
+                let tableProjected = IsoProjection.project(tableWorld.x, tableWorld.y, baseZ + 0.15)
                 queue.enqueue(
                     CitySceneEntity(
                         id: "cafe-table-\(shopIndex)",
                         layer: .world,
-                        anchor: CityWorldAnchor(x: tableWorld.x, y: tableWorld.y, z: 0.2),
+                        anchor: CityWorldAnchor(x: tableWorld.x, y: tableWorld.y, z: baseZ),
                         sortKey: IsoProjection.sortKey(x: tableWorld.x, y: tableWorld.y),
-                        screenBounds: nil
+                        box: tableBox,
+                        screenBounds: tableBox.projectedBounds
                     )
                 ) { ctx in
                     var context = ctx
@@ -751,17 +754,20 @@ struct CityRenderer {
                 let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
                 for side in Array<CGFloat>([-1, 1]).prefix(patronCount) {
                     let patronWorld = (x: tableWorld.x + seatAxis.x * side, y: tableWorld.y + seatAxis.y * side)
+                    let patronFoot = IsoProjection.project(patronWorld.x, patronWorld.y, baseZ)
+                    let patronDepth = blobDepth(x: patronWorld.x, y: patronWorld.y, z: baseZ, foot: patronFoot)
                     queue.enqueue(
                         CitySceneEntity(
                             id: "cafe-patron-\(shopIndex)-\(side)",
                             layer: .world,
-                            anchor: CityWorldAnchor(x: patronWorld.x, y: patronWorld.y, z: 0.05),
+                            anchor: CityWorldAnchor(x: patronWorld.x, y: patronWorld.y, z: baseZ),
                             sortKey: IsoProjection.sortKey(x: patronWorld.x, y: patronWorld.y),
-                            screenBounds: nil
+                            box: patronDepth.box,
+                            screenBounds: patronDepth.bounds
                         )
                     ) { [self] ctx in
                         var context = ctx
-                        let patron = IsoProjection.project(patronWorld.x, patronWorld.y, 0.05)
+                        let patron = patronFoot
                         let screenP = camera.apply(patron)
                         let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
                         let heading = nearPointer
@@ -785,73 +791,8 @@ struct CityRenderer {
                 }
             }
             
-            for (plazaIndex, plaza) in scape.plazas.enumerated() {
-                let fountainPt = IsoProjection.project(plaza.x, plaza.y, 0.05)
-                if hasAnimatedFountain, plan.visibleRect.insetBy(dx: -24, dy: -24).contains(fountainPt) {
-                    let fountainSpeed = 0.6 + 1.8 * vitals.allocationFraction
-                    let fountainPhase = Double(plazaIndex) * 0.45
-                    queue.enqueue(
-                        CitySceneEntity(
-                            id: "plaza-fountain-\(plazaIndex)",
-                            layer: .world,
-                            anchor: CityWorldAnchor(x: plaza.x, y: plaza.y, z: 0.05),
-                            sortKey: IsoProjection.sortKey(x: plaza.x, y: plaza.y),
-                            box: .around(x: plaza.x, y: plaza.y, radius: 1.2, z0: 0, z1: 2.5),
-                            screenBounds: CGRect(x: fountainPt.x - 14, y: fountainPt.y - 22, width: 28, height: 28)
-                        )
-                    ) { [self] ctx in
-                        var context = ctx
-                        _ = spriteAtlas.drawAnySprite(
-                            key: "prop.fountain.anim",
-                            context: &context,
-                            at: fountainPt,
-                            time: date.timeIntervalSinceReferenceDate,
-                            phaseOffset: fountainPhase,
-                            speedMultiplier: fountainSpeed,
-                            reduceMotion: reduceMotion,
-                            sample: sample,
-                            litFraction: sample.night > 0.2 ? 0.6 : 0.0,
-                            opacity: actorOpacity
-                        )
-                    }
-                }
-                let cartX = hasAnimatedFountain ? plaza.x + 1.85 : plaza.x
-                let cartY = hasAnimatedFountain ? plaza.y + 1.05 : plaza.y
-                queue.enqueue(
-                    CitySceneEntity(
-                        id: "plaza-cart-\(plazaIndex)",
-                        layer: .world,
-                        anchor: CityWorldAnchor(x: cartX, y: cartY, z: 0.2),
-                        sortKey: IsoProjection.sortKey(x: cartX, y: cartY),
-                        box: .around(x: cartX, y: cartY, radius: 0.5, z0: 0, z1: 1.6),
-                        screenBounds: nil
-                    )
-                ) { ctx in
-                    var context = ctx
-                    if let cartKey = spriteAtlas.firstAvailableKey(["prop.cart"]),
-                       spriteAtlas.drawAnySprite(
-                           key: cartKey,
-                           context: &context,
-                           at: IsoProjection.project(cartX, cartY, 0.05),
-                           time: date.timeIntervalSinceReferenceDate,
-                           reduceMotion: reduceMotion,
-                           sample: sample,
-                           litFraction: sample.night > 0.2 ? 1.0 : 0.25,
-                           opacity: actorOpacity
-                       ) {
-                        return
-                    }
-                    let cart = IsoProjection.project(cartX, cartY, 0.2)
-                    let basket = CGRect(x: cart.x - 1.7, y: cart.y - 1.1, width: 3.4, height: 1.8)
-                    context.opacity *= actorOpacity
-                    context.fill(Path(roundedRect: basket, cornerRadius: 0.35), with: .color(Color(red: 0.38, green: 0.22, blue: 0.12)))
-                    for (index, offset) in [-1.4, 0, 1.4].enumerated() {
-                        let balloon = CGPoint(x: cart.x + offset, y: cart.y - 5.4 - CGFloat(index % 2) * 0.7)
-                        context.fill(Path(ellipseIn: CGRect(x: balloon.x - 1.15, y: balloon.y - 1.55, width: 2.3, height: 3.1)), with: .color([Color(red: 1, green: 0.58, blue: 0.24), Color(red: 0.32, green: 0.90, blue: 0.58), Color(red: 0.96, green: 0.34, blue: 0.50)][index].opacity(0.92)))
-                        stroke(context: &context, [CGPoint(x: balloon.x, y: balloon.y + 1.55), CGPoint(x: basket.midX, y: basket.minY)], color: .white.opacity(0.5), width: 0.45)
-                    }
-                }
-            }
+            enqueuePlazas(queue: &queue, plan: plan, band: band, vitals: vitals, sample: sample, date: date,
+                          opacity: actorOpacity)
         }
         
         // Row 12: Commuters - per-car extraction + waiting queue crowd
@@ -903,6 +844,7 @@ struct CityRenderer {
             let strollerOpacity = Self.dynamicActorOpacity(lod: lod)
             for (strollerIndex, stroller) in frame.localWalkers.strollers.enumerated() {
                 let point = IsoProjection.project(stroller.x, stroller.y, 0.05)
+                let depth = blobDepth(x: stroller.x, y: stroller.y, z: 0.05, foot: point)
                 guard plan.visibleRect.insetBy(dx: -2, dy: -2).contains(point) else { continue }
                 queue.enqueue(
                     CitySceneEntity(
@@ -910,7 +852,8 @@ struct CityRenderer {
                         layer: .world,
                         anchor: CityWorldAnchor(x: stroller.x, y: stroller.y, z: 0.05),
                         sortKey: IsoProjection.sortKey(x: stroller.x, y: stroller.y),
-                        screenBounds: nil
+                        box: depth.box,
+                        screenBounds: depth.bounds
                     )
                 ) { [self] ctx in
                     var context = ctx
@@ -944,6 +887,7 @@ struct CityRenderer {
             let runnerOpacity = Self.dynamicActorOpacity(lod: lod)
             for (runnerIndex, runner) in frame.localWalkers.runners.enumerated() {
                 let point = IsoProjection.project(runner.x, runner.y, 0.05)
+                let depth = blobDepth(x: runner.x, y: runner.y, z: 0.05, foot: point)
                 guard plan.visibleRect.insetBy(dx: -3, dy: -3).contains(point) else { continue }
                 queue.enqueue(
                     CitySceneEntity(
@@ -951,7 +895,8 @@ struct CityRenderer {
                         layer: .world,
                         anchor: CityWorldAnchor(x: runner.x, y: runner.y, z: 0.05),
                         sortKey: IsoProjection.sortKey(x: runner.x, y: runner.y),
-                        screenBounds: nil
+                        box: depth.box,
+                        screenBounds: depth.bounds
                     )
                 ) { [self] ctx in
                     var context = ctx
@@ -1694,4 +1639,85 @@ func stableByteHash(_ value: String) -> Int {
 private static func stableByteHash(_ value: String) -> Int {
     value.utf8.reduce(2_166_136_261) { ($0 ^ Int($1)) &* 16_777_619 }
 }
+}
+
+extension CityRenderer {
+    /// Plaza fountains and balloon carts, at the slab height their
+    /// loiterers stand on.
+    func enqueuePlazas(queue: inout CityLiveQueue, plan: CityRenderPlan, band: ZoomBand, vitals: ClusterVitals,
+                       sample: CityPalette.Sample, date: Date, opacity actorOpacity: Double) {
+        let hasAnimatedFountain = band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim")
+        for (plazaIndex, plaza) in scape.plazas.enumerated() {
+            // Plazas sit on their block's plot slab; the basin and cart
+            // stand at the slab height their loiterers walk on.
+            let baseZ = scape.groundZ(x: plaza.x, y: plaza.y)
+            let fountainPt = IsoProjection.project(plaza.x, plaza.y, baseZ)
+            if hasAnimatedFountain, plan.visibleRect.insetBy(dx: -24, dy: -24).contains(fountainPt) {
+                let fountainSpeed = 0.6 + 1.8 * vitals.allocationFraction
+                let fountainPhase = Double(plazaIndex) * 0.45
+                queue.enqueue(
+                    CitySceneEntity(
+                        id: "plaza-fountain-\(plazaIndex)",
+                        layer: .world,
+                        anchor: CityWorldAnchor(x: plaza.x, y: plaza.y, z: baseZ),
+                        sortKey: IsoProjection.sortKey(x: plaza.x, y: plaza.y),
+                        box: .around(x: plaza.x, y: plaza.y, radius: CityPlaza.fountainRadius, z0: baseZ, z1: baseZ + 2.5),
+                        screenBounds: CGRect(x: fountainPt.x - 14, y: fountainPt.y - 22, width: 28, height: 28)
+                    )
+                ) { [self] ctx in
+                    var context = ctx
+                    _ = spriteAtlas.drawAnySprite(
+                        key: "prop.fountain.anim",
+                        context: &context,
+                        at: fountainPt,
+                        time: date.timeIntervalSinceReferenceDate,
+                        phaseOffset: fountainPhase,
+                        speedMultiplier: fountainSpeed,
+                        reduceMotion: reduceMotion,
+                        sample: sample,
+                        litFraction: sample.night > 0.2 ? 0.6 : 0.0,
+                        opacity: actorOpacity
+                    )
+                }
+            }
+            let cartX = hasAnimatedFountain ? plaza.cart.x : plaza.x
+            let cartY = hasAnimatedFountain ? plaza.cart.y : plaza.y
+            let cartFoot = IsoProjection.project(cartX, cartY, baseZ)
+            let cartBox = CityWorldBox.around(x: cartX, y: cartY, radius: CityPlaza.cartRadius, z0: baseZ, z1: baseZ + 1.6)
+            queue.enqueue(
+                CitySceneEntity(
+                    id: "plaza-cart-\(plazaIndex)",
+                    layer: .world,
+                    anchor: CityWorldAnchor(x: cartX, y: cartY, z: baseZ),
+                    sortKey: IsoProjection.sortKey(x: cartX, y: cartY),
+                    box: cartBox,
+                    screenBounds: cartBox.projectedBounds
+                )
+            ) { ctx in
+                var context = ctx
+                if let cartKey = spriteAtlas.firstAvailableKey(["prop.cart"]),
+                   spriteAtlas.drawAnySprite(
+                       key: cartKey,
+                       context: &context,
+                       at: cartFoot,
+                       time: date.timeIntervalSinceReferenceDate,
+                       reduceMotion: reduceMotion,
+                       sample: sample,
+                       litFraction: sample.night > 0.2 ? 1.0 : 0.25,
+                       opacity: actorOpacity
+                   ) {
+                    return
+                }
+                let cart = IsoProjection.project(cartX, cartY, baseZ + 0.15)
+                let basket = CGRect(x: cart.x - 1.7, y: cart.y - 1.1, width: 3.4, height: 1.8)
+                context.opacity *= actorOpacity
+                context.fill(Path(roundedRect: basket, cornerRadius: 0.35), with: .color(Color(red: 0.38, green: 0.22, blue: 0.12)))
+                for (index, offset) in [-1.4, 0, 1.4].enumerated() {
+                    let balloon = CGPoint(x: cart.x + offset, y: cart.y - 5.4 - CGFloat(index % 2) * 0.7)
+                    context.fill(Path(ellipseIn: CGRect(x: balloon.x - 1.15, y: balloon.y - 1.55, width: 2.3, height: 3.1)), with: .color([Color(red: 1, green: 0.58, blue: 0.24), Color(red: 0.32, green: 0.90, blue: 0.58), Color(red: 0.96, green: 0.34, blue: 0.50)][index].opacity(0.92)))
+                    stroke(context: &context, [CGPoint(x: balloon.x, y: balloon.y + 1.55), CGPoint(x: basket.midX, y: basket.minY)], color: .white.opacity(0.5), width: 0.45)
+                }
+            }
+        }
+    }
 }

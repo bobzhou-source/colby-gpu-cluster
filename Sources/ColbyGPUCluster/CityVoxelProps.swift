@@ -14,11 +14,16 @@ enum CityVoxelProps {
     static let lanternLightColor: UInt32 = 0xFFC779
 
     static let campgroundScale: CGFloat = 2
-    private static let tentSites = [(-39, -14), (39, -7), (14, 35)]
+    static let campTentSites = [(-39, -14), (39, -7), (14, 35)]
     private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
+    /// Texel pivots of the separately depth-sorted camp parts. Each stack
+    /// below is authored relative to its pivot, at `campgroundScale`.
+    static let campBenchPivots = [(25, -25), (-8, 26)]
+    static let campThermosPivot = (20, -14)
+    static let campBedrollPivot = (22, 10)
 
-    /// Four reusable static camp layouts; the flame is a separate clocked overlay.
-    static func campground(tentCount: Int) -> CityVoxelStack {
+    /// Stone fire ring and crossed logs; the flame is a clocked overlay.
+    static func campHearth() -> CityVoxelStack {
         var stack = CityVoxelStack()
         for (x, y) in [(9, 0), (4, 8), (-5, 8), (-9, 0), (-4, -8), (5, -8)] {
             stack.box(x - 2, y - 2, 0, 4, 4, 3, 0xA39C8D, material: .stone)
@@ -26,35 +31,56 @@ enum CityVoxelProps {
         }
         stack.box(-6, -1, 0, 12, 3, 2, 0x58483E, material: .wood)
         stack.box(-1, -6, 2, 3, 12, 2, 0x6B5141, material: .wood)
-        guard tentCount > 0 else {
-            stack.box(15, 6, 0, 14, 9, 2, 0x719A8D)
-            stack.box(17, 6, 2, 10, 9, 1, 0x94B6A2)
-            stack.box(22, 5, 1, 2, 11, 3, 0x5C7469)
-            return stack
-        }
-        for (index, site) in tentSites.prefix(tentCount).enumerated() {
-            let (x, y) = site
-            let canvas = tentColors[index]
-            stack.box(x - 17, y - 14, 0, 34, 28, 1, 0xA69C77)
-            stack.box(x - 15, y - 12, 1, 30, 24, 1, canvas)
-            for lift in 0..<12 {
-                let half = 12 - lift
-                let z = 2 + lift * 2
-                stack.box(x - 15, y - half, z, 30, 2 * half, 2, canvas)
-                if half > 7 {
-                    stack.box(x + 14, y - half + 7, z, 1, 2 * (half - 7), 2, 0x424A49)
-                }
+        return stack
+    }
+
+    /// One ridge tent with its groundsheet and backpack, centred on its site.
+    static func campTent(index: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let canvas = tentColors[index]
+        stack.box(-17, -14, 0, 34, 28, 1, 0xA69C77)
+        stack.box(-15, -12, 1, 30, 24, 1, canvas)
+        for lift in 0..<12 {
+            let half = 12 - lift
+            let z = 2 + lift * 2
+            stack.box(-15, -half, z, 30, 2 * half, 2, canvas)
+            if half > 7 {
+                stack.box(14, -half + 7, z, 1, 2 * (half - 7), 2, 0x424A49)
             }
-            stack.box(x - 17, y, 23, 34, 2, 2, endGrain, material: .wood)
-            stack.box(x + 19, y + 13, 0, 5, 5, 7, 0x9B5C53)
-            stack.box(x + 18, y + 13, 6, 7, 5, 2, 0xBC7564)
         }
-        // Seats, a waiting mug and a thermos cluster around the hearth.
-        stack.box(16, -27, 0, 19, 5, 4, endGrain, material: .wood)
-        stack.box(18, -28, 4, 17, 6, 2, wood, material: .wood)
-        stack.box(-17, 24, 0, 17, 5, 5, wood, material: .wood)
-        stack.box(-3, 25, 5, 3, 3, 3, 0xDED2B6)
-        stack.box(18, -16, 0, 4, 4, 7, 0x698F83, material: .metal)
+        stack.box(-17, 0, 23, 34, 2, 2, endGrain, material: .wood)
+        stack.box(19, 13, 0, 5, 5, 7, 0x9B5C53)
+        stack.box(18, 13, 6, 7, 5, 2, 0xBC7564)
+        return stack
+    }
+
+    /// Log benches; the second carries a waiting mug.
+    static func campBench(index: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let (px, py) = campBenchPivots[index]
+        if index == 0 {
+            stack.box(16 - px, -27 - py, 0, 19, 5, 4, endGrain, material: .wood)
+            stack.box(18 - px, -28 - py, 4, 17, 6, 2, wood, material: .wood)
+        } else {
+            stack.box(-17 - px, 24 - py, 0, 17, 5, 5, wood, material: .wood)
+            stack.box(-3 - px, 25 - py, 5, 3, 3, 3, 0xDED2B6)
+        }
+        return stack
+    }
+
+    static func campThermos() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-2, -2, 0, 4, 4, 7, 0x698F83, material: .metal)
+        return stack
+    }
+
+    /// The rolled sleeping mat left out when nobody is camping.
+    static func campBedroll() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let (px, py) = campBedrollPivot
+        stack.box(15 - px, 6 - py, 0, 14, 9, 2, 0x719A8D)
+        stack.box(17 - px, 6 - py, 2, 10, 9, 1, 0x94B6A2)
+        stack.box(22 - px, 5 - py, 1, 2, 11, 3, 0x5C7469)
         return stack
     }
 

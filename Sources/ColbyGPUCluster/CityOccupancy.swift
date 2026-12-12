@@ -187,6 +187,10 @@ extension CityOccupancy {
         for lamp in scape.lamps {
             register(center: lamp, half: 0.3, tag: .lamp)
         }
+        for plaza in scape.plazas {
+            register(center: (plaza.x, plaza.y), half: CityPlaza.fountainRadius, tag: .prop)
+            register(center: (plaza.cart.x, plaza.cart.y), half: CityPlaza.cartRadius, tag: .prop)
+        }
         for point in cityStreetIntersectionPoints(scape: scape) {
             register(center: point, half: 0.5, tag: .intersection)
         }
