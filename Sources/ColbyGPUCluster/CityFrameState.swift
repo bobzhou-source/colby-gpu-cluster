@@ -44,6 +44,8 @@ struct CityFrameState {
     let runtimeEras: [String: CityRuntimeEra]
     /// Festival string-light strength (0...1) per plot id; absent means dark.
     let festivalLights: [String: Double]
+    /// Wave 8 fantasy vignettes (aliens, meteor, shamblers, dragon, ...).
+    var fantasy: CityFantasyFrame = .empty
 
     func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
 

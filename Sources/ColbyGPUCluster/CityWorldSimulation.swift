@@ -109,6 +109,20 @@ final class CityWorldSimulation {
     /// The walking crowd, rebuilt only when the scape's layout changes.
     /// Advancing it per frame must not invalidate observers.
     @ObservationIgnored private var agentCache: (key: UUID, system: CityAgentSystem)?
+    /// Fantasy routes and study spots, rebuilt with the crowd's layout or
+    /// when the drained set changes.
+    @ObservationIgnored private var fantasyCache: (key: UUID, drained: [String], layout: CityFantasyLayout)?
+
+    func fantasyLayout(scape: CityScape, staticPaths: CitySceneStaticPaths, drained: [String]) -> CityFantasyLayout {
+        let key = staticPaths.agentLayoutID
+        if let fantasyCache, fantasyCache.key == key, fantasyCache.drained == drained {
+            return fantasyCache.layout
+        }
+        let graph = agentSystem(scape: scape, staticPaths: staticPaths).navGraph
+        let layout = CityFantasyLayout.make(scape: scape, staticPaths: staticPaths, graph: graph, drainedPlotIDs: drained)
+        fantasyCache = (key, drained, layout)
+        return layout
+    }
 
     /// Builds the nav graph and crowd without touching the director cache.
     /// Safe to call from a detached task; the live path installs the result.
@@ -697,17 +711,18 @@ final class CityWorldSimulation {
     func frame(scape: CityScape, staticPaths: CitySceneStaticPaths, date: Date,
                band: ZoomBand, reduceMotion: Bool, construction: [String: DensityTransition] = [:],
                moodOverride: ClusterMood? = nil, lightningFlashOverride: Double? = nil,
-               sample: CityPalette.Sample? = nil) -> CityFrameState {
+               sample: CityPalette.Sample? = nil, fantasyShowcase: CityFantasyShowcase? = nil) -> CityFrameState {
         pruneRecentEvents(at: date)
         let mood = moodOverride ?? self.mood
-        let policy = CityWorldPolicy(sample: sample ?? CityPalette.frame(date: date, demo: false).sample,
+        let paletteSample = sample ?? CityPalette.frame(date: date, demo: false).sample
+        let policy = CityWorldPolicy(sample: paletteSample,
                                      weatherTier: mood.tier, storm: mood.tier == .storm, wind: mood.wind)
         let bounds = staticPaths.groundWorldBounds
         let flash = reduceMotion ? 0 : lightningFlashOverride ?? CityWeatherFX.lightningFlash(
             time: date.timeIntervalSinceReferenceDate, tier: mood.tier, reduceMotion: false
         )
         let lure = moodOverride == nil ? kaijuLure : CityWhimsy.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
-        let kaiju = kaijuPose(staticPaths: staticPaths, mood: mood, lure: lure,
+        var kaiju = kaijuPose(staticPaths: staticPaths, mood: mood, lure: lure,
                               changedAt: moodOverride == nil ? observationDate ?? date : date,
                               at: date, reduceMotion: reduceMotion, flash: flash)
         var mission = ufoMission
@@ -724,7 +739,7 @@ final class CityWorldSimulation {
                                          tint: .cyan, reasonText: "Investigating a visitor signal")
             }
         }
-        let ufo = CityWhimsy.ufoEvent(date: date, reduceMotion: reduceMotion, bounds: bounds, mission: mission,
+        var ufo = CityWhimsy.ufoEvent(date: date, reduceMotion: reduceMotion, bounds: bounds, mission: mission,
                                      investigation: ufoInvestigation)
         let wake = reduceMotion ? titanWakeTarget : titanWake(at: date)
         let balloon = CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: mood.load,
@@ -749,6 +764,26 @@ final class CityWorldSimulation {
             runningJobs: scape.runningJobs.count
         ))
         rippleKaijuRoar(kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
+        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, drained: mood.drainedPlotIDs)
+        let fantasy = CityFantasyDirector.frame(
+            layout: fantasyLayout, date: date, dayFraction: paletteSample.t, policy: policy, mood: mood,
+            showcase: fantasyShowcase, reduceMotion: reduceMotion, patrol: ufo, kaiju: kaiju,
+            ferry: CGPoint(x: vehicleFrame.ferry.x, y: vehicleFrame.ferry.y)
+        )
+        if let visit = fantasy.alien { ufo = visit.ufo }
+        kaiju.skyBeam = fantasy.kaiju.skyBeam
+        kaiju.dorsalCharge = max(kaiju.dorsalCharge, fantasy.kaiju.charge)
+        kaiju.glance = fantasy.kaiju.glance
+        if fantasy.kaiju.skyBeam > 0 { kaiju.reasonText = "Venting heat skyward under heavy GPU load" }
+        for threat in fantasy.startle {
+            agents.startle(awayFrom: threat, radius: 4.5,
+                           reason: fantasy.zombies.isEmpty ? "Spotted an alien scout" : "Hurrying away from a shambler",
+                           at: date)
+        }
+        if let site = fantasy.studySite, !fantasyLayout.studySpots.isEmpty {
+            agents.gather(at: site, spots: fantasyLayout.studySpots, radius: 170,
+                          reason: "Studying the meteor crater", at: date)
+        }
         let lastFirework = celebrationsByPlot.values.max()
         let birdScatterAt = kaijuSalute.map { max($0.start, lastFirework ?? $0.start) } ?? lastFirework
         let travel = moodOverride == nil ? cloudTravel(at: date)
@@ -769,7 +804,8 @@ final class CityWorldSimulation {
             plotPulseByPlot: plotPulseByPlot, leafBursts: leafBursts, carHonks: carHonks,
             lightningFlashOverride: lightningFlashOverride,
             runtimeEras: effectiveEras(at: date),
-            festivalLights: festivalLights(at: date)
+            festivalLights: festivalLights(at: date),
+            fantasy: fantasy
         )
     }
 

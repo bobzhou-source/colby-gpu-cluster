@@ -1033,7 +1033,8 @@ struct CityRenderer {
             )
         let kaijuBounds = kaijuDrawBounds ?? CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
         // The beam can enter the viewport before the creature; it is not a hit target.
-        let kaijuCull = kaijuBounds.insetBy(dx: kaijuRoaring ? -100 : 0, dy: kaijuRoaring ? -62 : 0)
+        let kaijuCull = kaijuBounds.insetBy(dx: kaijuRoaring || kaiju.skyBeam > 0 ? -100 : 0,
+                                            dy: kaiju.skyBeam > 0 ? -220 : kaijuRoaring ? -62 : 0)
         if plan.visibleRect.intersects(kaijuCull) {
             if voxelFrame != nil {
                 caster.drawVoxelKaiju(context: &context, pose: kaiju)
@@ -1326,6 +1327,9 @@ struct CityRenderer {
         }
         drawDirectorGroundEvents(context: &context, frame: frame, date: date, sample: sample)
         enqueueDirectorEvents(queue: &queue, frame: frame, date: date, sample: sample, band: band)
+        enqueueFantasy(queue: &queue, context: &context, caster: caster, frame: frame, plan: plan,
+                       date: date, sample: sample, golemPose: golemPose, golemOffset: golemOffset,
+                       titanWake: effectiveTitanWake, titanWinking: titanWinking, titanVisible: titanVisible)
 
         // Row 21: Birds
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)

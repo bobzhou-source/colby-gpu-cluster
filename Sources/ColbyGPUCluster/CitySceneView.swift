@@ -746,7 +746,7 @@ struct CitySceneStaticPaths {
         }
         occupancy.register(rect: titanKeepout, tag: .terrain)
         let paintedChasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: terrainBounds, spriteAtlas: .shared)
-        self.placement = CityPlacementResolver.resolve(
+        var placement = CityPlacementResolver.resolve(
             scape: scape,
             occupancy: &occupancy,
             groundBounds: terrainBounds,
@@ -754,6 +754,13 @@ struct CitySceneStaticPaths {
                 CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: paintedChasm, gate: scape.worksGate)
             })
         )
+        // Fantasy sites claim open meadow after every prop and car, so
+        // nothing placed earlier shifts; knolls below yield to them.
+        placement.fantasy = CityFantasySites.resolve(
+            scape: scape, occupancy: &occupancy, groundBounds: terrainBounds,
+            activities: placement.activities, props: placement.props
+        )
+        self.placement = placement
         // Knolls stand on open meadow only: a candidate whose square touches
         // anything registered so far (props and activities included) is
         // dropped; each kept knoll reserves its square as terrain.
@@ -1694,7 +1701,13 @@ struct CitySceneView: View {
                 wind: backdropMood.wind,
                 cloudTravel: reduceMotion ? 0 : director.cloudTravel(at: date),
                 reduceMotion: reduceMotion,
-                renderStyle: renderStyle
+                renderStyle: renderStyle,
+                shootingStars: CityFantasyDirector.shootingStars(
+                    date: date,
+                    policy: CityWorldPolicy(sample: paletteFrame.sample, weatherTier: backdropMood.tier,
+                                            storm: backdropMood.tier == .storm, wind: backdropMood.wind),
+                    showcase: nil, reduceMotion: reduceMotion
+                )
             )
             .equatable()
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
@@ -2448,9 +2461,11 @@ struct CityBackdropView: View, Equatable {
     let cloudTravel: Double
     let reduceMotion: Bool
     let renderStyle: CityRenderStyle
+    var shootingStars: [CityFantasyFrame.ShootingStar] = []
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.geometrySignature == rhs.geometrySignature
+            && lhs.shootingStars == rhs.shootingStars
             && lhs.sample == rhs.sample
             && lhs.date == rhs.date
             && lhs.tier == rhs.tier
@@ -2470,7 +2485,8 @@ struct CityBackdropView: View, Equatable {
                     date: date,
                     tier: tier,
                     wind: wind,
-                    cloudTravel: cloudTravel
+                    cloudTravel: cloudTravel,
+                    shootingStars: shootingStars
                 )
         }
     }

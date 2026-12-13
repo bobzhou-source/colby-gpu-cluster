@@ -29,7 +29,8 @@ extension CityRenderer {
         date: Date = Date(timeIntervalSinceReferenceDate: 0),
         tier: WeatherTier = .calm,
         wind: Double = ClusterMood.calm.wind,
-        cloudTravel: Double? = nil
+        cloudTravel: Double? = nil,
+        shootingStars: [CityFantasyFrame.ShootingStar] = []
     ) {
         // The lower sheet stays close to bare paper at every daylight hour;
         // only the band behind the far rim takes the hour's pigment.
@@ -72,6 +73,11 @@ extension CityRenderer {
                     pixelArtActive ? Path(starRect) : Path(ellipseIn: starRect),
                     with: .color(pigment.opacity(strength * fade * Self.cachedStarTwinkles.values[index]))
                 )
+            }
+            let pixel = max(1, (unit / 320).rounded())
+            for star in shootingStars {
+                CityFantasyFX.drawShootingStar(context: &context, star: star, size: size, pixel: pixel,
+                                               alpha: min(1, strength * 1.6))
             }
         }
         if let cloudKey = reactiveCloudSpriteKey(tier: tier) {
@@ -119,16 +125,27 @@ extension CityRenderer {
         if presence > 0 {
             let diameter = unit * 0.11
             let position = CityLighting.celestialPosition(palette: sample)
-            let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
             if pixelArtActive {
-                let pixelSize = max(2.0, (diameter / 14.0).rounded())
-                let moonPath = Self.pixelDiscPath(center: center, diameter: diameter, pixelSize: pixelSize)
-                context.fill(moonPath, with: .color(CalmCityStyle.moon.color.opacity(0.86 * presence)))
+                let anchor = Self.printedMoonAnchor(arc: position)
+                let center = CGPoint(x: size.width * anchor.point.x, y: size.height * anchor.point.y)
+                drawPixelMoon(context: &context, center: center, diameter: diameter, presence: presence,
+                              waxing: anchor.waxing)
             } else {
+                let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
                 let disc = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
                 context.fill(Path(ellipseIn: disc), with: .color(CalmCityStyle.moon.color.opacity(0.86 * presence)))
             }
         }
+    }
+
+    /// Normalised viewport center of the printed moon. It keeps to open sky
+    /// on the side of its arc, clear of the plate's far corner and the
+    /// northern ridge, where the full-map view used to clip it into a
+    /// stepped stub.
+    static func printedMoonAnchor(arc position: CGPoint) -> (point: CGPoint, waxing: Bool) {
+        let side = (position.x - 0.48) / 0.30
+        let x = 0.5 + (side < 0 ? -1 : 1) * (0.31 + 0.06 * min(1, abs(side)))
+        return (CGPoint(x: x, y: 0.09), side < 0)
     }
 
     private static let backdropMistBanks: [(x: Double, y: CGFloat, bars: [(dx: CGFloat, w: CGFloat)])] = [
@@ -359,6 +376,51 @@ extension CityRenderer {
             )
             right -= 10
         }
+    }
+
+    /// A crisp pixel-art moon: stepped halo, 1-pixel rim, a soft terminator
+    /// and a few maria, drawn on a whole-pixel grid.
+    private func drawPixelMoon(context: inout GraphicsContext, center: CGPoint, diameter: CGFloat,
+                               presence: Double, waxing: Bool) {
+        let cells = 16
+        let pixel = max(2, (diameter / CGFloat(cells)).rounded())
+        let origin = CGPoint(x: (center.x / pixel).rounded() * pixel - CGFloat(cells / 2) * pixel,
+                             y: (center.y / pixel).rounded() * pixel - CGFloat(cells / 2) * pixel)
+        let r = CGFloat(cells) / 2
+        func rect(_ i: Int, _ j: Int) -> CGRect {
+            CGRect(x: origin.x + CGFloat(i) * pixel, y: origin.y + CGFloat(j) * pixel, width: pixel, height: pixel)
+        }
+        var halo = [Path(), Path()], rim = Path(), lit = Path(), shade = Path(), maria = Path(), glint = Path()
+        let mare: Set<Int> = [5 * 16 + 9, 5 * 16 + 10, 6 * 16 + 10, 9 * 16 + 5, 9 * 16 + 6, 10 * 16 + 6,
+                              11 * 16 + 10, 4 * 16 + 5, 12 * 16 + 7, 12 * 16 + 8]
+        for j in -3..<(cells + 3) {
+            for i in -3..<(cells + 3) {
+                let dx = CGFloat(i) + 0.5 - r, dy = CGFloat(j) + 0.5 - r
+                let d = (dx * dx + dy * dy).squareRoot()
+                if d > r {
+                    if d <= r + 1.5 { halo[0].addRect(rect(i, j)) } else if d <= r + 3 { halo[1].addRect(rect(i, j)) }
+                    continue
+                }
+                if d > r - 1 {
+                    rim.addRect(rect(i, j))
+                } else if (waxing ? -dx : dx) > r * 0.52 - abs(dy) * 0.18 {
+                    shade.addRect(rect(i, j))
+                } else if mare.contains(j * 16 + i) {
+                    maria.addRect(rect(i, j))
+                } else if (j == 3 && (i == 6 || i == 7)) || (j == 4 && i == 4) {
+                    glint.addRect(rect(i, j))
+                } else {
+                    lit.addRect(rect(i, j))
+                }
+            }
+        }
+        context.fill(halo[1], with: .color(Color(red: 0.78, green: 0.80, blue: 0.95).opacity(0.07 * presence)))
+        context.fill(halo[0], with: .color(Color(red: 0.86, green: 0.87, blue: 0.97).opacity(0.14 * presence)))
+        context.fill(lit, with: .color(Color(red: 0.96, green: 0.93, blue: 0.81).opacity(presence)))
+        context.fill(maria, with: .color(Color(red: 0.84, green: 0.81, blue: 0.70).opacity(presence)))
+        context.fill(shade, with: .color(Color(red: 0.74, green: 0.73, blue: 0.70).opacity(presence)))
+        context.fill(rim, with: .color(Color(red: 0.82, green: 0.80, blue: 0.72).opacity(presence)))
+        context.fill(glint, with: .color(Color(red: 1, green: 0.99, blue: 0.93).opacity(presence)))
     }
 
     private static func pixelDiscPath(center: CGPoint, diameter: CGFloat, pixelSize: CGFloat) -> Path {

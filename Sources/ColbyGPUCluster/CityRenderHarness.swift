@@ -14,6 +14,7 @@ import SwiftUI
 ///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening[#n]]
 ///                   [--city-focus-traffic signal|stop[#n]]
 ///                   [--city-focus-agent <id>] [--city-job-elapsed-seconds <sec>]
+///                   [--city-fantasy alien|meteor|zombies|kaiju-beam|golem-ward|dragon] [--city-focus-fantasy]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
 /// retained base world, live overlay) against a synthetic snapshot, so the
@@ -100,6 +101,11 @@ enum CityRenderHarness {
         /// Rewrites every RUNNING job's elapsed time (GPU and CPU nodes), so
         /// one runtime era renders deterministically across the city.
         var jobElapsedSeconds: Int?
+        /// Pins one Wave 8 fantasy vignette at a deterministic mid-event
+        /// moment, regardless of the clock windows that normally gate it.
+        var fantasy: CityFantasyShowcase?
+        /// Centers the camera on the pinned fantasy vignette.
+        var focusFantasy = false
     }
 
     /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
@@ -239,6 +245,14 @@ enum CityRenderHarness {
                     throw ArgumentError("\(key) expects a nonnegative integer, got \(value)")
                 }
                 options.benchFrames = count
+            case "--city-fantasy":
+                let value = try readValue(key)
+                guard let showcase = CityFantasyShowcase(rawValue: value) else {
+                    throw ArgumentError("\(key) expects one of \(CityFantasyShowcase.allCases.map(\.rawValue)), got \(value)")
+                }
+                options.fantasy = showcase
+            case "--city-focus-fantasy":
+                options.focusFantasy = true
             case "--city-identity":
                 options.identity = ClusterIdentity(clusterUsername: try readValue(key), localUsername: "")
             default:
@@ -345,7 +359,16 @@ enum CityRenderHarness {
         }
         print("placement-audit: \(offStreet) vehicles or parking spots off street level")
         let civicViolations = CityVoxelCivic.auditPlacement(scape: scape)
-        let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations
+        let fantasySites = plan.fantasy.footprints
+        for site in fantasySites {
+            print(String(format: "placement-audit: fantasy site %@ at %.1f,%.1f", site.name, site.rect.midX, site.rect.midY))
+        }
+        let fantasyClearances = Dictionary(uniqueKeysWithValues: CityWhimsy.meadowActivityBlockers.map {
+            ($0, CityFantasySites.siteGap)
+        })
+        let fantasyViolations = audit(fantasySites.map { (rect: $0.rect, label: "fantasy:\($0.name)") },
+                                      clearances: fantasyClearances, ownTag: .activity, name: "fantasy sites")
+        let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations + fantasyViolations
             + poleViolations + poleSurface + missingPoles
             + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
         print("placement-audit: total violations=\(total)")
@@ -407,6 +430,32 @@ enum CityRenderHarness {
             guard base.0 >= 0, base.0 < pixelW, base.1 >= 0, base.1 < pixelH else { continue }
             let head = png(IsoProjection.project(lamp.x, lamp.y, 3.2))
             print(String(format: "lamp-pos: world(%.1f,%.1f) base-px=(%d,%d) head-px=(%d,%d)", lamp.x, lamp.y, base.0, base.1, head.0, head.1))
+        }
+    }
+
+    /// Projected point framing a fantasy vignette for `--city-focus-fantasy`.
+    private static func fantasyFocus(_ fantasy: CityFantasyFrame, kaiju: CityWhimsy.KaijuPose,
+                                     showcase: CityFantasyShowcase?) -> CGPoint? {
+        switch showcase {
+        case .alien:
+            if let landing = fantasy.alien?.landing {
+                print("render-city: fantasy alien landing \(landing.center) inspecting \(landing.kind) at \(landing.target)")
+            }
+            return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
+        case .meteor:
+            return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 0.6) }
+        case .zombies:
+            guard !fantasy.zombies.isEmpty else { return nil }
+            let xs = fantasy.zombies.map(\.actor.x), ys = fantasy.zombies.map(\.actor.y)
+            return IsoProjection.project(xs.reduce(0, +) / CGFloat(xs.count), ys.reduce(0, +) / CGFloat(ys.count), 0.5)
+        case .kaijuBeam:
+            return IsoProjection.project(kaiju.x, kaiju.y, 16)
+        case .golemWard:
+            return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
+        case .dragon:
+            return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
+        case nil:
+            return nil
         }
     }
 
@@ -473,6 +522,15 @@ enum CityRenderHarness {
                            identity: options.identity, telemetry: snapshot.telemetry ?? .empty,
                            pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
         let moodOverride = options.weather.tier.map { director.mood.withWeatherTier($0) }
+        if options.fantasy != nil {
+            // Pre-roll the pinned vignette so walkers it startles or summons
+            // are already hurrying away or gathered at the render moment.
+            for lead in [-110.0, -75.0, -40.0, -20.0, -8.0] {
+                _ = director.frame(scape: scape, staticPaths: staticPaths, date: options.date.addingTimeInterval(lead),
+                                   band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample,
+                                   fantasyShowcase: options.fantasy)
+            }
+        }
         var camera = CityCamera.fitting(
             worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
             in: options.size,
@@ -519,9 +577,10 @@ enum CityRenderHarness {
             let bounds = CitySpriteAtlas.shared.projectedSpriteBounds(key: key, at: anchor) ?? titan.renderBounds
             centerCamera(on: CGPoint(x: bounds.midX, y: bounds.midY))
         }
-        if options.focusBalloon || options.focusKaiju || options.focusUFO {
+        if options.focusBalloon || options.focusKaiju || options.focusUFO || options.focusFantasy {
             let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
-                                       band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample)
+                                       band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample,
+                                       fantasyShowcase: options.fantasy)
             if options.focusBalloon {
                 let geometry = CityRenderer.balloonGeometry(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
                 centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
@@ -532,6 +591,9 @@ enum CityRenderHarness {
             if options.focusUFO {
                 let event = frame.ufo
                 centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
+            }
+            if options.focusFantasy, let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, showcase: options.fantasy) {
+                centerCamera(on: point)
             }
         }
         if let focus = options.focusActivity {
@@ -595,7 +657,7 @@ enum CityRenderHarness {
         let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
                                    band: band, reduceMotion: false, construction: construction,
                                    moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
-                                   sample: sample)
+                                   sample: sample, fantasyShowcase: options.fantasy)
         if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
             auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles)
         }
@@ -621,7 +683,8 @@ enum CityRenderHarness {
                     date: options.date,
                     tier: frame.mood.tier,
                     wind: frame.mood.wind,
-                    cloudTravel: frame.cloudTravel
+                    cloudTravel: frame.cloudTravel,
+                    shootingStars: frame.fantasy.stars
                 )
             }
             Canvas { context, size in

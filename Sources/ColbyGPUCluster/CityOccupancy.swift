@@ -634,6 +634,8 @@ struct CityPlacementPlan: Sendable, Equatable {
     var trafficSignals: [TrafficSignalPost] = []
     /// One post per STOP-controlled approach.
     var stopSigns: [StopSignPost] = []
+    /// Fairy ring, meteor crater and UFO landing zone on open meadow.
+    var fantasy = CityFantasySites()
 }
 
 enum CityPlacementResolver {

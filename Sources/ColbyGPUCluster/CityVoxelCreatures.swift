@@ -20,16 +20,21 @@ private struct KaijuRig {
     let beam: CGFloat
     let power: Float
     let clock: CGFloat
+    /// Skyward atomic beam under heavy load (Wave 8), 0...1.
+    let sky: CGFloat
     var open: Bool { rear > 0.38 || beam > 0 }
     var angle: Int { pose.heading < 0 ? 4 : 0 }
+    /// The head glances a sixteenth-turn toward the ferry or the saucer.
+    var headAngle: Int { (angle + pose.glance) & 15 }
     var side: Int { pose.heading < 0 ? -1 : 1 }
 
     @MainActor init(_ pose: CityWhimsy.KaijuPose, _ frame: CityVoxelFrame, still: Bool) {
         self.pose = pose
         clock = pose.step * 2 * .pi
         let charge = CGFloat(pose.dorsalCharge)
-        rear = pose.roar
-        beam = pose.state == .roarSalute ? rear : 0
+        sky = pose.skyBeam
+        rear = max(pose.roar, pose.skyBeam * 0.9)
+        beam = max(pose.state == .roarSalute ? rear : 0, pose.skyBeam)
         let breath = still ? 0 : sin(pose.tailPhase * 1.45) * (0.9 + charge)
         heave = pose.bob * 3 + breath + abs(sin(clock)) * pose.liveliness * 1.5
         wag = still ? 0 : sin(pose.tailPhase) * (2 + 3 * charge)
@@ -52,7 +57,15 @@ private struct KaijuRig {
     var headLift: CGFloat { heave * 1.32 + rear * 6 }
     var headShift: CGFloat { -rear * 2 + sin(clock) * pose.liveliness }
     var mouth: SIMD3<Float> { world(36 + headShift, 1, 65 + headLift) }
-    var beamTip: SIMD3<Float> { world(36 + headShift + 73 * beam, 1 - 14 * beam, 65 + headLift + 58 * beam) }
+    /// A skyward beam leaves the jaws forward and up, then rises clear of
+    /// the brow, so the column never paints across the face.
+    var beamElbow: SIMD3<Float> {
+        sky > 0 ? world(36 + headShift + 22 * sky, 1, 65 + headLift + 24 * sky) : mouth
+    }
+    var beamTip: SIMD3<Float> {
+        if sky > 0 { return world(36 + headShift + 22 * sky, 1, 65 + headLift + 220 * sky) }
+        return world(36 + headShift + 73 * beam, 1 - 14 * beam, 65 + headLift + 58 * beam)
+    }
 }
 
 /// Each articulated piece is sliced once, independently of the animation
@@ -260,7 +273,8 @@ extension CityRenderer {
                                     scale: scale, layer: .opaqueCast, build: build)
                 }
                 silhouette("trunk", base, KaijuSculpt.trunk)
-                silhouette("head.\(rig.open)", rig.point(rig.headShift)) { KaijuSculpt.skull(open: rig.open) }
+                drawVoxelShadow(context: &group, key: "kaiju.head.\(rig.open)", at: rig.point(rig.headShift),
+                                angle: rig.headAngle, scale: scale, layer: .opaqueCast) { KaijuSculpt.skull(open: rig.open) }
                 silhouette("tip.\(rig.side)", rig.point(0, rig.curl)) { KaijuSculpt.tail(tip: true, side: rig.side) }
                 silhouette("tail.\(rig.side)", rig.point(0, rig.wag)) { KaijuSculpt.tail(tip: false, side: rig.side) }
                 for near in [false, true] {
@@ -279,8 +293,8 @@ extension CityRenderer {
             }
             return
         }
-        func piece(_ key: String, _ anchor: CGPoint, _ build: () -> CityVoxelStack) {
-            drawVoxel(context: &context, key: "kaiju.\(key)", at: anchor, angle: rig.angle,
+        func piece(_ key: String, _ anchor: CGPoint, angle: Int? = nil, _ build: () -> CityVoxelStack) {
+            drawVoxel(context: &context, key: "kaiju.\(key)", at: anchor, angle: angle ?? rig.angle,
                       lightCenter: base, scale: scale, build: build)
         }
         let tip = rig.point(0, rig.curl, rig.curl * 0.38)
@@ -294,6 +308,8 @@ extension CityRenderer {
             if !reduceMotion, pose.stride > 0, pose.state != .stormFlinch, phase >= 0.5, phase < 0.72 {
                 CityWeatherFX.drawArrivalDust(context: &context, at: rig.point(x + 15, lane),
                                               progress: Double((phase - 0.5) / 0.22))
+                CityFantasyFX.drawStompRing(context: &context, at: rig.point(x + 15, lane),
+                                            progress: Double((phase - 0.5) / 0.22))
             }
             let side = near ? rig.side : -rig.side
             piece("arm.\(side).\(rig.open)", rig.point(2 * swing, 0, rig.heave + swing * 3)) {
@@ -303,28 +319,37 @@ extension CityRenderer {
         limbs(false)
         piece("trunk", rig.point(0, 0, rig.heave), KaijuSculpt.trunk)
         limbs(true)
-        piece("head.\(rig.open)", rig.point(rig.headShift, 0, rig.headLift)) { KaijuSculpt.skull(open: rig.open) }
+        piece("head.\(rig.open)", rig.point(rig.headShift, 0, rig.headLift), angle: rig.headAngle) {
+            KaijuSculpt.skull(open: rig.open)
+        }
         if rig.beam > 0 {
-            let start = rig.mouth, end = rig.beamTip
-            let mouth = IsoProjection.project(CGFloat(start.x), CGFloat(start.y), CGFloat(start.z))
-            let tip = IsoProjection.project(CGFloat(end.x), CGFloat(end.y), CGFloat(end.z))
-            let dx = tip.x - mouth.x, dy = tip.y - mouth.y
-            CityWeatherFX.drawAtomicBeam(context: &context, mouth: mouth, direction: CGVector(dx: dx, dy: dy),
-                                         length: hypot(dx, dy), time: frame.time, intensity: Double(rig.beam))
+            func screen(_ p: SIMD3<Float>) -> CGPoint { IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
+            let mouthPoint = screen(rig.mouth), elbow = screen(rig.beamElbow), tip = screen(rig.beamTip)
             var glow = context
             glow.blendMode = .screen
             let phase = CGFloat(frame.time.truncatingRemainder(dividingBy: 1)) * 2 * .pi
             var core = Path(), sparks = Path()
-            let steps = max(1, Int(abs(dx) / 1.25))
-            for i in 0...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                let x = (mouth.x + t * dx).rounded(), y = (mouth.y + t * dy).rounded()
-                let wave = sin(phase * 2 - t * 23)
-                let width = 2 + wave.rounded()
-                core.addRect(CGRect(x: x - 1, y: y - width, width: 3, height: width * 2 + 1))
-                if i.isMultiple(of: 3) {
-                    let offset = sin(phase + t * 47) * (5 + t * 5)
-                    sparks.addRect(CGRect(x: x, y: y + offset.rounded(), width: 2, height: 2))
+            var segments: [(CGPoint, CGPoint)] = [(elbow, tip)]
+            if hypot(elbow.x - mouthPoint.x, elbow.y - mouthPoint.y) > 0.5 { segments.insert((mouthPoint, elbow), at: 0) }
+            for (index, (from, to)) in segments.enumerated() {
+                let dx = to.x - from.x, dy = to.y - from.y
+                CityWeatherFX.drawAtomicBeam(context: &context, mouth: from, direction: CGVector(dx: dx, dy: dy),
+                                             length: hypot(dx, dy), time: frame.time, intensity: Double(rig.beam))
+                // Step along the beam's major axis so a skyward beam stays a
+                // continuous column of texels instead of a broken dotted line.
+                let vertical = abs(dy) > abs(dx)
+                let steps = max(1, Int(max(abs(dx), abs(dy)) / 1.25))
+                for i in 0...steps {
+                    let t = CGFloat(i) / CGFloat(steps)
+                    let x = (from.x + t * dx).rounded(), y = (from.y + t * dy).rounded()
+                    let wave = sin(phase * 2 - t * 23)
+                    let width = 2 + wave.rounded()
+                    core.addRect(vertical ? CGRect(x: x - width, y: y - 1, width: width * 2 + 1, height: 3)
+                                          : CGRect(x: x - 1, y: y - width, width: 3, height: width * 2 + 1))
+                    if index == segments.count - 1, i.isMultiple(of: 3) {
+                        let offset = sin(phase + t * 47) * (5 + t * 5)
+                        sparks.addRect(CGRect(x: x, y: y + offset.rounded(), width: 2, height: 2))
+                    }
                 }
             }
             glow.fill(core, with: .color(Color(red: 0.54, green: 0.99, blue: 1)))

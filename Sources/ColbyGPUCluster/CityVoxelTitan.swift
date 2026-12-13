@@ -53,6 +53,12 @@ struct CityVoxelTitan {
         return point(turned(51, -21, shoulder + 63), at: anchor)
     }
 
+    /// Two perches on the mossy shoulder caps for tiny songbirds.
+    static func shoulderPerches(at anchor: CGPoint, wake: Double, winking: Bool) -> [CGPoint] {
+        let shoulder = 56 + Self.pose(wake, winking) * 7
+        return [point(turned(-42, -14, shoulder + 19), at: anchor), point(turned(36, -9, shoulder + 17), at: anchor)]
+    }
+
     func drawPupils(context: inout GraphicsContext, at anchor: CGPoint, target: CGPoint?,
                     wake: Double, reduceMotion: Bool) {
         guard awake else { return }

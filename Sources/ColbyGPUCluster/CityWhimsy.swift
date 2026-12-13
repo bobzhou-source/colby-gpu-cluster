@@ -494,6 +494,10 @@ enum CityWhimsy {
         var dorsalCharge: Double = 0
         var roarProgress: Double?
         var reasonText = "Lounging by the river"
+        /// Skyward atomic beam envelope under heavy GPU load, 0...1.
+        var skyBeam: CGFloat = 0
+        /// Head turn in sixteenth-turns toward the ferry or the saucer.
+        var glance = 0
 
         /// Jaw lower-z drop while roaring.
         var jawDrop: CGFloat { roar * 0.62 }

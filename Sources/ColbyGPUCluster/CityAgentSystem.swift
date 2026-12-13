@@ -181,6 +181,10 @@ final class CityAgentSystem {
         var leapUntil: Date?
         var leapPlotID: String?
         var cheerUntil: Date?
+        /// Startled by a shambler or scout: hurries off with a "!".
+        var alarmUntil: Date?
+        /// Crater this scholar already walked over to study.
+        var studySite: CGPoint?
     }
 
     private let campgrounds: [CGPoint]
@@ -405,6 +409,69 @@ final class CityAgentSystem {
             agents[id] = agent
         }
         publish(at: date)
+    }
+
+    /// The sidewalk graph the crowd walks; fantasy shamblers share it.
+    var navGraph: CityNavGraph { graph }
+
+    /// Walkers (never corgis) within `radius` of `threat` flash a "!" and
+    /// hurry along the graph to a sidewalk node farther from it.
+    func startle(awayFrom threat: CGPoint, radius: CGFloat, reason: String, at date: Date) {
+        var changed = false
+        for id in agentIDs {
+            guard var agent = agents[id], agent.archetype != .corgi else { continue }
+            if let until = agent.alarmUntil, date < until { continue }
+            let distance = hypot(agent.x - threat.x, agent.y - threat.y)
+            guard distance <= radius else { continue }
+            agent.alarmUntil = date.addingTimeInterval(4)
+            var refuge: Int?
+            var refugeDistance = distance + 1
+            for node in streetIDs {
+                let candidate = graph.nodes[node]
+                let reach = hypot(candidate.x - agent.x, candidate.y - agent.y)
+                guard reach >= 3, reach <= 9 else { continue }
+                let away = hypot(candidate.x - threat.x, candidate.y - threat.y)
+                if away > refugeDistance + 0.000_01 {
+                    refuge = node
+                    refugeDistance = away
+                }
+            }
+            if let refuge {
+                head(&agent, to: refuge, plot: agent.plotID, reason: reason, dwell: 3, state: .idle)
+            }
+            agents[id] = agent
+            changed = true
+        }
+        if changed { publish(at: date) }
+    }
+
+    /// Scholars and researchers within `radius` walk the graph to a study
+    /// spot on the crater rim (each spot's last leg is checked clear by the
+    /// caller) and linger there with a spark.
+    func gather(at site: CGPoint, spots: [CityFantasyLayout.StudySpot], radius: CGFloat,
+                reason: String, at date: Date) {
+        var changed = false
+        var taken = Set(agentIDs.compactMap { agents[$0]?.studySite == site ? $0 : nil })
+        for spot in spots.dropFirst(taken.count) {
+            var best: String?
+            var bestDistance = radius
+            for id in agentIDs where !taken.contains(id) {
+                guard let agent = agents[id], agent.archetype == .scholar || agent.archetype == .researcher else { continue }
+                let distance = hypot(agent.x - site.x, agent.y - site.y)
+                if distance < bestDistance { best = id; bestDistance = distance }
+            }
+            guard let id = best, var agent = agents[id] else { break }
+            taken.insert(id)
+            agent.studySite = site
+            head(&agent, to: spot.node, plot: agent.plotID, reason: reason, dwell: 60, state: .idle, emote: "emote.spark")
+            if agent.modeTrip, let last = agent.waypoints.last {
+                agent.waypoints.append(Waypoint(x: spot.spot.x, y: spot.spot.y, z: last.z))
+                agent.legLength = polylineLength(agent.waypoints)
+            }
+            agents[id] = agent
+            changed = true
+        }
+        if changed { publish(at: date) }
     }
 
     func agentID(near point: CGPoint, radius: CGFloat) -> String? {
@@ -1041,7 +1108,8 @@ final class CityAgentSystem {
             default: base = 2.25
             }
         }
-        return base * CGFloat(drivers.pedestrianHurryFactor)
+        let alarmed = agent.alarmUntil.map { stepDate <= $0 } ?? false
+        return base * CGFloat(drivers.pedestrianHurryFactor) * (alarmed ? 1.7 : 1)
     }
 
     private func isPaused(_ agent: Agent, at date: Date) -> Bool {
@@ -1340,6 +1408,9 @@ final class CityAgentSystem {
     }
 
     private func presentation(_ agent: Agent, at date: Date) -> (state: AgentState, emote: String?, partnerID: String?, reason: String?) {
+        if let until = agent.alarmUntil, date <= until, !drivers.reduceMotion {
+            return (agent.modeTrip ? .hurry : .idle, "emote.alarm", nil, agent.reasonText)
+        }
         if agent.archetype == .corgi, let until = agent.leapUntil, date <= until {
             return (.cheer, "emote.heart", nil, "Leaping for joy")
         }

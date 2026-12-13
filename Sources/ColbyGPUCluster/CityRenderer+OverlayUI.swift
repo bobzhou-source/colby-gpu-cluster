@@ -561,6 +561,10 @@ extension CityRenderer {
         let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let bob = reduceMotion ? 0 : CGFloat(sin(t * 4.2 + phaseSeed)) * 0.75
         let anchor = CGPoint(x: point.x, y: point.y - aboveWorldHeight * IsoProjection.fz - 1.2 + bob)
+        if let glyph = CityFantasyFX.Glyph(emoteKey: key) {
+            CityFantasyFX.drawGlyphEmote(glyph, context: &context, at: anchor, opacity: opacity, scale: scaleMultiplier)
+            return
+        }
         _ = spriteAtlas.drawStaticSprite(
             key: key,
             context: &context,

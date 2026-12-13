@@ -258,5 +258,6 @@ extension CityRenderer {
         }
         gatherLeisureLights(into: field, visible: visible)
         gatherShoreLights(into: field, visible: visible)
+        gatherFantasyLights(into: field, frame: frame.fantasy, visible: visible)
     }
 }
