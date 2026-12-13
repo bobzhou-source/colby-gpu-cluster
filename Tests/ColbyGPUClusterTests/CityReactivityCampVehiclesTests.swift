@@ -118,6 +118,14 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let parked = try XCTUnwrap(curb.commuteByPlotID[plotID]?.first)
         XCTAssertTrue(parked.parked)
         XCTAssertEqual(parked.id, car.id)
+        // A car moving off the road must take its contact plane, hit box
+        // and luminous sockets up onto the raised berth together.
+        XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, 0)
+        XCTAssertEqual(CityVoxelVehicles.depthBox(for: parked).minZ, CityWhimsy.plotSlabHeight)
+        var roadCar = parked
+        roadCar.surfaceZ = 0
+        XCTAssertEqual(CityVoxelVehicles.projectedBounds(for: roadCar).midY - CityVoxelVehicles.projectedBounds(for: parked).midY,
+                       CityWhimsy.plotSlabHeight * IsoProjection.fz, accuracy: 1e-8)
         XCTAssertEqual(curb.recentDropoffs.map(\.position), [parked.worldPosition])
         XCTAssertEqual(curb.recentDropoffs.map(\.jobID), ["94883"])
         XCTAssertEqual(frame(3).vehicles.recentDropoffs, curb.recentDropoffs)

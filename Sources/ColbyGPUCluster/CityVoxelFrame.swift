@@ -30,7 +30,7 @@ final class CityVoxelFrame {
         self.interacting = interacting
         rasterStride = cameraScale < 0.8 ? 6 : cameraScale < 1.6 ? 3 : cameraScale < 3 ? 2 : 1
         self.sample = sample
-        lighting = CityLighting.sample(palette: sample)
+        lighting = CityLighting.sample(palette: sample, storm: frame.mood.tier == .storm)
         mood = frame.mood
         localIntensity = CityPixelLighting.localIntensity(lighting, storm: frame.mood.tier == .storm)
         identity = frame.identity
@@ -62,9 +62,9 @@ final class CityVoxelFrame {
         }
     }
 
-    func lights(at point: CGPoint, extent: Float = 1.8) -> [CityPixelLight] {
-        let w = IsoProjection.unproject(point)
-        let pivot = SIMD3(Float(w.x), Float(w.y), 0) * Self.density
+    func lights(at point: CGPoint, surfaceZ: CGFloat = 0, extent: Float = 1.8) -> [CityPixelLight] {
+        let w = IsoProjection.unproject(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz))
+        let pivot = SIMD3(Float(w.x), Float(w.y), Float(surfaceZ)) * Self.density
         guard let nearby = cells[SIMD2(cell(pivot.x), cell(pivot.y))] else { return [] }
         var result: [CityPixelLight] = []
         var scores = SIMD4<Float>(repeating: 0)
@@ -94,25 +94,15 @@ final class CityVoxelFrame {
 
     /// Cross-section of a spherical light at the receiver's height. The
     /// squared falloff factors into a scalar and a reusable pixel stamp.
+    /// Podiums supply the same top-face clip used for their shadow pass.
     func drawPools(context: inout GraphicsContext, on plot: CityPlot? = nil) {
         guard !pools.isEmpty else { return }
         var canvas = context
         canvas.blendMode = .screen
         let z: CGFloat = plot == nil ? 0 : 0.7
-        var clipped = false
         let pad = plot.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
         for (light, bounds) in pools {
-            if let pad {
-                guard bounds.intersects(pad) else { continue }
-                if !clipped {
-                    var mask = Path()
-                    mask.addLines([IsoProjection.project(pad.minX, pad.minY, z), IsoProjection.project(pad.maxX, pad.minY, z),
-                                   IsoProjection.project(pad.maxX, pad.maxY, z), IsoProjection.project(pad.minX, pad.maxY, z)])
-                    mask.closeSubpath()
-                    canvas.clip(to: mask)
-                    clipped = true
-                }
-            }
+            if let pad, !bounds.intersects(pad) { continue }
             let vertical = (light.position.z - Float(z) * Self.density) / light.radius
             let section = 1 - vertical * vertical
             guard section > 0 else { continue }

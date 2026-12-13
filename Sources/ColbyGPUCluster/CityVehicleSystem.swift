@@ -55,6 +55,10 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
 
     var voxelCenter: CGPoint { worldPosition }
 
+    /// The curb lane is inset into the lot. Road traffic stays at street
+    /// grade, but a car on the apron rests on the same slab as pedestrians.
+    var surfaceZ: CGFloat = 0
+
     var lampsOn: Bool {
         switch kind {
         case .curb, .ferry: return false
@@ -464,13 +468,16 @@ struct CityVehicleSystem {
             let spot = car.parkingSlot < spots.count ? spots[car.parkingSlot] : nil
             func movingCar(_ seat: Seat, reason: String) -> CityVehicle {
                 CityVehicle(id: car.id, x: seat.x, y: seat.y, alongX: seat.alongX,
-                            kind: .commute(car.colorToken), voxelDirection: seat.direction, reasonText: reason)
+                            kind: .commute(car.colorToken), voxelDirection: seat.direction, reasonText: reason,
+                            surfaceZ: seat.roadProgress == nil && spot != nil && scape.groundZ(x: seat.x, y: seat.y) == CityWhimsy.plotSlabHeight
+                                ? CityWhimsy.plotSlabHeight : 0)
             }
             switch Self.effectivePhase(car.phase, at: date, reduceMotion: reduceMotion) {
             case .parked:
                 guard let spot else { return nil }
                 return CityVehicle(id: car.id, x: spot.x, y: spot.y, kind: .commute(car.colorToken),
-                                   voxelDirection: CGVector(dx: -1, dy: 0), parked: true, reasonText: car.parkedText)
+                                   voxelDirection: CGVector(dx: -1, dy: 0), parked: true, reasonText: car.parkedText,
+                                   surfaceZ: CityWhimsy.plotSlabHeight)
             case let .arriving(start):
                 guard var seat = spaced[car.id] else { return nil }
                 let curb = Self.arrivalCurbProgress(since: start, at: date)
@@ -549,7 +556,8 @@ struct CityVehicleSystem {
     }
 
     static func parked(plotID: String, x: CGFloat, y: CGFloat, hash: Int) -> CityVehicle {
-        CityVehicle(id: "parked-\(plotID)-\(hash)", x: x, y: y, kind: .curb(plotID: plotID, hash: hash))
+        CityVehicle(id: "parked-\(plotID)-\(hash)", x: x, y: y, kind: .curb(plotID: plotID, hash: hash),
+                    surfaceZ: CityWhimsy.plotSlabHeight)
     }
 
     private static let authoredQueueAnchors: [CGPoint] = [

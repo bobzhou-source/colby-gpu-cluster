@@ -12,29 +12,7 @@ extension CityRenderer {
     ) {
         let policy = CityCreatureRenderPolicy.ufo(detail: detail, night: sample.night)
         let center = CGPoint(x: event.x, y: event.y)
-        let ground = IsoProjection.project(event.x, event.y, 0.02)
-        let ink = nightified(CalmCityStyle.ink, sample: sample)
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
-
-        if pixelArtActive {
-            let shadowRect = CGRect(
-                x: (ground.x - 15).rounded(),
-                y: (ground.y - 4).rounded(),
-                width: 30,
-                height: 8
-            )
-            context.fill(Path(shadowRect), with: .color(ink.opacity(CityCreatureGeometry.UFO.shadowOpacity)))
-        } else {
-            context.fill(
-                Path(ellipseIn: CGRect(
-                    x: ground.x - 16,
-                    y: ground.y - 4.5,
-                    width: 32,
-                    height: 9
-                )),
-                with: .color(ink.opacity(CityCreatureGeometry.UFO.shadowOpacity))
-            )
-        }
 
         func drawBeamFrustum(
             topSize: CGFloat,
@@ -573,29 +551,14 @@ extension CityRenderer {
         )
     }
 
-    func drawBalloonGroundShadow(
-        context: inout GraphicsContext,
-        geometry: CityIsometricBalloonGeometry,
-        sample: CityPalette.Sample,
-        visibleRect: CGRect
-    ) {
-        let shadowRX = 2.2 * IsoProjection.s
-        let shadowRY = 1.1 * IsoProjection.s
-        let shadowCenter = IsoProjection.project(geometry.x, geometry.y, 0)
-        let shadowRect = CGRect(
-            x: shadowCenter.x - shadowRX,
-            y: shadowCenter.y - shadowRY,
-            width: shadowRX * 2,
-            height: shadowRY * 2
-        )
-        if visibleRect.insetBy(dx: -12, dy: -12).intersects(shadowRect) {
-            context.fill(
-                Path(ellipseIn: shadowRect),
-                with: .color(CalmCityStyle.ink.color.opacity(0.10 * (0.4 + 0.6 * sample.dayAmount)))
-            )
-        }
+    func drawAerialShadow(context: inout GraphicsContext, x: CGFloat, y: CGFloat, z: CGFloat, radius: CGFloat,
+                          lighting: CityLighting.Sample, visibleRect: CGRect) {
+        let offset = lighting.displacement(height: z)
+        let center = IsoProjection.project(x + offset.width, y + offset.height)
+        guard visibleRect.insetBy(dx: -radius, dy: -radius).contains(center) else { return }
+        fillSoftRadialEllipse(context: &context, center: center, radiusX: radius, radiusY: radius * 0.5,
+                              color: Self.shadowInk.opacity(lighting.shadowOpacity * 0.85))
     }
-
 
     /// Warm hot-air balloon on its endless crossing. The envelope is five
     /// vertical gore panels shaded by sun azimuth — gores facing the sun

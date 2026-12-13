@@ -858,8 +858,8 @@ struct CitySceneStaticPaths {
             y: footprint.minY,
             w: footprint.width,
             d: footprint.height,
-            z0: 0,
-            z1: 1.5
+            z0: car.surfaceZ,
+            z1: car.surfaceZ + 1.5
         )
         return box.projectedBounds.insetBy(dx: -12, dy: -14)
     }

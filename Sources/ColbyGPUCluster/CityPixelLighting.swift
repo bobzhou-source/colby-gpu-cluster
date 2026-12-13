@@ -74,6 +74,10 @@ enum CityPixelLighting {
         }
     }
 
+    static func skyDirection(sample: CityPalette.Sample) -> SIMD3<Float> {
+        Sky(sample: sample, storm: false).orbit
+    }
+
     private struct Sky {
         let orbit: SIMD3<Float>
         let ambient: Float
@@ -91,23 +95,14 @@ enum CityPixelLighting {
             let body = CityLighting.celestialPosition(palette: sample)
             let aboveHorizon = unit(Float((0.62 - body.y) / 0.56))
             let side = min(1, max(-1, Float((body.x - 0.48) / 0.30)))
-            let horizontal = 1 - 0.74 * aboveHorizon
             // Grazing light still separates the walls when the direct sun
             // has fallen below one cel step. Reverse the split at dawn.
             sunset = (1 - aboveHorizon) * (storm ? 0.28 : 1) * (1 - Float(sample.night))
             rake = side * (0.17 * sunset + 0.045)
-            // The near faces are +X (east) and +Y (west). Let the low sun
-            // rake each in turn; the same orbit runs backwards for the moon.
-            orbit = simd_normalize(SIMD3(
-                (0.30 + 0.74 * side) * horizontal,
-                (0.30 - 0.74 * side) * horizontal,
-                0.14 + aboveHorizon
-            ))
-
+            orbit = lighting.orbit
             let night = powf(Float(sample.night), 1.18)
-            let moon = night * (0.09 + 0.41 * aboveHorizon)
             ambient = Float(lighting.ambientIntensity) * (storm ? 0.76 : 1)
-            directional = (Float(lighting.directionalIntensity) + moon) * (storm ? 0.68 : 1)
+            directional = Float(lighting.directionalIntensity) * (storm ? 0.68 : 1)
             local = Float(localIntensity(lighting, storm: storm))
             let diffuse = SIMD3<Float>(
                 Float(lighting.southeastIntensity), Float(lighting.southwestIntensity), Float(lighting.topIntensity)
@@ -413,7 +408,7 @@ enum CityPixelLighting {
         return snapped
     }
 
-    private struct CostCache<Key: Hashable, Value> {
+    struct CostCache<Key: Hashable, Value> {
         private struct Entry {
             let value: Value
             let cost: Int

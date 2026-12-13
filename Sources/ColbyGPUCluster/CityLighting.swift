@@ -1,16 +1,19 @@
 import CoreGraphics
 import Foundation
+import simd
 
 /// Deterministic, allocation-free lighting parameters shared by the retained
 /// world and live overlay. It changes light response without changing the
 /// authored CalmCityStyle material palette.
 enum CityLighting {
-    static let maximumShadowLength = 18.0
+    /// Offsets are world XY displacement per ten world units of elevation.
+    static let maximumShadowLength = 16.0
 
-    struct GeometryKey: Equatable, Sendable {
+    struct GeometryKey: Hashable, Sendable {
         let shadowXQuarterUnits: Int
         let shadowYQuarterUnits: Int
-        let intensitySixtyFourths: Int
+        let castAlpha: Int
+        let contactAlpha: Int
     }
 
     struct Sample: Equatable, Sendable {
@@ -22,8 +25,19 @@ enum CityLighting {
         let southeastIntensity: Double
         let shadowOffset: CGSize
         let shadowLength: Double
-        let shadowOpacity: Double
-        let geometryKey: GeometryKey
+        var shadowOpacity: Double
+        let contactOpacity: Double
+        let orbit: SIMD3<Float>
+        var geometryKey: GeometryKey {
+            GeometryKey(shadowXQuarterUnits: Int((shadowOffset.width * 4).rounded()),
+                        shadowYQuarterUnits: Int((shadowOffset.height * 4).rounded()),
+                        castAlpha: Int((shadowOpacity * 255).rounded()),
+                        contactAlpha: Int((contactOpacity * 255).rounded()))
+        }
+
+        func displacement(height: CGFloat) -> CGSize {
+            CGSize(width: shadowOffset.width * height / 10, height: shadowOffset.height * height / 10)
+        }
     }
 
     static func streetLampPoolOpacity(
@@ -47,7 +61,7 @@ enum CityLighting {
     ) -> Double {
         let active = max(0, min(1, utilization))
         let detail = max(0, min(1, detailScale))
-        let nightBias = 0.25 + 0.75 * (1 - sample.directionalIntensity)
+        let nightBias = 0.25 + 0.75 * sample.localLightIntensity
         return 0.34 * sample.localLightIntensity * nightBias * active * detail
     }
 
@@ -70,62 +84,47 @@ enum CityLighting {
         )
     }
 
-    static func sample(palette: CityPalette.Sample) -> Sample {
+    static func sample(palette: CityPalette.Sample, storm: Bool = false) -> Sample {
         let daylight = max(0, min(1, palette.dayAmount))
         let ambient = 0.32 + daylight * 0.22
         let local = 0.12 + palette.night * 0.88
+        let body = celestialPosition(palette: palette)
+        let altitude = min(1, max(0, (0.62 - body.y) / 0.56))
+        let side = min(1, max(-1, (body.x - 0.48) / 0.30))
+        let horizontal = 1 - 0.74 * altitude
+        // +X and +Y are the near faces. Both shading paths use the same
+        // world vector; the cast ray travels opposite its horizontal part.
+        let x = (0.30 + 0.74 * side) * horizontal
+        let y = (0.30 - 0.74 * side) * horizontal
+        let orbit = simd_normalize(SIMD3(Float(x), Float(y), Float(0.14 + altitude)))
+        let length = maximumShadowLength - 7 * altitude
+        let unit = -length / hypot(x, y)
+        let shadowX = x * unit, shadowY = y * unit
 
-        guard daylight > 0, palette.t > 0.25, palette.t < 0.75 else {
-            return Sample(
-                ambientIntensity: ambient,
-                directionalIntensity: 0,
-                localLightIntensity: local,
-                topIntensity: ambient,
-                southwestIntensity: ambient,
-                southeastIntensity: ambient,
-                shadowOffset: .zero,
-                shadowLength: 0,
-                shadowOpacity: 0,
-                geometryKey: GeometryKey(
-                    shadowXQuarterUnits: 0,
-                    shadowYQuarterUnits: 0,
-                    intensitySixtyFourths: 0
-                )
-            )
-        }
-
-        let position = celestialPosition(palette: palette)
-        let sunSide = (position.x - 0.5) * 2
-        let screenShadowX = -sunSide
-        let screenShadowY = 0.22 + (1 - daylight) * 0.50
-        // Invert the ground-plane isometric projection:
-        // screenX = 5.5(dx - dy), screenY = 3.4(dx + dy).
-        let rawShadowX = screenShadowX / 11 + screenShadowY / 6.8
-        let rawShadowY = screenShadowY / 6.8 - screenShadowX / 11
-        let rawMagnitude = max(0.000_001, hypot(rawShadowX, rawShadowY))
-        let length = min(maximumShadowLength, 9 + (1 - daylight) * 9)
-        let shadowX = rawShadowX / rawMagnitude * length
-        let shadowY = rawShadowY / rawMagnitude * length
-
-        let top = min(1.25, ambient + daylight * (0.58 + 0.30 * daylight))
-        let southwest = min(1.15, ambient + daylight * (0.16 + 0.40 * max(0, -sunSide)))
-        let southeast = min(1.15, ambient + daylight * (0.16 + 0.40 * max(0, sunSide)))
+        // The two tracks meet at each horizon. Cross-fade through twilight
+        // instead of switching off the directional source at the handoff.
+        let t = min(1, daylight / 0.32)
+        let sun = t * t * (3 - 2 * t)
+        let directional = daylight + (1 - sun) * (0.09 + 0.41 * altitude)
+        let opacity = (0.38 * pow(daylight, 0.7) * sun + (0.14 + 0.08 * altitude) * (1 - sun))
+            * (storm ? 0.4 : 1)
+        let contact = storm ? 0.18 : 0.18 + 0.05 * daylight
+        let top = min(1.25, ambient + directional * (0.58 + 0.30 * altitude))
+        let southwest = min(1.15, ambient + directional * (0.16 + 0.24 * max(0, -side)))
+        let southeast = min(1.15, ambient + directional * (0.16 + 0.24 * max(0, side)))
 
         return Sample(
             ambientIntensity: ambient,
-            directionalIntensity: daylight,
+            directionalIntensity: directional,
             localLightIntensity: local,
             topIntensity: top,
             southwestIntensity: southwest,
             southeastIntensity: southeast,
             shadowOffset: CGSize(width: shadowX, height: shadowY),
             shadowLength: length,
-            shadowOpacity: 0.40 * pow(daylight, 0.7),
-            geometryKey: GeometryKey(
-                shadowXQuarterUnits: Int((shadowX * 4).rounded()),
-                shadowYQuarterUnits: Int((shadowY * 4).rounded()),
-                intensitySixtyFourths: Int((daylight * 64).rounded())
-            )
+            shadowOpacity: opacity,
+            contactOpacity: contact,
+            orbit: orbit
         )
     }
 }

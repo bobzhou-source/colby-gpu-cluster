@@ -168,7 +168,7 @@ extension CityRenderer {
                     box: geometry.box,
                     screenBounds: geometry.screen,
                     priority: geometry.box.centroidKey,
-                    item: .plotTree(plot, tree, lollipop: false, z: voxel ? 0.7 : 0)
+                    item: .plotTree(plot, tree, lollipop: false, z: 0.7)
                 ))
             }
         }
@@ -202,7 +202,8 @@ extension CityRenderer {
         for car in parkedCars {
             let footprint = CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)
             let box = voxel ? CityVoxelVehicles.depthBox(for: car)
-                : CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height, z0: 0, z1: 0.9)
+                : CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height,
+                               z0: car.surfaceZ, z1: car.surfaceZ + 0.9)
             entries.append(WorldDepthEntry(
                 box: box,
                 screenBounds: box.projectedBounds.insetBy(dx: -3, dy: -3),
@@ -273,12 +274,13 @@ extension CityRenderer {
             }
             return CitySceneStaticPaths.forestTreeProjectedBounds(tree).intersects(plan.visibleRect)
         }
-        // Keep the small contact patch on the ground plate, but lay out the
-        // directional silhouette before any nearby trunk or wall can cover it.
-        if let field = voxelFrame, field.lighting.shadowOpacity > 0 {
-            for tree in forest {
-                drawVoxelTreeShadow(context: &ground, tree: tree)
-            }
+        let caster = shadowPainter(lighting)
+        if voxelFrame != nil {
+            for tree in forest { drawVoxelTreeShadow(context: &ground, tree: tree, lollipop: false, z: 0) }
+        } else if !forest.isEmpty {
+            var grove = RoundedShadows()
+            for tree in forest { grove.addTree(tree, lighting: lighting) }
+            grove.draw(in: &ground, lighting: lighting)
         }
         var lamps: [CGPoint] = []
         if band != .province {
@@ -308,6 +310,22 @@ extension CityRenderer {
                 return CitySceneStaticPaths.parkedCarProjectedBounds(car).intersects(plan.visibleRect)
             }
             : []
+        let shadows = queue.shadows
+        for lamp in lamps {
+            caster.drawStreetLampFixture(context: &ground, point: lamp, sample: sample, lighting: lighting,
+                                         multiplier: band == .street ? 1 : 0.7)
+        }
+        for car in parkedCars {
+            guard case let .curb(plotID, _) = car.kind else { continue }
+            shadows.add(on: plotID) { ctx in caster.drawVehicle(context: &ctx, car: car, sample: sample) }
+        }
+        for prop in props {
+            if let id = receiver(x: prop.x, y: prop.y, z: prop.z, plan: plan) {
+                shadows.add(on: id) { ctx in caster.drawStreetProp(context: &ctx, prop: prop, sample: sample) }
+            } else {
+                caster.drawStreetProp(context: &ground, prop: prop, sample: sample)
+            }
+        }
         let time = wind.date.timeIntervalSinceReferenceDate
         let titanVisible = voxelFrame == nil && !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)
         let titanSolids = titanVisible
@@ -339,7 +357,7 @@ extension CityRenderer {
                 ? CitySceneEntity(sortKey: entry.priority, box: entry.box, screenBounds: entry.screenBounds)
                 : worldEntity(entry, band: band)
             queue.enqueue(entity) { [self] ctx in
-                drawWorldDepthItem(item, context: &ctx, sample: sample, lighting: lighting, band: band,
+                drawWorldDepthItem(item, context: &ctx, shadows: shadows, sample: sample, lighting: lighting, band: band,
                                    wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
             }
         }
@@ -365,9 +383,8 @@ extension CityRenderer {
             bounds = body
             target = treeHitTarget(tree, bounds: body, lollipop: lollipop)
         case let .parkedCar(car):
-            if case let .curb(_, hash) = car.kind {
-                bounds = renderStyle == .voxel ? vehicleVisualBounds(car)
-                    : carVisualBounds(x: car.x, y: car.y, alongX: true, kind: Self.carKind(forHash: hash))
+            if case .curb = car.kind {
+                bounds = vehicleVisualBounds(car)
                 target = .parkedCar(Self.parkedCarID(car))
             }
         case .titan:
@@ -429,6 +446,7 @@ extension CityRenderer {
     private func drawWorldDepthItem(
         _ item: WorldDepthItem,
         context: inout GraphicsContext,
+        shadows: CitySurfaceShadows,
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
         band: ZoomBand,
@@ -439,16 +457,14 @@ extension CityRenderer {
         switch item {
         case let .forestTree(tree):
             // The ground pass has already painted the shadow.
-            drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band, wind: wind, includeShadow: false)
+            drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band, wind: wind)
         case let .plotSlab(plot):
-            drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band)
+            drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, shadows: shadows)
         case let .building(plot, building):
             drawPlotBuilding(context: &context, plot: plot, building: building, sample: sample, lighting: lighting, wind: wind)
         case let .plotTree(_, tree, lollipop, z):
             // The podium item paints this tree's shadow onto the slab top.
-            var canopy = context
-            if z != 0 { canopy.translateBy(x: 0, y: -z * IsoProjection.fz) }
-            drawTree(context: &canopy, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, includeShadow: false)
+            drawTree(context: &context, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, surfaceZ: z)
         case let .civicPlot(plot):
             drawBasePlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band,
                          wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
@@ -465,9 +481,6 @@ extension CityRenderer {
         case let .parkedCar(car):
             drawVehicle(context: &context, car: car, sample: sample, hazardOn: false)
         case let .titan(geometry, solid):
-            if solid.baseZ > 0.001 {
-                drawTitanContactPatch(context: &context, solid: solid, opacity: 0.05)
-            }
             drawTitanSolid(context: &context, sample: sample, geometry: geometry, solid: solid)
         }
     }

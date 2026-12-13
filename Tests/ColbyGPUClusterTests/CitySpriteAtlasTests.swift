@@ -1412,7 +1412,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         }, "Only a roof painted by the current density stage may win the hit.")
     }
 
-    func testTitanSpriteSkipsProceduralBaseContacts() throws {
+    func testTitanArtCannotLeaveAContactOnTheRetainedTerrain() throws {
         unsetenv("CGC_DISABLE_SPRITES")
         unsetenv("CGC_SPRITE_DIR")
         let dir = try makeTempDir(prefix: "titan-occlusion-sync")
@@ -1442,9 +1442,8 @@ final class CitySpriteAtlasTests: XCTestCase {
         let scape = CityScape.build(snapshot: sampleSnapshot())
         let staticPaths = CitySceneStaticPaths(scape: scape)
         let titan = CityRenderer.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
-        // Also verify drawBaseWorld skips drawTitanContacts when landmark.titan is present:
-        // compare base renders zoomed directly on the unshifted titan footprint between
-        // a titan-only atlas (draws grass only) and an empty atlas (draws contacts + titan solids).
+        // The Titan's pose and sprite offset are live. Neither atlas may
+        // leave a sleeping silhouette behind when the Titan moves.
         let focusSize = CGSize(width: 240, height: 180)
         let titanCam = CityCamera(
             scale: 2.0,
@@ -1464,7 +1463,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.spriteAtlas = disabledAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: titanCam, band: .city)
         }
-        XCTAssertNotEqual(try rgbaBytes(of: baseWithTitanSprite), try rgbaBytes(of: baseWithoutTitanSprite))
+        XCTAssertEqual(try rgbaBytes(of: baseWithTitanSprite), try rgbaBytes(of: baseWithoutTitanSprite))
     }
 
 

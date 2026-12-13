@@ -125,7 +125,7 @@ enum CityVoxelVehicles {
             ambientStrength = 1
         }
         func socket(_ f: Float, _ z: Float, _ color: UInt32, _ radius: Float, _ strength: Float, beam: Int? = nil) {
-            visit(SIMD3(x + f * dx / scale, y + f * dy / scale, z / scale),
+            visit(SIMD3(x + f * dx / scale, y + f * dy / scale, z / scale + Float(car.surfaceZ)),
                   color, radius, strength * ambientStrength, beam)
         }
         // One paired-beam stamp at the bumper and one shared red reflection
@@ -151,14 +151,15 @@ enum CityVoxelVehicles {
         let center = car.voxelCenter
         let x = abs(direction.dx) * profile.extentX + abs(direction.dy) * profile.extentY
         let y = abs(direction.dy) * profile.extentX + abs(direction.dx) * profile.extentY
-        return CityWorldBox(x: center.x - x, y: center.y - y, w: x * 2, d: y * 2, z0: 0, z1: profile.extentZ)
+        return CityWorldBox(x: center.x - x, y: center.y - y, w: x * 2, d: y * 2,
+                            z0: car.surfaceZ, z1: car.surfaceZ + profile.extentZ)
     }
 
     static func projectedBounds(for car: CityVehicle) -> CGRect {
         let profile = design(for: car).style.profile
         let direction = car.voxelHeading.direction
         let center = car.voxelCenter
-        let anchor = IsoProjection.project(center.x, center.y)
+        let anchor = IsoProjection.project(center.x, center.y, car.surfaceZ)
         let slope = abs(direction.dx + direction.dy), rise = abs(direction.dx - direction.dy)
         let x = (rise * profile.extentX + slope * profile.extentY) * IsoProjection.s
         let y = (slope * profile.extentX + rise * profile.extentY) * IsoProjection.fy
@@ -420,11 +421,15 @@ extension CityRenderer {
                             frame: CityFrameState, sample: CityPalette.Sample, band: ZoomBand,
                             date: Date, hitTesting: Bool) {
         guard !frame.vehicles.commuteByPlotID.isEmpty else { return }
+        let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm))
         let cull = plan.visibleRect.insetBy(dx: -19, dy: -19)
         let cone = CityRenderPolicies.headlightCone(band: band)
         for plot in scape.sortedPlots where chasm == nil || !plot.isCivic {
             guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
             for car in cars where cull.contains(IsoProjection.project(car.x, car.y)) {
+                queue.shadows.add(on: car.surfaceZ > 0 ? plot.id : nil) { ctx in
+                    caster.drawVehicle(context: &ctx, car: car, sample: sample)
+                }
                 let voxel = renderStyle == .voxel
                 let carBounds: CGRect?
                 if !hitTesting { carBounds = nil }
@@ -432,21 +437,24 @@ extension CityRenderer {
                 else {
                     let kind = car.usesQueueSedan ? .sedan : Self.carKind(forHash: stableByteHash(car.id))
                     carBounds = carVisualBounds(x: car.x, y: car.y, alongX: car.alongX, kind: kind)
+                        .offsetBy(dx: 0, dy: -car.surfaceZ * IsoProjection.fz)
                 }
-                let box = voxel ? vehicleDepthBox(car) : Self.carDepthBox(x: car.x, y: car.y, alongX: car.alongX)
+                let box = vehicleDepthBox(car)
                 queue.enqueue(CitySceneEntity(
-                    id: "car-\(car.id)", layer: .world, anchor: CityWorldAnchor(x: car.x, y: car.y, z: 0.5),
+                    id: "car-\(car.id)", layer: .world, anchor: CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ + 0.5),
                     sortKey: IsoProjection.sortKey(x: car.x, y: car.y), box: box,
                     projectedVisualBounds: carBounds, hitTarget: .commuteCar(car.id)
                 )) { [self] context in
                     drawVehicle(context: &context, car: car, sample: sample)
                     if !voxel, car.lampsOn, let cone {
-                        drawHeadlightCone(context: &context, at: (car.x, car.y), alongX: car.alongX, cone: cone)
+                        var light = context
+                        light.translateBy(x: 0, y: -car.surfaceZ * IsoProjection.fz)
+                        drawHeadlightCone(context: &light, at: (car.x, car.y), alongX: car.alongX, cone: cone)
                     }
                 }
                 if let progress = CityWorldSimulation.eventProgress(since: frame.carHonks[car.id],
                                                                      duration: CityWorldSimulation.carHonkDuration, at: date) {
-                    enqueueHonk(queue: &queue, id: car.id, x: car.x, y: car.y, alongX: car.alongX, progress: progress)
+                    enqueueHonk(queue: &queue, id: car.id, x: car.x, y: car.y, alongX: car.alongX, progress: progress, surfaceZ: car.surfaceZ)
                 }
             }
         }

@@ -113,7 +113,7 @@ final class CityVoxelLightingTests: XCTestCase {
         XCTAssertLessThan(morning, 0)
         XCTAssertGreaterThan(evening, 0)
         XCTAssertGreaterThan(evening, try centroid(0.69, height: 30) * 1.8)
-        XCTAssertNil(block().shadow(lighting: CityLighting.sample(palette: CityPalette.sample(t: 0))))
+        XCTAssertNotNil(block().shadow(lighting: CityLighting.sample(palette: CityPalette.sample(t: 0))))
     }
 
     func testZoomSamplingPreservesPivotAndDepthUnits() throws {

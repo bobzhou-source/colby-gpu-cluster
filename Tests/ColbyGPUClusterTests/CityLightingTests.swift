@@ -3,11 +3,11 @@ import XCTest
 
 @MainActor
 final class CityLightingTests: XCTestCase {
-    func testNightKeepsAmbientAndLocalLightWithoutDirectionalShadow() {
+    func testNightKeepsAmbientAndLocalLightUnderTheMoon() {
         let lighting = CityLighting.sample(palette: CityPalette.sample(t: 0))
 
-        XCTAssertEqual(lighting.directionalIntensity, 0, accuracy: 1e-12)
-        XCTAssertEqual(lighting.shadowOpacity, 0, accuracy: 1e-12)
+        XCTAssertGreaterThan(lighting.directionalIntensity, 0)
+        XCTAssertGreaterThan(lighting.shadowOpacity, 0)
         XCTAssertGreaterThan(lighting.ambientIntensity, 0)
         XCTAssertGreaterThan(lighting.localLightIntensity, 0.9)
     }
@@ -17,7 +17,7 @@ final class CityLightingTests: XCTestCase {
 
         XCTAssertGreaterThan(lighting.directionalIntensity, 0.9)
         XCTAssertGreaterThan(lighting.shadowLength, 8.5)
-        XCTAssertGreaterThan(lighting.shadowOpacity, 0.38)
+        XCTAssertEqual(lighting.shadowOpacity, 0.38, accuracy: 0.01)
         XCTAssertLessThan(lighting.shadowLength, 10)
         XCTAssertLessThanOrEqual(lighting.shadowLength, CityLighting.maximumShadowLength)
         XCTAssertGreaterThan(lighting.topIntensity, lighting.southwestIntensity)
@@ -39,8 +39,8 @@ final class CityLightingTests: XCTestCase {
         )
         XCTAssertLessThan(morningTip.x - origin.x, 0)
         XCTAssertGreaterThan(afternoonTip.x - origin.x, 0)
-        XCTAssertGreaterThan(morningTip.y - origin.y, 0)
-        XCTAssertGreaterThan(afternoonTip.y - origin.y, 0)
+        XCTAssertLessThan(morningTip.y - origin.y, 0)
+        XCTAssertLessThan(afternoonTip.y - origin.y, 0)
         XCTAssertGreaterThan(morning.southeastIntensity, morning.southwestIntensity)
         XCTAssertGreaterThan(afternoon.southwestIntensity, afternoon.southeastIntensity)
     }
@@ -108,7 +108,7 @@ final class CityLightingTests: XCTestCase {
         XCTAssertGreaterThan(afternoon.top.r, afternoon.right.r)
     }
 
-    func testCastShadowGeometryMovesWithSunAndSkipsNight() throws {
+    func testCastShadowGeometryMovesWithSunAndMoon() throws {
         let morning = CityLighting.sample(palette: CityPalette.sample(t: 0.34))
         let afternoon = CityLighting.sample(palette: CityPalette.sample(t: 0.66))
         let night = CityLighting.sample(palette: CityPalette.sample(t: 0))
@@ -122,7 +122,7 @@ final class CityLightingTests: XCTestCase {
         XCTAssertEqual(morningQuad.count, 6)
         XCTAssertEqual(afternoonQuad.count, 6)
         XCTAssertNotEqual(morningQuad, afternoonQuad)
-        XCTAssertNil(CityRenderer.realtimeShadowQuad(
+        XCTAssertNotNil(CityRenderer.realtimeShadowQuad(
             x: 0, y: 0, bw: 4, bd: 3, h: 10, lighting: night
         ))
     }

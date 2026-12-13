@@ -13,13 +13,10 @@ extension CityRenderer {
         }
     }
 
-    func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, includeShadow: Bool = true, wind: TreeWind? = nil) {
+    func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
         let model = voxelTree(tree, lollipop: lollipop)
-        let anchor = IsoProjection.project(tree.x, tree.y)
+        let anchor = IsoProjection.project(tree.x, tree.y, surfaceZ)
         let scale = model.scale(tree)
-        if includeShadow {
-            drawVoxelShadow(context: &context, key: model.rawValue, at: anchor, scale: scale, build: model.build)
-        }
         var crown = context
         if let wind, !reduceMotion {
             let time = wind.date.timeIntervalSinceReferenceDate
@@ -31,10 +28,10 @@ extension CityRenderer {
             // changing the geometry, lighting cache or ground shadow.
             crown.concatenate(CGAffineTransform(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0))
         }
-        drawVoxel(context: &crown, key: model.rawValue, at: anchor, shadow: false, scale: scale, build: model.build)
+        drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build)
     }
 
-    func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, z: CGFloat = 0.02) {
+    func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat) {
         let model = voxelTree(tree, lollipop: lollipop)
         drawVoxelShadow(context: &context, key: model.rawValue, at: IsoProjection.project(tree.x, tree.y, z),
                         scale: model.scale(tree), build: model.build)

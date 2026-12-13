@@ -113,7 +113,8 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
         band: ZoomBand,
-        speedMultiplier: Double = 1.0
+        speedMultiplier: Double = 1.0,
+        shadows: CitySurfaceShadows? = nil
     ) {
         let raw = date.timeIntervalSince(transition.start) / CityWorldSimulation.densityTransitionDuration
         let progress = CGFloat(min(max(raw, 0), 1))
@@ -122,7 +123,7 @@ extension CityRenderer {
             FileHandle.standardError.write("construct-debug plot=\(plot.id) buildings=\(plot.buildings.count) rising=\(rising.count) from=\(transition.fromStage) to=\(transition.toStage)\n".data(using: .utf8)!)
         }
         guard !rising.isEmpty else { return }
-        if band != .province {
+        if shadowLighting == nil && band != .province {
             for item in rising {
                 drawConstructionTape(context: &context, plot: plot, building: item.building, sample: sample, band: band)
             }
@@ -151,7 +152,15 @@ extension CityRenderer {
                 )
                 var layer = context
                 if reduceMotion { layer.opacity = Double(eased) }
+                shadows?.rising[plot.id, default: []].append(item.building)
                 drawVoxelPavilion(context: &layer, plot: plot, building: item.building, pavilion: pavilion)
+                continue
+            }
+            if let shadows {
+                let b = item.building
+                shadows.rising[plot.id, default: []].append(b)
+                Self.boxShadow(in: &context, footprint: CGRect(x: plot.x + b.ox, y: plot.y + b.oy, width: b.bw, height: b.bd),
+                               height: lift, z: 0.7, lighting: lighting)
                 continue
             }
             let base = CalmCityStyle.pavilionBase(facade: item.building.facade)
@@ -199,7 +208,7 @@ extension CityRenderer {
         if band != .province {
             drawConstructionCrew(context: &context, plot: plot, rising: rising, date: date, sample: sample)
             drawConstructionSiteProps(context: &context, plot: plot, rising: rising, date: date, sample: sample, speedMultiplier: speedMultiplier)
-            if let craneKey = spriteAtlas.firstAvailableKey(["prop.crane"]),
+            if shadowLighting == nil, let craneKey = spriteAtlas.firstAvailableKey(["prop.crane"]),
                let first = rising.first {
                 let b = first.building
                 let cx = plot.x + b.ox + b.bw + 0.9
@@ -336,9 +345,9 @@ extension CityRenderer {
             key: "\(plot.id)-hammer",
             heading: CGSize(width: 0, height: -1),
             date: date,
-            sample: sample
+            sample: sample, surfaceZ: baseZ, lift: strike + 0.05
         )
-        if !reduceMotion {
+        if shadowLighting == nil && !reduceMotion {
             let age = CGFloat((time + 0.35).truncatingRemainder(dividingBy: 0.9) / 0.9)
             let puffCenter = IsoProjection.project(hx, by + building.bd - 0.05, baseZ + 0.25)
             let radius = 0.25 + age * 0.85
@@ -363,10 +372,15 @@ extension CityRenderer {
         let px = plot.x + b.ox + b.bw + 0.95
         let py = plot.y + b.oy + b.bd * 0.35
         if renderStyle == .voxel {
-            let contact = IsoProjection.project(min(px, plot.x + plot.w - 0.6), py, CityVoxelBuildings.foundationZ)
-            drawVoxel(context: &context, key: "prop.loading-pallet", at: contact, shadow: false) {
+            let contact = IsoProjection.project(min(px, plot.x + plot.w - 0.6), py, 0.7)
+            drawVoxel(context: &context, key: "prop.loading-pallet", at: contact, surfaceZ: 0.7) {
                 CityVoxelProps.loadingPallet()
             }
+            return
+        }
+        if let shadowLighting {
+            Self.boxShadow(in: &context, footprint: CGRect(x: px - 0.45, y: py - 0.35, width: 0.9, height: 0.7),
+                           height: 0.7, z: 0.7, lighting: shadowLighting)
             return
         }
         if let hoistKey = spriteAtlas.firstAvailableKey(["prop.hoist.anim", "prop.hoist"]) {
@@ -416,20 +430,16 @@ extension CityRenderer {
         key: String,
         heading: CGSize,
         date: Date,
-        sample: CityPalette.Sample
+        sample: CityPalette.Sample, surfaceZ: CGFloat, lift: CGFloat
     ) {
-        if voxelFrame != nil {
+        if voxelFrame != nil || shadowLighting != nil {
             let projected = CGSize(width: (heading.width - heading.height) * IsoProjection.s,
                                    height: (heading.width + heading.height) * IsoProjection.fy)
             drawBlob(context: &context, at: point, key: key, heading: projected, date: date,
-                     sample: sample, role: .agent, action: .work)
+                     sample: sample, surfaceZ: surfaceZ, lift: lift, role: .agent, action: .work)
             return
         }
         if let workerKey = spriteAtlas.firstAvailableKey(["actor.worker.work"]) {
-            context.fill(
-                Path(ellipseIn: CGRect(x: point.x - 0.27, y: point.y - 0.10, width: 0.54, height: 0.20)),
-                with: .color(.black.opacity(0.30))
-            )
             if spriteAtlas.drawAnySprite(
                 key: workerKey,
                 context: &context,
@@ -456,10 +466,6 @@ extension CityRenderer {
         if CityRenderPolicies.shouldMirrorBlob(heading: heading) {
             figureContext.concatenate(CGAffineTransform(translationX: point.x, y: 0).scaledBy(x: -1, y: 1).translatedBy(x: -point.x, y: 0))
         }
-        figureContext.fill(
-            Path(ellipseIn: CGRect(x: point.x - 0.27, y: point.y - 0.10, width: 0.54, height: 0.20)),
-            with: .color(.black.opacity(0.30))
-        )
         let bodyHeight = Self.humanWorldHeight * 0.625 * heightScale
         let headHeight = Self.humanWorldHeight * 0.375 * heightScale
         drawOutlinedVoxelBox(
@@ -560,6 +566,7 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
         band: ZoomBand,
+        shadows: CitySurfaceShadows? = nil,
         wind: TreeWind? = nil,
         cpuLoad: Double = 0,
         hitSink: CitySceneHitSink? = nil
@@ -578,15 +585,8 @@ extension CityRenderer {
             se: nightified(pixelArtActive ? stoneSideBase : CalmCityStyle.road, sample: sample),
             sw: nightified(pixelArtActive ? stoneSideBase : CalmCityStyle.road, sample: sample, attenuation: 1.06)
         )
+        let plazaTop = Self.surfacePath(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z: 0.7)
         if !plot.isCivic && (hasPlazaTexture || pixelArtActive) {
-            var plazaTop = Path()
-            plazaTop.addLines([
-                IsoProjection.project(plot.x, plot.y, 0.7),
-                IsoProjection.project(plot.x + plot.w, plot.y, 0.7),
-                IsoProjection.project(plot.x + plot.w, plot.y + plot.d, 0.7),
-                IsoProjection.project(plot.x, plot.y + plot.d, 0.7),
-            ])
-            plazaTop.closeSubpath()
             if hasPlazaTexture {
                 _ = spriteAtlas.drawTiledTexture(
                     key: "ground.plaza",
@@ -615,10 +615,15 @@ extension CityRenderer {
                     context.stroke(joints, with: .color(CalmCityStyle.ink.color.opacity(0.065)), lineWidth: 0.45)
                 }
             }
-            if let field = voxelFrame, field.storm {
-                context.fill(plazaTop, with: .color(stormShade(field)))
-            }
             context.stroke(plazaTop, with: .color(CalmCityStyle.ink.color.opacity(0.18)), lineWidth: 0.9)
+        }
+        if let field = voxelFrame, field.storm {
+            let x = plot.x + plot.w, y = plot.y + plot.d
+            let shade = stormShade(field)
+            context.fill(plazaTop, with: .color(shade))
+            fill(context: &context, [IsoProjection.project(x, plot.y), IsoProjection.project(x, y),
+                                     IsoProjection.project(plot.x, y), IsoProjection.project(plot.x, y, 0.7),
+                                     IsoProjection.project(x, y, 0.7), IsoProjection.project(x, plot.y, 0.7)], color: shade)
         }
         let x = plot.x + 0.25, y = plot.y + 0.25
         let farX = plot.x + plot.w - 0.25, farY = plot.y + plot.d - 0.25
@@ -639,24 +644,18 @@ extension CityRenderer {
         // Density stages reveal extras beyond the baseline silhouette.
         let stage = densityStage(for: plot)
         let pavilions = visiblePavilions(for: plot)
-        if renderStyle == .voxel {
-            let count = CityRenderPolicies.shadowCasterCount(buildingCount: pavilions.count, band: band)
-            let contactZ = CityVoxelBuildings.foundationZ
-            // The stack is authored from street datum so point lights and
-            // shadows share its pivot. Rebase the ground shadow onto the pad.
-            let shadowHeightFraction = contactZ / 10
-            let shadowX = lighting.shadowOffset.width * shadowHeightFraction
-            let shadowY = lighting.shadowOffset.height * shadowHeightFraction
-            for building in pavilions.prefix(count) {
+        let casters = pavilions.prefix(CityRenderPolicies.shadowCasterCount(buildingCount: pavilions.count, band: band))
+        var receiver = context
+        receiver.clip(to: plazaTop)
+        if let voxelFrame {
+            voxelFrame.drawPools(context: &receiver, on: plot)
+            shadows?.drawPodium(plot, in: &receiver)
+            let caster = shadowPainter(lighting)
+            for building in casters where shadows?.isRising(building, on: plot) != true {
                 let pavilion = voxelPavilion(for: plot, building: building, sample: sample, stage: stage)
-                let anchor = CityVoxelBuildings.origin(plot: plot, building: building)
-                drawVoxelShadow(context: &context, key: pavilion.key(plotID: plot.id),
-                                at: IsoProjection.project(anchor.x - shadowX, anchor.y - shadowY, contactZ)) {
-                    pavilion.stack(building: building)
-                }
+                caster.drawVoxelPavilion(context: &receiver, plot: plot, building: building, pavilion: pavilion)
             }
-            voxelFrame?.drawPools(context: &context, on: plot)
-            drawPlotGroundDecorations(context: &context, plot: plot, stage: stage, sample: sample, lighting: lighting, band: band)
+            drawPlotGroundDecorations(context: &receiver, plot: plot, stage: stage, sample: sample, lighting: lighting, band: band)
             return
         }
         let hasHoistSprite = spriteAtlas.hasSprite(key: "prop.hoist")
@@ -698,26 +697,16 @@ extension CityRenderer {
             let complete = visibleTiers >= tierCount
             return complete || !(hasHoistSprite || hasAnimatedHoistSprite)
         }
-        for building in visibleCompletePavilions {
-            let x = plot.x + building.ox, y = plot.y + building.oy, w = building.bw, d = building.bd
-            fill(context: &context, [IsoProjection.project(x + w, y, 0.71), IsoProjection.project(x + w + 0.6, y, 0.71),
-                                     IsoProjection.project(x + w + 0.6, y + d + 0.6, 0.71), IsoProjection.project(x, y + d + 0.6, 0.71),
-                                     IsoProjection.project(x, y + d, 0.71), IsoProjection.project(x + w, y + d, 0.71)],
-                 color: CalmCityStyle.ink.color.opacity(0.10 * (1 - 0.5 * sample.night)))
-        }
         drawBuildingLightPools(
-            context: &context,
+            context: &receiver,
             pavilions: visibleCompletePavilions,
             plot: plot,
             lighting: lighting,
             sample: sample,
             band: band
         )
-        let shadowCasterCount = CityRenderPolicies.shadowCasterCount(
-            buildingCount: pavilions.count,
-            band: band
-        )
-        for building in pavilions.prefix(shadowCasterCount) {
+        shadows?.drawPodium(plot, in: &receiver)
+        for building in casters where shadows?.isRising(building, on: plot) != true {
             let tierCount = max(1, building.tiers.count)
             let visibleTiers = CityDensity.visibleTierCount(
                 revealStage: building.revealStage,
@@ -725,30 +714,13 @@ extension CityRenderer {
                 stage: stage
             )
             let complete = visibleTiers >= tierCount
-            let buildingIndex = plot.buildings.firstIndex(of: building) ?? 0
-            let hasBuildingSprite = complete && buildingSpriteKey(for: plot, buildingIndex: buildingIndex) != nil
-            let hoistReplacement = !complete && (hasHoistSprite || hasAnimatedHoistSprite)
-            if hoistReplacement { continue }
-            let fraction: CGFloat = complete
-                ? 1
-                : building.tiers.indices.contains(visibleTiers - 1) ? building.tiers[visibleTiers - 1].f1 : 1
-            if let shadow = Self.realtimeShadowQuad(
-                x: plot.x + building.ox,
-                y: plot.y + building.oy,
-                bw: building.bw,
-                bd: building.bd,
-                h: min(building.h, Self.maxBuildingWorldHeight) * fraction,
-                lighting: lighting,
-                offsetScale: hasBuildingSprite ? 0.42 : 1.0
-            ) {
-                fill(
-                    context: &context,
-                    shadow,
-                    color: CalmCityStyle.ink.color.opacity(lighting.shadowOpacity * (hasBuildingSprite ? 0.50 : 1.0))
-                )
-            }
+            let fraction: CGFloat = complete || !building.tiers.indices.contains(visibleTiers - 1)
+                ? 1 : building.tiers[visibleTiers - 1].f1
+            let rect = CGRect(x: plot.x + building.ox, y: plot.y + building.oy, width: building.bw, height: building.bd)
+            Self.boxShadow(in: &receiver, footprint: rect, height: min(building.h, Self.maxBuildingWorldHeight) * fraction,
+                           z: 0.7, lighting: lighting)
         }
-        drawPlotGroundDecorations(context: &context, plot: plot, stage: stage, sample: sample, lighting: lighting, band: band)
+        drawPlotGroundDecorations(context: &receiver, plot: plot, stage: stage, sample: sample, lighting: lighting, band: band)
     }
 
     private func drawPlotGroundDecorations(
@@ -756,7 +728,7 @@ extension CityRenderer {
         lighting: CityLighting.Sample, band: ZoomBand
     ) {
         for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) {
-            drawTreeShadow(context: &context, tree: tree, sample: sample, z: voxelFrame == nil ? 0.02 : 0.7)
+            drawTreeShadow(context: &context, tree: tree, lighting: lighting, z: 0.7)
         }
         drawPlotSlabDecorations(context: &context, plot: plot, sample: sample, band: band)
     }
@@ -812,15 +784,6 @@ extension CityRenderer {
             let entry = spriteAtlas.entry(forKey: spriteKey)
             let scaleMult = entry?.footprintWidth.map { $0 > 0 ? (building.bw + building.bd) / CGFloat($0) : 1 } ?? 1
             let anchor = IsoProjection.project(sx + building.bw / 2, sy + building.bd / 2, 0)
-            if let entry {
-                drawSpriteContactSeam(
-                    context: &context,
-                    at: anchor,
-                    entry: entry,
-                    scaleMultiplier: scaleMult,
-                    opacity: 0.28
-                )
-            }
             if spriteAtlas.drawStaticSprite(
                 key: spriteKey,
                 context: &context,
@@ -1111,7 +1074,7 @@ extension CityRenderer {
     private func drawVoxelPavilion(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec, pavilion: VoxelPavilion) {
         let anchor = CityVoxelBuildings.origin(plot: plot, building: building)
         drawVoxel(context: &context, key: pavilion.key(plotID: plot.id),
-                  at: IsoProjection.project(anchor.x, anchor.y), shadow: false,
+                  at: IsoProjection.project(anchor.x, anchor.y, shadowLighting == nil ? 0 : 0.7),
                   lightCenter: IsoProjection.project(anchor.x + building.bw / 2, anchor.y + building.bd / 2)) {
             pavilion.stack(building: building)
         }
@@ -1206,68 +1169,6 @@ extension CityRenderer {
         func pane(_ index: Int) -> Color { index < litCount ? warm : cool }
     }
 
-    private func drawSpriteContactSeam(
-        context: inout GraphicsContext,
-        at anchor: CGPoint,
-        entry: CitySpriteAtlas.SpriteEntry,
-        scaleMultiplier: CGFloat = 1,
-        opacity: Double
-    ) {
-        let wPt = CGFloat(entry.worldWidth ?? 9.5) * IsoProjection.s * scaleMultiplier
-        let aspect = CGFloat(entry.pixelHeight ?? 280) / CGFloat(max(1, entry.pixelWidth ?? 240))
-        let hPt = wPt * aspect
-        let ay = CGFloat(entry.anchorY ?? 0.85)
-        let bottomY = anchor.y + (1 - ay) * hPt + 0.7
-        let halfW = wPt * 0.49
-        let halfH = halfW * (IsoProjection.fy / IsoProjection.s)
-        fill(
-            context: &context,
-            [
-                CGPoint(x: anchor.x, y: bottomY - halfH * 2),
-                CGPoint(x: anchor.x + halfW, y: bottomY - halfH),
-                CGPoint(x: anchor.x, y: bottomY),
-                CGPoint(x: anchor.x - halfW, y: bottomY - halfH),
-            ],
-            color: CalmCityStyle.ink.color.opacity(opacity)
-        )
-    }
-
-    private func drawCivicHallContactSeam(
-        context: inout GraphicsContext,
-        type: CivicArchetype,
-        halls: [CivicMass],
-        center: CGPoint,
-        entry: CitySpriteAtlas.SpriteEntry,
-        opacity: Double
-    ) {
-        guard type == .workshop, halls.count >= 2 else {
-            drawSpriteContactSeam(context: &context, at: center, entry: entry, opacity: opacity)
-            return
-        }
-        let wPt = CGFloat(entry.worldWidth ?? 14.8) * IsoProjection.s
-        let aspect = CGFloat(entry.pixelHeight ?? 269) / CGFloat(max(1, entry.pixelWidth ?? 320))
-        let hPt = wPt * aspect
-        let ay = CGFloat(entry.anchorY ?? 0.8)
-        let bottomY = center.y + (1 - ay) * hPt + 0.7
-        // Workshop has two parallel wings with an open front courtyard notch.
-        for (dxFrac, dyFrac, wFrac) in [(-0.22, -0.05, 0.25), (0.14, 0.0, 0.34)] as [(CGFloat, CGFloat, CGFloat)] {
-            let cx = center.x + wPt * dxFrac
-            let by = bottomY + hPt * dyFrac
-            let halfW = wPt * wFrac
-            let halfH = halfW * (IsoProjection.fy / IsoProjection.s)
-            fill(
-                context: &context,
-                [
-                    CGPoint(x: cx, y: by - halfH * 2),
-                    CGPoint(x: cx + halfW, y: by - halfH),
-                    CGPoint(x: cx, y: by),
-                    CGPoint(x: cx - halfW, y: by - halfH),
-                ],
-                color: CalmCityStyle.ink.color.opacity(opacity)
-            )
-        }
-    }
-
     /// Work in lot-local xy and z above the plinth. The layout's solids are
     /// also the hit geometry and the anchors used by live machinery.
     private func drawCivicPlot(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample,
@@ -1282,52 +1183,6 @@ extension CityRenderer {
             "building.civic.\(type.rawValue).\(state.rawValue)",
             "building.civic.\(type.rawValue)",
         ])
-        if civicKey != nil && onFloatingIsland {
-            let minX = halls.map(\.x).min() ?? 0
-            let maxX = halls.map { $0.x + $0.w }.max() ?? 22
-            let minY = halls.map(\.y).min() ?? 0
-            let maxY = halls.map { $0.y + $0.d }.max() ?? 16
-            let midX = (minX + maxX) / 2
-            let midY = (minY + maxY) / 2
-            let spanWorld = (maxX - minX) + (maxY - minY)
-            let spriteWorld = CGFloat(spriteAtlas.entry(forKey: civicKey ?? "")?.worldWidth ?? 14.8)
-            let footprintScale = spanWorld > 0 ? min(1.0, (spriteWorld / spanWorld) * 0.92) : 0.56
-            for mass in halls {
-                let sw = mass.w * footprintScale
-                let sd = mass.d * footprintScale
-                let sx = midX + (mass.x - midX) * footprintScale + hallNudge
-                let sy = midY + (mass.y - midY) * footprintScale + hallNudge
-                if let shadow = Self.realtimeShadowQuad(
-                    x: plot.x + sx,
-                    y: plot.y + sy,
-                    bw: sw,
-                    bd: sd,
-                    h: mass.roofH,
-                    lighting: lighting,
-                    offsetScale: 0.38
-                ) {
-                    fill(context: &context, shadow, color: CalmCityStyle.ink.color.opacity(lighting.shadowOpacity * 0.45))
-                }
-            }
-        } else {
-            for mass in halls {
-                if let shadow = Self.realtimeShadowQuad(
-                    x: plot.x + mass.x,
-                    y: plot.y + mass.y,
-                    bw: mass.w,
-                    bd: mass.d,
-                    h: mass.roofH,
-                    lighting: lighting,
-                    offsetScale: civicKey != nil ? 0.42 : 1.0
-                ) {
-                    fill(
-                        context: &context,
-                        shadow,
-                        color: CalmCityStyle.ink.color.opacity(lighting.shadowOpacity * (civicKey != nil ? 0.50 : 1.0))
-                    )
-                }
-            }
-        }
         var ctx = context
         let time = reduceMotion ? 0 : wind?.date.timeIntervalSinceReferenceDate ?? 0
         let slabZ = CivicArchetype.slabHeight + floatZ
@@ -1378,12 +1233,15 @@ extension CityRenderer {
                      bottom: mass.h - 0.2, top: mass.h, token: Self.mixed(CalmCityStyle.ink, CalmCityStyle.paper, 0.3),
                      sample: sample, lighting: lighting)
         }
-        func tree(_ tree: Tree, formal: Bool, compact: Bool = false) {
-            let local = Tree(
+        func localTree(_ tree: Tree, compact: Bool) -> Tree {
+            Tree(
                 x: compact ? plot.w * 0.5 + (tree.x - plot.x - plot.w * 0.5) * 0.62 : tree.x - plot.x,
                 y: compact ? plot.d * 0.5 + (tree.y - plot.y - plot.d * 0.5) * 0.62 : tree.y - plot.y,
                 size: compact ? tree.size * 0.85 : tree.size
             )
+        }
+        func tree(_ tree: Tree, formal: Bool, compact: Bool = false) {
+            let local = localTree(tree, compact: compact)
             CitySpriteAtlas.withHeroLightOriginOffset(CGPoint(x: dx, y: dy), worldZ: slabZ) {
                 drawTree(context: &ctx, tree: local, sample: sample, lollipop: formal, band: band, wind: wind)
             }
@@ -1399,27 +1257,51 @@ extension CityRenderer {
                 ))
             }
         }
+        let silo = type.silo
+        let siloOffset = civicIslandSiloOffset(for: plot, islandKey: civicIslandSpriteKey(for: plot))
+        let shiftedSilo = CivicMass(x: silo.x + siloOffset.dx, y: silo.y + siloOffset.dy,
+                                    w: silo.w, d: silo.d, h: silo.h, roofH: silo.roofH, facade: silo.facade)
+        var receiver = ctx
+        receiver.clip(to: Self.surfacePath(x: 0, y: 0, w: plot.w, d: plot.d, z: 0))
+        let compact = civicKey != nil && onFloatingIsland
+        // The illustrated hall is smaller than its layout envelope. Match
+        // the shadow to the atlas's actual foot, not the center of the lot.
+        let layout = halls.reduce(CGRect.null) { $0.union($1.footprint) }
+        let center = IsoProjection.project(layout.midX + hallNudge, layout.midY + hallNudge)
+        let hallBounds = civicKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: center) }
+        let ratio = hallBounds.map { $0.width * 0.92 / (IsoProjection.s * (layout.width + layout.height)) } ?? 1
+        let foot = hallBounds.map {
+            IsoProjection.unproject(CGPoint(x: $0.midX, y: $0.maxY - 0.5 * ratio * (layout.width + layout.height) * IsoProjection.fy))
+        } ?? (x: layout.midX, y: layout.midY)
+        for mass in halls {
+            let rect = CGRect(x: foot.x + (mass.x - layout.midX) * ratio, y: foot.y + (mass.y - layout.midY) * ratio,
+                              width: mass.w * ratio, height: mass.d * ratio)
+            Self.boxShadow(in: &receiver, footprint: rect, height: mass.roofH, lighting: lighting)
+        }
+        let siloKey = spriteAtlas.firstAvailableKey(["building.civic.silo.\(state.rawValue)", "building.civic.silo"])
+        let siloCenter = IsoProjection.project(shiftedSilo.footprint.midX, shiftedSilo.footprint.midY)
+        let siloRect = siloKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: siloCenter) }
+        let siloFoot = siloRect.map { CGPoint(x: $0.midX, y: $0.maxY - $0.width * 0.20) } ?? siloCenter
+        Self.roundShadow(in: &receiver, at: siloFoot, radius: (siloRect?.width ?? silo.w * IsoProjection.s) * 0.52 / IsoProjection.s,
+                         height: silo.roofH, lighting: lighting)
+        for t in plot.trees where civicKey != nil || type == .courtyard || t.y >= plot.y + 12 {
+            drawTreeShadow(context: &receiver, tree: localTree(t, compact: compact), lighting: lighting,
+                           lollipop: t.y >= plot.y + 12)
+        }
+        if type == .courtyard {
+            Self.roundShadow(in: &receiver, at: IsoProjection.project(11, 10.6), radius: 1.2, height: 1.5, lighting: lighting)
+        }
+        if renderStyle == .voxel, band == .street, type == .workshop {
+            drawVoxelShadow(context: &receiver, key: "prop.server-rack", at: IsoProjection.project(plot.w * 0.69, plot.d * 0.74)) {
+                CityVoxelProps.serverRack()
+            }
+        }
         var drewCivicSprite = false
         if let civicKey {
-            let minX = halls.map(\.x).min() ?? 0
-            let maxX = halls.map { $0.x + $0.w }.max() ?? 22
-            let minY = halls.map(\.y).min() ?? 0
-            let maxY = halls.map { $0.y + $0.d }.max() ?? 16
-            let center = IsoProjection.project((minX + maxX) / 2 + hallNudge, (minY + maxY) / 2 + hallNudge, 0)
             let cpuBucket = plot.cpuBucket ?? 0
             let litFraction = (state == .allocated && cpuBucket > 0) ? max(0.25, Double(cpuBucket) / 4.0) : 0
-            if let entry = spriteAtlas.entry(forKey: civicKey) {
-                drawCivicHallContactSeam(
-                    context: &ctx,
-                    type: type,
-                    halls: halls,
-                    center: center,
-                    entry: entry,
-                    opacity: 0.30
-                )
-            }
             if spriteAtlas.drawStaticSprite(key: civicKey, context: &ctx, at: center, sample: sample, litFraction: litFraction) {
-                if hitSink != nil, let rect = spriteAtlas.projectedSpriteBounds(key: civicKey, at: center) {
+                if hitSink != nil, let rect = hallBounds {
                     let box = CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: slabZ, z1: slabZ + 14)
                     hitSink?.record(CitySceneEntity(
                         sortKey: box.centroidKey, box: box, projectedVisualBounds: rect.offsetBy(dx: dx, dy: hitDY),
@@ -1497,43 +1379,10 @@ extension CityRenderer {
                 drawWorkshopRack(context: &ctx, x: x, y: y, load: cpuLoad, time: time)
             }
         }
-        let silo = type.silo
-        let islandKey = civicIslandSpriteKey(for: plot)
-        let siloOffset = civicIslandSiloOffset(for: plot, islandKey: islandKey)
-        let shiftedSilo = CivicMass(
-            x: silo.x + siloOffset.dx,
-            y: silo.y + siloOffset.dy,
-            w: silo.w,
-            d: silo.d,
-            h: silo.h,
-            roofH: silo.roofH,
-            facade: silo.facade
-        )
-        if let siloKey = spriteAtlas.firstAvailableKey([
-            "building.civic.silo.\(state.rawValue)",
-            "building.civic.silo",
-        ]) {
-            let siloCenter = IsoProjection.project(
-                shiftedSilo.x + shiftedSilo.w / 2,
-                shiftedSilo.y + shiftedSilo.d / 2,
-                0
-            )
+        if let siloKey {
             let memLit = Double(plot.memoryBucket ?? 0) / 4.0
-            if let siloEntry = spriteAtlas.entry(forKey: siloKey) {
-                let wPt = CGFloat(siloEntry.worldWidth ?? 2.8) * IsoProjection.s
-                let aspect = CGFloat(siloEntry.pixelHeight ?? 320) / CGFloat(max(1, siloEntry.pixelWidth ?? 138))
-                let hPt = wPt * aspect
-                let ay = CGFloat(siloEntry.anchorY ?? 0.88)
-                let bottomY = siloCenter.y + (1 - ay) * hPt + 0.7
-                let rx = wPt * 0.52
-                let ry = rx * (IsoProjection.fy / IsoProjection.s) * 0.65
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: siloCenter.x - rx, y: bottomY - ry * 1.9, width: rx * 2, height: ry * 2)),
-                    with: .color(CalmCityStyle.ink.color.opacity(0.30))
-                )
-            }
             if spriteAtlas.drawStaticSprite(key: siloKey, context: &ctx, at: siloCenter, sample: sample, litFraction: memLit) {
-                if hitSink != nil { recordMass(shiftedSilo, sprite: spriteAtlas.projectedSpriteBounds(key: siloKey, at: siloCenter)) }
+                if hitSink != nil { recordMass(shiftedSilo, sprite: siloRect) }
             } else {
                 drawCivicSilo(context: &ctx, silo: shiftedSilo, memoryBucket: plot.memoryBucket, sample: sample, lighting: lighting)
                 recordMass(shiftedSilo)
@@ -1615,7 +1464,7 @@ extension CityRenderer {
     }
 
     private func drawWorkshopRack(context: inout GraphicsContext, x: CGFloat, y: CGFloat, load: Double, time: TimeInterval) {
-        drawVoxel(context: &context, key: "prop.server-rack", at: IsoProjection.project(x, y), shadow: false) {
+        drawVoxel(context: &context, key: "prop.server-rack", at: IsoProjection.project(x, y)) {
             CityVoxelProps.serverRack()
         }
         let texels = CitySpriteAtlas.groundTexelsPerWorldUnit

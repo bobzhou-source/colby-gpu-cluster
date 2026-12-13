@@ -436,11 +436,18 @@ private extension CityVoxelStack {
 
 extension CityRenderer {
     func drawVoxelActor(_ actor: CityVoxelActors, context: inout GraphicsContext, at foot: CGPoint,
-                        date: Date, sample: CityPalette.Sample, opacity: Double = 1,
+                        date: Date, sample: CityPalette.Sample, surfaceZ: CGFloat = 0, lift: CGFloat = 0, opacity: Double = 1,
                         emote: String? = nil, phase: Double = 0) {
         var canvas = context
         canvas.opacity *= opacity
-        drawVoxel(context: &canvas, key: actor.key, at: foot, angle: actor.angle, build: actor.build)
+        if shadowLighting != nil {
+            let ground = CGPoint(x: foot.x, y: foot.y + lift * IsoProjection.fz)
+            let elevation = Int((lift * CitySpriteAtlas.groundTexelsPerWorldUnit).rounded())
+            drawVoxelShadow(context: &canvas, key: actor.key, at: ground, angle: actor.angle,
+                            elevation: elevation, build: actor.build)
+            return
+        }
+        drawVoxel(context: &canvas, key: actor.key, at: foot, angle: actor.angle, surfaceZ: surfaceZ + lift, build: actor.build)
         if let emote {
             drawEmoteBubble(key: emote, context: &canvas, at: foot, aboveWorldHeight: actor.height,
                             date: date, sample: sample, phaseSeed: phase)

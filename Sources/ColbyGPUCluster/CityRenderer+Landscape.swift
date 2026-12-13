@@ -186,13 +186,41 @@ extension CityRenderer {
     }
 
     /// All floating pieces (including their hit boxes and emitters) use the
-    /// same lift. The retained ground shadow uses the settled base height.
+    /// same lift, including the projection on the basin under the mist.
     func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval) -> CGFloat {
         let base = civicIslandFloatZ(for: plot)
         guard !reduceMotion else { return base }
         let load = Double(plot.cpuBucket ?? 0) / 4
         let phase = Double(plot.x * 0.13 + plot.y * 0.21)
         return base + CGFloat(0.23 * (1 - 0.80 * load) * sin(time * 0.85 + phase))
+    }
+
+    func islandShadow(for plot: CityPlot, time: TimeInterval, lighting: CityLighting.Sample) -> CGRect {
+        let lift = liveCivicIslandFloatZ(for: plot, time: time) + CivicArchetype.slabHeight
+        let floorZ: CGFloat = -5.4 // bottom of the chasm's stepped limestone walls
+        let delta = lighting.displacement(height: lift - floorZ)
+        let center = IsoProjection.project(plot.x + plot.w / 2 + delta.width,
+                                           plot.y + plot.d / 2 + delta.height, floorZ)
+        let span = (plot.w + plot.d) * (0.53 - 0.012 * lift)
+        let rx = span * IsoProjection.s, ry = span * IsoProjection.fy
+        return CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
+    }
+
+    func drawIslandShadows(context: inout GraphicsContext, chasm: CGRect, plan: CityRenderPlan,
+                           time: TimeInterval, lighting: CityLighting.Sample) {
+        var canvas = context
+        var clipped = false
+        for plot in scape.plots where plot.isCivic && civicIslandSpriteKey(for: plot) != nil {
+            let rect = islandShadow(for: plot, time: time, lighting: lighting)
+            guard plan.visibleRect.intersects(rect) else { continue }
+            if !clipped {
+                canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0))
+                clipped = true
+            }
+            fillSoftRadialEllipse(context: &canvas, center: CGPoint(x: rect.midX, y: rect.midY),
+                                  radiusX: rect.width / 2, radiusY: rect.height / 2,
+                                  color: Self.shadowInk.opacity(lighting.shadowOpacity + lighting.contactOpacity * 0.7))
+        }
     }
 
     private static let chasmMistKeys = ["chasm.mist.0", "chasm.mist.1"]
@@ -407,29 +435,20 @@ extension CityRenderer {
         scape.blocks.first { $0.plotIDs.contains(plotID) }
     }
 
-    /// Projected ground hull for one sunlight cast shadow. Height only scales
-    /// the bounded world-space offset; it never changes the footprint.
+    /// The silhouette of a swept rectangle has six vertices. Start at the
+    /// opposite corner for each sign so the hull never folds over itself.
     static func realtimeShadowQuad(
-        x: CGFloat,
-        y: CGFloat,
-        bw: CGFloat,
-        bd: CGFloat,
-        h: CGFloat,
-        lighting: CityLighting.Sample,
-        offsetScale: CGFloat = 1
+        x: CGFloat, y: CGFloat, bw: CGFloat, bd: CGFloat, h: CGFloat,
+        lighting: CityLighting.Sample, z: CGFloat = 0.7
     ) -> [CGPoint]? {
         guard lighting.shadowOpacity > 0, h > 0, bw > 0, bd > 0 else { return nil }
-        let heightScale = min(1, h / 10)
-        let dx = CGFloat(lighting.shadowOffset.width) * heightScale * offsetScale
-        let dy = CGFloat(lighting.shadowOffset.height) * heightScale * offsetScale
-        return [
-            IsoProjection.project(x, y, 0.71),
-            IsoProjection.project(x + bw, y, 0.71),
-            IsoProjection.project(x + bw + dx, y + dy, 0.71),
-            IsoProjection.project(x + bw + dx, y + bd + dy, 0.71),
-            IsoProjection.project(x + dx, y + bd + dy, 0.71),
-            IsoProjection.project(x, y + bd, 0.71),
-        ]
+        let delta = lighting.displacement(height: h)
+        let x0 = delta.width < 0 ? x + bw : x, x1 = delta.width < 0 ? x : x + bw
+        let y0 = delta.height < 0 ? y + bd : y, y1 = delta.height < 0 ? y : y + bd
+        let dx = delta.width, dy = delta.height
+        return [IsoProjection.project(x0, y0, z), IsoProjection.project(x1, y0, z),
+                IsoProjection.project(x1 + dx, y0 + dy, z), IsoProjection.project(x1 + dx, y1 + dy, z),
+                IsoProjection.project(x0 + dx, y1 + dy, z), IsoProjection.project(x0, y1, z)]
     }
 
     func drawBaseWorld(
@@ -518,15 +537,14 @@ extension CityRenderer {
         let width = max(1, Int((plot.w * texels).rounded()))
         let depth = max(1, Int((plot.d * texels).rounded()))
         let variant = Self.byteHash(plot.id) & 7
-        let anchor = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
+        let surfaceZ = floatZ + CivicArchetype.slabHeight
+        let anchor = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, surfaceZ)
         let night = ((voxelFrame?.sample.night ?? 0) * 16).rounded() / 16
         let spill = CityVoxelProps.chasmBounce(width: width, depth: depth, night: night)
         let era = runtimeEra(for: plot)
-        var floating = context
-        floating.translateBy(x: 0, y: -(floatZ + CivicArchetype.slabHeight) * IsoProjection.fz)
         drawVoxel(
-            context: &floating, key: "island.slate.\(width).\(depth).\(variant).\(waterfall).e\(era.rawValue)",
-            at: anchor, shadow: false, scale: CityVoxelProps.islandScale, extraLights: spill
+            context: &context, key: "island.slate.\(width).\(depth).\(variant).\(waterfall).e\(era.rawValue)",
+            at: anchor, surfaceZ: surfaceZ, scale: CityVoxelProps.islandScale, extraLights: spill
         ) {
             CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
         }
@@ -814,44 +832,6 @@ extension CityRenderer {
             }
             y += d + balk
             row += 1
-        }
-    }
-
-    /// Layer 0 holds only the ground: every vertical object (buildings,
-    /// civic islands, trees, lamps, props, parked cars, golem masses)
-    /// paints in the per-frame depth pass. Their ground shadows and contact
-    /// patches stay here, under everything that stands.
-    private func drawWorldGroundShadows(
-        context: inout GraphicsContext,
-        plan: CityRenderPlan,
-        sample: CityPalette.Sample,
-        chasm: CGRect?
-    ) {
-        let forestCullRect = plan.visibleRect.insetBy(dx: -24, dy: -24)
-        for tree in staticPaths.forest + Self.riverIslandTrees {
-            if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(CGPoint(x: tree.x, y: tree.y)) { continue }
-            guard forestCullRect.contains(IsoProjection.project(tree.x, tree.y, 0)) else { continue }
-            drawTreeShadow(context: &context, tree: tree, sample: sample)
-        }
-        for plot in plan.visiblePlots where plot.isCivic && civicIslandSpriteKey(for: plot) != nil {
-            let floatZ = civicIslandFloatZ(for: plot)
-            let groundCenter = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, 0.02)
-            let shadowScale = max(0.84, 1.0 - (floatZ - 1.3) * 0.08)
-            let shadowRX = max(8, plot.w * 2.4 * shadowScale)
-            let shadowRY = max(4, plot.d * 1.3 * shadowScale)
-            context.fill(
-                Path(ellipseIn: CGRect(
-                    x: groundCenter.x - shadowRX,
-                    y: groundCenter.y - shadowRY,
-                    width: shadowRX * 2,
-                    height: shadowRY * 2
-                )),
-                with: .color(CalmCityStyle.ink.color.opacity(0.22))
-            )
-        }
-        let titan = sleepingTitanGeometry()
-        if !hasTitanSprite && plan.visibleRect.intersects(titan.renderBounds) {
-            drawTitanContacts(context: &context, geometry: titan)
         }
     }
 

@@ -71,7 +71,6 @@ enum CityCreatureGeometry {
         /// Distance from the body center to the far tail tip, including wag
         /// and a conservative margin.
         static let tailReach: CGFloat = 18.5
-        static let shadowOpacity = 0.22
     }
 
     enum UFO {
@@ -80,7 +79,6 @@ enum CityCreatureGeometry {
         /// Top of the glass canopy above the flight altitude; the cull uses it
         /// as the actor's ceiling.
         static let domeHeight: CGFloat = 2.4
-        static let shadowOpacity = 0.14
         static let particleCount = 2
     }
 

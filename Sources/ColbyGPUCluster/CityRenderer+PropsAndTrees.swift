@@ -21,17 +21,22 @@ extension CityRenderer {
             let anchor = IsoProjection.project(prop.x, prop.y, prop.z)
             switch prop.kind {
             case .bench:
-                drawVoxel(context: &context, key: "prop.bench", at: anchor, angle: prop.angleStep) { CityVoxelProps.bench() }
+                drawVoxel(context: &context, key: "prop.bench", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) { CityVoxelProps.bench() }
             case let .planter(seed):
                 let variant = Self.planterVariant(seed: seed)
-                drawVoxel(context: &context, key: "prop.planter.\(variant)", at: anchor, angle: prop.angleStep) {
+                drawVoxel(context: &context, key: "prop.planter.\(variant)", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) {
                     CityVoxelProps.planter(variant: variant)
                 }
             case .hydrant:
-                drawVoxel(context: &context, key: "prop.hydrant", at: anchor, angle: prop.angleStep) { CityVoxelProps.hydrant() }
+                drawVoxel(context: &context, key: "prop.hydrant", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) { CityVoxelProps.hydrant() }
             case .mailbox:
-                drawVoxel(context: &context, key: "prop.mailbox", at: anchor, angle: prop.angleStep) { CityVoxelProps.mailbox() }
+                drawVoxel(context: &context, key: "prop.mailbox", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) { CityVoxelProps.mailbox() }
             }
+            return
+        }
+        if let shadowLighting {
+            Self.boxShadow(in: &context, footprint: prop.rotatedFootprintRect, height: prop.kind.extent.height,
+                           z: prop.z, lighting: shadowLighting)
             return
         }
         var lifted = context
@@ -50,22 +55,6 @@ extension CityRenderer {
 
     nonisolated static func planterVariant(seed: Int) -> Int { (seed >> 8) & 3 }
 
-    /// Tiny ink contact shadow: world radii mapped through the iso scale so
-    /// the ellipse hugs the prop footprint at every zoom.
-    private func streetPropShadow(
-        context: inout GraphicsContext,
-        x: CGFloat, y: CGFloat,
-        worldRX: CGFloat, worldRY: CGFloat,
-        sample: CityPalette.Sample
-    ) {
-        let center = IsoProjection.project(x, y, 0.01)
-        let radiusX = worldRX * IsoProjection.s, radiusY = worldRY * IsoProjection.fy
-        context.fill(
-            Path(ellipseIn: CGRect(x: center.x - radiusX, y: center.y - radiusY, width: radiusX * 2, height: radiusY * 2)),
-            with: .color(nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.8).opacity(0.12))
-        )
-    }
-
     /// Wood-slat bench facing the road: a seat box on two stubby legs with a
     /// back slat standing on the side the stamp angle turns local +Y onto.
     private func drawStreetPropBench(
@@ -83,7 +72,6 @@ extension CityRenderer {
         let top = nightified(wood, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
         let sw = nightified(Self.mixed(wood, CalmCityStyle.ink, 0.34), sample: sample, attenuation: 0.8)
-        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.6, worldRY: 0.25, sample: sample)
         let halfLength: CGFloat = 0.5, halfDepth: CGFloat = 0.175, legSize: CGFloat = 0.08
         for end in [-1 as CGFloat, 1] {
             let legX = alongX ? x + end * (halfLength - 0.06 - legSize) : x - legSize / 2
@@ -121,7 +109,6 @@ extension CityRenderer {
         let top = nightified(tub, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(tub, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
         let sw = nightified(Self.mixed(tub, CalmCityStyle.ink, 0.34), sample: sample, attenuation: 0.8)
-        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.3, worldRY: 0.2, sample: sample)
         box(context: &context, x: x - 0.225, y: y - 0.225, w: 0.45, d: 0.45, h: 0.35, top: top, se: se, sw: sw)
         let leaf = nightified(CalmCityStyle.leaf, sample: sample, attenuation: 0.8)
         let leafDeep = nightified(CalmCityStyle.leafDeep, sample: sample, attenuation: 0.8)
@@ -153,7 +140,6 @@ extension CityRenderer {
         let body = nightified(coral, sample: sample, attenuation: 0.8)
         let se = nightified(Self.mixed(coral, CalmCityStyle.ink, 0.25), sample: sample, attenuation: 0.8)
         let sw = nightified(Self.mixed(coral, CalmCityStyle.ink, 0.38), sample: sample, attenuation: 0.8)
-        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.16, worldRY: 0.12, sample: sample)
         box(context: &context, x: x - 0.11, y: y - 0.11, w: 0.22, d: 0.22, h: 0.5, top: body, se: se, sw: sw)
         box(context: &context, x: x - 0.07, y: y - 0.07, w: 0.14, d: 0.14, h: 0.62, z0: 0.5, top: top, se: se, sw: sw)
         box(context: &context, x: x + 0.11, y: y - 0.03, w: 0.06, d: 0.06, h: 0.36, z0: 0.28, top: top, se: se, sw: sw)
@@ -171,7 +157,6 @@ extension CityRenderer {
         let se = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.22), sample: sample, attenuation: 0.8)
         let sw = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.34), sample: sample, attenuation: 0.8)
         let flag = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.8)
-        streetPropShadow(context: &context, x: x, y: y, worldRX: 0.15, worldRY: 0.1, sample: sample)
         box(context: &context, x: x - 0.035, y: y - 0.035, w: 0.07, d: 0.07, h: 0.55, top: post, se: post, sw: post)
         box(context: &context, x: x - 0.17, y: y - 0.12, w: 0.34, d: 0.24, h: 0.79, z0: 0.55, top: top, se: se, sw: sw)
         box(context: &context, x: x + 0.15, y: y - 0.015, w: 0.03, d: 0.03, h: 0.93, z0: 0.79, top: flag, se: flag, sw: flag)
@@ -182,7 +167,7 @@ extension CityRenderer {
     private static let campBenchVoxelKeys = (0..<2).map { "camp-bench-\($0)" }
 
     func drawCampgroundClearings(context: inout GraphicsContext, plan: CityRenderPlan,
-                                 chasm: CGRect?, sample: CityPalette.Sample) {
+                                 chasm: CGRect?, sample: CityPalette.Sample, tentCount: Int) {
         let cull = plan.visibleRect.insetBy(dx: -44, dy: -24)
         let sunnyGrass = Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.14)
         let color = nightified(sunnyGrass, sample: sample).opacity(0.74)
@@ -192,6 +177,16 @@ extension CityRenderer {
             guard cull.contains(point) else { continue }
             context.fill(Path(ellipseIn: CGRect(x: point.x - 40, y: point.y - 20, width: 80, height: 40)),
                          with: .color(color))
+            // Flat groundsheets receive tent and camper shadows too.
+            if voxelFrame == nil {
+                let cloth = nightified(Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.5), sample: sample)
+                for tent in CityCampgroundLayout.tents.prefix(tentCount) {
+                    let site = camp.world(tent.center)
+                    let sheet = IsoProjection.project(site.x, site.y, 0.02)
+                    context.fill(Path(ellipseIn: CGRect(x: sheet.x - 10.5, y: sheet.y - 5.6, width: 21, height: 11.2)),
+                                 with: .color(cloth.opacity(0.5)))
+                }
+            }
         }
     }
 
@@ -201,6 +196,8 @@ extension CityRenderer {
     func enqueueCampgrounds(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
                             sample: CityPalette.Sample, band: ZoomBand, date: Date) {
         let tentCount = frame.campground.tentCount
+        let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
+        let caster = shadowPainter(lighting)
         for (index, camp) in staticPaths.campgrounds.enumerated() {
             if chasm?.insetBy(dx: -6, dy: -6).contains(camp.center) == true { continue }
             let center = camp.center
@@ -213,7 +210,11 @@ extension CityRenderer {
             let heading = camp.quantizedHeading
             let voxel = voxelFrame != nil
 
-            func part(_ id: String, _ rect: CGRect, height: CGFloat, draw: @escaping CityLiveDraw) {
+            func part(_ id: String, _ rect: CGRect, height: CGFloat,
+                      draw: @escaping @MainActor (CityRenderer, inout GraphicsContext) -> Void) {
+                // Both styles share the campsite layout. Cast the rotated
+                // ridge and ropes, not the axis-aligned hit rectangle.
+                queue.shadows.add { ctx in draw(caster, &ctx) }
                 let box = CityWorldBox(minX: rect.minX, maxX: rect.maxX, minY: rect.minY, maxY: rect.maxY,
                                        minZ: 0, maxZ: height)
                 let bounds = box.projectedBounds
@@ -221,7 +222,7 @@ extension CityRenderer {
                     id: id, layer: .world, anchor: CityWorldAnchor(x: rect.midX, y: rect.midY, z: 0),
                     sortKey: box.centroidKey, box: box, screenBounds: bounds,
                     projectedVisualBounds: bounds.insetBy(dx: -2, dy: -2), hitTarget: .campground(index)
-                ), draw: draw)
+                )) { ctx in draw(self, &ctx) }
             }
             func pivot(_ texel: (Int, Int)) -> CGPoint {
                 let p = camp.world(CGPoint(x: CGFloat(texel.0) / CityCampgroundLayout.texelsPerUnit,
@@ -231,26 +232,26 @@ extension CityRenderer {
 
             let hearth = CityCampgroundLayout.hearth
             let hearthRect = CGRect(x: center.x - 0.65, y: center.y - 0.65, width: 1.3, height: 1.3)
-            part("campground-\(index)-fire", hearthRect, height: hearth.height) { [self] context in
-                if voxel {
-                    drawVoxel(context: &context, key: "camp-hearth", at: IsoProjection.project(center.x, center.y),
-                              angle: angle, shadow: false, scale: CityVoxelProps.campgroundScale) {
+            part("campground-\(index)-fire", hearthRect, height: hearth.height) { painter, context in
+                if voxel || painter.shadowLighting != nil {
+                    painter.drawVoxel(context: &context, key: "camp-hearth", at: IsoProjection.project(center.x, center.y),
+                                      angle: angle, scale: CityVoxelProps.campgroundScale) {
                         CityVoxelProps.campHearth()
                     }
                 } else {
                     drawCampgroundHearth(context: &context, center: center, seed: camp.seed, sample: sample)
                 }
-                if state.campfireLit {
+                if painter.shadowLighting == nil && state.campfireLit {
                     drawCampgroundFlame(context: &context, center: center, state: state, date: date, seed: camp.seed)
                 }
             }
 
             guard state.tentCount > 0 else {
                 let bedroll = CityCampgroundLayout.bedroll
-                part("campground-\(index)-bedroll", camp.worldRect(bedroll), height: bedroll.height) { [self] context in
-                    if voxel {
-                        drawVoxel(context: &context, key: "camp-bedroll", at: pivot(CityVoxelProps.campBedrollPivot),
-                                  angle: angle, shadow: false, scale: CityVoxelProps.campgroundScale) {
+                part("campground-\(index)-bedroll", camp.worldRect(bedroll), height: bedroll.height) { painter, context in
+                    if voxel || painter.shadowLighting != nil {
+                        painter.drawVoxel(context: &context, key: "camp-bedroll", at: pivot(CityVoxelProps.campBedrollPivot),
+                                          angle: angle, scale: CityVoxelProps.campgroundScale) {
                             CityVoxelProps.campBedroll()
                         }
                     } else {
@@ -263,11 +264,11 @@ extension CityRenderer {
                 let tent = CityCampgroundLayout.tents[tentIndex]
                 let rect = camp.worldRect(tent).union(camp.worldRect(tent.backpack))
                 let site = camp.world(tent.center)
-                part("campground-\(index)-tent-\(tentIndex)", rect, height: tent.height) { [self] context in
-                    if voxel {
-                        drawVoxel(context: &context, key: Self.campTentVoxelKeys[tentIndex],
-                                  at: IsoProjection.project(site.x, site.y), angle: angle,
-                                  shadow: false, scale: CityVoxelProps.campgroundScale) {
+                part("campground-\(index)-tent-\(tentIndex)", rect, height: tent.height) { painter, context in
+                    if voxel || painter.shadowLighting != nil {
+                        painter.drawVoxel(context: &context, key: Self.campTentVoxelKeys[tentIndex],
+                                          at: IsoProjection.project(site.x, site.y), angle: angle,
+                                          scale: CityVoxelProps.campgroundScale) {
                             CityVoxelProps.campTent(index: tentIndex)
                         }
                     } else {
@@ -283,11 +284,11 @@ extension CityRenderer {
             }
             for (benchIndex, bench) in CityCampgroundLayout.benches.enumerated() {
                 part("campground-\(index)-bench-\(benchIndex)", camp.worldRect(bench),
-                     height: bench.height) { [self] context in
-                    if voxel {
-                        drawVoxel(context: &context, key: Self.campBenchVoxelKeys[benchIndex],
-                                  at: pivot(CityVoxelProps.campBenchPivots[benchIndex]), angle: angle,
-                                  shadow: false, scale: CityVoxelProps.campgroundScale) {
+                     height: bench.height) { painter, context in
+                    if voxel || painter.shadowLighting != nil {
+                        painter.drawVoxel(context: &context, key: Self.campBenchVoxelKeys[benchIndex],
+                                          at: pivot(CityVoxelProps.campBenchPivots[benchIndex]), angle: angle,
+                                          scale: CityVoxelProps.campgroundScale) {
                             CityVoxelProps.campBench(index: benchIndex)
                         }
                     } else {
@@ -297,9 +298,9 @@ extension CityRenderer {
             }
             if voxel {
                 let thermos = CityCampgroundLayout.thermos
-                part("campground-\(index)-thermos", camp.worldRect(thermos), height: thermos.height) { [self] context in
-                    drawVoxel(context: &context, key: "camp-thermos", at: pivot(CityVoxelProps.campThermosPivot),
-                              angle: angle, shadow: false, scale: CityVoxelProps.campgroundScale) {
+                part("campground-\(index)-thermos", camp.worldRect(thermos), height: thermos.height) { painter, context in
+                    painter.drawVoxel(context: &context, key: "camp-thermos", at: pivot(CityVoxelProps.campThermosPivot),
+                                      angle: angle, scale: CityVoxelProps.campgroundScale) {
                         CityVoxelProps.campThermos()
                     }
                 }
@@ -368,16 +369,6 @@ extension CityRenderer {
                 z
             )
         }
-
-        // Soft groundsheet peeking out from under the canvas.
-        let sheet = point(0, 0, 0.02)
-        context.fill(
-            Path(ellipseIn: CGRect(x: sheet.x - 10.5, y: sheet.y - 5.6, width: 21, height: 11.2)),
-            with: .color(
-                nightified(Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.5), sample: sample)
-                    .opacity(0.5)
-            )
-        )
 
         let ridgeA = point(-halfLength, 0, ridgeHeight)
         let ridgeB = point(halfLength, 0, ridgeHeight)
@@ -625,7 +616,7 @@ extension CityRenderer {
         fill(context: &context, topFace, color: top)
     }
 
-    private func drawStreetLampPools(
+    func drawStreetLampPools(
         context: inout GraphicsContext,
         visibleRect: CGRect,
         lighting: CityLighting.Sample,
@@ -686,29 +677,34 @@ extension CityRenderer {
     ) {
         let ground = IsoProjection.project(point.x, point.y, 0)
         let glowZ = renderStyle == .voxel ? CGFloat(CityVoxelProps.lanternLightHeight) : 3.1
-        let headGlow = IsoProjection.project(point.x, point.y, glowZ)
-        let haloRadius = 3.2 * multiplier
-        context.fill(
-            Path(
-                ellipseIn: CGRect(
-                    x: headGlow.x - haloRadius,
-                    y: headGlow.y - haloRadius,
-                    width: haloRadius * 2,
-                    height: haloRadius * 2
+        if shadowLighting == nil {
+            let headGlow = IsoProjection.project(point.x, point.y, glowZ)
+            let haloRadius = 3.2 * multiplier
+            context.fill(
+                Path(
+                    ellipseIn: CGRect(
+                        x: headGlow.x - haloRadius,
+                        y: headGlow.y - haloRadius,
+                        width: haloRadius * 2,
+                        height: haloRadius * 2
+                    )
+                ),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color(red: 1, green: 0.74, blue: 0.30).opacity(
+                            CityLighting.streetLampHeadOpacity(for: lighting, detailScale: multiplier)
+                        ),
+                        .clear,
+                    ]),
+                    center: headGlow,
+                    startRadius: 0,
+                    endRadius: haloRadius
                 )
-            ),
-            with: .radialGradient(
-                Gradient(colors: [
-                    Color(red: 1, green: 0.74, blue: 0.30).opacity(
-                        CityLighting.streetLampHeadOpacity(for: lighting, detailScale: multiplier)
-                    ),
-                    .clear,
-                ]),
-                center: headGlow,
-                startRadius: 0,
-                endRadius: haloRadius
             )
-        )
+        } else if renderStyle != .voxel {
+            Self.roundShadow(in: &context, at: ground, radius: 0.19, height: glowZ * multiplier, lighting: lighting)
+            return
+        }
         if renderStyle == .voxel {
             let intensity = voxelFrame?.localIntensity ?? lighting.localLightIntensity
             let emissionStep = min(8, Int((intensity * 8).rounded()))
@@ -800,26 +796,15 @@ extension CityRenderer {
         }
     }
 
-    func drawTreeShadow(context: inout GraphicsContext, tree: Tree, sample: CityPalette.Sample, z: CGFloat = 0.02) {
+    func drawTreeShadow(context: inout GraphicsContext, tree: Tree, lighting: CityLighting.Sample,
+                        lollipop: Bool = false, z: CGFloat = 0) {
         if voxelFrame != nil {
-            drawVoxelTreeShadow(context: &context, tree: tree, z: z)
-            return
+            drawVoxelTreeShadow(context: &context, tree: tree, lollipop: lollipop, z: z)
+        } else {
+            var shape = RoundedShadows()
+            shape.addTree(tree, z: z, lighting: lighting)
+            shape.draw(in: &context, lighting: lighting)
         }
-        let canopySize = 0.65 + tree.size * 0.6
-        let plumpness = CGFloat(Self.voxelTreeCanopyCount(x: tree.x, y: tree.y))
-        let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
-        let nightShrink = 1 - 0.45 * sample.night
-        let shadowLean = 0.22 * nightShrink
-        let shadowCenter = IsoProjection.project(
-            tree.x + shadowLean * (1 - 0.7 * sunSkew),
-            tree.y + shadowLean * (1 + 0.7 * sunSkew),
-            z
-        )
-        let shadowR = canopySize * (2.0 + plumpness * 0.35) * nightShrink
-        context.fill(
-            Path(ellipseIn: CGRect(x: shadowCenter.x - shadowR, y: shadowCenter.y - shadowR * 0.5, width: shadowR * 2, height: shadowR)),
-            with: .color(CalmCityStyle.ink.color.opacity(0.07 + 0.12 * sample.dayAmount))
-        )
     }
 
     /// Wind clock for animated tree sheets; nil renders the settled frame.
@@ -841,15 +826,16 @@ extension CityRenderer {
         lollipop: Bool = false,
         band: ZoomBand = .province,
         wind: TreeWind? = nil,
-        includeShadow: Bool = true
+        surfaceZ: CGFloat = 0
     ) {
         if voxelFrame != nil {
-            drawVoxelTree(context: &context, tree: tree, lollipop: lollipop, includeShadow: includeShadow, wind: wind)
+            drawVoxelTree(context: &context, tree: tree, lollipop: lollipop, surfaceZ: surfaceZ, wind: wind)
             return
         }
+        var context = context
+        if surfaceZ != 0 { context.translateBy(x: 0, y: -surfaceZ * IsoProjection.fz) }
         let species = Self.treeSpecies(for: tree, lollipop: lollipop)
         let canopySize = 0.65 + tree.size * 0.6
-        if includeShadow { drawTreeShadow(context: &context, tree: tree, sample: sample) }
         if band != .province, let animKey = species.animatedKey, spriteAtlas.hasSprite(key: animKey) {
             let phase = Double(abs(stableByteHash("\(tree.x)-\(tree.y)-wind")) % 41) * 0.17
             if spriteAtlas.drawAnySprite(
@@ -922,7 +908,6 @@ extension CityRenderer {
                 let topBaseY = trunkTip.y - 2 * tierStep
                 let topApexY = topBaseY - tierHeight
                 let topHalfW = canopySize * 1.2
-                // Sun side mirrors the contact-shadow lean direction below.
                 let sunDirX = -(1 - 0.7 * sunSkew)
                 var facet = Path()
                 facet.move(to: CGPoint(x: trunkTip.x, y: topApexY))
@@ -1060,7 +1045,10 @@ extension CityRenderer {
     func vehicleDepthBox(_ car: CityVehicle) -> CityWorldBox {
         if renderStyle == .voxel { return CityVoxelVehicles.depthBox(for: car) }
         if case .ambient = car.kind { return Self.farTrafficDescriptor(for: car).box }
-        return Self.carDepthBox(x: car.x, y: car.y, alongX: car.alongX)
+        var box = Self.carDepthBox(x: car.x, y: car.y, alongX: car.alongX)
+        box.minZ += car.surfaceZ
+        box.maxZ += car.surfaceZ
+        return box
     }
 
     func vehicleVisualBounds(_ car: CityVehicle) -> CGRect {
@@ -1074,6 +1062,7 @@ extension CityRenderer {
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
         return carVisualBounds(x: car.x, y: car.y, alongX: car.alongX, kind: kind)
+            .offsetBy(dx: 0, dy: -car.surfaceZ * IsoProjection.fz)
     }
 
     func drawVehicle(
@@ -1082,13 +1071,26 @@ extension CityRenderer {
         if renderStyle == .voxel {
             let center = car.voxelCenter
             let appearance = CityVoxelVehicles.appearance(for: car, hazardOn: hazardOn)
-            drawVoxel(context: &context, key: appearance.cacheKey, at: IsoProjection.project(center.x, center.y),
-                      angle: car.voxelHeading.angle) {
+            drawVoxel(context: &context, key: appearance.cacheKey, at: IsoProjection.project(center.x, center.y, car.surfaceZ),
+                      angle: car.voxelHeading.angle, surfaceZ: car.surfaceZ) {
                 appearance.build()
             }
             return
         }
 
+        var context = context
+        if car.surfaceZ != 0 { context.translateBy(x: 0, y: -car.surfaceZ * IsoProjection.fz) }
+        if let shadowLighting {
+            if case .ambient = car.kind {
+                Self.roundShadow(in: &context, at: IsoProjection.project(car.x, car.y), radius: 0.18,
+                                 height: 0.3, lighting: shadowLighting)
+            } else {
+                let w: CGFloat = car.alongX ? 2 : 0.8, d: CGFloat = car.alongX ? 0.8 : 2
+                Self.boxShadow(in: &context, footprint: CGRect(x: car.x - w/2, y: car.y - d/2, width: w, height: d),
+                               height: 0.9, lighting: shadowLighting)
+            }
+            return
+        }
         let world = (car.x, car.y)
         switch car.kind {
         case let .curb(_, hash):
@@ -1226,12 +1228,6 @@ extension CityRenderer {
         let glassToken = kind == .taxi ? Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.3) : CalmCityStyle.water
         let glass = nightified(glassToken, sample: sample, attenuation: 0.7)
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.92)
-
-        let ground = IsoProjection.project(world.0, world.1, 0.02)
-        context.fill(
-            Path(ellipseIn: CGRect(x: ground.x - 8.5 * carScale, y: ground.y - 1.6 * carScale, width: 17 * carScale, height: 4.4 * carScale)),
-            with: .color(Color.black.opacity(0.22))
-        )
 
         if let carKey = carSpriteKey(kind),
            spriteAtlas.drawAnySprite(

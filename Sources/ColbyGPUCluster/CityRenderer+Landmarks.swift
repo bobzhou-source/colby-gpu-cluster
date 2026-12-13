@@ -178,42 +178,6 @@ extension CityRenderer {
         Self.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
     }
 
-    /// Contact patches belong below every world-depth primitive; otherwise a
-    /// nearer tree or structure can be darkened by a later titan mass.
-    /// Only masses that actually rest on the ground in every pose bake a
-    /// patch here — elevated joint cores would otherwise leave a shadow
-    /// floating under thin air, and the posed masses paint their own
-    /// patches live so nothing stale is left behind when they move.
-    func drawTitanContacts(
-        context: inout GraphicsContext,
-        geometry: CityIsometricTitanGeometry
-    ) {
-        for solid in geometry.groundedSolids where solid.baseZ <= 0.001 {
-            drawTitanContactPatch(context: &context, solid: solid, opacity: 0.08)
-        }
-    }
-
-    /// One ground patch under a golem mass, at the mass's current posed
-    /// footprint so a moving mass never leaves its shadow behind.
-    func drawTitanContactPatch(
-        context: inout GraphicsContext,
-        solid: CityTitanSolid,
-        opacity: Double
-    ) {
-        let points = solid.worldFootprint.map {
-            CityWorldPoint3D(x: $0.x, y: $0.y, z: 0.02)
-        }
-        var contact = Path()
-        if let first = points.first?.projected {
-            contact.move(to: first)
-            for point in points.dropFirst() {
-                contact.addLine(to: point.projected)
-            }
-            contact.closeSubpath()
-        }
-        context.fill(contact, with: .color(Color.black.opacity(opacity)))
-    }
-
     /// Paint role for a golem mass. The anatomy only reads if the shoulder
     /// cap, limbs, hands, and feet carry their own tone; one shared
     /// lavender turns the whole figure into rubble. The golem lies on its
@@ -343,21 +307,6 @@ extension CityRenderer {
         gazeTarget: CGPoint?
     ) {
         let seconds = date.timeIntervalSinceReferenceDate
-        // Ground patch first: as the head lifts off its slumped rest, its
-        // shadow stays behind and deepens, which is what makes the
-        // elevation read.
-        let headContact = geometry.head.worldFootprint.map {
-            CityWorldPoint3D(x: $0.x, y: $0.y, z: 0.02)
-        }
-        var headShadow = Path()
-        if let first = headContact.first?.projected {
-            headShadow.move(to: first)
-            for point in headContact.dropFirst() {
-                headShadow.addLine(to: point.projected)
-            }
-            headShadow.closeSubpath()
-        }
-        context.fill(headShadow, with: .color(Color.black.opacity(0.05 + 0.07 * wake)))
         // The neck fills the chest-to-head wedge as the head lifts; it
         // belongs to the live pose, so it draws with the head assembly.
         // Face plane tints: the head reads one shade lighter than the
@@ -631,6 +580,15 @@ extension CityRenderer {
         let p = IsoProjection.project(x, y)
         let bounds = CGRect(x: p.x - 32, y: p.y - 40, width: 75, height: 50)
         guard visibleRect.intersects(bounds) else { return }
+        let caster = shadowPainter(lighting)
+        queue.shadows.add { ctx in
+            for pier in CityPlacementResolver.worksGatePiers(gate: gate) {
+                Self.boxShadow(in: &ctx, footprint: pier, height: 2.6, lighting: lighting)
+            }
+            let shift = lighting.displacement(height: 2.6)
+            let lintel = Self.surfacePath(x: x - 1.6 + shift.width, y: y - 0.25 + shift.height, w: 3.2, d: 0.5, z: 0)
+            ctx.fill(lintel, with: .color(Self.shadowInk.opacity(lighting.shadowOpacity)))
+        }
         let gateBox = CityWorldBox(x: x - 1.6, y: y - 0.25, w: 3.2, d: 0.5, z0: 0, z1: 3.0)
         let sign = IsoProjection.project(x, y + 0.25, 2.8)
         let gateHitBounds = band == .province ? gateBox.projectedBounds : gateBox.projectedBounds.union(
@@ -671,6 +629,13 @@ extension CityRenderer {
             let qy = slots[i].y
             let point = IsoProjection.project(qx, qy, 0.05)
             let gatePoint = IsoProjection.project(x, y, 0.05)
+            queue.shadows.add { ctx in
+                caster.drawBlob(context: &ctx, at: point, key: job.user,
+                                heading: CGSize(width: gatePoint.x - point.x, height: gatePoint.y - point.y),
+                                date: date, sample: sample, lift: 0.05,
+                                role: identity.isOwn(job.user) ? .own : .researcher,
+                                action: .wait, speedMultiplier: queueSpeed)
+            }
             let showClock = !reduceMotion && ((Int(floor(tNow / 3.0)) + i) % 4 == 0)
             let emote: String? = showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil
             queue.enqueue(.init(id: "works-queue-\(job.id)", layer: .world, 
@@ -683,6 +648,7 @@ extension CityRenderer {
                     heading: CGSize(width: gatePoint.x - point.x, height: gatePoint.y - point.y),
                     date: date,
                     sample: sample,
+                    lift: 0.05,
                     shirtColor: carColorRGB(for: job.user).color,
                     role: identity.isOwn(job.user) ? .own : .researcher,
                     action: .wait,
@@ -931,22 +897,6 @@ extension CityRenderer {
             sample: sample,
             nightAttenuation: detail == .silhouette ? 0.38 : 0.48
         )
-
-        if !clay {
-            let shadowCenter = IsoProjection.project(pose.x, pose.y, 0.02)
-            context.fill(
-                Path(ellipseIn: CGRect(
-                    x: shadowCenter.x - 20,
-                    y: shadowCenter.y - 6,
-                    width: 40,
-                    height: 12
-                )),
-                with: .color(
-                    nightified(CalmCityStyle.ink, sample: sample)
-                        .opacity(CityCreatureGeometry.Kaiju.shadowOpacity)
-                )
-            )
-        }
 
         if !clay, let kaijuKey = spriteAtlas.firstAvailableKey(["landmark.kaiju"]),
            spriteAtlas.drawAnySprite(

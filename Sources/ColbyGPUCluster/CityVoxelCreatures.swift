@@ -242,39 +242,60 @@ extension CityRenderer {
         let rig = KaijuRig(pose, frame, still: reduceMotion)
         let scale = CitySpriteAtlas.groundTexelsPerWorldUnit / KaijuRig.density
         let base = rig.point()
-        func piece(_ key: String, _ anchor: CGPoint, _ build: () -> CityVoxelStack) {
-            drawVoxel(context: &context, key: "kaiju.\(key)", at: anchor, angle: rig.angle,
-                      shadow: false, lightCenter: base, scale: scale, build: build)
-        }
-        // Cast the main mass first, before any limb can receive ground shadow.
-        drawVoxelShadow(context: &context, key: "kaiju.trunk", at: base, angle: rig.angle,
-                        scale: scale, build: KaijuSculpt.trunk)
-        drawVoxelShadow(context: &context, key: "kaiju.head.\(rig.open)", at: base, angle: rig.angle,
-                        scale: scale) { KaijuSculpt.skull(open: rig.open) }
-        let tip = rig.point(0, rig.curl, rig.curl * 0.38)
-        let root = rig.point(0, rig.wag, rig.heave * 0.28)
-        drawVoxelShadow(context: &context, key: "kaiju.tail.\(rig.side)", at: root, angle: rig.angle,
-                        scale: scale) { KaijuSculpt.tail(tip: false, side: rig.side) }
-        for lane: CGFloat in [-15, 15] {
-            drawVoxelShadow(context: &context, key: "kaiju.leg", at: rig.point(0, lane), angle: rig.angle,
-                            scale: scale, build: KaijuSculpt.leg)
-        }
-        piece("tip.\(rig.side)", tip) { KaijuSculpt.tail(tip: true, side: rig.side) }
-        piece("tail.\(rig.side)", root) { KaijuSculpt.tail(tip: false, side: rig.side) }
-        func limbs(_ near: Bool) {
+        func step(_ near: Bool) -> (phase: CGFloat, x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
             let phase = (pose.step + (near ? 0.5 : 0)).truncatingRemainder(dividingBy: 1)
             let travel = phase < 0.5 ? -cos(phase * 2 * .pi) : 3 - 4 * phase
             let lift = max(0, sin(phase * 2 * .pi)) * pose.liveliness
-            let lane: CGFloat = near ? 15 : -15
-            let x = travel * pose.stride * KaijuRig.density
-            let foot = rig.point(x, lane, lift * 6)
+            let swing = sin(rig.clock) * pose.liveliness * (near ? 1 : -1)
+            return (phase, travel * pose.stride * KaijuRig.density, lift * 6, near ? 15 : -15, swing)
+        }
+        if let lighting = shadowLighting {
+            // Opaque limb silhouettes union inside the transparency group;
+            // apply the celestial opacity exactly once to the whole animal.
+            var cast = context
+            cast.opacity *= lighting.shadowOpacity
+            cast.drawLayer { group in
+                @MainActor func silhouette(_ key: String, _ anchor: CGPoint, _ build: () -> CityVoxelStack) {
+                    drawVoxelShadow(context: &group, key: "kaiju.\(key)", at: anchor, angle: rig.angle,
+                                    scale: scale, layer: .opaqueCast, build: build)
+                }
+                silhouette("trunk", base, KaijuSculpt.trunk)
+                silhouette("head.\(rig.open)", rig.point(rig.headShift)) { KaijuSculpt.skull(open: rig.open) }
+                silhouette("tip.\(rig.side)", rig.point(0, rig.curl)) { KaijuSculpt.tail(tip: true, side: rig.side) }
+                silhouette("tail.\(rig.side)", rig.point(0, rig.wag)) { KaijuSculpt.tail(tip: false, side: rig.side) }
+                for near in [false, true] {
+                    let limb = step(near)
+                    let side = near ? rig.side : -rig.side
+                    silhouette("leg", rig.point(limb.x, limb.lane), KaijuSculpt.leg)
+                    silhouette("arm.\(side).\(rig.open)", rig.point(2 * limb.swing)) {
+                        KaijuSculpt.arm(side: side, raised: rig.open)
+                    }
+                }
+            }
+            for near in [false, true] {
+                let limb = step(near)
+                drawVoxelShadow(context: &context, key: "kaiju.leg", at: rig.point(limb.x, limb.lane), angle: rig.angle,
+                                scale: scale, elevation: Int(limb.lift.rounded()), layer: .contact, build: KaijuSculpt.leg)
+            }
+            return
+        }
+        func piece(_ key: String, _ anchor: CGPoint, _ build: () -> CityVoxelStack) {
+            drawVoxel(context: &context, key: "kaiju.\(key)", at: anchor, angle: rig.angle,
+                      lightCenter: base, scale: scale, build: build)
+        }
+        let tip = rig.point(0, rig.curl, rig.curl * 0.38)
+        let root = rig.point(0, rig.wag, rig.heave * 0.28)
+        piece("tip.\(rig.side)", tip) { KaijuSculpt.tail(tip: true, side: rig.side) }
+        piece("tail.\(rig.side)", root) { KaijuSculpt.tail(tip: false, side: rig.side) }
+        func limbs(_ near: Bool) {
+            let (phase, x, lift, lane, swing) = step(near)
+            let foot = rig.point(x, lane, lift)
             piece("leg", foot, KaijuSculpt.leg)
             if !reduceMotion, pose.stride > 0, pose.state != .stormFlinch, phase >= 0.5, phase < 0.72 {
                 CityWeatherFX.drawArrivalDust(context: &context, at: rig.point(x + 15, lane),
                                               progress: Double((phase - 0.5) / 0.22))
             }
             let side = near ? rig.side : -rig.side
-            let swing = sin(rig.clock) * pose.liveliness * (near ? 1 : -1)
             piece("arm.\(side).\(rig.open)", rig.point(2 * swing, 0, rig.heave + swing * 3)) {
                 KaijuSculpt.arm(side: side, raised: rig.open)
             }

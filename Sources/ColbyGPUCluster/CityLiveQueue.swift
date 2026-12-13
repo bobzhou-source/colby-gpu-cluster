@@ -125,6 +125,7 @@ struct CityLiveQueue {
     }
 
     private var box = Box()
+    let shadows = CitySurfaceShadows()
 
     private mutating func ensureUnique() {
         if !isKnownUniquelyReferenced(&box) {
@@ -155,6 +156,7 @@ struct CityLiveQueue {
     /// Appends to the current hit frame, after ground-layer targets such as ducks.
     @MainActor
     func draw(context: inout GraphicsContext, hitSink: CitySceneHitSink?) {
+        shadows.drawGround(in: &context)
         let scene = box.scene
         let items = scene.items
         for index in scene.paintOrder() {

@@ -19,10 +19,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         CityPalette.surface(day: day, night: night, sample: sample, nightAttenuation: attenuation, daylightLift: daylightLift).color
     }
 
-    private func civicIslandFloatZ(for plot: CityPlot) -> CGFloat {
-        1.9 - 0.14 * CGFloat(plot.cpuBucket ?? 0)
-    }
-
     private func worksChasmBounds() -> CGRect? {
         let floatingCivic = scape.plots.filter { $0.isCivic && civicIslandSpriteKey(for: $0) != nil }
         guard !floatingCivic.isEmpty else { return nil }
@@ -392,7 +388,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         sample: CityPalette.Sample,
         band: ZoomBand
     ) {
-        let lighting = CityLighting.sample(palette: sample)
         let chasm = worksChasmBounds()
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
         drawDioramaBase(context: &context, sample: sample)
@@ -439,58 +434,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
         }
         drawCityDetail(context: &context, visibleRect: visibleRect, band: band, sample: sample, chasm: chasm)
-        if band != .province {
-            drawStreetLampPools(
-                context: &context,
-                visibleRect: visibleRect,
-                lighting: lighting,
-                multiplier: band == .street ? 1 : 0.7,
-                chasm: chasm
-            )
-        }
         if let chasm {
             drawWorksSkyChasm(context: &context, chasm: chasm, sample: sample, band: band)
-        }
-        drawWorldGroundShadows(context: &context, visibleRect: visibleRect, sample: sample, chasm: chasm)
-    }
-
-    private func visiblePlots(in visibleRect: CGRect) -> [CityPlot] {
-        scape.sortedPlots.filter {
-            staticPaths.renderBoundsByPlotID[$0.id, default: .null].intersects(visibleRect)
-        }
-    }
-
-    private func drawWorldGroundShadows(
-        context: inout CityDrawingContext,
-        visibleRect: CGRect,
-        sample: CityPalette.Sample,
-        chasm: CGRect?
-    ) {
-        let forestCullRect = visibleRect.insetBy(dx: -24, dy: -24)
-        for tree in staticPaths.forest + CityRenderer.riverIslandTrees {
-            if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(CGPoint(x: tree.x, y: tree.y)) { continue }
-            guard forestCullRect.contains(IsoProjection.project(tree.x, tree.y, 0)) else { continue }
-            drawTreeShadow(context: &context, tree: tree, sample: sample)
-        }
-        for plot in visiblePlots(in: visibleRect) where plot.isCivic && civicIslandSpriteKey(for: plot) != nil {
-            let floatZ = civicIslandFloatZ(for: plot)
-            let groundCenter = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, 0.02)
-            let shadowScale = max(0.84, 1.0 - (floatZ - 1.3) * 0.08)
-            let shadowRX = max(8, plot.w * 2.4 * shadowScale)
-            let shadowRY = max(4, plot.d * 1.3 * shadowScale)
-            context.fill(
-                Path(ellipseIn: CGRect(
-                    x: groundCenter.x - shadowRX,
-                    y: groundCenter.y - shadowRY,
-                    width: shadowRX * 2,
-                    height: shadowRY * 2
-                )),
-                with: .color(CalmCityStyle.ink.color.opacity(0.22))
-            )
-        }
-        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
-        if !CityRenderer.hasTitanSprite(in: spriteAtlas) && visibleRect.intersects(titan.renderBounds) {
-            drawTitanContacts(context: &context, geometry: titan)
         }
     }
 
@@ -1072,42 +1017,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         }
     }
 
-    /// Contact patches belong below every world-depth primitive; otherwise a
-    /// nearer tree or structure can be darkened by a later titan mass.
-    /// Only masses that actually rest on the ground in every pose bake a
-    /// patch here — elevated joint cores would otherwise leave a shadow
-    /// floating under thin air, and the posed masses paint their own
-    /// patches live so nothing stale is left behind when they move.
-    private func drawTitanContacts(
-        context: inout CityDrawingContext,
-        geometry: CityIsometricTitanGeometry
-    ) {
-        for solid in geometry.groundedSolids where solid.baseZ <= 0.001 {
-            drawTitanContactPatch(context: &context, solid: solid, opacity: 0.08)
-        }
-    }
-
-    /// One ground patch under a golem mass, at the mass's current posed
-    /// footprint so a moving mass never leaves its shadow behind.
-    private func drawTitanContactPatch(
-        context: inout CityDrawingContext,
-        solid: CityTitanSolid,
-        opacity: Double
-    ) {
-        let points = solid.worldFootprint.map {
-            CityWorldPoint3D(x: $0.x, y: $0.y, z: 0.02)
-        }
-        var contact = Path()
-        if let first = points.first?.projected {
-            contact.move(to: first)
-            for point in points.dropFirst() {
-                contact.addLine(to: point.projected)
-            }
-            contact.closeSubpath()
-        }
-        context.fill(contact, with: .color(Color.black.opacity(opacity)))
-    }
-
     private func drawMountains(context: inout CityDrawingContext, sample: CityPalette.Sample, visibleRect: CGRect) {
         // Distant ranges are indigo, the far-blue of a landscape print.
         let range = CityRenderer.mixed(CalmCityStyle.tile, CalmCityStyle.water, 0.4)
@@ -1379,109 +1288,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 }
             }
         }
-    }
-
-    private func fillSoftRadialEllipse(
-        context: inout CityDrawingContext,
-        center: CGPoint,
-        radiusX: CGFloat,
-        radiusY: CGFloat,
-        color: Color
-    ) {
-        guard radiusX > 0, radiusY > 0 else { return }
-        context.saveGState()
-        context.concatenate(
-            CGAffineTransform(translationX: center.x, y: center.y)
-                .scaledBy(x: 1, y: radiusY / radiusX)
-                .translatedBy(x: -center.x, y: -center.y)
-        )
-        context.fill(
-            Path(
-                ellipseIn: CGRect(
-                    x: center.x - radiusX,
-                    y: center.y - radiusX,
-                    width: radiusX * 2,
-                    height: radiusX * 2
-                )
-            ),
-            with: .radialGradient(
-                Gradient(colors: [color, .clear]),
-                center: center,
-                startRadius: 0,
-                endRadius: radiusX
-            )
-        )
-        context.restoreGState()
-    }
-
-    private func drawStreetLampPools(
-        context: inout CityDrawingContext,
-        visibleRect: CGRect,
-        lighting: CityLighting.Sample,
-        multiplier: Double,
-        chasm: CGRect?
-    ) {
-        let usesPixelPools = spriteAtlas.hasSprite(key: "prop.lantern")
-        let poolColor = Color(red: 1, green: 0.80, blue: 0.47)
-        for lamp in scape.lamps {
-            if isCivicRoadPoint(lamp, chasm: chasm) { continue }
-            let ground = IsoProjection.project(lamp.0, lamp.1, 0)
-            guard visibleRect.insetBy(dx: -8, dy: -8).contains(ground) else { continue }
-            let poolOpacity = CityLighting.streetLampPoolOpacity(
-                for: lighting,
-                detailScale: multiplier
-            )
-            if usesPixelPools {
-                let outerRX = 5.5 * multiplier
-                let outerRY = 3.0 * multiplier
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: ground.x - outerRX,
-                        y: ground.y - outerRY,
-                        width: outerRX * 2,
-                        height: outerRY * 2
-                    )),
-                    with: .color(poolColor.opacity(poolOpacity * 0.45))
-                )
-                let innerRX = 2.8 * multiplier
-                let innerRY = 1.5 * multiplier
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: ground.x - innerRX,
-                        y: ground.y - innerRY,
-                        width: innerRX * 2,
-                        height: innerRY * 2
-                    )),
-                    with: .color(poolColor.opacity(poolOpacity * 0.85))
-                )
-            } else {
-                fillSoftRadialEllipse(
-                    context: &context,
-                    center: ground,
-                    radiusX: 8 * multiplier,
-                    radiusY: 4 * multiplier,
-                    color: poolColor.opacity(poolOpacity)
-                )
-            }
-        }
-    }
-
-    private func drawTreeShadow(context: inout CityDrawingContext, tree: Tree, sample: CityPalette.Sample, z: CGFloat = 0.02) {
-        let canopySize = 0.65 + tree.size * 0.6
-        let plumpness = CGFloat(CityRenderer.voxelTreeCanopyCount(x: tree.x, y: tree.y))
-        let sunSkew = (0.5 - sample.sunProgress) * 2 * sample.dayAmount
-        let nightShrink = 1 - 0.45 * sample.night
-        let shadowLean = 0.22 * nightShrink
-        let shadowCenter = IsoProjection.project(
-            tree.x + shadowLean * (1 - 0.7 * sunSkew),
-            tree.y + shadowLean * (1 + 0.7 * sunSkew),
-            z
-        )
-        let shadowR = canopySize * (2.0 + plumpness * 0.35) * nightShrink
-        context.fill(
-            Path(ellipseIn: CGRect(x: shadowCenter.x - shadowR, y: shadowCenter.y - shadowR * 0.5, width: shadowR * 2, height: shadowR)),
-            with: .color(CalmCityStyle.ink.color.opacity(0.07 + 0.12 * sample.dayAmount))
-        )
     }
 
     private func box(context: inout CityDrawingContext, x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat, h: CGFloat, z0: CGFloat = 0, top: Color, se: Color, sw: Color, topStroke: Color? = nil) {

@@ -364,6 +364,7 @@ extension CityRenderer {
         let titan = CityVoxelTitan(wake: wake, load: load, winking: winking, date: date, reduceMotion: reduceMotion)
         drawVoxel(context: &context, key: titan.key, at: anchor, angle: CityVoxelTitan.angle,
                   scale: CityVoxelTitan.scale, extraLights: titan.lights) { titan.stack() }
+        guard shadowLighting == nil else { return }
         titan.drawPupils(context: &context, at: anchor, target: gazeTarget, wake: wake, reduceMotion: reduceMotion)
     }
 }

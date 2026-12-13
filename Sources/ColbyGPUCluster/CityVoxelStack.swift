@@ -55,7 +55,10 @@ struct CityVoxelStack {
 
     private var boxes: [Box] = []
 
-    init() {}
+    /// Native texel height of the supporting plane in model coordinates.
+    private let baseZ: Float
+
+    init(baseZ: Int = 0) { self.baseZ = Float(baseZ) }
 
     mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32,
                       material: CityVoxelMaterial = .matte, emission: UInt8 = 0,
@@ -104,39 +107,94 @@ struct CityVoxelStack {
                     }
                 }
             }
-            Self.finish(pixels, width: bounds.width, height: bounds.height)
+            Self.finish(pixels, width: bounds.width, height: bounds.height, pitch: Float(stride), baseZ: baseZ)
         }
         return CityVoxelBuffer(width: bounds.width, height: bounds.height, anchor: bounds.anchor, pixels: pixels)
     }
 
-    /// Project the union of above-ground boxes onto the floor along the light rays. Each
-    /// projected box is convex, so its three facing sides exactly cover its silhouette.
-    /// Writing a single premultiplied value makes overlaps a union, not a darker shadow.
-    func shadow(lighting: CityLighting.Sample, angle: Int = 0, stride: Int = 1) -> (image: CGImage, anchor: CGPoint)? {
+    enum ShadowLayer: Int { case combined, opaqueCast, contact }
+
+    /// The cast and widened sole prints are separate unions. Combine their
+    /// coverage only once, even where many boxes share a face. A jump can
+    /// live in the pose itself or in the elevation of the entire sprite.
+    func shadow(lighting: CityLighting.Sample, angle: Int = 0, stride: Int = 1,
+                elevation: Int = 0, layer: ShadowLayer = .combined) -> (image: CGImage, anchor: CGPoint)? {
         let scale = 1 / Float(stride)
-        let alpha = UInt32((min(1, max(0, lighting.shadowOpacity)) * 255).rounded())
-        guard alpha > 0 else { return nil }
-        let heightReference: CGFloat = 10 // world units, as in the landscape shadow lighting
-        let dx = lighting.shadowOffset.width
-        let dy = lighting.shadowOffset.height
-        // The lighting system stores its offset in ground X/Y. Project it before scaling
-        // by height; it stays in world axes even when the asset turns.
-        let ray = SIMD2(Float((dx - dy) / heightReference),
-                        Float((dx + dy) * (IsoProjection.fy / IsoProjection.s) / heightReference))
+        // Rasterize the cache bucket itself, not the exact pose of the
+        // first visitor. Offsets are quarter units for a ten-unit height.
+        let key = lighting.geometryKey
+        let cast = layer == .opaqueCast ? 1 : layer == .contact ? 0 : Double(key.castAlpha) / 255
+        let dx = Float(key.shadowXQuarterUnits) / 40, dy = Float(key.shadowYQuarterUnits) / 40
+        let ray = SIMD2(dx - dy, (dx + dy) * Float(IsoProjection.fy / IsoProjection.s))
         let projection = Projection(angle: angle, z: ray)
-        guard let bounds = bounds(in: projection, scale: scale, aboveGround: true) else { return nil }
+        let floor = Projection(angle: angle, z: .zero)
+        let rise = Float(elevation) - baseZ
+        var lowest = Float.infinity
+        var lower = SIMD2<Float>(repeating: .infinity), upper = -lower
+        for box in boxes where box.high.z > baseZ {
+            lowest = min(lowest, max(baseZ, box.low.z))
+            guard cast > 0 else { continue }
+            let p = projection.x * box.low.x + projection.y * box.low.y
+            let u = projection.x * (box.high.x - box.low.x)
+            let v = projection.y * (box.high.y - box.low.y)
+            let z0 = ray * (max(baseZ, box.low.z) + rise)
+            let z1 = ray * (box.high.z + rise)
+            lower = simd_min(lower, p + simd_min(u, .zero) + simd_min(v, .zero) + simd_min(z0, z1))
+            upper = simd_max(upper, p + simd_max(u, .zero) + simd_max(v, .zero) + simd_max(z0, z1))
+        }
+        let weight = layer == .opaqueCast ? 0 : max(0, 1 - (lowest + rise) / 24)
+        let contact = Double(key.contactAlpha) / 255 * Double(weight)
+        let pad = SIMD3<Float>(2, 2, 0) * weight
+        let shrink = 0.65 + weight * 0.35
+        let sole = lowest + 6
+        if contact > 0 {
+            for box in boxes where box.high.z > baseZ && box.low.z <= sole {
+                let a = box.low * shrink - pad, b = box.high * shrink + pad
+                let x0 = floor.x * a.x, x1 = floor.x * b.x
+                let y0 = floor.y * a.y, y1 = floor.y * b.y
+                lower = simd_min(lower, simd_min(x0, x1) + simd_min(y0, y1))
+                upper = simd_max(upper, simd_max(x0, x1) + simd_max(y0, y1))
+            }
+        }
+        guard lower.x.isFinite else { return nil }
+        let bounds = Bounds(left: Int((lower.x * scale).rounded(.down)), top: Int((lower.y * scale).rounded(.down)),
+                            right: Int((upper.x * scale).rounded(.up)), bottom: Int((upper.y * scale).rounded(.up)))
         let bytesPerRow = bounds.width * MemoryLayout<UInt32>.stride
-        let ink = (alpha << 24) | ((29 * alpha / 255) << 16) | ((25 * alpha / 255) << 8) | (46 * alpha / 255)
+        func ink(_ opacity: Double) -> UInt32 {
+            let alpha = UInt32((min(1, max(0, opacity)) * 255).rounded())
+            return (alpha << 24) | ((16 * alpha / 255) << 16) | ((17 * alpha / 255) << 8) | (38 * alpha / 255)
+        }
+        let castInk = ink(cast), both = ink(cast + contact * (1 - cast))
+        // A blue-channel LSB distinguishes equal-quantized alpha values
+        // while unioning overlapping sole spans in the output buffer.
+        var soleInk = ink(contact)
+        if soleInk != 0 && soleInk == castInk { soleInk ^= 1 }
         var bytes = Data(count: bytesPerRow * bounds.height)
         bytes.withUnsafeMutableBytes { raw in
             let pixels = raw.bindMemory(to: UInt32.self)
-            for box in boxes where box.high.z > 0 {
-                var low = box.low
-                low.z = max(0, low.z)
-                projection.faces(low: low * scale, high: box.high * scale) { quad, _ in
-                    quad.spans(in: bounds) { y, startX, endX in
-                        let row = (y - bounds.top) * bounds.width - bounds.left
-                        for x in startX..<endX { pixels[row + x] = ink }
+            if cast > 0 {
+                for box in boxes where box.high.z > baseZ {
+                    var low = box.low, high = box.high
+                    low.z = max(baseZ, low.z) + rise
+                    high.z += rise
+                    projection.faces(low: low * scale, high: high * scale) { quad, _ in
+                        quad.spans(in: bounds) { y, startX, endX in
+                            let row = (y - bounds.top) * bounds.width - bounds.left
+                            for x in startX..<endX { pixels[row + x] = castInk }
+                        }
+                    }
+                }
+            }
+            if contact > 0 {
+                for box in boxes where box.high.z > baseZ && box.low.z <= sole {
+                    floor.faces(low: (box.low * shrink - pad) * scale, high: (box.high * shrink + pad) * scale) { quad, _ in
+                        quad.spans(in: bounds) { y, startX, endX in
+                            let row = (y - bounds.top) * bounds.width - bounds.left
+                            for x in startX..<endX {
+                                let p = pixels[row + x]
+                                pixels[row + x] = p == 0 ? soleInk : p == castInk ? both : p
+                            }
+                        }
                     }
                 }
             }
@@ -152,12 +210,11 @@ struct CityVoxelStack {
         return (image, bounds.anchor)
     }
 
-    private func bounds(in projection: Projection, scale: Float, aboveGround: Bool = false) -> Bounds? {
+    private func bounds(in projection: Projection, scale: Float) -> Bounds? {
         var low = SIMD2<Float>(repeating: .infinity)
         var high = -low
         for box in boxes {
-            if aboveGround && box.high.z <= 0 { continue }
-            let z = aboveGround ? max(0, box.low.z) : box.low.z
+            let z = box.low.z
             let origin = projection.x * box.low.x + projection.y * box.low.y + projection.z * z
             let u = projection.x * (box.high.x - box.low.x)
             let v = projection.y * (box.high.y - box.low.y)
@@ -172,7 +229,8 @@ struct CityVoxelStack {
                       right: Int(high.x.rounded(.up)), bottom: Int(high.y.rounded(.up)))
     }
 
-    private static func finish(_ pixels: UnsafeMutableBufferPointer<CityVoxelPixel>, width: Int, height: Int) {
+    private static func finish(_ pixels: UnsafeMutableBufferPointer<CityVoxelPixel>, width: Int, height: Int,
+                               pitch: Float, baseZ: Float) {
         for y in 0..<height {
             let row = y * width
             for x in 0..<width {
@@ -194,8 +252,10 @@ struct CityVoxelStack {
                 var crease: Float = 0
                 if left && right { crease = max(crease, pixels[i - 1].z + pixels[i + 1].z - 2 * z) }
                 if above && below { crease = max(crease, pixels[i - width].z + pixels[i + width].z - 2 * z) }
+                crease *= pitch
+                let height = z * pitch - baseZ
                 let creaseAO: UInt8 = crease > 5 ? 88 : crease > 2.5 ? 65 : crease > 1.2 ? 42 : crease > 0.6 ? 24 : 0
-                let groundAO: UInt8 = z >= 0 && z < 2 && pixels[i].normal.z < 0.5 ? (z < 1 ? 48 : 24) : 0
+                let groundAO: UInt8 = height >= 0 && height < 2 && pixels[i].normal.z < 0.5 ? (height < 1 ? 48 : 24) : 0
                 pixels[i].ao = max(pixels[i].ao, max(creaseAO, groundAO))
             }
         }

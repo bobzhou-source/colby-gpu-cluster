@@ -389,7 +389,7 @@ enum CityVoxelBuildings {
         let activity: Activity
         /// Runtime era layers this pavilion paints (see `layerEra`).
         let era: CityRuntimeEra
-        var stack = CityVoxelStack()
+        var stack = CityVoxelStack(baseZ: slab)
 
         /// Thriving plots dress every window box and centre balcony in planters.
         private var lush: Bool { era >= .thriving && !drained && !unknown }
