@@ -1,6 +1,11 @@
 import CoreGraphics
 import Foundation
 
+/// Ambient car count: quiet when the cluster is idle, bustling under load.
+func ambientTrafficCount(runningJobs: [ClusterJob]) -> Int {
+    runningJobs.isEmpty ? 0 : min(18, 4 + runningJobs.count * 2)
+}
+
 /// Sixteen physical yaw bins in world space; the vehicle model's nose is +X.
 struct CityVehicleHeading: Equatable, Sendable {
     let angle: Int
@@ -43,10 +48,20 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     var voxelDirection: CGVector? = nil
     var parked: Bool = false
     var reasonText: String = ""
+    var pendingJobID: String? = nil
     var isDocked: Bool = false
+    var remainingDockTime: TimeInterval = 0
+    var isDiverted: Bool = false
+
+    var portCall: CityVehicleSystem.PortCall {
+        if isDiverted { return .diverted }
+        return isDocked ? .docked(remaining: remainingDockTime) : .crossing
+    }
     /// Decelerating or held at a light, STOP bar, crosswalk or queue: the
     /// tail lamps glow brake-red.
     var braking: Bool = false
+
+    var commuteStyleSeed: Int? = nil
 
     var worldPosition: CGPoint { CGPoint(x: x, y: y) }
 
@@ -54,8 +69,7 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     var roadStyleHash: Int {
         switch kind {
         case let .curb(_, hash): return hash & Int.max
-        case .queued: return 0
-        case .commute: return Self.commuteStyleHash(forID: id)
+        case .queued, .commute: return commuteStyleSeed ?? 0
         case .ambient: return cityStableByteHash(id) & Int.max
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
@@ -63,12 +77,12 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
 
     var roadStyle: CityScale.Vehicle { Self.roadStyle(forHash: roadStyleHash) }
 
-    private static func commuteStyleHash(forID id: String) -> Int {
-        id.hasPrefix("commuter-") ? 0 : cityStableByteHash(id) & Int.max
-    }
-
-    static func commuteStyle(forID id: String) -> CityScale.Vehicle {
-        roadStyle(forHash: commuteStyleHash(forID: id))
+    static func commuteSeed(jobID: String, slot: Int) -> Int {
+        // Rotate three silhouettes over distinct berths while using the
+        // job ID to keep each vehicle's trim stable across frames.
+        let trimSeed = (cityStableByteHash(jobID) & Int.max) % 8
+        let variant = switch slot % 3 { case 0: 0; case 1: 7; default: 9 }
+        return trimSeed * 10 + variant
     }
 
     static func roadStyle(forHash hash: Int) -> CityScale.Vehicle {
@@ -144,7 +158,10 @@ struct CityVehicleSystem {
         let departureText: String
         var phase: Phase
         fileprivate var queueApproach: QueueApproach?
-        fileprivate var departureOrigin: DepartureOrigin?
+        fileprivate var leaveOnArrival = false
+        fileprivate var dispatchedStyleSeed: Int?
+
+        var styleSeed: Int { dispatchedStyleSeed ?? CityVehicle.commuteSeed(jobID: jobID, slot: parkingSlot) }
     }
 
     struct Dropoff: Equatable, Sendable {
@@ -157,9 +174,11 @@ struct CityVehicleSystem {
 
     private struct QueueCar {
         let id: String
+        let jobID: String
         let color: RGB
+        let styleSeed: Int
         let reasonText: String
-        let route: CityWhimsy.RouteMetrics
+        let route: CityWorldDirector.RouteMetrics
         let to: CGPoint
         let start: Date
 
@@ -168,14 +187,14 @@ struct CityVehicleSystem {
             let position = route.sample(progress: t)
             return CityVehicle(id: id, x: position.x, y: position.y, alongX: false,
                                kind: .queued(color), voxelDirection: CityVehicleSystem.queueHeading,
-                               reasonText: reasonText)
+                               reasonText: reasonText, pendingJobID: jobID, commuteStyleSeed: styleSeed)
         }
     }
 
     fileprivate struct QueueApproach: Equatable {
         let origin: CityVehicle
         let target: CGPoint
-        let route: CityWhimsy.RouteMetrics
+        let route: CityWorldDirector.RouteMetrics
 
         init(origin: CityVehicle, target: CGPoint) {
             self.origin = origin
@@ -186,11 +205,6 @@ struct CityVehicleSystem {
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.origin == rhs.origin && lhs.target == rhs.target
         }
-    }
-
-    fileprivate enum DepartureOrigin: Equatable {
-        case queue(CGFloat)
-        case road(CGFloat)
     }
 
     private struct DropoffTicket {
@@ -205,14 +219,13 @@ struct CityVehicleSystem {
         let y: CGFloat
         let alongX: Bool
         let direction: CGVector
-        var roadProgress: CGFloat? = nil
     }
 
     static let commuteDuration: TimeInterval = 2.4
     private static let mergeDuration: TimeInterval = 0.48
-    private static let queueSpineX = CityBridge.centerX
-    private static let queueHeading = CGVector(dx: 0, dy: -1)
-    private static let queueTailPitch = CityScale.Vehicle.sedan.length + 0.5
+    private static let queueShoulderX = CityBridge.deck.minX + CityScale.Vehicle.serviceTruck.width / 2 + 0.12
+    private static let queueHeading = CGVector(dx: 0, dy: 1)
+    private static let queueTailPitch = CityScale.Vehicle.serviceTruck.length + 0.4
 
     private var carsByPlotID: [String: [CommuteCar]] = [:]
     private var movingPlots: Set<String> = []
@@ -264,27 +277,33 @@ struct CityVehicleSystem {
         let (start, reduceMotion) = queueChange ?? (date, true)
         queueChange = nil
         activeQueueAnchors = anchors
-        let previous = sameLayout ? Dictionary(uniqueKeysWithValues: queue.map { ($0.id, $0) }) : [:]
+        let previous = Dictionary(uniqueKeysWithValues: queue.map { ($0.jobID, $0) })
+        var occupiedIDs = Set(carsByPlotID.values.joined().map(\.id))
         // Placement already includes safe overflow seats. An excess job keeps
         // waiting in the scheduler, but cannot spawn a car on unvalidated land.
-        queue = zip(queueJobs, anchors).map { job, target in
-            let id = "commuter-\(job.id)"
-            let old = previous[id]
+        queue = zip(queueJobs, anchors).enumerated().map { slot, seat in
+            let (job, target) = seat
+            let old = previous[job.id]
+            let base = "commuter-\(job.id)"
+            var id = old?.id ?? base
+            // A requeued job can return before its first car leaves town.
+            var suffix = 1
+            while !occupiedIDs.insert(id).inserted {
+                id = "\(base)#\(suffix)"
+                suffix += 1
+            }
             let reason = job.reason.isEmpty ? "Waiting for resources" : job.reason
             let text = "Queued · \(job.id) · \(reason)"
-            if let old, old.to == target, old.reasonText == text { return old }
-            let from = old?.pose(at: start, reduceMotion: reduceMotion).worldPosition ?? target
-            return QueueCar(id: id, color: carColorRGB(for: job.user), reasonText: text,
-                            route: Self.queueRoute(from: from, to: target), to: target, start: start)
+            if let old, sameLayout, old.id == id, old.to == target, old.reasonText == text { return old }
+            let from = (sameLayout ? old?.pose(at: start, reduceMotion: reduceMotion).worldPosition : nil) ?? target
+            let seed = old?.styleSeed ?? CityVehicle.commuteSeed(jobID: job.id, slot: slot)
+            return QueueCar(id: id, jobID: job.id, color: carColorRGB(for: job.user), styleSeed: seed,
+                            reasonText: text, route: Self.queueRoute(from: from, to: target), to: target, start: start)
         }
     }
 
-    private static func queueRoute(from: CGPoint, to: CGPoint) -> CityWhimsy.RouteMetrics {
-        if from == to { return CityWhimsy.RouteMetrics([(to.x, to.y)]) }
-        if from.y == to.y { return CityWhimsy.RouteMetrics([(from.x, from.y), (to.x, to.y)]) }
-        return CityWhimsy.RouteMetrics([
-            (from.x, from.y), (queueSpineX, from.y), (queueSpineX, to.y), (to.x, to.y),
-        ])
+    private static func queueRoute(from: CGPoint, to: CGPoint) -> CityWorldDirector.RouteMetrics {
+        CityWorldDirector.RouteMetrics([(from.x, from.y), (to.x, to.y)])
     }
 
     /// Backfill can start a job behind the head; consume that job's own car.
@@ -293,8 +312,7 @@ struct CityVehicleSystem {
         guard !queue.isEmpty else { return [:] }
         var origins: [String: [String: CityVehicle]] = [:]
         for case let .jobStarted(job, plots, true, _) in events {
-            let carID = "commuter-\(job.id)"
-            guard let index = queue.firstIndex(where: { $0.id == carID }) else { continue }
+            guard let index = queue.firstIndex(where: { $0.jobID == job.id }) else { continue }
             let car = queue.remove(at: index)
             guard !reduceMotion, let plotID = plots.first(where: { id in
                 scape.plots.contains { $0.id == id && ($0.mode == .lit || $0.mode == .half) }
@@ -313,7 +331,7 @@ struct CityVehicleSystem {
         }
     }
 
-    mutating func reconcile(plot: CityPlot, scape: CityScape, previous: Set<String>, current: Set<String>,
+    mutating func reconcile(plot: CityPlot, previous: Set<String>, current: Set<String>,
                             queuedOrigins: [String: CityVehicle], endedJobs: Set<String>, date: Date, animate: Bool) {
         let id = plot.id
         guard plot.mode != .unknown else { removePlot(id); return }
@@ -344,9 +362,10 @@ struct CityVehicleSystem {
                     car.queueApproach = nil
                     if let origin {
                         car.id = origin.id
-                        car.queueApproach = QueueApproach(origin: origin, target: CityBridge.join)
+                        car.dispatchedStyleSeed = origin.roadStyleHash
+                        car.queueApproach = QueueApproach(origin: origin, target: CityRoadNetwork.commuteLaneEntry)
                     }
-                    car.departureOrigin = nil
+                    car.leaveOnArrival = false
                     car.phase = .arriving(start: date)
                     dropoffTickets.append(DropoffTicket(plotID: id, jobID: job.id, carID: car.id,
                                                         date: date.addingTimeInterval(Self.commuteDuration)))
@@ -355,25 +374,20 @@ struct CityVehicleSystem {
             }
         }
         if animate {
-            let interrupted = old.contains { car in
-                if case .arriving = car.phase { return !eligible || !current.contains(car.jobID) || endedJobs.contains(car.jobID) }
-                return false
-            } ? spacedCarPositions(plotID: id, scape: scape, date: date) : [:]
             for car in old where !eligible || !current.contains(car.jobID) || endedJobs.contains(car.jobID) {
                 var departing = car
                 if case .leaving = car.phase {
                     next.append(car)
                     continue
                 }
-                if case let .arriving(start) = car.phase, let seat = interrupted[car.id] {
-                    if let progress = seat.roadProgress {
-                        departing.departureOrigin = .road(progress)
-                    } else {
-                        departing.departureOrigin = .queue(Self.easedProgress(since: start, at: date, duration: Self.mergeDuration))
-                    }
-                }
                 dropoffTickets.removeAll { $0.carID == car.id && $0.date > date }
-                departing.phase = .leaving(start: date)
+                // Let an interrupted trip reach its berth before exiting.
+                // Reversing in place put its nose in the oncoming lane.
+                if case .arriving = car.phase {
+                    departing.leaveOnArrival = true
+                } else {
+                    departing.phase = .leaving(start: date)
+                }
                 next.append(departing)
             }
         }
@@ -389,9 +403,9 @@ struct CityVehicleSystem {
     mutating func settle(at date: Date, reduceMotion: Bool) {
         for plotID in movingPlots {
             let old = commuters(in: plotID)
-            guard old.contains(where: { Self.effectivePhase($0.phase, at: date, reduceMotion: reduceMotion) != $0.phase }) else { continue }
+            guard old.contains(where: { Self.effectivePhase($0, at: date, reduceMotion: reduceMotion) != $0.phase }) else { continue }
             let next = old.compactMap { car -> CommuteCar? in
-                guard let phase = Self.effectivePhase(car.phase, at: date, reduceMotion: reduceMotion) else { return nil }
+                guard let phase = Self.effectivePhase(car, at: date, reduceMotion: reduceMotion) else { return nil }
                 var resolved = car
                 resolved.phase = phase
                 if phase == .parked { resolved.queueApproach = nil }
@@ -401,144 +415,186 @@ struct CityVehicleSystem {
         }
     }
 
-    private static func effectivePhase(_ phase: CommuteCar.Phase, at date: Date, reduceMotion: Bool) -> CommuteCar.Phase? {
-        switch phase {
+    private static func effectivePhase(_ car: CommuteCar, at date: Date, reduceMotion: Bool) -> CommuteCar.Phase? {
+        switch car.phase {
         case let .arriving(start) where reduceMotion || date.timeIntervalSince(start) >= commuteDuration:
+            if car.leaveOnArrival {
+                let turn = start.addingTimeInterval(commuteDuration)
+                return reduceMotion || date.timeIntervalSince(turn) >= commuteDuration ? nil : .leaving(start: turn)
+            }
             return .parked
         case let .leaving(start) where reduceMotion || date.timeIntervalSince(start) >= commuteDuration:
             return nil
         default:
-            return phase
+            return car.phase
         }
     }
 
-    /// Same-direction traffic yields while it shares a lane; cars on
-    /// different aisles or in separate stalls can start out independently.
-    func spacedCarPositions(plotID: String, scape: CityScape, date: Date) -> [String: Seat] {
-        guard movingPlots.contains(plotID) else { return [:] }
-        struct ConvoyCar {
-            let id: String
-            let style: CityScale.Vehicle
-            let route: CityWhimsy.RouteMetrics
-            let roadLength: CGFloat
-            let distance: CGFloat
-            let interrupted: Bool
+    private struct CommuteTrip {
+        let plotID: String
+        let id: String
+        let style: CityScale.Vehicle
+        let lane: CityWorldDirector.RouteMetrics
+        let approach: QueueApproach?
+        let elapsed: TimeInterval
+
+        var mergeTime: TimeInterval { approach == nil ? 0 : CityVehicleSystem.mergeDuration }
+        var firstStation: CGFloat { -(approach?.route.length ?? 0) }
+
+        // Staging is the negative extension of the inbound lane, with zero
+        // at the merge. Every plot therefore uses the same bridge station.
+        func station(at elapsed: TimeInterval) -> CGFloat {
+            if let approach, elapsed < mergeTime {
+                return (CityVehicleSystem.ease(CGFloat(elapsed / mergeTime)) - 1) * approach.route.length
+            }
+            return CityVehicleSystem.ease(CGFloat((elapsed - mergeTime) / (CityVehicleSystem.commuteDuration - mergeTime))) * lane.length
         }
-        let spots = commuteSpots[plotID] ?? []
-        var arrivals: [ConvoyCar] = []
-        var departures: [ConvoyCar] = []
-        var result: [String: Seat] = [:]
-        for car in commuters(in: plotID) {
-            let spot = spots.indices.contains(car.parkingSlot) ? spots[car.parkingSlot] : nil
-            guard let route = spot?.route ?? scape.entryRouteMetrics(for: plotID), route.length > 0 else { continue }
-            func trip(_ progress: CGFloat, interrupted: Bool = false) -> ConvoyCar {
-                ConvoyCar(id: car.id, style: CityVehicle.commuteStyle(forID: car.id), route: route,
-                          roadLength: spot?.roadRunLength ?? route.length, distance: progress * route.length,
-                          interrupted: interrupted)
+
+        func seat(at station: CGFloat) -> Seat {
+            if let approach, station < 0 {
+                return CityVehicleSystem.queueSeat(approach, progress: 1 + station / approach.route.length)
             }
-            switch Self.effectivePhase(car.phase, at: date, reduceMotion: false) {
-            case let .arriving(start):
-                if let approach = car.queueApproach {
-                    let mergeEnd = start.addingTimeInterval(Self.mergeDuration)
-                    if date < mergeEnd {
-                        let t = Self.easedProgress(since: start, at: date, duration: Self.mergeDuration)
-                        result[car.id] = Self.queueSeat(approach, progress: t, forward: true)
-                    } else {
-                        let t = Self.easedProgress(since: mergeEnd, at: date, duration: Self.commuteDuration - Self.mergeDuration)
-                        arrivals.append(trip(t))
-                    }
-                } else {
-                    arrivals.append(trip(Self.easedProgress(since: start, at: date)))
+            return CityVehicleSystem.roadSeat(lane, distance: station)
+        }
+
+        func travelHeading(at station: CGFloat, seat: Seat) -> CGVector {
+            if let approach, station < 0 {
+                // The nose stays pointed north while the car reverses into the
+                // merge. Right-of-way uses travel direction, not that pose.
+                return CityVehicleSystem.routeDirection(approach.route, distance: station - firstStation)
+            }
+            return seat.direction
+        }
+
+        func elapsed(at station: CGFloat) -> TimeInterval {
+            var lo = 0.0, hi = elapsed
+            for _ in 0..<14 {
+                let midpoint = (lo + hi) / 2
+                if self.station(at: midpoint) <= station { lo = midpoint } else { hi = midpoint }
+            }
+            return lo
+        }
+    }
+
+    private struct CommutePosition {
+        let trip: CommuteTrip
+        let seat: Seat
+        let station: CGFloat
+        let elapsed: TimeInterval
+        let heading: CGVector
+        let footprint: CGRect
+    }
+
+    /// Reserve the physical lanes once for the whole map. Plot IDs identify
+    /// destinations, not lanes: different plots share both bridge approaches
+    /// and can also meet where an aisle crosses the opposite roadway.
+    private func spacedCarPositions(scape: CityScape, date: Date)
+        -> (placed: [CommutePosition], waiting: [CommuteTrip]) {
+        var trips: [(trip: CommuteTrip, station: CGFloat)] = []
+        for plotID in movingPlots {
+            let spots = commuteSpots[plotID] ?? []
+            for car in commuters(in: plotID) {
+                let start: Date
+                let arriving: Bool
+                switch Self.effectivePhase(car, at: date, reduceMotion: false) {
+                case let .arriving(s): start = s; arriving = true
+                case let .leaving(s): start = s; arriving = false
+                default: continue
                 }
-            case let .leaving(start):
-                let t = Self.easedProgress(since: start, at: date)
-                switch car.departureOrigin {
-                case let .queue(progress):
-                    if let approach = car.queueApproach {
-                        result[car.id] = Self.queueSeat(approach, progress: progress * (1 - t), forward: false)
-                    }
-                case let .road(progress):
-                    departures.append(trip(progress * (1 - t), interrupted: true))
-                case nil:
-                    departures.append(trip(1 - t))
-                }
-            default: break
+                let elapsed = date.timeIntervalSince(start)
+                guard elapsed >= 0 else { continue }
+                let spot = spots.indices.contains(car.parkingSlot) ? spots[car.parkingSlot] : nil
+                guard let route = spot?.route ?? scape.entryRouteMetrics(for: plotID) else { continue }
+                let lane = arriving ? route.inbound : route.outbound
+                guard lane.length > 0 else { continue }
+                let approach = arriving ? car.queueApproach.flatMap { $0.route.length > 0 ? $0 : nil } : nil
+                let trip = CommuteTrip(plotID: plotID, id: car.id, style: CityVehicle.roadStyle(forHash: car.styleSeed),
+                                       lane: lane, approach: approach, elapsed: elapsed)
+                trips.append((trip, trip.station(at: elapsed)))
             }
         }
-        func space(_ convoy: inout [ConvoyCar], arriving: Bool) {
-            convoy.sort {
-                if $0.distance == $1.distance { return $0.id < $1.id }
-                return arriving ? $0.distance > $1.distance : $0.distance < $1.distance
-            }
-            var leaders: [(seat: Seat, style: CityScale.Vehicle, footprint: CGRect)] = []
-            for car in convoy {
-                var distance = car.distance
-                for _ in 0...leaders.count {
-                    guard 0...car.route.length ~= distance else { break }
-                    let seat = Self.roadSeat(car.route, distance: distance, roadLength: car.roadLength,
-                                             arriving: arriving, interrupted: car.interrupted)
-                    let center = CGPoint(x: seat.x, y: seat.y)
-                    let footprint = CityActorFootprints.roadVehicleBounds(center: center, heading: seat.direction, style: car.style)
-                    if let blocker = leaders.first(where: { leader in
-                        footprint.intersects(leader.footprint.insetBy(dx: -0.12, dy: -0.12))
-                    }) {
-                        let gap = Self.followingGap(leader: blocker.style, follower: car.style)
-                        let separation = hypot(seat.x - blocker.seat.x, seat.y - blocker.seat.y)
-                        distance += (arriving ? -1 : 1) * max(0.3, gap - separation)
-                    } else {
-                        leaders.append((seat, car.style, footprint))
-                        result[car.id] = seat
+        trips.sort {
+            $0.station == $1.station ? $0.trip.id < $1.trip.id : $0.station > $1.station
+        }
+        var placed: [CommutePosition] = []
+        placed.reserveCapacity(trips.count)
+        var waiting: [CommuteTrip] = []
+        // Reserve the rendered body with a little clearance, not a full
+        // following gap on both axes: an adjacent lane remains independent.
+        let clearance: CGFloat = 0.015
+        for (trip, desired) in trips {
+            var station = desired
+            while true {
+                let seat = trip.seat(at: station)
+                let center = CGPoint(x: seat.x, y: seat.y)
+                let heading = CityVehicleHeading(direction: seat.direction).direction
+                let bounds = CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: trip.style)
+                    .insetBy(dx: -clearance, dy: -clearance)
+                if let blocker = placed.first(where: { other in
+                    bounds.intersects(other.footprint) && CityTrafficControl.bodiesOverlap(
+                        center, heading, trip.style.length, trip.style.width,
+                        CGPoint(x: other.seat.x, y: other.seat.y), other.heading,
+                        other.trip.style.length, other.trip.style.width, margin: clearance)
+                }) {
+                    guard station > trip.firstStation else {
+                        waiting.append(trip)
                         break
                     }
+                    let separation = hypot(seat.x - blocker.seat.x, seat.y - blocker.seat.y)
+                    let gap = Self.followingGap(leader: blocker.trip.style, follower: trip.style)
+                    station = max(trip.firstStation, station - max(0.08, (gap - separation) / 2))
+                } else {
+                    let elapsed = station == desired ? trip.elapsed : trip.elapsed(at: station)
+                    placed.append(CommutePosition(trip: trip, seat: seat, station: station,
+                                                  elapsed: elapsed, heading: heading, footprint: bounds))
+                    break
                 }
             }
         }
-        space(&arrivals, arriving: true)
-        space(&departures, arriving: false)
-        return result
+        return (placed, waiting)
     }
 
     static func followingGap(leader: CityScale.Vehicle, follower: CityScale.Vehicle) -> CGFloat {
         (leader.length + follower.length) / 2 + 0.3
     }
 
-    private static func queueSeat(_ approach: QueueApproach, progress: CGFloat, forward: Bool) -> Seat {
-        if progress == 0, forward {
-            let origin = approach.origin
-            return Seat(x: origin.x, y: origin.y, alongX: origin.alongX, direction: origin.voxelHeading.direction)
-        }
+    private static func queueSeat(_ approach: QueueApproach, progress: CGFloat) -> Seat {
         let point = approach.route.sample(progress: progress)
-        let direction = routeDirection(approach.route, distance: approach.route.length * progress, forward: forward)
+        // Reversing out of the staging line does not flip the vehicle.
+        return Seat(x: point.x, y: point.y, alongX: false, direction: queueHeading)
+    }
+
+    private static func roadSeat(_ route: CityWorldDirector.RouteMetrics, distance: CGFloat) -> Seat {
+        let point = route.sample(distance: distance)
+        let direction = routeDirection(route, distance: distance)
         return Seat(x: point.x, y: point.y, alongX: abs(direction.dx) >= abs(direction.dy), direction: direction)
     }
 
-    private static func roadSeat(
-        _ route: CityWhimsy.RouteMetrics, distance: CGFloat, roadLength: CGFloat,
-        arriving: Bool, interrupted: Bool
-    ) -> Seat {
-        let point = route.sample(distance: distance)
-        let direction = routeDirection(route, distance: distance, forward: arriving)
-        let lane = min(1, max(0, min(distance, roadLength - distance))) * (interrupted ? -0.48 : 0.48)
-        return Seat(x: point.x - direction.dy * lane, y: point.y + direction.dx * lane,
-                    alongX: abs(direction.dx) >= abs(direction.dy), direction: direction,
-                    roadProgress: distance / route.length)
+    private func commuteSeats(scape: CityScape, date: Date, reduceMotion: Bool) -> [String: Seat] {
+        guard !reduceMotion, !movingPlots.isEmpty else { return [:] }
+        return Dictionary(uniqueKeysWithValues: spacedCarPositions(scape: scape, date: date).placed.map { ($0.trip.id, $0.seat) })
     }
 
     func commuteFrames(plotID: String, scape: CityScape, spots: [CityParkingSpot], date: Date, reduceMotion: Bool) -> [CityVehicle] {
-        let spaced = reduceMotion ? [:] : spacedCarPositions(plotID: plotID, scape: scape, date: date)
-        return commuters(in: plotID).compactMap { car in
+        let spaced = commuteSeats(scape: scape, date: date, reduceMotion: reduceMotion)
+        return commuteFrames(plotID: plotID, spots: spots, date: date, reduceMotion: reduceMotion, spaced: spaced)
+    }
+
+    private func commuteFrames(plotID: String, spots: [CityParkingSpot], date: Date, reduceMotion: Bool,
+                               spaced: [String: Seat]) -> [CityVehicle] {
+        commuters(in: plotID).compactMap { car in
             func movingCar(_ seat: Seat, reason: String) -> CityVehicle {
                 CityVehicle(id: car.id, x: seat.x, y: seat.y, alongX: seat.alongX,
                             kind: .commute(car.colorToken), voxelDirection: seat.direction, reasonText: reason,
-                            braking: !reduceMotion && traffic.memory[car.id]?.braking == true)
+                            braking: !reduceMotion && traffic.memory[car.id]?.braking == true, commuteStyleSeed: car.styleSeed)
             }
-            switch Self.effectivePhase(car.phase, at: date, reduceMotion: reduceMotion) {
+            switch Self.effectivePhase(car, at: date, reduceMotion: reduceMotion) {
             case .parked:
                 guard spots.indices.contains(car.parkingSlot) else { return nil }
                 let spot = spots[car.parkingSlot]
                 return CityVehicle(id: car.id, x: spot.center.x, y: spot.center.y, alongX: spot.heading.dx != 0,
                                    kind: .commute(car.colorToken), voxelDirection: spot.heading, parked: true,
-                                   reasonText: car.parkedText, surfaceZ: spot.surfaceZ)
+                                   reasonText: car.parkedText, commuteStyleSeed: car.styleSeed)
             case .arriving:
                 return spaced[car.id].map { movingCar($0, reason: car.arrivalText) }
             case .leaving:
@@ -570,7 +626,7 @@ struct CityVehicleSystem {
     mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool,
                         drawsQueue: Bool, drawsCommute: Bool, riverTempo: Double,
                         walkers: [CGPoint] = [], ufoNotice: CityUFOGroundNotice? = nil,
-                        ferry: CityVehicle? = nil) -> CityVehicleFrame {
+                        ferry: CityVehicle? = nil, ruinTiers: [String: RuinTier] = [:]) -> CityVehicleFrame {
         placeQueue(anchors: placement.queueAnchors, date: date)
         commuteSpots = placement.commuteSpots
         let activeAmbient = min(scape.ambientTraffic.driverCount, ambientTrafficCount(runningJobs: scape.runningJobs))
@@ -580,9 +636,26 @@ struct CityVehicleSystem {
         publishDropoffs(at: date, placement: placement)
         var commute: [String: [CityVehicle]] = [:]
         if drawsCommute {
+            let spaced = commuteSeats(scape: scape, date: date, reduceMotion: reduceMotion)
             for plotID in carsByPlotID.keys {
-                commute[plotID] = commuteFrames(plotID: plotID, scape: scape, spots: placement.commuteSpots[plotID] ?? [], date: date, reduceMotion: reduceMotion)
+                commute[plotID] = commuteFrames(plotID: plotID, spots: placement.commuteSpots[plotID] ?? [],
+                                                date: date, reduceMotion: reduceMotion, spaced: spaced)
             }
+        }
+        // Service dispatch uses the same occupancy-validated berth geometry
+        // as commuters. Never park over a job's assigned or departing car.
+        for (id, tier) in ruinTiers where tier == .quarantined {
+            guard let spots = placement.commuteSpots[id],
+                  let index = spots.indices.first(where: { index in
+                      !commuters(in: id).contains { $0.parkingSlot == index }
+                  }) else { continue }
+            let spot = spots[index]
+            let hash = (cityStableByteHash(id) & Int.max) % 1_000_000 * 10 + 9
+            commute[id, default: []].append(CityVehicle(
+                id: "repair-\(id)", x: spot.center.x, y: spot.center.y, alongX: spot.heading.dx != 0,
+                kind: .curb(plotID: id, hash: hash), voxelDirection: spot.heading, parked: true,
+                reasonText: "Repair crew dispatched", surfaceZ: spot.surfaceZ
+            ))
         }
         return CityVehicleFrame(
             commuteByPlotID: commute, queue: drawsQueue ? queue.map { $0.pose(at: date, reduceMotion: reduceMotion) } : [],
@@ -649,28 +722,34 @@ struct CityVehicleSystem {
                     by: Double(max(traffic.speeds[index], 1) * CityTrafficControl.conflictHorizon)))
             ))
         }
-        var commuting: [(plotID: String, carID: String, free: CGFloat)] = []
-        if includeCommute {
+        var commuting: [(position: CommutePosition, free: CGFloat)] = []
+        if includeCommute && !movingPlots.isEmpty {
+            let spacing = spacedCarPositions(scape: scape, date: time)
+            for trip in spacing.waiting {
+                // The road entrance is occupied: keep the trip off-map and
+                // at the start of its clock instead of jumping into a stall.
+                delayCommute(trip.id, in: trip.plotID, by: trip.elapsed + dt)
+            }
             let probe: TimeInterval = 0.05
-            for plotID in movingPlots.sorted() {
-                let now = spacedCarPositions(plotID: plotID, scape: scape, date: time)
-                guard !now.isEmpty else { continue }
-                let later = spacedCarPositions(plotID: plotID, scape: scape, date: time.addingTimeInterval(probe))
-                let horizon = spacedCarPositions(plotID: plotID, scape: scape,
-                                                 date: time.addingTimeInterval(Double(CityTrafficControl.conflictHorizon)))
-                for (id, seat) in now.sorted(by: { $0.key < $1.key }) {
-                    let next = later[id] ?? seat
-                    let free = hypot(next.x - seat.x, next.y - seat.y) / CGFloat(probe)
-                    let style = CityVehicle.commuteStyle(forID: id)
-                    let ahead = horizon[id].map { (position: CGPoint(x: $0.x, y: $0.y), heading: $0.direction) }
-                    participants.append(CityTrafficParticipant(
-                        id: id, position: CGPoint(x: seat.x, y: seat.y), heading: seat.direction,
-                        length: style.length, speed: min(traffic.commuteSpeeds[id] ?? 0, free),
-                        cruise: min(free, CityTrafficControl.commuteCruise), width: style.width,
-                        ahead: ahead
-                    ))
-                    commuting.append((plotID, id, free))
-                }
+            for position in spacing.placed {
+                let seat = position.seat
+                let trip = position.trip
+                let id = trip.id
+                let next = trip.seat(at: trip.station(at: position.elapsed + probe))
+                let free = hypot(next.x - seat.x, next.y - seat.y) / CGFloat(probe)
+                let speed = min(traffic.commuteSpeeds[id] ?? 0, free)
+                let horizon = CityTrafficControl.conflictHorizon
+                let future = min(trip.station(at: position.elapsed + Double(horizon)),
+                                 position.station + max(speed, 1) * horizon)
+                let ahead = trip.seat(at: future)
+                participants.append(CityTrafficParticipant(
+                    id: id, position: CGPoint(x: seat.x, y: seat.y),
+                    heading: trip.travelHeading(at: position.station, seat: seat),
+                    length: trip.style.length, speed: speed,
+                    cruise: min(free, CityTrafficControl.commuteCruise), width: trip.style.width,
+                    ahead: (CGPoint(x: ahead.x, y: ahead.y), trip.travelHeading(at: future, seat: ahead))
+                ))
+                commuting.append((position, free))
             }
         }
         let clock = time.timeIntervalSinceReferenceDate
@@ -696,15 +775,17 @@ struct CityVehicleSystem {
             traffic.distances[index] = ambient.advance(index, distance: traffic.distances[index], by: Double(speed) * dt)
         }
         for (offset, car) in commuting.enumerated() {
+            let trip = car.position.trip
             let decision = decisions[active + offset]
-            var memory = traffic.memory[car.carID] ?? CityTrafficMemory()
+            var memory = traffic.memory[trip.id] ?? CityTrafficMemory()
             let speed = CityTrafficControl.apply(decision, speed: participants[active + offset].speed, memory: &memory, dt: dt)
-            traffic.memory[car.carID] = memory
-            traffic.commuteSpeeds[car.carID] = speed
-            // Near the trip's eased ends the free pace itself is slow; there
-            // the trip runs on its own clock.
+            traffic.memory[trip.id] = memory
+            traffic.commuteSpeeds[trip.id] = speed
+            // Retain any setback from the lane reservation in the actual
+            // trip clock, then apply the right-of-way throttle.
             let throttle = decision.reason == .ufo && speed == 0 ? 0 : (car.free > 0.05 ? min(1, speed / car.free) : 1)
-            if throttle < 1 { delayCommute(car.carID, in: car.plotID, by: dt * Double(1 - throttle)) }
+            let delay = min(trip.elapsed, (trip.elapsed - car.position.elapsed) + dt * Double(1 - throttle))
+            if delay > 0 { delayCommute(trip.id, in: trip.plotID, by: delay) }
         }
     }
 
@@ -744,9 +825,9 @@ struct CityVehicleSystem {
                     kind: .curb(plotID: plotID, hash: hash), voxelDirection: heading, parked: true)
     }
 
-    private static let authoredQueueAnchors: [CGPoint] = [
-        (-1.6, 1.5), (0.2, 3.5), (-0.8, 5.6), (1.4, 7.2),
-    ].map { CGPoint(x: CityBridge.centerX + $0.0, y: CityBridge.join.y + $0.1) }
+    private static let authoredQueueAnchors = (0..<4).map {
+        CGPoint(x: queueShoulderX, y: CityBridge.join.y + 1.5 + CGFloat($0) * queueTailPitch)
+    }
 
     static let queueHead = authoredQueueAnchors[0]
 
@@ -757,8 +838,7 @@ struct CityVehicleSystem {
     private static func queueAnchor(at index: Int) -> CGPoint {
         if index < authoredQueueAnchors.count { return authoredQueueAnchors[index] }
         let extra = CGFloat(index - authoredQueueAnchors.count)
-        let laneOffset: CGFloat = index.isMultiple(of: 2) ? 0 : 1.1
-        return CGPoint(x: queueSpineX - 1.6 + laneOffset + extra * 0.4, y: CityBridge.join.y + 9 + extra * queueTailPitch)
+        return CGPoint(x: queueShoulderX, y: CityBridge.join.y + 1.5 + (extra + CGFloat(authoredQueueAnchors.count)) * queueTailPitch)
     }
 
     static func validatedQueueAnchors(occupancy: CityOccupancy) -> [CGPoint] {
@@ -771,12 +851,11 @@ struct CityVehicleSystem {
         let blockers: Set<CityOccupancy.Tag> = [.prop, .fixture, .parkedCar, .lamp, .building, .shop, .tree, .plot]
         let obstacles = occupancy.footprints.filter { blockers.contains($0.tag) }.map(\.rect)
         let intersections = occupancy.polygons.filter { blockers.contains($0.tag) }
-        let bridgeJoin = CityBridge.join
-        let sedan = CityScale.Vehicle.sedan
-        let sweptRadius = hypot(sedan.length, sedan.width) / 2
+        let merge = CityRoadNetwork.commuteLaneEntry
+        let largest = CityScale.Vehicle.serviceTruck
         var anchors: [CGPoint] = []
         func parkedFootprint(_ p: CGPoint) -> CGRect {
-            CityActorFootprints.roadVehicleBounds(center: p, heading: queueHeading, style: sedan)
+            CityActorFootprints.roadVehicleBounds(center: p, heading: queueHeading, style: largest)
         }
         func clear(_ rect: CGRect) -> Bool {
             !obstacles.contains { $0.intersects(rect) }
@@ -788,32 +867,21 @@ struct CityVehicleSystem {
             guard !anchors.contains(where: { parkedFootprint($0).insetBy(dx: -0.08, dy: -0.12).intersects(footprint) }),
                   clear(footprint)
             else { return }
-            // Validate the queue's connector as well as the seat: all
-            // reorder/merge paths use its cross-lane leg and the same spine.
-            let path = queueRoute(from: point, to: bridgeJoin)
-            guard path.segments.allSatisfy({ segment in
-                let swept = CGRect(x: min(segment.startX, segment.endX), y: min(segment.startY, segment.endY),
-                                   width: abs(segment.endX - segment.startX), height: abs(segment.endY - segment.startY))
-                return clear(swept.insetBy(dx: -sweptRadius, dy: -sweptRadius))
-            }) else { return }
+            // The backing maneuver stays on the inbound side from the
+            // shoulder to its merge point, including the largest body.
+            guard clear(footprint.union(parkedFootprint(merge))) else { return }
             anchors.append(point)
         }
 
         for anchor in authoredQueueAnchors { consider(anchor) }
-        let tail = pavement.lazy.filter { $0.minX <= queueSpineX && $0.maxX >= queueSpineX }.map(\.maxY).max() ?? 0
-        let extraCount = max(0, Int(floor((tail - (bridgeJoin.y + 9)) / queueTailPitch)) + 1)
+        let tail = pavement.lazy.filter { $0.minX <= queueShoulderX && $0.maxX >= queueShoulderX }.map(\.maxY).max() ?? 0
+        let extraCount = max(0, Int(floor((tail - queueAnchor(at: authoredQueueAnchors.count).y) / queueTailPitch)) + 1)
         for index in 0..<extraCount { consider(queueAnchor(at: authoredQueueAnchors.count + index)) }
 
-        // Compact layouts lose the authored overflow seats when the avenue
-        // ends at the bridge. Use the opposite bridge lane and any connected
-        // space on the same avenue, never a duplicate or an unpaved slot.
-        for y in stride(from: bridgeJoin.y + 1.5, through: CityBridge.deck.maxY + 1.5, by: -queueTailPitch) {
-            for x in [queueSpineX + 1.6, queueSpineX - 1.6] { consider(CGPoint(x: x, y: y)) }
-        }
-        if tail >= bridgeJoin.y + 3.5 {
-            for y in stride(from: bridgeJoin.y + 3.5, through: tail, by: queueTailPitch) {
-                consider(CGPoint(x: queueSpineX, y: y))
-            }
+        // Compact layouts pick up overflow on the same bridge shoulder,
+        // never on the double yellow or across the oncoming lane.
+        for y in stride(from: CityBridge.join.y - 1.5, through: CityBridge.deck.minY + largest.length / 2, by: -queueTailPitch) {
+            consider(CGPoint(x: queueShoulderX, y: y))
         }
         return anchors
     }
@@ -865,6 +933,13 @@ struct CityVehicleSystem {
     // The approach lies upstream of the bridge and clear of the island lens.
     static let ferryDock = FerryDock(station: 0.28, side: 1, shoreline: CityScape.riverHalfWidth(0.28))
     static let ferryDockPause: TimeInterval = 3.5
+
+    enum PortCall: Equatable, Sendable {
+        case crossing
+        case docked(remaining: TimeInterval)
+        case diverted
+    }
+
     private static let ferryLower: CGFloat = 0.06
     private static let ferryUpper: CGFloat = 0.94
 
@@ -897,7 +972,7 @@ struct CityVehicleSystem {
     }
 
     private static func ferryPhase(_ t: TimeInterval, travel: TimeInterval) -> TimeInterval {
-        CityWhimsy.positiveRemainder(t, 2 * (travel + ferryDockPause))
+        CityWorldDirector.positiveRemainder(t, 2 * (travel + ferryDockPause))
     }
 
     private static func ferryApproachFraction(from: CGFloat) -> Double {
@@ -932,7 +1007,8 @@ struct CityVehicleSystem {
         let behind = ferryPath(station - 0.016 * direction)
         return CityVehicle(id: "river-ferry", x: point.x, y: point.y,
                            kind: .ferry(ahead: ahead, behind: behind, station: station),
-                           reasonText: docked ? "Moored at the dock" : "Crossing the river", isDocked: docked)
+                           reasonText: docked ? "Moored at the dock" : "Crossing the river", isDocked: docked,
+                           remainingDockTime: docked ? approachTime + ferryDockPause - elapsed : 0)
     }
 
     static func divertFerry(_ ferry: CityVehicle, around avoidance: CityRiverAvoidance?) -> CityVehicle {
@@ -944,7 +1020,7 @@ struct CityVehicleSystem {
                            kind: .ferry(ahead: avoidance.position(ahead, bankClearance: FerryDock.mooringInset),
                                         behind: avoidance.position(behind, bankClearance: FerryDock.mooringInset),
                                         station: station),
-                           reasonText: "Steering clear of the lagoon")
+                           reasonText: "Steering clear of the lagoon", isDiverted: true)
     }
 
     /// Near the dock the route holds the mooring inset from the local bank,
@@ -970,22 +1046,16 @@ struct CityVehicleSystem {
             let brightness: Double
         }
 
-        let routes: [CityWhimsy.RouteMetrics]
-        private let laneOffsets: [CGFloat]
+        let routes: [CityRoadNetwork.DrivingPath]
         private let drivers: [Driver]
         static let maximumDrivers = 40
-
-        init(routes: [CityTrafficRoute]) {
-            self.init(routes: routes.map(\.points), laneOffsets: routes.map(\.laneOffset))
-        }
 
         /// Routes whose first point equals their last are closed loops and
         /// wrap seamlessly. Cars are dealt round-robin, one per route per
         /// pass in a hashed order, so any rendered prefix spreads across the
         /// whole network instead of crowding the first routes.
-        init(routes: [[(CGFloat, CGFloat)]], laneOffsets: [CGFloat] = []) {
-            self.routes = routes.map(CityWhimsy.RouteMetrics.init)
-            self.laneOffsets = routes.indices.map { laneOffsets.indices.contains($0) ? laneOffsets[$0] : 0.10 }
+        init(routes: [[(CGFloat, CGFloat)]], network: CityRoadNetwork) {
+            self.routes = routes.map { network.drivingPath($0.map { CGPoint(x: $0.0, y: $0.1) }) }
             let counts = self.routes.map { $0.length > 0 ? min(3, max(1, Int($0.length / 50))) : 0 }
             var drivers: [Driver] = []
             drivers.reserveCapacity(Self.maximumDrivers)
@@ -993,8 +1063,8 @@ struct CityVehicleSystem {
                 let pass = self.routes.indices
                     .filter { counts[$0] > carIndex }
                     .sorted {
-                        let lhs = CityWhimsy.unitSeed("far-traffic-order:\(carIndex):\($0)")
-                        let rhs = CityWhimsy.unitSeed("far-traffic-order:\(carIndex):\($1)")
+                        let lhs = CityWorldDirector.unitSeed("far-traffic-order:\(carIndex):\($0)")
+                        let rhs = CityWorldDirector.unitSeed("far-traffic-order:\(carIndex):\($1)")
                         return lhs != rhs ? lhs < rhs : $0 < $1
                     }
                 for routeIndex in pass where drivers.count < Self.maximumDrivers {
@@ -1002,34 +1072,26 @@ struct CityVehicleSystem {
                     let prefix = "far-traffic:\(routeIndex):\(carIndex)"
                     drivers.append(Driver(
                         id: "far-traffic-\(drivers.count)", routeIndex: routeIndex,
-                        speed: 2.2 + CityWhimsy.unitSeed("\(prefix):speed") * 2,
-                        start: CityWhimsy.unitSeed("\(prefix):start") * Double(length),
-                        forward: CityWhimsy.unitSeed("\(prefix):direction") >= 0.5,
-                        brightness: 0.4 + CityWhimsy.unitSeed("\(prefix):brightness") * 0.6
+                        speed: 2.2 + CityWorldDirector.unitSeed("\(prefix):speed") * 2,
+                        start: CityWorldDirector.unitSeed("\(prefix):start") * Double(length),
+                        forward: CityWorldDirector.unitSeed("\(prefix):direction") >= 0.5,
+                        brightness: 0.4 + CityWorldDirector.unitSeed("\(prefix):brightness") * 0.6
                     ))
                 }
             }
             self.drivers = drivers
         }
 
-        /// Actual rendered world center at a route distance, for either lane.
-        /// Taper the offset into each junction so a turn or a reversal never
-        /// jumps sideways across the corner of the painted road.
         func lanePosition(routeIndex: Int, distance: CGFloat, forward: Bool) -> CGPoint {
+            lanePose(routeIndex: routeIndex, distance: distance, forward: forward).position
+        }
+
+        private func lanePose(routeIndex: Int, distance: CGFloat, forward: Bool) -> (position: CGPoint, heading: CGVector) {
             let route = routes[routeIndex]
-            let point = route.sample(distance: distance)
-            guard route.length > 0,
-                  let segment = route.segmentEndpoints(progress: distance / route.length)
-            else { return CGPoint(x: point.x, y: point.y) }
-            let dx = segment.end.x - segment.start.x, dy = segment.end.y - segment.start.y
-            let length = hypot(dx, dy)
-            let fromStart = hypot(point.x - segment.start.x, point.y - segment.start.y)
-            let toEnd = hypot(point.x - segment.end.x, point.y - segment.end.y)
-            let offset = laneOffsets[routeIndex]
-            // Ease across a corner over about twice the lane offset.
-            let taper = max(1, offset * 2)
-            let lane = offset * min(1, fromStart / taper, toEnd / taper) * (forward ? 1 : -1)
-            return CGPoint(x: point.x - dy / length * lane, y: point.y + dx / length * lane)
+            let lane = forward ? route.inbound : route.outbound
+            let station = forward || route.length == 0 ? distance : (1 - distance / route.length) * lane.length
+            let point = lane.sample(distance: station)
+            return (CGPoint(x: point.x, y: point.y), CityVehicleSystem.routeDirection(lane, distance: station))
         }
 
         /// Free-flow parametric layout: every driver at cruise speed with no
@@ -1053,7 +1115,7 @@ struct CityVehicleSystem {
 
         func distance(of index: Int, at seconds: Double) -> Double {
             let driver = drivers[index]
-            return CityWhimsy.positiveRemainder(
+            return CityWorldDirector.positiveRemainder(
                 driver.start + (driver.forward ? driver.speed * seconds : -driver.speed * seconds),
                 Double(routes[driver.routeIndex].length)
             )
@@ -1062,16 +1124,13 @@ struct CityVehicleSystem {
         /// Moves a driver `travel` world units along its own direction.
         func advance(_ index: Int, distance: Double, by travel: Double) -> Double {
             let driver = drivers[index]
-            return CityWhimsy.positiveRemainder(distance + (driver.forward ? travel : -travel),
+            return CityWorldDirector.positiveRemainder(distance + (driver.forward ? travel : -travel),
                                                 Double(routes[driver.routeIndex].length))
         }
 
         func pose(of index: Int, distance: Double) -> (position: CGPoint, heading: CGVector) {
             let driver = drivers[index]
-            let position = lanePosition(routeIndex: driver.routeIndex, distance: CGFloat(distance), forward: driver.forward)
-            let heading = CityVehicleSystem.routeDirection(routes[driver.routeIndex], distance: CGFloat(distance),
-                                                           forward: driver.forward)
-            return (position, heading)
+            return lanePose(routeIndex: driver.routeIndex, distance: CGFloat(distance), forward: driver.forward)
         }
 
         func vehicle(_ index: Int, distance: Double, braking: Bool) -> CityVehicle {
@@ -1085,9 +1144,8 @@ struct CityVehicleSystem {
 
 
     /// A wheelbase-sized chord eases the nose around a polyline turn. The
-    /// endpoints clamp individually so an open route never points across its
-    /// wrap seam, and reverse traffic faces its own direction of travel.
-    private static func routeDirection(_ route: CityWhimsy.RouteMetrics, distance: CGFloat, forward: Bool) -> CGVector {
+    /// endpoints clamp individually so the nose never turns across a route's seam.
+    private static func routeDirection(_ route: CityWorldDirector.RouteMetrics, distance: CGFloat) -> CGVector {
         let behind = route.sample(distance: distance - 0.52)
         let ahead = route.sample(distance: distance + 0.52)
         var dx = ahead.x - behind.x
@@ -1098,8 +1156,7 @@ struct CityVehicleSystem {
             dy = segment.end.y - segment.start.y
             length = hypot(dx, dy)
         }
-        let sign: CGFloat = forward ? 1 : -1
-        return length > 0 ? CGVector(dx: sign * dx / length, dy: sign * dy / length) : CGVector(dx: sign, dy: 0)
+        return length > 0 ? CGVector(dx: dx / length, dy: dy / length) : CGVector(dx: 1, dy: 0)
     }
 
     private static func easedProgress(since start: Date, at date: Date, duration: TimeInterval = commuteDuration) -> CGFloat {

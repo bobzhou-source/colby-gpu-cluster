@@ -83,18 +83,20 @@ enum CityVoxelWatercraft {
         let bootTop: UInt32 = 0x7E3426, hull: UInt32 = 0xE6D8BA, sheer: UInt32 = 0x3B7C83
         let strake: UInt32 = 0x8A5A36, rail: UInt32 = 0xF3EBD8
         let decks: [UInt32] = [0xC99A63, 0xBA8A56]
+        let sideGate = -5..<6
         var x = -half
         while x < half {
-            // Group equal-beam columns, split every three texels for plank seams.
+            // Group equal-beam columns, split at the gate and plank seams.
             let beam = ferryBeam(x)
+            let gate = sideGate.contains(x)
             var run = 1
-            while x + run < half, run < 3, ferryBeam(x + run) == beam { run += 1 }
+            while x + run < half, run < 3, ferryBeam(x + run) == beam, sideGate.contains(x + run) == gate { run += 1 }
             stack.box(x, -beam, 0, run, 2 * beam, 1, bootTop, material: .metal)
             stack.box(x, -beam, 1, run, 2 * beam, 3, hull, material: .wood)
             stack.box(x, -beam, 4, run, 2 * beam, 1, sheer, material: .wood)
             for side in [-beam, beam - 1] {
-                stack.box(x, side, 5, run, 1, 1, strake, material: .wood)
-                stack.box(x, side, 6, run, 1, 1, rail, material: .wood)
+                stack.box(x, side, 5, run, 1, 1, gate ? decks[0] : strake, material: .wood)
+                if !gate { stack.box(x, side, 6, run, 1, 1, rail, material: .wood) }
             }
             stack.box(x, 1 - beam, 5, run, 2 * beam - 2, 1, decks[((x + half) / 3) & 1], material: .wood)
             x += run
@@ -162,6 +164,30 @@ enum CityVoxelWatercraft {
         // Stern ensign.
         stack.box(-29, 0, 7, 1, 1, 9, iron, material: .metal)
         stack.box(-29, 1, 13, 1, 4, 3, 0x2F6FA0)
+        return stack
+    }
+
+    /// Waterline pivot, bow +X. Mallard plumage and silhouette stay visible
+    /// even when the leg-sized details merge at province raster stride.
+    static func duck(drake: Bool) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let brown: UInt32 = drake ? 0x736F67 : 0x8B694C
+        let wing: UInt32 = drake ? 0xA6A299 : 0xBF9868
+        let head: UInt32 = drake ? 0x286857 : 0xA78159
+        stack.box(-8, -3, 0, 14, 6, 4, brown)
+        stack.box(-6, -2, 4, 10, 4, 2, wing)
+        stack.box(-11, -2, 2, 4, 4, 2, brown)
+        stack.box(-11, -1, 4, 3, 2, 1, wing)
+        for y in [-4, 3] {
+            stack.box(-4, y, 2, 5, 1, 3, wing)
+            stack.box(-4, y, 2, 3, 1, 1, drake ? 0x516B95 : 0x765238)
+        }
+        stack.box(3, -2, 4, 4, 4, 3, drake ? 0xE9DDC4 : brown)
+        stack.box(4, -2, 7, 5, 4, 4, head)
+        stack.box(5, -1, 11, 3, 2, 1, head)
+        stack.box(9, -1, 7, 4, 2, 2, 0xE0AB53)
+        stack.box(7, -2, 9, 1, 1, 1, ink)
+        stack.box(7, 1, 9, 1, 1, 1, ink)
         return stack
     }
 
@@ -251,11 +277,11 @@ enum CityVoxelWatercraft {
     static func moorings(deckEdge: (Int) -> Int, hullSide: Int) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let plank: UInt32 = 0xA86F45
-        let edge = deckEdge(2)
+        let edge = deckEdge(Int(CityVoxelWaterfront.gangwayX))
         for y in edge..<hullSide {
             let z = -7 + (y - edge) * 3 / max(1, hullSide - edge)
-            stack.box(1, y, z, 4, 1, 1, plank, material: .wood)
-            for rail in [1, 4] where y > edge { stack.box(rail, y, z + 2, 1, 1, 1, hemp, material: .wood) }
+            stack.box(0, y, z, 9, 1, 1, plank, material: .wood)
+            for rail in [0, 8] where y > edge { stack.box(rail, y, z + 2, 1, 1, 1, hemp, material: .wood) }
         }
         for x in [-13, 14] {
             let start = deckEdge(x) - 3
@@ -273,6 +299,7 @@ extension CityRenderer {
     /// Ferry entity and its cast shadow on the water. The bank lip and the
     /// near arch face of the bridge hide whatever floats behind them.
     func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, bounds: CGRect, load: CGFloat, horn: Date?,
+                           celebration: Double, celebrationElapsed: TimeInterval?,
                            date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) {
         let angle = CityVoxelWatercraft.ferryAngle(ferry)
         let pos = ferry.worldPosition
@@ -304,8 +331,15 @@ extension CityRenderer {
             if underBridge { context.clip(to: Self.bridgeHull, options: .inverse) }
             drawVoxelFerry(context: &context, ferry: ferry, angle: angle, wakeCount: wakeCount, load: load,
                            date: date, sample: sample)
-            drawFerryFX(context: &context, lantern: IsoProjection.project(lantern.x, lantern.y, lantern.z),
-                        horn: horn, date: date, sample: sample)
+            // Clip the hull against the shore, not the rising whistle
+            // puffs above its cabin. The bridge can still cover both.
+            let lanternPoint = IsoProjection.project(lantern.x, lantern.y, lantern.z)
+            if visibleWater.contains(lanternPoint) {
+                var effects = ctx
+                if underBridge { effects.clip(to: Self.bridgeHull, options: .inverse) }
+                drawFerryFX(context: &effects, lantern: lanternPoint, horn: horn, celebration: celebration,
+                            celebrationElapsed: celebrationElapsed, date: date, sample: sample)
+            }
         }
     }
 
@@ -321,7 +355,8 @@ extension CityRenderer {
                                 date: date, sample: sample)
         }
         drawVoxel(context: &context, key: "vehicle.ferry.voxel.\(lit ? 1 : 0)", at: origin, angle: angle,
-                  surfaceZ: surfaceZ, lightCenter: origin, scale: CityVoxelWatercraft.scale) {
+                  surfaceZ: surfaceZ, lightCenter: IsoProjection.project(ferry.x, ferry.y),
+                  scale: CityVoxelWatercraft.scale) {
             CityVoxelWatercraft.ferry(lit: lit)
         }
     }

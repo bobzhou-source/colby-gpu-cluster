@@ -23,7 +23,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     private func drawWildflowerDrifts(context: inout CityDrawingContext, sample: CityPalette.Sample, chasm: CGRect?) {
         let bounds = staticPaths.groundWorldBounds
         let polylines = [scape.avenue] + scape.localStreets + [scape.river]
-        let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
+        let pixelArtActive = renderStyle == .voxel || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         func clearOfInfrastructure(_ x: CGFloat, _ y: CGFloat) -> Bool {
             let point = CGPoint(x: x, y: y)
             if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(point) { return false }
@@ -81,7 +81,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             return path
         }
 
-        guard spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0 else {
+        guard renderStyle == .voxel || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0) else {
             let depth: CGFloat = 10
             context.fill(
                 staticPaths.ground.offsetBy(dx: 0, dy: depth * 1.7),
@@ -231,8 +231,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             bounds: bounds,
             cell: 16
         )
-        let hasPastureSprite = spriteAtlas.hasSprite(key: "ground.pasture")
-        let pixelArtActive = hasPastureSprite || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
+        let hasPastureSprite = renderStyle == .sprites && spriteAtlas.hasSprite(key: "ground.pasture")
+        let pixelArtActive = renderStyle == .voxel || hasPastureSprite || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         let washes = [
             CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.leaf, 0.42),
             CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.46),
@@ -364,10 +364,10 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         storm: Bool
     ) {
         let chasm = CityRenderer.worksChasmBounds(
-            scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas
+            scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas, renderStyle: renderStyle
         )
         drawDioramaBase(context: &context, sample: sample)
-        if !spriteAtlas.drawTiledTexture(
+        if renderStyle == .voxel || !spriteAtlas.drawTiledTexture(
             key: "ground.meadow",
             context: &context,
             in: staticPaths.ground,
@@ -725,7 +725,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 ])
                 p.closeSubpath()
             }
-            if !spriteAtlas.drawTiledTexture(
+            if renderStyle == .voxel || !spriteAtlas.drawTiledTexture(
                 key: "ground.plaza",
                 context: &context,
                 in: landingPath,
@@ -745,6 +745,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         context.stroke(chasmPath, with: .color(copingInk), style: StrokeStyle(lineWidth: 4.8, lineJoin: .miter))
         context.stroke(chasmPath, with: .color(copingTone), style: StrokeStyle(lineWidth: 3.2, lineJoin: .miter))
 
+        // The voxel balustrade joins the live depth queue over this coping.
+        guard renderStyle == .sprites else { return }
         // Stone overlook balustrade along North (minY) and East (maxX) borders
         let postSpacing: CGFloat = 4.0
         let railTopZ: CGFloat = 0.72

@@ -90,6 +90,8 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertEqual(car.id, queued.first?.id)
         XCTAssertEqual(car.worldPosition, queued.first?.worldPosition)
         XCTAssertEqual(car.voxelHeading, queued.first?.voxelHeading)
+        XCTAssertEqual(car.groundFootprint, queued.first?.groundFootprint)
+        XCTAssertEqual(car.roadStyleHash, queued.first?.roadStyleHash)
         XCTAssertTrue(car.reasonText.hasPrefix("Arriving at n15 · 94883"))
         let atCar = IsoProjection.project(car.x, car.y)
         let camera = CityCamera(scale: 1, translation: CGSize(width: 40 - atCar.x, height: 40 - atCar.y))
@@ -100,10 +102,6 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                                      sample: CityPalette.sample(t: 0.5), band: .city, date: dispatch, hitTesting: true)
         XCTAssertTrue(depth.sortedItems().contains { $0.hitTarget == .commuteCar(car.id) })
         XCTAssertEqual(initial.vehicles.queue.first, queued.last, "The follower does not snap to the head")
-        let advances = try XCTUnwrap(frame(0.25).vehicles.queue.first)
-        XCTAssertNotEqual(advances.worldPosition, queued.last?.worldPosition)
-        XCTAssertNotEqual(advances.worldPosition, anchors.first)
-        XCTAssertEqual(frame(1).vehicles.queue.first?.worldPosition, anchors.first)
         let drivable = paths.occupancy.footprints.filter { [.road, .avenue, .bridge, .parkingLot, .parkingDriveway].contains($0.tag) }
         let spots = try XCTUnwrap(paths.placement.commuteSpots[plotID])
         let spot = try XCTUnwrap(spots.first)
@@ -114,13 +112,19 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             XCTAssertFalse(slabs.contains { $0.intersects(vehicle.groundFootprint) }, "\(time): \(vehicle.id) clips a podium")
             XCTAssertLessThan(vehicle.surfaceZ, 0.5)
         }
-        for sample in 0..<60 {
+        for sample in 1...60 {
             let step = Double(sample) * 0.04
-            let moving = try XCTUnwrap(director.vehicles.commuteFrames(plotID: plotID, scape: running, spots: spots,
-                                                   date: dispatch.addingTimeInterval(step), reduceMotion: false).first)
+            let live = frame(step).vehicles
+            let moving = try XCTUnwrap(live.commuteByPlotID[plotID]?.first)
             assertDrivable(moving, at: step)
+            if sample == 6 {
+                let follower = try XCTUnwrap(live.queue.first)
+                XCTAssertNotEqual(follower.worldPosition, queued.last?.worldPosition)
+                XCTAssertNotEqual(follower.worldPosition, anchors.first)
+            }
+            if sample == 25 { XCTAssertEqual(live.queue.first?.worldPosition, anchors.first) }
         }
-        XCTAssertTrue(frame(1, band: .province).vehicles.commuteByPlotID.isEmpty)
+        XCTAssertTrue(frame(2.4, band: .province).vehicles.commuteByPlotID.isEmpty)
         XCTAssertTrue(initial.vehicles.recentDropoffs.isEmpty)
 
         // The trip obeys lights, STOP signs and the car ahead, so it can run
@@ -157,7 +161,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         var departTime = CityVehicleSystem.commuteDuration
         func departed(_ time: TimeInterval) -> Bool {
             director.frame(scape: closed, staticPaths: paths, date: exitDate.addingTimeInterval(time), band: .city, reduceMotion: false)
-                .vehicles.commuteByPlotID[plotID]?.isEmpty == true
+                .vehicles.commuteByPlotID[plotID]?.contains(where: { $0.id == car.id }) != true
         }
         while !departed(departTime), departTime < 60 { departTime += 0.1 }
         XCTAssertTrue(departed(departTime), "departs within a minute")
@@ -190,7 +194,12 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             let moored = ferry(start + 0.02, speed: speed)
             XCTAssertTrue(moored.isDocked)
             XCTAssertEqual(moored.worldPosition, mooring)
-            XCTAssertEqual(ferry(start + 3.48, speed: speed), moored)
+            XCTAssertEqual(moored.remainingDockTime, 3.48, accuracy: 1e-8)
+            let departing = ferry(start + 3.48, speed: speed)
+            XCTAssertEqual(departing.remainingDockTime, 0.02, accuracy: 1e-8)
+            XCTAssertEqual(departing.kind, moored.kind)
+            XCTAssertEqual(departing.worldPosition, mooring)
+            XCTAssertTrue(departing.isDocked)
             XCTAssertFalse(ferry(start + 3.52, speed: speed).isDocked)
         }
         let boat = ferry(6)
@@ -209,8 +218,13 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         }
         let docked = pose(5.25, speed: 1)
         XCTAssertTrue(docked.isDocked)
-        XCTAssertEqual(pose(6, speed: 2.2), docked)
-        XCTAssertEqual(pose(8.49, speed: 2.2), docked)
+        for time in [6.0, 8.49] {
+            let stationary = pose(time, speed: 2.2)
+            XCTAssertEqual(stationary.kind, docked.kind)
+            XCTAssertEqual(stationary.worldPosition, docked.worldPosition)
+            XCTAssertTrue(stationary.isDocked)
+            XCTAssertEqual(stationary.remainingDockTime, 8.5 - time, accuracy: 1e-8)
+        }
         XCTAssertFalse(pose(8.51, speed: 2.2).isDocked)
     }
 }

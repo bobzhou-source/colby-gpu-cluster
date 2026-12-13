@@ -105,6 +105,7 @@ final class CityReactivityAgentsTests: XCTestCase {
         let finished = start.addingTimeInterval(111)
         drivers.ownJobPlotIDs = []
         drivers.events.append(.init(event: .jobCompleted(job: live, plotIDs: [plot.id], confirmed: true, isOwn: true, celebrate: true), date: finished))
+        drivers.celebrationPulse = 1
         drivers.eventSerial = 2
         system.advance(to: finished, drivers: drivers)
         let cheerful = try agent(idle.id, in: system)

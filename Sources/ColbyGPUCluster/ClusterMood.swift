@@ -10,13 +10,18 @@ enum WeatherTier: Int, CaseIterable, Equatable, Comparable, Sendable {
 }
 
 struct SlotTelemetry: Sendable, Equatable {
+    let isDeviceReading: Bool
     let utilizationPercent: Double?
     let temperatureCelsius: Double?
     let powerDrawWatts: Double?
     let memoryUsedMiB: Double?
     let memoryTotalMiB: Double?
+    private let deviceCount: Int
+    var powerWattsPerDevice: Double? { powerDrawWatts.map { $0 / Double(max(1, deviceCount)) } }
 
     fileprivate init(device: GPUDeviceTelemetry) {
+        isDeviceReading = true
+        deviceCount = 1
         utilizationPercent = device.utilizationPercent
         temperatureCelsius = device.temperatureCelsius
         powerDrawWatts = device.powerDrawWatts
@@ -25,6 +30,8 @@ struct SlotTelemetry: Sendable, Equatable {
     }
 
     fileprivate init(node: GPUNodeTelemetry) {
+        isDeviceReading = false
+        deviceCount = node.deviceCount
         utilizationPercent = node.utilizationPercent
         temperatureCelsius = node.temperatureCelsius
         powerDrawWatts = node.powerDrawWatts
@@ -48,6 +55,7 @@ struct NodeMood: Sendable, Equatable {
     let memoryUsedMiB: Double?
     let memoryTotalMiB: Double?
     fileprivate let slotTelemetry: SlotTelemetry?
+    var powerWattsPerDevice: Double? { slotTelemetry?.powerWattsPerDevice }
     let hasOwnJob: Bool
     let isHot: Bool
     let isDrained: Bool

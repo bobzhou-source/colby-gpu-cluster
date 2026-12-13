@@ -256,9 +256,9 @@ final class CityActorFootprintTests: XCTestCase {
     /// walk at a connected neutral stance with both feet on their stations.
     func testKaijuPoseGaitFeedsRigAndFreezesConnected() {
         let bounds = CGRect(x: -20, y: 10, width: 180, height: 120)
-        let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
+        let habitat = CityWorldDirector.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
         let date = Date(timeIntervalSinceReferenceDate: 100)
-        let moving = CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+        let moving = CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
                                            patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
                                            salute: nil, flash: 0)
         XCTAssertGreaterThan(moving.stride, 0)
@@ -275,7 +275,7 @@ final class CityActorFootprintTests: XCTestCase {
             sway: moving.sway
         )
         XCTAssertEqual(movingRig.feet.count, 2)
-        let frozen = CityWhimsy.kaijuRoamer(date: date, reduceMotion: true, habitat: habitat,
+        let frozen = CityWorldDirector.kaijuRoamer(date: date, reduceMotion: true, habitat: habitat,
                                            patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
                                            salute: nil, flash: 0)
         XCTAssertEqual(frozen.step, 0)

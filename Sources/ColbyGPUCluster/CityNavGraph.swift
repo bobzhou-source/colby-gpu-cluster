@@ -6,7 +6,7 @@ import Foundation
 /// Built once. Every kept node and edge is clearance-tested against `CityOccupancy`.
 struct CityNavGraph: Sendable {
     enum Kind: String, Sendable, Hashable {
-        case sidewalk, crosswalk, apron, doorway, park, bridge, transit, islandLanding
+        case sidewalk, crosswalk, apron, doorway, park, bridge, transit, islandLanding, waterfront
     }
 
     struct Node: Sendable, Equatable {
@@ -70,6 +70,7 @@ struct CityNavGraph: Sendable {
     private let landingIDs: [String: Int]
     private let hubID: Int?
     let campSeats: [Int]
+    let waterfront: [CityVoxelWaterfront.Stop: Int]
     /// Per campground, an ordered jogging loop around the clearing (node
     /// ids on the hub component). Consecutive entries, and last to first,
     /// are joined by `path(from:to:)`.
@@ -91,6 +92,7 @@ struct CityNavGraph: Sendable {
         hubID = built.hubID
         campSeats = built.campSeats
         campLoops = built.campLoops
+        waterfront = built.waterfront
     }
 
     func nearestNode(to point: CGPoint, kinds: Set<Kind>? = nil) -> Int? {
@@ -181,7 +183,7 @@ struct CityNavGraph: Sendable {
         if hit.road || hit.avenue || hit.intersection {
             if !onBridge && !near(point, segments: crosswalkSegments, radius: 0.42) { return false }
         }
-        if hit.river, !onBridge { return false }
+        if hit.river, !onBridge, CityVoxelWaterfront.walkingSurface(at: point) == nil { return false }
         return true
     }
 
@@ -542,6 +544,7 @@ private struct NavBuilt {
     var hubID: Int?
     var campSeats: [Int] = []
     var campLoops: [[Int]] = []
+    var waterfront: [CityVoxelWaterfront.Stop: Int] = [:]
 }
 
 private final class NavGraphBuilder {
@@ -560,7 +563,7 @@ private final class NavGraphBuilder {
     }
 
     enum LinkKind {
-        case strict, crosswalk, bridge
+        case strict, crosswalk, bridge, waterfront
     }
 
     struct PlotBox {
@@ -589,6 +592,7 @@ private final class NavGraphBuilder {
     var links: [Link] = []
     var campSeats: [Int] = []
     var campLoops: [[Int]] = []
+    var waterfront: [CityVoxelWaterfront.Stop: Int] = [:]
     var linkKeys = Set<UInt64>()
     var buckets: [Int: [Int]] = [:]
     var adjacency: [[Int]] = []
@@ -683,8 +687,49 @@ private final class NavGraphBuilder {
         if let hub {
             attachToHub(hub)
             layCampgrounds(hub: hub)
+            layWaterfront(hub: hub)
         }
         return compact(hub: hub)
+    }
+
+    private func layWaterfront(hub: Int) {
+        let city = component(of: hub)
+        var laid: [(CGPoint, Int)] = []
+        for path in CityVoxelWaterfront.walkingPaths {
+            var previous: Int?
+            for stop in path {
+                let point = stop.point
+                let hit = index.hit(point)
+                guard groundBounds.contains(point), !containsChasm(point), !hit.hard,
+                      !hit.road, !hit.avenue, !hit.intersection,
+                      !hit.river || CityVoxelWaterfront.walkingSurface(at: point) != nil else { break }
+                let id: Int
+                if let existing = laid.first(where: { $0.0 == point }) {
+                    id = existing.1
+                } else {
+                    id = addNode(point, kind: .waterfront, z: stop.z, plotID: nil, merge: false)
+                    laid.append((point, id))
+                }
+                if let previous {
+                    let a = CGPoint(x: nodes[previous].x, y: nodes[previous].y)
+                    let exact = segmentHit(a, point)
+                    guard !exact.hard, !exact.road, !exact.avenue, !exact.intersection,
+                          !segmentHitsChasm(a, point), confirm(a, point, kind: .waterfront) else { break }
+                    if linkKeys.insert(pairKey(previous, id)).inserted {
+                        links.append(Link(a: previous, b: id, kind: .waterfront))
+                    }
+                }
+                if let role = stop.stop { waterfront[role] = id }
+                previous = id
+            }
+        }
+        guard let entrance = waterfront[.entrance] else { return }
+        var connected = [Bool](repeating: false, count: nodes.count)
+        for id in city { connected[id] = true }
+        if !linkNearby(entrance, radius: 16, kinds: [.sidewalk, .apron, .park], limit: 12, required: connected) {
+            let node = nodes[entrance]
+            connectFootpath([entrance], to: Set(city), center: CGPoint(x: node.x, y: node.y))
+        }
     }
 
     /// Graft a checked footpath onto the city graph; keep the search grid
@@ -723,7 +768,7 @@ private final class NavGraphBuilder {
             for seat in seats where !seatingComponent.contains(seat) {
                 seatingComponent.formUnion(component(of: seat))
             }
-            connectCamp(clearing.filter(seatingComponent.contains), to: city, center: camp.center)
+            connectFootpath(clearing.filter(seatingComponent.contains), to: city, center: camp.center)
             let loop = layCampLoop(around: camp.center, clearing: clearing)
             let connected = Set(component(of: hub))
             campSeats.append(contentsOf: seats.lazy.filter(connected.contains).prefix(9))
@@ -759,7 +804,7 @@ private final class NavGraphBuilder {
     static let campLoopStations = 16
     static let campLoopRadius: CGFloat = 4.4
 
-    private func connectCamp(_ roots: [Int], to city: Set<Int>, center: CGPoint) {
+    private func connectFootpath(_ roots: [Int], to city: Set<Int>, center: CGPoint) {
         // The finer spacing fits the gaps between spruce trunks. A route
         // follows only the chosen cells, not the whole search neighborhood.
         let stepSize: CGFloat = 0.75
@@ -1540,7 +1585,8 @@ private final class NavGraphBuilder {
             landingIDs: landings,
             hubID: hubID,
             campSeats: campSeats.compactMap { remap[$0] >= 0 ? remap[$0] : nil },
-            campLoops: campLoops.map { $0.compactMap { remap[$0] >= 0 ? remap[$0] : nil } }.filter { $0.count >= 6 }
+            campLoops: campLoops.map { $0.compactMap { remap[$0] >= 0 ? remap[$0] : nil } }.filter { $0.count >= 6 },
+            waterfront: waterfront.compactMapValues { remap[$0] >= 0 ? remap[$0] : nil }
         )
     }
 
@@ -1628,7 +1674,7 @@ private final class NavGraphBuilder {
         case .bridge: 4
         case .park: 3
         case .apron: 2
-        case .sidewalk: 1
+        case .sidewalk, .waterfront: 1
         }
     }
 
@@ -1712,7 +1758,8 @@ private final class NavGraphBuilder {
             if containsChasm(point) { return false }
             let hit = index.hit(point)
             if hit.hard { return false }
-            if hit.river, kind != .bridge { return false }
+            if hit.river, kind != .bridge,
+               kind != .waterfront || CityVoxelWaterfront.walkingSurface(at: point) == nil { return false }
             if hit.road || hit.avenue || hit.intersection {
                 if kind == .bridge { continue }
                 if kind != .crosswalk { return false }

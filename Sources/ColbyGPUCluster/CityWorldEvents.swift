@@ -6,6 +6,7 @@ struct WorldObservation: Equatable, Sendable {
     var harness: HarnessLeaseStatus? = nil
     var board: BoardBrief? = nil
     var hubEvents: [HubWatchEvent] = []
+    var router: RouterState? = nil
 
     /// The poll timestamp itself isn't an observed edge.
     func hasSameContent(as previous: WorldObservation) -> Bool {

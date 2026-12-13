@@ -7,7 +7,7 @@ import XCTest
 final class CityCreatureGeometryTests: XCTestCase {
     func testKaijuCullBoundsContainEveryRigSolid() {
         for seconds in stride(from: 0.0, through: 40.0, by: 0.5) {
-            let pose = CityWhimsy.KaijuPose(
+            let pose = CityWorldDirector.KaijuPose(
                 x: 40,
                 y: 50,
                 heading: seconds < 20 ? 1 : -1,
@@ -57,13 +57,13 @@ final class CityCreatureGeometryTests: XCTestCase {
     }
 
     func testActorScreenBoundsGrowInDirectProportionToCameraScale() {
-        let pose = CityWhimsy.KaijuPose(
+        let pose = CityWorldDirector.KaijuPose(
             x: 40,
             y: 50,
             heading: 1,
             bob: 0
         )
-        let event = CityWhimsy.UFOEvent(
+        let event = CityWorldDirector.UFOEvent(
             x: 70,
             y: 45,
             altitude: 26,
@@ -123,13 +123,13 @@ final class CityCreatureGeometryTests: XCTestCase {
 
     func testPoseFootprintsRemainInsideTerrainBounds() {
         let bounds = CGRect(x: -20, y: 10, width: 40, height: 30)
-        let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
+        let habitat = CityWorldDirector.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
         for seconds in stride(from: 0.0, through: 72.0, by: 1.0) {
             let date = Date(timeIntervalSinceReferenceDate: seconds)
-            let kaiju = CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+            let kaiju = CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
                                               patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
                                               salute: nil, flash: 0)
-            let ufo = CityWhimsy.ufoEvent(
+            let ufo = CityWorldDirector.ufoEvent(
                 date: date,
                 reduceMotion: false,
                 bounds: bounds

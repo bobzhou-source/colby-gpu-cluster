@@ -12,6 +12,10 @@ final class CityUnifiedPathwaysTests: XCTestCase {
     private var paths: CitySceneStaticPaths { CityDioramaFixture.paths }
     private var graph: CityNavGraph { CityDioramaFixture.graph }
     private let start = Date(timeIntervalSinceReferenceDate: 700_000_000)
+    private static let colby = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(
+        date: Date(timeIntervalSinceReferenceDate: 700_000_000)
+    ))
+    private static let colbyPaths = CitySceneStaticPaths(scape: colby)
 
     private static let physicalTags: Set<CityOccupancy.Tag> = [
         .building, .shop, .tree, .lamp, .prop, .fixture, .parkedCar, .campground, .terrain, .activity,
@@ -37,7 +41,7 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         var sawStroller = false
         var sawCorgi = false
         for second in stride(from: 0.0, through: 240.0, by: 0.5) {
-            system.advance(to: start.addingTimeInterval(second), drivers: drivers)
+            system.advance(to: start.addingTimeInterval(second), drivers: drivers, ferry: .crossing)
             if second == 0 {
                 XCTAssertEqual(system.frames.filter { $0.id.hasPrefix("stroller-") }.count,
                                CityAgentSystem.strollerCount(runningJobs: 8))
@@ -51,13 +55,29 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                     XCTFail("\(frame.id) at t=\(second) stands inside a \(hit.tag) at \(point)")
                     return
                 }
-                if !deck.contains(point), rivers.contains(where: { $0.contains(point) }) {
+                if !deck.contains(point), rivers.contains(where: { $0.contains(point) }),
+                   CityVoxelWaterfront.walkingSurface(at: point) == nil {
                     XCTFail("\(frame.id) at t=\(second) walks on the river at \(point) z \(frame.z)")
                     return
                 }
             }
         }
         XCTAssertTrue(sawRunner && sawStroller && sawCorgi, "runner \(sawRunner) stroller \(sawStroller) corgi \(sawCorgi)")
+
+        let before = try XCTUnwrap(system.frames.first { $0.id.hasPrefix("runner-") })
+        drivers.campJoggersActive = false
+        for seconds in [240.25, 243.0] {
+            system.advance(to: start.addingTimeInterval(seconds), drivers: drivers, ferry: .crossing)
+            let paused = try XCTUnwrap(system.frames.first { $0.id == before.id })
+            XCTAssertEqual(CGPoint(x: paused.x, y: paused.y), CGPoint(x: before.x, y: before.y))
+            XCTAssertEqual(paused.state, .idle)
+            XCTAssertEqual(paused.speed, 0)
+        }
+        drivers.campJoggersActive = true
+        system.advance(to: start.addingTimeInterval(243.25), drivers: drivers, ferry: .crossing)
+        system.advance(to: start.addingTimeInterval(243.5), drivers: drivers, ferry: .crossing)
+        let resumed = try XCTUnwrap(system.frames.first { $0.id == before.id })
+        XCTAssertGreaterThan(hypot(resumed.x - before.x, resumed.y - before.y), 0.1)
     }
 
     func testEveryNavEdgeClearsEveryBlockerExactly() {
@@ -85,8 +105,9 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                     return
                 }
                 if rivers.contains(where: { $0.intersects(segmentFrom: start, to: end, clearance: 0) }) {
-                    XCTAssertTrue([a.kind, b.kind].contains { $0 == .bridge || $0 == .transit },
-                                  "edge \(index)-\(next) \(a.kind)->\(b.kind) crosses water without a bridge node")
+                    let waterfront = a.kind == .waterfront && b.kind == .waterfront
+                    XCTAssertTrue(waterfront || [a.kind, b.kind].contains { $0 == .bridge || $0 == .transit },
+                                  "edge \(index)-\(next) \(a.kind)->\(b.kind) crosses open water")
                 }
             }
         }
@@ -117,6 +138,154 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testSampledAmbientAndCommuteCarsClearBothYellowStripesInTheirRightLanes() throws {
+        // The same driver and convoy samplers used by the renderer. Curved
+        // junction turns and parking pulls are tested elsewhere for pavement.
+        func check(_ vehicles: [CityVehicle], in scape: CityScape, checked: inout Int) {
+            let roads = scape.roadNetwork.segments.filter { $0.layer == .city && $0.marking == .boulevard }.map {
+                ($0, scape.roadNetwork.markingGaps(on: $0))
+            }
+            for car in vehicles where !car.parked {
+                let nose = car.voxelHeading.direction
+                for (road, gaps) in roads {
+                    let horizontal = road.isHorizontal
+                    let along = horizontal ? car.x : car.y
+                    let axis = horizontal ? nose.dx : nose.dy
+                    guard abs(axis) > 0.99 else { continue }
+                    let lo = horizontal ? road.a.x : road.a.y, hi = horizontal ? road.b.x : road.b.y
+                    guard along > lo + 1.5, along < hi - 1.5,
+                          !gaps.contains(where: { $0.lowerBound - 1 < along && along < $0.upperBound + 1 }),
+                          !scape.parkingLots.contains(where: {
+                              cityPointSegmentDistance($0.roadAccess, road.a, road.b) < 0.001
+                                  && abs(along - (horizontal ? $0.roadAccess.x : $0.roadAccess.y)) < 2.7
+                          }) else { continue }
+                    let lateral = horizontal ? car.y - road.a.y : car.x - road.a.x
+                    guard abs(lateral) < road.half else { continue }
+                    let right = axis * lateral * (horizontal ? 1 : -1)
+                    if right - car.roadStyle.width / 2 <= 0.22 {
+                        XCTFail("\(car.id) at \(car.worldPosition): wheel over the center stripes or in the oncoming lane")
+                        return
+                    }
+                    checked += 1
+                }
+            }
+        }
+
+        var ambientChecked = 0
+        for world in [scape, Self.colby] {
+            for t in stride(from: 0.0, to: 18, by: 0.3) {
+                check(world.ambientTraffic.sample(at: start.addingTimeInterval(t), reduceMotion: false),
+                      in: world, checked: &ambientChecked)
+            }
+        }
+        XCTAssertGreaterThan(ambientChecked, 100)
+
+        let jobs = (1...3).map {
+            ClusterJob(id: "convoy-\($0)", user: "alice", name: "train", state: "RUNNING", elapsedSeconds: 10,
+                       limitSeconds: 3600, remainingSeconds: 3590, nodeList: "n15", reason: "")
+        }
+        let node = ClusterNode(name: "n15",
+                               gres: [GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: 1)],
+                               state: "allocated", status: .busy, stateLabel: "Busy", jobs: jobs)
+        let convoy = CityScape.build(snapshot: ClusterSnapshot(generatedAt: start, nodes: [node], pending: []))
+        let placement = CitySceneStaticPaths(scape: convoy).placement
+        let plot = try XCTUnwrap(convoy.plots.first)
+        let spots = try XCTUnwrap(placement.commuteSpots[plot.id])
+        let ids = Set(jobs.map(\.id))
+        var vehicles = CityVehicleSystem()
+        _ = vehicles.frame(scape: convoy, placement: placement, date: start, reduceMotion: true,
+                           drawsQueue: false, drawsCommute: false, riverTempo: 1)
+        vehicles.reconcile(plot: plot, previous: [], current: ids, queuedOrigins: [:],
+                           endedJobs: [], date: start, animate: true)
+
+        var commuteChecked = 0
+        var styles: Set<CityScale.Vehicle> = []
+        var paints: [RGB] = []
+        func sampleTrip(_ departure: Date, system: CityVehicleSystem) {
+            for t in stride(from: 0.0, to: CityVehicleSystem.commuteDuration, by: 0.025) {
+                let samples = system.commuteFrames(plotID: plot.id, scape: convoy, spots: spots,
+                                                   date: departure.addingTimeInterval(t), reduceMotion: false)
+                check(samples, in: convoy, checked: &commuteChecked)
+                for car in samples {
+                    styles.insert(car.roadStyle)
+                    if case let .commute(color) = car.kind {
+                        let paint = CityParkingGeometry.commuterPaint(color, seed: car.roadStyleHash)
+                        if !paints.contains(paint) { paints.append(paint) }
+                    }
+                }
+            }
+        }
+        sampleTrip(start, system: vehicles)
+        let departure = start.addingTimeInterval(CityVehicleSystem.commuteDuration + 1)
+        vehicles.settle(at: departure, reduceMotion: false)
+        vehicles.reconcile(plot: plot, previous: ids, current: [], queuedOrigins: [:],
+                           endedJobs: ids, date: departure, animate: true)
+        sampleTrip(departure, system: vehicles)
+        XCTAssertGreaterThan(commuteChecked, 10)
+        XCTAssertEqual(styles.count, 3, "The same user's convoy uses three silhouettes")
+        XCTAssertGreaterThan(paints.count, 1, "Shared owner color shouldn't mean identical paint")
+    }
+
+    func testAllRainAnchorsAndWholeRingsStayOnPavement() {
+        for (world, geometry) in [(scape, paths), (Self.colby, Self.colbyPaths)] {
+            let anchors = geometry.puddleAnchors
+            XCTAssertGreaterThan(anchors.count, 20)
+            let roads = geometry.occupancy.footprints.filter { $0.tag == .road || $0.tag == .avenue }.map(\.rect)
+            let plazas = world.plots.filter { !$0.isCivic }.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
+            func paved(_ center: CGPoint, radius: CGFloat, z: CGFloat) -> Bool {
+                let ring = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+                return (z == 0 ? roads : plazas).contains { $0.contains(ring) }
+            }
+            for anchor in anchors {
+                XCTAssertTrue(paved(anchor.center, radius: anchor.radius, z: anchor.z), "grass anchor \(anchor)")
+            }
+            for t in [0.0, 0.6, 1.7, 3.8] {
+                let rain = CityWeatherFX.puddleRipples(time: t, anchors: anchors, intensity: 1)
+                XCTAssertFalse(rain.isEmpty)
+                XCTAssertLessThanOrEqual(rain.count, 48)
+                XCTAssertTrue(rain.allSatisfy { paved($0.center, radius: $0.radius, z: $0.z) })
+            }
+        }
+    }
+
+    func testPackingCratesFaceTheBoulevardRatherThanHideBehindTheBlock() throws {
+        for node in ["n1", "n10"] {
+            let plot = try XCTUnwrap(Self.colby.plots.first { $0.node.name == node })
+            let frontage = try XCTUnwrap(Self.colbyPaths.placement.telemetryFrontages[plot.id])
+            let crates = frontage.staging
+            XCTAssertGreaterThan(crates.y, plot.y + plot.d - 2.1)
+            XCTAssertLessThan(crates.y, plot.y + plot.d)
+            let pickup = try XCTUnwrap(frontage.pickup)
+            XCTAssertGreaterThan(pickup.stop.y, plot.y + plot.d)
+            XCTAssertEqual(pickup.stop.x, crates.x, accuracy: 0.001)
+        }
+    }
+
+    func testParkingFillTracksLoadWithoutMovingOccupiedSpots() {
+        let colby = Self.colby
+        let geometry = Self.colbyPaths
+        let bounds = geometry.framedWorldBounds
+        let camera = CityCamera(scale: 1, translation: CGSize(width: -bounds.minX, height: -bounds.minY))
+        func plan(_ fraction: Double) -> CityRenderPlan {
+            CityRenderPlan(scape: colby, staticPaths: geometry, camera: camera, size: bounds.size,
+                           band: .city, allocationFraction: fraction)
+        }
+        let idle = plan(0), middle = plan(0.5), busy = plan(1)
+        XCTAssertLessThan(idle.visibleParkedCars.count, middle.visibleParkedCars.count)
+        XCTAssertLessThan(middle.visibleParkedCars.count, busy.visibleParkedCars.count)
+        for plan in [idle, middle] {
+            for car in plan.visibleParkedCars {
+                XCTAssertTrue(busy.visibleParkedCars.contains(car))
+                XCTAssertTrue(plan.shadowParkedCars.contains(car))
+            }
+        }
+        let bays = geometry.placement.occupiedBays.map(\.center)
+        let busyBays = busy.visibleParkedCars.filter { bays.contains($0.worldPosition) }
+        let idleBays = idle.visibleParkedCars.filter { bays.contains($0.worldPosition) }
+        XCTAssertGreaterThan(busyBays.count, idleBays.count, "Curb bays fill as well as lots")
+        XCTAssertGreaterThan(busy.visibleParkedCars.count - busyBays.count, idle.visibleParkedCars.count - idleBays.count)
     }
 
     func testCountryApproachAndCityStubMeetDryBridgeAbutments() throws {
@@ -160,8 +329,9 @@ final class CityUnifiedPathwaysTests: XCTestCase {
             for step in 1..<steps {
                 let t = CGFloat(step) / CGFloat(steps)
                 let center = CGPoint(x: a.x + dx * t, y: a.y + dy * t)
-                XCTAssertTrue(paint.goldSolid.contains(IsoProjection.project(center.x, center.y)),
-                              "missing country marking at \(center)")
+                let inTurnaround = a == approach.first && t * length < CityRoadNetwork.countryTurnaround
+                XCTAssertEqual(paint.goldSolid.contains(IsoProjection.project(center.x, center.y)), !inTurnaround,
+                               "incorrect country marking at \(center)")
                 for offset in [-edge, 0, edge] {
                     let point = CGPoint(x: center.x - dy / length * offset, y: center.y + dx / length * offset)
                     XCTAssertTrue(paint.asphalt.contains(IsoProjection.project(point.x, point.y)), "approach gap at \(point)")
@@ -262,7 +432,7 @@ final class CityUnifiedPathwaysTests: XCTestCase {
     func testNoOffSlabNavNodeStandsAtPodiumHeight() {
         let slabs = scape.plots.filter { !$0.isCivic }.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
         for node in graph.nodes where !slabs.contains(where: { $0.contains(CGPoint(x: node.x, y: node.y)) }) {
-            XCTAssertNotEqual(node.z, CityWhimsy.plotSlabHeight, "off-slab node \(node.id) \(node.kind) lifted to the podium")
+            XCTAssertNotEqual(node.z, CityWorldDirector.plotSlabHeight, "off-slab node \(node.id) \(node.kind) lifted to the podium")
         }
     }
 }

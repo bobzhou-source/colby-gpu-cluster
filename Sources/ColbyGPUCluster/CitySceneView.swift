@@ -88,8 +88,12 @@ struct CityScapeVisualKey: Equatable {
             let name: String
             let state: String
             let progressStage: Int
+            let nodeList: String
+            let freeingSoon: Bool
         }
 
+        let era: CityRuntimeEra
+        let state: String
         let status: NodeStatus
         let stateLabel: String
         let gres: [GPUResource]
@@ -99,6 +103,8 @@ struct CityScapeVisualKey: Equatable {
         let jobs: [String: Job]
 
         init(_ node: ClusterNode) {
+            state = node.state
+            era = CityRuntimeEra(node: node)
             status = node.status
             stateLabel = node.stateLabel
             gres = node.gres
@@ -107,7 +113,8 @@ struct CityScapeVisualKey: Equatable {
             memory = CivicActivity.bucket(CivicActivity.fraction(for: node.memoryMB))
             jobs = node.jobs.reduce(into: [:]) { jobs, job in
                 jobs[job.id] = Job(user: job.user, name: job.name, state: job.state,
-                                   progressStage: CityDensity.stage(progress: job.progress))
+                                   progressStage: CityDensity.stage(progress: job.progress),
+                                   nodeList: job.nodeList, freeingSoon: job.isFreeingSoon)
             }
         }
     }
@@ -343,6 +350,7 @@ struct CitySceneStaticPaths {
     /// Road paint per network layer; the painter picks the active layers.
     let roadPaint: [CityRoadNetwork.Layer: RoadPaint]
     let parkingPaint: ParkingPaint
+    let puddleAnchors: [CityRoadNetwork.Puddle]
     let bridgeTop: Path
     let renderBoundsByPlotID: [String: CGRect]
     /// `renderBoundsByPlotID` grown by the reach of the plot's building
@@ -778,20 +786,18 @@ struct CitySceneStaticPaths {
             )
         }
         occupancy.register(rect: titanKeepout, tag: .terrain)
-        let paintedChasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: terrainBounds, spriteAtlas: .shared)
         var placement = CityPlacementResolver.resolve(
             scape: scape,
             occupancy: &occupancy,
             groundBounds: terrainBounds,
             undressedStreets: Set(scape.localStreets.indices.filter {
-                CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: paintedChasm, gate: scape.worksGate)
+                CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: chasm, gate: scape.worksGate)
             })
         )
         // Fantasy sites claim open meadow after every prop and car, so
         // nothing placed earlier shifts; knolls below yield to them.
         placement.fantasy = CityFantasySites.resolve(
-            scape: scape, occupancy: &occupancy, groundBounds: terrainBounds,
-            activities: placement.activities, props: placement.props
+            scape: scape, occupancy: &occupancy, groundBounds: terrainBounds
         )
         self.placement = placement
         // Knolls stand on open meadow only: a candidate whose square touches
@@ -806,6 +812,7 @@ struct CitySceneStaticPaths {
             ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
         }
         self.occupancy = occupancy
+        self.puddleAnchors = scape.roadNetwork.puddles(avoiding: chasm) + occupancy.plazaPuddles(scape: scape)
 
         let plotBounds = scape.plots.map { $0.screenBounds() }
         self.framedPlotScreenBounds = plotBounds
@@ -1055,8 +1062,11 @@ struct CitySceneStaticPaths {
             for segment in country {
                 add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half,
                                          startExtension: 0, endExtension: 0), to: &layer.asphalt)
+                let start = CityBridge.approach.first
+                let trim = start.map { segment.a == CGPoint(x: $0.0, y: $0.1) } == true
+                    ? -CityRoadNetwork.countryTurnaround : 0
                 add(CityRoadNetwork.quad(segment.a, segment.b, half: 0.08,
-                                         startExtension: 0, endExtension: 0), to: &layer.goldSolid)
+                                         startExtension: trim, endExtension: 0), to: &layer.goldSolid)
             }
             for sample in CityBridge.approach.dropFirst().dropLast() {
                 func joint(radius: CGFloat) -> [CGPoint] {
@@ -1094,7 +1104,14 @@ struct CitySceneStaticPaths {
             add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half,
                                      startExtension: startCap, endExtension: endCap),
                 to: &layerPaint.asphalt)
-            appendMarkings(for: segment, gaps: network.markingGaps(on: segment), to: &layerPaint, add: add)
+            if segment.half >= 1 {
+                var gaps = network.markingGaps(on: segment)
+                for lot in scape.parkingLots where cityPointSegmentDistance(lot.roadAccess, segment.a, segment.b) < 0.0001 {
+                    let station = segment.isHorizontal ? lot.roadAccess.x : lot.roadAccess.y
+                    gaps.append((station - 1.7)...(station + 1.7))
+                }
+                appendMarkings(for: segment, gaps: gaps, to: &layerPaint, add: add)
+            }
             paint[segment.layer] = layerPaint
         }
         for crosswalk in network.crosswalks {
@@ -1175,7 +1192,8 @@ struct CitySceneStaticPaths {
             while station + 1.2 <= hi {
                 if clear(station, station + 1.2) {
                     for lateral: CGFloat in [-0.16, 0.16] {
-                        line(station, station + 1.2, lateral: lateral, width: 0.12, into: &paint.goldDashes)
+                        line(station, station + 1.2, lateral: lateral,
+                             width: 2 * (CityRoadNetwork.boulevardPaintHalfWidth - abs(lateral)), into: &paint.goldDashes)
                     }
                 }
                 station += period
@@ -1491,6 +1509,7 @@ final class OpenCityRouter {
 }
 
 private struct CitySceneHubInputs: Equatable {
+    let router: RouterState?
     let harness: HarnessLeaseStatus?
     let board: BoardBrief?
     let events: [HubWatchEvent]
@@ -1498,9 +1517,13 @@ private struct CitySceneHubInputs: Equatable {
     @MainActor
     init(store: ClusterStore, routerStore: RouterStore?, socketPath: String?) {
         if let socketPath, let routerStore, routerStore.answersFrom(socketPath) {
+            // A failed refresh retains the last ranking in the Router tab,
+            // but it is not a live wait estimate for the map.
+            router = routerStore.routerError == nil ? routerStore.routing : nil
             harness = routerStore.leases
             board = routerStore.board
         } else {
+            router = nil
             harness = nil
             board = nil
         }
@@ -1758,7 +1781,8 @@ struct CitySceneView: View {
                                  band: displayBand, storm: director.mood.tier == .storm)
         let refreshState = holdsFrame ? frozenRefreshState : store.refreshState(at: date)
         let backdropMood = director.mood
-        let signals = director.mythicSignals(scape: scape, date: date)
+        let sky = director.worldSky(scape: scape, date: date, mood: backdropMood, sample: paletteFrame.sample,
+                                    showcase: nil, reduceMotion: reduceMotion)
         ZStack(alignment: .bottomTrailing) {
             CityBackdropView(
                 scape: scape,
@@ -1771,13 +1795,7 @@ struct CitySceneView: View {
                 cloudTravel: reduceMotion ? 0 : director.cloudTravel(at: date),
                 reduceMotion: reduceMotion,
                 renderStyle: renderStyle,
-                shootingStars: CityFantasyDirector.shootingStars(
-                    date: date,
-                    policy: CityWorldPolicy(sample: paletteFrame.sample, weatherTier: backdropMood.tier,
-                                            storm: backdropMood.tier == .storm, wind: backdropMood.wind),
-                    signals: signals, showcase: nil, reduceMotion: reduceMotion
-                ),
-                omens: CitySkyOmens(signals: signals, showcase: nil)
+                shootingStars: sky.stars, omens: sky.omens
             )
             .equatable()
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
@@ -1800,7 +1818,7 @@ struct CitySceneView: View {
                         : director.activeDensityTransitions(at: date)
                     let frame = director.frame(scape: scape, staticPaths: staticPaths, date: date,
                                                band: displayBand, reduceMotion: reduceMotion, construction: construction,
-                                               sample: paletteFrame.sample)
+                                               sample: paletteFrame.sample, sky: sky)
                     renderer
                         .drawLiveOverlay(
                             context: &context,
@@ -1966,7 +1984,7 @@ struct CitySceneView: View {
         guard let snapshot = snapshot ?? director.previousObservation?.snapshot else { return }
         let hub = CitySceneHubInputs(store: store, routerStore: routerStore, socketPath: routerSocketPath)
         let observation = WorldObservation(snapshot: snapshot, telemetry: store.gpuTelemetry,
-                                           harness: hub.harness, board: hub.board, hubEvents: hub.events)
+                                           harness: hub.harness, board: hub.board, hubEvents: hub.events, router: hub.router)
         director.reconcile(scape: scape, date: date, reduceMotion: reduceMotion, identity: identity, observation: observation)
     }
 

@@ -1,5 +1,33 @@
 import SwiftUI
 
+extension CityRenderer {
+    struct WildlifePanic {
+        let heading: CGFloat
+        let strength: CGFloat
+    }
+
+    /// The nearest local disturbance sets an outward heading and a soft
+    /// distance falloff. A shared clock makes all colonies break together.
+    nonisolated static func wildlifePanic(at point: CGPoint, sources: [CGPoint], radius: CGFloat) -> WildlifePanic? {
+        var nearest = radius * radius
+        var heading: CGFloat?
+        for source in sources {
+            let dx = point.x - source.x, dy = point.y - source.y
+            let squared = dx * dx + dy * dy
+            guard squared < nearest else { continue }
+            nearest = squared
+            heading = atan2(dy, dx)
+        }
+        guard let heading else { return nil }
+        return WildlifePanic(heading: heading, strength: 1 - nearest.squareRoot() / radius)
+    }
+
+    nonisolated static func panicWave(elapsed: TimeInterval?, duration: TimeInterval) -> CGFloat {
+        guard let elapsed, elapsed >= 0, elapsed < duration else { return 0 }
+        return CGFloat(min(1, elapsed * 5, (duration - elapsed) / (duration * 0.60)))
+    }
+}
+
 /// Crisp texel-grid FX for the Wave 8 fantasy vignettes. Every particle is a
 /// whole number of ground texels (1/36 world unit) snapped to that grid, so
 /// motes, sparks and emotes read as pixel art at any camera zoom.
@@ -28,22 +56,41 @@ enum CityFantasyFX {
     // MARK: Emotes
 
     enum Glyph {
-        case question, alarm, wonder
+        case question, alarm, wonder, heart, spark, clock, coffee, reservation, dependency
 
         init?(emoteKey: String) {
             switch emoteKey {
             case "emote.question": self = .question
             case "emote.alarm": self = .alarm
             case "emote.wonder": self = .wonder
+            case "emote.heart": self = .heart
+            case "emote.spark": self = .spark
+            case "emote.clock": self = .clock
+            case "emote.coffee": self = .coffee
+            case "emote.reservation": self = .reservation
+            case "emote.dependency": self = .dependency
             default: return nil
             }
         }
 
         var rows: [String] {
             switch self {
-            case .question: ["###", "..#", ".##", "...", ".#."]
-            case .alarm: [".#.", ".#.", ".#.", "...", ".#."]
-            case .wonder: [".#.", ".#.", "#.#", ".#.", ".#."]
+            case .question: [".###.", "...#.", "..#..", ".....", "..#.."]
+            case .alarm: ["..#..", "..#..", "..#..", ".....", "..#.."]
+            case .wonder: ["..#..", "..#..", ".#.#.", "..#..", "..#.."]
+            case .heart: [".#.#.", "#####", "#####", ".###.", "..#.."]
+            case .spark: ["..#..", "..#..", "#####", "..#..", "..#.."]
+            case .clock: [".###.", "#.#.#", "#.###", "#...#", ".###."]
+            case .coffee: [".#.#.", ".....", "#####", "#..##", "###.."]
+            case .reservation: [".#.#.", "#####", "#.#.#", "#####", ".#.#."]
+            case .dependency: ["##...", "###..", "..#..", "..###", "...##"]
+            }
+        }
+
+        var hasPaintedSprite: Bool {
+            switch self {
+            case .heart, .spark, .clock, .coffee: true
+            default: false
             }
         }
 
@@ -52,27 +99,33 @@ enum CityFantasyFX {
             case .question: 0x1F8FA8
             case .alarm: 0xD8433A
             case .wonder: 0x8A55D6
+            case .heart: 0xCB345E
+            case .spark: 0xBF781C
+            case .clock: 0x4A5483
+            case .coffee: 0x94522C
+            case .reservation: 0xB95024
+            case .dependency: 0x28785E
             }
         }
     }
 
-    /// A tiny pixel speech bubble with a crisp `?` or `!` glyph. `anchor`
-    /// is the tail tip above the actor's head.
+    /// A tiny pixel speech bubble. `anchor` is the tail tip above the actor.
     static func drawGlyphEmote(_ glyph: Glyph, context: inout GraphicsContext, at anchor: CGPoint,
                                opacity: Double, scale: CGFloat) {
-        let b = texel * 1.75 * max(1, scale)
-        let left = snap(anchor.x - 3.5 * b), top = snap(anchor.y - 9 * b)
+        let b = texel * max(1, (1.75 * scale).rounded())
+        let left = snap(anchor.x - 4.5 * b), top = snap(anchor.y - 9 * b)
         func cell(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat = 1, _ h: CGFloat = 1) -> CGRect {
             CGRect(x: left + x * b, y: top + y * b, width: w * b, height: h * b)
         }
         var outline = Path(), paper = Path(), mark = Path()
-        outline.addRect(cell(1, 0, 5, 8))
-        outline.addRect(cell(0, 1, 7, 6))
-        outline.addRect(cell(3, 8, 1, 1))
-        paper.addRect(cell(1, 1, 5, 6))
+        outline.addRect(cell(1, 0, 7, 8))
+        outline.addRect(cell(0, 1, 9, 6))
+        outline.addRect(cell(4, 8))
+        paper.addRect(cell(1, 1, 7, 6))
+        let centerOffset = (b / (2 * texel)).rounded(.down) * texel
         for (row, line) in glyph.rows.enumerated() {
             for (column, char) in line.enumerated() where char == "#" {
-                mark.addRect(cell(CGFloat(2 + column), CGFloat(1 + row) + 0.5))
+                mark.addRect(cell(CGFloat(2 + column), CGFloat(1 + row)).offsetBy(dx: 0, dy: centerOffset))
             }
         }
         var canvas = context
@@ -216,7 +269,7 @@ extension CityRenderer {
         if let meteor = f.meteor, seen(meteor.site.x, meteor.site.y) {
             let site = meteor.site
             if let fall = meteor.fall {
-                let point = meteorPosition(site: site, fall: fall)
+                let point = CityWorldDirector.meteorPosition(site: site, fall: fall)
                 field.emit(at(point.x, point.y, point.z), 0xFFB15C, 5, 1.5, castsPool: false)
             }
         }
@@ -234,23 +287,12 @@ extension CityRenderer {
         }
     }
 
-    private nonisolated static let meteorAcceleration = 1.35
     /// Even distances down the trail, with emission times that follow the accelerating head.
     private static let meteorSmokePuffs: [(along: CGFloat, emittedAt: TimeInterval)] = (0..<56).map { index in
         let arc = Double(index) / 56
-        return (CGFloat(arc), pow(arc, 1 / meteorAcceleration) * CityFantasyDirector.meteorFallDuration)
+        return (CGFloat(arc), pow(arc, 1 / CityWorldDirector.meteorAcceleration) * CityWorldDirector.meteorFallDuration)
     }
 
-    /// The meteor's world position while falling: a long diagonal from the
-    /// upper-left sky down onto the crater site.
-    nonisolated static func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) {
-        let u = CGFloat(pow(min(max(fall, 0), 1), meteorAcceleration))
-        return (site.x - 31 * (1 - u), site.y + 16 * (1 - u), 42 * (1 - u))
-    }
-
-    private func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) {
-        Self.meteorPosition(site: site, fall: fall)
-    }
 
     func enqueueFantasy(
         queue: inout CityLiveQueue, context: inout GraphicsContext, caster: CityRenderer,
@@ -292,7 +334,7 @@ extension CityRenderer {
             let origin = IsoProjection.project(site.x, site.y, 0)
             let sortKey = IsoProjection.sortKey(x: site.x, y: site.y)
             if meteor.reentrySmoke > 0.03 {
-                let first = meteorPosition(site: site, fall: 0)
+                let first = CityWorldDirector.meteorPosition(site: site, fall: 0)
                 let start = IsoProjection.project(first.x, first.y, first.z)
                 let bounds = CGRect(x: min(start.x, origin.x), y: min(start.y, origin.y),
                                     width: abs(start.x - origin.x), height: abs(start.y - origin.y))
@@ -327,9 +369,9 @@ extension CityRenderer {
                 }
             }
             if let fall = meteor.fall {
-                let p = meteorPosition(site: site, fall: fall)
+                let p = CityWorldDirector.meteorPosition(site: site, fall: fall)
                 if seen(p.x, p.y, p.z) {
-                    let tailWorld = meteorPosition(site: site, fall: max(0, fall - (meteor.grand ? 0.3 : 0.22)))
+                    let tailWorld = CityWorldDirector.meteorPosition(site: site, fall: max(0, fall - (meteor.grand ? 0.3 : 0.22)))
                     let headPoint = IsoProjection.project(p.x, p.y, p.z)
                     queue.enqueue(CitySceneEntity(
                         id: "fantasy-meteor", layer: .aerial, anchor: CityWorldAnchor(x: p.x, y: p.y, z: p.z),
@@ -485,7 +527,7 @@ extension CityRenderer {
                     anchor: CityWorldAnchor(x: scout.x, y: scout.y, z: scout.z),
                     sortKey: IsoProjection.sortKey(x: scout.x, y: scout.y),
                     box: .around(x: scout.x, y: scout.y, radius: 0.2, z0: scout.z,
-                                 z1: scout.z + CityScale.world(CityFantasyDirector.scoutTexels)),
+                                 z1: scout.z + CityScale.world(CityWorldDirector.scoutTexels)),
                     hitTarget: .fantasy(.alien), minimumHitRadius: 6
                 )) { [self] ctx in
                     var context = ctx
@@ -509,7 +551,7 @@ extension CityRenderer {
                     }
                     if scout.emote != nil {
                         drawEmoteBubble(key: "emote.question", context: &context, at: foot,
-                                        aboveWorldHeight: CityScale.world(CityFantasyDirector.scoutTexels),
+                                        aboveWorldHeight: CityScale.world(CityWorldDirector.scoutTexels),
                                         date: date, sample: sample, phaseSeed: Double(index))
                     }
                 }
@@ -548,12 +590,20 @@ extension CityRenderer {
             }
         }
 
-        enqueueEldritch(queue: &queue, context: &context, caster: caster, frame: f,
-                        flushElapsed: state.riverAvoidance?.elapsed, seen: seen)
+        let panicSources = state.directives.panicSources
+        let panicElapsed = state.directives.panicElapsed
+        enqueueEldritch(queue: &queue, context: &context, caster: caster, frame: f, seen: seen)
+        if let panicElapsed {
+            let range = CityScape.riverLagoonRange
+            let lagoon = CityScape.riverPoint((range.lowerBound + range.upperBound) / 2, lateral: 0)
+            let site = f.cthulhu?.site ?? CGPoint(x: lagoon.x, y: lagoon.y)
+            enqueueAbyssGulls(queue: &queue, site: site, sources: panicSources, elapsed: panicElapsed, seen: seen)
+        }
 
         enqueueGolemTerrace(queue: &queue, context: &context, caster: caster, frame: f.golem,
                             visible: plan.visibleRect, date: date, pose: golemPose, offset: golemOffset,
-                            wake: titanWake, winking: titanWinking, titanVisible: titanVisible, history: creatureHistory)
+                            wake: titanWake, winking: titanWinking, titanVisible: titanVisible, history: creatureHistory,
+                            birdsActive: state.policy.golemBirds, panicSources: panicSources, panicElapsed: panicElapsed)
 
         // The same animated silhouette rides the sky and the ground. The
         // shadow can cross the viewport well before the dragon comes into it.
@@ -606,11 +656,10 @@ extension CityRenderer {
     /// cached voxel stacks; per frame only texel FX and blits run.
     private func enqueueEldritch(
         queue: inout CityLiveQueue, context: inout GraphicsContext, caster: CityRenderer,
-        frame f: CityFantasyFrame, flushElapsed: TimeInterval?, seen: (CGFloat, CGFloat, CGFloat) -> Bool
+        frame f: CityFantasyFrame, seen: (CGFloat, CGFloat, CGFloat) -> Bool
     ) {
         if let cthulhu = f.cthulhu {
             enqueueAbyssMonoliths(cthulhu.monoliths, queue: &queue, context: &context, caster: caster, seen: seen)
-            if let flushElapsed { enqueueAbyssGulls(queue: &queue, site: cthulhu.site, elapsed: flushElapsed, seen: seen) }
         }
         if let cthulhu = f.cthulhu, seen(cthulhu.site.x, cthulhu.site.y, 0) || seen(cthulhu.site.x, cthulhu.site.y, 10) {
             let site = cthulhu.site
@@ -729,10 +778,625 @@ extension CityRenderer {
                 CityFantasyFX.fill(&context, ash, 0x9C7B5B, 0.7 * king.intensity)
                 CityFantasyFX.fill(&context, parchment, 0xE6C989, 0.86 * king.intensity)
                 drawVoxel(context: &context, key: key, at: body, angle: angle,
-                          surfaceZ: king.z, scale: scale, nearbyLights: false, build: build)
+                          surfaceZ: king.z, scale: scale, build: build)
                 drawVoxel(context: &context, key: CityVoxelEldritch.yellowSignKey, at: sign, angle: angle,
                           surfaceZ: signZ, scale: scale, nearbyLights: false, build: CityVoxelEldritch.yellowSign)
             }
+        }
+    }
+}
+
+// MARK: - Presentation history and wildlife
+
+/// Short-lived visual history only; cluster state, routes and triggers are
+/// still owned by the simulation. Key by retained layout, not by pose or view
+/// position, so panning cannot move a planted print or restart a stone rise.
+@MainActor
+final class CityCreaturePresentation {
+    private static let layouts: NSCache<NSUUID, CityCreaturePresentation> = {
+        let cache = NSCache<NSUUID, CityCreaturePresentation>()
+        cache.countLimit = 8
+        return cache
+    }()
+
+    static func forLayout(_ id: UUID) -> CityCreaturePresentation {
+        let key = id as NSUUID
+        if let history = layouts.object(forKey: key) { return history }
+        let history = CityCreaturePresentation()
+        layouts.setObject(history, forKey: key)
+        return history
+    }
+
+    private var ward = Transition()
+    private var bloom = Transition()
+    private struct Transition {
+        var wasActive: Bool?
+        var startedAt: TimeInterval?
+
+        mutating func progress(active: Bool, now: TimeInterval, still: Bool, duration: TimeInterval) -> Double {
+            if active && wasActive == false { startedAt = now }
+            if !active || still || (startedAt.map { now < $0 || now >= $0 + duration } ?? false) {
+                startedAt = nil
+            }
+            wasActive = active
+            guard active else { return 0 }
+            // Initially-active scenes and static captures start fully dressed.
+            return startedAt.map { (now - $0) / duration } ?? 1
+        }
+    }
+
+    func golem(ward defending: Bool, healthy: Bool, now: TimeInterval, still: Bool) -> (rise: Double, bloom: Double) {
+        let rise = ward.progress(active: defending, now: now, still: still, duration: 1.04)
+        let flowers = bloom.progress(active: healthy, now: now, still: still, duration: 1.15)
+        return (rise, flowers)
+    }
+
+    struct Print {
+        let point: CGPoint
+        let heading: CGFloat
+        let at: TimeInterval
+    }
+    private struct Gait {
+        let pose: CityWorldDirector.KaijuPose
+        let at: TimeInterval
+    }
+    private var gait: Gait?
+    private(set) var prints: [Print] = []
+    static let trailDuration: TimeInterval = 5
+
+    func updateKaiju(pose: CityWorldDirector.KaijuPose, now: TimeInterval, still: Bool) {
+        if still || (gait.map { now < $0.at } ?? false) || (prints.last.map { now < $0.at } ?? false) {
+            gait = nil
+            prints.removeAll(keepingCapacity: true)
+            if still { return }
+        }
+        while let oldest = prints.first, now - oldest.at >= Self.trailDuration { prints.removeFirst() }
+        guard pose.stride > 0 else {
+            gait = nil
+            return
+        }
+        defer { gait = Gait(pose: pose, at: now) }
+        // A full phase wraps at the near foot's landing; the other foot
+        // lands at half phase. Don't invent prints across a skipped frame.
+        guard let last = gait, now > last.at, now - last.at < 0.7,
+              (last.pose.heading < 0) == (pose.heading < 0),
+              hypot(pose.x - last.pose.x, pose.y - last.pose.y) < 2 else { return }
+        let near = pose.step < last.pose.step
+        let far = last.pose.step < 0.5 && pose.step >= 0.5
+        guard near || far else { return }
+        let advance = pose.step - last.pose.step + (near ? 1 : 0)
+        let u = ((near ? 1 : 0.5) - last.pose.step) / advance
+        let x = last.pose.x + u * (pose.x - last.pose.x)
+        let y = last.pose.y + u * (pose.y - last.pose.y)
+        let across = 15 * CityScale.kaijuScale / CityScale.groundTexelsPerWorldUnit * (near ? 1 : -1)
+        let ahead = pose.stride
+        let point = pose.heading < 0 ? CGPoint(x: x + across, y: y + ahead) : CGPoint(x: x + ahead, y: y + across)
+        prints.append(Print(point: point, heading: pose.heading, at: last.at + Double(u) * (now - last.at)))
+    }
+
+    private var flushAt: TimeInterval?
+    private var flushSource: CGPoint?
+    private var flushingTrees: [Tree] = []
+
+    func flushingTrees(near source: CGPoint, startedAt start: TimeInterval, woods: [Tree]) -> [Tree] {
+        if let flushSource, hypot(flushSource.x - source.x, flushSource.y - source.y) < 3 { return flushingTrees }
+        if let flushAt, abs(flushAt - start) < 0.01 { return flushingTrees }
+        flushSource = source
+        flushAt = start
+        flushingTrees.removeAll(keepingCapacity: true)
+        // Pick the nearest three distinct crowns within earshot. Do this
+        // once per roar, not for every wingbeat and not only when on camera.
+        for _ in 0..<3 {
+            var choice: Tree?
+            var closest: CGFloat = 58 * 58
+            for tree in woods {
+                let dx = tree.x - source.x, dy = tree.y - source.y
+                let distance = dx * dx + dy * dy
+                if distance < closest, !flushingTrees.contains(where: { hypot($0.x - tree.x, $0.y - tree.y) < 4 }) {
+                    closest = distance
+                    choice = tree
+                }
+            }
+            guard let choice else { break }
+            flushingTrees.append(choice)
+        }
+        return flushingTrees
+    }
+}
+
+/// Shared by the flight's culling, hit bounds and sunlight projection. All
+/// dimensions here are in the dragon stack's local coarse texels.
+enum CityDragonScene {
+    private static let sculptPitch =
+        CGFloat(CityVoxelFantasy.skySculptDensity) * CityVoxelFantasy.dragonScale * CityFantasyFX.texel
+
+    static func bounds(at anchor: CGPoint, angle: Int, rise: CGVector = CGVector(dx: 0, dy: -1)) -> CGRect {
+        let axisX = CityVoxelStack.screenDirection(local: CGVector(dx: 1, dy: 0), angleStep: angle)
+        let axisY = CityVoxelStack.screenDirection(local: CGVector(dx: 0, dy: 1), angleStep: angle)
+        // Contract with the sculpt: nose at +34, tail at -52, sails at ±36,
+        // horns at +39. Pad for the normalized ink fringe at either stride.
+        let midX = anchor.x - 9 * axisX.dx * sculptPitch + 19.5 * rise.dx * sculptPitch
+        let midY = anchor.y - 9 * axisX.dy * sculptPitch + 19.5 * rise.dy * sculptPitch
+        let rx = (43 * abs(axisX.dx) + 36 * abs(axisY.dx) + 19.5 * abs(rise.dx)) * sculptPitch + 3
+        let ry = (43 * abs(axisX.dy) + 36 * abs(axisY.dy) + 19.5 * abs(rise.dy)) * sculptPitch + 3
+        return CGRect(x: midX - rx, y: midY - ry, width: 2 * rx, height: 2 * ry)
+    }
+
+    /// Same bucketed ray as the cached voxel cast. Move the stamp by the
+    /// altitude term instead of rerasterizing each time the body heaves.
+    static func shadowProjection(_ dragon: CityFantasyFrame.Dragon, lighting: CityLighting.Sample)
+        -> (anchor: CGPoint, rise: CGVector) {
+        let geometry = lighting.geometryKey
+        let dx = CGFloat(geometry.shadowXQuarterUnits) / 40
+        let dy = CGFloat(geometry.shadowYQuarterUnits) / 40
+        return (IsoProjection.project(dragon.x + dx * dragon.z, dragon.y + dy * dragon.z),
+                CGVector(dx: dx - dy, dy: (dx + dy) * IsoProjection.fy / IsoProjection.s))
+    }
+
+    static let swiftCount = 5
+
+    static func swift(_ index: Int, around dragon: CityFantasyFrame.Dragon, time: TimeInterval)
+        -> (point: CGPoint, angle: Int, beat: Int, altitude: CGFloat) {
+        let clock = CGFloat(time)
+        let omega = 0.64 + 0.055 * CGFloat(index % 3)
+        let theta = clock * omega + CGFloat(index) * 2 * .pi / CGFloat(swiftCount)
+        let c = cos(theta), s = sin(theta), forward = cos(dragon.heading), right = sin(dragon.heading)
+        // Elongated orbit: birds pass underneath the wing on the inside
+        // turn, then climb clear on the outside turn.
+        let localX = -6.4 + 9.2 * c, localY = 14.8 * s
+        let x = dragon.x + localX * forward - localY * right
+        let y = dragon.y + localX * right + localY * forward
+        let z = dragon.z - 3.5 + 1.2 * cos(theta + 0.7)
+        let heading = dragon.heading + atan2(14.8 * c, 3.2 / omega - 9.2 * s)
+        let beat = Int(((clock * 3.8 + CGFloat(index) * 0.57) * 4).rounded(.down)) & 3
+        return (IsoProjection.project(x, y, z), CityVoxelStack.angleStep(heading: heading), beat, z)
+    }
+
+    static func drawSunbeams(context: inout GraphicsContext, at anchor: CGPoint,
+                             lighting: CityLighting.Sample, daylight: Double) {
+        let opacity = daylight * (0.11 + (1 - lighting.altitude) * 0.20)
+        guard opacity > 0.025 else { return }
+        let towardShade = CGFloat(-lighting.screenSide), down: CGFloat = 0.8
+        let length = hypot(towardShade, down)
+        let dx = towardShade / length, dy = down / length
+        let gold = CityFantasyFX.color(0xFFDA94)
+        let gradient = Gradient(stops: [
+            .init(color: .clear, location: 0), .init(color: gold.opacity(opacity * 0.72), location: 0.23),
+            .init(color: gold.opacity(opacity), location: 0.49), .init(color: .clear, location: 1)
+        ])
+        var beams = context
+        beams.blendMode = .screen
+        for (lane, reach, width) in [(-33.0, 68.0, 7.0), (-12.0, 54.0, 4.0), (25.0, 62.0, 9.0)] as [(CGFloat, CGFloat, CGFloat)] {
+            let cx = anchor.x - dy * lane, cy = anchor.y + dx * lane
+            let start = CGPoint(x: cx - dx * reach, y: cy - dy * reach)
+            let end = CGPoint(x: cx + dx * reach, y: cy + dy * reach)
+            var shaft = Path()
+            shaft.move(to: CGPoint(x: start.x - dy * width * 0.38, y: start.y + dx * width * 0.38))
+            shaft.addLine(to: CGPoint(x: start.x + dy * width * 0.38, y: start.y - dx * width * 0.38))
+            shaft.addLine(to: CGPoint(x: end.x + dy * width, y: end.y - dx * width))
+            shaft.addLine(to: CGPoint(x: end.x - dy * width, y: end.y + dx * width))
+            shaft.closeSubpath()
+            beams.fill(shaft, with: .linearGradient(gradient, startPoint: start, endPoint: end))
+        }
+    }
+
+    static func drawMotes(context: inout GraphicsContext, around dragon: CityFantasyFrame.Dragon, time: TimeInterval) {
+        var dust = Path(), gleams = Path()
+        let forward = cos(dragon.heading), right = sin(dragon.heading)
+        for i in 0..<22 {
+            let slot = time * 0.48 + Double(i) / 22
+            let u = CGFloat(slot - floor(slot))
+            let x = -1.6 - 11.4 * u
+            let y = CGFloat(i % 2 == 0 ? 1 : -1) * (1.3 + 4.0 * u) + sin(CGFloat(i) * 2.4 + u * 5) * 1.7
+            let z = dragon.z + 1.8 - 4.4 * u + 1.2 * cos(CGFloat(i) * 1.7 + u * 4)
+            let point = IsoProjection.project(dragon.x + forward * x - right * y, dragon.y + right * x + forward * y, z)
+            if i.isMultiple(of: 4), u < 0.68 {
+                CityFantasyFX.addTexel(&gleams, point, 5)
+            } else {
+                CityFantasyFX.addTexel(&dust, point, 3)
+            }
+        }
+        CityFantasyFX.fill(&context, dust, 0xF7BC62, 0.56)
+        CityFantasyFX.fill(&context, gleams, 0xFFE5A2, 0.87)
+    }
+}
+
+enum CityFairyGroveFX {
+    static func insectActivity(glow: Double, night: Double) -> (butterflies: Double, fireflies: Double) {
+        guard glow > 0 else { return (0, 0) }
+        let t = max(0, min(1, (night - 0.30) / 0.40))
+        let dusk = t * t * (3 - 2 * t)
+        let activity = 0.52 + 0.48 * sqrt(glow)
+        return (activity * (1 - dusk), activity * dusk)
+    }
+
+    static func drawInsects(context: inout GraphicsContext, center: CGPoint, glow: Double, night: Double, time: TimeInterval) {
+        let activity = insectActivity(glow: glow, night: night)
+        guard activity.butterflies > 0.02 || activity.fireflies > 0.02 else { return }
+        let clock = CGFloat(time)
+        if activity.butterflies > 0.02 {
+            var amber = Path(), blue = Path(), body = Path()
+            let b = CityFantasyFX.texel
+            for i in 0..<5 {
+                let seed = CGFloat(i)
+                let a = seed * 2.4 + clock * (i.isMultiple(of: 2) ? 0.82 : -0.63)
+                let r = 0.64 + 0.30 * sin(seed * 1.8 + clock * 1.1)
+                let z = 0.62 + 0.32 * cos(clock * 1.7 + seed * 2.7)
+                let p = IsoProjection.project(center.x + r * cos(a), center.y + r * sin(a), z)
+                let width = (1.2 + 3.2 * abs(sin(clock * 16 + seed))) * b
+                let left = CGPoint(x: p.x - width, y: p.y - b), right = CGPoint(x: p.x + width, y: p.y - b)
+                if i.isMultiple(of: 2) {
+                    CityFantasyFX.addTexel(&amber, left, 4)
+                    CityFantasyFX.addTexel(&amber, right, 4)
+                } else {
+                    CityFantasyFX.addTexel(&blue, left, 4)
+                    CityFantasyFX.addTexel(&blue, right, 4)
+                }
+                CityFantasyFX.addTexel(&body, p, 2)
+            }
+            CityFantasyFX.fill(&context, amber, 0xFFBF5C, activity.butterflies)
+            CityFantasyFX.fill(&context, blue, 0x86DDEC, activity.butterflies)
+            CityFantasyFX.fill(&context, body, 0x532F36, activity.butterflies)
+        }
+        if activity.fireflies > 0.02 {
+            var dim = Path(), gleams = Path(), cores = Path()
+            for i in 0..<10 {
+                let seed = CGFloat(i)
+                let a = seed * 2.4 + clock * 0.43
+                let r = 0.66 + 0.40 * sin(clock * 0.73 + seed * 1.8)
+                let z = 0.43 + 0.40 * (0.5 + 0.5 * sin(clock * 0.91 + seed))
+                let p = IsoProjection.project(center.x + r * cos(a), center.y + r * sin(a), z)
+                if sin(clock * 3.6 + seed * 2.3) > 0 {
+                    CityFantasyFX.addTexel(&gleams, p, 7)
+                    CityFantasyFX.addTexel(&cores, p, 4)
+                } else {
+                    CityFantasyFX.addTexel(&dim, p, 3)
+                }
+            }
+            CityFantasyFX.fill(&context, gleams, 0xDDE982, 0.22 * activity.fireflies)
+            CityFantasyFX.fill(&context, dim, 0xCFEA80, 0.58 * activity.fireflies)
+            CityFantasyFX.fill(&context, cores, 0xF6FFA2, activity.fireflies)
+        }
+    }
+}
+
+/// Fixed river contours and seeded whitecap sites; only the current's short
+/// strokes and the shore fog advance with time.
+@MainActor
+private struct CityAbyssWaterGeometry {
+    struct Crest {
+        let center: CGPoint
+        let phase: CGFloat
+        let length: CGFloat
+        let lean: CGFloat
+        let whitecap: Bool
+    }
+
+    let wet: Path
+    let shelf: Path
+    let channel: Path
+    let trench: Path
+    let bounds: CGRect
+
+    init(recessed: Bool) {
+        let z = recessed ? CityWaterline.surfaceZ : 0
+        let stations = CityScape.riverStations
+        let shore = recessed ? CityShoreline.bevelRun + 0.08 : 0.20
+        func band(_ low: CGFloat, _ high: CGFloat) -> Path {
+            func p(_ station: CityScape.RiverStation, _ ratio: CGFloat) -> CGPoint {
+                let west = station.west + 0.20, east = station.east - shore
+                return IsoProjection.project(station.x + west + (east - west) * ratio, station.y, z)
+            }
+            var path = Path()
+            path.addLines(stations.map { p($0, low) } + stations.reversed().map { p($0, high) })
+            path.closeSubpath()
+            return path
+        }
+        let shelf = band(0, 1)
+        self.shelf = shelf
+        channel = band(0.13, 0.85)
+        trench = band(0.34, 0.74)
+        bounds = shelf.boundingRect
+        var wet = shelf
+        wet.addPath(CityShoreline.islandLens(expand: recessed ? CityShoreline.islandSandStep + 0.36 : 0.30,
+                                            z: recessed ? z / 2 : 0))
+        self.wet = wet
+    }
+
+    static let recessed = CityAbyssWaterGeometry(recessed: true)
+    static let flat = CityAbyssWaterGeometry(recessed: false)
+
+    static let crests: [Crest] = {
+        var crests: [Crest] = []
+        crests.reserveCapacity(CityScape.riverStationCount * 3)
+        for station in CityScape.riverStations.dropFirst().dropLast() {
+            let count = CityScape.riverLagoonRange.contains(station.s) ? 10 : 2
+            for index in 0..<count {
+                let seed = UInt(bitPattern: cityStableByteHash("abyss-crest-\(Int(station.s * 600))-\(index)"))
+                let s = station.s + CGFloat(seed % 13) * 0.001 - 0.006
+                let half = CityScape.riverHalfWidth(s), east = half + CityScape.riverLagoonBulge(s)
+                let u = 0.08 + CGFloat((seed >> 8) % 85) * 0.01
+                let world = CityScape.riverPoint(s, lateral: -half + (half + east) * u)
+                guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
+                crests.append(Crest(center: IsoProjection.project(world.x, world.y),
+                                    phase: CGFloat((seed >> 16) % 100) * 0.15,
+                                    length: 2.6 + CGFloat((seed >> 24) % 10) * 0.44,
+                                    lean: CGFloat(Int((seed >> 29) % 9) - 4) * 0.23, whitecap: (seed >> 5) % 3 == 0))
+            }
+        }
+        return crests
+    }()
+}
+
+private enum CityAbyssGulls {
+    static let scale: CGFloat = 3.25
+    static let flightTime = 7.5
+    static let count = 7
+    static let keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }
+
+    static func stack(beat: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-3, -1, 0, 6, 2, 2, 0xC6CDCB, material: .matte)
+        stack.box(2, -1, 1, 2, 2, 2, 0xE5E7DF, material: .matte)
+        stack.box(4, 0, 1, 2, 1, 1, 0xB3A482, material: .matte)
+        stack.box(-5, -1, 0, 3, 2, 1, 0xABB6B6, material: .matte)
+        let lift = [1, 3, 1, -2][beat]
+        for side in [-1, 1] {
+            for span in 0..<7 {
+                let y = side == 1 ? span + 1 : -span - 2
+                let z = lift * span / 5
+                stack.box(1 - span / 2, y, z, span < 4 ? 3 : 2, 1, 1,
+                          span > 4 ? 0x525F63 : 0xD0D9D6, material: .matte)
+            }
+        }
+        return stack
+    }
+}
+
+extension CityRenderer {
+    func clipAbyssWater(_ context: inout GraphicsContext) {
+        let geometry = renderStyle == .voxel ? CityAbyssWaterGeometry.recessed : .flat
+        context.clip(to: geometry.wet, style: FillStyle(eoFill: true))
+    }
+
+    func drawAbyssWater(context: inout GraphicsContext, cthulhu: CityFantasyFrame.Cthulhu, time: TimeInterval,
+                        sample: CityPalette.Sample, wind: Double, visible: CGRect) {
+        let voxel = renderStyle == .voxel
+        let geometry = voxel ? CityAbyssWaterGeometry.recessed : .flat
+        guard visible.intersects(geometry.bounds.insetBy(dx: -12, dy: -12)) else { return }
+        let risen = cthulhu.stage == .risen
+        let power = risen ? 1.0 : 0.76
+        var surface = context
+        clipAbyssWater(&surface)
+        // A silted shelf and submerged trench, not a color filter over land.
+        surface.fill(geometry.shelf, with: .color(nightified(RGB(r: 49, g: 82, b: 77), sample: sample).opacity(0.91 * power)))
+        surface.fill(geometry.channel, with: .color(nightified(RGB(r: 19, g: 44, b: 43), sample: sample).opacity(0.92 * power)))
+        surface.fill(geometry.trench, with: .color(nightified(RGB(r: 9, g: 25, b: 24), sample: sample).opacity(0.88 * power)))
+
+        let drop = voxel ? CityWaterline.screenDrop : 0
+        let drift = CGFloat(time * (0.9 + 0.7 * wind))
+        var breaking = Path(), ripple = Path(), trough = Path()
+        for crest in CityAbyssWaterGeometry.crests {
+            let p = CGPoint(x: crest.center.x, y: crest.center.y + drop)
+            guard visible.contains(p) else { continue }
+            let cycle = drift + crest.phase
+            let roll = sin(cycle)
+            let x = p.x + 1.1 * roll, y = p.y + 0.7 * cos(cycle)
+            let l = crest.length * (0.87 + 0.13 * roll)
+            let dy = crest.lean
+            trough.move(to: CGPoint(x: x - l * 0.46, y: y + 1.04))
+            trough.addQuadCurve(to: CGPoint(x: x + l * 0.54, y: y + 1.04 + dy),
+                                control: CGPoint(x: x, y: y + 0.75 + dy * 0.5))
+            let cap = (crest.whitecap || roll > 0.66) && roll > (risen ? -0.35 : 0.22)
+            if cap {
+                breaking.move(to: CGPoint(x: x - l * 0.5, y: y))
+                breaking.addQuadCurve(to: CGPoint(x: x + l * 0.12, y: y + dy * 0.6),
+                                      control: CGPoint(x: x - l * 0.21, y: y - 0.55))
+                breaking.move(to: CGPoint(x: x + l * 0.28, y: y + dy * 0.64))
+                breaking.addLine(to: CGPoint(x: x + l * 0.5, y: y + dy))
+            } else {
+                ripple.move(to: CGPoint(x: x - l * 0.43, y: y))
+                ripple.addQuadCurve(to: CGPoint(x: x + l * 0.36, y: y + dy),
+                                    control: CGPoint(x: x - l * 0.01, y: y - 0.38 + dy * 0.5))
+            }
+        }
+        surface.stroke(trough, with: .color(Color(red: 0.02, green: 0.085, blue: 0.08).opacity(0.56 * power)), lineWidth: 1.1)
+        surface.stroke(ripple, with: .color(Color(red: 0.57, green: 0.65, blue: 0.64).opacity(0.36 * power)), lineWidth: 0.77)
+        surface.stroke(breaking, with: .color(Color(red: 0.85, green: 0.89, blue: 0.87).opacity(0.73 * power)), lineWidth: 1.0)
+    }
+
+    func enqueueAbyssMonoliths(_ rocks: [CityAbyssMonolith], queue: inout CityLiveQueue,
+                               context: inout GraphicsContext, caster: CityRenderer,
+                               seen: (CGFloat, CGFloat, CGFloat) -> Bool) {
+        var shadowSurface = context
+        var clipped = false
+        let z = CityWaterline.surfaceZ
+        for rock in rocks {
+            let c = rock.center
+            guard seen(c.x, c.y, z + rock.height / 2) else { continue }
+            let origin = IsoProjection.project(c.x, c.y, z)
+            let rect = rock.footprint
+            let shape = CityAbyssBasalt.shapes[rock.variant]
+            if !clipped {
+                clipAbyssWater(&shadowSurface)
+                clipped = true
+            }
+            caster.drawVoxelShadow(context: &shadowSurface, key: rock.stackKey, at: origin,
+                                   scale: CityAbyssBasalt.scale, build: shape.stack)
+            let box = CityWorldBox(x: rect.minX, y: rect.minY, w: rect.width, d: rect.height, z0: z, z1: z + rock.height)
+            queue.enqueue(CitySceneEntity(
+                id: rock.stackKey, layer: .world, anchor: CityWorldAnchor(x: c.x, y: c.y, z: z),
+                sortKey: IsoProjection.sortKey(x: c.x, y: c.y), box: box
+            )) { [self] ctx in
+                var context = ctx
+                drawVoxel(context: &context, key: rock.stackKey, at: origin, surfaceZ: z, scale: CityAbyssBasalt.scale,
+                          nearbyLights: false, build: shape.stack)
+            }
+        }
+    }
+
+    /// The lagoon colony takes flight away from the same disturbances as the
+    /// inland flocks. The undisturbed shore has no circling gull overlay.
+    func enqueueAbyssGulls(queue: inout CityLiveQueue, site: CGPoint, sources: [CGPoint], elapsed: TimeInterval,
+                           seen: (CGFloat, CGFloat, CGFloat) -> Bool) {
+        guard !reduceMotion, elapsed >= 0, elapsed < CityAbyssGulls.flightTime,
+              let panic = Self.wildlifePanic(at: site, sources: sources, radius: 95) else { return }
+        let origin = CityFantasyLayout.riverCoordinates(site).s
+        for index in 0..<CityAbyssGulls.count {
+            let age = elapsed - Double(index) * 0.115
+            guard age > 0 else { continue }
+            let s = origin + CGFloat(index - 3) * 0.009
+            let shore = CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)
+            let start = CityScape.riverPoint(s, lateral: shore + 0.15 * CGFloat(index % 3))
+            let heading = panic.heading + CGFloat(index - 3) * 0.2
+            let speed = (1.65 + 0.22 * CGFloat(index % 3)) * (0.65 + 0.55 * panic.strength)
+            let vx = cos(heading) * speed, vy = sin(heading) * speed
+            let x = start.x + vx * CGFloat(age), y = start.y + vy * CGFloat(age)
+            let z = CGFloat(0.25 + 6.5 * (1 - exp(-age * 0.64)) + age * 0.55)
+            guard seen(x, y, z) else { continue }
+            let point = IsoProjection.project(x, y, z)
+            let beat = Int(age * 8 + Double(index)) & 3
+            let angle = CityVoxelStack.angleStep(heading: heading)
+            let opacity = min(1, age * 4, (CityAbyssGulls.flightTime - elapsed) * 0.8)
+            queue.enqueue(CitySceneEntity(
+                id: "abyss-gull-\(index)", layer: .aerial, anchor: CityWorldAnchor(x: x, y: y, z: z),
+                sortKey: IsoProjection.sortKey(x: x, y: y),
+                projectedVisualBounds: CGRect(x: point.x - 5, y: point.y - 4, width: 10, height: 8)
+            )) { [self] ctx in
+                var bird = ctx
+                bird.opacity *= opacity
+                drawVoxel(context: &bird, key: CityAbyssGulls.keys[beat], at: point, angle: angle, surfaceZ: z,
+                          scale: CityAbyssGulls.scale, nearbyLights: false) { CityAbyssGulls.stack(beat: beat) }
+            }
+        }
+    }
+
+    /// A short wake on the lee side of a rising tentacle, never a ring.
+    func drawAbyssLeeWash(context: inout GraphicsContext, at foot: CGPoint, time: Double, phase: CGFloat) {
+        let shift = 0.65 * sin(CGFloat(time) * 1.7 + phase)
+        var foam = Path()
+        foam.move(to: CGPoint(x: foot.x + shift - 2.3, y: foot.y + 1.8))
+        foam.addLine(to: CGPoint(x: foot.x + shift + 0.9, y: foot.y + 1.3))
+        foam.move(to: CGPoint(x: foot.x + shift + 2.0, y: foot.y + 1.2))
+        foam.addLine(to: CGPoint(x: foot.x + shift + 3.3, y: foot.y + 0.9))
+        let salt = Color(red: 0.82, green: 0.86, blue: 0.84)
+        context.stroke(foam, with: .color(salt.opacity(0.69)), lineWidth: 0.84)
+    }
+
+    func drawAbyssShoreFog(context: inout GraphicsContext, cthulhu: CityFantasyFrame.Cthulhu, time: TimeInterval,
+                          wind: Double, visible: CGRect) {
+        let originS = CityFantasyLayout.riverCoordinates(cthulhu.site).s
+        let power = cthulhu.stage == .risen ? 1.0 : 0.62
+        let mist = Color(red: 0.72, green: 0.80, blue: 0.78)
+        let visible = visible.insetBy(dx: -46, dy: -16)
+        for index in 0..<10 {
+            let phase = CGFloat(time * 0.34 + Double(index) * 1.22)
+            let side: CGFloat = index.isMultiple(of: 3) ? -1 : 1
+            let s = originS + CGFloat(index - 4) * 0.024 + sin(phase) * 0.012
+            guard (0.04...0.96).contains(s) else { continue }
+            func bankPoint(_ s: CGFloat) -> CGPoint {
+                let bulge = side > 0 ? CityScape.riverLagoonBulge(s) : 0
+                let offset = side * (CityScape.riverHalfWidth(s) + bulge - 0.6 + cos(phase) * CGFloat(0.7 + wind))
+                let p = CityScape.riverPoint(s, lateral: offset)
+                return IsoProjection.project(p.x, p.y, 0.22 + sin(phase) * 0.12)
+            }
+            let c = bankPoint(s)
+            guard visible.contains(c) else { continue }
+            let a = bankPoint(s - 0.025), b = bankPoint(s + 0.025)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let length = max(1, hypot(dx, dy))
+            let ux = dx / length, uy = dy / length
+            let run = 16 + CGFloat(index % 4) * 5 + 2 * sin(phase)
+            let loft = 3.4 + CGFloat(index % 3) * 1.1 + 0.8 * cos(phase)
+            func p(_ along: CGFloat, _ cross: CGFloat) -> CGPoint {
+                CGPoint(x: c.x + ux * along - uy * cross, y: c.y + uy * along + ux * cross)
+            }
+            var bank = Path()
+            bank.move(to: p(-run, 0))
+            bank.addCurve(to: p(run, -0.7), control1: p(-run * 0.45, -loft * 1.3), control2: p(run * 0.35, -loft * 0.62))
+            bank.addCurve(to: p(-run, 0), control1: p(run * 0.25, loft * 1.1), control2: p(-run * 0.55, loft * 0.68))
+            bank.closeSubpath()
+            let alpha = power * (0.44 + 0.08 * Double(cos(phase)))
+            var wisps = Path()
+            for knot in 0..<13 {
+                let u = CGFloat(knot - 6) / 7
+                let q = p(u * run, 1.7 * sin(phase + u * 6))
+                let span = loft * (1 - 0.7 * abs(u))
+                wisps.addRect(CGRect(x: q.x - span, y: q.y - span, width: 2 * span, height: 1.4 * span))
+            }
+            context.fill(wisps, with: .color(mist.opacity(alpha * 0.36)))
+            context.fill(bank, with: .linearGradient(
+                Gradient(stops: [.init(color: mist.opacity(0), location: 0),
+                                 .init(color: mist.opacity(alpha), location: 0.51),
+                                 .init(color: mist.opacity(0), location: 1)]),
+                startPoint: p(0, -loft), endPoint: p(0, loft)))
+        }
+    }
+}
+
+// MARK: - Roof events
+
+extension CityRenderer {
+    /// Recessed iron heat exchanger. Two banks of incandescent fins and a
+    /// lipped outlet fit on the roof peak, independently of pavilion style.
+    nonisolated static func coolingStack() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-21, -16, -6, 42, 32, 7, 0x353443, material: .metal)
+        stack.box(-18, -13, 1, 36, 26, 20, 0x423942, material: .metal)
+        for z in stride(from: 3, through: 15, by: 4) {
+            for x in [-15, 1] {
+                stack.box(x, 13, z, 14, 2, 2, 0xFF892E, material: .metal, emission: 245)
+            }
+            stack.box(18, -10, z, 2, 20, 2, 0xFFB14D, material: .metal, emission: 242)
+        }
+        stack.box(-20, -15, 20, 40, 30, 3, 0x877677, material: .metal)
+        stack.box(-16, -11, 23, 32, 22, 1, 0x302838, material: .metal)
+        for x in stride(from: -14, through: 14, by: 5) {
+            stack.box(x, -11, 24, 2, 22, 1, 0xAD8C73, material: .metal)
+        }
+        return stack
+    }
+
+    func drawRoofEvent(_ context: inout GraphicsContext, anchor: CityWorldAnchor, failure: CityBlockPower.Failure?,
+                       time: Double, wind: Double) {
+        var point = IsoProjection.project(anchor.x, anchor.y, anchor.z)
+        if failure == nil, voxelFrame != nil {
+            drawVoxel(context: &context, key: "roof.cooler", at: point, surfaceZ: anchor.z, nearbyLights: false,
+                      build: Self.coolingStack)
+            point.y -= 25 * CityFantasyFX.texel
+        }
+        let dark = failure != nil
+        let rise: CGFloat = dark ? 60 : 46
+        let seed = Double(anchor.x * 0.67 + anchor.y * 0.31)
+        let phase = reduceMotion ? 0.06 : time * 0.31 + seed
+        let strength = failure?.smoke ?? 1
+        for i in 0..<9 {
+            let cycle = phase + Double(i) / 9
+            let u = cycle - floor(cycle)
+            let x = point.x + (3 + 16 * wind) * u * u + sin(seed + u * 8) * (0.7 + 2 * u)
+            let y = point.y - rise * u
+            let width = CGFloat(2.2 + 5.2 * u)
+            var cloud = Path()
+            for row in -2...2 {
+                let r = width * (1 - Double(abs(row)) * 0.18)
+                let offset = sin(Double(row + i) * 3.7) * width * 0.42
+                cloud.addRect(CGRect(x: CityFantasyFX.snap(x + offset - r), y: CityFantasyFX.snap(y) + CGFloat(row) * width * 0.55,
+                                     width: 2 * r, height: width * 0.57))
+            }
+            let color: UInt32 = dark ? (i % 2 == 0 ? 0x211F32 : 0x453C48) : (i % 2 == 0 ? 0xE4EFF1 : 0xFFF6DD)
+            CityFantasyFX.fill(&context, cloud, color, strength * (dark ? 0.92 : 0.68) * (1 - u))
+        }
+        if let failure, failure.arc {
+            var discharge = Path()
+            for side in [-1.0, 1.0] {
+                let offset = side * (failure.age < 0.3 ? 1 : 1.4)
+                discharge.move(to: point)
+                for (dx, dy) in [(4.0, -3.0), (2.0, -5.0), (7.0, -8.0), (6.0, -10.0), (10.0, -12.0)] {
+                    discharge.addLine(to: CGPoint(x: point.x + dx * offset, y: point.y + dy))
+                }
+            }
+            context.stroke(discharge, with: .color(CityFantasyFX.color(0x6897FF)), lineWidth: 2.2)
+            context.stroke(discharge, with: .color(.white), lineWidth: 0.95)
         }
     }
 }

@@ -21,7 +21,8 @@ final class CityBlockPowerTests: XCTestCase {
         let job = try XCTUnwrap(snapshot.nodes.first?.jobs.first)
         let event = StampedWorldEvent(event: .jobFailedOrCancelled(job: job, plotIDs: ["a", "b"], state: "FAILED"), date: now)
         func frame(_ seconds: Double, still: Bool = false) -> CityBlockPower {
-            CityBlockPower(plots: [], events: [event], date: now.addingTimeInterval(seconds), notice: nil, reduceMotion: still)
+            CityBlockPower(plots: [], ruinTiers: [:], events: [event], date: now.addingTimeInterval(seconds),
+                           notice: nil, reduceMotion: still)
         }
         XCTAssertNil(frame(-1).failure("a"))
         XCTAssertNil(frame(0).failure("c"))
@@ -46,7 +47,8 @@ final class CityBlockPowerTests: XCTestCase {
         let notice = CityUFOGroundNotice(ufo: .init(x: landing.x, y: landing.y, altitude: 10, beam: 1))
         var states = Set<Bool>()
         for i in 0..<16 {
-            let grid = CityBlockPower(plots: plots, events: [], date: now.addingTimeInterval(Double(i) * 0.21),
+            let grid = CityBlockPower(plots: plots, ruinTiers: [ruin.id: .abandoned], events: [],
+                                      date: now.addingTimeInterval(Double(i) * 0.21),
                                       notice: notice, reduceMotion: false)
             XCTAssertTrue(grid.lampOut(curb))
             XCTAssertFalse(grid.lampOut(CGPoint(x: landing.x + 20, y: landing.y)))
@@ -59,6 +61,7 @@ final class CityBlockPowerTests: XCTestCase {
         var signals = CityMythicSignals(tier: .storm)
         XCTAssertEqual(CitySkyOmens(signals: signals, showcase: nil).blackStarVisibility(night: 1), 0)
         signals.faults = [.init(kind: .down, plotID: "n8", label: "n8 down")]
+        signals.ruinTiers["n8"] = .collapsed
         let sky = CitySkyOmens(signals: signals, showcase: nil)
         XCTAssertEqual(sky.abyss, .risen)
         XCTAssertEqual(sky.blackStarVisibility(night: 0), 0)

@@ -20,9 +20,12 @@ extension CityRenderer {
         for golemPose: CityIsometricTitanGeometry,
         scape: CityScape,
         staticPaths: CitySceneStaticPaths,
-        spriteAtlas: CitySpriteAtlas = .shared
+        spriteAtlas: CitySpriteAtlas = .shared,
+        renderStyle: CityRenderStyle = .voxel
     ) -> CGSize {
-        let islandPlots = scape.plots.filter { civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil }
+        let islandPlots = scape.plots.filter {
+            $0.isCivic && (renderStyle == .voxel || civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil)
+        }
         guard !islandPlots.isEmpty else { return .zero }
         let footprint = golemPose.worldFootprintBounds
         let maxShiftX = max(0, staticPaths.groundWorldBounds.maxX - 3.0 - footprint.maxX)
@@ -41,7 +44,8 @@ extension CityRenderer {
     }
 
     func titanSpriteWorldOffset(for golemPose: CityIsometricTitanGeometry) -> CGSize {
-        Self.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
+        Self.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths,
+                                   spriteAtlas: spriteAtlas, renderStyle: renderStyle)
     }
 
     /// Golem runes: glowing eyes and core, and drifting leaves and hearts
@@ -416,14 +420,17 @@ extension CityRenderer {
     }
 
     func worksChasmBounds() -> CGRect? {
-        Self.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas)
+        Self.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds,
+                             spriteAtlas: spriteAtlas, renderStyle: renderStyle)
     }
 
     nonisolated static func worksChasmBounds(
-        scape: CityScape, groundWorldBounds: CGRect, spriteAtlas: CitySpriteAtlas
+        scape: CityScape, groundWorldBounds: CGRect, spriteAtlas: CitySpriteAtlas, renderStyle: CityRenderStyle = .sprites
     ) -> CGRect? {
         worksChasmBounds(
-            plots: scape.plots.filter { civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil },
+            plots: scape.plots.filter {
+                $0.isCivic && (renderStyle == .voxel || civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil)
+            },
             groundWorldBounds: groundWorldBounds, gate: scape.worksGate
         )
     }
@@ -492,8 +499,12 @@ extension CityRenderer {
         return spriteAtlas.firstAvailableKey(candidates)
     }
 
-    func civicIslandSpriteKey(for plot: CityPlot) -> String? {
-        Self.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas)
+    func civicIslandKey(for plot: CityPlot) -> String? {
+        guard plot.isCivic else { return nil }
+        if renderStyle == .sprites { return Self.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas) }
+        if plot.isOODCivic { return "island.ood" }
+        if plot.isDebugCivic { return "island.debug" }
+        return "island.\(plot.civicArchetype.rawValue)"
     }
 
     nonisolated static let annexVents = [CGPoint(x: 4.6, y: 13.2), CGPoint(x: 7.4, y: 13.2)]
@@ -515,7 +526,7 @@ extension CityRenderer {
             let period: TimeInterval = bucket >= 3 ? 1.8 : 3.2
             let silo = archetype.silo
             let stack = archetype.chimney ?? silo
-            let islandKey = onFloatingIsland ? civicIslandSpriteKey(for: plot) : nil
+            let islandKey = onFloatingIsland ? civicIslandKey(for: plot) : nil
             let siloOffset = civicIslandSiloOffset(for: plot, islandKey: islandKey)
             let stackOffsetX: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dx : civicIslandHallNudge) : 0
             let stackOffsetY: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dy : civicIslandHallNudge) : 0
@@ -628,7 +639,8 @@ extension CityRenderer {
                                 action: .wait, speedMultiplier: queueSpeed)
             }
             let showClock = !reduceMotion && ((Int(floor(tNow / 3.0)) + i) % 4 == 0)
-            let emote: String? = showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil
+            let emote = telemetryQueueEmote(jobID: job.id)
+                ?? (showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil)
             queue.enqueue(.init(id: "works-queue-\(job.id)", layer: .world, 
                                 anchor: .init(x: qx, y: qy, z: 0.05), sortKey: IsoProjection.sortKey(x: qx, y: qy),
                                 screenBounds: Self.humanSpriteBounds(at: point, spriteAtlas: spriteAtlas))) { ctx in
@@ -654,6 +666,7 @@ extension CityRenderer {
         context: inout GraphicsContext,
         roof: CityWorldAnchor,
         angle: Angle,
+        target: CGPoint?,
         visibleRect: CGRect,
         cameraScale: CGFloat,
         sample: CityPalette.Sample,
@@ -662,7 +675,7 @@ extension CityRenderer {
         let apex = IsoProjection.project(roof.x, roof.y, roof.z)
         guard CityRenderPolicies.shouldDrawSearchlight(apex: apex, in: visibleRect) else { return }
 
-        let geometry = CityRenderPolicies.searchlightGeometry(apex: apex, angle: angle, cameraScale: cameraScale)
+        let geometry = CityRenderPolicies.searchlightGeometry(apex: apex, angle: angle, cameraScale: cameraScale, target: target)
         let teal = Color(red: 0.31, green: 0.89, blue: 0.76)
         // The hero light of the night: a layered wedge — soft outer edge, hot
         // core, and a near-white spine — bright enough to read at 1x while the
@@ -767,7 +780,7 @@ extension CityRenderer {
     /// Telemetry-charged dorsal plates and atomic breath on the non-voxel rig.
     func drawKaijuMoodFX(
         context: inout GraphicsContext,
-        pose: CityWhimsy.KaijuPose,
+        pose: CityWorldDirector.KaijuPose,
         time: TimeInterval
     ) {
         let bounds = CityCreatureGeometry.kaijuProjectedBounds(for: pose)
@@ -829,7 +842,7 @@ extension CityRenderer {
     /// silhouette reads the same whichever way the creature patrols.
     func drawKaiju(
         context: inout GraphicsContext,
-        pose: CityWhimsy.KaijuPose,
+        pose: CityWorldDirector.KaijuPose,
         sample: CityPalette.Sample,
         detail: CityCreatureDetail,
         clay: Bool = false,
@@ -1459,30 +1472,41 @@ extension CityRenderPolicies {
     static let searchlightMaximumScreenLength: CGFloat = 80
     static let searchlightMaximumScreenHalfWidth: CGFloat = 5.5
 
-    static func searchlightGeometry(apex: CGPoint, angle: Angle, cameraScale: CGFloat) -> CitySearchlightGeometry {
+    static func searchlightGeometry(apex: CGPoint, angle: Angle, cameraScale: CGFloat,
+                                    target: CGPoint? = nil) -> CitySearchlightGeometry {
         let radians = angle.radians
         let dx = CGFloat(cos(radians))
         let dy = CGFloat(sin(radians))
         let origin = IsoProjection.project(0, 0, 0)
         let baseTip = IsoProjection.project(dx * 26, dy * 26, 6)
         let baseLeft = IsoProjection.project(dx * 26 - dy * 1.5, dy * 26 + dx * 1.5, 6)
-        let tipOffset = CGSize(width: baseTip.x - origin.x, height: baseTip.y - origin.y)
-        let halfWidthOffset = CGSize(width: baseLeft.x - baseTip.x, height: baseLeft.y - baseTip.y)
-        let baseLength = (tipOffset.width * tipOffset.width + tipOffset.height * tipOffset.height).squareRoot()
-        let baseHalfWidth = (halfWidthOffset.width * halfWidthOffset.width + halfWidthOffset.height * halfWidthOffset.height).squareRoot()
+        var tipOffset = CGSize(width: baseTip.x - origin.x, height: baseTip.y - origin.y)
+        var halfWidthOffset = CGSize(width: baseLeft.x - baseTip.x, height: baseLeft.y - baseTip.y)
+        let baseLength = hypot(tipOffset.width, tipOffset.height)
+        let baseHalfWidth = hypot(halfWidthOffset.width, halfWidthOffset.height)
         let scale = max(cameraScale, 0.000_001)
-        let lengthRatio = min(1, searchlightMaximumScreenLength / (baseLength * scale))
-        let widthRatio = min(1, searchlightMaximumScreenHalfWidth / (baseHalfWidth * scale))
-        let cappedTipOffset = CGSize(width: tipOffset.width * lengthRatio, height: tipOffset.height * lengthRatio)
-        let cappedHalfWidthOffset = CGSize(width: halfWidthOffset.width * widthRatio, height: halfWidthOffset.height * widthRatio)
+        var length = min(baseLength, searchlightMaximumScreenLength / scale)
+        let halfWidth = min(baseHalfWidth, searchlightMaximumScreenHalfWidth / scale)
+        if let target {
+            let tx = target.x - apex.x, ty = target.y - apex.y
+            let reach = hypot(tx, ty)
+            if reach > 0.01 {
+                length = min(length, reach)
+                tipOffset = CGSize(width: tx * baseLength / reach, height: ty * baseLength / reach)
+                halfWidthOffset = CGSize(width: -ty * baseHalfWidth / reach, height: tx * baseHalfWidth / reach)
+            }
+        }
+        let cappedTipOffset = CGSize(width: tipOffset.width * length / baseLength, height: tipOffset.height * length / baseLength)
+        let cappedHalfWidthOffset = CGSize(width: halfWidthOffset.width * halfWidth / baseHalfWidth,
+                                           height: halfWidthOffset.height * halfWidth / baseHalfWidth)
         let tip = CGPoint(x: apex.x + cappedTipOffset.width, y: apex.y + cappedTipOffset.height)
 
         return CitySearchlightGeometry(
             tip: tip,
             left: CGPoint(x: tip.x + cappedHalfWidthOffset.width, y: tip.y + cappedHalfWidthOffset.height),
             right: CGPoint(x: tip.x - cappedHalfWidthOffset.width, y: tip.y - cappedHalfWidthOffset.height),
-            screenLength: baseLength * lengthRatio * scale,
-            screenHalfWidth: baseHalfWidth * widthRatio * scale
+            screenLength: length * scale,
+            screenHalfWidth: halfWidth * scale
         )
     }
 
@@ -1502,4 +1526,311 @@ extension CityRenderPolicies {
         band == .street ? HeadlightCone(length: 1.4, alpha: 0.10) : nil
     }
 
+}
+
+// MARK: - Golem terrace
+
+
+extension CityRenderer {
+    func drawGolemTerrace(context: inout GraphicsContext, caster: CityRenderer, at anchor: CGPoint, visible: CGRect) {
+        guard voxelFrame != nil,
+              visible.intersects(CGRect(x: anchor.x - 160, y: anchor.y - 98, width: 320, height: 196)) else { return }
+        let key = "golem.terrace"
+        let scale = CityVoxelGolemTerrace.deckScale
+        caster.drawVoxelShadow(context: &context, key: key, at: anchor, scale: scale, build: CityVoxelGolemTerrace.deck)
+        drawVoxel(context: &context, key: key, at: anchor, scale: scale, nearbyLights: false,
+                  build: CityVoxelGolemTerrace.deck)
+    }
+
+    func enqueueGolemTerrace(queue: inout CityLiveQueue, context: inout GraphicsContext, caster: CityRenderer,
+                             frame f: CityFantasyFrame.Golem, visible: CGRect, date: Date,
+                             pose: CityIsometricTitanGeometry, offset: CGSize, wake: Double, winking: Bool,
+                             titanVisible: Bool, history: CityCreaturePresentation, birdsActive: Bool,
+                             panicSources: [CGPoint], panicElapsed: TimeInterval?) {
+        let defending = f.ward > 0
+        let healthy = f.runes > 0 && !defending
+        let now = date.timeIntervalSinceReferenceDate
+        let time = reduceMotion ? 0 : now
+        let transition = history.golem(ward: defending, healthy: healthy, now: now, still: reduceMotion)
+        guard titanVisible, defending || healthy || f.birds > 0 else { return }
+        // The director's rest center keeps the terrace founded while the
+        // shoulder and head articulate. Only the birds follow the posed pivot.
+        let x = f.center.x, y = f.center.y
+        let groundZ = CityVoxelGolemTerrace.deckZ
+
+        if defending {
+            for (index, offset) in CityVoxelGolemTerrace.stones.enumerated() {
+                let stage = CityVoxelGolemTerrace.stage(stone: index, rise: transition.rise)
+                guard stage > 0 else { continue }
+                let px = x + offset.x, py = y + offset.y
+                let point = IsoProjection.project(px, py, groundZ)
+                guard visible.insetBy(dx: -13, dy: -35).contains(point) else { continue }
+                let angle = index == 0 || index == 3 ? 15 : index == 2 ? 1 : 0
+                let scale = CityVoxelGolemTerrace.runestoneScale
+                let height = CityScale.world(CityVoxelGolemTerrace.exposedHeight(stone: index, stage: stage)) * scale
+                let key = "golem.stone.\(index).\(stage)"
+                let build = { CityVoxelGolemTerrace.runestone(stone: index, stage: stage) }
+                caster.drawVoxelShadow(context: &context, key: key, at: point, angle: angle, scale: scale, build: build)
+                queue.add(box: .around(x: px, y: py, radius: 1.5, z0: groundZ, z1: groundZ + height),
+                          screenBounds: nil, priority: IsoProjection.sortKey(x: px, y: py)) { [self] ctx in
+                    drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: groundZ, scale: scale,
+                              nearbyLights: false, build: build)
+                }
+            }
+            if transition.rise > 0.12 {
+                let phase = CGFloat(time.truncatingRemainder(dividingBy: 2 * .pi / 0.76)) * 0.76
+                for index in 0..<7 {
+                    let a = phase + CGFloat(index) * 2.39996
+                    let radius = 8.8 + CGFloat(index % 3) * 2.1
+                    let px = x + cos(a) * radius, py = y + sin(a) * radius * 0.78
+                    let z = groundZ + CGFloat(transition.rise) * (2.0 + CGFloat(index % 4) + 0.7 * sin(a * 2))
+                    let point = IsoProjection.project(px, py, z)
+                    guard visible.insetBy(dx: -8, dy: -8).contains(point) else { continue }
+                    let variant = index % 3
+                    let angle = index * 5 & 15
+                    let scale = CityVoxelGolemTerrace.shardScale
+                    let key = "golem.shard.\(variant)"
+                    let build = { CityVoxelGolemTerrace.shard(variant: variant) }
+                    let elevation = Int(((z - groundZ) * CityScale.groundTexelsPerWorldUnit / scale / 8).rounded()) * 8
+                    caster.drawVoxelShadow(context: &context, key: key, at: IsoProjection.project(px, py, groundZ),
+                                           angle: angle, scale: scale, elevation: elevation, build: build)
+                    queue.add(box: .around(x: px, y: py, radius: 0.6, z0: z, z1: z + 1),
+                              screenBounds: nil, priority: IsoProjection.sortKey(x: px, y: py)) { [self] ctx in
+                        drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: z, scale: scale,
+                                  nearbyLights: false, build: build)
+                    }
+                }
+            }
+        }
+
+        if healthy {
+            for (index, offset) in CityVoxelGolemTerrace.beds.enumerated() {
+                let px = x + offset.x, py = y + offset.y
+                let point = IsoProjection.project(px, py, groundZ)
+                guard visible.insetBy(dx: -8, dy: -12).contains(point) else { continue }
+                let variant = index % 3
+                let stage = transition.bloom >= 1 ? 2 : min(2, max(0, Int(transition.bloom * 3 - Double(index % 4) * 0.21)))
+                let angle = index * 3 & 15
+                let key = "golem.wildflowers.\(variant).\(stage)"
+                let scale = CityVoxelGolemTerrace.flowerScale
+                let build = { CityVoxelGolemTerrace.flowers(variant: variant, stage: stage) }
+                caster.drawVoxelShadow(context: &context, key: key, at: point, angle: angle, scale: scale, build: build)
+                queue.add(box: .around(x: px, y: py, radius: 1.1, z0: groundZ, z1: groundZ + 1.6),
+                          screenBounds: nil, priority: IsoProjection.sortKey(x: px, y: py)) { [self] ctx in
+                    drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: groundZ, scale: scale, build: build)
+                }
+            }
+        }
+        let posedBounds = pose.worldFootprintBounds
+        let perchWorld = CGPoint(x: posedBounds.midX + offset.width, y: posedBounds.midY + offset.height)
+        let perchPivot = IsoProjection.project(perchWorld.x, perchWorld.y)
+        guard visible.insetBy(dx: -95, dy: -120).contains(perchPivot) else { return }
+        let startle = reduceMotion ? 0 : Self.panicWave(elapsed: panicElapsed, duration: 5)
+        let panic = startle > 0 ? Self.wildlifePanic(at: perchWorld, sources: panicSources, radius: 100) : nil
+        let flight = startle * (panic?.strength ?? 0)
+        let birds = defending && birdsActive && flight > 0 ? 2 : f.birds
+        guard birds > 0 || healthy else { return }
+        let night = voxelFrame?.sample.night ?? 0
+        let extent = pose.nearSortKey + offset.width + offset.height
+        queue.enqueue(CitySceneEntity(id: "fantasy-golem-life", layer: .aerial,
+                                      anchor: CityWorldAnchor(x: x, y: y, z: 0), sortKey: extent + 0.5)) { [self] ctx in
+            if birds > 0 {
+                let perches = CityVoxelTitan.shoulderPerches(at: perchPivot, wake: wake, winking: winking)
+                for (index, perch) in perches.prefix(birds).enumerated() {
+                    if let panic, flight > 0 {
+                        let heading = panic.heading + (index == 0 ? -0.36 : 0.36)
+                        let distance = flight * (10 + 2 * CGFloat(index))
+                        let point = IsoProjection.project(perchWorld.x + cos(heading) * distance,
+                                                          perchWorld.y + sin(heading) * distance, flight * 7)
+                        let anchor = CGPoint(x: perch.x + point.x - perchPivot.x, y: perch.y + point.y - perchPivot.y)
+                        let beat = (Int(time * 11) + index) & 3
+                        drawVoxel(context: &ctx, key: "kaiju.wood-bird.\(beat)", at: anchor,
+                                  angle: CityVoxelStack.angleStep(heading: heading), scale: 2.1, nearbyLights: false) {
+                            CityKaijuVignetteFX.bird(beat: beat)
+                        }
+                    } else {
+                        let peck = !reduceMotion && (Int(time * 1.3 + Double(index) * 1.7) % 5 == 0) ? 1 : 0
+                        drawVoxel(context: &ctx, key: CityVoxelFantasy.birdKey(beat: peck), at: perch,
+                                  angle: index == 0 ? 3 : 13, scale: 2.1, nearbyLights: false) {
+                            CityVoxelFantasy.bird(beat: peck)
+                        }
+                    }
+                }
+            }
+            guard healthy, transition.bloom > 0 else { return }
+            var pollen = Path(), fireflies = Path()
+            let cycle = CGFloat((time * 0.24).truncatingRemainder(dividingBy: 1))
+            for (index, bed) in CityVoxelGolemTerrace.beds.enumerated() {
+                let u = (cycle + CGFloat(index) * 0.617).truncatingRemainder(dividingBy: 1)
+                guard u > 0.10, u < 0.90 else { continue }
+                let phase = u * 2 * .pi + CGFloat(index)
+                let point = IsoProjection.project(x + bed.x + sin(phase) * 0.8, y + bed.y + u * 0.9,
+                                                  groundZ + 1.1 + u * 2.5)
+                if night > 0.45 && (index % 2 == 0 || sin(phase) > 0) {
+                    CityFantasyFX.addTexel(&fireflies, point, 10)
+                } else {
+                    CityFantasyFX.addTexel(&pollen, point, u < 0.52 ? 6 : 4)
+                }
+            }
+            CityFantasyFX.fill(&ctx, pollen, 0xFFDC9B, (0.68 - 0.24 * night) * transition.bloom)
+            CityFantasyFX.fill(&ctx, fireflies, 0xD9F49C, (0.52 + 0.42 * night) * transition.bloom)
+        }
+    }
+}
+
+// MARK: - Forest guardian
+
+
+extension CityRenderer {
+    func drawKaijuStride(context: inout GraphicsContext, history: CityCreaturePresentation,
+                         now: TimeInterval, visible: CGRect) {
+        guard !reduceMotion else { return }
+        let bounds = visible.insetBy(dx: -32, dy: -24)
+        for print in history.prints {
+            let age = now - print.at
+            let center = IsoProjection.project(print.point.x, print.point.y, 0.015)
+            guard bounds.contains(center) else { continue }
+            var stamp = context
+            stamp.translateBy(x: center.x, y: center.y)
+            let darkness = max(0, 1 - age / CityCreaturePresentation.trailDuration)
+            stamp.fill(print.heading < 0 ? CityKaijuVignetteFX.leftPrint : CityKaijuVignetteFX.rightPrint,
+                       with: .color(CityFantasyFX.color(0x413E35).opacity(0.22 * darkness)))
+            if age < 0.82 {
+                CityKaijuVignetteFX.drawDust(context: &context, foot: print, age: age / 0.82)
+            }
+        }
+    }
+
+    func enqueueForestFlock(queue: inout CityLiveQueue, directives: CityWorldDirectives,
+                            history: CityCreaturePresentation, now: TimeInterval, visible: CGRect) {
+        guard !reduceMotion, voxelFrame != nil, let seconds = directives.panicElapsed,
+              (0..<2.6).contains(seconds), let source = directives.panicSources.first else { return }
+        let trees = history.flushingTrees(near: source, startedAt: now - seconds, woods: staticPaths.forest)
+        let bounds = visible.insetBy(dx: -8, dy: -8)
+        for (treeIndex, tree) in trees.enumerated() {
+            let dx = tree.x - source.x, dy = tree.y - source.y
+            let heading = atan2(dy, dx)
+            let canopy = CityScale.world(tree.standardHeightTexels) * 0.89
+            for bird in 0..<2 {
+                let elapsed = seconds - Double(treeIndex) * 0.15 - Double(bird) * 0.18
+                guard elapsed >= 0, elapsed < 2.05 else { continue }
+                let u = CGFloat(elapsed / 2.05)
+                let spread = CGFloat(treeIndex) * 0.18 + (bird == 0 ? -0.44 : 0.50)
+                let angle = heading + spread
+                let distance = 0.7 + u * (12 + CGFloat(bird * 3))
+                let x = tree.x + cos(angle) * distance, y = tree.y + sin(angle) * distance
+                let z = canopy + (1 - (1 - u) * (1 - u)) * (8 + CGFloat(bird) * 2)
+                let point = IsoProjection.project(x, y, z)
+                guard bounds.contains(point) else { continue }
+                let beat = (Int(elapsed * 12) + bird + treeIndex) & 3
+                let facing = CityVoxelStack.angleStep(heading: angle)
+                let alpha = min(1, elapsed * 10, (2.05 - elapsed) * 3)
+                queue.enqueue(CitySceneEntity(id: "forest.flushed-bird.\(treeIndex).\(bird)", layer: .aerial,
+                                               anchor: CityWorldAnchor(x: x, y: y, z: z), sortKey: x + y)) { [self] ctx in
+                    var draw = ctx
+                    draw.opacity *= alpha
+                    drawVoxel(context: &draw, key: "kaiju.wood-bird.\(beat)", at: point, angle: facing,
+                              surfaceZ: z, scale: 2.4, nearbyLights: false) { CityKaijuVignetteFX.bird(beat: beat) }
+                }
+            }
+        }
+    }
+}
+
+enum CityKaijuVignetteFX {
+    static let leftPrint = footprint(swapped: true)
+    static let rightPrint = footprint(swapped: false)
+
+    private static func footprint(swapped: Bool) -> Path {
+        let scale = CityScale.kaijuScale / CityScale.groundTexelsPerWorldUnit
+        func projected(_ x: Int, _ y: Int) -> CGPoint {
+            let a = CGFloat(swapped ? y : x) * scale, b = CGFloat(swapped ? x : y) * scale
+            return CGPoint(x: (a - b) * IsoProjection.s, y: (a + b) * IsoProjection.fy)
+        }
+        var path = Path()
+        path.move(to: projected(-5, -4))
+        path.addLine(to: projected(0, -8))
+        path.addLine(to: projected(12, -8))
+        path.addLine(to: projected(17, -4))
+        path.addLine(to: projected(17, 4))
+        path.addLine(to: projected(12, 8))
+        path.addLine(to: projected(0, 7))
+        path.addLine(to: projected(-5, 4))
+        path.closeSubpath()
+        for lane in [-6, 0, 6] {
+            let tip = lane == 0 ? 25 : 22
+            path.move(to: projected(14, lane - 2))
+            path.addLine(to: projected(tip - 4, lane - 2))
+            path.addLine(to: projected(tip, lane))
+            path.addLine(to: projected(tip - 4, lane + 2))
+            path.addLine(to: projected(14, lane + 2))
+            path.closeSubpath()
+        }
+        return path
+    }
+
+    static func drawDust(context: inout GraphicsContext, foot: CityCreaturePresentation.Print, age: Double) {
+        let u = CGFloat(age)
+        let travel = 0.7 + 1.7 * u
+        let sign: CGFloat = foot.heading < 0 ? 1 : -1
+        let toe = IsoProjection.project(foot.point.x + (sign > 0 ? 0.45 : 3.1),
+                                        foot.point.y + (sign > 0 ? 3.1 : 0.45))
+        var body = Path(), fringe = Path()
+        for i in 0..<10 {
+            let a = CGFloat(i) * 2.39996
+            let size = 8 + CGFloat(i * 7 % 5) + 9 * u
+            let x = toe.x + sign * (2 + 4 * u) + cos(a) * (2 + 2.7 * travel)
+            let y = toe.y + sin(a) * (1.1 + travel) - u * CGFloat(4 + i % 4 * 2)
+            let point = CGPoint(x: x, y: y)
+            CityFantasyFX.addTexel(&body, point, size)
+            CityFantasyFX.addTexel(&fringe, CGPoint(x: x - 0.8, y: y - 0.9), size * 0.65)
+        }
+        let fade = min(1, age * 10) * pow(1 - age, 1.25)
+        CityFantasyFX.fill(&context, body, 0xA39477, fade * 0.56)
+        CityFantasyFX.fill(&context, fringe, 0xD4C1A0, fade * 0.42)
+    }
+
+    static func bird(beat: Int) -> CityVoxelStack {
+        let rise = beat == 0 ? 3 : beat == 2 ? -2 : 0
+        var stack = CityVoxelStack()
+        stack.box(-3, -1, 1, 7, 2, 2, 0x535D6C)
+        stack.box(1, -1, 2, 3, 2, 2, 0x9D9F96)
+        stack.box(-6, -1, 2, 3, 2, 1, 0x555A65)
+        for side in [-1, 1] {
+            stack.box(-2, side < 0 ? -4 : 1, 2, 4, 3, 2, 0x787D80)
+            stack.box(-3, side < 0 ? -8 : 4, 2 + rise, 4, 4, 2, 0x4C5969)
+        }
+        return stack
+    }
+
+    /// Embers peel up and out of the ray into the sky instead of following
+    /// the straight beam's width. The static reduced-motion silhouette keeps
+    /// only the beam itself.
+    static func drawSkySparks(context: inout GraphicsContext, from: CGPoint, to: CGPoint,
+                              time: TimeInterval, strength: Double) {
+        guard strength > 0.10 else { return }
+        let dx = to.x - from.x, dy = to.y - from.y
+        let length = hypot(dx, dy)
+        guard length > 12 else { return }
+        let nx = -dy / length, ny = dx / length
+        let t = CGFloat((time * 0.92).truncatingRemainder(dividingBy: 1))
+        var core = Path(), trail = Path()
+        for i in 0..<15 {
+            let seed = CGFloat(i)
+            let u = (t + seed * 0.618).truncatingRemainder(dividingBy: 1)
+            guard u > 0.08, u < 0.93 else { continue }
+            let along = 0.34 + CGFloat(i * 19 % 17) * 0.038 + 0.24 * u
+            let side = (i.isMultiple(of: 2) ? 1 : -1) * (5 + 36 * u * u)
+            let x = from.x + dx * along + nx * side
+            let y = from.y + dy * along + ny * side - u * (16 + CGFloat(i % 5) * 9)
+            let size: CGFloat = i % 4 == 0 ? 10 : 6
+            CityFantasyFX.addTexel(&core, CGPoint(x: x, y: y), size)
+            CityFantasyFX.addTexel(&trail, CGPoint(x: x - nx * side * 0.10, y: y + 2.5), size * 0.62)
+            if i % 3 == 0 {
+                CityFantasyFX.addTexel(&trail, CGPoint(x: x - nx * side * 0.17, y: y + 4.5), size * 0.45)
+            }
+        }
+        CityFantasyFX.fill(&context, trail, 0x3AC9E8, strength * 0.60)
+        CityFantasyFX.fill(&context, core, 0xB9FCFF, strength * 0.90)
+    }
 }

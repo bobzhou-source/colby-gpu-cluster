@@ -35,7 +35,7 @@ extension CityVoxelProps {
     /// Octagonal carved-stone fountain: stepped plinth, panelled rim around a
     /// translucent basin, a pedestal bowl and a brass finial with clocked jet
     /// sparkles. `glow` lights the four rim lamps and the basin at night.
-    static func fountain(frame: Int, glow: UInt8 = 0) -> CityVoxelStack {
+    static func fountain(frame: Int, glow: UInt8 = 0, pressure: Int = 2, waterOn: Bool = true) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.fountain
         let a = size.lengthTexels / 2, h = size.heightTexels
@@ -54,20 +54,24 @@ extension CityVoxelProps {
         octagon(&stack, outer: 13, z: 16, h: 2, color: { _ in 0x6DB7D6 }, material: .glass, emission: glow / 3)
         octagon(&stack, outer: 4, z: 18, h: 4, color: { _ in stone })
         octagon(&stack, outer: 2, z: 22, h: 3, color: { _ in brass }, material: .metal)
-        stack.box(-1, -1, 25, 2, 2, h - 25, 0xD6EEF8, material: .glass, emission: 24)
         // Rim lamps on the four diagonal panels.
         let lamp = Int(CGFloat(a - 4) * 0.70)
         for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
             stack.box(sx * lamp - 1, sy * lamp - 1, 8, 2, 2, 2, brass, material: .metal)
             stack.box(sx * lamp - 1, sy * lamp - 1, 10, 2, 2, 2, 0xFFD38A, material: .glass, emission: glow)
         }
+        guard waterOn else { return stack }
+        let jetHeight = h - (2 - pressure) * (h - 26) / 3
+        stack.box(-1, -1, 25, pressure > 0 ? 2 : 1, pressure > 0 ? 2 : 1,
+                  jetHeight - 25, 0xD6EEF8, material: .glass, emission: 24)
         // Sparkle drops arc from the finial and the bowl lip; four frames
         // advance them around the fountain.
         let f = frame % fountainFrames
-        for k in 0..<6 {
-            let angle = (Double(k) + Double(f) * 0.25) * .pi / 3
+        let drops = 2 + pressure * 2
+        for k in 0..<drops {
+            let angle = (Double(k) + Double(f) * 0.25) * 2 * .pi / Double(drops)
             let (c, s) = (cos(angle), sin(angle))
-            stack.box(Int((c * 9).rounded()), Int((s * 9).rounded()), 24 + (k + f) % 3, 1, 1, 1,
+            stack.box(Int((c * 9).rounded()), Int((s * 9).rounded()), min(jetHeight - 1, 24 + (k + f) % 3), 1, 1, 1,
                       0xF2FBFF, material: .glass, emission: 36)
             stack.box(Int((c * 19).rounded()), Int((s * 19).rounded()), 12 + (k + f) % 4, 1, 1, 1,
                       0xE4F5FD, material: .glass, emission: 30)
@@ -83,7 +87,7 @@ extension CityVoxelProps {
 
     /// Striped-awning coffee cart on spoked wheels with a lantern under the
     /// awning and a balloon bunch tethered to the back post.
-    static func vendorCart(frame: Int, lantern: UInt8 = 0) -> CityVoxelStack {
+    static func vendorCart(frame: Int, lantern: UInt8 = 0, bounce: Int = 0) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.cart
         let half = size.lengthTexels / 2, side = size.widthTexels / 2, h = size.heightTexels
@@ -147,8 +151,9 @@ extension CityVoxelProps {
                                               (-9, -14, 0x7CC07A), (-15, -side + 3, 0xC77DD0)]
         let knot = (x: -16, y: -10, z: awningZ + 4)
         for (index, (bx, by, colour)) in balloons.enumerated() {
-            let bob = index == 0 ? 0 : Int((sin(Double(frame & 3) * .pi / 2 + Double(index) * 1.3) * 1.2).rounded())
-            let top = h - (index % 2) * 3 - (index == 4 ? 2 : 0) + min(0, bob)
+            let bob = Int((sin(Double(frame & 3) * .pi / 2 + Double(index) * 1.3) * 1.2).rounded())
+            let rest = h - (index % 2) * 3 - (index == 4 ? 2 : 0)
+            let top = index == 0 ? h : max(knot.z + 6, min(h, rest + min(0, bob) + (index.isMultiple(of: 2) ? -bounce : bounce)))
             let rise = top - 4 - knot.z
             for step in 0..<rise {
                 let t = Double(step) / Double(max(1, rise))

@@ -63,13 +63,11 @@ final class CityWorldSimulation {
     private(set) var titanWinkUntil: Date?
     private var ufoInvestigationRequestedAt: Date?
     private var balloonBurnerStartedAt: Date?
-    @ObservationIgnored private var kaijuSalute: CityWhimsy.KaijuSalute?
+    @ObservationIgnored private var kaijuSalute: CityWorldDirector.KaijuSalute?
     @ObservationIgnored private var lastKaijuRipple: Date?
     @ObservationIgnored private var lastCreatureEventSerial = 0
-    @ObservationIgnored private var ufoInvestigation: CityWhimsy.UFOInvestigation?
-    @ObservationIgnored private var lastUFOClick: Date?
-    @ObservationIgnored private var kaijuHabitat: (id: UUID, model: CityWhimsy.KaijuHabitat)?
-    @ObservationIgnored private var kaijuLure: CityWhimsy.KaijuLure?
+    @ObservationIgnored private var kaijuHabitat: (id: UUID, model: CityWorldDirector.KaijuHabitat)?
+    @ObservationIgnored private var kaijuLure: CityWorldDirector.KaijuLure?
     @ObservationIgnored private var kaijuTravel: (anchor: CGPoint?, patrolling: Bool, from: CGFloat, to: CGFloat, start: Date)?
     @ObservationIgnored private var titanWatchPoint: CGPoint?
 
@@ -84,6 +82,7 @@ final class CityWorldSimulation {
 
     @ObservationIgnored private var seenJobIDsByPlot: [String: Set<String>] = [:]
     @ObservationIgnored private(set) var previousObservation: WorldObservation?
+    @ObservationIgnored private var telemetryCache: (freshness: GPUTelemetryFreshness, directives: CityTelemetryDirectives)?
     @ObservationIgnored private var observationDate: Date?
     @ObservationIgnored private var moodInputs: MoodInputs?
     @ObservationIgnored private var civicPlotIDs: [String] = []
@@ -238,7 +237,7 @@ final class CityWorldSimulation {
     private func saluteKaiju(at date: Date, reason: String) {
         guard kaijuSalute.map({ $0.start < date }) ?? true else { return }
         kaijuSalute = .init(start: date, reasonText: reason)
-        kaijuRoarUntil = date.addingTimeInterval(CityWhimsy.KaijuSalute.duration)
+        kaijuRoarUntil = date.addingTimeInterval(CityWorldDirector.KaijuSalute.duration)
     }
 
     func triggerUFOInvestigate(at date: Date = Date()) {
@@ -256,6 +255,20 @@ final class CityWorldSimulation {
 
     func triggerCorgiJoy(plotID: String, at date: Date = Date()) {
         agentCache?.system.reactToActivityCorgi(plotID: plotID, at: date)
+    }
+
+    func telemetryDirectives(scape: CityScape, telemetry: GPUTelemetrySnapshot, date: Date) -> CityTelemetryDirectives {
+        let freshness = telemetry.freshness(at: date)
+        if let cached = telemetryCache, cached.freshness == freshness,
+           cached.directives.nextLeaseExpiry.map({ date < $0 }) != false {
+            return cached.directives
+        }
+        let directives = CityTelemetryDirectives.make(
+            scape: scape, mood: mood, telemetry: telemetry, date: date, observation: previousObservation,
+            identity: moodInputs?.identity ?? ClusterIdentity()
+        )
+        telemetryCache = (freshness, directives)
+        return directives
     }
 
     /// Standalone render harnesses can synthesize an observation from their scape.
@@ -282,6 +295,7 @@ final class CityWorldSimulation {
             return
         }
 
+        telemetryCache = nil
         let snapshot = next.snapshot
         let nodesChanged = previous?.snapshot.nodes != snapshot.nodes || previous?.snapshot.cpuNodes != snapshot.cpuNodes
         let queuesChanged = previous?.snapshot.pending != snapshot.pending || previous?.snapshot.cpuPending != snapshot.cpuPending
@@ -293,7 +307,7 @@ final class CityWorldSimulation {
             agentOwnRunningPlots = agentOwnJobIDs.keys.sorted()
         }
         if queuesChanged || moodInputs?.identity != identity {
-            let pending = snapshot.gpuPending
+            let pending = snapshot.gpuPending + snapshot.allCPUPending
             let ownQueued = pending.first { identity.isOwn($0.user) }
             agentOwnQueuedJob = ownQueued
             agentPendingJobs = Array(pending.lazy.filter { $0.id != ownQueued?.id }.prefix(8))
@@ -309,7 +323,7 @@ final class CityWorldSimulation {
                 if campground != nextCampground { campground = nextCampground }
             }
             if nodesChanged { civicPlotIDs = scape.plots.filter(\.isCivic).map(\.id) }
-            if nodesChanged { reconcileTitan(snapshot: snapshot, scape: scape, date: date) }
+            reconcileTitan(snapshot: snapshot, scape: scape, date: date)
         }
 
         let previousTier = mood.tier
@@ -323,7 +337,7 @@ final class CityWorldSimulation {
             if mood != nextMood {
                 mood = nextMood
                 agentHotPlotIDs = nextMood.hotPlotIDs
-                kaijuLure = CityWhimsy.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
+                kaijuLure = CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
             }
         }
         let events = ClusterWorldEvent.diff(previous: previous, current: next, previousTier: previousTier,
@@ -374,7 +388,7 @@ final class CityWorldSimulation {
             let current = Set(plot.node.jobs.lazy.filter(CityVehicleSystem.occupiesCurb).map(\.id))
             let previous = seenJobIDsByPlot[id] ?? []
             seenJobIDsByPlot[id] = current
-            vehicles.reconcile(plot: plot, scape: scape, previous: previous, current: current,
+            vehicles.reconcile(plot: plot, previous: previous, current: current,
                                queuedOrigins: queuedOrigins[id] ?? [:], endedJobs: endedJobs[id] ?? [],
                                date: date, animate: hasReconciled && !reduceMotion)
         }
@@ -385,7 +399,7 @@ final class CityWorldSimulation {
         func live(_ times: [String: Date], duration: TimeInterval) -> [String: Date] {
             times.filter { slots.contains($0.key) && date.timeIntervalSince($0.value) < duration }
         }
-        var celebrations = live(celebrationsByPlot, duration: 3.5)
+        var celebrations = live(celebrationsByPlot, duration: CityWorldDirector.panicDuration)
         var puffs = live(gentlePuffsByPlot, duration: Self.exitPuffDuration)
         var sighs = live(hazardSighsByPlot, duration: Self.exitPuffDuration)
         var arrivals = live(arrivalsByPlot, duration: Self.arrivalDuration)
@@ -503,7 +517,13 @@ final class CityWorldSimulation {
             }
         }
         titanWatchPoint = busiest?.point
-        let target = Self.titanWakeTarget(cpuFraction: cpu, gpuFraction: gpu)
+        let queuePressure = min(1, Double(cpuPending.count) / 8)
+        if !cpuPending.isEmpty {
+            titanReason += " · \(cpuPending.count) CPU jobs queued"
+            titanLoad += (1 - titanLoad) * queuePressure
+        }
+        let base = Self.titanWakeTarget(cpuFraction: cpu, gpuFraction: gpu)
+        let target = base + (1 - base) * queuePressure
         guard target != titanWakeTarget else { return }
         titanWakeFrom = titanWake(at: date)
         titanWakeTarget = target
@@ -632,21 +652,9 @@ final class CityWorldSimulation {
         let count = eventSerial - lastCreatureEventSerial
         guard count > 0 else { return }
         lastCreatureEventSerial = eventSerial
-        var inspection: (value: CityWhimsy.UFOInvestigation, priority: Int)?
-        for stamped in recentEvents.suffix(count) {
-            guard stamped.date <= date else { continue }
-            func inspect(_ id: String?, tint: CityWhimsy.UFOBeamTint, reason: String, priority: Int) {
-                let plot = id.flatMap { id in scape.plots.first { $0.id == id } }
-                let target = plot.map { CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.d / 2) }
-                    ?? vitals.busiestAnchor ?? CityVehicleSystem.queueHead
-                let label = plot.map { "\(reason) · \($0.node.name)" } ?? reason
-                if let previous = inspection, previous.value.start == stamped.date, previous.priority >= priority { return }
-                inspection = (.init(start: stamped.date, target: target, tint: tint, reasonText: label), priority)
-            }
+        for stamped in recentEvents.suffix(count) where stamped.date <= date {
             switch stamped.event {
-            case let .jobStarted(job, plots, _, own):
-                inspect(plots.first, tint: own ? .marigold : .cyan,
-                        reason: own ? "Scanning your job" : "Scanning a new job", priority: 0)
+            case let .jobStarted(job, plots, _, _):
                 let gpuCount = job.requestedGPUCount ?? scape.plots.lazy.filter {
                     !$0.isCivic && plots.contains($0.id) && ($0.mode == .lit || $0.mode == .half)
                 }.prefix(2).count
@@ -655,22 +663,17 @@ final class CityWorldSimulation {
                 }
             case let .jobCompleted(job, _, _, own, _) where own:
                 saluteKaiju(at: stamped.date, reason: "Saluting your completed job · \(job.id)")
-            case let .leaseExpiring(_, plot, _):
-                inspect(plot, tint: .amber, reason: "Scanning expiring lease", priority: 2)
-            case let .nodeStateChanged(plot, from, _, _) where stamped.event.isDrain && from != .drain:
-                inspect(plot, tint: .coral, reason: "Scanning drained node", priority: 1)
             case .weatherTierChanged(_, .storm):
                 saluteKaiju(at: stamped.date, reason: "Answering the storm")
             default:
                 break
             }
         }
-        if let inspection { ufoInvestigation = inspection.value }
     }
 
-    private func kaijuPose(staticPaths: CitySceneStaticPaths, mood: ClusterMood, lure: CityWhimsy.KaijuLure?,
-                           changedAt: Date, at date: Date, reduceMotion: Bool, flash: Double) -> CityWhimsy.KaijuPose {
-        let habitat: CityWhimsy.KaijuHabitat
+    private func kaijuPose(staticPaths: CitySceneStaticPaths, mood: ClusterMood, lure: CityWorldDirector.KaijuLure?,
+                           changedAt: Date, at date: Date, reduceMotion: Bool, flash: Double) -> CityWorldDirector.KaijuPose {
+        let habitat: CityWorldDirector.KaijuHabitat
         if let cached = kaijuHabitat, cached.id == staticPaths.agentLayoutID {
             habitat = cached.model
         } else {
@@ -698,14 +701,14 @@ final class CityWorldSimulation {
             kaijuTravel = (anchor, patrol, from, target, start)
             distance = sampleTravel(from: from, to: target, start: start, at: date)
         }
-        return CityWhimsy.kaijuRoamer(date: date, reduceMotion: reduceMotion, habitat: habitat,
+        return CityWorldDirector.kaijuRoamer(date: date, reduceMotion: reduceMotion, habitat: habitat,
                                      patrolAnchor: patrol ? distance : nil, load: mood.load,
                                      charge: lure?.dorsalCharge ?? mood.load,
                                      patrolReason: lure?.reasonText, salute: kaijuSalute, flash: flash,
                                      travelCenter: distance)
     }
 
-    private func rippleKaijuRoar(_ kaiju: CityWhimsy.KaijuPose, agents: CityAgentSystem,
+    private func rippleKaijuRoar(_ kaiju: CityWorldDirector.KaijuPose, agents: CityAgentSystem,
                                  scape: CityScape, staticPaths: CitySceneStaticPaths, at date: Date) {
         guard kaiju.state == .roarSalute, let start = kaijuSalute?.start, lastKaijuRipple != start else { return }
         lastKaijuRipple = start
@@ -721,7 +724,7 @@ final class CityWorldSimulation {
         shake(staticPaths.giantTree, z: 0)
         if shaken < 5 {
             for plot in scape.plots where !plot.isCivic {
-                for tree in plot.trees where tree.revealStage == 0 { shake(tree, z: CityWhimsy.plotSlabHeight) }
+                for tree in plot.trees where tree.revealStage == 0 { shake(tree, z: CityWorldDirector.plotSlabHeight) }
                 if shaken == 5 { break }
             }
         }
@@ -730,106 +733,80 @@ final class CityWorldSimulation {
     func frame(scape: CityScape, staticPaths: CitySceneStaticPaths, date: Date,
                band: ZoomBand, reduceMotion: Bool, construction: [String: DensityTransition] = [:],
                moodOverride: ClusterMood? = nil, lightningFlashOverride: Double? = nil,
-               sample: CityPalette.Sample? = nil, fantasyShowcase: CityFantasyShowcase? = nil) -> CityFrameState {
+               sample: CityPalette.Sample? = nil, fantasyShowcase: CityFantasyShowcase? = nil,
+               sky preparedSky: CityWorldDirector.Sky? = nil) -> CityFrameState {
         pruneRecentEvents(at: date)
         let mood = moodOverride ?? self.mood
-        let paletteSample = sample ?? CityPalette.frame(date: date, demo: false).sample
-        let policy = CityWorldPolicy(sample: paletteSample,
-                                     weatherTier: mood.tier, storm: mood.tier == .storm, wind: mood.wind)
+        let sky = preparedSky ?? worldSky(scape: scape, date: date, mood: mood,
+                                          sample: sample ?? CityPalette.frame(date: date, demo: false).sample,
+                                          showcase: fantasyShowcase, reduceMotion: reduceMotion)
+        let policy = sky.policy
         let bounds = staticPaths.groundWorldBounds
         let flash = reduceMotion ? 0 : lightningFlashOverride ?? CityWeatherFX.lightningFlash(
             time: date.timeIntervalSinceReferenceDate, tier: mood.tier, reduceMotion: false
         )
-        let lure = moodOverride == nil ? kaijuLure : CityWhimsy.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
-        var kaiju = kaijuPose(staticPaths: staticPaths, mood: mood, lure: lure,
+        let lure = moodOverride == nil ? kaijuLure : CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
+        let pose = kaijuPose(staticPaths: staticPaths, mood: mood, lure: lure,
                               changedAt: moodOverride == nil ? observationDate ?? date : date,
                               at: date, reduceMotion: reduceMotion, flash: flash)
-        var mission = ufoMission
-        mission.scanSite = vitals.busiestPlotID.flatMap { mood.nodesByPlotID[$0]?.nodeName }
-        if let requested = ufoInvestigationRequestedAt, requested <= date, requested != lastUFOClick {
-            lastUFOClick = requested
-            if date.timeIntervalSince(requested) < CityWhimsy.UFOInvestigation.duration,
-               ufoInvestigation.map({ $0.start <= requested }) ?? true {
-                let target = vitals.busiestAnchor ?? CityWhimsy.ufoEvent(
-                    date: requested, reduceMotion: reduceMotion, bounds: bounds, mission: mission,
-                    investigation: ufoInvestigation
-                ).worldCenter
-                ufoInvestigation = .init(start: requested, target: target,
-                                         tint: .cyan, reasonText: "Investigating a visitor signal")
-            }
-        }
-        var ufo = CityWhimsy.ufoEvent(date: date, reduceMotion: reduceMotion, bounds: bounds, mission: mission,
-                                     investigation: ufoInvestigation)
         let wake = reduceMotion ? titanWakeTarget : titanWake(at: date)
-        let balloon = CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: mood.load,
-                                         wind: mood.wind, burnerSince: balloonBurnerStartedAt)
         let agents = agentSystem(scape: scape, staticPaths: staticPaths)
         let riverTempo = 1 + 1.2 * vitals.allocationFraction
         let ferry = vehicles.sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo)
         let telemetry = previousObservation?.telemetry ?? .empty
-        let signals = mythicSignals(scape: scape, date: date, mood: mood)
-        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: signals.hauntedPlotIDs)
-        let fantasy = CityFantasyDirector.frame(
-            layout: fantasyLayout, date: date, dayFraction: paletteSample.t, policy: policy, signals: signals,
-            showcase: fantasyShowcase, reduceMotion: reduceMotion, patrol: ufo,
-            patrolBusy: ufoInvestigation.map {
-                date >= $0.start && date.timeIntervalSince($0.start) < CityWhimsy.UFOInvestigation.duration
-            } ?? false,
-            kaiju: kaiju,
-            ferry: ferry.worldPosition
+        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: sky.signals.hauntedPlotIDs)
+        let result = CityWorldDirector.frame(
+            sky: sky, layout: fantasyLayout, plots: scape.plots, bounds: bounds, date: date,
+            reduceMotion: reduceMotion, showcase: fantasyShowcase, vitals: vitals, wind: mood.wind,
+            events: recentEvents, celebrations: celebrationsByPlot, kaiju: pose, roarAt: kaijuSalute?.start,
+            visitor: ufoInvestigationRequestedAt, burner: balloonBurnerStartedAt, river: riverAvoidance,
+            telemetry: telemetryDirectives(scape: scape, telemetry: telemetry, date: date)
         )
-        if let visit = fantasy.alien { ufo = visit.ufo }
-        let riverEffect = riverAvoidance.sample(fantasy.cthulhu, at: date, reduceMotion: reduceMotion)
-        let ufoNotice = CityUFOGroundNotice(ufo: ufo)
+        riverAvoidance = result.river
+        let directives = result.directives
+        let fantasy = directives.fantasy
         let vehicleFrame = vehicles.frame(scape: scape, placement: staticPaths.placement, date: date,
                                           reduceMotion: reduceMotion, drawsQueue: band != .province,
                                           drawsCommute: band != .province, riverTempo: riverTempo,
                                           walkers: agents.frames.map { CGPoint(x: $0.x, y: $0.y) },
-                                          ufoNotice: ufoNotice, ferry: CityVehicleSystem.divertFerry(ferry, around: riverEffect))
+                                          ufoNotice: directives.ufoNotice,
+                                          ferry: CityVehicleSystem.divertFerry(ferry, around: directives.riverAvoidance),
+                                          ruinTiers: directives.ruinTiers)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
-        var hazards = CityPedestrianHazards()
-        if let cthulhu = fantasy.cthulhu, cthulhu.stage == .risen { hazards.river = cthulhu.site }
-        if let king = fantasy.yellowKing {
-            let center = CGPoint(x: king.x, y: king.y)
-            hazards.king = .init(center: center, radius: 6 + 2 * CGFloat(king.intensity))
-            for plot in scape.plots where !plot.isCivic && mood.drainedPlotIDs.contains(plot.id) {
-                let rect = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
-                if rect.insetBy(dx: -20, dy: -20).contains(center) {
-                    hazards.blight.append(rect.insetBy(dx: -2, dy: -2))
-                }
-            }
+        let activeHoists = construction.keys.filter {
+            policy.permitsScaffoldWork(brownout: directives.power.brownout($0)) && directives.ruinTiers[$0] == nil
         }
         agents.advance(to: date, drivers: CityAgentDrivers(
             pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
             pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count,
             ownJobPlotIDs: moodOverride?.ownJobPlotIDs ?? agentOwnRunningPlots, activePlotIDs: mood.activePlotIDs,
-            drainedPlotIDs: mood.drainedPlotIDs, hoistPlotIDs: construction.keys.sorted(),
+            drainedPlotIDs: mood.drainedPlotIDs, hoistPlotIDs: activeHoists.sorted(),
             civicPlotIDs: civicPlotIDs, celebrations: celebrations, arrivals: arrivalsByPlot,
             hotPlotIDs: moodOverride?.hotPlotIDs ?? agentHotPlotIDs, ownJobIDsByPlot: agentOwnJobIDs,
             pendingJobs: agentPendingJobs, ownQueuedJob: agentOwnQueuedJob,
             events: recentEvents, eventSerial: eventSerial,
             recentDropoffs: vehicleFrame.recentDropoffs, reduceMotion: reduceMotion,
-            runningJobs: scape.runningJobs.count
-        ), hazards: hazards, ufoNotice: ufoNotice)
-        rippleKaijuRoar(kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
-        kaiju.skyBeam = fantasy.kaiju.skyBeam
-        kaiju.dorsalCharge = max(kaiju.dorsalCharge, fantasy.kaiju.charge)
-        kaiju.glance = fantasy.kaiju.glance
-        // A heat patrol or salute already names its live cause; the sky-beam
-        // text explains an otherwise idle or flinching kaiju.
-        if let reason = fantasy.kaiju.reasonText, kaiju.state == .meadowLounge || kaiju.state == .stormFlinch {
-            kaiju.reasonText = reason
-        }
-        for threat in fantasy.startle where threat != hazards.king?.center {
+            runningJobs: scape.runningJobs.count,
+            campJoggersActive: policy.campersOutside && !directives.power.blackout,
+            celebrationPulse: directives.celebrationPulse, ruinTiers: directives.ruinTiers
+        ), hazards: directives.hazards, ufoNotice: directives.ufoNotice, ferry: vehicleFrame.ferry.portCall)
+        rippleKaijuRoar(directives.kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
+        for threat in fantasy.startle where threat != directives.hazards.king?.center {
             agents.startle(awayFrom: threat, radius: 4.5, reason: fantasy.startleReason, at: date)
         }
         if let site = fantasy.studySite, !fantasyLayout.studySpots.isEmpty {
             agents.gather(at: site, spots: fantasyLayout.studySpots, radius: 170,
                           reason: "Studying the meteor crater", at: date)
         }
-        let lastFirework = celebrationsByPlot.values.max()
-        let birdScatterAt = kaijuSalute.map { max($0.start, lastFirework ?? $0.start) } ?? lastFirework
+        if let crop = fantasy.cropCircle, fantasy.alien == nil, crop.opacity > 0.1 {
+            agents.gather(at: crop.center, spots: fantasyLayout.cropStudySpots, radius: 170,
+                          reason: "Inspecting the crop circle", at: date, archetypes: [.scholar, .researcher, .corgi], linger: 12)
+        }
+        if let fairy = fantasy.fairy, fairy.glow > 0.4, !policy.wet {
+            agents.gather(at: fairy.center, spots: fantasyLayout.fairyStudySpots, radius: 170,
+                          reason: "Visiting the glowing Fairy Ring", at: date, archetypes: [.scholar, .researcher, .corgi], linger: 18)
+        }
         let travel = moodOverride == nil ? cloudTravel(at: date)
             : date.timeIntervalSinceReferenceDate * CityWeatherFX.cloudDriftSpeed(wind: mood.wind)
         return CityFrameState(
@@ -842,7 +819,7 @@ final class CityWorldSimulation {
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: fantasy.golem.ward > 0 ? fantasy.golem.reasonText ?? titanReason : titanReason,
             titanWatchPoint: titanWatchPoint,
-            kaiju: kaiju, ufo: ufo, balloon: balloon, birdScatterAt: birdScatterAt,
+            directives: directives,
             titanWinkUntil: titanWinkUntil,
             celebrationsByPlot: celebrationsByPlot, gentlePuffsByPlot: gentlePuffsByPlot, hazardSighsByPlot: hazardSighsByPlot,
             recentEvents: recentEvents, eventSerial: eventSerial,
@@ -850,30 +827,23 @@ final class CityWorldSimulation {
             plotPulseByPlot: plotPulseByPlot, leafBursts: leafBursts, carHonks: carHonks,
             lightningFlashOverride: lightningFlashOverride,
             runtimeEras: effectiveEras(at: date),
-            festivalLights: festivalLights(at: date),
-            fantasy: fantasy,
-            riverAvoidance: riverEffect
+            festivalLights: festivalLights(at: date)
         )
     }
 
     /// The live cluster facts the fantasy vignettes (and backdrop shooting
     /// stars) answer to at `date`.
     func mythicSignals(scape: CityScape, date: Date, mood override: ClusterMood? = nil) -> CityMythicSignals {
-        let telemetry = previousObservation?.telemetry ?? .empty
-        return CityMythicSignals.make(
+        CityMythicSignals.make(
             scape: scape, mood: override ?? mood, vitals: vitals, identity: moodInputs?.identity ?? ClusterIdentity(),
-            telemetryStale: telemetry.freshness(at: date) == .stale, events: mythicEvents, date: date
+            events: mythicEvents, date: date
         )
     }
 
-    private var ufoMission: CityWhimsy.UFOMission {
-        var mission = CityWhimsy.UFOMission()
-        mission.scanTarget = vitals.busiestAnchor
-        mission.scanIntensity = vitals.busiestJobPressure
-        if vitals.pendingJobs > 0 {
-            mission.queueTarget = CityVehicleSystem.queueHead
-            mission.queueDepth = vitals.pendingJobs
-        }
-        return mission
+    func worldSky(scape: CityScape, date: Date, mood: ClusterMood, sample: CityPalette.Sample,
+                  showcase: CityFantasyShowcase?, reduceMotion: Bool) -> CityWorldDirector.Sky {
+        let policy = CityWorldPolicy(sample: sample, weatherTier: mood.tier, storm: mood.tier == .storm, wind: mood.wind)
+        return .init(policy: policy, signals: mythicSignals(scape: scape, date: date, mood: mood),
+                     date: date, showcase: showcase, reduceMotion: reduceMotion)
     }
 }

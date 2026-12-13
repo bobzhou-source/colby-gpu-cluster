@@ -177,7 +177,7 @@ enum CityActorFootprints {
     ) -> CityKaijuFootprints {
         let direction = heading >= 0 ? CGFloat(1) : -1
         let forward = CGVector(dx: direction, dy: 0)
-        // Walk-cycle channels; `CityWhimsy.KaijuPose` mirrors the foot-lift
+        // Walk-cycle channels; `CityWorldDirector.KaijuPose` mirrors the foot-lift
         // formula so pose consumers agree with the rig, and the renderer's
         // toes ride `foot.lowerZ` so lifted feet carry their toes with them.
         let walkClock = step * .pi * 2

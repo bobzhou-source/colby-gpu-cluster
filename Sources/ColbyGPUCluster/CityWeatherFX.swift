@@ -210,31 +210,30 @@ enum CityWeatherFX {
 
     static func puddleRipples(
         time: TimeInterval,
-        anchors: [CGPoint],
+        anchors: [CityRoadNetwork.Puddle],
         intensity: Double
-    ) -> [(center: CGPoint, radius: CGFloat, alpha: Double)] {
+    ) -> [(center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)] {
         guard intensity > 0.001, intensity.isFinite, !anchors.isEmpty else { return [] }
         let clock = finite(time)
-        let step = max(1, anchors.count / 24)
+        let step = max(1, (anchors.count + 23) / 24)
         let rings = intensity > 0.55 ? 2 : 1
-        var ripples: [(center: CGPoint, radius: CGFloat, alpha: Double)] = []
+        var ripples: [(center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)] = []
         ripples.reserveCapacity(min(anchors.count, 24) * rings)
         for index in Swift.stride(from: 0, to: anchors.count, by: step) {
             let anchor = anchors[index]
-            guard anchor.x.isFinite, anchor.y.isFinite else { continue }
             for ring in 0..<rings {
                 let period = 1.7 + Double(ring) * 0.45
                 let phase = wrap(clock / period + unit(mixHash(index, ring + 2)), 1)
-                let radius = 0.28 + CGFloat(phase) * CGFloat(0.7 + min(1, intensity) * 1.3)
+                let radius = anchor.radius * CGFloat(0.22 + 0.78 * phase)
                 let alpha = max(0.05, (1 - phase) * min(0.8, intensity))
-                ripples.append((center: anchor, radius: radius, alpha: alpha))
+                ripples.append((center: anchor.center, radius: radius, z: anchor.z, alpha: alpha))
             }
         }
         return ripples
     }
 
     static func drawPuddleRipples(
-        _ ripples: [(center: CGPoint, radius: CGFloat, alpha: Double)],
+        _ ripples: [(center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)],
         in context: inout GraphicsContext,
         sample: CityPalette.Sample
     ) {
@@ -245,6 +244,7 @@ enum CityWeatherFX {
                 &context,
                 x: ripple.center.x,
                 y: ripple.center.y,
+                z: ripple.z,
                 radius: ripple.radius,
                 color: pigment,
                 alpha: ripple.alpha * dim * 0.62
@@ -475,66 +475,8 @@ enum CityWeatherFX {
         }
     }
 
-    static func drawHazardSite(
-        context: inout GraphicsContext,
-        atlas: CitySpriteAtlas,
-        at point: CGPoint,
-        time: TimeInterval,
-        sample: CityPalette.Sample,
-        reduceMotion: Bool
-    ) {
-        guard point.x.isFinite, point.y.isFinite else { return }
-        if atlas.hasSprite(key: "prop.hazard.anim"),
-           atlas.drawSheetFrame(
-            key: "prop.hazard.anim",
-            context: &context,
-            at: point,
-            time: finite(time),
-            phaseOffset: phase(at: point, salt: 9),
-            reduceMotion: reduceMotion,
-            sample: sample,
-            opacity: 1
-           ) {
-            return
-        }
-        let clock = reduceMotion ? 0.2 : finite(time)
-        // Sawhorse barricade laid along the pad edge (iso +x axis).
-        let along = CGVector(dx: 5.5 / 6.48, dy: 3.4 / 6.48)
-        func edge(_ t: CGFloat, lift: CGFloat) -> CGPoint {
-            CGPoint(x: point.x + along.dx * t, y: point.y + along.dy * t - lift)
-        }
-        let ink = CalmCityStyle.ink
-        for t: CGFloat in [-6.5, 6.5] {
-            let foot = edge(t, lift: 0)
-            let postHeight = 46 * fxTexel
-            fillTexels(&context, foot.x - 13 * fxTexel, foot.y - postHeight, 4 * fxTexel, postHeight, ink, 0.9)
-            fillTexels(&context, foot.x + 7 * fxTexel, foot.y - postHeight, 4 * fxTexel, postHeight, ink, 0.9)
-        }
-        for segment in 0..<5 {
-            let t0 = -8 + CGFloat(segment) * 3.2
-            let pigment = segment.isMultiple(of: 2) ? CalmCityStyle.coral : CalmCityStyle.paper
-            var plank = Path()
-            plank.move(to: edge(t0, lift: 8))
-            plank.addLine(to: edge(t0 + 3.2, lift: 8))
-            plank.addLine(to: edge(t0 + 3.2, lift: 5))
-            plank.addLine(to: edge(t0, lift: 5))
-            plank.closeSubpath()
-            context.fill(plank, with: .color(pigment.color.opacity(0.97)))
-        }
-        var outline = Path()
-        outline.move(to: edge(-8, lift: 8))
-        outline.addLine(to: edge(8, lift: 8))
-        outline.addLine(to: edge(8, lift: 5))
-        outline.addLine(to: edge(-8, lift: 5))
-        outline.closeSubpath()
-        context.stroke(outline, with: .color(ink.color.opacity(0.85)), lineWidth: 0.7)
-        drawCone(&context, edge(-12, lift: -1))
-        drawCone(&context, edge(11, lift: -1))
-        drawCone(&context, edge(15, lift: -1))
-        let blink = reduceMotion ? 0.9 : (sin(clock * 6.2) > 0 ? 1 : 0.22)
-        let lamp = edge(6.5, lift: 10)
-        fillGlow(&context, lamp, 5 * fxTexel, 4 * fxTexel, CalmCityStyle.marigold, blink * 0.45)
-        fillTexels(&context, lamp.x - fxBlock, lamp.y - fxBlock, 2 * fxBlock, 2 * fxBlock, CalmCityStyle.marigold, blink)
+    static func hazardBeaconOn(at anchor: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
+        reduceMotion || sin(finite(time) * 6.2 + phase(at: anchor, salt: 9) * 2 * .pi) > 0
     }
 
     static func drawChimneyExhaust(
@@ -921,12 +863,13 @@ enum CityWeatherFX {
         _ context: inout GraphicsContext,
         x: CGFloat,
         y: CGFloat,
+        z: CGFloat = 0,
         radius: CGFloat,
         color: RGB,
         alpha: Double
     ) {
         // A ground circle projects to an axis-aligned ellipse with a sqrt(2) wider radius.
-        drawScreenIsoRing(&context, at: IsoProjection.project(x, y),
+        drawScreenIsoRing(&context, at: IsoProjection.project(x, y, z),
                           radius: radius * IsoProjection.s * sqrt(2),
                           dot: fxTexel, color: color, alpha: alpha)
     }
@@ -950,14 +893,6 @@ enum CityWeatherFX {
             ring.addRect(texelRect(x, y, dot, dot))
         }
         context.fill(ring, with: .color(color.color.opacity(alpha)))
-    }
-
-    private static func drawCone(_ context: inout GraphicsContext, _ base: CGPoint) {
-        let b = fxBlock
-        fillTexels(&context, base.x - 2 * b, base.y - b, 5 * b, b, CalmCityStyle.ink, 0.9)
-        fillTexels(&context, base.x - b, base.y - 3 * b, 3 * b, 2 * b, CalmCityStyle.coral, 0.95)
-        fillTexels(&context, base.x - b, base.y - 3 * b, 3 * b, fxTexel, CalmCityStyle.paper, 0.9)
-        fillTexels(&context, base.x, base.y - 5 * b, b, 2 * b, CalmCityStyle.coral, 0.95)
     }
 
     private static func drawPixelHeart(_ context: inout GraphicsContext, _ origin: CGPoint, _ alpha: Double) {
@@ -1152,5 +1087,44 @@ enum CityWeatherFX {
             g: min(255, max(0, color.g)),
             b: min(255, max(0, color.b))
         )
+    }
+}
+
+extension CityRenderer {
+    func enqueueHazardBarricade(
+        queue: inout CityLiveQueue, x: CGFloat, y: CGFloat, sample: CityPalette.Sample, time: TimeInterval
+    ) {
+        let z = scape.groundZ(x: x, y: y)
+        let at = IsoProjection.project(x, y, z)
+        let beaconOn = CityWeatherFX.hazardBeaconOn(at: at, time: time, reduceMotion: reduceMotion)
+        let half = CityVoxelProps.barricadeLength / 2
+        let back = CityVoxelProps.barricadeDepth / 2
+        let right = CityVoxelProps.barricadeConeX + 6
+        let front = max(back, CityVoxelProps.barricadeConeY + 6)
+        let bounds = CityWorldBox(
+            x: x - CityScale.world(half), y: y - CityScale.world(back),
+            w: CityScale.world(half + right), d: CityScale.world(back + front),
+            z0: z, z1: z + CityScale.world(CityVoxelProps.barricadeHeight)
+        )
+        let key = beaconOn ? "prop.barricade:lit" : "prop.barricade:dim"
+        let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
+        queue.shadows.add(on: z >= CityScale.plotSlabHeight
+            ? scape.plots.first { !$0.isCivic && CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).contains(CGPoint(x: x, y: y)) }?.id
+            : nil) { [self] ctx in
+            shadowPainter(lighting).drawVoxelShadow(context: &ctx, key: "prop.barricade", at: at) {
+                CityVoxelProps.hazardBarricade(beaconOn: false)
+            }
+        }
+        queue.add(box: bounds, screenBounds: bounds.projectedBounds, priority: x + y) { [self] ctx in
+            if renderStyle == .voxel {
+                drawVoxel(context: &ctx, key: key, at: at, surfaceZ: z) {
+                    CityVoxelProps.hazardBarricade(beaconOn: beaconOn)
+                }
+            } else {
+                drawRuinStamp(context: &ctx, key: key, at: at, sample: sample) {
+                    CityVoxelProps.hazardBarricade(beaconOn: beaconOn)
+                }
+            }
+        }
     }
 }

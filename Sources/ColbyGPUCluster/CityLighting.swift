@@ -126,7 +126,6 @@ enum CityLighting {
     /// Storm attenuation of the light; every shading path reads it from here.
     static let stormAmbient = 0.76
     static let stormDirectional = 0.68
-    static let stormFaceDiffuse = 0.59
     static let stormShadow = 0.4
 
     static func sample(palette: CityPalette.Sample, storm: Bool = false) -> Sample {
@@ -151,22 +150,21 @@ enum CityLighting {
         let opacity = (0.38 * pow(daylight, 0.7) * sun + (0.14 + 0.08 * altitude) * (1 - sun))
             * (storm ? stormShadow : 1)
         let contact = storm ? 0.18 : 0.18 + 0.05 * daylight
-        // Faces are lit in proportion to how squarely the light meets them.
-        let rawTop = min(1.25, rawAmbient + rawDirectional * (0.58 + 0.30 * altitude))
-        let rawSouthwest = min(1.15, rawAmbient + rawDirectional * (0.16 + 0.24 * max(0, sinA)))
-        let rawSoutheast = min(1.15, rawAmbient + rawDirectional * (0.16 + 0.24 * max(0, cosA)))
         let ambient = storm ? rawAmbient * stormAmbient : rawAmbient
         let directional = storm ? rawDirectional * stormDirectional : rawDirectional
-        let diffuse = storm ? stormFaceDiffuse : 1
-        func face(_ raw: Double) -> Double { ambient + (raw - rawAmbient) * diffuse }
+        // The vector palette's three faces are the axial projections of the
+        // same orbital light, not a second sun path.
+        func face(_ cosine: Float, cap: Double) -> Double {
+            min(cap, ambient + directional * Double(max(0, cosine)))
+        }
 
         return Sample(
             ambientIntensity: ambient,
             directionalIntensity: directional,
             localLightIntensity: local,
-            topIntensity: face(rawTop),
-            southwestIntensity: face(rawSouthwest),
-            southeastIntensity: face(rawSoutheast),
+            topIntensity: face(orbit.z, cap: 1.25),
+            southwestIntensity: face(orbit.y, cap: 1.15),
+            southeastIntensity: face(orbit.x, cap: 1.15),
             shadowOffset: CGSize(width: shadowX, height: shadowY),
             shadowLength: length,
             shadowOpacity: opacity,

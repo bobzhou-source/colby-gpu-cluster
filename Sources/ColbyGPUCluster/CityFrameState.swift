@@ -21,10 +21,10 @@ struct CityFrameState {
     let titanLoad: Double
     let titanReasonText: String
     let titanWatchPoint: CGPoint?
-    let kaiju: CityWhimsy.KaijuPose
-    let ufo: CityWhimsy.UFOEvent
-    let balloon: CityWhimsy.Balloon
-    let birdScatterAt: Date?
+    let directives: CityWorldDirectives
+    var kaiju: CityWorldDirector.KaijuPose { directives.kaiju }
+    var ufo: CityWorldDirector.UFOEvent { directives.ufo }
+    var balloon: CityWorldDirector.Balloon { directives.balloon }
 
     var kaijuReasonText: String { kaiju.reasonText }
     var ufoReasonText: String { ufo.reasonText }
@@ -44,9 +44,8 @@ struct CityFrameState {
     let runtimeEras: [String: CityRuntimeEra]
     /// Festival string-light strength (0...1) per plot id; absent means dark.
     let festivalLights: [String: Double]
-    /// Wave 8 fantasy vignettes (aliens, meteor, shamblers, dragon, ...).
-    var fantasy: CityFantasyFrame = .empty
-    var riverAvoidance: CityRiverAvoidance? = nil
+    var fantasy: CityFantasyFrame { directives.fantasy }
+    var riverAvoidance: CityRiverAvoidance? { directives.riverAvoidance }
 
     func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
 

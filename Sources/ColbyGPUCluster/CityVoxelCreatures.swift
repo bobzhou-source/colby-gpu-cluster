@@ -12,7 +12,7 @@ enum CityVoxelKaiju {
 /// X and Y preserves depth. Local +X is the muzzle, +Y the camera-side flank.
 private struct KaijuRig {
     static let density = CityScale.groundTexelsPerWorldUnit / CityScale.kaijuScale
-    let pose: CityWhimsy.KaijuPose
+    let pose: CityWorldDirector.KaijuPose
     let heave: CGFloat
     let rear: CGFloat
     let wag: CGFloat
@@ -28,7 +28,7 @@ private struct KaijuRig {
     var headAngle: Int { (angle + pose.glance) & 15 }
     var side: Int { pose.heading < 0 ? -1 : 1 }
 
-    @MainActor init(_ pose: CityWhimsy.KaijuPose, _ frame: CityVoxelFrame, still: Bool) {
+    @MainActor init(_ pose: CityWorldDirector.KaijuPose, _ frame: CityVoxelFrame, still: Bool) {
         self.pose = pose
         clock = pose.step * 2 * .pi
         let charge = CGFloat(pose.dorsalCharge)
@@ -239,7 +239,7 @@ private struct KaijuSculpt {
 }
 
 extension CityRenderer {
-    func gatherKaijuLights(into field: CityVoxelFrame, pose: CityWhimsy.KaijuPose) {
+    func gatherKaijuLights(into field: CityVoxelFrame, pose: CityWorldDirector.KaijuPose) {
         let rig = KaijuRig(pose, field, still: reduceMotion)
         let cyan: UInt32 = 0x39E6FF
         field.emit(rig.world(-11 + rig.headShift, 5, 98 + rig.headLift), cyan, 8, rig.power)
@@ -251,7 +251,7 @@ extension CityRenderer {
         }
     }
 
-    func drawVoxelKaiju(context: inout GraphicsContext, pose: CityWhimsy.KaijuPose) {
+    func drawVoxelKaiju(context: inout GraphicsContext, pose: CityWorldDirector.KaijuPose) {
         guard let frame = voxelFrame else { return }
         let rig = KaijuRig(pose, frame, still: reduceMotion)
         let scale = CityScale.kaijuScale
@@ -294,27 +294,25 @@ extension CityRenderer {
             }
             return
         }
-        func piece(_ key: String, _ anchor: CGPoint, angle: Int? = nil, _ build: () -> CityVoxelStack) {
-            drawVoxel(context: &context, key: "kaiju.\(key)", at: anchor, angle: angle ?? rig.angle,
-                      lightCenter: base, scale: scale, build: build)
+        func piece(_ key: String, _ x: CGFloat, _ y: CGFloat, _ z: CGFloat,
+                   angle: Int? = nil, _ build: () -> CityVoxelStack) {
+            drawVoxel(context: &context, key: "kaiju.\(key)", at: rig.point(x, y, z), angle: angle ?? rig.angle,
+                      surfaceZ: z / KaijuRig.density, lightCenter: base, scale: scale, build: build)
         }
-        let tip = rig.point(0, rig.curl, rig.curl * 0.38)
-        let root = rig.point(0, rig.wag, rig.heave * 0.28)
-        piece("tip.\(rig.side)", tip) { KaijuSculpt.tail(tip: true, side: rig.side) }
-        piece("tail.\(rig.side)", root) { KaijuSculpt.tail(tip: false, side: rig.side) }
+        piece("tip.\(rig.side)", 0, rig.curl, rig.curl * 0.38) { KaijuSculpt.tail(tip: true, side: rig.side) }
+        piece("tail.\(rig.side)", 0, rig.wag, rig.heave * 0.28) { KaijuSculpt.tail(tip: false, side: rig.side) }
         func limbs(_ near: Bool) {
             let (x, lift, lane, swing) = step(near)
-            let foot = rig.point(x, lane, lift)
-            piece("leg", foot, KaijuSculpt.leg)
+            piece("leg", x, lane, lift, KaijuSculpt.leg)
             let side = near ? rig.side : -rig.side
-            piece("arm.\(side).\(rig.open)", rig.point(2 * swing, 0, rig.heave + swing * 3)) {
+            piece("arm.\(side).\(rig.open)", 2 * swing, 0, rig.heave + swing * 3) {
                 KaijuSculpt.arm(side: side, raised: rig.open)
             }
         }
         limbs(false)
-        piece("trunk", rig.point(0, 0, rig.heave), KaijuSculpt.trunk)
+        piece("trunk", 0, 0, rig.heave, KaijuSculpt.trunk)
         limbs(true)
-        piece("head.\(rig.open)", rig.point(rig.headShift, 0, rig.headLift), angle: rig.headAngle) {
+        piece("head.\(rig.open)", rig.headShift, 0, rig.headLift, angle: rig.headAngle) {
             KaijuSculpt.skull(open: rig.open)
         }
         if rig.beam > 0 {

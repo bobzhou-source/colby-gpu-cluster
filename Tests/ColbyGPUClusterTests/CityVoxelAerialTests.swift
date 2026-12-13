@@ -59,8 +59,8 @@ final class CityVoxelAerialTests: XCTestCase {
     }
 
     func testBeaconSpillOnlyReachesCityWhileSaucerIsLow() throws {
-        let low = CityWhimsy.UFOEvent(x: 3, y: 4, altitude: 16, beam: 0)
-        let high = CityWhimsy.UFOEvent(x: 3, y: 4, altitude: 22, beam: 0)
+        let low = CityWorldDirector.UFOEvent(x: 3, y: 4, altitude: 16, beam: 0)
+        let high = CityWorldDirector.UFOEvent(x: 3, y: 4, altitude: 22, beam: 0)
         let brightest = try XCTUnwrap(CityVoxelAerial.ufoBeaconLight(for: low, frame: 0))
         let dimmer = try XCTUnwrap(CityVoxelAerial.ufoBeaconLight(for: low, frame: 3))
         XCTAssertGreaterThan(brightest.intensity, dimmer.intensity)

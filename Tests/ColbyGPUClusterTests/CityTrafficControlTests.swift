@@ -306,6 +306,95 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertEqual(midway.travelled, length, accuracy: 0.001)
     }
 
+    func testColbyMultiGPUArrivalsReserveOneSharedBridgeLane() throws {
+        let snapshot = Self.colbySnapshot
+        let start = snapshot.generatedAt
+        var before = snapshot
+        let n16 = try XCTUnwrap(before.nodes.firstIndex { $0.name == "n16" })
+        let job = try XCTUnwrap(before.nodes[n16].jobs.first)
+        before.nodes[n16].jobs = []
+        before.pending.insert(PendingJob(id: job.id, user: job.user, name: job.name, reason: "Resources",
+                                         limitSeconds: job.limitSeconds, gpuRequests: job.gpuRequests), at: 0)
+
+        let scape = Self.colby
+        let paths = Self.colbyPaths
+        let plots = scape.plots.filter { $0.node.name == "n16" }
+        XCTAssertEqual(plots.count, 4)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: CityScape.build(snapshot: before), date: start - 1, reduceMotion: false,
+                           observation: .init(snapshot: before))
+        let staged = director.frame(scape: scape, staticPaths: paths, date: start - 0.1, band: .city, reduceMotion: false)
+        let dispatchedID = try XCTUnwrap(staged.vehicles.queue.first { $0.pendingJobID == job.id }?.id)
+        director.reconcile(scape: scape, date: start, reduceMotion: false, observation: .init(snapshot: snapshot))
+
+        let entry = CityRoadNetwork.commuteLaneEntry
+        var seenJobPlots: Set<String> = []
+        var largestBridgeConvoy = 0
+        for tick in 0...180 {
+            let date = start + Double(tick) * 0.2
+            let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: false)
+            let cars = plots.flatMap { plot in
+                let cars = frame.vehicles.commuteByPlotID[plot.id] ?? []
+                if cars.contains(where: { !$0.parked && ($0.id == dispatchedID || $0.id == "\(plot.id)|\(job.id)") }) {
+                    seenJobPlots.insert(plot.id)
+                }
+                return cars.filter { !$0.parked }
+            }
+            let allIDs = frame.vehicles.queue.map(\.id) + cars.map(\.id)
+            XCTAssertEqual(Set(allIDs).count, allIDs.count, "unique physical cars at tick \(tick)")
+            let bridgeCars = cars.filter {
+                $0.y >= entry.y && $0.y < CityBridge.join.y - 0.1 && abs($0.x - entry.x) < 0.05
+            }
+            largestBridgeConvoy = max(largestBridgeConvoy, bridgeCars.count)
+            for (i, a) in cars.enumerated() {
+                for b in cars[(i + 1)...] {
+                    let sa = a.roadStyle, sb = b.roadStyle
+                    XCTAssertFalse(CityTrafficControl.bodiesOverlap(
+                        a.worldPosition, a.voxelHeading.direction, sa.length, sa.width,
+                        b.worldPosition, b.voxelHeading.direction, sb.length, sb.width, margin: -0.01
+                    ), "\(a.id) and \(b.id) overlap at tick \(tick)")
+                }
+            }
+            if seenJobPlots.count == plots.count, largestBridgeConvoy >= 2 { break }
+        }
+        XCTAssertGreaterThanOrEqual(largestBridgeConvoy, 2, "spacing admits a convoy, not one car at a time")
+        XCTAssertEqual(seenJobPlots, Set(plots.map(\.id)), "every GPU plot still gets a physical trip for the shared job")
+    }
+
+    func testRequeuedJobGetsANewCarWhileItsFirstDispatchIsStillOnTheRoad() throws {
+        let scape = Self.colby
+        let placement = Self.colbyPaths.placement
+        let start = Self.colbySnapshot.generatedAt
+        let plots = scape.plots.filter { $0.node.name == "n16" }
+        let first = try XCTUnwrap(plots.first)
+        let second = try XCTUnwrap(plots.dropFirst().first)
+        let job = try XCTUnwrap(first.node.jobs.first)
+        let pending = PendingJob(id: job.id, user: job.user, name: job.name, reason: "Resources",
+                                 limitSeconds: job.limitSeconds, gpuRequests: job.gpuRequests)
+        var vehicles = CityVehicleSystem()
+        func stage(at date: Date) throws -> CityVehicle {
+            vehicles.setQueue([pending], at: date, reduceMotion: false)
+            let frame = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: false,
+                                       drawsQueue: true, drawsCommute: true, riverTempo: 1)
+            return try XCTUnwrap(frame.queue.first)
+        }
+        func dispatch(to plot: CityPlot, at date: Date) {
+            let origins = vehicles.promoteQueuedCars(
+                for: [.jobStarted(job: job, plotIDs: [plot.id], fromQueue: true, isOwn: false)],
+                scape: scape, at: date, reduceMotion: false)
+            vehicles.reconcile(plot: plot, previous: [], current: [job.id], queuedOrigins: origins[plot.id] ?? [:],
+                               endedJobs: [], date: date, animate: true)
+        }
+
+        let firstCar = try stage(at: start)
+        dispatch(to: first, at: start)
+        let secondCar = try stage(at: start + 0.2)
+        dispatch(to: second, at: start + 0.2)
+        XCTAssertNotEqual(firstCar.id, secondCar.id)
+        XCTAssertEqual(vehicles.commuters(in: first.id).map(\.id), [firstCar.id])
+        XCTAssertEqual(vehicles.commuters(in: second.id).map(\.id), [secondCar.id])
+    }
+
     /// The live world: walkers never step onto a zebra against the signal,
     /// some wait at the curb, and moving road vehicles never overlap.
     func testLiveWorldHonorsWalkSignalsAndKeepsCarsApart() {

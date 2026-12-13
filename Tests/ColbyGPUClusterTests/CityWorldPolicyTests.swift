@@ -28,9 +28,16 @@ final class CityWorldPolicyTests: XCTestCase {
             XCTAssertEqual(p.vehicleHeadlightsOn, scenario.headlamps, scenario.name)
             XCTAssertEqual(p.pedestrianUmbrellas, wet, scenario.name)
             XCTAssertEqual(p.pedestrianHurryFactor, scenario.pace, accuracy: 1e-9, scenario.name)
-            XCTAssertTrue(p.scaffoldWorkersActive, scenario.name)
+            XCTAssertEqual(p.permitsScaffoldWork(brownout: false), !scenario.storm, scenario.name)
+            XCTAssertFalse(p.permitsScaffoldWork(brownout: true), scenario.name)
             XCTAssertEqual(p.scaffoldWorkLampsOn, scenario.night >= 0.25 || scenario.storm, scenario.name)
         }
+    }
+
+    func testStormTierSuspendsWorkEvenWithoutAFlashFlag() {
+        let storm = CityWorldPolicy(night: 0, weatherTier: .storm, storm: false, wind: 0.6)
+        XCTAssertFalse(storm.permitsScaffoldWork(brownout: false))
+        XCTAssertTrue(storm.scaffoldWorkLampsOn)
     }
 
     func testHighWindGroundsBalloonsWithoutMakingTheCityWet() {

@@ -52,7 +52,7 @@ STATE_MAP = {
 }
 
 SINFO_FORMAT = "%N|%t|%G|%C|%m|%E|%P"
-SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%R|%S|%V|%b"
+SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%R|%S|%V|%b|%E|%v"
 COMMAND_TIMEOUT_SECONDS = 10
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
 NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
@@ -379,6 +379,10 @@ def parse_squeue(
             job["start_time"] = to_iso8601(start)
         else:
             job["start_estimate"] = to_iso8601(expected)
+            for key, value in zip(("dependency", "reservation"), fields[12:14]):
+                value = value.strip()
+                if value not in ("", "(null)", "N/A"):
+                    job[key] = value
         jobs.append(job)
     return jobs
 

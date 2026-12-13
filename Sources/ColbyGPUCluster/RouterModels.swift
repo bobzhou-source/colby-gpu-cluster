@@ -566,7 +566,7 @@ struct BoardGPU: Decodable, Equatable, Identifiable, Sendable {
         occupancy = values.text("occupancy")
         owner = values.text("owner") ?? meta?.text("owner_agent_id")
         sharingPolicy = values.text("sharing_policy") ?? meta?.text("sharing_policy")
-        purpose = meta?.text("purpose")
+        purpose = values.text("purpose") ?? meta?.text("purpose")
         node = values.text("node")
         jobID = values.text("current_job_id")
         jobLabel = values.text("job_label")
@@ -604,6 +604,8 @@ struct HarnessLeaseRow: Equatable, Identifiable, Sendable {
     var occupancy: String?
     var jobID: String?
     var label: String?
+    var jobLabel: String?
+    var purpose: String?
     var owner: String?
     var timeLeft: String?
     var expiresAt: Date?
@@ -619,6 +621,7 @@ struct HarnessLeaseRow: Equatable, Identifiable, Sendable {
                 id: lease.id, profile: lease.profile ?? seen?.profile, node: seen?.node ?? lease.node,
                 state: lease.state ?? seen?.leaseState, occupancy: seen?.occupancy,
                 jobID: lease.jobID ?? seen?.jobID, label: seen?.purpose ?? lease.jobLabel ?? seen?.jobLabel,
+                jobLabel: lease.jobLabel ?? seen?.jobLabel, purpose: seen?.purpose,
                 owner: seen?.owner, timeLeft: seen?.timeLeft, expiresAt: lease.expiresAt ?? seen?.expiresAt,
                 isStale: lease.isStale
             )
@@ -627,6 +630,7 @@ struct HarnessLeaseRow: Equatable, Identifiable, Sendable {
             rows.append(HarnessLeaseRow(
                 id: seen.id, profile: seen.profile, node: seen.node, state: seen.leaseState,
                 occupancy: seen.occupancy, jobID: seen.jobID, label: seen.purpose ?? seen.jobLabel,
+                jobLabel: seen.jobLabel, purpose: seen.purpose,
                 owner: seen.owner, timeLeft: seen.timeLeft, expiresAt: seen.expiresAt
             ))
         }

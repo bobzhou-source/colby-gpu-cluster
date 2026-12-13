@@ -84,7 +84,7 @@ enum CityCreatureGeometry {
 
     /// The mirrored rig swaps world X/Y (which preserves isometric depth).
     /// Breath is airborne and culled separately from the body and tail.
-    static func kaijuFootprint(for pose: CityWhimsy.KaijuPose) -> CGRect {
+    static func kaijuFootprint(for pose: CityWorldDirector.KaijuPose) -> CGRect {
         let halfDepth = Kaiju.footprint.height / 2 + 1.5
         let front: CGFloat = 8
         let span = Kaiju.tailReach + front
@@ -95,7 +95,7 @@ enum CityCreatureGeometry {
     }
 
     static func ufoFootprint(
-        for event: CityWhimsy.UFOEvent
+        for event: CityWorldDirector.UFOEvent
     ) -> CGRect {
         CGRect(
             x: event.x - UFO.diameter / 2,
@@ -106,7 +106,7 @@ enum CityCreatureGeometry {
     }
 
     static func kaijuProjectedBounds(
-        for pose: CityWhimsy.KaijuPose
+        for pose: CityWorldDirector.KaijuPose
     ) -> CGRect {
         projectedBounds(
             footprint: kaijuFootprint(for: pose),
@@ -115,7 +115,7 @@ enum CityCreatureGeometry {
     }
 
     static func ufoProjectedBounds(
-        for event: CityWhimsy.UFOEvent
+        for event: CityWorldDirector.UFOEvent
     ) -> CGRect {
         projectedBounds(
             footprint: ufoFootprint(for: event),

@@ -121,6 +121,100 @@ final class CityVoxelWaterfrontTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testBothCitiesCanReachTheWaterfrontStopsWithoutWalkingOnOpenWater() throws {
+        let colby = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: CityDioramaFixture.snapshot.generatedAt))
+        let colbyPaths = CitySceneStaticPaths(scape: colby)
+        let colbyGraph = CityNavGraph(scape: colby, occupancy: colbyPaths.occupancy,
+                                      groundBounds: colbyPaths.groundWorldBounds)
+        for graph in [CityDioramaFixture.graph, colbyGraph] {
+            let hub = try XCTUnwrap(graph.transitHub)
+            for role in Port.Stop.allCases {
+                let stop = try XCTUnwrap(graph.waterfront[role], "Missing waterfront stop \(role)")
+                let path = try XCTUnwrap(graph.path(from: hub, to: stop))
+                XCTAssertEqual(graph.nodes[stop].kind, .waterfront)
+                for (a, b) in zip(path, path.dropFirst()) {
+                    let from = graph.nodes[a], to = graph.nodes[b]
+                    XCTAssertTrue(graph.isClear(segmentFrom: CGPoint(x: from.x, y: from.y),
+                                                to: CGPoint(x: to.x, y: to.y)))
+                }
+            }
+            let pier = graph.nodes[try XCTUnwrap(graph.waterfront[.pier])]
+            XCTAssertEqual(pier.z, try XCTUnwrap(Port.walkingSurface(at: CGPoint(x: pier.x, y: pier.y))))
+            XCTAssertFalse(graph.isClear(point: CityVehicleSystem.ferryDock.mooring),
+                           "The gangway is not permanent walkable space")
+        }
+    }
+
+    @MainActor
+    func testVisitorsUseTheBenchAndPierAndACommuterDisembarksOnlyWhenMoored() throws {
+        let fixture = CityDioramaFixture.self
+        let crowd = CityAgentSystem(scape: fixture.scape, graph: fixture.graph, placement: fixture.paths.placement)
+        let drivers = CityAgentDrivers()
+        func step(_ seconds: TimeInterval) {
+            let date = Date(timeIntervalSinceReferenceDate: seconds)
+            let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false)
+            crowd.advance(to: date, drivers: drivers, ferry: ferry.portCall)
+        }
+        step(0)
+        let seated = try XCTUnwrap(crowd.frames.first { $0.reasonText == "Sitting on the quay bench" })
+        let waiting = try XCTUnwrap(crowd.frames.first { $0.reasonText == "Waiting for the ferry" })
+        let graph = fixture.graph
+        let bench = graph.nodes[try XCTUnwrap(graph.waterfront[.bench])]
+        let landing = graph.nodes[try XCTUnwrap(graph.waterfront[.waiting])]
+        XCTAssertEqual(seated.state, .sit)
+        XCTAssertEqual(CGPoint(x: seated.x, y: seated.y), CGPoint(x: bench.x, y: bench.y))
+        XCTAssertEqual(waiting.state, .wait)
+        XCTAssertEqual(CGPoint(x: waiting.x, y: waiting.y), CGPoint(x: landing.x, y: landing.y))
+        XCTAssertFalse(crowd.frames.contains { $0.id == "commuter-ferry" })
+
+        step(5.1)
+        let passenger = try XCTUnwrap(crowd.frames.first { $0.id == "commuter-ferry" })
+        XCTAssertEqual(passenger.reasonText, "Disembarking from the ferry")
+        XCTAssertEqual(CGPoint(x: passenger.x, y: passenger.y), Port.boardingPoint)
+        XCTAssertEqual(passenger.z, Port.boardingZ)
+        XCTAssertEqual(crowd.frames.first { $0.id == waiting.id }?.reasonText, "Watching the ferry unload")
+
+        for t in stride(from: 5.6, through: 9.0, by: 0.25) {
+            step(t)
+            let ashore = try XCTUnwrap(crowd.frames.first { $0.id == passenger.id })
+            XCTAssertTrue(graph.isClear(point: CGPoint(x: ashore.x, y: ashore.y)))
+        }
+        let inland = try XCTUnwrap(crowd.frames.first { $0.id == passenger.id })
+        XCTAssertGreaterThan(hypot(inland.x - passenger.x, inland.y - passenger.y), 1)
+    }
+
+    @MainActor
+    func testActualLagoonDiversionAlarmsPassengersWaitingAtTheLanding() throws {
+        let fixture = CityDioramaFixture.self
+        let graph = fixture.graph
+        let crowd = CityAgentSystem(scape: fixture.scape, graph: graph, placement: fixture.paths.placement)
+        let date = Date(timeIntervalSinceReferenceDate: 0)
+        let drivers = CityAgentDrivers()
+        crowd.advance(to: date, drivers: drivers, ferry: .crossing)
+        let waiting = try XCTUnwrap(crowd.frames.first { $0.reasonText == "Waiting for the ferry" })
+
+        let station: CGFloat = 0.85
+        let center = CityVehicleSystem.ferryPath(station)
+        let ferry = CityVehicle(id: "river-ferry", x: center.x, y: center.y,
+                                kind: .ferry(ahead: CityVehicleSystem.ferryPath(station + 0.01),
+                                             behind: CityVehicleSystem.ferryPath(station - 0.01), station: station))
+        let surge = CityRiverAvoidance(site: CGPoint(x: center.x + 7, y: center.y), strength: 1, elapsed: 2)
+        let call = CityVehicleSystem.divertFerry(ferry, around: surge).portCall
+        XCTAssertEqual(call, .diverted)
+        crowd.advance(to: date, drivers: drivers, ferry: call)
+        let startled = try XCTUnwrap(crowd.frames.first { $0.id == waiting.id })
+        XCTAssertEqual(startled.emote, "emote.alarm")
+        XCTAssertEqual(startled.state, .hurry)
+
+        crowd.advance(to: date.addingTimeInterval(1.5), drivers: drivers, ferry: call)
+        let retreat = try XCTUnwrap(crowd.frames.first { $0.id == waiting.id })
+        let entrance = graph.nodes[try XCTUnwrap(graph.waterfront[.entrance])]
+        XCTAssertLessThan(hypot(retreat.x - entrance.x, retreat.y - entrance.y), 0.2)
+        XCTAssertTrue(graph.isClear(point: CGPoint(x: retreat.x, y: retreat.y)))
+        XCTAssertFalse(crowd.frames.contains { $0.id == "commuter-ferry" })
+    }
+
     // MARK: Convex quads
 
     private static func quad(_ rect: CGRect) -> [CGPoint] {

@@ -5,17 +5,27 @@ extension CityRenderer {
         let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
         let anchor = IsoProjection.project(tree.x, tree.y, surfaceZ)
         let scale = model.scale(tree)
-        var crown = context
-        if let wind, !reduceMotion {
-            let time = wind.date.timeIntervalSinceReferenceDate
-            let phase = Double(tree.x * 0.17 + tree.y * 0.11)
-            let wave = 0.56 + 0.32 * sin(time * 1.24 + phase) + 0.12 * sin(time * 2.74 + phase)
-            let bend = model.windShear(gust: wind.gust) * CGFloat(wave)
-            // Shear the already-lit stamp above its planted trunk without
-            // changing the geometry, lighting cache or ground shadow.
-            crown.concatenate(CGAffineTransform(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0))
+        if let wind, !reduceMotion, let field = voxelFrame {
+            let shear = model.windShear(gust: wind.gust)
+            // Skip distant shears smaller than half a Retina pixel at the
+            // treetop. The full crown still draws.
+            let projectedHeight = model.height(tree) * IsoProjection.fz * field.cameraScale
+            let alwaysSway = field.rasterStride != 6
+            if alwaysSway || projectedHeight * shear >= 0.25 {
+                let time = wind.date.timeIntervalSinceReferenceDate
+                let phase = Double(tree.x * 0.17 + tree.y * 0.11)
+                let wave = 0.56 + 0.32 * sin(time * 1.24 + phase) + 0.12 * sin(time * 2.74 + phase)
+                let bend = shear * CGFloat(wave)
+                if alwaysSway || projectedHeight * bend >= 0.25 {
+                    var crown = context
+                    crown.concatenate(CGAffineTransform(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0))
+                    drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ,
+                              scale: scale, build: model.build)
+                    return
+                }
+            }
         }
-        drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build)
+        drawVoxel(context: &context, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build)
     }
 
     func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat) {

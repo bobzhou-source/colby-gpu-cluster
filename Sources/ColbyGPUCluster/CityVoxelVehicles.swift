@@ -83,7 +83,8 @@ enum CityVoxelVehicles {
         let paint: UInt32
         switch car.kind {
         case .curb: paint = mix(townCoats[(hash / 10) % townCoats.count], 0xc0b6a1, 0.27)
-        case let .commute(color), let .queued(color): paint = coat(color)
+        case let .commute(color), let .queued(color):
+            paint = coat(CityParkingGeometry.commuterPaint(color, seed: hash))
         case .ambient: paint = townCoats[(hash / 10) % townCoats.count]
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
@@ -100,7 +101,7 @@ enum CityVoxelVehicles {
     static func hazardIsOn(at date: Date, reduceMotion: Bool, index: Int) -> Bool {
         if reduceMotion { return true }
         let seconds = date.timeIntervalSinceReferenceDate + Double(index) * 0.17
-        return CityWhimsy.positiveRemainder(seconds, 0.7) < 0.32
+        return CityWorldDirector.positiveRemainder(seconds, 0.7) < 0.32
     }
 
     /// Visitors receive world-space positions and world-unit radii. The frame
@@ -346,7 +347,19 @@ enum CityVoxelVehicles {
         stack.box(rear - 2, -5, 22, 1, 3, 1, brass, material: .metal)
     }
 
-    private static func serviceTruck(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile, lamps: LampState) {
+    static func dispatchPickup(lit: Bool) -> CityVoxelStack {
+        let profile = Profile(style: .serviceTruck)
+        let paint: UInt32 = 0xC8AA63
+        let lamps: LampState = lit ? .running : []
+        var stack = CityVoxelStack()
+        wheelsAndChassis(&stack, profile: profile, paint: paint)
+        serviceTruck(&stack, paint: paint, profile: profile, lamps: lamps, packing: true)
+        lampsAndBumpers(&stack, profile: profile, lamps: lamps)
+        return stack
+    }
+
+    private static func serviceTruck(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile,
+                                     lamps: LampState, packing: Bool = false) {
         let roofZ = profile.style.heightTexels - 2
         let sage = mix(paint, 0x62715b, 0.45)
         let wood: UInt32 = 0x9f7652
@@ -365,11 +378,16 @@ enum CityVoxelVehicles {
         stack.box(-28, 7, 18, 26, 2, 3, wood, material: .wood)
         stack.box(-29, -9, 18, 2, 18, 4, sage, material: .metal)
         stack.box(-2, -9, 18, 2, 18, 5, sage, material: .metal)
-        stack.box(-13, -6, 18, 10, 12, 4, mix(sage, undercarriage, 0.22), material: .metal)
-        stack.box(-14, -6, 22, 11, 12, 1, cap, material: .metal)
-        stack.box(-12, -7, 19, 2, 1, 3, brass, material: .metal)
-        stack.box(-22, 0, 18, 7, 5, 4, undercarriage, material: .metal)
-        stack.box(-21, 1, 22, 5, 3, 1, wood, material: .wood)
+        if packing {
+            CityVoxelProps.packedCrate(&stack, x: -26, y: -6, z: 18, size: 12)
+            CityVoxelProps.packedCrate(&stack, x: -12, y: 0, z: 18, size: 8)
+        } else {
+            stack.box(-13, -6, 18, 10, 12, 4, mix(sage, undercarriage, 0.22), material: .metal)
+            stack.box(-14, -6, 22, 11, 12, 1, cap, material: .metal)
+            stack.box(-12, -7, 19, 2, 1, 3, brass, material: .metal)
+            stack.box(-22, 0, 18, 7, 5, 4, undercarriage, material: .metal)
+            stack.box(-21, 1, 22, 5, 3, 1, wood, material: .wood)
+        }
         for side in 0..<2 {
             let y = side == 0 ? -10 : 8
             stack.box(-29, y, 17, 2, 2, 5, undercarriage, material: .metal)
@@ -487,7 +505,8 @@ extension CityRenderer {
              color: nightColor(154, 84, 69, sample: sample))
     }
 
-    func drawFerryFX(context: inout GraphicsContext, lantern: CGPoint, horn: Date?, date: Date, sample: CityPalette.Sample) {
+    func drawFerryFX(context: inout GraphicsContext, lantern: CGPoint, horn: Date?, celebration: Double,
+                     celebrationElapsed: TimeInterval?, date: Date, sample: CityPalette.Sample) {
         if sample.night > 0.25 {
             let warm = Color(red: 1, green: 0.75, blue: 0.38)
             fillSoftRadialEllipse(context: &context, center: lantern, radiusX: 6.5, radiusY: 5,
@@ -495,17 +514,33 @@ extension CityRenderer {
             context.fill(Path(CGRect(x: lantern.x - 0.7, y: lantern.y - 0.7, width: 1.4, height: 1.4)),
                          with: .color(warm))
         }
-        guard let progress = CityWorldSimulation.eventProgress(since: horn, duration: 1.2, at: date) else { return }
-        let t = reduceMotion ? 0.3 : progress
         let whistle = CGPoint(x: lantern.x, y: lantern.y - 4)
-        for i in 0..<4 {
-            let lag = max(0, t - Double(i) * 0.07)
-            let x = whistle.x + Double(i - 1) * lag * 6
-            let y = whistle.y - lag * 21
-            let spread = 1.3 + lag * 3
-            context.fill(Path(ellipseIn: CGRect(x: x - spread, y: y - spread, width: spread * 2, height: spread * 2)),
-                         with: .color(Color.white.opacity((0.46 - Double(i) * 0.07) * (1 - t))))
+        func toot(_ progress: Double, intensity: Double, offset: CGFloat = 0, in draw: inout GraphicsContext) {
+            let t = reduceMotion ? 0.3 : progress
+            let source = CGPoint(x: whistle.x + offset, y: whistle.y)
+            draw.opacity *= intensity
+            for i in 0..<4 {
+                let lag = max(0, t - Double(i) * 0.07)
+                let x = source.x + Double(i - 1) * lag * 6
+                let y = source.y - lag * 21
+                let spread = 1.3 + lag * 3
+                draw.fill(Path(ellipseIn: CGRect(x: x - spread, y: y - spread, width: spread * 2, height: spread * 2)),
+                          with: .color(Color.white.opacity((0.46 - Double(i) * 0.07) * (1 - t))))
+            }
+            CityWeatherFX.drawHornSpark(context: &draw, at: source, progress: t)
         }
-        CityWeatherFX.drawHornSpark(context: &context, at: whistle, progress: t)
+        if let manual = CityWorldSimulation.eventProgress(since: horn, duration: 1.2, at: date) {
+            var draw = context
+            toot(manual, intensity: 1, in: &draw)
+        } else if let age = celebrationElapsed, celebration > 0.12, (0..<1.25).contains(age) {
+            if age < 0.8 {
+                var draw = context
+                toot(age / 0.8, intensity: celebration, in: &draw)
+            }
+            if age >= 0.55 {
+                var draw = context
+                toot((age - 0.55) / 0.7, intensity: celebration, offset: 2.5, in: &draw)
+            }
+        }
     }
 }

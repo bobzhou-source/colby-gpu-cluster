@@ -209,7 +209,7 @@ struct CityTrafficControl: Sendable {
             guard !owned.isEmpty else { continue }
             let key = "traffic-signal:\(Int((p.x * 100).rounded())):\(Int((p.y * 100).rounded()))"
             controls.append(Control(intersection: intersection, kind: kind,
-                                    phaseOffset: CityWhimsy.unitSeed(key) * Self.maximumStagger,
+                                    phaseOffset: CityWorldDirector.unitSeed(key) * Self.maximumStagger,
                                     majorAxis: major, approaches: owned))
         }
         self.controls = controls
@@ -236,7 +236,7 @@ struct CityTrafficControl: Sendable {
     // MARK: - Clock
 
     static func phase(atCycleTime time: Double) -> Phase {
-        var t = CityWhimsy.positiveRemainder(time, cycle)
+        var t = CityWorldDirector.positiveRemainder(time, cycle)
         for phase in Phase.allCases {
             if t < phase.duration { return phase }
             t -= phase.duration
@@ -344,9 +344,9 @@ extension CityTrafficControl {
     func secondsUntilWalk(crosswalk index: Int, at date: Date) -> TimeInterval {
         guard crosswalkSignals.indices.contains(index), let gate = crosswalkSignals[index],
               !walkAllowed(crosswalk: index, at: date) else { return 0 }
-        let cycleTime = CityWhimsy.positiveRemainder(date.timeIntervalSinceReferenceDate + controls[gate.control].phaseOffset, Self.cycle)
+        let cycleTime = CityWorldDirector.positiveRemainder(date.timeIntervalSinceReferenceDate + controls[gate.control].phaseOffset, Self.cycle)
         let greenStart = gate.axis == .northSouth ? 0 : Self.cycle / 2
-        return CityWhimsy.positiveRemainder(greenStart - cycleTime, Self.cycle)
+        return CityWorldDirector.positiveRemainder(greenStart - cycleTime, Self.cycle)
     }
 
     /// Walks `travelled` toward `length` at `speed` for `time` seconds ending
@@ -571,8 +571,8 @@ extension CityTrafficControl {
                 crossOnly = crossing
             }
         }
-        // Bodies that would touch within the next half second, whatever lane
-        // they nominally hold (turns taper lanes toward the centerline): a
+        // Bodies that would touch within the next half second, including
+        // vehicles making intersecting turns or joining from an apron: a
         // turning car yields to straight traffic, otherwise the one farther
         // from the conflict waits. Poses ahead follow each car's own route.
         let mine = me.ahead ?? Self.straightAhead(me)

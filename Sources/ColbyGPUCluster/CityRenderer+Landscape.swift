@@ -51,7 +51,7 @@ extension CityRenderer {
             )
         )
         let unit = min(size.width, size.height)
-        let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
+        let pixelArtActive = renderStyle == .voxel || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let celestialVisibility = CityWeatherFX.celestialVisibility(tier: tier)
         let travel = reduceMotion ? 0 : cloudTravel ?? time * CityWeatherFX.cloudDriftSpeed(wind: wind)
@@ -90,7 +90,7 @@ extension CityRenderer {
                     endPoint: CGPoint(x: size.width * 0.76, y: size.height * 0.32)))
             }
         }
-        if let cloudKey = reactiveCloudSpriteKey(tier: tier) {
+        if renderStyle == .sprites, let cloudKey = reactiveCloudSpriteKey(tier: tier) {
             drawReactiveCloudSprites(
                 cloudKey: cloudKey,
                 context: &context,
@@ -100,6 +100,8 @@ extension CityRenderer {
                 travel: travel,
                 tier: tier
             )
+        } else if renderStyle == .voxel {
+            drawPixelBackdropClouds(context: &context, size: size, sample: sample, travel: travel, tier: tier)
         } else {
             // Suyari-gasumi: stepped mist, each bank a stack of touching bars
             // fused into one flat shape. It takes the horizon pigment, so it is
@@ -236,6 +238,27 @@ extension CityRenderer {
         }
     }
 
+    private func drawPixelBackdropClouds(context: inout GraphicsContext, size: CGSize,
+                                         sample: CityPalette.Sample, travel: Double, tier: WeatherTier) {
+        let squall = tier >= .surge
+        let stamp = Self.chasmMistStamp
+        let body = Self.mixed(sample.skyHorizon, squall ? sample.skyTop : CalmCityStyle.paper, squall ? 0.69 : 0.52)
+        let base = Self.mixed(body, CalmCityStyle.ink, squall ? 0.37 : 0.17)
+        let rim = Self.mixed(body, CalmCityStyle.paper, squall ? 0.12 : 0.36)
+        let unit = min(size.width, size.height)
+        let scale = max(1, (unit / (squall ? 255 : 390)).rounded())
+        for (index, row) in Self.backdropCloudRows.enumerated() {
+            let x = CityWeatherFX.wrappedCloudX(seed: row.seed, travel: travel * row.pace, padding: 0.43)
+            var cloud = context
+            cloud.translateBy(x: (size.width * CGFloat(x)).rounded(), y: (size.height * row.y).rounded())
+            cloud.scaleBy(x: index.isMultiple(of: 2) ? scale : -scale, y: scale)
+            cloud.opacity *= row.opacity * (squall ? 0.82 : 0.58) * (1 - 0.38 * sample.night)
+            cloud.fill(stamp.shadow, with: .color(base.color))
+            cloud.fill(stamp.body, with: .color(body.color))
+            cloud.fill(stamp.highlight, with: .color(rim.color.opacity(0.64)))
+        }
+    }
+
     /// All floating pieces (including their hit boxes and emitters) use the
     /// same lift, including the projection on the basin under the mist.
     func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval) -> CGFloat {
@@ -261,7 +284,7 @@ extension CityRenderer {
                            time: TimeInterval, lighting: CityLighting.Sample) {
         var canvas = context
         var clipped = false
-        for plot in scape.plots where plot.isCivic && civicIslandSpriteKey(for: plot) != nil {
+        for plot in scape.plots where civicIslandKey(for: plot) != nil {
             let rect = islandShadow(for: plot, time: time, lighting: lighting)
             guard plan.visibleRect.intersects(rect) else { continue }
             if !clipped {
@@ -324,14 +347,16 @@ extension CityRenderer {
         var mist = context
         mist.clip(to: clip)
         let opacity = 0.66 - 0.30 * sample.night
-        let firstKey = spriteAtlas.firstAvailableKey(Self.chasmMistKeys)
-        let secondKey = spriteAtlas.hasSprite(key: "chasm.mist.1") ? "chasm.mist.1" : firstKey
+        let firstKey = renderStyle == .sprites ? spriteAtlas.firstAvailableKey(Self.chasmMistKeys) : nil
+        let secondKey = firstKey != nil && spriteAtlas.hasSprite(key: "chasm.mist.1") ? "chasm.mist.1" : firstKey
         var radiusX: CGFloat = 88
         var radiusY: CGFloat = 22
-        for key in Self.chasmMistKeys {
-            guard let bounds = spriteAtlas.projectedSpriteBounds(key: key, at: .zero) else { continue }
-            radiusX = max(radiusX, max(-bounds.minX, bounds.maxX) * Self.chasmMistMaxScale)
-            radiusY = max(radiusY, max(-bounds.minY, bounds.maxY) * Self.chasmMistMaxScale)
+        if firstKey != nil {
+            for key in Self.chasmMistKeys {
+                guard let bounds = spriteAtlas.projectedSpriteBounds(key: key, at: .zero) else { continue }
+                radiusX = max(radiusX, max(-bounds.minX, bounds.maxX) * Self.chasmMistMaxScale)
+                radiusY = max(radiusY, max(-bounds.minY, bounds.maxY) * Self.chasmMistMaxScale)
+            }
         }
         let visible = visibleRect.insetBy(dx: -radiusX, dy: -radiusY)
         let padding = Double(radiusX / width)
@@ -358,7 +383,7 @@ extension CityRenderer {
     }
 
     func lightningTargets(mood: ClusterMood, plan: CityRenderPlan, camera: CityCamera, size: CGSize,
-                          kaiju: CityWhimsy.KaijuPose, titan: CGRect, time: TimeInterval) -> (CGFloat?, CGFloat?) {
+                          kaiju: CityWorldDirector.KaijuPose, titan: CGRect, time: TimeInterval) -> (CGFloat?, CGFloat?) {
         func visibleX(_ projected: CGPoint) -> CGFloat? {
             let point = camera.apply(projected)
             guard CGRect(origin: .zero, size: size).contains(point) else { return nil }
@@ -582,7 +607,8 @@ extension CityRenderer {
 
     /// Render the island in the same depth item as its halls, with the rock
     /// crown at the plinth height so trees and equipment stand on the soil.
-    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat, waterfall: Bool) {
+    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat,
+                              waterfall: Bool, time: TimeInterval) {
         let texels = CityVoxelProps.islandTexelsPerUnit
         let width = max(1, Int((plot.w * texels).rounded()))
         let depth = max(1, Int((plot.d * texels).rounded()))
@@ -597,6 +623,46 @@ extension CityRenderer {
             at: anchor, surfaceZ: surfaceZ, scale: CityScale.islandScale, extraLights: spill
         ) {
             CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
+        }
+        guard waterfall else { return }
+        let lip = IsoProjection.project(
+            plot.x + plot.w / 2 + CGFloat(width - width / 2) / texels,
+            plot.y + plot.d / 2 + CGFloat(CityVoxelProps.islandSpillY(depth: depth)) / texels,
+            surfaceZ
+        )
+        let speed = 1 + 0.35 * Double(plot.cpuBucket ?? 0)
+        let phase = reduceMotion ? 0 : Int((time * speed * 4).rounded(.down)) & 3
+        let span = CityVoxelProps.islandSpillHalfWidth(depth: depth)
+        let drop = min(88, max(44, depth / 3))
+        drawVoxel(context: &context, key: "island.waterfall.\(span).\(drop).\(phase)", at: lip,
+                  surfaceZ: surfaceZ, scale: CityScale.islandScale, nearbyLights: false) {
+            CityVoxelProps.islandWaterfall(halfWidth: span, drop: drop, phase: phase)
+        }
+    }
+
+    func enqueueVoxelChasmRail(queue: inout CityLiveQueue, chasm: CGRect, visibleRect: CGRect) {
+        let scale: CGFloat = 4
+        let texels = CityScale.groundTexelsPerWorldUnit / scale
+        for alongX in [true, false] {
+            let extent = alongX ? chasm.width : chasm.height
+            let length = max(1, Int((extent * texels).rounded()))
+            let x = alongX ? chasm.minX : chasm.maxX
+            let y = chasm.minY
+            let box = CityWorldBox(x: x - 0.30, y: y - 0.30,
+                                   w: alongX ? extent + 0.60 : 0.60,
+                                   d: alongX ? 0.60 : extent + 0.60, z0: 0, z1: 0.96)
+            guard visibleRect.intersects(box.projectedBounds) else { continue }
+            let origin = IsoProjection.project(x, y)
+            queue.enqueue(CitySceneEntity(
+                id: alongX ? "chasm-north-rail" : "chasm-east-rail", layer: .world,
+                anchor: CityWorldAnchor(x: x, y: y, z: 0), sortKey: box.centroidKey, box: box,
+                screenBounds: box.projectedBounds
+            )) { [self] ctx in
+                drawVoxel(context: &ctx, key: "chasm.rail.\(alongX).\(length)", at: origin,
+                          scale: scale, nearbyLights: false) {
+                    CityVoxelProps.chasmRail(length: length, alongX: alongX)
+                }
+            }
         }
     }
 }

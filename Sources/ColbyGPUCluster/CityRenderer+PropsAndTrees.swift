@@ -20,8 +20,10 @@ extension CityRenderer {
                 drawVoxel(context: &context, key: "prop.bench", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) { CityVoxelProps.bench() }
             case let .planter(seed):
                 let variant = Self.planterVariant(seed: seed)
-                drawVoxel(context: &context, key: "prop.planter.\(variant)", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) {
-                    CityVoxelProps.planter(variant: variant)
+                let wilted = ruinClearsLeisure(at: CGPoint(x: prop.x, y: prop.y))
+                drawVoxel(context: &context, key: "prop.planter.\(variant).\(wilted)", at: anchor,
+                          angle: prop.angleStep, surfaceZ: prop.z) {
+                    CityVoxelProps.planter(variant: variant, wilted: wilted)
                 }
             case .hydrant:
                 drawVoxel(context: &context, key: "prop.hydrant", at: anchor, angle: prop.angleStep, surfaceZ: prop.z) { CityVoxelProps.hydrant() }
@@ -41,7 +43,8 @@ extension CityRenderer {
         case .bench:
             drawStreetPropBench(context: &lifted, prop: prop, sample: sample)
         case let .planter(seed):
-            drawStreetPropPlanter(context: &lifted, x: prop.x, y: prop.y, seed: seed, sample: sample)
+            drawStreetPropPlanter(context: &lifted, x: prop.x, y: prop.y, seed: seed, sample: sample,
+                                  wilted: ruinClearsLeisure(at: CGPoint(x: prop.x, y: prop.y)))
         case .hydrant:
             drawStreetPropHydrant(context: &lifted, x: prop.x, y: prop.y, sample: sample)
         case .mailbox:
@@ -205,7 +208,8 @@ extension CityRenderer {
         context: inout GraphicsContext,
         x: CGFloat, y: CGFloat,
         seed: Int,
-        sample: CityPalette.Sample
+        sample: CityPalette.Sample,
+        wilted: Bool
     ) {
         let tub = Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.3)
         let top = nightified(tub, sample: sample, attenuation: 0.8)
@@ -214,18 +218,20 @@ extension CityRenderer {
         let model = CityScale.Prop.planter
         box(context: &context, x: x - model.length / 2, y: y - model.width / 2,
             w: model.length, d: model.width, h: model.height * 0.65, top: top, se: se, sw: sw)
-        let leaf = nightified(CalmCityStyle.leaf, sample: sample, attenuation: 0.8)
-        let leafDeep = nightified(CalmCityStyle.leafDeep, sample: sample, attenuation: 0.8)
+        let leaf = nightified(wilted ? RGB(r: 139, g: 111, b: 65) : CalmCityStyle.leaf, sample: sample, attenuation: 0.8)
+        let leafDeep = nightified(wilted ? RGB(r: 103, g: 90, b: 59) : CalmCityStyle.leafDeep,
+                                  sample: sample, attenuation: 0.8)
         for tuft in 0..<3 {
             let dx = (CGFloat((seed >> (tuft * 5)) % 13) / 13 - 0.5) * 0.24
             let dy = (CGFloat((seed >> (tuft * 5 + 7)) % 11) / 11 - 0.5) * 0.24
-            let z = model.height * (0.72 + CGFloat((seed >> (tuft * 3 + 12)) % 5) * 0.05)
+            let z = model.height * ((wilted ? 0.63 : 0.72) + CGFloat((seed >> (tuft * 3 + 12)) % 5) * 0.05)
             let point = IsoProjection.project(x + dx, y + dy, z)
             context.fill(
                 Path(ellipseIn: CGRect(x: point.x - 0.8, y: point.y - 0.45, width: 1.6, height: 0.9)),
                 with: .color(tuft % 2 == 0 ? leaf : leafDeep)
             )
         }
+        guard !wilted else { return }
         let bloom = IsoProjection.project(x, y, model.height)
         context.fill(
             Path(ellipseIn: CGRect(x: bloom.x - 0.5, y: bloom.y - 0.5, width: 1, height: 1)),
@@ -641,7 +647,7 @@ extension CityRenderer {
         let scale = CityScale.campgroundScale
         let seconds = date.timeIntervalSinceReferenceDate + Double(seed % 251) / 29
         let frames = Double(CityVoxelProps.campfireFlameFrameCount)
-        let frame = reduceMotion ? 0 : Int(CityWhimsy.positiveRemainder(seconds * 9, frames))
+        let frame = reduceMotion ? 0 : Int(CityWorldDirector.positiveRemainder(seconds * 9, frames))
         let coals = state.fireIntensity < CityVoxelProps.campfireCoalsThreshold
         let key = coals ? "campfire-coals" : "campfire-\(frame)"
         let build = { coals ? CityVoxelProps.campfireCoals() : CityVoxelProps.campfire(frame: frame) }
@@ -651,14 +657,11 @@ extension CityRenderer {
             let gold = Color(red: 1, green: 0.69, blue: 0.25)
             fillSoftRadialEllipse(context: &context, center: origin, radiusX: 18, radiusY: 8.5,
                                   color: gold.opacity(0.26 * (state.light.map { Double($0.intensity) / 1.65 } ?? 0)))
-            let stamp = CityVoxelCache.shared.sprite(key: "\(key)@1", angle: angle, sample: sample,
+            let stamp = CityVoxelCache.shared.sprite(key: key, angle: angle, sample: sample,
                                                     lights: [], storm: storm, flash: false, modelScale: Float(scale)) {
                 build().rasterize(angle: angle, modelScale: Float(scale))
             }
-            let pitch = CityWeatherFX.fxTexel * scale
-            let rect = CGRect(x: origin.x - stamp.anchor.x * pitch, y: origin.y - stamp.anchor.y * pitch,
-                              width: CGFloat(stamp.image.width) * pitch, height: CGFloat(stamp.image.height) * pitch)
-            context.draw(Image(decorative: stamp.image, scale: 1).interpolation(.none), in: rect)
+            stamp.draw(in: context, at: origin, scale: scale, frame: nil)
         }
         guard !coals else { return }
         CityWeatherFX.drawCampfireSparks(context: &context, at: IsoProjection.project(center.x, center.y, CityScale.Prop.campfire.height),
@@ -1219,15 +1222,10 @@ extension CityRenderer {
             let token = Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count]
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: token, sample: sample,
                     kind: car.roadStyle, lampsOn: false, bodyToken: token, desaturate: 0.25)
-        case let .commute(color):
-            let kind = car.roadStyle
-            let body = kind == .van ? Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count] : nil
-            drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: kind, lampsOn: headlightsOn && car.canRunLights, braking: car.braking && car.canRunLights,
-                    bodyToken: body)
-        case let .queued(color):
-            drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: car.roadStyle, lampsOn: headlightsOn, braking: car.braking && car.canRunLights)
+        case let .commute(color), let .queued(color):
+            drawCar(context: &context, at: world, heading: car.voxelHeading.direction,
+                    colorToken: CityParkingGeometry.commuterPaint(color, seed: car.roadStyleHash), sample: sample,
+                    kind: car.roadStyle, lampsOn: headlightsOn && car.canRunLights, braking: car.braking && car.canRunLights)
         case .ambient, .ferry:
             break // The atlas paths for distant traffic and the ferry are separate.
         }

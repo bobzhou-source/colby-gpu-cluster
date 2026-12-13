@@ -552,7 +552,7 @@ enum CityClayExporter {
         sample: CityPalette.Sample,
         to directoryURL: URL
     ) throws -> ClayManifest.AssetEntry {
-        let pose = CityWhimsy.KaijuPose(
+        let pose = CityWorldDirector.KaijuPose(
             x: 0, y: 0, heading: 1, bob: 0, step: 0.31,
             stride: 0.2, sway: 0, tailPhase: 1.1, roar: 0.4, liveliness: 1
         )
@@ -593,7 +593,7 @@ enum CityClayExporter {
         sample: CityPalette.Sample,
         to directoryURL: URL
     ) throws -> ClayManifest.AssetEntry {
-        let event = CityWhimsy.UFOEvent(x: 0, y: 0, altitude: 0, beam: 0)
+        let event = CityWorldDirector.UFOEvent(x: 0, y: 0, altitude: 0, beam: 0)
         let footprint = CityCreatureGeometry.ufoFootprint(for: event)
         let bounds = projectedBoxBounds(
             minX: footprint.minX,

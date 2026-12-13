@@ -1,28 +1,92 @@
 import CoreGraphics
+import Foundation
+
+enum RuinTier: Int, Comparable, Sendable {
+    case quarantined, abandoned, collapsed
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    var dark: Bool { self >= .abandoned }
+
+    static let quarantineSeconds: TimeInterval = 18
+    static let cascadeSeconds: TimeInterval = 30
+
+    static func tier(for plot: CityPlot, events: [StampedWorldEvent] = [],
+                     at date: Date = .distantPast) -> Self? {
+        let node = plot.node
+        // State and flags may come from sinfo shorthand or the structured feed.
+        // A closed lot alone says nothing: unknown allocation, reservations and
+        // a routine restart are not demolition evidence.
+        let state = node.state.lowercased()
+        let label = node.stateLabel.lowercased()
+        let flags = state.split(separator: "+").map { $0.prefix { $0.isLetter || $0 == "_" } }
+        if state.contains("*") || flags.contains(where: { ["down", "not_responding", "fail", "failing"].contains($0) })
+            || label == "down" || label == "not responding" || label == "failing" { return .collapsed }
+
+        var faultJobs: Set<String> = []
+        var freshFailure = false
+        for entry in events {
+            let age = date.timeIntervalSince(entry.date)
+            guard age >= 0, age < cascadeSeconds,
+                  case let .jobFailedOrCancelled(job, ids, reason) = entry.event, ids.contains(plot.id) else { continue }
+            if age < quarantineSeconds { freshFailure = true }
+            // Cancel/timeout events warrant an inspection, not a structural
+            // collapse. Count distinct unexpected faults within one short burst.
+            if !reason.hasPrefix("CANCELLED"), reason != "TIMEOUT", faultJobs.insert(job.id).inserted,
+               faultJobs.count >= 3 { return .collapsed }
+        }
+
+        if flags.contains("maint") || label == "maintenance" { return .quarantined }
+        if flags.contains(where: { ["draining", "drng"].contains($0) }) { return .quarantined }
+        if flags.contains(where: { ["drained", "drned", "power_down", "powered_down", "offline"].contains($0) })
+            || label == "powered down" || label == "offline" { return .abandoned }
+        // Some feeds label both occupied DRAIN and an evicted DRAIN
+        // "Draining". Prefer scheduler flags and the actual allocation.
+        if flags.contains("drain") || label == "drain" || label == "draining" {
+            let active = node.jobs.contains { $0.state == "RUNNING" || $0.state == "COMPLETING" }
+                || node.gres.contains { ($0.used ?? 0) > 0 } || (node.cpu?.allocated ?? 0) > 0
+            return active ? .quarantined : .abandoned
+        }
+        return freshFailure ? .quarantined : nil
+    }
+}
 
 /// Static damage shared by a pavilion's lit stamp and its cast-shadow model.
 /// All model coordinates remain in the pavilion's local texel grid.
 enum CityVoxelRuins {
-    static func affects(_ plot: CityPlot) -> Bool {
-        if plot.node.status == .drain { return true }
-        // GPU lot modes fold unknown allocation and maintenance into `closed`.
-        // Only an explicit failure is evidence of damage on an unknown node.
-        if plot.node.status == .unknown {
-            return down(plot.node.state) || down(plot.node.stateLabel)
-        }
-        return plot.mode == .closed
-    }
-
-    private static func down(_ label: String) -> Bool {
-        let label = label.lowercased()
-        let root = label.prefix { $0.isLetter || $0 == "_" }
-        return root == "down" || root == "not_responding" || label.hasPrefix("not responding")
-    }
-
     static let cavity: UInt32 = 0x282e39
     static let splinter: UInt32 = 0x856447
     static let amberCloth: UInt32 = 0xF4B733
     static let leaf: UInt32 = 0x4b694a
+
+    static func apron(of plot: CityPlot) -> CGRect {
+        CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).insetBy(dx: -3.5, dy: -3.5)
+    }
+
+    private static let barricadeObstacles: Set<CityOccupancy.Tag> = [
+        .road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot, .building, .shop,
+        .tree, .lamp, .intersection, .prop, .parkedCar, .fixture
+    ]
+
+    /// Prefer the front curb, sliding along it rather than blocking a car
+    /// berth or a permanent prop. Keep the complete model outside the plinth.
+    static func barricadeAnchor(for plot: CityPlot, occupancy: CityOccupancy) -> CGPoint? {
+        let midX = plot.x + plot.w / 2
+        let half = CityScale.world(CityVoxelProps.barricadeLength / 2)
+        let back = CityScale.world(CityVoxelProps.barricadeDepth / 2)
+        let right = CityScale.world(CityVoxelProps.barricadeConeX + 6)
+        let front = max(back, CityScale.world(CityVoxelProps.barricadeConeY + 6))
+        let width = half + right
+        let y = plot.y + plot.d + back + 0.06
+        for index in 0..<7 {
+            let offset = CGFloat((index + 1) / 2) * (width + 0.04) * (index.isMultiple(of: 2) ? 1 : -1)
+            let x = midX + offset
+            guard x - half > plot.x, x + right < plot.x + plot.w else { continue }
+            let extent = CGRect(x: x - half, y: y - back, width: width, height: back + front)
+            if occupancy.isClear(rect: extent, blockedBy: barricadeObstacles) { return CGPoint(x: x, y: y) }
+        }
+        return nil
+    }
 
     /// A lost near corner, not a dark decal on an intact roof. Three uneven
     /// crack steps meet at different depths along the two street elevations.
@@ -170,7 +234,7 @@ enum CityVoxelRuins {
     }
 
     static func wall(_ stack: inout CityVoxelStack, span: CityVoxelBuildings.RoofSpan, bottom: Int,
-                     side: Bool, seed: UInt32, breach: Breach?, relief: Int = 14) {
+                     side: Bool, seed: UInt32, tier: RuinTier, breach: Breach?, relief: Int = 14) {
         let length = side ? span.d : span.w
         let height = span.z - bottom
         guard height >= 12, length >= 15 else { return }
@@ -182,24 +246,27 @@ enum CityVoxelRuins {
             let y = span.y + (side ? along : span.d + offset)
             place(&stack, breach: breach, x, y, z, side ? depth : w, side ? w : depth, h, color, material)
         }
-        let steps = min(10, max(3, height / 7))
+        let width = tier == .collapsed ? 4 : tier == .abandoned ? 3 : 1
+        let steps = min(10, max(3, height / (tier == .quarantined ? 20 : 7)))
         let jump = min(7, max(2, length / (steps + 4)))
         let root = length * (side ? 58 : 73) / 100
         let originZ = span.z - min(9, height / 3)
-        let extent = height * 3 / 5
+        let extent = height * (tier == .collapsed ? 4 : tier == .abandoned ? 3 : 1) / 5
+        let pigment: UInt32 = tier == .quarantined ? 0x6C625C : cavity
         var previous = root + jump
         for step in 0..<steps {
             let z = originZ - extent * step / steps
             let foot = originZ - extent * (step + 1) / steps
             let x = max(0, root - step * jump / 2 + (step.isMultiple(of: 3) ? jump : -jump / 2))
-            face(min(x, previous), z - 2, abs(x - previous) + 3, 3, offset: 6, depth: 2, cavity, .stone)
-            face(x, foot, 3, z - foot + 1, offset: 6, depth: 2, cavity, .stone)
-            if step % 3 == 1 {
+            face(min(x, previous), z - width + 1, abs(x - previous) + width, width, offset: 6, depth: 2, pigment, .stone)
+            face(x, foot, width, z - foot + 1, offset: 6, depth: 2, pigment, .stone)
+            if tier.dark && step % 3 == 1 {
                 let tip = max(0, x - jump)
-                face(tip, foot, x - tip + 2, 3, offset: 6, depth: 2, 0x51474b, .stone)
+                face(tip, foot, x - tip + 2, width, offset: 6, depth: 2, 0x51474b, .stone)
             }
             previous = x
         }
+        guard tier.dark else { return }
         let vine = min(length - 9, max(4, length * (side ? 24 : 13) / 100))
         let clusters = min(14, max(2, height / 7))
         for step in 0..<clusters {
@@ -224,6 +291,25 @@ enum CityVoxelRuins {
         } else {
             stack.box(x, y, z, w, d, h, color, material: material, ao: ao)
         }
+    }
+
+    /// A four-frame hanging cloth, with its peg fixed to the host wall.
+    static func ribbon(phase: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-6, -3, -2, 12, 6, 3, splinter, material: .wood)
+        for fold in 0..<6 {
+            let sway = [0, 1, 0, -1][(phase + fold / 2) & 3] * fold / 2
+            stack.box(-5 + sway, 2 + abs(sway), -5 * (fold + 1), 10 - fold,
+                      3, 5, fold % 3 == 1 ? 0xB17B39 : amberCloth)
+        }
+        stack.box(0, 3, -33, 2, 2, 3, amberCloth)
+        return stack
+    }
+
+    static func rubbleChip(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, seed: UInt32) {
+        let w = 6 + Int(seed % 6)
+        stack.box(x, y, z, w, 5, 3, 0x70635C, material: .stone, ao: 35)
+        stack.box(x + 1, y + 1, z + 3, w - 3, 3, 2, 0xA29A85, material: .stone)
     }
 
     static func masonry(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, seed: UInt32) {

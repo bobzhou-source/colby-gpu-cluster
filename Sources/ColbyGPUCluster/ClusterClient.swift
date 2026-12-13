@@ -475,8 +475,9 @@ struct ClusterClient: Sendable {
     sinfo -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' 2>&1
     sinfo_rc=$?
     echo '\(SlurmParser.allJobsMarker)'
-    squeue -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R|%P|%C|%m' 2>&1
+    squeue_data=$(squeue -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R|%P|%C|%m|%E|%v' 2>&1)
     squeue_rc=$?
+    printf '%s\\n' "$squeue_data"
     echo "\(SlurmParser.rcMarker) ${sinfo_rc} ${squeue_rc}"
 
     if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] && uid=$(id -u 2>/dev/null); then
@@ -511,6 +512,14 @@ struct ClusterClient: Sendable {
                             + b'\\n\(SlurmParser.telemetryEndMarker)\\n')
     PY
         fi
+    fi
+    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ]; then
+        case "$squeue_data" in
+            *'|Reservation|'*|*'|(Reservation)|'*)
+                echo '\(SlurmParser.reservationsMarker)'
+                scontrol -o show reservation 2>/dev/null || :
+                ;;
+        esac
     fi
     """
 

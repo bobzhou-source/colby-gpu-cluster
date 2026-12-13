@@ -85,7 +85,9 @@ extension CityRenderer {
         visibleRect: CGRect,
         hitSink: CitySceneHitSink?,
         riverAvoidance: CityRiverAvoidance?,
-        cthulhu: CityFantasyFrame.Cthulhu?
+        cthulhu: CityFantasyFrame.Cthulhu?,
+        panicSources: [CGPoint],
+        panicElapsed: TimeInterval?
     ) {
         guard CityRenderPolicies.canDrawWaterShimmer(scape.river) else { return }
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -125,7 +127,8 @@ extension CityRenderer {
         }
         drawRiverReeds(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
         drawRiverDucks(context: &water, date: date, z: waterZ + 0.02, sample: sample, speedMultiplier: speedMultiplier,
-                       riverAvoidance: riverAvoidance, hitSink: hitSink)
+                       visibleRect: visible,
+                       riverAvoidance: riverAvoidance, panicSources: panicSources, panicElapsed: panicElapsed, hitSink: hitSink)
     }
 
     private func drawCalmRiverSurface(context: inout GraphicsContext, tempoDate: Date, z: CGFloat, visibleRect: CGRect) {
@@ -320,13 +323,16 @@ extension CityRenderer {
         return CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
     }
 
-    static let riverDuckCount = 3
+    nonisolated static let riverDuckCount = 3
+    private nonisolated static let riverDuckLaneFractions = (0..<riverDuckCount).map { duck in
+        let hash = UInt(bitPattern: byteHash("river-duck-\(duck)"))
+        return CGFloat((hash >> 6) % 81) / 81 - 0.5
+    }
 
     /// Duck `duck`'s hashed lane at flow `s`: its share of the channel
     /// width, kept off the island. Fantasy placement keeps clear of it.
     nonisolated static func riverDuckLateral(_ duck: Int, s: CGFloat) -> CGFloat {
-        let hash = UInt(bitPattern: byteHash("river-duck-\(duck)"))
-        var lateral = (CGFloat((hash >> 6) % 81) / 81 - 0.5) * (CityScape.riverHalfWidth(s) - 2)
+        var lateral = riverDuckLaneFractions[duck] * (CityScape.riverHalfWidth(s) - 2)
         let lens = CityScape.riverIslandHalfLens(s)
         if lens > 0, lateral > CityScape.riverIslandLateral - lens - 1 {
             lateral = CityScape.riverIslandLateral - lens - 1.5
@@ -347,38 +353,56 @@ extension CityRenderer {
         z: CGFloat,
         sample: CityPalette.Sample,
         speedMultiplier: Double,
+        visibleRect: CGRect,
         riverAvoidance: CityRiverAvoidance?,
+        panicSources: [CGPoint],
+        panicElapsed: TimeInterval?,
         hitSink: CitySceneHitSink?
     ) {
-        let tempo = max(0.1, speedMultiplier)
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate * tempo
+        let driftTempo = max(0.1, speedMultiplier)
+        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate * driftTempo
+        let startle = reduceMotion ? 0 : Self.panicWave(elapsed: panicElapsed, duration: 4.5)
         let unit = CityRiverLife.unit
         let duskMix = 0.15 * sample.night
         let bodyColor = Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, duskMix).color
         let headColor = Self.mixed(Self.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.2), CalmCityStyle.ink, duskMix).color
         let beakColor = Self.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, duskMix).color
         let wakeColor = Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.5).color
-        let duckKey = spriteAtlas.firstAvailableKey(["prop.duck.anim"])
+        let duckKey = renderStyle == .sprites ? spriteAtlas.firstAvailableKey(["prop.duck.anim"]) : nil
         for duck in 0..<Self.riverDuckCount {
             let phase = reduceMotion
                 ? Double(duck) / 3
                 : (Double(duck) / 3 + seconds * 0.004).truncatingRemainder(dividingBy: 1)
-            let s = riverAvoidance?.duckStation(CGFloat(phase)) ?? CGFloat(phase)
-            let lateral = Self.riverDuckLateral(duck, s: s)
+            let idleStation = riverAvoidance?.duckStation(CGFloat(phase)) ?? CGFloat(phase)
             func waterPoint(_ station: CGFloat) -> CGPoint {
+                let lateral = Self.riverDuckLateral(duck, s: station)
                 if let avoidance = riverAvoidance {
-                    return avoidance.position(station: station, lateral: Self.riverDuckLateral(duck, s: station),
-                                              bankClearance: 1.5)
+                    return avoidance.position(station: station, lateral: lateral, bankClearance: 1.5)
                 }
                 let p = CityScape.riverPoint(station, lateral: lateral)
                 return CGPoint(x: p.x, y: p.y)
             }
-            let world = waterPoint(s)
+            let idle = waterPoint(idleStation)
+            let panic = startle > 0 ? Self.wildlifePanic(at: idle, sources: panicSources, radius: 86) : nil
+            var run: CGFloat = 0
+            var direction: CGFloat = 1
+            var s = idleStation
+            if let panic {
+                let next = waterPoint(min(1, idleStation + 0.01))
+                let previous = waterPoint(max(0, idleStation - 0.01))
+                let along = (next.x - previous.x) * cos(panic.heading) + (next.y - previous.y) * sin(panic.heading)
+                direction = along < 0 ? -1 : 1
+                run = startle * panic.strength
+                s = min(1, max(0, idleStation + direction * run * 0.035))
+            }
+            let world = panic == nil ? idle : waterPoint(s)
+            let tempo = driftTempo * (1 + Double(run) * 2)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = IsoProjection.project(world.x, world.y, z)
+            guard visibleRect.contains(point) else { continue }
             // Follow the detour with the same sampled heading as the wake.
-            let aheadWorld = waterPoint(min(1, s + 0.01))
-            let behindWorld = waterPoint(max(0, s - 0.01))
+            let aheadWorld = waterPoint(min(1, max(0, s + direction * 0.01)))
+            let behindWorld = waterPoint(min(1, max(0, s - direction * 0.01)))
             let ahead = IsoProjection.project(aheadWorld.x, aheadWorld.y, z)
             let behind = IsoProjection.project(behindWorld.x, behindWorld.y, z)
             let rawDir = CGPoint(x: ahead.x - behind.x, y: ahead.y - behind.y)
@@ -388,6 +412,7 @@ extension CityRenderer {
             let perp = CGPoint(x: -dir.y, y: dir.x)
             // Soft V wake trailing from the rear, fading outward.
             let rear = CGPoint(x: point.x - dir.x * 0.2 * unit, y: point.y - dir.y * 0.2 * unit)
+            let wakeRun = 1 + run * 1.4
             for side in [-1.0, 1.0] as [Double] {
                 let sign = CGFloat(side)
                 let mid = CGPoint(
@@ -395,8 +420,8 @@ extension CityRenderer {
                     y: rear.y - dir.y * 0.25 * unit + perp.y * sign * 0.07 * unit
                 )
                 let tip = CGPoint(
-                    x: rear.x - dir.x * 0.5 * unit + perp.x * sign * 0.18 * unit,
-                    y: rear.y - dir.y * 0.5 * unit + perp.y * sign * 0.18 * unit
+                    x: rear.x - dir.x * 0.5 * unit * wakeRun + perp.x * sign * 0.18 * unit,
+                    y: rear.y - dir.y * 0.5 * unit * wakeRun + perp.y * sign * 0.18 * unit
                 )
                 stroke(context: &context, [rear, mid], color: wakeColor.opacity(0.5), width: 0.8)
                 stroke(context: &context, [mid, tip], color: wakeColor.opacity(0.2), width: 0.7)
@@ -405,6 +430,22 @@ extension CityRenderer {
                 hitSink?.record(.init(id: "river-duck-\(duck)", anchor: .init(x: world.x, y: world.y, z: z),
                                       sortKey: IsoProjection.sortKey(x: world.x, y: world.y), projectedVisualBounds: bounds,
                                       hitTarget: .duck(duck), minimumHitRadius: 5))
+            }
+            if renderStyle == .voxel {
+                let heading = atan2(aheadWorld.y - behindWorld.y, aheadWorld.x - behindWorld.x)
+                let angle = CityVoxelStack.angleStep(heading: heading)
+                let bob = reduceMotion ? 0 : CGFloat(sin(seconds * 3.2 + Double(duck) * 1.9)) * (0.035 + run * 0.06)
+                let anchor = IsoProjection.project(world.x, world.y, z + bob)
+                let drake = duck.isMultiple(of: 2)
+                drawVoxel(context: &context, key: drake ? "river.duck.drake" : "river.duck.hen",
+                          at: anchor, angle: angle, surfaceZ: z + bob, nearbyLights: false) {
+                    CityVoxelWatercraft.duck(drake: drake)
+                }
+                if hitSink != nil {
+                    recordDuck(CityWorldBox.around(x: world.x, y: world.y, radius: 0.36,
+                                                 z0: z + bob, z1: z + bob + CityScale.world(12)).projectedBounds)
+                }
+                continue
             }
             if let duckKey {
                 let bob = reduceMotion ? 0 : CGFloat(sin(date.timeIntervalSinceReferenceDate * 3.2 + Double(duck) * 1.9)) * 0.45
@@ -454,4 +495,37 @@ extension CityRenderer {
         }
     }
 
+}
+
+// MARK: - Bank profile and clipping
+
+
+/// The river runs in a channel cut below the meadow. The bank line
+/// (`staticPaths.river`) is the opening at z = 0; the exposed far wall shows
+/// a turf lip, ochre clay and wet slate down to the water surface.
+enum CityWaterline {
+    /// World z of the water surface. Everything that floats sits here.
+    static let surfaceZ: CGFloat = -0.55
+    /// Bottom of the turf lip on the exposed bank wall.
+    static let turfZ: CGFloat = -0.12
+    /// Bottom of the ochre clay stratum; wet slate continues to the water.
+    static let clayZ: CGFloat = -0.36
+    /// Screen distance the water surface drops below the bank line.
+    static var screenDrop: CGFloat { -surfaceZ * IsoProjection.fz }
+}
+
+extension CityRenderer {
+    /// Screen region where an object floating on the water, up to `height`
+    /// world units above the surface, is not hidden by the camera-side bank:
+    /// the river opening swept upward by the object's projected height.
+    /// Clip to it before painting anything that sits on the water.
+    func waterlineVisibleRegion(height: CGFloat) -> Path {
+        let rise = (height - CityWaterline.surfaceZ) * IsoProjection.fz
+        let steps = max(1, Int((rise / 1.5).rounded(.up)))
+        var region = Path()
+        for step in 0...steps {
+            region.addPath(staticPaths.river.offsetBy(dx: 0, dy: -rise * CGFloat(step) / CGFloat(steps)))
+        }
+        return region
+    }
 }

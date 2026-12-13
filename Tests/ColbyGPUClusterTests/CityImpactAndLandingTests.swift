@@ -5,25 +5,26 @@ import XCTest
 final class CityImpactAndLandingTests: XCTestCase {
     private let start = Date(timeIntervalSinceReferenceDate: 720_090)
     private let landing = CityFantasySites.Landing(center: CGPoint(x: -6, y: 4), target: CGPoint(x: -2, y: 4),
-                                                   kind: .landmark, inspect: CGPoint(x: -3, y: 4))
+                                                   kind: .queue, inspect: CGPoint(x: -3, y: 4))
     private let crater = CGPoint(x: 3, y: 9)
 
     private func frame(_ seconds: TimeInterval, signals: CityMythicSignals) -> CityFantasyFrame {
         let layout = CityFantasyLayout(sites: .init(crater: crater, landing: landing), zombieRoutes: [], studySpots: [],
                                        dragonPath: [], wardCenter: .zero, wardRadius: 0, hauntedPlotIDs: [],
                                        abyss: nil, abyssMonoliths: [], kingSites: [:], civicKeepOut: nil)
-        let policy = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0, dayFraction: 0.55)
-        return CityFantasyDirector.frame(
-            layout: layout, date: start.addingTimeInterval(seconds), dayFraction: 0.55, policy: policy,
-            signals: signals, showcase: nil, reduceMotion: false,
+        let date = start.addingTimeInterval(seconds)
+        let policy = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0, dayFraction: 0)
+        let sky = CityWorldDirector.Sky(policy: policy, signals: signals, date: date, showcase: nil, reduceMotion: false)
+        return CityWorldDirector.vignettes(
+            layout: layout, date: date, sky: sky, showcase: nil, reduceMotion: false,
             patrol: .init(x: 4, y: 12, altitude: 16, beam: 0),
-            kaiju: .init(x: 0, y: 0, heading: -1, bob: 0), ferry: nil
+            kaiju: .init(x: 0, y: 0, heading: -1, bob: 0)
         )
     }
 
     func testMeteorCrossesTheSkyDiagonallyToTheCrater() {
-        let entry = CityRenderer.meteorPosition(site: crater, fall: 0)
-        let impact = CityRenderer.meteorPosition(site: crater, fall: 1)
+        let entry = CityWorldDirector.meteorPosition(site: crater, fall: 0)
+        let impact = CityWorldDirector.meteorPosition(site: crater, fall: 1)
         let start = IsoProjection.project(entry.x, entry.y, entry.z)
         let end = IsoProjection.project(impact.x, impact.y, impact.z)
         XCTAssertEqual(end, IsoProjection.project(crater.x, crater.y, 0))
@@ -60,7 +61,22 @@ final class CityImpactAndLandingTests: XCTestCase {
         XCTAssertEqual(cooling.steam, 0)
         XCTAssertGreaterThan(cooling.crater, 0)
         XCTAssertLessThan(cooling.crater, simmering.crater)
-        XCTAssertNil(frame(CityFantasyDirector.meteorLife, signals: signals).meteor)
+        XCTAssertNil(frame(CityWorldDirector.meteorLife, signals: signals).meteor)
+    }
+
+    func testScoutsInvestigateTheActualCraterAfterLaunchInspection() throws {
+        var signals = CityMythicSignals()
+        signals.started = .init(jobID: "7", user: "op", gpus: 2, own: false, plotIDs: [], at: start)
+        // The lead scout signals first. Its partner joins after 18 seconds
+        // on site, following the initial aerial inspection.
+        let landed = CityWorldDirector.UFOInvestigation.duration
+        let first = try XCTUnwrap(frame(landed + 17, signals: signals).alien)
+        XCTAssertEqual(first.scouts.map(\.emote), [.question, nil])
+        let visit = try XCTUnwrap(frame(landed + 19, signals: signals).alien)
+        XCTAssertEqual(visit.landing.kind, .crater)
+        XCTAssertEqual(visit.landing.target, crater)
+        XCTAssertEqual(visit.ufo.worldCenter, visit.landing.center)
+        XCTAssertEqual(visit.scouts.map(\.emote), [.question, .question])
     }
 
     func testPressedGrassStaysAtLandingAfterTheSaucerAndScoutsLeave() throws {

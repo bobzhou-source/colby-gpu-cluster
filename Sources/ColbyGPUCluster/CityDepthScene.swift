@@ -137,7 +137,7 @@ enum CityHitTarget: Equatable {
     case commuteCar(String)
     case queuedCar(String)
     case picnic(String)
-    case activity(CityWhimsy.ActivityKind)
+    case activity(CityWorldDirector.ActivityKind)
     case civicIsland(String)
     case fantasy(CityFantasyKind)
 
@@ -315,24 +315,18 @@ struct CityDepthScene<Payload> {
             let r1 = max(0, min(rows - 1, Int((rect.maxY - union.minY) / cellH)))
             return (c0, c1, r0, r1)
         }
-        for index in 0..<n where items[index].layer == .world {
-            let s = span(items[index].screenBounds)
-            for r in s.r0...s.r1 {
-                for c in s.c0...s.c1 {
-                    buckets[r * cols + c].append(Int32(index))
-                }
-            }
-        }
-
-        for i in 0..<n where items[i].layer == .world {
+        // Insert in reverse order so buckets only contain higher indices.
+        // This visits each pair in one direction, preserving the tie-break
+        // for coincident boxes without a separate grid population pass.
+        for i in items.indices.reversed() where items[i].layer == .world {
             let item = items[i]
             let s = span(item.screenBounds)
             for r in s.r0...s.r1 {
                 for c in s.c0...s.c1 {
-                    for j32 in buckets[r * cols + c] {
+                    let bucket = r * cols + c
+                    for j32 in buckets[bucket] {
                         let j = Int(j32)
-                        // Each unordered pair once, from its lower index.
-                        guard j > i, lastSeen[j] != i else { continue }
+                        guard lastSeen[j] != i else { continue }
                         lastSeen[j] = i
                         let other = items[j]
                         guard item.screenBounds.intersects(other.screenBounds),
@@ -344,6 +338,7 @@ struct CityDepthScene<Payload> {
                             successors[j].append(Int32(i)); indegree[i] += 1
                         }
                     }
+                    buckets[bucket].append(Int32(i))
                 }
             }
         }

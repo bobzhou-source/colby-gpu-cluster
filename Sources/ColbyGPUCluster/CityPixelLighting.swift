@@ -1,9 +1,12 @@
 import CoreGraphics
 import Foundation
 import simd
+import SwiftUI
 
 struct CityPixelLight: Hashable, Sendable {
-    /// Anchor-relative world axes, in the same texels as the raster's depth.
+    /// The field stores absolute ground texels; the shader receives them
+    /// relative to the stamp pivot. Authored lights convert from model texels
+    /// at placement, before reaching either world-space path.
     let position: SIMD3<Float>
     let color: UInt32
     let radius: Float
@@ -43,16 +46,13 @@ enum CityPixelLighting {
         func at(_ base: SIMD3<Float>) -> SIMD3<Float> { base * scale + lift }
     }
 
-    // Indigo ink → intact midtone → warm cream. A shadow keeps the material's
-    // native hue instead of simply multiplying its channels toward black.
-    private static let daylightRamp: [Pigment] = [
-        Pigment(scale: SIMD3(0.35, 0.39, 0.49), lift: SIMD3(24, 25, 48)),
-        Pigment(scale: SIMD3(0.47, 0.49, 0.56), lift: SIMD3(22, 24, 43)),
-        Pigment(scale: SIMD3(0.60, 0.61, 0.65), lift: SIMD3(19, 20, 36)),
-        Pigment(scale: SIMD3(0.74, 0.73, 0.73), lift: SIMD3(16, 17, 27)),
-        Pigment(scale: SIMD3(0.85, 0.82, 0.79), lift: SIMD3(18, 17, 21)),
-        Pigment(scale: SIMD3(0.90, 0.87, 0.81), lift: SIMD3(31, 27, 24)),
-        Pigment(scale: SIMD3(0.89, 0.88, 0.83), lift: SIMD3(51, 45, 34)),
+    // Near-black crevices, indigo half-tones, then warm direct light. Grade
+    // the authored pigment instead of painting a beige layer over it.
+    private static let daylightRamp: [SIMD3<Float>] = [
+        SIMD3(0.32, 0.36, 0.50), SIMD3(0.45, 0.49, 0.63),
+        SIMD3(0.59, 0.63, 0.75), SIMD3(0.73, 0.75, 0.84),
+        SIMD3(0.86, 0.85, 0.87), SIMD3(0.97, 0.93, 0.90),
+        SIMD3(1.06, 0.99, 0.92),
     ]
 
     private struct Material {
@@ -74,48 +74,36 @@ enum CityPixelLighting {
         }
     }
 
-    static func skyDirection(sample: CityPalette.Sample) -> SIMD3<Float> {
-        CityLighting.sample(palette: sample).orbit
-    }
-
     struct Sky {
         let orbit: SIMD3<Float>
         let ambient: Float
-        let face: SIMD3<Float>
         let directional: Float
         let local: Float
         let ink: SIMD3<Float>
         let edge: SIMD3<Float>
+        let directTint: SIMD3<Float>
         fileprivate let ramps: [Pigment]
-        let rake: Float
-        let sunset: Float
 
         /// Intensities come straight from the shared lighting sample, storm
         /// attenuation included; only the pixel color grading lives here.
         init(sample: CityPalette.Sample, storm: Bool) {
             let lighting = CityLighting.sample(palette: sample, storm: storm)
-            // Grazing light still separates the walls when the direct sun
-            // has fallen below one cel step. Reverse the split at dawn.
-            sunset = (1 - Float(lighting.altitude)) * (storm ? 0.28 : 1) * (1 - Float(sample.night))
-            rake = Float(lighting.screenSide) * (0.17 * sunset + 0.045)
             orbit = lighting.orbit
             let night = powf(Float(sample.night), 1.18)
             ambient = Float(lighting.ambientIntensity)
             directional = Float(lighting.directionalIntensity)
             local = Float(localIntensity(lighting, storm: storm))
-            face = SIMD3<Float>(
-                Float(lighting.southeastIntensity), Float(lighting.southwestIntensity), Float(lighting.topIntensity)
-            ) - SIMD3(repeating: ambient)
-            ink = storm ? SIMD3(7, 15, 35) : mix(SIMD3(41, 35, 62), SIMD3(15, 19, 41), night)
+            ink = storm ? SIMD3(7, 15, 35) : mix(SIMD3(31, 29, 52), SIMD3(11, 16, 34), night)
             edge = mix(SIMD3(255, 240, 202), SIMD3(128, 163, 226), night)
+            // A modest continuous chroma shift between cel thresholds keeps
+            // grazing sun or moonlight legible without unquantizing the ramp.
+            let dusk = 1 - Float(lighting.altitude)
+            let sunTint = SIMD3<Float>(0.06 + 0.12 * dusk, 0.12, -0.06 * dusk)
+            directTint = storm ? SIMD3(0.015, 0.085, 0.12) : mix(sunTint, SIMD3(0.025, 0.12, 0.17), night)
 
-            // Daylight color follows the same paper/apricot/coral keyframes
-            // as the sky, leaving cool shadows in the low end of the ramp.
             let tint = SIMD3<Float>(Float(sample.tint.r), Float(sample.tint.g), Float(sample.tint.b))
-            let tintAmount = Float(sample.tintAmount)
-            // Keep the darkest cel steps close to navy ink. Let the upper
-            // bands open out into skylight instead of applying a gray veil.
-            let rainScale = mix(SIMD3<Float>(0.42, 0.55, 0.70), SIMD3(0.76, 0.86, 0.96), night)
+            let skyGrade = (tint - SIMD3(198, 193, 196)) * (Float(sample.tintAmount) / 255)
+            let rainScale = mix(SIMD3<Float>(0.58, 0.69, 0.81), SIMD3(0.78, 0.88, 0.98), night)
             let materials: [CityVoxelMaterial] = [.matte, .stone, .wood, .glass, .metal, .slate, .foliage]
             var table: [Pigment] = []
             table.reserveCapacity(materials.count * bandCount)
@@ -123,18 +111,13 @@ enum CityPixelLighting {
                 let warmth = material(kind).warmth
                 for i in 0..<bandCount {
                     let rank = Float(i) / Float(bandCount - 1)
-                    let day = daylightRamp[i]
-                    let dayLift = day.lift + SIMD3<Float>(14, 4, -10) * warmth
-                        + (tint - SIMD3(198, 193, 196)) * (tintAmount * (0.23 + 0.57 * rank))
-                    let moonScale = SIMD3<Float>(0.24, 0.32, 0.46) * (0.55 + 1.08 * rank)
-                    let moonLift = SIMD3<Float>(8, 11, 28) + SIMD3<Float>(12, 22, 35) * rank
-                    let scale = mix(day.scale, moonScale, night)
-                    if storm {
-                        let lift = SIMD3<Float>(5, 12, 29) + SIMD3<Float>(23, 41, 59) * (rank * rank)
-                        table.append(Pigment(scale: scale * rainScale, lift: lift))
-                    } else {
-                        table.append(Pigment(scale: scale, lift: mix(dayLift, moonLift, night)))
-                    }
+                    let day = daylightRamp[i] + SIMD3<Float>(0.05, 0.016, -0.035) * warmth
+                        + skyGrade * (0.15 + 0.42 * rank)
+                    let moon = SIMD3<Float>(0.23, 0.32, 0.47) * (0.66 + 0.92 * rank)
+                    let moonInk = SIMD3<Float>(4, 7, 17) + SIMD3<Float>(7, 12, 22) * rank
+                    let scale = mix(day, moon, night)
+                    let ink = storm ? SIMD3<Float>(3, 7, 17) + SIMD3<Float>(9, 16, 26) * rank : moonInk * night
+                    table.append(Pigment(scale: storm ? scale * rainScale : scale, lift: ink))
                 }
             }
             ramps = table
@@ -149,16 +132,17 @@ enum CityPixelLighting {
         let strength: Float
         let beam: SIMD3<Float>?
 
-        init?(_ light: CityPixelLight, anchor: CGPoint, width: Int, height: Int, local: Float) {
+        init?(_ light: CityPixelLight, buffer: CityVoxelBuffer, local: Float, pitch: Float) {
             guard light.radius > 0, light.intensity > 0 else { return nil }
             let p = light.position
-            let x = p.x - p.y + Float(anchor.x)
-            let y = (p.x + p.y) * floorY - p.z * heightY + Float(anchor.y)
-            let spanX = light.radius * 1.415
-            // Projected extent of the light's three-dimensional sphere.
+            // Compare the projected world-space sphere with the sprite's
+            // bounds in ground texels, not with the coarser raster bounds.
+            let x = p.x - p.y + Float(buffer.anchor.x) * pitch
+            let y = (p.x + p.y) * floorY - p.z * heightY + Float(buffer.anchor.y) * pitch
+            let spanX = light.radius * 1.4142136
             let spanY = light.radius * projectedRadiusY
-            guard x + spanX >= 0, x - spanX <= Float(width),
-                  y + spanY >= 0, y - spanY <= Float(height) else { return nil }
+            guard x + spanX >= 0, x - spanX <= Float(buffer.width) * pitch,
+                  y + spanY >= 0, y - spanY <= Float(buffer.height) * pitch else { return nil }
             position = p
             color = rgb(light.color)
             radiusSquared = light.radius * light.radius
@@ -173,16 +157,19 @@ enum CityPixelLighting {
         sample: CityPalette.Sample,
         lights: [CityPixelLight],
         storm: Bool,
-        flash: Bool,
-        modelScale: Float = 1
+        flash: Bool
     ) -> CGImage {
-        let sky = Sky(sample: sample, storm: storm)
-        // A silhouette texel expands with the model. Hold its effective
-        // coverage at one ground texel without erasing the edge altogether.
-        let rimCoverage = 1 / (255 * max(1, modelScale))
-        let nearby = lights.compactMap {
-            NearbyLight($0, anchor: buffer.anchor, width: buffer.width, height: buffer.height, local: sky.local)
-        }
+        shade(buffer, sky: Sky(sample: sample, storm: storm), lights: lights, storm: storm, flash: flash)
+    }
+
+    fileprivate static func shade(
+        _ buffer: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], storm: Bool, flash: Bool
+    ) -> CGImage {
+        // Preserve the silhouette at lower resolution without drawing a
+        // proportionally heavier outline on scaled-up models.
+        let rimCoverage = 1 / (255 * max(1, buffer.modelScale))
+        let pitch = buffer.groundTexelsPerRasterPixel
+        let nearby = lights.compactMap { NearbyLight($0, buffer: buffer, local: sky.local, pitch: pitch) }
         let width = buffer.width
         let height = buffer.height
         let count = width * height
@@ -213,11 +200,12 @@ enum CityPixelLighting {
                     let ao = Float(px.ao) * (1 / 255)
                     let rim = Float(px.rim) * rimCoverage
                     let direction = max(0, simd_dot(n, sky.orbit))
-                    let axes = simd_max(n, .zero)
-                    let faceFill = simd_dot(axes * axes, sky.face)
-                    let tone = sky.ambient * 0.72 + 0.14 * axes.z
-                        + (0.044 + sky.rake) * (n.x - n.y) + 0.35 * faceFill
-                        + 0.35 * direction * sky.directional * response.diffuse - 0.23 * ao
+                    let direct = direction * sky.directional * response.diffuse
+                    // A horizontal sky hemisphere covers (1 + n.z) / 2
+                    // of the cosine-weighted view. The underside sees only
+                    // the weaker ground bounce. AO cuts both in crevices.
+                    let skyView = (1 + n.z) * 0.5
+                    let tone = sky.ambient * (0.15 + 0.85 * skyView) + direct - 0.28 * ao
                     // Only a narrow window near a band threshold is dithered.
                     // Anchor phase keeps the 2×2 matrix fixed to the object.
                     let bayer = bayerRow ^ (((x & 1) ^ phaseX) * 2)
@@ -225,11 +213,7 @@ enum CityPixelLighting {
                     let band = min(bandCount - 1, max(0, Int(tone * Float(bandCount - 1) + 0.5 + grain)))
                     var color = sky.ramps[Int(px.material.rawValue) * bandCount + band].at(base)
 
-                    if sky.sunset > 0 {
-                        let warm = max(0, (direction - 0.22) * 1.28)
-                        let split = mix(SIMD3<Float>(-6, -9, 13), SIMD3<Float>(43, 14, -14), warm)
-                        color += split * sky.sunset
-                    }
+                    color += color * sky.directTint * direct
                     if rim > 0 {
                         color = mix(color, sky.ink, rim * (0.64 - 0.23 * direction))
                         let glint = rim * direction * sky.directional * response.glint
@@ -237,14 +221,16 @@ enum CityPixelLighting {
                     }
                     if storm {
                         // Rain beads on exposed bevels, not on recessed seams.
-                        let wet = axes.z * (1 - ao) * response.glint
-                        let sparkle = wet * (0.32 + 1.85 * rim) + rim * axes.x * 0.11
+                        let wet = max(0, n.z) * (1 - ao) * response.glint
+                        let sparkle = wet * (0.32 + 1.85 * rim)
                         color += simd_max(.zero, wetEdge - color) * sparkle
                     }
                     if !nearby.isEmpty {
                         let sx = Float(x) + 0.5 - originX
                         let sum = (sy + px.z * heightY) * inverseFloorY
-                        let surface = SIMD3((sum + sx) * 0.5, (sum - sx) * 0.5, px.z)
+                        // Each raster axis and depth have the same pitch.
+                        // Invert the isometric map, then compare world distances.
+                        let surface = SIMD3((sum + sx) * 0.5, (sum - sx) * 0.5, px.z) * pitch
                         color += reflectedLight(at: surface, normal: n, pigment: base, lights: nearby)
                     }
                     if flash {
@@ -283,10 +269,11 @@ enum CityPixelLighting {
             let delta = light.position - surface
             let distanceSquared = simd_length_squared(delta)
             guard distanceSquared < light.radiusSquared else { continue }
-            let incidence = distanceSquared > 0.0001
-                ? unit(simd_dot(normal, delta) / sqrtf(distanceSquared)) : 1
+            let cosine = simd_dot(normal, delta)
+            guard cosine > 0 else { continue }
+            let incidence = min(1, cosine / sqrtf(distanceSquared))
             let falloff = 1 - distanceSquared * light.inverseRadiusSquared
-            var amount = falloff * falloff * (0.12 + 0.88 * incidence) * light.strength
+            var amount = falloff * falloff * incidence * light.strength
             if let beam = light.beam {
                 let forward = -(beam.x * delta.x + beam.y * delta.y)
                 guard forward > 0 else { continue }
@@ -330,9 +317,34 @@ enum CityPixelLighting {
 @MainActor final class CityVoxelCache {
     static let shared = CityVoxelCache()
 
+    final class Stamp {
+        let image: CGImage
+        private let bounds: CGRect
+        private lazy var drawable = Image(decorative: image, scale: 1).interpolation(.none)
+
+        init(image: CGImage, anchor: CGPoint, stride: Int) {
+            self.image = image
+            let pitch = IsoProjection.s * CGFloat(stride) / CityScale.groundTexelsPerWorldUnit
+            bounds = CGRect(x: -anchor.x * pitch, y: -anchor.y * pitch,
+                            width: CGFloat(image.width) * pitch, height: CGFloat(image.height) * pitch)
+        }
+
+        @MainActor
+        func draw(in context: GraphicsContext, at origin: CGPoint, scale: CGFloat, frame: CityVoxelFrame?) {
+            let rect = CGRect(x: origin.x + bounds.minX * scale, y: origin.y + bounds.minY * scale,
+                              width: bounds.width * scale, height: bounds.height * scale)
+            if let frame, frame.rasterStride == 6 {
+                context.draw(frame.resolve(self, image: drawable, in: context), in: rect)
+            } else {
+                context.draw(drawable, in: rect)
+            }
+        }
+    }
+
     private struct GeometryKey: Hashable {
         let name: String
         let angle: Int
+        let stride: Int
         let modelScale: Float
     }
 
@@ -344,18 +356,14 @@ enum CityPixelLighting {
         let flash: Bool
     }
 
-    private struct Sprite {
-        let image: CGImage
-        let anchor: CGPoint
-    }
-
     private var geometry = CostCache<GeometryKey, CityVoxelBuffer>(byteLimit: 112 * 1024 * 1024, countLimit: 768)
     // A street-zoom frame can show more shaded sprites than the soft budget
     // holds (about 63 MB for a 1600x1000 point window at 2x). Entries the
     // current frame already drew may overflow it, so the next frame hits
     // instead of re-rasterizing every building and tree.
-    private var shaded = CostCache<ImageKey, Sprite>(byteLimit: 64 * 1024 * 1024, countLimit: 1536,
+    private var shaded = CostCache<ImageKey, Stamp>(byteLimit: 64 * 1024 * 1024, countLimit: 1536,
                                                      pinnedByteLimit: 320 * 1024 * 1024)
+    private var lastSky: (time: Int, storm: Bool, value: CityPixelLighting.Sky)?
 
     /// Marks a new overlay frame: sprites drawn in this or the previous frame
     /// stay pinned against eviction up to the shaded ceiling.
@@ -374,9 +382,10 @@ enum CityPixelLighting {
         storm: Bool,
         flash: Bool,
         modelScale: Float = 1,
+        stride: Int = 1,
         build: () -> CityVoxelBuffer
-    ) -> (image: CGImage, anchor: CGPoint) {
-        let geometryKey = GeometryKey(name: key, angle: angle & 15, modelScale: modelScale)
+    ) -> Stamp {
+        let geometryKey = GeometryKey(name: key, angle: angle & 15, stride: stride, modelScale: modelScale)
         // Preserve every regular 15-minute city frame while grouping close
         // render pins. Render from the bucket, not its first visitor.
         let ticks = 192
@@ -384,7 +393,7 @@ enum CityPixelLighting {
         let imageKey = ImageKey(
             geometry: geometryKey, time: time, lights: Self.quantize(lights), storm: storm, flash: flash
         )
-        if let sprite = shaded.value(for: imageKey) { return (sprite.image, sprite.anchor) }
+        if let sprite = shaded.value(for: imageKey) { return sprite }
 
         let buffer: CityVoxelBuffer
         if let cached = geometry.value(for: geometryKey) {
@@ -395,15 +404,20 @@ enum CityPixelLighting {
             CityFrameProfiler.stop(.voxelBuild, buildStart)
             geometry.insert(buffer, for: geometryKey, cost: buffer.pixels.count * MemoryLayout<CityVoxelPixel>.stride)
         }
-        let palette = CityPalette.sample(t: Double(time) / Double(ticks))
         let shadeStart = CityFrameProfiler.start()
-        let image = CityPixelLighting.shade(buffer, sample: palette, lights: imageKey.lights,
-                                           storm: storm, flash: flash, modelScale: modelScale)
+        let sky: CityPixelLighting.Sky
+        if let lastSky, lastSky.time == time, lastSky.storm == storm {
+            sky = lastSky.value
+        } else {
+            sky = CityPixelLighting.Sky(sample: CityPalette.sample(t: Double(time) / Double(ticks)), storm: storm)
+            lastSky = (time, storm, sky)
+        }
+        let image = CityPixelLighting.shade(buffer, sky: sky, lights: imageKey.lights, storm: storm, flash: flash)
         CityFrameProfiler.stop(.voxelShade, shadeStart)
-        let sprite = Sprite(image: image, anchor: buffer.anchor)
+        let sprite = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride)
         shaded.insert(sprite, for: imageKey, cost: image.bytesPerRow * image.height
             + imageKey.lights.count * MemoryLayout<CityPixelLight>.stride)
-        return (image, sprite.anchor)
+        return sprite
     }
 
     private static func quantize(_ lights: [CityPixelLight]) -> [CityPixelLight] {

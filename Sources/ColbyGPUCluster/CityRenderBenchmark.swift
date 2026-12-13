@@ -175,21 +175,17 @@ enum CityRenderBenchmark {
         // Live-app frame: backdrop, plate blit and overlay canvases composited
         // by one ImageRenderer pass. Returns wall milliseconds and the image.
         func frame(at frameDate: Date, camera: CityCamera, plate: CityBaseFrame?) -> (ms: Double, image: CGImage?) {
+            let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let sky = director.worldSky(scape: scape, date: frameDate, mood: moodOverride, sample: sample,
+                                        showcase: scenario.fantasy, reduceMotion: false)
             let view = ZStack {
                 Canvas { context, size in
                     let start = CityFrameProfiler.start()
-                    let signals = director.mythicSignals(scape: scape, date: frameDate, mood: moodOverride)
                     renderer.drawBackdrop(
                         context: &context, size: size, sample: sample, date: frameDate,
                         tier: moodOverride.tier, wind: moodOverride.wind,
                         cloudTravel: director.cloudTravel(at: frameDate),
-                        shootingStars: CityFantasyDirector.shootingStars(
-                            date: frameDate,
-                            policy: CityWorldPolicy(sample: sample, weatherTier: moodOverride.tier,
-                                                    storm: storm, wind: moodOverride.wind),
-                            signals: signals, showcase: scenario.fantasy, reduceMotion: false
-                        ),
-                        omens: CitySkyOmens(signals: signals, showcase: scenario.fantasy)
+                        shootingStars: sky.stars, omens: sky.omens
                     )
                     CityFrameProfiler.stop(.backdrop, start)
                 }
@@ -206,7 +202,7 @@ enum CityRenderBenchmark {
                     let state = director.frame(scape: scape, staticPaths: staticPaths, date: frameDate, band: band,
                                                reduceMotion: false, construction: director.activeDensityTransitions(at: frameDate),
                                                moodOverride: moodOverride, sample: sample,
-                                               fantasyShowcase: scenario.fantasy)
+                                               fantasyShowcase: scenario.fantasy, sky: sky)
                     CityFrameProfiler.stop(.sim, simStart)
                     renderer.drawLiveOverlay(
                         context: &context, size: size, date: frameDate, sample: sample,
@@ -218,9 +214,8 @@ enum CityRenderBenchmark {
             .frame(width: size.width, height: size.height)
             let imageRenderer = ImageRenderer(content: view)
             imageRenderer.scale = displayScale
-            let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let image = imageRenderer.cgImage
-            return (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000, image)
+            return (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1_000_000, image)
         }
 
         func writePNG(_ image: CGImage?, _ name: String) throws {
@@ -327,5 +322,61 @@ enum CityRenderBenchmark {
             report[name] = ["coldTickMs": cold, "ticks": stats(samples)]
         }
         return report
+    }
+}
+
+// MARK: - Phase timing
+
+
+/// Opt-in per-phase wall-clock accounting for the offline frame benchmark
+/// (`--bench-city`). Disabled in the app, where every probe is one branch.
+/// Phases may nest (voxel shading runs inside the depth draw); each one is
+/// reported inclusively.
+@MainActor
+enum CityFrameProfiler {
+    enum Phase: Int, CaseIterable {
+        case sim, backdrop, overlay, lights, staticWorld, depthSort, depthDraw, groundShadows, skyFX, labels
+        case voxelBuild, voxelShade
+
+        var label: String {
+            switch self {
+            case .sim: "sim.frame"
+            case .backdrop: "backdrop"
+            case .overlay: "overlay (total)"
+            case .lights: "overlay.lights"
+            case .staticWorld: "overlay.staticWorld"
+            case .depthSort: "overlay.depthSort"
+            case .depthDraw: "overlay.depthDraw"
+            case .groundShadows: "overlay.groundShadows"
+            case .skyFX: "overlay.weatherSkyFX"
+            case .labels: "overlay.labels+ui"
+            case .voxelBuild: "voxel.build (miss)"
+            case .voxelShade: "voxel.shade (miss)"
+            }
+        }
+    }
+
+    static var isEnabled = false
+    private static var nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
+
+    @inline(__always)
+    static func start() -> UInt64 {
+        isEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0
+    }
+
+    @inline(__always)
+    static func stop(_ phase: Phase, _ start: UInt64) {
+        guard isEnabled else { return }
+        nanos[phase.rawValue] &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start
+    }
+
+    /// Milliseconds accumulated per phase since the last drain; resets them.
+    static func drain() -> [Phase: Double] {
+        var result: [Phase: Double] = [:]
+        for phase in Phase.allCases {
+            result[phase] = Double(nanos[phase.rawValue]) / 1_000_000
+        }
+        nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
+        return result
     }
 }

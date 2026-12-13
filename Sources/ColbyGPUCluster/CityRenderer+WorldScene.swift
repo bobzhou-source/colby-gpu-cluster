@@ -418,7 +418,7 @@ extension CityRenderer {
                 return plot.trees.filter { CityDensity.isRevealed($0.revealStage, at: stage) }
             },
             civicFloatZ: { plot in
-                civicIslandSpriteKey(for: plot) != nil ? liveCivicIslandFloatZ(for: plot, time: time) : nil
+                civicIslandKey(for: plot) != nil ? liveCivicIslandFloatZ(for: plot, time: time) : nil
             }
         )
         for entry in entries {
@@ -469,7 +469,7 @@ extension CityRenderer {
     }
 
     private func buildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect? {
-        if renderStyle == .voxel || CityVoxelRuins.affects(plot) {
+        if renderStyle == .voxel || ruinTier(for: plot) != nil {
             return voxelBuildingVisualBounds(plot: plot, building: building)
         }
         let tiers = max(1, building.tiers.count)
@@ -481,19 +481,15 @@ extension CityRenderer {
            let entry = spriteAtlas.entry(forKey: key) {
             let scale = entry.footprintWidth.map { $0 > 0 ? (building.bw + building.bd) / CGFloat($0) : 1 } ?? 1
             if let rect = spriteAtlas.projectedSpriteBounds(key: key, at: anchor, scaleMultiplier: scale) { return rect }
-        } else if !complete {
-            if spriteAtlas.hasSprite(key: "prop.hoist.anim") { return nil } // Separate live depth item.
-            let scale = max(0.35, (building.bw + building.bd) / 10)
-            if let rect = spriteAtlas.projectedSpriteBounds(key: "prop.hoist", at: anchor, scaleMultiplier: scale) { return rect }
         }
         let fraction = !complete && building.tiers.indices.contains(visible - 1) ? building.tiers[visible - 1].f1 : 1
         let crown = complete ? Self.crownHeight(
             for: building, tallest: visiblePavilions(for: plot).max(by: { $0.h < $1.h }), district: CityAtlasLayout.kind(for: plot.node)
         ) : 0
-        let overhang: CGFloat = complete ? 0.22 : 0.05
+        let overhang: CGFloat = 0.22
         return CityWorldBox(
             x: x - overhang, y: y - overhang, w: building.bw + 2 * overhang, d: building.bd + 2 * overhang,
-            z1: min(building.h, Self.maxBuildingWorldHeight) * fraction + (complete ? 0.5 + crown : 0.1)
+            z1: min(building.h, Self.maxBuildingWorldHeight) * fraction + 0.5 + crown
         ).projectedBounds
     }
 
@@ -538,7 +534,8 @@ extension CityRenderer {
         case let .building(plot, building):
             var buildingContext = context
             if power.brownout(plot.id) { buildingContext.addFilter(.brightness(-0.19)) }
-            drawPlotBuilding(context: &buildingContext, plot: plot, building: building, sample: sample, lighting: lighting, wind: wind)
+            drawPlotBuilding(context: &buildingContext, plot: plot, building: building, sample: sample,
+                             lighting: lighting, band: band, wind: wind)
         case let .plotTree(_, tree, lollipop, z):
             // The podium item paints this tree's shadow onto the slab top.
             drawTree(context: &context, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, surfaceZ: z)
@@ -549,7 +546,7 @@ extension CityRenderer {
                          wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
             if let failure = power.failure(plot.id), let hall = plot.civicArchetype.halls.max(by: { $0.roofH < $1.roofH }) {
                 let time = reduceMotion ? 0 : wind?.date.timeIntervalSinceReferenceDate ?? 0
-                let lift = civicIslandSpriteKey(for: plot) == nil ? 0 : liveCivicIslandFloatZ(for: plot, time: time)
+                let lift = civicIslandKey(for: plot) == nil ? 0 : liveCivicIslandFloatZ(for: plot, time: time)
                 let roof = CityWorldAnchor(x: plot.x + hall.footprint.midX, y: plot.y + hall.footprint.midY,
                                            z: lift + CivicArchetype.slabHeight + hall.roofH)
                 drawRoofEvent(&context, anchor: roof, failure: failure, time: time, wind: voxelFrame?.mood.wind ?? 0)

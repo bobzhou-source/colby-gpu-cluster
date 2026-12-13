@@ -379,6 +379,16 @@ enum StatusFeedMapper {
             snapshot.staleLeases = leaseRows?.compactMap(staleLease(from:))
         }
         snapshot.topologyFingerprint = string(document["topology_fingerprint"])
+        if let reservations = document["reservations"] as? [[String: Any]] {
+            var nodesByReservation: [String: Set<String>] = [:]
+            for row in reservations {
+                guard let name = string(row["name"]) else { continue }
+                let nodes = (row["nodes"] as? [Any])?.compactMap(string).joined(separator: ",")
+                    ?? string(row["nodes"]) ?? ""
+                nodesByReservation[name, default: []].formUnion(SlurmParser.expandNodeList(nodes))
+            }
+            snapshot.reservationNodes = nodesByReservation
+        }
         return snapshot
     }
 
@@ -539,7 +549,8 @@ enum StatusFeedMapper {
             guard let elapsed, let limit, elapsed >= 0, limit >= 0 else { return nil }
             return max(0, limit - elapsed)
         }()
-        let nodes = (entry["nodes"] as? [Any] ?? []).compactMap { string($0) }
+        let nodes = (entry["nodes"] as? [Any])?.compactMap(string).joined(separator: ",")
+            ?? string(entry["nodes"]) ?? ""
 
         let parsedGres = string(entry["gres"]).map(SlurmParser.parseJobGPURequests)
         let gpuRequests: [JobGPURequest]? = {
@@ -555,7 +566,7 @@ enum StatusFeedMapper {
             elapsedSeconds: elapsed,
             limitSeconds: limit,
             remainingSeconds: remaining,
-            nodeList: nodes.joined(separator: ","),
+            nodeList: nodes,
             reason: string(entry["reason"]) ?? "",
             gpuRequests: gpuRequests,
             partition: string(entry["partition"]).flatMap {
@@ -563,7 +574,9 @@ enum StatusFeedMapper {
                 return partitions.isEmpty ? nil : partitions.joined(separator: ",")
             },
             cpus: integer(entry["cpus"]).flatMap { $0 >= 0 ? $0 : nil },
-            memoryMB: integer(entry["mem_mb"]).flatMap { $0 >= 0 ? $0 : nil }
+            memoryMB: integer(entry["mem_mb"]).flatMap { $0 >= 0 ? $0 : nil },
+            dependency: string(entry["dependency"]),
+            reservation: string(entry["reservation"])
         )
     }
 

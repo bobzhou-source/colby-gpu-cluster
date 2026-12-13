@@ -6,7 +6,7 @@ final class CityUnifiedShadowsTests: XCTestCase {
     func testMoonAndSunCastOppositeThePixelLightAcrossBothHorizons() {
         for t in [0.76, 0.90, 0.05, 0.23, 0.25, 0.32, 0.5, 0.69, 0.75] {
             let sample = CityPalette.sample(t: t)
-            let sky = CityPixelLighting.skyDirection(sample: sample)
+            let sky = CityPixelLighting.Sky(sample: sample, storm: false).orbit
             let light = CityLighting.sample(palette: sample)
             let ray = light.displacement(height: 20)
             XCTAssertGreaterThan(light.shadowOpacity, 0)
@@ -112,8 +112,21 @@ final class CityUnifiedShadowsTests: XCTestCase {
         field.emit(SIMD3(16, -8, Float(slabZ + 1)), 0xFFFFFF, 3, 1)
         let point = IsoProjection.project(16, -8, slabZ)
         let light = try XCTUnwrap(field.lights(at: point, surfaceZ: slabZ).first)
+        let unit = Float(CityScale.groundTexelsPerWorldUnit)
         XCTAssertEqual(light.position.x, 0, accuracy: 0.0001)
         XCTAssertEqual(light.position.y, 0, accuracy: 0.0001)
-        XCTAssertEqual(light.position.z, Float(CitySpriteAtlas.groundTexelsPerWorldUnit), accuracy: 0.0001)
+        XCTAssertEqual(light.position.z, unit, accuracy: 0.0001)
+        XCTAssertEqual(light.radius, 3 * unit, accuracy: 0.0001)
+
+        // A multipart sprite can rank at its shared footprint even when a
+        // lifted piece has a different pivot in all three axes.
+        let piece = IsoProjection.project(22, -12, slabZ + 3)
+        XCTAssertTrue(field.lights(at: piece, surfaceZ: slabZ + 3).isEmpty)
+        let centered = try XCTUnwrap(
+            field.lights(at: piece, surfaceZ: slabZ + 3, around: IsoProjection.project(16, -8)).first
+        )
+        XCTAssertEqual(centered.position.x, -6 * unit, accuracy: 0.0001)
+        XCTAssertEqual(centered.position.y, 4 * unit, accuracy: 0.0001)
+        XCTAssertEqual(centered.position.z, -2 * unit, accuracy: 0.0001)
     }
 }

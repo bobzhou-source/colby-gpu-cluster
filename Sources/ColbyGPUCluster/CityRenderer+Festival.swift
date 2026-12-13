@@ -45,6 +45,8 @@ extension CityRenderer {
         let pixel = IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit * CGFloat(voxelFrame.rasterStride)
         let plotZ = CityScale.plotSlabHeight
         let top = plotZ + Self.festivalPoleHeight
+        let celebration = frame.directives.celebrationPulse
+        let beat = reduceMotion || celebration == 0 ? 0 : voxelFrame.time * 6.5
         for plot in plan.visiblePlots where !plot.isCivic && !power.brownout(plot.id) {
             guard let strength = frame.festivalLights[plot.id] else { continue }
             let glow = Self.festivalGlow(strength: strength, night: sample.night)
@@ -58,13 +60,15 @@ extension CityRenderer {
                 )
                 let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
                 guard plan.visibleRect.intersects(bounds) else { continue }
+                let phase = beat + Double(seed + index) * 1.6
+                let twinkle = celebration == 0 ? 0 : celebration * (0.5 + 0.5 * sin(phase))
                 queue.enqueue(CitySceneEntity(
                     id: "festival-\(plot.id)-\(index)", layer: .world,
                     anchor: CityWorldAnchor(x: box.minX, y: box.minY, z: plotZ), sortKey: box.centroidKey,
                     box: box, projectedVisualBounds: bounds
                 )) { context in
                     Self.drawFestivalSpan(context: &context, a: span.a, b: span.b, closes: span.closes,
-                                          top: top, pixel: pixel, glow: glow, seed: seed + index)
+                                          top: top, pixel: pixel, glow: glow, twinkle: twinkle, seed: seed + index)
                 }
             }
         }
@@ -79,8 +83,9 @@ extension CityRenderer {
             guard glow > 0.01 else { continue }
             let z = Float(CityScale.plotSlabHeight + Self.festivalPoleHeight - Self.festivalSag)
             let inset = Self.festivalPoleInset
-            field.emit(SIMD3(Float(plot.x + plot.w / 2), Float(plot.y + plot.d - inset), z), 0xffc46a, 3.6, Float(0.85 * glow))
-            field.emit(SIMD3(Float(plot.x + plot.w - inset), Float(plot.y + plot.d / 2), z), 0xffc46a, 3.6, Float(0.85 * glow))
+            let intensity = Float(glow * (0.85 + 0.30 * field.directives.celebrationPulse))
+            field.emit(SIMD3(Float(plot.x + plot.w / 2), Float(plot.y + plot.d - inset), z), 0xffc46a, 3.6, intensity)
+            field.emit(SIMD3(Float(plot.x + plot.w - inset), Float(plot.y + plot.d / 2), z), 0xffc46a, 3.6, intensity)
         }
     }
 
@@ -93,7 +98,7 @@ extension CityRenderer {
     private static let festivalHalo = Color(red: 1.0, green: 0.77, blue: 0.42)
 
     private static func drawFestivalSpan(context: inout GraphicsContext, a: CGPoint, b: CGPoint, closes: Bool,
-                                         top: CGFloat, pixel: CGFloat, glow: Double, seed: Int) {
+                                         top: CGFloat, pixel: CGFloat, glow: Double, twinkle: Double, seed: Int) {
         func snap(_ p: CGPoint) -> CGPoint {
             CGPoint(x: (p.x / pixel).rounded(.down) * pixel, y: (p.y / pixel).rounded(.down) * pixel)
         }
@@ -137,8 +142,8 @@ extension CityRenderer {
         context.fill(gold, with: .color(festivalDull))
         var lit = context
         lit.blendMode = .plusLighter
-        lit.fill(halo, with: .color(festivalHalo.opacity(0.4 * glow)))
-        context.fill(amber, with: .color(festivalAmber.opacity(glow)))
-        context.fill(gold, with: .color(festivalGold.opacity(glow)))
+        lit.fill(halo, with: .color(festivalHalo.opacity((0.4 + 0.24 * twinkle) * glow)))
+        context.fill(amber, with: .color(festivalAmber.opacity(glow * (1 - 0.35 * twinkle))))
+        context.fill(gold, with: .color(festivalGold.opacity(min(1, glow * (1 + 0.45 * twinkle)))))
     }
 }

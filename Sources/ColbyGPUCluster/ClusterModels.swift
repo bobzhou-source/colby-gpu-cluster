@@ -88,6 +88,8 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var partition: String? = nil
     var cpus: Int? = nil
     var memoryMB: Int? = nil
+    var dependency: String? = nil
+    var reservation: String? = nil
 
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
     var requestsGPU: Bool { gpuRequests?.contains { $0.count > 0 } == true }
@@ -97,8 +99,13 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
         PendingJob(
             id: id, user: user, name: name, reason: reason.isEmpty ? "Pending" : reason,
             limitSeconds: limitSeconds, gpuRequests: gpuRequests,
-            partition: partition, cpus: cpus, memoryMB: memoryMB
+            partition: partition, cpus: cpus, memoryMB: memoryMB,
+            nodeList: nodeList.isEmpty ? nil : nodeList, dependency: dependency, reservation: reservation
         )
+    }
+
+    var isFreeingSoon: Bool {
+        state == "RUNNING" && remainingSeconds.map { (0..<1_800).contains($0) } == true
     }
 
     var progress: Double? {
@@ -238,6 +245,9 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     var partition: String? = nil
     var cpus: Int? = nil
     var memoryMB: Int? = nil
+    var nodeList: String? = nil
+    var dependency: String? = nil
+    var reservation: String? = nil
 
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
 
@@ -307,6 +317,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var topologyFingerprint: String? = nil
     var cpuNodes: [ClusterNode] = []
     var cpuPending: [PendingJob] = []
+    var reservationNodes: [String: Set<String>]? = nil
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
 
@@ -504,7 +515,8 @@ extension ClusterSnapshot {
             incomplete: try values.decode([String].self, forKey: .incomplete),
             topologyFingerprint: try values.decodeIfPresent(String.self, forKey: .topologyFingerprint),
             cpuNodes: try values.decodeIfPresent([ClusterNode].self, forKey: .cpuNodes) ?? [],
-            cpuPending: try values.decodeIfPresent([PendingJob].self, forKey: .cpuPending) ?? []
+            cpuPending: try values.decodeIfPresent([PendingJob].self, forKey: .cpuPending) ?? [],
+            reservationNodes: try values.decodeIfPresent([String: Set<String>].self, forKey: .reservationNodes)
         )
     }
 }

@@ -320,6 +320,12 @@ class TestSqueueParsing(unittest.TestCase):
         self.assertNotIn("start_time", by_id["1004"])
         self.assertIsNone(by_id["1005"]["time_limit_s"])
 
+    def test_retains_scheduler_dependency_and_reservation(self):
+        line = "42|alice|eval|PENDING|0:00|1:00:00|1||Dependency|N/A|N/A|gpu:1|afterok:41|workshop"
+        job, = ps.parse_squeue(line, "gpu")
+        self.assertEqual(job["dependency"], "afterok:41")
+        self.assertEqual(job["reservation"], "workshop")
+
     def test_short_and_unknown_lines_ignored(self):
         self.assertEqual(ps.parse_squeue("1001|alice\n", "gpu"), [])
         long_line = "1|a|j|COMPLETING|0:01|1:00:00|1|n1|n1|2026-10-05T00:00:00|N/A|gpu:1\n"

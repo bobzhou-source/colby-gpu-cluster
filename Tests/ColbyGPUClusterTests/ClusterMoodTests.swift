@@ -177,9 +177,10 @@ final class ClusterMoodTests: XCTestCase {
         )
 
         let anchors = [CGPoint(x: 12, y: 18), CGPoint(x: 40, y: 22)]
-        XCTAssertTrue(CityWeatherFX.puddleRipples(time: 3, anchors: anchors, intensity: 0).isEmpty)
-        let ripples = CityWeatherFX.puddleRipples(time: 3, anchors: anchors, intensity: 0.8)
-        let ripplesAgain = CityWeatherFX.puddleRipples(time: 3, anchors: anchors, intensity: 0.8)
+        let pavement = anchors.map { CityRoadNetwork.Puddle(center: $0, radius: 0.8, z: 0) }
+        XCTAssertTrue(CityWeatherFX.puddleRipples(time: 3, anchors: pavement, intensity: 0).isEmpty)
+        let ripples = CityWeatherFX.puddleRipples(time: 3, anchors: pavement, intensity: 0.8)
+        let ripplesAgain = CityWeatherFX.puddleRipples(time: 3, anchors: pavement, intensity: 0.8)
         XCTAssertFalse(ripples.isEmpty)
         XCTAssertEqual(ripples.count, ripplesAgain.count)
         for (lhs, rhs) in zip(ripples, ripplesAgain) {

@@ -108,7 +108,7 @@ final class CityRenderSnapshotTests: XCTestCase {
 
         for reduceMotion in [false, true] {
             for offset in [0.0, 2.5, 5.0, 35.0, 70.0] {
-                let model = CityWhimsy.balloon(
+                let model = CityWorldDirector.balloon(
                     date: date.addingTimeInterval(offset),
                     reduceMotion: reduceMotion
                 )
@@ -132,12 +132,12 @@ final class CityRenderSnapshotTests: XCTestCase {
         }
         let safeViewport = CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20)
 
-        let habitat = CityWhimsy.KaijuHabitat(bounds: worldBounds, occupancy: staticPaths.occupancy)
+        let habitat = CityWorldDirector.KaijuHabitat(bounds: worldBounds, occupancy: staticPaths.occupancy)
         for frameDate in frameDates {
-            let kaiju = CityWhimsy.kaijuRoamer(date: frameDate, reduceMotion: false, habitat: habitat,
+            let kaiju = CityWorldDirector.kaijuRoamer(date: frameDate, reduceMotion: false, habitat: habitat,
                                               patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
                                               salute: nil, flash: 0)
-            let ufo = CityWhimsy.ufoEvent(
+            let ufo = CityWorldDirector.ufoEvent(
                 date: frameDate,
                 reduceMotion: false,
                 bounds: worldBounds

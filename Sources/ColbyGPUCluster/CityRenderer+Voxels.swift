@@ -11,18 +11,7 @@ private final class CityStackLibrary {
         init(_ stack: CityVoxelStack) { self.stack = stack }
     }
 
-    final class Stamp {
-        let image: CGImage
-        let drawable: Image
-        let anchor: CGPoint
-        let stride: Int
-        init(_ result: (image: CGImage, anchor: CGPoint), stride: Int) {
-            self.stride = stride
-            image = result.image
-            drawable = Image(decorative: image, scale: 1).interpolation(.none)
-            anchor = result.anchor
-        }
-    }
+    typealias Stamp = CityVoxelCache.Stamp
 
     private let models = NSCache<NSString, Model>()
     private struct ShadowKey: Hashable {
@@ -40,7 +29,7 @@ private final class CityStackLibrary {
     /// its nearby lights.
     private struct PlacementKey: Hashable {
         let asset: String
-        let angle: Int
+        let angle, stride: Int
         let modelScale: Float
         let groundX, groundY, zBucket, timeBucket: Int
         let storm, flash: Bool
@@ -70,7 +59,7 @@ private final class CityStackLibrary {
         if let hit = shadows.value(for: id) { return hit }
         guard let projection = model(key, build: build).shadow(lighting: lighting, angle: angle, stride: stride,
                                                                elevation: elevation, layer: layer) else { return nil }
-        let result = Stamp(projection, stride: stride)
+        let result = Stamp(image: projection.image, anchor: projection.anchor, stride: stride)
         shadows.insert(result, for: id, cost: result.image.bytesPerRow * result.image.height)
         return result
     }
@@ -82,50 +71,51 @@ private final class CityStackLibrary {
                 build: () -> CityVoxelStack) -> Stamp {
         let stride = frame.stride(for: scale)
         let modelScale = Float(scale)
-        let pitch = modelScale * Float(stride)
-        let asset = "\(key)@\(stride)"
+        if (!nearbyLights || !frame.hasSurfaceLights), extraLights.isEmpty {
+            return shaded(key: key, angle: angle, stride: stride, frame: frame, modelScale: modelScale, lights: [], build: build)
+        }
         let bucket = Int((frame.sample.t * 192).rounded())
         let offset = CitySpriteAtlas.heroLightOffset
-        let ground = CGPoint(x: origin.x + offset.projected.x, y: origin.y + offset.projected.y)
-        let zBucket = Int(((surfaceZ + offset.worldZ) * CitySpriteAtlas.groundTexelsPerWorldUnit).rounded())
-        let id = PlacementKey(asset: asset, angle: angle, modelScale: modelScale, groundX: Int(ground.x),
-                              groundY: Int(ground.y), zBucket: zBucket, timeBucket: bucket,
+        let elevation = surfaceZ + offset.worldZ
+        let x = origin.x + offset.projected.x, y = origin.y + offset.projected.y
+        let pivot = CGPoint(x: x, y: y - offset.worldZ * IsoProjection.fz)
+        let zBucket = Int((elevation * CityScale.groundTexelsPerWorldUnit).rounded())
+        let id = PlacementKey(asset: key, angle: angle, stride: stride, modelScale: modelScale, groundX: Int(x),
+                              groundY: Int(y + surfaceZ * IsoProjection.fz), zBucket: zBucket, timeBucket: bucket,
                               storm: frame.storm, flash: frame.flash)
         let previous = recent.value(for: id)
         if frame.interacting, let previous { return previous }
-        var lights = nearbyLights
-            ? frame.lights(at: lightCenter ?? ground, surfaceZ: surfaceZ, extent: lightCenter == nil ? 1.8 : 4)
-            : []
-        if !lights.isEmpty && (pitch != 1 || lightCenter != nil || offset.worldZ != 0) {
-            // The lookup has already subtracted surfaceZ. Only composites
-            // translate the local origin; a center and pivot at equal z
-            // have the same XY difference at every elevation.
-            var delta = SIMD3<Float>(0, 0, -Float(offset.worldZ))
-            if let lightCenter {
-                let center = IsoProjection.unproject(lightCenter)
-                let base = IsoProjection.unproject(ground)
-                delta.x = Float(center.x - base.x)
-                delta.y = Float(center.y - base.y)
-            }
-            delta *= Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
-            for i in lights.indices {
-                let light = lights[i]
-                lights[i] = CityPixelLight(position: (light.position + delta) / pitch, color: light.color,
-                                           radius: light.radius / pitch, intensity: light.intensity, beamHeading: light.beamHeading)
+        let center = lightCenter.map { CGPoint(x: $0.x + offset.projected.x, y: $0.y + offset.projected.y) }
+        let maxExtent = CityVoxelFrame.maximumReceiverExtent
+        let extent = center == nil ? min(maxExtent, 1.8 * max(1, modelScale)) : maxExtent
+        var lights = nearbyLights ? frame.lights(at: pivot, surfaceZ: elevation, around: center, extent: extent) : []
+        // Authored lights use unstrided, already oriented model texels. Put
+        // their centers and radii in the same world units as the frame emitters.
+        if modelScale == 1 {
+            lights.append(contentsOf: extraLights)
+        } else {
+            for light in extraLights {
+                lights.append(CityPixelLight(position: light.position * modelScale, color: light.color,
+                                             radius: light.radius * modelScale, intensity: light.intensity,
+                                             beamHeading: light.beamHeading))
             }
         }
-        for light in extraLights {
-            lights.append(CityPixelLight(position: light.position / Float(stride), color: light.color,
-                                         radius: light.radius / Float(stride), intensity: light.intensity, beamHeading: light.beamHeading))
+        let stamp = shaded(key: key, angle: angle, stride: stride, frame: frame, modelScale: modelScale, lights: lights, build: build)
+        if previous !== stamp {
+            recent.insert(stamp, for: id, cost: stamp.image.bytesPerRow * stamp.image.height)
         }
-        let result = CityVoxelCache.shared.sprite(key: asset, angle: angle, sample: frame.sample, lights: lights,
-                                                 storm: frame.storm, flash: frame.flash, modelScale: modelScale) {
-            model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: modelScale)
-        }
-        if let previous, previous.image === result.image { return previous }
-        let stamp = Stamp(result, stride: stride)
-        recent.insert(stamp, for: id, cost: result.image.bytesPerRow * result.image.height)
         return stamp
+    }
+
+    private func shaded(key: String, angle: Int, stride: Int, frame: CityVoxelFrame, modelScale: Float,
+                        lights: [CityPixelLight], build: () -> CityVoxelStack) -> Stamp {
+        // Below native scale, crease and rim coverage already use 1×.
+        // Without point lights the texels shade identically at those scales.
+        let shadeScale = lights.isEmpty ? max(1, modelScale) : modelScale
+        return CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights,
+                                           storm: frame.storm, flash: frame.flash, modelScale: shadeScale, stride: stride) {
+            model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: shadeScale)
+        }
     }
 }
 
@@ -142,9 +132,11 @@ extension CityRenderer {
                                                          stride: voxelFrame?.stride(for: scale) ?? 1, elevation: elevation,
                                                          layer: layer, build: build)
         else { return }
-        drawStamp(shadow, context: &context, at: origin, scale: scale * CGFloat(shadow.stride))
+        shadow.draw(in: context, at: origin, scale: scale, frame: voxelFrame)
     }
 
+    /// `lightCenter`, if supplied, is the footprint's projected ground point;
+    /// `extraLights` are authored in this stack's oriented model texels.
     func drawVoxel(context: inout GraphicsContext, key: String, at origin: CGPoint, angle: Int = 0,
                    surfaceZ: CGFloat = 0, lightCenter: CGPoint? = nil, scale: CGFloat = 1,
                    extraLights: [CityPixelLight] = [], nearbyLights: Bool = true, build: () -> CityVoxelStack) {
@@ -157,13 +149,6 @@ extension CityRenderer {
                                                   lightCenter: lightCenter,
                                                   scale: scale, extraLights: extraLights, nearbyLights: nearbyLights,
                                                   build: build)
-        drawStamp(sprite, context: &context, at: origin, scale: scale * CGFloat(sprite.stride))
-    }
-
-    private func drawStamp(_ stamp: CityStackLibrary.Stamp, context: inout GraphicsContext, at origin: CGPoint, scale: CGFloat) {
-        let pitch = IsoProjection.s * scale / CitySpriteAtlas.groundTexelsPerWorldUnit
-        let rect = CGRect(x: origin.x - stamp.anchor.x * pitch, y: origin.y - stamp.anchor.y * pitch,
-                          width: CGFloat(stamp.image.width) * pitch, height: CGFloat(stamp.image.height) * pitch)
-        context.draw(stamp.drawable, in: rect)
+        sprite.draw(in: context, at: origin, scale: scale, frame: frame)
     }
 }

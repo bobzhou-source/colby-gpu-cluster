@@ -7,6 +7,7 @@ enum SlurmParser {
     static let allJobsMarker = "===SQUEUE_ALL==="
     static let rcMarker = "===RC==="
     static let telemetryMarker = "===TELEMETRY==="
+    static let reservationsMarker = "===RESERVATIONS==="
     static let telemetryEndMarker = "===END_TELEMETRY==="
     static let maximumTelemetryBytes = 256 * 1_024
 
@@ -132,10 +133,13 @@ enum SlurmParser {
             if $0.isIdle != $1.isIdle { return $0.isIdle }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
-        let telemetry = readTelemetry ? decodeTelemetry(sections.trailer, nodes: nodes) : nil
+        let reservationStart = sections.trailer.firstIndex(of: Substring(reservationsMarker))
+        let telemetryLines = sections.trailer.prefix(upTo: reservationStart ?? sections.trailer.endIndex)
+        let telemetry = readTelemetry ? decodeTelemetry(telemetryLines, nodes: nodes) : nil
         return ClusterSnapshot(
             generatedAt: now, nodes: nodes, pending: pending.gpu,
-            telemetry: telemetry, cpuNodes: cpuNodes, cpuPending: pending.cpu
+            telemetry: telemetry, cpuNodes: cpuNodes, cpuPending: pending.cpu,
+            reservationNodes: reservationStart.map { parseReservationNodes(sections.trailer.suffix(from: $0 + 1)) }
         )
     }
 
@@ -157,6 +161,17 @@ enum SlurmParser {
         gpu.sort(by: ordered)
         cpu.sort(by: ordered)
         return (gpu, cpu)
+    }
+
+    private static func parseReservationNodes(_ lines: ArraySlice<Substring>) -> [String: Set<String>] {
+        var reservations: [String: Set<String>] = [:]
+        for line in lines where line.hasPrefix("ReservationName=") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard let name = fields.first?.dropFirst("ReservationName=".count), !name.isEmpty,
+                  let nodes = fields.first(where: { $0.hasPrefix("Nodes=") }) else { continue }
+            reservations[String(name), default: []].formUnion(expandNodeList(String(nodes.dropFirst("Nodes=".count))))
+        }
+        return reservations
     }
 
     /// A reported zero-GPU job bound to a CPU host is CPU work, even
@@ -374,6 +389,11 @@ enum SlurmParser {
             let cpus = allPartitions ? Int(fields[10].trimmingCharacters(in: .whitespaces)).flatMap {
                 $0 >= 0 ? $0 : nil
             } : nil
+            func optionalField(_ index: Int) -> String? {
+                guard allPartitions, fields.indices.contains(index) else { return nil }
+                let value = fields[index].trimmingCharacters(in: .whitespaces)
+                return value.isEmpty || value == "(null)" || value == "N/A" ? nil : value
+            }
             return ClusterJob(
                 id: id,
                 user: fields[1].trimmingCharacters(in: .whitespaces),
@@ -387,7 +407,9 @@ enum SlurmParser {
                 gpuRequests: gpuRequests,
                 partition: partitions.isEmpty ? nil : partitions.joined(separator: ","),
                 cpus: cpus,
-                memoryMB: allPartitions ? memoryRequestMB(fields[11], cpus: cpus) : nil
+                memoryMB: allPartitions ? memoryRequestMB(fields[11], cpus: cpus) : nil,
+                dependency: optionalField(12),
+                reservation: optionalField(13)
             )
         }
     }

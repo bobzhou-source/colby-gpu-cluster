@@ -108,8 +108,9 @@ final class CityNavGraphTests: XCTestCase {
                 return
             }
             if riverPolygons.contains(where: { $0.contains(point) }) {
-                XCTAssertTrue(deck.contains(point) && (node.kind == .bridge || node.kind == .transit),
-                              "node \(node.id) stands in the river off the bridge")
+                let onBridge = deck.contains(point) && (node.kind == .bridge || node.kind == .transit)
+                let onQuay = node.kind == .waterfront && CityVoxelWaterfront.walkingSurface(at: point) != nil
+                XCTAssertTrue(onBridge || onQuay, "node \(node.id) stands in open water")
             }
             for chasm in chasms where chasm.contains(point) {
                 XCTFail("node \(node.id) is in the civic chasm")
@@ -149,7 +150,8 @@ final class CityNavGraphTests: XCTestCase {
                         return
                     }
                     if riverPolygons.contains(where: { $0.contains(point) }) {
-                        if !deck.contains(point) {
+                        if !deck.contains(point),
+                           a.kind != .waterfront || b.kind != .waterfront || CityVoxelWaterfront.walkingSurface(at: point) == nil {
                             XCTFail("edge \(index)-\(next) crosses open water at \(point)")
                             return
                         }

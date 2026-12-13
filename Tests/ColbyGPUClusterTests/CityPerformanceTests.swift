@@ -43,10 +43,13 @@ final class CityPerformanceTests: XCTestCase {
             let state = world.state(band: band)
             let camera = cameraFor(world, scale)
 
-            // A fresh renderer's first few frames can still shift label-card
-            // glyphs by a level or two; warm it until frames repeat.
+            // SwiftUI's rasterizer adapts to recent frame workload: after an
+            // unculled frame, antialiased edges and label glyphs of the next
+            // frame can shift by a level. Every compared culled frame follows
+            // an unculled one, and the renderer warms until frames repeat.
             var culled = try world.overlay(camera: camera, size: size, band: band, state: state)
             for attempt in 0..<8 {
+                _ = try withoutCulling { try world.overlay(camera: camera, size: size, band: band, state: state) }
                 let next = try world.overlay(camera: camera, size: size, band: band, state: state)
                 defer { culled = next }
                 if attempt >= 3, try differingPixels(culled, next) == 0 { break }

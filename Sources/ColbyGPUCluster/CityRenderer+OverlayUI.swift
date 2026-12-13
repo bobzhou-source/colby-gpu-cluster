@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+func sceneDimming(for state: SnapshotRefreshState) -> Double {
+    switch state {
+    case .fresh, .refreshing: 0
+    case .stale: 0.35
+    case .unavailable: 1
+    }
+}
+
 struct CityWhyBubble {
     let target: CityHitTarget
     let entityID: String
@@ -12,17 +20,21 @@ enum CityWhyText {
         switch target {
         case let .plot(id), let .civicIsland(id):
             return scape.plots.first(where: { $0.id == id }).map {
-                plotTooltipText(for: $0, band: band, mood: frame.mood)
+                plotTooltipText(for: $0, band: band, reading: frame.directives.telemetry[$0.id])
             }
         case let .agent(id):
-            return frame.agents.first(where: { $0.id == id })?.reasonText
+            guard let agent = frame.agents.first(where: { $0.id == id }) else { return nil }
+            guard let jobID = agent.pendingJobID, let cue = frame.directives.telemetry.queue[jobID] else { return agent.reasonText }
+            return agent.reasonText + queueTargetText(cue, scape: scape)
         case let .commuteCar(id):
             for cars in frame.vehicles.commuteByPlotID.values {
                 if let car = cars.first(where: { $0.id == id }) { return car.reasonText }
             }
             return nil
         case let .queuedCar(id):
-            return frame.vehicles.queue.first(where: { $0.id == id })?.reasonText
+            guard let car = frame.vehicles.queue.first(where: { $0.id == id }) else { return nil }
+            guard let jobID = car.pendingJobID, let cue = frame.directives.telemetry.queue[jobID] else { return car.reasonText }
+            return car.reasonText + queueTargetText(cue, scape: scape)
         case .campground: return frame.campground.reasonText
         case .kaiju: return frame.kaijuReasonText
         case .titan: return frame.titanReasonText
@@ -39,7 +51,7 @@ enum CityWhyText {
             let count = frame.cpuPending.count
             return "\(count) CPU \(count == 1 ? "job" : "jobs") queued · \(first.reason)"
         case let .picnic(id):
-            return CityWhimsy.activityKind(plotID: id) == .dogWalk ? "Corgi · out for a walk" : "Picnic · taking a break"
+            return CityWorldDirector.activityKind(plotID: id) == .dogWalk ? "Corgi · out for a walk" : "Picnic · taking a break"
         case .activity(.picnic): return "Picnic · taking a break"
         case .activity(.kite): return "Kite · catching the breeze"
         case .activity(.dogWalk): return "Corgi · out for a walk"
@@ -50,13 +62,24 @@ enum CityWhyText {
         }
     }
 
-    private static func plotTooltipText(for plot: CityPlot, band: ZoomBand, mood: ClusterMood) -> String {
+    private static func queueTargetText(_ cue: CityTelemetryDirectives.QueueCue, scape: CityScape) -> String {
+        guard !cue.targetPlotIDs.isEmpty else { return "" }
+        var seen = Set<String>()
+        let names = cue.targetPlotIDs.compactMap { id -> String? in
+            guard let name = scape.plots.first(where: { $0.id == id })?.node.name,
+                  seen.insert(name).inserted else { return nil }
+            return name
+        }
+        return names.isEmpty ? "" : " · \(names.joined(separator: ", "))"
+    }
+
+    private static func plotTooltipText(for plot: CityPlot, band: ZoomBand, reading: CityTelemetryDirectives.Plot?) -> String {
         if plot.isCivic {
             let allocated = plot.node.cpu?.allocated.map(String.init) ?? "?"
             let total = plot.node.cpu?.total.map(String.init) ?? "?"
             let state = plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel
             let era = CityRuntimeEra.label(for: plot.node).map { " · \($0)" } ?? ""
-            return "\(plot.node.name) · \(allocated)/\(total) cores · \(state)\(era)"
+            return "\(plot.node.name) · \(allocated)/\(total) cores · \(state)\(era)" + leaseText(reading)
         }
         let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
         var text = name
@@ -71,13 +94,43 @@ enum CityWhyText {
         } else {
             text += " · \(band == .province ? plot.node.freeInText : CalmCityStyle.buildingState(for: plot).rawValue)"
         }
-        if let telemetry = mood.slotTelemetry(plotID: plot.id) {
-            if let utilization = telemetry.utilizationPercent, utilization.isFinite {
+        if let reading {
+            if let utilization = reading.utilizationPercent, utilization.isFinite {
                 text += " · \(utilization.formatted(.number.precision(.fractionLength(0))))% util"
             }
-            if let temperature = telemetry.temperatureCelsius, temperature.isFinite {
+            if let temperature = reading.temperatureCelsius, temperature.isFinite {
                 text += " · \(temperature.formatted(.number.precision(.fractionLength(0))))°C"
             }
+            if let vram = reading.vramFraction {
+                text += " · \(RouterText.percent(vram)) VRAM\(reading.vramBand == .critical ? " (OOM risk)" : "")"
+            }
+            if let watts = reading.powerWattsPerDevice, watts.isFinite {
+                text += " · \(watts.formatted(.number.precision(.fractionLength(0)))) W/GPU"
+            }
+            if reading.isStalled { text += " · Stalled (<10% util)" }
+            if reading.isStale { text += " · GPU telemetry stale" }
+            if let seconds = reading.freeingSoonSeconds {
+                text += " · Opening soon (~\(DurationText.compact(seconds)))"
+            } else if let seconds = reading.tierSoonestFreeSeconds, seconds >= 0, seconds < 1_800 {
+                let tier = GPUTier(rawValue: plot.gres?.profile ?? plot.node.profile)?.shortLabel ?? plot.node.gpuType
+                text += " · Next \(tier) wall limit ~\(DurationText.compact(seconds))"
+            }
+            if let seconds = reading.routerReleaseSeconds, let rounded = Int(exactly: seconds.rounded(.up)), rounded >= 0 {
+                text += " · Router tier release ~\(DurationText.compact(rounded))"
+            }
+            if let quota = reading.routerQuotaReason { text += " · Router: \(quota)" }
+        }
+        return text + leaseText(reading)
+    }
+
+    private static func leaseText(_ reading: CityTelemetryDirectives.Plot?) -> String {
+        guard let reading else { return "" }
+        var text = reading.isOwn ? " · Own" : ""
+        for lease in reading.leases {
+            let label = lease.jobLabel.map { "Lease: \($0)" }
+            let purpose = lease.purpose.flatMap { $0 == lease.jobLabel ? nil : "Purpose: \($0)" }
+            let owner = lease.owner.map { "Owner: \($0)" }
+            for part in [label, purpose, owner].compactMap({ $0 }) { text += " · \(part)" }
         }
         return text
     }
@@ -361,28 +414,8 @@ extension CityRenderer {
         let width = size.width - 22
         guard !text.isEmpty, width > 0 else { return }
         let font = Self.labelFont(size: 10.5, weight: .medium)
-        func resolve(_ line: String) -> GraphicsContext.ResolvedText {
-            context.resolve(Text(line).font(font).foregroundStyle(CityTooltipStyle.foreground.color))
-        }
-        let unconstrained = CGSize(width: CGFloat.greatestFiniteMagnitude, height: 24)
-        var resolved = resolve(text)
-        var measured = resolved.measure(in: unconstrained)
-        if measured.width > width {
-            var low = 0
-            var high = text.count
-            resolved = resolve("…")
-            while low < high {
-                let middle = (low + high + 1) / 2
-                let candidate = resolve(String(text.prefix(middle)) + "…")
-                if candidate.measure(in: unconstrained).width <= width {
-                    resolved = candidate
-                    low = middle
-                } else {
-                    high = middle - 1
-                }
-            }
-            measured = resolved.measure(in: unconstrained)
-        }
+        let resolved = context.resolve(Text(text).font(font).foregroundStyle(CityTooltipStyle.foreground.color))
+        let measured = resolved.measure(in: CGSize(width: width, height: max(14, size.height - 20)))
         let plate = CityTooltipLayout.plate(
             preferredSize: CGSize(width: measured.width + 14, height: max(22, measured.height + 8)),
             anchoredAt: anchor, canvasSize: size
@@ -398,7 +431,7 @@ extension CityRenderer {
             tail.closeSubpath()
             layer.fill(tail, with: .color(paper))
         }
-        layer.draw(resolved, at: CGPoint(x: plate.minX + 7, y: plate.midY), anchor: .leading)
+        layer.draw(resolved, in: plate.insetBy(dx: 7, dy: 4))
     }
 
     func drawSelectionOutline(context: inout GraphicsContext, plot: CityPlot) {
@@ -566,19 +599,12 @@ extension CityRenderer {
         let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let bob = reduceMotion ? 0 : CGFloat(sin(t * 4.2 + phaseSeed)) * 0.75
         let anchor = CGPoint(x: point.x, y: point.y - aboveWorldHeight * IsoProjection.fz - 1.2 + bob)
-        if let glyph = CityFantasyFX.Glyph(emoteKey: key) {
-            CityFantasyFX.drawGlyphEmote(glyph, context: &context, at: anchor, opacity: opacity, scale: scaleMultiplier)
-            return
-        }
-        _ = spriteAtlas.drawStaticSprite(
-            key: key,
-            context: &context,
-            at: anchor,
-            sample: sample,
-            litFraction: 0.0,
-            opacity: opacity,
-            scaleMultiplier: scaleMultiplier
-        )
+        guard let glyph = CityFantasyFX.Glyph(emoteKey: key) else { return }
+        if renderStyle == .sprites, glyph.hasPaintedSprite, spriteAtlas.drawStaticSprite(
+            key: key, context: &context, at: anchor, sample: sample, litFraction: 0,
+            opacity: opacity, scaleMultiplier: scaleMultiplier
+        ) { return }
+        CityFantasyFX.drawGlyphEmote(glyph, context: &context, at: anchor, opacity: opacity, scale: scaleMultiplier)
     }
 
     /// Typography ramp: the diorama stays wordless at province, node plates

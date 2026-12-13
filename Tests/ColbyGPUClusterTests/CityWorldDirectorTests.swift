@@ -2,7 +2,7 @@ import XCTest
 @testable import ColbyGPUCluster
 
 @MainActor
-final class CityFantasyDirectorTests: XCTestCase {
+final class CityWorldDirectorTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
 
     private struct Fixture {
@@ -40,12 +40,13 @@ final class CityFantasyDirectorTests: XCTestCase {
         let date = now.addingTimeInterval(offset)
         let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: tier == .storm, wind: 0.2, dayFraction: t)
         let bounds = f.paths.groundWorldBounds
-        return CityFantasyDirector.frame(
-            layout: f.layout, date: date, dayFraction: t, policy: policy, signals: signals, showcase: showcase,
+        let sky = CityWorldDirector.Sky(policy: policy, signals: signals, date: date, showcase: showcase, reduceMotion: false)
+        return CityWorldDirector.vignettes(
+            layout: f.layout, date: date, sky: sky, showcase: showcase,
             reduceMotion: false,
-            patrol: CityWhimsy.ufoEvent(date: date, reduceMotion: false, bounds: bounds),
-            kaiju: CityWhimsy.KaijuPose(x: bounds.midX, y: bounds.midY, heading: -1, bob: 0),
-            ferry: nil
+            patrol: CityWorldDirector.ufoEvent(date: date, reduceMotion: false, bounds: bounds),
+            kaiju: CityWorldDirector.KaijuPose(x: bounds.midX, y: bounds.midY, heading: -1, bob: 0),
+            plots: f.scape.plots
         )
     }
 
@@ -121,63 +122,35 @@ final class CityFantasyDirectorTests: XCTestCase {
         XCTAssertEqual(out.cthulhu?.reasonText, "Cthulhu stirring · 1 hot GPU (76°C)")
     }
 
-    func testDrainFailureOrLeaseSummonsTheYellowKing() {
+    func testOnlyCollapseSummonsTheKingAndOnlyAbandonmentRaisesNightShamblers() throws {
         let f = colbyHaunted
         let plot = f.gpuPlot
         let node = plot.node.name
         let center = f.gpuPlotCenter
-        let kingSite = f.layout.kingSites[plot.id]
-        XCTAssertNotNil(kingSite, "The haunted node needs a clear meadow for the Yellow King")
-        let date = now
-        let drain = CityMythicSignals.Fault(kind: .drained, plotID: plot.id, label: "\(node) drained")
-        let failure = CityMythicSignals.Fault(kind: .failedJob, plotID: plot.id, label: "job 96199 FAILED",
-                                              at: date.addingTimeInterval(-120))
-        let lease = CityMythicSignals.Fault(kind: .lease, plotID: plot.id, label: "lease exp 9m",
-                                            at: date.addingTimeInterval(-10))
-        for (name, fault, shamblers) in [("drain", drain, true), ("failure", failure, true), ("lease", lease, false)] {
-            var signals = healthy()
-            signals.faults = [fault]
-            let out = frame(f, at: 0, t: 0.55, night: 0, signals: signals)
-            let king = try? XCTUnwrap(out.yellowKing, name)
-            XCTAssertEqual(king.map { CGPoint(x: $0.x, y: $0.y) }, kingSite, name)
-            XCTAssertLessThan(hypot((king?.x ?? 0) - center.x, (king?.y ?? 0) - center.y), 17,
-                              "\(name): the Yellow King hovers beside \(node)")
-            XCTAssertEqual(out.reasonText(for: .yellowKing), "The Yellow King · \(fault.label)", name)
-            XCTAssertEqual(out.golem.ward, 1, "\(name): the golem wards against the Yellow King")
-            XCTAssertEqual(out.golem.runes, 0)
-            if shamblers {
-                XCTAssertTrue((2...4).contains(out.zombies.count), "\(name): \(out.zombies.count) shamblers")
-                let nearest = out.zombies.map { hypot($0.actor.x - center.x, $0.actor.y - center.y) }.min() ?? .infinity
-                XCTAssertLessThan(nearest, 26, "\(name): shamblers walk near \(node)")
-                XCTAssertEqual(out.reasonText(for: .zombie),
-                               fault.kind == .drained ? "Drained shamblers · \(node) drained" : "Shamblers · job 96199 FAILED")
-            } else {
-                XCTAssertTrue(out.zombies.isEmpty, "A lapsing lease is an omen, not a haunting")
-            }
-        }
-
-        // Intensity scales with the fault count; the text lists two and counts the rest.
-        var many = healthy()
-        many.faults = [drain, failure, lease]
-        let crowded = frame(f, at: 0, t: 0.55, night: 0, signals: many)
-        var one = healthy()
-        one.faults = [drain]
-        XCTAssertGreaterThan(crowded.yellowKing?.intensity ?? 0, frame(f, at: 0, t: 0.55, night: 0, signals: one)
-            .yellowKing?.intensity ?? 1)
-        XCTAssertEqual(crowded.reasonText(for: .yellowKing),
-                       "The Yellow King · \(node) drained · job 96199 FAILED · +1 more")
-
-        // A failure past the 15-minute window leaves the ground quiet; stale
-        // telemetry alone brings the King to the omen site without shamblers.
-        var stale = healthy()
-        stale.faults = [.init(kind: .staleTelemetry, plotID: nil, label: "telemetry stale")]
-        let omen = frame(f, at: 0, t: 0.55, night: 0, signals: stale)
-        XCTAssertEqual(omen.yellowKing.map { CGPoint(x: $0.x, y: $0.y) }, f.layout.sites.omen)
-        XCTAssertTrue(omen.zombies.isEmpty)
         var signals = healthy()
-        signals.faults = [failure]
-        let later = frame(f, at: CityMythicSignals.failureWindow, t: 0.55, night: 0, signals: signals)
-        XCTAssertTrue(later.zombies.isEmpty, "Shamblers lapse with the failure window")
+        signals.faults = [.init(kind: .lease, plotID: plot.id, label: "lease exp 9m"),
+                          .init(kind: .failedJob, plotID: plot.id, label: "job 96199 FAILED")]
+        signals.ruinTiers[plot.id] = .quarantined
+        XCTAssertFalse(frame(f, at: 0, t: 0, night: 1, signals: signals).hasEldritch)
+        signals.faults.append(.init(kind: .drained, plotID: plot.id, label: "\(node) drained"))
+        signals.ruinTiers[plot.id] = .abandoned
+        XCTAssertFalse(frame(f, at: 0, t: 0.55, night: 0, signals: signals).hasEldritch)
+        let night = frame(f, at: 0, t: 0, night: 1, signals: signals)
+        XCTAssertNil(night.yellowKing)
+        XCTAssertTrue((2...4).contains(night.zombies.count))
+        XCTAssertEqual(night.reasonText(for: .zombie), "Drained shamblers · \(node) drained")
+        let nearest = night.zombies.map { hypot($0.actor.x - center.x, $0.actor.y - center.y) }.min() ?? .infinity
+        XCTAssertLessThan(nearest, 26)
+        signals.faults.append(.init(kind: .down, plotID: plot.id, label: "\(node) down"))
+        signals.ruinTiers[plot.id] = .collapsed
+        let collapse = frame(f, at: 0, t: 0, night: 1, signals: signals)
+        let king = try XCTUnwrap(collapse.yellowKing)
+        XCTAssertEqual(CGPoint(x: king.x, y: king.y), f.layout.kingSites[plot.id])
+        XCTAssertLessThan(hypot(king.x - center.x, king.y - center.y), 17)
+        XCTAssertEqual(collapse.reasonText(for: .yellowKing), "The Yellow King · \(node) down")
+        XCTAssertTrue(collapse.zombies.isEmpty)
+        XCTAssertEqual(collapse.golem.ward, 1)
+        XCTAssertEqual(collapse.golem.runes, 0)
     }
 
     func testJobStartedDropsAMeteor() {
@@ -188,12 +161,14 @@ final class CityFantasyDirectorTests: XCTestCase {
         }
         signals.started = .init(jobID: "96211", user: "akim27", gpus: 2, own: false, plotIDs: [colby.gpuPlot.id],
                                 at: now.addingTimeInterval(-1))
-        let falling = frame(colby, at: 0, t: 0.55, night: 0, signals: signals)
-        XCTAssertNotNil(falling.meteor?.fall, "The launch meteor falls by day too")
+        XCTAssertNil(frame(colby, at: 0, t: 0.55, night: 0, signals: signals).meteor)
+        XCTAssertNil(frame(colby, at: 0, t: 0, night: 1, tier: .storm, signals: signals).meteor)
+        let falling = frame(colby, at: 0, t: 0, night: 1, signals: signals)
+        XCTAssertNotNil(falling.meteor?.fall)
         XCTAssertEqual(falling.meteor?.grand, true, "Multi-GPU launches strike big")
         XCTAssertEqual(falling.reasonText(for: .meteor), "Meteor · job 96211 launched (akim27) · 2 GPUs")
-        XCTAssertNotNil(frame(colby, at: 60, t: 0.55, night: 0, signals: signals).meteor?.crater)
-        XCTAssertNil(frame(colby, at: CityFantasyDirector.meteorLife, t: 0.55, night: 0, signals: signals).meteor)
+        XCTAssertNotNil(frame(colby, at: 60, t: 0, night: 1, signals: signals).meteor?.crater)
+        XCTAssertNil(frame(colby, at: CityWorldDirector.meteorLife, t: 0, night: 1, signals: signals).meteor)
     }
 
     func testJobCompletedSendsTheDragonAndStars() {
@@ -206,11 +181,12 @@ final class CityFantasyDirectorTests: XCTestCase {
         }
         signals.completed = .init(jobID: "96180", user: "qzhou29", gpus: 1, own: true, plotIDs: [colby.gpuPlot.id],
                                   at: now)
-        let out = frame(colby, at: 0.5, t: 0, night: 1, signals: signals)
-        XCTAssertNotNil(out.dragon)
-        XCTAssertEqual(out.reasonText(for: .dragon), "Sky-Dragon · job 96180 completed")
-        XCTAssertFalse(out.stars.isEmpty, "A completion on a clear night streaks shooting stars")
-        XCTAssertNil(frame(colby, at: CityFantasyDirector.dragonFlight + 1, t: 0, night: 1, signals: signals).dragon)
+        let night = frame(colby, at: 0.5, t: 0, night: 1, signals: signals)
+        XCTAssertNil(night.dragon)
+        XCTAssertFalse(night.stars.isEmpty, "A completion on a clear night streaks shooting stars")
+        let dusk = frame(colby, at: 0.5, t: 0.77, night: 0.4, signals: signals)
+        XCTAssertEqual(dusk.reasonText(for: .dragon), "Sky-Dragon · job 96180 completed")
+        XCTAssertNil(frame(colby, at: CityWorldDirector.dragonFlight + 1, t: 0.77, night: 0.4, signals: signals).dragon)
     }
 
     func testOpenGPUsAtNightBringStarsAndAlienRecon() {
@@ -261,7 +237,7 @@ final class CityFantasyDirectorTests: XCTestCase {
         var blazing = healthy()
         blazing.utilization = 0.9
         var beam = false
-        for offset in stride(from: 0.0, to: CityFantasyDirector.kaijuBeamPeriod, by: 0.5) {
+        for offset in stride(from: 0.0, to: CityWorldDirector.kaijuBeamPeriod, by: 0.5) {
             beam = beam || frame(colby, at: offset, t: 0.55, night: 0, signals: blazing).kaiju.skyBeam > 0
         }
         XCTAssertTrue(beam, "Util >= 0.78 fires the sky-breath")
@@ -270,13 +246,16 @@ final class CityFantasyDirectorTests: XCTestCase {
     func testEveryMythicKindHasLiveHoverText() {
         var signals = healthy()
         signals.pendingGPU = 7
-        signals.faults = [.init(kind: .drained, plotID: colbyHaunted.gpuPlot.id, label: "n8 drained")]
+        signals.faults = [.init(kind: .drained, plotID: colbyHaunted.gpuPlot.id, label: "n8 drained"),
+                          .init(kind: .down, plotID: "other", label: "n9 down")]
+        signals.ruinTiers = [colbyHaunted.gpuPlot.id: .abandoned, "other": .collapsed]
         signals.started = .init(jobID: "96211", user: "akim27", gpus: 1, own: false, plotIDs: [], at: now)
         signals.completed = .init(jobID: "96180", user: "qzhou29", gpus: 1, own: true, plotIDs: [], at: now)
         signals.queuedAt = now
         let out = frame(colbyHaunted, at: 1, t: 0.0, night: 1, signals: signals)
+        let dusk = frame(colbyHaunted, at: 1, t: 0.77, night: 0.4, signals: signals)
         for kind in CityFantasyKind.allCases {
-            let text = out.reasonText(for: kind)
+            let text = (kind == .dragon ? dusk : out).reasonText(for: kind)
             XCTAssertFalse(text?.isEmpty ?? true, "\(kind) has no hover text")
         }
         XCTAssertNil(CityFantasyFrame().reasonText(for: .cthulhu), "No text once an entity has gone")
@@ -297,7 +276,7 @@ final class CityFantasyDirectorTests: XCTestCase {
                 let padded = site.rect.insetBy(dx: -CityFantasySites.siteGap, dy: -CityFantasySites.siteGap)
                 XCTAssertTrue(bounds.contains(padded), "\(f.name) \(site.name) leaves the ground plate")
                 for footprint in f.paths.occupancy.footprints
-                where CityWhimsy.meadowActivityBlockers.contains(footprint.tag) && footprint.rect != site.rect
+                where CityWorldDirector.meadowActivityBlockers.contains(footprint.tag) && footprint.rect != site.rect
                     && footprint.rect.intersects(padded) {
                     violations.append("\(site.name) x \(footprint.tag)")
                 }
@@ -412,7 +391,7 @@ final class CityFantasyDirectorTests: XCTestCase {
             for walking in [false, true] {
                 for scanning in [false, true] {
                     let scout = CityVoxelFantasy.scout(beat: beat, walking: walking, scanning: scanning)
-                    XCTAssertEqual(scout.worldExtent.height * unit, CGFloat(CityFantasyDirector.scoutTexels), accuracy: 0.01)
+                    XCTAssertEqual(scout.worldExtent.height * unit, CGFloat(CityWorldDirector.scoutTexels), accuracy: 0.01)
                 }
             }
             for variant in 0..<2 {
@@ -423,8 +402,8 @@ final class CityFantasyDirectorTests: XCTestCase {
                                "Shamblers stand at exact human height")
             }
         }
-        XCTAssertEqual(CityFantasyDirector.scoutTexels, 22)
-        XCTAssertEqual(CGFloat(CityFantasyDirector.scoutTexels) / unit, 0.61, accuracy: 0.005)
+        XCTAssertEqual(CityWorldDirector.scoutTexels, 22)
+        XCTAssertEqual(CGFloat(CityWorldDirector.scoutTexels) / unit, 0.61, accuracy: 0.005)
         XCTAssertEqual(CGFloat(CityScale.humanHeightTexels) / unit, 0.67, accuracy: 0.005)
     }
 

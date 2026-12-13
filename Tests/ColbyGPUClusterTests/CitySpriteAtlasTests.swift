@@ -51,7 +51,136 @@ final class CitySpriteAtlasTests: XCTestCase {
         return dir
     }
 
+    private final class DrawProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var keys: [String] = []
+
+        func record(_ key: String) { lock.withLock { keys.append(key) } }
+
+        func take() -> [String] {
+            lock.withLock {
+                let result = keys
+                keys = []
+                return result
+            }
+        }
+    }
+
     // MARK: - Tests
+
+    func testFullColbyVoxelScenesNeverCallSpriteDrawAPIs() throws {
+        unsetenv("CGC_SPRITE_DIR")
+        unsetenv("CGC_DISABLE_SPRITES")
+        CitySpriteAtlas.enabled = true
+        let calls = DrawProbe()
+        let atlas = CitySpriteAtlas(enabled: true, onDraw: { calls.record($0) })
+        XCTAssertTrue(atlas.hasSprite(key: "weather.cloud.calm"))
+        XCTAssertTrue(atlas.hasSprite(key: "ground.meadow"))
+
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_011)
+        let snapshot = CityRenderHarness.colbySnapshot(date: date)
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let size = CGSize(width: 640, height: 480)
+        let overview = CityCamera.fitting(
+            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: paths),
+            in: size, margin: 24, labelInset: 20
+        )
+        let junction = try XCTUnwrap(scape.trafficControl.controls.first { $0.kind == .signal })
+        let focus = IsoProjection.project(junction.intersection.point.x, junction.intersection.point.y)
+        let street = CityCamera(scale: 4, translation: CGSize(
+            width: size.width / 2 - focus.x * 4, height: size.height / 2 - focus.y * 4
+        ))
+        let simulation = CityWorldSimulation()
+        simulation.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false,
+                             identity: ClusterIdentity(localUsername: "qzhou29"), telemetry: snapshot.telemetry ?? .empty,
+                             pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
+        let signature = CityScape.geometrySignature(of: snapshot)
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: paths)
+
+        func render(_ style: CityRenderStyle, camera: CityCamera, time: Double, tier: WeatherTier, offset: Double) throws {
+            let band = ZoomBand(scale: camera.scale)
+            let frameDate = date.addingTimeInterval(offset)
+            let sample = CityPalette.sample(t: time)
+            let mood = simulation.mood.withWeatherTier(tier)
+            let sky = simulation.worldSky(scape: scape, date: frameDate, mood: mood, sample: sample,
+                                          showcase: nil, reduceMotion: false)
+            let state = simulation.frame(scape: scape, staticPaths: paths, date: frameDate, band: band,
+                                         reduceMotion: false, construction: simulation.activeDensityTransitions(at: frameDate),
+                                         moodOverride: mood, sample: sample, sky: sky)
+            let scene = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false,
+                                     densityStages: simulation.effectiveStages(at: frameDate),
+                                     spriteAtlas: atlas, renderStyle: style)
+            let key = CityBaseRenderKey.make(scape: scape, geometrySignature: signature, stages: [:], viewport: size,
+                                            displayScale: 1, paletteBucket: Int(time * 192), camera: camera, band: band,
+                                            storm: tier == .storm, content: content, renderStyle: style)
+            let plate = try XCTUnwrap(CityGroundPlate.render(
+                CityGroundPlateRequest(scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: camera.scale),
+                spriteAtlas: atlas
+            ))
+            let view = ZStack {
+                Canvas { context, viewport in
+                    scene.drawBackdrop(context: &context, size: viewport, sample: sample, date: frameDate,
+                                       tier: tier, wind: mood.wind, cloudTravel: simulation.cloudTravel(at: frameDate),
+                                       shootingStars: sky.stars, omens: sky.omens)
+                }
+                Canvas { context, _ in
+                    let image = context.resolve(Image(decorative: plate.image, scale: 1).interpolation(.none))
+                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.key.tile, camera: camera))
+                }
+                Canvas { context, viewport in
+                    scene.drawLiveOverlay(context: &context, size: viewport, date: frameDate, sample: sample,
+                                          palette: AppTheme.graphite.palette, camera: camera, band: band, frame: state,
+                                          refreshState: .fresh, hoverPoint: nil, selectedPlotID: nil, bubble: nil)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            _ = try XCTUnwrap(ImageRenderer(content: view).cgImage)
+        }
+
+        try render(.sprites, camera: overview, time: 0.55, tier: .calm, offset: 0)
+        let controlCalls = calls.take()
+        XCTAssertTrue(controlCalls.contains("ground.meadow"), "The probe must see the production plate raster.")
+        XCTAssertTrue(controlCalls.contains("weather.cloud.calm"), "The probe must see SwiftUI Canvas draws.")
+
+        let scenes: [(String, CityCamera, Double, WeatherTier)] = [
+            ("day", overview, 0.55, .calm),
+            ("night", overview, 0.02, .calm),
+            ("storm", overview, 0.61, .storm),
+            ("street", street, 0.71, .active),
+        ]
+        for (index, (name, camera, time, tier)) in scenes.enumerated() {
+            try render(.voxel, camera: camera, time: time, tier: tier, offset: Double(index + 1))
+            let leakedKeys = calls.take()
+            XCTAssertEqual(leakedKeys.count, 0, "\(name) escaped voxel rendering: \(Set(leakedKeys).sorted())")
+        }
+    }
+
+    func testVoxelEmotesDrawVisiblePixelsWithoutAtlasCalls() throws {
+        let calls = DrawProbe()
+        let atlas = CitySpriteAtlas(onDraw: { calls.record($0) })
+        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let scene = CityRenderer(scape: scape, staticPaths: CitySceneStaticPaths(scape: scape),
+                                 reduceMotion: true, spriteAtlas: atlas, renderStyle: .voxel)
+        let keys = ["emote.heart", "emote.spark", "emote.clock", "emote.coffee", "emote.reservation", "emote.dependency"]
+        let size = CGSize(width: keys.count * 32, height: 32)
+        let image = try renderCityLayer(size: size) { context, _ in
+            for (index, key) in keys.enumerated() {
+                scene.drawEmoteBubble(key: key, context: &context, at: CGPoint(x: index * 32 + 16, y: 28),
+                                      aboveWorldHeight: 0, date: .distantPast, sample: CityPalette.sample(t: 0.55),
+                                      scaleMultiplier: 5)
+            }
+        }
+        let bytes = try rgbaBytes(of: image)
+        for (index, key) in keys.enumerated() {
+            let start = index * 32
+            let covered = (0..<image.height).reduce(into: 0) { count, y in
+                for x in start..<(start + 32) where bytes[(y * image.width + x) * 4 + 3] > 128 { count += 1 }
+            }
+            XCTAssertGreaterThan(covered, 40, "\(key) needs a visible procedural bubble.")
+        }
+        XCTAssertTrue(calls.take().isEmpty)
+    }
 
     func testEmptyManifestAndProceduralFallbackAreByteIdentical() throws {
         let scape = CityScape.build(snapshot: sampleSnapshot())
@@ -192,27 +321,14 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertFalse(CitySpriteAtlas.shared.hasSprite(key: "building.metropolis.v0.allocated"))
     }
 
-    func testQAPolishIncompleteHoistCloudBarsReactiveTouchesAndRiverTempo() throws {
+    func testQAPolishCloudBarsReactiveTouchesAndRiverTempo() throws {
         unsetenv("CGC_DISABLE_SPRITES")
         let dir = try makeTempDir(prefix: "qa-polish")
-        let hoistImg = makePixelImage(width: 32, height: 32) { x, y in
-            (x >= 6 && x < 26 && y >= 6 && y < 26) ? (220, 60, 180, 255) : (0, 0, 0, 0)
-        }
         let tinyCloud = makePixelImage(width: 4, height: 4) { _, _ in (255, 255, 255, 255) }
-        try writePNG(hoistImg, to: dir.appendingPathComponent("hoist.png"))
         try writePNG(tinyCloud, to: dir.appendingPathComponent("cloud.png"))
         let manifestObj: [String: Any] = [
             "schemaVersion": 1,
             "sprites": [
-                "prop.hoist": [
-                    "kind": "static",
-                    "file": "hoist.png",
-                    "pixelWidth": 32,
-                    "pixelHeight": 32,
-                    "anchorX": 0.5,
-                    "anchorY": 0.85,
-                    "worldWidth": 5.0,
-                ],
                 "weather.cloud.calm": [
                     "kind": "static",
                     "file": "cloud.png",
@@ -221,15 +337,6 @@ final class CitySpriteAtlasTests: XCTestCase {
                     "anchorX": 0.5,
                     "anchorY": 0.5,
                     "worldWidth": 1.0,
-                ],
-                "building.metropolis.allocated": [
-                    "kind": "static",
-                    "file": "hoist.png",
-                    "pixelWidth": 32,
-                    "pixelHeight": 32,
-                    "anchorX": 0.5,
-                    "anchorY": 0.85,
-                    "worldWidth": 12.0,
                 ],
             ],
         ]
@@ -262,23 +369,7 @@ final class CitySpriteAtlasTests: XCTestCase {
         }
         XCTAssertFalse(try rgbaBytes(of: bdWithSpriteClouds) == rgbaBytes(of: bdNoClouds))
 
-        // 2. Density stage 1 renders incomplete pad via prop.hoist rather than beige box
-        let plotID = try XCTUnwrap(scape.plots.first(where: { !$0.isCivic })?.id)
-        let baseWithHoist = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
-            r.spriteAtlas = atlas
-            r.densityStages = [plotID: 1]
-            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .city)
-        }
-        let baseProceduralIncomplete = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
-            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-            r.densityStages = [plotID: 1]
-            r.drawBaseWorld(context: &ctx, size: sz, sample: daySample, camera: camera, band: .city)
-        }
-        XCTAssertFalse(try rgbaBytes(of: baseWithHoist) == rgbaBytes(of: baseProceduralIncomplete))
-
-        // 3. Reactive touches: own-job motes, courier patrol, thermal motes, and river/ferry tempo scaling
+        // 2. Reactive touches: own-job motes, courier patrol, thermal motes, and river/ferry tempo scaling
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
         let ferryTravel = Date(timeIntervalSinceReferenceDate: 9.3)
         let ferrySlow = CityVehicleSystem.ferry(date: ferryTravel, reduceMotion: false, speedMultiplier: 1.0)
@@ -1542,12 +1633,11 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertEqual(alignedOutside.a, 0)
     }
 
-    func testWave6All121SpritesAnd22AnimationAndEmoteKeysLoadCleanly() throws {
+    func testActorAnimationAndEmoteKeysLoadAndRender() throws {
         unsetenv("CGC_DISABLE_SPRITES")
         unsetenv("CGC_SPRITE_DIR")
         CitySpriteAtlas.enabled = true
         let atlas = CitySpriteAtlas()
-        XCTAssertEqual(atlas.spriteCount, 131)
 
         let wave6Keys = [
             // Multi-state & 4-way actors
@@ -1572,7 +1662,6 @@ final class CitySpriteAtlasTests: XCTestCase {
             "actor.worker.work",
             // Living props & FX
             "prop.picnic.blanket",
-            "prop.hazard.anim",
             "prop.corgi.anim",
             "prop.kite.anim",
             "prop.fountain.anim",

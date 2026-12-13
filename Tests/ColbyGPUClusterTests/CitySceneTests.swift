@@ -361,14 +361,22 @@ final class CitySceneTests: XCTestCase {
         director.reconcile(scape: idleScape, date: initialDate, reduceMotion: false)
         director.reconcile(scape: runningScape, date: arrivalDate, reduceMotion: false)
 
-        let sampleDate = arrivalDate.addingTimeInterval(1)
         let paths = CitySceneStaticPaths(scape: runningScape)
-        let frame = director.frame(scape: runningScape, staticPaths: paths, date: sampleDate, band: .city, reduceMotion: false)
-        let cars = try XCTUnwrap(frame.vehicles.commuteByPlotID["h200-01"])
-        let first = try XCTUnwrap(cars.first { $0.id == "h200-01|100" })
-        let second = try XCTUnwrap(cars.first { $0.id == "h200-01|101" })
-        XCTAssertFalse(first.parked || second.parked)
-        XCTAssertFalse(first.groundFootprint.intersects(second.groundFootprint), "simultaneous arrivals cannot stack")
+        // An occupied bridge can delay the second car at the entry. Sample
+        // the actual convoy, not an assumed dispatch time.
+        var sharedLane = false
+        for tick in 0...150 {
+            let frame = director.frame(scape: runningScape, staticPaths: paths,
+                                       date: arrivalDate.addingTimeInterval(Double(tick) * 0.1),
+                                       band: .city, reduceMotion: false)
+            let cars = frame.vehicles.commuteByPlotID["h200-01"] ?? []
+            guard let first = cars.first(where: { $0.id == "h200-01|100" }),
+                  let second = cars.first(where: { $0.id == "h200-01|101" }),
+                  !first.parked, !second.parked else { continue }
+            sharedLane = true
+            XCTAssertFalse(first.groundFootprint.intersects(second.groundFootprint), "simultaneous arrivals cannot stack")
+        }
+        XCTAssertTrue(sharedLane, "Both jobs must travel together, not serialize behind the entire trip")
     }
 
     func testDirectorDefersArrivalsAtSharedOriginButDeparturesStartAtSeparateSpots() throws {
@@ -493,6 +501,22 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(returned.vehicles.commuteByPlotID["h200-01"], cars)
     }
 
+    func testActivityRefreshesWhenJobCrossesVisualBoundaryInsideProgressBucket() {
+        func content(elapsed: Int = 1_000, remaining: Int = 1_800, siblings: String = "n1") -> CityScapeContent {
+            let job = ClusterJob(id: "42", user: "alice", name: "train", state: "RUNNING",
+                                 elapsedSeconds: elapsed, limitSeconds: elapsed + remaining,
+                                 remainingSeconds: remaining, nodeList: siblings, reason: "")
+            let node = ClusterNode(name: "n1", gres: [], state: "ALLOCATED", status: .busy,
+                                   stateLabel: "Allocated", jobs: [job])
+            return CityScapeContent(ClusterSnapshot(generatedAt: .distantPast, nodes: [node], pending: []))
+        }
+        let initial = content()
+        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: initial, next: content(remaining: 1_799)), .activityOnly)
+        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: initial, next: content(siblings: "n1,n2")), .activityOnly)
+        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: content(elapsed: 599, remaining: 10_000),
+                                                  next: content(elapsed: 600, remaining: 9_999)), .activityOnly)
+    }
+
     func testTimestampAndInBucketProgressPollDoesNotInvalidateSimulation() throws {
         let first = try snapshot(sinfo: "h200-01|alloc|gpu:H200:1",
                                  squeue: "100|alice|train|RUNNING|00:21:00|01:00:00|1|h200-01|h200-01")
@@ -560,7 +584,7 @@ final class CitySceneTests: XCTestCase {
 
     func testPedestrianPathHeadingUsesCurrentSegmentAndReversesOnReturnTravel() {
         let entryPath: [(CGFloat, CGFloat)] = [(0, 0), (10, 0), (10, 10)]
-        let routeMetrics = CityWhimsy.RouteMetrics(entryPath)
+        let routeMetrics = CityWorldDirector.RouteMetrics(entryPath)
 
         let outboundBeforeTurn = CityRenderer.pedestrianHeading(
             routeMetrics: routeMetrics,
@@ -683,7 +707,7 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(nestedPointSignature(lhs.localStreets), nestedPointSignature(rhs.localStreets), file: file, line: line)
         XCTAssertEqual(pointSignature(lhs.lamps), pointSignature(rhs.lamps), file: file, line: line)
         XCTAssertEqual(pointSignature(lhs.avenue), pointSignature(rhs.avenue), file: file, line: line)
-        XCTAssertEqual(routeSignature(lhs.ambientTraffic.routes), routeSignature(rhs.ambientTraffic.routes), file: file, line: line)
+        XCTAssertEqual(lhs.ambientTraffic.routes, rhs.ambientTraffic.routes, file: file, line: line)
         XCTAssertEqual(lhs.bridgeDeck, rhs.bridgeDeck, file: file, line: line)
         XCTAssertEqual(lhs.parkingLots, rhs.parkingLots, file: file, line: line)
         XCTAssertEqual(lhs.parkingBays, rhs.parkingBays, file: file, line: line)
@@ -703,11 +727,6 @@ final class CitySceneTests: XCTestCase {
         points.map(pointSignature)
     }
 
-    private func routeSignature(_ routes: [CityWhimsy.RouteMetrics]) -> [[String]] {
-        routes.map { route in
-            route.segments.map { "\($0.startX),\($0.startY),\($0.endX),\($0.endY),\($0.length),\($0.prefixLength)" } + ["length:\(route.length)"]
-        }
-    }
     func testCityScapeExposesPavedInternalLocalStreets() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
         h200-01|idle|gpu:H200:4
@@ -1189,13 +1208,13 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(scape.entryRouteMetricsByPlotID.count, scape.plots.count)
         for plot in scape.plots {
             let metrics = try XCTUnwrap(scape.entryRouteMetrics(for: plot.id))
-            let path = try XCTUnwrap(scape.entryPath(for: plot.id))
-            let sampledStart = metrics.sample(progress: 0)
-            let sampledEnd = metrics.sample(progress: 1)
-            XCTAssertEqual(sampledStart.x, path[0].0, accuracy: 1e-9)
-            XCTAssertEqual(sampledStart.y, path[0].1, accuracy: 1e-9)
-            XCTAssertEqual(sampledEnd.x, path[path.count - 1].0, accuracy: 1e-9)
-            XCTAssertEqual(sampledEnd.y, path[path.count - 1].1, accuracy: 1e-9)
+            let sampledStart = metrics.inbound.sample(progress: 0)
+            let sampledEnd = metrics.outbound.sample(progress: 1)
+            let entry = CityRoadNetwork.commuteLaneEntry
+            XCTAssertEqual(sampledStart.x, entry.x, accuracy: 1e-9)
+            XCTAssertEqual(sampledStart.y, entry.y, accuracy: 1e-9)
+            XCTAssertGreaterThan(sampledEnd.x, CityBridge.centerX, "Departures return on the opposite lane")
+            XCTAssertEqual(sampledEnd.y, entry.y, accuracy: 1e-9)
         }
     }
     func testBubbleTimingIsVisibleForFourSecondsAndFadesDuringFinalHalfSecond() {
@@ -1260,6 +1279,32 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(geometry.left.y, expectedLeft.y, accuracy: 1e-9)
         XCTAssertEqual(geometry.right.x, expectedRight.x, accuracy: 1e-9)
         XCTAssertEqual(geometry.right.y, expectedRight.y, accuracy: 1e-9)
+    }
+
+    func testSearchlightLocksOntoTheProjectedFocalPointWithoutOvershooting() {
+        let apex = CGPoint(x: 100, y: 200)
+        let nearby = CGPoint(x: 103, y: 204)
+        let angle = Angle.radians(-0.85)
+        let lock = CityRenderPolicies.searchlightGeometry(apex: apex, angle: angle, cameraScale: 3, target: nearby)
+        XCTAssertEqual(lock.tip.x, nearby.x, accuracy: 1e-9)
+        XCTAssertEqual(lock.tip.y, nearby.y, accuracy: 1e-9)
+
+        let distant = CGPoint(x: 400, y: 600)
+        let capped = CityRenderPolicies.searchlightGeometry(apex: apex, angle: angle, cameraScale: 8, target: distant)
+        let expected = CityRenderPolicies.searchlightMaximumScreenLength / 8
+        XCTAssertEqual(capped.tip.x, apex.x + expected * 0.6, accuracy: 1e-9)
+        XCTAssertEqual(capped.tip.y, apex.y + expected * 0.8, accuracy: 1e-9)
+    }
+
+    func testWildlifeFleesTheNearestInRangePanicSource() {
+        let point = CGPoint(x: 20, y: 30)
+        let nearby = CGPoint(x: 20, y: 20)
+        let far = CGPoint(x: 68, y: 30)
+        let panic = CityRenderer.wildlifePanic(at: point, sources: [far, nearby], radius: 40)
+        XCTAssertEqual(panic?.heading ?? 0, .pi / 2, accuracy: 1e-9)
+        XCTAssertEqual(panic?.strength ?? 0, 0.75, accuracy: 1e-9)
+        XCTAssertNil(CityRenderer.wildlifePanic(at: point, sources: [far], radius: 40))
+        XCTAssertEqual(CityRenderer.panicWave(elapsed: 4, duration: 4), 0)
     }
 
     func testSearchlightGeometryCapsScreenFootprintAndStaysVisibleAtEveryZoomBand() {

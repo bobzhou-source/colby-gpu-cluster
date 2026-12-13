@@ -37,6 +37,10 @@ enum CityRandom {
     }
 }
 
+func windowFillFraction(for node: ClusterNode) -> Double {
+    node.jobs.lazy.compactMap(\.progress).max() ?? 0
+}
+
 /// Deterministic load-first lighting for individual building windows.
 enum CityWindows {
     /// Returns whether one window emits light for the requested job-pressure load.

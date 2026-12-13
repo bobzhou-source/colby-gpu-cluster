@@ -52,6 +52,76 @@ enum CityVoxelWaterfront {
     static let lanternGlassZ = 6, lanternGlassHeight = 4
     static let boothOrigin = SIMD2<Int>(-45, -15)
     static let boothHeight = 17
+    private static let benchX = -20
+    private static let benchY = -12
+    private static let benchWidth = 8
+
+    enum Stop: CaseIterable, Hashable, Sendable {
+        case entrance, ticketBooth, bench, pier, waiting
+    }
+
+    struct WalkPoint: Sendable {
+        let point: CGPoint
+        let z: CGFloat
+        let stop: Stop?
+    }
+
+    /// Walk the actual gravel, stone treads and timber deck, around the
+    /// furniture and bollards. Both the mesh and the nav graph share the
+    /// berth frame and the height of each surface.
+    static let walkingPaths: [[WalkPoint]] = {
+        func at(_ x: CGFloat, _ y: CGFloat, _ stop: Stop? = nil, seat: Bool = false) -> WalkPoint {
+            let point = world(x, y)
+            return WalkPoint(point: point, z: seat ? 2 / texelsPerWorldUnit : walkingSurface(at: point) ?? 0, stop: stop)
+        }
+        let stairX = gangwayX
+        let pierY = CGFloat(deckEdge(atX: Int(stairX))) - 1
+        let entrance = at(-4, CGFloat(quayLandY - 13), .entrance)
+        let junction = at(-4, -18)
+        let head = at(stairX, -7)
+        let pier = at(stairX, pierY, .pier)
+        let stairs = stride(from: -5, to: Int(pierY), by: 2).map { at(stairX, CGFloat($0)) }
+        let seatX = CGFloat(benchX + benchWidth / 2)
+        return [
+            [entrance, junction, head] + stairs + [pier, at(-3, pierY, .waiting)],
+            [junction, at(seatX, CGFloat(benchY + 3)), at(seatX, CGFloat(benchY) + 1.2, .bench, seat: true)],
+            [junction, at(-18, -23), at(-40, -23, .ticketBooth)],
+        ]
+    }()
+
+    private static let deckTop = -7
+
+    private static func deckStart(atX x: Int) -> Int { toeY(atX: x) - 4 }
+
+    private static func treadTop(x: Int, y: Int) -> Int? {
+        let fraction = bevelFraction(at: world(CGFloat(x) + 1, CGFloat(y) + 1))
+        guard fraction < 1 else { return nil }
+        if fraction == 0 { return y == quayLandY || x == quayX.lowerBound ? 2 : 1 }
+        if x == quayX.lowerBound { return 2 }
+        return 1 - 2 * Int((fraction * 5).rounded(.up))
+    }
+
+    static func walkingSurface(at point: CGPoint) -> CGFloat? {
+        let dx = point.x - pivot.x, dy = point.y - pivot.y
+        let x = (dx * axisX.dx + dy * axisX.dy) * texelsPerWorldUnit
+        let y = (dx * axisY.dx + dy * axisY.dy) * texelsPerWorldUnit
+        guard CGFloat(quayX.lowerBound) <= x, x < CGFloat(quayX.upperBound),
+              CGFloat(quayLandY - 14) <= y, y < CGFloat(deckSpans[0].edge) else { return nil }
+        if y < CGFloat(quayLandY) {
+            return x >= -8 && x < 2 ? 1 / texelsPerWorldUnit : nil
+        }
+        let row = Int(floor(y / 2)) * 2, col = Int(floor(x / 2)) * 2
+        if deckX.contains(col), row >= deckStart(atX: col) {
+            return y < CGFloat(deckEdge(atX: col)) ? CGFloat(deckTop) / texelsPerWorldUnit : nil
+        }
+        return treadTop(x: col, y: row).map { CGFloat($0) / texelsPerWorldUnit }
+    }
+
+    /// The transient connection from the ferry's side gate to the pier.
+    /// It only exists while the ferry is moored, not in the static graph.
+    static let gangwayX: CGFloat = 4.5
+    static let boardingPoint = world(gangwayX, CGFloat(hullSideY) + 1.5)
+    static var boardingZ: CGFloat { CityWaterline.surfaceZ + 6 / texelsPerWorldUnit }
 
     static func deckEdge(atX x: Int) -> Int {
         deckSpans.first { $0.x.contains(x) }?.edge ?? deckSpans[deckSpans.count - 1].edge
@@ -96,6 +166,18 @@ enum CityVoxelWaterfront {
                      minY: points.map(\.y).min() ?? 0, maxY: points.map(\.y).max() ?? 0, minZ: z0, maxZ: z1)
     }
 
+    static let quayBox = box(around: corners(x: quayX, y: (quayLandY - 14)..<hullSideY),
+                            z0: CityWaterline.surfaceZ, z1: 11 / texelsPerWorldUnit)
+    static let boothBox = box(around: corners(x: (boothOrigin.x - 1)..<(boothOrigin.x + 11),
+                                             y: (boothOrigin.y - 3)..<(boothOrigin.y + 11)),
+                             z0: 0, z1: CGFloat(boothHeight) / texelsPerWorldUnit)
+    static let lanternBox = box(around: corners(x: (lanternBase.x - 1)..<(lanternBase.x + 3),
+                                                y: (lanternBase.y - 1)..<(lanternBase.y + 3)),
+                                z0: -7 / texelsPerWorldUnit,
+                                z1: CGFloat(lanternGlassZ + lanternGlassHeight + 2) / texelsPerWorldUnit)
+    static let projectedBounds = quayBox.projectedBounds.union(boothBox.projectedBounds)
+        .union(lanternBox.projectedBounds).insetBy(dx: -2, dy: -2)
+
     static var lanternPoint: (x: CGFloat, y: CGFloat, z: CGFloat) {
         let p = world(CGFloat(lanternBase.x) + 1, CGFloat(lanternBase.y) + 1)
         return (p.x, p.y, (CGFloat(lanternGlassZ) + CGFloat(lanternGlassHeight) / 2) / texelsPerWorldUnit)
@@ -106,12 +188,12 @@ enum CityVoxelWaterfront {
     static let lanternLightPower: CGFloat = 1.3
 
     /// The lantern as a model-texel light about the pivot, for the port stamps.
-    static var lanternLights: [CityPixelLight] {
+    static let lanternLights: [CityPixelLight] = {
         let p = lanternPoint, t = Float(texelsPerWorldUnit)
         return [CityPixelLight(position: SIMD3(Float(p.x - pivot.x), Float(p.y - pivot.y), Float(p.z)) * t,
                                color: lanternLightColor, radius: Float(lanternLightRadius) * t,
                                intensity: Float(lanternLightPower))]
-    }
+    }()
 
     // MARK: Stacks
 
@@ -130,23 +212,18 @@ enum CityVoxelWaterfront {
     static func quay() -> CityVoxelStack {
         var stack = CityVoxelStack()
         for x in stride(from: quayX.lowerBound, to: quayX.upperBound, by: 2) {
-            let deckStart = deckX.contains(x) ? toeY(atX: x) - 4 : Int.max
+            let end = deckX.contains(x) ? deckStart(atX: x) : Int.max
             var y = quayLandY
-            while y < deckStart {
-                let fraction = bevelFraction(at: world(CGFloat(x) + 1, CGFloat(y) + 1))
-                if fraction >= 1 { break }
+            while y < end, let top = treadTop(x: x, y: y) {
                 let cell = (x / 2 + y / 2) & 3
-                if fraction == 0 {
-                    let curb = y == quayLandY || x == quayX.lowerBound
-                    stack.box(x, y, 0, 2, 2, curb ? 2 : 1, curb ? coping : paving[((x >> 2) + (y >> 2)) & 1],
+                if top >= 1 {
+                    let curb = top == 2
+                    let base = x == quayX.lowerBound ? -11 : 0
+                    stack.box(x, y, base, 2, 2, top - base, curb ? coping : paving[((x >> 2) + (y >> 2)) & 1],
                               material: .stone)
-                } else if x == quayX.lowerBound {
-                    // Upstream cheek wall closes the flight's open end.
-                    stack.box(x, y, -11, 2, 2, 13, coping, material: .stone)
                 } else {
-                    let tread = Int((fraction * 5).rounded(.up))
-                    let color = tread >= 5 ? algae : tread == 4 ? wetStone : ashlar[cell]
-                    stack.box(x, y, -11, 2, 2, 12 - 2 * tread, color, material: .stone)
+                    let color = top <= -9 ? algae : top == -7 ? wetStone : ashlar[cell]
+                    stack.box(x, y, -11, 2, 2, top + 11, color, material: .stone)
                 }
                 y += 2
             }
@@ -160,8 +237,8 @@ enum CityVoxelWaterfront {
         // Landing stage: planks across two-texel stringers, an edge beam, piles.
         for span in deckSpans {
             for x in stride(from: span.x.lowerBound, to: span.x.upperBound, by: 2) {
-                let inner = toeY(atX: x) - 4
-                stack.box(x, inner, -8, 2, span.edge - inner - 1, 1, planks[(x / 2) & 1], material: .wood)
+                let inner = deckStart(atX: x)
+                stack.box(x, inner, deckTop - 1, 2, span.edge - inner - 1, 1, planks[(x / 2) & 1], material: .wood)
                 stack.box(x, span.edge - 1, -9, 2, 1, 2, CityVoxelProps.endGrain, material: .wood)
             }
         }
@@ -195,9 +272,9 @@ enum CityVoxelWaterfront {
             stack.box(19, -12, z, 3, 3, h, color, material: .wood)
         }
         // A bench facing the river and a lifebuoy stand at the stair head.
-        for legX in [-20, -13] { stack.box(legX, -12, 1, 1, 2, 1, iron, material: .metal) }
-        stack.box(-20, -12, 2, 8, 2, 1, CityVoxelProps.woodEdge, material: .wood)
-        stack.box(-20, -13, 2, 8, 1, 3, CityVoxelProps.wood, material: .wood)
+        for legX in [benchX, benchX + benchWidth - 1] { stack.box(legX, benchY, 1, 1, 2, 1, iron, material: .metal) }
+        stack.box(benchX, benchY, 2, benchWidth, 2, 1, CityVoxelProps.woodEdge, material: .wood)
+        stack.box(benchX, benchY - 1, 2, benchWidth, 1, 3, CityVoxelProps.wood, material: .wood)
         stack.box(-2, -4, 1, 1, 1, 8, 0xEFE3C8, material: .wood)
         let buoy: UInt32 = 0xE8743B, band: UInt32 = 0xF3EBD8
         stack.box(-3, -5, 7, 3, 1, 1, band)
@@ -268,20 +345,17 @@ enum CityVoxelWaterfront {
 }
 
 extension CityRenderer {
-    /// Quay, landing stage and lantern as one low entity, the booth as its
-    /// own; the gangway and lines join the quay while the ferry is moored.
+    /// Layer the low quay, booth and lantern independently so a walking
+    /// passenger can pass behind the booth but in front of the quay.
     func enqueueVoxelWaterfront(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample,
                                 ferryDocked: Bool) {
         guard let voxelFrame else { return }
         typealias Port = CityVoxelWaterfront
+        guard visibleRect.intersects(Port.projectedBounds) else { return }
         let origin = IsoProjection.project(Port.pivot.x, Port.pivot.y, 0)
         let lights = Port.lanternLights
         let emissionStep = min(8, Int((voxelFrame.localIntensity * 8).rounded()))
-        let top = CGFloat(Port.boothHeight) / Port.texelsPerWorldUnit
-        let box = Port.box(around: Port.corners(x: Port.quayX, y: (Port.quayLandY - 14)..<Port.deckSpans[0].edge),
-                           z0: CityWaterline.surfaceZ, z1: top)
-        let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
-        guard visibleRect.intersects(bounds) else { return }
+        let (quay, booth, lamp) = (Port.quayBox, Port.boothBox, Port.lanternBox)
         let lit = voxelFrame.sample.night > 0.25
         let caster = shadowPainter(lighting)
         queue.shadows.add { ctx in
@@ -289,11 +363,9 @@ extension CityRenderer {
                 Port.booth(lit: false)
             }
         }
-        // One entity, painted back to front: everything stands on the quay,
-        // and the booth sits nearest the camera.
         queue.enqueue(CitySceneEntity(
             id: "ferry-port", layer: .world, anchor: CityWorldAnchor(x: Port.pivot.x, y: Port.pivot.y, z: 0),
-            sortKey: box.centroidKey, box: box, screenBounds: bounds, projectedVisualBounds: bounds
+            sortKey: quay.centroidKey, box: quay
         )) { [self] ctx in
             drawVoxel(context: &ctx, key: "prop.port.quay", at: origin, angle: Port.angle, scale: Port.scale,
                       extraLights: lights, nearbyLights: false, build: Port.quay)
@@ -303,10 +375,14 @@ extension CityRenderer {
                     CityVoxelWatercraft.moorings(deckEdge: Port.deckEdge(atX:), hullSide: Port.hullSideY)
                 }
             }
+        }
+        queue.add(box: lamp, screenBounds: nil, priority: lamp.centroidKey) { [self] ctx in
             drawVoxel(context: &ctx, key: "prop.port.lantern.\(emissionStep)", at: origin, angle: Port.angle,
                       scale: Port.scale, extraLights: lights, nearbyLights: false) {
                 Port.lantern(emission: UInt8(emissionStep * 30))
             }
+        }
+        queue.add(box: booth, screenBounds: nil, priority: booth.centroidKey) { [self] ctx in
             drawVoxel(context: &ctx, key: "prop.port.booth.\(lit ? 1 : 0)", at: origin, angle: Port.angle,
                       scale: Port.scale, extraLights: lights, nearbyLights: false) {
                 Port.booth(lit: lit)

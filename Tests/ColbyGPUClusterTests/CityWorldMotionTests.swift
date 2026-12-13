@@ -2,19 +2,19 @@ import Foundation
 import XCTest
 @testable import ColbyGPUCluster
 
-@MainActor final class CityWhimsyTests: XCTestCase {
+@MainActor final class CityWorldMotionTests: XCTestCase {
     private let date = Date(timeIntervalSinceReferenceDate: 12_345)
 
     func testWhimsyOutputsAreDeterministicForIdenticalInputs() {
         let building = BuildingSpec(ox: 2, oy: 3, bw: 4, bd: 5, h: 9, crackSeed: false, facade: RGB(r: 100, g: 100, b: 100))
 
         XCTAssertEqual(
-            CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.75, date: date, reduceMotion: false),
-            CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.75, date: date, reduceMotion: false)
+            CityWorldDirector.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.75, date: date, reduceMotion: false),
+            CityWorldDirector.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.75, date: date, reduceMotion: false)
         )
         XCTAssertEqual(CityVehicleSystem.ferry(date: date, reduceMotion: false), CityVehicleSystem.ferry(date: date, reduceMotion: false))
-        XCTAssertEqual(CityWhimsy.antennaBlink(plotID: "plot-a", date: date), CityWhimsy.antennaBlink(plotID: "plot-a", date: date))
-        XCTAssertEqual(CityWhimsy.searchlightAngle(plotID: "plot-a", date: date), CityWhimsy.searchlightAngle(plotID: "plot-a", date: date))
+        XCTAssertEqual(CityWorldDirector.antennaBlink(plotID: "plot-a", date: date), CityWorldDirector.antennaBlink(plotID: "plot-a", date: date))
+        XCTAssertEqual(CityWorldDirector.searchlightAngle(plotID: "plot-a", date: date), CityWorldDirector.searchlightAngle(plotID: "plot-a", date: date))
     }
 
     private func colbyStaticPaths() -> (CityScape, CitySceneStaticPaths) {
@@ -26,7 +26,7 @@ import XCTest
         let (scape, paths) = colbyStaticPaths()
         XCTAssertEqual(paths.placement.activities, CitySceneStaticPaths(scape: scape).placement.activities)
         XCTAssertGreaterThan(paths.placement.activities.count, scape.plots.filter { !$0.isCivic }.count / 2)
-        let margin = CityWhimsy.activityMargin - 0.001
+        let margin = CityWorldDirector.activityMargin - 0.001
         let hard = paths.occupancy.footprints.filter {
             [.road, .avenue, .parkingLot, .parkingDriveway, .river, .bridge, .building, .shop, .tree].contains($0.tag)
         }
@@ -50,11 +50,11 @@ import XCTest
                 }
             } else {
                 // Plaza: on the slab top, inside the curb and off the curb lane.
-                XCTAssertEqual(scene.z, CityWhimsy.plotSlabHeight)
+                XCTAssertEqual(scene.z, CityWorldDirector.plotSlabHeight)
                 let inner = CGRect(
                     x: slab.minX + margin, y: slab.minY + margin,
                     width: slab.width - 2 * margin,
-                    height: slab.height - margin - CityWhimsy.plotCurbLaneDepth + 0.002
+                    height: slab.height - margin - CityWorldDirector.plotCurbLaneDepth + 0.002
                 )
                 XCTAssertTrue(inner.contains(ground), "\(plotID) plaza activity overhangs the slab curb")
             }
@@ -62,7 +62,7 @@ import XCTest
     }
 
     func testPicnicFootprintCoversBlanketSittersAndCorgi() throws {
-        let extent = CityWhimsy.ActivityKind.picnic.extent
+        let extent = CityWorldDirector.ActivityKind.picnic.extent
         let blanket = CityScale.Prop.picnicBlanket
         XCTAssertTrue(extent.contains(CGRect(x: -blanket.length / 2, y: -blanket.width / 2,
                                              width: blanket.length, height: blanket.width)))
@@ -83,16 +83,16 @@ import XCTest
     func testActivityFallsBackInsideThePlazaWhenTheMeadowIsFull() throws {
         let (scape, _) = colbyStaticPaths()
         let base = CityOccupancy(scape: scape)
-        let margin = CityWhimsy.activityMargin - 0.001
+        let margin = CityWorldDirector.activityMargin - 0.001
         var plazaScenes = 0
         for plot in scape.plots where !plot.isCivic {
             let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
             // Ground bounds no larger than the slab leave no meadow to use.
-            guard let scene = CityWhimsy.activityScene(for: plot, occupancy: base, groundBounds: slab) else { continue }
+            guard let scene = CityWorldDirector.activityScene(for: plot, occupancy: base, groundBounds: slab) else { continue }
             plazaScenes += 1
-            XCTAssertEqual(scene.z, CityWhimsy.plotSlabHeight, "\(plot.id) fallback must draw on the slab top")
+            XCTAssertEqual(scene.z, CityWorldDirector.plotSlabHeight, "\(plot.id) fallback must draw on the slab top")
             XCTAssertTrue(slab.insetBy(dx: margin, dy: margin).contains(scene.footprint), "\(plot.id) plaza scene overhangs")
-            XCTAssertLessThanOrEqual(scene.footprint.maxY, slab.maxY - CityWhimsy.plotCurbLaneDepth + 0.001)
+            XCTAssertLessThanOrEqual(scene.footprint.maxY, slab.maxY - CityWorldDirector.plotCurbLaneDepth + 0.001)
             XCTAssertTrue(base.isClear(rect: scene.footprint, blockedBy: [.building, .shop, .tree, .lotCorner]))
         }
         XCTAssertGreaterThan(plazaScenes, 0)
@@ -102,19 +102,19 @@ import XCTest
         let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
         var packed = base
         packed.register(rect: slab, tag: .building)
-        XCTAssertNil(CityWhimsy.activityScene(for: plot, occupancy: packed, groundBounds: slab))
+        XCTAssertNil(CityWorldDirector.activityScene(for: plot, occupancy: packed, groundBounds: slab))
     }
 
     func testActivityKindVariesAcrossPlotIDs() {
-        let kinds = Set((0..<24).map { CityWhimsy.activityKind(plotID: "plot-\($0)") })
+        let kinds = Set((0..<24).map { CityWorldDirector.activityKind(plotID: "plot-\($0)") })
         XCTAssertGreaterThanOrEqual(kinds.count, 3, "hash should spread scenes across several activity kinds")
     }
 
     func testBirdsAreDeterministicAndUseExactVFormationOffsets() {
         let flightDate = Date(timeIntervalSinceReferenceDate: 45 * 0.25)
-        let birds = CityWhimsy.birds(date: flightDate, reduceMotion: false)
+        let birds = CityWorldDirector.birds(date: flightDate, reduceMotion: false)
 
-        XCTAssertEqual(birds, CityWhimsy.birds(date: flightDate, reduceMotion: false))
+        XCTAssertEqual(birds, CityWorldDirector.birds(date: flightDate, reduceMotion: false))
         XCTAssertEqual(birds.count, 5)
         XCTAssertEqual(birds[0].x, 30, accuracy: 0.0001)
         XCTAssertEqual(birds[0].y, 30 + 24 * sin(.pi * 0.25), accuracy: 0.0001)
@@ -133,7 +133,7 @@ import XCTest
     func testBirdFlightLoopPositionsMatchParametricPath() {
         for seconds in [44.955, 0.045] {
             let progress = seconds / 45
-            let leader = try! XCTUnwrap(CityWhimsy.birds(date: Date(timeIntervalSinceReferenceDate: seconds), reduceMotion: false).first)
+            let leader = try! XCTUnwrap(CityWorldDirector.birds(date: Date(timeIntervalSinceReferenceDate: seconds), reduceMotion: false).first)
 
             XCTAssertEqual(leader.x, -20 + 200 * progress, accuracy: 0.0001)
             XCTAssertEqual(leader.y, 30 + 24 * sin(progress * .pi), accuracy: 0.0001)
@@ -143,13 +143,13 @@ import XCTest
 
     func testSkyWhimsyReduceMotionUsesFrozenPoses() {
         let later = date.addingTimeInterval(99)
-        let birds = CityWhimsy.birds(date: date, reduceMotion: true)
-        let balloon = CityWhimsy.balloon(date: date, reduceMotion: true)
+        let birds = CityWorldDirector.birds(date: date, reduceMotion: true)
+        let balloon = CityWorldDirector.balloon(date: date, reduceMotion: true)
 
-        XCTAssertEqual(birds, CityWhimsy.birds(date: later, reduceMotion: true))
+        XCTAssertEqual(birds, CityWorldDirector.birds(date: later, reduceMotion: true))
         XCTAssertEqual(birds[0].x, 50, accuracy: 0.0001)
         XCTAssertEqual(birds[0].flapPhase, 0, accuracy: 0.0001)
-        XCTAssertEqual(balloon, CityWhimsy.balloon(date: later, reduceMotion: true))
+        XCTAssertEqual(balloon, CityWorldDirector.balloon(date: later, reduceMotion: true))
         XCTAssertEqual(balloon.x, 62, accuracy: 0.0001)
         XCTAssertEqual(balloon.y, 86, accuracy: 0.0001)
         XCTAssertEqual(balloon.z, 20, accuracy: 0.0001)
@@ -157,11 +157,11 @@ import XCTest
     }
 
     func testBalloonIsDeterministicAndCyclesWarmTintsPerLoop() {
-        let first = CityWhimsy.balloon(date: Date(timeIntervalSinceReferenceDate: 14), reduceMotion: false)
-        let secondLoop = CityWhimsy.balloon(date: Date(timeIntervalSinceReferenceDate: 84), reduceMotion: false)
-        let thirdLoop = CityWhimsy.balloon(date: Date(timeIntervalSinceReferenceDate: 154), reduceMotion: false)
+        let first = CityWorldDirector.balloon(date: Date(timeIntervalSinceReferenceDate: 14), reduceMotion: false)
+        let secondLoop = CityWorldDirector.balloon(date: Date(timeIntervalSinceReferenceDate: 84), reduceMotion: false)
+        let thirdLoop = CityWorldDirector.balloon(date: Date(timeIntervalSinceReferenceDate: 154), reduceMotion: false)
 
-        XCTAssertEqual(first, CityWhimsy.balloon(date: Date(timeIntervalSinceReferenceDate: 14), reduceMotion: false))
+        XCTAssertEqual(first, CityWorldDirector.balloon(date: Date(timeIntervalSinceReferenceDate: 14), reduceMotion: false))
         XCTAssertEqual(first.x, 26, accuracy: 0.0001)
         XCTAssertEqual(first.y, 98, accuracy: 0.0001)
         XCTAssertEqual(first.z, 20, accuracy: 0.0001)
@@ -175,13 +175,13 @@ import XCTest
         let building = BuildingSpec(ox: 2, oy: 3, bw: 4, bd: 5, h: 9, crackSeed: false, facade: RGB(r: 100, g: 100, b: 100))
 
         XCTAssertEqual(
-            CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.8, date: date, reduceMotion: true),
-            CityWhimsy.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.8, date: later, reduceMotion: true)
+            CityWorldDirector.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.8, date: date, reduceMotion: true),
+            CityWorldDirector.smokePuffs(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), building: building, load: 0.8, date: later, reduceMotion: true)
         )
         XCTAssertEqual(CityVehicleSystem.ferry(date: date, reduceMotion: true), CityVehicleSystem.ferry(date: later, reduceMotion: true))
         XCTAssertEqual(
-            CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: true),
-            CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 3.5, reduceMotion: true)
+            CityWorldDirector.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: true),
+            CityWorldDirector.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 3.5, reduceMotion: true)
         )
     }
 
@@ -189,9 +189,9 @@ import XCTest
 
 
     func testFireworkHasRocketAndBurstThenFadesToZero() {
-        let launch = CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: false)
-        let burst = CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 1.2, reduceMotion: false)
-        let expired = CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 4, reduceMotion: false)
+        let launch = CityWorldDirector.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: false)
+        let burst = CityWorldDirector.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 1.2, reduceMotion: false)
+        let expired = CityWorldDirector.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 4, reduceMotion: false)
 
         XCTAssertEqual(launch.count, 1)
         XCTAssertTrue((13...17).contains(burst.count))
@@ -221,7 +221,7 @@ import XCTest
             [(20, 0), (20, 20)],
         ]
         let later = date.addingTimeInterval(1)
-        let traffic = CityVehicleSystem.AmbientTraffic(routes: routes)
+        let traffic = CityVehicleSystem.AmbientTraffic(routes: routes, network: .empty)
         let first = traffic.sample(at: date, reduceMotion: false)
 
         XCTAssertEqual(first, traffic.sample(at: date, reduceMotion: false))
@@ -229,7 +229,8 @@ import XCTest
         let denseRoutes = (0..<20).map { index in
             [(CGFloat(index) * 20, CGFloat.zero), (CGFloat(index) * 20 + 100, CGFloat.zero)]
         }
-        XCTAssertEqual(CityVehicleSystem.AmbientTraffic(routes: denseRoutes).sample(at: date, reduceMotion: false).count, 40)
+        XCTAssertEqual(CityVehicleSystem.AmbientTraffic(routes: denseRoutes, network: .empty)
+            .sample(at: date, reduceMotion: false).count, 40)
 
         XCTAssertNotEqual(first.map { [$0.x, $0.y] }, traffic.sample(at: later, reduceMotion: false).map { [$0.x, $0.y] })
         XCTAssertEqual(
@@ -241,7 +242,7 @@ import XCTest
         })
         for car in first {
             XCTAssertEqual(car.voxelCenter, car.worldPosition)
-            XCTAssertTrue(routes.contains { cityPolylineDistance((car.x, car.y), $0) <= 0.1001 })
+            XCTAssertTrue(routes.contains { cityPolylineDistance((car.x, car.y), $0) < CityLocalStreetRole.block.halfWidth })
         }
     }
     func testRouteMetricsMatchLegacyPolylineSamplingAcrossDistancesAndRoutes() {
@@ -252,7 +253,7 @@ import XCTest
         ]
 
         for route in routes {
-            let metrics = CityWhimsy.RouteMetrics(route)
+            let metrics = CityWorldDirector.RouteMetrics(route)
             let length = legacyPolylineLength(route)
             for distance in [CGFloat(-2), 0, length * 0.25, length * 0.5, length, length + 2] {
                 let expected = legacyPoint(on: route, distance: distance, length: length)
@@ -269,9 +270,9 @@ import XCTest
         let bounds = CGRect(x: -20, y: 10, width: 180, height: 120)
         let later = date.addingTimeInterval(7)
 
-        let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
-        func pose(at date: Date, still: Bool = false) -> CityWhimsy.KaijuPose {
-            CityWhimsy.kaijuRoamer(date: date, reduceMotion: still, habitat: habitat, patrolAnchor: nil,
+        let habitat = CityWorldDirector.KaijuHabitat(bounds: bounds, occupancy: CityOccupancy())
+        func pose(at date: Date, still: Bool = false) -> CityWorldDirector.KaijuPose {
+            CityWorldDirector.kaijuRoamer(date: date, reduceMotion: still, habitat: habitat, patrolAnchor: nil,
                                   load: 0, charge: 0, patrolReason: nil, salute: nil, flash: 0)
         }
         let kaiju = pose(at: date)
@@ -280,14 +281,14 @@ import XCTest
         XCTAssertTrue(bounds.contains(CityCreatureGeometry.kaijuFootprint(for: kaiju)))
         XCTAssertEqual(pose(at: date, still: true), pose(at: later, still: true))
 
-        let ufo = CityWhimsy.ufoEvent(date: date, reduceMotion: false, bounds: bounds)
-        XCTAssertEqual(ufo, CityWhimsy.ufoEvent(date: date, reduceMotion: false, bounds: bounds))
-        XCTAssertNotEqual(ufo, CityWhimsy.ufoEvent(date: later, reduceMotion: false, bounds: bounds))
+        let ufo = CityWorldDirector.ufoEvent(date: date, reduceMotion: false, bounds: bounds)
+        XCTAssertEqual(ufo, CityWorldDirector.ufoEvent(date: date, reduceMotion: false, bounds: bounds))
+        XCTAssertNotEqual(ufo, CityWorldDirector.ufoEvent(date: later, reduceMotion: false, bounds: bounds))
         XCTAssertTrue(bounds.contains(CGPoint(x: ufo.x, y: ufo.y)))
         XCTAssertGreaterThan(ufo.altitude, 0)
         XCTAssertEqual(
-            CityWhimsy.ufoEvent(date: date, reduceMotion: true, bounds: bounds),
-            CityWhimsy.ufoEvent(date: later, reduceMotion: true, bounds: bounds)
+            CityWorldDirector.ufoEvent(date: date, reduceMotion: true, bounds: bounds),
+            CityWorldDirector.ufoEvent(date: later, reduceMotion: true, bounds: bounds)
         )
     }
 

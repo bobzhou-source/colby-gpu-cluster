@@ -213,6 +213,16 @@ zoom, click a plot to open its inspector and double-click to focus it. **Nodes**
 lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
 shows separate GPU and CPU waiting lists, also available in the entrance lane.
 
+At street level, a rooftop tank shows GPU memory use: blue below 60%,
+amber from 60%, and pulsing red from 90%. A question mark calls attention
+to low utilization on an allocated GPU. Mist means the readings are old,
+not that the node failed. Packing crates mark work due to end within
+30 minutes; a time limit is not a guarantee of availability.
+
+Barricades mark a quarantine or work finishing under drain. Boarded
+windows mark a drained block. A broken roof signals a more serious
+outage. Hover over a plot to see the scheduler and telemetry behind it.
+
 **Router** asks the local hub's Smart Router where a job would finish first.
 Set the question on six dials (VRAM, run time, GPU count, role, host RAM, and
 whether the job can checkpoint); drag a dial or click a detent. The answer is
@@ -297,6 +307,13 @@ for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use
 `--city-camera-scale` for a fixed scale and `--city-center x,y[,z]` to center
 on a world coordinate, or `--city-focus n15` to center on a node. The default
 animation date is fixed; `--city-date` takes Unix seconds.
+
+Use `--city-scenario incidents --city-identity qzhou29` to compare a draining
+node finishing work (`n7`), an empty drained node (`n8`), and a down node
+(`n2`). The same fixture has a distributed job on `n1` and `n10` with
+15 minutes left. `--city-arrivals n16` replays a shift change mid-commute;
+`--city-focus-port` centers the camera between the quay and the berth.
+The render log reports whether the ferry is docked at the selected time.
 
 Use `--render-style voxel` (default) or `--render-style sprites` to compare
 the two renderers. Voxel mode sculpts the campus buildings, island crags,

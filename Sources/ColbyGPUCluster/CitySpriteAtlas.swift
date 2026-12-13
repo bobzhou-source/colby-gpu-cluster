@@ -218,6 +218,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
     nonisolated(unsafe) private static var cachedDisableSprites = false
     nonisolated(unsafe) private static var cachedSpriteDir: String?
     nonisolated(unsafe) private static var envSnapshotReady = false
+    private let onDraw: (@Sendable (String) -> Void)?
+
     /// Ground-plate tiles pre-resampled to their device-pixel size. Entries
     /// keep their source so a recycled image address can never alias.
     private let resampledTileCache: NSCache<NSString, ResampledTile> = {
@@ -237,9 +239,12 @@ final class CitySpriteAtlas: @unchecked Sendable {
         }
     }
 
-    init(directoryURL: URL? = nil, enabled: Bool? = nil) {
+    /// The observer sees every public draw attempt, even missing keys or
+    /// empty paths. It is called on the drawing thread, including plate workers.
+    init(directoryURL: URL? = nil, enabled: Bool? = nil, onDraw: (@Sendable (String) -> Void)? = nil) {
         self.explicitDirectoryURL = directoryURL
         self.instanceEnabled = enabled
+        self.onDraw = onDraw
         let sources = NSCache<NSString, CGImage>()
         sources.countLimit = 512
         sources.totalCostLimit = 128 * 1024 * 1024
@@ -356,6 +361,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         flipX: Bool = false,
         accentColor: Color? = nil
     ) -> Bool {
+        onDraw?(key)
         guard let resolved = resolvedEntry(forKey: key) else {
             return false
         }
@@ -483,6 +489,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         scaleMultiplier: CGFloat = 1.0,
         accentColor: Color? = nil
     ) -> Bool {
+        onDraw?(key)
         guard let resolved = resolvedEntry(forKey: key) else {
             return false
         }
@@ -596,6 +603,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         scaleMultiplier: CGFloat = 1.0,
         accentColor: Color? = nil
     ) -> Bool {
+        onDraw?(key)
         guard let resolved = resolvedEntry(forKey: key) else {
             return false
         }
@@ -743,6 +751,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         scaleMultiplier: CGFloat = 1.0,
         accentColor: Color? = nil
     ) -> Bool {
+        onDraw?(key)
         guard let resolved = resolvedEntry(forKey: key) else { return false }
         switch resolved.entry.kind {
         case .static:
@@ -821,6 +830,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         opacity: Double = 1.0,
         origin: CGPoint = .zero
     ) -> Bool {
+        onDraw?(key)
         guard opacity > 0.001,
               !path.isEmpty,
               let resolved = resolvedEntry(forKey: key),
@@ -907,6 +917,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         opacity: Double = 1.0,
         origin: CGPoint = .zero
     ) -> Bool {
+        onDraw?(key)
         guard opacity > 0.001,
               !path.isEmpty,
               let resolved = resolvedEntry(forKey: key),
@@ -1006,6 +1017,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         flipX: Bool = false,
         accentColor: Color? = nil
     ) -> Bool {
+        onDraw?(key)
         guard let resolved = resolvedEntry(forKey: key) else { return false }
         return drawPlateSprite(
             resolved: resolved,
@@ -1033,6 +1045,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
         opacity: Double = 1.0,
         scaleMultiplier: CGFloat = 1.0
     ) -> Bool {
+        onDraw?(key)
         guard let resolved = resolvedEntry(forKey: key) else { return false }
         switch resolved.entry.kind {
         case .static, .sheet:
@@ -1764,9 +1777,10 @@ final class CitySpriteAtlas: @unchecked Sendable {
             // Pin the last shade per pose and world cell until the gesture ends.
             let offset = Self.heroLightOffset
             let ground = CGPoint(x: point.x + offset.projected.x, y: point.y + offset.projected.y)
+            let modelScale = Float(rect.width * CityScale.groundTexelsPerWorldUnit / (IsoProjection.s * CGFloat(base.width)))
             let phase = Int((frame.sample.t * 192).rounded())
             let emission = Int((max(0, min(1, litFraction)) * 8).rounded())
-            let alias = "gesture:\(sourceKey):\(mirrored):\(emission):\(Int(ground.x)):\(Int(ground.y)):\(phase):\(frame.storm):\(frame.flash)" as NSString
+            let alias = "gesture:\(sourceKey):\(mirrored):\(emission):\(modelScale):\(Int(ground.x)):\(Int(ground.y)):\(offset.worldZ):\(phase):\(frame.storm):\(frame.flash)" as NSString
             if frame.interacting, let image = variantCache.object(forKey: alias) { return image }
             let key = baseCacheKey as NSString
             let relief: CityHeroRelief
@@ -1782,24 +1796,17 @@ final class CitySpriteAtlas: @unchecked Sendable {
                 relief = baked
                 heroReliefCache.setObject(baked, forKey: key, cost: baked.cost)
             }
-            // The shared shader projects a raster pixel as one texel. These
-            // authored frames have their own pixel density, independent of zoom.
-            let density = Self.groundTexelsPerWorldUnit
-            let scale = Float(IsoProjection.s * CGFloat(base.width) / (density * rect.width))
-            let extent = min(4, max(1.8, Float(rect.width / (4 * IsoProjection.s))))
-            let originZ = SIMD3<Float>(0, 0, Float(offset.worldZ * density))
-            let lights = frame.lights(at: ground, extent: extent).map {
-                CityPixelLight(
-                    position: ($0.position - originZ) * scale, color: $0.color,
-                    radius: $0.radius * scale, intensity: $0.intensity, beamHeading: $0.beamHeading
-                )
-            }
+            // Authored relief has its own texel density, independent of zoom.
+            let extent = min(CityVoxelFrame.maximumReceiverExtent, max(1.8, Float(rect.width / (4 * IsoProjection.s))))
+            let pivot = CGPoint(x: ground.x, y: ground.y - offset.worldZ * IsoProjection.fz)
+            let lights = frame.lights(at: pivot, surfaceZ: offset.worldZ, extent: extent)
             let step = relief.emits ? emission : 0
             let image = CityVoxelCache.shared.sprite(
                 key: "hero:\(relief.cacheID):\(sourceKey):\(step)", angle: mirrored ? 1 : 0,
-                sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash
+                sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash, modelScale: modelScale
             ) {
-                relief.buffer(mirrored: mirrored, accentImage: source === base ? nil : source, emissionStep: step)
+                relief.buffer(mirrored: mirrored, accentImage: source === base ? nil : source, emissionStep: step,
+                              modelScale: modelScale)
             }.image
             variantCache.setObject(image, forKey: alias, cost: image.bytesPerRow * image.height)
             return image

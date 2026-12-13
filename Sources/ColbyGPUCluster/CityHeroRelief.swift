@@ -205,13 +205,16 @@ final class CityHeroRelief {
     /// Variants reuse the relief instead of reconstructing it for every jacket
     /// hue, animation charge level or facing. Mirroring swaps +X/+Y as well as
     /// the output columns, so shadows and nearby lights stay fixed in the city.
-    func buffer(mirrored: Bool, accentImage: CGImage?, emissionStep: Int) -> CityVoxelBuffer {
+    func buffer(mirrored: Bool, accentImage: CGImage?, emissionStep: Int, modelScale: Float = 1) -> CityVoxelBuffer {
         let accent = accentImage.flatMap(Self.rgbaContext)
         let rgba = accent?.data?.assumingMemoryBound(to: UInt8.self)
         defer { withExtendedLifetime(accent) {} }
-        if !mirrored && rgba == nil && (!emits || emissionStep == 8) { return native }
-
         let w = native.width, h = native.height
+        if !mirrored && rgba == nil && (!emits || emissionStep == 8) {
+            return CityVoxelBuffer(width: w, height: h, anchor: native.anchor, pixels: native.pixels,
+                                   modelScale: modelScale)
+        }
+
         var pixels = [CityVoxelPixel]()
         pixels.reserveCapacity(w * h)
         for y in 0..<h {
@@ -246,7 +249,7 @@ final class CityHeroRelief {
             }
         }
         let anchor = mirrored ? CGPoint(x: CGFloat(w) - native.anchor.x, y: native.anchor.y) : native.anchor
-        return CityVoxelBuffer(width: w, height: h, anchor: anchor, pixels: pixels)
+        return CityVoxelBuffer(width: w, height: h, anchor: anchor, pixels: pixels, modelScale: modelScale)
     }
 
     /// Two linear chamfer passes over the pixel grid (3/4 orthogonal/diagonal).

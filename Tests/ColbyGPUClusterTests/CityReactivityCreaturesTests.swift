@@ -40,15 +40,15 @@ final class CityReactivityCreaturesTests: XCTestCase {
                 .plot, .building, .shop, .bridge, .campground, .terrain, .tree, .woodland,
                 .road, .avenue, .parkingLot, .parkingDriveway, .prop, .fixture, .activity, .campClearing, .river,
             ]
-            let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: paths.occupancy)
+            let habitat = CityWorldDirector.KaijuHabitat(bounds: bounds, occupancy: paths.occupancy)
             XCTAssertGreaterThan(habitat.corridor.length, 25, "The monster needs a genuine route, not one safe point")
             let home = habitat.corridor.sample(distance: 0)
             let station = max(0, min(1, (home.y - 28) / 112))
             let eastBank = CityScape.riverPoint(station, lateral: CityScape.riverHalfWidth(station) + CityScape.riverLagoonBulge(station))
             XCTAssertLessThan(hypot(home.x - eastBank.x, home.y - eastBank.y), 17, "Lounge end must be by the riverbank")
             for segment in habitat.corridor.segments {
-                let start = CityWhimsy.KaijuPose(x: segment.startX, y: segment.startY, heading: -1, bob: 0)
-                let end = CityWhimsy.KaijuPose(x: segment.endX, y: segment.endY, heading: -1, bob: 0)
+                let start = CityWorldDirector.KaijuPose(x: segment.startX, y: segment.startY, heading: -1, bob: 0)
+                let end = CityWorldDirector.KaijuPose(x: segment.endX, y: segment.endY, heading: -1, bob: 0)
                 let swept = CityCreatureGeometry.kaijuFootprint(for: start).union(CityCreatureGeometry.kaijuFootprint(for: end))
                 XCTAssertTrue(bounds.contains(swept))
                 XCTAssertTrue(paths.occupancy.isClear(rect: swept, blockedBy: blocked), "A corridor segment enters an occupied surface")
@@ -56,15 +56,15 @@ final class CityReactivityCreaturesTests: XCTestCase {
             for offset in stride(from: 0.0, through: 100.0, by: 1.3) {
                 let date = now.addingTimeInterval(offset)
                 let poses = [
-                    CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat, patrolAnchor: nil,
+                    CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat, patrolAnchor: nil,
                                          load: 0, charge: 0, patrolReason: nil, salute: nil, flash: 0),
-                    CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+                    CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
                                          patrolAnchor: habitat.corridor.length * offset / 100, load: 0.8,
                                          charge: 0.8, patrolReason: "Drawn to n16", salute: nil, flash: 0),
-                    CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+                    CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
                                          patrolAnchor: habitat.corridor.length / 2, load: 1, charge: 1,
                                          patrolReason: nil, salute: .init(start: date.addingTimeInterval(-1), reasonText: "Salute"), flash: 0),
-                    CityWhimsy.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
+                    CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
                                          patrolAnchor: habitat.corridor.length / 2, load: 1, charge: 1,
                                          patrolReason: nil, salute: nil, flash: 1),
                 ]
@@ -109,7 +109,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let saluting = tick(world, active, paths, start.addingTimeInterval(0.7))
         XCTAssertEqual(saluting.kaijuReasonText, "Saluting job 77")
         XCTAssertGreaterThan(saluting.kaiju.roar, 0.6)
-        XCTAssertEqual(saluting.birdScatterAt, start)
+        XCTAssertTrue(saluting.directives.panicSources.contains(CGPoint(x: saluting.kaiju.x, y: saluting.kaiju.y)))
 
         let finish = start.addingTimeInterval(8)
         world.reconcile(scape: scape, date: finish, reduceMotion: false, identity: identity,
@@ -124,7 +124,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
         world.triggerKaijuRoar(at: click)
         let visitor = tick(world, scape, paths, click.addingTimeInterval(0.4))
         XCTAssertEqual(visitor.kaijuReasonText, "Saluting a visitor")
-        XCTAssertEqual(visitor.birdScatterAt, click)
+        XCTAssertEqual(visitor.directives.panicElapsed ?? -1, 0.4, accuracy: 0.001)
         XCTAssertEqual(tick(world, scape, paths, click.addingTimeInterval(0.6)).leafBursts, visitor.leafBursts,
                        "One roar must not retrigger the leaf bursts every frame")
         XCTAssertEqual(tick(world, scape, paths, click.addingTimeInterval(3)).kaiju.state, .meadowLounge)
@@ -168,6 +168,31 @@ final class CityReactivityCreaturesTests: XCTestCase {
                                            kaiju: settled.kaiju, seconds: 2), pointer)
     }
 
+    func testCPUPendingAloneWakesTitanAndStaleReadingsNeverHauntBlocks() throws {
+        var fixture = snapshot([gpu("n1")], at: now)
+        fixture.cpuNodes = [cpu("c1", allocated: 0, total: 512)]
+        let world = CityWorldSimulation()
+        let scape = CityScape.build(snapshot: fixture)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let sample = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 98, memoryUsedMiB: 110,
+                                        memoryTotalMiB: 115, powerDrawWatts: 300, temperatureCelsius: 75)
+        let stale = GPUTelemetrySnapshot(sampledAt: now.addingTimeInterval(-120),
+                                         nodes: ["n1": .init(name: "n1", devices: [sample])])
+        world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: fixture, telemetry: stale))
+        let idle = tick(world, scape, paths, now)
+        XCTAssertEqual(idle.titanWake, 0)
+        XCTAssertTrue(idle.directives.telemetry.plots.values.contains { $0.isStale })
+        XCTAssertTrue(idle.directives.ruinTiers.isEmpty)
+        XCTAssertNil(idle.fantasy.yellowKing)
+        fixture.cpuPending = [.init(id: "12", user: "alex", name: "compute", reason: "Resources", limitSeconds: 300)]
+        world.reconcile(scape: scape, date: now.addingTimeInterval(1), reduceMotion: false,
+                        observation: .init(snapshot: fixture, telemetry: stale))
+        let waiting = tick(world, scape, paths, now.addingTimeInterval(3))
+        XCTAssertGreaterThan(waiting.titanWake, 0)
+        XCTAssertTrue(waiting.titanReasonText.contains("CPU jobs queued"))
+        XCTAssertNil(waiting.fantasy.yellowKing)
+    }
+
     func testUFOInterruptsPatrolForExpiringLeaseAndLightsNearThePad() throws {
         var live = snapshot([gpu("n1"), gpu("n2")], at: now)
         let boundary = now.addingTimeInterval(100)
@@ -186,6 +211,8 @@ final class CityReactivityCreaturesTests: XCTestCase {
         XCTAssertEqual(hover.ufoReasonText, "Scanning expiring lease · n1")
         XCTAssertEqual(hover.ufo.tint, .amber)
         XCTAssertGreaterThan(hover.ufo.beam, 0.9)
+        XCTAssertEqual(hover.directives.focalPoint, hover.ufo.projectedCenter)
+        XCTAssertTrue(hover.directives.panicSources.contains(hover.ufo.worldCenter))
         let point = IsoProjection.project(hover.ufo.x, hover.ufo.y)
         let camera = CityCamera(scale: 1, translation: CGSize(width: 100 - point.x, height: 100 - point.y))
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera,
@@ -194,7 +221,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
                                    time: 0, flash: 0, cameraScale: 1, interacting: false)
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false)
         renderer.gatherLights(into: field, plan: plan, band: .city, chasm: nil, frame: hover, date: boundary.addingTimeInterval(5))
-        let light = try XCTUnwrap(field.lights(at: point).first { $0.color == CityWhimsy.UFOBeamTint.amber.rgb })
+        let light = try XCTUnwrap(field.lights(at: point).first { $0.color == CityWorldDirector.UFOBeamTint.amber.rgb })
         XCTAssertEqual(light.position.x, 0, accuracy: 0.001)
         XCTAssertEqual(light.position.y, 0, accuracy: 0.001)
         XCTAssertGreaterThan(light.position.z, 0, "Projector must light the ground from above")
@@ -243,29 +270,29 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let frame = tick(world, settled, paths, end.addingTimeInterval(1.5))
         XCTAssertFalse(frame.celebrationsByPlot.isEmpty)
         XCTAssertEqual(frame.kaiju.state, .meadowLounge)
-        XCTAssertEqual(frame.birdScatterAt, end)
+        XCTAssertEqual(frame.directives.panicElapsed ?? -1, 1.5, accuracy: 0.001)
+        XCTAssertEqual(frame.directives.celebrationPulse, 1)
+        XCTAssertEqual(frame.balloon.celebration, frame.directives.celebrationPulse)
+        let faded = world.frame(scape: settled, staticPaths: paths, date: end.addingTimeInterval(12),
+                                band: .city, reduceMotion: false, sample: CityPalette.sample(t: 0.55))
+        XCTAssertEqual(faded.directives.celebrationPulse, 0)
+        XCTAssertEqual(faded.balloon.celebration, 0)
     }
 
-    func testBirdsScatterWhenStartledAndRoostWhenPolicyDisablesFlight() {
-        XCTAssertTrue(CityWhimsy.birds(date: now, reduceMotion: false, active: false).isEmpty)
-        let ordinary = CityWhimsy.birds(date: now, reduceMotion: false)
-        let scattered = CityWhimsy.birds(date: now, reduceMotion: false, scatterSince: now.addingTimeInterval(-1.5))
-        XCTAssertEqual(scattered.count, ordinary.count)
-        XCTAssertGreaterThan(scattered[2].z, ordinary[2].z)
-        XCTAssertGreaterThan(abs(scattered[3].y - scattered[4].y), abs(ordinary[3].y - ordinary[4].y))
-        XCTAssertEqual(CityWhimsy.birds(date: now, reduceMotion: false, scatterSince: now.addingTimeInterval(-3.1)), ordinary)
+    func testBirdsRoostWhenPolicyDisablesFlight() {
+        XCTAssertTrue(CityWorldDirector.birds(date: now, reduceMotion: false, active: false).isEmpty)
     }
 
     func testBalloonWindAndBurnerChangeTheVisibleFlight() {
         let date = now.addingTimeInterval(14)
-        let still = CityWhimsy.balloon(date: date, reduceMotion: false)
-        let wind = CityWhimsy.balloon(date: date, reduceMotion: false, wind: 0.95)
-        let climbing = CityWhimsy.balloon(date: date, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-1.2))
+        let still = CityWorldDirector.balloon(date: date, reduceMotion: false)
+        let wind = CityWorldDirector.balloon(date: date, reduceMotion: false, wind: 0.95)
+        let climbing = CityWorldDirector.balloon(date: date, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-1.2))
         XCTAssertNotEqual(still.x, wind.x)
         XCTAssertNotEqual(still.sway, wind.sway)
-        XCTAssertGreaterThan(wind.celebration, 0.5)
+        XCTAssertEqual(wind.celebration, 0, "Wind is not a celebration")
         XCTAssertGreaterThan(climbing.z, wind.z + 3)
         XCTAssertGreaterThan(climbing.burner, 0.5)
-        XCTAssertEqual(CityWhimsy.balloon(date: date, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-4)), wind)
+        XCTAssertEqual(CityWorldDirector.balloon(date: date, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-4)), wind)
     }
 }

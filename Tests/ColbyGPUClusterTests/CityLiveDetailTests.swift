@@ -18,8 +18,16 @@ import XCTest
     }
 
     func testQueueCarCountHasOneCarForEveryPendingJob() {
-        XCTAssertEqual(queueCarCount(pending: []), 0)
-        XCTAssertEqual(queueCarCount(pending: [pending(id: "1"), pending(id: "2"), pending(id: "3"), pending(id: "4"), pending(id: "5")]), 5)
+        let snapshot = CityRenderHarness.colbySnapshot()
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let director = CityWorldSimulation()
+        let date = snapshot.generatedAt
+        for jobs in [(1...5).map { pending(id: String($0)) }, []] {
+            director.reconcile(scape: scape, date: date, reduceMotion: true, pending: jobs)
+            let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
+            XCTAssertEqual(frame.vehicles.queue.map(\.id), jobs.map { "commuter-\($0.id)" })
+        }
     }
 
     func testJobPlateLinesExcludeNonRunningJobs() {
@@ -52,14 +60,18 @@ import XCTest
             "+1 more",
         ])
     }
-    func testCommuterQueueAnchorsPreserveAuthoredPositionsAndExtendForEveryPendingJob() {
+    func testCommuterQueueAnchorsExtendOnTheInboundShoulder() {
         let anchors = CityVehicleSystem.queueAnchors(count: 6)
 
         XCTAssertEqual(anchors.count, 6)
-        XCTAssertEqual(anchors[0].x, 76.4, accuracy: 1e-12)
-        XCTAssertEqual(anchors[3].y, 97.2, accuracy: 1e-12)
-        XCTAssertEqual(anchors[4].x, 76.4, accuracy: 1e-12)
-        XCTAssertEqual(anchors[5].y, 101.0, accuracy: 1e-12)
+        let truck = CityScale.Vehicle.serviceTruck
+        for anchor in anchors {
+            XCTAssertGreaterThan(anchor.x - truck.width / 2, CityBridge.deck.minX)
+            XCTAssertLessThan(anchor.x + truck.width / 2, CityRoadNetwork.commuteLaneEntry.x - truck.width / 2)
+        }
+        for (first, next) in zip(anchors, anchors.dropFirst()) {
+            XCTAssertGreaterThan(next.y - first.y, truck.length)
+        }
     }
 
     func testSceneDimmingMapsEveryFreshnessStateExactly() {

@@ -6,7 +6,7 @@ extension CityRenderer {
 
     func drawUFOBeam(
         context: inout GraphicsContext,
-        event: CityWhimsy.UFOEvent,
+        event: CityWorldDirector.UFOEvent,
         sample: CityPalette.Sample,
         detail: CityCreatureDetail
     ) {
@@ -127,7 +127,7 @@ extension CityRenderer {
     /// The transmitter and ground pool define two projected circular rims.
     /// Two continuous translucent cels give the cone a lit core without
     /// the horizontal gaps of the sprite-era stepped beam.
-    private func drawVoxelTractorBeam(context: inout GraphicsContext, event: CityWhimsy.UFOEvent,
+    private func drawVoxelTractorBeam(context: inout GraphicsContext, event: CityWorldDirector.UFOEvent,
                                      sample: CityPalette.Sample, detail: CityCreatureDetail) {
         guard event.beam > 0 else { return }
         let receiver = IsoProjection.project(event.x, event.y, 0.04)
@@ -170,7 +170,7 @@ extension CityRenderer {
     /// from it. Ring scales and heights stay inside the culled dome height.
     func drawUFOHull(
         context: inout GraphicsContext,
-        event: CityWhimsy.UFOEvent,
+        event: CityWorldDirector.UFOEvent,
         date: Date,
         sample: CityPalette.Sample,
         detail: CityCreatureDetail,
@@ -200,7 +200,7 @@ extension CityRenderer {
                 for (index, socket) in CityVoxelAerial.ufoSockets.enumerated() where socket.x + socket.y >= 0 {
                     let center = IsoProjection.project(event.x + CityVoxelAerial.world(socket.x),
                                                        event.y + CityVoxelAerial.world(socket.y), beaconZ)
-                    let pigment = index.isMultiple(of: 2) ? CityWhimsy.UFOBeamTint.cyan : .amber
+                    let pigment = index.isMultiple(of: 2) ? CityWorldDirector.UFOBeamTint.cyan : .amber
                     let pulse = Double(CityVoxelAerial.beaconPulse(index, frame: phase)) / 255
                     fillSoftRadialEllipse(context: &glow, center: center, radiusX: 2.8, radiusY: 2.2,
                                           color: pigment.pigment.color.opacity((0.18 + 0.44 * pulse) * nightGlow))
@@ -617,7 +617,7 @@ extension CityRenderer {
     // MARK: - Balloon
 
     static func balloonGeometry(
-        model: CityWhimsy.Balloon,
+        model: CityWorldDirector.Balloon,
         bounds: CGRect
     ) -> CityIsometricBalloonGeometry {
         let flightProgress = (model.x + 10) / 180
@@ -656,14 +656,14 @@ extension CityRenderer {
         lighting: CityLighting.Sample,
         band: ZoomBand,
         celebration: Double = 0,
-        liveModel: CityWhimsy.Balloon? = nil,
+        liveModel: CityWorldDirector.Balloon? = nil,
         liveGeometry: CityIsometricBalloonGeometry? = nil,
         clayGeometry: CityIsometricBalloonGeometry? = nil
     ) {
         let clay = clayGeometry != nil
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)
         let bounds = staticPaths.groundWorldBounds
-        let balloon = liveModel ?? CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: celebration)
+        let balloon = liveModel ?? CityWorldDirector.balloon(date: date, reduceMotion: reduceMotion, celebration: celebration)
         let geometry = clayGeometry ?? liveGeometry ?? Self.balloonGeometry(model: balloon, bounds: bounds)
 
         guard clay || visibleRect.insetBy(dx: -64, dy: -64).intersects(geometry.projectedBounds) else { return }
@@ -1149,7 +1149,7 @@ extension CityRenderer {
         }
     }
 
-    private func drawVoxelBalloon(context: inout GraphicsContext, balloon: CityWhimsy.Balloon,
+    private func drawVoxelBalloon(context: inout GraphicsContext, balloon: CityWorldDirector.Balloon,
                                   geometry: CityIsometricBalloonGeometry, date: Date, sample: CityPalette.Sample) {
         let floorZ = geometry.z - geometry.radius * 1.45
         let phase = CityVoxelAerial.balloonFrame(at: date, burner: balloon.burner, reduceMotion: reduceMotion)
@@ -1169,7 +1169,7 @@ extension CityRenderer {
                              basket: geometry.basketTopCenter.projected, sample: sample, date: date)
     }
 
-    private func drawBalloonReactions(context: inout GraphicsContext, balloon: CityWhimsy.Balloon,
+    private func drawBalloonReactions(context: inout GraphicsContext, balloon: CityWorldDirector.Balloon,
                                       burner: CGPoint?, basket: CGPoint, sample: CityPalette.Sample, date: Date) {
         if let progress = balloon.burnerProgress {
             if let burner {

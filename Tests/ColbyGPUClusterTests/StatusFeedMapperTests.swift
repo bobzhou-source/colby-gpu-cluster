@@ -209,6 +209,19 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(snapshot.pending.first?.limitSeconds, 86_400)
     }
 
+    func testPendingRouteMetadataSurvivesPublishedStatusMapping() throws {
+        let document = """
+        {"schema":"colby-gpu-status/1","nodes":[],"jobs":[
+          {"id":"2","state":"PENDING","reason":"Dependency","dependency":"afterok:1","partition":"gpu"},
+          {"id":"3","state":"PENDING","reason":"Reservation","reservation":"workshop","partition":"gpu"}
+        ],"reservations":[{"name":"workshop","nodes":["n[15-16]"]}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(document.utf8))
+        XCTAssertEqual(snapshot.pending.first { $0.id == "2" }?.dependency, "afterok:1")
+        XCTAssertEqual(snapshot.pending.first { $0.id == "3" }?.reservation, "workshop")
+        XCTAssertEqual(snapshot.reservationNodes?["workshop"], ["n15", "n16"])
+    }
+
     func testGeneratedAtUsesTheDocumentTimestamp() throws {
         let snapshot = try fixtureSnapshot()
 

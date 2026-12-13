@@ -11,12 +11,11 @@ final class CityScaffoldWorkerTests: XCTestCase {
         return CityVoxelBuildings.Design(plot: plot, building: plot.buildings[0], slot: slot)
     }
 
-    func testIncompleteShellKickoffAndRepairHaveDeterministicDeckCrews() throws {
+    func testActiveShellAndKickoffHaveDeterministicDeckCrews() throws {
         let design = try design()
         for (state, complete, era) in [
             (CityVoxelBuildings.State.building, false, CityRuntimeEra.idle),
             (.allocated, true, .kickoff),
-            (.drained, true, .idle),
         ] {
             let site = try XCTUnwrap(CityVoxelBuildings.scaffold(for: design, state: state, height: design.height,
                                                                complete: complete, era: era))
@@ -27,7 +26,7 @@ final class CityScaffoldWorkerTests: XCTestCase {
             for worker in crew {
                 let point = CGPoint(x: worker.foot.x, y: worker.foot.y)
                 XCTAssertTrue(deck.insetBy(dx: CityScale.world(3), dy: CityScale.world(3)).contains(point))
-                XCTAssertEqual(worker.foot.z, CityWhimsy.plotSlabHeight + CityScale.world(site.workDeckTop))
+                XCTAssertEqual(worker.foot.z, CityScale.world(CityScale.plotSlabHeightTexels + site.workDeckTop))
                 XCTAssertFalse(worker.onLift)
             }
         }
@@ -37,8 +36,8 @@ final class CityScaffoldWorkerTests: XCTestCase {
         let design = try design()
         let site = try XCTUnwrap(CityVoxelBuildings.scaffold(for: design, state: .building, height: design.height,
                                                            complete: true, era: .idle))
-        func lift(at time: TimeInterval, reduceMotion: Bool = false) -> CityRenderer.ScaffoldLift? {
-            CityRenderer.scaffoldLift(for: site, origin: origin, time: time, reduceMotion: reduceMotion)
+        func lift(at time: TimeInterval, reduceMotion: Bool = false, working: Bool = true) -> CityRenderer.ScaffoldLift? {
+            CityRenderer.scaffoldLift(for: site, origin: origin, time: time, reduceMotion: reduceMotion, working: working)
         }
         let first = try XCTUnwrap(lift(at: 1))
         let second = try XCTUnwrap(lift(at: 3))
@@ -49,30 +48,60 @@ final class CityScaffoldWorkerTests: XCTestCase {
         XCTAssertEqual(crew.filter { !$0.onLift }, later.filter { !$0.onLift })
         XCTAssertNotEqual(first.top, second.top)
         XCTAssertEqual(lift(at: 1, reduceMotion: true), lift(at: 3, reduceMotion: true))
-        let repair = try XCTUnwrap(CityVoxelBuildings.scaffold(for: design, state: .drained, height: design.height,
-                                                             complete: true, era: .idle))
-        XCTAssertNil(CityRenderer.scaffoldLift(for: repair, origin: origin, time: 1, reduceMotion: false))
+        let parked = try XCTUnwrap(lift(at: 1, working: false))
+        XCTAssertEqual(parked, lift(at: 3, working: false))
+        XCTAssertLessThan(parked.top, max(first.top, second.top))
+        for pose in [first, second, parked] {
+            XCTAssertEqual(pose.deckTexels + pose.cableHeight, site.hoistBeamBottom)
+            XCTAssertGreaterThanOrEqual(pose.cableHeight, CityScale.humanHeightTexels)
+            let rig = CityVoxelProps.scaffoldHoist(width: site.liftWidth, depth: site.liftDepth, cableHeight: pose.cableHeight)
+            let visible = rig.rasterize().pixels.filter { $0.alpha != 0 }
+            let top = try XCTUnwrap(visible.map(\.z).max())
+            XCTAssertEqual(top, Float(pose.cableHeight), accuracy: 0.01)
+            XCTAssertTrue(visible.contains { $0.material == .wood && $0.z == 0 })
+            XCTAssertTrue(visible.allSatisfy { $0.emission == 0 }, "work lights should shade the rig; it isn't emissive")
+        }
     }
 
-    func testNoScaffoldHasNoWorkers() throws {
-        let design = try design(slot: 1)
-        for (state, era) in [(CityVoxelBuildings.State.free, CityRuntimeEra.idle), (.drained, .kickoff), (.unknown, .kickoff)] {
-            let site = CityVoxelBuildings.scaffold(for: design, state: state, height: design.height, complete: true, era: era)
-            XCTAssertTrue(CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: nil).isEmpty)
+    func testSettledThrivingTiersAndClosedSitesDoNotKeepScaffolds() throws {
+        let design = try design()
+        let thriving = CityRuntimeEra(elapsedSeconds: 4 * 3_600 + 1_800)
+        for complete in [false, true] {
+            for (state, era) in [
+                (CityVoxelBuildings.State.allocated, thriving), (.free, .idle), (.drained, .kickoff), (.unknown, .kickoff)
+            ] {
+                let site = CityVoxelBuildings.scaffold(for: design, state: state, height: design.height, complete: complete, era: era)
+                XCTAssertNil(site)
+                XCTAssertTrue(CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: nil).isEmpty)
+            }
         }
+    }
+
+    func testBarricadeBeaconChangesEmissionWithoutChangingTheMesh() throws {
+        let bright = CityVoxelProps.hazardBarricade(beaconOn: true).rasterize()
+        let dim = CityVoxelProps.hazardBarricade(beaconOn: false).rasterize()
+        let opaque = bright.pixels.filter { $0.alpha > 0 }
+        let lamp = opaque.filter { $0.emission > 0 }
+        XCTAssertTrue(lamp.allSatisfy { $0.material == .glass })
+        XCTAssertEqual(try XCTUnwrap(lamp.map(\.z).max()), Float(CityScale.humanHeightTexels), accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(lamp.map(\.emission).max()), 255)
+        XCTAssertLessThan(try XCTUnwrap(dim.pixels.map(\.emission).max()), 100)
+        XCTAssertEqual(bright.anchor, dim.anchor)
+        XCTAssertEqual(bright.pixels.map(\.alpha), dim.pixels.map(\.alpha))
     }
 
     func testScaffoldWorkLampFollowsWorldPolicy() throws {
         let design = try design()
-        let site = try XCTUnwrap(CityVoxelBuildings.scaffold(for: design, state: .drained, height: design.height,
+        let site = try XCTUnwrap(CityVoxelBuildings.scaffold(for: design, state: .building, height: design.height,
                                                            complete: true, era: .idle))
         let day = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
         let night = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0)
         let storm = CityWorldPolicy(night: 0, weatherTier: .storm, storm: true, wind: 1)
         XCTAssertNil(CityRenderer.scaffoldWorkLight(for: site, policy: day))
         let light = try XCTUnwrap(CityRenderer.scaffoldWorkLight(for: site, policy: night))
-        XCTAssertEqual(light.position.z, Float(CityScale.texels(CityWhimsy.plotSlabHeight) + site.lamp.z))
+        XCTAssertEqual(light.position.z, Float(CityScale.plotSlabHeightTexels + site.lamp.z))
         XCTAssertEqual(light, CityRenderer.scaffoldWorkLight(for: site, policy: storm))
+        XCTAssertNil(CityRenderer.scaffoldWorkLight(for: site, policy: night, brownout: true))
     }
 
     func testWorkSitesKeepFeetInsideTheirPlotAndClearOfOtherBuildings() throws {

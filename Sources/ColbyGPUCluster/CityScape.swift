@@ -348,7 +348,7 @@ enum CityAtlasLayout {
         roadNetwork: CityRoadNetwork,
         parkingLots: [CityParkingLot],
         drivableStreets: [[(CGFloat, CGFloat)]],
-        trafficRoutes: [CityTrafficRoute],
+        trafficRoutes: [[(CGFloat, CGFloat)]],
         avenue: [(CGFloat, CGFloat)],
         worksGate: CGPoint?
     ) {
@@ -455,11 +455,13 @@ enum CityAtlasLayout {
                                             network: roadNetwork, terrain: terrain, chasm: chasm)
         let civicStreets = zip(streets, roles).filter { $0.1 == .civic }.map(\.0)
         let civicDrivable = drivableStreets(civicStreets, plots: plots)
-        let bridgeRoute = CityTrafficRoute(points: avenue + avenue.reversed().dropFirst(), laneOffset: 0.45)
+        func roundTrip(_ points: [(CGFloat, CGFloat)]) -> [(CGFloat, CGFloat)] {
+            points + points.reversed().dropFirst()
+        }
         return (plots: plots, blocks: blocks, localStreets: streets, localStreetRoles: roles,
                 arterials: grid.roads, roadNetwork: roadNetwork, parkingLots: lots,
                 drivableStreets: grid.roads.map(\.points) + grid.blockStreets + civicDrivable,
-                trafficRoutes: [bridgeRoute] + grid.loops + civicDrivable.map { CityTrafficRoute(points: $0, laneOffset: 0.10) },
+                trafficRoutes: [roundTrip(avenue)] + grid.loops + civicDrivable.map(roundTrip),
                 avenue: avenue, worksGate: worksGate)
     }
 
@@ -477,7 +479,7 @@ enum CityAtlasLayout {
         spineX: CGFloat,
         gpuRowsEndY: CGFloat?,
         hasCivicQuarter: Bool
-    ) -> (roads: [CityRoad], boulevardYs: [CGFloat], blockStreets: [[(CGFloat, CGFloat)]], loops: [CityTrafficRoute]) {
+    ) -> (roads: [CityRoad], boulevardYs: [CGFloat], blockStreets: [[(CGFloat, CGFloat)]], loops: [[(CGFloat, CGFloat)]]) {
         let rowBlocks = rows.map { row in
             blocks.filter { $0.district == row.district }.sorted { $0.bounds.x < $1.bounds.x }
         }
@@ -504,9 +506,7 @@ enum CityAtlasLayout {
         roads.append(CityRoad(points: [(spineX, boulevardYs[0]), (spineX, southY)],
                               halfWidth: CityRoad.boulevardHalfWidth, kind: .boulevard))
         var blockStreets: [[(CGFloat, CGFloat)]] = []
-        var loops: [CityTrafficRoute] = []
-        let outerOffset: CGFloat = 0.75
-        let innerOffset: CGFloat = 0.45
+        var loops: [[(CGFloat, CGFloat)]] = []
         // The perimeter: down the spine, along the south boulevard, then up
         // the stepped east edge.
         var perimeter: [(CGFloat, CGFloat)] = [(spineX, boulevardYs[0])]
@@ -516,17 +516,14 @@ enum CityAtlasLayout {
         }
         perimeter.append((spineX, southY))
         perimeter.append((spineX, boulevardYs[0]))
-        loops.append(CityTrafficRoute(points: perimeter, laneOffset: outerOffset))
+        loops.append(perimeter)
         for (rowIndex, row) in rowBlocks.enumerated() {
             let north = boulevardYs[rowIndex], south = boulevardYs[rowIndex + 1]
             for (blockIndex, block) in row.enumerated() {
                 let west = streetXs[rowIndex][blockIndex], east = streetXs[rowIndex][blockIndex + 1]
                 roads.append(CityRoad(points: [(east, north), (east, south)],
                                       halfWidth: CityRoad.crossStreetHalfWidth, kind: .crossStreet))
-                loops.append(CityTrafficRoute(
-                    points: [(west, north), (east, north), (east, south), (west, south), (west, north)],
-                    laneOffset: outerOffset
-                ))
+                loops.append([(west, north), (east, north), (east, south), (west, south), (west, north)])
                 let blockPlots = plots.filter { block.plotIDs.contains($0.id) }
                 let rect = CGRect(x: block.bounds.x, y: block.bounds.y, width: block.bounds.w, height: block.bounds.d)
                 for street in internalStreets(for: block, plots: blockPlots) {
@@ -536,19 +533,13 @@ enum CityAtlasLayout {
                         roads.append(CityRoad(points: [(x, north), (x, rect.minY)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
                         roads.append(CityRoad(points: [(x, rect.maxY), (x, south)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
                         blockStreets.append([(x, north), (x, south)])
-                        loops.append(CityTrafficRoute(
-                            points: [(x, north), (x, south), (east, south), (east, north), (x, north)],
-                            laneOffset: innerOffset
-                        ))
+                        loops.append([(x, north), (x, south), (east, south), (east, north), (x, north)])
                     } else {
                         let y = first.1
                         roads.append(CityRoad(points: [(west, y), (rect.minX, y)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
                         roads.append(CityRoad(points: [(rect.maxX, y), (east, y)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
                         blockStreets.append([(west, y), (east, y)])
-                        loops.append(CityTrafficRoute(
-                            points: [(west, y), (east, y), (east, south), (west, south), (west, y)],
-                            laneOffset: innerOffset
-                        ))
+                        loops.append([(west, y), (east, y), (east, south), (west, south), (west, y)])
                     }
                 }
             }
@@ -1303,13 +1294,6 @@ enum CityAtlasLayout {
     }
 }
 
-/// One closed (or open, for civic streets) ambient-traffic circuit and the
-/// lane offset that keeps its cars on the asphalt of every road it uses.
-struct CityTrafficRoute: Sendable {
-    let points: [(CGFloat, CGFloat)]
-    let laneOffset: CGFloat
-}
-
 struct CityScape: Sendable {
     let plots: [CityPlot]
     let sortedPlots: [CityPlot]
@@ -1339,8 +1323,8 @@ struct CityScape: Sendable {
     let river: [(CGFloat, CGFloat)]
     let plazas: [CityPlaza]
     private let entryPaths: [String: [(CGFloat, CGFloat)]]
-    /// Immutable entry-route metrics built with the scene; commute frames only sample these.
-    let entryRouteMetricsByPlotID: [String: CityWhimsy.RouteMetrics]
+    /// Fallback right-hand routes to a plot when its reserved spaces are full.
+    let entryRouteMetricsByPlotID: [String: CityRoadNetwork.DrivingPath]
 
     func entryPath(for plotID: String) -> [(CGFloat, CGFloat)]? {
         entryPaths[plotID]
@@ -1351,7 +1335,7 @@ struct CityScape: Sendable {
         localStreetRoles.indices.contains(index) ? localStreetRoles[index].halfWidth : 0.5
     }
 
-    func entryRouteMetrics(for plotID: String) -> CityWhimsy.RouteMetrics? {
+    func entryRouteMetrics(for plotID: String) -> CityRoadNetwork.DrivingPath? {
         entryRouteMetricsByPlotID[plotID]
     }
 
@@ -1558,7 +1542,11 @@ struct CityScape: Sendable {
         let paths = Dictionary(uniqueKeysWithValues: layout.plots.compactMap { plot in
             entryPath(to: plot, network: roadNetwork, routes: routes).map { (plot.id, $0) }
         })
-        let entryRouteMetricsByPlotID = paths.mapValues(CityWhimsy.RouteMetrics.init)
+        // The final curb apron belongs to pedestrians. Overflow cars use
+        // the street alongside it, never the center of the turnout.
+        let entryRouteMetricsByPlotID = paths.mapValues { path in
+            roadNetwork.drivingPath(routes.withBridgeApproach(path.dropLast().map { CGPoint(x: $0.0, y: $0.1) }))
+        }
         let sortedPlots = layout.plots.sorted {
             IsoProjection.sortKey(x: $0.x, y: $0.y) < IsoProjection.sortKey(x: $1.x, y: $1.y)
         }
@@ -1592,7 +1580,7 @@ struct CityScape: Sendable {
             ) + layout.parkingLots.flatMap { $0.lampPositions.map { ($0.x, $0.y) } },
             avenue: layout.avenue,
             worksGate: layout.worksGate,
-            ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: layout.trafficRoutes),
+            ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: layout.trafficRoutes, network: roadNetwork),
             trafficControl: CityTrafficControl(network: roadNetwork),
             river: Self.riverPolygon(),
             plazas: CityAtlasLayout.plazas(
@@ -1784,3 +1772,59 @@ private extension CityScape {
         return nil
     }
 }
+
+// MARK: - Detached atlas construction
+
+
+/// Generation token for detached world builds. A newer `begin()` makes every
+/// earlier token stale so late results can be dropped on the main actor.
+struct CityWorldBuildGate: Equatable, Sendable {
+    private(set) var generation = 0
+
+    mutating func begin() -> Int {
+        generation += 1
+        return generation
+    }
+
+    func accepts(_ token: Int) -> Bool {
+        token == generation
+    }
+}
+
+/// Full-world payload produced off the main actor: scape, static paths, and
+/// the crowd whose nav graph is the expensive part of the first live frame.
+struct CityWorldBuildResult: @unchecked Sendable {
+    let generation: Int
+    let scape: CityScape
+    let staticPaths: CitySceneStaticPaths
+    let geometrySignature: String
+    let agentSystem: CityAgentSystem
+}
+
+enum CityWorldBuild {
+    static func build(
+        snapshot: ClusterSnapshot,
+        generation: Int,
+        geometrySignature: String
+    ) -> CityWorldBuildResult {
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let agentSystem = CityWorldSimulation.makeAgentSystem(scape: scape, staticPaths: staticPaths)
+        return CityWorldBuildResult(
+            generation: generation,
+            scape: scape,
+            staticPaths: staticPaths,
+            geometrySignature: geometrySignature,
+            agentSystem: agentSystem
+        )
+    }
+}
+
+extension CitySceneStaticPaths {
+    /// Shared placeholder used before the first detached world build lands.
+    /// Built once so `CitySceneView` does not construct static paths as a
+    /// `@State` default on every view init.
+    static let empty = CitySceneStaticPaths(scape: CityScape.build(snapshot: .empty))
+}
+
+extension CitySceneStaticPaths: @unchecked Sendable {}

@@ -100,6 +100,29 @@ final class CityAgentSystemTests: XCTestCase {
         XCTAssertEqual(system.frames, repeatSystem.frames)
     }
 
+    func testCelebrationPulseStartsARealCafeTripAndRetriggersOnlyAfterFading() throws {
+        let system = makeSystem()
+        var drivers = CityAgentDrivers()
+        system.advance(to: start, drivers: drivers)
+        drivers.celebrationPulse = 0.9
+        system.advance(to: start, drivers: drivers)
+        let dog = try XCTUnwrap(system.frames.first { $0.archetype == .corgi && $0.state == .cheer })
+        let worker = try XCTUnwrap(system.frames.first { $0.archetype == .worker && $0.reasonText.contains("celebrat") })
+        system.advance(to: start.addingTimeInterval(0.5), drivers: drivers)
+        let outbound = try XCTUnwrap(system.frames.first { $0.id == worker.id })
+        XCTAssertTrue(system.navGraph.isClear(point: CGPoint(x: outbound.x, y: outbound.y)))
+        XCTAssertNotEqual(CGPoint(x: outbound.x, y: outbound.y), CGPoint(x: worker.x, y: worker.y))
+
+        drivers.celebrationPulse = 0.6
+        system.advance(to: start.addingTimeInterval(3), drivers: drivers)
+        XCTAssertNotEqual(system.frames.first { $0.id == dog.id }?.state, .cheer)
+        drivers.celebrationPulse = 0
+        system.advance(to: start.addingTimeInterval(3.1), drivers: drivers)
+        drivers.celebrationPulse = 1
+        system.advance(to: start.addingTimeInterval(3.2), drivers: drivers)
+        XCTAssertTrue(system.frames.contains { $0.archetype == .corgi && $0.state == .cheer })
+    }
+
     func testDrainedPlotDrawsARepairWorker() {
         let plot = gpuPlots[min(1, gpuPlots.count - 1)]
         var drivers = CityAgentDrivers()

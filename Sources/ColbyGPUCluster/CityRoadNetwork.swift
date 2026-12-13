@@ -281,14 +281,174 @@ struct CityRoadNetwork: Sendable {
                       width: segment.half * 2, height: segment.b.y - segment.a.y + start + end)
     }
 
+    /// Inset the anchor by its largest visible ring, so even a late flash
+    /// cannot splash beyond the painted asphalt onto the verge.
+    struct Puddle: Equatable, Sendable {
+        let center: CGPoint
+        let radius: CGFloat
+        let z: CGFloat
+
+        var projected: CGPoint { IsoProjection.project(center.x, center.y, z) }
+    }
+
+    func puddles(avoiding chasm: CGRect?) -> [Puddle] {
+        var puddles: [Puddle] = []
+        for (index, road) in segments.enumerated() where road.layer == .city && road.half >= 0.7 {
+            let rect = asphaltRect(for: road)
+            let horizontal = road.isHorizontal
+            let lo = horizontal ? rect.minX : rect.minY
+            let hi = horizontal ? rect.maxX : rect.maxY
+            let radius = min(0.94, road.half * 0.68)
+            let lateral = (road.half - radius) * 0.68
+            let start = lo + 1.2 + CGFloat((index * 13) % 17) * 0.31
+            for (step, along) in stride(from: start, through: hi - radius - 0.15, by: 6.4).enumerated() {
+                let side: CGFloat = (index + step).isMultiple(of: 2) ? 1 : -1
+                let center = horizontal ? CGPoint(x: along, y: road.a.y + side * lateral)
+                    : CGPoint(x: road.a.x + side * lateral, y: along)
+                let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+                guard rect.contains(bounds.insetBy(dx: -0.08, dy: -0.08)),
+                      chasm?.intersects(bounds) != true else { continue }
+                puddles.append(Puddle(center: center, radius: radius, z: 0))
+            }
+        }
+        return puddles
+    }
+
+    /// Extent of the outer yellow stripe on a boulevard.
+    static let boulevardPaintHalfWidth: CGFloat = 0.22
+    static let countryTurnaround: CGFloat = 2.0
+    /// A stretch of bridge approach gives every commuter the same inbound
+    /// lane before its first turn at the boulevard.
+    static let commuteEntry = CGPoint(x: CityBridge.centerX, y: CityBridge.join.y - 4)
+
+    static var commuteLaneEntry: CGPoint {
+        CGPoint(x: commuteEntry.x - rightLaneOffset(half: CityBridge.halfWidth, marking: .boulevard), y: commuteEntry.y)
+    }
+
+    static func rightLaneOffset(half: CGFloat, marking: Marking) -> CGFloat {
+        let paint = marking == .boulevard ? boulevardPaintHalfWidth : 0.05
+        // Wide streets have two full-size lanes. Very narrow local streets
+        // still keep right but have no room for a full passing lane.
+        let tireClearance = CityScale.Vehicle.serviceTruck.width / 2 + 0.02
+        return max(0, min((half + paint) / 2, half - tireClearance))
+    }
+
+    struct DrivingPath: Equatable, Sendable {
+        let inbound: CityWorldDirector.RouteMetrics
+        let outbound: CityWorldDirector.RouteMetrics
+
+        var length: CGFloat { inbound.length }
+    }
+
+    /// A route's two physical lanes, prepared once. Offset each road leg
+    /// independently, then join its lane axes at the intersection; this
+    /// preserves clearance through collinear graph splits and curved
+    /// country roads instead of fading back onto the centerline at vertices.
+    func drivingPath(
+        _ centerline: [CGPoint],
+        parkingApproach: [CGPoint] = [],
+        outboundCenterline: [CGPoint]? = nil,
+        outboundApproach: [CGPoint]? = nil
+    ) -> DrivingPath {
+        let inbound = offsetRoad(centerline) + parkingApproach
+        let outbound = Array((outboundApproach ?? parkingApproach).reversed())
+            + offsetRoad(Array((outboundCenterline ?? centerline).reversed()))
+        return DrivingPath(
+            inbound: CityWorldDirector.RouteMetrics(inbound.map { ($0.x, $0.y) }),
+            outbound: CityWorldDirector.RouteMetrics(outbound.map { ($0.x, $0.y) })
+        )
+    }
+
+    private func offsetRoad(_ points: [CGPoint]) -> [CGPoint] {
+        struct Leg {
+            let a: CGPoint
+            let b: CGPoint
+            let direction: CGVector
+            let offset: CGFloat
+
+            func shifted(_ point: CGPoint) -> CGPoint {
+                CGPoint(x: point.x - direction.dy * offset, y: point.y + direction.dx * offset)
+            }
+        }
+
+        let legs: [Leg] = zip(points, points.dropFirst()).compactMap { a, b in
+            let dx = b.x - a.x, dy = b.y - a.y
+            let length = hypot(dx, dy)
+            guard length > 0 else { return nil }
+            let direction = CGVector(dx: dx / length, dy: dy / length)
+            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            let road = segments.lazy.filter { road in
+                let rx = road.b.x - road.a.x, ry = road.b.y - road.a.y
+                return abs(rx * direction.dy - ry * direction.dx) < 0.0001
+                    && cityPointSegmentDistance(mid, road.a, road.b) < 0.0001
+            }.max { $0.half < $1.half }
+            let bridge = CityBridge.deck.contains(mid)
+            let half = road?.half ?? (bridge ? CityBridge.halfWidth : 0.72)
+            let marking = road?.marking ?? (bridge ? .boulevard : .street)
+            return Leg(a: a, b: b, direction: direction, offset: Self.rightLaneOffset(half: half, marking: marking))
+        }
+        guard let first = legs.first, let last = legs.last else { return points }
+        let closed = first.a == last.b
+        var result: [CGPoint] = []
+        result.reserveCapacity(legs.count + 1)
+
+        func join(_ left: Leg, _ right: Leg) {
+            let a = left.shifted(left.b), b = right.shifted(right.a)
+            let u = left.direction, v = right.direction
+            let cross = u.dx * v.dy - u.dy * v.dx
+            if abs(cross) < 0.0001 {
+                // Same lane through a straight seam; a hairpin uses the
+                // short turning apron across the end of the two lanes.
+                if u.dx * v.dx + u.dy * v.dy > 0 {
+                    result.append(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
+                } else {
+                    let trim = CityScale.Vehicle.serviceTruck.length / 2 + 0.08
+                    result.append(CGPoint(x: a.x - u.dx * trim, y: a.y - u.dy * trim))
+                    result.append(CGPoint(x: b.x + v.dx * trim, y: b.y + v.dy * trim))
+                }
+            } else {
+                let t = ((b.x - a.x) * v.dy - (b.y - a.y) * v.dx) / cross
+                result.append(CGPoint(x: a.x + u.dx * t, y: a.y + u.dy * t))
+            }
+        }
+
+        if !closed { result.append(first.shifted(first.a)) }
+        for (left, right) in zip(legs, legs.dropFirst()) { join(left, right) }
+        if closed {
+            join(last, first)
+            if let start = result.first { result.append(start) }
+        } else {
+            result.append(last.shifted(last.b))
+        }
+        return result
+    }
+
     /// One source shortest paths to paved locations. Intersections split
     /// each road into edges, so a trip can turn onto any connected street.
     struct DrivingRoutes {
+        let network: CityRoadNetwork
         private let segments: [Segment]
         private let vertices: [CGPoint]
         private let sections: [[Int]]
-        private let distances: [CGFloat]
-        private let parents: [Int?]
+        private struct Edge: Hashable {
+            let low: Int
+            let high: Int
+
+            init(_ a: Int, _ b: Int) {
+                low = min(a, b)
+                high = max(a, b)
+            }
+        }
+
+        private struct Tree {
+            var distances: [CGFloat]
+            var parents: [Int?]
+        }
+
+        private let originID: Int
+        private let links: [[(Int, CGFloat)]]
+        private let shortest: Tree
+        private var aroundEdge: [Edge: Tree] = [:]
 
         init(network: CityRoadNetwork, origin: CGPoint) {
             let segments = network.segments.filter { $0.layer != .country && ($0.isHorizontal || $0.isVertical) }
@@ -318,41 +478,80 @@ struct CityRoadNetwork: Sendable {
                     links[b].append((a, length))
                 }
             }
-            var distances = [CGFloat](repeating: .infinity, count: vertices.count)
-            var parents = [Int?](repeating: nil, count: vertices.count)
-            var visited = [Bool](repeating: false, count: vertices.count)
+            self.network = network
+            self.segments = segments
+            self.vertices = vertices
+            self.sections = sections
+            self.originID = originID
+            self.links = links
+            self.shortest = Self.tree(links: links, originID: originID, avoiding: nil)
+        }
+
+        private static func tree(links: [[(Int, CGFloat)]], originID: Int, avoiding: Edge?) -> Tree {
+            var distances = [CGFloat](repeating: .infinity, count: links.count)
+            var parents = [Int?](repeating: nil, count: links.count)
+            var visited = [Bool](repeating: false, count: links.count)
             distances[originID] = 0
-            while let next = vertices.indices.lazy.filter({ !visited[$0] && distances[$0].isFinite })
+            while let next = links.indices.lazy.filter({ !visited[$0] && distances[$0].isFinite })
                 .min(by: { (distances[$0], $0) < (distances[$1], $1) }) {
                 visited[next] = true
                 for (id, length) in links[next] where distances[next] + length < distances[id] {
+                    if let avoiding, Edge(id, next) == avoiding { continue }
                     distances[id] = distances[next] + length
                     parents[id] = next
                 }
             }
-            self.segments = segments
-            self.vertices = vertices
-            self.sections = sections
-            self.distances = distances
-            self.parents = parents
+            return Tree(distances: distances, parents: parents)
         }
 
         func path(to point: CGPoint) -> [CGPoint]? {
             var best: (cost: CGFloat, id: Int)?
             for (index, segment) in segments.enumerated() where Self.contains(point, in: segment) {
-                for id in sections[index] where distances[id].isFinite {
-                    let cost = distances[id] + Self.distance(vertices[id], point)
+                for id in sections[index] where shortest.distances[id].isFinite {
+                    let cost = shortest.distances[id] + Self.distance(vertices[id], point)
                     if best == nil || cost < best!.cost { best = (cost, id) }
                 }
             }
-            guard let best else { return nil }
+            return best.map { buildPath(to: point, via: $0.id, parents: shortest.parents) }
+        }
+
+        /// To enter/exit a curb berth facing with traffic, reach the correct
+        /// end of its road edge without driving past the berth and doubling
+        /// back. Share the detour tree between all berths on that edge.
+        mutating func path(to point: CGPoint, approachedAlong heading: CGVector) -> [CGPoint]? {
+            for (index, segment) in segments.enumerated() where Self.contains(point, in: segment) {
+                guard segment.isHorizontal ? heading.dx != 0 : heading.dy != 0 else { continue }
+                func station(_ p: CGPoint) -> CGFloat { segment.isHorizontal ? p.x : p.y }
+                let target = station(point), line = sections[index]
+                for (a, b) in zip(line, line.dropFirst()) where station(vertices[a]) < target && target < station(vertices[b]) {
+                    let increasing = heading.dx + heading.dy > 0
+                    let (near, far) = increasing ? (a, b) : (b, a)
+                    guard shortest.distances[near].isFinite else { return nil }
+                    if shortest.parents[near] != far {
+                        return buildPath(to: point, via: near, parents: shortest.parents)
+                    }
+                    let edge = Edge(a, b)
+                    let alternate = aroundEdge[edge] ?? Self.tree(links: links, originID: originID, avoiding: edge)
+                    aroundEdge[edge] = alternate
+                    guard alternate.distances[near].isFinite else { return nil }
+                    return buildPath(to: point, via: near, parents: alternate.parents)
+                }
+            }
+            return nil
+        }
+
+        private func buildPath(to point: CGPoint, via id: Int, parents: [Int?]) -> [CGPoint] {
             var route = [point]
-            var vertex: Int? = best.id
-            while let id = vertex {
-                if vertices[id] != route.last { route.append(vertices[id]) }
-                vertex = parents[id]
+            var vertex: Int? = id
+            while let node = vertex {
+                if vertices[node] != route.last { route.append(vertices[node]) }
+                vertex = parents[node]
             }
             return Array(route.reversed())
+        }
+
+        func withBridgeApproach(_ path: [CGPoint]) -> [CGPoint] {
+            path.first == CityBridge.join ? [CityRoadNetwork.commuteEntry] + path : path
         }
 
         private static func contains(_ point: CGPoint, in segment: Segment) -> Bool {

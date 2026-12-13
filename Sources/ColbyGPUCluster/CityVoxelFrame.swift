@@ -5,6 +5,8 @@ import simd
 /// coordinates in texels, and translate to the exact sprite pivot at lookup.
 @MainActor
 final class CityVoxelFrame {
+    let cameraScale: CGFloat
+    private var resolvedStamps: [ObjectIdentifier: (CityVoxelCache.Stamp, GraphicsContext.ResolvedImage)] = [:]
     let sample: CityPalette.Sample
     let lighting: CityLighting.Sample
     let localIntensity: Double
@@ -26,15 +28,29 @@ final class CityVoxelFrame {
     /// Visible runtime era and festival-light strength per plot id.
     let runtimeEras: [String: CityRuntimeEra]
     let festivalLights: [String: Double]
+    let directives: CityWorldDirectives
     let construction: [String: CityWorldSimulation.DensityTransition]
+    var pavilions: [CityRenderer.PavilionSlot: CityRenderer.VoxelPavilion] = [:]
     var storm: Bool { mood.tier == .storm }
-    private static let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
+    private static let density = Float(CityScale.groundTexelsPerWorldUnit)
     private static let cellSize = density * 8
+    static let maximumReceiverExtent: Float = 4
     private var cells: [SIMD2<Int>: [CityPixelLight]] = [:]
-    private var pools: [(light: CityPixelLight, bounds: CGRect)] = []
+    var hasSurfaceLights: Bool { !cells.isEmpty }
+    private struct Pool {
+        let light: CityPixelLight
+        let bounds: CGRect
+    }
+    private var pools: [Pool] = []
+    // Index each emitter once. A podium queries only its own rows plus
+    // the largest pool radius, rather than scanning the entire city.
+    private static let rowHeight: CGFloat = 32
+    private var poolRows: [Int: [Int]] = [:]
+    private var maxPoolRadius: CGFloat = 0
 
     init(sample: CityPalette.Sample, frame: CityFrameState, time: TimeInterval, flash: Double,
          cameraScale: CGFloat, interacting: Bool) {
+        self.cameraScale = cameraScale
         self.interacting = interacting
         rasterStride = cameraScale < 0.8 ? 6 : cameraScale < 1.6 ? 3 : cameraScale < 3 ? 2 : 1
         self.sample = sample
@@ -45,9 +61,20 @@ final class CityVoxelFrame {
         identity = frame.identity
         runtimeEras = frame.runtimeEras
         festivalLights = frame.festivalLights
+        directives = frame.directives
         construction = frame.construction
         self.time = time
         self.flash = flash > 0.04
+    }
+
+    /// Keep context-bound images only for this overlay Canvas. Retain the
+    /// stamps so an eviction cannot recycle an identity during the frame.
+    func resolve(_ stamp: CityVoxelCache.Stamp, image: Image, in context: GraphicsContext) -> GraphicsContext.ResolvedImage {
+        let key = ObjectIdentifier(stamp)
+        if let hit = resolvedStamps[key] { return hit.1 }
+        let image = context.resolve(image)
+        resolvedStamps[key] = (stamp, image)
+        return image
     }
 
     private func cell(_ v: Float) -> Int { Int(floor(v / Self.cellSize)) }
@@ -59,43 +86,60 @@ final class CityVoxelFrame {
 
     func add(_ light: CityPixelLight, castsPool: Bool = true) {
         let p = light.position, r = light.radius
-        let reach = r + 4 * Self.density
-        for y in cell(p.y - reach)...cell(p.y + reach) {
-            for x in cell(p.x - reach)...cell(p.x + reach) {
-                cells[SIMD2(x, y), default: []].append(light)
+        // An unattenuated light below the surface rank cutoff cannot
+        // affect any stamp; its ground pool has a separate cutoff.
+        if light.intensity * Float(localIntensity) > 0.05 {
+            let reach = r + Self.maximumReceiverExtent * Self.density
+            for y in cell(p.y - reach)...cell(p.y + reach) {
+                for x in cell(p.x - reach)...cell(p.x + reach) {
+                    cells[SIMD2(x, y), default: []].append(light)
+                }
             }
         }
-        if castsPool && p.z < r + Self.density {
+        if castsPool && p.z < r + Self.density && Double(light.intensity) * localIntensity * 0.66 > 0.012 {
             let unit = CGFloat(Self.density)
-            pools.append((light, CGRect(x: CGFloat(p.x - r) / unit, y: CGFloat(p.y - r) / unit,
-                                        width: CGFloat(2 * r) / unit, height: CGFloat(2 * r) / unit)))
+            let bounds = CGRect(x: CGFloat(p.x - r) / unit, y: CGFloat(p.y - r) / unit,
+                                width: CGFloat(2 * r) / unit, height: CGFloat(2 * r) / unit)
+            let row = Int(floor(bounds.midY / Self.rowHeight))
+            poolRows[row, default: []].append(pools.count)
+            maxPoolRadius = max(maxPoolRadius, bounds.height / 2)
+            pools.append(Pool(light: light, bounds: bounds))
         }
     }
 
-    func lights(at point: CGPoint, surfaceZ: CGFloat = 0, extent: Float = 1.8) -> [CityPixelLight] {
+    /// Rank lights near the footprint center, but return them relative to
+    /// the exact 3D stamp pivot. Both results and radii are 1× ground texels.
+    func lights(at point: CGPoint, surfaceZ: CGFloat = 0, around groundCenter: CGPoint? = nil,
+                extent: Float = 1.8) -> [CityPixelLight] {
+        guard !cells.isEmpty else { return [] }
         let w = IsoProjection.unproject(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz))
         let pivot = SIMD3(Float(w.x), Float(w.y), Float(surfaceZ)) * Self.density
-        guard let nearby = cells[SIMD2(cell(pivot.x), cell(pivot.y))] else { return [] }
+        let center = groundCenter.map { point in
+            let ground = IsoProjection.unproject(point)
+            return SIMD2(Float(ground.x), Float(ground.y)) * Self.density
+        } ?? SIMD2(pivot.x, pivot.y)
+        guard let nearby = cells[SIMD2(cell(center.x), cell(center.y))] else { return [] }
         var result: [CityPixelLight] = []
         var scores = SIMD4<Float>(repeating: 0)
+        let margin = extent * Self.density
         for source in nearby {
-            let delta = source.position - pivot
-            let reach = source.radius + extent * Self.density
-            let distance2 = delta.x * delta.x + delta.y * delta.y
+            let delta = SIMD2(source.position.x, source.position.y) - center
+            let reach = source.radius + margin
+            let distance2 = simd_length_squared(delta)
             guard distance2 < reach * reach else { continue }
             if let heading = source.beamHeading {
                 let beam = CityPixelLighting.beamDirections[heading]
-                let forward = -(beam.x * delta.x + beam.y * delta.y)
+                let forward = -simd_dot(beam, delta)
                 let offset = abs(beam.x * delta.y - beam.y * delta.x)
-                guard forward > -extent * Self.density,
-                      offset < 0.12 * source.radius + 0.42 * forward + 1.1 * extent * Self.density else { continue }
+                guard forward > -margin,
+                      offset < 0.12 * source.radius + 0.42 * forward + 1.1 * margin else { continue }
             }
             let score = source.intensity * (1 - distance2 / (reach * reach))
             guard score * Float(localIntensity) > 0.05 else { continue }
             let slot = result.count < 4 ? result.count : scores.indices.min { scores[$0] < scores[$1] }!
             guard score > scores[slot] else { continue }
             scores[slot] = score
-            let relative = CityPixelLight(position: delta, color: source.color, radius: source.radius,
+            let relative = CityPixelLight(position: source.position - pivot, color: source.color, radius: source.radius,
                                           intensity: source.intensity, beamHeading: source.beamHeading)
             if slot == result.count { result.append(relative) } else { result[slot] = relative }
         }
@@ -111,19 +155,31 @@ final class CityVoxelFrame {
         canvas.blendMode = .screen
         let z = plot == nil ? 0 : CityScale.plotSlabHeight
         let pad = plot.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
-        for (light, bounds) in pools {
-            if let pad, !bounds.intersects(pad) { continue }
+        func draw(_ pool: Pool) {
+            let light = pool.light, bounds = pool.bounds
             let vertical = (light.position.z - Float(z) * Self.density) / light.radius
             let section = 1 - vertical * vertical
-            guard section > 0 else { continue }
+            guard section > 0 else { return }
             let opacity = Double(section * section * light.intensity) * localIntensity * 0.66
-            guard opacity > 0.012 else { continue }
+            guard opacity > 0.012 else { return }
             let radius = bounds.width * 0.5 * CGFloat(sqrt(2 * section))
             let cx = IsoProjection.project(bounds.midX, bounds.midY, z)
             let rx = radius * IsoProjection.s, ry = radius * IsoProjection.fy
             canvas.opacity = min(0.88, opacity)
             canvas.draw(Self.stamp(light.color, heading: light.beamHeading),
                         in: CGRect(x: cx.x - rx, y: cx.y - ry, width: 2 * rx, height: 2 * ry))
+        }
+        guard let pad else {
+            for pool in pools { draw(pool) }
+            return
+        }
+        let first = Int(floor((pad.minY - maxPoolRadius) / Self.rowHeight))
+        let last = Int(floor((pad.maxY + maxPoolRadius) / Self.rowHeight))
+        for row in first...last {
+            guard let indices = poolRows[row] else { continue }
+            for index in indices where pools[index].bounds.intersects(pad) {
+                draw(pools[index])
+            }
         }
     }
 
@@ -177,7 +233,7 @@ final class CityVoxelFrame {
 extension CityRenderer {
     func gatherLights(into field: CityVoxelFrame, plan: CityRenderPlan, band: ZoomBand, chasm: CGRect?,
                       frame: CityFrameState, date: Date) {
-        let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
+        let density = Float(CityScale.groundTexelsPerWorldUnit)
         let visible = plan.visibleRect.insetBy(dx: -55, dy: -55)
         let headlightsOn = field.policy.vehicleHeadlightsOn
         func carLights(_ car: CityVehicle, hazard: Bool = false) {
@@ -219,14 +275,18 @@ extension CityRenderer {
         for (index, car) in frame.vehicles.queue.enumerated() {
             carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
         }
-        for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) {
-            gatherRisingScaffoldLights(into: field, plot: plot, date: date)
-            for building in visiblePavilions(for: plot) {
-                let p = CityVoxelBuildings.origin(plot: plot, building: building)
-                let base = SIMD3(Float(p.x), Float(p.y), 0) * density
-                for light in voxelBuildingLights(for: plot, building: building, sample: field.sample, date: date) {
-                    field.add(CityPixelLight(position: base + light.position, color: light.color,
-                                             radius: light.radius, intensity: light.intensity))
+        if field.sample.night > 0.02 || field.policy.scaffoldWorkLampsOn {
+            for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) {
+                gatherRisingScaffoldLights(into: field, plot: plot, date: date)
+                for building in visiblePavilions(for: plot) {
+                    let lights = voxelBuildingLights(for: plot, building: building, sample: field.sample, date: date)
+                    guard !lights.isEmpty else { continue }
+                    let p = CityVoxelBuildings.origin(plot: plot, building: building)
+                    let base = SIMD3(Float(p.x), Float(p.y), 0) * density
+                    for light in lights {
+                        field.add(CityPixelLight(position: base + light.position, color: light.color,
+                                                 radius: light.radius, intensity: light.intensity))
+                    }
                 }
             }
         }

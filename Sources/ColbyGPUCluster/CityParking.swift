@@ -31,8 +31,7 @@ struct CityParkingSpot: Equatable, Sendable {
     let target: Target
     let roadAccess: CGPoint
     let walkAccess: CGPoint
-    let route: CityWhimsy.RouteMetrics
-    let roadRunLength: CGFloat
+    let route: CityRoadNetwork.DrivingPath
     var surfaceZ: CGFloat { 0 }
 
     var footprint: CGRect {
@@ -41,6 +40,18 @@ struct CityParkingSpot: Equatable, Sendable {
 }
 
 enum CityParkingGeometry {
+    static func civilianFill(allocationFraction: Double) -> Double {
+        0.10 + 0.85 * min(1, max(0, allocationFraction))
+    }
+
+    static func commuterPaint(_ color: RGB, seed: Int) -> RGB {
+        let shade = Double((seed / 10) % 8) * 0.03 - 0.105
+        func tint(_ channel: Double) -> Double {
+            shade < 0 ? channel * (1 + shade) : channel + (255 - channel) * shade
+        }
+        return RGB(r: tint(color.r), g: tint(color.g), b: tint(color.b))
+    }
+
     private static let stallPitch = CityScale.Vehicle.serviceTruck.width + 0.50
     private static let stallDepth = CityScale.Vehicle.serviceTruck.length + 0.57
     private static let aisleWidth: CGFloat = 3.2
@@ -165,12 +176,9 @@ enum CityParkingGeometry {
             guard let road = routes.path(to: lot.roadAccess) else { return [] }
             return lot.stalls.enumerated().map { index, stall in
                 let aisle = CGPoint(x: stall.center.x, y: lot.aisleRect.midY)
-                let route = CityWhimsy.RouteMetrics((road + [lot.aisleEntrance, aisle, stall.center]).map { ($0.x, $0.y) })
-                let offRoad = abs(lot.aisleEntrance.x - lot.roadAccess.x) + abs(lot.aisleEntrance.y - lot.roadAccess.y)
-                    + abs(lot.aisleEntrance.x - aisle.x) + abs(aisle.y - stall.center.y)
+                let route = routes.network.drivingPath(routes.withBridgeApproach(road), parkingApproach: [lot.aisleEntrance, aisle, stall.center])
                 return CityParkingSpot(center: stall.center, heading: stall.heading, target: .lot(id: lot.id, stall: index),
-                                       roadAccess: lot.roadAccess, walkAccess: aisle,
-                                       route: route, roadRunLength: route.length - offRoad)
+                                       roadAccess: lot.roadAccess, walkAccess: aisle, route: route)
             }
         }
     }
@@ -186,6 +194,7 @@ enum CityParkingGeometry {
         }
         let aprons = lots.map { $0.drivewayRect.insetBy(dx: -0.9, dy: -0.9) }
         var bays: [CityParkingSpot] = []
+        var directed = routes
         for segment in network.segments where segment.layer == .city && segment.hasSidewalks && segment.half >= 2.5 {
             let horizontal = segment.isHorizontal
             let lo = horizontal ? segment.a.x : segment.a.y, hi = horizontal ? segment.b.x : segment.b.y
@@ -201,20 +210,26 @@ enum CityParkingGeometry {
                     let center = point(along, reach)
                     let access = point(along - direction * 2.5, 0)
                     let turnout = point(along - direction * 1.05, reach)
+                    let exit = point(along + direction * 2.5, 0)
+                    let exitTurnout = point(along + direction * 1.05, reach)
                     let footprint = CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: vehicle)
-                    let maneuver = footprint.union(CGRect(x: min(access.x, center.x), y: min(access.y, center.y),
-                                                         width: abs(access.x - center.x), height: abs(access.y - center.y)))
+                    let maneuver = footprint.union(CGRect(x: min(access.x, exit.x, center.x), y: min(access.y, exit.y, center.y),
+                                                         width: max(access.x, exit.x, center.x) - min(access.x, exit.x, center.x),
+                                                         height: max(access.y, exit.y, center.y) - min(access.y, exit.y, center.y)))
                     guard !CityBridge.natureClearance.intersects(maneuver),
                           !(chasm?.intersects(maneuver) ?? false),
                           !crossings.contains(where: { $0.intersects(maneuver) }),
                           !junctions.contains(where: { $0.intersects(maneuver) }),
                           !aprons.contains(where: { $0.intersects(maneuver) }),
-                          let road = routes.path(to: access) else { continue }
-                    let route = CityWhimsy.RouteMetrics((road + [turnout, center]).map { ($0.x, $0.y) })
-                    let pullIn = hypot(access.x - turnout.x, access.y - turnout.y) + 1.05
+                          let road = directed.path(to: access, approachedAlong: heading),
+                          let outbound = directed.path(to: exit, approachedAlong: CGVector(dx: -heading.dx, dy: -heading.dy))
+                    else { continue }
+                    let route = network.drivingPath(routes.withBridgeApproach(road), parkingApproach: [turnout, center],
+                                                    outboundCenterline: routes.withBridgeApproach(outbound),
+                                                    outboundApproach: [exitTurnout, center])
                     let sidewalk = point(along, side * (segment.half + CityRoadNetwork.landingOffset))
                     bays.append(.init(center: center, heading: heading, target: .bay, roadAccess: access,
-                                      walkAccess: sidewalk, route: route, roadRunLength: route.length - pullIn))
+                                      walkAccess: sidewalk, route: route))
                 }
             }
         }

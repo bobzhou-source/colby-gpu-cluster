@@ -409,6 +409,26 @@ extension CityOccupancy {
         .activity: 0.15, .fixture: 0.15, .parkingDriveway: 0.1,
     ]
 
+    /// Courtyards are on a podium, not on the grass at street grade. Keep
+    /// rain off the fountain itself, buildings, and other solid fixtures.
+    func plazaPuddles(scape: CityScape) -> [CityRoadNetwork.Puddle] {
+        let blockers: Set<Tag> = [.building, .shop, .prop, .fixture, .tree, .activity]
+        let radius: CGFloat = 0.50
+        return scape.plazas.flatMap { plaza -> [CityRoadNetwork.Puddle] in
+            let reach = CityPlaza.fountainRadius + radius + 0.2
+            return [CGPoint(x: reach, y: 0), CGPoint(x: -reach, y: 0), CGPoint(x: 0, y: reach), CGPoint(x: 0, y: -reach)]
+                .compactMap { d in
+                    let center = CGPoint(x: plaza.x + d.x, y: plaza.y + d.y)
+                    let inset = radius + 0.08
+                    let rect = CGRect(x: center.x - inset, y: center.y - inset, width: inset * 2, height: inset * 2)
+                    guard isClear(rect: rect, blockedBy: blockers), scape.plots.contains(where: {
+                        !$0.isCivic && CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).contains(rect)
+                    }) else { return nil }
+                    return CityRoadNetwork.Puddle(center: center, radius: radius, z: CityScale.plotSlabHeight)
+                }
+        }
+    }
+
     /// Registers everything derivable from the scape alone. Campground
     /// clearings are registered by `CitySceneStaticPaths` (it owns that list)
     /// before placement resolution runs.
@@ -675,9 +695,16 @@ struct CityPlacementPlan: Sendable, Equatable {
     typealias ParkedCar = CityVehicle
 
     /// Leisure vignette per plot id (picnic, kite, dog walk, ...).
-    var activities: [String: CityWhimsy.ActivityScene] = [:]
+    var activities: [String: CityWorldDirector.ActivityScene] = [:]
     let props: [Prop]
     let parkedCars: [ParkedCar]
+    /// Separate stable fill ranks for lot stalls and curb bays.
+    var parkedCarFillRanks: [Double] = []
+
+    func showsParkedCar(at index: Int, fill: Double) -> Bool {
+        parkedCarFillRanks[index] <= fill
+    }
+
     /// Distinct parking assignments, nearest available lot stalls first.
     let commuteSpots: [String: [CityParkingSpot]]
     let occupiedBays: [CityParkingSpot]
@@ -686,6 +713,7 @@ struct CityPlacementPlan: Sendable, Equatable {
     var cpuQueueSlots: [CGPoint] = []
     /// Occupancy-validated commuter-lane stops for queued cars.
     var queueAnchors: [CGPoint] = []
+    var telemetryFrontages: [String: CityTelemetryFrontage] = [:]
     /// One mast per approach of every signalled junction.
     var trafficSignals: [TrafficSignalPost] = []
     /// One post per STOP-controlled approach.
@@ -694,9 +722,26 @@ struct CityPlacementPlan: Sendable, Equatable {
     var fantasy = CityFantasySites()
 }
 
+/// Curb furniture stays off the through sidewalk. Every pickup uses the
+/// shared right-hand offset, with its full sweep on the frontage's asphalt.
+struct CityTelemetryFrontage: Equatable, Sendable {
+    struct Pickup: Equatable, Sendable {
+        let stop: CGPoint
+        let heading: CGVector
+        let approach: CGFloat
+    }
+
+    let staging: CityWorldAnchor
+    let worker: CityWorldAnchor
+    let workerRun: CGFloat
+    let stanchions: CityWorldAnchor?
+    let tangent: CGVector
+    let pickup: Pickup?
+}
+
 enum CityPlacementResolver {
     /// Height of a GPU plot podium top, where slab props stand.
-    static let slabZ: CGFloat = CityWhimsy.plotSlabHeight
+    static let slabZ: CGFloat = CityWorldDirector.plotSlabHeight
     /// A slab prop keeps its whole footprint this far inside the podium wall.
     static let slabEdgeInset: CGFloat = 0.35
     /// A ground prop keeps this far off asphalt...
@@ -729,6 +774,136 @@ enum CityPlacementResolver {
     /// The two brick piers under the works-gate lintel, exactly as drawn.
     static func worksGatePiers(gate: CGPoint) -> [CGRect] {
         [-1.6, 1.2].map { CGRect(x: gate.x + $0, y: gate.y - 0.2, width: 0.4, height: 0.4) }
+    }
+
+    static func telemetryFrontage(for plot: CityPlot, scape: CityScape,
+                                  occupancy: CityOccupancy) -> CityTelemetryFrontage? {
+        // An entrance on the far side of a dense block can be entirely
+        // occluded. Prefer a real street on the visible front of the same
+        // podium, falling back to the entrance if that apron is occupied.
+        if !plot.isCivic {
+            let midX = plot.x + plot.w / 2
+            for street in scape.roadNetwork.segments where street.layer == .city && street.isHorizontal
+                && street.a.x <= midX && midX <= street.b.x {
+                let gap = street.a.y - street.half - (plot.y + plot.d)
+                // The inter-district verge is wider than a block sidewalk;
+                // accept up to one road width of setback, never another lot.
+                guard gap >= 0, gap <= street.half * 2,
+                      occupancy.isClear(rect: CGRect(x: midX - 0.5, y: plot.y + plot.d + 0.01,
+                                                     width: 1, height: max(0, gap - 0.02)),
+                                        blockedBy: [.plot, .river, .building]) else { continue }
+                if let site = resolveFrontage(for: plot, scape: scape, occupancy: occupancy, front: street) {
+                    return site
+                }
+            }
+        }
+        return resolveFrontage(for: plot, scape: scape, occupancy: occupancy, front: nil)
+    }
+
+    private static func resolveFrontage(for plot: CityPlot, scape: CityScape, occupancy: CityOccupancy,
+                                        front: CityRoadNetwork.Segment?) -> CityTelemetryFrontage? {
+        let civic = plot.isCivic
+        let curb: CGPoint, roadCenter: CGPoint
+        let half: CGFloat, nx: CGFloat, ny: CGFloat
+        if civic {
+            // Floating civic slabs have no drivable curb. Use their visible
+            // apron, testing the same hall and silo footprints as the island.
+            curb = CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d)
+            roadCenter = curb
+            half = 0
+            nx = 0
+            ny = -1
+        } else if let front {
+            half = front.half
+            roadCenter = CGPoint(x: plot.x + plot.w / 2, y: front.a.y)
+            curb = CGPoint(x: roadCenter.x, y: roadCenter.y - half)
+            nx = 0
+            ny = -1
+        } else {
+            // Entry paths resolve against the actual street network.
+            guard let path = scape.entryPath(for: plot.id), path.count >= 2, let end = path.last else { return nil }
+            curb = CGPoint(x: end.0, y: end.1)
+            let road = path[path.count - 2]
+            roadCenter = CGPoint(x: road.0, y: road.1)
+            half = hypot(curb.x - roadCenter.x, curb.y - roadCenter.y)
+            guard half > 0 else { return nil }
+            nx = (curb.x - roadCenter.x) / half
+            ny = (curb.y - roadCenter.y) / half
+        }
+        let tangent = CGVector(dx: ny, dy: -nx)
+        let plotEdge = nx > 0 ? plot.x : nx < 0 ? -plot.x - plot.w
+            : ny > 0 ? plot.y : -plot.y - plot.d
+        let setback = plotEdge - curb.x * nx - curb.y * ny
+        let podium = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+            .insetBy(dx: slabEdgeInset, dy: slabEdgeInset)
+        let blockers = civic ? CityNavGraph.hardTags.subtracting([.terrain]) : CityNavGraph.hardTags
+        let masses = civic ? (plot.civicArchetype.halls + [plot.civicArchetype.silo]).map {
+            $0.footprint.offsetBy(dx: plot.x, dy: plot.y)
+        } : []
+        let roadNetwork = scape.roadNetwork
+        let street = civic ? nil : front ?? roadNetwork.segments.first {
+            $0.layer == .city && abs($0.half - half) < 0.001 && ($0.isHorizontal ? ny != 0 : $0.isVertical && nx != 0)
+                && cityPointSegmentDistance(roadCenter, $0.a, $0.b) < 0.001
+        }
+        func pickup(at distance: CGFloat) -> CityTelemetryFrontage.Pickup? {
+            let style = CityScale.Vehicle.serviceTruck
+            guard let street else { return nil }
+            let lane = CityRoadNetwork.rightLaneOffset(half: half, marking: street.marking)
+            guard lane > 0, street.marking != .boulevard
+                || lane > style.width / 2 + CityRoadNetwork.boulevardPaintHalfWidth else { return nil }
+            let stop = CGPoint(x: roadCenter.x + distance * tangent.dx + lane * nx,
+                               y: roadCenter.y + distance * tangent.dy + lane * ny)
+            let stopBounds = CityActorFootprints.roadVehicleBounds(center: stop, heading: tangent, style: style)
+            for approach: CGFloat in [2.6, 1.5, 0.8] {
+                let sweep = stopBounds.insetBy(dx: -abs(tangent.dx) * approach, dy: -abs(tangent.dy) * approach)
+                guard roadNetwork.asphaltRect(for: street).contains(sweep),
+                      !roadNetwork.crosswalks.contains(where: { $0.band.intersects(sweep) }),
+                      occupancy.isClear(rect: sweep, clearances: CityOccupancy.parkedCarBlockers) else { continue }
+                return .init(stop: stop, heading: tangent, approach: approach)
+            }
+            return nil
+        }
+        func site(along: CGFloat, across: CGFloat, radius: CGFloat) -> CityWorldAnchor? {
+            let x = curb.x + along * tangent.dx + across * nx
+            let y = curb.y + along * tangent.dy + across * ny
+            let rect = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+            guard podium.contains(rect), occupancy.isClear(rect: rect, blockedBy: blockers),
+                  !masses.contains(where: { $0.intersects(rect) }) else { return nil }
+            return CityWorldAnchor(x: x, y: y, z: civic ? CivicArchetype.slabHeight : slabZ)
+        }
+
+        // Stay outside the ordinary entry apron and favor the two street-
+        // facing shoulders. Test the whole worker excursion, not just its end.
+        var firstClear: CityTelemetryFrontage?
+        let reach = (nx == 0 ? plot.w : plot.d) / 2 - slabEdgeInset - 0.49
+        for distance: CGFloat in [-2.2, 2.2, -3.5, 3.5, -4.8, 4.8, -1.55, 1.55,
+                                  -6.1, 6.1, -7.4, 7.4, -8.7, 8.7, -10, 10] where abs(distance) <= reach {
+            let pickup = pickup(at: distance)
+            for inset: CGFloat in [0.94, 1.44, 2.05] {
+                let across = setback + inset
+                guard let staging = site(along: distance, across: across, radius: 0.49) else { continue }
+                let sign: CGFloat = distance < 0 ? -1 : 1
+                let workerDistance = distance - sign * 0.98
+                let movingWorker = site(along: workerDistance, across: across, radius: 0.47)
+                guard let worker = movingWorker ?? site(along: workerDistance, across: across, radius: 0.20)
+                    ?? site(along: distance + sign * 0.96, across: across, radius: 0.20) else { continue }
+                let workerRun: CGFloat = movingWorker == nil ? 0 : 0.28
+                func postPair(at offset: CGFloat) -> CityWorldAnchor? {
+                    guard let anchor = site(along: offset, across: across, radius: 0.44),
+                          hypot(anchor.x - worker.x, anchor.y - worker.y) >= 0.64 + workerRun else { return nil }
+                    return anchor
+                }
+                let stanchions = postPair(at: -distance) ?? postPair(at: distance + sign * 1.20)
+                let site = CityTelemetryFrontage(staging: staging, worker: worker, workerRun: workerRun,
+                                                 stanchions: stanchions, tangent: tangent, pickup: pickup)
+                if pickup != nil, stanchions != nil { return site }
+                if firstClear == nil || (pickup != nil && firstClear?.pickup == nil)
+                    || (stanchions != nil && firstClear?.pickup == nil && firstClear?.stanchions == nil) {
+                    firstClear = site
+                }
+            }
+        }
+        return firstClear
     }
 
     /// What a CPU-queue waiter's standing spot must clear.
@@ -848,9 +1023,9 @@ enum CityPlacementResolver {
 
         // Activities claim their ground next, so every prop and car placed
         // below yields to the picnic blanket, kite flyer or dog-walk orbit.
-        var activities: [String: CityWhimsy.ActivityScene] = [:]
+        var activities: [String: CityWorldDirector.ActivityScene] = [:]
         for plot in scape.plots where !plot.isCivic {
-            guard let scene = CityWhimsy.activityScene(
+            guard let scene = CityWorldDirector.activityScene(
                 for: plot,
                 occupancy: occupancy,
                 groundBounds: groundBounds
@@ -995,7 +1170,7 @@ enum CityPlacementResolver {
         let lotCount = scape.parkingLotSpots.count
         var free = candidates.map { occupancy.isClear(rect: $0.footprint, clearances: CityOccupancy.parkedCarBlockers) }
         var occupiedBays: [CityParkingSpot] = []
-        func takeSpot(for plot: CityPlot) -> CityParkingSpot? {
+        func takeSpot(for plot: CityPlot, preferLot: Bool = true) -> CityParkingSpot? {
             let x = plot.x + plot.w / 2, y = plot.y + plot.d / 2
             func nearest(_ indices: Range<Int>) -> Int? {
                 var best: Int?, bestDistance = CGFloat.infinity
@@ -1007,7 +1182,8 @@ enum CityPlacementResolver {
                 }
                 return best
             }
-            while let index = nearest(0..<lotCount) ?? nearest(lotCount..<candidates.count) {
+            let lots = 0..<lotCount, bays = lotCount..<candidates.count
+            while let index = preferLot ? nearest(lots) ?? nearest(bays) : nearest(bays) ?? nearest(lots) {
                 free[index] = false
                 let spot = candidates[index]
                 guard occupancy.isClear(rect: spot.footprint, clearances: CityOccupancy.parkedCarBlockers) else { continue }
@@ -1017,14 +1193,24 @@ enum CityPlacementResolver {
             return nil
         }
         var parkedCars: [CityPlacementPlan.ParkedCar] = []
-        for plot in scape.plots {
+        var lotCars: [Int] = [], curbCars: [Int] = []
+        for plot in scape.plots where !plot.isCivic {
             let count = (cityStableByteHash(plot.id) & Int.max) % 3
             for index in 0..<count {
-                guard let spot = takeSpot(for: plot) else { break }
+                guard let spot = takeSpot(for: plot, preferLot: index == 0) else { break }
                 let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
                 let car = CityVehicleSystem.parked(plotID: plot.id, x: spot.center.x, y: spot.center.y, hash: hash, heading: spot.heading)
                 occupancy.register(rect: car.groundFootprint, tag: .parkedCar)
+                if spot.target == .bay { curbCars.append(parkedCars.count) }
+                else { lotCars.append(parkedCars.count) }
                 parkedCars.append(car)
+            }
+        }
+        var parkedCarFillRanks = [Double](repeating: 0, count: parkedCars.count)
+        for group in [lotCars, curbCars] {
+            let ranked = group.sorted { parkedCars[$0].roadStyleHash < parkedCars[$1].roadStyleHash }
+            for (rank, index) in ranked.enumerated() {
+                parkedCarFillRanks[index] = (Double(rank) + 0.5) / Double(ranked.count)
             }
         }
 
@@ -1041,14 +1227,19 @@ enum CityPlacementResolver {
             }
         }
 
+        let telemetryFrontages = Dictionary(uniqueKeysWithValues: scape.plots.compactMap { plot in
+            telemetryFrontage(for: plot, scape: scape, occupancy: occupancy).map { (plot.id, $0) }
+        })
         return CityPlacementPlan(
             activities: activities,
             props: props,
             parkedCars: parkedCars,
+            parkedCarFillRanks: parkedCarFillRanks,
             commuteSpots: commuteSpots,
             occupiedBays: occupiedBays,
             cpuQueueSlots: scape.worksGate.map { cpuQueueSlots(gate: $0, occupancy: occupancy) } ?? [],
             queueAnchors: CityVehicleSystem.validatedQueueAnchors(occupancy: occupancy),
+            telemetryFrontages: telemetryFrontages,
             trafficSignals: posts.signals,
             stopSigns: posts.stops
         )

@@ -10,6 +10,120 @@ enum CityVoxelProps {
     static let woodEdge: UInt32 = 0xC6945D
     static let endGrain: UInt32 = 0x825137
 
+    // Human-scale worksite kit. The beacon top is one hard-hat tall;
+    // the stripe board itself stands at waist height.
+    static let barricadeLength = CityScale.humanShoulderTexels * 4
+    static let barricadeDepth = CityScale.humanShoulderTexels + 4
+    static let barricadeHeight = CityScale.humanHeightTexels
+    static let barricadeConeX = barricadeLength / 2 + 5
+    static let barricadeConeY = 4
+
+    static func hazardBarricade(beaconOn: Bool) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let half = barricadeLength / 2
+        let boardTop = barricadeHeight - 6
+        for x in [-half + 6, half - 9] {
+            // Two raked pairs of feet; each trestle narrows toward its saddle.
+            for step in 0..<4 {
+                let spread = barricadeDepth / 2 - step
+                stack.box(x, -spread, 4 * step, 3, 3, 5, endGrain, material: .wood)
+                stack.box(x, spread - 3, 4 * step, 3, 3, 5, wood, material: .wood)
+            }
+            stack.box(x, -4, 8, 3, 8, 2, woodEdge, material: .wood)
+        }
+        stack.box(-half, -2, boardTop - 6, barricadeLength, 4, 6, wood, material: .wood)
+        for row in 0..<6 {
+            for x in stride(from: -half - 8 + row, to: half, by: 8) {
+                let start = max(-half, x)
+                let end = min(half, x + 4)
+                stack.box(start, 1, boardTop - 6 + row, end - start, 2, 1, 0xD86531, material: .wood)
+                let paleStart = max(-half, x + 4)
+                let paleEnd = min(half, x + 8)
+                stack.box(paleStart, 1, boardTop - 6 + row, paleEnd - paleStart, 2, 1, 0xEEE2C4, material: .wood)
+            }
+        }
+        let lampX = half - 10
+        stack.box(lampX, -3, boardTop, 6, 6, 2, iron, material: .metal)
+        stack.box(lampX + 1, -2, boardTop + 2, 4, 4, 3, 0xFFAA39,
+                  material: .glass, emission: beaconOn ? 245 : 70)
+        stack.box(lampX + 2, -1, boardTop + 5, 2, 2, 1, 0xF9C35C,
+                  material: .glass, emission: beaconOn ? 255 : 96)
+
+        let (cx, cy) = (barricadeConeX, barricadeConeY)
+        stack.box(cx - 6, cy - 6, 0, 12, 12, 2, iron, material: .metal)
+        for (z, half, height) in [(2, 4, 3), (5, 3, 3), (8, 2, 2), (10, 1, 3)] {
+            stack.box(cx - half, cy - half, z, half * 2, half * 2, height, z == 8 ? 0xEEE2C4 : 0xE97831)
+        }
+        return stack
+    }
+
+    static let constructionCraneFoot = CityScale.humanShoulderTexels * 2
+    static let constructionCraneHeight = CityScale.humanHeightTexels * 4
+
+    static func constructionCrane() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let r = constructionCraneFoot / 2
+        let boom = constructionCraneHeight - 12
+        let yellow: UInt32 = 0xBC8C44
+        let dark: UInt32 = 0x715E4B
+        stack.box(-r, -r, 0, r * 2, r * 2, 3, iron, material: .metal)
+        stack.box(-7, -7, 3, 14, 14, 3, dark, material: .metal)
+        for x in [-5, 3] {
+            for y in [-5, 3] { stack.box(x, y, 6, 2, 2, boom - 5, yellow, material: .metal) }
+        }
+        for z in stride(from: 8, to: boom - 8, by: 12) {
+            for y in [-5, 3] {
+                stack.box(-5, y, z, 10, 2, 2, dark, material: .metal)
+                for k in 0..<4 {
+                    stack.box(-5 + 2 * k, y, z + 2 * k + 2, 3, 2, 3, yellow, material: .metal)
+                }
+            }
+        }
+        stack.box(-8, -6, boom - 9, 13, 12, 4, iron, material: .metal)
+        stack.box(-6, 0, boom - 5, 12, 7, 8, 0x54747D, material: .glass)
+        stack.box(-7, -1, boom + 3, 14, 9, 2, dark, material: .metal)
+        // Open jib, rear counterweight and a hanging hook.
+        for y in [-4, 2] {
+            stack.box(-17, y, boom + 4, 59, 2, 2, yellow, material: .metal)
+            stack.box(-17, y, boom + 10, 59, 2, 2, yellow, material: .metal)
+            for x in stride(from: -16, to: 42, by: 8) {
+                stack.box(x, y, boom + 5, 2, 2, 5, dark, material: .metal)
+                stack.box(x + 2, y, boom + 7, 4, 2, 2, yellow, material: .metal)
+            }
+        }
+        stack.box(-17, -5, boom - 2, 9, 10, 6, 0x676671, material: .stone)
+        stack.box(32, -2, boom + 1, 6, 4, 3, dark, material: .metal)
+        stack.box(34, -1, boom - 24, 2, 2, 25, ironEdge, material: .metal)
+        stack.box(33, -2, boom - 28, 5, 4, 4, yellow, material: .metal)
+        return stack
+    }
+
+    /// Local origin is the top of the timber floor. The cable ends align
+    /// with the two sheaves in the scaffold cap beam.
+    static func scaffoldHoist(width: Int, depth: Int, cableHeight: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let left = -width / 2, back = -depth / 2
+        let right = left + width
+        stack.box(left, back, -4, width, depth, 2, iron, material: .metal)
+        for x in stride(from: left, to: right, by: 4) {
+            stack.box(x, back + 1, -2, min(4, right - x), depth - 2, 2,
+                      (x - left).isMultiple(of: 8) ? wood : woodEdge, material: .wood)
+        }
+        for y in [back, back + depth - 2] {
+            stack.box(left, y, -2, width, 2, 2, ironEdge, material: .metal)
+            stack.box(left, y, 11, width, 2, 2, ironEdge, material: .metal)
+            for x in [left, right - 2] {
+                stack.box(x, y, 0, 2, 2, 12, ironEdge, material: .metal)
+                stack.box(x, y, 8, 2, 2, 2, 0xB88A4B, material: .metal)
+            }
+        }
+        for x in [left + 2, right - 4] {
+            stack.box(x - 1, -2, 0, 4, 4, 3, iron, material: .metal)
+            stack.box(x, -1, 3, 2, 2, cableHeight - 3, 0x81919B, material: .metal)
+        }
+        return stack
+    }
+
     private static let lanternGlassZ = CityScale.Prop.streetLamp.heightTexels - 20
     private static let lanternGlassHeight = 10
     static let lanternLightHeight = Float(CityScale.world(lanternGlassZ + lanternGlassHeight / 2))
@@ -204,7 +318,7 @@ enum CityVoxelProps {
 
     /// Terracotta pot with a stepped belly, dark soil and lip glaze. Four
     /// coarse tuft silhouettes keep repeated pots distinct without a unique cache entry per site.
-    static func planter(variant: Int) -> CityVoxelStack {
+    static func planter(variant: Int, wilted: Bool = false) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.planter
         let w = size.lengthTexels, d = size.widthTexels
@@ -217,6 +331,12 @@ enum CityVoxelProps {
         stack.box(x + 2, y + 2, soil, w - 4, d - 4, 1, 0x554537, material: .matte)
         for (i, center) in [(-4, -2), (0, 1), (3, -3), (2, 4)].enumerated() {
             let (x, y) = center
+            if wilted {
+                let lean = i.isMultiple(of: 2) ? 2 : -2
+                stack.box(x, y, soil + 1, 2, 2, 2, 0x786849, material: .foliage)
+                stack.box(x + lean - 1, y, soil + 2, 3, 2, 1, 0x967B50, material: .foliage)
+                continue
+            }
             let height = 2 + (variant + i) % 4
             stack.box(x - 1, y - 1, soil, 3, 3, height, 0x577847, material: .foliage)
             stack.box(x - 2, y - 2, soil + height / 2, 4, 4, 2, 0x749456, material: .foliage)
@@ -441,7 +561,64 @@ enum CityVoxelProps {
         return stack
     }
 
+    /// The coping is the walking surface; the footing recesses beneath it.
+    static func plotPodium(width: Int, depth: Int, height: Int, ruined: Bool) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(1, 1, 0, width - 2, depth - 2, height - 1, ruined ? 0x6E6467 : 0x847E79, material: .stone)
+        stack.box(0, 0, height - 1, width, depth, 1, ruined ? 0xA39887 : 0xC5B99F, material: .stone)
+        return stack
+    }
+
     static let islandTexelsPerUnit = CityScale.groundTexelsPerWorldUnit / CityScale.islandScale
+
+    static func islandSpillY(depth: Int) -> Int { -(depth / 2) + depth * 42 / 100 }
+    static func islandSpillHalfWidth(depth: Int) -> Int { max(4, depth / 23) }
+
+    /// Limestone overlook: machined footings, piers, and twin cap courses.
+    /// The north side supplies the shared corner post.
+    static func chasmRail(length: Int, alongX: Bool) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        func course(_ start: Int, _ lateral: Int, _ z: Int, _ span: Int, _ depth: Int, _ h: Int, _ color: UInt32) {
+            stack.box(alongX ? start : lateral, alongX ? lateral : start, z,
+                      alongX ? span : depth, alongX ? depth : span, h, color, material: .stone)
+        }
+        let bays = max(1, Int((Double(length) / 36).rounded()))
+        for bay in 0..<bays {
+            let start = length * bay / bays, end = length * (bay + 1) / bays
+            course(start, -1, 4, end - start, 2, 2, 0x938C83)
+            course(start, -1, 6, end - start, 3, 1, 0xC5BBB0)
+        }
+        for post in (alongX ? 0 : 1)...bays {
+            let position = length * post / bays
+            course(position - 2, -2, 0, 5, 5, 2, 0x838077)
+            course(position - 1, -1, 2, 3, 3, 5, 0xB4AA9B)
+            course(position - 2, -2, 7, 5, 5, 1, 0xD4C8B6)
+        }
+        return stack
+    }
+
+    /// Falling water clings to the lip in narrow sheets, stepping outward
+    /// into staggered rivulets. The bright foam moves down in four phases.
+    static func islandWaterfall(halfWidth: Int, drop: Int, phase: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let tones: [UInt32] = [0x5298B5, 0x84BFD1, 0xB0E0E7]
+        for y in stride(from: -halfWidth, to: halfWidth, by: 2) {
+            let stream = (y + halfWidth) / 2
+            let length = drop - stream * 11 % 24
+            for fall in stride(from: 0, to: length, by: 5) {
+                let height = min(5, length - fall)
+                let x = 1 + fall * fall / (drop * 6) + stream % 3
+                let foam = ((fall / 5 - phase + stream * 3) & 3) == 0
+                let color = foam ? 0xDDF6F5 : tones[stream % tones.count]
+                stack.box(x, y, -fall - height, 2, 2, height, color, material: .glass,
+                          emission: foam ? 42 : 6)
+            }
+            let spray = (stream + phase) & 3
+            stack.box(4 + length / 6 + spray, y, -length - 4 - spray, 2, 2, 3,
+                      0xB7DEEC, material: .glass, emission: 22)
+        }
+        return stack
+    }
 
     /// The deep keel sits toward the near corner: a centred point would
     /// disappear behind the lawn at the camera's 3.4:5.5 pitch.
@@ -465,8 +642,8 @@ enum CityVoxelProps {
         let x1 = x0 + width, y1 = y0 + depth
         let length = keel(width, depth)
         let cols = max(1, width / 27), rows = max(1, depth / 27)
-        let spillY = y0 + depth * 42 / 100
-        let channel = max(4, depth / 23)
+        let spillY = islandSpillY(depth: depth)
+        let channel = islandSpillHalfWidth(depth: depth)
 
         // Deep shadow in the joints, then a field of uneven basalt teeth.
         stack.box(x0 + 2, y0 + 2, -23, width - 4, depth - 4, 16, 0x393B4E, material: .slate)
@@ -655,6 +832,114 @@ enum CityVoxelProps {
             stack.box(x + dx, y + dy + 2, z - h, 2, 1, h, glint, material: .glass, emission: shine)
             stack.box(x + dx - 1, y + dy - 1, z - h - 3, 3, 3, 3, body, material: .glass, emission: glow &+ 10)
         }
+    }
+
+    // MARK: - Scheduler instruments
+
+    static func vramTank(level: Int, pigment: UInt32, emission: UInt8) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let caseColor: UInt32 = 0x364650
+        let trim: UInt32 = 0xA4B3A6
+        for x in [-19, 11] {
+            stack.box(x, -13, -12, 8, 26, 16, caseColor, material: .metal)
+        }
+        stack.box(-21, -15, 2, 42, 30, 5, caseColor, material: .metal)
+        stack.box(-19, -13, 7, 38, 26, 25, 0x294351, material: .glass)
+        let fill = level * 2
+        if fill > 0 {
+            stack.box(-19, -13, 7, 38, 26, fill, pigment, material: .glass, emission: emission)
+        }
+        // The contrasting meniscus and half-way marks stay readable down to
+        // district scale, even when the current fill is only a few texels.
+        if (1...11).contains(level) {
+            stack.box(-19, -13, 7 + fill, 38, 26, 2, pigment, material: .glass,
+                      emission: UInt8(clamping: Int(emission) + 30))
+        }
+        for x in [-20, 17] {
+            stack.box(x, -14, 7, 3, 28, 25, trim, material: .metal)
+        }
+        stack.box(-4, 13, 7, 3, 2, 24, caseColor, material: .metal)
+        for z in stride(from: 10, through: 28, by: 6) {
+            stack.box(-1, 13, z, z == 22 ? 7 : 4, 2, 2, trim, material: .metal)
+        }
+        stack.box(-21, -15, 31, 42, 30, 4, trim, material: .metal)
+        stack.box(-17, -11, 35, 34, 22, 3, caseColor, material: .metal)
+        stack.box(-7, -4, 38, 14, 8, 4, trim, material: .metal)
+        return stack
+    }
+
+    static func ownJobPennant(phase: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let bronze: UInt32 = 0xBD9560
+        stack.box(-6, -5, -8, 12, 10, 11, 0x454451, material: .metal)
+        stack.box(-2, -2, 2, 4, 4, 50, bronze, material: .metal)
+        stack.box(-3, -3, 50, 6, 6, 5, 0xF0CA72, material: .metal)
+        for i in 0..<10 {
+            let wave = sin(Double(phase - i) * .pi / 4)
+            let y = Int((wave * Double(min(10, i * 2))).rounded())
+            let z = 44 - i / 2 + Int((wave * 2).rounded())
+            let height = 20 - i
+            let fabric: UInt32 = i % 3 == 0 ? 0xDA7F25 : 0xEBA533
+            stack.box(1 + i * 4, y, z - height, 5, 3, height, fabric)
+            stack.box(1 + i * 4, y, z - 3, 5, 4, 3, 0xFFDB7C)
+            if (2...6).contains(i) {
+                let badge = 8 - abs(4 - i) * 3
+                stack.box(1 + i * 4, y + 3, z - 9 - badge / 2, 5, 1, badge, 0xFFF3C5)
+            }
+        }
+        return stack
+    }
+
+    static func releaseBeacon(emission: UInt8) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-8, -8, -8, 16, 16, 10, 0x4A4E53, material: .metal)
+        stack.box(-4, -4, 2, 8, 8, 17, 0x71797B, material: .metal)
+        stack.box(-9, -9, 18, 18, 18, 5, 0x52433D, material: .metal)
+        stack.box(-7, -7, 23, 14, 14, 11, 0xFFAA43, material: .glass, emission: emission)
+        stack.box(-5, 7, 26, 10, 1, 4, 0xFFDE83, material: .glass, emission: emission)
+        stack.box(7, -5, 26, 1, 10, 4, 0xFFDE83, material: .glass, emission: emission)
+        for x in [-8, 6] {
+            for y in [-8, 6] { stack.box(x, y, 22, 2, 2, 13, 0x725751, material: .metal) }
+        }
+        stack.box(-9, -9, 34, 18, 18, 3, 0x4A4E53, material: .metal)
+        return stack
+    }
+
+    static func dispatchCrates() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        for y in [-12, 0, 10] { stack.box(-16, y, 0, 32, 4, 3, 0x6A5140, material: .wood) }
+        for x in stride(from: -16, to: 16, by: 5) {
+            stack.box(x, -13, 3, 4, 27, 3, 0xB18559, material: .wood)
+        }
+        packedCrate(&stack, x: -14, y: -11, z: 6, size: 17)
+        packedCrate(&stack, x: 4, y: 0, z: 6, size: 11)
+        packedCrate(&stack, x: -12, y: -7, z: 23, size: 10)
+        return stack
+    }
+
+    static func packedCrate(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, size: Int) {
+        stack.box(x, y, z, size, size, size, 0xAE784A, material: .wood)
+        for n in [1, size - 3] {
+            stack.box(x, y + size, z + n, size, 1, 2, 0x714C39, material: .wood)
+            stack.box(x + size, y, z + n, 1, size, 2, 0x714C39, material: .wood)
+        }
+        stack.box(x + size / 2 - 1, y, z + size, 3, size, 1, 0x3B8279, material: .metal)
+        stack.box(x + size / 2 - 1, y + size, z, 3, 1, size, 0x3B8279, material: .metal)
+        stack.box(x + 2, y + size + 1, z + size / 2 - 2, 4, 1, 4, 0xE9DBAE)
+    }
+
+    static func reservationStanchions() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        for x in [-11, 11] {
+            stack.box(x - 4, -4, 0, 8, 8, 3, 0x3D3D45, material: .metal)
+            stack.box(x - 2, -2, 3, 4, 4, 17, 0xEB8F35)
+            stack.box(x - 2, -2, 10, 4, 4, 4, 0xFFF4D4)
+            stack.box(x - 3, -3, 20, 6, 6, 2, 0xEB8F35)
+        }
+        for x in stride(from: -10, through: 10, by: 2) {
+            stack.box(x, -1, 13 + abs(x) / 3, 3, 2, 2, 0xF4C75D, material: .wood)
+        }
+        return stack
     }
 
     static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] {

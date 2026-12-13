@@ -23,7 +23,7 @@ enum CityVoxelAerial {
 
     static func ufoFrame(at date: Date, reduceMotion: Bool) -> Int {
         guard !reduceMotion else { return 0 }
-        let phase = CityWhimsy.positiveRemainder(date.timeIntervalSinceReferenceDate * 6, Double(beaconPulses.count))
+        let phase = CityWorldDirector.positiveRemainder(date.timeIntervalSinceReferenceDate * 6, Double(beaconPulses.count))
         return Int(phase)
     }
 
@@ -34,7 +34,7 @@ enum CityVoxelAerial {
 
     static func beaconColor(_ index: Int) -> UInt32 { index.isMultiple(of: 2) ? cyan : amber }
 
-    static func ufoBeaconLight(for event: CityWhimsy.UFOEvent, frame: Int) -> CityPixelLight? {
+    static func ufoBeaconLight(for event: CityWorldDirector.UFOEvent, frame: Int) -> CityPixelLight? {
         // During a sortie the rim drops into range of roofs and the ground.
         // Fade the pooled spill back out as the saucer climbs to patrol height.
         let hover = 1 - CityWorldPolicy.smoothstep(16, 20, Double(event.altitude))
@@ -121,7 +121,7 @@ enum CityVoxelAerial {
     }
 
     static func balloonFrame(at date: Date, burner: Double, reduceMotion: Bool) -> Int {
-        let flicker = reduceMotion ? 0 : Int(CityWhimsy.positiveRemainder(date.timeIntervalSinceReferenceDate * 7, 2))
+        let flicker = reduceMotion ? 0 : Int(CityWorldDirector.positiveRemainder(date.timeIntervalSinceReferenceDate * 7, 2))
         return (burner > 0.3 ? 2 : 0) + flicker
     }
 

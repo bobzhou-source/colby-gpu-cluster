@@ -7,7 +7,8 @@ import SwiftUI
 /// ```
 /// Colby GPU Cluster --render-city <png> [--city-t 0.55] [--city-zoom 1.0]
 ///                   [--city-size 1600x1000] [--city-scale 2] [--city-date <unix>]
-///                   [--city-scenario default|idle|full|allocated|free|drained|unknown|civic|colby]
+///                   [--city-scenario default|idle|full|allocated|free|drained|unknown|civic|colby|incidents]
+///                   [--city-focus-port] [--city-arrivals <node>]
 ///                   [--city-camera-scale 1.8] [--city-center x,y[,z]]
 ///                   [--render-style voxel|sprites] [--city-weather auto|clear|active|rain|storm|lightning]
 ///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
@@ -79,9 +80,11 @@ enum CityRenderHarness {
         /// Centers the camera on the patrolling UFO at the render date.
         var focusUFO = false
         /// Centers the camera on the first plot whose leisure vignette is
-        /// this `CityWhimsy.ActivityKind` (`picnic`, `kite`, `dogWalk`, ...).
+        /// this `CityWorldDirector.ActivityKind` (`picnic`, `kite`, `dogWalk`, ...).
         var focusActivity: String?
         var focusTraffic: String?
+        var focusPort = false
+        var arrivals: String?
         var focusAgent: String?
         /// `full` marks every non-drain GPU used: titan wakes, balloon
         /// celebrates, fireflies vanish, UFO scans the busiest plot.
@@ -235,6 +238,10 @@ enum CityRenderHarness {
                 options.focusUFO = true
             case "--city-focus-activity":
                 options.focusActivity = try readValue(key)
+            case "--city-focus-port":
+                options.focusPort = true
+            case "--city-arrivals":
+                options.arrivals = try readValue(key)
             case "--city-focus-traffic":
                 options.focusTraffic = try readValue(key)
             case "--city-focus-agent":
@@ -389,7 +396,7 @@ enum CityRenderHarness {
         for site in fantasySites {
             print(String(format: "placement-audit: fantasy site %@ at %.1f,%.1f", site.name, site.rect.midX, site.rect.midY))
         }
-        let fantasyClearances = Dictionary(uniqueKeysWithValues: CityWhimsy.meadowActivityBlockers.map {
+        let fantasyClearances = Dictionary(uniqueKeysWithValues: CityWorldDirector.meadowActivityBlockers.map {
             ($0, CityFantasySites.siteGap)
         })
         var fantasyViolations = audit(fantasySites.map { (rect: $0.rect, label: "fantasy:\($0.name)") },
@@ -475,7 +482,7 @@ enum CityRenderHarness {
     }
 
     /// Projected point framing a fantasy vignette for `--city-focus-fantasy`.
-    private static func fantasyFocus(_ fantasy: CityFantasyFrame, kaiju: CityWhimsy.KaijuPose,
+    private static func fantasyFocus(_ fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose,
                                      showcase: CityFantasyShowcase?) -> CGPoint? {
         switch showcase {
         case .alien:
@@ -485,7 +492,7 @@ enum CityRenderHarness {
             return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
         case .meteor:
             return fantasy.meteor.map {
-                let trail = CityRenderer.meteorPosition(site: $0.site, fall: 0.88)
+                let trail = CityWorldDirector.meteorPosition(site: $0.site, fall: 0.88)
                 return IsoProjection.project(trail.x, trail.y, trail.z)
             }
         case .zombies:
@@ -621,6 +628,7 @@ enum CityRenderHarness {
         switch options.scenario {
         case "civic": snapshot = civicSnapshot(date: options.date)
         case "colby": snapshot = colbySnapshot(date: options.date)
+        case "incidents": snapshot = try incidentSnapshot(date: options.date)
         default: snapshot = demoSnapshot(date: options.date)
         }
         if let fixture = singleStateSnapshot(scenario: options.scenario, date: options.date) {
@@ -671,9 +679,22 @@ enum CityRenderHarness {
         let staticPaths = CitySceneStaticPaths(scape: scape)
 
         let director = CityWorldSimulation()
-        director.reconcile(scape: scape, date: options.date.addingTimeInterval(-10), reduceMotion: false,
-                           identity: options.identity, telemetry: snapshot.telemetry ?? .empty,
-                           pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
+        if let name = options.arrivals {
+            var before = snapshot
+            guard let index = before.nodes.firstIndex(where: { $0.name == name && !$0.jobs.isEmpty }) else {
+                throw ArgumentError("No jobs to replay on \(name)")
+            }
+            before.nodes[index].jobs = []
+            director.reconcile(scape: CityScape.build(snapshot: before), date: options.date.addingTimeInterval(-10),
+                               reduceMotion: false, identity: options.identity,
+                               observation: WorldObservation(snapshot: before, telemetry: before.telemetry ?? .empty))
+        }
+        // The cold traffic replay starts these trips at their real dispatch
+        // time. Allow the first few cars to enter the bridge in sequence.
+        let leadTime = options.arrivals == nil ? 10 : 3.5
+        director.reconcile(scape: scape, date: options.date.addingTimeInterval(-leadTime), reduceMotion: false,
+                           identity: options.identity,
+                           observation: WorldObservation(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
         let moodOverride = options.weather.tier.map { director.mood.withWeatherTier($0) }
         if options.fantasy != nil {
             // Pre-roll the pinned vignette so walkers it startles or summons
@@ -709,6 +730,11 @@ enum CityRenderHarness {
                 throw ArgumentError("No plot matches --city-focus \(focusNode)")
             }
             centerCamera(on: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2))
+        }
+        if options.focusPort {
+            let pier = CityVoxelWaterfront.pivot
+            let berth = CityVehicleSystem.ferryDock.mooring
+            centerCamera(on: IsoProjection.project((pier.x + berth.x) / 2, (pier.y + berth.y) / 2))
         }
         if options.focusCamp, let camp = staticPaths.campgrounds.first {
             centerCamera(on: IsoProjection.project(camp.center.x, camp.center.y, 0))
@@ -754,7 +780,7 @@ enum CityRenderHarness {
             let parts = focus.split(separator: "#", maxSplits: 1)
             let kind = String(parts[0])
             let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
-            let matches = scape.plots.compactMap { plot -> CityWhimsy.ActivityScene? in
+            let matches = scape.plots.compactMap { plot -> CityWorldDirector.ActivityScene? in
                 guard let scene = staticPaths.placement.activities[plot.id],
                       "\(scene.kind)" == kind else { return nil }
                 return scene
@@ -825,6 +851,27 @@ enum CityRenderHarness {
             }
             centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75))
             print("render-city: \(id) \(agent.state) at world(\(agent.x), \(agent.y), \(agent.z))")
+        }
+        if options.focusPort {
+            print("render-city: port \(CityVoxelWaterfront.pivot) docked=\(frame.vehicles.ferry.isDocked) tempo=\(frame.riverTempo)")
+        }
+        if options.scenario == "incidents" {
+            for plot in scape.plots {
+                if let tier = frame.directives.ruinTiers[plot.id] {
+                    print("render-city: \(plot.id) \(tier) at (\(plot.x),\(plot.y)) size \(plot.w)x\(plot.d)")
+                }
+                if frame.directives.telemetry[plot.id]?.freeingSoonSeconds != nil,
+                   let frontage = staticPaths.placement.telemetryFrontages[plot.id] {
+                    print("render-city: \(plot.id) packing at \(frontage.staging)")
+                }
+            }
+        }
+        if let name = options.arrivals {
+            for plot in scape.plots where plot.node.name == name {
+                for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] {
+                    print("render-city: \(car.id) at \(car.worldPosition)")
+                }
+            }
         }
         if let center = options.cameraCenter {
             centerCamera(on: center)
@@ -1325,6 +1372,30 @@ enum CityRenderHarness {
             "n7": devices("n7", 1, util: [55], memory: 9_800, total: 23_034, watts: 48, temp: 49),
             "n8": devices("n8", 1, util: [0], memory: 310, total: 23_034, watts: 16, temp: 33),
         ])
+        return snapshot
+    }
+
+    /// One queue observation with a distributed lease winding down while
+    /// three other nodes finish work, stand empty, and lose contact.
+    private static func incidentSnapshot(date: Date) throws -> ClusterSnapshot {
+        var snapshot = try drainedSnapshot(colbySnapshot(date: date), node: "n8")
+        snapshot = try drainedSnapshot(snapshot, node: "n2")
+        let lease = ClusterJob(id: "88001", user: "qzhou29", name: "distributed-train", state: "RUNNING",
+                               elapsedSeconds: 42_300, limitSeconds: 43_200, remainingSeconds: 900,
+                               nodeList: "n1,n10", reason: "", gpuRequests: [JobGPURequest(type: nil, count: 2)])
+        for i in snapshot.nodes.indices {
+            let node = snapshot.nodes[i]
+            switch node.name {
+            case "n1", "n10":
+                snapshot.nodes[i].jobs[0] = lease
+            case "n7", "n2":
+                let state = node.name == "n7" ? "DRAINING" : "DOWN"
+                snapshot.nodes[i] = ClusterNode(name: node.name, gres: node.gres, state: state, status: .drain,
+                                                stateLabel: state.capitalized, jobs: node.jobs,
+                                                cpu: node.cpu, memoryMB: node.memoryMB)
+            default: break
+            }
+        }
         return snapshot
     }
 

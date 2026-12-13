@@ -867,14 +867,14 @@ enum CityTitanGaze {
                        y: 0.45 * openness * min(1, max(-1, (target.y - eyes.y) / 32)))
     }
 
-    static func target(hover: CGPoint?, busyCPU: CGPoint?, ufo: CityWhimsy.UFOEvent,
-                       kaiju: CityWhimsy.KaijuPose, seconds: Double) -> CGPoint {
+    static func target(hover: CGPoint?, busyCPU: CGPoint?, ufo: CityWorldDirector.UFOEvent,
+                       kaiju: CityWorldDirector.KaijuPose, seconds: Double) -> CGPoint {
         if let hover { return hover }
         let monster = IsoProjection.project(kaiju.x, kaiju.y, 12)
         if kaiju.state == .roarSalute { return monster }
         if ufo.beam > 0.72 { return ufo.projectedCenter }
         if let busyCPU { return IsoProjection.project(busyCPU.x, busyCPU.y, CivicArchetype.slabHeight) }
-        return CityWhimsy.positiveRemainder(seconds, 12) < 7 ? ufo.projectedCenter : monster
+        return CityWorldDirector.positiveRemainder(seconds, 12) < 7 ? ufo.projectedCenter : monster
     }
 
 }

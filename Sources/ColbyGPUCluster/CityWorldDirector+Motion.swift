@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Deterministic, world-space city life models. Every animated result is derived from its
 /// input date and stable byte-hash seed; renderers project these coordinates with IsoProjection.
-enum CityWhimsy {
+extension CityWorldDirector {
     struct Tint: Equatable, Sendable {
         let red: Double
         let green: Double
@@ -177,7 +177,7 @@ enum CityWhimsy {
 
     /// All bands: returns a five-bird flock crossing the world sky diagonally. Renderers draw
     /// sky life in their dynamic layer, so province, city, and street all retain the flock.
-    static func birds(date: Date, reduceMotion: Bool, active: Bool = true, scatterSince: Date? = nil) -> [Bird] {
+    static func birds(date: Date, reduceMotion: Bool, active: Bool = true) -> [Bird] {
         guard active else { return [] }
         let seconds = date.timeIntervalSinceReferenceDate
         let progress = reduceMotion ? 0.35 : positiveRemainder(seconds / 45, 1)
@@ -192,25 +192,12 @@ enum CityWhimsy {
             flock.append(Bird(x: leaderX - 2.2 * distance, y: leaderY + 1.6 * distance, z: 15 - 0.3 * distance, flapPhase: flapPhase))
             flock.append(Bird(x: leaderX - 2.2 * distance, y: leaderY - 1.6 * distance, z: 15 - 0.3 * distance, flapPhase: flapPhase))
         }
-        guard !reduceMotion, let scatterSince else { return flock }
-        let elapsed = date.timeIntervalSince(scatterSince)
-        guard (0..<3).contains(elapsed) else { return flock }
-        let spread = CGFloat(sin(elapsed / 3 * .pi))
-        for index in flock.indices {
-            let bird = flock[index]
-            let side = index.isMultiple(of: 2) ? -1.0 : 1.0
-            let lane = CGFloat((index + 1) / 2)
-            flock[index] = Bird(
-                x: bird.x - lane * spread * 5, y: bird.y + side * lane * spread * 7,
-                z: bird.z + spread * (2 + lane), flapPhase: bird.flapPhase + elapsed * 10
-            )
-        }
         return flock
     }
 
     /// All bands: returns a warm hot-air balloon crossing the world sky. Renderers draw it in
     /// their dynamic layer, applying `bob` to `z`, so province, city, and street all retain it.
-    /// `celebration` (0..1) tows a pennant string when the cluster is fully taken.
+    /// Wind and burner affect motion, never the festival pennants.
     static func balloon(date: Date, reduceMotion: Bool, celebration: Double = 0,
                         wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
         let seconds = date.timeIntervalSinceReferenceDate
@@ -236,7 +223,7 @@ enum CityWhimsy {
             z: 20 + (reduceMotion ? 0 : 5.5 * climb),
             bob: reduceMotion ? 0 : CGFloat(2 * sin(progress * .pi * 6)) + sway * 0.8,
             tint: tint,
-            celebration: min(1, max(0, celebration, burner * 0.8, gust * 0.8)),
+            celebration: min(1, max(0, celebration)),
             wind: gust, sway: sway, burner: burner, burnerProgress: burst
         )
     }
@@ -289,7 +276,7 @@ enum CityWhimsy {
     }
 
     /// City band and closer: returns a slow sweep angle for an h200 plot's searchlight. Province omits it; street inherits it. The caller gates this to h200.
-    static func searchlightAngle(plotID: String, date: Date) -> Angle? {
+    static func searchlightAngle(plotID: String, date: Date) -> Angle {
         let phase = positiveRemainder(date.timeIntervalSinceReferenceDate / 14 + unitSeed("\(plotID):searchlight"), 1)
         return .radians(-0.85 + sin(phase * .pi * 2) * 0.7)
     }
@@ -642,7 +629,7 @@ enum CityWhimsy {
                 let slot = mood.slotTelemetry(plotID: plot.id)
                 let temperature = slot?.temperatureCelsius ?? node.temperatureCelsius
                 let utilization = slot?.utilizationPercent.map { $0 / 100 } ?? node.utilization
-                let power = slot?.powerDrawWatts ?? node.powerDrawWatts
+                let power = node.powerWattsPerDevice
                 let hot = (temperature ?? 0) >= 72, busy = (utilization ?? 0) >= 0.80
                 guard hot || busy || plot.id == vitals.busiestPlotID else { continue }
                 let score = hot ? 2 + (temperature ?? 0) / 100 : busy ? 1 + (utilization ?? 0) : 0

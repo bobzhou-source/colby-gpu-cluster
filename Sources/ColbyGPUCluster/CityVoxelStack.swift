@@ -9,6 +9,7 @@ enum CityVoxelMaterial: UInt8, Hashable, Sendable {
 struct CityVoxelPixel: Sendable {
     let normal: SIMD3<Float>
     let color: UInt32
+    /// Depth along the model's vertical axis, in the raster's strided texels.
     var z: Float
     let alpha: UInt8
     let material: CityVoxelMaterial
@@ -36,8 +37,23 @@ struct CityVoxelPixel: Sendable {
 struct CityVoxelBuffer: Sendable {
     let width: Int
     let height: Int
+    /// Screen position of the model pivot in strided raster pixels.
     let anchor: CGPoint
     let pixels: [CityVoxelPixel]
+    let stride: Int
+    let modelScale: Float
+
+    var groundTexelsPerRasterPixel: Float { Float(stride) * modelScale }
+
+    init(width: Int, height: Int, anchor: CGPoint, pixels: [CityVoxelPixel],
+         stride: Int = 1, modelScale: Float = 1) {
+        self.width = width
+        self.height = height
+        self.anchor = anchor
+        self.pixels = pixels
+        self.stride = stride
+        self.modelScale = modelScale
+    }
 }
 
 /// Axis-aligned texel boxes in the asset's own axes. Only camera-facing surfaces are sliced
@@ -80,7 +96,8 @@ struct CityVoxelStack {
         let scale = 1 / Float(stride)
         let projection = Projection(angle: angle, z: SIMD2(0, -Float(IsoProjection.fz / IsoProjection.s)))
         guard let bounds = bounds(in: projection, scale: scale) else {
-            return CityVoxelBuffer(width: 1, height: 1, anchor: .zero, pixels: [.clear])
+            return CityVoxelBuffer(width: 1, height: 1, anchor: .zero, pixels: [.clear],
+                                   stride: stride, modelScale: modelScale)
         }
         var pixels = [CityVoxelPixel](repeating: .clear, count: bounds.width * bounds.height)
         pixels.withUnsafeMutableBufferPointer { pixels in
@@ -110,7 +127,8 @@ struct CityVoxelStack {
             Self.finish(pixels, width: bounds.width, height: bounds.height,
                         pitch: Float(stride), baseZ: baseZ, modelScale: modelScale)
         }
-        return CityVoxelBuffer(width: bounds.width, height: bounds.height, anchor: bounds.anchor, pixels: pixels)
+        return CityVoxelBuffer(width: bounds.width, height: bounds.height, anchor: bounds.anchor, pixels: pixels,
+                               stride: stride, modelScale: modelScale)
     }
 
     enum ShadowLayer: Int { case combined, opaqueCast, contact }

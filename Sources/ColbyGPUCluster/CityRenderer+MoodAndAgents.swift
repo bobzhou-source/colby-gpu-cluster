@@ -42,7 +42,7 @@ extension CityRenderer {
     }
 
     static func pedestrianHeading(
-        routeMetrics: CityWhimsy.RouteMetrics,
+        routeMetrics: CityWorldDirector.RouteMetrics,
         progress: CGFloat,
         isReturning: Bool
     ) -> CGSize {
@@ -184,7 +184,9 @@ extension CityRenderer {
             }
         }
         if !frame.carHonks.isEmpty {
-            for car in staticPaths.placement.parkedCars {
+            let fill = CityParkingGeometry.civilianFill(allocationFraction: frame.vitals.allocationFraction)
+            let placement = staticPaths.placement
+            for (index, car) in placement.parkedCars.enumerated() where placement.showsParkedCar(at: index, fill: fill) {
                 guard let start = frame.carHonks[Self.parkedCarID(car)],
                       let progress = CityWorldSimulation.eventProgress(since: start, duration: CityWorldSimulation.carHonkDuration, at: date)
                 else { continue }
@@ -228,7 +230,7 @@ extension CityRenderer {
     }
 
     /// Ground decals of the weather: cloud shadows always drift; surge and
-    /// storm add puddle ripples on sidewalks and plazas.
+    /// storm add puddle ripples on asphalt and paved courtyards.
     func drawMoodGround(
         context: inout GraphicsContext,
         mood: ClusterMood,
@@ -248,14 +250,7 @@ extension CityRenderer {
         // Ripples are budgeted per screen (24 anchors, phase by index), so
         // anchor them on the viewport rather than the culling margins.
         let visible = plan.viewport.insetBy(dx: -12, dy: -12)
-        var anchors: [CGPoint] = []
-        for plot in plan.onscreenPlots where !plot.isCivic {
-            for corner in [(plot.x - 0.6, plot.y + plot.d + 0.6), (plot.x + plot.w + 0.6, plot.y + plot.d * 0.5)] {
-                if visible.contains(IsoProjection.project(corner.0, corner.1, 0)) {
-                    anchors.append(CGPoint(x: corner.0, y: corner.1))
-                }
-            }
-        }
+        let anchors = staticPaths.puddleAnchors.filter { visible.contains($0.projected) }
         let ripples = CityWeatherFX.puddleRipples(
             time: time,
             anchors: anchors,
@@ -264,9 +259,266 @@ extension CityRenderer {
         CityWeatherFX.drawPuddleRipples(ripples, in: &context, sample: sample)
     }
 
-    /// Per-node mood: own-job beacons, hot steam and dome arcs, drained
-    /// hazard sites, and sky-island crystals with data packets streaming
-    /// down to busy towers.
+    func telemetryQueueEmote(jobID: String?) -> String? {
+        guard let jobID, let cue = telemetry?.queue[jobID] else { return nil }
+        return switch cue.kind {
+        case .dependency: "emote.dependency"
+        case .reservation: "emote.reservation"
+        case .blocked: cue.isQuota ? "emote.clock" : "emote.alarm"
+        }
+    }
+
+    func enqueueTelemetry(queue: inout CityLiveQueue, plan: CityRenderPlan, frame: CityFrameState,
+                          sample: CityPalette.Sample, band: ZoomBand, date: Date) {
+        let data = frame.directives.telemetry
+        let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
+        let caster = shadowPainter(lighting)
+        var dependencies: Set<String> = []
+        var reservations: Set<String> = []
+        if band != .province {
+            for cue in data.queue.values {
+                switch cue.kind {
+                case .dependency: dependencies.formUnion(cue.targetPlotIDs)
+                case .reservation: reservations.formUnion(cue.targetPlotIDs)
+                case .blocked: break
+                }
+            }
+        }
+        for plot in plan.visiblePlots {
+            let block = data[plot.id]
+            if block?.isStale == true {
+                let phase = Double(Self.byteHash(plot.id) & 31) / 8
+                enqueueStaleVeil(queue: &queue, plot: plot, time: time + phase, night: sample.night)
+            }
+            guard band != .province, ruinTier(for: plot)?.dark != true else { continue }
+            let freeing = block?.freeingSoonSeconds != nil
+            let stalled = block?.isStalled == true
+            let courier = dependencies.contains(plot.id)
+            let reserved = reservations.contains(plot.id)
+            guard stalled || freeing || courier || reserved,
+                  let site = staticPaths.placement.telemetryFrontages[plot.id] else { continue }
+            let seed = Self.byteHash(plot.id)
+            let phase = Double(seed & 31) / 8
+            let floating = plot.isCivic && civicIslandKey(for: plot) != nil
+            let lift = floating ? liveCivicIslandFloatZ(for: plot, time: time) : 0
+            let groundCaster = plot.isCivic ? nil : caster
+            let layer: CityLiveLayer = floating ? .aerial : .world
+            let actorHeading = CityVehicleHeading(direction: site.tangent).angle
+            if stalled {
+                let shift: CGFloat = courier ? site.workerRun : 0
+                let anchor = CityWorldAnchor(x: site.worker.x - site.tangent.dx * shift,
+                                            y: site.worker.y - site.tangent.dy * shift, z: site.worker.z)
+                enqueueTelemetryActor(queue: &queue, plan: plan, caster: groundCaster, plotID: plot.id, at: anchor,
+                                      layer: layer, role: .worker, state: .wait, angle: (actorHeading + 4) & 15, seed: seed,
+                                      emote: "emote.question", date: date, sample: sample)
+            }
+            if courier {
+                let moving = !reduceMotion && site.workerRun > 0 && frame.policy.campersOutside && !power.brownout(plot.id)
+                let cycle = moving ? CityWorldDirector.positiveRemainder((time + phase) / 3.6, 1) : 0.5
+                let progress = CGFloat(1 - abs(2 * cycle - 1))
+                let shift = site.workerRun * (stalled ? progress : 2 * progress - 1)
+                let anchor = CityWorldAnchor(x: site.worker.x + site.tangent.dx * shift,
+                                            y: site.worker.y + site.tangent.dy * shift, z: site.worker.z + lift)
+                let state: AgentState = moving ? .walk : .wait
+                enqueueTelemetryActor(queue: &queue, plan: plan, caster: groundCaster, plotID: plot.id, at: anchor,
+                                      layer: layer, role: .courier, state: state,
+                                      angle: (actorHeading + (cycle > 0.5 ? 8 : 0)) & 15,
+                                      seed: seed ^ 7, emote: "emote.dependency", date: date, sample: sample)
+            }
+
+            guard voxelFrame != nil else { continue }
+            if reserved, let site = site.stanchions ?? (freeing ? nil : site.staging) {
+                let anchor = CityWorldAnchor(x: site.x, y: site.y, z: site.z + lift)
+                enqueueTelemetryProp(queue: &queue, view: plan.visibleRect, id: "\(plot.id)-reserved",
+                                     key: "telemetry.reserved", anchor: anchor, radius: 0.43,
+                                     height: CityScale.world(22), layer: layer, angle: actorHeading,
+                                     caster: groundCaster, receiver: plot.id, build: CityVoxelProps.reservationStanchions)
+            }
+            if freeing {
+                enqueueTelemetryProp(queue: &queue, view: plan.visibleRect, id: "\(plot.id)-dispatch-crates",
+                                     key: "telemetry.dispatch-crates", anchor: site.staging, radius: 0.49,
+                                     height: CityScale.world(33), caster: caster, receiver: plot.id,
+                                     build: CityVoxelProps.dispatchCrates)
+                if let pickup = site.pickup {
+                    enqueueTelemetryPickup(queue: &queue, plan: plan, caster: caster, plotID: plot.id,
+                                           pickup: pickup, time: time + phase, lit: frame.policy.vehicleHeadlightsOn)
+                }
+            }
+        }
+        if !data.links.isEmpty {
+            enqueueTelemetryLinks(queue: &queue, plan: plan, links: data.links, time: time, night: sample.night)
+        }
+    }
+
+    private func enqueueTelemetryProp(queue: inout CityLiveQueue, view: CGRect, id: String,
+                                      key: String, anchor: CityWorldAnchor, radius: CGFloat, height: CGFloat,
+                                      layer: CityLiveLayer = .world,
+                                      angle: Int = 0, caster: CityRenderer? = nil, receiver: String? = nil,
+                                      box depthBox: CityWorldBox? = nil, opacity: Double = 1,
+                                      build: @escaping () -> CityVoxelStack) {
+        let box = depthBox ?? .around(x: anchor.x, y: anchor.y, radius: radius,
+                                      z0: anchor.z, z1: anchor.z + height)
+        let bounds = box.projectedBounds
+        guard view.intersects(bounds) else { return }
+        let point = IsoProjection.project(anchor.x, anchor.y, anchor.z)
+        if let caster {
+            queue.shadows.add(on: receiver) { ctx in
+                var shadow = ctx
+                shadow.opacity *= opacity
+                caster.drawVoxel(context: &shadow, key: key, at: point, angle: angle, surfaceZ: anchor.z, build: build)
+            }
+        }
+        queue.enqueue(.init(id: "telemetry-\(id)", layer: layer, anchor: anchor, sortKey: box.centroidKey,
+                            box: box, screenBounds: bounds)) { ctx in
+            var context = ctx
+            context.opacity *= opacity
+            drawVoxel(context: &context, key: key, at: point, angle: angle, surfaceZ: anchor.z,
+                      nearbyLights: caster != nil, build: build)
+        }
+    }
+
+    private func enqueueTelemetryActor(queue: inout CityLiveQueue, plan: CityRenderPlan, caster: CityRenderer?,
+                                       plotID: String, at anchor: CityWorldAnchor, layer: CityLiveLayer,
+                                       role: AgentArchetype, state: AgentState,
+                                       angle: Int, seed: Int, emote: String, date: Date, sample: CityPalette.Sample) {
+        let point = IsoProjection.project(anchor.x, anchor.y, anchor.z)
+        guard plan.visibleRect.insetBy(dx: -8, dy: -9).contains(point) else { return }
+        let id = "telemetry-\(plotID)-\(role.rawValue)"
+        let depth = blobDepth(x: anchor.x, y: anchor.y, z: anchor.z, foot: point)
+        let entity = CitySceneEntity(id: id, layer: layer, anchor: anchor, sortKey: depth.box.centroidKey,
+                                     box: depth.box, screenBounds: depth.bounds)
+        if let voxelFrame {
+            let actor = CityVoxelActors(role: role, state: state, angle: angle, seed: seed, phase: 0,
+                                        field: voxelFrame, reduceMotion: reduceMotion)
+            if let caster {
+                queue.shadows.add(on: plotID) { ctx in
+                    caster.drawVoxelActor(actor, context: &ctx, at: point, date: date, sample: sample, surfaceZ: anchor.z)
+                }
+            }
+            queue.enqueue(entity) { ctx in
+                drawVoxelActor(actor, context: &ctx, at: point, date: date, sample: sample,
+                               surfaceZ: anchor.z, emote: emote)
+            }
+        } else {
+            queue.enqueue(entity) { ctx in
+                drawBlob(context: &ctx, at: point, key: id, heading: CGSize(width: 1, height: 0),
+                         date: date, sample: sample, surfaceZ: anchor.z, role: .agent,
+                         action: state == .walk ? .walk : .wait, emoteKey: emote)
+            }
+        }
+    }
+
+    private func enqueueTelemetryPickup(queue: inout CityLiveQueue, plan: CityRenderPlan, caster: CityRenderer,
+                                        plotID: String, pickup: CityTelemetryFrontage.Pickup, time: Double, lit: Bool) {
+        let cycle = reduceMotion ? 4 : CityWorldDirector.positiveRemainder(time, 12)
+        guard cycle < 10 else { return }
+        let arrival = min(1, cycle / 2.5)
+        let departure = min(1, max(0, (cycle - 7.5) / 2.5))
+        let distance = pickup.approach * CGFloat(arrival * (2 - arrival) - 1 + departure * departure)
+        let center = CGPoint(x: pickup.stop.x + distance * pickup.heading.dx,
+                             y: pickup.stop.y + distance * pickup.heading.dy)
+        let opacity = min(1, cycle * 4, (10 - cycle) * 4)
+        let style = CityScale.Vehicle.serviceTruck
+        let rect = CityActorFootprints.roadVehicleBounds(center: center, heading: pickup.heading, style: style)
+        let box = CityWorldBox(x: rect.minX, y: rect.minY, w: rect.width, d: rect.height, z0: 0, z1: style.height)
+        enqueueTelemetryProp(queue: &queue, view: plan.visibleRect, id: "\(plotID)-dispatch-pickup",
+                             key: "telemetry.pickup.\(lit)", anchor: CityWorldAnchor(x: center.x, y: center.y, z: 0),
+                             radius: 0, height: style.height, angle: CityVehicleHeading(direction: pickup.heading).angle,
+                             caster: caster, box: box, opacity: opacity) {
+            CityVoxelVehicles.dispatchPickup(lit: lit)
+        }
+    }
+
+    private func enqueueTelemetryLinks(queue: inout CityLiveQueue, plan: CityRenderPlan,
+                                       links: [CityTelemetryDirectives.Link], time: Double, night: Double) {
+        // Both ends can be offscreen while the arc crosses the viewport.
+        var anchors: [String: CityWorldAnchor] = [:]
+        func roof(_ id: String) -> CityWorldAnchor? {
+            if let existing = anchors[id] { return existing }
+            guard let plot = scape.plots.first(where: { $0.id == id }), ruinTier(for: plot)?.dark != true else { return nil }
+            let anchor: CityWorldAnchor
+            if plot.isCivic {
+                let mass = plot.civicArchetype.silo
+                let lift = civicIslandKey(for: plot) == nil ? 0 : liveCivicIslandFloatZ(for: plot, time: time)
+                anchor = CityWorldAnchor(x: plot.x + mass.footprint.midX, y: plot.y + mass.footprint.midY,
+                                         z: CivicArchetype.slabHeight + mass.roofH + lift)
+            } else {
+                guard let tower = eraHost(for: plot) else { return nil }
+                anchor = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower)
+                    : CityWorldAnchor(x: plot.x + tower.ox + tower.bw / 2, y: plot.y + tower.oy + tower.bd / 2,
+                                      z: CityScale.plotSlabHeight + min(tower.h, Self.maxBuildingWorldHeight) + 0.6)
+            }
+            anchors[id] = anchor
+            return anchor
+        }
+        for link in links {
+            guard let from = roof(link.sourcePlotID), let to = roof(link.destinationPlotID) else { continue }
+            let a = IsoProjection.project(from.x, from.y, from.z + 0.35)
+            let b = IsoProjection.project(to.x, to.y, to.z + 0.35)
+            let seed = Double(Self.byteHash(link.jobID) & 15) / 16
+            let span = hypot(b.x - a.x, b.y - a.y)
+            let crest = CGPoint(x: (a.x + b.x) / 2,
+                                y: min(a.y, b.y) - min(104, 9 + span * 0.18) * (0.85 + 0.35 * seed))
+            let width = max(1, abs(a.x - b.x))
+            let bounds = CGRect(x: min(a.x, b.x), y: crest.y, width: width, height: max(a.y, b.y) - crest.y)
+                .insetBy(dx: -5, dy: -5)
+            guard plan.visibleRect.intersects(bounds) else { continue }
+            let path = Path { path in
+                path.move(to: a)
+                path.addQuadCurve(to: b, control: crest)
+            }
+            let id = "telemetry-link-\(link.jobID)-\(link.sourcePlotID)-\(link.destinationPlotID)"
+            queue.enqueue(.init(id: id, layer: .aerial, anchor: from, sortKey: from.x + from.y,
+                                screenBounds: bounds)) { ctx in
+                let contour = CityFantasyFX.color(0x244068)
+                let core = CityFantasyFX.color(0x88CFFA)
+                ctx.stroke(path, with: .color(contour.opacity(0.35 + 0.16 * night)), lineWidth: 2.2)
+                ctx.stroke(path, with: .color(core.opacity(0.46 + 0.28 * night)), lineWidth: 0.85)
+                var packets = Path(), sparks = Path()
+                for index in 0..<3 {
+                    let t = CGFloat(CityWorldDirector.positiveRemainder(
+                        (reduceMotion ? 0.12 : time * 0.48) + seed + Double(index) / 3, 1))
+                    let s = 1 - t
+                    let p = CGPoint(x: s * s * a.x + 2 * s * t * crest.x + t * t * b.x,
+                                    y: s * s * a.y + 2 * s * t * crest.y + t * t * b.y)
+                    CityFantasyFX.addTexel(&packets, p, 11)
+                    CityFantasyFX.addTexel(&sparks, p, 5)
+                }
+                CityFantasyFX.fill(&ctx, packets, 0x78C7FA, 0.9)
+                CityFantasyFX.fill(&ctx, sparks, 0xF4FAFF, 1)
+            }
+        }
+    }
+
+    private func enqueueStaleVeil(queue: inout CityLiveQueue, plot: CityPlot, time: Double, night: Double) {
+        let anchor = CityWorldAnchor(x: plot.x + plot.w * 0.48, y: plot.y + plot.d * 0.65, z: 1.5)
+        let center = IsoProjection.project(anchor.x, anchor.y, anchor.z)
+        let width = (plot.w + plot.d) * IsoProjection.s * 0.65
+        let height = 0.23 * width
+        let bounds = CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
+        queue.enqueue(.init(id: "telemetry-stale-\(plot.id)", layer: .aerial, anchor: anchor,
+                            sortKey: plot.x + plot.y, screenBounds: bounds.insetBy(dx: -12, dy: -6))) { ctx in
+            let mist = CityFantasyFX.color(night > 0.4 ? 0xB5CCD9 : 0xD9EAF0)
+            for index in 0..<3 {
+                let drift = reduceMotion ? 0 : sin(time * 0.34 + Double(index) * 1.8)
+                let relative = CGFloat(index - 1) * 0.15 + CGFloat(drift) * 0.08
+                let p = CGPoint(x: center.x + width * relative,
+                                y: center.y + height * (CGFloat(index - 1) * 0.26 + CGFloat(drift) * 0.10))
+                let radius = width * (index == 1 ? 0.42 : 0.36)
+                var haze = ctx
+                haze.translateBy(x: p.x, y: p.y)
+                haze.scaleBy(x: 1, y: height * 0.34 / radius)
+                haze.fill(Path(ellipseIn: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)),
+                          with: .radialGradient(
+                            Gradient(colors: [mist.opacity(index == 1 ? 0.30 : 0.21), .clear]),
+                            center: .zero, startRadius: 0, endRadius: radius
+                          ))
+            }
+        }
+    }
+
+    /// Per-node mood: hot steam, power faults, and civic crystal traffic.
     func enqueueNodeMoodFX(
         queue: inout CityLiveQueue,
         mood: ClusterMood,
@@ -278,11 +530,12 @@ extension CityRenderer {
         var islandTops: [(plot: CityPlot, top: CGPoint, load: Double)] = []
         for plot in plan.visiblePlots {
             if plot.isCivic {
-                guard civicIslandSpriteKey(for: plot) != nil else { continue }
+                guard civicIslandKey(for: plot) != nil else { continue }
                 let load = mood.cpuLoadByPlotID[plot.id] ?? 0
                 let floatZ = liveCivicIslandFloatZ(for: plot, time: time)
                 let cx = plot.x + plot.w * 0.5
                 let cy = plot.y + plot.d * 0.5
+                guard ruinTier(for: plot)?.dark != true else { continue }
                 islandTops.append((plot, IsoProjection.project(cx, cy, floatZ + 2.4), load))
                 let crystalX = plot.x + plot.w - 1.2
                 let crystalY = plot.y + plot.d - 1.2
@@ -302,12 +555,16 @@ extension CityRenderer {
                 }
                 continue
             }
-            guard let node = mood.nodesByPlotID[plot.id] else { continue }
+            let tier = ruinTier(for: plot)
+            if tier == .quarantined, let curb = CityVoxelRuins.barricadeAnchor(for: plot, occupancy: staticPaths.occupancy) {
+                enqueueHazardBarricade(queue: &queue, x: curb.x, y: curb.y, sample: sample, time: time)
+            }
+            guard tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
             let failure = power.failure(plot.id)
             let slot = mood.slotTelemetry(plotID: plot.id)
-            let cooling = !CityVoxelRuins.affects(plot) && CityBlockPower.cooling(
+            let cooling = tier == nil && telemetry?[plot.id]?.isStalled != true && CityBlockPower.cooling(
                 temperature: slot?.temperatureCelsius, utilization: slot?.utilizationPercent)
-            guard cooling || node.isDrained || failure != nil || (node.hasOwnJob && voxelFrame == nil) else { continue }
+            guard cooling || failure?.arc == true || (tier == nil && node.hasOwnJob && voxelFrame == nil) else { continue }
             guard let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
             let height = min(tower.h, Self.maxBuildingWorldHeight)
             let voxelRoof = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : nil
@@ -326,7 +583,7 @@ extension CityRenderer {
                 screenBounds: nil,
                 priority: plot.x + plot.y + 0.1
             ) { [self] ctx in
-                if failure != nil || cooling {
+                if cooling || failure?.arc == true {
                     drawRoofEvent(&ctx, anchor: roofBase, failure: failure, time: time, wind: mood.wind)
                 }
                 if node.hasDome && cooling && failure == nil {
@@ -337,29 +594,10 @@ extension CityRenderer {
                         time: time
                     )
                 }
-                if node.hasOwnJob && voxelFrame == nil {
+                if tier == nil && node.hasOwnJob && voxelFrame == nil {
                     CityWeatherFX.drawOwnBeacon(
                         context: &ctx,
                         roofTop: roof,
-                        time: time,
-                        sample: sample,
-                        reduceMotion: reduceMotion
-                    )
-                }
-            }
-            if node.isDrained {
-                // Barricade and cones on the pad's front edge.
-                let hx = plot.x + plot.w * 0.5
-                let hy = plot.y + plot.d + 0.3
-                queue.add(
-                    box: .around(x: hx, y: hy, radius: 0.9, z0: 0, z1: 1.6),
-                    screenBounds: nil,
-                    priority: hx + hy
-                ) { [self] ctx in
-                    CityWeatherFX.drawHazardSite(
-                        context: &ctx,
-                        atlas: spriteAtlas,
-                        at: IsoProjection.project(hx, hy, CityScale.plotSlabHeight + 0.02),
                         time: time,
                         sample: sample,
                         reduceMotion: reduceMotion
@@ -431,8 +669,10 @@ extension CityRenderer {
         for frame in frames where policy.campersOutside || !frame.seatedCamper {
             let foot = IsoProjection.project(frame.x, frame.y, frame.z)
             guard visible.contains(foot) else { continue }
+            let emote = frame.emote == "emote.alarm" ? frame.emote
+                : telemetryQueueEmote(jobID: frame.pendingJobID) ?? frame.emote
             let id = receiver(x: frame.x, y: frame.y, z: frame.z, plan: plan)
-            let floorZ: CGFloat = id == nil ? 0 : CityWhimsy.plotSlabHeight
+            let floorZ: CGFloat = id == nil ? 0 : CityWorldDirector.plotSlabHeight
             let lift = max(0, frame.z - floorZ)
             let visualBounds: CGRect?
             let actorHeight: CGFloat
@@ -447,7 +687,7 @@ extension CityRenderer {
                 }
                 draw = { [self] ctx in
                     drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample,
-                                   surfaceZ: floorZ, lift: lift, emote: frame.emote, phase: frame.animationPhase)
+                                   surfaceZ: floorZ, lift: lift, emote: emote, phase: frame.animationPhase)
                 }
             } else {
                 let sprite = CityAgentSystem.spriteCandidates(archetype: frame.archetype, state: frame.state, heading: frame.heading)
@@ -466,7 +706,8 @@ extension CityRenderer {
                                      height: bodyHeight, lighting: lighting, jump: lift + leap)
                 }
                 draw = { [self] ctx in
-                    drawAgent(frame, context: &ctx, foot: foot, at: bodyAnchor, sprite: sprite, key: key, sample: sample, date: date)
+                    drawAgent(frame, context: &ctx, foot: foot, at: bodyAnchor, sprite: sprite, key: key, sample: sample,
+                              date: date, emote: emote)
                 }
             }
             queue.enqueue(
@@ -496,7 +737,8 @@ extension CityRenderer {
         sprite: CityAgentSprite,
         key: String?,
         sample: CityPalette.Sample,
-        date: Date
+        date: Date,
+        emote: String?
     ) {
         let time = date.timeIntervalSinceReferenceDate
         let tempo: Double = switch frame.state {
@@ -528,7 +770,7 @@ extension CityRenderer {
                     ink: outlineInk(sample)
                 )
             }
-            if let emote = frame.emote {
+            if let emote {
                 drawEmoteBubble(key: emote, context: &context, at: point, aboveWorldHeight: CityScale.corgiHeight,
                                 date: date, sample: sample, phaseSeed: frame.animationPhase)
             }
@@ -603,7 +845,7 @@ extension CityRenderer {
             context.fill(Path(CGRect(x: x - 0.15, y: y - 0.21, width: 0.3, height: 0.42)),
                          with: .color(Color(red: 1, green: 0.76, blue: 0.35)))
         }
-        if let emote = frame.emote {
+        if let emote {
             let height = frame.state == .sit ? CityScale.humanSittingHeight
                 : sprite.wantsUmbrellaOverlay || frame.state == .umbrellaWalk ? CityScale.umbrellaHeight : CityScale.humanHeight
             drawEmoteBubble(key: emote, context: &context, at: foot, aboveWorldHeight: height, date: date, sample: sample, phaseSeed: frame.animationPhase)
@@ -952,7 +1194,7 @@ extension CityRenderer {
     func drawActivities(
         context: inout GraphicsContext,
         plot: CityPlot,
-        scene: CityWhimsy.ActivityScene,
+        scene: CityWorldDirector.ActivityScene,
         date: Date,
         sample: CityPalette.Sample,
         band: ZoomBand,
@@ -1013,7 +1255,7 @@ extension CityRenderer {
     }
 
     func activityHitBounds(
-        scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, corgiJoyful: Bool, windAllocation: Double
+        scene: CityWorldDirector.ActivityScene, plotID: String, time: TimeInterval, corgiJoyful: Bool, windAllocation: Double
     ) -> CGRect {
         let z = scene.z + 0.05
         let voxel = voxelFrame != nil
@@ -1064,7 +1306,7 @@ extension CityRenderer {
                 return CityWorldBox(x: scene.x - 0.7, y: scene.y - 0.56, w: 1.4, d: 1.12,
                                     z0: scene.z + 0.02, z1: scene.z + 0.02).projectedBounds
             }
-            let leap = corgiJoyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(time * 7.5))) : 0
+            let leap = vignetteCorgiLeap(joyful: corgiJoyful, time: time)
             let dog = IsoProjection.project(scene.x + Self.picnicCorgiOffset.x, scene.y + Self.picnicCorgiOffset.y, z + leap)
             if let dogRect = spriteAtlas.projectedSpriteBounds(key: "prop.corgi.anim", at: dog, flipX: true) {
                 rect = rect.union(dogRect)
@@ -1072,12 +1314,17 @@ extension CityRenderer {
             return rect
         }
         let pose = dogWalkPose(scene: scene, plotID: plotID, time: time)
-        let dog = pose.dog
         if let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: pose.heading) {
-            return actor.bounds(at: dog)
+            return actor.bounds(at: pose.dog)
         }
+        let leap = vignetteCorgiLeap(joyful: corgiJoyful, time: time)
+        let dog = CGPoint(x: pose.dog.x, y: pose.dog.y - leap * IsoProjection.fz)
         return spriteAtlas.projectedSpriteBounds(key: "prop.corgi.anim", at: dog, flipX: pose.flipX)
             ?? CGRect(x: dog.x - 3.2, y: dog.y - 4.3, width: 6.4, height: 6.3)
+    }
+
+    private func vignetteCorgiLeap(joyful: Bool, time: TimeInterval) -> CGFloat {
+        joyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(time * 7.5))) : 0
     }
 
     private func activityCorgi(plotID: String, walking: Bool, joyful: Bool, heading: Int = 4) -> CityVoxelActors? {
@@ -1109,7 +1356,7 @@ extension CityRenderer {
     static let wateringCanOffset = CGPoint(x: 0.2, y: 0.35)
 
     private func dogWalkPose(
-        scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval
+        scene: CityWorldDirector.ActivityScene, plotID: String, time: TimeInterval
     ) -> (walker: CGPoint, dog: CGPoint, flipX: Bool, heading: Int, dogWorld: CGPoint) {
         let angle = time * 0.45 + Double(stableByteHash("\(plotID)-dog") % 13)
         let orbit = Self.dogWalkOrbit
@@ -1134,7 +1381,7 @@ extension CityRenderer {
 
     private func drawPicnic(
         context: inout GraphicsContext,
-        scene: CityWhimsy.ActivityScene,
+        scene: CityWorldDirector.ActivityScene,
         plotID: String,
         date: Date,
         sample: CityPalette.Sample,
@@ -1190,7 +1437,7 @@ extension CityRenderer {
             let corgiKey = actor == nil ? spriteAtlas.firstAvailableKey(["prop.corgi.anim"]) : nil
             if actor != nil || corgiKey != nil {
                 // Voxel jumps are articulated relative to a fixed ground pivot.
-                let leap = actor == nil && corgiJoyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(t * 7.5))) : 0
+                let leap = actor == nil ? vignetteCorgiLeap(joyful: corgiJoyful, time: t) : 0
                 let corgiPt = IsoProjection.project(scene.x + Self.picnicCorgiOffset.x, scene.y + Self.picnicCorgiOffset.y, scene.z + 0.05 + leap)
                 let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
                 let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
@@ -1258,7 +1505,7 @@ extension CityRenderer {
     /// friends facing each other, and the corgi lounging just off the hem.
     private func drawVoxelPicnic(
         context: inout GraphicsContext,
-        scene: CityWhimsy.ActivityScene,
+        scene: CityWorldDirector.ActivityScene,
         plotID: String,
         date: Date,
         sample: CityPalette.Sample,
@@ -1340,7 +1587,7 @@ extension CityRenderer {
     }
 
     private func kitePose(
-        scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, windAllocation: Double
+        scene: CityWorldDirector.ActivityScene, plotID: String, time: TimeInterval, windAllocation: Double
     ) -> (tip: CGPoint, seed: Double, windSpeed: Double, world: (x: CGFloat, y: CGFloat, z: CGFloat)) {
         let windSpeed = 0.65 + 1.6 * windAllocation
         let seed = Double(abs(Self.byteHash("\(plotID)-kite")) % 7)
@@ -1357,7 +1604,7 @@ extension CityRenderer {
 
     private func drawKite(
         context: inout GraphicsContext,
-        scene: CityWhimsy.ActivityScene,
+        scene: CityWorldDirector.ActivityScene,
         plotID: String,
         time: TimeInterval,
         date: Date,
@@ -1434,7 +1681,7 @@ extension CityRenderer {
 
     private func drawDogWalk(
         context: inout GraphicsContext,
-        scene: CityWhimsy.ActivityScene,
+        scene: CityWorldDirector.ActivityScene,
         plotID: String,
         time: TimeInterval,
         date: Date,
@@ -1443,8 +1690,10 @@ extension CityRenderer {
         windAllocation: Double = 0.5,
         corgiJoyful: Bool = false
     ) {
-        let (walker, dog, flipX, heading, dogWorld) = dogWalkPose(scene: scene, plotID: plotID, time: time)
+        let (walker, ground, flipX, heading, dogWorld) = dogWalkPose(scene: scene, plotID: plotID, time: time)
         let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: heading)
+        let leap = actor == nil ? vignetteCorgiLeap(joyful: corgiJoyful, time: time) : 0
+        let dog = CGPoint(x: ground.x, y: ground.y - leap * IsoProjection.fz)
         if shadowLighting == nil {
             var leash = Path()
             leash.move(to: CGPoint(x: walker.x, y: walker.y - CityScale.humanHeight * 0.55 * IsoProjection.fz))
@@ -1463,7 +1712,7 @@ extension CityRenderer {
         }
         // Both stand on the same lawn, so screen y orders them: a corgi
         // trotting behind the walker must not paint over their chest.
-        let corgiBehind = dog.y < walker.y
+        let corgiBehind = ground.y < walker.y
         if corgiBehind, let actor {
             drawVoxelActor(actor, context: &context, at: dog, date: date, sample: sample,
                            surfaceZ: scene.z, lift: 0.05, opacity: opacity, emote: corgiJoyful ? "emote.heart" : nil)
@@ -1488,9 +1737,9 @@ extension CityRenderer {
             return
         }
         if let shadowLighting {
-            Self.roundShadow(in: &context, at: CGPoint(x: dog.x, y: dog.y + 0.05 * IsoProjection.fz),
+            Self.roundShadow(in: &context, at: CGPoint(x: ground.x, y: ground.y + 0.05 * IsoProjection.fz),
                              radius: CityScale.corgiWidth / 2, height: CityScale.corgiHeight,
-                             lighting: shadowLighting, opacity: opacity)
+                             lighting: shadowLighting, jump: leap, opacity: opacity)
             return
         }
         if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]),
@@ -1536,12 +1785,12 @@ extension CityRenderer {
     }
 
     private func ballGamePose(
-        scene: CityWhimsy.ActivityScene, time: TimeInterval
+        scene: CityWorldDirector.ActivityScene, time: TimeInterval
     ) -> (west: CGPoint, east: CGPoint, shuttle: CGFloat, ball: CGRect, ballX: CGFloat, ballZ: CGFloat) {
         let reach = Self.ballGameReach
         let west = IsoProjection.project(scene.x - reach, scene.y, scene.z + 0.05)
         let east = IsoProjection.project(scene.x + reach, scene.y, scene.z + 0.05)
-        let cycle = CityWhimsy.positiveRemainder(time * 0.55, 1)
+        let cycle = CityWorldDirector.positiveRemainder(time * 0.55, 1)
         let shuttle = reduceMotion ? 0.5 : CGFloat(cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2)
         let ballX = scene.x - reach + 2 * reach * shuttle
         let ballZ = 0.36 + 1.25 * 4 * shuttle * (1 - shuttle)
@@ -1552,7 +1801,7 @@ extension CityRenderer {
     /// Ball players stand this far either side of the scene anchor.
     static let ballGameReach: CGFloat = 1.25
 
-    private func drawBallGame(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
+    private func drawBallGame(context: inout GraphicsContext, scene: CityWorldDirector.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
         let (west, east, shuttle, rect, ballX, ballZ) = ballGamePose(scene: scene, time: time)
         let westAction: ActorActionState = (clicked || (!reduceMotion && shuttle < 0.18)) ? .cheer : .idle
         let eastAction: ActorActionState = (clicked || (!reduceMotion && shuttle > 0.82)) ? .cheer : .idle
@@ -1578,7 +1827,7 @@ extension CityRenderer {
         context.stroke(Path(ellipseIn: rect), with: .color(outlineInk(sample).opacity(0.8 * opacity)), lineWidth: 0.5)
     }
 
-    private func drawGardening(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
+    private func drawGardening(context: inout GraphicsContext, scene: CityWorldDirector.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
         let gardener = IsoProjection.project(scene.x, scene.y, scene.z + 0.05)
         let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let seed = abs(Self.byteHash("\(plotID)-garden"))

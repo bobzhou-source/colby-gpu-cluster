@@ -152,6 +152,29 @@ final class CityFantasyReactionsTests: XCTestCase {
         XCTAssertEqual(watching.worldPosition, held.worldPosition)
     }
 
+    func testInvitedCorgiWalksAllTheWayToTheStudyViewpoint() throws {
+        let system = crowd()
+        let graph = system.navGraph
+        let drivers = CityAgentDrivers()
+        system.advance(to: start, drivers: drivers)
+        let dog = try XCTUnwrap(system.frames.first { $0.archetype == .corgi })
+        let site = CGPoint(x: dog.x, y: dog.y)
+        let nodeID = try XCTUnwrap(graph.nearestNode(to: site, kinds: [.park, .sidewalk, .apron]))
+        let node = graph.nodes[nodeID]
+        let neighbor = try XCTUnwrap(graph.neighbors[nodeID].lazy.map { graph.nodes[$0] }.first {
+            $0.z == node.z && hypot($0.x - node.x, $0.y - node.y) > 0.2
+        })
+        let viewpoint = CGPoint(x: (node.x + neighbor.x) / 2, y: (node.y + neighbor.y) / 2)
+        system.gather(at: site, spots: [.init(node: nodeID, spot: viewpoint)], radius: 10,
+                      reason: "Visiting the glowing Fairy Ring", at: start, archetypes: [.corgi], linger: 20)
+        for offset in stride(from: 0.25, through: 12, by: 0.25) {
+            system.advance(to: start.addingTimeInterval(offset), drivers: drivers)
+        }
+        let curious = try XCTUnwrap(system.frames.first { $0.id == dog.id })
+        XCTAssertEqual(curious.emote, "emote.wonder")
+        XCTAssertEqual(CGPoint(x: curious.x, y: curious.y), viewpoint)
+    }
+
     func testCorgiFacesLowSaucerAndHoldsItsPositionUntilItLeaves() throws {
         let system = crowd()
         let drivers = CityAgentDrivers()

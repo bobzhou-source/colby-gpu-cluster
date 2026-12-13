@@ -31,7 +31,8 @@ struct CityRenderPlan {
         staticPaths: CitySceneStaticPaths,
         camera: CityCamera,
         size: CGSize,
-        band: ZoomBand
+        band: ZoomBand,
+        allocationFraction: Double = 0
     ) {
         let viewport = CGRect(
             x: -camera.translation.width / camera.scale,
@@ -54,13 +55,40 @@ struct CityRenderPlan {
         }
         self.visibleForest = staticPaths.forestIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
         self.visibleProps = staticPaths.propIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
-        self.visibleParkedCars = band == .province ? [] : staticPaths.parkedCarIndices(intersecting: visibleRect)
-            .map { staticPaths.placement.parkedCars[$0] }
+        let fill = CityParkingGeometry.civilianFill(allocationFraction: allocationFraction)
+        let placement = staticPaths.placement
+        func filledCars(_ indices: [Int]) -> [CityPlacementPlan.ParkedCar] {
+            indices.compactMap { placement.showsParkedCar(at: $0, fill: fill) ? placement.parkedCars[$0] : nil }
+        }
+        self.visibleParkedCars = band == .province ? [] : filledCars(staticPaths.parkedCarIndices(intersecting: visibleRect))
         self.shadowForest = staticPaths.forestShadowIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
         self.shadowProps = staticPaths.propShadowIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
-        self.shadowParkedCars = band == .province ? [] : staticPaths.parkedCarShadowIndices(intersecting: visibleRect)
-            .map { staticPaths.placement.parkedCars[$0] }
+        self.shadowParkedCars = band == .province ? [] : filledCars(staticPaths.parkedCarShadowIndices(intersecting: visibleRect))
         self.band = band
         self.lifeScale = CityRenderer.lifeScale(in: band)
+    }
+}
+
+// MARK: - Detail thresholds
+
+
+struct CityDetailLevel: Equatable, Sendable {
+    static let streetDetail: ClosedRange<CGFloat> = 1.2...1.6
+    /// Actors fade in from mid city zoom so the data-driven life (workers,
+    /// shoppers) is visible well before street level.
+    static let actors: ClosedRange<CGFloat> = 1.15...1.6
+
+    let scale: CGFloat
+    let band: ZoomBand
+
+    func fade(_ range: ClosedRange<CGFloat>) -> Double {
+        guard range.upperBound > range.lowerBound else {
+            return scale >= range.upperBound ? 1 : 0
+        }
+        guard scale > range.lowerBound else { return 0 }
+        guard scale < range.upperBound else { return 1 }
+
+        let t = Double((scale - range.lowerBound) / (range.upperBound - range.lowerBound))
+        return t * t * (3 - 2 * t)
     }
 }

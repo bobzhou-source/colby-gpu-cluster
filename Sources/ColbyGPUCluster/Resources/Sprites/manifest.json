@@ -1436,20 +1436,6 @@
       "supportsHorizontalFlip": true,
       "worldHeight": 1.85
     },
-    "prop.hazard.anim": {
-      "kind": "sheet",
-      "file": "prop_hazard_anim.png",
-      "pixelWidth": 92,
-      "pixelHeight": 112,
-      "cols": 4,
-      "rows": 1,
-      "frameCount": 4,
-      "fps": 4.0,
-      "anchorX": 0.5,
-      "anchorY": 0.88,
-      "supportsHorizontalFlip": false,
-      "worldWidth": 2.6
-    },
     "fx.steam.anim": {
       "kind": "sheet",
       "file": "fx_steam_anim.png",

@@ -13,7 +13,7 @@ command:
 | Command | Purpose |
 |---|---|
 | `sinfo -p <partition> -N -h -o '%N\|%t\|%G\|%C\|%m\|%E\|%P'` | per-node state, GRES, CPUs, memory, reason |
-| `squeue -p <partition> -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%V\|%b'` | running/pending jobs and their GRES |
+| `squeue -p <partition> -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%V\|%b\|%E\|%v'` | job GRES, dependencies, and reservations |
 | `scontrol show res` | reservations |
 | `scontrol --oneliner show nodes` | scheduler-allocated memory (`AllocMem`) by node |
 

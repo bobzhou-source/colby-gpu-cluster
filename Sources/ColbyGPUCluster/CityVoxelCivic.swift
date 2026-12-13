@@ -28,22 +28,28 @@ enum CityVoxelCivic {
         /// Quarters (0...4) of the glazing that glow: the CPU bucket while allocated.
         let lit: Int
         let entrance: Entrance
+        let ruin: RuinTier?
+        let warning: Int
 
-        init(state: CalmCityStyle.BuildingState, lit: Int, entrance: Entrance) {
+        init(state: CalmCityStyle.BuildingState, lit: Int, entrance: Entrance,
+             ruin: RuinTier? = nil, warning: Int = 0) {
             self.state = state
-            self.lit = state == .drained ? 0 : lit
-            self.entrance = state == .drained ? .shut : entrance
+            self.lit = ruin == .quarantined ? min(1, warning) : state == .drained || ruin?.dark == true ? 0 : lit
+            self.entrance = ruin != nil || state == .drained ? .shut : entrance
+            self.ruin = ruin
+            self.warning = warning
         }
 
-        init(plot: CityPlot) {
-            let state: CalmCityStyle.BuildingState = CityVoxelRuins.affects(plot) ? .drained : CalmCityStyle.buildingState(for: plot)
+        init(plot: CityPlot, ruin: RuinTier?, warning: Int) {
+            let state = CalmCityStyle.buildingState(for: plot)
             self.init(state: state,
                       lit: state == .allocated ? min(4, max(0, plot.cpuBucket ?? 0)) : 0,
-                      entrance: plot.mode == .lit ? .lit : plot.mode == .vacant ? .open : .shut)
+                      entrance: plot.mode == .lit ? .lit : plot.mode == .vacant ? .open : .shut,
+                      ruin: ruin, warning: warning)
         }
 
         func key(_ type: CivicArchetype) -> String {
-            "civic.hall.\(type.rawValue).\(state.rawValue).l\(lit).\(entrance.rawValue)"
+            "civic.hall.\(type.rawValue).\(state.rawValue).l\(lit).\(entrance.rawValue).r\(ruin?.rawValue ?? -1).\(warning)"
         }
     }
 
@@ -53,21 +59,26 @@ enum CityVoxelCivic {
         let memory: Int
         /// Lantern glow step (0...8), from the frame's local light intensity.
         let lantern: Int
+        let ruin: RuinTier?
+        let warning: Int
 
-        init(state: CalmCityStyle.BuildingState, memory: Int, lantern: Int) {
+        init(state: CalmCityStyle.BuildingState, memory: Int, lantern: Int,
+             ruin: RuinTier? = nil, warning: Int = 0) {
             self.state = state
-            self.memory = state == .drained ? 0 : memory
-            self.lantern = state == .drained ? 0 : lantern
+            self.memory = state == .drained || ruin != nil ? 0 : memory
+            self.lantern = ruin == .quarantined ? min(lantern, warning)
+                : state == .drained || ruin?.dark == true ? 0 : lantern
+            self.ruin = ruin
+            self.warning = warning
         }
 
-        init(plot: CityPlot, lantern: Int) {
-            let state: CalmCityStyle.BuildingState = CityVoxelRuins.affects(plot) ? .drained : CalmCityStyle.buildingState(for: plot)
-            self.init(state: state,
-                      memory: min(4, max(0, plot.memoryBucket ?? 0)), lantern: lantern)
+        init(plot: CityPlot, lantern: Int, ruin: RuinTier?, warning: Int) {
+            self.init(state: CalmCityStyle.buildingState(for: plot),
+                      memory: min(4, max(0, plot.memoryBucket ?? 0)), lantern: lantern, ruin: ruin, warning: warning)
         }
 
         func key(_ type: CivicArchetype) -> String {
-            "civic.silo.\(type.rawValue).\(state.rawValue).m\(memory).g\(lantern)"
+            "civic.silo.\(type.rawValue).\(state.rawValue).m\(memory).g\(lantern).r\(ruin?.rawValue ?? -1).\(warning)"
         }
     }
 
@@ -130,13 +141,14 @@ enum CityVoxelCivic {
     }
 
     /// Silo lanterns as lights in texels about `pivot` (lot-local).
-    static func siloLanternLights(_ type: CivicArchetype, from pivot: CGPoint) -> [CityPixelLight] {
+    static func siloLanternLights(_ type: CivicArchetype, from pivot: CGPoint, power: Float = lanternPower) -> [CityPixelLight] {
+        guard power > 0 else { return [] }
         let silo = siloPivot(type)
         let density = CityScale.groundTexelsPerWorldUnit
         let shift = SIMD3(Float((silo.x - pivot.x) * density), Float((silo.y - pivot.y) * density), 0)
         return siloLanternMounts(type).map { mount in
             CityPixelLight(position: shift + SIMD3(Float(mount.x) + 0.5, Float(mount.y) + 2.5, Float(mount.z) + 4),
-                           color: CityVoxelProps.lanternLightColor, radius: lanternRadius, intensity: lanternPower)
+                           color: CityVoxelProps.lanternLightColor, radius: lanternRadius, intensity: power)
         }
     }
 
@@ -145,8 +157,8 @@ enum CityVoxelCivic {
     static func hall(_ type: CivicArchetype, look: HallLook) -> CityVoxelStack {
         let pivot = hallPivot(type)
         let parts = type.halls.map { Part($0, pivot: pivot) }
-        var mason = Mason(state: look.state, lit: look.lit, seed: seed(type))
-        if look.state == .drained {
+        var mason = Mason(state: look.state, lit: look.lit, seed: seed(type), ruin: look.ruin, warning: look.warning)
+        if look.ruin == .collapsed {
             mason.breach = ruinBreach(parts[ruinHallIndex(type)], type: type)
         }
         let doorways = doors(type).map { door in
@@ -188,16 +200,27 @@ enum CityVoxelCivic {
                                     eave: part.eave, wallHeight: part.eave - 6, seed: UInt32(seed(type)), scale: 2)
     }
 
-    static func ruinAshAnchor(_ type: CivicArchetype) -> CityWorldAnchor {
+    static func ruinAshAnchor(_ type: CivicArchetype, tier: RuinTier) -> CityWorldAnchor {
         let pivot = hallPivot(type)
         let part = Part(type.halls[ruinHallIndex(type)], pivot: pivot)
-        let mouth = ruinBreach(part, type: type).ashMouth
+        let mouth: SIMD3<Int>
+        switch tier {
+        case .collapsed: mouth = ruinBreach(part, type: type).ashMouth
+        case .abandoned: mouth = SIMD3(part.s.x + part.s.w / 4, part.s.maxY + 2, part.eave - 6)
+        case .quarantined:
+            if let chimney = type.chimney {
+                mouth = SIMD3(CityScale.texels(chimney.x + chimney.w / 2 - pivot.x),
+                              CityScale.texels(chimney.y + chimney.d / 2 - pivot.y), CityScale.texels(chimney.roofH))
+            } else {
+                mouth = SIMD3(part.s.x + part.s.w / 2, part.s.y + part.s.d / 2, part.eave)
+            }
+        }
         return CityWorldAnchor(x: pivot.x + CityScale.world(mouth.x), y: pivot.y + CityScale.world(mouth.y),
                                z: CityScale.world(mouth.z))
     }
 
     static func silo(_ type: CivicArchetype, look: SiloLook) -> CityVoxelStack {
-        var mason = Mason(state: look.state, lit: 0, seed: seed(type) + 1)
+        var mason = Mason(state: look.state, lit: 0, seed: seed(type) + 1, ruin: look.ruin, warning: look.warning)
         mason.silo(type.silo, radius: siloRadius(type), look: look, lanterns: siloLanternMounts(type))
         return mason.stack
     }
@@ -348,30 +371,41 @@ private struct Mason {
 
     private let inset = CityVoxelCivic.inset
 
-    init(state: CalmCityStyle.BuildingState, lit: Int, seed: Int) {
+    let ruin: RuinTier?
+    let warning: Int
+
+    init(state: CalmCityStyle.BuildingState, lit: Int, seed: Int, ruin: RuinTier?, warning: Int) {
         self.state = state
         self.lit = lit
         self.seed = seed
+        self.ruin = ruin
+        self.warning = warning
     }
 
-    private var shut: Bool { state == .drained }
+    private var shut: Bool { ruin?.dark == true }
 
     mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32,
                       _ material: CityVoxelMaterial = .stone, emission: UInt8 = 0,
                       normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
         guard w > 0, d > 0, h > 0 else { return }
-        // An unknown report fogs the same model; a hard outage removes masonry.
-        let tone: UInt32 = switch state {
-        case .unknown: CityVoxelCivic.mix(color, Palette.fog, 0.5)
-        case .drained: CityVoxelCivic.mix(color, CityVoxelRuins.cavity, material == .glass ? 0.65 : 0.32)
-        default: color
+        let tone: UInt32
+        let glow: UInt8
+        if shut {
+            tone = CityVoxelCivic.mix(color, CityVoxelRuins.cavity, material == .glass ? 0.65 : 0.32)
+            glow = 0
+        } else if ruin == .quarantined {
+            tone = CityVoxelCivic.mix(color, Palette.fog, 0.17)
+            glow = UInt8(Int(emission) * warning / 8)
+        } else {
+            tone = state == .unknown ? CityVoxelCivic.mix(color, Palette.fog, 0.5) : color
+            glow = state == .drained ? 0 : emission
         }
         if let breach {
             breach.retain(x, y, z, w, d, h) { x, y, z, w, d, h in
                 stack.box(x, y, z, w, d, h, tone, material: material, normal: normal, ao: ao)
             }
         } else {
-            stack.box(x, y, z, w, d, h, tone, material: material, emission: shut ? 0 : emission, normal: normal, ao: ao)
+            stack.box(x, y, z, w, d, h, tone, material: material, emission: glow, normal: normal, ao: ao)
         }
     }
 
@@ -407,10 +441,11 @@ private struct Mason {
         if quoins { self.quoins(s, eave: eave, color: CityVoxelCivic.mix(part.facade, Palette.paper, 0.55)) }
         box(s.x + 1, s.y + 1, eave - 6, s.w - 2, s.d - 2, 3, CityVoxelCivic.mix(part.facade, Palette.paper, 0.3))
         box(s.x, s.y, eave - 3, s.w, s.d, 3, Palette.cornice)
-        if shut {
+        if let ruin {
             for side in [false, true] {
                 CityVoxelRuins.wall(&stack, span: s.ruinFace(side: side, inset: inset, z: eave), bottom: 6,
-                                    side: side, seed: UInt32(truncatingIfNeeded: seed + s.x), breach: breach, relief: inset)
+                                    side: side, seed: UInt32(truncatingIfNeeded: seed + s.x), tier: ruin,
+                                    breach: breach, relief: inset)
             }
         }
     }
@@ -828,7 +863,7 @@ private struct Mason {
                        lanterns: [(x: Int, y: Int, z: Int)]) {
         let body = radius - inset
         let eave = CityScale.texels(mass.h), top = CityScale.texels(mass.roofH)
-        if shut {
+        if ruin == .collapsed {
             let edge = radius * 73 / 100
             breach = CityVoxelRuins.Breach(corner: SIMD2(edge, edge), availableW: radius * 2, availableD: radius * 2,
                                           eave: eave, wallHeight: eave - 5, seed: UInt32(seed))
@@ -863,7 +898,7 @@ private struct Mason {
         }
 
         // Slit windows, warm while the node is allocated.
-        let warm = look.state == .allocated
+        let warm = look.state == .allocated && look.ruin == nil
         let slitGlass = warm ? Palette.lampGlass : shut ? CityVoxelRuins.cavity : Palette.coolGlass
         let ax = body * 93 / 100, ay = body * 37 / 100, az = eave * 55 / 100
         box(ax - 1, ay - 2, az - 1, 3, 5, 13, Palette.trim)
@@ -905,7 +940,7 @@ private struct Mason {
             emission: warm ? 200 : 0)
         box(-dw / 2 + 3, body + 1, 11 + dh, dw - 6, 1, 2, warm ? Palette.marigold : Palette.coolGlass, .glass,
             emission: warm ? 200 : 0)
-        if look.state == .drained {
+        if shut {
             box(-dw / 2 - 2, body + 2, 5 + dh / 3, dw + 4, 1, 3, Palette.board, .wood)
             box(-dw / 2 - 2, body + 2, 5 + dh * 2 / 3, dw + 4, 1, 3, Palette.board, .wood)
         }
@@ -953,16 +988,18 @@ extension CityRenderer {
     /// Draws the voxel hall stack in lot-local plinth space, or with `shadow`
     /// casts it onto `context`.
     func drawVoxelCivicHalls(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample, shadow: Bool) {
-        let type = plot.civicArchetype, look = CityVoxelCivic.HallLook(plot: plot)
+        let type = plot.civicArchetype
+        let tier = ruinTier(for: plot)
+        let look = CityVoxelCivic.HallLook(plot: plot, ruin: tier, warning: tier == .quarantined ? ruinWarning(for: plot) : 0)
         let pivot = CityVoxelCivic.hallPivot(type)
         let at = IsoProjection.project(pivot.x, pivot.y)
         let build = { CityVoxelCivic.hall(type, look: look) }
         if shadow {
             drawVoxelShadow(context: &context, key: look.key(type), at: at, build: build)
-        } else if renderStyle == .sprites, look.state == .drained {
+        } else if renderStyle == .sprites, tier != nil {
             drawRuinStamp(context: &context, key: look.key(type), at: at, sample: sample, build: build)
         } else {
-            let lights = look.state == .drained ? [] : CityVoxelCivic.siloLanternLights(type, from: pivot)
+            let lights = CityVoxelCivic.siloLanternLights(type, from: pivot, power: ruinCivicLanternPower(for: plot))
             drawVoxel(context: &context, key: look.key(type), at: at, extraLights: lights, build: build)
         }
     }
@@ -972,30 +1009,42 @@ extension CityRenderer {
     func drawVoxelCivicSilo(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample, shadow: Bool) {
         let type = plot.civicArchetype
         let step = min(8, Int(((voxelFrame?.localIntensity ?? 0) * 8).rounded()))
-        let look = CityVoxelCivic.SiloLook(plot: plot, lantern: step)
+        let tier = ruinTier(for: plot)
+        let look = CityVoxelCivic.SiloLook(plot: plot, lantern: step, ruin: tier,
+                                         warning: tier == .quarantined ? ruinWarning(for: plot) : 0)
         let pivot = CityVoxelCivic.siloPivot(type)
         let at = IsoProjection.project(pivot.x, pivot.y)
         let build = { CityVoxelCivic.silo(type, look: look) }
         if shadow {
             drawVoxelShadow(context: &context, key: look.key(type), at: at, build: build)
-        } else if renderStyle == .sprites, look.state == .drained {
+        } else if renderStyle == .sprites, tier != nil {
             drawRuinStamp(context: &context, key: look.key(type), at: at, sample: sample, build: build)
         } else {
-            let lights = look.state == .drained ? [] : CityVoxelCivic.siloLanternLights(type, from: pivot)
+            let lights = CityVoxelCivic.siloLanternLights(type, from: pivot, power: ruinCivicLanternPower(for: plot))
             drawVoxel(context: &context, key: look.key(type), at: at, extraLights: lights, nearbyLights: false, build: build)
+        }
+    }
+
+    private func ruinCivicLanternPower(for plot: CityPlot) -> Float {
+        switch ruinTier(for: plot) {
+        case .abandoned, .collapsed: 0
+        case .quarantined: CityVoxelCivic.lanternPower * Float(ruinWarning(for: plot)) / 8
+        case nil: CalmCityStyle.buildingState(for: plot) == .drained ? 0 : CityVoxelCivic.lanternPower
         }
     }
 
     /// Silo lanterns for the world light field, at the plinth's live lift.
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan, date: Date) {
         let density = Float(CityScale.groundTexelsPerWorldUnit)
-        for plot in plan.lightPlots where plot.isCivic && !CityVoxelRuins.affects(plot) {
-            let lift = civicIslandSpriteKey(for: plot) != nil
+        for plot in plan.lightPlots where plot.isCivic {
+            let power = ruinCivicLanternPower(for: plot)
+            guard power > 0 else { continue }
+            let lift = civicIslandKey(for: plot) != nil
                 ? liveCivicIslandFloatZ(for: plot, time: date.timeIntervalSinceReferenceDate) : 0
             let pivot = CityVoxelCivic.siloPivot(plot.civicArchetype)
             let base = SIMD3(Float(plot.x + pivot.x), Float(plot.y + pivot.y),
                              Float(CivicArchetype.slabHeight + lift)) * density
-            for light in CityVoxelCivic.siloLanternLights(plot.civicArchetype, from: pivot) {
+            for light in CityVoxelCivic.siloLanternLights(plot.civicArchetype, from: pivot, power: power) {
                 field.add(CityPixelLight(position: base + light.position, color: light.color,
                                          radius: light.radius, intensity: light.intensity))
             }

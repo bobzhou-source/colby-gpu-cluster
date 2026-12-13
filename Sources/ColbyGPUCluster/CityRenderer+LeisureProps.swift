@@ -11,27 +11,28 @@ extension CityRenderer {
     static func fountainFrame(date: Date, speed: Double, phase: Double, reduceMotion: Bool) -> Int {
         guard !reduceMotion else { return 0 }
         let tick = (date.timeIntervalSinceReferenceDate * 3 * speed + phase * 4).rounded(.down)
-        return Int(CityWhimsy.positiveRemainder(tick, Double(CityVoxelProps.fountainFrames)))
+        return Int(CityWorldDirector.positiveRemainder(tick, Double(CityVoxelProps.fountainFrames)))
     }
 
     /// Carts alternate between facing along x and along y, plaza by plaza.
     static func cartAngle(plazaIndex: Int) -> Int { plazaIndex.isMultiple(of: 2) ? 0 : 4 }
 
     func drawVoxelFountain(context: inout GraphicsContext, at foot: CGPoint, surfaceZ: CGFloat, frame: Int,
-                           sample: CityPalette.Sample) {
+                           sample: CityPalette.Sample, pressure: Int = 2) {
         let lit = shadowLighting == nil && sample.night >= Self.fountainGlowNight
-        let key = frame == 0 && !lit ? Self.fountainShadowKey : "prop.fountain.voxel.\(frame)\(lit ? ".lit" : "")"
+        let key = frame == 0 && !lit && pressure == 2 ? Self.fountainShadowKey
+            : "prop.fountain.voxel.\(frame).\(pressure)\(lit ? ".lit" : "")"
         drawVoxel(context: &context, key: key, at: foot, surfaceZ: surfaceZ) {
-            CityVoxelProps.fountain(frame: frame, glow: lit ? 235 : 0)
+            CityVoxelProps.fountain(frame: frame, glow: lit ? 235 : 0, pressure: pressure)
         }
     }
 
     func drawVoxelCart(context: inout GraphicsContext, at foot: CGPoint, angle: Int, surfaceZ: CGFloat, frame: Int,
-                       sample: CityPalette.Sample) {
+                       sample: CityPalette.Sample, bounce: Int = 0) {
         let lit = shadowLighting == nil && sample.night >= Self.cafeCandleNight
-        drawVoxel(context: &context, key: "prop.cart.voxel.\(frame)\(lit ? ".lit" : "")", at: foot, angle: angle,
+        drawVoxel(context: &context, key: "prop.cart.voxel.\(frame).\(bounce)\(lit ? ".lit" : "")", at: foot, angle: angle,
                   surfaceZ: surfaceZ) {
-            CityVoxelProps.vendorCart(frame: frame, lantern: lit ? 240 : 0)
+            CityVoxelProps.vendorCart(frame: frame, lantern: lit ? 240 : 0, bounce: bounce)
         }
     }
 
@@ -55,9 +56,10 @@ extension CityRenderer {
                        0xFFB860, 3.4, 1.25)
         }
         if night >= Self.cafeCandleNight {
-            for plot in scape.plots where plot.mode == .lit || plot.mode == .half {
+            for plot in scape.plots where (plot.mode == .lit || plot.mode == .half) && ruinTier(for: plot)?.dark != true {
                 for shop in plot.shops where shop.kind == .cafe {
                     let table = CityPlacementResolver.cafeSeating(for: shop).table
+                    guard !ruinClearsLeisure(at: table) else { continue }
                     let baseZ = scape.groundZ(x: table.x, y: table.y)
                     guard visible.contains(IsoProjection.project(table.x, table.y, baseZ)) else { continue }
                     field.emit(SIMD3(Float(table.x), Float(table.y),
