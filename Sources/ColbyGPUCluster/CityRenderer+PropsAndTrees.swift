@@ -1115,16 +1115,12 @@ extension CityRenderer {
         radius: CGFloat,
         band: ZoomBand
     ) {
-        guard case let .ambient(direction, forward, brightness) = car.kind else { return }
+        guard case let .ambient(_, forward, brightness) = car.kind else { return }
         if renderStyle == .voxel {
             drawVehicle(context: &context, car: car, sample: sample)
             return
         }
-        let point = IsoProjection.project(
-            car.x - direction.dy * 0.45,
-            car.y + direction.dx * 0.45,
-            0.15
-        )
+        let point = IsoProjection.project(car.x, car.y, 0.15)
         let rect = CGRect(
             x: point.x - radius * 0.75,
             y: point.y - radius * 0.75,

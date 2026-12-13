@@ -37,6 +37,7 @@ import XCTest
             for footprint in hard {
                 XCTAssertFalse(ground.intersects(footprint.rect), "\(plotID) activity on a \(footprint.tag)")
             }
+            XCTAssertFalse(paths.occupancy.touchesWater(ground, margin: 0), "\(plotID) activity in the river")
             let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
             if scene.z == 0 {
                 // Meadow: off every slab, with a curb gap.
@@ -179,82 +180,6 @@ import XCTest
 
 
 
-    func testStrollersAreDeterministicForFixedDate() {
-        let streets: [[(CGFloat, CGFloat)]] = [
-            [(0, 0), (12, 0), (12, 8)],
-            [(20, 4), (20, 18)],
-        ]
-        let strollers = CityAgentSystem.strollers(
-            localStreets: streets,
-            runningJobCount: 3,
-            date: date,
-            reduceMotion: false
-        )
-
-        XCTAssertEqual(
-            strollers,
-            CityAgentSystem.strollers(
-                localStreets: streets,
-                runningJobCount: 3,
-                date: date,
-                reduceMotion: false
-            )
-        )
-    }
-
-    func testStrollerCountScalesWithRunningJobsAndCapsAt28() {
-        let streets: [[(CGFloat, CGFloat)]] = [
-            [(0, 0), (12, 0)],
-            [(20, 4), (20, 18)],
-        ]
-
-        XCTAssertEqual(CityAgentSystem.strollers(localStreets: streets, runningJobCount: 0, date: date, reduceMotion: false).count, 4)
-        XCTAssertEqual(CityAgentSystem.strollers(localStreets: streets, runningJobCount: 3, date: date, reduceMotion: false).count, 13)
-        XCTAssertEqual(CityAgentSystem.strollers(localStreets: streets, runningJobCount: 99, date: date, reduceMotion: false).count, 28)
-    }
-
-    func testStrollersStayWithinStreetBoundsExpandedBySidewalkOffset() {
-        let streets: [[(CGFloat, CGFloat)]] = [
-            [(0, 0), (10, 0)],
-            [(20, 0), (20, 10)],
-        ]
-
-        for second in stride(from: 0.0, through: 100.0, by: 0.25) {
-            let strollers = CityAgentSystem.strollers(
-                localStreets: streets,
-                runningJobCount: 8,
-                date: Date(timeIntervalSinceReferenceDate: second),
-                reduceMotion: false
-            )
-            XCTAssertEqual(strollers.count, 28)
-            for stroller in strollers {
-                XCTAssertTrue(streets.contains { street in
-                    let xs = street.map(\.0)
-                    let ys = street.map(\.1)
-                    return stroller.x >= (xs.min()! - 0.6)
-                        && stroller.x <= (xs.max()! + 0.6)
-                        && stroller.y >= (ys.min()! - 0.6)
-                        && stroller.y <= (ys.max()! + 0.6)
-                })
-            }
-        }
-    }
-
-    func testStrollersFreezeAcrossDatesForReducedMotion() {
-        let streets: [[(CGFloat, CGFloat)]] = [
-            [(0, 0), (12, 0), (12, 8)],
-            [(20, 4), (20, 18)],
-        ]
-
-        XCTAssertEqual(
-            CityAgentSystem.strollers(localStreets: streets, runningJobCount: 4, date: date, reduceMotion: true),
-            CityAgentSystem.strollers(localStreets: streets, runningJobCount: 4, date: date.addingTimeInterval(100), reduceMotion: true)
-        )
-    }
-
-
-
-
     func testFireworkHasRocketAndBurstThenFadesToZero() {
         let launch = CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 0.2, reduceMotion: false)
         let burst = CityWhimsy.fireworkParticles(plotID: "plot-a", plotOrigin: CGPoint(x: 20, y: 30), sinceLaunch: 1.2, reduceMotion: false)
@@ -303,8 +228,12 @@ import XCTest
             traffic.sample(at: date, reduceMotion: true),
             traffic.sample(at: later, reduceMotion: true)
         )
+        XCTAssertTrue(first.contains { car in
+            routes.allSatisfy { cityPolylineDistance((car.x, car.y), $0) > 0.001 }
+        })
         for car in first {
-            XCTAssertTrue(routes.contains { route in point(car.x, car.y, liesOn: route) })
+            XCTAssertEqual(car.voxelCenter, car.worldPosition)
+            XCTAssertTrue(routes.contains { cityPolylineDistance((car.x, car.y), $0) <= 0.1001 })
         }
     }
     func testRouteMetricsMatchLegacyPolylineSamplingAcrossDistancesAndRoutes() {
@@ -377,17 +306,6 @@ import XCTest
             remaining -= segmentLength
         }
         return path[path.count - 1]
-    }
-
-    private func point(_ x: CGFloat, _ y: CGFloat, liesOn route: [(CGFloat, CGFloat)]) -> Bool {
-        zip(route, route.dropFirst()).contains { start, end in
-            let dx = end.0 - start.0
-            let dy = end.1 - start.1
-            let lengthSquared = dx * dx + dy * dy
-            guard lengthSquared > 0 else { return hypot(x - start.0, y - start.1) < 0.0001 }
-            let projection = max(0, min(1, ((x - start.0) * dx + (y - start.1) * dy) / lengthSquared))
-            return hypot(x - (start.0 + projection * dx), y - (start.1 + projection * dy)) < 0.0001
-        }
     }
 
     private func node(status: NodeStatus) -> ClusterNode {

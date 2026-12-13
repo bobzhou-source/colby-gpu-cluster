@@ -23,6 +23,8 @@ struct CityAgentDrivers: Sendable, Equatable {
     var eventSerial: Int = 0
     var recentDropoffs: [CityVehicleSystem.Dropoff] = []
     var reduceMotion: Bool = false
+    /// Running jobs; more work brings more strollers onto the sidewalks.
+    var runningJobs: Int = 0
 }
 
 enum AgentArchetype: String, CaseIterable, Sendable {
@@ -128,6 +130,10 @@ final class CityAgentSystem {
         case hub(slot: Int)
         case courier(slot: Int)
         case stroll(slot: Int)
+        /// Street stroller: wanders between sidewalk and crosswalk nodes.
+        case sidewalkStroll(slot: Int)
+        /// Camp jogger: laps the clearing loop `camp` of the nav graph.
+        case jog(camp: Int, slot: Int)
         case corgi(slot: Int)
         case follow(operatorID: String, plot: String)
         case wander(slot: Int)
@@ -171,8 +177,9 @@ final class CityAgentSystem {
         var cheerUntil: Date?
     }
 
-    private let localStreets: [[(CGFloat, CGFloat)]]
     private let campgrounds: [CGPoint]
+    /// Sidewalk and crosswalk nodes strollers wander between.
+    private let streetIDs: [Int]
     private let corgiActivities: [String: CityWhimsy.ActivityScene]
     private let graph: CityNavGraph
     private let plotByID: [String: PlotBox]
@@ -207,13 +214,11 @@ final class CityAgentSystem {
     private(set) var frames: [CityAgentFrame] = []
 
     init(scape: CityScape, graph: CityNavGraph, placement: CityPlacementPlan,
-         campgrounds: [CGPoint] = [], civicChasm: CGRect? = nil) {
+         campgrounds: [CGPoint] = []) {
         self.graph = graph
         self.campgrounds = campgrounds
         self.corgiActivities = placement.activities.filter { $0.value.kind == .picnic || $0.value.kind == .dogWalk }
-        self.localStreets = scape.localStreets.filter { street in
-            !CityRenderer.isUnpaintedCivicStreet(street, chasm: civicChasm, gate: scape.worksGate)
-        }
+        self.streetIDs = graph.nodes.compactMap { $0.kind == .sidewalk || $0.kind == .crosswalk ? $0.id : nil }
         let boxes = scape.plots.map { plot in
             PlotBox(
                 id: plot.id,
@@ -406,19 +411,6 @@ final class CityAgentSystem {
         return best
     }
 
-    struct LocalWalkers {
-        let strollers: [Stroller]
-        let runners: [WoodlandRunner]
-    }
-
-    func localWalkers(runningJobs: Int, at date: Date, reduceMotion: Bool, visible: Bool) -> LocalWalkers {
-        guard visible else { return LocalWalkers(strollers: [], runners: []) }
-        return LocalWalkers(
-            strollers: Self.strollers(localStreets: localStreets, runningJobCount: runningJobs, date: date, reduceMotion: reduceMotion),
-            runners: Self.woodlandRunners(centers: campgrounds, date: date, reduceMotion: reduceMotion)
-        )
-    }
-
     func reactToActivityCorgi(plotID: String, at date: Date) {
         guard let scene = corgiActivities[plotID] else { return }
         if lastDate == nil { advance(to: date, drivers: drivers) }
@@ -445,161 +437,6 @@ final class CityAgentSystem {
         }
         return result
     }
-
-    struct WoodlandRunner: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        let headingX: CGFloat
-        let headingY: CGFloat
-        let bobPhase: Double
-        let colorKey: String
-    }
-
-    struct Stroller: Equatable, Sendable {
-        let x: CGFloat
-        let y: CGFloat
-        let colorKey: String
-        let headingX: CGFloat
-        let headingY: CGFloat
-    }
-
-    /// City and street: two deterministic runners circle each woodland campground.
-    /// Every loop stays within 3.8 world units of its supplied center.
-    static func woodlandRunners(
-        centers: [CGPoint],
-        date: Date,
-        reduceMotion: Bool
-    ) -> [WoodlandRunner] {
-        let seconds = date.timeIntervalSinceReferenceDate
-        var runners: [WoodlandRunner] = []
-        runners.reserveCapacity(centers.count * 2)
-
-        for (centerIndex, center) in centers.enumerated() {
-            for slot in 0..<2 {
-                let identity = "woodland-runner-\(centerIndex)-\(slot)"
-                let seed = CityWhimsy.unitSeed(identity)
-                let radiusSeed = CityWhimsy.positiveRemainder(seed * 7.13 + 0.23, 1)
-                let minorRadiusSeed = CityWhimsy.positiveRemainder(seed * 11.17 + 0.37, 1)
-                let majorRadius = CGFloat(3 + radiusSeed * 0.8)
-                let minorRadius = CGFloat(1.8 + minorRadiusSeed * 0.5)
-                let rotation = CityWhimsy.positiveRemainder(seed * 5.19 + 0.41, 1) * .pi * 2
-                let direction: Double = slot.isMultiple(of: 2) ? 1 : -1
-                let loopSpeed = 0.105 + seed * 0.02
-                let phase = reduceMotion
-                    ? seed
-                    : CityWhimsy.positiveRemainder(seconds * loopSpeed * direction + seed, 1)
-                let angle = phase * .pi * 2
-                let cosAngle = CGFloat(cos(angle))
-                let sinAngle = CGFloat(sin(angle))
-                let cosRotation = CGFloat(cos(rotation))
-                let sinRotation = CGFloat(sin(rotation))
-
-                let localX = majorRadius * cosAngle
-                let localY = minorRadius * sinAngle
-                let travelDirection = CGFloat(direction)
-                let localTangentX = -majorRadius * sinAngle * travelDirection
-                let localTangentY = minorRadius * cosAngle * travelDirection
-                let tangentX = localTangentX * cosRotation - localTangentY * sinRotation
-                let tangentY = localTangentX * sinRotation + localTangentY * cosRotation
-                let tangentLength = hypot(tangentX, tangentY)
-
-                runners.append(WoodlandRunner(
-                    x: center.x + localX * cosRotation - localY * sinRotation,
-                    y: center.y + localX * sinRotation + localY * cosRotation,
-                    headingX: tangentX / tangentLength,
-                    headingY: tangentY / tangentLength,
-                    bobPhase: reduceMotion
-                        ? 0
-                        : CityWhimsy.positiveRemainder(seconds * 12 + seed * .pi * 2, .pi * 2),
-                    colorKey: identity
-                ))
-            }
-        }
-        return runners
-    }
-
-    /// Street band only: deterministic sidewalk walkers that ping-pong along local streets.
-    static func strollers(
-        localStreets: [[(CGFloat, CGFloat)]],
-        runningJobCount: Int,
-        date: Date,
-        reduceMotion: Bool
-    ) -> [Stroller] {
-        guard !localStreets.isEmpty else { return [] }
-
-        let totalCount = min(4 + max(0, runningJobCount) * 3, 28)
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        var strollers: [Stroller] = []
-        strollers.reserveCapacity(totalCount)
-
-        for index in 0..<totalCount {
-            let streetIndex = index % localStreets.count
-            let slot = index / localStreets.count
-            let street = localStreets[streetIndex]
-            let length = polylineLength(street)
-            guard length > 0 else { continue }
-
-            let seed = CityWhimsy.unitSeed("stroller:\(streetIndex):\(slot)")
-            let phase = reduceMotion
-                ? seed
-                : CityWhimsy.positiveRemainder(seconds * 0.45 / Double(length) + seed, 1)
-            let forward = phase < 0.5
-            let distance = CGFloat(1 - abs(2 * CityWhimsy.positiveRemainder(phase, 1) - 1)) * length
-            let pose = strollerPose(on: street, distance: distance, length: length)
-            let side: CGFloat = slot.isMultiple(of: 2) ? 1 : -1
-            let offsetX = -pose.pathHeadingY * 0.6 * side
-            let offsetY = pose.pathHeadingX * 0.6 * side
-
-            strollers.append(Stroller(
-                x: pose.x + offsetX,
-                y: pose.y + offsetY,
-                colorKey: "stroller-\(streetIndex)-\(slot)",
-                headingX: reduceMotion ? 1 : (forward ? pose.pathHeadingX : -pose.pathHeadingX),
-                headingY: reduceMotion ? 0 : (forward ? pose.pathHeadingY : -pose.pathHeadingY)
-            ))
-        }
-        return strollers
-    }
-
-    private static func polylineLength(_ path: [(CGFloat, CGFloat)]) -> CGFloat {
-        zip(path, path.dropFirst()).reduce(0) { total, segment in
-            total + hypot(segment.1.0 - segment.0.0, segment.1.1 - segment.0.1)
-        }
-    }
-
-    private static func strollerPose(
-        on path: [(CGFloat, CGFloat)],
-        distance: CGFloat,
-        length: CGFloat
-    ) -> (x: CGFloat, y: CGFloat, pathHeadingX: CGFloat, pathHeadingY: CGFloat) {
-        var remaining = min(max(0, distance), length)
-        var lastDirection: (x: CGFloat, y: CGFloat)?
-
-        for (start, end) in zip(path, path.dropFirst()) {
-            let dx = end.0 - start.0
-            let dy = end.1 - start.1
-            let segmentLength = hypot(dx, dy)
-            guard segmentLength > 0 else { continue }
-            let direction = (x: dx / segmentLength, y: dy / segmentLength)
-            lastDirection = direction
-            if remaining <= segmentLength {
-                let fraction = remaining / segmentLength
-                return (
-                    start.0 + dx * fraction,
-                    start.1 + dy * fraction,
-                    direction.x,
-                    direction.y
-                )
-            }
-            remaining -= segmentLength
-        }
-
-        let endpoint = path.last ?? (0, 0)
-        let direction = lastDirection ?? (x: 1, y: 0)
-        return (endpoint.0, endpoint.1, direction.x, direction.y)
-    }
-
-    // MARK: - Sprites
 
     static func spriteCandidates(
         archetype: AgentArchetype,
@@ -823,6 +660,26 @@ final class CityAgentSystem {
         for slot in 0..<3 {
             assign("visitor-\(slot)", .visitor, slot: slot, .stroll(slot: slot), at: leisureNode(slot))
         }
+        // Street strollers walk the same checked sidewalks as everyone else;
+        // the crowd thickens with running work.
+        var retiredStroller = false
+        let strollerCount = streetIDs.isEmpty ? 0 : Self.strollerCount(runningJobs: next.runningJobs)
+        for slot in 0..<Self.maximumStrollers {
+            let id = "stroller-\(slot)"
+            if slot < strollerCount {
+                assign(id, .visitor, slot: slot + 40, .sidewalkStroll(slot: slot),
+                       at: streetIDs[(slot * 7_919) % streetIDs.count])
+            } else if agents.removeValue(forKey: id) != nil {
+                retiredStroller = true
+            }
+        }
+        // Two joggers lap each camp clearing in opposite directions.
+        for (camp, loop) in graph.campLoops.enumerated() {
+            for slot in 0..<2 {
+                assign("runner-\(camp)-\(slot)", .visitor, slot: 60 + camp * 2 + slot, .jog(camp: camp, slot: slot),
+                       at: loop[(slot * loop.count / 2) % loop.count])
+            }
+        }
         let researcherCount = min(12, max(4, gpuIDs.count / 6))
         let scholarCount = min(6, max(2, researcherCount / 2))
         let peerPlots = deliveryPlots.filter { !own.contains($0) }
@@ -865,7 +722,7 @@ final class CityAgentSystem {
 
         updateCampers(pending: next.pendingJobs.isEmpty ? queuedEdges : next.pendingJobs, dispatched: dispatched)
         updateDropoffs(next.recentDropoffs)
-        if agents.count != rosterCount { refreshAgentIDs() }
+        if agents.count != rosterCount || retiredStroller { refreshAgentIDs() }
     }
 
     private func refreshAgentIDs() {
@@ -956,7 +813,7 @@ final class CityAgentSystem {
             guard !alreadyWalking, let door = graph.doorway(forPlot: dropoff.plotID),
                   let curb = graph.nearestNode(to: dropoff.position, kinds: [.sidewalk, .apron, .crosswalk]),
                   curb != door else { continue }
-            guard agents.count < 60 else { continue }
+            guard agents.count < 100 else { continue }
             let id = "commuter-\(dropoff.jobID)"
             assign(id, .researcher, slot: cityStableByteHash(id) & 7,
                    .dispatched(plot: dropoff.plotID, jobID: dropoff.jobID), at: curb)
@@ -1163,8 +1020,10 @@ final class CityAgentSystem {
             base = 2.4
         case .own, .researcher, .scholar, .visitor:
             switch agent.assignment {
+            case .jog: base = 3.4
             case .dispatched: base = 2.9
             case .own: base = 2.6
+            case .sidewalkStroll: base = 1.9
             default: base = 2.25
             }
         }
@@ -1336,6 +1195,14 @@ final class CityAgentSystem {
             let own = agent.archetype == .own
             wander(&agent, pool: own ? relaxationNodes : strollIDs, slot: slot,
                    reason: own ? "Relaxing by the river" : "Strolling through the plaza")
+        case let .sidewalkStroll(slot):
+            wander(&agent, pool: streetIDs, slot: slot, reason: "Strolling the sidewalks")
+        case let .jog(camp, slot):
+            let loop = graph.campLoops[camp]
+            let start = slot * loop.count / 2
+            let step = slot.isMultiple(of: 2) ? leg + 1 : -(leg + 1)
+            let index = ((start + step) % loop.count + loop.count) % loop.count
+            head(&agent, to: loop[index], reason: "Jogging around the campground", dwell: 0, state: .walk)
         case let .corgi(slot):
             wander(&agent, pool: petNodes, slot: slot, reason: "Patrolling parks and campfires")
         case let .wander(slot):
@@ -1489,8 +1356,16 @@ final class CityAgentSystem {
     }
 
     private func isDispatching(_ agent: Agent) -> Bool {
-        if case .dispatched = agent.assignment { return true }
-        return false
+        switch agent.assignment {
+        case .dispatched, .jog: true
+        default: false
+        }
+    }
+
+    static let maximumStrollers = 28
+
+    static func strollerCount(runningJobs: Int) -> Int {
+        min(4 + max(0, runningJobs) * 3, maximumStrollers)
     }
 
     private func spacedHue(_ slot: Int) -> Double {

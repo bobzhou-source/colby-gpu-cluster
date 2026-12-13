@@ -1017,12 +1017,6 @@ final class CitySceneTests: XCTestCase {
         }
     }
 
-    func testCityStreetBandsRenderWalkersOnTheStreetGraph() {
-        XCTAssertFalse(CityRenderPolicies.shouldDrawStrollers(band: .province))
-        XCTAssertTrue(CityRenderPolicies.shouldDrawStrollers(band: .city))
-        XCTAssertTrue(CityRenderPolicies.shouldDrawStrollers(band: .street))
-    }
-
     func testLampGroundPoolsAndFixturesStraddlePlotGeometry() {
         XCTAssertEqual(
             CityRenderPolicies.streetFixtureCompositeOrder,

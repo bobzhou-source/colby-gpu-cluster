@@ -119,9 +119,8 @@ final class CityWorldSimulation {
             groundBounds: staticPaths.groundWorldBounds,
             campgrounds: staticPaths.campgrounds
         )
-        let chasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: .shared)
         return CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement,
-                               campgrounds: staticPaths.campgrounds.map(\.center), civicChasm: chasm)
+                               campgrounds: staticPaths.campgrounds.map(\.center))
     }
 
     /// Installs a crowd built off the main actor so the next `agentSystem`
@@ -742,7 +741,8 @@ final class CityWorldSimulation {
             hotPlotIDs: moodOverride?.hotPlotIDs ?? agentHotPlotIDs, ownJobIDsByPlot: agentOwnJobIDs,
             pendingJobs: agentPendingJobs, ownQueuedJob: agentOwnQueuedJob,
             events: recentEvents, eventSerial: eventSerial,
-            recentDropoffs: vehicleFrame.recentDropoffs, reduceMotion: reduceMotion
+            recentDropoffs: vehicleFrame.recentDropoffs, reduceMotion: reduceMotion,
+            runningJobs: scape.runningJobs.count
         ))
         rippleKaijuRoar(kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
         let lastFirework = celebrationsByPlot.values.max()
@@ -753,7 +753,6 @@ final class CityWorldSimulation {
             vitals: vitals, mood: mood, cloudTravel: reduceMotion ? 0 : travel, identity: moodInputs?.identity ?? ClusterIdentity(),
             telemetry: previousObservation?.telemetry ?? .empty,
             agents: agents.frames,
-            localWalkers: agents.localWalkers(runningJobs: scape.runningJobs.count, at: date, reduceMotion: reduceMotion, visible: band != .province),
             vehicles: vehicleFrame, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn,
             cpuPending: cpuPending, construction: construction, corgiLeapingPlotIDs: agents.corgiLeapingPlotIDs(at: date),
             titanWake: wake, titanLoad: titanLoad, titanReasonText: titanReason, titanWatchPoint: titanWatchPoint,

@@ -1350,7 +1350,10 @@ enum CityVoxelBuildings {
 
         mutating func barrier() {
             let width = min(62, max(18, w / 2))
-            let x = design.doorX - width / 2, y = d + (drained && design.slot != 0 ? 25 : 33)
+            // Footings span y-3...y+7 texels, so y = d + 2 keeps the whole
+            // barrier inside `CityNavGraph.buildingFrontDepth` (0.3 u = 10.8
+            // texels), short of the doorway stand-off walkers use.
+            let x = design.doorX - width / 2, y = d + 2
             for dx in [2, width - 5] {
                 box(x + dx - 3, y - 3, slab, 9, 10, 3, 0x68616b, .stone)
                 box(x + dx, y, slab + 3, 3, 5, 24, timber, .wood)

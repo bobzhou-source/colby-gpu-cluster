@@ -29,14 +29,17 @@ final class CityReactivityCreaturesTests: XCTestCase {
                     reduceMotion: reduceMotion, lightningFlashOverride: flash)
     }
 
-    func testKaijuCorridorNeverTouchesBuildingOrPlotAcrossStatesAndLayouts() {
+    func testKaijuCorridorClearsOccupiedGroundAndWaterAcrossStatesAndLayouts() {
         let fixtures = [CityRenderHarness.colbySnapshot(date: now), CityRenderHarness.civicSnapshot(date: now),
                         snapshot([gpu("n1"), gpu("n16")], at: now)]
         for fixture in fixtures {
             let scape = CityScape.build(snapshot: fixture)
             let paths = CitySceneStaticPaths(scape: scape)
             let bounds = paths.groundWorldBounds
-            let blocked = paths.occupancy.footprints.filter { [.plot, .building].contains($0.tag) }
+            let blocked: Set<CityOccupancy.Tag> = [
+                .plot, .building, .shop, .bridge, .campground, .terrain, .tree, .woodland,
+                .road, .avenue, .entryPath, .prop, .fixture, .activity, .campClearing, .river,
+            ]
             let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: paths.occupancy)
             XCTAssertGreaterThan(habitat.corridor.length, 25, "The monster needs a genuine route, not one safe point")
             let home = habitat.corridor.sample(distance: 0)
@@ -48,7 +51,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
                 let end = CityWhimsy.KaijuPose(x: segment.endX, y: segment.endY, heading: -1, bob: 0)
                 let swept = CityCreatureGeometry.kaijuFootprint(for: start).union(CityCreatureGeometry.kaijuFootprint(for: end))
                 XCTAssertTrue(bounds.contains(swept))
-                XCTAssertFalse(blocked.contains { $0.rect.intersects(swept) }, "A corridor segment intersects a plot/building")
+                XCTAssertTrue(paths.occupancy.isClear(rect: swept, blockedBy: blocked), "A corridor segment enters an occupied surface")
             }
             for offset in stride(from: 0.0, through: 100.0, by: 1.3) {
                 let date = now.addingTimeInterval(offset)
@@ -69,7 +72,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
                 for pose in poses {
                     let footprint = CityCreatureGeometry.kaijuFootprint(for: pose)
                     XCTAssertTrue(bounds.contains(footprint))
-                    XCTAssertFalse(blocked.contains { $0.rect.intersects(footprint) })
+                    XCTAssertTrue(paths.occupancy.isClear(rect: footprint, blockedBy: blocked))
                 }
             }
         }

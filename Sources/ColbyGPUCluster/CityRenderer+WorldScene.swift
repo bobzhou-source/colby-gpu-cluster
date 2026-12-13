@@ -53,9 +53,9 @@ extension CityRenderer {
     nonisolated static func farTrafficDescriptor(
         for car: CityVehicle
     ) -> CitySceneEntity {
-        guard case let .ambient(direction, _, _) = car.kind else { preconditionFailure("Expected ambient traffic") }
-        let x = car.x - direction.dy * 0.45
-        let y = car.y + direction.dx * 0.45
+        guard case .ambient = car.kind else { preconditionFailure("Expected ambient traffic") }
+        // Ambient positions already carry their lane offset.
+        let x = car.x, y = car.y
         return CitySceneEntity(
             id: car.id,
             layer: .world,

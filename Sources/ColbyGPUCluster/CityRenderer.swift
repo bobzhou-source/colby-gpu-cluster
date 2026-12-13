@@ -729,12 +729,12 @@ struct CityRenderer {
                 .filter { $0.mode == .lit || $0.mode == .half }
                 .flatMap(\.shops)
             for (shopIndex, shop) in shops.enumerated() where shop.kind == .cafe {
-                let outward = shop.facingX ? (x: CGFloat(0), y: CGFloat(0.9)) : (x: CGFloat(0.9), y: CGFloat(0))
-                let seatAxis = shop.facingX ? (x: CGFloat(0.7), y: CGFloat(0)) : (x: CGFloat(0), y: CGFloat(0.7))
-                let tableWorld = (x: shop.x + outward.x, y: shop.y + outward.y)
+                // The same seating occupancy registers as `.fixture`.
+                let seating = CityPlacementResolver.cafeSeating(for: shop)
+                let tableWorld = (x: seating.table.x, y: seating.table.y)
                 // Cafés front buildings on the plot slab; seat everyone on it.
                 let baseZ = scape.groundZ(x: tableWorld.x, y: tableWorld.y)
-                let tableBox = CityWorldBox.around(x: tableWorld.x, y: tableWorld.y, radius: 0.3, z0: baseZ, z1: baseZ + 0.45)
+                let tableBox = CityWorldBox.around(x: tableWorld.x, y: tableWorld.y, radius: CityPlacementResolver.cafeTableHalf, z0: baseZ, z1: baseZ + 0.45)
                 let tableProjected = IsoProjection.project(tableWorld.x, tableWorld.y, baseZ + 0.15)
                 queue.enqueue(
                     CitySceneEntity(
@@ -752,8 +752,9 @@ struct CityRenderer {
                 }
                 let patronCount = Self.dynamicActorCount(fullCount: 2, lod: lod)
                 let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-                for side in Array<CGFloat>([-1, 1]).prefix(patronCount) {
-                    let patronWorld = (x: tableWorld.x + seatAxis.x * side, y: tableWorld.y + seatAxis.y * side)
+                for (seat, patronPoint) in seating.patrons.prefix(patronCount).enumerated() {
+                    let side: CGFloat = seat == 0 ? -1 : 1
+                    let patronWorld = (x: patronPoint.x, y: patronPoint.y)
                     let patronFoot = IsoProjection.project(patronWorld.x, patronWorld.y, baseZ)
                     let patronDepth = blobDepth(x: patronWorld.x, y: patronWorld.y, z: baseZ, foot: patronFoot)
                     queue.enqueue(
@@ -839,91 +840,6 @@ struct CityRenderer {
                                  date: date, sample: sample, lighting: lighting, visibleRect: plan.visibleRect)
         }
 
-        // Row 13: Strollers - per-stroller extraction
-        if CityRenderPolicies.shouldDrawStrollers(band: band) {
-            let strollerOpacity = Self.dynamicActorOpacity(lod: lod)
-            for (strollerIndex, stroller) in frame.localWalkers.strollers.enumerated() {
-                let point = IsoProjection.project(stroller.x, stroller.y, 0.05)
-                let depth = blobDepth(x: stroller.x, y: stroller.y, z: 0.05, foot: point)
-                guard plan.visibleRect.insetBy(dx: -2, dy: -2).contains(point) else { continue }
-                queue.enqueue(
-                    CitySceneEntity(
-                        id: "stroller-\(strollerIndex)",
-                        layer: .world,
-                        anchor: CityWorldAnchor(x: stroller.x, y: stroller.y, z: 0.05),
-                        sortKey: IsoProjection.sortKey(x: stroller.x, y: stroller.y),
-                        box: depth.box,
-                        screenBounds: depth.bounds
-                    )
-                ) { [self] ctx in
-                    var context = ctx
-                    let point = IsoProjection.project(stroller.x, stroller.y, 0.05)
-                    let headingPoint = IsoProjection.project(
-                        stroller.x + stroller.headingX,
-                        stroller.y + stroller.headingY,
-                        0.05
-                    )
-                    drawBlob(
-                        context: &context,
-                        at: point,
-                        key: stroller.colorKey,
-                        heading: CGSize(
-                            width: headingPoint.x - point.x,
-                            height: headingPoint.y - point.y
-                        ),
-                        date: date,
-                        sample: sample,
-                        opacity: strollerOpacity,
-                        role: .shopper,
-                        action: .walk,
-                        speedMultiplier: 0.9 + 0.4 * vitals.allocationFraction
-                    )
-                }
-            }
-        }
-        
-        // Row 13: Woodland Runners - per-runner extraction
-        if band != .province {
-            let runnerOpacity = Self.dynamicActorOpacity(lod: lod)
-            for (runnerIndex, runner) in frame.localWalkers.runners.enumerated() {
-                let point = IsoProjection.project(runner.x, runner.y, 0.05)
-                let depth = blobDepth(x: runner.x, y: runner.y, z: 0.05, foot: point)
-                guard plan.visibleRect.insetBy(dx: -3, dy: -3).contains(point) else { continue }
-                queue.enqueue(
-                    CitySceneEntity(
-                        id: "runner-\(runnerIndex)",
-                        layer: .world,
-                        anchor: CityWorldAnchor(x: runner.x, y: runner.y, z: 0.05),
-                        sortKey: IsoProjection.sortKey(x: runner.x, y: runner.y),
-                        box: depth.box,
-                        screenBounds: depth.bounds
-                    )
-                ) { [self] ctx in
-                    var context = ctx
-                    let point = IsoProjection.project(runner.x, runner.y, 0.05)
-                    let headingPoint = IsoProjection.project(
-                        runner.x + runner.headingX,
-                        runner.y + runner.headingY,
-                        0.05
-                    )
-                    drawBlob(
-                        context: &context,
-                        at: point,
-                        key: runner.colorKey,
-                        heading: CGSize(
-                            width: headingPoint.x - point.x,
-                            height: headingPoint.y - point.y
-                        ),
-                        date: date,
-                        sample: sample,
-                        opacity: runnerOpacity,
-                        action: .walk,
-                        speedMultiplier: 1.25 + 0.35 * vitals.allocationFraction
-                    )
-                }
-            }
-        }
-        
         let ferry = frame.vehicles.ferry
         let ferryBounds = ferryVisualBounds(for: ferry)
         if plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22)),

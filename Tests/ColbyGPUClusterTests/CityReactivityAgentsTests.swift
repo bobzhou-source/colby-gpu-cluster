@@ -206,10 +206,12 @@ final class CityReactivityAgentsTests: XCTestCase {
         drivers.pendingGPU = 2 // Same serial + recent history must not dispatch the new waiter.
         system.advance(to: dispatch.addingTimeInterval(251), drivers: drivers)
         XCTAssertNotEqual(try agent(camper.id, in: system).plotID, plot.id)
-        system.advance(to: dispatch.addingTimeInterval(450), drivers: drivers)
+        // Footpaths cross streets only at intersections, so the walk back
+        // from the far plot to the second camp takes a few minutes.
+        system.advance(to: dispatch.addingTimeInterval(600), drivers: drivers)
         XCTAssertEqual(try agent(camper.id, in: system).state, .sit)
         drivers.isStorm = true
-        system.advance(to: dispatch.addingTimeInterval(451), drivers: drivers)
+        system.advance(to: dispatch.addingTimeInterval(601), drivers: drivers)
         XCTAssertEqual(try agent(camper.id, in: system).state, .sit)
         XCTAssertNil(try agent(camper.id, in: system).plotID)
     }

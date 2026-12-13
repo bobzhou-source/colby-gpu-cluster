@@ -251,7 +251,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     ) {
         let bounds = staticPaths.groundWorldBounds.insetBy(dx: 4, dy: 4)
         let blockers: Set<CityOccupancy.Tag> = [
-            .road, .entryPath, .avenue, .river, .bridge, .plotCore, .building, .campground, .terrain, .tree,
+            .road, .entryPath, .avenue, .bridge, .plotCore, .building, .campground, .campClearing, .terrain,
+            .tree, .woodland,
         ]
         // The cadastre probes ~2k parcels; a linear occupancy scan per parcel
         // dominated the whole plate, so bin the blockers once per render.
@@ -302,7 +303,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 )
                 guard (hash >> 17) % 100 < 58,
                       projected.intersects(visibleRect),
-                      !blockerGrid.intersectsAny(rect.insetBy(dx: -1.2, dy: -1.2)) else { continue }
+                      !blockerGrid.intersectsAny(rect.insetBy(dx: -1.2, dy: -1.2)),
+                      !staticPaths.occupancy.touchesWater(rect, margin: CityOccupancy.parcelShoreMargin) else { continue }
                 if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).intersects(rect) {
                     continue
                 }

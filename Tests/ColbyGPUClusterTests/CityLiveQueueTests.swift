@@ -76,16 +76,16 @@ struct CityLiveQueueTests {
         let ids = queue.sortedItems().map { $0.id.isEmpty ? "tower" : $0.id }
         #expect(ids == ["back", "tower", "front"])
     }
-    @Test("Far traffic descriptors use offset world anchors and terrain occlusion")
+    @Test("Far traffic descriptors use the rendered lane position for terrain occlusion")
     func farTrafficDescriptor() {
         let car = CityVehicle(id: "far-traffic-2", x: 10, y: 20,
                               kind: .ambient(direction: CGVector(dx: 0, dy: 1), forward: true, brightness: 0.8))
         let descriptor = CityRenderer.farTrafficDescriptor(for: car)
         #expect(descriptor.id == "far-traffic-2")
         #expect(descriptor.layer == .world)
-        #expect(descriptor.box == .around(x: 9.55, y: 20, radius: 0.3, z0: 0.15, z1: 0.6))
-        #expect(descriptor.anchor == CityWorldAnchor(x: 9.55, y: 20, z: 0.15))
-        #expect(descriptor.sortKey == IsoProjection.sortKey(x: 9.55, y: 20))
+        #expect(descriptor.box == .around(x: 10, y: 20, radius: 0.3, z0: 0.15, z1: 0.6))
+        #expect(descriptor.anchor == CityWorldAnchor(x: 10, y: 20, z: 0.15))
+        #expect(descriptor.sortKey == IsoProjection.sortKey(x: 10, y: 20))
     }
 
 }

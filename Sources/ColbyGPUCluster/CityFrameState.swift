@@ -9,7 +9,6 @@ struct CityFrameState {
     let identity: ClusterIdentity
     let telemetry: GPUTelemetrySnapshot
     let agents: [CityAgentFrame]
-    let localWalkers: CityAgentSystem.LocalWalkers
     let vehicles: CityVehicleFrame
     let campground: CityCampgroundQueue
     let campfireStokes: [Int: Date]

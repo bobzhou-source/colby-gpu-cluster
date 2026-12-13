@@ -375,14 +375,14 @@ enum CityWhimsy {
 
     /// Footprints an activity must clear when it sits on the open meadow.
     static let meadowActivityBlockers: Set<CityOccupancy.Tag> = [
-        .road, .entryPath, .avenue, .river, .bridge, .plot, .building, .shop, .tree,
-        .lamp, .intersection, .campground, .terrain, .prop, .parkedCar, .activity,
+        .road, .entryPath, .avenue, .river, .bridge, .plot, .building, .shop, .tree, .woodland,
+        .lamp, .intersection, .campground, .campClearing, .terrain, .prop, .fixture, .parkedCar, .activity,
     ]
 
     /// Footprints an activity must clear when it falls back onto its plaza.
     static let plazaActivityBlockers: Set<CityOccupancy.Tag> = [
         .road, .entryPath, .avenue,
-        .building, .shop, .tree, .lamp, .lotCorner, .prop, .parkedCar, .activity,
+        .building, .shop, .tree, .lamp, .lotCorner, .prop, .fixture, .parkedCar, .activity,
     ]
 
     /// Deterministic leisure vignette for a plot, resolved against the
@@ -496,91 +496,24 @@ enum CityWhimsy {
         let corridor: RouteMetrics
 
         init(bounds: CGRect, occupancy: CityOccupancy) {
-            // A bank entrance leads into the eastern meadow, then follows
-            // the pad perimeter toward the southern meadow. Sweep the
-            // largest art footprint along every accepted segment, rather
-            // than trusting endpoints or collision-testing animation frames.
-            let obstacles = occupancy.footprints.filter {
-                switch $0.tag {
-                case .plot, .building, .shop, .bridge, .campground, .terrain: true
-                default: false
-                }
-            }
-            let shore: [(CGFloat, CGFloat)] = [0.16, 0.12, 0.08, 0.04].map { s in
-                CityScape.riverPoint(s, lateral: CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s) + 5)
-            }
-            let east = bounds.maxX - 5
-            let south = bounds.maxY - 8.5
-            let north = min(south, bounds.minY + CityCreatureGeometry.Kaiju.tailReach + 0.5)
-            let lane = max(bounds.minX + 5, min(east, shore.last?.0 ?? east))
-            let bank = shore.map { (max(bounds.minX + 5, min(east, $0.0)), max(north, min(south, $0.1))) }
-            let approachY = bank.last?.1 ?? north
-            let southWest = max(bounds.minX + 20, obstacles.lazy.filter { $0.tag == .plot }.map(\.rect.minX).min() ?? lane)
-            let waypoints = bank + [(east, approachY), (east, south), (min(east, southWest), south)]
-
-            func clear(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat)) -> Bool {
-                let swept = CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: a.0, y: a.1, heading: -1, bob: 0))
-                    .union(CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: b.0, y: b.1, heading: -1, bob: 0)))
-                    .insetBy(dx: -0.25, dy: -0.25)
-                return bounds.contains(swept) && !obstacles.contains { $0.rect.intersects(swept) }
-            }
-
-            var route: [(CGFloat, CGFloat)] = []
-            var best: [(CGFloat, CGFloat)] = []
-            var length: CGFloat = 0
-            var bestLength: CGFloat = -1
-            for (a, b) in zip(waypoints, waypoints.dropFirst()) {
-                let steps = max(1, Int(ceil(hypot(b.0 - a.0, b.1 - a.1) / 3)))
-                for step in 0..<steps {
-                    func point(_ step: Int) -> (CGFloat, CGFloat) {
-                        let t = CGFloat(step) / CGFloat(steps)
-                        return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
-                    }
-                    let start = point(step), end = point(step + 1)
-                    if clear(start, end) {
-                        if route.isEmpty { route.append(start) }
-                        route.append(end)
-                        length += hypot(end.0 - start.0, end.1 - start.1)
-                    } else if !route.isEmpty {
-                        if length > bestLength {
-                            bestLength = length
-                            swap(&best, &route)
-                        }
-                        route.removeAll(keepingCapacity: true)
-                        length = 0
-                    }
-                }
-            }
-            if length > bestLength && !route.isEmpty { best = route }
-            if let entry = best.first {
-                let connector = Self.connectShore(to: entry, bounds: bounds, obstacles: obstacles, clear: clear)
-                corridor = RouteMetrics(connector + best)
-            } else {
-                corridor = RouteMetrics(waypoints.first { clear($0, $0) }.map { [$0] } ?? [(lane, approachY)])
-            }
-        }
-
-        /// Find a route through open ground where a straight approach from the
-        /// river is blocked. Rasterize swept keep-outs just once per map, then
-        /// trace the shortest walk from the perimeter to an unobstructed bank.
-        private static func connectShore(
-            to entry: (CGFloat, CGFloat), bounds: CGRect, obstacles: [CityOccupancy.Footprint],
-            clear: ((CGFloat, CGFloat), (CGFloat, CGFloat)) -> Bool
-        ) -> [(CGFloat, CGFloat)] {
-            func bank(at y: CGFloat) -> (station: CGFloat, x: CGFloat) {
-                let s = min(1, max(0, (y - 28) / 112))
-                return (s, CityScape.riverPoint(s, lateral: CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)).x)
-            }
-            let entryBank = bank(at: entry.1)
-            if entry.0 >= entryBank.x - 1, entry.0 <= entryBank.x + 12, (28...140).contains(entry.1) { return [] }
+            let blockedTags: Set<CityOccupancy.Tag> = [
+                .plot, .building, .shop, .bridge, .campground, .terrain, .tree, .woodland,
+                .road, .avenue, .entryPath, .prop, .fixture, .activity, .campClearing,
+            ]
             let footprint = CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: 0, y: 0, heading: -1, bob: 0))
-            let west = bounds.minX - footprint.minX + 0.5
-            let north = bounds.minY - footprint.minY + 0.5
-            let east = bounds.maxX - footprint.maxX - 0.5
-            let south = bounds.maxY - footprint.maxY - 0.5
-            guard east > west, south > north else { return [] }
-            let width = max(2, Int(ceil((east - west) / 3)) + 1)
-            let height = max(2, Int(ceil((south - north) / 3)) + 1)
+                .insetBy(dx: -0.25, dy: -0.25)
+            let west = bounds.minX - footprint.minX
+            let east = bounds.maxX - footprint.maxX
+            let north = bounds.minY - footprint.minY
+            let south = bounds.maxY - footprint.maxY
+            guard east > west, south > north else {
+                corridor = RouteMetrics([])
+                return
+            }
+            // Search the eastern meadow from several bank approaches, not
+            // from a single offset that a grove or campground could sever.
+            let width = Int(ceil((east - west) / 2.5)) + 1
+            let height = Int(ceil((south - north) / 2.5)) + 1
             let dx = (east - west) / CGFloat(width - 1)
             let dy = (south - north) / CGFloat(height - 1)
             func point(_ cell: Int) -> (CGFloat, CGFloat) {
@@ -588,67 +521,78 @@ enum CityWhimsy {
             }
             let unvisited = -1, blocked = -2
             var parents = [Int](repeating: unvisited, count: width * height)
-            for obstacle in obstacles {
-                // Include half a grid step around every sampled center. With
-                // axis-aligned neighbors this checks the entire swept segment,
-                // not just its endpoints.
+            for obstacle in occupancy.footprints where blockedTags.contains(obstacle.tag) {
                 let box = obstacle.rect
-                let left = max(0, Int(ceil((box.minX - footprint.maxX - dx / 2 - west) / dx)))
-                let right = min(width - 1, Int(floor((box.maxX - footprint.minX + dx / 2 - west) / dx)))
-                let top = max(0, Int(ceil((box.minY - footprint.maxY - dy / 2 - north) / dy)))
-                let bottom = min(height - 1, Int(floor((box.maxY - footprint.minY + dy / 2 - north) / dy)))
+                let left = max(0, Int(ceil((box.minX - footprint.maxX - west) / dx)))
+                let right = min(width - 1, Int(floor((box.maxX - footprint.minX - west) / dx)))
+                let top = max(0, Int(ceil((box.minY - footprint.maxY - north) / dy)))
+                let bottom = min(height - 1, Int(floor((box.maxY - footprint.minY - north) / dy)))
                 if left > right || top > bottom { continue }
                 for row in top...bottom {
                     for cell in (row * width + left)...(row * width + right) { parents[cell] = blocked }
                 }
             }
-            var shoreColumns = [Int](repeating: -1, count: height)
+
+            let river = occupancy.polygons.filter { $0.tag == .river }
+            var frontier: [Int] = []
+            var nearestBank: (cell: Int, score: CGFloat)?
             for row in 0..<height {
                 let y = north + CGFloat(row) * dy
-                let (s, bankX) = bank(at: y)
-                let first = min(width, max(0, Int(ceil((bankX - 1 - west) / dx))))
-                for column in 0..<first { parents[row * width + column] = blocked }
-                if (28...140).contains(y), !(0.30...0.70).contains(s), first < width {
-                    shoreColumns[row] = min(width - 1, Int(floor((bankX + 11 - west) / dx)))
+                let s = min(1, max(0, (y - 28) / 112))
+                let bankX = CityScape.riverPoint(s, lateral: CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)).x
+                for column in 0..<width {
+                    let cell = row * width + column
+                    guard parents[cell] == unvisited else { continue }
+                    let x = west + CGFloat(column) * dx
+                    let lateral = x - bankX
+                    guard (river.isEmpty || lateral >= 0), !river.contains(where: {
+                        $0.intersects(rect: footprint.offsetBy(dx: x, dy: y))
+                    }) else {
+                        parents[cell] = blocked
+                        continue
+                    }
+                    let overhang = max(0, 28 - y, y - 140)
+                    let score = hypot(lateral, overhang)
+                    if score < (nearestBank?.score ?? .infinity) { nearestBank = (cell, score) }
+                    if (0...16).contains(lateral), overhang == 0, !(0.30...0.70).contains(s) {
+                        parents[cell] = cell
+                        frontier.append(cell)
+                    }
                 }
+            }
+            if frontier.isEmpty, let nearestBank {
+                parents[nearestBank.cell] = nearestBank.cell
+                frontier.append(nearestBank.cell)
             }
 
-            let column = min(width - 1, max(0, Int(((entry.0 - west) / dx).rounded())))
-            let row = min(height - 1, max(0, Int(((entry.1 - north) / dy).rounded())))
-            var frontier: [Int] = []
-            for y in max(0, row - 1)...min(height - 1, row + 1) {
-                for x in max(0, column - 1)...min(width - 1, column + 1) {
-                    let cell = y * width + x
-                    guard parents[cell] == unvisited, clear(entry, point(cell)) else { continue }
-                    parents[cell] = cell
-                    frontier.append(cell)
-                }
-            }
+            // Each orthogonal step is shorter than the footprint on either
+            // axis, so the two checked endpoint rectangles cover its whole
+            // swept rectangle. No animation-frame collision work is needed.
             var head = 0
             while head < frontier.count {
                 let cell = frontier[head]
                 let x = cell % width, y = cell / width
-                if x <= shoreColumns[y] {
-                    var path = [point(cell)]
-                    var current = cell
-                    while parents[current] != current {
-                        current = parents[current]
-                        path.append(point(current))
-                    }
-                    return path
-                }
                 func visit(_ next: Int) {
                     guard parents[next] == unvisited else { return }
                     parents[next] = cell
                     frontier.append(next)
                 }
+                if x + 1 < width { visit(cell + 1) }
+                if y + 1 < height { visit(cell + width) }
                 if x > 0 { visit(cell - 1) }
                 if y > 0 { visit(cell - width) }
-                if y + 1 < height { visit(cell + width) }
-                if x + 1 < width { visit(cell + 1) }
                 head += 1
             }
-            return []
+            var route: [(CGFloat, CGFloat)] = []
+            if var cell = frontier.last {
+                route.append(point(cell))
+                while parents[cell] != cell {
+                    cell = parents[cell]
+                    route.append(point(cell))
+                }
+            }
+            route.reverse()
+            corridor = RouteMetrics(route)
         }
 
         func distance(nearest target: CGPoint) -> CGFloat {

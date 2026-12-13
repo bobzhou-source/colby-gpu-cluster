@@ -641,8 +641,8 @@ extension CityRenderer {
                             sortKey: IsoProjection.sortKey(x: x, y: y),
                             box: gateBox, screenBounds: bounds, projectedVisualBounds: gateHitBounds,
                             hitTarget: .worksGate, minimumHitRadius: 5)) { ctx in
-            for offset: CGFloat in [-1.6, 1.2] {
-                civicBox(context: &ctx, x: x + offset, y: y - 0.2, w: 0.4, d: 0.4, bottom: 0, top: 2.6,
+            for pier in CityPlacementResolver.worksGatePiers(gate: gate) {
+                civicBox(context: &ctx, x: pier.minX, y: pier.minY, w: pier.width, d: pier.height, bottom: 0, top: 2.6,
                          token: DistrictStyle.Civic.clayBrick, sample: sample, lighting: lighting)
             }
             civicBox(context: &ctx, x: x - 1.6, y: y - 0.25, w: 3.2, d: 0.5, bottom: 2.6, top: 3.0,
@@ -659,17 +659,18 @@ extension CityRenderer {
                 sign.draw(label, at: .zero, anchor: .center)
             }
         }
-        let visibleCPUWaiters = min(pending.count, 24)
-        let doubleFile = pending.count > 8
+        // Waiters stand only on the occupancy-cleared slots resolved once
+        // per layout, nearest the gate first, and face the gate.
+        let slots = staticPaths.placement.cpuQueueSlots
+        let visibleCPUWaiters = min(pending.count, slots.count)
         let queueSpeed = 1.0 + min(1.2, Double(pending.count) * 0.03)
         let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         for i in 0..<visibleCPUWaiters {
             let job = pending[i]
-            let laneOffset: CGFloat = doubleFile ? (i.isMultiple(of: 2) ? -0.42 : 0.42) : 0.0
-            let row = CGFloat(doubleFile ? (i / 2) : i)
-            let qx = x + laneOffset
-            let qy = y - (row + 1) * (doubleFile ? 0.92 : 1.15)
+            let qx = slots[i].x
+            let qy = slots[i].y
             let point = IsoProjection.project(qx, qy, 0.05)
+            let gatePoint = IsoProjection.project(x, y, 0.05)
             let showClock = !reduceMotion && ((Int(floor(tNow / 3.0)) + i) % 4 == 0)
             let emote: String? = showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil
             queue.enqueue(.init(id: "works-queue-\(job.id)", layer: .world, 
@@ -679,7 +680,7 @@ extension CityRenderer {
                     context: &ctx,
                     at: point,
                     key: job.user,
-                    heading: CGSize(width: -1, height: 1),
+                    heading: CGSize(width: gatePoint.x - point.x, height: gatePoint.y - point.y),
                     date: date,
                     sample: sample,
                     shirtColor: carColorRGB(for: job.user).color,

@@ -31,9 +31,13 @@ extension CitySceneStaticPaths.Campground {
 
     /// Every piece of equipment that can stand in this camp, regardless of
     /// the live tent count, so the static graph never routes through one.
+    /// Tents carry their guy-rope stakes as padding. `CitySceneStaticPaths`
+    /// registers each rect once in `CityOccupancy` as `.campground`.
     var obstacles: [CGRect] {
-        ([CityCampgroundLayout.hearth] + CityCampgroundLayout.tents.flatMap { [$0, $0.backpack] }
-            + CityCampgroundLayout.benches + [CityCampgroundLayout.thermos, CityCampgroundLayout.bedroll])
+        let pad = CityCampgroundLayout.guyRopePadding
+        return CityCampgroundLayout.tents.map { worldRect($0).insetBy(dx: -pad, dy: -pad) }
+            + ([CityCampgroundLayout.hearth] + CityCampgroundLayout.tents.map(\.backpack)
+                + CityCampgroundLayout.benches + [CityCampgroundLayout.thermos, CityCampgroundLayout.bedroll])
             .map(worldRect)
     }
 }
@@ -55,6 +59,8 @@ enum CityCampgroundLayout {
     }
 
     static let texelsPerUnit: CGFloat = 18
+    /// Guy ropes and stakes reach this far past a tent's fly.
+    static let guyRopePadding: CGFloat = 0.25
     static let hearth = Part(center: .zero, half: CGSize(width: 0.62, height: 0.62), height: 0.8)
     /// Tent sites match the voxel stamp's (-39,-14), (39,-7), (14,35) texels.
     static let tents = [CGPoint(x: -39, y: -14), CGPoint(x: 39, y: -7), CGPoint(x: 14, y: 35)].map {

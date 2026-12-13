@@ -271,6 +271,12 @@ enum CityRenderHarness {
                     }
                     if worst == nil || margin < worst!.margin { worst = (margin, item.label) }
                 }
+                for polygon in staticPaths.occupancy.polygons {
+                    guard let clearance = clearances[polygon.tag],
+                          polygon.intersects(rect: item.rect.insetBy(dx: -clearance + 0.001, dy: -clearance + 0.001)) else { continue }
+                    violations += 1
+                    print("placement-audit VIOLATION: \(item.label) within \(clearance) of the \(polygon.tag.rawValue) polygon")
+                }
             }
             print("placement-audit: \(items.count) \(ownTag.rawValue)s, violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
         }

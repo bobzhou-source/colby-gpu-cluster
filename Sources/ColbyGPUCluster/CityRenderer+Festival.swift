@@ -9,11 +9,15 @@ extension CityRenderer {
     /// String lights switch on once dusk is this deep.
     nonisolated static let festivalNightThreshold = 0.25
 
+    /// Poles stand this far inside the slab rim, so their bases (half 0.14)
+    /// stay rim-side of the curb-car strip that ends 0.45 inside the front edge.
+    nonisolated static let festivalPoleInset: CGFloat = 0.28
+
     /// Strands as pole-to-pole spans: front edge (left, middle, right) and
     /// right edge (back, middle, front). Every span starts at its own pole;
     /// only the span closing on the front-right corner also plants that pole.
     nonisolated static func festivalSpans(for plot: CityPlot) -> [(a: CGPoint, b: CGPoint, closes: Bool)] {
-        let inset: CGFloat = 0.35
+        let inset = festivalPoleInset
         let left = plot.x + inset, right = plot.x + plot.w - inset
         let back = plot.y + inset, front = plot.y + plot.d - inset
         let corner = CGPoint(x: right, y: front)
@@ -73,7 +77,7 @@ extension CityRenderer {
             let glow = Self.festivalGlow(strength: strength, night: field.sample.night)
             guard glow > 0.01 else { continue }
             let z = Float(0.7 + Self.festivalPoleHeight - Self.festivalSag)
-            let inset: CGFloat = 0.35
+            let inset = Self.festivalPoleInset
             field.emit(SIMD3(Float(plot.x + plot.w / 2), Float(plot.y + plot.d - inset), z), 0xffc46a, 3.6, Float(0.85 * glow))
             field.emit(SIMD3(Float(plot.x + plot.w - inset), Float(plot.y + plot.d / 2), z), 0xffc46a, 3.6, Float(0.85 * glow))
         }

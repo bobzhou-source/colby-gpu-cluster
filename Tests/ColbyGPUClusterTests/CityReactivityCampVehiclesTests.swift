@@ -70,7 +70,9 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         director.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: waiting))
         let dispatch = now.addingTimeInterval(3)
         let queued = director.frame(scape: scape, staticPaths: paths, date: dispatch, band: .city, reduceMotion: false).vehicles.queue
-        XCTAssertEqual(queued.map(\.worldPosition), CityVehicleSystem.queueAnchors(count: 2))
+        let anchors = paths.placement.queueAnchors
+        XCTAssertGreaterThanOrEqual(anchors.count, 2)
+        XCTAssertEqual(queued.map(\.worldPosition), Array(anchors.prefix(2)))
 
         let active = snapshot(jobs: [job("94883")], queue: [pending("94884")], date: dispatch)
         let running = scape.updatingActivity(from: active)
@@ -96,8 +98,19 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertEqual(initial.vehicles.queue.first, queued.last, "The follower does not snap to the head")
         let advances = try XCTUnwrap(frame(0.25).vehicles.queue.first)
         XCTAssertNotEqual(advances.worldPosition, queued.last?.worldPosition)
-        XCTAssertNotEqual(advances.worldPosition, CityVehicleSystem.queueHead)
-        XCTAssertEqual(frame(1).vehicles.queue.first?.worldPosition, CityVehicleSystem.queueHead)
+        XCTAssertNotEqual(advances.worldPosition, anchors.first)
+        XCTAssertEqual(frame(1).vehicles.queue.first?.worldPosition, anchors.first)
+        let drivable = paths.occupancy.footprints.filter { [.road, .avenue, .entryPath, .bridge, .curbLane].contains($0.tag) }
+        let spots = try XCTUnwrap(paths.placement.commuteSpots[plotID])
+        let merging = try XCTUnwrap(frame(0.12).vehicles.commuteByPlotID[plotID]?.first)
+        XCTAssertTrue(abs(merging.x - 78) < 1e-9 || abs(merging.y - car.y) < 1e-9,
+                      "Promotion must turn onto the queue spine, not cut diagonally to the entry lane")
+        for sample in 0..<60 {
+            let step = Double(sample) * 0.04
+            let moving = try XCTUnwrap(director.vehicles.commuteFrames(plotID: plotID, scape: running, spots: spots,
+                                                   date: dispatch.addingTimeInterval(step), reduceMotion: false).first)
+            XCTAssertTrue(drivable.contains { $0.rect.contains(moving.worldPosition) }, "Arrival at \(step): \(moving.worldPosition)")
+        }
         XCTAssertTrue(frame(1, band: .province).vehicles.commuteByPlotID.isEmpty)
         XCTAssertTrue(initial.vehicles.recentDropoffs.isEmpty)
 
@@ -117,6 +130,12 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let leaving = try XCTUnwrap(leavingFrame.vehicles.commuteByPlotID[plotID]?.first)
         XCTAssertEqual(leaving.worldPosition, parked.worldPosition)
         XCTAssertTrue(leaving.reasonText.hasPrefix("Leaving n15 · 94883"))
+        for sample in 1..<60 {
+            let step = Double(sample) * 0.04
+            let moving = try XCTUnwrap(director.vehicles.commuteFrames(plotID: plotID, scape: closed, spots: spots,
+                                                   date: exitDate.addingTimeInterval(step), reduceMotion: false).first)
+            XCTAssertTrue(drivable.contains { $0.rect.contains(moving.worldPosition) }, "Departure at \(step): \(moving.worldPosition)")
+        }
         let departedFrame = director.frame(scape: closed, staticPaths: paths, date: exitDate.addingTimeInterval(3), band: .city, reduceMotion: false)
         XCTAssertTrue(departedFrame.vehicles.commuteByPlotID[plotID]?.isEmpty == true)
     }

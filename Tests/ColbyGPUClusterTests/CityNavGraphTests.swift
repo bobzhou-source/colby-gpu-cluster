@@ -82,19 +82,18 @@ final class CityNavGraphTests: XCTestCase {
             return
         }
         let hardTags: Set<CityOccupancy.Tag> = [
-            .building, .shop, .tree, .lamp, .prop, .parkedCar, .campground, .terrain,
+            .building, .shop, .tree, .lamp, .prop, .fixture, .parkedCar, .campground, .terrain, .activity,
         ]
         var hardRects: [CGRect] = []
         var roadRects: [CGRect] = []
-        var waterRects: [CGRect] = []
+        let riverPolygons = paths.occupancy.polygons.filter { $0.tag == .river }
+        XCTAssertFalse(riverPolygons.isEmpty, "the river is an occupancy polygon")
         for footprint in paths.occupancy.footprints {
             if hardTags.contains(footprint.tag) { hardRects.append(footprint.rect) }
             if footprint.tag == .road || footprint.tag == .avenue { roadRects.append(footprint.rect) }
-            if footprint.tag == .river { waterRects.append(footprint.rect) }
         }
         let hard = RectGrid(rects: hardRects)
         let roads = RectGrid(rects: roadRects)
-        let water = RectGrid(rects: waterRects)
         let deck = scape.bridgeDeck
         let bridgeZone = CGRect(
             x: deck.min.0 - 16,
@@ -113,7 +112,7 @@ final class CityNavGraphTests: XCTestCase {
                 XCTFail("node \(node.id) \(node.kind) inside \(hit)")
                 return
             }
-            if water.hit(point) != nil {
+            if riverPolygons.contains(where: { $0.contains(point) }) {
                 XCTAssertTrue(node.kind == .bridge || node.kind == .transit, "node \(node.id) stands in the river")
             }
             for chasm in chasms where chasm.contains(point) {
@@ -153,7 +152,7 @@ final class CityNavGraphTests: XCTestCase {
                         XCTFail("edge \(index)-\(next) crosses the chasm")
                         return
                     }
-                    if water.hit(point) != nil {
+                    if riverPolygons.contains(where: { $0.contains(point) }) {
                         let bridgeEnd = a.kind == .bridge || a.kind == .transit || b.kind == .bridge || b.kind == .transit
                         if !bridgeZone.contains(point) && !bridgeEnd {
                             XCTFail("edge \(index)-\(next) crosses open water at \(point)")
@@ -223,9 +222,9 @@ final class CityNavGraphTests: XCTestCase {
 
     func testDemoSnapshotGraphMatchesPlacementFingerprint() {
         let fingerprint = navGraphFingerprint(graph)
-        XCTAssertEqual(fingerprint.nodes, 3478)
-        XCTAssertEqual(fingerprint.links, 4295)
-        XCTAssertEqual(fingerprint.hash, 9_696_247_184_978_914_142)
+        XCTAssertEqual(fingerprint.nodes, 3882)
+        XCTAssertEqual(fingerprint.links, 5106)
+        XCTAssertEqual(fingerprint.hash, 3_064_408_384_536_754_410)
     }
 
     func testNavGraphInitIsSafeOffTheMainActor() async {
@@ -236,9 +235,9 @@ final class CityNavGraphTests: XCTestCase {
             CityNavGraph(scape: scape, occupancy: occupancy, groundBounds: bounds)
         }.value
         let fingerprint = navGraphFingerprint(built)
-        XCTAssertEqual(fingerprint.nodes, 3478)
-        XCTAssertEqual(fingerprint.links, 4295)
-        XCTAssertEqual(fingerprint.hash, 9_696_247_184_978_914_142)
+        XCTAssertEqual(fingerprint.nodes, 3882)
+        XCTAssertEqual(fingerprint.links, 5106)
+        XCTAssertEqual(fingerprint.hash, 3_064_408_384_536_754_410)
         XCTAssertEqual(built.nodes.map(\.id), graph.nodes.map(\.id))
         XCTAssertEqual(built.neighbors, graph.neighbors)
     }

@@ -126,7 +126,6 @@ extension CityRenderer {
             for item in rising {
                 drawConstructionTape(context: &context, plot: plot, building: item.building, sample: sample, band: band)
             }
-            drawConstructionCrew(context: &context, plot: plot, rising: rising, layer: .behindShells, date: date, sample: sample)
         }
         for (slot, item) in rising.enumerated() {
             // Staggered rise: earlier slots break ground first, everyone
@@ -198,7 +197,7 @@ extension CityRenderer {
             drawShell(&layer)
         }
         if band != .province {
-            drawConstructionCrew(context: &context, plot: plot, rising: rising, layer: .inFrontOfShells, date: date, sample: sample)
+            drawConstructionCrew(context: &context, plot: plot, rising: rising, date: date, sample: sample)
             drawConstructionSiteProps(context: &context, plot: plot, rising: rising, date: date, sample: sample, speedMultiplier: speedMultiplier)
             if let craneKey = spriteAtlas.firstAvailableKey(["prop.crane"]),
                let first = rising.first {
@@ -304,96 +303,49 @@ extension CityRenderer {
     }
 
 
-    /// Which side of the rising shells a crew member draws on, so workers
-    /// pass behind the shell on the far lap and in front on the near lap.
-    private enum CrewLayer {
-        case behindShells
-        case inFrontOfShells
-    }
+    /// What the hammerer's standing spot must clear on the podium.
+    static let hammererBlockers: [CityOccupancy.Tag: CGFloat] = [
+        .building: 0.2, .shop: 0.25, .tree: 0.2, .lamp: 0.2, .prop: 0.2, .fixture: 0.2,
+        .parkedCar: 0.2, .curbLane: 0, .activity: 0.2, .road: 0.1, .entryPath: 0.1,
+    ]
 
-    /// Hard-hat crew working the rising shells: a walker laps the tape line
-    /// while a second hammers the south face with dust puffs. All motion is
-    /// deterministic from `date` alone.
+    /// The hard-hat hammering the first rising shell's south face, with a
+    /// cycling dust puff. It stands on the podium, and only where occupancy
+    /// is clear; the crew walking the site are `.hoist` agents on the nav
+    /// graph. All motion is deterministic from `date` alone.
     private func drawConstructionCrew(
         context: inout GraphicsContext,
         plot: CityPlot,
         rising: [(building: BuildingSpec, from: CGFloat, to: CGFloat)],
-        layer: CrewLayer,
         date: Date,
         sample: CityPalette.Sample
     ) {
+        guard let building = rising.first?.building else { return }
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        var workerSlots = 0
-        for (buildingIndex, item) in rising.enumerated() where workerSlots < 3 {
-            let building = item.building
-            let bx = plot.x + building.ox
-            let by = plot.y + building.oy
-            // Walkers lap the tape line, which stands pad 1.2 off the walls.
-            let pad: CGFloat = 1.2
-            let perimeter = 2 * (building.bw + 2 * pad) + 2 * (building.bd + 2 * pad)
-            guard perimeter > 0.01 else { continue }
-            let lapDistance = CGFloat((time * 0.9 + Double(buildingIndex) * 2.3).truncatingRemainder(dividingBy: Double(perimeter)))
-            let walker = perimeterPoint(
-                x: bx - pad,
-                y: by - pad,
-                w: building.bw + 2 * pad,
-                d: building.bd + 2 * pad,
-                distance: lapDistance
-            )
-            let walkerInFront = walker.y > by + building.bd / 2
-            if walkerInFront == (layer == .inFrontOfShells) {
-                let wp = IsoProjection.project(walker.x, walker.y, 0.05)
-                drawWorkerBlob(
-                    context: &context,
-                    at: wp,
-                    key: "\(plot.id)-crew-\(buildingIndex)",
-                    heading: walker.heading,
-                    date: date,
-                    sample: sample
-                )
-            }
-            workerSlots += 1
-            // Hammerer on the first rising shell: bouncing strikes at the
-            // south face plus a cycling dust puff at the strike point.
-            if buildingIndex == 0, workerSlots < 3, layer == .inFrontOfShells {
-                let hx = bx + building.bw / 2
-                let hy = by + building.bd + 0.62
-                let strike = reduceMotion ? 0 : abs(sin(time * 7.0)) * 0.14
-                let hp = IsoProjection.project(hx, hy, 0.05 + strike)
-                drawWorkerBlob(
-                    context: &context,
-                    at: hp,
-                    key: "\(plot.id)-hammer",
-                    heading: CGSize(width: 0, height: -1),
-                    date: date,
-                    sample: sample
-                )
-                workerSlots += 1
-                if !reduceMotion {
-                    let age = CGFloat((time + 0.35).truncatingRemainder(dividingBy: 0.9) / 0.9)
-                    let puffCenter = IsoProjection.project(hx, by + building.bd - 0.05, 0.25)
-                    let radius = 0.25 + age * 0.85
-                    let puffRect = CGRect(x: puffCenter.x - radius, y: puffCenter.y - radius * 0.72, width: radius * 2, height: radius * 1.44)
-                    let puffColor = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.18).opacity(Double(1 - age) * 0.4)
-                    context.fill(Path(ellipseIn: puffRect), with: .color(puffColor))
-                }
-            }
+        let bx = plot.x + building.ox
+        let by = plot.y + building.oy
+        let hx = bx + building.bw / 2
+        let hy = by + building.bd + 0.62
+        guard staticPaths.occupancy.isClear(point: (hx, hy), clearances: Self.hammererBlockers) else { return }
+        let baseZ = scape.groundZ(x: hx, y: hy)
+        let strike = reduceMotion ? 0 : abs(sin(time * 7.0)) * 0.14
+        let hp = IsoProjection.project(hx, hy, baseZ + 0.05 + strike)
+        drawWorkerBlob(
+            context: &context,
+            at: hp,
+            key: "\(plot.id)-hammer",
+            heading: CGSize(width: 0, height: -1),
+            date: date,
+            sample: sample
+        )
+        if !reduceMotion {
+            let age = CGFloat((time + 0.35).truncatingRemainder(dividingBy: 0.9) / 0.9)
+            let puffCenter = IsoProjection.project(hx, by + building.bd - 0.05, baseZ + 0.25)
+            let radius = 0.25 + age * 0.85
+            let puffRect = CGRect(x: puffCenter.x - radius, y: puffCenter.y - radius * 0.72, width: radius * 2, height: radius * 1.44)
+            let puffColor = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.18).opacity(Double(1 - age) * 0.4)
+            context.fill(Path(ellipseIn: puffRect), with: .color(puffColor))
         }
-    }
-
-    /// Maps a distance along a rectangle's perimeter to a world point and
-    /// travel heading; used by the lapping construction walker.
-    private func perimeterPoint(x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat, distance: CGFloat) -> (x: CGFloat, y: CGFloat, heading: CGSize) {
-        let perimeter = 2 * w + 2 * d
-        var s = distance.truncatingRemainder(dividingBy: perimeter)
-        if s < 0 { s += perimeter }
-        if s < w { return (x + s, y, CGSize(width: 1, height: 0)) }
-        s -= w
-        if s < d { return (x + w, y + s, CGSize(width: 0, height: 1)) }
-        s -= d
-        if s < w { return (x + w - s, y + d, CGSize(width: -1, height: 0)) }
-        s -= w
-        return (x, y + d - s, CGSize(width: 0, height: -1))
     }
 
     /// Staged site props: a materials pallet with crates beside the first

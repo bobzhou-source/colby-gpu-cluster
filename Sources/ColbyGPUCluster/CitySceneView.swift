@@ -54,7 +54,6 @@ enum CityRenderPolicies {
     static func shadowCasterCount(buildingCount: Int, band _: ZoomBand) -> Int {
         max(0, buildingCount)
     }
-    static func shouldDrawStrollers(band: ZoomBand) -> Bool { band != .province }
     enum PlotSlabDecoration: Equatable { case flowerDots }
     /// Flat ground dressing painted with a plot's podium. Voxel mode paints
     /// none: its podium dressing is the depth-sorted corner-planter props.
@@ -718,12 +717,22 @@ struct CitySceneStaticPaths {
         // Placement awareness: register woodland + campgrounds alongside the
         // scape-derived footprints, then resolve props and parked cars once.
         var occupancy = CityOccupancy(scape: scape)
+        // Forest trees reserve their canopy for placement; feet only route
+        // around the trunk.
         for tree in self.forest {
-            occupancy.register(center: (tree.x, tree.y), half: max(0.3, tree.size * 0.25), tag: .tree)
+            let canopy = max(0.3, tree.size * 0.25)
+            occupancy.register(center: (tree.x, tree.y), half: canopy, tag: .woodland)
+            occupancy.register(center: (tree.x, tree.y), half: canopy * Self.forestTrunkFraction, tag: .tree)
         }
         occupancy.register(center: (self.giantTree.x, self.giantTree.y), half: max(0.5, self.giantTree.size * 0.3), tag: .tree)
+        // The clearing is a placement reservation; the equipment inside it
+        // (hearth, guy-roped tents, benches, thermos, bedroll) is what
+        // blocks feet.
         for campground in self.campgrounds {
-            occupancy.register(center: (campground.center.x, campground.center.y), half: 6.5, tag: .campground)
+            occupancy.register(center: (campground.center.x, campground.center.y), half: 6.5, tag: .campClearing)
+            for obstacle in campground.obstacles {
+                occupancy.register(rect: obstacle, tag: .campground)
+            }
         }
         for mountain in self.mountains {
             occupancy.register(
@@ -772,6 +781,9 @@ struct CitySceneStaticPaths {
         self.localStreetProjectedBounds = streetBounds
         self.localStreetIndex = ProjectedCullIndex(bounds: streetBounds)
     }
+
+    /// Trunk half-extent as a fraction of a forest tree's canopy reservation.
+    static let forestTrunkFraction: CGFloat = 0.46
 
     func matchesFramedScape(_ scape: CityScape) -> Bool {
         guard scape.plots.count == framedPlotScreenBounds.count else { return false }

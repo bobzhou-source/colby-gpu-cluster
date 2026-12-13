@@ -311,6 +311,7 @@ enum CityAtlasLayout {
         plots: [CityPlot],
         blocks: [CityBlock],
         localStreets: [[(CGFloat, CGFloat)]],
+        drivableStreets: [[(CGFloat, CGFloat)]],
         avenue: [(CGFloat, CGFloat)],
         worksGate: CGPoint?
     ) {
@@ -402,7 +403,7 @@ enum CityAtlasLayout {
         )
         var avenue = historicalAvenue
         guard !blocks.isEmpty else {
-            return (plots: plots, blocks: blocks, localStreets: [], avenue: avenue, worksGate: nil)
+            return (plots: plots, blocks: blocks, localStreets: [], drivableStreets: [], avenue: avenue, worksGate: nil)
         }
         let spineX = firstBlockX - 6
         for (rowIndex, row) in rows.enumerated() {
@@ -419,7 +420,8 @@ enum CityAtlasLayout {
             appendAvenuePoint((worksGate.x, worksGate.y), to: &avenue)
         }
         let streets = localStreets(plots: plots, blocks: blocks, worksGate: worksGate)
-        return (plots: plots, blocks: blocks, localStreets: streets, avenue: avenue, worksGate: worksGate)
+        return (plots: plots, blocks: blocks, localStreets: streets,
+                drivableStreets: drivableStreets(streets, plots: plots), avenue: avenue, worksGate: worksGate)
     }
 
     private static func appendAvenuePoint(_ point: (CGFloat, CGFloat), to avenue: inout [(CGFloat, CGFloat)]) {
@@ -549,6 +551,75 @@ enum CityAtlasLayout {
         }
         let civicSpine = rowYs.map { (worksGate.x, $0) }
         return ingressStreets + internalStreets + civicCrossStreets + (civicSpine.count > 1 ? [civicSpine] : [])
+    }
+
+    /// Clip traffic-only centerlines at the curb; the painted streets and
+    /// pedestrian connections still reach their original destinations.
+    private static func drivableStreets(
+        _ streets: [[(CGFloat, CGFloat)]], plots: [CityPlot]
+    ) -> [[(CGFloat, CGFloat)]] {
+        let keepouts = plots.flatMap { plot -> [CGRect] in
+            if !plot.isCivic {
+                return [CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)]
+            }
+            return plot.buildings.map {
+                CGRect(x: plot.x + $0.ox, y: plot.y + $0.oy, width: $0.bw, height: $0.bd)
+            }
+        }
+        return streets.flatMap { street -> [[(CGFloat, CGFloat)]] in
+            var pieces: [[(CGFloat, CGFloat)]] = []
+            var piece: [(CGFloat, CGFloat)] = []
+            var length: CGFloat = 0
+            func finishPiece() {
+                // Leave enough road for one car; a tiny exposed fragment at
+                // the far edge of a driveway is not a traffic route.
+                if length >= 2 { pieces.append(piece) }
+                piece.removeAll(keepingCapacity: true)
+                length = 0
+            }
+            for (a, b) in zip(street, street.dropFirst()) {
+                let horizontal = a.1 == b.1
+                let start = horizontal ? a.0 : a.1
+                let end = horizontal ? b.0 : b.1
+                let fixed = horizontal ? a.1 : a.0
+                let span = end - start
+                guard span != 0 else { continue }
+                var blocked: [(low: CGFloat, high: CGFloat)] = []
+                for rect in keepouts {
+                    // A car is longer than it is wide, so reserve more at
+                    // the end of an ingress than beside an internal road.
+                    let box = rect.insetBy(dx: horizontal ? -1.05 : -0.55, dy: horizontal ? -0.55 : -1.05)
+                    let across = horizontal ? box.minY...box.maxY : box.minX...box.maxX
+                    guard across.contains(fixed) else { continue }
+                    let lo = ((horizontal ? box.minX : box.minY) - start) / span
+                    let hi = ((horizontal ? box.maxX : box.maxY) - start) / span
+                    let lower = max(0, min(lo, hi)), upper = min(1, max(lo, hi))
+                    if lower < upper { blocked.append((lower, upper)) }
+                }
+                blocked.sort { $0.low < $1.low }
+                func append(_ low: CGFloat, _ high: CGFloat) {
+                    guard low < high else { return }
+                    func point(_ t: CGFloat) -> (CGFloat, CGFloat) {
+                        if t == 0 { return a }
+                        if t == 1 { return b }
+                        let value = start + span * t
+                        return horizontal ? (value, fixed) : (fixed, value)
+                    }
+                    if piece.isEmpty { piece.append(point(low)) }
+                    piece.append(point(high))
+                    length += abs(span) * (high - low)
+                }
+                var cursor: CGFloat = 0
+                for interval in blocked where interval.high > cursor {
+                    append(cursor, interval.low)
+                    finishPiece()
+                    cursor = interval.high
+                }
+                append(cursor, 1)
+            }
+            finishPiece()
+            return pieces
+        }
     }
 
     private static func internalStreets(for block: CityBlock, plots: [CityPlot]) -> [[(CGFloat, CGFloat)]] {
@@ -1073,6 +1144,7 @@ struct CityScape: Sendable {
     let runningJobs: [ClusterJob]
     let blocks: [CityBlock]
     let localStreets: [[(CGFloat, CGFloat)]]
+    let drivableStreets: [[(CGFloat, CGFloat)]]
     let lamps: [(CGFloat, CGFloat)]
     /// Painter order is stable scene geometry, not a per-frame render concern.
     let avenue: [(CGFloat, CGFloat)]
@@ -1270,6 +1342,7 @@ struct CityScape: Sendable {
             runningJobs: Self.runningJobs(from: snapshot),
             blocks: updatedBlocks,
             localStreets: localStreets,
+            drivableStreets: drivableStreets,
             lamps: lamps,
             avenue: avenue,
             worksGate: worksGate,
@@ -1304,6 +1377,7 @@ struct CityScape: Sendable {
             runningJobs: Self.runningJobs(from: snapshot),
             blocks: layout.blocks,
             localStreets: layout.localStreets,
+            drivableStreets: layout.drivableStreets,
             lamps: CityAtlasLayout.lampPositions(
                 localStreets: layout.localStreets,
                 plots: layout.plots,
@@ -1311,7 +1385,7 @@ struct CityScape: Sendable {
             ),
             avenue: layout.avenue,
             worksGate: layout.worksGate,
-            ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: [layout.avenue] + layout.localStreets),
+            ambientTraffic: CityVehicleSystem.AmbientTraffic(avenue: layout.avenue, streets: layout.drivableStreets),
             bridgeDeck: (min: (74, 84), max: (82, 94)),
             river: Self.riverPolygon(),
             plazas: CityAtlasLayout.plazas(

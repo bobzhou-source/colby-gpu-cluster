@@ -23,6 +23,48 @@ func cityPolylineDistance(_ point: (CGFloat, CGFloat), _ polyline: [(CGFloat, CG
     return best
 }
 
+/// Exact segment-vs-rect overlap (touching counts).
+func citySegmentIntersects(_ a: CGPoint, _ b: CGPoint, _ rect: CGRect) -> Bool {
+    if rect.contains(a) || rect.contains(b) { return true }
+    let minX = min(a.x, b.x)
+    let maxX = max(a.x, b.x)
+    let minY = min(a.y, b.y)
+    let maxY = max(a.y, b.y)
+    if maxX < rect.minX || minX > rect.maxX || maxY < rect.minY || minY > rect.maxY { return false }
+    let topLeft = CGPoint(x: rect.minX, y: rect.minY)
+    let topRight = CGPoint(x: rect.maxX, y: rect.minY)
+    let bottomRight = CGPoint(x: rect.maxX, y: rect.maxY)
+    let bottomLeft = CGPoint(x: rect.minX, y: rect.maxY)
+    return citySegmentCrossing(a, b, topLeft, topRight) != nil
+        || citySegmentCrossing(a, b, topRight, bottomRight) != nil
+        || citySegmentCrossing(a, b, bottomRight, bottomLeft) != nil
+        || citySegmentCrossing(a, b, bottomLeft, topLeft) != nil
+}
+
+/// Crossing point of segments ab and cd, nil when they miss or run parallel.
+func citySegmentCrossing(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> CGPoint? {
+    let rx = b.x - a.x
+    let ry = b.y - a.y
+    let sx = d.x - c.x
+    let sy = d.y - c.y
+    let denominator = rx * sy - ry * sx
+    if abs(denominator) < 0.000_000_1 { return nil }
+    let qx = c.x - a.x
+    let qy = c.y - a.y
+    let t = (qx * sy - qy * sx) / denominator
+    let u = (qx * ry - qy * rx) / denominator
+    guard t >= 0, t <= 1, u >= 0, u <= 1 else { return nil }
+    return CGPoint(x: a.x + t * rx, y: a.y + t * ry)
+}
+
+/// Shortest distance from `point` to segment ab.
+func cityPointSegmentDistance(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+    let dx = b.x - a.x, dy = b.y - a.y
+    let lengthSquared = dx * dx + dy * dy
+    let t = lengthSquared > 0 ? max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared)) : 0
+    return hypot(a.x + dx * t - point.x, a.y + dy * t - point.y)
+}
+
 /// Street endpoints, corners, and axis crossings — the spots curb parking
 /// and sidewalk props must yield to.
 func cityStreetIntersectionPoints(scape: CityScape) -> [(CGFloat, CGFloat)] {
@@ -62,7 +104,18 @@ struct CityOccupancy: Sendable, Equatable {
         case road, entryPath, avenue, river, bridge
         case plot, plotCore, building, shop, tree
         case lamp, intersection, lotCorner
-        case campground, terrain, prop, parkedCar, activity
+        /// Physical camp equipment (hearth, padded tents, benches, thermos,
+        /// bedroll): what feet must walk around.
+        case campground
+        /// The whole clearing reserved for a camp; placement stays off it,
+        /// walkers may cross it.
+        case campClearing
+        /// Forest canopy reservation; `.tree` carries the trunk feet avoid.
+        case woodland
+        case terrain, prop, parkedCar, activity
+        /// Small fixed furniture that is not a resolved prop: café tables
+        /// and seated patrons, festival pole bases, works-gate piers.
+        case fixture
         /// Band a GPU plot keeps for curb cars; props stay out of it.
         case curbLane
     }
@@ -72,7 +125,113 @@ struct CityOccupancy: Sendable, Equatable {
         let tag: Tag
     }
 
+    /// Closed polygon obstacle (the river banks). Edges are bucketed by
+    /// horizontal bands so point, rect and segment queries only touch the
+    /// few edges near the query instead of every bank vertex.
+    struct Polygon: Sendable, Equatable {
+        let points: [CGPoint]
+        let tag: Tag
+        let bounds: CGRect
+        private let bandHeight: CGFloat
+        /// Edge `i` runs points[i] -> points[(i + 1) % count].
+        private let bands: [[Int]]
+
+        init(points: [CGPoint], tag: Tag) {
+            self.points = points
+            self.tag = tag
+            let xs = points.map(\.x), ys = points.map(\.y)
+            let minX = xs.min() ?? 0, minY = ys.min() ?? 0
+            bounds = CGRect(x: minX, y: minY, width: (xs.max() ?? 0) - minX, height: (ys.max() ?? 0) - minY)
+            bandHeight = 2
+            var bands = Array(repeating: [Int](), count: max(1, Int(ceil(bounds.height / bandHeight)) + 1))
+            for index in points.indices {
+                let a = points[index], b = points[(index + 1) % points.count]
+                let low = Self.band(min(a.y, b.y), minY: minY, height: bandHeight, count: bands.count)
+                let high = Self.band(max(a.y, b.y), minY: minY, height: bandHeight, count: bands.count)
+                for band in low...high { bands[band].append(index) }
+            }
+            self.bands = bands
+        }
+
+        static func == (lhs: Polygon, rhs: Polygon) -> Bool {
+            lhs.tag == rhs.tag && lhs.points == rhs.points
+        }
+
+        private static func band(_ y: CGFloat, minY: CGFloat, height: CGFloat, count: Int) -> Int {
+            min(count - 1, max(0, Int(floor((y - minY) / height))))
+        }
+
+        /// Edges whose band overlaps minY...maxY (an edge spanning several
+        /// bands may repeat; every test below is idempotent).
+        private func edges(minY: CGFloat, maxY: CGFloat, _ body: (CGPoint, CGPoint) -> Bool) -> Bool {
+            guard maxY >= bounds.minY, minY <= bounds.maxY else { return false }
+            let low = Self.band(minY, minY: bounds.minY, height: bandHeight, count: bands.count)
+            let high = Self.band(maxY, minY: bounds.minY, height: bandHeight, count: bands.count)
+            for band in low...high {
+                for index in bands[band] where body(points[index], points[(index + 1) % points.count]) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        /// Even-odd point-in-polygon test.
+        func contains(_ point: CGPoint) -> Bool {
+            guard bounds.contains(point) else { return false }
+            var inside = false
+            let band = Self.band(point.y, minY: bounds.minY, height: bandHeight, count: bands.count)
+            for index in bands[band] {
+                let a = points[index], b = points[(index + 1) % points.count]
+                guard (a.y > point.y) != (b.y > point.y) else { continue }
+                let x = a.x + (point.y - a.y) / (b.y - a.y) * (b.x - a.x)
+                if point.x < x { inside.toggle() }
+            }
+            return inside
+        }
+
+        /// Inside the polygon or within `distance` of its boundary.
+        func isWithin(_ distance: CGFloat, of point: CGPoint) -> Bool {
+            if contains(point) { return true }
+            guard distance > 0, bounds.insetBy(dx: -distance, dy: -distance).contains(point) else { return false }
+            return edges(minY: point.y - distance, maxY: point.y + distance) { a, b in
+                cityPointSegmentDistance(point, a, b) <= distance
+            }
+        }
+
+        /// True when the rect and the polygon share any area or boundary.
+        func intersects(rect: CGRect) -> Bool {
+            guard bounds.intersects(rect) else { return false }
+            let corners = [
+                CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY),
+            ]
+            if corners.contains(where: contains) { return true }
+            if let first = points.first, rect.contains(first) { return true }
+            return edges(minY: rect.minY, maxY: rect.maxY) { a, b in citySegmentIntersects(a, b, rect) }
+        }
+
+        /// Exact segment test: true when segment ab enters the polygon or
+        /// passes within `clearance` of its boundary.
+        func intersects(segmentFrom a: CGPoint, to b: CGPoint, clearance: CGFloat = 0) -> Bool {
+            let box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            guard bounds.insetBy(dx: -clearance, dy: -clearance).intersects(box) else { return false }
+            if contains(a) || contains(b) { return true }
+            return edges(minY: box.minY - clearance, maxY: box.maxY + clearance) { c, d in
+                if citySegmentCrossing(a, b, c, d) != nil { return true }
+                guard clearance > 0 else { return false }
+                return cityPointSegmentDistance(c, a, b) <= clearance || cityPointSegmentDistance(d, a, b) <= clearance
+                    || cityPointSegmentDistance(a, c, d) <= clearance || cityPointSegmentDistance(b, c, d) <= clearance
+            }
+        }
+    }
+
     private(set) var footprints: [Footprint] = []
+    private(set) var polygons: [Polygon] = []
+
+    mutating func register(polygon: [(CGFloat, CGFloat)], tag: Tag) {
+        guard polygon.count >= 3 else { return }
+        polygons.append(Polygon(points: polygon.map { CGPoint(x: $0.0, y: $0.1) }, tag: tag))
+    }
 
     mutating func register(rect: CGRect, tag: Tag) {
         guard rect.width > 0, rect.height > 0 else { return }
@@ -109,6 +268,10 @@ struct CityOccupancy: Sendable, Equatable {
                 return true
             }
         }
+        for polygon in polygons {
+            guard let clearance = clearances[polygon.tag] else { continue }
+            if polygon.isWithin(clearance, of: CGPoint(x: point.0, y: point.1)) { return true }
+        }
         return false
     }
 
@@ -123,13 +286,44 @@ struct CityOccupancy: Sendable, Equatable {
             guard let clearance = clearances[footprint.tag] else { continue }
             if footprint.rect.insetBy(dx: -clearance, dy: -clearance).intersects(rect) { return false }
         }
+        for polygon in polygons {
+            guard let clearance = clearances[polygon.tag] else { continue }
+            if polygon.intersects(rect: rect.insetBy(dx: -clearance, dy: -clearance)) { return false }
+        }
         return true
     }
 
-    /// Rect query for future bulk placements (tents, structures).
+    /// Rect query for bulk placements (tents, structures, activities).
     func isClear(rect: CGRect, blockedBy tags: Set<Tag>) -> Bool {
         for footprint in footprints where tags.contains(footprint.tag) {
             if footprint.rect.intersects(rect) { return false }
+        }
+        for polygon in polygons where tags.contains(polygon.tag) {
+            if polygon.intersects(rect: rect) { return false }
+        }
+        return true
+    }
+
+    /// True when `rect`, grown by `margin`, touches a `.river` polygon.
+    func touchesWater(_ rect: CGRect, margin: CGFloat) -> Bool {
+        let grown = rect.insetBy(dx: -margin, dy: -margin)
+        return polygons.contains { $0.tag == .river && $0.intersects(rect: grown) }
+    }
+
+    /// Field parcels keep this far off the river banks so the shore reads
+    /// as open meadow.
+    static let parcelShoreMargin: CGFloat = 3
+
+    /// Segment query: false when segment ab touches any footprint or polygon
+    /// whose tag appears in `clearances`, grown by that tag's clearance.
+    func isClear(segmentFrom a: CGPoint, to b: CGPoint, clearances: [Tag: CGFloat]) -> Bool {
+        for footprint in footprints {
+            guard let clearance = clearances[footprint.tag] else { continue }
+            if citySegmentIntersects(a, b, footprint.rect.insetBy(dx: -clearance, dy: -clearance)) { return false }
+        }
+        for polygon in polygons {
+            guard let clearance = clearances[polygon.tag] else { continue }
+            if polygon.intersects(segmentFrom: a, to: b, clearance: clearance) { return false }
         }
         return true
     }
@@ -142,18 +336,18 @@ extension CityOccupancy {
     /// or wholly on open ground.
     static let propBlockers: [Tag: CGFloat] = [
         .road: 0.2, .entryPath: 0.2, .avenue: 0.3, .river: 0.25, .bridge: 0.25,
-        .building: 0.15, .shop: 0.3, .tree: 0.25,
+        .building: 0.15, .shop: 0.3, .tree: 0.25, .woodland: 0.25,
         .lamp: 0.3, .intersection: 0.3, .lotCorner: 0.2,
-        .campground: 0.2, .terrain: 0.5, .prop: 0.4, .parkedCar: 0.4,
-        .activity: 0.3, .curbLane: 0.05,
+        .campground: 0.2, .campClearing: 0.2, .terrain: 0.5, .prop: 0.4, .parkedCar: 0.4,
+        .activity: 0.3, .fixture: 0.25, .curbLane: 0.05,
     ]
 
     /// What a curb-parked car must clear. Roads and plot cores are absent by
     /// design: the curb lane sits between the plot apron and the asphalt.
     static let parkedCarBlockers: [Tag: CGFloat] = [
-        .building: 0.8, .shop: 1.1, .tree: 0.8,
+        .building: 0.8, .shop: 1.1, .tree: 0.8, .woodland: 0.8,
         .lamp: 0.9, .intersection: 1.5, .lotCorner: 1.3,
-        .campground: 0.2, .terrain: 0.5, .prop: 0.9, .parkedCar: 0.5,
+        .campground: 0.2, .campClearing: 0.2, .terrain: 0.5, .prop: 0.9, .parkedCar: 0.5,
         .activity: 0.9,
     ]
 
@@ -166,7 +360,7 @@ extension CityOccupancy {
             register(polyline: street, halfWidth: 0.5, tag: .road)
         }
         register(polyline: scape.avenue, halfWidth: 3.0, tag: .avenue)
-        register(polyline: scape.river, halfWidth: 10, tag: .river)
+        register(polygon: scape.river, tag: .river)
         for plot in scape.plots {
             if let entry = scape.entryPath(for: plot.id) {
                 register(polyline: entry, halfWidth: 1.5, tag: .entryPath)
@@ -177,6 +371,7 @@ extension CityOccupancy {
             register(rect: slab.insetBy(dx: 0.8, dy: 0.8), tag: .plotCore)
             if !plot.isCivic {
                 register(rect: CityPlacementResolver.curbLaneRect(for: plot), tag: .curbLane)
+                register(rect: CityVehicleSystem.curbAccessRect(for: plot), tag: .curbLane)
             }
             for building in plot.buildings {
                 register(
@@ -206,6 +401,28 @@ extension CityOccupancy {
         for plaza in scape.plazas {
             register(center: (plaza.x, plaza.y), half: CityPlaza.fountainRadius, tag: .prop)
             register(center: (plaza.cart.x, plaza.cart.y), half: CityPlaza.cartRadius, tag: .prop)
+        }
+        // Café tables and their seated patrons stand in front of every shop.
+        for plot in scape.plots {
+            for shop in plot.shops where shop.kind == .cafe {
+                let seating = CityPlacementResolver.cafeSeating(for: shop)
+                register(center: (seating.table.x, seating.table.y), half: CityPlacementResolver.cafeTableHalf, tag: .fixture)
+                for patron in seating.patrons {
+                    register(center: (patron.x, patron.y), half: CityPlacementResolver.cafePatronHalf, tag: .fixture)
+                }
+            }
+            // Festival string-light poles plant on citadel-era podium rims.
+            if !plot.isCivic {
+                for pole in CityPlacementResolver.festivalPoleBases(for: plot) {
+                    register(center: (pole.x, pole.y), half: CityPlacementResolver.festivalPoleHalf, tag: .fixture)
+                }
+            }
+        }
+        // The works gate's brick piers flank the spine under the lintel.
+        if let gate = scape.worksGate {
+            for pier in CityPlacementResolver.worksGatePiers(gate: gate) {
+                register(rect: pier, tag: .fixture)
+            }
         }
         for point in cityStreetIntersectionPoints(scape: scape) {
             register(center: point, half: 0.5, tag: .intersection)
@@ -320,6 +537,11 @@ struct CityPlacementPlan: Sendable, Equatable {
     let parkedCars: [ParkedCar]
     /// Curb-lane seats for parked commute cars, nearest the lot corner first.
     let commuteSpots: [String: [CGPoint]]
+    /// Ground spots for the CPU queue crowd by the works gate, nearest the
+    /// gate first: open sidewalk/plaza only, never asphalt, slab or furniture.
+    var cpuQueueSlots: [CGPoint] = []
+    /// Occupancy-validated commuter-lane stops for queued cars.
+    var queueAnchors: [CGPoint] = []
 }
 
 enum CityPlacementResolver {
@@ -335,6 +557,63 @@ enum CityPlacementResolver {
     static let roadClearance: CGFloat = 0.20
     /// ...and this far off every podium wall.
     static let slabClearance: CGFloat = 0.25
+
+    /// Café table and seated-patron centres in front of a shop. The renderer
+    /// and occupancy both read this, so what blocks feet is what paints.
+    static func cafeSeating(for shop: ShopSpec) -> (table: CGPoint, patrons: [CGPoint]) {
+        let outward = shop.facingX ? CGPoint(x: 0, y: 0.9) : CGPoint(x: 0.9, y: 0)
+        let seatAxis = shop.facingX ? CGPoint(x: 0.7, y: 0) : CGPoint(x: 0, y: 0.7)
+        let table = CGPoint(x: shop.x + outward.x, y: shop.y + outward.y)
+        return (table, [-1, 1].map { CGPoint(x: table.x + seatAxis.x * $0, y: table.y + seatAxis.y * $0) })
+    }
+
+    static let cafeTableHalf: CGFloat = 0.3
+    static let cafePatronHalf: CGFloat = 0.2
+
+    /// Festival string-light pole bases (each span's own pole plus the
+    /// closing corner pole), from the same spans the renderer strings.
+    static func festivalPoleBases(for plot: CityPlot) -> [CGPoint] {
+        CityRenderer.festivalSpans(for: plot).flatMap { $0.closes ? [$0.a, $0.b] : [$0.a] }
+    }
+
+    static let festivalPoleHalf: CGFloat = 0.14
+
+    /// The two brick piers under the works-gate lintel, exactly as drawn.
+    static func worksGatePiers(gate: CGPoint) -> [CGRect] {
+        [-1.6, 1.2].map { CGRect(x: gate.x + $0, y: gate.y - 0.2, width: 0.4, height: 0.4) }
+    }
+
+    /// What a CPU-queue waiter's standing spot must clear.
+    static let queueWaiterBlockers: [CityOccupancy.Tag: CGFloat] = [
+        .road: 0.15, .avenue: 0.2, .entryPath: 0.15, .intersection: 0.1, .river: 0.3, .bridge: 0.3,
+        .plot: 0.25, .building: 0.25, .shop: 0.25, .tree: 0.2, .lamp: 0.2, .lotCorner: 0.1,
+        .prop: 0.25, .fixture: 0.2, .parkedCar: 0.25, .campground: 0.25, .terrain: 0.3, .activity: 0.25,
+    ]
+
+    /// Up to `count` standing spots near the works gate on open ground,
+    /// nearest the gate first, at least 0.85 apart.
+    static func cpuQueueSlots(gate: CGPoint, occupancy: CityOccupancy, count: Int = 24) -> [CGPoint] {
+        let pitch: CGFloat = 0.45
+        var candidates: [(distance: CGFloat, point: CGPoint)] = []
+        for row in -24...24 {
+            for column in -24...24 {
+                let point = CGPoint(x: gate.x + CGFloat(column) * pitch, y: gate.y + CGFloat(row) * pitch)
+                let distance = hypot(point.x - gate.x, point.y - gate.y)
+                guard distance <= 10.5 else { continue }
+                candidates.append((distance, point))
+            }
+        }
+        candidates.sort { $0.distance == $1.distance ? ($0.point.y, $0.point.x) < ($1.point.y, $1.point.x) : $0.distance < $1.distance }
+        var slots: [CGPoint] = []
+        for candidate in candidates where slots.count < count {
+            let point = candidate.point
+            guard !slots.contains(where: { hypot($0.x - point.x, $0.y - point.y) < 0.85 }),
+                  occupancy.isClear(point: (point.x, point.y), clearances: queueWaiterBlockers)
+            else { continue }
+            slots.append(point)
+        }
+        return slots
+    }
 
     /// Ground rect of a car parked nose-to-tail along x in the curb lane.
     static func curbCarFootprint(x: CGFloat, y: CGFloat) -> CGRect {
@@ -358,7 +637,7 @@ enum CityPlacementResolver {
             switch footprint.tag {
             case .road, .avenue, .entryPath:
                 if footprint.rect.insetBy(dx: -roadClearance, dy: -roadClearance).intersects(rect) { return nil }
-            case .river, .bridge:
+            case .bridge:
                 if footprint.rect.insetBy(dx: -slabClearance, dy: -slabClearance).intersects(rect) { return nil }
             case .plot:
                 if !nearSlab, footprint.rect.insetBy(dx: -slabClearance, dy: -slabClearance).intersects(rect) {
@@ -367,6 +646,9 @@ enum CityPlacementResolver {
             default:
                 break
             }
+        }
+        for polygon in occupancy.polygons where polygon.tag == .river {
+            if polygon.intersects(rect: rect.insetBy(dx: -slabClearance, dy: -slabClearance)) { return nil }
         }
         guard nearSlab else { return 0 }
         for plot in scape.plots where !plot.isCivic {
@@ -416,7 +698,7 @@ enum CityPlacementResolver {
     private static func isClearOfPropsAndAsphalt(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
         let gap = CityOccupancy.propBlockers[.parkedCar] ?? 0
         return occupancy.isClear(rect: footprint.insetBy(dx: -gap, dy: -gap), blockedBy: [.prop])
-            && occupancy.isClear(rect: footprint, blockedBy: [.road, .entryPath, .avenue])
+            && occupancy.isClear(rect: footprint, blockedBy: [.road, .entryPath, .avenue, .fixture])
     }
 
     /// Ports the former render-time placement loops, replacing their
@@ -623,7 +905,9 @@ enum CityPlacementResolver {
             activities: activities,
             props: props,
             parkedCars: parkedCars,
-            commuteSpots: commuteSpots
+            commuteSpots: commuteSpots,
+            cpuQueueSlots: scape.worksGate.map { cpuQueueSlots(gate: $0, occupancy: occupancy) } ?? [],
+            queueAnchors: CityVehicleSystem.validatedQueueAnchors(occupancy: occupancy)
         )
     }
 }

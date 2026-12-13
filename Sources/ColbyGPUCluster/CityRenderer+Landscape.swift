@@ -697,7 +697,8 @@ extension CityRenderer {
     ) {
         let bounds = staticPaths.groundWorldBounds.insetBy(dx: 4, dy: 4)
         let blockers: Set<CityOccupancy.Tag> = [
-            .road, .entryPath, .avenue, .river, .bridge, .plotCore, .building, .campground, .terrain, .tree,
+            .road, .entryPath, .avenue, .bridge, .plotCore, .building, .campground, .campClearing, .terrain,
+            .tree, .woodland,
         ]
         let hasPastureSprite = spriteAtlas.hasSprite(key: "ground.pasture")
         let pixelArtActive = hasPastureSprite || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
@@ -733,7 +734,8 @@ extension CityRenderer {
                 column += 1
                 // Fallow gaps keep the cadastre from tiling the whole sheet.
                 guard (hash >> 17) % 100 < 58,
-                      staticPaths.occupancy.isClear(rect: rect.insetBy(dx: -1.2, dy: -1.2), blockedBy: blockers) else { continue }
+                      staticPaths.occupancy.isClear(rect: rect.insetBy(dx: -1.2, dy: -1.2), blockedBy: blockers),
+                      !staticPaths.occupancy.touchesWater(rect, margin: CityOccupancy.parcelShoreMargin) else { continue }
                 if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).intersects(rect) {
                     continue
                 }
