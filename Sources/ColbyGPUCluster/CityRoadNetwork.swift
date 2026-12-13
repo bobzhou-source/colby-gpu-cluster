@@ -26,7 +26,7 @@ enum CityLocalStreetRole: Sendable, Equatable {
     /// Civic quarter street off the works gate.
     case civic
 
-    var halfWidth: CGFloat { self == .block ? 0.95 : 0.5 }
+    var halfWidth: CGFloat { self == .block ? 0.72 : 0.5 }
 }
 
 /// Shared road-network geometry: the painter, nav graph and occupancy read

@@ -101,6 +101,19 @@ extension CityRenderer {
         return rising
     }
 
+    private typealias RisingBuilding = (building: BuildingSpec, from: CGFloat, to: CGFloat)
+
+    private static func constructionEase(progress: CGFloat, slot: Int, count: Int) -> CGFloat {
+        let delay = count > 1 ? 0.4 * CGFloat(slot) / CGFloat(count - 1) : 0
+        let local = min(max((progress - delay) / (1 - delay), 0), 1)
+        return local * local * (3 - 2 * local)
+    }
+
+    private static func constructionProgress(_ transition: CityWorldSimulation.DensityTransition, at date: Date) -> CGFloat {
+        let raw = date.timeIntervalSince(transition.start) / CityWorldSimulation.densityTransitionDuration
+        return CGFloat(min(max(raw, 0), 1))
+    }
+
     /// Buildings gained between a transition's stages rise out of the pad in
     /// the live overlay while the retained base keeps the settled city. The
     /// geometry and colors mirror `drawBasePlot` exactly, so the animation's
@@ -116,8 +129,7 @@ extension CityRenderer {
         speedMultiplier: Double = 1.0,
         shadows: CitySurfaceShadows? = nil
     ) {
-        let raw = date.timeIntervalSince(transition.start) / CityWorldSimulation.densityTransitionDuration
-        let progress = CGFloat(min(max(raw, 0), 1))
+        let progress = Self.constructionProgress(transition, at: date)
         let rising = Self.constructionRising(plot: plot, transition: transition)
         if getenv("CITY_CONSTRUCT_DEBUG") != nil {
             FileHandle.standardError.write("construct-debug plot=\(plot.id) buildings=\(plot.buildings.count) rising=\(rising.count) from=\(transition.fromStage) to=\(transition.toStage)\n".data(using: .utf8)!)
@@ -131,36 +143,26 @@ extension CityRenderer {
         for (slot, item) in rising.enumerated() {
             // Staggered rise: earlier slots break ground first, everyone
             // lands together by the end of the transition window.
-            let delay = rising.count > 1 ? 0.4 * CGFloat(slot) / CGFloat(rising.count - 1) : 0
-            let local = min(max((progress - delay) / max(0.001, 1 - delay), 0), 1)
-            let eased = local * local * (3 - 2 * local)
-            let lift = reduceMotion ? item.to : item.from + (item.to - item.from) * eased
-            guard lift > 0.01 else { continue }
+            let eased = Self.constructionEase(progress: progress, slot: slot, count: rising.count)
             if renderStyle == .voxel {
-                // Stage the site in a few discrete lifts, not a new raster for
-                // every display tick. The launch/descent of the crew stays live.
-                guard eased > 0.001 else { continue }
-                let step = reduceMotion ? 8 : min(8, max(1, Int((eased * 8).rounded(.up))))
-                let level = item.from + (item.to - item.from) * CGFloat(step) / 8
-                let atTarget = step == 8 && eased >= 0.995
-                let target = atTarget ? voxelPavilion(for: plot, building: item.building, sample: sample, stage: transition.toStage) : nil
-                let pavilion = target ?? VoxelPavilion(
-                    design: CityVoxelBuildings.Design(plot: plot, building: item.building,
-                                                     slot: plot.buildings.firstIndex(of: item.building) ?? 0),
-                    activity: .init(state: .building, heat: 0, occupancy: 0, owner: false),
-                    height: CityVoxelBuildings.units(level), complete: false
-                )
+                guard let pavilion = risingVoxelPavilion(item, on: plot, transition: transition, eased: eased, sample: sample)
+                else { continue }
                 var layer = context
                 if reduceMotion { layer.opacity = Double(eased) }
                 shadows?.rising[plot.id, default: []].append(item.building)
                 drawVoxelPavilion(context: &layer, plot: plot, building: item.building, pavilion: pavilion)
+                if let site = pavilion.scaffold {
+                    drawVoxelScaffold(context: &layer, plot: plot, building: item.building, site: site)
+                }
                 continue
             }
+            let lift = reduceMotion ? item.to : item.from + (item.to - item.from) * eased
+            guard lift > 0.01 else { continue }
             if let shadows {
                 let b = item.building
                 shadows.rising[plot.id, default: []].append(b)
                 Self.boxShadow(in: &context, footprint: CGRect(x: plot.x + b.ox, y: plot.y + b.oy, width: b.bw, height: b.bd),
-                               height: lift, z: 0.7, lighting: lighting)
+                               height: lift, z: CityScale.plotSlabHeight, lighting: lighting)
                 continue
             }
             let base = CalmCityStyle.pavilionBase(facade: item.building.facade)
@@ -201,6 +203,7 @@ extension CityRenderer {
                 }
             }
             var layer = context
+            layer.translateBy(x: 0, y: -CityScale.plotSlabHeight * IsoProjection.fz)
             if reduceMotion {
                 // Reduced motion swaps the vertical rise for a quiet fade-in.
                 layer.opacity = Double(eased)
@@ -208,14 +211,16 @@ extension CityRenderer {
             drawShell(&layer)
         }
         if band != .province {
-            drawConstructionCrew(context: &context, plot: plot, rising: rising, date: date, sample: sample)
+            if renderStyle == .sprites {
+                drawConstructionHammerer(context: &context, plot: plot, rising: rising, date: date, sample: sample)
+            }
             drawConstructionSiteProps(context: &context, plot: plot, rising: rising, date: date, sample: sample, speedMultiplier: speedMultiplier)
             if shadowLighting == nil, let craneKey = spriteAtlas.firstAvailableKey(["prop.crane"]),
                let first = rising.first {
                 let b = first.building
                 let cx = plot.x + b.ox + b.bw + 0.9
                 let cy = plot.y + b.oy + 0.4
-                let cranePt = IsoProjection.project(cx, cy, renderStyle == .voxel ? 0.7 : 0)
+                let cranePt = IsoProjection.project(cx, cy, CityScale.plotSlabHeight)
                 let drawCrane: (inout GraphicsContext) -> Void = { ctx in
                     _ = spriteAtlas.drawAnySprite(
                         key: craneKey,
@@ -324,7 +329,7 @@ extension CityRenderer {
     /// cycling dust puff. It stands on the podium, and only where occupancy
     /// is clear; the crew walking the site are `.hoist` agents on the nav
     /// graph. All motion is deterministic from `date` alone.
-    private func drawConstructionCrew(
+    private func drawConstructionHammerer(
         context: inout GraphicsContext,
         plot: CityPlot,
         rising: [(building: BuildingSpec, from: CGFloat, to: CGFloat)],
@@ -344,10 +349,9 @@ extension CityRenderer {
         drawWorkerBlob(
             context: &context,
             at: hp,
-            key: "\(plot.id)-hammer",
             heading: CGSize(width: 0, height: -1),
             date: date,
-            sample: sample, surfaceZ: baseZ, lift: strike + 0.05
+            sample: sample
         )
         if shadowLighting == nil && !reduceMotion {
             let age = CGFloat((time + 0.35).truncatingRemainder(dividingBy: 0.9) / 0.9)
@@ -434,18 +438,10 @@ extension CityRenderer {
     private func drawWorkerBlob(
         context: inout GraphicsContext,
         at point: CGPoint,
-        key: String,
         heading: CGSize,
         date: Date,
-        sample: CityPalette.Sample, surfaceZ: CGFloat, lift: CGFloat
+        sample: CityPalette.Sample
     ) {
-        if voxelFrame != nil || shadowLighting != nil {
-            let projected = CGSize(width: (heading.width - heading.height) * IsoProjection.s,
-                                   height: (heading.width + heading.height) * IsoProjection.fy)
-            drawBlob(context: &context, at: point, key: key, heading: projected, date: date,
-                     sample: sample, surfaceZ: surfaceZ, lift: lift, role: .agent, action: .work)
-            return
-        }
         if let workerKey = spriteAtlas.firstAvailableKey(["actor.worker.work"]) {
             if spriteAtlas.drawAnySprite(
                 key: workerKey,
@@ -565,7 +561,7 @@ extension CityRenderer {
                      wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
     }
 
-    /// Plot podium: the 0.7wu slab with its plaza surface, cobble flecks,
+    /// Plot podium: the slab with its plaza surface, cobble flecks,
     /// building ground shadows, light pools, tree shadows, flowers and
     /// corner planters. Buildings and trees stand on it as separate items.
     func drawPlotSlab(
@@ -582,18 +578,19 @@ extension CityRenderer {
         let hasPlazaTexture = !plot.isCivic && spriteAtlas.hasSprite(key: "ground.plaza")
         let pixelArtActive = renderStyle == .voxel || hasPlazaTexture || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         let stoneSideBase = Self.mixed(DistrictStyle.Civic.limestone, CalmCityStyle.road, 0.55)
+        let slabZ = plot.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight
         box(
             context: &context,
             x: plot.x,
             y: plot.y,
             w: plot.w,
             d: plot.d,
-            h: 0.7,
+            h: slabZ,
             top: nightified(plot.isCivic ? DistrictStyle.Civic.plazaTop : CalmCityStyle.paper, sample: sample),
             se: nightified(pixelArtActive ? stoneSideBase : CalmCityStyle.road, sample: sample),
             sw: nightified(pixelArtActive ? stoneSideBase : CalmCityStyle.road, sample: sample, attenuation: 1.06)
         )
-        let plazaTop = Self.surfacePath(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z: 0.7)
+        let plazaTop = Self.surfacePath(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z: slabZ)
         if !plot.isCivic && (hasPlazaTexture || pixelArtActive) {
             if hasPlazaTexture {
                 _ = spriteAtlas.drawTiledTexture(
@@ -608,16 +605,17 @@ extension CityRenderer {
                 if band != .province {
                     var joints = Path()
                     let step: CGFloat = 3.2
+                    let jointZ = slabZ + 0.005
                     var gx = plot.x + step
                     while gx < plot.x + plot.w - 0.5 {
-                        joints.move(to: IsoProjection.project(gx, plot.y + 0.3, 0.705))
-                        joints.addLine(to: IsoProjection.project(gx, plot.y + plot.d - 0.3, 0.705))
+                        joints.move(to: IsoProjection.project(gx, plot.y + 0.3, jointZ))
+                        joints.addLine(to: IsoProjection.project(gx, plot.y + plot.d - 0.3, jointZ))
                         gx += step
                     }
                     var gy = plot.y + step
                     while gy < plot.y + plot.d - 0.5 {
-                        joints.move(to: IsoProjection.project(plot.x + 0.3, gy, 0.705))
-                        joints.addLine(to: IsoProjection.project(plot.x + plot.w - 0.3, gy, 0.705))
+                        joints.move(to: IsoProjection.project(plot.x + 0.3, gy, jointZ))
+                        joints.addLine(to: IsoProjection.project(plot.x + plot.w - 0.3, gy, jointZ))
                         gy += step
                     }
                     context.stroke(joints, with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.065)), lineWidth: 0.45)
@@ -630,14 +628,15 @@ extension CityRenderer {
             let shade = Self.stormWash(night: sample.night)
             context.fill(plazaTop, with: .color(shade))
             fill(context: &context, [IsoProjection.project(x, plot.y), IsoProjection.project(x, y),
-                                     IsoProjection.project(plot.x, y), IsoProjection.project(plot.x, y, 0.7),
-                                     IsoProjection.project(x, y, 0.7), IsoProjection.project(x, plot.y, 0.7)], color: shade)
+                                     IsoProjection.project(plot.x, y), IsoProjection.project(plot.x, y, slabZ),
+                                     IsoProjection.project(x, y, slabZ), IsoProjection.project(x, plot.y, slabZ)], color: shade)
         }
         let x = plot.x + 0.25, y = plot.y + 0.25
         let farX = plot.x + plot.w - 0.25, farY = plot.y + plot.d - 0.25
-        stroke(context: &context, [IsoProjection.project(x, y, 0.71), IsoProjection.project(farX, y, 0.71),
-                                   IsoProjection.project(farX, farY, 0.71), IsoProjection.project(x, farY, 0.71),
-                                   IsoProjection.project(x, y, 0.71)],
+        let trimZ = slabZ + 0.01
+        stroke(context: &context, [IsoProjection.project(x, y, trimZ), IsoProjection.project(farX, y, trimZ),
+                                   IsoProjection.project(farX, farY, trimZ), IsoProjection.project(x, farY, trimZ),
+                                   IsoProjection.project(x, y, trimZ)],
                color: (hasPlazaTexture || pixelArtActive)
                 ? nightified(CalmCityStyle.ink, sample: sample).opacity(0.18)
                 : nightified(Self.mixed(CalmCityStyle.road, CalmCityStyle.paper, 0.4), sample: sample),
@@ -685,10 +684,10 @@ extension CityRenderer {
                 fill(
                     context: &context,
                     [
-                        IsoProjection.project(fx, fy, 0.71),
-                        IsoProjection.project(fx + cw, fy, 0.71),
-                        IsoProjection.project(fx + cw, fy + cd, 0.71),
-                        IsoProjection.project(fx, fy + cd, 0.71),
+                        IsoProjection.project(fx, fy, trimZ),
+                        IsoProjection.project(fx + cw, fy, trimZ),
+                        IsoProjection.project(fx + cw, fy + cd, trimZ),
+                        IsoProjection.project(fx, fy + cd, trimZ),
                     ],
                     color: fleckColor
                 )
@@ -726,7 +725,7 @@ extension CityRenderer {
                 ? 1 : building.tiers[visibleTiers - 1].f1
             let rect = CGRect(x: plot.x + building.ox, y: plot.y + building.oy, width: building.bw, height: building.bd)
             Self.boxShadow(in: &receiver, footprint: rect, height: min(building.h, Self.maxBuildingWorldHeight) * fraction,
-                           z: 0.7, lighting: lighting)
+                           z: slabZ, lighting: lighting)
         }
         drawPlotGroundDecorations(context: &receiver, plot: plot, stage: stage, sample: sample, lighting: lighting, band: band)
     }
@@ -736,7 +735,7 @@ extension CityRenderer {
         lighting: CityLighting.Sample, band: ZoomBand
     ) {
         for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) {
-            drawTreeShadow(context: &context, tree: tree, lighting: lighting, z: 0.7)
+            drawTreeShadow(context: &context, tree: tree, lighting: lighting, z: CityScale.plotSlabHeight)
         }
         drawPlotSlabDecorations(context: &context, plot: plot, sample: sample, band: band)
     }
@@ -757,19 +756,23 @@ extension CityRenderer {
     /// the voxel tower with lid, crown, chimney, roof clutter, windows and
     /// operation dressing.
     func drawPlotBuilding(
-        context: inout GraphicsContext,
+        context parent: inout GraphicsContext,
         plot: CityPlot,
         building: BuildingSpec,
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
         wind: TreeWind? = nil
     ) {
+        var context = parent
         let stage = densityStage(for: plot)
         if renderStyle == .voxel {
             let pavilion = voxelPavilion(for: plot, building: building, sample: sample, stage: stage)
             drawVoxelPavilion(context: &context, plot: plot, building: building, pavilion: pavilion)
             if pavilion.complete {
                 drawVoxelPavilionActivity(context: &context, plot: plot, building: building, pavilion: pavilion, sample: sample)
+            }
+            if let site = pavilion.scaffold, !voxelPavilionIsRising(plot: plot, building: building, date: wind?.date) {
+                drawVoxelScaffold(context: &context, plot: plot, building: building, site: site)
             }
             return
         }
@@ -791,7 +794,7 @@ extension CityRenderer {
                 : 0
             let entry = spriteAtlas.entry(forKey: spriteKey)
             let scaleMult = entry?.footprintWidth.map { $0 > 0 ? (building.bw + building.bd) / CGFloat($0) : 1 } ?? 1
-            let anchor = IsoProjection.project(sx + building.bw / 2, sy + building.bd / 2, 0)
+            let anchor = IsoProjection.project(sx + building.bw / 2, sy + building.bd / 2, CityScale.plotSlabHeight)
             if spriteAtlas.drawStaticSprite(
                 key: spriteKey,
                 context: &context,
@@ -806,7 +809,7 @@ extension CityRenderer {
             // Rendered in drawLiveOverlay via prop.hoist.anim.
             return
         } else if !complete, hasHoistSprite {
-            let anchor = IsoProjection.project(sx + building.bw / 2, sy + building.bd / 2, 0)
+            let anchor = IsoProjection.project(sx + building.bw / 2, sy + building.bd / 2, CityScale.plotSlabHeight)
             let hoistScale = max(0.35, (building.bw + building.bd) / 10.0)
             if spriteAtlas.drawStaticSprite(
                 key: "prop.hoist",
@@ -819,6 +822,7 @@ extension CityRenderer {
                 return
             }
         }
+        context.translateBy(x: 0, y: -CityScale.plotSlabHeight * IsoProjection.fz)
         let facade = state == .unknown
             ? Self.mixed(building.facade, RGB(r: 151, g: 158, b: 164), 0.88)
             : building.facade
@@ -988,7 +992,8 @@ extension CityRenderer {
         }
         if complete {
             drawPavilionWindows(context: &context, plot: plot, building: building, height: height, sample: sample)
-            drawBuildingOperation(context: &context, plot: plot, x: sx, y: sy, w: building.bw, d: building.bd, height: height, sample: sample)
+            drawBuildingOperation(context: &context, plot: plot, x: sx, y: sy, w: building.bw, d: building.bd,
+                                  height: height, floorZ: 0, sample: sample)
         }
     }
 
@@ -999,6 +1004,10 @@ extension CityRenderer {
         let complete: Bool
         /// Runtime-era layers painted on this pavilion: one of six cache keys.
         var era: CityRuntimeEra = .idle
+
+        var scaffold: CityVoxelBuildings.Scaffold? {
+            CityVoxelBuildings.scaffold(for: design, state: activity.state, height: height, complete: complete, era: era)
+        }
 
         func key(plotID: String) -> String {
             "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(design.facade):\(complete):\(activity.state.rawValue):\(activity.heat):\(activity.occupancy):\(activity.owner):e\(era.rawValue)"
@@ -1032,13 +1041,7 @@ extension CityRenderer {
         let height = Int((CGFloat(design.height) * fraction).rounded())
         let mood = voxelFrame?.mood.nodesByPlotID[plot.id]
         let state = CalmCityStyle.buildingState(for: plot)
-        let starting = voxelPavilionIsStarting(plot: plot, slot: slot, state: state)
-        let pavilionState: CityVoxelBuildings.State = switch state {
-        case .allocated: starting ? .building : .allocated
-        case .free: starting ? .building : .free
-        case .drained: .drained
-        case .unknown: .unknown
-        }
+        let pavilionState = Self.voxelPavilionState(plot: plot, slot: slot, state: state)
         let allocated = state == .allocated
         let scheduler = allocated ? CityWindows.runningJobPressure(for: plot.node) : 0
         let utilization = allocated ? (mood?.utilization ?? max(0.16, scheduler)) : 0
@@ -1054,43 +1057,201 @@ extension CityRenderer {
                              era: pavilionEra(for: plot, building: building, complete: complete))
     }
 
-    private func voxelPavilionIsStarting(plot: CityPlot, slot: Int, state: CalmCityStyle.BuildingState) -> Bool {
-        slot == 0 && (state == .allocated || state == .free) && plot.node.jobs.contains {
-            $0.state == "CONFIGURING" || $0.state == "STARTING" || $0.state == "PENDING"
+    private static func voxelPavilionState(plot: CityPlot, slot: Int, state: CalmCityStyle.BuildingState) -> CityVoxelBuildings.State {
+        switch state {
+        case .allocated, .free:
+            if slot == 0 && plot.node.jobs.contains(where: {
+                $0.state == "CONFIGURING" || $0.state == "STARTING" || $0.state == "PENDING"
+            }) { return .building }
+            return state == .allocated ? .allocated : .free
+        case .drained: return .drained
+        case .unknown: return .unknown
         }
     }
 
-    func voxelBuildingLights(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample) -> [CityPixelLight] {
-        guard sample.night > 0.02 else { return [] }
+    private func risingVoxelPavilion(
+        _ item: RisingBuilding, on plot: CityPlot, transition: CityWorldSimulation.DensityTransition,
+        eased: CGFloat, sample: CityPalette.Sample
+    ) -> VoxelPavilion? {
+        guard eased > 0.001 else { return nil }
+        if eased >= 0.995 {
+            return voxelPavilion(for: plot, building: item.building, sample: sample, stage: transition.toStage)
+        }
+        // Stage the shell in eight discrete lifts without rerasterizing it
+        // on every tick; its work lift and crew still animate continuously.
+        let step = reduceMotion ? 8 : Int((eased * 8).rounded(.up))
+        let level = item.from + (item.to - item.from) * CGFloat(step) / 8
+        return VoxelPavilion(
+            design: .init(plot: plot, building: item.building, slot: plot.buildings.firstIndex(of: item.building) ?? 0),
+            activity: .init(state: .building, heat: 0, occupancy: 0, owner: false),
+            height: CityVoxelBuildings.units(level), complete: false
+        )
+    }
+
+    private func voxelPavilionIsRising(plot: CityPlot, building: BuildingSpec, date: Date?) -> Bool {
+        guard let date, let transition = voxelFrame?.construction[plot.id] else { return false }
+        let rising = Self.constructionRising(plot: plot, transition: transition)
+        guard let slot = rising.firstIndex(where: { $0.building == building }) else { return false }
+        let progress = Self.constructionProgress(transition, at: date)
+        return Self.constructionEase(progress: progress, slot: slot, count: rising.count) > 0.001
+    }
+
+    func voxelBuildingLights(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample, date: Date) -> [CityPixelLight] {
+        let field = voxelFrame
+        guard sample.night > 0.02 || field?.policy.scaffoldWorkLampsOn == true else { return [] }
         let pavilion = voxelPavilion(for: plot, building: building, sample: sample, stage: densityStage(for: plot))
-        guard pavilion.complete else { return [] }
-        return CityVoxelBuildings.lights(pavilion.design, building: building, activity: pavilion.activity,
-                                         night: sample.night, era: pavilion.era)
+        var lights = pavilion.complete
+            ? CityVoxelBuildings.lights(pavilion.design, building: building, activity: pavilion.activity,
+                                       night: sample.night, era: pavilion.era)
+            : []
+        if let field, field.policy.scaffoldWorkLampsOn, let site = pavilion.scaffold,
+           !voxelPavilionIsRising(plot: plot, building: building, date: date),
+           let light = Self.scaffoldWorkLight(for: site, policy: field.policy) {
+            lights.append(light)
+        }
+        return lights
+    }
+
+    func gatherRisingScaffoldLights(into field: CityVoxelFrame, plot: CityPlot, date: Date) {
+        guard field.policy.scaffoldWorkLampsOn, let transition = field.construction[plot.id] else { return }
+        let rising = Self.constructionRising(plot: plot, transition: transition)
+        let progress = Self.constructionProgress(transition, at: date)
+        for (slot, item) in rising.enumerated() {
+            let eased = Self.constructionEase(progress: progress, slot: slot, count: rising.count)
+            guard let site = risingVoxelPavilion(item, on: plot, transition: transition, eased: eased, sample: field.sample)?.scaffold,
+                  let light = Self.scaffoldWorkLight(for: site, policy: field.policy) else { continue }
+            let origin = CityVoxelBuildings.origin(plot: plot, building: item.building)
+            let density = Float(CityVoxelBuildings.texels)
+            let offset = SIMD3(Float(origin.x), Float(origin.y), 0) * density
+            field.add(CityPixelLight(position: offset + light.position, color: light.color,
+                                     radius: light.radius, intensity: light.intensity))
+        }
     }
 
     func voxelBuildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect {
         let stage = densityStage(for: plot)
+        let slot = plot.buildings.firstIndex(of: building) ?? 0
+        let design = CityVoxelBuildings.Design(plot: plot, building: building, slot: slot)
         let tiers = max(1, building.tiers.count)
         let visible = CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tiers, stage: stage)
         let complete = visible >= tiers
         let fraction = !complete && building.tiers.indices.contains(visible - 1) ? building.tiers[visible - 1].f1 : 1
-        let slot = plot.buildings.firstIndex(of: building) ?? 0
-        let design = CityVoxelBuildings.Design(plot: plot, building: building, slot: slot)
         let height = Int((CGFloat(design.height) * fraction).rounded())
         let state = CalmCityStyle.buildingState(for: plot)
-        let scaffold = !complete || (state == .drained && slot == 0) || voxelPavilionIsStarting(plot: plot, slot: slot, state: state)
+        let era = pavilionEra(for: plot, building: building, complete: complete)
+        let activity = Self.voxelPavilionState(plot: plot, slot: slot, state: state)
+        let scaffold = CityVoxelBuildings.scaffold(for: design, state: activity, height: height, complete: complete, era: era)
         return CityVoxelBuildings.visualBounds(at: CityVoxelBuildings.origin(plot: plot, building: building),
                                                design: design, building: building, height: height, complete: complete,
-                                               scaffold: scaffold, drained: state == .drained,
-                                               era: pavilionEra(for: plot, building: building, complete: complete))
+                                               scaffold: scaffold != nil, drained: state == .drained, era: era)
     }
 
     private func drawVoxelPavilion(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec, pavilion: VoxelPavilion) {
         let anchor = CityVoxelBuildings.origin(plot: plot, building: building)
         drawVoxel(context: &context, key: pavilion.key(plotID: plot.id),
-                  at: IsoProjection.project(anchor.x, anchor.y, shadowLighting == nil ? 0 : 0.7),
+                  at: IsoProjection.project(anchor.x, anchor.y, shadowLighting == nil ? 0 : CityScale.plotSlabHeight),
                   lightCenter: IsoProjection.project(anchor.x + building.bw / 2, anchor.y + building.bd / 2)) {
             pavilion.stack(building: building)
+        }
+    }
+
+    struct ScaffoldLift: Equatable {
+        let deck: CGRect
+        let top: CGFloat
+        static let thickness = CityScale.world(8)
+
+        var foot: CityWorldAnchor { CityWorldAnchor(x: deck.midX, y: deck.midY, z: top) }
+    }
+
+    struct ScaffoldWorkerPlacement: Equatable {
+        let foot: CityWorldAnchor
+        let seed: Int
+        let onLift: Bool
+    }
+
+    nonisolated static func scaffoldLift(
+        for site: CityVoxelBuildings.Scaffold, origin: CGPoint, time: TimeInterval, reduceMotion: Bool
+    ) -> ScaffoldLift? {
+        guard site.hasLift else { return nil }
+        let phase = Double(site.design.seed % 251) / 251 * 2 * .pi
+        let travel = reduceMotion ? 0.42 : 0.5 - 0.5 * cos(time * 1.4 + phase)
+        let low = CityScale.humanHeightTexels + 12
+        let rise = max(0, site.workDeckTop - low)
+        let top = CityWhimsy.plotSlabHeight + CityScale.world(low) + CGFloat(travel) * CityScale.world(rise)
+        return ScaffoldLift(
+            deck: site.worldRect(origin: origin, site.liftX, site.deckY, site.liftWidth, CityScale.humanShoulderTexels),
+            top: top
+        )
+    }
+
+    nonisolated static func scaffoldWorkerPlacements(
+        for site: CityVoxelBuildings.Scaffold?, origin: CGPoint, lift: ScaffoldLift?
+    ) -> [ScaffoldWorkerPlacement] {
+        guard let site else { return [] }
+        let seed = Int(site.design.seed)
+        let z = CityWhimsy.plotSlabHeight + CityScale.world(site.workDeckTop)
+        func deckWorker(at fraction: Int, seed: Int) -> ScaffoldWorkerPlacement {
+            let point = site.worldPoint(origin: origin, site.deckX + site.deckWidth * fraction / 100, site.workerY)
+            return ScaffoldWorkerPlacement(foot: CityWorldAnchor(x: point.x, y: point.y, z: z), seed: seed, onLift: false)
+        }
+        let twoWorkers = seed & 1 == 0 && site.deckWidth >= 48
+        var workers = [deckWorker(at: twoWorkers ? 27 : 50, seed: seed)]
+        if twoWorkers { workers.append(deckWorker(at: 73, seed: seed + 7)) }
+        if let lift { workers.append(ScaffoldWorkerPlacement(foot: lift.foot, seed: seed + 13, onLift: true)) }
+        return workers
+    }
+
+    nonisolated static func scaffoldWorkLight(for site: CityVoxelBuildings.Scaffold, policy: CityWorldPolicy) -> CityPixelLight? {
+        guard policy.scaffoldWorkLampsOn else { return nil }
+        let p = site.lamp
+        let point = site.localPoint(p.x, p.y + 1)
+        let slab = CityScale.texels(CityWhimsy.plotSlabHeight)
+        return CityPixelLight(position: SIMD3(Float(point.x), Float(point.y), Float(slab + p.z)),
+                              color: 0xffbe73, radius: Float(CityScale.groundTexelsPerWorldUnit) * 1.65, intensity: 1.05)
+    }
+
+    private func drawVoxelScaffold(
+        context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec, site: CityVoxelBuildings.Scaffold
+    ) {
+        guard shadowLighting == nil, let field = voxelFrame else { return }
+        let origin = CityVoxelBuildings.origin(plot: plot, building: building)
+        let lamp = site.lamp
+        let lampZ = CityWhimsy.plotSlabHeight + CityScale.world(lamp.z)
+        let point = site.worldPoint(origin: origin, lamp.x, lamp.y)
+        let lampFoot = IsoProjection.project(point.x, point.y, lampZ)
+        let lampAngle: Int = switch site.design.scaffoldFace {
+        case .front: 0
+        case .right: 12
+        case .back: 8
+        case .left: 4
+        }
+        let lit = field.policy.scaffoldWorkLampsOn
+        drawVoxel(context: &context, key: lit ? "scaffold:lamp-lit" : "scaffold:lamp",
+                  at: lampFoot, angle: lampAngle, surfaceZ: lampZ) {
+            var stack = CityVoxelStack()
+            stack.box(-3, -2, -3, 6, 3, 6, 0x53535b, material: .metal)
+            stack.box(-2, 1, -2, 4, 1, 4, lit ? 0xffd18b : 0x9b8e75, material: .glass, emission: lit ? 255 : 0)
+            return stack
+        }
+
+        let lift = Self.scaffoldLift(for: site, origin: origin,
+                                     time: field.time, reduceMotion: reduceMotion)
+        if let lift {
+            box(context: &context, x: lift.deck.minX, y: lift.deck.minY, w: lift.deck.width, d: lift.deck.height,
+                h: lift.top, z0: lift.top - ScaffoldLift.thickness,
+                top: nightified(CalmCityStyle.marigold, sample: field.sample),
+                se: nightified(CalmCityStyle.coral, sample: field.sample),
+                sw: nightified(CalmCityStyle.soilDeep, sample: field.sample))
+        }
+        guard field.policy.scaffoldWorkersActive else { return }
+        for worker in Self.scaffoldWorkerPlacements(for: site, origin: origin, lift: lift) {
+            let foot = worker.foot
+            let phase = Double(worker.seed % 19) / 19
+            let pose = CityVoxelActors(role: .worker, state: .work, angle: site.design.scaffoldFace.alongX ? 0 : 4,
+                                       seed: worker.seed, phase: phase,
+                                       field: field, reduceMotion: reduceMotion)
+            drawVoxel(context: &context, key: pose.key, at: IsoProjection.project(foot.x, foot.y, foot.z),
+                      angle: pose.angle, surfaceZ: foot.z, build: pose.build)
         }
     }
 
@@ -1122,18 +1283,6 @@ extension CityRenderer {
             context.fill(Path(CGRect(x: sign.x - 3 * pixel, y: sign.y - 2 * pixel, width: 6 * pixel, height: 4 * pixel)),
                          with: .color(diode.opacity(max(0.28, lit) * (0.82 + sample.night * 0.18))))
         }
-        if activity.state == .building {
-            // A small work lift rides the outer scaffold on assigned jobs
-            // that have not yet started. Unassigned queue jobs stay in traffic.
-            let x = origin.x + CGFloat(design.w * 3 / 4) / texels
-            let y = origin.y + CGFloat(design.d + 12) / texels
-            let travel = reduceMotion ? 0.42 : 0.5 - 0.5 * cos(time * 1.4 + seed * 6.28)
-            let floor = CityVoxelBuildings.foundationZ + 0.48 + CGFloat(travel) * CGFloat(pavilion.height) / texels * 0.5
-            box(context: &context, x: x, y: y, w: 0.38, d: 0.30, h: floor + 0.22, z0: floor,
-                top: nightified(CalmCityStyle.marigold, sample: sample),
-                se: nightified(CalmCityStyle.coral, sample: sample),
-                sw: nightified(CalmCityStyle.soilDeep, sample: sample))
-        }
 
         if activity.state == .allocated && design.coolerCount > 0 {
             let roof = design.top(building: building)
@@ -1151,19 +1300,9 @@ extension CityRenderer {
         let vent = design.chimney(on: design.top(building: building))
         let mouth = IsoProjection.project(origin.x + CGFloat(vent.x) / texels,
                                           origin.y + CGFloat(vent.y) / texels, CGFloat(vent.z) / texels)
-        let exhaust = Color(red: 0.88 - 0.38 * sample.night, green: 0.86 - 0.32 * sample.night, blue: 0.81 - 0.18 * sample.night)
-        let count = reduceMotion ? 1 : 2 + activity.heat / 2
-        for puff in 0..<count {
-            let offset = time * (0.26 + Double(activity.heat) * 0.05) + Double(puff) / Double(count) + seed
-            let age = reduceMotion ? 0.32 : offset - floor(offset)
-            let x = mouth.x + CGFloat((age * age * 16).rounded()) * pixel
-            let y = mouth.y - CGFloat((age * 42 + 2).rounded()) * pixel
-            let radius = CGFloat(3 + Int(age * 10)) * pixel
-            var shape = Path()
-            shape.addRect(CGRect(x: x - radius, y: y - radius * 0.50, width: radius * 2, height: radius))
-            shape.addRect(CGRect(x: x - radius * 0.58, y: y - radius * 0.78, width: radius * 1.16, height: radius * 1.56))
-            context.fill(shape, with: .color(exhaust.opacity((1 - age) * (0.36 + Double(activity.heat) * 0.10))))
-        }
+        CityWeatherFX.drawChimneyExhaust(context: &context, at: mouth, time: time + 4 * seed,
+                                       wind: voxelFrame?.mood.wind ?? 0, heat: activity.heat,
+                                       sample: sample, reduceMotion: reduceMotion)
     }
 
     /// Emissive glazing bypasses diffuse wall shading; unlit glass follows the same palette night bucket.
@@ -1233,7 +1372,7 @@ extension CityRenderer {
                 var ops = ctx
                 ops.translateBy(x: 0, y: 0.72 * IsoProjection.fz)
                 drawBuildingOperation(context: &ops, plot: plot, x: mass.x, y: mass.y, w: mass.w, d: mass.d,
-                                      height: mass.h + 0.72, sample: sample)
+                                      height: mass.h + 0.72, floorZ: 0.72, sample: sample)
             } else {
                 drawCivicDoor(context: &ctx, mass: mass, mode: plot.mode, sample: sample)
             }
@@ -1585,6 +1724,7 @@ extension CityRenderer {
         plot: CityPlot,
         x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat,
         height: CGFloat,
+        floorZ: CGFloat,
         sample: CityPalette.Sample
     ) {
         let state = CalmCityStyle.buildingState(for: plot)
@@ -1610,7 +1750,7 @@ extension CityRenderer {
             ]
         }
         let doorHeight = min(3.0, height * 0.36)
-        let door = facade(false, 0.32, 0.68, 0.72, doorHeight)
+        let door = facade(false, 0.32, 0.68, floorZ, doorHeight)
 
         switch state {
         case .allocated, .free:
@@ -1641,14 +1781,14 @@ extension CityRenderer {
                 for edge: CGFloat in [0.32, 0.68] {
                     let outward: CGFloat = edge < 0.5 ? -0.10 : 0.10
                     fill(context: &context, [
-                        IsoProjection.project(x + w * edge, frontY, 0.72),
-                        IsoProjection.project(x + w * (edge + outward), frontY + 0.55, 0.72),
+                        IsoProjection.project(x + w * edge, frontY, floorZ),
+                        IsoProjection.project(x + w * (edge + outward), frontY + 0.55, floorZ),
                         IsoProjection.project(x + w * (edge + outward), frontY + 0.55, doorHeight),
                         IsoProjection.project(x + w * edge, frontY, doorHeight),
                     ], color: trim)
                 }
             } else {
-                fill(context: &context, facade(false, 0.36, 0.64, 0.82, doorHeight - 0.15), color: CalmCityStyle.marigold.color.opacity(0.9))
+                fill(context: &context, facade(false, 0.36, 0.64, floorZ + 0.10, doorHeight - 0.15), color: CalmCityStyle.marigold.color.opacity(0.9))
                 // Raised rooftop extractors give operating buildings a distinct
                 // industrial silhouette even when individual windows are subpixel.
                 for vent in 0..<3 {
@@ -1675,10 +1815,11 @@ extension CityRenderer {
                 IsoProjection.project(x + w * across, frontY + depth, z)
             }
 
-            fill(context: &context, facade(false, 0.18, 0.82, 0.75, height * 0.61), color: ink)
-            fill(context: &context, facade(false, 0.21, 0.79, 0.78, height * 0.59), color: steel)
+            fill(context: &context, facade(false, 0.18, 0.82, floorZ + 0.03, height * 0.61), color: ink)
+            fill(context: &context, facade(false, 0.21, 0.79, floorZ + 0.06, height * 0.59), color: steel)
+            let firstSlatZ = floorZ + 0.08
             for slat in 1..<6 {
-                let z = 0.8 + CGFloat(slat) * (height * 0.59 - 0.8) / 6
+                let z = firstSlatZ + CGFloat(slat) * (height * 0.59 - firstSlatZ) / 6
                 stroke(context: &context, [sitePoint(0.21, 0.02, z), sitePoint(0.79, 0.02, z)], color: ink.opacity(0.6), width: 0.55)
             }
             // Individual plywood sheets close a side opening without making
@@ -1725,11 +1866,11 @@ extension CityRenderer {
             }
             // Rear uprights first; the front structure is drawn after decks.
             for a: CGFloat in [0.09, 0.50, 0.91] {
-                stroke(context: &context, [sitePoint(a, 0.12, 0.72), sitePoint(a, 0.12, deckTop + 1.0)], color: steel, width: 0.85)
+                stroke(context: &context, [sitePoint(a, 0.12, floorZ), sitePoint(a, 0.12, deckTop + 1.0)], color: steel, width: 0.85)
             }
             for level in 1...levels {
-                let z = 0.72 + CGFloat(level) * (deckTop - 0.72) / CGFloat(levels)
-                let previous = 0.72 + CGFloat(level - 1) * (deckTop - 0.72) / CGFloat(levels)
+                let z = floorZ + CGFloat(level) * (deckTop - floorZ) / CGFloat(levels)
+                let previous = floorZ + CGFloat(level - 1) * (deckTop - floorZ) / CGFloat(levels)
                 // The deck casts a small contact shadow on its host wall.
                 fill(context: &context, [
                     sitePoint(0.07, 0.01, z - 0.38), sitePoint(0.94, 0.01, z - 0.38),
@@ -1752,16 +1893,17 @@ extension CityRenderer {
                 stroke(context: &context, [sitePoint(left, outer, previous + 0.12), sitePoint(right, outer, z - 0.12)], color: steel, width: 0.8)
             }
             // A slightly raked access ladder occupies the unwrapped bay.
+            let ladderFootZ = floorZ + 0.04
             for rail: CGFloat in [0.14, 0.26] {
                 stroke(context: &context, [
-                    sitePoint(rail, outer + 0.04, 0.76),
+                    sitePoint(rail, outer + 0.04, ladderFootZ),
                     sitePoint(rail + 0.06, outer + 0.04, deckTop + 0.35),
                 ], color: tube, width: 0.95)
             }
             let rungs = min(12, max(4, Int(height / 1.2)))
             for rung in 1..<rungs {
                 let fraction = CGFloat(rung) / CGFloat(rungs)
-                let z = 0.76 + fraction * (deckTop + 0.35 - 0.76)
+                let z = ladderFootZ + fraction * (deckTop + 0.35 - ladderFootZ)
                 stroke(context: &context, [
                     sitePoint(0.14 + fraction * 0.06, outer + 0.05, z),
                     sitePoint(0.26 + fraction * 0.06, outer + 0.05, z),
@@ -1771,13 +1913,13 @@ extension CityRenderer {
                 let px = x + w * a
                 outlinedVoxelBox(
                     context: &context, x: px - 0.18, y: frontY + outer - 0.18,
-                    w: 0.36, d: 0.36, h: 0.87, z0: 0.72,
+                    w: 0.36, d: 0.36, h: floorZ + 0.15, z0: floorZ,
                     top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.35,
                     ink: outlineInk(sample)
                 )
                 outlinedVoxelBox(
                     context: &context, x: px - 0.055, y: frontY + outer - 0.055,
-                    w: 0.11, d: 0.11, h: deckTop + 1.0, z0: 0.87,
+                    w: 0.11, d: 0.11, h: deckTop + 1.0, z0: floorZ + 0.15,
                     top: tube, se: steel, sw: tube, outlineWidth: 0.3,
                     ink: outlineInk(sample)
                 )
@@ -1785,17 +1927,17 @@ extension CityRenderer {
             // A freestanding striped barrier blocks the shuttered entrance.
             let barrierY = outer + 0.22
             for a: CGFloat in [0.25, 0.75] {
-                stroke(context: &context, [sitePoint(a, barrierY, 0.72), sitePoint(a, barrierY, 2.12)], color: timberEdge, width: 1.5)
+                stroke(context: &context, [sitePoint(a, barrierY, floorZ), sitePoint(a, barrierY, floorZ + 1.4)], color: timberEdge, width: 1.5)
             }
             fill(context: &context, [
-                sitePoint(0.20, barrierY, 1.15), sitePoint(0.80, barrierY, 1.15),
-                sitePoint(0.80, barrierY, 1.95), sitePoint(0.20, barrierY, 1.95),
+                sitePoint(0.20, barrierY, floorZ + 0.43), sitePoint(0.80, barrierY, floorZ + 0.43),
+                sitePoint(0.80, barrierY, floorZ + 1.23), sitePoint(0.20, barrierY, floorZ + 1.23),
             ], color: amber)
             for stripe in 0..<5 {
                 let a = 0.23 + CGFloat(stripe) * 0.10
                 fill(context: &context, [
-                    sitePoint(a, barrierY + 0.01, 1.15), sitePoint(a + 0.045, barrierY + 0.01, 1.15),
-                    sitePoint(a + 0.10, barrierY + 0.01, 1.95), sitePoint(a + 0.055, barrierY + 0.01, 1.95),
+                    sitePoint(a, barrierY + 0.01, floorZ + 0.43), sitePoint(a + 0.045, barrierY + 0.01, floorZ + 0.43),
+                    sitePoint(a + 0.10, barrierY + 0.01, floorZ + 1.23), sitePoint(a + 0.055, barrierY + 0.01, floorZ + 1.23),
                 ], color: ink)
             }
         case .unknown:
@@ -1804,7 +1946,7 @@ extension CityRenderer {
             let fog = RGB(r: 185, g: 199, b: 203)
             for side in [false, true] {
                 var face = Path()
-                face.addLines(facade(side, 0, 1, 0.72, height + 0.4))
+                face.addLines(facade(side, 0, 1, floorZ, height + 0.4))
                 face.closeSubpath()
                 context.fill(face, with: .linearGradient(
                     Gradient(colors: [
@@ -1812,7 +1954,7 @@ extension CityRenderer {
                         nightified(fog, sample: sample, attenuation: 0.5).opacity(0.40),
                     ]),
                     startPoint: IsoProjection.project(x + w / 2, frontY, height),
-                    endPoint: IsoProjection.project(x + w / 2, frontY, 0.72)
+                    endPoint: IsoProjection.project(x + w / 2, frontY, floorZ)
                 ))
             }
             fill(context: &context, [
@@ -1839,7 +1981,7 @@ extension CityRenderer {
             let hash = UInt(bitPattern: Self.byteHash("\(plot.id)-flower-\(index)"))
             let fx = plot.x + 0.8 + CGFloat(hash % 997) / 997 * (plot.w - 1.6)
             let fy = plot.y + plot.d - 0.55 - CGFloat((hash >> 10) % 97) / 97 * 0.5
-            let p = IsoProjection.project(fx, fy, 0.74)
+            let p = IsoProjection.project(fx, fy, CityScale.plotSlabHeight + 0.04)
             let color = tokens[Int(hash % 3)]
             context.fill(
                 Path(ellipseIn: CGRect(x: p.x - 0.8, y: p.y - 0.8, width: 1.6, height: 1.6)),
@@ -1930,7 +2072,7 @@ extension CityRenderer {
             let center = IsoProjection.project(
                 plot.x + building.ox + building.bw * 0.5,
                 plot.y + building.oy + building.bd + 0.55,
-                0.72
+                CityScale.plotSlabHeight + 0.02
             )
             let radius = max(4, min(10, (building.bw + building.bd) * 0.65))
             fillSoftRadialEllipse(

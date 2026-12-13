@@ -52,7 +52,7 @@ final class CityNPCClearanceTests: XCTestCase {
     }
 
     func testPlazaPropsStandOnTheirPlotSlab() throws {
-        let slabbed = scape.plazas.filter { scape.groundZ(x: $0.x, y: $0.y) == 0.7 }
+        let slabbed = scape.plazas.filter { scape.groundZ(x: $0.x, y: $0.y) == CityScale.plotSlabHeight }
         let plaza = try XCTUnwrap(slabbed.first, "Demo plazas sit on GPU plot slabs")
         let index = try XCTUnwrap(scape.plazas.firstIndex(of: plaza))
         let world = CityWorldSimulation()
@@ -67,11 +67,11 @@ final class CityNPCClearanceTests: XCTestCase {
                                sample: CityPalette.sample(t: 0.5), date: start, opacity: 1)
         let items = queue.sortedItems()
         let cart = try XCTUnwrap(items.first { $0.id == "plaza-cart-\(index)" })
-        XCTAssertEqual(cart.anchor.z, 0.7)
-        XCTAssertEqual(cart.box.minZ, 0.7)
+        XCTAssertEqual(cart.anchor.z, CityScale.plotSlabHeight)
+        XCTAssertEqual(cart.box.minZ, CityScale.plotSlabHeight)
         let fountain = try XCTUnwrap(items.first { $0.id == "plaza-fountain-\(index)" })
-        XCTAssertEqual(fountain.anchor.z, 0.7)
-        XCTAssertEqual(fountain.box.minZ, 0.7)
+        XCTAssertEqual(fountain.anchor.z, CityScale.plotSlabHeight)
+        XCTAssertEqual(fountain.box.minZ, CityScale.plotSlabHeight)
         for fixture in [cart, fountain] {
             let depth = fixture.depthBounds.insetBy(dx: -1e-9, dy: -1e-9)
             XCTAssertTrue(depth.contains(fixture.box.projectedBounds))
@@ -130,17 +130,18 @@ final class CityNPCClearanceTests: XCTestCase {
         system.advance(to: start, drivers: CityAgentDrivers())
         let agent = try XCTUnwrap(system.frames.first)
         let world = CityWorldSimulation()
-        let frame = world.frame(scape: scape, staticPaths: paths, date: start, band: .street, reduceMotion: false)
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: start, band: .street, reduceMotion: false, sample: sample)
         let foot = IsoProjection.project(agent.x, agent.y, agent.z)
         let camera = CityCamera(scale: 1, translation: CGSize(width: 100 - foot.x, height: 100 - foot.y))
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera,
                                   size: CGSize(width: 200, height: 200), band: .street)
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, renderStyle: .voxel)
-        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: frame, time: 0, flash: 0,
+        let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
                                    cameraScale: 1, interacting: false)
         renderer.voxelFrame = field
         var queue = CityLiveQueue()
-        renderer.enqueueAgents(queue: &queue, frames: [agent], plan: plan, sample: CityPalette.sample(t: 0.5), date: start)
+        renderer.enqueueAgents(queue: &queue, frames: [agent], plan: plan, sample: sample, date: start, policy: frame.policy)
         let entity = try XCTUnwrap(queue.sortedItems().first { $0.id == "agent-\(agent.id)" })
         let actor = CityVoxelActors(agent: agent, field: field, reduceMotion: false)
         XCTAssertEqual(entity.depthBounds, actor.bounds(at: foot))

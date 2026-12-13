@@ -41,7 +41,7 @@ struct CityVoxelActors {
         let walking = state == .walk || state == .hurry || state == .umbrellaWalk
         if role == .corgi {
             self.state = walking ? .walk : state == .cheer ? .cheer : .sit
-        } else if walking && field.mood.tier >= .surge && role != .worker && role != .courier && state != .hurry {
+        } else if walking && field.policy.pedestrianUmbrellas && role != .worker && role != .courier && state != .hurry {
             self.state = .umbrellaWalk
         } else {
             self.state = state == .repair ? .work : state
@@ -56,7 +56,8 @@ struct CityVoxelActors {
         case .sit, .wait, .idle: role == .corgi ? 4 : 0.85
         }
         let frames = role != .corgi && (self.state == .idle || self.state == .sit || self.state == .wait) ? 2 : 4
-        beat = reduceMotion ? 0 : Int(floor((field.time + phase) * fps * speed)) & (frames - 1)
+        let pace = walking && role != .corgi ? field.policy.pedestrianHurryFactor : 1
+        beat = reduceMotion ? 0 : Int(floor((field.time + phase) * fps * speed * pace)) & (frames - 1)
     }
 
     var key: String { "actor:\(role.rawValue):\(variant):\(state.rawValue):\(beat):\(lantern ? 1 : 0)" }

@@ -174,6 +174,7 @@ extension CityRenderer {
     }
 
     private static let campTentVoxelKeys = (0..<3).map { "camp-tent-\($0)" }
+    private static let occupiedCampTentVoxelKeys = (0..<3).map { "camp-tent-\($0).occupied" }
     private static let campBenchVoxelKeys = (0..<2).map { "camp-bench-\($0)" }
 
     func drawCampgroundClearings(context: inout GraphicsContext, plan: CityRenderPlan,
@@ -211,6 +212,7 @@ extension CityRenderer {
     func enqueueCampgrounds(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?, frame: CityFrameState,
                             sample: CityPalette.Sample, band: ZoomBand, date: Date) {
         let tentCount = frame.campground.tentCount
+        let campersSheltering = !frame.policy.campersOutside
         let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
         let caster = shadowPainter(lighting)
         for (index, camp) in staticPaths.campgrounds.enumerated() {
@@ -220,7 +222,7 @@ extension CityRenderer {
                                              z0: 0, z1: tentCount == 0 ? 0.8 : 1.4)
             guard plan.visibleRect.intersects(extent.projectedBounds.insetBy(dx: -10, dy: -10)) else { continue }
             let state = frame.campgroundState(index: index, center: center, seed: camp.seed,
-                                              sample: sample, date: date, reduceMotion: reduceMotion)
+                                              date: date, reduceMotion: reduceMotion)
             let angle = camp.headingStep
             let heading = camp.quantizedHeading
             let voxel = voxelFrame != nil
@@ -248,23 +250,16 @@ extension CityRenderer {
             let hearth = CityCampgroundLayout.hearth
             let hearthRect = camp.worldRect(hearth)
             part("campground-\(index)-fire", hearthRect, height: hearth.height) { painter, context in
-                if !voxel, painter.shadowLighting == nil, state.campfireLit,
-                   spriteAtlas.drawAnySprite(key: "prop.campfire.anim", context: &context,
-                                             at: IsoProjection.project(center.x, center.y),
-                                             time: date.timeIntervalSinceReferenceDate, reduceMotion: reduceMotion,
-                                             sample: sample, litFraction: 1) {
-                    return
-                }
-                if voxel || painter.shadowLighting != nil {
+                if painter.shadowLighting == nil && state.fireIntensity > 0 {
+                    drawCampgroundFlame(context: &context, center: center, angle: angle, state: state,
+                                        sample: sample, date: date, seed: camp.seed, wind: frame.mood.wind)
+                } else if voxel || painter.shadowLighting != nil {
                     painter.drawVoxel(context: &context, key: "camp-hearth", at: IsoProjection.project(center.x, center.y),
                                       angle: angle, scale: CityScale.campgroundScale) {
                         CityVoxelProps.campHearth()
                     }
                 } else {
                     drawCampgroundHearth(context: &context, center: center, seed: camp.seed, sample: sample)
-                }
-                if painter.shadowLighting == nil && state.campfireLit {
-                    drawCampgroundFlame(context: &context, center: center, state: state, date: date, seed: camp.seed)
                 }
             }
 
@@ -288,15 +283,16 @@ extension CityRenderer {
                 let site = camp.world(tent.center)
                 part("campground-\(index)-tent-\(tentIndex)", rect, height: tent.height) { painter, context in
                     if voxel || painter.shadowLighting != nil {
-                        painter.drawVoxel(context: &context, key: Self.campTentVoxelKeys[tentIndex],
-                                          at: IsoProjection.project(site.x, site.y), angle: angle,
-                                          scale: CityScale.campgroundScale) {
-                            CityVoxelProps.campTent(index: tentIndex)
+                        let occupied = campersSheltering && painter.shadowLighting == nil
+                        let keys = occupied ? Self.occupiedCampTentVoxelKeys : Self.campTentVoxelKeys
+                        painter.drawVoxel(context: &context, key: keys[tentIndex],
+                                          at: IsoProjection.project(site.x, site.y), angle: angle, scale: CityScale.campgroundScale) {
+                            CityVoxelProps.campTent(index: tentIndex, occupied: occupied)
                         }
                     } else {
                         drawCampgroundRidgeTent(context: &context, center: site, heading: heading,
                                                 accent: campgroundTentAccent(seed: camp.seed, index: tentIndex),
-                                                sample: sample, band: band)
+                                                sample: sample, band: band, occupied: campersSheltering)
                         if band != .province {
                             drawCampgroundBackpack(context: &context, center: camp.world(tent.backpack.center),
                                                    sample: sample)
@@ -377,7 +373,8 @@ extension CityRenderer {
         heading: CGFloat,
         accent: RGB,
         sample: CityPalette.Sample,
-        band: ZoomBand
+        band: ZoomBand,
+        occupied: Bool
     ) {
         let tent = CityScale.Prop.campTent
         let halfLength = tent.length / 2
@@ -435,7 +432,8 @@ extension CityRenderer {
         fill(
             context: &context,
             [panelPoint(-0.225, 0.02), panelPoint(0.225, 0.02), panelPoint(0, 0.68)],
-            color: nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.8).opacity(0.55)
+            color: occupied ? Color(red: 1, green: 0.70, blue: 0.37)
+                : nightified(CalmCityStyle.ink, sample: sample, attenuation: 0.8).opacity(0.55)
         )
 
         // Street zoom adds guy ropes from each ridge end to a stake set
@@ -532,46 +530,36 @@ extension CityRenderer {
 
     }
 
-    private func drawCampgroundFlame(context: inout GraphicsContext, center: CGPoint, state: CityCampgroundState,
-                                    date: Date, seed: Int) {
-        let point = IsoProjection.project(center.x, center.y, 0.24)
-        let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        let phase = Double(seed % 6_283) / 1_000
-        let nominalHeight = (CityScale.Prop.campfire.height - 0.24) * IsoProjection.fz
-        let height = CGFloat(state.flicker) * (nominalHeight + CGFloat(state.stokeProgress.map { sin($0 * .pi) } ?? 0))
-        let gold = Color(red: 1, green: 0.69, blue: 0.25)
-        if voxelFrame == nil {
-            fillSoftRadialEllipse(context: &context, center: point, radiusX: 18, radiusY: 8.5,
-                                  color: gold.opacity(0.26 * state.flicker))
-        }
-        // Three faceted orange/yellow layers read like the pixel-lit scene in both styles.
-        let tips = [CGPoint(x: point.x - 2.2, y: point.y - height * 0.57),
-                    CGPoint(x: point.x + 0.8, y: point.y - height),
-                    CGPoint(x: point.x + 2.5, y: point.y - height * 0.51)]
-        fill(context: &context, [CGPoint(x: point.x - 2.7, y: point.y), tips[0],
-                                 CGPoint(x: point.x - 0.7, y: point.y - height * 0.39),
-                                 tips[1], tips[2], CGPoint(x: point.x + 2.8, y: point.y)],
-             color: Color(red: 1, green: 0.39, blue: 0.11))
-        fill(context: &context, [CGPoint(x: point.x - 1.5, y: point.y), tips[1],
-                                 CGPoint(x: point.x + 1.9, y: point.y)], color: gold)
-        context.fill(Path(CGRect(x: point.x - 0.7, y: point.y - 1.7, width: 1.4, height: 1.4)),
-                     with: .color(Color(red: 1, green: 0.91, blue: 0.52)))
-        for i in 0..<3 {
-            let t = CityWhimsy.positiveRemainder(seconds * 0.75 + Double(i) / 3 + phase, 1)
-            let x = point.x + 2.5 * sin(t * .pi * 2 + Double(i))
-            let y = point.y - height - 7 * t
-            context.fill(Path(CGRect(x: x, y: y, width: 0.9, height: 0.9)),
-                         with: .color(gold.opacity(0.8 * sin(t * .pi))))
-        }
-        if let t = state.stokeProgress {
-            for i in 0..<9 {
-                let s = Double(i - 4)
-                let x = point.x + s * (1 + 3.2 * t)
-                let y = point.y - height - (9 + Double((i * 7) % 13)) * t + 8 * t * t
-                context.fill(Path(CGRect(x: x, y: y, width: 1.25, height: 1.25)),
-                             with: .color(gold.opacity(1 - t)))
+    private func drawCampgroundFlame(context: inout GraphicsContext, center: CGPoint, angle: Int,
+                                    state: CityCampgroundState, sample: CityPalette.Sample,
+                                    date: Date, seed: Int, wind: Double) {
+        let origin = IsoProjection.project(center.x, center.y)
+        let scale = CityScale.campgroundScale
+        let seconds = date.timeIntervalSinceReferenceDate + Double(seed % 251) / 29
+        let frames = Double(CityVoxelProps.campfireFlameFrameCount)
+        let frame = reduceMotion ? 0 : Int(CityWhimsy.positiveRemainder(seconds * 9, frames))
+        let coals = state.fireIntensity < CityVoxelProps.campfireCoalsThreshold
+        let key = coals ? "campfire-coals" : "campfire-\(frame)"
+        let build = { coals ? CityVoxelProps.campfireCoals() : CityVoxelProps.campfire(frame: frame) }
+        if voxelFrame != nil {
+            drawVoxel(context: &context, key: key, at: origin, angle: angle, scale: scale, build: build)
+        } else {
+            let gold = Color(red: 1, green: 0.69, blue: 0.25)
+            fillSoftRadialEllipse(context: &context, center: origin, radiusX: 18, radiusY: 8.5,
+                                  color: gold.opacity(0.26 * (state.light.map { Double($0.intensity) / 1.65 } ?? 0)))
+            let stamp = CityVoxelCache.shared.sprite(key: "\(key)@1", angle: angle, sample: sample,
+                                                    lights: [], storm: storm, flash: false, modelScale: Float(scale)) {
+                build().rasterize(angle: angle, modelScale: Float(scale))
             }
+            let pitch = CityWeatherFX.fxTexel * scale
+            let rect = CGRect(x: origin.x - stamp.anchor.x * pitch, y: origin.y - stamp.anchor.y * pitch,
+                              width: CGFloat(stamp.image.width) * pitch, height: CGFloat(stamp.image.height) * pitch)
+            context.draw(Image(decorative: stamp.image, scale: 1).interpolation(.none), in: rect)
         }
+        guard !coals else { return }
+        CityWeatherFX.drawCampfireSparks(context: &context, at: IsoProjection.project(center.x, center.y, CityScale.Prop.campfire.height),
+                                        time: seconds, intensity: state.fireIntensity, wind: wind,
+                                        stoke: state.stokeProgress, reduceMotion: reduceMotion)
     }
 
     /// A little coral backpack resting beside one tent, darker flap on top.
@@ -1092,11 +1080,13 @@ extension CityRenderer {
     }
 
     func drawVehicle(
-        context: inout GraphicsContext, car: CityVehicle, sample: CityPalette.Sample, hazardOn: Bool = false
+        context: inout GraphicsContext, car: CityVehicle, sample: CityPalette.Sample,
+        headlightsOn: Bool = false, hazardOn: Bool = false
     ) {
         if renderStyle == .voxel {
             let center = car.voxelCenter
-            let appearance = CityVoxelVehicles.appearance(for: car, hazardOn: hazardOn)
+            let appearance = CityVoxelVehicles.appearance(for: car, headlightsOn: headlightsOn && shadowLighting == nil,
+                                                          hazardOn: hazardOn && shadowLighting == nil)
             drawVoxel(context: &context, key: appearance.cacheKey, at: IsoProjection.project(center.x, center.y, car.surfaceZ),
                       angle: car.voxelHeading.angle, surfaceZ: car.surfaceZ) {
                 appearance.build()
@@ -1122,15 +1112,15 @@ extension CityRenderer {
         case .curb:
             let token = Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count]
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: token, sample: sample,
-                    kind: car.roadStyle, lampsOn: car.lampsOn, bodyToken: token, desaturate: 0.25)
+                    kind: car.roadStyle, lampsOn: false, bodyToken: token, desaturate: 0.25)
         case let .commute(color):
             let kind = car.roadStyle
             let body = kind == .van ? Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count] : nil
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: kind, lampsOn: car.lampsOn, bodyToken: body)
+                    kind: kind, lampsOn: headlightsOn && car.canRunLights, bodyToken: body)
         case let .queued(color):
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: car.roadStyle, lampsOn: car.lampsOn)
+                    kind: car.roadStyle, lampsOn: headlightsOn)
         case .ambient, .ferry:
             break // The atlas paths for distant traffic and the ferry are separate.
         }
@@ -1140,12 +1130,13 @@ extension CityRenderer {
         context: inout GraphicsContext,
         car: CityVehicle,
         sample: CityPalette.Sample,
+        headlightsOn: Bool,
         radius: CGFloat,
         band: ZoomBand
     ) {
         guard case let .ambient(_, forward, brightness) = car.kind else { return }
         if renderStyle == .voxel {
-            drawVehicle(context: &context, car: car, sample: sample)
+            drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn)
             return
         }
         let point = IsoProjection.project(car.x, car.y, 0.15)
@@ -1155,25 +1146,30 @@ extension CityRenderer {
             width: radius * 1.5,
             height: radius * 1.5
         )
+        guard headlightsOn else {
+            context.fill(Path(rect), with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.35 * brightness)))
+            return
+        }
+        let darkness = max(0.25, sample.night)
         let color = forward
             ? Color(red: 1, green: 0.957, blue: 0.82)
             : Color(red: 1, green: 0.36, blue: 0.29)
         context.fill(
             Path(rect),
             with: .color(
-                color.opacity((0.20 + 0.25 * sample.night) * brightness)
+                color.opacity((0.20 + 0.25 * darkness) * brightness)
             )
         )
-        if band != .province, sample.night >= 0.3 {
+        if band != .province {
             if spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0 {
                 let haloRect = rect.insetBy(dx: -1.2, dy: -1.2)
-                context.fill(Path(haloRect), with: .color(color.opacity(0.20 * sample.night)))
+                context.fill(Path(haloRect), with: .color(color.opacity(0.20 * darkness)))
             } else {
                 context.drawLayer { layer in
                     layer.addFilter(.blur(radius: 2.2))
                     layer.fill(
                         Path(rect),
-                        with: .color(color.opacity(0.35 * sample.night))
+                        with: .color(color.opacity(0.35 * darkness))
                     )
                 }
             }

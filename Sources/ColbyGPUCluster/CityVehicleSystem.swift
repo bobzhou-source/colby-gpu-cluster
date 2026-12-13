@@ -98,7 +98,8 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     /// Road traffic and parking stay at street grade.
     var surfaceZ: CGFloat = 0
 
-    var lampsOn: Bool {
+    /// Parking state, independent of the frame's light policy.
+    var canRunLights: Bool {
         switch kind {
         case .curb, .ferry: return false
         case .commute: return !parked

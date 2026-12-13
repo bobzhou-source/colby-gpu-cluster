@@ -5,6 +5,7 @@ import Foundation
 struct CityFrameState {
     let vitals: ClusterVitals
     let mood: ClusterMood
+    let policy: CityWorldPolicy
     let cloudTravel: Double
     let identity: ClusterIdentity
     let telemetry: GPUTelemetrySnapshot
@@ -48,11 +49,10 @@ struct CityFrameState {
 
     var riverTempo: Double { 1 + 1.2 * vitals.allocationFraction }
 
-    func campgroundState(index: Int, center: CGPoint, seed: Int, sample: CityPalette.Sample, date: Date,
+    func campgroundState(index: Int, center: CGPoint, seed: Int, date: Date,
                          reduceMotion: Bool) -> CityCampgroundState {
-        CityCampgroundState(queue: campground, center: center, seed: seed, night: sample.night,
-                            storm: mood.tier == .storm, date: date, stokedAt: campfireStokes[index],
-                            reduceMotion: reduceMotion)
+        CityCampgroundState(queue: campground, center: center, seed: seed, policy: policy,
+                            date: date, stokedAt: campfireStokes[index], reduceMotion: reduceMotion)
     }
 
     func lightningFlash(time: TimeInterval, reduceMotion: Bool) -> Double {

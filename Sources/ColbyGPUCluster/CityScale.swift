@@ -7,6 +7,9 @@ enum CityScale {
     static func world(_ texels: Int) -> CGFloat { CGFloat(texels) / groundTexelsPerWorldUnit }
     static func texels(_ world: CGFloat) -> Int { Int((world * groundTexelsPerWorldUnit).rounded()) }
 
+    static let plotSlabHeightTexels = 6
+    static var plotSlabHeight: CGFloat { world(plotSlabHeightTexels) }
+
     struct Extent {
         let lengthTexels: Int
         let widthTexels: Int

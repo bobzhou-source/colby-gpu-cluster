@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 extension CityRenderer {
-    // MARK: - UFO (sprite and procedural fallback)
+    // MARK: - UFO
 
     func drawUFOBeam(
         context: inout GraphicsContext,
@@ -10,6 +10,11 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         detail: CityCreatureDetail
     ) {
+        if voxelFrame != nil {
+            drawVoxelTractorBeam(context: &context, event: event, sample: sample, detail: detail)
+            return
+        }
+
         let policy = CityCreatureRenderPolicy.ufo(detail: detail, night: sample.night)
         let center = CGPoint(x: event.x, y: event.y)
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
@@ -119,6 +124,49 @@ extension CityRenderer {
         }
     }
 
+    /// The transmitter and ground pool define two projected circular rims.
+    /// Two continuous translucent cels give the cone a lit core without
+    /// the horizontal gaps of the sprite-era stepped beam.
+    private func drawVoxelTractorBeam(context: inout GraphicsContext, event: CityWhimsy.UFOEvent,
+                                     sample: CityPalette.Sample, detail: CityCreatureDetail) {
+        guard event.beam > 0 else { return }
+        let receiver = IsoProjection.project(event.x, event.y, 0.04)
+        let emitterZ = max(1, event.altitude + CityVoxelAerial.world(CityVoxelAerial.ufoKeel))
+        let emitter = IsoProjection.project(event.x, event.y, emitterZ)
+        let width = (detail == .silhouette ? 10.5 : 6.2) * (0.75 + 0.5 * event.beam)
+        let flattening = IsoProjection.fy / IsoProjection.s
+        let bottomRadius = width * IsoProjection.s / CGFloat(2).squareRoot()
+        let topRadius = IsoProjection.s * 0.8
+        let strength = Double(event.beam) * (0.34 + 0.21 * sample.night)
+        let tint = event.tint.pigment.color
+
+        func cone(top: CGFloat, bottom: CGFloat) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: emitter.x - top, y: emitter.y))
+            path.addQuadCurve(to: CGPoint(x: emitter.x + top, y: emitter.y),
+                              control: CGPoint(x: emitter.x, y: emitter.y - 2 * top * flattening))
+            path.addLine(to: CGPoint(x: receiver.x + bottom, y: receiver.y))
+            path.addQuadCurve(to: CGPoint(x: receiver.x - bottom, y: receiver.y),
+                              control: CGPoint(x: receiver.x, y: receiver.y + 2 * bottom * flattening))
+            path.closeSubpath()
+            return path
+        }
+
+        fillSoftRadialEllipse(context: &context, center: receiver,
+                              radiusX: bottomRadius, radiusY: bottomRadius * flattening,
+                              color: tint.opacity(strength * 0.88))
+        let top = CGPoint(x: emitter.x, y: emitter.y - topRadius * flattening)
+        let bottom = CGPoint(x: receiver.x, y: receiver.y + bottomRadius * flattening)
+        context.fill(cone(top: topRadius, bottom: bottomRadius), with: .linearGradient(
+            Gradient(colors: [tint.opacity(strength), tint.opacity(strength * 0.46), tint.opacity(strength * 0.16)]),
+            startPoint: top, endPoint: bottom
+        ))
+        context.fill(cone(top: topRadius * 0.48, bottom: bottomRadius * 0.47), with: .linearGradient(
+            Gradient(colors: [CalmCityStyle.paper.color.opacity(strength * 0.70), tint.opacity(strength * 0.16), .clear]),
+            startPoint: top, endPoint: bottom
+        ))
+    }
+
     /// Saucer built as a stack of octagonal rings that shrink away from a
     /// widest equator: the belly slopes down to a small underside plate, the
     /// upper hull slopes in to a collar, and a faceted glass canopy steps up
@@ -131,6 +179,39 @@ extension CityRenderer {
         detail: CityCreatureDetail,
         clay: Bool = false
     ) {
+        if !clay, voxelFrame != nil {
+            let phase = CityVoxelAerial.ufoFrame(at: date, reduceMotion: reduceMotion)
+            let origin = IsoProjection.project(event.x, event.y, event.altitude)
+            drawVoxel(context: &context, key: "ufo-voxel-hull", at: origin, surfaceZ: event.altitude,
+                      scale: CityVoxelAerial.scale, nearbyLights: false, build: CityVoxelAerial.ufoHull)
+            drawVoxel(context: &context, key: "ufo-voxel-beacons-\(phase)", at: origin, surfaceZ: event.altitude,
+                      scale: CityVoxelAerial.scale, nearbyLights: false) {
+                CityVoxelAerial.ufoBeacons(frame: phase)
+            }
+            let nightGlow = CityWorldPolicy.smoothstep(0.24, 0.82, sample.night)
+            var tinted = context
+            tinted.opacity *= 0.70 + 0.14 * nightGlow
+            drawVoxel(context: &tinted, key: "ufo-voxel-canopy", at: origin, surfaceZ: event.altitude,
+                      scale: CityVoxelAerial.scale, nearbyLights: false, build: CityVoxelAerial.ufoCanopy)
+            if nightGlow > 0 {
+                var glow = context
+                glow.blendMode = .screen
+                let dome = IsoProjection.project(event.x, event.y, event.altitude + CityVoxelAerial.world(65))
+                fillSoftRadialEllipse(context: &glow, center: dome, radiusX: 20, radiusY: 16,
+                                      color: Color(red: 0.23, green: 0.81, blue: 0.94).opacity(0.31 * nightGlow))
+                let beaconZ = event.altitude + CityVoxelAerial.world(CityVoxelAerial.ufoBeaconZ)
+                for (index, socket) in CityVoxelAerial.ufoSockets.enumerated() where socket.x + socket.y >= 0 {
+                    let center = IsoProjection.project(event.x + CityVoxelAerial.world(socket.x),
+                                                       event.y + CityVoxelAerial.world(socket.y), beaconZ)
+                    let pigment = index.isMultiple(of: 2) ? CityWhimsy.UFOBeamTint.cyan : .amber
+                    let pulse = Double(CityVoxelAerial.beaconPulse(index, frame: phase)) / 255
+                    fillSoftRadialEllipse(context: &glow, center: center, radiusX: 2.8, radiusY: 2.2,
+                                          color: pigment.pigment.color.opacity((0.18 + 0.44 * pulse) * nightGlow))
+                }
+            }
+            return
+        }
+
         if !clay, let ufoKey = spriteAtlas.firstAvailableKey(["landmark.ufo"]),
            spriteAtlas.drawAnySprite(
                key: ufoKey,
@@ -536,7 +617,7 @@ extension CityRenderer {
         }
     }
 
-    // MARK: - Balloon (sprite and procedural fallback)
+    // MARK: - Balloon
 
     static func balloonGeometry(
         model: CityWhimsy.Balloon,
@@ -589,6 +670,11 @@ extension CityRenderer {
         let geometry = clayGeometry ?? liveGeometry ?? Self.balloonGeometry(model: balloon, bounds: bounds)
 
         guard clay || visibleRect.insetBy(dx: -64, dy: -64).intersects(geometry.projectedBounds) else { return }
+
+        if !clay, voxelFrame != nil {
+            drawVoxelBalloon(context: &context, balloon: balloon, geometry: geometry, date: date, sample: sample)
+            return
+        }
 
         if !clay, let balloonKey = spriteAtlas.firstAvailableKey(["landmark.balloon"]) {
             let basketBottomZ = geometry.z - geometry.radius * 1.45
@@ -1066,14 +1152,36 @@ extension CityRenderer {
         }
     }
 
+    private func drawVoxelBalloon(context: inout GraphicsContext, balloon: CityWhimsy.Balloon,
+                                  geometry: CityIsometricBalloonGeometry, date: Date, sample: CityPalette.Sample) {
+        let floorZ = geometry.z - geometry.radius * 1.45
+        let phase = CityVoxelAerial.balloonFrame(at: date, burner: balloon.burner, reduceMotion: reduceMotion)
+        let origin = IsoProjection.project(geometry.x, geometry.y, floorZ)
+        drawVoxel(context: &context, key: "balloon-voxel-\(phase)", at: origin, surfaceZ: floorZ,
+                  scale: CityVoxelAerial.scale, nearbyLights: false) {
+            CityVoxelAerial.balloon(frame: phase)
+        }
+        let glow = CityWorldPolicy.smoothstep(0.22, 0.70, sample.night) * (0.30 + 0.24 * balloon.burner)
+        if glow > 0 {
+            let burnerZ = floorZ + CityVoxelAerial.world(CityVoxelAerial.balloonBurnerZ)
+            let burner = IsoProjection.project(geometry.x, geometry.y, burnerZ)
+            fillSoftRadialEllipse(context: &context, center: burner, radiusX: 4.5, radiusY: 6.5,
+                                  color: Color(red: 1, green: 0.65, blue: 0.28).opacity(glow))
+        }
+        drawBalloonReactions(context: &context, balloon: balloon, burner: nil,
+                             basket: geometry.basketTopCenter.projected, sample: sample, date: date)
+    }
+
     private func drawBalloonReactions(context: inout GraphicsContext, balloon: CityWhimsy.Balloon,
-                                      burner: CGPoint, basket: CGPoint, sample: CityPalette.Sample, date: Date) {
+                                      burner: CGPoint?, basket: CGPoint, sample: CityPalette.Sample, date: Date) {
         if let progress = balloon.burnerProgress {
-            let flame = 5 + 13 * balloon.burner
-            var fire = Path()
-            fire.addLines([CGPoint(x: burner.x - 2.1, y: burner.y), CGPoint(x: burner.x + 1, y: burner.y - flame),
-                           CGPoint(x: burner.x + 3.8, y: burner.y), CGPoint(x: burner.x - 2.1, y: burner.y)])
-            context.fill(fire, with: .color(CalmCityStyle.marigold.color.opacity(balloon.burner * 0.9)))
+            if let burner {
+                let flame = 5 + 13 * balloon.burner
+                var fire = Path()
+                fire.addLines([CGPoint(x: burner.x - 2.1, y: burner.y), CGPoint(x: burner.x + 1, y: burner.y - flame),
+                               CGPoint(x: burner.x + 3.8, y: burner.y), CGPoint(x: burner.x - 2.1, y: burner.y)])
+                context.fill(fire, with: .color(CalmCityStyle.marigold.color.opacity(balloon.burner * 0.9)))
+            }
             let t = reduceMotion ? 0.45 : progress
             for index in 0..<9 {
                 let fraction = Double(index) / 8

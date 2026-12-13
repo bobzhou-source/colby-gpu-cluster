@@ -82,7 +82,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                         scene.drawLiveOverlay(
                             context: &context, size: canvasSize, date: frameDate, sample: sample,
                             palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
-                                                 date: frameDate, band: band, reduceMotion: scene.reduceMotion),
+                                                 date: frameDate, band: band, reduceMotion: scene.reduceMotion, sample: sample),
                             refreshState: .fresh,
                             hoverPoint: nil, selectedPlotID: nil, bubble: nil
                         )
@@ -119,7 +119,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                         scene.drawLiveOverlay(
                             context: &context, size: canvasSize, date: frameDate, sample: noonSample,
                             palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
-                                                 date: frameDate, band: band, reduceMotion: scene.reduceMotion),
+                                                 date: frameDate, band: band, reduceMotion: scene.reduceMotion, sample: noonSample),
                             refreshState: .fresh,
                             hoverPoint: nil, selectedPlotID: nil, bubble: nil
                         )
@@ -357,7 +357,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
                     scene.drawLiveOverlay(
                         context: &context, size: canvasSize, date: frameDate, sample: sample,
                         palette: AppTheme.graphite.palette, camera: camera, band: band, frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
-                                             date: frameDate, band: band, reduceMotion: scene.reduceMotion),
+                                             date: frameDate, band: band, reduceMotion: scene.reduceMotion, sample: sample),
                         refreshState: .fresh,
                         hoverPoint: nil, selectedPlotID: nil, bubble: nil, route: route
                     )

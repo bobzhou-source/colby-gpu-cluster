@@ -431,17 +431,21 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         let layers: [CityRoadNetwork.Layer] = chasm == nil ? [.country, .city, .civic] : [.country, .city]
         let asphalt = asphaltColor(sample)
         // Moonlit value ladder: asphalt sits below the meadow, pale concrete
-        // above it and the curb lip brightest, so the street plan still
+        // above it and the curb top brightest, so the street plan still
         // reads at midnight without any lamp light.
         let sidewalk = surfaceColor(day: RGB(r: 206, g: 196, b: 178), night: RGB(r: 151, g: 148, b: 165), sample: sample)
         let curb = surfaceColor(day: RGB(r: 236, g: 230, b: 218), night: RGB(r: 188, g: 184, b: 202), sample: sample)
+        let joint = nightified(CalmCityStyle.ink, sample: sample).opacity(0.22)
+        let curbLip = surfaceColor(day: RGB(r: 172, g: 160, b: 143), night: RGB(r: 111, g: 110, b: 132), sample: sample)
         let gold = surfaceColor(day: RGB(r: 224, g: 182, b: 82), night: RGB(r: 186, g: 150, b: 80), sample: sample)
         // Painted markings dim with the hour instead of glowing paper-white.
         let marking = markingInk(sample)
         let zebraOpacity = 0.85 - 0.25 * sample.night
         let roadPaint = layers.compactMap { layer in staticPaths.roadPaint[layer].map { (layer, $0) } }
         for (_, paint) in roadPaint { context.fill(paint.sidewalk, with: .color(sidewalk)) }
+        for (_, paint) in roadPaint { context.stroke(paint.sidewalkJoints, with: .color(joint), lineWidth: 0.55) }
         for (_, paint) in roadPaint { context.fill(paint.curb, with: .color(curb)) }
+        for (_, paint) in roadPaint { context.fill(paint.curbLip, with: .color(curbLip)) }
         for (_, paint) in roadPaint { context.fill(paint.asphalt, with: .color(asphalt)) }
         let parking = staticPaths.parkingPaint
         if !parking.curb.isEmpty {

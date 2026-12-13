@@ -23,8 +23,7 @@ struct AmbientParticle: Equatable, Sendable {
     var z: CGFloat
     var kind: AmbientKind
     var alpha: Double
-    var size: CGFloat
-    var phase: Double
+    var sizeTexels: Int
     var tint: RGB
 }
 
@@ -47,6 +46,10 @@ enum StatusRing: Equatable, Sendable {
 /// which are in view pixels. Pass `time` in; nothing here reads the clock.
 /// `reduceMotion` freezes the frame (no flashes, no travel).
 enum CityWeatherFX {
+    // Pre-camera projected world pitch; the screen-space rain/backdrop keeps its own UI points.
+    static let fxTexel: CGFloat = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+    static let fxBlock: CGFloat = fxTexel * 2
+
     struct RainStreak: Equatable, Sendable {
         var x: CGFloat
         var y: CGFloat
@@ -244,7 +247,7 @@ enum CityWeatherFX {
                 y: ripple.center.y,
                 radius: ripple.radius,
                 color: pigment,
-                alpha: ripple.alpha * dim
+                alpha: ripple.alpha * dim * 0.62
             )
         }
     }
@@ -333,6 +336,7 @@ enum CityWeatherFX {
         time: TimeInterval,
         tier: WeatherTier,
         wind: Double,
+        wet: Bool,
         sample: CityPalette.Sample,
         anchors: [CGPoint]
     ) -> [AmbientParticle] {
@@ -340,7 +344,7 @@ enum CityWeatherFX {
         let clock = finite(time)
         let gust = unitClamp(wind)
         let daylight = sample.dayAmount > 0.45 && sample.night < 0.35
-        let nightLife = sample.night >= 0.35 || sample.dayAmount < 0.15
+        let nightLife = !wet && (sample.night >= 0.35 || sample.dayAmount < 0.15)
         let plan = debrisPlan(tier: tier, wind: gust)
         let step = max(1, anchors.count / 40)
         var particles: [AmbientParticle] = []
@@ -369,28 +373,34 @@ enum CityWeatherFX {
     static func drawAmbientParticles(
         _ particles: [AmbientParticle],
         in context: inout GraphicsContext,
-        sample: CityPalette.Sample,
-        pixelScale: CGFloat = 1
+        sample: CityPalette.Sample
     ) {
-        let night = unitClamp(sample.night)
-        let k = max(0.1, pixelScale)
+        let daylight = 1 - unitClamp(sample.night) * 0.5
         for particle in particles {
             let point = IsoProjection.project(particle.x, particle.y, particle.z)
-            let alpha = particle.kind == .firefly ? particle.alpha : particle.alpha * (1 - night * 0.5)
-            let size = max(1.5, particle.size) * k
+            let size = CGFloat(particle.sizeTexels) * fxTexel
+            let alpha = particle.alpha * daylight
             switch particle.kind {
             case .firefly:
-                fillGlow(&context, point, 3.2 * k, 3.2 * k, particle.tint, alpha * 0.35)
-                fillPixel(&context, point.x, point.y, size, size, particle.tint, alpha)
+                drawFirefly(context: &context, at: point, tint: particle.tint.color, alpha: particle.alpha)
             case .butterfly:
-                let wing = size + k
-                fillPixel(&context, point.x - wing, point.y, wing, size, particle.tint, alpha)
-                fillPixel(&context, point.x + k, point.y, wing, size, mix(particle.tint, CalmCityStyle.paper, 0.25), alpha)
-                fillPixel(&context, point.x, point.y, 2 * k, size + k, CalmCityStyle.ink, alpha * 0.8)
+                let wing = size + fxTexel
+                fillTexels(&context, point.x - wing, point.y, wing, size, particle.tint, alpha)
+                fillTexels(&context, point.x + fxTexel, point.y, wing, size, mix(particle.tint, CalmCityStyle.paper, 0.25), alpha)
+                fillTexels(&context, point.x, point.y, fxTexel, wing, CalmCityStyle.ink, alpha * 0.8)
             case .petal, .leaf:
-                fillPixel(&context, point.x, point.y, size, size + k, particle.tint, alpha)
+                fillTexels(&context, point.x, point.y, size, size + fxTexel, particle.tint, alpha)
             }
         }
+    }
+
+    static func drawFirefly(context: inout GraphicsContext, at point: CGPoint, tint: Color, alpha: Double) {
+        guard alpha > 0.02 else { return }
+        let radius = 3 * fxTexel
+        let halo = CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)
+        context.fill(Path(ellipseIn: halo), with: .color(tint.opacity(alpha * 0.20)))
+        let core = texelRect(point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock)
+        context.fill(Path(core), with: .color(tint.opacity(alpha * 0.85)))
     }
 
     // MARK: Node FX
@@ -407,21 +417,24 @@ enum CityWeatherFX {
         let pulse = reduceMotion ? 0.88 : 0.62 + 0.38 * (0.5 + 0.5 * sin(clock * 3.4))
         let duskBand = sample.night > 0.05 && sample.night < 0.82
         let dusk = duskBand ? unitClamp(sample.tintAmount) * (0.55 + (1 - unitClamp(sample.dayAmount))) : 0
+        let b = fxBlock
+        let neck = CGPoint(x: roofTop.x, y: roofTop.y - 7 * b)
         if dusk > 0.04 {
-            fillGlow(&context, roofTop, 11, 8, CalmCityStyle.marigold, dusk * 0.45)
+            fillGlow(&context, neck, 8 * b, 6 * b, CalmCityStyle.marigold, dusk * 0.45)
         }
-        fillPixel(&context, roofTop.x - 1, roofTop.y, 2, 7, CalmCityStyle.tile, 0.95)
-        fillPixel(&context, roofTop.x - 3, roofTop.y - 4, 6, 4, CalmCityStyle.marigold, 0.95)
-        fillPixel(&context, roofTop.x - 1, roofTop.y - 3, 3, 2, mix(CalmCityStyle.sun, CalmCityStyle.paper, 0.35), pulse)
+        fillTexels(&context, neck.x - b, neck.y, 2 * b, 7 * b, CalmCityStyle.tile, 0.95)
+        fillTexels(&context, neck.x - 3 * b, neck.y - 4 * b, 6 * b, 4 * b, CalmCityStyle.marigold, 0.95)
+        fillTexels(&context, neck.x - b, neck.y - 3 * b, 3 * b, 2 * b,
+                   mix(CalmCityStyle.sun, CalmCityStyle.paper, 0.35), pulse)
         let orbit = reduceMotion ? 0.4 : clock * 1.6
         for spark in 0..<3 {
             let angle = orbit + Double(spark) / 3 * Double.pi * 2
-            let radius: CGFloat = 5 + CGFloat(spark)
-            fillPixel(
+            let radius = (5 + CGFloat(spark)) * b
+            fillTexels(
                 &context,
-                roofTop.x + CGFloat(cos(angle)) * radius,
-                roofTop.y - 3 + CGFloat(sin(angle)) * radius * 0.62,
-                2, 2,
+                neck.x + CGFloat(cos(angle)) * radius,
+                neck.y - 3 * b + CGFloat(sin(angle)) * radius * 0.62,
+                b, b,
                 CalmCityStyle.sun,
                 0.45 + 0.4 * pulse
             )
@@ -430,44 +443,15 @@ enum CityWeatherFX {
 
     static func drawSteamPlume(
         context: inout GraphicsContext,
-        atlas: CitySpriteAtlas,
         at point: CGPoint,
         time: TimeInterval,
         wind: Double,
         sample: CityPalette.Sample,
         reduceMotion: Bool
     ) {
-        guard point.x.isFinite, point.y.isFinite else { return }
-        if atlas.hasSprite(key: "fx.steam.anim"),
-           atlas.drawSheetFrame(
-            key: "fx.steam.anim",
-            context: &context,
-            at: point,
-            time: finite(time),
-            phaseOffset: phase(at: point, salt: 4),
-            speedMultiplier: 0.75 + unitClamp(wind) * 0.7,
-            reduceMotion: reduceMotion,
-            sample: sample,
-            opacity: 0.92
-           ) {
-            return
-        }
-        let clock = reduceMotion ? 1.1 : finite(time)
-        let gust = CGFloat(unitClamp(wind))
         let pigment = mix(CalmCityStyle.paper, CalmCityStyle.ink, 0.12 + unitClamp(sample.night) * 0.25)
-        for index in 0..<3 {
-            let cycle = reduceMotion ? 0.35 + Double(index) * 0.15 : wrap(clock * (0.28 + Double(index) * 0.04) + Double(index) * 0.33, 1)
-            let rise = CGFloat(cycle) * 14
-            let lean = gust * 12 * CGFloat(cycle)
-            fillGlow(
-                &context,
-                CGPoint(x: point.x + lean, y: point.y - rise),
-                2.2 + CGFloat(cycle) * 3.2,
-                1.6 + CGFloat(cycle) * 2.2,
-                pigment,
-                (1 - cycle) * 0.55
-            )
-        }
+        drawVapor(&context, at: point, time: time, wind: unitClamp(wind), color: pigment,
+                  rise: 14, alpha: 0.58, reduceMotion: reduceMotion)
     }
 
     static func drawDomeArcs(
@@ -489,7 +473,15 @@ enum CityWeatherFX {
                 let jag = unit(mixHash(arc, segment + Int(clock * 4))) - 0.5
                 let nextX = px + CGFloat(cos(heading)) * reach / CGFloat(segments) + CGFloat(jag) * 3
                 let nextY = py + CGFloat(sin(heading)) * reach / CGFloat(segments) * groundSquash
-                fillPixel(&context, (px + nextX) / 2, (py + nextY) / 2, 2, 2, core, 0.8 - Double(segment) * 0.08)
+                let dx = nextX - px, dy = nextY - py
+                let dots = max(1, Int(ceil(hypot(dx, dy) / (fxBlock * 1.35))))
+                var streak = Path()
+                for index in 0..<dots {
+                    let t = (CGFloat(index) + 0.5) / CGFloat(dots)
+                    let dot = index.isMultiple(of: 4) ? fxBlock : fxTexel
+                    streak.addRect(texelRect(px + dx * t - dot / 2, py + dy * t - dot / 2, dot, dot))
+                }
+                context.fill(streak, with: .color(core.color.opacity(0.76 - Double(segment) * 0.08)))
                 px = nextX
                 py = nextY
             }
@@ -527,8 +519,9 @@ enum CityWeatherFX {
         let ink = CalmCityStyle.ink
         for t: CGFloat in [-6.5, 6.5] {
             let foot = edge(t, lift: 0)
-            fillPixel(&context, foot.x - 2, foot.y - 7, 1.2, 7, ink, 0.9)
-            fillPixel(&context, foot.x + 1, foot.y - 7, 1.2, 7, ink, 0.9)
+            let postHeight = 46 * fxTexel
+            fillTexels(&context, foot.x - 13 * fxTexel, foot.y - postHeight, 4 * fxTexel, postHeight, ink, 0.9)
+            fillTexels(&context, foot.x + 7 * fxTexel, foot.y - postHeight, 4 * fxTexel, postHeight, ink, 0.9)
         }
         for segment in 0..<5 {
             let t0 = -8 + CGFloat(segment) * 3.2
@@ -553,8 +546,8 @@ enum CityWeatherFX {
         drawCone(&context, edge(15, lift: -1))
         let blink = reduceMotion ? 0.9 : (sin(clock * 6.2) > 0 ? 1 : 0.22)
         let lamp = edge(6.5, lift: 10)
-        fillGlow(&context, lamp, 4, 3, CalmCityStyle.marigold, blink * 0.45)
-        fillPixel(&context, lamp.x - 1.5, lamp.y - 1.5, 3, 3, CalmCityStyle.marigold, blink)
+        fillGlow(&context, lamp, 5 * fxTexel, 4 * fxTexel, CalmCityStyle.marigold, blink * 0.45)
+        fillTexels(&context, lamp.x - fxBlock, lamp.y - fxBlock, 2 * fxBlock, 2 * fxBlock, CalmCityStyle.marigold, blink)
     }
 
     static func drawGreySmoke(
@@ -563,21 +556,70 @@ enum CityWeatherFX {
         time: TimeInterval,
         reduceMotion: Bool
     ) {
-        guard point.x.isFinite, point.y.isFinite else { return }
-        let clock = reduceMotion ? 1.2 : finite(time)
         let pigment = mix(CalmCityStyle.lavender, CalmCityStyle.ink, 0.35)
-        for index in 0..<3 {
-            let cycle = reduceMotion ? 0.4 + Double(index) * 0.12 : wrap(clock * 0.32 + Double(index) * 0.33, 1)
-            let rise = CGFloat(cycle) * 16
-            let drift = CGFloat(unit(mixHash(index, 4)) - 0.5) * 5
-            fillGlow(
-                &context,
-                CGPoint(x: point.x + drift, y: point.y - rise),
-                2 + CGFloat(cycle) * 3.5,
-                1.5 + CGFloat(cycle) * 2.4,
-                pigment,
-                (1 - cycle) * 0.5
-            )
+        drawVapor(&context, at: point, time: time, wind: 0.22, color: pigment,
+                  rise: 16, alpha: 0.48, reduceMotion: reduceMotion)
+    }
+
+    static func drawChimneyExhaust(
+        context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
+        wind: Double, heat: Int, sample: CityPalette.Sample, reduceMotion: Bool
+    ) {
+        let n = unitClamp(sample.night)
+        let pigment = RGB(r: 224 - 97 * n, g: 219 - 82 * n, b: 207 - 46 * n)
+        drawVapor(&context, at: point, time: time, wind: unitClamp(wind), color: pigment,
+                  rise: 7, alpha: 0.36 + Double(heat) * 0.10, reduceMotion: reduceMotion)
+    }
+
+    static func drawCampfireSparks(
+        context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
+        intensity: Double, wind: Double, stoke: Double?, reduceMotion: Bool
+    ) {
+        let drift = unitClamp(wind)
+        let smoke = mix(CalmCityStyle.lavender, CalmCityStyle.ink, 0.43)
+        drawVapor(&context, at: point, time: time, wind: drift, color: smoke,
+                  rise: 9, alpha: intensity * 0.55, reduceMotion: reduceMotion)
+        guard !reduceMotion else { return }
+        for index in 0..<7 {
+            let t = wrap(time * 0.84 + Double(index) / 7, 1)
+            let curl = sin(t * 5 - Double(index) * 1.7)
+            let x = point.x + 1.35 * curl + drift * t * t * 5
+            let y = point.y - t * (4 + Double(index % 3) * 1.4)
+            let size = index.isMultiple(of: 3) ? fxBlock : fxTexel
+            let pigment = index.isMultiple(of: 2) ? CalmCityStyle.marigold : CalmCityStyle.coral
+            fillTexels(&context, x, y, size, size, pigment, intensity * sin(t * .pi))
+        }
+        if let t = stoke {
+            for index in 0..<9 {
+                let dx = Double(index - 4) * (0.35 + 1.3 * t)
+                let lift = (7 + Double((index * 7) % 9)) * t - 6 * t * t
+                fillTexels(&context, point.x + dx, point.y - lift, fxBlock, fxBlock,
+                           CalmCityStyle.sun, intensity * (1 - t))
+            }
+        }
+    }
+
+    private static func drawVapor(
+        _ context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
+        wind: Double, color: RGB, rise: CGFloat, alpha: Double, reduceMotion: Bool
+    ) {
+        guard point.x.isFinite, point.y.isFinite else { return }
+        let clock = finite(time)
+        for index in 0..<4 {
+            let offset = Double(index) * 0.25
+            let t = reduceMotion ? 0.12 + offset : wrap(clock * (0.35 + wind * 0.12) + offset, 1)
+            let opacity = alpha * (1 - t) * min(1, t * 8)
+            guard opacity > 0.02 else { continue }
+            var wisp = Path()
+            for step in 0..<11 {
+                let u = t + Double(step - 5) * Double(fxTexel) / rise
+                let curl = sin(u * 9 + Double(index) * 0.9)
+                let x = point.x + (0.8 + u * 1.1) * curl * u + wind * rise * 0.68 * u * u
+                let y = point.y - rise * u
+                let width = step < 3 || step > 7 ? fxTexel : fxBlock
+                wisp.addRect(texelRect(x - width / 2, y, width, fxTexel))
+            }
+            context.fill(wisp, with: .color(color.color.opacity(opacity)))
         }
     }
 
@@ -598,13 +640,13 @@ enum CityWeatherFX {
             on = roll > 0.12
         }
         let alpha = (on ? 0.45 + unitClamp(sample.night) * 0.5 : 0.12)
-        fillPixel(&context, point.x, point.y, 2, 2, CalmCityStyle.marigold, alpha)
+        fillTexels(&context, point.x, point.y, fxBlock, fxBlock, CalmCityStyle.marigold, alpha)
     }
 
     static func drawDataPacketStream(
         context: inout GraphicsContext,
         from: CGPoint,
-        to: CGPoint,
+        roofPeak to: CGPoint,
         time: TimeInterval,
         intensity: Double,
         hue: RGB
@@ -618,17 +660,20 @@ enum CityWeatherFX {
         let glow = mix(pigment, CalmCityStyle.paper, 0.45)
         let clock = finite(time)
         // A faint dotted uplink so the stream reads as a link, not stray dust.
-        let dots = max(6, Int(span / 6))
-        for index in 1..<dots {
+        let dots = min(256, max(6, Int(span / (fxBlock * 5))))
+        var trace = Path()
+        for index in 0...dots {
             let point = quadratic(from, control, to, CGFloat(index) / CGFloat(dots))
-            fillPixel(&context, point.x - 1, point.y - 1, 2, 2, pigment, 0.45 * min(1, intensity + 0.3))
+            trace.addRect(texelRect(point.x, point.y, fxTexel, fxTexel))
         }
+        context.fill(trace, with: .color(pigment.color.opacity(0.53 * min(1, intensity + 0.3))))
         for index in 0..<count {
             let t = CGFloat(wrap(clock * (0.32 + min(1, intensity) * 0.35) + Double(index) / Double(count), 1))
             let point = quadratic(from, control, to, t)
-            fillPixel(&context, point.x - 3, point.y - 3, 7, 7, glow, 0.30 * min(1, intensity + 0.3))
-            fillPixel(&context, point.x - 1.5, point.y - 1.5, 4, 4, pigment, 0.92)
-            fillPixel(&context, point.x - 0.5, point.y - 1.5, 1.5, 1.5, CalmCityStyle.paper, 0.8)
+            let tail = quadratic(from, control, to, max(0, t - 0.012))
+            fillTexels(&context, tail.x, tail.y, fxTexel, fxTexel, pigment, 0.65)
+            fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock, pigment, 0.96)
+            fillTexels(&context, point.x, point.y, fxTexel, fxTexel, glow, 0.92)
         }
     }
 
@@ -645,23 +690,27 @@ enum CityWeatherFX {
         let pulse = 0.85 + 0.15 * sin(finite(time) * 2.2)
         let glow = min(1, (0.16 + 0.62 * charge + 0.24 * maturity) * pulse)
         fillGlow(&context, point, 7 + 4 * maturity, 5 + 3 * maturity, CalmCityStyle.water, glow * 0.55)
-        fillPixel(&context, point.x - 1, point.y - 4, 2, 2, mix(CalmCityStyle.paper, CalmCityStyle.water, 0.3), glow)
-        fillPixel(&context, point.x - 3, point.y - 1, 6, 3, CalmCityStyle.water, min(1, glow + 0.2))
-        fillPixel(&context, point.x - 1, point.y + 2, 2, 3, mix(CalmCityStyle.water, CalmCityStyle.ink, 0.25), glow)
+        let b = fxBlock
+        fillTexels(&context, point.x - b, point.y - 4 * b, 2 * b, 2 * b,
+                   mix(CalmCityStyle.paper, CalmCityStyle.water, 0.3), glow)
+        fillTexels(&context, point.x - 3 * b, point.y - b, 6 * b, 3 * b, CalmCityStyle.water, min(1, glow + 0.2))
+        fillTexels(&context, point.x - b, point.y + 2 * b, 2 * b, 3 * b,
+                   mix(CalmCityStyle.water, CalmCityStyle.ink, 0.25), glow)
     }
 
     static func drawPixelUmbrella(
         context: inout GraphicsContext,
         headTop: CGPoint,
-        hue: RGB,
-        scale: CGFloat
+        hue: RGB
     ) {
-        guard headTop.x.isFinite, headTop.y.isFinite, scale.isFinite, scale > 0.05 else { return }
+        guard headTop.x.isFinite, headTop.y.isFinite else { return }
         let pigment = clamped(hue)
-        let width = 8 * scale
-        fillPixel(&context, headTop.x - width / 2, headTop.y, width, 2 * scale, pigment, 0.95)
-        fillPixel(&context, headTop.x - width / 2 + scale, headTop.y + 2 * scale, width - 2 * scale, 2 * scale, mix(pigment, CalmCityStyle.ink, 0.2), 0.95)
-        fillPixel(&context, headTop.x - scale, headTop.y + 3 * scale, 2 * scale, 5 * scale, CalmCityStyle.ink, 0.9)
+        let b = fxBlock
+        fillTexels(&context, headTop.x - b, headTop.y + 4 * b, b, 9 * b, CalmCityStyle.ink, 0.9)
+        fillTexels(&context, headTop.x - 5 * b, headTop.y, 10 * b, b, pigment, 0.95)
+        fillTexels(&context, headTop.x - 6 * b, headTop.y + b, 12 * b, 2 * b, pigment, 0.95)
+        fillTexels(&context, headTop.x - 7 * b, headTop.y + 3 * b, 14 * b, b,
+                   mix(pigment, CalmCityStyle.ink, 0.2), 0.95)
     }
 
     static func drawHazardBlinker(context: inout GraphicsContext, at point: CGPoint, time: TimeInterval) {
@@ -669,8 +718,8 @@ enum CityWeatherFX {
         let phase = wrap(finite(time), 0.7)
         let left = phase < 0.28 ? 1.0 : 0.18
         let right = phase >= 0.35 && phase < 0.63 ? 1.0 : 0.18
-        fillPixel(&context, point.x - 4, point.y, 2, 2, CalmCityStyle.marigold, left)
-        fillPixel(&context, point.x + 2, point.y, 2, 2, CalmCityStyle.marigold, right)
+        fillTexels(&context, point.x - 3 * fxBlock, point.y, fxBlock, fxBlock, CalmCityStyle.marigold, left)
+        fillTexels(&context, point.x + 2 * fxBlock, point.y, fxBlock, fxBlock, CalmCityStyle.marigold, right)
     }
 
     // MARK: Events
@@ -679,25 +728,25 @@ enum CityWeatherFX {
         let alpha = fade(progress)
         guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
         let pigment = mix(CalmCityStyle.road, CalmCityStyle.paper, 0.4)
-        for index in 0..<5 {
-            let angle = Double(index) / 5 * Double.pi * 2
-            let radius = CGFloat(1.5 + progress * 7) * CGFloat(0.7 + unit(mixHash(index, 2)) * 0.4)
-            fillGlow(
-                &context,
-                CGPoint(x: point.x + CGFloat(cos(angle)) * radius, y: point.y + CGFloat(sin(angle)) * radius * groundSquash),
-                2 + CGFloat(progress) * 2,
-                1.4,
-                pigment,
-                alpha * 0.45
-            )
+        var motes = Path()
+        for index in 0..<22 {
+            let angle = Double(index) * 2.399963
+            let radius = CGFloat(1.5 + progress * 7) * CGFloat(0.35 + unit(mixHash(index, 2)) * 0.75)
+            let x = point.x + cos(angle) * radius
+            let y = point.y + sin(angle) * radius * groundSquash
+            let size = index.isMultiple(of: 3) ? fxBlock : fxTexel
+            motes.addRect(texelRect(x, y, size, size))
         }
+        context.fill(motes, with: .color(pigment.color.opacity(alpha * 0.65)))
     }
 
     static func drawEntranceFlare(context: inout GraphicsContext, at point: CGPoint, progress: Double) {
         let alpha = fade(progress)
         guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
-        let height = 8 + CGFloat(progress) * 18
-        fillPixel(&context, point.x - 1, point.y - height, 3, height, mix(CalmCityStyle.paper, CalmCityStyle.marigold, 0.3), alpha * 0.9)
+        let height = max(fxTexel, snapTexel(8 + CGFloat(unitClamp(progress)) * 18))
+        let pigment = mix(CalmCityStyle.paper, CalmCityStyle.marigold, 0.3)
+        fillTexels(&context, point.x, point.y - height, fxTexel, height, pigment, alpha * 0.9)
+        fillTexels(&context, point.x - fxTexel, point.y - 4 * fxTexel, 3 * fxTexel, 4 * fxTexel, pigment, alpha)
         fillGlow(&context, point, 6 + CGFloat(progress) * 4, 3, CalmCityStyle.marigold, alpha * 0.4)
     }
 
@@ -716,7 +765,7 @@ enum CityWeatherFX {
                 &context,
                 at: point,
                 radius: radius,
-                dots: 8 + ring * 3,
+                dot: fxBlock,
                 color: ring == 1 ? mix(pigment, CalmCityStyle.paper, 0.35) : pigment,
                 alpha: alpha * (0.9 - Double(ring) * 0.2)
             )
@@ -732,7 +781,7 @@ enum CityWeatherFX {
         let alpha = fade(progress)
         guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
         let radius = 4 + CGFloat(unitClamp(progress)) * 14
-        drawScreenIsoRing(&context, at: point, radius: radius, dots: 14, color: color.pigment, alpha: alpha * 0.9)
+        drawScreenIsoRing(&context, at: point, radius: radius, dot: fxBlock, color: color.pigment, alpha: alpha * 0.9)
     }
 
     static func leafBurstPigment(bloomingCherry: Bool) -> RGB {
@@ -749,14 +798,14 @@ enum CityWeatherFX {
         guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
         let pigment = leafBurstPigment(bloomingCherry: bloomingCherry)
         let travel = CGFloat(unitClamp(progress)) * 16
-        for index in 0..<8 {
-            let angle = Double(index) / 8 * Double.pi * 2 + 0.2
-            fillPixel(
-                &context,
-                point.x + CGFloat(cos(angle)) * travel,
-                point.y + CGFloat(sin(angle)) * travel * 0.72 - CGFloat(progress) * 4,
-                2, 3, pigment, alpha
-            )
+        for index in 0..<12 {
+            let angle = Double(index) / 12 * Double.pi * 2 + 0.2
+            let reach = travel * (0.65 + unit(mixHash(index, 6)) * 0.4)
+            let x = point.x + cos(angle) * reach
+            let y = point.y + sin(angle) * reach * 0.72 - CGFloat(progress) * 4
+            let lean = index.isMultiple(of: 2) ? fxTexel : -fxTexel
+            fillTexels(&context, x, y, fxBlock, fxBlock, pigment, alpha)
+            fillTexels(&context, x + lean, y - fxTexel, fxBlock, fxTexel, pigment, alpha * 0.85)
         }
     }
 
@@ -781,17 +830,19 @@ enum CityWeatherFX {
         let dx = CGFloat(cos(headingRadians))
         let dy = CGFloat(sin(headingRadians))
         let reach = 6 + CGFloat(unitClamp(progress)) * 12
-        fillPixel(&context, point.x, point.y, 2, 2, CalmCityStyle.paper, alpha)
-        for step in 1...4 {
-            let distance = reach * CGFloat(step) / 4
-            let spread = CGFloat(step)
-            fillPixel(
+        fillTexels(&context, point.x, point.y, fxBlock, fxBlock, CalmCityStyle.paper, alpha)
+        for step in 1...12 {
+            let t = CGFloat(step) / 12
+            let distance = reach * t
+            let spread = 2 * t
+            let size = step.isMultiple(of: 3) ? fxBlock : fxTexel
+            fillTexels(
                 &context,
                 point.x + dx * distance - dy * spread,
                 point.y + dy * distance + dx * spread,
-                2, 2,
+                size, size,
                 CalmCityStyle.marigold,
-                alpha * (1 - Double(step) * 0.18)
+                alpha * (1 - Double(t) * 0.72)
             )
         }
     }
@@ -802,14 +853,12 @@ enum CityWeatherFX {
         let radius = 2 + CGFloat(unitClamp(progress)) * 8
         for index in 0..<6 {
             let angle = Double(index) / 6 * Double.pi * 2
-            fillPixel(
-                &context,
-                point.x + CGFloat(cos(angle)) * radius,
-                point.y + CGFloat(sin(angle)) * radius,
-                2, 2,
-                index.isMultiple(of: 2) ? CalmCityStyle.sun : CalmCityStyle.marigold,
-                alpha
-            )
+            let dx = cos(angle), dy = sin(angle)
+            let x = point.x + dx * radius, y = point.y + dy * radius
+            let pigment = index.isMultiple(of: 2) ? CalmCityStyle.sun : CalmCityStyle.marigold
+            fillTexels(&context, x, y, fxBlock, fxBlock, pigment, alpha)
+            fillTexels(&context, x - dx * fxBlock, y - dy * fxBlock,
+                       fxTexel, fxTexel, pigment, alpha * 0.75)
         }
     }
 
@@ -819,24 +868,20 @@ enum CityWeatherFX {
         progress: Double
     ) {
         let alpha = fade(progress)
-        guard alpha > 0.02, footprintCorners.count >= 3 else { return }
+        guard alpha > 0.02, footprintCorners.count >= 3,
+              footprintCorners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
         var path = Path()
-        var started = false
-        for corner in footprintCorners where corner.x.isFinite && corner.y.isFinite {
-            if started {
-                path.addLine(to: corner)
-            } else {
-                path.move(to: corner)
-                started = true
+        for index in footprintCorners.indices {
+            let start = footprintCorners[index]
+            let end = footprintCorners[(index + 1) % footprintCorners.count]
+            let dx = end.x - start.x, dy = end.y - start.y
+            let steps = max(1, Int((max(abs(dx), abs(dy)) / fxBlock).rounded(.up)))
+            for step in 0..<steps {
+                let t = CGFloat(step) / CGFloat(steps)
+                path.addRect(texelRect(start.x + t * dx, start.y + t * dy, fxBlock, fxBlock))
             }
         }
-        guard started else { return }
-        path.closeSubpath()
-        context.stroke(
-            path,
-            with: .color(CalmCityStyle.coral.color.opacity(alpha * 0.9)),
-            style: StrokeStyle(lineWidth: 2, lineCap: .square, lineJoin: .miter)
-        )
+        context.fill(path, with: .color(CalmCityStyle.coral.color.opacity(alpha * 0.9)))
     }
 
     // MARK: Landmarks
@@ -853,23 +898,29 @@ enum CityWeatherFX {
         let magnitude = hypot(direction.dx, direction.dy)
         let ux = magnitude > 0.001 ? direction.dx / magnitude : 1
         let uy = magnitude > 0.001 ? direction.dy / magnitude : 0
-        let steps = min(40, max(2, Int(length / 3)))
-        let stepLength = length / CGFloat(steps)
         let charge = min(1, intensity)
         let clock = finite(time)
         let core = mix(CalmCityStyle.paper, CalmCityStyle.water, 0.22)
-        for index in 0...steps {
-            let distance = CGFloat(index) * stepLength
-            let shimmer = 0.9 + 0.1 * sin(clock * 7 + Double(index) * 0.6)
-            let fade = charge * (1 - 0.4 * Double(index) / Double(steps)) * shimmer
-            let x = mouth.x + ux * distance
-            let y = mouth.y + uy * distance
-            let spread = 1 + CGFloat(index) / CGFloat(steps)
-            fillGlow(&context, CGPoint(x: x, y: y), 4.5 * spread, 3.2 * spread, CalmCityStyle.water, fade * 0.30)
-            fillPixel(&context, x - 2 * spread, y - 2 * spread, 4 * spread, 4 * spread, CalmCityStyle.water, fade * 0.75)
-            fillPixel(&context, x - 1, y - 1, 2.5, 2.5, core, fade)
+        let sections = 8
+        let steps = max(1, Int((length / CGFloat(sections) / fxBlock).rounded(.up)))
+        for section in 0..<sections {
+            let t0 = Double(section) / Double(sections)
+            let shimmer = 0.9 + 0.1 * sin(clock * 7 + Double(section) * 1.2)
+            let opacity = charge * (1 - 0.55 * t0) * shimmer
+            let auraSize = CGFloat(6 + section / 2) * fxTexel
+            var aura = Path()
+            var ray = Path()
+            for step in 0...steps {
+                let t = t0 + Double(step) / Double(steps * sections)
+                let x = mouth.x + ux * length * t, y = mouth.y + uy * length * t
+                aura.addRect(texelRect(x - auraSize / 2, y - auraSize / 2, auraSize, auraSize))
+                ray.addRect(texelRect(x - fxTexel, y - fxTexel, fxBlock, fxBlock))
+            }
+            context.fill(aura, with: .color(CalmCityStyle.water.color.opacity(opacity * 0.42)))
+            context.fill(ray, with: .color(core.color.opacity(opacity)))
         }
-        fillGlow(&context, mouth, 6, 5, core, charge * 0.6)
+        fillTexels(&context, mouth.x - 2 * fxTexel, mouth.y - 2 * fxTexel,
+                   fxBlock * 2, fxBlock * 2, core, charge)
     }
 
     static func drawRoarShockwave(context: inout GraphicsContext, center: CGPoint, progress: Double) {
@@ -880,7 +931,7 @@ enum CityWeatherFX {
             &context,
             at: center,
             radius: radius,
-            dots: 18,
+            dot: fxBlock,
             color: mix(CalmCityStyle.paper, CalmCityStyle.water, 0.3),
             alpha: alpha
         )
@@ -902,8 +953,9 @@ enum CityWeatherFX {
             guard point.x.isFinite, point.y.isFinite else { continue }
             let twinkle = 0.75 + 0.25 * sin(clock * 2 + Double(index))
             fillGlow(&context, point, 7, 6, CalmCityStyle.water, charge * 0.55 * twinkle)
-            fillPixel(&context, point.x - 2.5, point.y - 2.5, 5, 5, CalmCityStyle.water, charge * 0.85 * twinkle)
-            fillPixel(&context, point.x - 1, point.y - 1.5, 2.5, 2.5, pigment, charge * twinkle)
+            fillTexels(&context, point.x - fxBlock, point.y - fxBlock, 2 * fxBlock, 2 * fxBlock,
+                       CalmCityStyle.water, charge * 0.85 * twinkle)
+            fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock, pigment, charge * twinkle)
             drawn += 1
         }
     }
@@ -924,11 +976,11 @@ enum CityWeatherFX {
         for index in 0..<pebbles {
             let angle = clock * 0.7 + Double(index) / Double(pebbles) * Double.pi * 2
             let pigment = index.isMultiple(of: 2) ? CalmCityStyle.marigold : mix(CalmCityStyle.water, CalmCityStyle.paper, 0.3)
-            fillPixel(
+            fillTexels(
                 &context,
                 center.x + CGFloat(cos(angle)) * radius,
                 center.y + CGFloat(sin(angle)) * radius * groundSquash,
-                2, 2, pigment, 0.55 + 0.4 * charge
+                fxBlock, fxBlock, pigment, 0.55 + 0.4 * charge
             )
         }
     }
@@ -943,7 +995,8 @@ enum CityWeatherFX {
         let charge = min(1, intensity)
         let reach = min(radius, 28)
         fillGlow(&context, point, reach, reach * 0.72, CalmCityStyle.marigold, charge * 0.4)
-        fillPixel(&context, point.x - 1, point.y - 1, 3, 3, mix(CalmCityStyle.coral, CalmCityStyle.paper, 0.25), charge)
+        fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock,
+                   mix(CalmCityStyle.coral, CalmCityStyle.paper, 0.25), charge)
     }
 
     // MARK: Drawing
@@ -960,25 +1013,25 @@ enum CityWeatherFX {
         alpha: Double
     ) {
         guard alpha > 0.02, radiusX > 0.2, radiusY > 0.2 else { return }
-        let bands = 5
-        for band in 0..<bands {
-            let t = (CGFloat(band) + 0.5) / CGFloat(bands) * 2 - 1
-            let half = sqrt(max(0, 1 - t * t))
-            let y = worldY + t * radiusY
-            let left = IsoProjection.project(worldX - radiusX * half, y, 0)
-            let right = IsoProjection.project(worldX + radiusX * half, y, 0)
-            let steps = min(12, max(2, Int(abs(right.x - left.x) / 2)))
-            let bandAlpha = alpha * (0.55 + 0.45 * Double(half))
-            for step in 0...steps {
-                let u = CGFloat(step) / CGFloat(steps)
-                fillPixel(
-                    &context,
-                    left.x + (right.x - left.x) * u,
-                    left.y + (right.y - left.y) * u,
-                    2, 2, color, bandAlpha
-                )
+        let center = IsoProjection.project(worldX, worldY)
+        let worldSpan = hypot(radiusX, radiusY)
+        let vertical = IsoProjection.fy * worldSpan
+        let horizontal = 2 * IsoProjection.s * radiusX * radiusY / worldSpan
+        let slant = IsoProjection.s * (radiusX * radiusX - radiusY * radiusY) / worldSpan
+        let rows = Int(vertical / fxBlock)
+        var plate = Path()
+        for row in -rows...rows {
+            let y = CGFloat(row) * fxBlock
+            let t = y / vertical
+            let halfWidth = horizontal * sqrt(max(0, 1 - t * t))
+            let middle = center.x + t * slant
+            let left = snapTexel(middle - halfWidth)
+            let right = snapTexel(middle + halfWidth)
+            if right > left {
+                plate.addRect(texelRect(left, center.y + y, right - left, fxBlock))
             }
         }
+        context.fill(plate, with: .color(color.color.opacity(alpha * 0.48)))
     }
 
     private static func drawWorldRing(
@@ -989,49 +1042,66 @@ enum CityWeatherFX {
         color: RGB,
         alpha: Double
     ) {
-        guard alpha > 0.02, radius > 0 else { return }
-        let steps = 14
-        for index in 0..<steps {
-            let theta = CGFloat(index) / CGFloat(steps) * .pi * 2
-            let point = IsoProjection.project(x + cos(theta) * radius, y + sin(theta) * radius, 0)
-            fillPixel(&context, point.x, point.y, 2, 2, color, alpha)
-        }
+        // A ground circle projects to an axis-aligned ellipse with a sqrt(2) wider radius.
+        drawScreenIsoRing(&context, at: IsoProjection.project(x, y),
+                          radius: radius * IsoProjection.s * sqrt(2),
+                          dot: fxTexel, color: color, alpha: alpha)
     }
 
     private static func drawScreenIsoRing(
         _ context: inout GraphicsContext,
         at center: CGPoint,
         radius: CGFloat,
-        dots: Int,
+        dot: CGFloat,
         color: RGB,
         alpha: Double
     ) {
-        guard alpha > 0.02, radius > 0, center.x.isFinite, center.y.isFinite else { return }
-        let count = min(24, max(6, dots))
+        guard alpha > 0.02, radius > 0, radius.isFinite, center.x.isFinite, center.y.isFinite else { return }
+        let step = max(dot, fxBlock) * 1.24
+        let count = min(640, max(12, Int((2 * .pi * radius / step).rounded(.up))))
+        var ring = Path()
         for index in 0..<count {
             let theta = CGFloat(index) / CGFloat(count) * .pi * 2
-            fillPixel(
-                &context,
-                center.x + cos(theta) * radius,
-                center.y + sin(theta) * radius * groundSquash,
-                2, 2, color, alpha
-            )
+            let x = center.x + cos(theta) * radius - dot / 2
+            let y = center.y + sin(theta) * radius * groundSquash - dot / 2
+            ring.addRect(texelRect(x, y, dot, dot))
         }
+        context.fill(ring, with: .color(color.color.opacity(alpha)))
     }
 
     private static func drawCone(_ context: inout GraphicsContext, _ base: CGPoint) {
-        fillPixel(&context, base.x, base.y - 2, 5, 2, CalmCityStyle.coral, 0.95)
-        fillPixel(&context, base.x + 1, base.y - 5, 3, 3, CalmCityStyle.coral, 0.95)
-        fillPixel(&context, base.x + 2, base.y - 7, 1, 2, CalmCityStyle.marigold, 0.9)
+        let b = fxBlock
+        fillTexels(&context, base.x - 2 * b, base.y - b, 5 * b, b, CalmCityStyle.ink, 0.9)
+        fillTexels(&context, base.x - b, base.y - 3 * b, 3 * b, 2 * b, CalmCityStyle.coral, 0.95)
+        fillTexels(&context, base.x - b, base.y - 3 * b, 3 * b, fxTexel, CalmCityStyle.paper, 0.9)
+        fillTexels(&context, base.x, base.y - 5 * b, b, 2 * b, CalmCityStyle.coral, 0.95)
     }
 
     private static func drawPixelHeart(_ context: inout GraphicsContext, _ origin: CGPoint, _ alpha: Double) {
-        let pigment = CalmCityStyle.coral
-        fillPixel(&context, origin.x, origin.y, 2, 2, pigment, alpha)
-        fillPixel(&context, origin.x + 3, origin.y, 2, 2, pigment, alpha)
-        fillPixel(&context, origin.x, origin.y + 2, 5, 2, pigment, alpha)
-        fillPixel(&context, origin.x + 1, origin.y + 4, 3, 2, pigment, alpha)
-        fillPixel(&context, origin.x + 2, origin.y + 6, 1, 2, pigment, alpha)
+        let b = fxBlock
+        var heart = Path()
+        heart.addRect(texelRect(origin.x, origin.y, 2 * b, b))
+        heart.addRect(texelRect(origin.x + 3 * b, origin.y, 2 * b, b))
+        heart.addRect(texelRect(origin.x, origin.y + b, 5 * b, b))
+        heart.addRect(texelRect(origin.x + b, origin.y + 2 * b, 3 * b, b))
+        heart.addRect(texelRect(origin.x + 2 * b, origin.y + 3 * b, b, b))
+        context.fill(heart, with: .color(CalmCityStyle.coral.color.opacity(alpha)))
+    }
+
+    private static func snapTexel(_ point: CGFloat) -> CGFloat {
+        (point / fxTexel).rounded() * fxTexel
+    }
+
+    private static func texelRect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+        CGRect(x: snapTexel(x), y: snapTexel(y), width: w, height: h)
+    }
+
+    private static func fillTexels(
+        _ context: inout GraphicsContext, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
+        _ color: RGB, _ alpha: Double
+    ) {
+        guard alpha > 0.02 else { return }
+        context.fill(Path(texelRect(x, y, w, h)), with: .color(color.color.opacity(min(1, alpha))))
     }
 
     private static func fillPixel(
@@ -1085,8 +1155,7 @@ enum CityWeatherFX {
             z: 1.35 + CGFloat(sin(angle * 2) * 0.28),
             kind: .butterfly,
             alpha: 0.82,
-            size: 2.2,
-            phase: seed,
+            sizeTexels: 2,
             tint: mix(CalmCityStyle.marigold, CalmCityStyle.blossom, seed)
         ))
     }
@@ -1108,8 +1177,7 @@ enum CityWeatherFX {
             z: 0.85 + CGFloat(0.45 + 0.4 * sin(angle * 2)),
             kind: .firefly,
             alpha: blink,
-            size: 2,
-            phase: seed,
+            sizeTexels: 2,
             tint: RGB(r: 199, g: 246, b: 133)
         ))
     }
@@ -1134,8 +1202,7 @@ enum CityWeatherFX {
             z: 1.1 + CGFloat(wrap(seed * 3 + time * (0.25 + wind * 0.4), 2.4)),
             kind: kind,
             alpha: 0.78,
-            size: kind == .leaf ? 2 : 1.7,
-            phase: seed,
+            sizeTexels: kind == .leaf ? 2 : 1,
             tint: tint
         ))
     }

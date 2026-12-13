@@ -4,8 +4,8 @@ import CoreGraphics
 /// the roof form, fabric, paint and bay rhythm without changing the lot plan.
 enum CityVoxelBuildings {
     static let texels = CityScale.groundTexelsPerWorldUnit
-    private static let slab = 25 // 25 / 36, just into the 0.7wu plaza surface
-    static var foundationZ: CGFloat { CGFloat(slab) / texels }
+    private static let slab = CityScale.plotSlabHeightTexels
+    static var foundationZ: CGFloat { CityScale.world(slab) }
     private static let plinth = 14
     private static let doorLeafInset = 2
     private static let ink: UInt32 = 0x343443
@@ -32,6 +32,12 @@ enum CityVoxelBuildings {
         let owner: Bool
     }
 
+    enum ScaffoldFace: CaseIterable {
+        case front, right, back, left
+
+        var alongX: Bool { self == .front || self == .back }
+    }
+
     struct Design {
         let district: CityDistrict
         let slot: Int
@@ -41,6 +47,7 @@ enum CityVoxelBuildings {
         let height: Int
         let facade: UInt32
         let variants: Int
+        let scaffoldFace: ScaffoldFace
 
         init(plot: CityPlot, building: BuildingSpec, slot: Int) {
             district = CityAtlasLayout.kind(for: plot.node)
@@ -57,6 +64,46 @@ enum CityVoxelBuildings {
             // Consecutive lots on an island get distinct silhouettes, even on
             // the three permanent lots before the density reveal starts.
             variants = (Int(plotSeed % 10) + slot * 3) % 10
+            scaffoldFace = Self.clearScaffoldFace(plot: plot, building: building)
+        }
+
+        private static func clearScaffoldFace(plot: CityPlot, building: BuildingSpec) -> ScaffoldFace {
+            let x0 = building.ox, x1 = x0 + building.bw
+            let y0 = building.oy, y1 = y0 + building.bd
+            let need = CityScale.world(17)
+            var best = ScaffoldFace.front
+            var bestClearance: CGFloat = -.infinity
+            for face in ScaffoldFace.allCases {
+                let edge: CGFloat
+                var clearance: CGFloat
+                switch face {
+                case .front: edge = y1; clearance = plot.d - edge
+                case .right: edge = x1; clearance = plot.w - edge
+                case .back: edge = y0; clearance = edge
+                case .left: edge = x0; clearance = edge
+                }
+                for neighbor in plot.buildings where neighbor.ox != x0 || neighbor.oy != y0 {
+                    let a = neighbor.ox, b = a + neighbor.bw
+                    let c = neighbor.oy, d = c + neighbor.bd
+                    switch face {
+                    case .front where a < x1 && b > x0 && d > edge:
+                        clearance = min(clearance, c - edge)
+                    case .right where c < y1 && d > y0 && b > edge:
+                        clearance = min(clearance, a - edge)
+                    case .back where a < x1 && b > x0 && c < edge:
+                        clearance = min(clearance, edge - d)
+                    case .left where c < y1 && d > y0 && a < edge:
+                        clearance = min(clearance, edge - b)
+                    default: break
+                    }
+                }
+                if clearance >= need { return face }
+                if clearance > bestClearance {
+                    best = face
+                    bestClearance = clearance
+                }
+            }
+            return best
         }
 
         var crossWing: Bool { (variants == 4 || variants == 7) && w >= 146 && d >= 94 }
@@ -88,6 +135,32 @@ enum CityVoxelBuildings {
 
         func top(building: BuildingSpec) -> RoofSpan {
             tier(inset: building.tiers.last?.inset ?? 0, z: slab + height)
+        }
+
+        func monitor(on roof: RoofSpan) -> RoofSpan {
+            RoofSpan(x: roof.x + roof.w / 6, y: roof.y + roof.d / 5,
+                     w: roof.w * 47 / 100, d: roof.d * 33 / 100, z: roof.z + 19)
+        }
+
+        func gableRidgeStep(run: Int, rise: Int, textured: Bool) -> Int {
+            let brokenPitch = textured && gambrel
+            let rowSize = textured && !brokenPitch ? 7 : 5
+            let pitchStep = max(1, rise * rowSize / max(1, run / 2))
+            return brokenPitch ? max(1, pitchStep / 3) : pitchStep
+        }
+
+        /// Top of the main roof's ridge flashing, not the top of a chimney or spire.
+        func roofPeak(on roof: RoofSpan) -> SIMD3<Int> {
+            if !pitched {
+                let monitor = monitor(on: roof)
+                return SIMD3(monitor.x + monitor.w / 2, monitor.y + monitor.d / 2,
+                             monitor.z + 15 + gableRidgeStep(run: monitor.d, rise: 15, textured: false) + 6)
+            }
+            let rise = rise(of: roof)
+            let depth = crossWing ? roof.rearDepth : roof.d
+            let alongX = crossWing || ridgeAlongX
+            let trim = mansard ? 9 : gableRidgeStep(run: alongX ? depth : roof.w, rise: rise, textured: true) + 6
+            return SIMD3(roof.x + roof.w / 2, roof.y + depth / 2, roof.z + rise + trim)
         }
 
         func rise(of roof: RoofSpan) -> Int {
@@ -292,11 +365,19 @@ enum CityVoxelBuildings {
         CGPoint(x: plot.x + building.ox, y: plot.y + building.oy)
     }
 
+    static func roofAnchor(plot: CityPlot, building: BuildingSpec) -> CityWorldAnchor {
+        let base = origin(plot: plot, building: building)
+        let design = Design(plot: plot, building: building, slot: plot.buildings.firstIndex(of: building) ?? 0)
+        let peak = design.roofPeak(on: design.top(building: building))
+        return CityWorldAnchor(x: base.x + CGFloat(peak.x) / texels, y: base.y + CGFloat(peak.y) / texels,
+                               z: CGFloat(peak.z) / texels)
+    }
+
     static func worldBounds(plot: CityPlot, building: BuildingSpec) -> CityWorldBox {
         let at = origin(plot: plot, building: building)
         let height = min(building.h, CityRenderer.maxBuildingWorldHeight)
         return CityWorldBox(x: at.x - 0.40, y: at.y - 0.40, w: building.bw + 0.80,
-                            d: building.bd + 1.55, z0: 0.69, z1: 0.70 + height + 4.2)
+                            d: building.bd + 1.55, z0: foundationZ, z1: foundationZ + height + 4.2)
     }
 
     /// The era layers a pavilion paints. Kickoff scaffolding and the
@@ -307,16 +388,90 @@ enum CityVoxelBuildings {
         return era == .kickoff ? .idle : min(era, .campus)
     }
 
+    /// Local scaffold geometry in texels; all heights are relative to the plot slab.
+    struct Scaffold {
+        /// Room for a work landing even on a shell that has only just broken ground.
+        static let minimumHeight = 52
+        let design: Design
+        let height: Int
+        let repair: Bool
+        let hasLift: Bool
+
+        var width: Int { design.scaffoldFace.alongX ? design.w : design.d }
+        var left: Int { width / 9 }
+        var middle: Int { width / 2 }
+        var right: Int { width * 8 / 9 }
+        let outer = 12
+        let footingHeight = 4
+        var span: Int { max(Self.minimumHeight, height) - footingHeight }
+        var levels: Int { min(5, max(1, span / 58)) }
+        var deckX: Int { left - 3 }
+        var deckWidth: Int { (hasLift ? middle : right) + 3 - deckX }
+        let deckY = 2
+        var deckFront: Int { outer + 3 }
+        var workDeckTop: Int { deckTop(levels) }
+        var workerY: Int { deckY + CityScale.humanShoulderTexels / 2 }
+        var lamp: SIMD3<Int> { SIMD3(middle + 1, outer + 3, workDeckTop + 11) }
+
+        var liftWidth: Int { min(18, right - middle - 3) }
+        var liftX: Int { (middle + 3 + right - liftWidth) / 2 }
+
+        func deckTop(_ level: Int) -> Int {
+            footingHeight + span * level / levels - 2
+        }
+
+        func localPoint(_ u: Int, _ v: Int) -> SIMD2<Int> {
+            switch design.scaffoldFace {
+            case .front: SIMD2(u, design.d + v)
+            case .right: SIMD2(design.w + v, u)
+            case .back: SIMD2(u, -v)
+            case .left: SIMD2(-v, u)
+            }
+        }
+
+        func worldPoint(origin: CGPoint, _ u: Int, _ v: Int) -> CGPoint {
+            let point = localPoint(u, v)
+            return CGPoint(x: origin.x + CityScale.world(point.x), y: origin.y + CityScale.world(point.y))
+        }
+
+        func worldRect(origin: CGPoint, _ u: Int, _ v: Int, _ width: Int, _ depth: Int) -> CGRect {
+            let a = worldPoint(origin: origin, u, v)
+            let b = worldPoint(origin: origin, u + width, v + depth)
+            return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        }
+    }
+
+    static func scaffold(for design: Design, state: State, height: Int, complete: Bool, era: CityRuntimeEra) -> Scaffold? {
+        if !complete {
+            return Scaffold(design: design, height: max(plinth, height), repair: false, hasLift: state == .building)
+        }
+        switch state {
+        case .drained:
+            return design.slot == 0 ? Scaffold(design: design, height: height, repair: true, hasLift: false) : nil
+        case .building:
+            return Scaffold(design: design, height: (plinth + height) * 2 / 3, repair: false, hasLift: true)
+        case .free, .allocated:
+            return era == .kickoff
+                ? Scaffold(design: design, height: plinth + (design.height - plinth) * 55 / 100, repair: false, hasLift: false)
+                : nil
+        case .unknown:
+            return nil
+        }
+    }
+
     static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec,
                              height: Int, complete: Bool, scaffold: Bool, drained: Bool,
                              era: CityRuntimeEra = .idle) -> CGRect {
         let roof = design.top(building: building)
         let front = scaffold || era == .kickoff ? 41 : drained ? 36 : design.arcade ? 33 : 23
-        let top = complete ? design.maximumZ(on: roof, fixtures: building.fixtures, era: era) : slab + height + 18
+        let margin = scaffold ? 18 : 12
+        let shellTop = complete ? design.maximumZ(on: roof, fixtures: building.fixtures, era: era) : slab + height + 18
+        let crewTop = scaffold ? slab + max(Scaffold.minimumHeight, height) + CityScale.humanHeightTexels : 0
+        let top = max(shellTop, crewTop)
         return CityWorldBox(
-            x: origin.x - 12 / texels, y: origin.y - 12 / texels,
-            w: CGFloat(design.w + 28) / texels, d: CGFloat(design.d + 12 + front) / texels,
-            z0: CGFloat(slab) / texels, z1: CGFloat(top) / texels
+            x: origin.x - CGFloat(margin) / texels, y: origin.y - CGFloat(margin) / texels,
+            w: CGFloat(design.w + margin * 2 + 4) / texels, d: CGFloat(design.d + margin + front) / texels,
+            z0: foundationZ, z1: CGFloat(top) / texels
         ).projectedBounds
     }
 
@@ -345,9 +500,11 @@ enum CityVoxelBuildings {
     static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
                       era: CityRuntimeEra = .idle) -> CityVoxelStack {
         var painter = Painter(design: design, activity: activity, era: complete ? era : .idle)
+        let scaffold = scaffold(for: design, state: activity.state, height: height, complete: complete, era: era)
         painter.foundation()
         if !complete {
             painter.risingShell(height: height)
+            if let scaffold { painter.scaffold(scaffold) }
             return painter.stack
         }
 
@@ -367,13 +524,8 @@ enum CityVoxelBuildings {
         painter.roof(roof)
         painter.equipment(roof, fixtures: building.fixtures)
         painter.eraLayers(roof, fixtures: building.fixtures)
-        if activity.state == .drained {
-            painter.barrier()
-            if design.slot == 0 { painter.scaffold(height: slab + height, repair: true) }
-        } else if activity.state == .building {
-            painter.barrier()
-            painter.scaffold(height: slab + (plinth + height) * 2 / 3, repair: false)
-        }
+        if activity.state == .drained || activity.state == .building { painter.barrier() }
+        if let scaffold { painter.scaffold(scaffold) }
         return painter.stack
     }
 
@@ -794,8 +946,7 @@ enum CityVoxelBuildings {
                 box(span.x - 1, span.y + span.d - 5, span.z + 2, span.w + 2, 5, rise, mix(slate, paper, 24), .stone)
                 box(span.x + span.w - 5, span.y - 1, span.z + 2, 5, span.d + 2, rise, mix(slate, paper, 19), .stone)
                 // A small offset monitor roof breaks the parapet's flat skyline.
-                let monitor = RoofSpan(x: span.x + span.w / 6, y: span.y + span.d / 5,
-                                       w: span.w * 47 / 100, d: span.d * 33 / 100, z: span.z + 19)
+                let monitor = design.monitor(on: span)
                 box(monitor.x, monitor.y, span.z + 4, monitor.w, monitor.d, 15, wall, .stone)
                 glazing(monitor, side: false, along: 7, at: span.z + 6, width: monitor.w - 14, height: 10,
                         sequence: 732, plaster: wall, dormer: true)
@@ -972,8 +1123,7 @@ enum CityVoxelBuildings {
             let length = alongX ? span.w : span.d
             let brokenPitch = textured && design.gambrel
             let rowSize = textured && !brokenPitch ? 7 : 5
-            let pitchStep = max(1, rise * rowSize / max(1, run / 2))
-            let ridgeStep = brokenPitch ? max(1, pitchStep / 3) : pitchStep
+            let ridgeStep = design.gableRidgeStep(run: run, rise: rise, textured: textured)
             for cross in stride(from: -overhang, to: run + overhang, by: rowSize) {
                 let band = min(rowSize, run + overhang - cross)
                 let center = cross + band / 2
@@ -1166,7 +1316,6 @@ enum CityVoxelBuildings {
             guard era > .idle, !unknown, activity.state != .building else { return }
             if era == .kickoff {
                 guard !drained else { return }
-                scaffold(height: slab + plinth + (design.height - plinth) * 55 / 100, repair: false)
                 crates()
                 return
             }
@@ -1316,39 +1465,44 @@ enum CityVoxelBuildings {
                 for a in [4, w / 2, w - 9] { box(a, 5, z, 5, d - 9, 4, 0xa58051, .wood) }
             }
             barrier()
-            scaffold(height: top, repair: false)
         }
 
-        mutating func scaffold(height: Int, repair: Bool) {
-            let z0 = slab + 4, h = max(18, height - z0)
-            let color: UInt32 = repair ? 0x8b9891 : 0x9a7953
-            let deck: UInt32 = repair ? 0xa78b67 : 0xc59e62
-            // The rig stays inside the façade's 0.3-unit nav stand-off (+ clearance)
-            // so walkers reaching the door never stand among posts or ladders.
-            let a = w / 9, b = w * 8 / 9, outer = d + 10
-            for x in [a, w / 2, b] {
-                box(x - 2, outer - 2, slab, 6, 6, 4, stone, .stone)
-                box(x, outer, z0, 3, 3, h + 10, color, .metal)
-                box(x, d + 6, z0, 3, 3, h + 9, mix(color, ink, 24), .metal)
+        mutating func scaffold(_ site: Scaffold) {
+            let z0 = slab + site.footingHeight, h = site.span
+            let color: UInt32 = site.repair ? 0x8b9891 : 0x9a7953
+            let deck: UInt32 = site.repair ? 0xa78b67 : 0xc59e62
+            let a = site.left, b = site.right, outer = site.outer
+            func member(_ u: Int, _ v: Int, _ z: Int, _ width: Int, _ depth: Int, _ height: Int,
+                        _ color: UInt32, _ material: CityVoxelMaterial) {
+                let p = site.localPoint(u, v)
+                let q = site.localPoint(u + width, v + depth)
+                box(min(p.x, q.x), min(p.y, q.y), z, abs(q.x - p.x), abs(q.y - p.y), height, color, material)
             }
-            let levels = min(5, max(1, h / 58))
-            for level in 1...levels {
-                let deckZ = z0 + h * level / levels - 5
-                let below = z0 + h * (level - 1) / levels
-                box(a - 3, d + 4, deckZ, b - a + 9, 9, 3, deck, .wood)
-                for depth in [7, 10] { box(a - 3, d + depth, deckZ + 3, b - a + 9, 1, 1, timber, .wood) }
-                box(a, outer, deckZ + 13, b - a + 3, 3, 3, color, .metal)
-                let lo = level % 2 == 0 ? a : w / 2
-                let hi = level % 2 == 0 ? w / 2 : b
+            for x in [a, site.middle, b] {
+                member(x - 2, outer - 2, slab, 6, 6, site.footingHeight, stone, .stone)
+                member(x, outer, z0, 3, 3, h + 10, color, .metal)
+                member(x, 0, z0, 3, 2, h + 9, mix(color, ink, 24), .metal)
+            }
+            for level in 1...site.levels {
+                let top = slab + site.deckTop(level)
+                let deckZ = top - 3
+                let below = z0 + h * (level - 1) / site.levels
+                // An active scaffold gives its right bay to the lift shaft
+                // instead of running stationary decks through the car.
+                member(site.deckX, site.deckY, deckZ, site.deckWidth, site.deckFront - site.deckY, 3, deck, .wood)
+                member(site.deckX, outer, top, site.deckWidth, 1, 1, timber, .wood)
+                member(a, outer, top + 10, site.deckWidth - 3, 3, 3, color, .metal)
+                let lo = level % 2 == 0 ? a : site.middle
+                let hi = level % 2 == 0 ? site.middle : b
                 for step in 0..<max(1, (hi - lo) / 5) {
                     let x = lo + step * 5
                     let z = below + max(0, deckZ - below) * (x - lo) / max(1, hi - lo)
-                    box(x, outer + 1, z, 6, 2, 3, color, .metal)
+                    member(x, outer + 1, z, 6, 2, 3, color, .metal)
                 }
             }
-            let ladderX = a + (b - a) / 6
-            for x in [ladderX, ladderX + 11] { box(x, outer, slab, 2, 3, h + 6, deck, .wood) }
-            for z in stride(from: z0 + 6, to: z0 + h, by: 8) { box(ladderX, outer, z, 13, 3, 2, deck, .wood) }
+            let ladderX = a
+            for x in [ladderX, ladderX + 11] { member(x, outer, slab, 2, 3, h + 6, deck, .wood) }
+            for z in stride(from: z0 + 6, to: z0 + h, by: 8) { member(ladderX, outer, z, 13, 3, 2, deck, .wood) }
         }
 
         mutating func barrier() {

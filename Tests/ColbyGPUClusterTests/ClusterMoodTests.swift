@@ -59,7 +59,7 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
-    func testPaceFollowsTier() {
+    func testWindSpeedFollowsTier() {
         for tier in WeatherTier.allCases {
             let sample = ClusterMood(
                 load: 0.2,
@@ -71,23 +71,9 @@ final class ClusterMoodTests: XCTestCase {
                 cpuLoadByPlotID: [:],
                 ownJobPlotIDs: [], activePlotIDs: [], drainedPlotIDs: []
             )
-            switch tier {
-            case .calm:
-                XCTAssertEqual(sample.windSpeedMultiplier, 1)
-                XCTAssertEqual(sample.walkBriskness, 0)
-            case .active:
-                XCTAssertEqual(sample.windSpeedMultiplier, 1.5)
-                XCTAssertEqual(sample.walkBriskness, 0.35, accuracy: 1e-9)
-            case .surge:
-                XCTAssertEqual(sample.windSpeedMultiplier, 1.8)
-                XCTAssertEqual(sample.walkBriskness, 0.6, accuracy: 1e-9)
-            case .storm:
-                XCTAssertEqual(sample.windSpeedMultiplier, 2.4)
-                XCTAssertEqual(sample.walkBriskness, 1)
-            }
+            XCTAssertEqual(sample.windSpeedMultiplier, paceMultiplier(tier))
         }
         XCTAssertEqual(ClusterMood.calm.windSpeedMultiplier, 1)
-        XCTAssertEqual(ClusterMood.calm.walkBriskness, 0)
         XCTAssertEqual(ClusterMood.calm.load, 0)
         XCTAssertTrue(ClusterMood.calm.nodesByPlotID.isEmpty)
     }
@@ -143,7 +129,6 @@ final class ClusterMoodTests: XCTestCase {
             XCTAssertGreaterThan(storm.wind, surge.wind)
         }
         XCTAssertEqual(surge.windSpeedMultiplier, paceMultiplier(surge.tier))
-        XCTAssertEqual(storm.walkBriskness, paceBriskness(storm.tier), accuracy: 1e-9)
     }
 
     @MainActor
@@ -205,13 +190,16 @@ final class ClusterMoodTests: XCTestCase {
 
         let day = CityPalette.sample(t: 0.5)
         let night = CityPalette.sample(t: 0)
-        let butterflies = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, sample: day, anchors: anchors)
-        XCTAssertEqual(butterflies, CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, sample: day, anchors: anchors))
+        let butterflies = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: false, sample: day, anchors: anchors)
+        XCTAssertEqual(butterflies, CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: false, sample: day, anchors: anchors))
         XCTAssertFalse(butterflies.isEmpty)
         XCTAssertTrue(butterflies.allSatisfy { $0.kind == .butterfly })
-        let flies = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, sample: night, anchors: anchors)
+        let flies = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: false, sample: night, anchors: anchors)
         XCTAssertFalse(flies.isEmpty)
         XCTAssertTrue(flies.allSatisfy { $0.kind == .firefly })
+        let wetMotes = CityWeatherFX.ambientParticles(time: 4, tier: .storm, wind: 0.95, wet: true, sample: night, anchors: anchors)
+        XCTAssertTrue(wetMotes.contains { $0.kind == .leaf })
+        XCTAssertFalse(wetMotes.contains { $0.kind == .firefly })
 
         let slowEarly = leaves(wind: 0.45, time: 2, sample: day, anchors: anchors)
         let slowLate = leaves(wind: 0.45, time: 4, sample: day, anchors: anchors)
@@ -271,7 +259,7 @@ final class ClusterMoodTests: XCTestCase {
     }
 
     private func leaves(wind: Double, time: TimeInterval, sample: CityPalette.Sample, anchors: [CGPoint]) -> [AmbientParticle] {
-        CityWeatherFX.ambientParticles(time: time, tier: .surge, wind: wind, sample: sample, anchors: anchors)
+        CityWeatherFX.ambientParticles(time: time, tier: .surge, wind: wind, wet: true, sample: sample, anchors: anchors)
             .filter { $0.kind == .leaf }
     }
 
@@ -289,15 +277,6 @@ final class ClusterMoodTests: XCTestCase {
         case .active: 1.5
         case .surge: 1.8
         case .storm: 2.4
-        }
-    }
-
-    private func paceBriskness(_ tier: WeatherTier) -> Double {
-        switch tier {
-        case .calm: 0
-        case .active: 0.35
-        case .surge: 0.6
-        case .storm: 1
         }
     }
 

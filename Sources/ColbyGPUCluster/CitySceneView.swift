@@ -162,7 +162,9 @@ struct CitySceneStaticPaths {
     /// markings on top: corners and tees then read as one paved surface.
     struct RoadPaint {
         var sidewalk = Path()
+        var sidewalkJoints = Path()
         var curb = Path()
+        var curbLip = Path()
         var asphalt = Path()
         var goldDashes = Path()
         var goldSolid = Path()
@@ -706,7 +708,7 @@ struct CitySceneStaticPaths {
                 }
                 for tree in plot.trees {
                     let model = CityVoxelTree.model(for: tree)
-                    bounds = bounds.union(model.visualBounds(tree, baseZ: CityWhimsy.plotSlabHeight, includeWind: true))
+                    bounds = bounds.union(model.visualBounds(tree, baseZ: CityScale.plotSlabHeight, includeWind: true))
                 }
             }
             return (plot.id, bounds)
@@ -998,6 +1000,13 @@ struct CitySceneStaticPaths {
                 add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + curb,
                                          startExtension: startCap + curb, endExtension: endCap + curb),
                     to: &layerPaint.curb)
+                let lip = curb * 0.42
+                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + lip,
+                                         startExtension: startCap + lip, endExtension: endCap + lip),
+                    to: &layerPaint.curbLip)
+                appendSidewalkJoints(for: segment, sidewalk: sidewalk,
+                                     startExtension: startCap + sidewalk, endExtension: endCap + sidewalk,
+                                     to: &layerPaint.sidewalkJoints)
             }
             add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half,
                                      startExtension: startCap, endExtension: endCap),
@@ -1009,6 +1018,32 @@ struct CitySceneStaticPaths {
             appendZebra(crosswalk, to: &paint[.city, default: RoadPaint()].zebra, add: add)
         }
         return paint
+    }
+
+    /// Transverse slab joints are laid out on a world grid, including the
+    /// extended sidewalk at corners. Later paint passes cover junctions and
+    /// driveways exactly as they do the concrete underneath.
+    private static func appendSidewalkJoints(
+        for segment: CityRoadNetwork.Segment, sidewalk: CGFloat,
+        startExtension: CGFloat, endExtension: CGFloat, to path: inout Path
+    ) {
+        let dx = segment.b.x - segment.a.x, dy = segment.b.y - segment.a.y
+        let length = hypot(dx, dy)
+        let ux = dx / length, uy = dy / length
+        let origin = segment.a.x * ux + segment.a.y * uy
+        let pitch: CGFloat = 1.5
+        let inner = segment.half + CityRoadNetwork.curbWidth
+        let outer = segment.half + sidewalk
+        var station = ((origin - startExtension) / pitch).rounded(.up) * pitch
+        while station < origin + length + endExtension {
+            let x = segment.a.x + (station - origin) * ux
+            let y = segment.a.y + (station - origin) * uy
+            path.move(to: IsoProjection.project(x - uy * inner, y + ux * inner))
+            path.addLine(to: IsoProjection.project(x - uy * outer, y + ux * outer))
+            path.move(to: IsoProjection.project(x + uy * inner, y - ux * inner))
+            path.addLine(to: IsoProjection.project(x + uy * outer, y - ux * outer))
+            station += pitch
+        }
     }
 
     /// Centreline paint. Dash phase is anchored to world coordinates so the
@@ -1673,7 +1708,8 @@ struct CitySceneView: View {
                         ? director.densityTransitions
                         : director.activeDensityTransitions(at: date)
                     let frame = director.frame(scape: scape, staticPaths: staticPaths, date: date,
-                                               band: displayBand, reduceMotion: reduceMotion, construction: construction)
+                                               band: displayBand, reduceMotion: reduceMotion, construction: construction,
+                                               sample: paletteFrame.sample)
                     renderer
                         .drawLiveOverlay(
                             context: &context,

@@ -498,7 +498,7 @@ enum CityRenderHarness {
         }
         if options.focusBalloon || options.focusKaiju || options.focusUFO {
             let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
-                                       band: .province, reduceMotion: false, moodOverride: moodOverride)
+                                       band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample)
             if options.focusBalloon {
                 let geometry = CityRenderer.balloonGeometry(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
                 centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
@@ -551,7 +551,8 @@ enum CityRenderHarness {
 
         let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
                                    band: band, reduceMotion: false, construction: construction,
-                                   moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash)
+                                   moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
+                                   sample: sample)
         if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
             auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles)
         }
@@ -711,7 +712,8 @@ enum CityRenderHarness {
             let overlayContent = Canvas { context, size in
                 let frame = director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths, date: date,
                                            band: band, reduceMotion: renderer.reduceMotion, construction: construction,
-                                           moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash)
+                                           moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
+                                           sample: paletteFrame.sample)
                 renderer.drawLiveOverlay(
                     context: &context,
                     size: size,

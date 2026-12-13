@@ -4,8 +4,8 @@ import Foundation
 /// Scheduler and interaction inputs for the crowd. Geometry stays on
 /// the nav graph; only these knobs retarget agents.
 struct CityAgentDrivers: Sendable, Equatable {
-    var isStorm: Bool = false
-    var briskness: Double = 0
+    var pedestrianUmbrellas = false
+    var pedestrianHurryFactor = 1.0
     var pendingGPU: Int = 0
     var pendingCPU: Int = 0
     var ownJobPlotIDs: [String] = []
@@ -75,6 +75,7 @@ struct CityAgentFrame: Sendable, Equatable {
     /// Current world units / s. Zero when the agent is not travelling this frame.
     let speed: CGFloat
     let partnerID: String?
+    let seatedCamper: Bool
 }
 
 struct CityAgentSprite: Equatable {
@@ -1027,9 +1028,7 @@ final class CityAgentSystem {
             default: base = 2.25
             }
         }
-        guard drivers.isStorm else { return base }
-        let brisk = drivers.briskness.isFinite ? max(0, drivers.briskness) : 0
-        return base * CGFloat(1 + 0.6 * brisk)
+        return base * CGFloat(drivers.pedestrianHurryFactor)
     }
 
     private func isPaused(_ agent: Agent, at date: Date) -> Bool {
@@ -1300,6 +1299,7 @@ final class CityAgentSystem {
             let walking = presented.state == .walk || presented.state == .hurry || presented.state == .umbrellaWalk
             let ownLantern = agent.archetype == .own && agent.plotID != nil
             let courierLantern = agent.archetype == .courier && agent.identity.appearanceSeed & 1 == 0
+            let seatedCamper = if case .camp = agent.assignment { agent.baseState == .sit } else { false }
             frames.append(CityAgentFrame(
                 id: id,
                 archetype: agent.archetype,
@@ -1316,7 +1316,8 @@ final class CityAgentSystem {
                 plotID: agent.plotID,
                 animationPhase: agent.identity.animationPhase,
                 speed: !walking && isPaused(agent, at: date) ? 0 : agent.reportedSpeed,
-                partnerID: presented.partnerID
+                partnerID: presented.partnerID,
+                seatedCamper: seatedCamper
             ))
         }
     }
@@ -1336,7 +1337,7 @@ final class CityAgentSystem {
         if agent.modeTrip {
             if drivers.reduceMotion {
                 state = .idle
-            } else if drivers.isStorm {
+            } else if drivers.pedestrianUmbrellas {
                 switch agent.archetype {
                 case .courier, .worker: state = .hurry
                 case .corgi: state = .walk

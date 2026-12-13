@@ -696,9 +696,12 @@ final class CityWorldSimulation {
 
     func frame(scape: CityScape, staticPaths: CitySceneStaticPaths, date: Date,
                band: ZoomBand, reduceMotion: Bool, construction: [String: DensityTransition] = [:],
-               moodOverride: ClusterMood? = nil, lightningFlashOverride: Double? = nil) -> CityFrameState {
+               moodOverride: ClusterMood? = nil, lightningFlashOverride: Double? = nil,
+               sample: CityPalette.Sample? = nil) -> CityFrameState {
         pruneRecentEvents(at: date)
         let mood = moodOverride ?? self.mood
+        let policy = CityWorldPolicy(sample: sample ?? CityPalette.frame(date: date, demo: false).sample,
+                                     weatherTier: mood.tier, storm: mood.tier == .storm, wind: mood.wind)
         let bounds = staticPaths.groundWorldBounds
         let flash = reduceMotion ? 0 : lightningFlashOverride ?? CityWeatherFX.lightningFlash(
             time: date.timeIntervalSinceReferenceDate, tier: mood.tier, reduceMotion: false
@@ -733,7 +736,7 @@ final class CityWorldSimulation {
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
         agents.advance(to: date, drivers: CityAgentDrivers(
-            isStorm: mood.tier == .storm, briskness: mood.walkBriskness,
+            pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
             pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count,
             ownJobPlotIDs: moodOverride?.ownJobPlotIDs ?? agentOwnRunningPlots, activePlotIDs: mood.activePlotIDs,
             drainedPlotIDs: mood.drainedPlotIDs, hoistPlotIDs: construction.keys.sorted(),
@@ -750,7 +753,8 @@ final class CityWorldSimulation {
         let travel = moodOverride == nil ? cloudTravel(at: date)
             : date.timeIntervalSinceReferenceDate * CityWeatherFX.cloudDriftSpeed(wind: mood.wind)
         return CityFrameState(
-            vitals: vitals, mood: mood, cloudTravel: reduceMotion ? 0 : travel, identity: moodInputs?.identity ?? ClusterIdentity(),
+            vitals: vitals, mood: mood, policy: policy, cloudTravel: reduceMotion ? 0 : travel,
+            identity: moodInputs?.identity ?? ClusterIdentity(),
             telemetry: previousObservation?.telemetry ?? .empty,
             agents: agents.frames,
             vehicles: vehicleFrame, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn,

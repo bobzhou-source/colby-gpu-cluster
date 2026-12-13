@@ -32,8 +32,8 @@ final class CityReactivityAgentsTests: XCTestCase {
         system.advance(to: start, drivers: drivers)
         let idle = try agent("worker-0", in: system)
         XCTAssertEqual(idle.state, .idle)
-        drivers.isStorm = true
-        drivers.briskness = 1
+        drivers.pedestrianUmbrellas = true
+        drivers.pedestrianHurryFactor = 1.6
         drivers.drainedPlotIDs = [plot.id]
         system.advance(to: start.addingTimeInterval(1), drivers: drivers)
         let leaving = try agent(idle.id, in: system)
@@ -210,7 +210,8 @@ final class CityReactivityAgentsTests: XCTestCase {
         // from the far plot to the second camp takes a few minutes.
         system.advance(to: dispatch.addingTimeInterval(600), drivers: drivers)
         XCTAssertEqual(try agent(camper.id, in: system).state, .sit)
-        drivers.isStorm = true
+        drivers.pedestrianUmbrellas = true
+        drivers.pedestrianHurryFactor = 1.6
         system.advance(to: dispatch.addingTimeInterval(601), drivers: drivers)
         XCTAssertEqual(try agent(camper.id, in: system).state, .sit)
         XCTAssertNil(try agent(camper.id, in: system).plotID)

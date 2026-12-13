@@ -3,6 +3,14 @@ import XCTest
 
 @MainActor
 final class CityScaleTests: XCTestCase {
+    func testGPUPlotSlabAndBuildingFoundationShareSixTexels() {
+        XCTAssertEqual(CityScale.plotSlabHeightTexels, 6)
+        XCTAssertEqual(CityScale.plotSlabHeight, 6.0 / 36)
+        XCTAssertEqual(CityWhimsy.plotSlabHeight, CityScale.plotSlabHeight)
+        XCTAssertEqual(CityVoxelBuildings.foundationZ, CityScale.plotSlabHeight)
+        XCTAssertEqual(CivicArchetype.slabHeight, 0.7)
+    }
+
     func testHumanScaleOrdering() {
         let sedan = CityScale.Vehicle.sedan
         let van = CityScale.Vehicle.van

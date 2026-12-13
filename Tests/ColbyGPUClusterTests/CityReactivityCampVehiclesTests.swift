@@ -43,15 +43,19 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let center = CGPoint(x: 10, y: 20)
         let night = CityPalette.sample(t: 0).night
         let day = CityPalette.sample(t: 0.5).night
-        func sample(_ time: TimeInterval, night: Double, storm: Bool = false, still: Bool = false,
+        func sample(_ time: TimeInterval, night: Double, tier: WeatherTier = .calm, still: Bool = false,
                     queue: CityCampgroundQueue = queue, stokedAt: Date? = nil) -> CityCampgroundState {
-            CityCampgroundState(queue: queue, center: center, seed: 42, night: night, storm: storm,
-                                date: now.addingTimeInterval(time), stokedAt: stokedAt, reduceMotion: still)
+            let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: tier == .storm, wind: 0)
+            return CityCampgroundState(queue: queue, center: center, seed: 42, policy: policy,
+                                       date: now.addingTimeInterval(time), stokedAt: stokedAt, reduceMotion: still)
         }
-        XCTAssertNil(sample(0, night: night, storm: true, queue: .empty).light)
-        XCTAssertNil(sample(0, night: day).light)
-        XCTAssertNotNil(sample(0, night: day, storm: true).light)
+        XCTAssertNil(sample(0, night: night, tier: .storm, queue: .empty).light)
+        let daytime = try XCTUnwrap(sample(0, night: day).light)
+        let rainy = try XCTUnwrap(sample(0, night: day, tier: .surge).light)
         let a = try XCTUnwrap(sample(0, night: night).light)
+        XCTAssertLessThan(daytime.intensity, a.intensity)
+        XCTAssertLessThan(rainy.intensity, daytime.intensity)
+        XCTAssertLessThan(rainy.position.z, daytime.position.z)
         let b = try XCTUnwrap(sample(0.15, night: night).light)
         XCTAssertEqual(a.position, b.position)
         XCTAssertNotEqual(a.intensity, b.intensity)

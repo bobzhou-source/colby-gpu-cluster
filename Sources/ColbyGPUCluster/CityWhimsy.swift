@@ -177,9 +177,8 @@ enum CityWhimsy {
 
     /// All bands: returns a five-bird flock crossing the world sky diagonally. Renderers draw
     /// sky life in their dynamic layer, so province, city, and street all retain the flock.
-    static func birds(date: Date, reduceMotion: Bool, night: Double = 0,
-                      storm: Bool = false, scatterSince: Date? = nil) -> [Bird] {
-        guard night <= 0.5, !storm else { return [] }
+    static func birds(date: Date, reduceMotion: Bool, active: Bool = true, scatterSince: Date? = nil) -> [Bird] {
+        guard active else { return [] }
         let seconds = date.timeIntervalSinceReferenceDate
         let progress = reduceMotion ? 0.35 : positiveRemainder(seconds / 45, 1)
         let leaderX = CGFloat(-20 + 200 * progress)
@@ -313,16 +312,6 @@ enum CityWhimsy {
         return CGFloat(value * value * (3 - 2 * value))
     }
 
-    /// Lawn leisure (picnics, kites, ball games, gardening, dog walks) packs
-    /// up in storms and drifts home as evening falls: full at dusk's start,
-    /// gone by `night >= 0.72`. Campfires, lanterns and cafes are not leisure.
-    /// Surge winds count as stormy enough to pack up.
-    static func leisureOpacity(night: Double, tier: WeatherTier) -> Double {
-        guard tier < .surge else { return 0 }
-        let t = min(1, max(0, (night - 0.52) / 0.20))
-        return 1 - t * t * (3 - 2 * t)
-    }
-
     enum ActivityKind: CaseIterable, Equatable, Sendable {
         case picnic, kite, dogWalk, ballGame, gardening
 
@@ -372,8 +361,8 @@ enum CityWhimsy {
         var footprint: CGRect { kind.footprint(x: x, y: y) }
     }
 
-    /// Height of the stone slab every plot sits on; plaza-top props draw here.
-    static let plotSlabHeight: CGFloat = 0.7
+    /// Height of a GPU plot's stone slab; plaza-top props draw here.
+    static let plotSlabHeight = CityScale.plotSlabHeight
     /// Extra gap between an activity and roads, sidewalks and plot curbs.
     static let activityMargin: CGFloat = 1.0
     /// The plot rim along the street-facing (y + d) edge is the curb lane

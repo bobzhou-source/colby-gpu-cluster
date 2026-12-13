@@ -108,9 +108,10 @@ final class CityUnifiedShadowsTests: XCTestCase {
                                                 band: .street, reduceMotion: false)
         let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: frame, time: 0,
                                    flash: 0, cameraScale: 1, interacting: false)
-        field.emit(SIMD3(16, -8, 1.7), 0xFFFFFF, 3, 1)
-        let point = IsoProjection.project(16, -8, 0.7)
-        let light = try XCTUnwrap(field.lights(at: point, surfaceZ: 0.7).first)
+        let slabZ = CityScale.plotSlabHeight
+        field.emit(SIMD3(16, -8, Float(slabZ + 1)), 0xFFFFFF, 3, 1)
+        let point = IsoProjection.project(16, -8, slabZ)
+        let light = try XCTUnwrap(field.lights(at: point, surfaceZ: slabZ).first)
         XCTAssertEqual(light.position.x, 0, accuracy: 0.0001)
         XCTAssertEqual(light.position.y, 0, accuracy: 0.0001)
         XCTAssertEqual(light.position.z, Float(CitySpriteAtlas.groundTexelsPerWorldUnit), accuracy: 0.0001)

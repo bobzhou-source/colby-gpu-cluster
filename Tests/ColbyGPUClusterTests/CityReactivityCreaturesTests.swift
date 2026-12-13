@@ -246,10 +246,8 @@ final class CityReactivityCreaturesTests: XCTestCase {
         XCTAssertEqual(frame.birdScatterAt, end)
     }
 
-    func testBirdsRoostAtNightOrInStormAndScatterWhenStartled() {
-        XCTAssertEqual(CityWhimsy.birds(date: now, reduceMotion: false, night: 0.50).count, 5)
-        XCTAssertTrue(CityWhimsy.birds(date: now, reduceMotion: false, night: 0.51).isEmpty)
-        XCTAssertTrue(CityWhimsy.birds(date: now, reduceMotion: false, storm: true).isEmpty)
+    func testBirdsScatterWhenStartledAndRoostWhenPolicyDisablesFlight() {
+        XCTAssertTrue(CityWhimsy.birds(date: now, reduceMotion: false, active: false).isEmpty)
         let ordinary = CityWhimsy.birds(date: now, reduceMotion: false)
         let scattered = CityWhimsy.birds(date: now, reduceMotion: false, scatterSince: now.addingTimeInterval(-1.5))
         XCTAssertEqual(scattered.count, ordinary.count)

@@ -71,14 +71,15 @@ extension CityRenderer {
                   let progress = CityWorldSimulation.eventProgress(since: ring.start, duration: CityWorldSimulation.statusRingDuration, at: date)
             else { continue }
             let status: StatusRing = ring.drained ? .amber : .emerald
+            let z = (plot.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight) + 0.02
             let waves = reduceMotion ? [0.55] : [progress, progress - 0.3].filter { $0 > 0 }
             for wave in waves {
                 let grow = 1 + 6 * CGFloat(wave)
                 let corners = [
-                    IsoProjection.project(plot.x - grow, plot.y - grow, 0.72),
-                    IsoProjection.project(plot.x + plot.w + grow, plot.y - grow, 0.72),
-                    IsoProjection.project(plot.x + plot.w + grow, plot.y + plot.d + grow, 0.72),
-                    IsoProjection.project(plot.x - grow, plot.y + plot.d + grow, 0.72),
+                    IsoProjection.project(plot.x - grow, plot.y - grow, z),
+                    IsoProjection.project(plot.x + plot.w + grow, plot.y - grow, z),
+                    IsoProjection.project(plot.x + plot.w + grow, plot.y + plot.d + grow, z),
+                    IsoProjection.project(plot.x - grow, plot.y + plot.d + grow, z),
                 ]
                 var path = Path()
                 path.addLines(corners)
@@ -89,7 +90,7 @@ extension CityRenderer {
             }
             CityWeatherFX.drawStatusRingPulse(
                 context: &context,
-                at: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, 0.72),
+                at: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, z),
                 progress: reduceMotion ? 0.55 : progress,
                 color: status
             )
@@ -117,7 +118,7 @@ extension CityRenderer {
                 CitySceneEntity(
                     id: "arrival-\(plotID)",
                     layer: .world,
-                    anchor: CityWorldAnchor(x: fx, y: fy, z: 0.7),
+                    anchor: CityWorldAnchor(x: fx, y: fy, z: CityScale.plotSlabHeight),
                     sortKey: IsoProjection.sortKey(x: fx, y: fy),
                     box: CityWorldBox(x: plot.x, y: fy, w: plot.w, d: 0.8, z0: 0, z1: 1.6)
                 )
@@ -128,13 +129,13 @@ extension CityRenderer {
                     let along = (CGFloat(i) + 0.5) / 3
                     CityWeatherFX.drawArrivalDust(
                         context: &ctx,
-                        at: IsoProjection.project(plot.x + plot.w * along, fy + 0.3, 0.7),
+                        at: IsoProjection.project(plot.x + plot.w * along, fy + 0.3, CityScale.plotSlabHeight),
                         progress: p
                     )
                 }
                 CityWeatherFX.drawEntranceFlare(
                     context: &ctx,
-                    at: IsoProjection.project(fx, fy + 0.2, 0.7),
+                    at: IsoProjection.project(fx, fy + 0.2, CityScale.plotSlabHeight),
                     progress: p
                 )
             }
@@ -147,7 +148,7 @@ extension CityRenderer {
             let load = plot.isCivic
                 ? Double(plot.cpuBucket ?? 0) / 4
                 : Double(plot.node.allocatedGPUCount) / Double(max(1, plot.node.totalGPUCount))
-            let height = 0.7 + CGFloat(p) * (3 + 16 * CGFloat(load))
+            let height = (plot.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight) + CGFloat(p) * (3 + 16 * CGFloat(load))
             queue.enqueue(
                 CitySceneEntity(
                     id: "pulse-\(plotID)",
@@ -237,6 +238,7 @@ extension CityRenderer {
     func drawMoodGround(
         context: inout GraphicsContext,
         mood: ClusterMood,
+        policy: CityWorldPolicy,
         plan: CityRenderPlan,
         sample: CityPalette.Sample,
         time: TimeInterval
@@ -248,7 +250,7 @@ extension CityRenderer {
             worldBounds: staticPaths.groundWorldBounds
         )
         CityWeatherFX.drawCloudShadows(shadows, in: &context, sample: sample)
-        guard mood.tier >= .surge else { return }
+        guard policy.wet else { return }
         let visible = plan.visibleRect.insetBy(dx: -12, dy: -12)
         var anchors: [CGPoint] = []
         for plot in plan.visiblePlots where !plot.isCivic {
@@ -310,10 +312,15 @@ extension CityRenderer {
             let towers = visiblePavilions(for: plot)
             guard let tower = towers.max(by: { $0.h < $1.h }) else { continue }
             let height = min(tower.h, Self.maxBuildingWorldHeight)
-            let roofZ = 0.7 + height + 1.4
-            let tx = plot.x + tower.ox + tower.bw * 0.5
-            let ty = plot.y + tower.oy + tower.bd * 0.5
-            let roof = IsoProjection.project(tx, ty, 0.7 + height + 0.5)
+            let voxelRoof = voxelFrame != nil && tower == completedChimneyHost(for: plot)
+                ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : nil
+            let roofBase = voxelRoof ?? CityWorldAnchor(
+                x: plot.x + tower.ox + tower.bw * 0.5,
+                y: plot.y + tower.oy + tower.bd * 0.5,
+                z: CityScale.plotSlabHeight + height + 0.5
+            )
+            let roof = IsoProjection.project(roofBase.x, roofBase.y, roofBase.z)
+            let roofZ = roofBase.z + 0.9
             // Sits on the tower's roof: z-separated from the tower below,
             // and its footprint makes anything in front of the tower front
             // of the FX too.
@@ -330,7 +337,7 @@ extension CityRenderer {
                             at: IsoProjection.project(
                                 plot.x + tower.ox + tower.bw * along,
                                 plot.y + tower.oy + tower.bd,
-                                0.7 + height * (0.35 + 0.12 * CGFloat(index % 2))
+                                CityScale.plotSlabHeight + height * (0.35 + 0.12 * CGFloat(index % 2))
                             ),
                             time: time + Double(index) * 0.37,
                             sample: sample,
@@ -342,7 +349,6 @@ extension CityRenderer {
                 if node.isHot {
                     CityWeatherFX.drawSteamPlume(
                         context: &ctx,
-                        atlas: spriteAtlas,
                         at: roof,
                         time: time,
                         wind: mood.wind,
@@ -358,10 +364,10 @@ extension CityRenderer {
                         time: time
                     )
                 }
-                if node.hasOwnJob {
+                if node.hasOwnJob && voxelFrame == nil {
                     CityWeatherFX.drawOwnBeacon(
                         context: &ctx,
-                        roofTop: CGPoint(x: roof.x, y: roof.y - 6),
+                        roofTop: roof,
                         time: time,
                         sample: sample,
                         reduceMotion: reduceMotion
@@ -380,7 +386,7 @@ extension CityRenderer {
                     CityWeatherFX.drawHazardSite(
                         context: &ctx,
                         atlas: spriteAtlas,
-                        at: IsoProjection.project(hx, hy, 0.72),
+                        at: IsoProjection.project(hx, hy, CityScale.plotSlabHeight + 0.02),
                         time: time,
                         sample: sample,
                         reduceMotion: reduceMotion
@@ -395,13 +401,14 @@ extension CityRenderer {
             guard streams < 8,
                   let node = mood.nodesByPlotID[plotID],
                   let plot = plan.visiblePlots.first(where: { $0.id == plotID }),
-                  let tower = visiblePavilions(for: plot).max(by: { $0.h < $1.h })
+                  let tower = eraHost(for: plot)
             else { continue }
-            let target = IsoProjection.project(
-                plot.x + tower.ox + tower.bw * 0.5,
-                plot.y + tower.oy + tower.bd * 0.5,
-                0.7 + min(tower.h, Self.maxBuildingWorldHeight) + 0.6
+            let roof = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : CityWorldAnchor(
+                x: plot.x + tower.ox + tower.bw * 0.5,
+                y: plot.y + tower.oy + tower.bd * 0.5,
+                z: CityScale.plotSlabHeight + min(tower.h, Self.maxBuildingWorldHeight) + 0.6
             )
+            let target = IsoProjection.project(roof.x, roof.y, roof.z)
             guard let island = islandTops.min(by: {
                 hypot($0.top.x - target.x, $0.top.y - target.y) < hypot($1.top.x - target.x, $1.top.y - target.y)
             }) else { continue }
@@ -418,7 +425,7 @@ extension CityRenderer {
                 CityWeatherFX.drawDataPacketStream(
                     context: &ctx,
                     from: island.top,
-                    to: target,
+                    roofPeak: target,
                     time: time,
                     intensity: max(0.25, node.load),
                     hue: hue
@@ -438,12 +445,13 @@ extension CityRenderer {
         frames: [CityAgentFrame],
         plan: CityRenderPlan,
         sample: CityPalette.Sample,
-        date: Date
+        date: Date,
+        policy: CityWorldPolicy
     ) {
         let visible = plan.visibleRect.insetBy(dx: -12, dy: -16)
         let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
         let caster = shadowPainter(lighting)
-        for frame in frames {
+        for frame in frames where policy.campersOutside || !frame.seatedCamper {
             let foot = IsoProjection.project(frame.x, frame.y, frame.z)
             guard visible.contains(foot) else { continue }
             let id = receiver(x: frame.x, y: frame.y, z: frame.z, plan: plan)
@@ -606,8 +614,7 @@ extension CityRenderer {
             CityWeatherFX.drawPixelUmbrella(
                 context: &context,
                 headTop: IsoProjection.project(frame.x, frame.y, frame.z + CityScale.umbrellaHeight),
-                hue: Self.umbrellaCanopies[min(Self.umbrellaCanopies.count - 1, max(0, Int(frame.accentHue * Double(Self.umbrellaCanopies.count))))],
-                scale: 0.55
+                hue: Self.umbrellaCanopies[min(Self.umbrellaCanopies.count - 1, max(0, Int(frame.accentHue * Double(Self.umbrellaCanopies.count))))]
             )
         }
         if frame.carriesLantern, sample.night >= 0.28 {
@@ -626,8 +633,7 @@ extension CityRenderer {
         }
     }
 
-    /// Screen-space weather above the world: rain at surge/storm, ambient
-    /// motes, and storm lightning (never under Reduce Motion).
+    /// World-space ambient motes and screen-space rain and storm lightning.
     func drawMoodSky(
         worldContext: inout GraphicsContext,
         screenContext: inout GraphicsContext,
@@ -636,7 +642,7 @@ extension CityRenderer {
         plan: CityRenderPlan,
         sample: CityPalette.Sample,
         time: TimeInterval,
-        cameraScale: CGFloat,
+        policy: CityWorldPolicy,
         flash: Double,
         lightningTargets: (CGFloat?, CGFloat?)
     ) {
@@ -648,17 +654,11 @@ extension CityRenderer {
             time: time,
             tier: mood.tier,
             wind: mood.wind,
+            wet: policy.wet,
             sample: sample,
             anchors: Array(anchors)
         )
-        // Motes keep roughly one screen size: at street zoom a world-sized
-        // petal would read as a blocky decal on the canopy.
-        CityWeatherFX.drawAmbientParticles(
-            particles,
-            in: &worldContext,
-            sample: sample,
-            pixelScale: min(1, 1.6 / max(0.01, cameraScale))
-        )
+        CityWeatherFX.drawAmbientParticles(particles, in: &worldContext, sample: sample)
         let overcast: Double = switch mood.tier {
         case .storm: voxelFrame == nil ? 0.20 : 0.045
         case .surge: 0.07

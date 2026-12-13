@@ -439,7 +439,7 @@ extension CityRenderer {
     /// opposite corner for each sign so the hull never folds over itself.
     static func realtimeShadowQuad(
         x: CGFloat, y: CGFloat, bw: CGFloat, bd: CGFloat, h: CGFloat,
-        lighting: CityLighting.Sample, z: CGFloat = 0.7
+        lighting: CityLighting.Sample, z: CGFloat = CityScale.plotSlabHeight
     ) -> [CGPoint]? {
         guard lighting.shadowOpacity > 0, h > 0, bw > 0, bd > 0 else { return nil }
         let delta = lighting.displacement(height: h)

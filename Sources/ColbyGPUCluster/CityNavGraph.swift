@@ -1096,7 +1096,7 @@ private final class NavGraphBuilder {
                 let distance = perimeter * CGFloat(step) / CGFloat(steps)
                 guard let point = pointOnRect(rect, distance: distance) else { continue }
                 guard accept(point) != nil else { continue }
-                ring.append(addNode(point, kind: .apron, z: 0.7, plotID: plot.id))
+                ring.append(addNode(point, kind: .apron, z: CityScale.plotSlabHeight, plotID: plot.id))
             }
             for (a, b) in zip(ring, ring.dropFirst()) {
                 connect(a, b)
@@ -1156,7 +1156,7 @@ private final class NavGraphBuilder {
     func layDoorways() {
         for plot in scape.plots where !plot.isCivic {
             guard let point = doorwayPoint(for: plot) else { continue }
-            _ = addNode(point, kind: .doorway, z: 0.7, plotID: plot.id)
+            _ = addNode(point, kind: .doorway, z: CityScale.plotSlabHeight, plotID: plot.id)
         }
     }
 
@@ -1451,7 +1451,7 @@ private final class NavGraphBuilder {
             }
             if existing { continue }
             // Hosts come from inside the slab only, so they already stand at
-            // podium height; nothing off the slab is ever lifted to 0.7.
+            // podium height; no street-level node is lifted onto the slab.
             if let host = nearestKeptNode(in: plot, orderedKeep: orderedKeep), !claimed.contains(host) {
                 claimed.insert(host)
                 nodes[host].kind = .doorway
@@ -1529,7 +1529,7 @@ private final class NavGraphBuilder {
         let center = CGPoint(x: plot.rect.midX, y: plot.rect.maxY - 1)
         for id in orderedKeep {
             let point = CGPoint(x: nodes[id].x, y: nodes[id].y)
-            guard search.contains(point), nodes[id].z == CityWhimsy.plotSlabHeight else { continue }
+            guard search.contains(point), nodes[id].z == CityScale.plotSlabHeight else { continue }
             switch nodes[id].kind {
             case .sidewalk, .crosswalk, .apron, .park: break
             case .doorway where nodes[id].plotID == plot.id || nodes[id].plotID == nil: break
@@ -1782,7 +1782,7 @@ private final class NavGraphBuilder {
         if let plot = plot(at: point) {
             if plot.civic { return nil }
             if roadLike || hit.river { return nil }
-            return (.apron, 0.7, plot.id)
+            return (.apron, CityScale.plotSlabHeight, plot.id)
         }
         if roadLike { return nil }
         if hit.river { return nil }

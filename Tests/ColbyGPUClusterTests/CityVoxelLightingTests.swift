@@ -110,7 +110,7 @@ final class CityVoxelLightingTests: XCTestCase {
 
     func testVehicleHasSixteenDistinctViewsAndWraps() {
         let car = CityVehicle(id: "commuter", x: 0, y: 0, kind: .queued(RGB(r: 202, g: 71, b: 43)))
-        let stack = CityVoxelVehicles.appearance(for: car).build()
+        let stack = CityVoxelVehicles.appearance(for: car, headlightsOn: true).build()
         let views = (0..<16).map { pixels(stack.rasterize(angle: $0), at: 0.95) }
         XCTAssertEqual(Set(views).count, 16)
         XCTAssertEqual(views[0], pixels(stack.rasterize(angle: 16), at: 0.95))

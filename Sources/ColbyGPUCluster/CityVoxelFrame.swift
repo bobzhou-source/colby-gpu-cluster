@@ -9,6 +9,7 @@ final class CityVoxelFrame {
     let lighting: CityLighting.Sample
     let localIntensity: Double
     let mood: ClusterMood
+    let policy: CityWorldPolicy
     let identity: ClusterIdentity
     let time: TimeInterval
     let flash: Bool
@@ -19,6 +20,7 @@ final class CityVoxelFrame {
     /// Visible runtime era and festival-light strength per plot id.
     let runtimeEras: [String: CityRuntimeEra]
     let festivalLights: [String: Double]
+    let construction: [String: CityWorldSimulation.DensityTransition]
     var storm: Bool { mood.tier == .storm }
     private static let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
     private static let cellSize = density * 8
@@ -32,10 +34,12 @@ final class CityVoxelFrame {
         self.sample = sample
         lighting = CityLighting.sample(palette: sample, storm: frame.mood.tier == .storm)
         mood = frame.mood
+        policy = frame.policy
         localIntensity = CityPixelLighting.localIntensity(lighting, storm: frame.mood.tier == .storm)
         identity = frame.identity
         runtimeEras = frame.runtimeEras
         festivalLights = frame.festivalLights
+        construction = frame.construction
         self.time = time
         self.flash = flash > 0.04
     }
@@ -99,7 +103,7 @@ final class CityVoxelFrame {
         guard !pools.isEmpty else { return }
         var canvas = context
         canvas.blendMode = .screen
-        let z: CGFloat = plot == nil ? 0 : 0.7
+        let z = plot == nil ? 0 : CityScale.plotSlabHeight
         let pad = plot.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
         for (light, bounds) in pools {
             if let pad, !bounds.intersects(pad) { continue }
@@ -169,9 +173,11 @@ extension CityRenderer {
                       frame: CityFrameState, date: Date) {
         let density = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
         let visible = plan.visibleRect.insetBy(dx: -55, dy: -55)
+        let headlightsOn = field.policy.vehicleHeadlightsOn
         func carLights(_ car: CityVehicle, hazard: Bool = false) {
-            guard visible.contains(IsoProjection.project(car.x, car.y)) else { return }
-            CityVoxelVehicles.forEachLight(for: car, hazardOn: hazard) { point, color, radius, power, beam in
+            guard headlightsOn || hazard, visible.contains(IsoProjection.project(car.x, car.y)) else { return }
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: headlightsOn,
+                                          hazardOn: hazard) { point, color, radius, power, beam in
                 field.add(CityPixelLight(position: point * density, color: color, radius: radius * density,
                                          intensity: power, beamHeading: beam))
             }
@@ -192,10 +198,11 @@ extension CityRenderer {
             carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
         }
         for plot in plan.visiblePlots where !plot.isCivic {
+            gatherRisingScaffoldLights(into: field, plot: plot, date: date)
             for building in visiblePavilions(for: plot) {
                 let p = CityVoxelBuildings.origin(plot: plot, building: building)
                 let base = SIMD3(Float(p.x), Float(p.y), 0) * density
-                for light in voxelBuildingLights(for: plot, building: building, sample: field.sample) {
+                for light in voxelBuildingLights(for: plot, building: building, sample: field.sample, date: date) {
                     field.add(CityPixelLight(position: base + light.position, color: light.color,
                                              radius: light.radius, intensity: light.intensity))
                 }
@@ -213,7 +220,7 @@ extension CityRenderer {
             for (index, camp) in staticPaths.campgrounds.enumerated()
             where campKeepout?.contains(camp.center) != true && visible.contains(IsoProjection.project(camp.center.x, camp.center.y)) {
                 let state = frame.campgroundState(index: index, center: camp.center, seed: camp.seed,
-                                                  sample: field.sample, date: date, reduceMotion: reduceMotion)
+                                                  date: date, reduceMotion: reduceMotion)
                 if let light = state.light { field.add(light) }
             }
         }
@@ -231,6 +238,8 @@ extension CityRenderer {
         let ufo = frame.ufo
         if visible.contains(IsoProjection.project(ufo.x, ufo.y)) {
             field.add(ufo.groundLight)
+            let phase = CityVoxelAerial.ufoFrame(at: date, reduceMotion: reduceMotion)
+            if let beacon = CityVoxelAerial.ufoBeaconLight(for: ufo, frame: phase) { field.add(beacon) }
         }
         gatherLeisureLights(into: field, visible: visible)
     }

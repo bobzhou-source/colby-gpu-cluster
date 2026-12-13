@@ -98,8 +98,8 @@ extension CityRenderer {
         return (box, model.visualBounds(tree, baseZ: baseZ, includeWind: true))
     }
 
-    /// Depth entries for every stationary vertical object. Plot podiums are
-    /// 0.7wu slabs; their buildings and trees stand on top (z >= 0.7), so
+    /// Depth entries for every stationary vertical object. Plot podiums
+    /// support the buildings and trees, which start at the slab's top, so
     /// the slab always paints first and anything north of it paints behind.
     nonisolated static func worldDepthEntries(
         plots: [CityPlot],
@@ -116,6 +116,7 @@ extension CityRenderer {
     ) -> [WorldDepthEntry] {
         var entries: [WorldDepthEntry] = []
         entries.reserveCapacity(plots.count * 6 + forest.count + lamps.count + props.count + parkedCars.count + titanSolids.count)
+        let plotZ = CityScale.plotSlabHeight
         for plot in plots {
             if plot.isCivic {
                 let floatZ = civicFloatZ(plot)
@@ -133,7 +134,7 @@ extension CityRenderer {
                 continue
             }
             entries.append(WorldDepthEntry(
-                box: CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: 0, z1: 0.7),
+                box: CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: 0, z1: plotZ),
                 screenBounds: nil,
                 priority: plot.x + plot.y,
                 item: .plotSlab(plot)
@@ -146,8 +147,8 @@ extension CityRenderer {
                     y: plot.y + building.oy,
                     w: building.bw,
                     d: building.bd,
-                    z0: 0.7,
-                    z1: envelope?.maxZ ?? (0.7 + height + 1.4)
+                    z0: plotZ,
+                    z1: envelope?.maxZ ?? (plotZ + height + 1.4)
                 )
                 entries.append(WorldDepthEntry(
                     box: box,
@@ -158,12 +159,12 @@ extension CityRenderer {
                 ))
             }
             for tree in plotTrees(plot) {
-                let geometry = treeDepthBox(tree, baseZ: 0.7)
+                let geometry = treeDepthBox(tree, baseZ: plotZ)
                 entries.append(WorldDepthEntry(
                     box: geometry.box,
                     screenBounds: geometry.screen,
                     priority: geometry.box.centroidKey,
-                    item: .plotTree(plot, tree, lollipop: false, z: 0.7)
+                    item: .plotTree(plot, tree, lollipop: false, z: plotZ)
                 ))
             }
         }

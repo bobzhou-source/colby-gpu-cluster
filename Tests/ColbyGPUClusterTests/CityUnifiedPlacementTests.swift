@@ -96,7 +96,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let rear = CGVector(dx: -sin(theta), dy: cos(theta))
             let step = CityPlacementPlan.Prop.angleStep(rear: rear)
             XCTAssertEqual(step, index)
-            let bench = CityPlacementPlan.Prop(x: 10, y: 10, z: 0.7, angleStep: step, kind: .bench)
+            let bench = CityPlacementPlan.Prop(x: 10, y: 10, z: CityScale.plotSlabHeight, angleStep: step, kind: .bench)
             XCTAssertEqual(bench.rearNormal.dx, rear.dx, accuracy: 1e-9)
             XCTAssertEqual(bench.rearNormal.dy, rear.dy, accuracy: 1e-9)
             // The rasterizer draws the backrest (local +Y) along the screen
@@ -149,9 +149,10 @@ final class CityUnifiedPlacementTests: XCTestCase {
         XCTAssertEqual(across.height, bench.halfWidth * 2, accuracy: 1e-9)
         let diagonal = CityPlacementPlan.Prop(x: 0, y: 0, z: 0, angleStep: 2, kind: .bench).rotatedFootprintRect
         XCTAssertEqual(diagonal.width, (bench.halfWidth + bench.halfDepth) * 2 * cos(.pi / 4), accuracy: 1e-9)
-        let box = CityPlacementPlan.Prop(x: 3, y: 4, z: 0.7, angleStep: 0, kind: .bench).worldBox
-        XCTAssertEqual(box.minZ, 0.7)
-        XCTAssertEqual(box.maxZ, 0.7 + bench.height, accuracy: 1e-9)
+        let benchZ = CityScale.plotSlabHeight
+        let box = CityPlacementPlan.Prop(x: 3, y: 4, z: benchZ, angleStep: 0, kind: .bench).worldBox
+        XCTAssertEqual(box.minZ, benchZ)
+        XCTAssertEqual(box.maxZ, benchZ + bench.height, accuracy: 1e-9)
     }
 
     func testNoNavNodeStandsInsideAnyPropFootprint() {

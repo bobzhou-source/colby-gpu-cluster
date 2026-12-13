@@ -80,21 +80,6 @@ import XCTest
         XCTAssertTrue(extent.contains(CGRect(x: corgi.x - dog, y: corgi.y - dog, width: 2 * dog, height: 2 * dog)))
     }
 
-    func testLawnLeisureRetiresInStormsAndAtNight() {
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .calm), 1)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0.52, tier: .calm), 1)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .storm), 0)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .surge), 0)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .active), 1)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0.75, tier: .calm), 0)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0.72, tier: .calm), 0)
-        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 1, tier: .calm), 0)
-        // Dusk fades smoothly instead of popping.
-        let samples = stride(from: 0.52, through: 0.72, by: 0.02).map { CityWhimsy.leisureOpacity(night: $0, tier: .calm) }
-        XCTAssertEqual(samples, samples.sorted(by: >))
-        XCTAssertTrue(samples.contains { $0 > 0.2 && $0 < 0.8 })
-    }
-
     func testActivityFallsBackInsideThePlazaWhenTheMeadowIsFull() throws {
         let (scape, _) = colbyStaticPaths()
         let base = CityOccupancy(scape: scape)

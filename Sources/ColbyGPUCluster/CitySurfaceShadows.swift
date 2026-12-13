@@ -40,7 +40,7 @@ extension CityRenderer {
     }
 
     func receiver(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> String? {
-        guard z >= CityWhimsy.plotSlabHeight else { return nil }
+        guard z >= CityScale.plotSlabHeight else { return nil }
         return plan.visiblePlots.first {
             !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d
         }?.id

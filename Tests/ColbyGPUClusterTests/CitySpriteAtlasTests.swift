@@ -116,7 +116,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 camera: camera,
                 band: .city,
                 frame: directorA.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion),
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: sample),
                 refreshState: .fresh,
                 hoverPoint: nil,
                 selectedPlotID: nil,
@@ -135,7 +135,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 camera: camera,
                 band: .city,
                 frame: directorA.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion),
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: sample),
                 refreshState: .fresh,
                 hoverPoint: nil,
                 selectedPlotID: nil,
@@ -295,7 +295,8 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: date, sample: nightSample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: nightSample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -307,7 +308,8 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: date, sample: nightSample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: nightSample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -591,7 +593,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 camera: camera,
                 band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion),
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: sample),
                 refreshState: .fresh,
                 hoverPoint: nil,
                 selectedPlotID: nil,
@@ -612,7 +614,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 camera: camera,
                 band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion),
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: sample),
                 refreshState: .fresh,
                 hoverPoint: nil,
                 selectedPlotID: nil,
@@ -773,7 +775,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 camera: camera,
                 band: .street,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion),
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: daySample),
                 refreshState: .fresh,
                 hoverPoint: nil,
                 selectedPlotID: nil,
@@ -793,7 +795,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 camera: camera,
                 band: .street,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion),
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: daySample),
                 refreshState: .fresh,
                 hoverPoint: nil,
                 selectedPlotID: nil,
@@ -1243,7 +1245,8 @@ final class CitySpriteAtlasTests: XCTestCase {
                             context: &ctx, size: sz, date: date, sample: sample,
                             palette: AppTheme.graphite.palette, camera: camera, band: band,
                             frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                                 date: date, band: band, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                                 date: date, band: band, reduceMotion: r.reduceMotion, sample: sample),
+                            refreshState: .fresh,
                             hoverPoint: nil, selectedPlotID: nil, bubble: nil
                         )
                     }
@@ -1355,7 +1358,8 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: date, sample: sample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: hits
             )
         }
@@ -1368,7 +1372,8 @@ final class CitySpriteAtlasTests: XCTestCase {
                 context: &ctx, size: sz, date: date, sample: sample,
                 palette: AppTheme.graphite.palette, camera: camera, band: .city,
                 frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1399,11 +1404,13 @@ final class CitySpriteAtlasTests: XCTestCase {
             _ = try renderCityLayer(size: size) { ctx, sz in
                 var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: [plot.id: stage], renderStyle: .sprites)
                 renderer.spriteAtlas = atlas
+                let sample = CityPalette.sample(t: 0.5)
                 renderer.drawLiveOverlay(
-                    context: &ctx, size: sz, date: date, sample: CityPalette.sample(t: 0.5),
+                    context: &ctx, size: sz, date: date, sample: sample,
                     palette: AppTheme.graphite.palette, camera: camera, band: .city,
                     frame: director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths,
-                                          date: date, band: .city, reduceMotion: renderer.reduceMotion), refreshState: .fresh,
+                                          date: date, band: .city, reduceMotion: renderer.reduceMotion, sample: sample),
+                    refreshState: .fresh,
                     hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: sink
                 )
             }
@@ -1800,7 +1807,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: calmSimulation.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1809,7 +1817,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1818,7 +1827,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0.addingTimeInterval(0.35), sample: sample, palette: AppTheme.graphite.palette,
                 camera: closeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0.addingTimeInterval(0.35), band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0.addingTimeInterval(0.35), band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1855,7 +1865,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: bridgeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1865,7 +1876,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: bridgeCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1898,7 +1910,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil
             )
         }
@@ -1907,7 +1920,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.drawLiveOverlay(
                 context: &ctx, size: sz, date: t0, sample: sample, palette: AppTheme.graphite.palette,
                 camera: citizenCam, band: .street, frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: t0, band: .street, reduceMotion: r.reduceMotion), refreshState: .fresh,
+                                     date: t0, band: .street, reduceMotion: r.reduceMotion, sample: sample),
+                refreshState: .fresh,
                 hoverPoint: pointerOnCitizen, selectedPlotID: nil, bubble: nil, hitSink: CitySceneHitSink()
             )
         }

@@ -26,7 +26,7 @@ enum CityVoxelProps {
         Int((CGFloat(texels) / CityScale.campgroundScale).rounded())
     }
 
-    /// Stone fire ring and crossed logs; the flame is a clocked overlay.
+    /// Stone fire ring and crossed logs; used on their own for the shadow pass.
     static func campHearth() -> CityVoxelStack {
         var stack = CityVoxelStack()
         for (x, y) in [(9, 0), (4, 8), (-5, 8), (-9, 0), (-4, -8), (5, -8)] {
@@ -38,8 +38,51 @@ enum CityVoxelProps {
         return stack
     }
 
+    static let campfireFlameFrameCount = 4
+    static let campfireCoalsThreshold = 0.35
+
+    static func campfireCoals() -> CityVoxelStack {
+        var stack = campHearth()
+        stack.box(-4, -3, 2, 8, 7, 2, 0x4C302B)
+        stack.box(-3, -2, 4, 6, 5, 1, 0x8F3525, emission: 126)
+        stack.box(-2, 1, 5, 2, 1, 1, 0xE05B26, emission: 206)
+        stack.box(1, -2, 5, 2, 2, 1, 0xEE792C, emission: 212)
+        stack.box(2, 2, 5, 1, 1, 1, 0xFFAD41, emission: 230)
+        return stack
+    }
+
+    static func campfire(frame: Int) -> CityVoxelStack {
+        var stack = campfireCoals()
+        let (dx, dy, height, side) = switch frame & (campfireFlameFrameCount - 1) {
+        case 0: (-2, 0, 14, 10)
+        case 1: (0, -2, 15, 9)
+        case 2: (2, 0, 16, 12)
+        default: (1, 2, 13, 11)
+        }
+        let garnet: UInt32 = 0xD83C23
+        let orange: UInt32 = 0xF66323
+        let gold: UInt32 = 0xFFB528
+        let cream: UInt32 = 0xFFF1AA
+        // An uneven base and three narrowing tongues. Hot veins reach the
+        // visible faces instead of sitting occluded inside a solid shell.
+        stack.box(-4, -3, 5, 8, 7, 2, garnet, emission: 224)
+        stack.box(-3, -2, 6, 6, 6, 3, orange, emission: 246)
+        stack.box(-5, -1, 6, 3, 3, side - 6, garnet, emission: 227)
+        stack.box(-5, -1, side, 2, 2, 2, orange, emission: 240)
+        stack.box(2, -4, 6, 3, 3, 5, orange, emission: 231)
+        stack.box(3, -4, 11, 2, 2, 1 + frame % 2, garnet, emission: 235)
+        stack.box(dx - 2, dy - 2, 8, 4, 4, height - 10, orange, emission: 247)
+        stack.box(dx - 1, dy - 1, height - 2, 2, 2, 2, garnet, emission: 239)
+        stack.box(-2, 3, 6, 5, 2, 3, gold, emission: 252)
+        stack.box(2, -2, 6, 2, 5, 3, gold, emission: 252)
+        stack.box(-1 + dx, 1 + dy, 9, 3, 1, height - 11, gold, emission: 255)
+        stack.box(-1, 4, 6, 3, 1, 2, cream, emission: 255)
+        stack.box(3, 0, 6, 1, 3, 2, cream, emission: 255)
+        return stack
+    }
+
     /// One ridge tent with its groundsheet and backpack, centred on its site.
-    static func campTent(index: Int) -> CityVoxelStack {
+    static func campTent(index: Int, occupied: Bool = false) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.campTent
         let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
@@ -52,10 +95,11 @@ enum CityVoxelProps {
         for lift in 0..<lifts {
             let half = 1 + (d / 2 - 3) * (lifts - 1 - lift) / (lifts - 1)
             let z = 2 + lift * 2
-            stack.box(x + 2, -half, z, w - 4, 2 * half, 2, canvas)
+            stack.box(x + 2, -half, z, w - 4, 2 * half, 2, canvas, emission: occupied ? 32 : 0)
             if half >= 5 {
                 let opening = half / 2
-                stack.box(x + w - 3, -opening, z, 1, 2 * opening, 2, 0x424A49)
+                stack.box(x + w - 3, -opening, z, 1, 2 * opening, 2, occupied ? 0xFFB861 : 0x424A49,
+                          emission: occupied ? 210 : 0)
             }
         }
         stack.box(x, -1, h - 2, w, 2, 2, endGrain, material: .wood)

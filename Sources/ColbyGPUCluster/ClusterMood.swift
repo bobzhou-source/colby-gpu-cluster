@@ -250,17 +250,6 @@ struct ClusterMood: Sendable, Equatable {
         }
     }
 
-    /// Walk-speed addition the navigator maps into its 1.0x...1.6x range.
-    /// Calm 0, active 0.35, surge 0.6, storm 1.
-    var walkBriskness: Double {
-        switch tier {
-        case .calm: 0
-        case .active: 0.35
-        case .surge: 0.6
-        case .storm: 1.0
-        }
-    }
-
     private func sortedPlotIDs(_ include: (NodeMood) -> Bool) -> [String] {
         nodesByPlotID.compactMap { include($0.value) ? $0.key : nil }.sorted()
     }

@@ -63,7 +63,7 @@ final class CityNavGraphTests: XCTestCase {
             }
             let node = graph.nodes[id]
             let near = CGRect(x: plot.x - 1.5, y: plot.y - 1.5, width: plot.w + 3, height: plot.d + 3)
-            if node.kind != .doorway || abs(node.z - 0.7) > 0.01 || !near.contains(CGPoint(x: node.x, y: node.y)) {
+            if node.kind != .doorway || abs(node.z - CityScale.plotSlabHeight) > 0.01 || !near.contains(CGPoint(x: node.x, y: node.y)) {
                 misplaced.append("\(plot.id)@\(node.x),\(node.y) z=\(node.z) \(node.kind)")
             }
         }

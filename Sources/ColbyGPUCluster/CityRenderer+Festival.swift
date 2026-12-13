@@ -43,7 +43,8 @@ extension CityRenderer {
         guard let voxelFrame, band != .province, sample.night > Self.festivalNightThreshold,
               !frame.festivalLights.isEmpty else { return }
         let pixel = IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit * CGFloat(voxelFrame.rasterStride)
-        let top = 0.7 + Self.festivalPoleHeight
+        let plotZ = CityScale.plotSlabHeight
+        let top = plotZ + Self.festivalPoleHeight
         for plot in plan.visiblePlots where !plot.isCivic {
             guard let strength = frame.festivalLights[plot.id] else { continue }
             let glow = Self.festivalGlow(strength: strength, night: sample.night)
@@ -53,13 +54,13 @@ extension CityRenderer {
                 let box = CityWorldBox(
                     x: min(span.a.x, span.b.x) - 0.12, y: min(span.a.y, span.b.y) - 0.12,
                     w: abs(span.b.x - span.a.x) + 0.24, d: abs(span.b.y - span.a.y) + 0.24,
-                    z0: 0.7, z1: top + 0.2
+                    z0: plotZ, z1: top + 0.2
                 )
                 let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
                 guard plan.visibleRect.intersects(bounds) else { continue }
                 queue.enqueue(CitySceneEntity(
                     id: "festival-\(plot.id)-\(index)", layer: .world,
-                    anchor: CityWorldAnchor(x: box.minX, y: box.minY, z: 0.7), sortKey: box.centroidKey,
+                    anchor: CityWorldAnchor(x: box.minX, y: box.minY, z: plotZ), sortKey: box.centroidKey,
                     box: box, projectedVisualBounds: bounds
                 )) { context in
                     Self.drawFestivalSpan(context: &context, a: span.a, b: span.b, closes: span.closes,
@@ -76,7 +77,7 @@ extension CityRenderer {
             guard let strength = field.festivalLights[plot.id] else { continue }
             let glow = Self.festivalGlow(strength: strength, night: field.sample.night)
             guard glow > 0.01 else { continue }
-            let z = Float(0.7 + Self.festivalPoleHeight - Self.festivalSag)
+            let z = Float(CityScale.plotSlabHeight + Self.festivalPoleHeight - Self.festivalSag)
             let inset = Self.festivalPoleInset
             field.emit(SIMD3(Float(plot.x + plot.w / 2), Float(plot.y + plot.d - inset), z), 0xffc46a, 3.6, Float(0.85 * glow))
             field.emit(SIMD3(Float(plot.x + plot.w - inset), Float(plot.y + plot.d / 2), z), 0xffc46a, 3.6, Float(0.85 * glow))
@@ -102,7 +103,7 @@ extension CityRenderer {
         }
         var poles = Path(), caps = Path()
         for pole in closes ? [a, b] : [a] {
-            let foot = snap(IsoProjection.project(pole.x, pole.y, 0.7))
+            let foot = snap(IsoProjection.project(pole.x, pole.y, CityScale.plotSlabHeight))
             let head = snap(IsoProjection.project(pole.x, pole.y, top + 0.1))
             poles.addRect(CGRect(x: foot.x - pixel, y: head.y, width: 2 * pixel, height: foot.y - head.y))
             caps.addRect(CGRect(x: head.x - 2 * pixel, y: head.y - pixel, width: 4 * pixel, height: 2 * pixel))

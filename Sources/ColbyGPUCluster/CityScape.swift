@@ -197,7 +197,7 @@ extension CityScape {
         let onSlab = plots.contains {
             !$0.isCivic && CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).contains(point)
         }
-        return onSlab ? 0.7 : 0.05
+        return onSlab ? CityScale.plotSlabHeight : 0.05
     }
 }
 

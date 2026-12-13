@@ -176,6 +176,59 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         }
     }
 
+    func testWideAndBlockStreetsPaintWorldSpacedSidewalkJointsAndCurbLips() throws {
+        let network = scape.roadNetwork
+        let paint = try XCTUnwrap(paths.roadPaint[.city])
+        func world(_ point: CGPoint) -> CGPoint {
+            let (x, y) = IsoProjection.unproject(point)
+            return CGPoint(x: x, y: y)
+        }
+        // SwiftUI Path can round coordinates through single-precision storage.
+        func near(_ a: CGPoint, _ b: CGPoint) -> Bool { hypot(a.x - b.x, a.y - b.y) < 1e-4 }
+        var edges: [(CGPoint, CGPoint)] = []
+        var start = CGPoint.zero
+        paint.sidewalkJoints.forEach { element in
+            switch element {
+            case let .move(to: point): start = world(point)
+            case let .line(to: point): edges.append((start, world(point)))
+            default: break
+            }
+        }
+
+        for half: CGFloat in [3, 2, 0.72] {
+            let segment = try XCTUnwrap(network.segments.first {
+                $0.layer == .city && $0.hasSidewalks && $0.half == half
+                    && ($0.isHorizontal ? $0.b.x - $0.a.x : $0.b.y - $0.a.y) > 8
+            }, "missing a sidewalk on a street with half-width \(half)")
+            let lo = segment.isHorizontal ? segment.a.x : segment.a.y
+            let hi = segment.isHorizontal ? segment.b.x : segment.b.y
+            let first = ((lo + 1) / 1.5).rounded(.up) * 1.5
+            func point(station: CGFloat, offset: CGFloat) -> CGPoint {
+                segment.isHorizontal
+                    ? CGPoint(x: station, y: segment.a.y + offset)
+                    : CGPoint(x: segment.a.x + offset, y: station)
+            }
+            // At a junction, another street's asphalt can cover this curb.
+            let station = try XCTUnwrap(stride(from: first, through: hi - 2.5, by: 1.5).first { station in
+                let center = point(station: station, offset: 0)
+                return network.intersections.allSatisfy { hypot($0.point.x - center.x, $0.point.y - center.y) > 3.5 }
+            })
+            for side: CGFloat in [-1, 1] {
+                for at in [station, station + 1.5] {
+                    let inner = point(station: at, offset: side * (half + CityRoadNetwork.curbWidth))
+                    let outer = point(station: at, offset: side * (half + CityRoadNetwork.sidewalkWidth(forHalf: half)))
+                    XCTAssertTrue(edges.contains { near($0.0, inner) && near($0.1, outer) },
+                                  "missing transverse sidewalk joint \(inner)–\(outer)")
+                }
+                let lip = point(station: station, offset: side * (half + 0.025))
+                let projected = IsoProjection.project(lip.x, lip.y)
+                XCTAssertTrue(paint.curb.contains(projected))
+                XCTAssertTrue(paint.curbLip.contains(projected))
+                XCTAssertFalse(paint.asphalt.contains(projected), "asphalt covers the curb lip")
+            }
+        }
+    }
+
     func testWaterPlantsKeepClearOfTheDeckAndBothAbutments() {
         let deck = scape.bridgeDeck
         let reserved = deck.insetBy(dx: -1.49, dy: -1.49)

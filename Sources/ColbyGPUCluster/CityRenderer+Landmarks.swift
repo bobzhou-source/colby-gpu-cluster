@@ -671,19 +671,13 @@ extension CityRenderer {
 
     func drawSearchlight(
         context: inout GraphicsContext,
-        plot: CityPlot,
-        building: BuildingSpec,
+        roof: CityWorldAnchor,
         angle: Angle,
         visibleRect: CGRect,
         cameraScale: CGFloat,
         sample: CityPalette.Sample,
-        hideProjectorBox: Bool = false
+        hideProjectorBox: Bool
     ) {
-        let roof = (
-            x: plot.x + building.ox + building.bw / 2,
-            y: plot.y + building.oy + building.bd / 2,
-            z: building.h + 0.3
-        )
         let apex = IsoProjection.project(roof.x, roof.y, roof.z)
         guard CityRenderPolicies.shouldDrawSearchlight(apex: apex, in: visibleRect) else { return }
 

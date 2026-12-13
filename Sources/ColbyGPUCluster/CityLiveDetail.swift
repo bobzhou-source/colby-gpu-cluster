@@ -54,21 +54,20 @@ struct CityCampgroundState: Equatable, Sendable {
 
     let queue: CityCampgroundQueue
     let light: CityPixelLight?
-    let flicker: Double
+    let fireIntensity: Double
     let stokeProgress: Double?
 
     var tentCount: Int { queue.tentCount }
     var pendingGPU: Int { queue.pendingGPU }
     var pendingCPU: Int { queue.pendingCPU }
     var reasonText: String { queue.reasonText }
-    var campfireLit: Bool { light != nil }
 
-    init(queue: CityCampgroundQueue, center: CGPoint, seed: Int, night: Double, storm: Bool,
+    init(queue: CityCampgroundQueue, center: CGPoint, seed: Int, policy: CityWorldPolicy,
          date: Date, stokedAt: Date? = nil, reduceMotion: Bool = false) {
         self.queue = queue
-        guard queue.tentCount > 0, night > 0.25 || storm else {
+        fireIntensity = queue.tentCount > 0 ? policy.campfireIntensity : 0
+        guard fireIntensity > 0 else {
             light = nil
-            flicker = 0
             stokeProgress = nil
             return
         }
@@ -77,12 +76,13 @@ struct CityCampgroundState: Equatable, Sendable {
         stokeProgress = reduceMotion ? nil : progress
         let phase = Double(seed % 6_283) / 1_000
         let seconds = date.timeIntervalSinceReferenceDate
-        flicker = reduceMotion ? 1
+        let coals = fireIntensity < CityVoxelProps.campfireCoalsThreshold
+        let flicker = reduceMotion ? 1
             : 1 + 0.14 * sin(seconds * 8.4 + phase) + 0.075 * sin(seconds * 17.9 + phase * 2)
         let stoke = stokeProgress.map { 0.56 * sin($0 * .pi) } ?? 0
-        let units = Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
-        light = CityPixelLight(position: SIMD3(Float(center.x), Float(center.y), 0.48) * units,
+        let units = Float(CityScale.groundTexelsPerWorldUnit)
+        light = CityPixelLight(position: SIMD3(Float(center.x), Float(center.y), coals ? 0.22 : 0.48) * units,
                                color: 0xFF983F, radius: 4.8 * units,
-                               intensity: Float(1.65 * flicker + stoke))
+                               intensity: Float((1.65 * flicker + stoke) * fireIntensity))
     }
 }

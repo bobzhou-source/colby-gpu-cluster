@@ -40,8 +40,10 @@ enum CityVoxelVehicles {
         var lampZ: Int { tireRadius + 6 }
     }
 
-    fileprivate enum LampState: UInt8 {
-        case off, running, hazard
+    fileprivate struct LampState: OptionSet {
+        let rawValue: UInt8
+        static let running = Self(rawValue: 1)
+        static let hazard = Self(rawValue: 2)
     }
 
     struct Appearance {
@@ -68,7 +70,7 @@ enum CityVoxelVehicles {
         }
     }
 
-    static func appearance(for car: CityVehicle, hazardOn: Bool = false) -> Appearance {
+    static func appearance(for car: CityVehicle, headlightsOn: Bool = false, hazardOn: Bool = false) -> Appearance {
         let hash = car.roadStyleHash
         let style = CityVehicle.roadStyle(forHash: hash)
         let paint: UInt32
@@ -78,7 +80,11 @@ enum CityVoxelVehicles {
         case .ambient: paint = townCoats[(hash / 10) % townCoats.count]
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
-        let lamps: LampState = car.lampsOn ? (hazardOn ? .hazard : .running) : .off
+        var lamps: LampState = []
+        if car.canRunLights {
+            if headlightsOn { lamps.insert(.running) }
+            if hazardOn { lamps.insert(.hazard) }
+        }
         let body = style == .taxi ? mix(0xdca746, paint, 0.16) : paint
         return Appearance(style: style, paint: body, lamps: lamps)
     }
@@ -92,10 +98,10 @@ enum CityVoxelVehicles {
     /// Visitors receive world-space positions and world-unit radii. The frame
     /// light grid does the conversion to anchor-relative texels for shading.
     static func forEachLight(
-        for car: CityVehicle, hazardOn: Bool = false,
+        for car: CityVehicle, headlightsOn: Bool, hazardOn: Bool = false,
         _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void
     ) {
-        guard car.lampsOn else { return }
+        guard car.canRunLights, headlightsOn || hazardOn else { return }
         let style = car.roadStyle
         let profile = Profile(style: style)
         let center = car.voxelCenter
@@ -118,16 +124,18 @@ enum CityVoxelVehicles {
         // keep a single car from occupying all four wall-light slots.
         let front = Float(profile.halfLength) + 0.5
         let height = Float(profile.lampZ) + 1.5
-        socket(front, height, 0xffce83, 4.2, 1.42, beam: heading.angle)
-        socket(-front, height, taillight, 1.48, 1.04)
+        if headlightsOn {
+            socket(front, height, 0xffce83, 4.2, 1.42, beam: heading.angle)
+            socket(-front, height, taillight, 1.48, 1.04)
+            if style == .serviceTruck {
+                socket(12, Float(style.heightTexels - 1), amberLight, 0.52, 0.38)
+            } else if style == .taxi {
+                socket(-2, Float(style.heightTexels - 2), headlight, 0.42, 0.28)
+            }
+        }
         if hazardOn {
             socket(front, height, amberLight, 0.90, 0.75)
             socket(-front, height, amberLight, 0.90, 0.75)
-        }
-        if style == .serviceTruck {
-            socket(12, Float(style.heightTexels - 1), amberLight, 0.52, 0.38)
-        } else if style == .taxi {
-            socket(-2, Float(style.heightTexels - 2), headlight, 0.42, 0.28)
         }
     }
 
@@ -294,7 +302,7 @@ enum CityVoxelVehicles {
         }
         if taxi {
             stack.box(-7, -3, roofZ, 10, 6, 1, undercarriage, material: .metal)
-            stack.box(-6, -2, roofZ + 1, 8, 4, 2, 0xf1d692, material: .glass, emission: lamps == .off ? 0 : 160)
+            stack.box(-6, -2, roofZ + 1, 8, 4, 2, 0xf1d692, material: .glass, emission: lamps.contains(.running) ? 160 : 0)
             stack.box(-5, -1, roofZ + 3, 6, 2, 1, 0xffeac2, material: .metal)
         }
     }
@@ -333,7 +341,7 @@ enum CityVoxelVehicles {
         shell(&stack, x0: 1, x1: profile.halfLength - 2, halfWidth: profile.halfWidth, z: 16, h: 3, bevel: 2, paint: sage)
         cab(&stack, rear: 2, front: 23, base: roofZ - 10, steps: 4, halfWidth: 10, paint: sage, rearRake: false, pillars: false)
         stack.box(7, -4, roofZ, 10, 8, 1, undercarriage, material: .metal)
-        stack.box(8, -3, roofZ + 1, 8, 6, 1, amberLight, material: .glass, emission: lamps == .off ? 0 : 202)
+        stack.box(8, -3, roofZ + 1, 8, 6, 1, amberLight, material: .glass, emission: lamps.contains(.running) ? 202 : 0)
         stack.box(-29, -11, 15, 30, 22, 2, undercarriage, material: .metal)
         // A real open utility bed: boards, corner stakes, a strapped toolbox
         // and an offset coil housing remain legible from either side.
@@ -365,6 +373,7 @@ enum CityVoxelVehicles {
 
     private static func lampsAndBumpers(_ stack: inout CityVoxelStack, profile: Profile, lamps: LampState) {
         let end = profile.halfLength, width = profile.halfWidth, y = profile.lampY
+        let running = lamps.contains(.running), hazard = lamps.contains(.hazard)
         for face in 0..<2 {
             let front = face == 0
             let x = front ? end : -end - 1
@@ -377,10 +386,10 @@ enum CityVoxelVehicles {
             for side in 0..<2 {
                 let lampY = side == 0 ? -y - 2 : y - 2
                 let markerY = side == 0 ? -width : width - 2
-                stack.box(x, lampY, z, 1, 4, 3, lamps == .off ? trim : lens, material: .glass,
-                          emission: lamps == .off ? 0 : (front ? 255 : 220))
-                stack.box(x, markerY, z, 1, 2, 1, lamps == .hazard ? amberLight : 0xb98347, material: .glass,
-                          emission: lamps == .hazard ? 235 : 0)
+                stack.box(x, lampY, z, 1, 4, 3, running ? lens : trim, material: .glass,
+                          emission: running ? (front ? 255 : 220) : 0)
+                stack.box(x, markerY, z, 1, 2, 1, hazard ? amberLight : 0xb98347, material: .glass,
+                          emission: hazard ? 235 : 0)
             }
         }
     }
@@ -393,7 +402,8 @@ extension CityRenderer {
         guard !frame.vehicles.commuteByPlotID.isEmpty else { return }
         let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm))
         let cull = plan.visibleRect.insetBy(dx: -19, dy: -19)
-        let cone = CityRenderPolicies.headlightCone(band: band)
+        let headlightsOn = frame.policy.vehicleHeadlightsOn
+        let cone = headlightsOn ? CityRenderPolicies.headlightCone(band: band) : nil
         for plot in scape.sortedPlots {
             guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
             for car in cars where cull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) {
@@ -409,8 +419,8 @@ extension CityRenderer {
                     sortKey: IsoProjection.sortKey(x: car.x, y: car.y), box: box,
                     projectedVisualBounds: carBounds, hitTarget: .commuteCar(car.id)
                 )) { [self] context in
-                    drawVehicle(context: &context, car: car, sample: sample)
-                    if !voxel, car.lampsOn, let cone {
+                    drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn)
+                    if !voxel, car.canRunLights, let cone {
                         var light = context
                         light.translateBy(x: 0, y: -car.surfaceZ * IsoProjection.fz)
                         drawHeadlightCone(context: &light, at: (car.x, car.y), heading: car.voxelHeading.direction, cone: cone)

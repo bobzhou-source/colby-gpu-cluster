@@ -447,7 +447,7 @@ final class CityRenderSnapshotTests: XCTestCase {
                         camera: camera,
                         band: band,
                         frame: director.frame(scape: scene.scape, staticPaths: scene.staticPaths,
-                                             date: renderDate, band: band, reduceMotion: scene.reduceMotion),
+                                             date: renderDate, band: band, reduceMotion: scene.reduceMotion, sample: sample),
                         refreshState: refreshState,
                         hoverPoint: nil,
                         selectedPlotID: nil,

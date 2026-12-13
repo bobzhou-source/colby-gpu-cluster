@@ -23,7 +23,9 @@ final class CityReactivityHitTests: XCTestCase {
     func testProvinceHoverUsesThePaintedPlotAndDrawsItsTooltip() throws {
         let (scape, paths, director) = fixture()
         let date = now
-        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .province, reduceMotion: true)
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .province,
+                                   reduceMotion: true, sample: sample)
         let plot = try XCTUnwrap(scape.plots.first { $0.id == "n1-gpu1" })
         let viewport = CGSize(width: 240, height: 155)
         let focus = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, 1)
@@ -33,7 +35,7 @@ final class CityReactivityHitTests: XCTestCase {
         let hits = CitySceneHitSink()
         func render(hover: CGPoint?) throws -> Data {
             let picture = Canvas { context, size in
-                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: CityPalette.sample(t: 0.5),
+                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
                                          palette: AppTheme.graphite.palette, camera: camera, band: .province,
                                          frame: frame, refreshState: .fresh, hoverPoint: hover, selectedPlotID: nil,
                                          bubble: nil, hitSink: hits)

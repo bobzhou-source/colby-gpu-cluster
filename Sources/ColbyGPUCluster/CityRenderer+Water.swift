@@ -81,6 +81,7 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         speedMultiplier: Double,
         mood: ClusterMood,
+        policy: CityWorldPolicy,
         visibleRect: CGRect,
         hitSink: CitySceneHitSink?
     ) {
@@ -105,8 +106,12 @@ extension CityRenderer {
             context.fill(Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1)), with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
         }
         drawRiverRippleRings(context: &context, date: tempoDate, visibleRect: visible)
-        drawRiverRain(context: &context, tier: mood.tier, time: time, sample: sample, visibleRect: visibleRect)
-        drawMooredRowboat(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
+        if policy.wet {
+            drawRiverRain(context: &context, storm: mood.tier == .storm, time: time, sample: sample, visibleRect: visibleRect)
+        }
+        if policy.rowboatActive {
+            drawMooredRowboat(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
+        }
         drawRiverReeds(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
         drawRiverDucks(context: &context, date: date, sample: sample, speedMultiplier: speedMultiplier, hitSink: hitSink)
     }
@@ -154,10 +159,8 @@ extension CityRenderer {
         return CityScape.riverPoint(station.s, lateral: lateral)
     }
 
-    private func drawRiverRain(context: inout GraphicsContext, tier: WeatherTier, time: TimeInterval,
+    private func drawRiverRain(context: inout GraphicsContext, storm: Bool, time: TimeInterval,
                                sample: CityPalette.Sample, visibleRect: CGRect) {
-        guard tier >= .surge else { return }
-        let storm = tier == .storm
         let color = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.68), sample: sample, attenuation: 0.55)
         let visible = visibleRect.insetBy(dx: -5, dy: -3)
         for station in CityRiverLife.stations {

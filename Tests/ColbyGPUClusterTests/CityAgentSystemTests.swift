@@ -124,8 +124,8 @@ final class CityAgentSystemTests: XCTestCase {
 
     func testStormChangesWalkersAndPendingWaitsWithoutACampground() {
         var storm = CityAgentDrivers()
-        storm.isStorm = true
-        storm.briskness = 1
+        storm.pedestrianUmbrellas = true
+        storm.pedestrianHurryFactor = 1.6
         let stormSystem = makeSystem()
         stormSystem.advance(to: start, drivers: storm)
         var umbrellas = 0
