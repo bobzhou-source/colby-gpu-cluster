@@ -663,6 +663,10 @@ struct CityVehicleSystem {
     }
 
     struct FerryDock: Sendable {
+        /// Lateral distance from the bank line to the moored ferry's center.
+        /// It clears the 2-unit voxel shore bevel plus the timber landing stage.
+        static let mooringInset: CGFloat = 4.0
+
         let station: CGFloat
         let side: CGFloat
         let shoreline: CGFloat
@@ -673,7 +677,7 @@ struct CityVehicleSystem {
         }
 
         var mooring: CGPoint {
-            let point = CityScape.riverPoint(station, lateral: side * (shoreline - 2.15))
+            let point = CityScape.riverPoint(station, lateral: side * (shoreline - Self.mooringInset))
             return CGPoint(x: point.x, y: point.y)
         }
     }
@@ -751,11 +755,14 @@ struct CityVehicleSystem {
                            reasonText: docked ? "Moored at the dock" : "Crossing the river", isDocked: docked)
     }
 
+    /// Near the dock the route holds the mooring inset from the local bank,
+    /// so the hull never cuts into the shore bevel as the river narrows.
     private static func ferryPath(_ station: CGFloat) -> CGPoint {
         let dock = ferryDock
         if station == dock.station { return dock.mooring }
         let blend = ease(1 - abs(station - dock.station) / 0.11)
-        let p = CityScape.riverPoint(station, lateral: dock.side * (dock.shoreline - 2.15) * blend)
+        let inset = CityScape.riverHalfWidth(station) - FerryDock.mooringInset
+        let p = CityScape.riverPoint(station, lateral: dock.side * inset * blend)
         return CGPoint(x: p.x, y: p.y)
     }
 

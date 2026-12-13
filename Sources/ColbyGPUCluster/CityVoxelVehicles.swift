@@ -6,13 +6,16 @@ import SwiftUI
 /// and emitter sockets in the same texel space so lights follow the actual turn.
 enum CityVoxelVehicles {
     private static let texelsPerWorldUnit = CityScale.groundTexelsPerWorldUnit
+    /// Lantern height over the flat sprite-style ferry.
     static let ferryLanternZ: CGFloat = 0.8
 
+    /// The voxel ferry's bow lantern as a world light.
     static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? {
         guard night > 0.25 else { return nil }
         let unit = Float(texelsPerWorldUnit)
-        return CityPixelLight(position: SIMD3(Float(ferry.x), Float(ferry.y), Float(ferryLanternZ)) * unit,
-                              color: 0xFFC171, radius: 4.2 * unit, intensity: 1.25)
+        let p = CityVoxelWatercraft.ferryLanternPoint(ferry)
+        return CityPixelLight(position: SIMD3(Float(p.x), Float(p.y), Float(p.z)) * unit,
+                              color: CityVoxelWatercraft.ferryLanternColor, radius: 4.2 * unit, intensity: 1.25)
     }
     private static let undercarriage: UInt32 = 0x303139
     private static let rubber: UInt32 = 0x25272d
@@ -435,6 +438,10 @@ extension CityRenderer {
     }
 
     func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {
+        if renderStyle == .voxel {
+            return CityVoxelWatercraft.ferryBox(center: ferry.worldPosition, angle: CityVoxelWatercraft.ferryAngle(ferry))
+                .projectedBounds.insetBy(dx: -1, dy: -1)
+        }
         let p = IsoProjection.project(ferry.x, ferry.y, 0.05)
         let ferry = CityScale.Watercraft.ferry
         let halfWidth = (ferry.length + ferry.width) / 2
@@ -468,8 +475,7 @@ extension CityRenderer {
              color: nightColor(154, 84, 69, sample: sample))
     }
 
-    func drawFerryFX(context: inout GraphicsContext, ferry: CityVehicle, horn: Date?, date: Date, sample: CityPalette.Sample) {
-        let lantern = IsoProjection.project(ferry.x, ferry.y, CityVoxelVehicles.ferryLanternZ)
+    func drawFerryFX(context: inout GraphicsContext, lantern: CGPoint, horn: Date?, date: Date, sample: CityPalette.Sample) {
         if sample.night > 0.25 {
             let warm = Color(red: 1, green: 0.75, blue: 0.38)
             fillSoftRadialEllipse(context: &context, center: lantern, radiusX: 6.5, radiusY: 5,

@@ -324,7 +324,9 @@ enum CityRenderHarness {
             }
         }
         print("placement-audit: \(offStreet) vehicles or parking spots off street level")
-        let total = propViolations + offSurface.count + carViolations + offStreet
+        let civicViolations = CityVoxelCivic.auditPlacement(scape: scape)
+        let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations
+            + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
         print("placement-audit: total violations=\(total)")
         return total
     }

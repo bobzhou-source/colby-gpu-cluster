@@ -51,8 +51,9 @@ enum CityBridge {
     static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
     /// The camera-facing (+x) spandrel face, flush with the near parapet.
     static var faceX: CGFloat { deck.maxX + parapetDepth }
-    /// Depth of the masonry below the bank line, where the arches meet the water.
-    static let waterDrop: CGFloat = 1.5
+    /// Depth of the masonry below the bank line, where the arches meet the
+    /// recessed water surface.
+    static let waterDrop: CGFloat = -CityWaterline.surfaceZ
     /// Lamps stand on the pilasters over the central pier.
     static let lampLightColor: UInt32 = 0xFFAD51
     static let lampLightRadius: CGFloat = 6.6

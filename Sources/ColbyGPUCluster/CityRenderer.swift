@@ -136,6 +136,7 @@ struct CityRenderer {
             gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date)
             drawVoxelBridgeSpan(context: &context, visibleRect: plan.visibleRect)
             enqueueVoxelBridge(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
+            enqueueShoreline(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
             voxelFrame.drawPools(context: &context)
         } else {
             drawStreetLampPools(context: &context, visibleRect: plan.visibleRect, lighting: lighting,
@@ -157,6 +158,7 @@ struct CityRenderer {
             golemPose: golemPose,
             hitSink: hitSink
         )
+        enqueueVoxelTerrain(queue: &queue, plan: plan, lighting: lighting)
         enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
         enqueueFestivalLights(queue: &queue, plan: plan, frame: frame, sample: sample, band: band)
         enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample,
@@ -937,8 +939,15 @@ struct CityRenderer {
         }
 
         let ferry = frame.vehicles.ferry
+        if voxelFrame != nil {
+            enqueueVoxelWaterfront(queue: &queue, visibleRect: plan.visibleRect, lighting: lighting,
+                                   ferryDocked: ferry.isDocked)
+        }
         let ferryBounds = ferryVisualBounds(for: ferry)
-        if plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22)),
+        if voxelFrame != nil, plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22)) {
+            enqueueVoxelFerry(queue: &queue, ferry: ferry, bounds: ferryBounds, load: CGFloat(vitals.allocationFraction),
+                              horn: frame.ferryHorn, date: date, sample: sample, lighting: lighting)
+        } else if plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22)),
            case let .ferry(ahead, behind, _) = ferry.kind {
             let size = CityScale.Watercraft.ferry
             let pos = ferry.worldPosition
@@ -962,14 +971,7 @@ struct CityRenderer {
             ) { [self] ctx in
                 var context = ctx
                 // The ferry passes under the bridge: the deck stays on top.
-                // The voxel bridge also hides it behind the near arch face.
-                if renderStyle == .voxel {
-                    if pos.x < CityBridge.faceX + size.length / 2 {
-                        context.clip(to: Self.bridgeHull, options: .inverse)
-                    }
-                } else {
-                    context.clip(to: staticPaths.bridgeTop, options: .inverse)
-                }
+                context.clip(to: staticPaths.bridgeTop, options: .inverse)
                 let rawTrailX = behindPoint.x - aheadPoint.x
                 let rawTrailY = behindPoint.y - aheadPoint.y
                 let trailLen = hypot(rawTrailX, rawTrailY)
@@ -1017,7 +1019,8 @@ struct CityRenderer {
                     drawFerryHull(context: &context, at: ferryPoint,
                                   axis: CGVector(dx: -rawTrailX, dy: -rawTrailY), sample: sample)
                 }
-                drawFerryFX(context: &context, ferry: ferry, horn: frame.ferryHorn, date: date, sample: sample)
+                drawFerryFX(context: &context, lantern: IsoProjection.project(pos.x, pos.y, CityVoxelVehicles.ferryLanternZ),
+                            horn: frame.ferryHorn, date: date, sample: sample)
             }
         }
 

@@ -209,6 +209,7 @@ extension CityRenderer {
             }
         }
         gatherFestivalLights(into: field, plan: plan)
+        gatherCivicLights(into: field, plan: plan, date: date)
         if !frame.vehicles.commuteByPlotID.isEmpty {
             for plot in scape.sortedPlots {
                 guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
@@ -225,10 +226,11 @@ extension CityRenderer {
             }
         }
         let ferry = frame.vehicles.ferry
-        let ferryPoint = IsoProjection.project(ferry.x, ferry.y, 0.05)
-        if visible.contains(ferryPoint), !staticPaths.bridgeTop.contains(ferryPoint),
-           let light = CityVoxelVehicles.ferryLantern(for: ferry, night: field.sample.night) {
-            field.add(light)
+        if let light = CityVoxelVehicles.ferryLantern(for: ferry, night: field.sample.night) {
+            let unit = Float(CityScale.groundTexelsPerWorldUnit)
+            let lantern = IsoProjection.project(CGFloat(light.position.x / unit), CGFloat(light.position.y / unit),
+                                                CGFloat(light.position.z / unit))
+            if visible.contains(lantern), !staticPaths.bridgeTop.contains(lantern) { field.add(light) }
         }
         for car in frame.vehicles.ambient where !isCivicRoadPoint((car.x, car.y), chasm: chasm) { carLights(car) }
         let kaiju = frame.kaiju
@@ -242,5 +244,6 @@ extension CityRenderer {
             if let beacon = CityVoxelAerial.ufoBeaconLight(for: ufo, frame: phase) { field.add(beacon) }
         }
         gatherLeisureLights(into: field, visible: visible)
+        gatherShoreLights(into: field, visible: visible)
     }
 }

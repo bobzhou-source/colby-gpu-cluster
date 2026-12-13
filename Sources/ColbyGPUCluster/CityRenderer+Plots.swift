@@ -1331,8 +1331,9 @@ extension CityRenderer {
         let glass = CivicGlazing(plot: plot, sample: sample)
         let state = CalmCityStyle.buildingState(for: plot)
         let onFloatingIsland = civicIslandSpriteKey(for: plot) != nil
-        let hallNudge: CGFloat = onFloatingIsland ? -0.8 : 0
-        let civicKey = spriteAtlas.firstAvailableKey([
+        let voxel = renderStyle == .voxel
+        let hallNudge: CGFloat = onFloatingIsland ? civicIslandHallNudge : 0
+        let civicKey = voxel ? nil : spriteAtlas.firstAvailableKey([
             "building.civic.\(type.rawValue).\(state.rawValue)",
             "building.civic.\(type.rawValue)",
         ])
@@ -1428,17 +1429,22 @@ extension CityRenderer {
         let foot = hallBounds.map {
             IsoProjection.unproject(CGPoint(x: $0.midX, y: $0.maxY - 0.5 * ratio * (layout.width + layout.height) * IsoProjection.fy))
         } ?? (x: layout.midX, y: layout.midY)
-        for mass in halls {
-            let rect = CGRect(x: foot.x + (mass.x - layout.midX) * ratio, y: foot.y + (mass.y - layout.midY) * ratio,
-                              width: mass.w * ratio, height: mass.d * ratio)
-            Self.boxShadow(in: &receiver, footprint: rect, height: mass.roofH, lighting: lighting)
-        }
-        let siloKey = spriteAtlas.firstAvailableKey(["building.civic.silo.\(state.rawValue)", "building.civic.silo"])
+        let siloKey = voxel ? nil : spriteAtlas.firstAvailableKey(["building.civic.silo.\(state.rawValue)", "building.civic.silo"])
         let siloCenter = IsoProjection.project(shiftedSilo.footprint.midX, shiftedSilo.footprint.midY)
         let siloRect = siloKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: siloCenter) }
-        let siloFoot = siloRect.map { CGPoint(x: $0.midX, y: $0.maxY - $0.width * 0.20) } ?? siloCenter
-        Self.roundShadow(in: &receiver, at: siloFoot, radius: (siloRect?.width ?? silo.w * IsoProjection.s) * 0.52 / IsoProjection.s,
-                         height: silo.roofH, lighting: lighting)
+        if voxel {
+            drawVoxelCivicHalls(context: &receiver, plot: plot, shadow: true)
+            drawVoxelCivicSilo(context: &receiver, plot: plot, shadow: true)
+        } else {
+            for mass in halls {
+                let rect = CGRect(x: foot.x + (mass.x - layout.midX) * ratio, y: foot.y + (mass.y - layout.midY) * ratio,
+                                  width: mass.w * ratio, height: mass.d * ratio)
+                Self.boxShadow(in: &receiver, footprint: rect, height: mass.roofH, lighting: lighting)
+            }
+            let siloFoot = siloRect.map { CGPoint(x: $0.midX, y: $0.maxY - $0.width * 0.20) } ?? siloCenter
+            Self.roundShadow(in: &receiver, at: siloFoot, radius: (siloRect?.width ?? silo.w * IsoProjection.s) * 0.52 / IsoProjection.s,
+                             height: silo.roofH, lighting: lighting)
+        }
         for t in plot.trees where civicKey != nil || type == .courtyard || t.y >= plot.y + 12 {
             drawTreeShadow(context: &receiver, tree: localTree(t, compact: compact), lighting: lighting,
                            lollipop: t.y >= plot.y + 12)
@@ -1454,7 +1460,8 @@ extension CityRenderer {
             }
         }
         if renderStyle == .voxel, band == .street, type == .workshop {
-            drawVoxelShadow(context: &receiver, key: "prop.server-rack", at: IsoProjection.project(plot.w * 0.69, plot.d * 0.74)) {
+            let rack = CityVoxelCivic.workshopRackSpot
+            drawVoxelShadow(context: &receiver, key: "prop.server-rack", at: IsoProjection.project(rack.x, rack.y)) {
                 CityVoxelProps.serverRack()
             }
         }
@@ -1479,7 +1486,17 @@ extension CityRenderer {
                 drewCivicSprite = true
             }
         }
-        if !drewCivicSprite {
+        if voxel {
+            CitySpriteAtlas.withHeroLightOriginOffset(CGPoint(x: dx, y: dy), worldZ: slabZ) {
+                drawVoxelCivicHalls(context: &ctx, plot: plot, shadow: false)
+            }
+            halls.forEach { recordMass($0) }
+            if type == .courtyard {
+                drawCivicFountain(context: &ctx, sample: sample, band: band, time: time, heroOffset: CGPoint(x: dx, y: dy), slabZ: slabZ)
+                for t in plot.trees where t.y < plot.y + 12 { tree(t, formal: false) }
+            }
+            for t in plot.trees where t.y >= plot.y + 12 { tree(t, formal: true) }
+        } else if !drewCivicSprite {
             switch type {
             case .assembly:
                 let hall = halls[0], annex = halls[1]
@@ -1536,12 +1553,17 @@ extension CityRenderer {
             for t in plot.trees where t.y >= plot.y + 12 { tree(t, formal: true) }
         }
         if renderStyle == .voxel, band == .street, type == .workshop {
-            let x = plot.w * 0.69, y = plot.d * 0.74
+            let rack = CityVoxelCivic.workshopRackSpot
             CitySpriteAtlas.withHeroLightOriginOffset(CGPoint(x: dx, y: dy), worldZ: slabZ) {
-                drawWorkshopRack(context: &ctx, x: x, y: y, load: cpuLoad, time: time)
+                drawWorkshopRack(context: &ctx, x: rack.x, y: rack.y, load: cpuLoad, time: time)
             }
         }
-        if let siloKey {
+        if voxel {
+            CitySpriteAtlas.withHeroLightOriginOffset(CGPoint(x: dx, y: dy), worldZ: slabZ) {
+                drawVoxelCivicSilo(context: &ctx, plot: plot, shadow: false)
+            }
+            recordMass(shiftedSilo)
+        } else if let siloKey {
             let memLit = Double(plot.memoryBucket ?? 0) / 4.0
             if spriteAtlas.drawStaticSprite(key: siloKey, context: &ctx, at: siloCenter, sample: sample, litFraction: memLit) {
                 if hitSink != nil { recordMass(shiftedSilo, sprite: siloRect) }

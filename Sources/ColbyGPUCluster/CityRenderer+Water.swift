@@ -89,6 +89,12 @@ extension CityRenderer {
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let tempoDate = Date(timeIntervalSinceReferenceDate: time * max(0.1, speedMultiplier))
         let visible = visibleRect.insetBy(dx: -6, dy: -3)
+        // Voxel water lies in its recessed channel; the camera-side bank
+        // hides the strip right under it.
+        let voxel = renderStyle == .voxel
+        let waterZ = voxel ? CityWaterline.surfaceZ : 0
+        var water = context
+        if voxel { water.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.3)) }
         for (index, value) in Self.waterShimmerValues(for: tempoDate).enumerated() {
             let hash = value.distribution
             guard hash >= 0.5 else { continue }
@@ -101,26 +107,38 @@ extension CityRenderer {
             }
             let world = CityScape.riverPoint(s, lateral: lateral)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
-            let point = IsoProjection.project(world.x, world.y, 0.02)
+            let point = IsoProjection.project(world.x, world.y, waterZ + 0.02)
             guard visible.contains(point) else { continue }
-            context.fill(Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1)), with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
+            water.fill(Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1)), with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
         }
-        drawRiverRippleRings(context: &context, date: tempoDate, visibleRect: visible)
+        drawRiverRippleRings(context: &water, date: tempoDate, z: waterZ + 0.02, visibleRect: visible)
+        if voxel { drawVoxelPortRipples(context: &water, time: time, visibleRect: visible) }
         if policy.wet {
-            drawRiverRain(context: &context, storm: mood.tier == .storm, time: time, sample: sample, visibleRect: visibleRect)
+            drawRiverRain(context: &water, storm: mood.tier == .storm, time: time, z: waterZ + 0.03, sample: sample,
+                          visibleRect: visibleRect)
         }
-        if policy.rowboatActive {
-            drawMooredRowboat(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
+        if let pose = Self.rowboatPose(time: time, policy: policy) {
+            if voxel {
+                let origin = IsoProjection.project(pose.position.x, pose.position.y, CityWaterline.surfaceZ)
+                if visibleRect.insetBy(dx: -18, dy: -12).contains(origin) {
+                    var boat = context
+                    boat.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.9))
+                    drawVoxelRowboat(context: &boat, at: pose.position, angle: pose.angle, frame: pose.frame)
+                }
+            } else {
+                drawMooredRowboat(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
+            }
         }
         drawRiverReeds(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
-        drawRiverDucks(context: &context, date: date, sample: sample, speedMultiplier: speedMultiplier, hitSink: hitSink)
+        drawRiverDucks(context: &water, date: date, z: waterZ + 0.02, sample: sample, speedMultiplier: speedMultiplier,
+                       hitSink: hitSink)
     }
 
     /// Expanding-fading ripple rings at the hash-picked ripple stations:
     /// two concentric ink rings per station, radius looping 0.3 -> 0.9
     /// world units over 3 s, phased by the station hash. Reduced motion
     /// swaps the loop for a pair of static faint rings.
-    private func drawRiverRippleRings(context: inout GraphicsContext, date: Date, visibleRect: CGRect) {
+    private func drawRiverRippleRings(context: inout GraphicsContext, date: Date, z: CGFloat, visibleRect: CGRect) {
         let seconds = date.timeIntervalSinceReferenceDate
         let ink = CalmCityStyle.ink.color
         for station in CityRiverLife.stations {
@@ -128,7 +146,7 @@ extension CityRenderer {
             guard hash % 6 == 4 else { continue }
             let world = Self.waterStations[station.index]
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
-            let center = IsoProjection.project(world.x, world.y, 0.02)
+            let center = IsoProjection.project(world.x, world.y, z)
             guard visibleRect.contains(center) else { continue }
             if reduceMotion {
                 for (radius, opacity) in [(0.5, 0.05), (0.85, 0.03)] as [(CGFloat, Double)] {
@@ -159,7 +177,7 @@ extension CityRenderer {
         return CityScape.riverPoint(station.s, lateral: lateral)
     }
 
-    private func drawRiverRain(context: inout GraphicsContext, storm: Bool, time: TimeInterval,
+    private func drawRiverRain(context: inout GraphicsContext, storm: Bool, time: TimeInterval, z: CGFloat,
                                sample: CityPalette.Sample, visibleRect: CGRect) {
         let color = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.68), sample: sample, attenuation: 0.55)
         let visible = visibleRect.insetBy(dx: -5, dy: -3)
@@ -167,7 +185,7 @@ extension CityRenderer {
             let hash = station.hash
             guard storm || hash % 3 == 0 else { continue }
             let world = Self.waterStations[station.index]
-            let center = IsoProjection.project(world.x, world.y, 0.03)
+            let center = IsoProjection.project(world.x, world.y, z)
             guard visible.contains(center), !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let period = 0.78 + Double((hash >> 4) % 11) * 0.045
             let cycle = time / period + Double((hash >> 12) % 71) / 71
@@ -179,12 +197,38 @@ extension CityRenderer {
         }
     }
 
-    private static let rowboatAnchor: CGPoint = {
+    /// Lagoon water the dinghy keeps to, in world units.
+    static let rowboatWorldAnchor: CGPoint = {
         let hash = UInt(bitPattern: Self.byteHash("rowboat"))
         let s = 0.85 + CGFloat(hash % 5) * 0.008
         let water = CityScape.riverPoint(s, lateral: (CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)) * 0.55)
-        return IsoProjection.project(water.x, water.y, 0)
+        return CGPoint(x: water.x, y: water.y)
     }()
+    static let rowboatLapSeconds: TimeInterval = 48
+    static let rowboatLoopRadius: CGFloat = 1.1
+
+    struct RowboatPose: Equatable {
+        let position: CGPoint
+        let angle: Int
+        let frame: Int
+    }
+
+    /// The dinghy rows a slow oval around its lagoon anchor, bow along the
+    /// loop, and stays ashore whenever the weather turns wet.
+    static func rowboatPose(time: TimeInterval, policy: CityWorldPolicy) -> RowboatPose? {
+        guard policy.rowboatActive else { return nil }
+        let theta = 2 * Double.pi * time / rowboatLapSeconds
+        let r = rowboatLoopRadius
+        let anchor = rowboatWorldAnchor
+        let position = CGPoint(x: anchor.x + r * CGFloat(cos(theta)), y: anchor.y + 0.8 * r * CGFloat(sin(theta)))
+        let heading = atan2(0.8 * CGFloat(cos(theta)), -CGFloat(sin(theta)))
+        let stroke = Int((time * 2.5).rounded(.down))
+        let frame = ((stroke % CityVoxelWatercraft.rowerFrameCount) + CityVoxelWatercraft.rowerFrameCount)
+            % CityVoxelWatercraft.rowerFrameCount
+        return RowboatPose(position: position, angle: CityVoxelStack.angleStep(heading: heading), frame: frame)
+    }
+
+    private static let rowboatAnchor = IsoProjection.project(rowboatWorldAnchor.x, rowboatWorldAnchor.y, 0)
 
     private func drawMooredRowboat(context: inout GraphicsContext, time: TimeInterval, wind: Double,
                                   sample: CityPalette.Sample, visibleRect: CGRect) {
@@ -261,6 +305,7 @@ extension CityRenderer {
     private func drawRiverDucks(
         context: inout GraphicsContext,
         date: Date,
+        z: CGFloat,
         sample: CityPalette.Sample,
         speedMultiplier: Double,
         hitSink: CitySceneHitSink?
@@ -287,12 +332,12 @@ extension CityRenderer {
             }
             let world = CityScape.riverPoint(s, lateral: lateral)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
-            let point = IsoProjection.project(world.x, world.y, 0.02)
+            let point = IsoProjection.project(world.x, world.y, z)
             // Screen-space heading from the flow direction at this station.
             let aheadWorld = CityScape.riverPoint(min(1, s + 0.01), lateral: lateral)
             let behindWorld = CityScape.riverPoint(max(0, s - 0.01), lateral: lateral)
-            let ahead = IsoProjection.project(aheadWorld.x, aheadWorld.y, 0.02)
-            let behind = IsoProjection.project(behindWorld.x, behindWorld.y, 0.02)
+            let ahead = IsoProjection.project(aheadWorld.x, aheadWorld.y, z)
+            let behind = IsoProjection.project(behindWorld.x, behindWorld.y, z)
             let rawDir = CGPoint(x: ahead.x - behind.x, y: ahead.y - behind.y)
             let dirLen = (rawDir.x * rawDir.x + rawDir.y * rawDir.y).squareRoot()
             guard dirLen > 0.001 else { continue }
@@ -314,7 +359,7 @@ extension CityRenderer {
                 stroke(context: &context, [mid, tip], color: wakeColor.opacity(0.2), width: 0.7)
             }
             func recordDuck(_ bounds: CGRect) {
-                hitSink?.record(.init(id: "river-duck-\(duck)", anchor: .init(x: world.x, y: world.y, z: 0.02),
+                hitSink?.record(.init(id: "river-duck-\(duck)", anchor: .init(x: world.x, y: world.y, z: z),
                                       sortKey: IsoProjection.sortKey(x: world.x, y: world.y), projectedVisualBounds: bounds,
                                       hitTarget: .duck(duck), minimumHitRadius: 5))
             }

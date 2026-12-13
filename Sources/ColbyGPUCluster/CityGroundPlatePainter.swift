@@ -399,7 +399,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         drawHills(context: &context, sample: sample, visibleRect: visibleRect, chasm: chasm)
         drawMountains(context: &context, sample: sample, visibleRect: visibleRect)
 
-        drawWater(context: &context, sample: sample, band: band)
+        drawWater(context: &context, sample: sample, storm: storm)
         drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm)
         drawBridge(context: &context, sample: sample)
         drawCityDetail(context: &context, visibleRect: visibleRect, band: band, sample: sample, chasm: chasm)
@@ -788,7 +788,180 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         }
     }
 
-    private func drawWater(context: inout CityDrawingContext, sample: CityPalette.Sample, band: ZoomBand = .province) {
+    private func drawWater(context: inout CityDrawingContext, sample: CityPalette.Sample, storm: Bool) {
+        let recessed = renderStyle == .voxel
+        if recessed {
+            drawRecessedChannel(context: &context, sample: sample, storm: storm)
+        } else {
+            drawFlatChannel(context: &context, sample: sample)
+        }
+        drawWaterSurfaceDetail(context: &context, sample: sample, recessed: recessed)
+    }
+
+    // MARK: Recessed channel (voxel style)
+
+    private static let bankTurf = RGB(r: 98, g: 128, b: 70)
+    private static let bankClay = RGB(r: 178, g: 128, b: 74)
+    private static let bankClayDark = RGB(r: 146, g: 100, b: 58)
+    private static let bankSlate = RGB(r: 84, g: 90, b: 104)
+    private static let bankSlateWet = RGB(r: 58, g: 64, b: 80)
+    private static let waterShelf = RGB(r: 92, g: 176, b: 172)
+    private static let waterMid = RGB(r: 72, g: 128, b: 162)
+    private static let waterDeep = RGB(r: 48, g: 86, b: 130)
+    private static let waterFoam = RGB(r: 224, g: 240, b: 234)
+    private static let beachSand = RGB(r: 214, g: 192, b: 146)
+    private static let beachSandWet = RGB(r: 170, g: 150, b: 114)
+    private static let pebble = RGB(r: 146, g: 138, b: 126)
+    private static let pebbleLight = RGB(r: 198, g: 190, b: 172)
+    private static let grassLip = RGB(r: 88, g: 126, b: 66)
+    private static let islandSoil = RGB(r: 124, g: 90, b: 60)
+    private static let islandTurf = RGB(r: 132, g: 160, b: 92)
+    private static let islandTurfLight = RGB(r: 160, g: 184, b: 110)
+    private static let stormSilt = RGB(r: 92, g: 98, b: 100)
+
+    /// Projected strip between two lateral offsets of the river at height `z`.
+    private func riverLateralBand(z: CGFloat, _ low: (CityScape.RiverStation) -> CGFloat,
+                                  _ high: (CityScape.RiverStation) -> CGFloat) -> Path {
+        let stations = CityScape.riverStations
+        var path = Path()
+        path.addLines(stations.map { IsoProjection.project($0.x + low($0), $0.y, z) }
+            + stations.reversed().map { IsoProjection.project($0.x + high($0), $0.y, z) })
+        path.closeSubpath()
+        return path
+    }
+
+    /// The river runs in a channel cut below the meadow. Each stratum of the
+    /// exposed far wall is the bank opening pushed down by its depth, so only
+    /// a band along the far bank survives each layer: a vertical wall of
+    /// turf, ochre clay and wet slate down to the water. The camera-side
+    /// wall faces away and stays hidden behind the opening's clip.
+    private func drawRecessedChannel(context: inout CityDrawingContext, sample: CityPalette.Sample, storm: Bool) {
+        let fz = IsoProjection.fz
+        let river = staticPaths.river
+        let surfaceZ = CityWaterline.surfaceZ
+        func tone(_ token: RGB, _ attenuation: Double = 1) -> Color {
+            nightified(storm ? CityRenderer.mixed(token, Self.stormSilt, 0.3) : token, sample: sample, attenuation: attenuation)
+        }
+        let clayTop = river.offsetBy(dx: 0, dy: -CityWaterline.turfZ * fz)
+        let slateTop = river.offsetBy(dx: 0, dy: -CityWaterline.clayZ * fz)
+        let surface = river.offsetBy(dx: 0, dy: CityWaterline.screenDrop)
+        context.saveGState()
+        context.clip(to: river)
+        context.fill(river, with: .color(tone(Self.bankTurf)))
+        context.fill(clayTop, with: .color(tone(Self.bankClay)))
+        context.fill(slateTop, with: .color(tone(Self.bankSlate)))
+        // Seams under the turf and the clay, then texel grit in each band.
+        context.stroke(clayTop, with: .color(tone(Self.bankClayDark)), lineWidth: 0.5)
+        context.stroke(slateTop, with: .color(tone(Self.bankSlateWet)), lineWidth: 0.5)
+        var clayGrit = Path(), slateGrit = Path()
+        for station in CityScape.riverStations {
+            for index in 0..<3 {
+                let hash = UInt(bitPattern: CityRenderer.byteHash("bank-grit-\(Int(station.s * 600))-\(index)"))
+                let along = CGFloat(hash % 97) / 97 * 1.9
+                let p = CityScape.riverPoint(station.s, lateral: station.west)
+                let clay = (hash >> 8) % 2 == 0
+                let z = clay ? CityWaterline.turfZ - 0.05 - CGFloat((hash >> 10) % 3) * 0.05
+                             : CityWaterline.clayZ - 0.05 - CGFloat((hash >> 10) % 3) * 0.04
+                let point = IsoProjection.project(p.x - along * 0.5, p.y + along * 0.5, z)
+                let rect = CGRect(x: point.x.rounded() - 0.5, y: point.y, width: 1 + CGFloat((hash >> 12) % 2), height: 0.45)
+                if clay { clayGrit.addRect(rect) } else { slateGrit.addRect(rect) }
+            }
+        }
+        context.fill(clayGrit, with: .color(tone(Self.bankClayDark)))
+        context.fill(slateGrit, with: .color(tone(Self.bankSlateWet)))
+
+        // Bathymetry: turquoise shelf on the outer 22% of each side, a
+        // slate-blue middle and a deep core over the inner 40%, pinched
+        // clear of the island, which wears its own shelf and middle rings.
+        context.clip(to: surface)
+        context.fill(surface, with: .color(tone(Self.waterShelf, 0.95)))
+        func lateral(_ station: CityScape.RiverStation, _ fraction: CGFloat) -> CGFloat {
+            station.west + (station.east - station.west) * fraction
+        }
+        context.fill(riverLateralBand(z: surfaceZ, { lateral($0, 0.22) }, { lateral($0, 0.78) }),
+                     with: .color(tone(Self.waterMid)))
+        context.fill(riverLateralBand(z: surfaceZ, { lateral($0, 0.30) }, { station in
+            let lens = CityScape.riverIslandHalfLens(station.s)
+            let core = lateral(station, 0.70)
+            return lens > 0 ? max(lateral(station, 0.31), min(core, CityScape.riverIslandLateral - lens - 2.4)) : core
+        }), with: .color(tone(Self.waterDeep)))
+        context.fill(CityShoreline.islandLens(expand: 2.3, z: surfaceZ), with: .color(tone(Self.waterMid)))
+        context.fill(CityShoreline.islandLens(expand: 1.4, z: surfaceZ), with: .color(tone(Self.waterShelf, 0.95)))
+        // Texel shimmer over the open water, foam ticks where it laps the
+        // far wall and the island apron.
+        var glints = Path()
+        for station in CityScape.riverStations {
+            for index in 0..<4 {
+                let hash = UInt(bitPattern: CityRenderer.byteHash("water-glint-\(Int(station.s * 600))-\(index)"))
+                let fraction = 0.12 + CGFloat(hash % 89) / 89 * 0.76
+                let p = CityScape.riverPoint(station.s + CGFloat((hash >> 8) % 7) * 0.002, lateral: lateral(station, fraction))
+                let point = IsoProjection.project(p.x, p.y, surfaceZ)
+                glints.addRect(CGRect(x: point.x.rounded(), y: point.y.rounded(), width: 1 + CGFloat((hash >> 12) % 3), height: 0.5))
+            }
+        }
+        context.fill(glints, with: .color(tone(Self.waterFoam, 0.75).opacity(0.32)))
+        let foam = tone(Self.waterFoam, 0.7).opacity(0.85)
+        context.stroke(surface, with: .color(foam), style: StrokeStyle(lineWidth: 1, lineCap: .butt, dash: [1.4, 2.6]))
+        context.stroke(CityShoreline.islandLens(expand: CityShoreline.islandSandStep, z: surfaceZ), with: .color(foam),
+                       style: StrokeStyle(lineWidth: 1.1, lineCap: .butt, dash: [1.2, 2.2]))
+        context.restoreGState()
+
+        // Camera-side bank: a sand and pebble bevel running from the grass
+        // lip down to the water, over the shelf.
+        context.saveGState()
+        context.clip(to: river)
+        let run = CityShoreline.bevelRun
+        let bevel = riverLateralBand(z: 0, { $0.east }, { $0.east })
+        var beach = Path()
+        let stations = CityScape.riverStations
+        beach.addLines(stations.map { IsoProjection.project($0.x + $0.east, $0.y, 0) }
+            + stations.reversed().map { IsoProjection.project($0.x + $0.east - run, $0.y, surfaceZ) })
+        beach.closeSubpath()
+        context.fill(beach, with: .color(tone(Self.beachSand)))
+        context.stroke(riverLateralBand(z: surfaceZ, { $0.east - run }, { $0.east - run }),
+                       with: .color(tone(Self.beachSandWet)), lineWidth: 1.2)
+        var pebbles = Path(), lightPebbles = Path()
+        for station in stations {
+            for index in 0..<5 {
+                let hash = UInt(bitPattern: CityRenderer.byteHash("bevel-pebble-\(Int(station.s * 600))-\(index)"))
+                let t = CGFloat(hash % 61) / 61
+                let p = CityScape.riverPoint(station.s + CGFloat((hash >> 6) % 9) * 0.0018,
+                                             lateral: station.east - run * t)
+                let point = IsoProjection.project(p.x, p.y, surfaceZ * t)
+                let rect = CGRect(x: point.x.rounded(), y: point.y.rounded(), width: 1, height: 0.7)
+                if (hash >> 10) % 3 == 0 { lightPebbles.addRect(rect) } else { pebbles.addRect(rect) }
+            }
+        }
+        context.fill(pebbles, with: .color(tone(Self.pebble)))
+        context.fill(lightPebbles, with: .color(tone(Self.pebbleLight)))
+        context.stroke(bevel, with: .color(tone(Self.grassLip)), lineWidth: 1.6)
+        context.restoreGState()
+        drawRiverIslandBanks(context: &context, tone: tone)
+    }
+
+    /// The island steps up out of the water: a wet sand apron, a soil
+    /// terrace and a turf crown at meadow height. Each step is its lens swept
+    /// from its foot to its top, then capped.
+    private func drawRiverIslandBanks(context: inout CityDrawingContext, tone: (RGB, Double) -> Color) {
+        func step(expand: CGFloat, from z0: CGFloat, to z1: CGFloat, wall: RGB, top: RGB) {
+            let count = max(1, Int(((z1 - z0) * IsoProjection.fz / 0.5).rounded(.up)))
+            for index in 0..<count {
+                let z = z0 + (z1 - z0) * CGFloat(index) / CGFloat(count)
+                context.fill(CityShoreline.islandLens(expand: expand, z: z), with: .color(tone(wall, 1)))
+            }
+            context.fill(CityShoreline.islandLens(expand: expand, z: z1), with: .color(tone(top, 1)))
+        }
+        step(expand: CityShoreline.islandSandStep, from: CityWaterline.surfaceZ, to: CityShoreline.islandSandTopZ,
+             wall: Self.beachSandWet, top: Self.beachSand)
+        step(expand: CityShoreline.islandSoilStep, from: CityShoreline.islandSandTopZ, to: CityShoreline.islandSoilTopZ,
+             wall: Self.bankClay, top: Self.islandSoil)
+        step(expand: 0, from: CityShoreline.islandSoilTopZ, to: 0, wall: Self.bankTurf, top: Self.islandTurf)
+        context.fill(CityShoreline.islandLens(expand: -0.9, z: 0), with: .color(tone(Self.islandTurfLight, 1).opacity(0.55)))
+    }
+
+    // MARK: Flat channel (sprite style)
+
+    private func drawFlatChannel(context: inout CityDrawingContext, sample: CityPalette.Sample) {
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
         // Shore band first: a widened warm stroke reads as sandy banks.
         let shore = CityRenderer.mixed(CalmCityStyle.paper, CalmCityStyle.marigold, 0.16)
@@ -831,9 +1004,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             let world = CityScape.riverPoint(s, lateral: lateral)
             return IsoProjection.project(world.x, world.y, 0)
         }
-        func bankOffsets(_ s: CGFloat) -> (west: CGFloat, east: CGFloat) {
-            (-CityScape.riverHalfWidth(s), CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s))
-        }
         // Deep channel: follows the meander down the middle and pinches
         // around the island's west shore, so the water reads as depth
         // instead of a flat sticker.
@@ -871,6 +1041,25 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         )
         // The island's two trees stand in the world depth pass
         // (`riverIslandTrees`); their shadows join the ground layer's.
+    }
+
+    /// Ripples, lily pads and bank life float on the water surface: z = 0
+    /// for the flat sprite river, `CityWaterline.surfaceZ` in the channel.
+    private func drawWaterSurfaceDetail(context: inout CityDrawingContext, sample: CityPalette.Sample, recessed: Bool) {
+        let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
+        let waterZ: CGFloat = recessed ? CityWaterline.surfaceZ : 0
+        func spot(_ s: CGFloat, _ lateral: CGFloat) -> CGPoint {
+            let world = CityScape.riverPoint(s, lateral: lateral)
+            return IsoProjection.project(world.x, world.y, waterZ)
+        }
+        func bankOffsets(_ s: CGFloat) -> (west: CGFloat, east: CGFloat) {
+            (-CityScape.riverHalfWidth(s), CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s))
+        }
+        context.saveGState()
+        if recessed {
+            context.clip(to: staticPaths.river)
+            context.clip(to: staticPaths.river.offsetBy(dx: 0, dy: CityWaterline.screenDrop))
+        }
         // Static toy-water ripples / stepped pixel current streaks: pale hashed dashes, no animation cost.
         let rippleWindows: [(s0: CGFloat, s1: CGFloat, f0: CGFloat, f1: CGFloat)] = [
             (0.13, 0.30, -0.65, -0.30),
@@ -936,7 +1125,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             }
             let world = CityScape.riverPoint(s, lateral: lateral)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
-            let point = IsoProjection.project(world.x, world.y)
+            let point = IsoProjection.project(world.x, world.y, waterZ)
             context.fill(Path(ellipseIn: CGRect(x: point.x - 2.6, y: point.y - 1.5, width: 5.2, height: 3)), with: .color(nightified(CalmCityStyle.leafDeep, sample: sample)))
             context.fill(Path(ellipseIn: CGRect(x: point.x - 1.6, y: point.y - 1.1, width: 3.2, height: 1.9)), with: .color(nightified(CalmCityStyle.leaf, sample: sample)))
             if hash % 3 == 0 {
@@ -944,10 +1133,11 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             }
         }
         // Reeds and the lagoon rowboat draw in the live river pass.
-        drawRiverBankLife(context: &context, sample: sample)
+        drawRiverBankLife(context: &context, sample: sample, padZ: waterZ + 0.02)
+        context.restoreGState()
     }
 
-    private func drawRiverBankLife(context: inout CityDrawingContext, sample: CityPalette.Sample) {
+    private func drawRiverBankLife(context: inout CityDrawingContext, sample: CityPalette.Sample, padZ: CGFloat) {
         let unit = CityRiverLife.unit
         let padColor = nightified(CityRenderer.mixed(CalmCityStyle.leaf, CalmCityStyle.water, 0.25), sample: sample, attenuation: 0.8)
         let blossomColor = nightified(CalmCityStyle.blossom, sample: sample, attenuation: 0.8)
@@ -966,7 +1156,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                     let world = CityScape.riverPoint(station.s, lateral: lateral)
                     let y = world.y + along
                     guard !CityRiverLife.isNearBridge(x: world.x, y: y) else { continue }
-                    let point = IsoProjection.project(world.x, y, 0.02)
+                    let point = IsoProjection.project(world.x, y, padZ)
                     context.fill(
                         Path(ellipseIn: CGRect(x: point.x - width / 2, y: point.y - width * 0.31, width: width, height: width * 0.62)),
                         with: .color(padColor)
@@ -988,9 +1178,24 @@ struct CityGroundPlatePainter: @unchecked Sendable {
 
     /// The ferry and the retained shoreline use the same mooring geometry.
     private func drawRiverDock(context: inout CityDrawingContext, sample: CityPalette.Sample) {
+        // The voxel landing stands in the live scene (`enqueueVoxelWaterfront`).
+        guard renderStyle != .voxel else { return }
         let dock = CityVehicleSystem.ferryDock
         let side = dock.side
-        let anchor = dock.anchor
+        // The sprite jetty reaches 2.3 units from its anchor to the ferry, so
+        // it stands that far from the mooring; a plank walk links it to the bank.
+        let anchor = CGPoint(x: dock.mooring.x + side * 2.3, y: dock.mooring.y)
+        let walkStart = min(anchor.x, dock.anchor.x), walkLength = abs(dock.anchor.x - anchor.x)
+        for post in [0.2, walkLength - 0.3] where walkLength > 0.5 {
+            box(context: &context, x: walkStart + post, y: anchor.y - 0.3, w: 0.1, d: 0.6, h: 0.13, z0: 0,
+                top: nightColor(120, 90, 56, sample: sample, attenuation: 0.8),
+                se: nightColor(96, 72, 45, sample: sample, attenuation: 0.8),
+                sw: nightColor(80, 60, 38, sample: sample, attenuation: 0.8))
+        }
+        box(context: &context, x: walkStart, y: anchor.y - 0.35, w: walkLength, d: 0.7, h: 0.12, z0: 0.13,
+            top: nightColor(150, 112, 70, sample: sample, attenuation: 0.8),
+            se: nightColor(120, 90, 56, sample: sample, attenuation: 0.8),
+            sw: nightColor(100, 75, 47, sample: sample, attenuation: 0.8))
         if let dockKey = spriteAtlas.firstAvailableKey(["prop.dock"]),
            spriteAtlas.drawAnySprite(
                key: dockKey,
@@ -1032,7 +1237,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     }
 
     private func drawHills(context: inout CityDrawingContext, sample: CityPalette.Sample, visibleRect: CGRect, chasm: CGRect?) {
-        if spriteAtlas.hasSprite(key: "ground.meadow") { return }
+        // Voxel knolls stand in the live overlay (`enqueueVoxelTerrain`).
+        if renderStyle == .voxel || spriteAtlas.hasSprite(key: "ground.meadow") { return }
         let sunward = CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.07)
         let middle = CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.spruce, 0.08)
         let shaded = CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.ink, 0.035)
@@ -1068,6 +1274,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     }
 
     private func drawMountains(context: inout CityDrawingContext, sample: CityPalette.Sample, visibleRect: CGRect) {
+        // Voxel massifs stand in the live overlay (`enqueueVoxelTerrain`).
+        guard renderStyle == .sprites else { return }
         // Distant ranges are indigo, the far-blue of a landscape print.
         let range = CityRenderer.mixed(CalmCityStyle.tile, CalmCityStyle.water, 0.4)
         let leftColor = CityRenderer.mixed(range, CalmCityStyle.ink, 0.12)

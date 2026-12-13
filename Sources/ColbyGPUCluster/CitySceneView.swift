@@ -535,9 +535,6 @@ struct CitySceneStaticPaths {
                 height: height
             ))
         }
-        self.hills = hills.sorted {
-            ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
-        }
         self.mountains = mountains.sorted {
             ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
         }
@@ -757,6 +754,17 @@ struct CitySceneStaticPaths {
                 CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: paintedChasm, gate: scape.worksGate)
             })
         )
+        // Knolls stand on open meadow only: a candidate whose square touches
+        // anything registered so far (props and activities included) is
+        // dropped; each kept knoll reserves its square as terrain.
+        var keptHills: [Hill] = []
+        for hill in hills where CityVoxelTerrain.hillIsClear(hill, occupancy: occupancy) {
+            occupancy.register(rect: CityVoxelTerrain.hillFootprint(hill), tag: .terrain)
+            keptHills.append(hill)
+        }
+        self.hills = keptHills.sorted {
+            ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
+        }
         self.occupancy = occupancy
 
         let plotBounds = scape.plots.map { $0.screenBounds() }

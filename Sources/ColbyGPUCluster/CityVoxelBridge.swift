@@ -41,8 +41,10 @@ extension CityVoxelProps {
             let centre = Double(y) + 0.5
             for arch in arches where abs(centre - arch.centre) < arch.half {
                 let u = (centre - arch.centre) / arch.half
-                let rise = min(arch.half * 0.92, Double(drop - 7))
-                return 3 + Int((rise * (1 - u * u).squareRoot()).rounded())
+                // Low segmental arches: the voussoir ring (3 texels) stays
+                // under the deck's string course (2 texels).
+                let rise = min(arch.half * 0.92, Double(drop - 6))
+                return 1 + Int((rise * (1 - u * u).squareRoot()).rounded())
             }
             return nil
         }
@@ -141,7 +143,7 @@ extension CityVoxelProps {
             stack.box(face - 10, yi, bottom, 7, 1, 1, 0x34506A, material: .glass)
         }
         // Pier cutwater pointing downstream toward the camera.
-        let cutwaterTop = bottom + 3 + min(b.drop - 7, b.pierHalf + 4)
+        let cutwaterTop = bottom + 1 + min(b.drop - 6, b.pierHalf + 4)
         for k in 0..<5 {
             let half = b.pierHalf - k * b.pierHalf / 5
             guard half > 0 else { break }

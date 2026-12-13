@@ -71,6 +71,7 @@ extension CityRenderer {
             field.emit(socket, CityBridge.lampLightColor, Float(CityBridge.lampLightRadius),
                        Float(CityBridge.lampLightPower))
         }
+        gatherWaterfrontLights(into: field, visible: visible)
     }
 
     // MARK: Voxel stone bridge

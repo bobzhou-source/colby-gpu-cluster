@@ -484,7 +484,7 @@ extension CityRenderer {
     }
 
     func civicIslandSiloOffset(for plot: CityPlot, islandKey: String?) -> (dx: CGFloat, dy: CGFloat) {
-        guard let islandKey else { return (0, 0) }
+        guard renderStyle != .voxel, let islandKey else { return (0, 0) }
         switch islandKey {
         case "island.courtyard", "island.ood":
             return (-7.4, -12.4)
@@ -515,7 +515,7 @@ extension CityRenderer {
         Self.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas)
     }
 
-    static let annexVents = [CGPoint(x: 4.6, y: 13.2), CGPoint(x: 7.4, y: 13.2)]
+    nonisolated static let annexVents = [CGPoint(x: 4.6, y: 13.2), CGPoint(x: 7.4, y: 13.2)]
 
     func enqueueCivicMachinery(
         queue: inout CityLiveQueue,
@@ -536,8 +536,8 @@ extension CityRenderer {
             let stack = archetype.chimney ?? silo
             let islandKey = onFloatingIsland ? civicIslandSpriteKey(for: plot) : nil
             let siloOffset = civicIslandSiloOffset(for: plot, islandKey: islandKey)
-            let stackOffsetX: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dx : -0.8) : 0
-            let stackOffsetY: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dy : -0.8) : 0
+            let stackOffsetX: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dx : civicIslandHallNudge) : 0
+            let stackOffsetY: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dy : civicIslandHallNudge) : 0
             enqueueSmoke(
                 queue: &queue,
                 id: plot.id,
