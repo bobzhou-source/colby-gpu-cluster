@@ -57,13 +57,14 @@ private struct KaijuRig {
     var headLift: CGFloat { heave * 1.32 + rear * 6 }
     var headShift: CGFloat { -rear * 2 + sin(clock) * pose.liveliness }
     var mouth: SIMD3<Float> { world(36 + headShift, 1, 65 + headLift) }
-    /// A skyward beam leaves the jaws forward and up, then rises clear of
-    /// the brow, so the column never paints across the face.
-    var beamElbow: SIMD3<Float> {
-        sky > 0 ? world(36 + headShift + 22 * sky, 1, 65 + headLift + 24 * sky) : mouth
+    /// The beam launches from between the open jaws.
+    var beamOrigin: SIMD3<Float> {
+        sky > 0 ? world(36 + headShift + 14, 1, 65 + headLift + 14) : mouth
     }
+    /// A skyward beam is one straight, steep ray forward and up out of the
+    /// jaws, leaning clear of the snout so it never paints across the face.
     var beamTip: SIMD3<Float> {
-        if sky > 0 { return world(36 + headShift + 22 * sky, 1, 65 + headLift + 220 * sky) }
+        if sky > 0 { return world(50 + headShift + 170 * sky, 1, 79 + headLift + 340 * sky) }
         return world(36 + headShift + 73 * beam, 1 - 14 * beam, 65 + headLift + 58 * beam)
     }
 }
@@ -245,7 +246,7 @@ extension CityRenderer {
         field.emit(rig.world(-27, 6, 51 + rig.heave), cyan, 11, rig.power)
         field.emit(rig.world(-39, 10 + rig.wag, 21), cyan, 7, rig.power * 0.84)
         if rig.beam > 0 {
-            field.emit(rig.mouth, 0x8AFAFF, 8, 1.65 * rig.power)
+            field.emit(rig.beamOrigin, 0x8AFAFF, 8, 1.65 * rig.power)
             field.emit(rig.beamTip, cyan, 12, 1.5 * rig.power * Float(rig.beam))
         }
     }
@@ -324,32 +325,29 @@ extension CityRenderer {
         }
         if rig.beam > 0 {
             func screen(_ p: SIMD3<Float>) -> CGPoint { IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
-            let mouthPoint = screen(rig.mouth), elbow = screen(rig.beamElbow), tip = screen(rig.beamTip)
+            let from = screen(rig.beamOrigin), to = screen(rig.beamTip)
             var glow = context
             glow.blendMode = .screen
             let phase = CGFloat(frame.time.truncatingRemainder(dividingBy: 1)) * 2 * .pi
             var core = Path(), sparks = Path()
-            var segments: [(CGPoint, CGPoint)] = [(elbow, tip)]
-            if hypot(elbow.x - mouthPoint.x, elbow.y - mouthPoint.y) > 0.5 { segments.insert((mouthPoint, elbow), at: 0) }
-            for (index, (from, to)) in segments.enumerated() {
-                let dx = to.x - from.x, dy = to.y - from.y
-                CityWeatherFX.drawAtomicBeam(context: &context, mouth: from, direction: CGVector(dx: dx, dy: dy),
-                                             length: hypot(dx, dy), time: frame.time, intensity: Double(rig.beam))
-                // Step along the beam's major axis so a skyward beam stays a
-                // continuous column of texels instead of a broken dotted line.
-                let vertical = abs(dy) > abs(dx)
-                let steps = max(1, Int(max(abs(dx), abs(dy)) / 1.25))
-                for i in 0...steps {
-                    let t = CGFloat(i) / CGFloat(steps)
-                    let x = (from.x + t * dx).rounded(), y = (from.y + t * dy).rounded()
-                    let wave = sin(phase * 2 - t * 23)
-                    let width = 2 + wave.rounded()
-                    core.addRect(vertical ? CGRect(x: x - width, y: y - 1, width: width * 2 + 1, height: 3)
-                                          : CGRect(x: x - 1, y: y - width, width: 3, height: width * 2 + 1))
-                    if index == segments.count - 1, i.isMultiple(of: 3) {
-                        let offset = sin(phase + t * 47) * (5 + t * 5)
-                        sparks.addRect(CGRect(x: x, y: y + offset.rounded(), width: 2, height: 2))
-                    }
+            let dx = to.x - from.x, dy = to.y - from.y
+            CityWeatherFX.drawAtomicBeam(context: &context, mouth: from, direction: CGVector(dx: dx, dy: dy),
+                                         length: hypot(dx, dy), time: frame.time, intensity: Double(rig.beam))
+            // Step along the beam's major axis so the ray stays a continuous
+            // run of texels instead of a broken dotted line.
+            let vertical = abs(dy) > abs(dx)
+            let steps = max(1, Int(max(abs(dx), abs(dy)) / 1.25))
+            for i in 0...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                let x = (from.x + t * dx).rounded(), y = (from.y + t * dy).rounded()
+                let wave = sin(phase * 2 - t * 23)
+                let width = 2 + wave.rounded()
+                core.addRect(vertical ? CGRect(x: x - width, y: y - 1, width: width * 2 + 1, height: 3)
+                                      : CGRect(x: x - 1, y: y - width, width: 3, height: width * 2 + 1))
+                if i.isMultiple(of: 3) {
+                    let offset = sin(phase + t * 47) * (5 + t * 5)
+                    sparks.addRect(vertical ? CGRect(x: x + offset.rounded(), y: y, width: 2, height: 2)
+                                            : CGRect(x: x, y: y + offset.rounded(), width: 2, height: 2))
                 }
             }
             glow.fill(core, with: .color(Color(red: 0.54, green: 0.99, blue: 1)))

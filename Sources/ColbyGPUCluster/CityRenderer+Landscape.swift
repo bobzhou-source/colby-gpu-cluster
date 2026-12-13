@@ -126,7 +126,7 @@ extension CityRenderer {
             let diameter = unit * 0.11
             let position = CityLighting.celestialPosition(palette: sample)
             if pixelArtActive {
-                let anchor = Self.printedMoonAnchor(arc: position)
+                let anchor = Self.printedCelestialAnchor(arc: position)
                 let center = CGPoint(x: size.width * anchor.point.x, y: size.height * anchor.point.y)
                 drawPixelMoon(context: &context, center: center, diameter: diameter, presence: presence,
                               waxing: anchor.waxing)
@@ -138,11 +138,11 @@ extension CityRenderer {
         }
     }
 
-    /// Normalised viewport center of the printed moon. It keeps to open sky
-    /// on the side of its arc, clear of the plate's far corner and the
-    /// northern ridge, where the full-map view used to clip it into a
+    /// Normalised viewport center of the printed sun or moon. It keeps to
+    /// open sky on the side of its arc, clear of the plate's far corner and
+    /// the northern ridge, where the full-map view used to clip it into a
     /// stepped stub.
-    static func printedMoonAnchor(arc position: CGPoint) -> (point: CGPoint, waxing: Bool) {
+    static func printedCelestialAnchor(arc position: CGPoint) -> (point: CGPoint, waxing: Bool) {
         let side = (position.x - 0.48) / 0.30
         let x = 0.5 + (side < 0 ? -1 : 1) * (0.31 + 0.06 * min(1, abs(side)))
         return (CGPoint(x: x, y: 0.09), side < 0)
@@ -459,9 +459,10 @@ extension CityRenderer {
         guard sample.t > 0.25 && sample.t < 0.75 else { return }
         let diameter = min(size.width, size.height) * 0.064
         let position = CityLighting.celestialPosition(palette: sample)
-        let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
         let pigment = Self.mixed(CalmCityStyle.sun, CalmCityStyle.coral, min(0.9, sample.tintAmount * 2.6))
         if pixelStepped {
+            let anchor = Self.printedCelestialAnchor(arc: position).point
+            let center = CGPoint(x: size.width * anchor.x, y: size.height * anchor.y)
             let step = max(2.0, (diameter / 12.0).rounded())
             let sunPath = Self.pixelDiscPath(center: center, diameter: diameter, pixelSize: step)
             context.fill(sunPath, with: .color(pigment.color))
@@ -472,6 +473,7 @@ extension CityRenderer {
             )
             context.fill(highlight, with: .color(CalmCityStyle.paper.color.opacity(0.26)))
         } else {
+            let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
             let disc = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
             context.fill(Path(ellipseIn: disc), with: .color(pigment.color))
         }

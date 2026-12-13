@@ -73,12 +73,13 @@ enum CityFantasyFX {
     // MARK: Emotes
 
     enum Glyph {
-        case question, alarm
+        case question, alarm, wonder
 
         init?(emoteKey: String) {
             switch emoteKey {
             case "emote.question": self = .question
             case "emote.alarm": self = .alarm
+            case "emote.wonder": self = .wonder
             default: return nil
             }
         }
@@ -87,10 +88,17 @@ enum CityFantasyFX {
             switch self {
             case .question: ["###", "..#", ".##", "...", ".#."]
             case .alarm: [".#.", ".#.", ".#.", "...", ".#."]
+            case .wonder: [".#.", ".#.", "#.#", ".#.", ".#."]
             }
         }
 
-        var ink: UInt32 { self == .question ? 0x1F8FA8 : 0xD8433A }
+        var ink: UInt32 {
+            switch self {
+            case .question: 0x1F8FA8
+            case .alarm: 0xD8433A
+            case .wonder: 0x8A55D6
+            }
+        }
     }
 
     /// A tiny pixel speech bubble with a crisp `?` or `!` glyph. `anchor`

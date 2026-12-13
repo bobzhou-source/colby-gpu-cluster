@@ -166,6 +166,9 @@ extension CityRenderer {
         var lead: CGFloat = 0
         var strongest = 0.0
 
+        /// Rows fainter than this are left off the slip entirely: a ghost
+        /// row would either overlap its neighbours or spill past the paper.
+        static let minimumRowAlpha = 0.25
         static let markSide: CGFloat = 5.5
         static let markGap: CGFloat = 4
 
@@ -176,7 +179,7 @@ extension CityRenderer {
     }
 
     private func layoutSlip(context: GraphicsContext, rows: [SlipRow], leadingRowSitsAbove: Bool) -> SlipLayout? {
-        let visible = rows.filter { $0.alpha > 0.01 }
+        let visible = rows.filter { $0.alpha >= SlipLayout.minimumRowAlpha }
         guard let strongest = visible.map(\.alpha).max() else { return nil }
         var layout = SlipLayout(strongest: strongest)
         for (index, row) in visible.enumerated() {
@@ -184,7 +187,7 @@ extension CityRenderer {
             let size = text.measure(in: CGSize(width: 420, height: 24))
             layout.rows.append((text, size, layout.height, row.mark, row.alpha))
             layout.width = max(layout.width, size.width + (row.mark == nil ? 0 : SlipLayout.markSide + SlipLayout.markGap))
-            let advance = (size.height - 1) * CGFloat(min(1, row.alpha / 0.25))
+            let advance = size.height - 1
             if index == 0, leadingRowSitsAbove { layout.lead = advance + 1 }
             layout.height += advance
         }
@@ -204,7 +207,7 @@ extension CityRenderer {
         let origin = CGPoint(x: anchor.x - layout.width / 2, y: anchor.y - layout.lead)
         let shape = Path(roundedRect: layout.frame(at: anchor), cornerRadius: 2.5)
         let presence = min(1, layout.strongest * 1.8)
-        context.fill(shape, with: .color(CalmCityStyle.paper.color.opacity(0.96 * presence)))
+        context.fill(shape, with: .color(CalmCityStyle.paper.color.opacity(presence)))
         context.stroke(shape, with: .color(CalmCityStyle.ink.color.opacity(0.34 * presence)), lineWidth: 0.5)
         for row in layout.rows {
             var x = origin.x
@@ -261,7 +264,7 @@ extension CityRenderer {
             guard labelCullRect.contains(sign) else { continue }
             let signageOpacity = citySignageOpacity(scale: scale)
             var rows: [SlipRow] = []
-            let showsPlate = plateOpacity > 0
+            let showsPlate = plateOpacity >= SlipLayout.minimumRowAlpha
             if showsPlate {
                 rows.append(SlipRow(
                     text: plotLabel(for: plot),
@@ -282,7 +285,8 @@ extension CityRenderer {
                 let suffix = band != .street ? era.map { " · \($0)" } ?? "" : ""
                 rows.append(SlipRow(text: status.0 + suffix, font: Self.labelFont(weight: .medium), alpha: plateOpacity, mark: status.1))
                 // One measured cue per visible node, never per inferred GPU plot.
-                if let activity = label.activity, telemetryNodes.insert(plot.node.name).inserted {
+                if let activity = label.activity, plateOpacity * 0.78 >= SlipLayout.minimumRowAlpha,
+                   telemetryNodes.insert(plot.node.name).inserted {
                     rows.append(SlipRow(text: activity, font: Self.labelFont(weight: .regular), alpha: plateOpacity * 0.78))
                 }
             }

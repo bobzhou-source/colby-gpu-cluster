@@ -447,7 +447,7 @@ final class CityAgentSystem {
 
     /// Scholars and researchers within `radius` walk the graph to a study
     /// spot on the crater rim (each spot's last leg is checked clear by the
-    /// caller) and linger there with a spark.
+    /// caller) and linger there with a pixel sparkle of wonder.
     func gather(at site: CGPoint, spots: [CityFantasyLayout.StudySpot], radius: CGFloat,
                 reason: String, at date: Date) {
         var changed = false
@@ -463,7 +463,7 @@ final class CityAgentSystem {
             guard let id = best, var agent = agents[id] else { break }
             taken.insert(id)
             agent.studySite = site
-            head(&agent, to: spot.node, plot: agent.plotID, reason: reason, dwell: 60, state: .idle, emote: "emote.spark")
+            head(&agent, to: spot.node, plot: agent.plotID, reason: reason, dwell: 60, state: .idle, emote: "emote.wonder")
             if agent.modeTrip, let last = agent.waypoints.last {
                 agent.waypoints.append(Waypoint(x: spot.spot.x, y: spot.spot.y, z: last.z))
                 agent.legLength = polylineLength(agent.waypoints)
