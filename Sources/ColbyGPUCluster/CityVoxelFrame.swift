@@ -179,14 +179,17 @@ extension CityRenderer {
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
             CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion, field.emit)
         }
-        if band != .province {
-            for lamp in scape.lamps where visible.contains(IsoProjection.project(lamp.0, lamp.1)) && !isCivicRoadPoint(lamp, chasm: chasm) {
-                field.emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
-                           0xffad51, 6.6, 1.72)
-            }
-            for (index, car) in frame.vehicles.queue.enumerated() {
-                carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
-            }
+        // Streets stay lit at every zoom. The full-map view thins the lamp
+        // rows to every other post so its light count stays flat.
+        let lampStride = band == .province ? 2 : 1
+        for (index, lamp) in scape.lamps.enumerated()
+        where index % lampStride == 0 && visible.contains(IsoProjection.project(lamp.0, lamp.1))
+            && !isCivicRoadPoint(lamp, chasm: chasm) {
+            field.emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
+                       0xffad51, 6.6, 1.72)
+        }
+        for (index, car) in frame.vehicles.queue.enumerated() {
+            carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
         }
         for plot in plan.visiblePlots where !plot.isCivic {
             for building in visiblePavilions(for: plot) {

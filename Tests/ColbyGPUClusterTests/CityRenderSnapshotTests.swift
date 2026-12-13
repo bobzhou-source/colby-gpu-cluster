@@ -24,7 +24,7 @@ final class CityRenderSnapshotTests: XCTestCase {
                 scape: scape, geometrySignature: CityScape.geometrySignature(of: snapshot),
                 stages: CityDensity.targetStages(scape: scape), viewport: size,
                 displayScale: 2, paletteBucket: 48,
-                camera: CityCamera(scale: 0.9, translation: .zero), band: .province
+                camera: CityCamera(scale: 0.9, translation: .zero), band: .province, storm: false
             )
             return (key, scape.plots[0])
         }

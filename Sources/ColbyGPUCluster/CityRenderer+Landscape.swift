@@ -456,7 +456,8 @@ extension CityRenderer {
         size: CGSize,
         sample: CityPalette.Sample,
         camera: CityCamera,
-        band: ZoomBand
+        band: ZoomBand,
+        storm: Bool = false
     ) {
         context.concatenate(
             CGAffineTransform(translationX: camera.translation.width, y: camera.translation.height)
@@ -475,7 +476,8 @@ extension CityRenderer {
                 context: &drawing,
                 visibleRect: plan.visibleRect,
                 sample: sample,
-                band: band
+                band: band,
+                storm: storm
             )
         drawing.apply(to: &context)
     }

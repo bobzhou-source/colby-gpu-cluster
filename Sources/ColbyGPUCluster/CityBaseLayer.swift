@@ -17,6 +17,10 @@ struct CityBaseRenderKey: Equatable, Sendable {
     /// strata, umbra, mountain sprites). Geometry-derived, so the key stays
     /// camera-independent; tile sides lying on it never need more pixels.
     let content: CGRect
+    /// Zoom band baked into the plate (hysteresis-resolved by the caller).
+    let band: ZoomBand
+    /// The plate bakes the storm wash onto the ground, so storm toggles rebuild it.
+    let storm: Bool
 }
 
 struct CityBaseFrame {
@@ -24,8 +28,6 @@ struct CityBaseFrame {
     let image: CGImage
     /// Device pixels per projected world unit actually used to rasterize.
     let pixelScale: CGFloat
-    /// Zoom band baked into this plate, derived from the camera scale at request time.
-    let band: ZoomBand
 }
 
 enum CityBaseLayerPolicy {
@@ -133,15 +135,15 @@ enum CityBaseLayerPolicy {
     /// plate pixels, so tile sides clamped to the content edge always cover.
     static func covers(
         _ frameKey: CityBaseRenderKey,
+        desired: CityBaseRenderKey,
         visible: CGRect,
-        scale: CGFloat,
-        geometrySignature: String,
-        paletteBucket: Int,
-        displayScale: CGFloat
+        scale: CGFloat
     ) -> Bool {
-        guard frameKey.geometrySignature == geometrySignature,
-              frameKey.paletteBucket == paletteBucket,
-              frameKey.displayScale == displayScale,
+        guard frameKey.geometrySignature == desired.geometrySignature,
+              frameKey.paletteBucket == desired.paletteBucket,
+              frameKey.displayScale == desired.displayScale,
+              frameKey.band == desired.band,
+              frameKey.storm == desired.storm,
               !visible.isNull else { return false }
         if scaleDiverges(frameKey.scaleBucket, from: scale) { return false }
         let keep = max(visible.width, visible.height) * keepMarginFraction
@@ -158,14 +160,7 @@ enum CityBaseLayerPolicy {
         scale: CGFloat
     ) -> Bool {
         guard let displayed else { return true }
-        return !covers(
-            displayed,
-            visible: visible,
-            scale: scale,
-            geometrySignature: desired.geometrySignature,
-            paletteBucket: desired.paletteBucket,
-            displayScale: desired.displayScale
-        )
+        return !covers(displayed, desired: desired, visible: visible, scale: scale)
     }
 
     /// Stale-while-revalidate: any landed plate stays on screen. Geometry
@@ -237,7 +232,6 @@ struct CityGroundPlateRequest: @unchecked Sendable {
     let staticPaths: CitySceneStaticPaths
     let sample: CityPalette.Sample
     let key: CityBaseRenderKey
-    let band: ZoomBand
     /// Camera scale the plate was requested for. Raster resolution follows
     /// this scale so a settled frame matches the live camera 1:1; the key
     /// still stores the quantized bucket used to decide when to re-render.
@@ -325,11 +319,12 @@ enum CityGroundPlate {
                 context: &context,
                 visibleRect: bandRect.insetBy(dx: -8, dy: -8),
                 sample: request.sample,
-                band: request.band
+                band: request.key.band,
+                storm: request.key.storm
             )
         }
         guard let image = cg.makeImage() else { return nil }
-        return CityBaseFrame(key: request.key, image: image, pixelScale: raster.pixelScale, band: request.band)
+        return CityBaseFrame(key: request.key, image: image, pixelScale: raster.pixelScale)
     }
 }
 

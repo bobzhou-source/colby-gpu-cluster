@@ -205,7 +205,8 @@ enum CityClayExporter {
                     top: clayTop,
                     se: clayRight,
                     sw: clayLeft,
-                    outlineWidth: 0.8
+                    outlineWidth: 0.8,
+                    ink: CityRenderer.dayOutlineInk
                 )
             }
             renderer.outlinedVoxelBox(
@@ -219,7 +220,8 @@ enum CityClayExporter {
                 top: clayRoofTop,
                 se: clayRoofRight,
                 sw: clayRoofLeft,
-                outlineWidth: 0.8
+                outlineWidth: 0.8,
+                ink: CityRenderer.dayOutlineInk
             )
             let lidZ = template.h + 0.5
             if template.hasCrown {
@@ -236,7 +238,8 @@ enum CityClayExporter {
                     top: clayRoofTop,
                     se: clayRoofRight,
                     sw: clayRoofLeft,
-                    outlineWidth: 0.8
+                    outlineWidth: 0.8,
+                    ink: CityRenderer.dayOutlineInk
                 )
             }
             if template.hasAC {
@@ -254,7 +257,8 @@ enum CityClayExporter {
                     top: clayTop,
                     se: clayRight,
                     sw: clayLeft,
-                    outlineWidth: 0.55
+                    outlineWidth: 0.55,
+                    ink: CityRenderer.dayOutlineInk
                 )
                 renderer.outlinedVoxelBox(
                     context: &ctx,
@@ -267,7 +271,8 @@ enum CityClayExporter {
                     top: clayTop,
                     se: clayRight,
                     sw: clayLeft,
-                    outlineWidth: 0.55
+                    outlineWidth: 0.55,
+                    ink: CityRenderer.dayOutlineInk
                 )
             }
             if template.hasChimney {
@@ -282,7 +287,8 @@ enum CityClayExporter {
                     top: clayRoofTop,
                     se: clayRoofRight,
                     sw: clayRoofLeft,
-                    outlineWidth: 0.75
+                    outlineWidth: 0.75,
+                    ink: CityRenderer.dayOutlineInk
                 )
             }
         }
@@ -328,7 +334,8 @@ enum CityClayExporter {
                     top: clayTop,
                     se: clayRight,
                     sw: clayLeft,
-                    outlineWidth: 0.8
+                    outlineWidth: 0.8,
+                    ink: CityRenderer.dayOutlineInk
                 )
                 if flatLid {
                     renderer.outlinedVoxelBox(
@@ -342,7 +349,8 @@ enum CityClayExporter {
                         top: clayRoofTop,
                         se: clayRoofRight,
                         sw: clayRoofLeft,
-                        outlineWidth: 0.8
+                        outlineWidth: 0.8,
+                        ink: CityRenderer.dayOutlineInk
                     )
                 }
             }
@@ -358,7 +366,8 @@ enum CityClayExporter {
                     top: clayRoofTop,
                     se: clayRoofRight,
                     sw: clayRoofLeft,
-                    outlineWidth: 0.75
+                    outlineWidth: 0.75,
+                    ink: CityRenderer.dayOutlineInk
                 )
                 renderer.outlinedVoxelBox(
                     context: &ctx,
@@ -371,7 +380,8 @@ enum CityClayExporter {
                     top: clayTop,
                     se: clayRight,
                     sw: clayLeft,
-                    outlineWidth: 0.65
+                    outlineWidth: 0.65,
+                    ink: CityRenderer.dayOutlineInk
                 )
             }
 
@@ -389,9 +399,9 @@ enum CityClayExporter {
                     let peak = IsoProjection.project(end, front, high)
                     let sill = IsoProjection.project(end, front, hall.h)
                     let ridge = IsoProjection.project(end, hall.y, high)
-                    renderer.outlinedFacet(context: &ctx, [IsoProjection.project(start, hall.y, hall.h), ridge, peak, low], color: clayRoofTop)
-                    renderer.outlinedFacet(context: &ctx, [ridge, IsoProjection.project(end, hall.y, hall.h), sill, peak], color: clayRoofRight)
-                    renderer.outlinedFacet(context: &ctx, [low, sill, peak], color: clayRoofLeft)
+                    renderer.outlinedFacet(context: &ctx, [IsoProjection.project(start, hall.y, hall.h), ridge, peak, low], color: clayRoofTop, ink: CityRenderer.dayOutlineInk)
+                    renderer.outlinedFacet(context: &ctx, [ridge, IsoProjection.project(end, hall.y, hall.h), sill, peak], color: clayRoofRight, ink: CityRenderer.dayOutlineInk)
+                    renderer.outlinedFacet(context: &ctx, [low, sill, peak], color: clayRoofLeft, ink: CityRenderer.dayOutlineInk)
                 }
                 if let stack = archetype.chimney {
                     let run = (stack.x + stack.w / 2 - hall.x).truncatingRemainder(dividingBy: pitch) / pitch
@@ -410,7 +420,8 @@ enum CityClayExporter {
                         top: clayRoofTop,
                         se: clayRoofRight,
                         sw: clayRoofLeft,
-                        outlineWidth: 0.65
+                        outlineWidth: 0.65,
+                        ink: CityRenderer.dayOutlineInk
                     )
                 }
 
@@ -426,9 +437,9 @@ enum CityClayExporter {
                         let ridge1 = p(shed.w / 2, shed.d, shed.roofH)
                         let nearL = p(0, shed.d, shed.h)
                         let nearR = p(shed.w, shed.d, shed.h)
-                        renderer.outlinedFacet(context: &ctx, [p(0, 0, shed.h), ridge0, ridge1, nearL], color: clayRoofTop)
-                        renderer.outlinedFacet(context: &ctx, [nearL, nearR, ridge1], color: clayLeft)
-                        renderer.outlinedFacet(context: &ctx, [ridge0, p(shed.w, 0, shed.h), nearR, ridge1], color: clayRoofRight)
+                        renderer.outlinedFacet(context: &ctx, [p(0, 0, shed.h), ridge0, ridge1, nearL], color: clayRoofTop, ink: CityRenderer.dayOutlineInk)
+                        renderer.outlinedFacet(context: &ctx, [nearL, nearR, ridge1], color: clayLeft, ink: CityRenderer.dayOutlineInk)
+                        renderer.outlinedFacet(context: &ctx, [ridge0, p(shed.w, 0, shed.h), nearR, ridge1], color: clayRoofRight, ink: CityRenderer.dayOutlineInk)
                         if i == 1, let stack = archetype.chimney {
                             let fromRidge = abs(stack.x + stack.w / 2 - (shed.x + shed.w / 2)) / (shed.w / 2)
                             drawChimney(stack, from: shed.roofH - fromRidge * (shed.roofH - shed.h))
@@ -442,7 +453,8 @@ enum CityClayExporter {
                 renderer.outlinedVoxelBox(
                     context: &ctx,
                     x: 7, y: 3.4, w: 8, d: 1.8, h: 2.9, z0: 2.2,
-                    top: clayRoofTop, se: clayRoofRight, sw: clayRoofLeft, outlineWidth: 0.8
+                    top: clayRoofTop, se: clayRoofRight, sw: clayRoofLeft, outlineWidth: 0.8,
+                    ink: CityRenderer.dayOutlineInk
                 )
                 drawHall(left, flatLid: true)
                 drawHall(right, flatLid: true)
@@ -482,17 +494,18 @@ enum CityClayExporter {
                 top: clayTop,
                 se: clayRight,
                 sw: clayLeft,
-                outlineWidth: 0.8
+                outlineWidth: 0.8,
+                ink: CityRenderer.dayOutlineInk
             )
             let a = IsoProjection.project(silo.x, silo.y, silo.h)
             let b = IsoProjection.project(silo.x + silo.w, silo.y, silo.h)
             let c = IsoProjection.project(silo.x + silo.w, silo.y + silo.d, silo.h)
             let e = IsoProjection.project(silo.x, silo.y + silo.d, silo.h)
             let peak = IsoProjection.project(silo.x + silo.w / 2, silo.y + silo.d / 2, silo.roofH)
-            renderer.outlinedFacet(context: &ctx, [a, b, peak], color: clayRoofTop)
-            renderer.outlinedFacet(context: &ctx, [e, a, peak], color: clayRoofTop)
-            renderer.outlinedFacet(context: &ctx, [b, c, peak], color: clayRoofRight)
-            renderer.outlinedFacet(context: &ctx, [c, e, peak], color: clayRoofLeft)
+            renderer.outlinedFacet(context: &ctx, [a, b, peak], color: clayRoofTop, ink: CityRenderer.dayOutlineInk)
+            renderer.outlinedFacet(context: &ctx, [e, a, peak], color: clayRoofTop, ink: CityRenderer.dayOutlineInk)
+            renderer.outlinedFacet(context: &ctx, [b, c, peak], color: clayRoofRight, ink: CityRenderer.dayOutlineInk)
+            renderer.outlinedFacet(context: &ctx, [c, e, peak], color: clayRoofLeft, ink: CityRenderer.dayOutlineInk)
         }
     }
 

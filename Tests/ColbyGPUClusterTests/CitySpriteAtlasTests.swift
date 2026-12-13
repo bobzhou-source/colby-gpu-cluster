@@ -901,7 +901,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             displayScale: 2,
             paletteBucket: 48,
             camera: camera,
-            band: .city
+            band: .city,
+            storm: false
         )
         let keyB = CityBaseRenderKey.make(
             scape: scapeB,
@@ -911,7 +912,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             displayScale: 2,
             paletteBucket: 48,
             camera: camera,
-            band: .city
+            band: .city,
+            storm: false
         )
         XCTAssertEqual(keyA, keyB, "Changing wall-clock generatedAt alone must never invalidate CityBaseRenderKey")
 
@@ -946,7 +948,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             displayScale: 2,
             paletteBucket: 48,
             camera: camera,
-            band: .city
+            band: .city,
+            storm: false
         )
         XCTAssertEqual(keyA, keyWithTelemetry, "Changing live telemetry must never invalidate CityBaseRenderKey")
 
@@ -958,7 +961,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             displayScale: 2,
             paletteBucket: 49,
             camera: camera,
-            band: .city
+            band: .city,
+            storm: false
         )
         XCTAssertNotEqual(keyA, keyNextPalette)
     }
@@ -1750,7 +1754,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             displayScale: 2,
             paletteBucket: 50,
             camera: camera,
-            band: .street
+            band: .street,
+            storm: false
         )
 
         let picnicPlot = try XCTUnwrap(scape.plots.first { plot in
@@ -1775,7 +1780,8 @@ final class CitySpriteAtlasTests: XCTestCase {
             displayScale: 2,
             paletteBucket: 50,
             camera: camera,
-            band: .street
+            band: .street,
+            storm: false
         )
         XCTAssertEqual(baseKeyBefore, baseKeyAfter)
 

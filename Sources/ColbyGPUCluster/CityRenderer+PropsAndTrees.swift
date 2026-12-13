@@ -180,7 +180,12 @@ extension CityRenderer {
                                  chasm: CGRect?, sample: CityPalette.Sample, tentCount: Int) {
         let cull = plan.visibleRect.insetBy(dx: -44, dy: -24)
         let sunnyGrass = Self.mixed(CalmCityStyle.ground, CalmCityStyle.paper, 0.14)
-        let color = nightified(sunnyGrass, sample: sample).opacity(0.74)
+        var grass = CityPalette.nightify(sunnyGrass, night: sample.night)
+        if storm {
+            // Pre-washed: the plate under the clearing already carries the storm wash.
+            grass = Self.mixed(grass, Self.stormWashInk, Self.stormWashOpacity(night: sample.night))
+        }
+        let color = grass.color.opacity(0.74)
         for camp in staticPaths.campgrounds {
             if chasm?.insetBy(dx: -6, dy: -6).contains(camp.center) == true { continue }
             let point = IsoProjection.project(camp.center.x, camp.center.y)
@@ -641,11 +646,15 @@ extension CityRenderer {
         visibleRect: CGRect,
         lighting: CityLighting.Sample,
         multiplier: Double,
+        stride: Int = 1,
         chasm: CGRect?
     ) {
         let usesPixelPools = spriteAtlas.hasSprite(key: "prop.lantern")
         let poolColor = Color(red: 1, green: 0.80, blue: 0.47)
-        for lamp in scape.lamps {
+        // Light adds onto the ground, matching the voxel path's pools.
+        var context = context
+        context.blendMode = .screen
+        for (index, lamp) in scape.lamps.enumerated() where index % stride == 0 {
             if isCivicRoadPoint(lamp, chasm: chasm) { continue }
             let ground = IsoProjection.project(lamp.0, lamp.1, 0)
             guard visibleRect.insetBy(dx: -8, dy: -8).contains(ground) else { continue }
@@ -767,7 +776,8 @@ extension CityRenderer {
                 .opacity(0.70 + 0.30 * lighting.localLightIntensity),
             sw: Color(red: 0.80, green: 0.44, blue: 0.12)
                 .opacity(0.70 + 0.30 * lighting.localLightIntensity),
-            outlineWidth: 0.8 * multiplier
+            outlineWidth: 0.8 * multiplier,
+            ink: outlineInk(sample)
         )
         // Dark lantern cap: a small hat above the emissive head so the lamp
         // reads as one object even when the pole thins out at distance.
@@ -783,7 +793,8 @@ extension CityRenderer {
             top: Color(red: 0.22, green: 0.20, blue: 0.26).opacity(0.95),
             se: Color(red: 0.15, green: 0.13, blue: 0.18).opacity(0.95),
             sw: Color(red: 0.12, green: 0.10, blue: 0.15).opacity(0.95),
-            outlineWidth: 0.5 * multiplier
+            outlineWidth: 0.5 * multiplier,
+            ink: outlineInk(sample)
         )
     }
 
@@ -909,7 +920,8 @@ extension CityRenderer {
                 top: nightColor(126, 92, 66, sample: sample, attenuation: nightAttenuation),
                 se: nightColor(101, 72, 50, sample: sample, attenuation: nightAttenuation),
                 sw: nightColor(84, 60, 42, sample: sample, attenuation: nightAttenuation),
-                outlineWidth: 0.55
+                outlineWidth: 0.55,
+                ink: outlineInk(sample)
             )
             let trunkTip = IsoProjection.project(tree.x, tree.y, pineTrunkHeight)
             let tierHeight = (height - pineTrunkHeight) * IsoProjection.fz / 2.5
@@ -954,7 +966,8 @@ extension CityRenderer {
                 top: nightColor(126, 92, 66, sample: sample, attenuation: nightAttenuation),
                 se: nightColor(101, 72, 50, sample: sample, attenuation: nightAttenuation),
                 sw: nightColor(84, 60, 42, sample: sample, attenuation: nightAttenuation),
-                outlineWidth: 0.55
+                outlineWidth: 0.55,
+                ink: outlineInk(sample)
             )
             let trunkTip = IsoProjection.project(tree.x, tree.y, poplarTrunkHeight)
             let halfW = crownWidth
@@ -988,7 +1001,8 @@ extension CityRenderer {
                 top: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.05), sample: sample, attenuation: nightAttenuation),
                 se: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.14), sample: sample, attenuation: nightAttenuation),
                 sw: nightified(Self.mixed(CalmCityStyle.paper, CalmCityStyle.ink, 0.22), sample: sample, attenuation: nightAttenuation),
-                outlineWidth: 0.55
+                outlineWidth: 0.55,
+                ink: outlineInk(sample)
             )
             let tickInk = nightified(CalmCityStyle.ink, sample: sample, attenuation: nightAttenuation).opacity(0.55)
             // Heights sit on the visible part of every trunk size: the
@@ -1028,7 +1042,8 @@ extension CityRenderer {
             outlinedVoxelBox(
                 context: &context, x: tree.x - trunk / 2, y: tree.y - trunk / 2, w: trunk, d: trunk, h: trunkHeight,
                 top: nightColor(126, 92, 66, sample: sample), se: nightColor(101, 72, 50, sample: sample), sw: nightColor(84, 60, 42, sample: sample),
-                outlineWidth: 0.55
+                outlineWidth: 0.55,
+                ink: outlineInk(sample)
             )
             let blooming = species.blooming
             let brightToken = blooming ? CalmCityStyle.blossom : CalmCityStyle.leaf

@@ -66,7 +66,7 @@ final class CityVoxelLightingTests: XCTestCase {
             return Double(total) / Double(face.count)
         }
         let sw = SIMD3<Float>(0, 1, 0), se = SIMD3<Float>(1, 0, 0)
-        let morning = pixels(buffer, at: 0.36), afternoon = pixels(buffer, at: 0.64)
+        let morning = pixels(buffer, at: 0.36), afternoon = pixels(buffer, at: 0.73)
         XCTAssertGreaterThan(try brightness(morning, normal: se), try brightness(morning, normal: sw))
         XCTAssertGreaterThan(try brightness(afternoon, normal: sw), try brightness(afternoon, normal: se))
     }
@@ -135,10 +135,10 @@ final class CityVoxelLightingTests: XCTestCase {
             XCTAssertGreaterThan(count, 0)
             return sum / Double(count)
         }
-        let morning = try centroid(0.31, height: 60), evening = try centroid(0.69, height: 60)
+        let morning = try centroid(0.31, height: 60), evening = try centroid(0.73, height: 60)
         XCTAssertLessThan(morning, 0)
         XCTAssertGreaterThan(evening, 0)
-        XCTAssertGreaterThan(evening, try centroid(0.69, height: 30) * 1.8)
+        XCTAssertGreaterThan(evening, try centroid(0.73, height: 30) * 1.8)
         XCTAssertNotNil(block().shadow(lighting: CityLighting.sample(palette: CityPalette.sample(t: 0))))
     }
 

@@ -115,9 +115,10 @@ struct CityRenderer {
                          mood: mood, visibleRect: plan.visibleRect, hitSink: hitSink)
         let chasm = worksChasmBounds()
         if let chasm {
+            // The drop shadow lands on the far sky first; mist drifts over it.
+            drawIslandShadows(context: &context, chasm: chasm, plan: plan, time: smokePhase, lighting: lighting)
             drawChasmMist(context: &context, chasm: chasm, visibleRect: plan.visibleRect,
                           sample: sample, travel: frame.cloudTravel)
-            drawIslandShadows(context: &context, chasm: chasm, plan: plan, time: smokePhase, lighting: lighting)
         }
         // Layer 1: one depth-sorted pass for every vertical object. The
         // stationary world (buildings, civic islands, trees, lamps, props,
@@ -134,9 +135,10 @@ struct CityRenderer {
         if let voxelFrame {
             gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date)
             voxelFrame.drawPools(context: &context)
-        } else if band != .province {
+        } else {
             drawStreetLampPools(context: &context, visibleRect: plan.visibleRect, lighting: lighting,
-                                multiplier: band == .street ? 1 : 0.7, chasm: chasm)
+                                multiplier: band == .street ? 1 : band == .city ? 0.7 : 0.55,
+                                stride: band == .province ? 2 : 1, chasm: chasm)
         }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
         enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date)
@@ -775,7 +777,7 @@ struct CityRenderer {
                 ) { ctx in
                     var context = ctx
                     context.opacity *= actorOpacity
-                    context.fill(Path(ellipseIn: CGRect(x: tableProjected.x - 1.5, y: tableProjected.y - 1.0, width: 3, height: 1.5)), with: .color(Color(red: 0.35, green: 0.22, blue: 0.13)))
+                    context.fill(Path(ellipseIn: CGRect(x: tableProjected.x - 1.5, y: tableProjected.y - 1.0, width: 3, height: 1.5)), with: .color(nightified(RGB(r: 89, g: 56, b: 33), sample: sample)))
                 }
                 let patronCount = Self.dynamicActorCount(fullCount: 2, lod: lod)
                 let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -1253,6 +1255,8 @@ struct CityRenderer {
         
         // Row 21: Birds - per-bird extraction without calling drawSkyWhimsy
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)
+        // Moonlit gulls go slate instead of glowing paper-white.
+        let plumage = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.85)
         for (birdIndex, bird) in CityWhimsy.birds(
             date: date, reduceMotion: reduceMotion, night: sample.night,
             storm: mood.tier == .storm, scatterSince: frame.birdScatterAt
@@ -1280,9 +1284,9 @@ struct CityRenderer {
                     d: 0.46 + wing * 0.4,
                     h: 0.18,
                     z0: 0,
-                    top: .white.opacity(0.68),
-                    se: .white.opacity(0.48),
-                    sw: .white.opacity(0.36),
+                    top: plumage.opacity(0.78),
+                    se: plumage.opacity(0.58),
+                    sw: plumage.opacity(0.44),
                     ink: ink
                 )
             }
@@ -1366,7 +1370,14 @@ struct CityRenderer {
 
     /// Keyline: a fine, slightly open ink line so faces read as printed
     /// planes with a drawn edge rather than as sticker outlines.
-    static let outlineInk = CalmCityStyle.ink.color.opacity(0.66)
+    /// Daylight outline ink; clay exports and other sky-less captures use it as is.
+    static let dayOutlineInk = CalmCityStyle.ink.color.opacity(0.66)
+
+    /// Outline ink that darkens with the hour, so edges never glow as a
+    /// lighter plum halo against moonlit surfaces.
+    func outlineInk(_ sample: CityPalette.Sample) -> Color {
+        nightified(CalmCityStyle.ink, sample: sample).opacity(0.66)
+    }
 
     /// Mixes two token colors in the 0...255 domain.
     nonisolated static func mixed(_ lower: RGB, _ upper: RGB, _ amount: Double) -> RGB {
@@ -1427,7 +1438,7 @@ struct CityRenderer {
     func outlinedVoxelBox(
         context: inout GraphicsContext,
         x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat, h: CGFloat, z0: CGFloat = 0,
-        top: Color, se: Color, sw: Color, outlineWidth: CGFloat
+        top: Color, se: Color, sw: Color, outlineWidth: CGFloat, ink: Color
     ) {
         let a = IsoProjection.project(x, y, h), b = IsoProjection.project(x + w, y, h)
         let c = IsoProjection.project(x + w, y + d, h), e = IsoProjection.project(x, y + d, h)
@@ -1437,17 +1448,17 @@ struct CityRenderer {
         fill(context: &context, topFace, color: top)
         fill(context: &context, rightFace, color: se)
         fill(context: &context, leftFace, color: sw)
-        stroke(context: &context, [a, b, c, e, a], color: Self.outlineInk, width: outlineWidth)
-        stroke(context: &context, [b, b0, c0, e0, e], color: Self.outlineInk, width: outlineWidth)
-        stroke(context: &context, [c, c0], color: Self.outlineInk, width: outlineWidth)
+        stroke(context: &context, [a, b, c, e, a], color: ink, width: outlineWidth)
+        stroke(context: &context, [b, b0, c0, e0, e], color: ink, width: outlineWidth)
+        stroke(context: &context, [c, c0], color: ink, width: outlineWidth)
     }
 
-    func outlinedFacet(context: inout GraphicsContext, _ points: [CGPoint], color: Color) {
+    func outlinedFacet(context: inout GraphicsContext, _ points: [CGPoint], color: Color, ink: Color) {
         var path = Path()
         path.addLines(points)
         path.closeSubpath()
         context.fill(path, with: .color(color))
-        context.stroke(path, with: .color(Self.outlineInk), lineWidth: 0.8)
+        context.stroke(path, with: .color(ink), lineWidth: 0.8)
     }
 
     func drawExtrudedFootprint(

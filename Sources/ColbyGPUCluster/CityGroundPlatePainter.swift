@@ -359,7 +359,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         context: inout CityDrawingContext,
         visibleRect: CGRect,
         sample: CityPalette.Sample,
-        band: ZoomBand
+        band: ZoomBand,
+        storm: Bool
     ) {
         let chasm = CityRenderer.worksChasmBounds(
             scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas
@@ -401,9 +402,17 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm)
         drawBridge(context: &context, sample: sample)
         drawCityDetail(context: &context, visibleRect: visibleRect, band: band, sample: sample, chasm: chasm)
+        if storm {
+            // Terrain only: the chasm sky and the paper margins stay clear.
+            context.fill(staticPaths.ground, with: .color(CityRenderer.stormWash(night: sample.night)))
+        }
         if let chasm {
             drawWorksSkyChasm(context: &context, chasm: chasm, sample: sample, band: band)
         }
+    }
+
+    private func markingInk(_ sample: CityPalette.Sample) -> Color {
+        nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.75)
     }
 
     private func asphaltColor(_ sample: CityPalette.Sample) -> Color {
@@ -420,10 +429,14 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     ) {
         let layers: [CityRoadNetwork.Layer] = chasm == nil ? [.country, .city, .civic] : [.country, .city]
         let asphalt = asphaltColor(sample)
-        let sidewalk = surfaceColor(day: RGB(r: 206, g: 196, b: 178), night: RGB(r: 70, g: 72, b: 94), sample: sample)
-        let curb = surfaceColor(day: RGB(r: 236, g: 230, b: 218), night: RGB(r: 92, g: 96, b: 120), sample: sample)
+        // Moonlit value ladder: asphalt sits below the meadow, pale concrete
+        // above it and the curb lip brightest, so the street plan still
+        // reads at midnight without any lamp light.
+        let sidewalk = surfaceColor(day: RGB(r: 206, g: 196, b: 178), night: RGB(r: 151, g: 148, b: 165), sample: sample)
+        let curb = surfaceColor(day: RGB(r: 236, g: 230, b: 218), night: RGB(r: 188, g: 184, b: 202), sample: sample)
         let gold = surfaceColor(day: RGB(r: 224, g: 182, b: 82), night: RGB(r: 186, g: 150, b: 80), sample: sample)
-        let paper = CalmCityStyle.paper.color
+        // Painted markings dim with the hour instead of glowing paper-white.
+        let marking = markingInk(sample)
         let zebraOpacity = 0.85 - 0.25 * sample.night
         let roadPaint = layers.compactMap { layer in staticPaths.roadPaint[layer].map { (layer, $0) } }
         for (_, paint) in roadPaint { context.fill(paint.sidewalk, with: .color(sidewalk)) }
@@ -436,9 +449,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             let planting = CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.leafDeep, 0.26)
             context.fill(parking.planting, with: .color(nightified(planting, sample: sample)))
             context.fill(parking.aprons, with: .color(asphalt))
-            let lotInk = nightified(CalmCityStyle.paper, sample: sample)
-            context.fill(parking.lines, with: .color(lotInk.opacity(0.32)))
-            context.fill(parking.stalls, with: .color(lotInk.opacity(0.9)))
+            context.fill(parking.lines, with: .color(marking.opacity(0.32)))
+            context.fill(parking.stalls, with: .color(marking.opacity(0.9)))
             context.fill(parking.stopBases, with: .color(nightified(CalmCityStyle.ink, sample: sample)))
             context.fill(parking.stops, with: .color(nightified(DistrictStyle.Civic.limestone, sample: sample)))
         }
@@ -450,9 +462,9 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 context.fill(paint.goldSolid, with: .color(gold))
             } else {
                 context.fill(paint.goldDashes, with: .color(gold))
-                context.fill(paint.streetDashes, with: .color(paper.opacity(0.6)))
+                context.fill(paint.streetDashes, with: .color(marking.opacity(0.6)))
             }
-            context.fill(paint.zebra, with: .color(paper.opacity(zebraOpacity)))
+            context.fill(paint.zebra, with: .color(marking.opacity(zebraOpacity)))
         }
     }
 
@@ -476,7 +488,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             }
         }
         if !brackets.isEmpty {
-            context.stroke(brackets, with: .color(nightified(CalmCityStyle.paper, sample: sample).opacity(0.46)), lineWidth: 0.55)
+            context.stroke(brackets, with: .color(markingInk(sample).opacity(0.46)), lineWidth: 0.55)
         }
     }
 
@@ -507,21 +519,39 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                                               tx: center.x - a * anchorX - c * anchorY,
                                               ty: center.y - b * anchorX - d * anchorY)
 
-            // Keep faces only over water. The deck's upward screen-space
-            // sweep includes lamps and parapets, without spilling on the
-            // ground in front of the south abutment.
+            // The deck's upward screen-space sweep includes lamps and
+            // parapets. Below the deck, the near arch face hangs straight
+            // down from the near parapet edge wherever that edge spans
+            // water and enters each bank on a vertical line. It reaches
+            // just past the shore onto the bank footing where the arch feet
+            // stand, then the ground covers it; the face over the dry
+            // approaches stays buried, so both road ends stay flush.
             // Parapets stand just outside the paved deck edges.
             let corners = CitySceneStaticPaths.projectedCorners(deck.insetBy(dx: -0.8, dy: 0), z: CityBridge.deckZ)
             let lift = 55 * sy // include both lamps and their posts
             func raised(_ index: Int) -> CGPoint {
                 CGPoint(x: corners[index].x, y: corners[index].y - lift)
             }
-            var clip = staticPaths.river
-            // Match the river's winding so the overlap is filled (non-zero).
             let northPost = CGPoint(x: corners[1].x + 9 * sx, y: corners[1].y - 8 * sy)
-            clip.addLines([corners[3], corners[2], corners[1], northPost,
-                           CGPoint(x: northPost.x, y: raised(1).y), raised(0), raised(3)])
-            clip.closeSubpath()
+            var sweep = Path()
+            sweep.addLines([corners[3], corners[2], corners[1], northPost,
+                            CGPoint(x: northPost.x, y: raised(1).y), raised(0), raised(3)])
+            sweep.closeSubpath()
+            let nearX = deck.maxX + 0.8
+            let wet = stride(from: deck.minY, through: deck.maxY, by: 0.1).filter {
+                staticPaths.river.contains(IsoProjection.project(nearX, $0, CityBridge.deckZ))
+            }
+            var clip = staticPaths.river.union(sweep)
+            if let north = wet.first, let south = wet.last {
+                let top = IsoProjection.project(nearX, north, CityBridge.deckZ)
+                let bottom = IsoProjection.project(nearX, south, CityBridge.deckZ)
+                let drop = max(0, sprite.applying(transform).maxY - top.y)
+                var skirt = Path()
+                skirt.addLines([bottom, top, CGPoint(x: top.x, y: top.y + drop), CGPoint(x: bottom.x, y: bottom.y + drop)])
+                skirt.closeSubpath()
+                let footing = staticPaths.river.strokedPath(StrokeStyle(lineWidth: 2 * Self.bridgeFootingReach))
+                clip = clip.union(skirt.intersection(footing.union(staticPaths.river)))
+            }
             context.saveGState()
             context.clip(to: clip)
             context.concatenate(transform)
@@ -538,6 +568,10 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                                         IsoProjection.project(x, deck.maxY, CityBridge.deckZ)], color: parapet, width: 1.3)
         }
     }
+
+    /// Screen units the arch feet sit below the river's shore line in the
+    /// `prop.bridge` art.
+    private static let bridgeFootingReach: CGFloat = 13
 
     private func drawWorksSkyChasm(
         context: inout CityDrawingContext,

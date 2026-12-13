@@ -28,6 +28,11 @@ enum CityLighting {
         var shadowOpacity: Double
         let contactOpacity: Double
         let orbit: SIMD3<Float>
+        /// Elevation of the light source above the horizon, 0...1.
+        let altitude: Double
+        /// Screen-horizontal component of the light: +1 lights from screen
+        /// right (the +X face), negative values light from screen left.
+        let screenSide: Double
         var geometryKey: GeometryKey {
             GeometryKey(shadowXQuarterUnits: Int((shadowOffset.width * 4).rounded()),
                         shadowYQuarterUnits: Int((shadowOffset.height * 4).rounded()),
@@ -65,66 +70,103 @@ enum CityLighting {
         return 0.34 * sample.localLightIntensity * nightBias * active * detail
     }
 
-    /// Normalized screen-space position for the visible celestial body. The
-    /// sun travels upper-right to lower-left; the moon traverses the same
-    /// isometric orbit in the opposite direction.
-    static func celestialPosition(palette: CityPalette.Sample) -> CGPoint {
-        let isDay = palette.t > 0.25 && palette.t < 0.75
-        let progress: Double
-        if isDay {
-            progress = max(0, min(1, (palette.t - 0.25) / 0.5))
-        } else if palette.t >= 0.75 {
-            progress = max(0, min(1, (palette.t - 0.75) / 0.5))
-        } else {
-            progress = max(0, min(1, (palette.t + 0.25) / 0.5))
-        }
-        return CGPoint(
-            x: isDay ? 0.78 - 0.60 * progress : 0.18 + 0.60 * progress,
-            y: 0.62 - 0.56 * sin(.pi * progress)
-        )
+    /// The visible light source: its altitude (0 at the horizon, 1 overhead)
+    /// and its horizontal azimuth in world XY radians (0 = +X, π/2 = +Y).
+    struct Celestial: Equatable, Sendable {
+        let altitude: Double
+        let azimuth: Double
+
+        /// sin(45° − azimuth): the light's screen-horizontal share. The
+        /// screen's vertical axis is the world x = y diagonal.
+        var screenSide: Double { sin(.pi / 4 - azimuth) }
     }
+
+    /// Azimuth along one horizon-to-horizon track (0 at rise, 1 at set). It
+    /// swings from the +X side across to the +Y side, but crosses the
+    /// screen-vertical x = y diagonal only late and low, where the long cast
+    /// still clears the roofline; at every higher sun the shadow falls beside
+    /// its silhouette instead of hiding behind it.
+    static func azimuth(trackProgress p: Double) -> Double {
+        let degrees = p <= diagonalCrossing
+            ? riseAzimuth + (45 - riseAzimuth) * p / diagonalCrossing
+            : 45 + (setAzimuth - 45) * (p - diagonalCrossing) / (1 - diagonalCrossing)
+        return degrees * .pi / 180
+    }
+
+    private static let riseAzimuth = -45.0
+    private static let setAzimuth = 70.0
+    private static let diagonalCrossing = 0.92
+
+    /// The sun rides t 0.25 → 0.75; the moon rides t 0.75 → 0.25 and retraces
+    /// the sun's azimuths backwards, so both handoffs are continuous.
+    static func celestial(palette: CityPalette.Sample) -> Celestial {
+        let t = palette.t
+        if t > 0.25 && t < 0.75 {
+            let p = max(0, min(1, (t - 0.25) / 0.5))
+            return Celestial(altitude: sin(.pi * p), azimuth: azimuth(trackProgress: p))
+        }
+        let q = max(0, min(1, (t >= 0.75 ? t - 0.75 : t + 0.25) / 0.5))
+        return Celestial(altitude: sin(.pi * q), azimuth: azimuth(trackProgress: 1 - q))
+    }
+
+    /// Normalized screen-space position for the visible celestial body,
+    /// placed on the side the light actually comes from.
+    static func celestialPosition(palette: CityPalette.Sample) -> CGPoint {
+        let body = celestial(palette: palette)
+        return CGPoint(x: 0.48 + 0.30 * body.screenSide, y: 0.62 - 0.56 * body.altitude)
+    }
+
+    /// Storm attenuation of the light; every shading path reads it from here.
+    static let stormAmbient = 0.76
+    static let stormDirectional = 0.68
+    static let stormFaceDiffuse = 0.59
+    static let stormShadow = 0.4
 
     static func sample(palette: CityPalette.Sample, storm: Bool = false) -> Sample {
         let daylight = max(0, min(1, palette.dayAmount))
-        let ambient = 0.32 + daylight * 0.22
+        let rawAmbient = 0.32 + daylight * 0.22
         let local = 0.12 + palette.night * 0.88
-        let body = celestialPosition(palette: palette)
-        let altitude = min(1, max(0, (0.62 - body.y) / 0.56))
-        let side = min(1, max(-1, (body.x - 0.48) / 0.30))
-        let horizontal = 1 - 0.74 * altitude
+        let body = celestial(palette: palette)
+        let altitude = body.altitude
+        let reach = 0.9 * (1 - 0.74 * altitude)
+        let cosA = cos(body.azimuth), sinA = sin(body.azimuth)
         // +X and +Y are the near faces. Both shading paths use the same
         // world vector; the cast ray travels opposite its horizontal part.
-        let x = (0.30 + 0.74 * side) * horizontal
-        let y = (0.30 - 0.74 * side) * horizontal
-        let orbit = simd_normalize(SIMD3(Float(x), Float(y), Float(0.14 + altitude)))
+        let orbit = simd_normalize(SIMD3(Float(cosA * reach), Float(sinA * reach), Float(0.14 + altitude)))
         let length = maximumShadowLength - 7 * altitude
-        let unit = -length / hypot(x, y)
-        let shadowX = x * unit, shadowY = y * unit
+        let shadowX = -cosA * length, shadowY = -sinA * length
 
         // The two tracks meet at each horizon. Cross-fade through twilight
         // instead of switching off the directional source at the handoff.
         let t = min(1, daylight / 0.32)
         let sun = t * t * (3 - 2 * t)
-        let directional = daylight + (1 - sun) * (0.09 + 0.41 * altitude)
+        let rawDirectional = daylight + (1 - sun) * (0.09 + 0.41 * altitude)
         let opacity = (0.38 * pow(daylight, 0.7) * sun + (0.14 + 0.08 * altitude) * (1 - sun))
-            * (storm ? 0.4 : 1)
+            * (storm ? stormShadow : 1)
         let contact = storm ? 0.18 : 0.18 + 0.05 * daylight
-        let top = min(1.25, ambient + directional * (0.58 + 0.30 * altitude))
-        let southwest = min(1.15, ambient + directional * (0.16 + 0.24 * max(0, -side)))
-        let southeast = min(1.15, ambient + directional * (0.16 + 0.24 * max(0, side)))
+        // Faces are lit in proportion to how squarely the light meets them.
+        let rawTop = min(1.25, rawAmbient + rawDirectional * (0.58 + 0.30 * altitude))
+        let rawSouthwest = min(1.15, rawAmbient + rawDirectional * (0.16 + 0.24 * max(0, sinA)))
+        let rawSoutheast = min(1.15, rawAmbient + rawDirectional * (0.16 + 0.24 * max(0, cosA)))
+        let ambient = storm ? rawAmbient * stormAmbient : rawAmbient
+        let directional = storm ? rawDirectional * stormDirectional : rawDirectional
+        let diffuse = storm ? stormFaceDiffuse : 1
+        func face(_ raw: Double) -> Double { ambient + (raw - rawAmbient) * diffuse }
 
         return Sample(
             ambientIntensity: ambient,
             directionalIntensity: directional,
             localLightIntensity: local,
-            topIntensity: top,
-            southwestIntensity: southwest,
-            southeastIntensity: southeast,
+            topIntensity: face(rawTop),
+            southwestIntensity: face(rawSouthwest),
+            southeastIntensity: face(rawSoutheast),
             shadowOffset: CGSize(width: shadowX, height: shadowY),
             shadowLength: length,
             shadowOpacity: opacity,
             contactOpacity: contact,
-            orbit: orbit
+            orbit: orbit,
+            altitude: altitude,
+            screenSide: body.screenSide
         )
     }
 }

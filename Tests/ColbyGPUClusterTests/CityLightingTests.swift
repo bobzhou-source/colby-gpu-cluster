@@ -26,7 +26,7 @@ final class CityLightingTests: XCTestCase {
 
     func testMorningAndAfternoonReverseShadowAndFacadeEmphasis() {
         let morning = CityLighting.sample(palette: CityPalette.sample(t: 0.34))
-        let afternoon = CityLighting.sample(palette: CityPalette.sample(t: 0.66))
+        let afternoon = CityLighting.sample(palette: CityPalette.sample(t: 0.73))
 
         let origin = IsoProjection.project(0, 0)
         let morningTip = IsoProjection.project(
@@ -157,4 +157,64 @@ final class CityLightingTests: XCTestCase {
     }
 
 
+
+    func testNoonShadowLeavesTheScreenVertical() {
+        let noon = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
+        // Equal world x/y would cast straight up the screen, hidden behind
+        // the building that casts it.
+        XCTAssertGreaterThan(abs(noon.shadowOffset.width - noon.shadowOffset.height), 0.5)
+    }
+
+    func testCastShadowShowsBesideOrBehindItsCasterAllDay() {
+        // A 10-unit tower's roof sits `fz * 10` above its foot. Its shadow
+        // tip must clear the silhouette sideways or rise above the roof.
+        let roof = -IsoProjection.fz * 10
+        let origin = IsoProjection.project(0, 0)
+        for (name, t) in [("dawn", 0.26), ("morning", 0.375), ("noon", 0.5),
+                          ("afternoon", 0.625), ("dusk", 0.74), ("night", 0.0)] {
+            let lighting = CityLighting.sample(palette: CityPalette.sample(t: t))
+            let tip = IsoProjection.project(lighting.shadowOffset.width, lighting.shadowOffset.height)
+            let dx = tip.x - origin.x, dy = tip.y - origin.y
+            XCTAssertTrue(abs(dx) > 5 || dy < roof - 5, "\(name): shadow tip (\(dx), \(dy)) hides behind its caster")
+        }
+    }
+
+    func testStormAttenuationIsSharedBySampleAndPixelSky() {
+        for t in [0.3, 0.5, 0.7, 0.9] {
+            let palette = CityPalette.sample(t: t)
+            let clear = CityLighting.sample(palette: palette)
+            let storm = CityLighting.sample(palette: palette, storm: true)
+            let sky = CityPixelLighting.Sky(sample: palette, storm: true)
+            XCTAssertEqual(Double(sky.ambient), storm.ambientIntensity, accuracy: 1e-5, "t=\(t)")
+            XCTAssertEqual(Double(sky.directional), storm.directionalIntensity, accuracy: 1e-5, "t=\(t)")
+            XCTAssertEqual(Double(sky.face.x), storm.southeastIntensity - storm.ambientIntensity, accuracy: 1e-5, "t=\(t)")
+            XCTAssertEqual(Double(sky.face.y), storm.southwestIntensity - storm.ambientIntensity, accuracy: 1e-5, "t=\(t)")
+            XCTAssertEqual(Double(sky.face.z), storm.topIntensity - storm.ambientIntensity, accuracy: 1e-5, "t=\(t)")
+            XCTAssertEqual(storm.ambientIntensity, clear.ambientIntensity * CityLighting.stormAmbient, accuracy: 1e-9)
+            XCTAssertLessThan(storm.topIntensity, clear.topIntensity, "t=\(t)")
+            XCTAssertLessThan(storm.shadowOpacity, clear.shadowOpacity, "t=\(t)")
+        }
+    }
+
+    func testProvinceNightKeepsStreetLampsLit() throws {
+        let scape = CityDioramaFixture.scape
+        let paths = CityDioramaFixture.paths
+        XCTAssertFalse(scape.lamps.isEmpty)
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: paths)
+        let scale: CGFloat = 0.4
+        let camera = CityCamera(scale: scale, translation: CGSize(width: -content.minX * scale, height: -content.minY * scale))
+        let size = CGSize(width: content.width * scale, height: content.height * scale)
+        XCTAssertEqual(ZoomBand(scale: scale), .province)
+        let date = Date(timeIntervalSince1970: 1_765_400_000)
+        let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths, date: date, band: .province, reduceMotion: true)
+        let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: size, band: .province)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0), frame: frame,
+                                   time: 0, flash: 0, cameraScale: scale, interacting: false)
+        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        renderer.gatherLights(into: field, plan: plan, band: .province, chasm: renderer.worksChasmBounds(), frame: frame, date: date)
+        let litLamps = scape.lamps.filter { lamp in
+            field.lights(at: IsoProjection.project(lamp.0, lamp.1)).contains { $0.color == 0xffad51 }
+        }
+        XCTAssertGreaterThan(litLamps.count, scape.lamps.count / 4, "street lamps must stay lit on the full-map view at night")
+    }
 }

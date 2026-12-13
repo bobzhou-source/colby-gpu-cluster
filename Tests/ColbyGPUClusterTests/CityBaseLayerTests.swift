@@ -49,12 +49,12 @@ final class CityBaseLayerTests: XCTestCase {
         let idleKey = CityBaseRenderKey.make(
             scape: scape, geometrySignature: CityScape.geometrySignature(of: snapshot),
             stages: ["n4": 1], viewport: viewport, displayScale: 2, paletteBucket: 40,
-            camera: camera, band: .province
+            camera: camera, band: .province, storm: false
         )
         let jobKey = CityBaseRenderKey.make(
             scape: busyScape, geometrySignature: CityScape.geometrySignature(of: busy),
             stages: ["n4": 9], viewport: viewport, displayScale: 2, paletteBucket: 40,
-            camera: moved, band: .city
+            camera: moved, band: .province, storm: false
         )
         XCTAssertEqual(idleKey.geometrySignature, jobKey.geometrySignature)
         XCTAssertFalse(idleKey.geometrySignature.contains("occupancy"))
@@ -70,9 +70,34 @@ final class CityBaseLayerTests: XCTestCase {
         let jobOnly = CityBaseRenderKey.make(
             scape: busyScape, geometrySignature: CityScape.geometrySignature(of: snapshot),
             stages: ["n4": 9], viewport: viewport, displayScale: 2, paletteBucket: 40,
-            camera: camera, band: .province
+            camera: camera, band: .province, storm: false
         )
         XCTAssertEqual(idleKey, jobOnly, "job-only snapshot change must keep the plate key")
+    }
+
+    func testKeyTracksBandAndStormAtTheSameScaleBucket() {
+        let viewport = CGSize(width: 800, height: 600)
+        // 1.15 sits inside the city→province hysteresis window, so either
+        // band may be displayed at the very same scale bucket.
+        let camera = CityCamera(scale: 1.15, translation: .zero)
+        func key(_ band: ZoomBand, storm: Bool) -> CityBaseRenderKey {
+            CityBaseRenderKey.make(
+                scape: CityDioramaFixture.scape, geometrySignature: "fixture", stages: [:], viewport: viewport,
+                displayScale: 2, paletteBucket: 40, camera: camera, band: band, storm: storm
+            )
+        }
+        let province = key(.province, storm: false)
+        let city = key(.city, storm: false)
+        let stormy = key(.province, storm: true)
+        XCTAssertEqual(province.scaleBucket, city.scaleBucket)
+        XCTAssertEqual(province.scaleBucket, stormy.scaleBucket)
+        XCTAssertEqual(province.tile, city.tile)
+        XCTAssertNotEqual(province, city)
+        XCTAssertNotEqual(province, stormy)
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
+        XCTAssertTrue(CityBaseLayerPolicy.needsRequest(displayed: province, desired: city, visible: visible, scale: 1.15))
+        XCTAssertTrue(CityBaseLayerPolicy.needsRequest(displayed: province, desired: stormy, visible: visible, scale: 1.15))
+        XCTAssertFalse(CityBaseLayerPolicy.needsRequest(displayed: stormy, desired: stormy, visible: visible, scale: 1.15))
     }
 
     func testRequestOnlyOnTileExitOrScaleDivergence() {
@@ -85,7 +110,7 @@ final class CityBaseLayerTests: XCTestCase {
             displayScale: 2,
             scaleBucket: CityBaseLayerPolicy.scaleBucket(for: 1),
             tile: CityBaseLayerPolicy.tileRect(visible: visible, content: .infinite),
-            content: .infinite
+            content: .infinite, band: .city, storm: false
         )
         XCTAssertFalse(
             CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: visible, scale: 1)
@@ -191,7 +216,7 @@ final class CityBaseLayerTests: XCTestCase {
         for (name, size, camera) in cases {
             let key = CityBaseRenderKey.make(
                 scape: scape, geometrySignature: "fixture", stages: [:], viewport: size,
-                displayScale: 2, paletteBucket: 0, camera: camera, band: ZoomBand(scale: camera.scale),
+                displayScale: 2, paletteBucket: 0, camera: camera, band: ZoomBand(scale: camera.scale), storm: false,
                 content: content
             )
             let raster = CityBaseLayerPolicy.rasterSize(tile: key.tile, scaleBucket: camera.scale, displayScale: 2)
@@ -224,7 +249,7 @@ final class CityBaseLayerTests: XCTestCase {
         let key = CityBaseRenderKey(
             geometrySignature: "campus", paletteBucket: 0, displayScale: 2, scaleBucket: 1,
             tile: CityBaseLayerPolicy.tileRect(visible: visible, content: content),
-            content: content
+            content: content, band: .city, storm: false
         )
         XCTAssertEqual(key.tile.minX, content.minX, "tile must clamp to the content edge instead of rasterizing sky")
         XCTAssertTrue(content.contains(key.tile))
@@ -235,7 +260,7 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertFalse(CityBaseLayerPolicy.needsRequest(displayed: key, desired: key, visible: pastVisible, scale: 1))
         let unclamped = CityBaseRenderKey(
             geometrySignature: "campus", paletteBucket: 0, displayScale: 2, scaleBucket: 1,
-            tile: key.tile, content: .infinite
+            tile: key.tile, content: .infinite, band: .city, storm: false
         )
         XCTAssertTrue(CityBaseLayerPolicy.needsRequest(displayed: unclamped, desired: unclamped, visible: pastVisible, scale: 1))
 
@@ -256,7 +281,7 @@ final class CityBaseLayerTests: XCTestCase {
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
         let key = CityBaseRenderKey(
             geometrySignature: "campus", paletteBucket: 0, displayScale: 2, scaleBucket: 1,
-            tile: CityBaseLayerPolicy.tileRect(visible: visible, content: .infinite), content: .infinite
+            tile: CityBaseLayerPolicy.tileRect(visible: visible, content: .infinite), content: .infinite, band: .city, storm: false
         )
         let slack = (CityBaseLayerPolicy.panMarginFraction - CityBaseLayerPolicy.keepMarginFraction) * 800
         for direction in [CGSize(width: 1, height: 0), CGSize(width: -1, height: 0), CGSize(width: 0, height: 1), CGSize(width: 0, height: -1)] {
@@ -286,11 +311,11 @@ final class CityBaseLayerTests: XCTestCase {
         let outer = content.insetBy(dx: -content.width * 0.1, dy: -content.height * 0.1)
         let key = CityBaseRenderKey(
             geometrySignature: "fixture", paletteBucket: 0, displayScale: 1, scaleBucket: 0.1,
-            tile: outer, content: .infinite
+            tile: outer, content: .infinite, band: .province, storm: false
         )
         let sample = CityPalette.frame(date: Date(timeIntervalSince1970: 1_765_400_000), demo: false).sample
         let plate = try XCTUnwrap(CityGroundPlate.render(CityGroundPlateRequest(
-            scape: scape, staticPaths: paths, sample: sample, key: key, band: .province, cameraScale: 0.1
+            scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: 0.1
         )))
         let image = plate.image
         let width = image.width, height = image.height
@@ -338,7 +363,7 @@ final class CityBaseLayerTests: XCTestCase {
             displayScale: 2,
             scaleBucket: scale,
             tile: CGRect(x: tileShift, y: 0, width: 400, height: 300),
-            content: .infinite
+            content: .infinite, band: .city, storm: false
         )
     }
 
@@ -357,7 +382,7 @@ final class CityBaseLayerTests: XCTestCase {
     }
 
     nonisolated private static func plate(key: CityBaseRenderKey, color: UInt8) -> CityBaseFrame {
-        CityBaseFrame(key: key, image: image(color: color), pixelScale: 2, band: .city)
+        CityBaseFrame(key: key, image: image(color: color), pixelScale: 2)
     }
 
     nonisolated private static func image(color: UInt8) -> CGImage {

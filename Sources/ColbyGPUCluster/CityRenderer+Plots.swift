@@ -178,7 +178,8 @@ extension CityRenderer {
                     top: faces.top.color,
                     se: faces.right.color,
                     sw: faces.left.color,
-                    outlineWidth: 0.8
+                    outlineWidth: 0.8,
+                    ink: outlineInk(sample)
                 )
                 // Kraft wrap band on the rising shell: unfinished towers wear
                 // a paper cap until their final tier lands.
@@ -194,7 +195,8 @@ extension CityRenderer {
                         top: wrapFaces.top.color,
                         se: wrapFaces.right.color,
                         sw: wrapFaces.left.color,
-                        outlineWidth: 0.5
+                        outlineWidth: 0.5,
+                        ink: outlineInk(sample)
                     )
                 }
             }
@@ -260,15 +262,15 @@ extension CityRenderer {
                 let conePoint = IsoProjection.project(post.point.x, post.point.y, renderStyle == .voxel ? post.baseZ : 0.02)
                 drawOutlinedVoxelBox(
                     context: &ctx, at: conePoint, w: 0.34, d: 0.34, h: 0.10, z0: 0,
-                    top: coneCoral, se: coneCoral.opacity(0.75), sw: coneCoral.opacity(0.58), ink: Self.outlineInk
+                    top: coneCoral, se: coneCoral.opacity(0.75), sw: coneCoral.opacity(0.58), ink: outlineInk(sample)
                 )
                 drawOutlinedVoxelBox(
                     context: &ctx, at: conePoint, w: 0.22, d: 0.22, h: 0.09, z0: 0.10,
-                    top: coneStripe, se: coneStripe.opacity(0.78), sw: coneStripe.opacity(0.6), ink: Self.outlineInk
+                    top: coneStripe, se: coneStripe.opacity(0.78), sw: coneStripe.opacity(0.6), ink: outlineInk(sample)
                 )
                 drawOutlinedVoxelBox(
                     context: &ctx, at: conePoint, w: 0.12, d: 0.12, h: 0.11, z0: 0.19,
-                    top: coneCoral, se: coneCoral.opacity(0.78), sw: coneCoral.opacity(0.6), ink: Self.outlineInk
+                    top: coneCoral, se: coneCoral.opacity(0.78), sw: coneCoral.opacity(0.6), ink: outlineInk(sample)
                 )
             }
             for post in geometry.posts {
@@ -407,7 +409,7 @@ extension CityRenderer {
         }
         let wood = nightified(CalmCityStyle.road, sample: sample, attenuation: 0.05)
         let crate = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.08)
-        let ink = Self.outlineInk
+        let ink = outlineInk(sample)
         let drawStack: (inout GraphicsContext) -> Void = { ctx in
             drawOutlinedVoxelBox(
                 context: &ctx, at: contact, w: pallet.length, d: pallet.width, h: pallet.height * 0.12, z0: 0,
@@ -465,7 +467,7 @@ extension CityRenderer {
         let heightScale: CGFloat = blink ? 0.90 : 1
         let vest = nightified(CalmCityStyle.marigold, sample: sample)
         let hat = nightified(CalmCityStyle.marigold, sample: sample, attenuation: 0.10)
-        let ink = Self.outlineInk
+        let ink = outlineInk(sample)
         let skin = Color(red: 0.99, green: 0.80, blue: 0.62)
         var figureContext = context
         if CityRenderPolicies.shouldMirrorBlob(heading: heading) {
@@ -618,14 +620,14 @@ extension CityRenderer {
                         joints.addLine(to: IsoProjection.project(plot.x + plot.w - 0.3, gy, 0.705))
                         gy += step
                     }
-                    context.stroke(joints, with: .color(CalmCityStyle.ink.color.opacity(0.065)), lineWidth: 0.45)
+                    context.stroke(joints, with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.065)), lineWidth: 0.45)
                 }
             }
-            context.stroke(plazaTop, with: .color(CalmCityStyle.ink.color.opacity(0.18)), lineWidth: 0.9)
+            context.stroke(plazaTop, with: .color(nightified(CalmCityStyle.ink, sample: sample).opacity(0.18)), lineWidth: 0.9)
         }
-        if let field = voxelFrame, field.storm {
+        if storm {
             let x = plot.x + plot.w, y = plot.y + plot.d
-            let shade = stormShade(field)
+            let shade = Self.stormWash(night: sample.night)
             context.fill(plazaTop, with: .color(shade))
             fill(context: &context, [IsoProjection.project(x, plot.y), IsoProjection.project(x, y),
                                      IsoProjection.project(plot.x, y), IsoProjection.project(plot.x, y, 0.7),
@@ -637,7 +639,7 @@ extension CityRenderer {
                                    IsoProjection.project(farX, farY, 0.71), IsoProjection.project(x, farY, 0.71),
                                    IsoProjection.project(x, y, 0.71)],
                color: (hasPlazaTexture || pixelArtActive)
-                ? CalmCityStyle.ink.color.opacity(0.18)
+                ? nightified(CalmCityStyle.ink, sample: sample).opacity(0.18)
                 : nightified(Self.mixed(CalmCityStyle.road, CalmCityStyle.paper, 0.4), sample: sample),
                width: 0.6)
         if plot.isCivic {
@@ -668,7 +670,7 @@ extension CityRenderer {
         let hasAnimatedHoistSprite = spriteAtlas.hasSprite(key: "prop.hoist.anim")
         if band != .province, !hasPlazaTexture,
            pavilions.indices.contains(where: { buildingSpriteKey(for: plot, buildingIndex: $0) != nil }) {
-            let fleckColor = CalmCityStyle.ink.color.opacity(0.055)
+            let fleckColor = nightified(CalmCityStyle.ink, sample: sample).opacity(0.055)
             let footprints = pavilions.map {
                 CGRect(x: plot.x + $0.ox - 0.3, y: plot.y + $0.oy - 0.3, width: $0.bw + 0.6, height: $0.bd + 0.6)
             }
@@ -847,7 +849,8 @@ extension CityRenderer {
             top: faces.top.color,
             se: faces.right.color,
             sw: faces.left.color,
-            outlineWidth: 0.8
+            outlineWidth: 0.8,
+            ink: outlineInk(sample)
         )
         // Tile cap: a slightly overhanging kawara-toned roof slab. Every
         // district shares the tile, so the skyline reads as one town.
@@ -868,7 +871,8 @@ extension CityRenderer {
                 top: lidFaces.top.color,
                 se: lidFaces.right.color,
                 sw: lidFaces.left.color,
-                outlineWidth: 0.8
+                outlineWidth: 0.8,
+                ink: outlineInk(sample)
             )
             let lidZ = height + 0.5
             let near = IsoProjection.project(sx + building.bw + overhang, sy + building.bd + overhang, lidZ)
@@ -879,7 +883,7 @@ extension CityRenderer {
             if crown > 0 {
                 outlinedVoxelBox(context: &context, x: sx + building.bw * 0.14, y: sy + building.bd * 0.14,
                                  w: building.bw * 0.72, d: building.bd * 0.72, h: lidZ + crown, z0: lidZ,
-                                 top: lidFaces.top.color, se: lidFaces.right.color, sw: lidFaces.left.color, outlineWidth: 0.8)
+                                 top: lidFaces.top.color, se: lidFaces.right.color, sw: lidFaces.left.color, outlineWidth: 0.8, ink: outlineInk(sample))
             }
         } else if height > 0.6 {
             // Unfinished pavilion: an indigo site-cloth band under the
@@ -899,7 +903,8 @@ extension CityRenderer {
                 top: wrapFaces.top.color,
                 se: wrapFaces.right.color,
                 sw: wrapFaces.left.color,
-                outlineWidth: 0.5
+                outlineWidth: 0.5,
+                ink: outlineInk(sample)
             )
             // Bare frame: floor slabs ruled across both visible faces.
             var frame = Path()
@@ -948,7 +953,8 @@ extension CityRenderer {
                 top: brickFaces.top.color,
                 se: brickFaces.right.color,
                 sw: brickFaces.left.color,
-                outlineWidth: 0.8
+                outlineWidth: 0.8,
+                ink: outlineInk(sample)
             )
         }
         // Roof clutter: a hashed AC unit (and sometimes a slim vent) on
@@ -966,7 +972,8 @@ extension CityRenderer {
                 x: ux, y: uy, w: 0.85, d: 0.85,
                 h: height + crown + 1.05, z0: height + crown + 0.5,
                 top: greyFaces.top.color, se: greyFaces.right.color, sw: greyFaces.left.color,
-                outlineWidth: 0.55
+                outlineWidth: 0.55,
+                ink: outlineInk(sample)
             )
             if clutterHash % 3 == 0 {
                 outlinedVoxelBox(
@@ -974,7 +981,8 @@ extension CityRenderer {
                     x: ux + 1.1, y: uy + 0.15, w: 0.4, d: 0.4,
                     h: height + crown + 1.45, z0: height + crown + 0.5,
                     top: greyFaces.top.color, se: greyFaces.right.color, sw: greyFaces.left.color,
-                    outlineWidth: 0.55
+                    outlineWidth: 0.55,
+                    ink: outlineInk(sample)
                 )
             }
         }
@@ -1418,11 +1426,11 @@ extension CityRenderer {
                 let hinge = direction < 0 ? x : x + width
                 outlinedFacet(context: &context, [IsoProjection.project(hinge, y), IsoProjection.project(hinge + direction * 0.18, y + 0.6),
                                                   IsoProjection.project(hinge + direction * 0.18, y + 0.6, h), IsoProjection.project(hinge, y, h)],
-                              color: trim)
+                              color: trim, ink: outlineInk(sample))
             }
         } else {
             stroke(context: &context, [IsoProjection.project(x + width / 2, y), IsoProjection.project(x + width / 2, y, h)],
-                   color: Self.outlineInk, width: 0.6)
+                   color: outlineInk(sample), width: 0.6)
             if mode == .lit {
                 civicFace(context: &context, x: x + 0.08, y: y, w: width - 0.16, bottom: h * 0.73, top: h - 0.05,
                           color: CalmCityStyle.marigold.color)
@@ -1457,7 +1465,7 @@ extension CityRenderer {
         let water = Self.civicEllipse(x: x, y: y, z: baseZ + 0.14, width: diameter * 0.8, height: diameter * 0.8, vertical: false)
         let foam = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.8), sample: sample, attenuation: 0.62)
         context.fill(basin, with: .color(nightified(DistrictStyle.Civic.limestone, sample: sample)))
-        context.stroke(basin, with: .color(Self.outlineInk), lineWidth: 0.7)
+        context.stroke(basin, with: .color(outlineInk(sample)), lineWidth: 0.7)
         context.fill(water, with: .color(nightified(CalmCityStyle.water, sample: sample)))
         let mouth = IsoProjection.project(x, y, baseZ + fountain.height * 0.54)
         stroke(context: &context, [IsoProjection.project(x, y, baseZ + 0.13), mouth],
@@ -1520,7 +1528,7 @@ extension CityRenderer {
         let y = shed.y + shed.d
         let frame = Self.civicEllipse(x: ridge, y: y, z: 2.7, width: 1.2, height: 1.2, vertical: true)
         context.fill(frame, with: .color(nightified(DistrictStyle.Civic.trimPaper, sample: sample)))
-        context.stroke(frame, with: .color(Self.outlineInk), lineWidth: 0.8)
+        context.stroke(frame, with: .color(outlineInk(sample)), lineWidth: 0.8)
         context.fill(Self.civicEllipse(x: ridge, y: y, z: 2.7, width: 0.7, height: 0.7, vertical: true), with: .color(glass.cool))
     }
 
@@ -1533,15 +1541,15 @@ extension CityRenderer {
         let a = IsoProjection.project(x, y, h), b = IsoProjection.project(x + w, y, h)
         let c = IsoProjection.project(x + w, y + d, h), e = IsoProjection.project(x, y + d, h)
         let peak = IsoProjection.project(x + w / 2, y + d / 2, silo.roofH)
-        outlinedFacet(context: &context, [a, b, peak], color: roof.top.color)
-        outlinedFacet(context: &context, [e, a, peak], color: roof.top.color)
-        outlinedFacet(context: &context, [b, c, peak], color: roof.right.color)
-        outlinedFacet(context: &context, [c, e, peak], color: roof.left.color)
+        outlinedFacet(context: &context, [a, b, peak], color: roof.top.color, ink: outlineInk(sample))
+        outlinedFacet(context: &context, [e, a, peak], color: roof.top.color, ink: outlineInk(sample))
+        outlinedFacet(context: &context, [b, c, peak], color: roof.right.color, ink: outlineInk(sample))
+        outlinedFacet(context: &context, [c, e, peak], color: roof.left.color, ink: outlineInk(sample))
         let bucket = memoryBucket ?? 0
         let level = 0.3 + (h - 0.6) * CGFloat(bucket) / 4
         if bucket < 4 {
             civicFace(context: &context, x: x + 0.18, y: y + d, w: w - 0.36, bottom: level, top: h - 0.3,
-                      color: CalmCityStyle.ink.color.opacity(0.18))
+                      color: nightified(CalmCityStyle.ink, sample: sample).opacity(0.18))
         }
         // Kiln is the civic district accent; its clay-brick facade is a separate token.
         if bucket > 0 {
@@ -1630,7 +1638,8 @@ extension CityRenderer {
                     outlinedVoxelBox(
                         context: &context, x: vx, y: y + d * 0.50,
                         w: w * 0.13, d: d * 0.22, h: height + 1.35, z0: height + 0.5,
-                        top: trim, se: steel, sw: ink, outlineWidth: 0.7
+                        top: trim, se: steel, sw: ink, outlineWidth: 0.7,
+                        ink: outlineInk(sample)
                     )
                 }
             }
@@ -1671,14 +1680,16 @@ extension CityRenderer {
                 outlinedVoxelBox(
                     context: &context, x: x + w * (0.17 + CGFloat(sleeper) * 0.30), y: y + d * 0.23,
                     w: w * 0.07, d: d * 0.34, h: height + 0.72, z0: height + 0.52,
-                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.4
+                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.4,
+                    ink: outlineInk(sample)
                 )
             }
             for plank in 0..<3 {
                 outlinedVoxelBox(
                     context: &context, x: x + w * 0.12, y: y + d * (0.24 + CGFloat(plank) * 0.13),
                     w: w * 0.48, d: d * 0.09, h: height + 0.94, z0: height + 0.72,
-                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.4
+                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.4,
+                    ink: outlineInk(sample)
                 )
             }
 
@@ -1709,7 +1720,8 @@ extension CityRenderer {
                 outlinedVoxelBox(
                     context: &context, x: x + w * 0.06, y: frontY + 0.08,
                     w: w * 0.89, d: outer + 0.12, h: z, z0: z - 0.16,
-                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.45
+                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.45,
+                    ink: outlineInk(sample)
                 )
                 for a: CGFloat in [0.09, 0.50, 0.91] {
                     stroke(context: &context, [sitePoint(a, 0.12, z + 0.07), sitePoint(a, outer, z + 0.07)], color: tube, width: 0.65)
@@ -1742,12 +1754,14 @@ extension CityRenderer {
                 outlinedVoxelBox(
                     context: &context, x: px - 0.18, y: frontY + outer - 0.18,
                     w: 0.36, d: 0.36, h: 0.87, z0: 0.72,
-                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.35
+                    top: timber, se: timberEdge, sw: timberEdge, outlineWidth: 0.35,
+                    ink: outlineInk(sample)
                 )
                 outlinedVoxelBox(
                     context: &context, x: px - 0.055, y: frontY + outer - 0.055,
                     w: 0.11, d: 0.11, h: deckTop + 1.0, z0: 0.87,
-                    top: tube, se: steel, sw: tube, outlineWidth: 0.3
+                    top: tube, se: steel, sw: tube, outlineWidth: 0.3,
+                    ink: outlineInk(sample)
                 )
             }
             // A freestanding striped barrier blocks the shuttered entrance.
@@ -1915,7 +1929,7 @@ extension CityRenderer {
                           bottom: CGFloat, top: CGFloat, token: RGB, sample: CityPalette.Sample, lighting: CityLighting.Sample) {
         let faces = CityPalette.faceColors(base: token, sample: sample, lighting: lighting)
         outlinedVoxelBox(context: &context, x: x, y: y, w: w, d: d, h: top, z0: bottom,
-                         top: faces.top.color, se: faces.right.color, sw: faces.left.color, outlineWidth: 0.8)
+                         top: faces.top.color, se: faces.right.color, sw: faces.left.color, outlineWidth: 0.8, ink: outlineInk(sample))
     }
 
     private func civicFace(context: inout GraphicsContext, x: CGFloat, y: CGFloat, w: CGFloat,
@@ -1945,9 +1959,9 @@ extension CityRenderer {
         let nearL = p(0, run, eaveH), nearR = p(span, run, eaveH)
         let roof = CityPalette.faceColors(base: DistrictStyle.Civic.roofTile, sample: sample, lighting: lighting)
         let wall = CityPalette.faceColors(base: CalmCityStyle.pavilionBase(facade: facade), sample: sample, lighting: lighting)
-        outlinedFacet(context: &context, [p(0, 0, eaveH), ridge0, ridge1, nearL], color: roof.top.color)
-        outlinedFacet(context: &context, [nearL, nearR, ridge1], color: (alongY ? wall.left : wall.right).color)
-        outlinedFacet(context: &context, [ridge0, p(span, 0, eaveH), nearR, ridge1], color: (alongY ? roof.right : roof.left).color)
+        outlinedFacet(context: &context, [p(0, 0, eaveH), ridge0, ridge1, nearL], color: roof.top.color, ink: outlineInk(sample))
+        outlinedFacet(context: &context, [nearL, nearR, ridge1], color: (alongY ? wall.left : wall.right).color, ink: outlineInk(sample))
+        outlinedFacet(context: &context, [ridge0, p(span, 0, eaveH), nearR, ridge1], color: (alongY ? roof.right : roof.left).color, ink: outlineInk(sample))
     }
 
     private func outlinedSawtoothRow(context: inout GraphicsContext, x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat,
@@ -1960,9 +1974,9 @@ extension CityRenderer {
             let start = x + CGFloat(i) * pitch, end = start + pitch
             let low = IsoProjection.project(start, front, baseH), peak = IsoProjection.project(end, front, high)
             let sill = IsoProjection.project(end, front, baseH), ridge = IsoProjection.project(end, y, high)
-            outlinedFacet(context: &context, [IsoProjection.project(start, y, baseH), ridge, peak, low], color: zinc.top.color)
-            outlinedFacet(context: &context, [ridge, IsoProjection.project(end, y, baseH), sill, peak], color: slate.right.color)
-            outlinedFacet(context: &context, [low, sill, peak], color: slate.left.color)
+            outlinedFacet(context: &context, [IsoProjection.project(start, y, baseH), ridge, peak, low], color: zinc.top.color, ink: outlineInk(sample))
+            outlinedFacet(context: &context, [ridge, IsoProjection.project(end, y, baseH), sill, peak], color: slate.right.color, ink: outlineInk(sample))
+            outlinedFacet(context: &context, [low, sill, peak], color: slate.left.color, ink: outlineInk(sample))
             let paneEnd = end - 0.14
             fill(context: &context, [IsoProjection.project(start + 0.50, front, baseH + 0.12),
                                      IsoProjection.project(paneEnd, front, baseH + 0.12),

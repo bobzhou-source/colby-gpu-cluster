@@ -578,7 +578,7 @@ extension CityRenderer {
                 screenBounds: CGRect(x: p.x - 4, y: p.y - 3, width: 8, height: 6)
             )) { ctx in
                 stroke(context: &ctx, [IsoProjection.project(x - dx, y - dy, z), IsoProjection.project(x + dx, y + dy, z)],
-                       color: Self.outlineInk, width: 0.8)
+                       color: outlineInk(sample), width: 0.8)
             }
         }
     }
@@ -620,10 +620,10 @@ extension CityRenderer {
                 var sign = ctx
                 sign.concatenate(CGAffineTransform(translationX: anchor.x, y: anchor.y)
                     .scaledBy(x: 1 / camera.scale, y: 1 / camera.scale))
-                let label = sign.resolve(Text("WORKS").font(.caption2.monospaced().weight(.bold)).foregroundStyle(CalmCityStyle.ink.color))
+                let label = sign.resolve(Text("WORKS").font(.caption2.monospaced().weight(.bold)).foregroundStyle(nightified(CalmCityStyle.ink, sample: sample)))
                 let size = label.measure(in: CGSize(width: 90, height: 24))
                 let plate = CGRect(x: -size.width / 2 - 2, y: -size.height / 2, width: size.width + 4, height: size.height)
-                sign.fill(Path(roundedRect: plate, cornerRadius: 2), with: .color(CalmCityStyle.paper.color))
+                sign.fill(Path(roundedRect: plate, cornerRadius: 2), with: .color(nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.7)))
                 sign.draw(label, at: .zero, anchor: .center)
             }
         }

@@ -1224,11 +1224,10 @@ extension CityBaseRenderKey {
     static func make(
         scape: CityScape, geometrySignature: String, stages: [String: Int],
         viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand,
-        content: CGRect = .infinite
+        storm: Bool, content: CGRect = .infinite
     ) -> Self {
         _ = scape
         _ = stages
-        _ = band
         let bucket = CityBaseLayerPolicy.scaleBucket(for: camera.scale)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
         return Self(
@@ -1237,7 +1236,9 @@ extension CityBaseRenderKey {
             displayScale: displayScale,
             scaleBucket: bucket,
             tile: CityBaseLayerPolicy.tileRect(visible: visible, content: content),
-            content: content
+            content: content,
+            band: band,
+            storm: storm
         )
     }
 }
@@ -1630,8 +1631,12 @@ struct CitySceneView: View {
     ) -> some View {
         let paletteFrame = CityPalette.frame(date: date, demo: cityCycleDemo)
         let densityStages = director.effectiveStages(at: date)
-        let key = desiredBaseKey(frame: paletteFrame, size: viewport, camera: displayCamera)
+        // One hysteresis band per frame drives both the live layers and the
+        // plate key, so a plate is never painted for a band the overlay is
+        // not drawing.
         let displayBand = ZoomBand.next(from: band, scale: displayCamera.scale)
+        let key = desiredBaseKey(frame: paletteFrame, size: viewport, camera: displayCamera,
+                                 band: displayBand, storm: director.mood.tier == .storm)
         let refreshState = holdsFrame ? frozenRefreshState : store.refreshState(at: date)
         let backdropMood = director.mood
         ZStack(alignment: .bottomTrailing) {
@@ -1781,8 +1786,7 @@ struct CitySceneView: View {
         .onChange(of: key, initial: true) { _, current in
             guard isSceneLive else { return }
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: displayCamera, viewport: viewport)
-            let bandChanged = baseCoordinator.frame.map { $0.band != ZoomBand(scale: displayCamera.scale) } ?? true
-            guard bandChanged || CityBaseLayerPolicy.needsRequest(
+            guard CityBaseLayerPolicy.needsRequest(
                 displayed: baseCoordinator.frame?.key,
                 desired: current,
                 visible: visible,
@@ -1792,10 +1796,11 @@ struct CitySceneView: View {
                 $0.key.geometrySignature != current.geometrySignature
                     || $0.key.paletteBucket != current.paletteBucket
                     || $0.key.displayScale != current.displayScale
+                    || $0.key.storm != current.storm
             } ?? true
             let invalidation: CityBaseInvalidation = structural ? .geometry : .camera
             guard let delay = CitySceneRenderPolicy.baseDelay(for: invalidation, isVisible: isSceneLive) else { return }
-            requestBase(key: current, band: ZoomBand(scale: displayCamera.scale), cameraScale: displayCamera.scale, delay: delay)
+            requestBase(key: current, cameraScale: displayCamera.scale, delay: delay)
         }
     }
 
@@ -1850,8 +1855,9 @@ struct CitySceneView: View {
         let frame = CityPalette.frame(date: date, demo: cityCycleDemo)
         let cameraForPlate = frozenCamera
         requestBase(
-            key: desiredBaseKey(frame: frame, size: viewportSize, camera: cameraForPlate),
-            band: ZoomBand(scale: cameraForPlate.scale),
+            key: desiredBaseKey(frame: frame, size: viewportSize, camera: cameraForPlate,
+                                band: ZoomBand.next(from: band, scale: cameraForPlate.scale),
+                                storm: director.mood.tier == .storm),
             cameraScale: cameraForPlate.scale,
             delay: .zero
         )
@@ -1860,7 +1866,9 @@ struct CitySceneView: View {
     private func desiredBaseKey(
         frame: CityPaletteFrame,
         size: CGSize,
-        camera: CityCamera
+        camera: CityCamera,
+        band: ZoomBand,
+        storm: Bool
     ) -> CityBaseRenderKey {
         CityBaseRenderKey.make(
             scape: scape,
@@ -1870,7 +1878,8 @@ struct CitySceneView: View {
             displayScale: displayScale,
             paletteBucket: frame.key,
             camera: camera,
-            band: ZoomBand(scale: camera.scale),
+            band: band,
+            storm: storm,
             content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
         )
     }
@@ -1898,14 +1907,13 @@ struct CitySceneView: View {
         }
     }
 
-    private func requestBase(key: CityBaseRenderKey, band: ZoomBand, cameraScale: CGFloat, delay: Duration) {
+    private func requestBase(key: CityBaseRenderKey, cameraScale: CGFloat, delay: Duration) {
         guard key.tile.width > 0, key.tile.height > 0 else { return }
         let request = CityGroundPlateRequest(
             scape: scape,
             staticPaths: staticPaths,
             sample: CityPalette.sample(for: key.paletteBucket),
             key: key,
-            band: band,
             cameraScale: cameraScale
         )
         baseCoordinator.request(key: key, delay: delay) {

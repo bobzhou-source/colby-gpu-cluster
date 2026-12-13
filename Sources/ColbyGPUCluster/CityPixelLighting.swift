@@ -36,7 +36,7 @@ enum CityPixelLighting {
         return storm ? 0.47 + 0.53 * local : min(1, local * (1.36 - 0.36 * local))
     }
 
-    private struct Pigment {
+    fileprivate struct Pigment {
         let scale: SIMD3<Float>
         let lift: SIMD3<Float>
 
@@ -75,10 +75,10 @@ enum CityPixelLighting {
     }
 
     static func skyDirection(sample: CityPalette.Sample) -> SIMD3<Float> {
-        Sky(sample: sample, storm: false).orbit
+        CityLighting.sample(palette: sample).orbit
     }
 
-    private struct Sky {
+    struct Sky {
         let orbit: SIMD3<Float>
         let ambient: Float
         let face: SIMD3<Float>
@@ -86,28 +86,26 @@ enum CityPixelLighting {
         let local: Float
         let ink: SIMD3<Float>
         let edge: SIMD3<Float>
-        let ramps: [Pigment]
+        fileprivate let ramps: [Pigment]
         let rake: Float
         let sunset: Float
 
+        /// Intensities come straight from the shared lighting sample, storm
+        /// attenuation included; only the pixel color grading lives here.
         init(sample: CityPalette.Sample, storm: Bool) {
-            let lighting = CityLighting.sample(palette: sample)
-            let body = CityLighting.celestialPosition(palette: sample)
-            let aboveHorizon = unit(Float((0.62 - body.y) / 0.56))
-            let side = min(1, max(-1, Float((body.x - 0.48) / 0.30)))
+            let lighting = CityLighting.sample(palette: sample, storm: storm)
             // Grazing light still separates the walls when the direct sun
             // has fallen below one cel step. Reverse the split at dawn.
-            sunset = (1 - aboveHorizon) * (storm ? 0.28 : 1) * (1 - Float(sample.night))
-            rake = side * (0.17 * sunset + 0.045)
+            sunset = (1 - Float(lighting.altitude)) * (storm ? 0.28 : 1) * (1 - Float(sample.night))
+            rake = Float(lighting.screenSide) * (0.17 * sunset + 0.045)
             orbit = lighting.orbit
             let night = powf(Float(sample.night), 1.18)
-            ambient = Float(lighting.ambientIntensity) * (storm ? 0.76 : 1)
-            directional = Float(lighting.directionalIntensity) * (storm ? 0.68 : 1)
+            ambient = Float(lighting.ambientIntensity)
+            directional = Float(lighting.directionalIntensity)
             local = Float(localIntensity(lighting, storm: storm))
-            let diffuse = SIMD3<Float>(
+            face = SIMD3<Float>(
                 Float(lighting.southeastIntensity), Float(lighting.southwestIntensity), Float(lighting.topIntensity)
-            ) - SIMD3(repeating: Float(lighting.ambientIntensity))
-            face = diffuse * (storm ? 0.59 : 1)
+            ) - SIMD3(repeating: ambient)
             ink = storm ? SIMD3(7, 15, 35) : mix(SIMD3(41, 35, 62), SIMD3(15, 19, 41), night)
             edge = mix(SIMD3(255, 240, 202), SIMD3(128, 163, 226), night)
 

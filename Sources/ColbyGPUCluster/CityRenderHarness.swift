@@ -583,6 +583,7 @@ enum CityRenderHarness {
                     paletteBucket: paletteFrame.key,
                     camera: cameraSnapshot,
                     band: band,
+                    storm: frame.mood.tier == .storm,
                     content: plateBounds
                 )
                 if let plate = CityGroundPlate.render(
@@ -591,7 +592,6 @@ enum CityRenderHarness {
                         staticPaths: staticPaths,
                         sample: sample,
                         key: plateKey,
-                        band: band,
                         cameraScale: cameraSnapshot.scale
                     )
                 ) {
@@ -605,7 +605,8 @@ enum CityRenderHarness {
                     )
                     context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.key.tile, camera: cameraSnapshot))
                 } else {
-                    renderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band)
+                    renderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band,
+                                           storm: frame.mood.tier == .storm)
                 }
             }
             Canvas { context, size in
@@ -733,6 +734,7 @@ enum CityRenderHarness {
                     paletteBucket: paletteFrame.key,
                     camera: panned,
                     band: band,
+                    storm: (moodOverride ?? director.mood).tier == .storm,
                     content: plateBounds
                 )
                 plate = CityGroundPlate.render(
@@ -741,7 +743,6 @@ enum CityRenderHarness {
                         staticPaths: renderer.staticPaths,
                         sample: paletteFrame.sample,
                         key: plateKey,
-                        band: band,
                         cameraScale: panned.scale
                     )
                 )

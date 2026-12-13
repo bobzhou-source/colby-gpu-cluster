@@ -221,9 +221,15 @@ extension CityRenderer {
 
     // MARK: Cluster mood
 
-    func stormShade(_ field: CityVoxelFrame) -> Color {
-        let strength = field.flash ? 0.16 : 0.48 - 0.25 * field.sample.night
-        return Color(red: 0.055, green: 0.115, blue: 0.225).opacity(strength)
+    /// Storm wash over the terrain. The ground plate bakes it (clipped to the
+    /// ground, under the chasm sky); podiums and other live ground decals use
+    /// the same ink and strength so the two passes match exactly.
+    nonisolated static let stormWashInk = RGB(r: 14, g: 29.3, b: 57.4)
+
+    nonisolated static func stormWashOpacity(night: Double) -> Double { 0.48 - 0.25 * night }
+
+    nonisolated static func stormWash(night: Double) -> Color {
+        stormWashInk.color.opacity(stormWashOpacity(night: night))
     }
 
     /// Ground decals of the weather: cloud shadows always drift; surge and
@@ -235,11 +241,6 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         time: TimeInterval
     ) {
-        // Darken the retained terrain before light pools, not the lit windows,
-        // lanterns or wet edges that the depth pass will paint over it.
-        if let field = voxelFrame, field.storm {
-            context.fill(Path(plan.visibleRect), with: .color(stormShade(field)))
-        }
         let shadows = CityWeatherFX.cloudShadows(
             time: time,
             tier: mood.tier,
@@ -539,7 +540,7 @@ extension CityRenderer {
                     top: nightColor(214, 150, 84, sample: sample),
                     se: nightColor(184, 120, 64, sample: sample),
                     sw: nightColor(150, 98, 52, sample: sample),
-                    ink: Self.outlineInk
+                    ink: outlineInk(sample)
                 )
             }
             if let emote = frame.emote {
@@ -896,17 +897,12 @@ extension CityRenderer {
             && (date.timeIntervalSinceReferenceDate + Double(hash % 97) / 9)
                 .truncatingRemainder(dividingBy: 3.8) < 0.12
         let heightScale: CGFloat = blink ? 0.90 : 1
-        let shirt = shirtColor ?? [
-            Color(red: 1, green: 0.31, blue: 0.63),
-            Color(red: 0.30, green: 0.52, blue: 0.95),
-            Color(red: 1, green: 0.82, blue: 0.25),
-            Color(red: 0.45, green: 0.78, blue: 0.35),
-            Color(red: 1, green: 0.55, blue: 0.20),
-        ][(hash & Int.max) % 5]
-        let ink = Self.outlineInk
-        let skin = Color(red: 0.99, green: 0.80, blue: 0.62)
-        let hair = Color(red: 0.16, green: 0.12, blue: 0.10)
-        _ = sample
+        // Fallback figures dim with the hour like the sprite actors do.
+        let shirt = shirtColor ?? nightified(Self.fallbackShirts[(hash & Int.max) % Self.fallbackShirts.count],
+                                             sample: sample, attenuation: 0.75)
+        let ink = outlineInk(sample)
+        let skin = nightified(RGB(r: 252, g: 204, b: 158), sample: sample, attenuation: 0.75)
+        let hair = nightified(RGB(r: 41, g: 31, b: 26), sample: sample, attenuation: 0.75)
         var figureContext = context
         figureContext.opacity *= opacity
         if CityRenderPolicies.shouldMirrorBlob(heading: heading) {
@@ -924,6 +920,14 @@ extension CityRenderer {
             top: hair, se: skin.opacity(0.86), sw: skin.opacity(0.72), ink: ink
         )
     }
+
+    private static let fallbackShirts: [RGB] = [
+        RGB(r: 255, g: 79, b: 161),
+        RGB(r: 77, g: 133, b: 242),
+        RGB(r: 255, g: 209, b: 64),
+        RGB(r: 115, g: 199, b: 89),
+        RGB(r: 255, g: 140, b: 51),
+    ]
 
     private static let actorSpriteKeys = [
         "actor.researcher.walk",
@@ -1216,7 +1220,7 @@ extension CityRenderer {
                 var tether = Path()
                 tether.move(to: CGPoint(x: stakePt.x, y: stakePt.y - 2.6))
                 tether.addLine(to: CGPoint(x: kitePt.x - 1.1, y: kitePt.y - 3.5))
-                context.stroke(tether, with: .color(Self.outlineInk.opacity(0.65 * opacity)), lineWidth: 1.0)
+                context.stroke(tether, with: .color(outlineInk(sample).opacity(0.65 * opacity)), lineWidth: 1.0)
                 _ = spriteAtlas.drawAnySprite(
                     key: kiteKey,
                     context: &context,
@@ -1234,12 +1238,12 @@ extension CityRenderer {
         }
         if shadowLighting == nil {
             let blanket = Self.surfacePath(x: scene.x - 1.4, y: scene.y - 1, w: 2.8, d: 2, z: scene.z + 0.02)
-            context.fill(blanket, with: .color(Color(red: 1, green: 0.62, blue: 0.66).opacity(0.9 * opacity)))
-            context.stroke(blanket, with: .color(Self.outlineInk.opacity(0.7 * opacity)), lineWidth: 0.7)
+            context.fill(blanket, with: .color(nightified(RGB(r: 255, g: 158, b: 168), sample: sample, attenuation: 0.8).opacity(0.9 * opacity)))
+            context.stroke(blanket, with: .color(outlineInk(sample).opacity(0.7 * opacity)), lineWidth: 0.7)
             let basket = IsoProjection.project(scene.x, scene.y, scene.z + 0.18)
             context.fill(
                 Path(ellipseIn: CGRect(x: basket.x - 1.1, y: basket.y - 0.85, width: 2.2, height: 1.7)),
-                with: .color(Color(red: 0.72, green: 0.42, blue: 0.18).opacity(opacity))
+                with: .color(nightified(RGB(r: 184, g: 107, b: 46), sample: sample, attenuation: 0.8).opacity(opacity))
             )
         }
         for side: CGFloat in [-1.35, 1.35] {
@@ -1289,7 +1293,7 @@ extension CityRenderer {
         var string = Path()
         string.move(to: CGPoint(x: anchor.x, y: anchor.y - 4.4))
         string.addLine(to: kiteKey != nil ? CGPoint(x: tip.x - 1.1, y: tip.y - 3.5) : CGPoint(x: tip.x, y: tip.y + 1.8))
-        context.stroke(string, with: .color(Self.outlineInk.opacity(0.45 * opacity)), lineWidth: 1.0)
+        context.stroke(string, with: .color(outlineInk(sample).opacity(0.45 * opacity)), lineWidth: 1.0)
         if let kiteKey,
            spriteAtlas.drawAnySprite(
                key: kiteKey,
@@ -1311,8 +1315,8 @@ extension CityRenderer {
         kite.addLine(to: CGPoint(x: tip.x, y: tip.y + 3.4))
         kite.addLine(to: CGPoint(x: tip.x - 2.4, y: tip.y))
         kite.closeSubpath()
-        context.fill(kite, with: .color(Color(red: 1, green: 0.55, blue: 0.20).opacity(opacity)))
-        context.stroke(kite, with: .color(Self.outlineInk.opacity(0.8 * opacity)), lineWidth: 0.7)
+        context.fill(kite, with: .color(nightified(RGB(r: 255, g: 140, b: 51), sample: sample, attenuation: 0.8).opacity(opacity)))
+        context.stroke(kite, with: .color(outlineInk(sample).opacity(0.8 * opacity)), lineWidth: 0.7)
     }
 
     private func drawDogWalk(
@@ -1333,7 +1337,7 @@ extension CityRenderer {
             leash.move(to: CGPoint(x: walker.x, y: walker.y - CityScale.humanHeight * 0.55 * IsoProjection.fz))
             let collar = (actor?.height ?? CityScale.corgiHeight) - CityScale.world(6)
             leash.addLine(to: CGPoint(x: dog.x, y: dog.y - collar * IsoProjection.fz))
-            context.stroke(leash, with: .color(Self.outlineInk.opacity(0.4 * opacity)), lineWidth: 0.5)
+            context.stroke(leash, with: .color(outlineInk(sample).opacity(0.4 * opacity)), lineWidth: 0.5)
         }
         drawBlob(
             context: &context,
@@ -1392,10 +1396,10 @@ extension CityRenderer {
             d: CityScale.corgiWidth,
             h: CityScale.corgiHeight,
             z0: 0,
-            top: Color(red: 0.72, green: 0.5, blue: 0.28).opacity(opacity),
-            se: Color(red: 0.6, green: 0.4, blue: 0.2).opacity(opacity),
-            sw: Color(red: 0.52, green: 0.34, blue: 0.16).opacity(opacity),
-            ink: Self.outlineInk.opacity(0.8 * opacity),
+            top: nightified(RGB(r: 184, g: 128, b: 71), sample: sample, attenuation: 0.8).opacity(opacity),
+            se: nightified(RGB(r: 153, g: 102, b: 51), sample: sample, attenuation: 0.8).opacity(opacity),
+            sw: nightified(RGB(r: 133, g: 87, b: 41), sample: sample, attenuation: 0.8).opacity(opacity),
+            ink: outlineInk(sample).opacity(0.8 * opacity),
             outlineWidth: 0.6
         )
     }
@@ -1421,8 +1425,8 @@ extension CityRenderer {
         drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, surfaceZ: scene.z, lift: 0.05, opacity: opacity, shirtColor: shirts.0, action: westAction)
         drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, surfaceZ: scene.z, lift: 0.05, opacity: opacity, shirtColor: shirts.1, action: eastAction)
         guard shadowLighting == nil else { return }
-        context.fill(Path(ellipseIn: rect), with: .color(Color(red: 1, green: 0.82, blue: 0.25).opacity(opacity)))
-        context.stroke(Path(ellipseIn: rect), with: .color(Self.outlineInk.opacity(0.8 * opacity)), lineWidth: 0.5)
+        context.fill(Path(ellipseIn: rect), with: .color(nightified(RGB(r: 255, g: 209, b: 64), sample: sample, attenuation: 0.8).opacity(opacity)))
+        context.stroke(Path(ellipseIn: rect), with: .color(outlineInk(sample).opacity(0.8 * opacity)), lineWidth: 0.5)
     }
 
     private func drawGardening(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
@@ -1447,11 +1451,11 @@ extension CityRenderer {
         for index in 0..<3 {
             let sprout = IsoProjection.project(scene.x + 1.0 + CGFloat(index) * 0.7, scene.y + 0.7, scene.z + 0.16)
             let color = index == 1
-                ? Color(red: 1, green: 0.62, blue: 0.24)
-                : Color(red: 0.42, green: 0.76, blue: 0.34)
+                ? nightified(RGB(r: 255, g: 158, b: 61), sample: sample, attenuation: 0.8)
+                : nightified(RGB(r: 107, g: 194, b: 87), sample: sample, attenuation: 0.8)
             let rect = CGRect(x: sprout.x - 0.7, y: sprout.y - 0.7, width: 1.4, height: 1.4)
             context.fill(Path(ellipseIn: rect), with: .color(color.opacity(opacity)))
-            context.stroke(Path(ellipseIn: rect), with: .color(Self.outlineInk.opacity(0.7 * opacity)), lineWidth: 0.5)
+            context.stroke(Path(ellipseIn: rect), with: .color(outlineInk(sample).opacity(0.7 * opacity)), lineWidth: 0.5)
         }
     }
 }
