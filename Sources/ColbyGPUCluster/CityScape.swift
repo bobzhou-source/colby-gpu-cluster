@@ -14,23 +14,46 @@ struct Tier: Sendable, Equatable {
     let inset: CGFloat
 }
 
-/// A small lot-apron tree positioned in city world coordinates.
+/// A lot-apron or woodland tree positioned in city world coordinates.
 struct Tree: Sendable, Equatable {
-    /// World x coordinate inside the owning plot.
+    static let plotSizes: ClosedRange<CGFloat> = 0.22...0.46
+    static let woodlandSizes: ClosedRange<CGFloat> = 2.7...4.4
+    static let landmarkSize: CGFloat = 22
+
+    /// World position of the trunk.
     let x: CGFloat
-    /// World y coordinate inside the owning plot.
     let y: CGFloat
-    /// Canopy size in world units.
+    /// Authored size selector, not a world dimension.
     let size: CGFloat
     /// Density stage (0...10) at which the tree becomes visible; zero means
     /// part of the permanent baseline scenery.
     let revealStage: Int
+    private let naturalSpeciesKey: Int
+    private let canBloom: Bool
 
     init(x: CGFloat, y: CGFloat, size: CGFloat, revealStage: Int = 0) {
         self.x = x
         self.y = y
         self.size = size
         self.revealStage = revealStage
+        naturalSpeciesKey = Int(UInt(bitPattern: CityRenderer.byteHash("\(x)-\(y)-species")) % 20)
+        canBloom = size < 4 && UInt(bitPattern: CityRenderer.byteHash("\(x)-\(y)-blossom")) % 4 == 0
+    }
+
+    var isGiant: Bool { size >= 10 }
+
+    func speciesKey(lollipop: Bool) -> Int { lollipop ? 19 : naturalSpeciesKey }
+    func isBlooming(speciesKey: Int) -> Bool { speciesKey > 10 && canBloom }
+
+    /// Three authored heights per grove type, independent of tree species.
+    var standardHeightTexels: Int {
+        let woodland = size >= Self.woodlandSizes.lowerBound
+        let sizes = woodland ? Self.woodlandSizes : Self.plotSizes
+        let heights = woodland ? CityScale.woodlandTreeHeightTexels : CityScale.plotTreeHeightTexels
+        let tier = 3 * (size - sizes.lowerBound) / (sizes.upperBound - sizes.lowerBound)
+        if tier < 1 { return heights.lowerBound }
+        if tier >= 2 { return heights.upperBound }
+        return (heights.lowerBound + heights.upperBound) / 2
     }
 }
 /// Deterministic rooftop equipment, positioned relative to a building's roof center.
@@ -160,10 +183,10 @@ struct CityPlaza: Sendable, Equatable {
     let x: CGFloat
     let y: CGFloat
 
-    static let fountainRadius: CGFloat = 1.35
-    static let cartRadius: CGFloat = 0.65
-    /// The balloon cart parks off the basin's +x/+y rim.
-    var cart: CGPoint { CGPoint(x: x + 1.85, y: y + 1.05) }
+    static var fountainRadius: CGFloat { CityScale.Prop.fountain.width / 2 }
+    static var cartRadius: CGFloat { CityScale.Prop.cart.width / 2 }
+    /// The balloon cart parks beside the basin, on the same slab.
+    let cart: CGPoint
 }
 
 extension CityScape {
@@ -569,7 +592,7 @@ enum CityAtlasLayout {
                 Tree(x: x + treeX, y: y + 14.5, size: 0.4),
             ]
             if archetype == .courtyard {
-                trees.append(Tree(x: x + 11, y: y + 8.5, size: 0.5))
+                trees.append(Tree(x: x + 11, y: y + 8.5, size: Tree.plotSizes.upperBound))
             }
             // Wall prisms also describe the permanent civic occluders; the custom
             // renderer uses the archetype for the more elaborate roof silhouettes.
@@ -1022,7 +1045,9 @@ enum CityAtlasLayout {
                 y: y + 0.25 + CGFloat(random.next()) * (d - 0.5)
             )
             guard !footprints.contains(where: { $0.contains(candidate) }) else { continue }
-            result.append(Tree(x: candidate.x, y: candidate.y, size: CGFloat(0.22 + random.next() * 0.24)))
+            let sizes = Tree.plotSizes
+            let size = sizes.lowerBound + CGFloat(random.next()) * (sizes.upperBound - sizes.lowerBound)
+            result.append(Tree(x: candidate.x, y: candidate.y, size: size))
         }
         return result
     }
@@ -1221,10 +1246,19 @@ enum CityAtlasLayout {
                     if $0.y != $1.y { return $0.y < $1.y }
                     return $0.x < $1.x
                 }
+                let basin = CityPlaza.fountainRadius, cart = CityPlaza.cartRadius
+                let pitch = basin + cart + 0.12
+                let offsets = [CGPoint(x: pitch, y: 1.05), CGPoint(x: -pitch, y: 1.05),
+                               CGPoint(x: 1.05, y: pitch), CGPoint(x: 1.05, y: -pitch)]
                 for point in candidates {
-                    let free = CGRect(x: point.x - 1.5, y: point.y - 1.5, width: 3, height: 3)
-                    if !obstacles.contains(where: { free.intersects($0) }) {
-                        return CityPlaza(blockID: block.id, x: point.x, y: point.y)
+                    let basinRect = CGRect(x: point.x - basin, y: point.y - basin, width: basin * 2, height: basin * 2)
+                    guard !obstacles.contains(where: { basinRect.intersects($0) }) else { continue }
+                    for offset in offsets {
+                        let center = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+                        let cartRect = CGRect(x: center.x - cart, y: center.y - cart, width: cart * 2, height: cart * 2)
+                        if slab.contains(cartRect), !obstacles.contains(where: { cartRect.intersects($0) }) {
+                            return CityPlaza(blockID: block.id, x: point.x, y: point.y, cart: center)
+                        }
                     }
                 }
             }

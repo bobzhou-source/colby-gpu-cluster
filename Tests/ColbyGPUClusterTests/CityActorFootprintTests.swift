@@ -3,73 +3,83 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class CityActorFootprintTests: XCTestCase {
-    func testCarBodyUsesTaperedWorldFootprintAlongX() {
-        let body = CityActorFootprints.carBody(center: CGPoint(x: 10, y: 20), alongX: true)
-
-        XCTAssertEqual(body, [
-            CGPoint(x: 9.287, y: 19.69),
-            CGPoint(x: 10.4464, y: 19.69),
-            CGPoint(x: 10.713, y: 19.8264),
-            CGPoint(x: 10.713, y: 20.1736),
-            CGPoint(x: 10.4464, y: 20.31),
-            CGPoint(x: 9.287, y: 20.31),
-        ])
+    func testCarBodiesUseCanonicalTaperedFootprints() {
+        let styles: [CityScale.Vehicle] = [.sedan, .taxi, .van, .serviceTruck]
+        for style in styles {
+            let body = CityActorFootprints.carBody(center: .zero, alongX: true, style: style)
+            let nose = body.filter { $0.x == style.length / 2 }
+            XCTAssertEqual(boundingWidth(body), style.length, accuracy: 1e-9)
+            XCTAssertEqual(boundingHeight(body), style.width, accuracy: 1e-9)
+            XCTAssertEqual(nose.count, 2)
+            XCTAssertLessThan(boundingHeight(nose), style.width)
+        }
     }
 
     func testCarFootprintsRotateInWorldSpaceAlongY() {
         let center = CGPoint(x: 10, y: 20)
-        let alongX = CityActorFootprints.carBody(center: center, alongX: true)
-        let alongY = CityActorFootprints.carBody(center: center, alongX: false)
+        let alongX = CityActorFootprints.carBody(center: center, alongX: true, style: .van)
+        let alongY = CityActorFootprints.carBody(center: center, alongX: false, style: .van)
 
         for (actual, source) in zip(alongY, alongX) {
-            XCTAssertEqual(actual.x, center.x - (source.y - center.y), accuracy: 0.0001)
-            XCTAssertEqual(actual.y, center.y + (source.x - center.x), accuracy: 0.0001)
+            XCTAssertEqual(actual.x, center.x - (source.y - center.y), accuracy: 1e-9)
+            XCTAssertEqual(actual.y, center.y + (source.x - center.x), accuracy: 1e-9)
         }
     }
 
-    func testCarCabinIsInsetAndBiasedAwayFromTaperedNose() {
-        let cabin = CityActorFootprints.carCabin(center: CGPoint(x: 10, y: 20), alongX: true)
+    func testCompactCarCabinIsInsetAndBiasedAwayFromTaperedNose() {
+        let style = CityScale.Vehicle.sedan
+        let cabin = CityActorFootprints.carCabin(center: .zero, alongX: true, style: style)
+        let minX = cabin.map(\.x).min() ?? 0
+        let maxX = cabin.map(\.x).max() ?? 0
 
-        XCTAssertEqual(cabin, [
-            CGPoint(x: 9.659, y: 19.7892),
-            CGPoint(x: 10.186, y: 19.7892),
-            CGPoint(x: 10.31, y: 19.8884),
-            CGPoint(x: 10.31, y: 20.1116),
-            CGPoint(x: 10.186, y: 20.2108),
-            CGPoint(x: 9.659, y: 20.2108),
-        ])
+        XCTAssertLessThan(minX + maxX, 0)
+        XCTAssertLessThanOrEqual(boundingWidth(cabin) / style.length, 0.48)
+        XCTAssertLessThanOrEqual(boundingHeight(cabin) / style.width, 0.72)
     }
 
-    func testCompactCarKeepsCabinLowAndInsetWithinWideBody() {
-        let body = CityActorFootprints.carBody(center: .zero, alongX: true)
-        let cabin = CityActorFootprints.carCabin(center: .zero, alongX: true)
-        let bodyWidth = boundingWidth(body)
-        let cabinWidth = boundingWidth(cabin)
-        let bodyDepth = boundingHeight(body)
-        let cabinDepth = boundingHeight(cabin)
+    func testCarExposesTwoNearSideWheelsInEachAtlasPose() {
+        let style = CityScale.Vehicle.serviceTruck
+        let alongX = CityActorFootprints.carVisibleWheelCenters(center: .zero, alongX: true, style: style)
+        let alongY = CityActorFootprints.carVisibleWheelCenters(center: .zero, alongX: false, style: style)
 
-        XCTAssertEqual(bodyWidth, 2.3 * CityActorFootprints.carScale, accuracy: 0.0001)
-        XCTAssertLessThanOrEqual(cabinWidth / bodyWidth, 0.48)
-        XCTAssertLessThanOrEqual(cabinDepth / bodyDepth, 0.72)
+        XCTAssertEqual(alongX.count, 2)
+        XCTAssertEqual(alongY, alongX.map { CGPoint(x: $0.y, y: $0.x) })
+        XCTAssertEqual(alongX.map(\.y), [style.width / 2, style.width / 2])
+        XCTAssertLessThan(alongX.first?.x ?? 0, 0)
+        XCTAssertGreaterThan(alongX.last?.x ?? 0, 0)
     }
 
-    func testCompactCarExposesOnlyTwoNearSideWheelCenters() {
-        let wheels = CityActorFootprints.carVisibleWheelCenters(center: .zero, alongX: true)
+    func testConcreteVehicleFootprintsUseTheirRenderedHeadingAndFitReservedCurbSeats() {
+        let center = CGPoint(x: 10, y: 20)
+        let seat = CityPlacementResolver.commuteSeatFootprint(at: center)
+        let sedan = CityVehicleSystem.parked(plotID: "plot", x: center.x, y: center.y, hash: 0)
+        var truck = CityVehicleSystem.parked(plotID: "plot", x: center.x, y: center.y, hash: 9)
+        XCTAssertTrue(seat.contains(sedan.groundFootprint))
+        XCTAssertGreaterThan(seat.width, sedan.groundFootprint.width)
+        XCTAssertEqual(seat, truck.groundFootprint)
 
-        XCTAssertEqual(wheels.count, 2)
-        XCTAssertLessThan(wheels[0].x, 0)
-        XCTAssertGreaterThan(wheels[1].x, 0)
-        XCTAssertEqual(wheels[0].y, wheels[1].y)
+        truck.voxelDirection = CGVector(dx: 0, dy: -1)
+        XCTAssertEqual(truck.groundFootprint.width, seat.height, accuracy: 1e-9)
+        XCTAssertEqual(truck.groundFootprint.height, seat.width, accuracy: 1e-9)
+
+        truck.voxelDirection = CGVector(dx: 1, dy: 1)
+        let diagonal = (seat.width + seat.height) / CGFloat(2).squareRoot()
+        XCTAssertEqual(truck.groundFootprint.width, diagonal, accuracy: 1e-9)
+        XCTAssertEqual(truck.groundFootprint.height, diagonal, accuracy: 1e-9)
     }
 
-    func testNorthSouthCarKeepsVisibleWheelsOnNearProjectedSide() {
-        let wheels = CityActorFootprints.carVisibleWheelCenters(center: .zero, alongX: false)
+    func testPromotedQueueCarKeepsSedanEnvelopeAtDispatch() {
+        let paint = RGB(r: 100, g: 120, b: 140)
+        let direction = CGVector(dx: 0, dy: -1)
+        let queue = CityVehicle(id: "commuter-94883", x: 78, y: 90, alongX: false, kind: .queued(paint), voxelDirection: direction)
+        let promoted = CityVehicle(id: queue.id, x: queue.x, y: queue.y, alongX: false, kind: .commute(paint), voxelDirection: direction)
+        let sedan = CityScale.Vehicle.sedan
 
-        XCTAssertEqual(wheels, [
-            CGPoint(x: 0.49 * CityActorFootprints.carScale, y: -0.72 * CityActorFootprints.carScale),
-            CGPoint(x: 0.49 * CityActorFootprints.carScale, y: 0.68 * CityActorFootprints.carScale),
-        ])
+        XCTAssertEqual(queue.groundFootprint.width, sedan.width, accuracy: 1e-9)
+        XCTAssertEqual(queue.groundFootprint.height, sedan.length, accuracy: 1e-9)
+        XCTAssertEqual(promoted.groundFootprint, queue.groundFootprint)
     }
+
     func testOrientedRectangleRotatesInWorldSpace() {
         XCTAssertEqual(
             CityActorFootprints.orientedRectangle(

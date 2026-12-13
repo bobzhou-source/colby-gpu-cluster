@@ -369,22 +369,25 @@ extension CityRenderer {
     ) {
         guard let first = rising.first else { return }
         let b = first.building
-        let px = plot.x + b.ox + b.bw + 0.95
+        let pallet = CityScale.Prop.loadingPallet
+        let px = min(plot.x + b.ox + b.bw + 0.95, plot.x + plot.w - pallet.length / 2)
         let py = plot.y + b.oy + b.bd * 0.35
+        let baseZ = CityWhimsy.plotSlabHeight
+        let contact = IsoProjection.project(px, py, baseZ)
         if renderStyle == .voxel {
-            let contact = IsoProjection.project(min(px, plot.x + plot.w - 0.6), py, 0.7)
-            drawVoxel(context: &context, key: "prop.loading-pallet", at: contact, surfaceZ: 0.7) {
+            drawVoxel(context: &context, key: "prop.loading-pallet", at: contact, surfaceZ: baseZ) {
                 CityVoxelProps.loadingPallet()
             }
             return
         }
         if let shadowLighting {
-            Self.boxShadow(in: &context, footprint: CGRect(x: px - 0.45, y: py - 0.35, width: 0.9, height: 0.7),
-                           height: 0.7, z: 0.7, lighting: shadowLighting)
+            Self.boxShadow(in: &context, footprint: CGRect(x: px - pallet.length / 2, y: py - pallet.width / 2,
+                                                         width: pallet.length, height: pallet.width),
+                           height: pallet.height, z: baseZ, lighting: shadowLighting)
             return
         }
         if let hoistKey = spriteAtlas.firstAvailableKey(["prop.hoist.anim", "prop.hoist"]) {
-            let hoistPt = IsoProjection.project(px, py, 0)
+            let hoistPt = contact
             let phaseOffset = Double(abs(Self.byteHash(plot.id)) % 31) * 0.2
             let drawHoist: (inout GraphicsContext) -> Void = { ctx in
                 _ = spriteAtlas.drawAnySprite(
@@ -407,15 +410,17 @@ extension CityRenderer {
         let ink = Self.outlineInk
         let drawStack: (inout GraphicsContext) -> Void = { ctx in
             drawOutlinedVoxelBox(
-                context: &ctx, at: IsoProjection.project(px, py, 0.02), w: 0.9, d: 0.7, h: 0.09, z0: 0,
+                context: &ctx, at: contact, w: pallet.length, d: pallet.width, h: pallet.height * 0.12, z0: 0,
                 top: wood, se: wood.opacity(0.75), sw: wood.opacity(0.58), ink: ink
             )
             drawOutlinedVoxelBox(
-                context: &ctx, at: IsoProjection.project(px, py, 0.02), w: 0.5, d: 0.42, h: 0.34, z0: 0.09,
+                context: &ctx, at: contact, w: pallet.length * 0.66, d: pallet.width * 0.63,
+                h: pallet.height * 0.53, z0: pallet.height * 0.12,
                 top: crate, se: crate.opacity(0.78), sw: crate.opacity(0.6), ink: ink
             )
             drawOutlinedVoxelBox(
-                context: &ctx, at: IsoProjection.project(px + 0.1, py - 0.06, 0.02), w: 0.34, d: 0.3, h: 0.26, z0: 0.43,
+                context: &ctx, at: IsoProjection.project(px + 0.1, py - 0.06, baseZ),
+                w: pallet.length * 0.42, d: pallet.width * 0.45, h: pallet.height * 0.35, z0: pallet.height * 0.65,
                 top: crate.opacity(0.95), se: crate.opacity(0.7), sw: crate.opacity(0.55), ink: ink
             )
         }
@@ -466,10 +471,11 @@ extension CityRenderer {
         if CityRenderPolicies.shouldMirrorBlob(heading: heading) {
             figureContext.concatenate(CGAffineTransform(translationX: point.x, y: 0).scaledBy(x: -1, y: 1).translatedBy(x: -point.x, y: 0))
         }
-        let bodyHeight = Self.humanWorldHeight * 0.625 * heightScale
-        let headHeight = Self.humanWorldHeight * 0.375 * heightScale
+        let height = CityScale.humanHeight * heightScale
+        let bodyHeight = height * 0.625
+        let headHeight = height - bodyHeight
         drawOutlinedVoxelBox(
-            context: &figureContext, at: point, w: 0.28, d: 0.24, h: bodyHeight, z0: 0,
+            context: &figureContext, at: point, w: CityScale.humanShoulder, d: 0.24, h: bodyHeight, z0: 0,
             top: vest, se: vest.opacity(0.75), sw: vest.opacity(0.58), ink: ink
         )
         drawOutlinedVoxelBox(
@@ -1249,7 +1255,9 @@ extension CityRenderer {
                 let rect = treeVisualBounds(local, band: band, lollipop: formal).offsetBy(dx: dx, dy: hitDY)
                 let x = local.x + plot.x, y = local.y + plot.y
                 let leafZ = (IsoProjection.project(x, y).y - rect.midY) / IsoProjection.fz
-                let box = Self.treeDepthBox(x: x, y: y, size: local.size, baseZ: slabZ).box
+                let model = CityVoxelTree.model(for: local, lollipop: formal)
+                let box = CityWorldBox.around(x: x, y: y, radius: model.trunkRadius(local),
+                                             z0: slabZ, z1: slabZ + model.height(local))
                 hitSink.record(CitySceneEntity(
                     sortKey: box.centroidKey, box: box, projectedVisualBounds: rect,
                     hitTarget: .tree(x: x, y: y, z: leafZ,
@@ -1397,24 +1405,26 @@ extension CityRenderer {
     }
 
     private func drawCivicDoor(context: inout GraphicsContext, mass: CivicMass, mode: CityMode, sample: CityPalette.Sample) {
-        let x = mass.x + (mass.w - 1.6) / 2, y = mass.y + mass.d, h = min(1.6, mass.h * 0.62)
+        let width = max(CityScale.minBuildingDoorWidth, min(1.6, mass.w * 0.3))
+        let x = mass.x + (mass.w - width) / 2, y = mass.y + mass.d
+        let h = max(CityScale.minBuildingDoorHeight, min(1.6, mass.h * 0.62))
         let trim = nightified(DistrictStyle.Civic.trimPaper, sample: sample)
         let ink = nightified(CalmCityStyle.ink, sample: sample)
-        civicFace(context: &context, x: x - 0.15, y: y, w: 1.9, bottom: 0, top: h + 0.15, color: trim)
-        civicFace(context: &context, x: x, y: y, w: 1.6, bottom: 0, top: h,
+        civicFace(context: &context, x: x - 0.15, y: y, w: width + 0.3, bottom: 0, top: h + 0.15, color: trim)
+        civicFace(context: &context, x: x, y: y, w: width, bottom: 0, top: h,
                   color: mode == .vacant ? ink.opacity(0.55) : trim)
         if mode == .vacant {
             for direction: CGFloat in [-1, 1] {
-                let hinge = direction < 0 ? x : x + 1.6
+                let hinge = direction < 0 ? x : x + width
                 outlinedFacet(context: &context, [IsoProjection.project(hinge, y), IsoProjection.project(hinge + direction * 0.18, y + 0.6),
                                                   IsoProjection.project(hinge + direction * 0.18, y + 0.6, h), IsoProjection.project(hinge, y, h)],
                               color: trim)
             }
         } else {
-            stroke(context: &context, [IsoProjection.project(x + 0.8, y), IsoProjection.project(x + 0.8, y, h)],
+            stroke(context: &context, [IsoProjection.project(x + width / 2, y), IsoProjection.project(x + width / 2, y, h)],
                    color: Self.outlineInk, width: 0.6)
             if mode == .lit {
-                civicFace(context: &context, x: x + 0.08, y: y, w: 1.44, bottom: h * 0.73, top: h - 0.05,
+                civicFace(context: &context, x: x + 0.08, y: y, w: width - 0.16, bottom: h * 0.73, top: h - 0.05,
                           color: CalmCityStyle.marigold.color)
             }
         }
@@ -1422,8 +1432,8 @@ extension CityRenderer {
 
     private func drawCivicFountain(context: inout GraphicsContext, sample: CityPalette.Sample, band: ZoomBand,
                                    time: TimeInterval) {
-        let x: CGFloat = 11, y: CGFloat = 10.6
-        let anchor = IsoProjection.project(x, y)
+        let center = CGPoint(x: 11, y: 10.6)
+        let anchor = IsoProjection.project(center.x, center.y)
         let light = sample.night > 0.2 ? 0.5 : 0
         if renderStyle == .sprites {
             if band != .province,
@@ -1435,21 +1445,29 @@ extension CityRenderer {
                 return
             }
         }
-        let basin = Self.civicEllipse(x: x, y: y, z: 0.10, width: 2.05, height: 1.08, vertical: false)
-        let water = Self.civicEllipse(x: x, y: y, z: 0.14, width: 1.62, height: 0.81, vertical: false)
+        drawFountainBasin(context: &context, center: center, baseZ: 0, sample: sample, time: time)
+    }
+
+    func drawFountainBasin(context: inout GraphicsContext, center: CGPoint, baseZ: CGFloat,
+                           sample: CityPalette.Sample, time: TimeInterval) {
+        let x = center.x, y = center.y
+        let fountain = CityScale.Prop.fountain
+        let diameter = fountain.width
+        let basin = Self.civicEllipse(x: x, y: y, z: baseZ + 0.10, width: diameter, height: diameter, vertical: false)
+        let water = Self.civicEllipse(x: x, y: y, z: baseZ + 0.14, width: diameter * 0.8, height: diameter * 0.8, vertical: false)
         let foam = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.8), sample: sample, attenuation: 0.62)
         context.fill(basin, with: .color(nightified(DistrictStyle.Civic.limestone, sample: sample)))
         context.stroke(basin, with: .color(Self.outlineInk), lineWidth: 0.7)
         context.fill(water, with: .color(nightified(CalmCityStyle.water, sample: sample)))
-        let mouth = IsoProjection.project(x, y, 0.42)
-        stroke(context: &context, [IsoProjection.project(x, y, 0.13), mouth],
+        let mouth = IsoProjection.project(x, y, baseZ + fountain.height * 0.54)
+        stroke(context: &context, [IsoProjection.project(x, y, baseZ + 0.13), mouth],
                color: nightified(DistrictStyle.Civic.limestone, sample: sample), width: 1.1)
         var jets = Path(), spray = Path()
         for jet in 0..<3 {
             let angle = Double(jet) * 2 * .pi / 3
             let u = CGFloat(cos(angle)), v = CGFloat(sin(angle))
-            let fall = IsoProjection.project(x + u * 0.6, y + v * 0.6, 0.14)
-            let arc = IsoProjection.project(x + u * 0.35, y + v * 0.35, 1.03)
+            let fall = IsoProjection.project(x + u * diameter * 0.28, y + v * diameter * 0.28, baseZ + 0.14)
+            let arc = IsoProjection.project(x + u * diameter * 0.16, y + v * diameter * 0.16, baseZ + fountain.height)
             jets.move(to: mouth)
             jets.addQuadCurve(to: fall, control: arc)
             let pulse = time * 1.9 + Double(jet) / 3

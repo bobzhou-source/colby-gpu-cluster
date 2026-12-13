@@ -69,10 +69,13 @@ final class CityNPCClearanceTests: XCTestCase {
         let cart = try XCTUnwrap(items.first { $0.id == "plaza-cart-\(index)" })
         XCTAssertEqual(cart.anchor.z, 0.7)
         XCTAssertEqual(cart.box.minZ, 0.7)
-        XCTAssertEqual(cart.depthBounds, cart.box.projectedBounds)
-        if let fountain = items.first(where: { $0.id == "plaza-fountain-\(index)" }) {
-            XCTAssertEqual(fountain.anchor.z, 0.7)
-            XCTAssertEqual(fountain.box.minZ, 0.7)
+        let fountain = try XCTUnwrap(items.first { $0.id == "plaza-fountain-\(index)" })
+        XCTAssertEqual(fountain.anchor.z, 0.7)
+        XCTAssertEqual(fountain.box.minZ, 0.7)
+        for fixture in [cart, fountain] {
+            let depth = fixture.depthBounds.insetBy(dx: -1e-9, dy: -1e-9)
+            XCTAssertTrue(depth.contains(fixture.box.projectedBounds))
+            XCTAssertTrue(depth.contains(fixture.projectedVisualBounds))
         }
     }
 
@@ -98,7 +101,8 @@ final class CityNPCClearanceTests: XCTestCase {
                                     sample: CityPalette.sample(t: 0), band: .street, date: start)
         let parts = queue.sortedItems().filter { $0.id.hasPrefix("campground-0-") }
         let fire = try XCTUnwrap(parts.first { $0.id == "campground-0-fire" })
-        XCTAssertLessThanOrEqual(fire.box.maxX - fire.box.minX, 1.3 + 1e-9)
+        let fireExtent = CityScale.Prop.campfire
+        XCTAssertLessThanOrEqual(fire.box.maxX - fire.box.minX, hypot(fireExtent.length, fireExtent.width) + 1e-9)
         let tents = parts.filter { $0.id.hasPrefix("campground-0-tent-") }
         XCTAssertEqual(tents.count, 3)
         XCTAssertEqual(parts.filter { $0.id.hasPrefix("campground-0-bench-") }.count, 2)

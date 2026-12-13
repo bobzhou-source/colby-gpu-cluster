@@ -249,7 +249,8 @@ enum CityRenderHarness {
     /// against every registered footprint, and that every prop stands wholly
     /// on one surface. Ground truth for art-direction passes — screen-space
     /// inspection cannot distinguish iso adjacency from overlap.
-    private static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths) {
+    @discardableResult
+    static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths) -> Int {
         let plan = staticPaths.placement
         let footprints = staticPaths.occupancy.footprints
         func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
@@ -257,15 +258,15 @@ enum CityRenderHarness {
             let dy = max(b.minY - a.maxY, 0, a.minY - b.maxY)
             return hypot(dx, dy)
         }
-        func audit(_ items: [(rect: CGRect, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag) {
+        func audit(_ items: [(rect: CGRect, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag) -> Int {
             var violations = 0
             var worst: (margin: CGFloat, label: String)?
             for item in items {
                 for footprint in footprints {
                     guard let clearance = clearances[footprint.tag] else { continue }
-                    if footprint.tag == ownTag, footprint.rect.contains(item.rect) { continue } // its own registration
+                    if footprint.tag == ownTag, footprint.rect == item.rect { continue }
                     let margin = distance(item.rect, footprint.rect) - clearance
-                    if margin < -0.001 {
+                    if margin < -0.001 || (clearance == 0 && footprint.rect.intersects(item.rect)) {
                         violations += 1
                         print("placement-audit VIOLATION: \(item.label) vs \(footprint.tag.rawValue) rect \(footprint.rect) — margin \(margin)")
                     }
@@ -279,8 +280,9 @@ enum CityRenderHarness {
                 }
             }
             print("placement-audit: \(items.count) \(ownTag.rawValue)s, violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
+            return violations
         }
-        audit(
+        let propViolations = audit(
             plan.props.map { (rect: $0.rotatedFootprintRect, label: "prop@\($0.x),\($0.y),\($0.z)") },
             clearances: CityOccupancy.propBlockers,
             ownTag: .prop
@@ -292,18 +294,16 @@ enum CityRenderHarness {
             print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)")
         }
         print("placement-audit: \(offSurface.count) props off their surface")
-        audit(
-            plan.parkedCars.map { (rect: CGRect(x: $0.x, y: $0.y, width: 0, height: 0), label: $0.id) },
-            clearances: CityOccupancy.parkedCarBlockers,
-            ownTag: .parkedCar
-        )
-        audit(
-            plan.commuteSpots.flatMap { plotID, spots in
-                spots.map { (rect: CGRect(x: $0.x, y: $0.y, width: 0, height: 0), label: "commute@\(plotID)") }
-            },
-            clearances: CityOccupancy.parkedCarBlockers,
-            ownTag: .parkedCar
-        )
+        var curbClearances = Dictionary(uniqueKeysWithValues: CityPlacementResolver.curbFootprintBlockers.map { ($0, CGFloat.zero) })
+        curbClearances[.prop] = CityOccupancy.propBlockers[.parkedCar]
+        let cars = plan.parkedCars.map { (rect: $0.groundFootprint, label: $0.id) }
+        let seats = plan.commuteSpots.flatMap { plotID, spots in
+            spots.map { (rect: CityPlacementResolver.commuteSeatFootprint(at: $0), label: "commute@\(plotID)") }
+        }
+        let carViolations = audit(cars + seats, clearances: curbClearances, ownTag: .parkedCar)
+        let total = propViolations + offSurface.count + carViolations
+        print("placement-audit: total violations=\(total)")
+        return total
     }
 
     /// Depth-order audit (CITY_LAMP_DEBUG=1): for every lamp, finds the
@@ -320,7 +320,7 @@ enum CityRenderHarness {
         let items = CityRenderer.worldDepthPaintOrder(entries)
         func poleRect(for lamp: CGPoint) -> CGRect {
             let base = IsoProjection.project(lamp.x, lamp.y, 0)
-            let top = IsoProjection.project(lamp.x, lamp.y, 3.4)
+            let top = IsoProjection.project(lamp.x, lamp.y, CityScale.Prop.streetLamp.height)
             return CGRect(x: base.x - 3.5, y: top.y - 3.5, width: 7, height: base.y - top.y + 7)
         }
         var buried = 0

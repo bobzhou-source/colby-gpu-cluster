@@ -1,0 +1,78 @@
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+final class CityScaleTests: XCTestCase {
+    func testHumanScaleOrdering() {
+        let sedan = CityScale.Vehicle.sedan
+        let van = CityScale.Vehicle.van
+        XCTAssertLessThan(CityScale.corgiHeight, CityScale.humanHeight)
+        XCTAssertLessThan(CityScale.humanHeight, sedan.length)
+        XCTAssertLessThanOrEqual(CityScale.Prop.hydrant.height, 0.30)
+        XCTAssertLessThanOrEqual(CityScale.Prop.hydrant.height, sedan.wheelDiameter * 1.2)
+        XCTAssertLessThan(sedan.wheelDiameter * 1.2, sedan.height)
+        XCTAssertLessThan(CityScale.Prop.mailbox.height, van.height)
+        XCTAssertLessThan(CityScale.humanHeight, CityScale.Prop.serverRack.height)
+        XCTAssertGreaterThan(CityScale.Prop.campTent.height, CityScale.humanHeight * 1.5)
+        XCTAssertLessThan(CityScale.humanHeight, CityScale.minBuildingDoorHeight)
+        XCTAssertGreaterThanOrEqual(CityScale.minBuildingDoorWidth, 0.45)
+        XCTAssertLessThan(CityScale.Prop.streetLamp.height, CityScale.minPlotTreeHeight)
+        XCTAssertLessThan(CityScale.Prop.bench.width, CityScale.sidewalkWidth)
+    }
+
+    func testVoxelModelsMatchTheirPlacementRuler() {
+        func check(_ stack: CityVoxelStack, _ extent: CityScale.Extent, stampScale: CGFloat = 1,
+                   file: StaticString = #filePath, line: UInt = #line) {
+            let actual = stack.worldExtent
+            XCTAssertEqual(actual.halfX * 2 * stampScale, extent.length, accuracy: 1e-6, file: file, line: line)
+            XCTAssertEqual(actual.halfY * 2 * stampScale, extent.width, accuracy: 1e-6, file: file, line: line)
+            XCTAssertEqual(actual.height * stampScale, extent.height, accuracy: 1e-6, file: file, line: line)
+        }
+        check(CityVoxelProps.bench(), CityScale.Prop.bench)
+        for variant in 0..<4 { check(CityVoxelProps.planter(variant: variant), CityScale.Prop.planter) }
+        check(CityVoxelProps.hydrant(), CityScale.Prop.hydrant)
+        check(CityVoxelProps.mailbox(), CityScale.Prop.mailbox)
+        check(CityVoxelProps.lantern(emission: 0), CityScale.Prop.streetLamp)
+        check(CityVoxelProps.serverRack(), CityScale.Prop.serverRack)
+        check(CityVoxelProps.loadingPallet(), CityScale.Prop.loadingPallet)
+        check(CityVoxelProps.campThermos(), CityScale.Prop.campThermos, stampScale: CityScale.campgroundScale)
+        check(CityVoxelProps.campBench(index: 0), CityScale.Prop.campLogBench, stampScale: CityScale.campgroundScale)
+        for (hash, style) in [(0, CityScale.Vehicle.sedan), (5, .taxi), (7, .van), (9, .serviceTruck)] {
+            let car = CityVehicleSystem.parked(plotID: "ruler", x: 0, y: 0, hash: hash)
+            check(CityVoxelVehicles.appearance(for: car).build(), CityScale.Extent(style.lengthTexels, style.widthTexels, style.heightTexels))
+            XCTAssertEqual(car.groundFootprint.width, style.length, accuracy: 1e-6)
+            XCTAssertEqual(car.groundFootprint.height, style.width, accuracy: 1e-6)
+        }
+    }
+
+    func testDoorClearOpeningFitsAStandingActorAcrossDistricts() {
+        let architecture = CityScape.build(snapshot: CityRenderHarness.civicSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400)))
+        var districts = Set<CityDistrict>()
+        for plot in architecture.plots {
+            for (index, building) in plot.buildings.enumerated() {
+                let facade = CityVoxelBuildings.Design(plot: plot, building: building, slot: index)
+                districts.insert(facade.district)
+                XCTAssertGreaterThanOrEqual(facade.doorH, CityScale.minBuildingDoorHeightTexels, plot.id)
+                XCTAssertGreaterThanOrEqual(facade.doorClearWidth, CityScale.minBuildingDoorWidthTexels, plot.id)
+                XCTAssertGreaterThan(facade.doorH, CityScale.humanHeightTexels, plot.id)
+                XCTAssertGreaterThan(facade.doorClearWidth, CityScale.humanShoulderTexels, plot.id)
+            }
+        }
+        XCTAssertTrue(districts.contains(.hamlet))
+        XCTAssertTrue(districts.contains(.civic))
+    }
+
+    func testTreeScaleIntervalsAndLandmarkTrunk() {
+        let plotHeights = [0.22, 0.34, 0.46].map { size in
+            let tree = Tree(x: 0, y: 0, size: size)
+            return CityVoxelTree.model(for: tree, lollipop: true).height(tree)
+        }
+        XCTAssertEqual(plotHeights[0], CityScale.minPlotTreeHeight, accuracy: 1e-6)
+        XCTAssertLessThan(plotHeights[0], plotHeights[1])
+        XCTAssertLessThan(plotHeights[1], plotHeights[2])
+        let tree = Tree(x: 5, y: 6, size: 22)
+        let box = CityRenderer.treeDepthBox(tree, baseZ: 0).box
+        XCTAssertEqual(box.maxZ, CityScale.giantTreeHeight, accuracy: 1e-6)
+        XCTAssertEqual(box.maxX - tree.x, CityScale.giantTreeTrunkRadius, accuracy: 1e-6)
+    }
+}

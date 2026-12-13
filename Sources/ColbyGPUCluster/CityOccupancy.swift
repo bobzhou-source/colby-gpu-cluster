@@ -342,8 +342,8 @@ extension CityOccupancy {
         .activity: 0.3, .fixture: 0.25, .curbLane: 0.05,
     ]
 
-    /// What a curb-parked car must clear. Roads and plot cores are absent by
-    /// design: the curb lane sits between the plot apron and the asphalt.
+    /// Center clearances for curb seats. The whole vehicle must also clear
+    /// the actual obstacles, including roads crossing the lane.
     static let parkedCarBlockers: [Tag: CGFloat] = [
         .building: 0.8, .shop: 1.1, .tree: 0.8, .woodland: 0.8,
         .lamp: 0.9, .intersection: 1.5, .lotCorner: 1.3,
@@ -550,8 +550,11 @@ struct CityPlacementPlan: Sendable, Equatable {
 enum CityPlacementResolver {
     /// Curb lane: parked cars sit this far inside a plot's street-facing edge.
     static let curbLaneInset: CGFloat = 0.8
-    /// Nose-to-tail spacing between commute seats along the curb lane.
-    static let commuteSeatPitch: CGFloat = 2.2
+    /// The longest and widest model covers any future commuter assigned a seat.
+    private static let curbSeatVehicle = CityScale.Vehicle.serviceTruck
+    private static let commuteSeatPitch = curbSeatVehicle.length + 0.4
+    static let curbFootprintBlockers = Set(CityOccupancy.parkedCarBlockers.keys)
+        .union([.road, .entryPath, .avenue, .fixture])
     /// Height of a GPU plot podium top, where slab props stand.
     static let slabZ: CGFloat = CityWhimsy.plotSlabHeight
     /// A slab prop keeps its whole footprint this far inside the podium wall.
@@ -618,15 +621,15 @@ enum CityPlacementResolver {
         return slots
     }
 
-    /// Ground rect of a car parked nose-to-tail along x in the curb lane.
-    static func curbCarFootprint(x: CGFloat, y: CGFloat) -> CGRect {
-        CGRect(x: x - 1.0, y: y - 0.35, width: 2.0, height: 0.7)
+    static func commuteSeatFootprint(at center: CGPoint) -> CGRect {
+        CityActorFootprints.roadVehicleBounds(center: center, heading: CGVector(dx: -1, dy: 0), style: curbSeatVehicle)
     }
 
     /// Every spot a curb car may take on a plot: the band along the
     /// street-facing (y + d) edge between the outermost car seats.
     static func curbLaneRect(for plot: CityPlot) -> CGRect {
-        CGRect(x: plot.x + 0.35, y: plot.y + plot.d - curbLaneInset - 0.35, width: plot.w - 0.7, height: 0.7)
+        let depth = curbSeatVehicle.width
+        return CGRect(x: plot.x + 0.35, y: plot.y + plot.d - curbLaneInset - depth / 2, width: plot.w - 0.7, height: depth)
     }
 
     /// The walkable surface a prop footprint stands on wholly: `slabZ`
@@ -695,13 +698,13 @@ enum CityPlacementResolver {
         return nil
     }
 
-    /// A curb car keeps the props' parked-car clearance from its whole
-    /// body, not just its centre, and never noses onto a road strip that
-    /// crosses its curb lane (entry paths run down plot edges).
-    private static func isClearOfPropsAndAsphalt(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
+    /// Keep the authored center clearances and ensure the body itself does
+    /// not nose into a blocker or the asphalt crossing the curb lane.
+    private static func isClearForCurbCar(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
         let gap = CityOccupancy.propBlockers[.parkedCar] ?? 0
-        return occupancy.isClear(rect: footprint.insetBy(dx: -gap, dy: -gap), blockedBy: [.prop])
-            && occupancy.isClear(rect: footprint, blockedBy: [.road, .entryPath, .avenue, .fixture])
+        return occupancy.isClear(point: (footprint.midX, footprint.midY), clearances: CityOccupancy.parkedCarBlockers)
+            && occupancy.isClear(rect: footprint.insetBy(dx: -gap, dy: -gap), blockedBy: [.prop])
+            && occupancy.isClear(rect: footprint, blockedBy: curbFootprintBlockers)
     }
 
     /// Ports the former render-time placement loops, replacing their
@@ -875,14 +878,15 @@ enum CityPlacementResolver {
             let curbY = plot.y + plot.d - curbLaneInset
             let midX = plot.x + plot.w / 2
             for index in 0..<count {
-                let cx = midX + (CGFloat(index) - CGFloat(count - 1) / 2) * 2.5
+                let pitch = curbSeatVehicle.length + 0.65
+                let cx = midX + (CGFloat(index) - CGFloat(count - 1) / 2) * pitch
                 guard cx >= plot.x + 1.35, cx <= plot.x + plot.w - 1.35 else { continue }
-                guard occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers),
-                      isClearOfPropsAndAsphalt(curbCarFootprint(x: cx, y: curbY), in: occupancy)
-                else { continue }
                 let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
-                occupancy.register(rect: curbCarFootprint(x: cx, y: curbY), tag: .parkedCar)
-                parkedCars.append(CityVehicleSystem.parked(plotID: plot.id, x: cx, y: curbY, hash: hash))
+                let car = CityVehicleSystem.parked(plotID: plot.id, x: cx, y: curbY, hash: hash)
+                let footprint = car.groundFootprint
+                guard isClearForCurbCar(footprint, in: occupancy) else { continue }
+                occupancy.register(rect: footprint, tag: .parkedCar)
+                parkedCars.append(car)
             }
         }
 
@@ -892,19 +896,22 @@ enum CityPlacementResolver {
         // along x. Seats register as parked cars so they never stack on a
         // static car, an activity, or each other.
         var commuteSpots: [String: [CGPoint]] = [:]
-        for plot in scape.plots {
+        for plot in scape.plots where !plot.isCivic {
             let curbY = plot.y + plot.d - curbLaneInset
             var seats: [CGPoint] = []
             var cx = plot.x + plot.w - 1.35
             while cx >= plot.x + 1.35, seats.count < 14 {
-                defer { cx -= commuteSeatPitch }
-                let footprint = curbCarFootprint(x: cx, y: curbY)
-                guard occupancy.isClear(rect: footprint, blockedBy: [.building, .activity, .parkedCar]),
-                      occupancy.isClear(point: (cx, curbY), clearances: CityOccupancy.parkedCarBlockers),
-                      isClearOfPropsAndAsphalt(footprint, in: occupancy)
-                else { continue }
-                occupancy.register(rect: footprint, tag: .parkedCar)
-                seats.append(CGPoint(x: cx, y: curbY))
+                let center = CGPoint(x: cx, y: curbY)
+                let footprint = commuteSeatFootprint(at: center)
+                if isClearForCurbCar(footprint, in: occupancy) {
+                    occupancy.register(rect: footprint, tag: .parkedCar)
+                    seats.append(center)
+                    cx -= commuteSeatPitch
+                } else {
+                    // A blocker needn't consume a full berth. Search the
+                    // residual curb instead of stranding a car on the road.
+                    cx -= CityScale.world(9)
+                }
             }
             if !seats.isEmpty {
                 commuteSpots[plot.id] = seats

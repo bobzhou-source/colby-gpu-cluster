@@ -197,10 +197,13 @@ extension CityRenderer {
                                      headingRadians: Double.pi / 4, sample: sample, litFraction: 0) {
             return
         }
-        let hull = Path(ellipseIn: CGRect(x: boat.x - 4.6, y: boat.y - 2.1, width: 9.2, height: 4.2))
+        let rowboat = CityScale.Watercraft.rowboat
+        let width = rowboat.length * IsoProjection.s
+        let height = rowboat.width * IsoProjection.fy + rowboat.height * IsoProjection.fz
+        let hull = Path(ellipseIn: CGRect(x: boat.x - width / 2, y: boat.y - height / 2, width: width, height: height))
         context.fill(hull, with: .color(nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.85)))
         context.stroke(hull, with: .color(nightified(CalmCityStyle.coral, sample: sample, attenuation: 0.85)), lineWidth: 1)
-        stroke(context: &context, [CGPoint(x: boat.x - 2.2, y: boat.y), CGPoint(x: boat.x + 2.2, y: boat.y)],
+        stroke(context: &context, [CGPoint(x: boat.x - width / 4, y: boat.y), CGPoint(x: boat.x + width / 4, y: boat.y)],
                color: nightified(CalmCityStyle.ink, sample: sample).opacity(0.7), width: 1)
     }
 

@@ -4,7 +4,7 @@ import SwiftUI
 /// in carving units: the relaxed, boulder-to-boulder span is 34 world units.
 struct CityVoxelTitan {
     static let angle = 15
-    static let scale = 34 * CitySpriteAtlas.groundTexelsPerWorldUnit / 216
+    static let scale = CityScale.titanScale
 
     private let rise: Int
     private let wave: Int

@@ -89,18 +89,13 @@ extension CityRenderer {
         ])
     }
 
-    /// Footprint radius of a tree trunk in the depth scene: narrow, so a
-    /// tree beside a wall never reads as interpenetrating it, while the
-    /// screen bounds below stay canopy-sized for overlap detection.
-    nonisolated static let treeTrunkDepthRadius: CGFloat = 0.35
-
-    nonisolated static func treeDepthBox(x: CGFloat, y: CGFloat, size: CGFloat, baseZ: CGFloat) -> (box: CityWorldBox, screen: CGRect) {
-        let canopy = 0.65 + size * 0.6
-        let height = 1.2 + canopy * 1.6
-        let box = CityWorldBox.around(x: x, y: y, radius: treeTrunkDepthRadius, z0: baseZ, z1: baseZ + height)
-        let screen = CityWorldBox.around(x: x, y: y, radius: canopy * 1.1, z0: baseZ, z1: baseZ + height + canopy)
-            .projectedBounds
-        return (box, screen)
+    /// A wall separates from the trunk, not from the overhanging foliage.
+    /// Only the projected overlap test sees the full crown.
+    nonisolated static func treeDepthBox(_ tree: Tree, baseZ: CGFloat, lollipop: Bool = false) -> (box: CityWorldBox, screen: CGRect) {
+        let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
+        let box = CityWorldBox.around(x: tree.x, y: tree.y, radius: model.trunkRadius(tree),
+                                     z0: baseZ, z1: baseZ + model.height(tree))
+        return (box, model.visualBounds(tree, baseZ: baseZ, includeWind: true))
     }
 
     /// Depth entries for every stationary vertical object. Plot podiums are
@@ -163,7 +158,7 @@ extension CityRenderer {
                 ))
             }
             for tree in plotTrees(plot) {
-                let geometry = treeDepthBox(x: tree.x, y: tree.y, size: tree.size, baseZ: 0.7)
+                let geometry = treeDepthBox(tree, baseZ: 0.7)
                 entries.append(WorldDepthEntry(
                     box: geometry.box,
                     screenBounds: geometry.screen,
@@ -173,7 +168,7 @@ extension CityRenderer {
             }
         }
         for tree in forest {
-            let geometry = treeDepthBox(x: tree.x, y: tree.y, size: tree.size, baseZ: 0)
+            let geometry = treeDepthBox(tree, baseZ: 0)
             entries.append(WorldDepthEntry(
                 box: geometry.box,
                 screenBounds: geometry.screen,
@@ -182,7 +177,8 @@ extension CityRenderer {
             ))
         }
         for lamp in lamps {
-            let box = CityWorldBox.around(x: lamp.x, y: lamp.y, radius: 0.15, z0: 0, z1: 3.2)
+            let model = CityScale.Prop.streetLamp
+            let box = CityWorldBox.around(x: lamp.x, y: lamp.y, radius: model.width / 2, z0: 0, z1: model.height)
             entries.append(WorldDepthEntry(
                 box: box,
                 screenBounds: box.projectedBounds.insetBy(dx: -4, dy: -4),
@@ -200,10 +196,7 @@ extension CityRenderer {
             ))
         }
         for car in parkedCars {
-            let footprint = CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)
-            let box = voxel ? CityVoxelVehicles.depthBox(for: car)
-                : CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height,
-                               z0: car.surfaceZ, z1: car.surfaceZ + 0.9)
+            let box = CityVoxelVehicles.depthBox(for: car)
             entries.append(WorldDepthEntry(
                 box: box,
                 screenBounds: box.projectedBounds.insetBy(dx: -3, dy: -3),
@@ -268,11 +261,13 @@ extension CityRenderer {
         golemPose: CityIsometricTitanGeometry,
         hitSink: CitySceneHitSink?
     ) {
-        let forest = (plan.visibleForest + Self.riverIslandTrees).filter { tree in
-            if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(CGPoint(x: tree.x, y: tree.y)) {
-                return false
-            }
-            return CitySceneStaticPaths.forestTreeProjectedBounds(tree).intersects(plan.visibleRect)
+        var forest = plan.visibleForest
+        for tree in Self.riverIslandTrees where CitySceneStaticPaths.forestTreeProjectedBounds(tree).intersects(plan.visibleRect) {
+            forest.append(tree)
+        }
+        if let chasm {
+            let keepout = chasm.insetBy(dx: -1.5, dy: -1.5)
+            forest.removeAll { keepout.contains(CGPoint(x: $0.x, y: $0.y)) }
         }
         let caster = shadowPainter(lighting)
         if voxelFrame != nil {
@@ -432,15 +427,18 @@ extension CityRenderer {
     }
 
     func treeVisualBounds(_ tree: Tree, band: ZoomBand, lollipop: Bool = false) -> CGRect {
-        if renderStyle == .voxel { return voxelTreeVisualBounds(tree, lollipop: lollipop) }
+        let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
+        if renderStyle == .voxel { return model.visualBounds(tree) }
         let species = Self.treeSpecies(for: tree, lollipop: lollipop)
-        let scale = species.isGiant ? 1 : max(0.65, (0.65 + tree.size * 0.6) / 2.75)
         let anchor = IsoProjection.project(tree.x, tree.y)
+        let height = model.height(tree)
         if band != .province, let key = species.animatedKey,
-           let rect = spriteAtlas.projectedSpriteBounds(key: key, at: anchor, scaleMultiplier: scale) { return rect }
+           let rect = spriteAtlas.projectedSpriteBounds(key: key, at: anchor,
+                                                       scaleMultiplier: treeSpriteScale(key, anchor: anchor, height: height)) { return rect }
         if let key = spriteAtlas.firstAvailableKey(species.staticKeys),
-           let rect = spriteAtlas.projectedSpriteBounds(key: key, at: anchor, scaleMultiplier: scale) { return rect }
-        return Self.treeDepthBox(x: tree.x, y: tree.y, size: tree.size, baseZ: 0).screen
+           let rect = spriteAtlas.projectedSpriteBounds(key: key, at: anchor,
+                                                       scaleMultiplier: treeSpriteScale(key, anchor: anchor, height: height)) { return rect }
+        return model.visualBounds(tree)
     }
 
     private func drawWorldDepthItem(

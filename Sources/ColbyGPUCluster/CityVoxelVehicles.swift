@@ -5,7 +5,7 @@ import SwiftUI
 /// Small painted metal vehicles, built nose-first along +X. Keep the geometry
 /// and emitter sockets in the same texel space so lights follow the actual turn.
 enum CityVoxelVehicles {
-    private static let texelsPerWorldUnit = CitySpriteAtlas.groundTexelsPerWorldUnit
+    private static let texelsPerWorldUnit = CityScale.groundTexelsPerWorldUnit
     static let ferryLanternZ: CGFloat = 0.8
 
     static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? {
@@ -27,32 +27,17 @@ enum CityVoxelVehicles {
         0x508b8c, 0xb85e51, 0xc49b4f, 0xd4ccba, 0x65799e, 0x6a8262,
     ]
 
-    fileprivate enum Style: String {
-        case sedan, taxi, van, serviceTruck
+    private struct Profile {
+        let style: CityScale.Vehicle
 
-        var profile: Profile {
-            switch self {
-            case .sedan: return Profile(halfLength: 25, halfWidth: 11, height: 24, tireRadius: 5, axle: 16, lampY: 7)
-            case .taxi: return Profile(halfLength: 25, halfWidth: 11, height: 28, tireRadius: 5, axle: 16, lampY: 7)
-            case .van: return Profile(halfLength: 28, halfWidth: 12, height: 31, tireRadius: 5, axle: 18, lampY: 8)
-            case .serviceTruck: return Profile(halfLength: 31, halfWidth: 12, height: 31, tireRadius: 6, axle: 20, lampY: 8)
-            }
-        }
-    }
-
-    fileprivate struct Profile {
-        let halfLength: Int
-        let halfWidth: Int
-        let height: Int
-        let tireRadius: Int
-        let axle: Int
-        let lampY: Int
-
+        // The published envelopes include the two-texel overhang of the
+        // bumper plates and the outermost wheel hubs/mirrors on each side.
+        var halfLength: Int { style.lengthTexels / 2 - 2 }
+        var halfWidth: Int { style.widthTexels / 2 - 2 }
+        var tireRadius: Int { style.wheelDiameterTexels / 2 }
+        var axle: Int { CityActorFootprints.axleOffsetTexels(for: style) }
+        var lampY: Int { halfWidth - 4 }
         var lampZ: Int { tireRadius + 6 }
-        // Include the outer lenses, bumper, mirrors and wheel hubs.
-        var extentX: CGFloat { CGFloat(halfLength + 2) / CityVoxelVehicles.texelsPerWorldUnit }
-        var extentY: CGFloat { CGFloat(halfWidth + 2) / CityVoxelVehicles.texelsPerWorldUnit }
-        var extentZ: CGFloat { CGFloat(height) / CityVoxelVehicles.texelsPerWorldUnit }
     }
 
     fileprivate enum LampState: UInt8 {
@@ -60,23 +45,23 @@ enum CityVoxelVehicles {
     }
 
     struct Appearance {
-        fileprivate let style: Style
+        fileprivate let style: CityScale.Vehicle
         fileprivate let paint: UInt32
         fileprivate let lamps: LampState
 
         var cacheKey: String { "road-vehicle.\(style.rawValue).\(paint).\(lamps.rawValue)" }
 
         func build() -> CityVoxelStack {
-            let profile = style.profile
+            let profile = Profile(style: style)
             var stack = CityVoxelStack()
             CityVoxelVehicles.wheelsAndChassis(&stack, profile: profile, paint: paint)
             switch style {
             case .sedan, .taxi:
-                CityVoxelVehicles.sedan(&stack, paint: paint, taxi: style == .taxi, lamps: lamps)
+                CityVoxelVehicles.sedan(&stack, paint: paint, profile: profile, lamps: lamps)
             case .van:
-                CityVoxelVehicles.van(&stack, paint: paint)
+                CityVoxelVehicles.van(&stack, paint: paint, profile: profile)
             case .serviceTruck:
-                CityVoxelVehicles.serviceTruck(&stack, paint: paint, lamps: lamps)
+                CityVoxelVehicles.serviceTruck(&stack, paint: paint, profile: profile, lamps: lamps)
             }
             CityVoxelVehicles.lampsAndBumpers(&stack, profile: profile, lamps: lamps)
             return stack
@@ -84,7 +69,8 @@ enum CityVoxelVehicles {
     }
 
     static func appearance(for car: CityVehicle, hazardOn: Bool = false) -> Appearance {
-        let (style, hash) = design(for: car)
+        let hash = car.roadStyleHash
+        let style = CityVehicle.roadStyle(forHash: hash)
         let paint: UInt32
         switch car.kind {
         case .curb: paint = mix(townCoats[(hash / 10) % townCoats.count], 0xc0b6a1, 0.27)
@@ -110,8 +96,8 @@ enum CityVoxelVehicles {
         _ visit: (SIMD3<Float>, UInt32, Float, Float, Int?) -> Void
     ) {
         guard car.lampsOn else { return }
-        let style = design(for: car).style
-        let profile = style.profile
+        let style = car.roadStyle
+        let profile = Profile(style: style)
         let center = car.voxelCenter
         let heading = car.voxelHeading
         let direction = heading.direction
@@ -139,53 +125,31 @@ enum CityVoxelVehicles {
             socket(-front, height, amberLight, 0.90, 0.75)
         }
         if style == .serviceTruck {
-            socket(12, 30, amberLight, 0.52, 0.38)
+            socket(12, Float(style.heightTexels - 1), amberLight, 0.52, 0.38)
         } else if style == .taxi {
-            socket(-2, 26, headlight, 0.42, 0.28)
+            socket(-2, Float(style.heightTexels - 2), headlight, 0.42, 0.28)
         }
     }
 
     static func depthBox(for car: CityVehicle) -> CityWorldBox {
-        let profile = design(for: car).style.profile
-        let direction = car.voxelHeading.direction
-        let center = car.voxelCenter
-        let x = abs(direction.dx) * profile.extentX + abs(direction.dy) * profile.extentY
-        let y = abs(direction.dy) * profile.extentX + abs(direction.dx) * profile.extentY
-        return CityWorldBox(x: center.x - x, y: center.y - y, w: x * 2, d: y * 2,
-                            z0: car.surfaceZ, z1: car.surfaceZ + profile.extentZ)
+        let style = car.roadStyle
+        let footprint = CityActorFootprints.roadVehicleBounds(center: car.voxelCenter, heading: car.voxelHeading.direction, style: style)
+        return CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height,
+                            z0: car.surfaceZ, z1: car.surfaceZ + style.height)
     }
 
     static func projectedBounds(for car: CityVehicle) -> CGRect {
-        let profile = design(for: car).style.profile
+        let style = car.roadStyle
         let direction = car.voxelHeading.direction
         let center = car.voxelCenter
         let anchor = IsoProjection.project(center.x, center.y, car.surfaceZ)
         let slope = abs(direction.dx + direction.dy), rise = abs(direction.dx - direction.dy)
-        let x = (rise * profile.extentX + slope * profile.extentY) * IsoProjection.s
-        let y = (slope * profile.extentX + rise * profile.extentY) * IsoProjection.fy
-        let h = profile.extentZ * IsoProjection.fz
+        let x = (rise * style.length + slope * style.width) * IsoProjection.s / 2
+        let y = (slope * style.length + rise * style.width) * IsoProjection.fy / 2
+        let h = style.height * IsoProjection.fz
         let pixel = IsoProjection.s / texelsPerWorldUnit
         return CGRect(x: anchor.x - x, y: anchor.y - y - h, width: x * 2, height: y * 2 + h)
             .insetBy(dx: -pixel, dy: -pixel)
-    }
-
-    private static func design(for car: CityVehicle) -> (style: Style, hash: Int) {
-        let hash: Int
-        switch car.kind {
-        case let .curb(_, curbHash): hash = curbHash & Int.max
-        case .queued: return (.sedan, 0)
-        case .commute where car.usesQueueSedan: return (.sedan, 0)
-        case .commute, .ambient: hash = cityStableByteHash(car.id) & Int.max
-        case .ferry: preconditionFailure("The ferry is not a road vehicle")
-        }
-        let style: Style
-        switch hash % 10 {
-        case 0...4: style = .sedan
-        case 5...6: style = .taxi
-        case 7...8: style = .van
-        default: style = .serviceTruck
-        }
-        return (style, hash)
     }
 
     private static func coat(_ token: RGB) -> UInt32 {
@@ -307,12 +271,14 @@ enum CityVoxelVehicles {
         }
     }
 
-    private static func sedan(_ stack: inout CityVoxelStack, paint: UInt32, taxi: Bool, lamps: LampState) {
+    private static func sedan(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile, lamps: LampState) {
+        let taxi = profile.style == .taxi
+        let roofZ = profile.style.heightTexels - (taxi ? 4 : 0)
         let highlight = mix(paint, 0xe9d5b9, 0.26)
         shell(&stack, x0: -24, x1: -10, halfWidth: 10, z: 14, h: 2, bevel: 2, paint: highlight)
         shell(&stack, x0: 9, x1: 23, halfWidth: 10, z: 14, h: 2, bevel: 2, paint: highlight)
         stack.box(12, -4, 16, 8, 8, 1, mix(highlight, paint, 0.38), material: .metal)
-        cab(&stack, rear: -15, front: 15, base: 16, steps: 3, halfWidth: 8, paint: paint, rearRake: true, pillars: true)
+        cab(&stack, rear: -15, front: 15, base: roofZ - 8, steps: 3, halfWidth: 8, paint: paint, rearRake: true, pillars: true)
         for side in 0..<2 {
             let y = side == 0 ? -12 : 11
             let seam = mix(paint, undercarriage, 0.40)
@@ -327,19 +293,22 @@ enum CityVoxelVehicles {
             }
         }
         if taxi {
-            stack.box(-7, -3, 24, 10, 6, 1, undercarriage, material: .metal)
-            stack.box(-6, -2, 25, 8, 4, 2, 0xf1d692, material: .glass, emission: lamps == .off ? 0 : 160)
-            stack.box(-5, -1, 27, 6, 2, 1, 0xffeac2, material: .metal)
+            stack.box(-7, -3, roofZ, 10, 6, 1, undercarriage, material: .metal)
+            stack.box(-6, -2, roofZ + 1, 8, 4, 2, 0xf1d692, material: .glass, emission: lamps == .off ? 0 : 160)
+            stack.box(-5, -1, roofZ + 3, 6, 2, 1, 0xffeac2, material: .metal)
         }
     }
 
-    private static func van(_ stack: inout CityVoxelStack, paint: UInt32) {
+    private static func van(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile) {
+        let roofZ = profile.style.heightTexels
+        let rear = -profile.halfLength
         let warmPanel = mix(paint, 0xece2c8, 0.72)
         let darker = mix(paint, 0x34343c, 0.40)
-        shell(&stack, x0: -28, x1: 6, halfWidth: 12, z: 14, h: 5, bevel: 2, paint: paint)
-        shell(&stack, x0: -28, x1: 6, halfWidth: 12, z: 19, h: 9, bevel: 2, paint: warmPanel)
-        shell(&stack, x0: -27, x1: 7, halfWidth: 11, z: 28, h: 2, bevel: 2, paint: mix(warmPanel, 0xf5efd9, 0.45))
-        stack.box(-25, -7, 30, 29, 14, 1, warmPanel, material: .metal)
+        shell(&stack, x0: rear, x1: 6, halfWidth: profile.halfWidth, z: 14, h: 5, bevel: 2, paint: paint)
+        shell(&stack, x0: rear, x1: 6, halfWidth: profile.halfWidth, z: 19, h: roofZ - 22, bevel: 2, paint: warmPanel)
+        shell(&stack, x0: rear + 1, x1: 7, halfWidth: profile.halfWidth - 1, z: roofZ - 3, h: 2, bevel: 2,
+              paint: mix(warmPanel, 0xf5efd9, 0.45))
+        stack.box(rear + 3, -7, roofZ - 1, 1 - rear, 14, 1, warmPanel, material: .metal)
         shell(&stack, x0: 5, x1: 26, halfWidth: 11, z: 14, h: 3, bevel: 2, paint: paint)
         cab(&stack, rear: 5, front: 24, base: 17, steps: 4, halfWidth: 10, paint: paint, rearRake: false, pillars: false)
         for side in 0..<2 {
@@ -351,19 +320,20 @@ enum CityVoxelVehicles {
             stack.box(-3, y, 22, 4, 1, 1, brass, material: .metal)
             stack.box(-19, y, 23, 6, 1, 2, mix(warmPanel, paint, 0.68), material: .metal)
         }
-        stack.box(-29, -9, 20, 1, 18, 7, mix(warmPanel, paint, 0.20), material: .metal)
-        stack.box(-30, -1, 20, 1, 1, 7, darker, material: .metal)
-        stack.box(-30, -5, 22, 1, 3, 1, brass, material: .metal)
+        stack.box(rear - 1, -9, 20, 1, 18, 7, mix(warmPanel, paint, 0.20), material: .metal)
+        stack.box(rear - 2, -1, 20, 1, 1, 7, darker, material: .metal)
+        stack.box(rear - 2, -5, 22, 1, 3, 1, brass, material: .metal)
     }
 
-    private static func serviceTruck(_ stack: inout CityVoxelStack, paint: UInt32, lamps: LampState) {
+    private static func serviceTruck(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile, lamps: LampState) {
+        let roofZ = profile.style.heightTexels - 2
         let sage = mix(paint, 0x62715b, 0.45)
         let wood: UInt32 = 0x9f7652
         let cap: UInt32 = 0xceba8c
-        shell(&stack, x0: 1, x1: 29, halfWidth: 12, z: 16, h: 3, bevel: 2, paint: sage)
-        cab(&stack, rear: 2, front: 23, base: 19, steps: 4, halfWidth: 10, paint: sage, rearRake: false, pillars: false)
-        stack.box(7, -4, 29, 10, 8, 1, undercarriage, material: .metal)
-        stack.box(8, -3, 30, 8, 6, 1, amberLight, material: .glass, emission: lamps == .off ? 0 : 202)
+        shell(&stack, x0: 1, x1: profile.halfLength - 2, halfWidth: profile.halfWidth, z: 16, h: 3, bevel: 2, paint: sage)
+        cab(&stack, rear: 2, front: 23, base: roofZ - 10, steps: 4, halfWidth: 10, paint: sage, rearRake: false, pillars: false)
+        stack.box(7, -4, roofZ, 10, 8, 1, undercarriage, material: .metal)
+        stack.box(8, -3, roofZ + 1, 8, 6, 1, amberLight, material: .glass, emission: lamps == .off ? 0 : 202)
         stack.box(-29, -11, 15, 30, 22, 2, undercarriage, material: .metal)
         // A real open utility bed: boards, corner stakes, a strapped toolbox
         // and an offset coil housing remain legible from either side.
@@ -431,14 +401,7 @@ extension CityRenderer {
                     caster.drawVehicle(context: &ctx, car: car, sample: sample)
                 }
                 let voxel = renderStyle == .voxel
-                let carBounds: CGRect?
-                if !hitTesting { carBounds = nil }
-                else if voxel { carBounds = vehicleVisualBounds(car) }
-                else {
-                    let kind = car.usesQueueSedan ? .sedan : Self.carKind(forHash: stableByteHash(car.id))
-                    carBounds = carVisualBounds(x: car.x, y: car.y, alongX: car.alongX, kind: kind)
-                        .offsetBy(dx: 0, dy: -car.surfaceZ * IsoProjection.fz)
-                }
+                let carBounds = hitTesting ? vehicleVisualBounds(car) : nil
                 let box = vehicleDepthBox(car)
                 queue.enqueue(CitySceneEntity(
                     id: "car-\(car.id)", layer: .world, anchor: CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ + 0.5),
@@ -462,15 +425,25 @@ extension CityRenderer {
 
     func ferryVisualBounds(for ferry: CityVehicle) -> CGRect {
         let p = IsoProjection.project(ferry.x, ferry.y, 0.05)
+        let ferry = CityScale.Watercraft.ferry
+        let halfWidth = (ferry.length + ferry.width) / 2
         return spriteAtlas.projectedSpriteBounds(key: "vehicle.ferry", at: p)
-            ?? CGRect(x: p.x - 12, y: p.y - 11, width: 24, height: 15)
+            ?? CGRect(x: p.x - halfWidth * IsoProjection.s,
+                      y: p.y - halfWidth * IsoProjection.fy - ferry.height * IsoProjection.fz,
+                      width: 2 * halfWidth * IsoProjection.s,
+                      height: 2 * halfWidth * IsoProjection.fy + ferry.height * IsoProjection.fz)
     }
 
     func drawFerryHull(context: inout GraphicsContext, at point: CGPoint, axis: CGVector, sample: CityPalette.Sample) {
         let length = max(0.001, hypot(axis.dx, axis.dy))
         let x = axis.dx / length, y = axis.dy / length
+        let size = CityScale.Watercraft.ferry
+        let alongTexel = size.length * IsoProjection.s / 18
+        let sideTexel = size.width * IsoProjection.s / 6
+        let riseTexel = size.height * IsoProjection.fz / 5
         func p(_ along: CGFloat, _ sideways: CGFloat, _ rise: CGFloat = 0) -> CGPoint {
-            CGPoint(x: point.x + x * along - y * sideways, y: point.y + y * along + x * sideways - rise)
+            let u = along * alongTexel, v = sideways * sideTexel
+            return CGPoint(x: point.x + x * u - y * v, y: point.y + y * u + x * v - rise * riseTexel)
         }
         let hull = [p(-8, -3), p(-8, 3), p(4, 3), p(10, 0), p(4, -3)]
         fill(context: &context, hull, color: nightColor(72, 109, 120, sample: sample))

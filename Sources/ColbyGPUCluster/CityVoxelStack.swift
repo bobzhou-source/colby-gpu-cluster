@@ -76,7 +76,7 @@ struct CityVoxelStack {
 
     /// Texel-to-screen-pixel map matches IsoProjection after canceling the 36 texels per
     /// world unit and the horizontal scale. Pixel centers land at integer + 0.5.
-    func rasterize(angle: Int = 0, stride: Int = 1) -> CityVoxelBuffer {
+    func rasterize(angle: Int = 0, stride: Int = 1, modelScale: Float = 1) -> CityVoxelBuffer {
         let scale = 1 / Float(stride)
         let projection = Projection(angle: angle, z: SIMD2(0, -Float(IsoProjection.fz / IsoProjection.s)))
         guard let bounds = bounds(in: projection, scale: scale) else {
@@ -107,7 +107,8 @@ struct CityVoxelStack {
                     }
                 }
             }
-            Self.finish(pixels, width: bounds.width, height: bounds.height, pitch: Float(stride), baseZ: baseZ)
+            Self.finish(pixels, width: bounds.width, height: bounds.height,
+                        pitch: Float(stride), baseZ: baseZ, modelScale: modelScale)
         }
         return CityVoxelBuffer(width: bounds.width, height: bounds.height, anchor: bounds.anchor, pixels: pixels)
     }
@@ -230,7 +231,10 @@ struct CityVoxelStack {
     }
 
     private static func finish(_ pixels: UnsafeMutableBufferPointer<CityVoxelPixel>, width: Int, height: Int,
-                               pitch: Float, baseZ: Float) {
+                               pitch: Float, baseZ: Float, modelScale: Float = 1) {
+        // Each crease sample covers a wider world-space strip on enlarged stamps.
+        // Reduce its ink, not the authored occlusion or ground contact.
+        let creaseCoverage = 1 / max(1, modelScale)
         for y in 0..<height {
             let row = y * width
             for x in 0..<width {
@@ -254,9 +258,9 @@ struct CityVoxelStack {
                 if above && below { crease = max(crease, pixels[i - width].z + pixels[i + width].z - 2 * z) }
                 crease *= pitch
                 let height = z * pitch - baseZ
-                let creaseAO: UInt8 = crease > 5 ? 88 : crease > 2.5 ? 65 : crease > 1.2 ? 42 : crease > 0.6 ? 24 : 0
+                let creaseAO: Float = crease > 5 ? 88 : crease > 2.5 ? 65 : crease > 1.2 ? 42 : crease > 0.6 ? 24 : 0
                 let groundAO: UInt8 = height >= 0 && height < 2 && pixels[i].normal.z < 0.5 ? (height < 1 ? 48 : 24) : 0
-                pixels[i].ao = max(pixels[i].ao, max(creaseAO, groundAO))
+                pixels[i].ao = max(pixels[i].ao, max(UInt8((creaseAO * creaseCoverage).rounded()), groundAO))
             }
         }
     }

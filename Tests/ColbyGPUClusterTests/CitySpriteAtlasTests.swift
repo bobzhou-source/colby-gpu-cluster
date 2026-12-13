@@ -1591,7 +1591,8 @@ final class CitySpriteAtlasTests: XCTestCase {
                     time: 0.4,
                     reduceMotion: false,
                     sample: sample,
-                    litFraction: 1.0
+                    litFraction: 1.0,
+                    scaleMultiplier: 2
                 )
             }
             XCTAssertGreaterThan(nonTransparentPixelCount(in: rendered), 4, "Expected visible pixels for \(key)")

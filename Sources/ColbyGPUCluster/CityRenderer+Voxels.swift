@@ -66,13 +66,14 @@ private final class CityStackLibrary {
     func sprite(key: String, angle: Int, origin: CGPoint, surfaceZ: CGFloat, frame: CityVoxelFrame,
                 lightCenter: CGPoint?, scale: CGFloat, extraLights: [CityPixelLight], build: () -> CityVoxelStack) -> Stamp {
         let stride = frame.rasterStride
-        let pitch = Float(scale) * Float(stride)
+        let modelScale = Float(scale)
+        let pitch = modelScale * Float(stride)
         let asset = "\(key)@\(stride)"
         let bucket = Int((frame.sample.t * 192).rounded())
         let offset = CitySpriteAtlas.heroLightOffset
         let ground = CGPoint(x: origin.x + offset.projected.x, y: origin.y + offset.projected.y)
         let zBucket = Int(((surfaceZ + offset.worldZ) * CitySpriteAtlas.groundTexelsPerWorldUnit).rounded())
-        let id = "\(asset):\(angle):\(Int(ground.x)):\(Int(ground.y)):\(zBucket):\(bucket):\(frame.storm):\(frame.flash)" as NSString
+        let id = "\(asset):\(angle):\(modelScale):\(Int(ground.x)):\(Int(ground.y)):\(zBucket):\(bucket):\(frame.storm):\(frame.flash)" as NSString
         let previous = recent.object(forKey: id)
         if frame.interacting, let previous { return previous }
         var lights = frame.lights(at: lightCenter ?? ground, surfaceZ: surfaceZ, extent: lightCenter == nil ? 1.8 : 4)
@@ -99,8 +100,8 @@ private final class CityStackLibrary {
                                          radius: light.radius / Float(stride), intensity: light.intensity, beamHeading: light.beamHeading))
         }
         let result = CityVoxelCache.shared.sprite(key: asset, angle: angle, sample: frame.sample, lights: lights,
-                                                 storm: frame.storm, flash: frame.flash) {
-            model(key, build: build).rasterize(angle: angle, stride: stride)
+                                                 storm: frame.storm, flash: frame.flash, modelScale: modelScale) {
+            model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: modelScale)
         }
         if let previous, previous.image === result.image { return previous }
         let stamp = Stamp(result, stride: stride)

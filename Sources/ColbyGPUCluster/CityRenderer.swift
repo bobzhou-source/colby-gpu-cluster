@@ -878,6 +878,7 @@ struct CityRenderer {
         let ferryBounds = ferryVisualBounds(for: ferry)
         if plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22)),
            case let .ferry(ahead, behind, _) = ferry.kind {
+            let size = CityScale.Watercraft.ferry
             let pos = ferry.worldPosition
             let theta = CitySpriteAtlas.headingRadians(dx: ahead.x - pos.x, dy: ahead.y - pos.y)
             let ferryPoint = IsoProjection.project(pos.x, pos.y, 0.05)
@@ -891,7 +892,7 @@ struct CityRenderer {
                     layer: .world,
                     anchor: CityWorldAnchor(x: pos.x, y: pos.y, z: 0.05),
                     sortKey: IsoProjection.sortKey(x: pos.x, y: pos.y),
-                    box: .around(x: pos.x, y: pos.y, radius: 1.65, z0: 0, z1: 1.1),
+                    box: .around(x: pos.x, y: pos.y, radius: size.length / 2, z0: 0, z1: size.height),
                     screenBounds: ferryBounds,
                     projectedVisualBounds: ferryBounds,
                     hitTarget: staticPaths.bridgeTop.contains(ferryPoint) ? nil : .ferry
@@ -1611,7 +1612,8 @@ extension CityRenderer {
     /// loiterers stand on.
     func enqueuePlazas(queue: inout CityLiveQueue, plan: CityRenderPlan, band: ZoomBand, vitals: ClusterVitals,
                        sample: CityPalette.Sample, date: Date, opacity actorOpacity: Double) {
-        let hasAnimatedFountain = band != .province && spriteAtlas.hasSprite(key: "prop.fountain.anim")
+        let fountainKey = spriteAtlas.firstAvailableKey(band == .province ? ["prop.fountain"] : ["prop.fountain.anim", "prop.fountain"])
+        let cartKey = spriteAtlas.firstAvailableKey(["prop.cart"])
         let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
         let visible = plan.visibleRect.insetBy(dx: -24, dy: -24)
         for (plazaIndex, plaza) in scape.plazas.enumerated() {
@@ -1619,10 +1621,15 @@ extension CityRenderer {
             // stand at the slab height their loiterers walk on.
             let baseZ = scape.groundZ(x: plaza.x, y: plaza.y)
             let fountainPt = IsoProjection.project(plaza.x, plaza.y, baseZ)
-            if hasAnimatedFountain, visible.contains(fountainPt) {
+            if visible.contains(fountainPt) {
+                let fountain = CityScale.Prop.fountain
+                let box = CityWorldBox.around(x: plaza.x, y: plaza.y, radius: CityPlaza.fountainRadius,
+                                              z0: baseZ, z1: baseZ + fountain.height)
+                let bounds = box.projectedBounds
+                let spriteBounds = fountainKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: fountainPt) }
                 queue.shadows.add(on: receiver(x: plaza.x, y: plaza.y, z: baseZ, plan: plan)) { ctx in
                     Self.roundShadow(in: &ctx, at: fountainPt, radius: CityPlaza.fountainRadius,
-                                     height: 1.3, lighting: lighting, opacity: actorOpacity)
+                                     height: fountain.height, lighting: lighting, opacity: actorOpacity)
                 }
                 let fountainSpeed = 0.6 + 1.8 * vitals.allocationFraction
                 let fountainPhase = Double(plazaIndex) * 0.45
@@ -1632,13 +1639,14 @@ extension CityRenderer {
                         layer: .world,
                         anchor: CityWorldAnchor(x: plaza.x, y: plaza.y, z: baseZ),
                         sortKey: IsoProjection.sortKey(x: plaza.x, y: plaza.y),
-                        box: .around(x: plaza.x, y: plaza.y, radius: CityPlaza.fountainRadius, z0: baseZ, z1: baseZ + 2.5),
-                        screenBounds: CGRect(x: fountainPt.x - 14, y: fountainPt.y - 22, width: 28, height: 28)
+                        box: box,
+                        screenBounds: spriteBounds.map { bounds.union($0) } ?? bounds,
+                        projectedVisualBounds: spriteBounds
                     )
                 ) { [self] ctx in
                     var context = ctx
-                    _ = spriteAtlas.drawAnySprite(
-                        key: "prop.fountain.anim",
+                    if let fountainKey, spriteAtlas.drawAnySprite(
+                        key: fountainKey,
                         context: &context,
                         at: fountainPt,
                         time: date.timeIntervalSinceReferenceDate,
@@ -1648,18 +1656,24 @@ extension CityRenderer {
                         sample: sample,
                         litFraction: sample.night > 0.2 ? 0.6 : 0.0,
                         opacity: actorOpacity
-                    )
+                    ) { return }
+                    context.opacity *= actorOpacity
+                    drawFountainBasin(context: &context, center: CGPoint(x: plaza.x, y: plaza.y), baseZ: baseZ,
+                                      sample: sample, time: date.timeIntervalSinceReferenceDate * fountainSpeed + fountainPhase)
                 }
             }
-            let cartX = hasAnimatedFountain ? plaza.cart.x : plaza.x
-            let cartY = hasAnimatedFountain ? plaza.cart.y : plaza.y
+            let cartX = plaza.cart.x
+            let cartY = plaza.cart.y
+            let cart = CityScale.Prop.cart
             let cartFoot = IsoProjection.project(cartX, cartY, baseZ)
             guard visible.contains(cartFoot) else { continue }
             queue.shadows.add(on: receiver(x: cartX, y: cartY, z: baseZ, plan: plan)) { ctx in
                 Self.roundShadow(in: &ctx, at: cartFoot, radius: CityPlaza.cartRadius,
-                                 height: 1.6, lighting: lighting, opacity: actorOpacity)
+                                 height: cart.height, lighting: lighting, opacity: actorOpacity)
             }
-            let cartBox = CityWorldBox.around(x: cartX, y: cartY, radius: CityPlaza.cartRadius, z0: baseZ, z1: baseZ + 1.6)
+            let cartBox = CityWorldBox.around(x: cartX, y: cartY, radius: CityPlaza.cartRadius, z0: baseZ, z1: baseZ + cart.height)
+            let bounds = cartBox.projectedBounds
+            let spriteBounds = cartKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: cartFoot) }
             queue.enqueue(
                 CitySceneEntity(
                     id: "plaza-cart-\(plazaIndex)",
@@ -1667,11 +1681,12 @@ extension CityRenderer {
                     anchor: CityWorldAnchor(x: cartX, y: cartY, z: baseZ),
                     sortKey: IsoProjection.sortKey(x: cartX, y: cartY),
                     box: cartBox,
-                    screenBounds: cartBox.projectedBounds
+                    screenBounds: spriteBounds.map { bounds.union($0) } ?? bounds,
+                    projectedVisualBounds: spriteBounds
                 )
             ) { ctx in
                 var context = ctx
-                if let cartKey = spriteAtlas.firstAvailableKey(["prop.cart"]),
+                if let cartKey,
                    spriteAtlas.drawAnySprite(
                        key: cartKey,
                        context: &context,
@@ -1684,14 +1699,23 @@ extension CityRenderer {
                    ) {
                     return
                 }
-                let cart = IsoProjection.project(cartX, cartY, baseZ + 0.15)
-                let basket = CGRect(x: cart.x - 1.7, y: cart.y - 1.1, width: 3.4, height: 1.8)
+                let basketTop = cart.height * 0.25
+                let tie = IsoProjection.project(cartX, cartY, baseZ + basketTop)
+                let wood = Color(red: 0.38, green: 0.22, blue: 0.12)
                 context.opacity *= actorOpacity
-                context.fill(Path(roundedRect: basket, cornerRadius: 0.35), with: .color(Color(red: 0.38, green: 0.22, blue: 0.12)))
-                for (index, offset) in [-1.4, 0, 1.4].enumerated() {
-                    let balloon = CGPoint(x: cart.x + offset, y: cart.y - 5.4 - CGFloat(index % 2) * 0.7)
-                    context.fill(Path(ellipseIn: CGRect(x: balloon.x - 1.15, y: balloon.y - 1.55, width: 2.3, height: 3.1)), with: .color([Color(red: 1, green: 0.58, blue: 0.24), Color(red: 0.32, green: 0.90, blue: 0.58), Color(red: 0.96, green: 0.34, blue: 0.50)][index].opacity(0.92)))
-                    stroke(context: &context, [CGPoint(x: balloon.x, y: balloon.y + 1.55), CGPoint(x: basket.midX, y: basket.minY)], color: .white.opacity(0.5), width: 0.45)
+                self.box(context: &context, x: cartX - cart.length / 2, y: cartY - cart.width / 2,
+                    w: cart.length, d: cart.width, h: baseZ + basketTop, z0: baseZ,
+                    top: wood, se: wood.opacity(0.85), sw: wood.opacity(0.7))
+                let colors: [Color] = [.orange, .mint, .pink]
+                let radius = cart.height * IsoProjection.fz * 0.18
+                for (index, offset) in [-1.0, 0, 1.0].enumerated() {
+                    let balloon = CGPoint(x: tie.x + offset * cart.width * 0.25 * IsoProjection.s,
+                                          y: cartFoot.y - cart.height * IsoProjection.fz + radius * (index == 1 ? 1 : 1.5))
+                    context.fill(Path(ellipseIn: CGRect(x: balloon.x - radius * 0.75, y: balloon.y - radius,
+                                                        width: radius * 1.5, height: radius * 2)),
+                                 with: .color(colors[index].opacity(0.92)))
+                    stroke(context: &context, [CGPoint(x: balloon.x, y: balloon.y + radius), tie],
+                           color: .white.opacity(0.5), width: 0.45)
                 }
             }
         }

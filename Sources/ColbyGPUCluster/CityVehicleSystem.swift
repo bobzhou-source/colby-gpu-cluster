@@ -12,8 +12,15 @@ struct CityVehicleHeading: Equatable, Sendable {
     var direction: CGVector { Self.directions[angle] }
 
     private static let directions: [CGVector] = (0..<16).map { angle in
-        let radians = CGFloat(angle) * .pi / 8
-        return CGVector(dx: cos(radians), dy: sin(radians))
+        switch angle {
+        case 0: return CGVector(dx: 1, dy: 0)
+        case 4: return CGVector(dx: 0, dy: 1)
+        case 8: return CGVector(dx: -1, dy: 0)
+        case 12: return CGVector(dx: 0, dy: -1)
+        default:
+            let radians = CGFloat(angle) * .pi / 8
+            return CGVector(dx: cos(radians), dy: sin(radians))
+        }
     }
 }
 
@@ -39,7 +46,40 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     var isDocked: Bool = false
 
     var worldPosition: CGPoint { CGPoint(x: x, y: y) }
-    var usesQueueSedan: Bool { id.hasPrefix("commuter-") }
+
+    /// One design seed for the voxel body, atlas, fallback and occupancy.
+    var roadStyleHash: Int {
+        switch kind {
+        case let .curb(_, hash): return hash & Int.max
+        case .queued: return 0
+        case .commute: return Self.commuteStyleHash(forID: id)
+        case .ambient: return cityStableByteHash(id) & Int.max
+        case .ferry: preconditionFailure("The ferry is not a road vehicle")
+        }
+    }
+
+    var roadStyle: CityScale.Vehicle { Self.roadStyle(forHash: roadStyleHash) }
+
+    private static func commuteStyleHash(forID id: String) -> Int {
+        id.hasPrefix("commuter-") ? 0 : cityStableByteHash(id) & Int.max
+    }
+
+    static func commuteStyle(forID id: String) -> CityScale.Vehicle {
+        roadStyle(forHash: commuteStyleHash(forID: id))
+    }
+
+    static func roadStyle(forHash hash: Int) -> CityScale.Vehicle {
+        switch (hash & Int.max) % 10 {
+        case 0...4: return .sedan
+        case 5...6: return .taxi
+        case 7...8: return .van
+        default: return .serviceTruck
+        }
+    }
+
+    var groundFootprint: CGRect {
+        CityActorFootprints.roadVehicleBounds(center: worldPosition, heading: voxelHeading.direction, style: roadStyle)
+    }
 
     var voxelHeading: CityVehicleHeading {
         let direction: CGVector
@@ -123,7 +163,7 @@ struct CityVehicleSystem {
             let t = reduceMotion ? 1 : CityVehicleSystem.easedProgress(since: start, at: date, duration: 0.62)
             let position = route.sample(progress: t)
             return CityVehicle(id: id, x: position.x, y: position.y, alongX: false,
-                               kind: .queued(color), voxelDirection: CGVector(dx: 0, dy: -1),
+                               kind: .queued(color), voxelDirection: CityVehicleSystem.queueHeading,
                                reasonText: reasonText)
         }
     }
@@ -169,6 +209,8 @@ struct CityVehicleSystem {
     private static let curbDuration: TimeInterval = 0.42
     private static let mergeDuration: TimeInterval = 0.48
     private static let queueSpineX: CGFloat = 78
+    private static let queueHeading = CGVector(dx: 0, dy: -1)
+    private static let queueTailPitch = CityScale.Vehicle.sedan.length + 0.5
 
     private var carsByPlotID: [String: [CommuteCar]] = [:]
     private var movingPlots: Set<String> = []
@@ -389,14 +431,18 @@ struct CityVehicleSystem {
             default: break
             }
         }
-        let minGap = 1.8 / metrics.length
         func space(_ convoy: inout [ConvoyCar], arriving: Bool) {
             convoy.sort { $0.progress == $1.progress ? $0.id < $1.id : $0.progress > $1.progress }
-            var leaderProgress = CGFloat.infinity
+            var leader: (progress: CGFloat, style: CityScale.Vehicle)?
             for car in convoy {
-                let clamped = min(car.progress, leaderProgress - minGap)
+                let style = CityVehicle.commuteStyle(forID: car.id)
+                var clamped = car.progress
+                if let leader {
+                    let gap = Self.followingGap(leader: leader.style, follower: style) / metrics.length
+                    clamped = min(clamped, leader.progress - gap)
+                }
                 guard clamped >= 0 else { break }
-                leaderProgress = clamped
+                leader = (clamped, style)
                 result[car.id] = Self.roadSeat(metrics, progress: arriving ? clamped : 1 - clamped,
                                                arriving: arriving, interrupted: car.interrupted)
             }
@@ -404,6 +450,10 @@ struct CityVehicleSystem {
         space(&arrivals, arriving: true)
         space(&departures, arriving: false)
         return result
+    }
+
+    static func followingGap(leader: CityScale.Vehicle, follower: CityScale.Vehicle) -> CGFloat {
+        (leader.length + follower.length) / 2 + 0.3
     }
 
     private static func queueSeat(_ approach: QueueApproach, progress: CGFloat, forward: Bool) -> Seat {
@@ -575,7 +625,7 @@ struct CityVehicleSystem {
         if index < authoredQueueAnchors.count { return authoredQueueAnchors[index] }
         let extra = CGFloat(index - authoredQueueAnchors.count)
         let laneOffset: CGFloat = index.isMultiple(of: 2) ? 0 : 1.1
-        return CGPoint(x: 76.4 + laneOffset + extra * 0.4, y: 99 + extra * 2)
+        return CGPoint(x: 76.4 + laneOffset + extra * 0.4, y: 99 + extra * queueTailPitch)
     }
 
     static func validatedQueueAnchors(occupancy: CityOccupancy) -> [CGPoint] {
@@ -589,9 +639,11 @@ struct CityVehicleSystem {
         let obstacles = occupancy.footprints.filter { blockers.contains($0.tag) }.map(\.rect)
         let intersections = occupancy.polygons.filter { blockers.contains($0.tag) }
         let bridgeJoin = CGPoint(x: queueSpineX, y: 90)
+        let sedan = CityScale.Vehicle.sedan
+        let sweptRadius = hypot(sedan.length, sedan.width) / 2
         var anchors: [CGPoint] = []
         func parkedFootprint(_ p: CGPoint) -> CGRect {
-            CGRect(x: p.x - 0.37, y: p.y - 0.75, width: 0.74, height: 1.5)
+            CityActorFootprints.roadVehicleBounds(center: p, heading: queueHeading, style: sedan)
         }
         func clear(_ rect: CGRect) -> Bool {
             !obstacles.contains { $0.intersects(rect) }
@@ -606,7 +658,6 @@ struct CityVehicleSystem {
             // Validate the queue's connector as well as the seat: all
             // reorder/merge paths use its cross-lane leg and the same spine.
             let path = queueRoute(from: point, to: bridgeJoin)
-            let sweptRadius: CGFloat = 0.84 // encloses the sedan during turns
             guard path.segments.allSatisfy({ segment in
                 let swept = CGRect(x: min(segment.startX, segment.endX), y: min(segment.startY, segment.endY),
                                    width: abs(segment.endX - segment.startX), height: abs(segment.endY - segment.startY))
@@ -617,17 +668,17 @@ struct CityVehicleSystem {
 
         for anchor in authoredQueueAnchors { consider(anchor) }
         let tail = pavement.lazy.filter { $0.minX <= queueSpineX && $0.maxX >= queueSpineX }.map(\.maxY).max() ?? 0
-        let extraCount = max(0, Int(floor((tail - 99) / 2)) + 1)
+        let extraCount = max(0, Int(floor((tail - 99) / queueTailPitch)) + 1)
         for index in 0..<extraCount { consider(queueAnchor(at: authoredQueueAnchors.count + index)) }
 
         // Compact layouts lose the authored overflow seats when the avenue
         // ends at the bridge. Use the opposite bridge lane and any connected
         // space on the same avenue, never a duplicate or an unpaved slot.
-        for y in stride(from: CGFloat(91.5), through: 85.5, by: -2) {
+        for y in stride(from: CGFloat(91.5), through: 85.5, by: -queueTailPitch) {
             for x in [CGFloat(79.6), 76.4] { consider(CGPoint(x: x, y: y)) }
         }
         if tail >= 93.5 {
-            for y in stride(from: CGFloat(93.5), through: tail, by: 2) {
+            for y in stride(from: CGFloat(93.5), through: tail, by: queueTailPitch) {
                 consider(CGPoint(x: queueSpineX, y: y))
             }
         }

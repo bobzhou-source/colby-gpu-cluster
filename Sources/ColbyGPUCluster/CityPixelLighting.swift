@@ -175,9 +175,13 @@ enum CityPixelLighting {
         sample: CityPalette.Sample,
         lights: [CityPixelLight],
         storm: Bool,
-        flash: Bool
+        flash: Bool,
+        modelScale: Float = 1
     ) -> CGImage {
         let sky = Sky(sample: sample, storm: storm)
+        // A silhouette texel expands with the model. Hold its effective
+        // coverage at one ground texel without erasing the edge altogether.
+        let rimCoverage = 1 / (255 * max(1, modelScale))
         let nearby = lights.compactMap {
             NearbyLight($0, anchor: buffer.anchor, width: buffer.width, height: buffer.height, local: sky.local)
         }
@@ -209,7 +213,7 @@ enum CityPixelLighting {
                     let response = material(px.material)
                     let base = rgb(px.color)
                     let ao = Float(px.ao) * (1 / 255)
-                    let rim = Float(px.rim) * (1 / 255)
+                    let rim = Float(px.rim) * rimCoverage
                     let direction = max(0, simd_dot(n, sky.orbit))
                     let axes = simd_max(n, .zero)
                     let faceFill = simd_dot(axes * axes, sky.face)
@@ -331,6 +335,7 @@ enum CityPixelLighting {
     private struct GeometryKey: Hashable {
         let name: String
         let angle: Int
+        let modelScale: Float
     }
 
     private struct ImageKey: Hashable {
@@ -356,9 +361,10 @@ enum CityPixelLighting {
         lights: [CityPixelLight],
         storm: Bool,
         flash: Bool,
+        modelScale: Float = 1,
         build: () -> CityVoxelBuffer
     ) -> (image: CGImage, anchor: CGPoint) {
-        let geometryKey = GeometryKey(name: key, angle: angle & 15)
+        let geometryKey = GeometryKey(name: key, angle: angle & 15, modelScale: modelScale)
         // Preserve every regular 15-minute city frame while grouping close
         // render pins. Render from the bucket, not its first visitor.
         let ticks = 192
@@ -376,7 +382,8 @@ enum CityPixelLighting {
             geometry.insert(buffer, for: geometryKey, cost: buffer.pixels.count * MemoryLayout<CityVoxelPixel>.stride)
         }
         let palette = CityPalette.sample(t: Double(time) / Double(ticks))
-        let image = CityPixelLighting.shade(buffer, sample: palette, lights: imageKey.lights, storm: storm, flash: flash)
+        let image = CityPixelLighting.shade(buffer, sample: palette, lights: imageKey.lights,
+                                           storm: storm, flash: flash, modelScale: modelScale)
         let sprite = Sprite(image: image, anchor: buffer.anchor)
         shaded.insert(sprite, for: imageKey, cost: image.bytesPerRow * image.height
             + imageKey.lights.count * MemoryLayout<CityPixelLight>.stride)

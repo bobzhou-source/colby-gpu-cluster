@@ -68,13 +68,17 @@ final class CityUnifiedShadowsTests: XCTestCase {
         let moon = CityLighting.sample(palette: CityPalette.sample(t: 0.9))
         let models = [CityVoxelProps.campHearth(), CityVoxelProps.campTent(index: 0),
                       CityVoxelProps.campBench(index: 0), CityVoxelProps.campBedroll(),
-                      CityVoxelProps.campThermos(), CityVoxelProps.loadingPallet(), CityVoxelProps.serverRack()]
+                      CityVoxelProps.loadingPallet(), CityVoxelProps.serverRack()]
         for (index, model) in models.enumerated() {
             let shadow = try XCTUnwrap(model.shadow(lighting: moon, angle: 3))
             let alpha = coverage(shadow.image)
             XCTAssertTrue(alpha.contains(UInt8((moon.shadowOpacity * 255).rounded())), "cast \(index)")
             XCTAssertGreaterThan(try XCTUnwrap(alpha.max()), UInt8((moon.shadowOpacity * 255).rounded()), "sole \(index)")
         }
+
+        // The two-texel thermos' cast can sit entirely inside its sole.
+        let thermos = try XCTUnwrap(CityVoxelProps.campThermos().shadow(lighting: moon, angle: 3))
+        XCTAssertGreaterThan(try XCTUnwrap(coverage(thermos.image).max()), UInt8((moon.shadowOpacity * 255).rounded()))
     }
 
     func testIslandDropTracksBobbingAndLightButFreezesWithReducedMotion() throws {

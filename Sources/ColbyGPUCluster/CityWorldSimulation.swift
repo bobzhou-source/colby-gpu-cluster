@@ -680,7 +680,7 @@ final class CityWorldSimulation {
         var shaken = 0
         func shake(_ tree: Tree, z: CGFloat) {
             guard shaken < 5, hypot(tree.x - kaiju.x, tree.y - kaiju.y) < 28 else { return }
-            triggerLeafBurst(x: tree.x, y: tree.y, z: z + max(1, tree.size),
+            triggerLeafBurst(x: tree.x, y: tree.y, z: z + CityVoxelTree.model(for: tree).height(tree) * 0.7,
                              bloomingCherry: CityRenderer.treeSpecies(for: tree).blooming, at: date)
             shaken += 1
         }

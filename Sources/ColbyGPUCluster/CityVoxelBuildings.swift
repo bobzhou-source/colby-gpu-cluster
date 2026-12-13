@@ -3,10 +3,11 @@ import CoreGraphics
 /// GPU pavilions share a stone plinth and timber joinery; the slot seed changes
 /// the roof form, fabric, paint and bay rhythm without changing the lot plan.
 enum CityVoxelBuildings {
-    static let texels: CGFloat = 36
+    static let texels = CityScale.groundTexelsPerWorldUnit
     private static let slab = 25 // 25 / 36, just into the 0.7wu plaza surface
     static var foundationZ: CGFloat { CGFloat(slab) / texels }
     private static let plinth = 14
+    private static let doorLeafInset = 2
     private static let ink: UInt32 = 0x343443
     private static let timber: UInt32 = 0x684437
     private static let brass: UInt32 = 0xad7946
@@ -67,8 +68,10 @@ enum CityVoxelBuildings {
         var clock: Bool { masonry && variants == 1 }
         var arcade: Bool { !crossWing && (variants == 1 || variants == 3 || variants == 8) && w >= 140 }
         var doorX: Int { crossWing ? w / 3 : w * (variants.isMultiple(of: 2) ? 44 : 56) / 100 }
-        var doorW: Int { min(46, max(20, w * 27 / 100)) }
-        var doorH: Int { min(60, max(22, height * (district == .hamlet ? 43 : 30) / 100)) }
+        // The leaf is inset on both sides of the framed width.
+        var doorW: Int { min(46, max(CityScale.minBuildingDoorWidthTexels + 2 * doorLeafInset, w * 27 / 100)) }
+        var doorClearWidth: Int { doorW - 2 * doorLeafInset }
+        var doorH: Int { min(60, max(CityScale.minBuildingDoorHeightTexels, height * (district == .hamlet ? 43 : 30) / 100)) }
         var doorLamp: SIMD3<Float> { SIMD3(Float(doorX + doorW / 2 + 12), Float(d + 10), Float(slab + plinth + doorH - 10)) }
         var diodeX: Int { doorX - doorW / 2 - 8 }
         var diodeZ: Int { slab + plinth + doorH - 11 }
@@ -374,7 +377,7 @@ enum CityVoxelBuildings {
         return painter.stack
     }
 
-    static func units(_ world: CGFloat) -> Int { Int((world * texels).rounded()) }
+    static func units(_ world: CGFloat) -> Int { CityScale.texels(world) }
 
     private static func mix(_ a: UInt32, _ b: UInt32, _ n: Int, _ d: Int = 100) -> UInt32 {
         func channel(_ shift: Int) -> UInt32 {
@@ -703,8 +706,8 @@ enum CityVoxelBuildings {
             case .unknown: 0x899798
             default: 0x78634a
             }
-            box(x + 2, d + 5, z + 1, width - 4, 3, h, door, .wood, ao: 44)
-            for u in stride(from: 6, to: width - 2, by: 6) {
+            box(x + doorLeafInset, d + 5, z + 1, design.doorClearWidth, 3, h, door, .wood, ao: 44)
+            for u in stride(from: 6, to: width - doorLeafInset, by: 6) {
                 box(x + u, d + 8, z + 3, 1, 1, h - 5, mix(door, ink, 40), .wood)
             }
             box(x + width / 2 - 1, d + 8, z + h / 2 - 2, 3, 4, 3, brass, .metal)

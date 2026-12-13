@@ -1,0 +1,109 @@
+import CoreGraphics
+
+/// World-unit ruler shared by the models, atlas, depth sorting and placement.
+enum CityScale {
+    static let groundTexelsPerWorldUnit: CGFloat = 36
+
+    static func world(_ texels: Int) -> CGFloat { CGFloat(texels) / groundTexelsPerWorldUnit }
+    static func texels(_ world: CGFloat) -> Int { Int((world * groundTexelsPerWorldUnit).rounded()) }
+
+    struct Extent {
+        let lengthTexels: Int
+        let widthTexels: Int
+        let heightTexels: Int
+
+        init(_ lengthTexels: Int, _ widthTexels: Int, _ heightTexels: Int) {
+            self.lengthTexels = lengthTexels
+            self.widthTexels = widthTexels
+            self.heightTexels = heightTexels
+        }
+
+        var length: CGFloat { CityScale.world(lengthTexels) }
+        var width: CGFloat { CityScale.world(widthTexels) }
+        var height: CGFloat { CityScale.world(heightTexels) }
+    }
+
+    static let humanHeightTexels = 24
+    static let humanShoulderTexels = 10
+    static let umbrellaHeightTexels = 30
+    static let humanSittingHeightTexels = 21
+    static let corgiHeightTexels = 11
+    static let corgiLengthTexels = 17
+    static let corgiWidthTexels = 6
+    static let corgiSittingHeightTexels = 12
+    static var humanHeight: CGFloat { world(humanHeightTexels) }
+    static var humanShoulder: CGFloat { world(humanShoulderTexels) }
+    static var umbrellaHeight: CGFloat { world(umbrellaHeightTexels) }
+    static var humanSittingHeight: CGFloat { world(humanSittingHeightTexels) }
+    static var corgiHeight: CGFloat { world(corgiHeightTexels) }
+    static var corgiLength: CGFloat { world(corgiLengthTexels) }
+    static var corgiWidth: CGFloat { world(corgiWidthTexels) }
+    static var corgiSittingHeight: CGFloat { world(corgiSittingHeightTexels) }
+
+    enum Vehicle: String, CaseIterable {
+        case sedan, taxi, van, serviceTruck
+
+        private var extent: Extent {
+            switch self {
+            case .sedan: Extent(54, 26, 24)
+            case .taxi: Extent(54, 26, 28)
+            case .van: Extent(60, 28, 31)
+            case .serviceTruck: Extent(66, 28, 31)
+            }
+        }
+
+        var lengthTexels: Int { extent.lengthTexels }
+        var widthTexels: Int { extent.widthTexels }
+        var heightTexels: Int { extent.heightTexels }
+        var wheelDiameterTexels: Int { self == .serviceTruck ? 12 : 10 }
+        var length: CGFloat { extent.length }
+        var width: CGFloat { extent.width }
+        var height: CGFloat { extent.height }
+        var wheelDiameter: CGFloat { CityScale.world(wheelDiameterTexels) }
+    }
+
+    enum Watercraft {
+        static let ferry = Extent(120, 40, 40)
+        static let rowboat = Extent(60, 27, 14)
+    }
+
+    enum Prop {
+        static let hydrant = Extent(10, 10, 10)
+        static let mailbox = Extent(14, 10, 18)
+        static let bench = Extent(28, 10, 15)
+        static let planter = Extent(16, 16, 15)
+        static let streetLamp = Extent(16, 16, 94)
+        static let serverRack = Extent(20, 20, 32)
+        static let loadingPallet = Extent(28, 24, 20)
+        static let campTent = Extent(68, 56, 40)
+        static let campThermos = Extent(4, 4, 4)
+        static let campLogBench = Extent(36, 12, 8)
+        static let campfire = Extent(44, 40, 29)
+        static let fountain = Extent(96, 96, 30)
+        static let cart = Extent(46, 46, 56)
+    }
+
+    static let benchSeatHeightTexels = 7
+    static let campLogBenchSeatHeightTexels = 8
+    static var benchSeatHeight: CGFloat { world(benchSeatHeightTexels) }
+    static var campLogBenchSeatHeight: CGFloat { world(campLogBenchSeatHeightTexels) }
+    static let sidewalkWidth: CGFloat = 1
+
+    static let minBuildingDoorHeightTexels = 31
+    static let minBuildingDoorWidthTexels = 17
+    static var minBuildingDoorHeight: CGFloat { world(minBuildingDoorHeightTexels) }
+    static var minBuildingDoorWidth: CGFloat { world(minBuildingDoorWidthTexels) }
+
+    static let plotTreeHeightTexels = 123...165
+    static let woodlandTreeHeightTexels = 166...223
+    static var minPlotTreeHeight: CGFloat { world(plotTreeHeightTexels.lowerBound) }
+    static let giantTreeHeightTexels = 166
+    static let giantTreeTrunkRadiusTexels = 13
+    static let giantTreeScale: CGFloat = 4
+    static var giantTreeHeight: CGFloat { world(giantTreeHeightTexels) * giantTreeScale }
+    static var giantTreeTrunkRadius: CGFloat { world(giantTreeTrunkRadiusTexels) * giantTreeScale }
+    static let campgroundScale: CGFloat = 2
+    static let islandScale: CGFloat = 3
+    static let titanScale = 34 * groundTexelsPerWorldUnit / 216
+    static let kaijuScale: CGFloat = 6
+}

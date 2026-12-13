@@ -27,6 +27,13 @@ final class CityUnifiedPlacementTests: XCTestCase {
         ]
     }
 
+    func testPlacementAuditWhenEnabled() {
+        guard ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] == "1" else { return }
+        for world in worlds {
+            XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths), 0, world.name)
+        }
+    }
+
     private func asphalt(_ world: World) -> [CGRect] {
         world.paths.occupancy.footprints.filter { [.road, .avenue, .entryPath].contains($0.tag) }.map(\.rect)
     }
@@ -122,7 +129,6 @@ final class CityUnifiedPlacementTests: XCTestCase {
                 XCTAssertLessThanOrEqual(extent.halfY, kind.extent.halfDepth, "\(kind)")
                 XCTAssertLessThanOrEqual(extent.height, kind.extent.height, "\(kind)")
             }
-            XCTAssertGreaterThan(kind.extent.halfWidth, 0.15, "\(kind)")
         }
         // A quarter turn swaps the footprint's axes; an eighth widens both.
         let bench = CityPlacementPlan.Prop.Extent.bench
@@ -194,8 +200,8 @@ final class CityUnifiedPlacementTests: XCTestCase {
     func testParkedCarsStayInTheirCurbLane() {
         for world in worlds {
             let roads = asphalt(world)
-            let cars = world.paths.placement.parkedCars.map { CityPlacementResolver.curbCarFootprint(x: $0.x, y: $0.y) }
-                + world.paths.placement.commuteSpots.values.flatMap { $0 }.map { CityPlacementResolver.curbCarFootprint(x: $0.x, y: $0.y) }
+            let cars = world.paths.placement.parkedCars.map(\.groundFootprint)
+                + world.paths.placement.commuteSpots.values.flatMap { $0 }.map(CityPlacementResolver.commuteSeatFootprint)
             for car in cars {
                 let lane = world.scape.plots.first {
                     CityPlacementResolver.curbLaneRect(for: $0).insetBy(dx: -1e-9, dy: -1e-9).contains(car)

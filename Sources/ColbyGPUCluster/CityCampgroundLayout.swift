@@ -43,7 +43,7 @@ extension CitySceneStaticPaths.Campground {
 }
 
 /// Camp-local layout in world units. Voxel parts are authored at 18 texels
-/// per unit (36 texels × `campgroundScale` 2).
+/// per unit (the city ruler divided by the camp stamp scale).
 enum CityCampgroundLayout {
     struct Part: Sendable {
         let center: CGPoint
@@ -54,28 +54,26 @@ enum CityCampgroundLayout {
         var backpack: Part {
             Part(center: CGPoint(x: center.x + 22 / CityCampgroundLayout.texelsPerUnit, y: center.y + 15.5 / CityCampgroundLayout.texelsPerUnit),
                  half: CGSize(width: 3 / CityCampgroundLayout.texelsPerUnit, height: 2.5 / CityCampgroundLayout.texelsPerUnit),
-                 height: 0.45)
+                 height: 8 / CityCampgroundLayout.texelsPerUnit)
         }
     }
 
-    static let texelsPerUnit: CGFloat = 18
+    static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / CityScale.campgroundScale
     /// Guy ropes and stakes reach this far past a tent's fly.
     static let guyRopePadding: CGFloat = 0.25
-    static let hearth = Part(center: .zero, half: CGSize(width: 0.62, height: 0.62), height: 0.8)
-    /// Tent sites match the voxel stamp's (-39,-14), (39,-7), (14,35) texels.
-    static let tents = [CGPoint(x: -39, y: -14), CGPoint(x: 39, y: -7), CGPoint(x: 14, y: 35)].map {
-        Part(center: CGPoint(x: $0.x / texelsPerUnit, y: $0.y / texelsPerUnit),
-             half: CGSize(width: 17 / texelsPerUnit, height: 14 / texelsPerUnit), height: 1.4)
+
+    private static func part(_ pivot: (Int, Int), extent: CityScale.Extent, raisedBy: CGFloat = 0) -> Part {
+        Part(center: CGPoint(x: CGFloat(pivot.0) / texelsPerUnit, y: CGFloat(pivot.1) / texelsPerUnit),
+             half: CGSize(width: extent.length / 2, height: extent.width / 2), height: extent.height + raisedBy)
     }
-    /// Two log benches; the near one carries a waiting mug.
-    static let benches = [
-        Part(center: CGPoint(x: 25.5 / texelsPerUnit, y: -25 / texelsPerUnit),
-             half: CGSize(width: 9.5 / texelsPerUnit, height: 3 / texelsPerUnit), height: 0.35),
-        Part(center: CGPoint(x: -8.5 / texelsPerUnit, y: 26.5 / texelsPerUnit),
-             half: CGSize(width: 8.5 / texelsPerUnit, height: 2.5 / texelsPerUnit), height: 0.45),
-    ]
-    static let thermos = Part(center: CGPoint(x: 20 / texelsPerUnit, y: -14 / texelsPerUnit),
-                              half: CGSize(width: 2 / texelsPerUnit, height: 2 / texelsPerUnit), height: 0.4)
+
+    static let hearth = part((0, 0), extent: CityScale.Prop.campfire)
+    static let tents = CityVoxelProps.campTentSites.map { part($0, extent: CityScale.Prop.campTent) }
+    /// Two log benches; the near one carries a three-model-texel mug.
+    static let benches = CityVoxelProps.campBenchPivots.enumerated().map {
+        part($0.element, extent: CityScale.Prop.campLogBench, raisedBy: $0.offset == 1 ? 3 / texelsPerUnit : 0)
+    }
+    static let thermos = part(CityVoxelProps.campThermosPivot, extent: CityScale.Prop.campThermos)
     /// Shown instead of tents when nobody is camping.
     static let bedroll = Part(center: CGPoint(x: 22 / texelsPerUnit, y: 10.5 / texelsPerUnit),
                               half: CGSize(width: 7 / texelsPerUnit, height: 5.5 / texelsPerUnit), height: 0.25)

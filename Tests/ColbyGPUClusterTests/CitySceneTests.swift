@@ -362,11 +362,12 @@ final class CitySceneTests: XCTestCase {
         let metrics = try XCTUnwrap(runningScape.entryRouteMetrics(for: "h200-01"))
         let raw = CGFloat(sampleDate.timeIntervalSince(arrivalDate) / CityVehicleSystem.commuteDuration)
         let leaderProgress = raw * raw * (3 - 2 * raw)
-        let followerProgress = leaderProgress - 1.8 / metrics.length
+        let gap = (CityVehicle.commuteStyle(forID: "h200-01|100").length
+            + CityVehicle.commuteStyle(forID: "h200-01|101").length) / 2 + 0.3
+        let followerProgress = leaderProgress - gap / metrics.length
         let expectedLeader = metrics.sample(progress: leaderProgress)
         let expectedFollower = metrics.sample(progress: followerProgress)
 
-        XCTAssertEqual((leaderProgress - followerProgress) * metrics.length, 1.8, accuracy: 1e-9)
         XCTAssertEqual(first.x, expectedLeader.x + (expectedLeader.alongX ? 0 : -0.28), accuracy: 1e-9)
         XCTAssertEqual(first.y, expectedLeader.y + (expectedLeader.alongX ? -0.28 : 0), accuracy: 1e-9)
         XCTAssertEqual(second.x, expectedFollower.x + (expectedFollower.alongX ? 0 : -0.28), accuracy: 1e-9)
@@ -750,9 +751,7 @@ final class CitySceneTests: XCTestCase {
             XCTAssertEqual(first.placement, second.placement)
             XCTAssertFalse(first.placement.commuteSpots.isEmpty)
             let blockers = first.occupancy.footprints.filter { [.building, .activity, .lotCorner].contains($0.tag) }
-            let staticCars = first.placement.parkedCars.map {
-                CityPlacementResolver.curbCarFootprint(x: $0.x, y: $0.y)
-            }
+            let staticCars = first.placement.parkedCars.map(\.groundFootprint)
             for (plotID, spots) in first.placement.commuteSpots {
                 let plot = try XCTUnwrap(scape.plots.first { $0.id == plotID })
                 let curbY = plot.y + plot.d - CityPlacementResolver.curbLaneInset
@@ -760,7 +759,7 @@ final class CitySceneTests: XCTestCase {
                 for spot in spots {
                     XCTAssertEqual(spot.y, curbY, accuracy: 0.001, "\(plotID) seat left the curb lane")
                     XCTAssertTrue((plot.x + 1.3...plot.x + plot.w - 1.3).contains(spot.x), "\(plotID) seat overhangs the slab")
-                    let rect = CityPlacementResolver.curbCarFootprint(x: spot.x, y: spot.y)
+                    let rect = CityPlacementResolver.commuteSeatFootprint(at: spot)
                     for blocker in blockers {
                         XCTAssertFalse(rect.intersects(blocker.rect), "\(plotID) seat hits a \(blocker.tag)")
                     }
@@ -790,13 +789,13 @@ final class CitySceneTests: XCTestCase {
             }
             for car in paths.placement.parkedCars {
                 XCTAssertFalse(
-                    ground.intersects(CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)),
+                    ground.intersects(car.groundFootprint),
                     "parked car on \(plotID) activity"
                 )
             }
             for spot in paths.placement.commuteSpots.values.flatMap({ $0 }) {
                 XCTAssertFalse(
-                    ground.intersects(CityPlacementResolver.curbCarFootprint(x: spot.x, y: spot.y)),
+                    ground.intersects(CityPlacementResolver.commuteSeatFootprint(at: spot)),
                     "commute car on \(plotID) activity"
                 )
             }
@@ -1169,10 +1168,6 @@ final class CitySceneTests: XCTestCase {
         XCTAssertNil(CityWorldSimulation.eventProgress(since: t2, duration: 2, at: t2.addingTimeInterval(-1)))
     }
 
-    func testHumanSilhouetteStaysSmallerThanFacadeWindowPitch() {
-        XCTAssertLessThanOrEqual(CityRenderer.humanWorldHeight, 0.55)
-        XCTAssertEqual(CityRenderer.maxBuildingWorldHeight, 20)
-    }
 
     func testPavilionWindowsUseJobPressureInsteadOfStaticNightHashes() {
         let building = BuildingSpec(
@@ -1194,14 +1189,6 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(idle, 0)
         XCTAssertGreaterThan(busy, 150)
     }
-
-    func testVoxelTreeCanopyCountIsAlwaysOneThroughThreeForStableSeeds() {
-        for index in 0..<128 {
-            let count = CityRenderer.voxelTreeCanopyCount(x: CGFloat(index) * 0.37, y: CGFloat(index) * -0.61)
-            XCTAssertTrue((1...3).contains(count), "seed \(index) produced \(count)")
-        }
-    }
-
 
     func testSceneBuildPrecomputesRenderAndRouteCaches() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))

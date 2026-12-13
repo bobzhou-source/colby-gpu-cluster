@@ -28,6 +28,32 @@ final class CityVoxelLightingTests: XCTestCase {
         XCTAssertTrue(buffer.pixels.contains { $0.material == .stone && $0.z > 2 && $0.ao > 0 })
     }
 
+    func testLargeStampsReduceOnlyTheRimAndCreaseCoverage() {
+        var stack = block()
+        stack.box(-15, -15, 42, 30, 30, 3, 0x5E7493, material: .slate)
+        let normal = stack.rasterize()
+        let large = stack.rasterize(modelScale: 6)
+        XCTAssertTrue(zip(normal.pixels, large.pixels).contains { pixel, scaled in
+            pixel.z > 2 && pixel.ao > 0 && scaled.ao < pixel.ao
+        })
+        XCTAssertTrue(zip(normal.pixels, large.pixels).contains { pixel, scaled in
+            pixel.z < 2 && pixel.ao > 0 && scaled.ao == pixel.ao
+        })
+
+        func renderedRim(_ rim: UInt8, modelScale: Float) -> Data {
+            let pixel = CityVoxelPixel(color: 0xBAA892, alpha: 255, normal: SIMD3(0, 1, 0), z: 20,
+                                       material: .stone, ao: 0, emission: 0, rim: rim)
+            let buffer = CityVoxelBuffer(width: 1, height: 1, anchor: .zero, pixels: [pixel])
+            let image = CityPixelLighting.shade(buffer, sample: CityPalette.sample(t: 0.55),
+                                                lights: [], storm: false, flash: false, modelScale: modelScale)
+            return image.dataProvider!.data! as Data
+        }
+        let face = renderedRim(0, modelScale: 1)
+        XCTAssertEqual(face, renderedRim(0, modelScale: 6))
+        XCTAssertLessThan(renderedRim(220, modelScale: 1)[0], renderedRim(220, modelScale: 6)[0])
+        XCTAssertLessThan(renderedRim(220, modelScale: 6)[0], face[0])
+    }
+
     func testLitFaceSwapsAcrossOrbit() throws {
         let buffer = block().rasterize()
         func brightness(_ data: Data, normal: SIMD3<Float>) throws -> Double {

@@ -39,7 +39,7 @@ enum CityLocalStreetRole: Sendable, Equatable {
 struct CityRoadNetwork: Sendable {
     /// Wide roads get a full 1 wu sidewalk, which runs flush to the plot
     /// edge along every boulevard and cross-street; block streets a 0.6 one.
-    static func sidewalkWidth(forHalf half: CGFloat) -> CGFloat { half >= 1.5 ? 1.0 : 0.6 }
+    static func sidewalkWidth(forHalf half: CGFloat) -> CGFloat { half >= 1.5 ? CityScale.sidewalkWidth : 0.6 }
     static let curbWidth: CGFloat = 0.14
     /// Painted half-width of an entry drive; its occupancy keeps 1.5.
     static let entryDriveHalfWidth: CGFloat = 0.9

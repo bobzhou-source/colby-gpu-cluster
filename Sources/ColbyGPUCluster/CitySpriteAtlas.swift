@@ -66,13 +66,16 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let angleOffset: Double?
 
         func projectedRect(
-            at point: CGPoint, pixelWidth: Int, pixelHeight: Int,
+            key: Substring, at point: CGPoint, pixelWidth: Int, pixelHeight: Int,
             scaleMultiplier: CGFloat, defaultAnchorY: Double = 1, flipX: Bool = false
         ) -> CGRect {
             let aspect = CGFloat(pixelHeight) / CGFloat(max(1, pixelWidth))
             let width: CGFloat
             let height: CGFloat
-            if let worldWidth {
+            if let dimensions = CitySpriteAtlas.canonicalDimensions(for: key, aspect: aspect) {
+                width = dimensions.width * scaleMultiplier
+                height = dimensions.height * scaleMultiplier
+            } else if let worldWidth {
                 width = CGFloat(worldWidth) * IsoProjection.s * scaleMultiplier
                 height = worldHeight.map { CGFloat($0) * IsoProjection.fz * scaleMultiplier } ?? width * aspect
             } else if let worldHeight {
@@ -99,9 +102,52 @@ final class CitySpriteAtlas: @unchecked Sendable {
         guard let entry = entry(forKey: key), entry.kind != .stack,
               let width = entry.pixelWidth, let height = entry.pixelHeight else { return nil }
         return entry.projectedRect(
-            at: point, pixelWidth: width, pixelHeight: height, scaleMultiplier: scaleMultiplier,
-            flipX: flipX && (entry.kind == .static || entry.kind == .sheet)
+            key: key[...], at: point, pixelWidth: width, pixelHeight: height, scaleMultiplier: scaleMultiplier,
+            flipX: flipX && (entry.kind == .static || (entry.kind == .sheet && entry.supportsHorizontalFlip != false))
         )
+    }
+
+    /// Prefer scene geometry to old atlas metadata for assets that have a
+    /// world-space counterpart. Keep the manifest pivot and frame indexing.
+    private static func canonicalDimensions(for key: Substring, aspect: CGFloat) -> CGSize? {
+        func box(_ length: CGFloat, _ width: CGFloat, _ height: CGFloat, round: Bool = false) -> CGSize {
+            let span = round ? hypot(length, width) : length + width
+            return CGSize(width: span * IsoProjection.s, height: span * IsoProjection.fy + height * IsoProjection.fz)
+        }
+        switch key {
+        case "prop.fountain", "prop.fountain.anim":
+            let prop = CityScale.Prop.fountain
+            return box(prop.length, prop.width, prop.height, round: true)
+        case "prop.cart":
+            let prop = CityScale.Prop.cart
+            return box(prop.length, prop.width, prop.height)
+        case "prop.campfire.anim":
+            let prop = CityScale.Prop.campfire
+            return box(prop.length, prop.width, prop.height, round: true)
+        case "prop.lantern":
+            let height = CityScale.Prop.streetLamp.height * IsoProjection.fz
+            return CGSize(width: height / aspect, height: height)
+        case "prop.corgi.anim":
+            return box(CityScale.corgiLength, CityScale.corgiWidth, CityScale.corgiHeight)
+        case "vehicle.ferry":
+            let ferry = CityScale.Watercraft.ferry
+            return box(ferry.length, ferry.width, ferry.height)
+        case "vehicle.rowboat":
+            let rowboat = CityScale.Watercraft.rowboat
+            return CGSize(width: rowboat.length * IsoProjection.s,
+                          height: rowboat.width * IsoProjection.fy + rowboat.height * IsoProjection.fz)
+        default:
+            if key.hasPrefix("actor.") {
+                let worldHeight = key.hasSuffix(".umbrella") ? CityScale.umbrellaHeight
+                    : key.hasSuffix(".sit") ? CityScale.humanSittingHeight : CityScale.humanHeight
+                let height = worldHeight * IsoProjection.fz
+                return CGSize(width: max(CityScale.humanShoulder * IsoProjection.s, height / aspect), height: height)
+            }
+            if key.hasPrefix("vehicle."), let vehicle = CityScale.Vehicle(rawValue: String(key.dropFirst(8))) {
+                return box(vehicle.length, vehicle.width, vehicle.height)
+            }
+            return nil
+        }
     }
 
     struct SpriteManifest: Codable, Equatable, Sendable {
@@ -746,12 +792,8 @@ final class CitySpriteAtlas: @unchecked Sendable {
         }
     }
 
-    /// Source texels per world unit for tiled ground textures. Matches the
-    /// ground-level props (picnic blanket 36, fountain 33, trees 29-34) and
-    /// sits between the buildings (~25) and the actors (~54), so grass tufts
-    /// and pavers read at the same pixel grain as the sprites standing on
-    /// them instead of ~5x coarser.
-    static let groundTexelsPerWorldUnit: CGFloat = 36
+    /// Tiled ground textures use the same grain as the voxel models.
+    static var groundTexelsPerWorldUnit: CGFloat { CityScale.groundTexelsPerWorldUnit }
 
     /// World size of one tile of a ground texture `pixelWidth` texels wide.
     static func groundTileWorldSize(pixelWidth: Int) -> CGFloat {
@@ -1119,30 +1161,9 @@ final class CitySpriteAtlas: @unchecked Sendable {
         accentColor: Color?
     ) {
         guard opacity > 0.001 else { return }
-        let aspect = CGFloat(base.height) / CGFloat(max(1, base.width))
-        let widthPoints: CGFloat
-        let heightPoints: CGFloat
-        if let worldWidth = entry.worldWidth {
-            widthPoints = CGFloat(worldWidth) * IsoProjection.s * scaleMultiplier
-            if let worldHeight = entry.worldHeight {
-                heightPoints = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
-            } else {
-                heightPoints = widthPoints * aspect
-            }
-        } else if let worldHeight = entry.worldHeight {
-            heightPoints = CGFloat(worldHeight) * IsoProjection.fz * scaleMultiplier
-            widthPoints = heightPoints / max(0.000_1, aspect)
-        } else {
-            widthPoints = CGFloat(base.width) * 0.25 * scaleMultiplier
-            heightPoints = CGFloat(base.height) * 0.25 * scaleMultiplier
-        }
-        let ax = CGFloat(entry.anchorX ?? 0.5)
-        let ay = CGFloat(entry.anchorY ?? defaultAnchorY)
-        let rect = CGRect(
-            x: point.x - ax * widthPoints,
-            y: point.y - ay * heightPoints,
-            width: widthPoints,
-            height: heightPoints
+        let rect = entry.projectedRect(
+            key: baseCacheKey.prefix { $0 != "#" }, at: point, pixelWidth: base.width, pixelHeight: base.height,
+            scaleMultiplier: scaleMultiplier, defaultAnchorY: defaultAnchorY
         )
         var source = base
         var sourceKey = baseCacheKey
@@ -1666,7 +1687,7 @@ final class CitySpriteAtlas: @unchecked Sendable {
     ) {
         guard opacity > 0.001 else { return }
         let rect = entry.projectedRect(
-            at: point, pixelWidth: base.width, pixelHeight: base.height,
+            key: baseCacheKey.prefix { $0 != "#" }, at: point, pixelWidth: base.width, pixelHeight: base.height,
             scaleMultiplier: scaleMultiplier, defaultAnchorY: defaultAnchorY
         )
 

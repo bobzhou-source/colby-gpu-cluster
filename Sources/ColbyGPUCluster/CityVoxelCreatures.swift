@@ -11,7 +11,7 @@ enum CityVoxelKaiju {
 /// The two patrol directions are mirror images in projection: swapping world
 /// X and Y preserves depth. Local +X is the muzzle, +Y the camera-side flank.
 private struct KaijuRig {
-    static let density: CGFloat = 6
+    static let density = CityScale.groundTexelsPerWorldUnit / CityScale.kaijuScale
     let pose: CityWhimsy.KaijuPose
     let heave: CGFloat
     let rear: CGFloat
@@ -240,7 +240,7 @@ extension CityRenderer {
     func drawVoxelKaiju(context: inout GraphicsContext, pose: CityWhimsy.KaijuPose) {
         guard let frame = voxelFrame else { return }
         let rig = KaijuRig(pose, frame, still: reduceMotion)
-        let scale = CitySpriteAtlas.groundTexelsPerWorldUnit / KaijuRig.density
+        let scale = CityScale.kaijuScale
         let base = rig.point()
         func step(_ near: Bool) -> (phase: CGFloat, x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
             let phase = (pose.step + (near ? 0.5 : 0)).truncatingRemainder(dividingBy: 1)

@@ -66,16 +66,14 @@ struct CityVoxelActors {
     private var jump: Int { state == .cheer ? [0, 3, 5, 3][beat] : 0 }
     private var bob: Int { walking ? beat & 1 : 0 }
     private var lean: Int { state == .hurry ? 2 : state == .work ? 1 - stride : 0 }
-    private var waist: Int { (state == .sit ? 6 : 9) + bob + jump }
+    private var waist: Int { (state == .sit ? CityScale.humanSittingHeightTexels : CityScale.humanHeightTexels) - 15 + bob + jump }
     private var headZ: Int { waist + 8 + (state == .idle ? beat : 0) }
     private var lamp: SIMD3<Int> { SIMD3(3 + lean, -4, waist - 2) }
 
-    /// Texel scale matches the road fleet: a standing person (24) reaches a
-    /// sedan's roof, an umbrella (31) a van's, and a corgi (11) its wheel arch.
     var height: CGFloat {
-        let h = role == .corgi ? (state == .sit ? 12 : 11) + jump + bob
-            : state == .umbrellaWalk ? waist + 21 : headZ + 7
-        return CGFloat(h) / CitySpriteAtlas.groundTexelsPerWorldUnit
+        let h = role == .corgi ? (state == .sit ? CityScale.corgiSittingHeightTexels : CityScale.corgiHeightTexels) + jump + bob
+            : state == .umbrellaWalk ? CityScale.umbrellaHeightTexels + bob : headZ + 7
+        return CityScale.world(h)
     }
 
     func bounds(at foot: CGPoint) -> CGRect {
@@ -96,7 +94,7 @@ struct CityVoxelActors {
         guard field.sample.night >= 0.28, agent.carriesLantern else { return }
         let pose = Self(agent: agent, field: field, reduceMotion: reduceMotion)
         guard pose.lantern else { return }
-        let p = SIMD3<Float>(pose.lamp) / Float(CitySpriteAtlas.groundTexelsPerWorldUnit)
+        let p = SIMD3<Float>(pose.lamp) / Float(CityScale.groundTexelsPerWorldUnit)
         let offset: SIMD3<Float> = switch agent.heading {
         case .se: p
         case .sw: SIMD3(-p.y, p.x, p.z)
@@ -226,7 +224,8 @@ struct CityVoxelActors {
 
     private func arms(_ s: inout CityVoxelStack) {
         let z = waist, x = lean
-        for y in [-5, 3] {
+        let halfShoulder = CityScale.humanShoulderTexels / 2
+        for y in [-halfShoulder, halfShoulder - 2] {
             let side = y < 0 ? -1 : 1
             if state == .cheer {
                 let reach = y + 2 * side
@@ -281,8 +280,8 @@ struct CityVoxelActors {
     /// An eight-gore dome, one texel per ring, centred over the head. Each
     /// row is inked as runs of one gore colour.
     private func umbrella(_ s: inout CityVoxelStack) {
-        let z = waist + 16, panel = Self.coats[variant & 7]
-        s.box(1, 4, waist + 7, 1, 1, 9, Self.ink, material: .metal)
+        let z = CityScale.umbrellaHeightTexels - 5 + bob, panel = Self.coats[variant & 7]
+        s.box(1, 4, waist + 7, 1, 1, z - waist - 7, Self.ink, material: .metal)
         for (i, r) in [8, 7, 5, 3].enumerated() {
             for y in -r..<r {
                 let row = Double(y) + 0.5
@@ -316,7 +315,7 @@ struct CityVoxelActors {
                 s.box(0, y, 0, 2, 2, 1, white)
             }
             s.box(-6, -1 + stride, 1, 1, 2, 2, fur)
-            dogHead(&s, x: 2, z: 6, fur: fur, white: white)
+            dogHead(&s, x: 2, z: CityScale.corgiSittingHeightTexels - 6, fur: fur, white: white)
             return
         }
         let base = jump + bob
@@ -332,8 +331,8 @@ struct CityVoxelActors {
         s.box(-6, -3, base + 2, 10, 6, 4, fur)
         s.box(-6, -3, base + 5, 8, 6, 1, saddle)
         s.box(3, -2, base + 2, 1, 4, 3, white)
-        s.box(-7, -1 + stride, base + 4, 1, 2, 2, fur)
-        dogHead(&s, x: 2, z: base + 5, fur: fur, white: white)
+        s.box(10 - CityScale.corgiLengthTexels, -1 + stride, base + 4, 1, 2, 2, fur)
+        dogHead(&s, x: 2, z: base + CityScale.corgiHeightTexels - 6, fur: fur, white: white)
     }
 
     private func dogHead(_ s: inout CityVoxelStack, x: Int, z: Int, fur: UInt32, white: UInt32) {
@@ -358,7 +357,7 @@ extension CityRenderer {
         canvas.opacity *= opacity
         if shadowLighting != nil {
             let ground = CGPoint(x: foot.x, y: foot.y + lift * IsoProjection.fz)
-            let elevation = Int((lift * CitySpriteAtlas.groundTexelsPerWorldUnit).rounded())
+            let elevation = CityScale.texels(lift)
             drawVoxelShadow(context: &canvas, key: actor.key, at: ground, angle: actor.angle,
                             elevation: elevation, build: actor.build)
             return

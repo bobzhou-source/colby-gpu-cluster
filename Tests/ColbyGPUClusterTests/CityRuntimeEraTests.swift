@@ -97,7 +97,7 @@ final class CityRuntimeEraTests: XCTestCase {
             var framing = 0
             for tree in paths.forest {
                 let distance = hypot(tree.x - camp.center.x, tree.y - camp.center.y)
-                let canopy = CitySceneStaticPaths.treeCanopyRadius(size: tree.size)
+                let canopy = CitySceneStaticPaths.treeCanopyRadius(tree)
                 XCTAssertGreaterThan(distance - canopy, CitySceneStaticPaths.campRingRadius,
                                      "tree at (\(tree.x), \(tree.y)) overlaps camp at \(camp.center)")
                 if distance < CitySceneStaticPaths.campClearingRadius + 3 { framing += 1 }

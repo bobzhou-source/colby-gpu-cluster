@@ -1,7 +1,7 @@
 import CoreGraphics
 
-/// Props share the buildings' timber, slate and muted brass palette. Dimensions
-/// are native texels (36 per world unit, 12 on the larger islands).
+/// Props share the buildings' timber, slate and muted brass palette. Street
+/// props use ground texels; the larger camp and island stamps use coarser grids.
 enum CityVoxelProps {
     private static let iron: UInt32 = 0x34363D
     private static let ironEdge: UInt32 = 0x53545C
@@ -10,17 +10,21 @@ enum CityVoxelProps {
     private static let woodEdge: UInt32 = 0xC6945D
     private static let endGrain: UInt32 = 0x825137
 
-    static let lanternLightHeight: Float = 101.0 / 36.0
+    private static let lanternGlassZ = CityScale.Prop.streetLamp.heightTexels - 20
+    private static let lanternGlassHeight = 10
+    static let lanternLightHeight = Float(CityScale.world(lanternGlassZ + lanternGlassHeight / 2))
     static let lanternLightColor: UInt32 = 0xFFC779
 
-    static let campgroundScale: CGFloat = 2
     static let campTentSites = [(-39, -14), (39, -7), (14, 35)]
     private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
-    /// Texel pivots of the separately depth-sorted camp parts. Each stack
-    /// below is authored relative to its pivot, at `campgroundScale`.
+    /// Model-texel pivots of the separately depth-sorted camp parts.
     static let campBenchPivots = [(25, -25), (-8, 26)]
     static let campThermosPivot = (20, -14)
     static let campBedrollPivot = (22, 10)
+
+    private static func campModelTexels(_ texels: Int) -> Int {
+        Int((CGFloat(texels) / CityScale.campgroundScale).rounded())
+    }
 
     /// Stone fire ring and crossed logs; the flame is a clocked overlay.
     static func campHearth() -> CityVoxelStack {
@@ -37,40 +41,54 @@ enum CityVoxelProps {
     /// One ridge tent with its groundsheet and backpack, centred on its site.
     static func campTent(index: Int) -> CityVoxelStack {
         var stack = CityVoxelStack()
+        let size = CityScale.Prop.campTent
+        let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
+        let h = campModelTexels(size.heightTexels)
+        let x = -w / 2, y = -d / 2
         let canvas = tentColors[index]
-        stack.box(-17, -14, 0, 34, 28, 1, 0xA69C77)
-        stack.box(-15, -12, 1, 30, 24, 1, canvas)
-        for lift in 0..<12 {
-            let half = 12 - lift
+        stack.box(x, y, 0, w, d, 1, 0xA69C77)
+        stack.box(x + 2, y + 2, 1, w - 4, d - 4, 1, canvas)
+        let lifts = (h - 2) / 2
+        for lift in 0..<lifts {
+            let half = 1 + (d / 2 - 3) * (lifts - 1 - lift) / (lifts - 1)
             let z = 2 + lift * 2
-            stack.box(-15, -half, z, 30, 2 * half, 2, canvas)
-            if half > 7 {
-                stack.box(14, -half + 7, z, 1, 2 * (half - 7), 2, 0x424A49)
+            stack.box(x + 2, -half, z, w - 4, 2 * half, 2, canvas)
+            if half >= 5 {
+                let opening = half / 2
+                stack.box(x + w - 3, -opening, z, 1, 2 * opening, 2, 0x424A49)
             }
         }
-        stack.box(-17, 0, 23, 34, 2, 2, endGrain, material: .wood)
+        stack.box(x, -1, h - 2, w, 2, 2, endGrain, material: .wood)
+        // The pack sits outside the groundsheet and has its own layout footprint.
         stack.box(19, 13, 0, 5, 5, 7, 0x9B5C53)
-        stack.box(18, 13, 6, 7, 5, 2, 0xBC7564)
+        stack.box(19, 13, 6, 6, 5, 2, 0xBC7564)
         return stack
     }
 
     /// Log benches; the second carries a waiting mug.
     static func campBench(index: Int) -> CityVoxelStack {
         var stack = CityVoxelStack()
-        let (px, py) = campBenchPivots[index]
+        let size = CityScale.Prop.campLogBench
+        let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
+        let x = -w / 2, y = -d / 2
+        let seat = campModelTexels(CityScale.campLogBenchSeatHeightTexels)
         if index == 0 {
-            stack.box(16 - px, -27 - py, 0, 19, 5, 4, endGrain, material: .wood)
-            stack.box(18 - px, -28 - py, 4, 17, 6, 2, wood, material: .wood)
+            stack.box(x, y + 1, 0, w, d - 1, seat - 1, endGrain, material: .wood)
+            stack.box(x + 1, y, seat - 1, w - 1, d, 1, wood, material: .wood)
         } else {
-            stack.box(-17 - px, 24 - py, 0, 17, 5, 5, wood, material: .wood)
-            stack.box(-3 - px, 25 - py, 5, 3, 3, 3, 0xDED2B6)
+            stack.box(x, y, 0, w, d, seat, wood, material: .wood)
+            stack.box(x + w - 4, y + 2, seat, 3, 3, 3, 0xDED2B6)
         }
         return stack
     }
 
     static func campThermos() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        stack.box(-2, -2, 0, 4, 4, 7, 0x698F83, material: .metal)
+        let size = CityScale.Prop.campThermos
+        let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
+        let h = campModelTexels(size.heightTexels)
+        stack.box(-w / 2, -d / 2, 0, w, d, h - 1, 0x698F83, material: .metal)
+        stack.box(-w / 2, -d / 2, h - 1, w, d, 1, 0x94B6A2, material: .metal)
         return stack
     }
 
@@ -86,49 +104,57 @@ enum CityVoxelProps {
 
     static func lantern(emission: UInt8) -> CityVoxelStack {
         var stack = CityVoxelStack()
+        let size = CityScale.Prop.streetLamp
+        let w = size.lengthTexels, d = size.widthTexels
+        let glass = lanternGlassZ, glassH = lanternGlassHeight
+        let roof = glass + glassH
         // Cast foot, fluted post, and brass ferrules under the glass housing.
-        stack.box(-7, -7, 0, 14, 14, 2, 0x777079, material: .stone)
-        stack.box(-5, -5, 2, 10, 10, 4, iron, material: .metal)
-        stack.box(-3, -3, 6, 6, 6, 10, ironEdge, material: .metal)
-        stack.box(-2, -2, 16, 4, 4, 67, iron, material: .metal)
-        stack.box(1, -1, 20, 1, 2, 59, ironEdge, material: .metal)
-        stack.box(-3, -3, 81, 6, 6, 4, brass, material: .metal)
-        stack.box(-4, -4, 85, 8, 8, 4, iron, material: .metal)
-        stack.box(-6, -6, 89, 12, 12, 3, brass, material: .metal)
-        stack.box(-8, -8, 92, 16, 16, 2, iron, material: .metal)
-        stack.box(-7, -7, 94, 14, 14, 15, 0xD28E50, material: .glass, emission: emission / 2)
+        stack.box(-6, -6, 0, 12, 12, 2, 0x777079, material: .stone)
+        stack.box(-4, -4, 2, 8, 8, 3, iron, material: .metal)
+        stack.box(-3, -3, 5, 6, 6, 7, ironEdge, material: .metal)
+        stack.box(-2, -2, 12, 4, 4, glass - 21, iron, material: .metal)
+        stack.box(1, -1, 16, 1, 2, glass - 29, ironEdge, material: .metal)
+        stack.box(-3, -3, glass - 10, 6, 6, 3, brass, material: .metal)
+        stack.box(-4, -4, glass - 7, 8, 8, 3, iron, material: .metal)
+        stack.box(-5, -5, glass - 4, 10, 10, 2, brass, material: .metal)
+        stack.box(-7, -7, glass - 2, 14, 14, 2, iron, material: .metal)
+        stack.box(-6, -6, glass, 12, 12, glassH, 0xD28E50, material: .glass, emission: emission / 2)
         // Warm inner pane bands framed by the four dark lantern ribs.
-        for rib in [-8, 6] {
-            stack.box(rib, -8, 94, 2, 2, 15, iron, material: .metal)
-            stack.box(rib, 6, 94, 2, 2, 15, iron, material: .metal)
+        for rib in [-7, 5] {
+            stack.box(rib, -7, glass, 2, 2, glassH, iron, material: .metal)
+            stack.box(rib, 5, glass, 2, 2, glassH, iron, material: .metal)
         }
-        stack.box(-3, 7, 97, 6, 1, 9, lanternLightColor, material: .glass, emission: emission)
-        stack.box(7, -3, 97, 1, 6, 9, lanternLightColor, material: .glass, emission: emission)
-        stack.box(-10, -10, 109, 20, 20, 2, ironEdge, material: .metal)
-        stack.box(-8, -8, 111, 16, 16, 2, iron, material: .slate)
-        stack.box(-6, -6, 113, 12, 12, 2, iron, material: .slate)
-        stack.box(-4, -4, 115, 8, 8, 2, ironEdge, material: .metal)
-        stack.box(-1, -1, 117, 2, 2, 3, brass, material: .metal)
+        stack.box(-3, 6, glass + 2, 6, 1, glassH - 4, lanternLightColor, material: .glass, emission: emission)
+        stack.box(6, -3, glass + 2, 1, 6, glassH - 4, lanternLightColor, material: .glass, emission: emission)
+        stack.box(-w / 2, -d / 2, roof, w, d, 2, ironEdge, material: .metal)
+        stack.box(-6, -6, roof + 2, 12, 12, 2, iron, material: .slate)
+        stack.box(-4, -4, roof + 4, 8, 8, 2, iron, material: .slate)
+        stack.box(-3, -3, roof + 6, 6, 6, 2, ironEdge, material: .metal)
+        stack.box(-1, -1, roof + 8, 2, 2, 2, brass, material: .metal)
         return stack
     }
 
     /// Bench length runs along +X; back slats are on the +Y side.
     static func bench() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        for end in [-14, 11] {
-            stack.box(end, -6, 0, 3, 4, 2, ironEdge, material: .metal)
-            stack.box(end, 3, 0, 3, 4, 2, ironEdge, material: .metal)
-            stack.box(end, -5, 2, 3, 2, 9, iron, material: .metal)
-            stack.box(end, 4, 2, 3, 2, 22, iron, material: .metal)
-            stack.box(end, -5, 9, 3, 11, 2, iron, material: .metal)
-            stack.box(end, -4, 13, 2, 2, 5, iron, material: .metal)
-            stack.box(end, -4, 17, 2, 10, 2, ironEdge, material: .metal)
+        let size = CityScale.Prop.bench
+        let w = size.lengthTexels, d = size.widthTexels, h = size.heightTexels
+        let x = -w / 2, y = -d / 2
+        let seat = CityScale.benchSeatHeightTexels
+        for end in [x + 3, x + w - 6] {
+            stack.box(end, y, 0, 3, 3, 1, ironEdge, material: .metal)
+            stack.box(end, y + d - 3, 0, 3, 3, 1, ironEdge, material: .metal)
+            stack.box(end, y + 1, 1, 3, 2, seat - 3, iron, material: .metal)
+            stack.box(end, y + d - 2, 1, 3, 2, h - 2, iron, material: .metal)
+            stack.box(end, y + 1, seat - 3, 3, d - 2, 1, iron, material: .metal)
+            stack.box(end, y + 1, seat, 2, 2, 4, iron, material: .metal)
+            stack.box(end, y + 1, seat + 3, 2, d - 2, 1, ironEdge, material: .metal)
         }
         for slat in 0..<3 {
-            stack.box(-18, -6 + slat * 5, 11, 36, 4, 2, slat == 0 ? woodEdge : wood, material: .wood)
+            stack.box(x, y + slat * 3, seat - 2, w, 2, 2, slat == 0 ? woodEdge : wood, material: .wood)
         }
-        stack.box(-18, 5, 17, 36, 2, 3, wood, material: .wood)
-        stack.box(-18, 6, 22, 36, 2, 3, woodEdge, material: .wood)
+        stack.box(x, y + d - 3, h - 6, w, 2, 2, wood, material: .wood)
+        stack.box(x, y + d - 2, h - 2, w, 2, 2, woodEdge, material: .wood)
         return stack
     }
 
@@ -136,59 +162,74 @@ enum CityVoxelProps {
     /// coarse tuft silhouettes keep repeated pots distinct without a unique cache entry per site.
     static func planter(variant: Int) -> CityVoxelStack {
         var stack = CityVoxelStack()
-        stack.box(-6, -6, 0, 12, 12, 2, 0x774F40, material: .stone)
-        stack.box(-7, -7, 2, 14, 14, 7, 0xB37957, material: .stone)
-        stack.box(-9, -9, 9, 18, 18, 2, 0x875749, material: .stone)
-        stack.box(-9, -9, 11, 18, 18, 2, 0xCF9774, material: .stone)
-        stack.box(-7, -7, 13, 14, 14, 1, 0x554537, material: .matte)
-        for (i, center) in [(-5, -2), (0, 1), (4, -3), (3, 4)].enumerated() {
-            let x = center.0, y = center.1
-            let height = 4 + (variant + i * 3) % 5
-            stack.box(x - 1, y - 1, 14, 3, 3, height, 0x577847, material: .foliage)
-            stack.box(x - 2, y - 2, 14 + height / 2, 5, 5, 2, 0x749456, material: .foliage)
-            stack.box(x, y, 14 + height, 2, 2, 2, i == variant ? 0xDB9A9E : 0x8EA269, material: .foliage)
+        let size = CityScale.Prop.planter
+        let w = size.lengthTexels, d = size.widthTexels
+        let x = -w / 2, y = -d / 2
+        let soil = size.heightTexels - 6
+        stack.box(x + 3, y + 3, 0, w - 6, d - 6, 2, 0x774F40, material: .stone)
+        stack.box(x + 2, y + 2, 2, w - 4, d - 4, soil - 4, 0xB37957, material: .stone)
+        stack.box(x, y, soil - 2, w, d, 1, 0x875749, material: .stone)
+        stack.box(x, y, soil - 1, w, d, 1, 0xCF9774, material: .stone)
+        stack.box(x + 2, y + 2, soil, w - 4, d - 4, 1, 0x554537, material: .matte)
+        for (i, center) in [(-4, -2), (0, 1), (3, -3), (2, 4)].enumerated() {
+            let (x, y) = center
+            let height = 2 + (variant + i) % 4
+            stack.box(x - 1, y - 1, soil, 3, 3, height, 0x577847, material: .foliage)
+            stack.box(x - 2, y - 2, soil + height / 2, 4, 4, 2, 0x749456, material: .foliage)
+            stack.box(x, y, soil + height, 2, 2, 1, i == variant ? 0xDB9A9E : 0x8EA269, material: .foliage)
         }
         return stack
     }
 
     static func hydrant() -> CityVoxelStack {
         var stack = CityVoxelStack()
+        let size = CityScale.Prop.hydrant
+        let w = size.lengthTexels, d = size.widthTexels, h = size.heightTexels
         let red: UInt32 = 0xB65B4B
-        stack.box(-4, -4, 0, 8, 8, 3, 0x79473F, material: .metal)
-        stack.box(-3, -3, 3, 6, 6, 13, red, material: .metal)
-        stack.box(-4, -4, 15, 8, 8, 2, 0xD08065, material: .metal)
-        stack.box(-3, -3, 17, 6, 6, 3, red, material: .metal)
-        stack.box(-1, -1, 20, 2, 2, 2, brass, material: .metal)
-        stack.box(3, -2, 8, 3, 4, 4, red, material: .metal)
-        stack.box(5, -2, 8, 2, 4, 4, 0xD08065, material: .metal)
-        stack.box(-2, 3, 8, 4, 3, 4, red, material: .metal)
-        stack.box(-2, 5, 8, 4, 2, 4, 0xD08065, material: .metal)
+        let cap: UInt32 = 0xD08065
+        stack.box(-w / 2, -d / 2, 0, w, d, 2, 0x79473F, material: .metal)
+        stack.box(-3, -3, 2, 6, 6, h - 5, red, material: .metal)
+        stack.box(-4, -4, h - 4, 8, 8, 2, cap, material: .metal)
+        stack.box(-3, -3, h - 2, 6, 6, 1, red, material: .metal)
+        stack.box(-1, -1, h - 1, 2, 2, 1, brass, material: .metal)
+        stack.box(2, -2, 4, 2, 4, 3, red, material: .metal)
+        stack.box(4, -2, 4, 1, 4, 3, cap, material: .metal)
+        stack.box(-2, 2, 4, 4, 2, 3, red, material: .metal)
+        stack.box(-2, 4, 4, 4, 1, 3, cap, material: .metal)
         return stack
     }
 
     static func mailbox() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        stack.box(-2, -2, 0, 4, 4, 20, iron, material: .metal)
-        stack.box(-7, -4, 20, 14, 8, 6, 0x537983, material: .metal)
-        stack.box(-7, -3, 26, 14, 6, 2, 0x7298A0, material: .metal)
-        stack.box(-7, -2, 28, 14, 4, 1, 0x7298A0, material: .metal)
-        stack.box(7, -3, 21, 1, 6, 5, 0x41606C, material: .metal)
-        stack.box(8, -2, 24, 1, 4, 1, 0xA4BBC0, material: .metal)
-        stack.box(3, 4, 24, 1, 1, 9, 0xDFA07C, material: .metal)
-        stack.box(3, 4, 31, 4, 1, 2, 0xCE6E5B, material: .metal)
+        let size = CityScale.Prop.mailbox
+        let w = size.lengthTexels, d = size.widthTexels, h = size.heightTexels
+        let x = -w / 2, y = -d / 2
+        let body = h - 8, front = x + w - 2, side = y + d - 1
+        stack.box(-1, -1, 0, 3, 3, body, iron, material: .metal)
+        stack.box(x, y, body, w - 2, d - 1, 4, 0x537983, material: .metal)
+        stack.box(x, y + 1, body + 4, w - 2, d - 3, 1, 0x7298A0, material: .metal)
+        stack.box(x, y + 2, body + 5, w - 2, d - 5, 1, 0x7298A0, material: .metal)
+        stack.box(front, y + 1, body, 1, d - 3, 4, 0x41606C, material: .metal)
+        stack.box(front + 1, -2, body + 2, 1, 4, 1, 0xA4BBC0, material: .metal)
+        stack.box(front - 3, side, body + 2, 1, 1, 6, 0xDFA07C, material: .metal)
+        stack.box(front - 3, side, h - 1, 4, 1, 1, 0xCE6E5B, material: .metal)
         return stack
     }
 
     static func loadingPallet() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        for runner in [-11, 8] {
-            stack.box(-16, runner, 0, 32, 3, 2, endGrain, material: .wood)
+        let size = CityScale.Prop.loadingPallet
+        let w = size.lengthTexels, d = size.widthTexels
+        let x = -w / 2, y = -d / 2
+        for runner in [y + 2, y + d - 5] {
+            stack.box(x, runner, 0, w, 3, 2, endGrain, material: .wood)
         }
-        for slat in stride(from: -15, through: 12, by: 6) {
-            stack.box(slat, -13, 2, 5, 26, 2, wood, material: .wood)
+        for slat in stride(from: x, to: x + w, by: 6) {
+            stack.box(slat, y, 2, min(5, x + w - slat), d, 2, wood, material: .wood)
         }
-        crate(&stack, x: -10, y: -8, z: 4, w: 20, d: 17, h: 12)
-        crate(&stack, x: -5, y: -8, z: 16, w: 12, d: 11, h: 8)
+        let upper = size.heightTexels - 7
+        crate(&stack, x: -9, y: -7, z: 4, w: 18, d: 15, h: upper - 4)
+        crate(&stack, x: -4, y: -7, z: upper, w: 10, d: 9, h: 5)
         return stack
     }
 
@@ -208,26 +249,28 @@ enum CityVoxelProps {
 
     static func serverRack() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        stack.box(-9, -8, 0, 18, 16, 3, iron, material: .metal)
-        stack.box(-9, -8, 3, 18, 15, 27, 0x575661, material: .metal)
-        stack.box(-10, -9, 30, 20, 18, 2, ironEdge, material: .metal)
-        stack.box(-9, 7, 3, 18, 2, 27, 0x2E303A, material: .metal)
-        for side in [-9, 7] {
-            stack.box(side, 9, 3, 2, 1, 27, ironEdge, material: .metal)
+        let size = CityScale.Prop.serverRack
+        let w = size.lengthTexels, d = size.widthTexels, h = size.heightTexels
+        let x = -w / 2, y = -d / 2
+        let front = y + d - 3, housing = h - 5
+        stack.box(x + 1, y + 2, 0, w - 2, d - 4, 3, iron, material: .metal)
+        stack.box(x + 1, y + 2, 3, w - 2, d - 5, housing, 0x575661, material: .metal)
+        stack.box(x, y, h - 2, w, d - 1, 2, ironEdge, material: .metal)
+        stack.box(x + 1, front, 3, w - 2, 1, housing, 0x2E303A, material: .metal)
+        for side in [x + 1, x + w - 3] {
+            stack.box(side, front + 1, 3, 2, 1, housing, ironEdge, material: .metal)
         }
-        for row in 0..<5 {
-            let z = 5 + 5 * row
-            stack.box(-6, 9, z, 12, 1, 3, 0x646570, material: .metal)
-            stack.box(-4, 10, z + 1, 5, 1, 1, 0x333640, material: .metal)
-            stack.box(3, 10, z + 1, 2, 1, 1, 0x556665, material: .glass)
+        for z in stride(from: 5, to: h - 4, by: 5) {
+            stack.box(x + 4, front + 1, z, w - 8, 1, 3, 0x646570, material: .metal)
+            stack.box(-4, front + 2, z + 1, 5, 1, 1, 0x333640, material: .metal)
+            stack.box(3, front + 2, z + 1, 2, 1, 1, 0x556665, material: .glass)
         }
-        stack.box(9, -6, 7, 1, 2, 18, 0x3D3E49, material: .metal)
-        stack.box(9, -2, 7, 1, 2, 18, 0x3D3E49, material: .metal)
+        stack.box(x + w - 1, -6, 7, 1, 2, 18, 0x3D3E49, material: .metal)
+        stack.box(x + w - 1, -2, 7, 1, 2, 18, 0x3D3E49, material: .metal)
         return stack
     }
 
-    static let islandScale: CGFloat = 3
-    static let islandTexelsPerUnit: CGFloat = 12
+    static let islandTexelsPerUnit = CityScale.groundTexelsPerWorldUnit / CityScale.islandScale
 
     /// The deep keel sits toward the near corner: a centred point would
     /// disappear behind the lawn at the camera's 3.4:5.5 pitch.

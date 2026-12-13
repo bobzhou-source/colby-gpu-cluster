@@ -29,7 +29,6 @@ extension CityRenderer {
             ? LifeScale(smokeRadius: 0.6, fireworkRadius: 0.7)
             : LifeScale(smokeRadius: 1, fireworkRadius: 1)
     }
-    nonisolated static let humanWorldHeight: CGFloat = 0.48
 
     nonisolated static func dynamicActorCount(fullCount: Int, lod: CityDetailLevel) -> Int {
         guard fullCount > 0 else { return 0 }
@@ -469,14 +468,16 @@ extension CityRenderer {
                 let isCorgi = frame.archetype == .corgi
                 let key = spriteAtlas.firstAvailableKey(isCorgi ? sprite.candidates.filter { $0.hasPrefix("prop.corgi") } : sprite.candidates)
                 let time = date.timeIntervalSinceReferenceDate
-                let leap = isCorgi && frame.state == .cheer && !reduceMotion ? 0.55 * CGFloat(abs(sin(time * 7.5))) : 0
-                let bodyAnchor = isCorgi ? IsoProjection.project(frame.x, frame.y, frame.z + 0.05 + leap) : foot
+                let leap = isCorgi && frame.state == .cheer && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(time * 7.5))) : 0
+                let bodyAnchor = isCorgi ? IsoProjection.project(frame.x, frame.y, frame.z + leap) : foot
                 visualBounds = key.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: bodyAnchor, flipX: sprite.flipX) }
-                actorHeight = Self.spriteActorHeight
+                let bodyHeight = isCorgi ? CityScale.corgiHeight : sprite.wantsUmbrellaOverlay || frame.state == .umbrellaWalk
+                    ? CityScale.umbrellaHeight : frame.state == .sit ? CityScale.humanSittingHeight : CityScale.humanHeight
+                actorHeight = bodyHeight + leap
                 queue.shadows.add(on: id) { ctx in
                     Self.roundShadow(in: &ctx, at: IsoProjection.project(frame.x, frame.y, floorZ),
-                                     radius: isCorgi ? 0.36 : 0.25, height: isCorgi ? 0.55 : Self.spriteActorHeight,
-                                     lighting: lighting, jump: lift + leap)
+                                     radius: isCorgi ? CityScale.corgiWidth / 2 : CityScale.humanShoulder / 2,
+                                     height: bodyHeight, lighting: lighting, jump: lift + leap)
                 }
                 draw = { [self] ctx in
                     drawAgent(frame, context: &ctx, foot: foot, at: bodyAnchor, sprite: sprite, key: key, sample: sample, date: date)
@@ -488,7 +489,9 @@ extension CityRenderer {
                     layer: .world,
                     anchor: CityWorldAnchor(x: frame.x, y: frame.y, z: frame.z),
                     sortKey: IsoProjection.sortKey(x: frame.x, y: frame.y),
-                    box: .around(x: frame.x, y: frame.y, radius: 0.22, z0: frame.z, z1: frame.z + actorHeight),
+                    box: .around(x: frame.x, y: frame.y,
+                                 radius: frame.archetype == .corgi ? CityScale.corgiLength / 2 : CityScale.humanShoulder / 2,
+                                 z0: frame.z, z1: frame.z + actorHeight),
                     screenBounds: visualBounds,
                     projectedVisualBounds: visualBounds,
                     hitTarget: .agent(frame.id),
@@ -532,7 +535,7 @@ extension CityRenderer {
                ) {
             } else {
                 drawOutlinedVoxelBox(
-                    context: &context, at: point, w: 0.34, d: 0.18, h: 0.2, z0: 0,
+                    context: &context, at: point, w: CityScale.corgiLength, d: CityScale.corgiWidth, h: CityScale.corgiHeight, z0: 0,
                     top: nightColor(214, 150, 84, sample: sample),
                     se: nightColor(184, 120, 64, sample: sample),
                     sw: nightColor(150, 98, 52, sample: sample),
@@ -540,7 +543,8 @@ extension CityRenderer {
                 )
             }
             if let emote = frame.emote {
-                drawEmoteBubble(key: emote, context: &context, at: point, aboveWorldHeight: 1.1, date: date, sample: sample, phaseSeed: frame.animationPhase)
+                drawEmoteBubble(key: emote, context: &context, at: point, aboveWorldHeight: CityScale.corgiHeight,
+                                date: date, sample: sample, phaseSeed: frame.animationPhase)
             }
             return
         }
@@ -600,7 +604,7 @@ extension CityRenderer {
         if sprite.wantsUmbrellaOverlay && key != "actor.researcher.umbrella" {
             CityWeatherFX.drawPixelUmbrella(
                 context: &context,
-                headTop: IsoProjection.project(frame.x, frame.y, frame.z + Self.humanWorldHeight + 0.55),
+                headTop: IsoProjection.project(frame.x, frame.y, frame.z + CityScale.umbrellaHeight),
                 hue: Self.umbrellaCanopies[min(Self.umbrellaCanopies.count - 1, max(0, Int(frame.accentHue * Double(Self.umbrellaCanopies.count))))],
                 scale: 0.55
             )
@@ -608,14 +612,15 @@ extension CityRenderer {
         if frame.carriesLantern, sample.night >= 0.28 {
             let side: CGFloat = frame.heading.flipX ? -1 : 1
             let swing = reduceMotion ? 0 : CGFloat(sin((time + frame.animationPhase) * 9)) * 0.12
-            let x = foot.x + side * (0.7 + swing), y = foot.y - 0.93 * IsoProjection.fz
+            let x = foot.x + side * (0.7 + swing), y = foot.y - CityScale.world(7) * IsoProjection.fz
             context.fill(Path(ellipseIn: CGRect(x: x - 0.6, y: y - 0.54, width: 1.2, height: 1.08)),
                          with: .color(.orange.opacity(0.3)))
             context.fill(Path(CGRect(x: x - 0.15, y: y - 0.21, width: 0.3, height: 0.42)),
                          with: .color(Color(red: 1, green: 0.76, blue: 0.35)))
         }
         if let emote = frame.emote {
-            let height: CGFloat = frame.state == .sit ? 1.55 : (frame.state == .cheer ? 2.10 : 1.85)
+            let height = frame.state == .sit ? CityScale.humanSittingHeight
+                : sprite.wantsUmbrellaOverlay || frame.state == .umbrellaWalk ? CityScale.umbrellaHeight : CityScale.humanHeight
             drawEmoteBubble(key: emote, context: &context, at: foot, aboveWorldHeight: height, date: date, sample: sample, phaseSeed: frame.animationPhase)
         }
     }
@@ -787,19 +792,16 @@ extension CityRenderer {
         return (actorShirtPalette[a], actorShirtPalette[b])
     }
 
-    /// World height of a canvas-sprite actor, hat to heel.
-    static let spriteActorHeight: CGFloat = 1.45
-
     /// Depth box and screen bounds for a `drawBlob` actor standing at
     /// (x, y, z). Voxel actors are sized for the tallest pose they can strike
     /// (an umbrella walk), so nothing behind them paints over their head.
     func blobDepth(x: CGFloat, y: CGFloat, z: CGFloat, foot: CGPoint) -> (box: CityWorldBox, bounds: CGRect) {
         let voxel = voxelFrame != nil
-        let height = voxel ? 31 / CitySpriteAtlas.groundTexelsPerWorldUnit : Self.spriteActorHeight
-        let half: CGFloat = voxel ? 2.8 : 4.5
+        let height = voxel ? CityScale.umbrellaHeight + CityScale.world(1) : CityScale.humanHeight
+        let half: CGFloat = voxel ? 2.8 : CityScale.humanShoulder * IsoProjection.s
         // Voxel crowns lean back up to one point past their height line.
         let rise = height * IsoProjection.fz + (voxel ? 1 : 0)
-        return (.around(x: x, y: y, radius: 0.22, z0: z, z1: z + height),
+        return (.around(x: x, y: y, radius: CityScale.humanShoulder / 2, z0: z, z1: z + height),
                 CGRect(x: foot.x - half, y: foot.y - rise, width: 2 * half, height: rise + 1.5))
     }
 
@@ -847,7 +849,8 @@ extension CityRenderer {
         }
         if let shadowLighting {
             Self.roundShadow(in: &context, at: CGPoint(x: point.x, y: point.y + lift * IsoProjection.fz),
-                             radius: 0.25, height: action == .sit ? 0.9 : Self.spriteActorHeight,
+                             radius: CityScale.humanShoulder / 2,
+                             height: action == .sit ? CityScale.humanSittingHeight : CityScale.humanHeight,
                              lighting: shadowLighting, jump: lift, opacity: opacity)
             return
         }
@@ -874,7 +877,7 @@ extension CityRenderer {
                 accentColor: role == .own ? nil : shirt
             ) {
                 if let emoteKey {
-                    let bubbleHeight: CGFloat = action == .sit ? 1.55 : (action == .cheer ? 2.10 : 1.85)
+                    let bubbleHeight = action == .sit ? CityScale.humanSittingHeight : CityScale.humanHeight
                     drawEmoteBubble(
                         key: emoteKey,
                         context: &context,
@@ -909,10 +912,11 @@ extension CityRenderer {
         if CityRenderPolicies.shouldMirrorBlob(heading: heading) {
             figureContext.concatenate(CGAffineTransform(translationX: point.x, y: 0).scaledBy(x: -1, y: 1).translatedBy(x: -point.x, y: 0))
         }
-        let bodyHeight = Self.humanWorldHeight * 0.625 * heightScale
-        let headHeight = Self.humanWorldHeight * 0.375 * heightScale
+        let height = (action == .sit ? CityScale.humanSittingHeight : CityScale.humanHeight) * heightScale
+        let bodyHeight = height * 0.625
+        let headHeight = height - bodyHeight
         drawOutlinedVoxelBox(
-            context: &figureContext, at: point, w: 0.28, d: 0.24, h: bodyHeight, z0: 0,
+            context: &figureContext, at: point, w: CityScale.humanShoulder, d: 0.24, h: bodyHeight, z0: 0,
             top: shirt, se: shirt.opacity(0.75), sw: shirt.opacity(0.58), ink: ink
         )
         drawOutlinedVoxelBox(
@@ -1057,7 +1061,7 @@ extension CityRenderer {
             if let dog = activityCorgi(plotID: plotID, walking: false, joyful: corgiJoyful) {
                 return rect.union(dog.bounds(at: IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z)))
             }
-            let leap = corgiJoyful && !reduceMotion ? 0.55 * CGFloat(abs(sin(time * 7.5))) : 0
+            let leap = corgiJoyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(time * 7.5))) : 0
             let dog = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z + leap)
             if let dogRect = spriteAtlas.projectedSpriteBounds(key: "prop.corgi.anim", at: dog, flipX: true) {
                 rect = rect.union(dogRect)
@@ -1153,7 +1157,7 @@ extension CityRenderer {
             let corgiKey = actor == nil ? spriteAtlas.firstAvailableKey(["prop.corgi.anim"]) : nil
             if actor != nil || corgiKey != nil {
                 // Voxel jumps are articulated relative to a fixed ground pivot.
-                let leap = actor == nil && corgiJoyful && !reduceMotion ? 0.55 * CGFloat(abs(sin(t * 7.5))) : 0
+                let leap = actor == nil && corgiJoyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(t * 7.5))) : 0
                 let corgiPt = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, scene.z + 0.05 + leap)
                 let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
                 let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
@@ -1164,7 +1168,8 @@ extension CityRenderer {
                                    surfaceZ: scene.z, lift: 0.05, opacity: opacity)
                 } else if let shadowLighting {
                     Self.roundShadow(in: &context, at: IsoProjection.project(scene.x + 0.35, scene.y + 1.55, scene.z),
-                                     radius: 0.36, height: 0.55, lighting: shadowLighting, jump: leap, opacity: opacity)
+                                     radius: CityScale.corgiWidth / 2, height: CityScale.corgiHeight,
+                                     lighting: shadowLighting, jump: leap, opacity: opacity)
                 } else if let corgiKey {
                     _ = spriteAtlas.drawAnySprite(
                         key: corgiKey,
@@ -1187,7 +1192,7 @@ extension CityRenderer {
                         key: "emote.heart",
                         context: &context,
                         at: corgiPt,
-                        aboveWorldHeight: actor?.height ?? 1.25,
+                        aboveWorldHeight: actor?.height ?? CityScale.corgiHeight,
                         date: date,
                         sample: sample,
                         opacity: opacity,
@@ -1325,8 +1330,9 @@ extension CityRenderer {
         let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: heading)
         if shadowLighting == nil {
             var leash = Path()
-            leash.move(to: CGPoint(x: walker.x, y: walker.y - (actor == nil ? 2.2 : 3.5)))
-            leash.addLine(to: CGPoint(x: dog.x, y: dog.y - (actor.map { ($0.height - 0.55) * IsoProjection.fz } ?? 0.8)))
+            leash.move(to: CGPoint(x: walker.x, y: walker.y - CityScale.humanHeight * 0.55 * IsoProjection.fz))
+            let collar = (actor?.height ?? CityScale.corgiHeight) - CityScale.world(6)
+            leash.addLine(to: CGPoint(x: dog.x, y: dog.y - collar * IsoProjection.fz))
             context.stroke(leash, with: .color(Self.outlineInk.opacity(0.4 * opacity)), lineWidth: 0.5)
         }
         drawBlob(
@@ -1348,7 +1354,8 @@ extension CityRenderer {
         }
         if let shadowLighting {
             Self.roundShadow(in: &context, at: CGPoint(x: dog.x, y: dog.y + 0.05 * IsoProjection.fz),
-                             radius: 0.36, height: 0.55, lighting: shadowLighting, opacity: opacity)
+                             radius: CityScale.corgiWidth / 2, height: CityScale.corgiHeight,
+                             lighting: shadowLighting, opacity: opacity)
             return
         }
         if let corgiKey = spriteAtlas.firstAvailableKey(["prop.corgi.anim"]),
@@ -1370,7 +1377,7 @@ extension CityRenderer {
                     key: "emote.heart",
                     context: &context,
                     at: dog,
-                    aboveWorldHeight: 1.25,
+                    aboveWorldHeight: CityScale.corgiHeight,
                     date: date,
                     sample: sample,
                     opacity: opacity
@@ -1381,10 +1388,10 @@ extension CityRenderer {
         drawOutlinedVoxelBox(
             context: &context,
             at: dog,
-            w: 0.7,
-            d: 0.45,
-            h: 0.42,
-            z0: scene.z + 0.02,
+            w: CityScale.corgiLength,
+            d: CityScale.corgiWidth,
+            h: CityScale.corgiHeight,
+            z0: 0,
             top: Color(red: 0.72, green: 0.5, blue: 0.28).opacity(opacity),
             se: Color(red: 0.6, green: 0.4, blue: 0.2).opacity(opacity),
             sw: Color(red: 0.52, green: 0.34, blue: 0.16).opacity(opacity),

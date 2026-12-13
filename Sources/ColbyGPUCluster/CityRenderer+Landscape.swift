@@ -494,7 +494,7 @@ extension CityRenderer {
         let era = runtimeEra(for: plot)
         drawVoxel(
             context: &context, key: "island.slate.\(width).\(depth).\(variant).\(waterfall).e\(era.rawValue)",
-            at: anchor, surfaceZ: surfaceZ, scale: CityVoxelProps.islandScale, extraLights: spill
+            at: anchor, surfaceZ: surfaceZ, scale: CityScale.islandScale, extraLights: spill
         ) {
             CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
         }

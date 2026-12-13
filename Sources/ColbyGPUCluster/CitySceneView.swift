@@ -140,19 +140,21 @@ struct CitySceneStaticPaths {
     static let campClearingRadius: CGFloat = 6.0
     /// The tents, firepit and camper ring fit inside this radius.
     static let campRingRadius: CGFloat = 3.3
-    /// Drawn canopy radius of a tree of `size`.
-    static func treeCanopyRadius(size: CGFloat) -> CGFloat { 0.65 + size * 0.6 }
+    /// Ground-plane radius of the drawn canopy, not a walking obstacle.
+    static func treeCanopyRadius(_ tree: Tree) -> CGFloat {
+        CityVoxelTree.model(for: tree).canopyRadius(tree)
+    }
     /// Extra clearing toward the viewer: a tree standing in front of the camp
     /// projects its crown up over the tents, so the front arc opens wider.
     static let campFrontClearance: CGFloat = 2.5
 
-    /// Whether a forest tree at (`x`, `y`) stands inside a camp's clearing.
-    static func campClearingExcludes(treeX x: CGFloat, y: CGFloat, size: CGFloat, camp: CGPoint) -> Bool {
-        let dx = x - camp.x, dy = y - camp.y
+    /// Whether a forest tree or its crown stands inside a camp's clearing.
+    static func campClearingExcludes(_ tree: Tree, camp: CGPoint) -> Bool {
+        let dx = tree.x - camp.x, dy = tree.y - camp.y
         let distance = hypot(dx, dy)
         let frontness = distance > 0 ? max(0, (dx + dy) / (distance * 2.squareRoot())) : 0
         let reach = distance - campFrontClearance * frontness
-        return reach < campClearingRadius || reach - treeCanopyRadius(size: size) < campRingRadius + 0.3
+        return reach < campClearingRadius || reach - treeCanopyRadius(tree) < campRingRadius + 0.3
     }
     let agentLayoutID = UUID()
     struct CulledPath {
@@ -547,12 +549,10 @@ struct CitySceneStaticPaths {
                     y: center.y + sin(angle) * radius * ovalScale
                 )
                 guard acceptsWoodlandPoint(point) else { continue }
-                clusterTrees.append(Tree(
-                    x: point.x,
-                    y: point.y,
-                    size: 2.7
-                        + CGFloat((treeHash >> 24) % 71) / 71 * 1.7
-                ))
+                let sizes = Tree.woodlandSizes
+                let size = sizes.lowerBound
+                    + CGFloat((treeHash >> 24) % 71) / 71 * (sizes.upperBound - sizes.lowerBound)
+                clusterTrees.append(Tree(x: point.x, y: point.y, size: size))
             }
             guard clusterTrees.count >= 68 else { continue }
             successfulClusterCenters.append(center)
@@ -567,7 +567,7 @@ struct CitySceneStaticPaths {
             }
             return plotClearance(lhs) < plotClearance(rhs)
         } ?? Tree(x: terrainBounds.minX + 8, y: terrainBounds.minY + 8, size: 1)
-        let landmark = Tree(x: landmarkSeed.x, y: landmarkSeed.y, size: 22)
+        let landmark = Tree(x: landmarkSeed.x, y: landmarkSeed.y, size: Tree.landmarkSize)
         forest.removeAll {
             hypot($0.x - landmark.x, $0.y - landmark.y) < 8
         }
@@ -612,7 +612,7 @@ struct CitySceneStaticPaths {
         // beyond it stay as the clearing's framing ring.
         forest.removeAll { tree in
             campgrounds.contains {
-                Self.campClearingExcludes(treeX: tree.x, y: tree.y, size: tree.size, camp: $0.center)
+                Self.campClearingExcludes(tree, camp: $0.center)
             }
         }
         self.campgrounds = campgrounds
@@ -675,6 +675,10 @@ struct CitySceneStaticPaths {
                 for building in plot.buildings {
                     bounds = bounds.union(CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds)
                 }
+                for tree in plot.trees {
+                    let model = CityVoxelTree.model(for: tree)
+                    bounds = bounds.union(model.visualBounds(tree, baseZ: CityWhimsy.plotSlabHeight, includeWind: true))
+                }
             }
             return (plot.id, bounds)
         })
@@ -685,11 +689,10 @@ struct CitySceneStaticPaths {
         // Forest trees reserve their canopy for placement; feet only route
         // around the trunk.
         for tree in self.forest {
-            let canopy = max(0.3, tree.size * 0.25)
-            occupancy.register(center: (tree.x, tree.y), half: canopy, tag: .woodland)
-            occupancy.register(center: (tree.x, tree.y), half: canopy * Self.forestTrunkFraction, tag: .tree)
+            let model = CityVoxelTree.model(for: tree)
+            occupancy.register(center: (tree.x, tree.y), half: model.canopyRadius(tree), tag: .woodland)
+            occupancy.register(center: (tree.x, tree.y), half: model.trunkRadius(tree), tag: .tree)
         }
-        occupancy.register(center: (self.giantTree.x, self.giantTree.y), half: max(0.5, self.giantTree.size * 0.3), tag: .tree)
         // The clearing is a placement reservation; the equipment inside it
         // (hearth, guy-roped tents, benches, thermos, bedroll) is what
         // blocks feet.
@@ -749,9 +752,6 @@ struct CitySceneStaticPaths {
         ]
     }
 
-    /// Trunk half-extent as a fraction of a forest tree's canopy reservation.
-    static let forestTrunkFraction: CGFloat = 0.46
-
     func matchesFramedScape(_ scape: CityScape) -> Bool {
         guard scape.plots.count == framedPlotScreenBounds.count else { return false }
         for (plot, cached) in zip(scape.plots, framedPlotScreenBounds) where plot.screenBounds() != cached {
@@ -791,18 +791,16 @@ struct CitySceneStaticPaths {
         }
     }
 
-    /// Projected paint bounds of a forest tree, padded to the tallest sprite
-    /// (giant canopy) so zoomed street views never drop a visible crown.
+    /// Shared index for both render styles. Use the crown silhouette rather
+    /// than the trunk, and retain room for illustration assets and shadows.
     static func forestTreeProjectedBounds(_ tree: Tree) -> CGRect {
         let foot = IsoProjection.project(tree.x, tree.y, 0)
-        let giant = tree.size >= 10
-        let halfW: CGFloat = giant ? 72 : 32
-        let up: CGFloat = giant ? 128 : 52
-        let down: CGFloat = giant ? 20 : 12
-        var rect = CGRect(x: foot.x - halfW, y: foot.y - up, width: halfW * 2, height: up + down)
-        let depth = CityRenderer.treeDepthBox(x: tree.x, y: tree.y, size: tree.size, baseZ: 0).screen
-        rect = rect.union(depth)
-        return rect.insetBy(dx: -8, dy: -8)
+        let halfW: CGFloat = tree.isGiant ? 72 : 32
+        let up: CGFloat = tree.isGiant ? 128 : 52
+        let down: CGFloat = tree.isGiant ? 20 : 12
+        let sprite = CGRect(x: foot.x - halfW, y: foot.y - up, width: halfW * 2, height: up + down)
+        let voxel = CityVoxelTree.model(for: tree).visualBounds(tree, includeWind: true)
+        return sprite.union(voxel).insetBy(dx: -8, dy: -8)
     }
 
     static func propProjectedBounds(_ prop: CityPlacementPlan.Prop) -> CGRect {
@@ -811,16 +809,7 @@ struct CitySceneStaticPaths {
     }
 
     static func parkedCarProjectedBounds(_ car: CityPlacementPlan.ParkedCar) -> CGRect {
-        let footprint = CityPlacementResolver.curbCarFootprint(x: car.x, y: car.y)
-        let box = CityWorldBox(
-            x: footprint.minX,
-            y: footprint.minY,
-            w: footprint.width,
-            d: footprint.height,
-            z0: car.surfaceZ,
-            z1: car.surfaceZ + 1.5
-        )
-        return box.projectedBounds.insetBy(dx: -12, dy: -14)
+        CityVoxelVehicles.projectedBounds(for: car).insetBy(dx: -12, dy: -14)
     }
 
     /// Uniform grid over projected space. Query returns original indices in

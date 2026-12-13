@@ -1,20 +1,8 @@
 import SwiftUI
 
 extension CityRenderer {
-    private func voxelTree(_ tree: Tree, lollipop: Bool) -> CityVoxelTree {
-        let species = Self.treeSpecies(for: tree, lollipop: lollipop)
-        if species.isGiant { return .giant }
-        if species.blooming { return .cherry }
-        switch species.speciesKey {
-        case 0...4: return .pine
-        case 5...7: return .poplar
-        case 8...10: return .birch
-        default: return .oak
-        }
-    }
-
     func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
-        let model = voxelTree(tree, lollipop: lollipop)
+        let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
         let anchor = IsoProjection.project(tree.x, tree.y, surfaceZ)
         let scale = model.scale(tree)
         var crown = context
@@ -22,8 +10,7 @@ extension CityRenderer {
             let time = wind.date.timeIntervalSinceReferenceDate
             let phase = Double(tree.x * 0.17 + tree.y * 0.11)
             let wave = 0.56 + 0.32 * sin(time * 1.24 + phase) + 0.12 * sin(time * 2.74 + phase)
-            let stiffness = model == .giant ? 0.30 : 1.0
-            let bend = CGFloat((0.025 + 0.14 * wind.gust) * wave * stiffness)
+            let bend = model.windShear(gust: wind.gust) * CGFloat(wave)
             // Shear the already-lit stamp above its planted trunk without
             // changing the geometry, lighting cache or ground shadow.
             crown.concatenate(CGAffineTransform(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0))
@@ -32,24 +19,15 @@ extension CityRenderer {
     }
 
     func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat) {
-        let model = voxelTree(tree, lollipop: lollipop)
+        let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
         drawVoxelShadow(context: &context, key: model.rawValue, at: IsoProjection.project(tree.x, tree.y, z),
                         scale: model.scale(tree), build: model.build)
-    }
-
-    func voxelTreeVisualBounds(_ tree: Tree, lollipop: Bool = false) -> CGRect {
-        let model = voxelTree(tree, lollipop: lollipop)
-        let anchor = IsoProjection.project(tree.x, tree.y)
-        let pitch = model.scale(tree) * IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit
-        let (radius, top) = model.extent
-        return CGRect(x: anchor.x - radius * pitch, y: anchor.y - top * pitch,
-                      width: 2 * radius * pitch, height: (top + 16) * pitch)
     }
 }
 
 /// The model key describes geometry only. Size is a stamp transform so a whole
 /// grove shares the same six sets of normal maps and projected shadows.
-private enum CityVoxelTree: String {
+enum CityVoxelTree: String {
     case pine = "tree.voxel.pine"
     case poplar = "tree.voxel.poplar"
     case birch = "tree.voxel.birch"
@@ -57,29 +35,94 @@ private enum CityVoxelTree: String {
     case cherry = "tree.voxel.cherry"
     case giant = "tree.voxel.giant"
 
-    func scale(_ tree: Tree) -> CGFloat {
-        self == .giant ? 4 : max(0.65, (0.65 + tree.size * 0.6) / 2.75)
-    }
-
-    var extent: (CGFloat, CGFloat) {
-        switch self {
-        case .pine: (68, 175)
-        case .poplar: (34, 185)
-        case .birch: (61, 174)
-        case .cherry: (84, 159)
-        case .oak, .giant: (100, 166)
+    static func model(for tree: Tree, lollipop: Bool = false) -> Self {
+        if tree.isGiant { return .giant }
+        let species = tree.speciesKey(lollipop: lollipop)
+        if tree.isBlooming(speciesKey: species) { return .cherry }
+        switch species {
+        case 0...4: return .pine
+        case 5...7: return .poplar
+        case 8...10: return .birch
+        default: return .oak
         }
     }
+
+    /// The native crown's highest voxel face, before applying the stamp scale.
+    private var heightTexels: Int {
+        switch self {
+        case .pine: 178
+        case .poplar: 183
+        case .birch: 170
+        case .cherry: 150
+        case .oak: 156
+        case .giant: CityScale.giantTreeHeightTexels
+        }
+    }
+
+    private var trunkRadiusTexels: Int {
+        switch self {
+        case .giant: CityScale.giantTreeTrunkRadiusTexels
+        case .oak: 9
+        case .pine, .cherry: 7
+        case .poplar, .birch: 4
+        }
+    }
+
+    func windShear(gust: Double) -> CGFloat {
+        CGFloat(0.025 + 0.14 * gust) * (self == .giant ? 0.30 : 1)
+    }
+
+    func scale(_ tree: Tree) -> CGFloat {
+        self == .giant ? CityScale.giantTreeScale : CGFloat(tree.standardHeightTexels) / CGFloat(heightTexels)
+    }
+
+    func height(_ tree: Tree) -> CGFloat {
+        self == .giant ? CityScale.giantTreeHeight : CityScale.world(tree.standardHeightTexels)
+    }
+
+    func trunkRadius(_ tree: Tree) -> CGFloat {
+        self == .giant ? CityScale.giantTreeTrunkRadius : CityScale.world(trunkRadiusTexels) * scale(tree)
+    }
+
+    func canopyRadius(_ tree: Tree) -> CGFloat {
+        // Rounded-up ground-plane radii of the foliage, not of the bole.
+        let radius: Int
+        switch self {
+        case .pine: radius = 48
+        case .poplar: radius = 22
+        case .birch: radius = 42
+        case .cherry: radius = 60
+        case .oak, .giant: radius = 70
+        }
+        return CityScale.world(radius) * scale(tree)
+    }
+
+    func visualBounds(_ tree: Tree, baseZ: CGFloat = 0, includeWind: Bool = false) -> CGRect {
+        // These are projected native texels: the crown's silhouette reaches
+        // above its highest z face when the far branches project upscreen.
+        let (side, top, bottom): (CGFloat, CGFloat, CGFloat)
+        switch self {
+        case .pine: (side, top, bottom) = (62, 186, 12)
+        case .poplar: (side, top, bottom) = (28, 187, 7)
+        case .birch: (side, top, bottom) = (57, 179, 7)
+        case .cherry: (side, top, bottom) = (80, 164, 12)
+        case .oak: (side, top, bottom) = (96, 182, 15)
+        case .giant: (side, top, bottom) = (96, 182 + CGFloat(giantCrownLift), 22)
+        }
+        let foot = IsoProjection.project(tree.x, tree.y, baseZ)
+        let pitch = scale(tree) * IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+        // The paint shear pivots at the foot. Bound its largest excursion
+        // separately from the settled silhouette used for picking.
+        let halfWidth = (side + (includeWind ? top * windShear(gust: 1) : 0)) * pitch
+        return CGRect(x: foot.x - halfWidth, y: foot.y - top * pitch,
+                      width: 2 * halfWidth, height: (top + bottom) * pitch)
+    }
+
+    private var giantCrownLift: Int { CityScale.giantTreeHeightTexels - Self.oak.heightTexels }
 
     func build() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        let radius: Int
-        switch self {
-        case .giant: radius = 13
-        case .oak: radius = 9
-        case .pine, .cherry: radius = 7
-        case .poplar, .birch: radius = 4
-        }
+        let radius = trunkRadiusTexels
         // Splayed buttress roots emerge from a twisting, fluted bole.
         for i in 0..<6 {
             let a = Double(i) * .pi / 3 + 0.32
@@ -169,8 +212,10 @@ private enum CityVoxelTree: String {
         default: whorls = [(8, 88, 43, 23, 21), (5, 113, 28, 27, 24), (1, 132, 0, 31, 24)]
         }
         let palette = leaves
+        let crownLift = self == .giant ? giantCrownLift : 0
         for (tier, whorl) in whorls.enumerated() {
-            let (count, z, reach, radius, height) = whorl
+            let (count, base, reach, radius, height) = whorl
+            let z = base + crownLift
             for i in 0..<count {
                 let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.55
                 let x = Int(cos(a) * Double(reach)), y = Int(sin(a) * Double(reach))

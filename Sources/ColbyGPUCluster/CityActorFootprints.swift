@@ -51,51 +51,54 @@ struct CityUFOFootprints: Equatable, Sendable {
 }
 
 enum CityActorFootprints {
-    /// Global vehicle scale: car length reads ≈ 2.9× a pedestrian's height
-    /// (0.48wu) instead of ≈ 4.8×, so vehicles and people share one ruler.
-    static let carScale: CGFloat = 0.62
-
-    static func carBody(center: CGPoint, alongX: Bool) -> [CGPoint] {
-        oriented(
-            offsets: [
-                CGPoint(x: -1.15 * carScale, y: -0.50 * carScale),
-                CGPoint(x: 0.72 * carScale, y: -0.50 * carScale),
-                CGPoint(x: 1.15 * carScale, y: -0.28 * carScale),
-                CGPoint(x: 1.15 * carScale, y: 0.28 * carScale),
-                CGPoint(x: 0.72 * carScale, y: 0.50 * carScale),
-                CGPoint(x: -1.15 * carScale, y: 0.50 * carScale),
-            ],
-            center: center,
-            alongX: alongX
-        )
+    /// Axis-aligned ground bounds of a road model turned to a unit heading.
+    static func roadVehicleBounds(center: CGPoint, heading: CGVector, style: CityScale.Vehicle) -> CGRect {
+        let dx = abs(heading.dx), dy = abs(heading.dy)
+        let w = dx * style.length + dy * style.width
+        let d = dy * style.length + dx * style.width
+        return CGRect(x: center.x - w / 2, y: center.y - d / 2, width: w, height: d)
     }
 
-    static func carCabin(center: CGPoint, alongX: Bool) -> [CGPoint] {
-        oriented(
-            offsets: [
-                CGPoint(x: -0.55 * carScale, y: -0.34 * carScale),
-                CGPoint(x: 0.30 * carScale, y: -0.34 * carScale),
-                CGPoint(x: 0.50 * carScale, y: -0.18 * carScale),
-                CGPoint(x: 0.50 * carScale, y: 0.18 * carScale),
-                CGPoint(x: 0.30 * carScale, y: 0.34 * carScale),
-                CGPoint(x: -0.55 * carScale, y: 0.34 * carScale),
-            ],
-            center: center,
-            alongX: alongX
-        )
+    static func carBody(center: CGPoint, alongX: Bool, style: CityScale.Vehicle) -> [CGPoint] {
+        let end = style.length / 2
+        let flank = style.width / 2
+        return carSilhouette(center: center, alongX: alongX, rear: -end, shoulder: end * 0.63,
+                             nose: end, flank: flank, noseFlank: flank * 0.56)
     }
 
-    static func carVisibleWheelCenters(center: CGPoint, alongX: Bool) -> [CGPoint] {
-        if alongX {
-            return [
-                CGPoint(x: center.x - 0.72 * carScale, y: center.y + 0.49 * carScale),
-                CGPoint(x: center.x + 0.68 * carScale, y: center.y + 0.49 * carScale),
-            ]
+    static func carCabin(center: CGPoint, alongX: Bool, style: CityScale.Vehicle) -> [CGPoint] {
+        let length = style.length
+        let flank = style.width * 0.34
+        return carSilhouette(center: center, alongX: alongX, rear: -length * 0.24, shoulder: length * 0.13,
+                             nose: length * 0.22, flank: flank, noseFlank: flank * 0.53)
+    }
+
+    private static func carSilhouette(
+        center: CGPoint, alongX: Bool, rear: CGFloat, shoulder: CGFloat, nose: CGFloat, flank: CGFloat, noseFlank: CGFloat
+    ) -> [CGPoint] {
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            alongX ? CGPoint(x: center.x + x, y: center.y + y) : CGPoint(x: center.x - y, y: center.y + x)
         }
-        return [
-            CGPoint(x: center.x + 0.49 * carScale, y: center.y - 0.72 * carScale),
-            CGPoint(x: center.x + 0.49 * carScale, y: center.y + 0.68 * carScale),
-        ]
+        return [point(rear, -flank), point(shoulder, -flank), point(nose, -noseFlank),
+                point(nose, noseFlank), point(shoulder, flank), point(rear, flank)]
+    }
+
+    static func axleOffsetTexels(for style: CityScale.Vehicle) -> Int {
+        switch style {
+        case .sedan, .taxi: return 16
+        case .van: return 18
+        case .serviceTruck: return 20
+        }
+    }
+
+    static func carVisibleWheelCenters(center: CGPoint, alongX: Bool, style: CityScale.Vehicle) -> [CGPoint] {
+        let axle = CityScale.world(axleOffsetTexels(for: style))
+        // Draw the visible hubs on the near flank for either atlas pose.
+        let flank = style.width / 2
+        if alongX {
+            return [CGPoint(x: center.x - axle, y: center.y + flank), CGPoint(x: center.x + axle, y: center.y + flank)]
+        }
+        return [CGPoint(x: center.x + flank, y: center.y - axle), CGPoint(x: center.x + flank, y: center.y + axle)]
     }
 
     static func orientedRectangle(
@@ -552,18 +555,5 @@ enum CityActorFootprints {
             upperHull: scaled(0.72),
             cockpit: scaled(0.32)
         )
-    }
-
-    private static func oriented(
-        offsets: [CGPoint],
-        center: CGPoint,
-        alongX: Bool
-    ) -> [CGPoint] {
-        offsets.map { offset in
-            if alongX {
-                return CGPoint(x: center.x + offset.x, y: center.y + offset.y)
-            }
-            return CGPoint(x: center.x - offset.y, y: center.y + offset.x)
-        }
     }
 }

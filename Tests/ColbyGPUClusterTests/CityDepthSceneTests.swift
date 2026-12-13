@@ -96,7 +96,8 @@ final class CityDepthSceneTests: XCTestCase {
     @MainActor
     func testCommuteCarHitsUntilPaintedOverByBuilding() {
         let camera = CityCamera(scale: 3, translation: CGSize(width: -520, height: -115))
-        let car = CityRenderer.carDepthBox(x: 19, y: 9.5, alongX: true)
+        let vehicle = CityVehicleSystem.parked(plotID: "node", x: 19, y: 9.5, hash: 0)
+        let car = CityVoxelVehicles.depthBox(for: vehicle)
         let wall = CityWorldBox(x: 10, y: 10, w: 10, d: 4, z1: 8)
         let illuminatedCar = CitySceneEntity(sortKey: 28.5, box: car, hitTarget: .commuteCar("node|job"))
         let point = camera.apply(IsoProjection.project(19, 9.5, 0.3))
@@ -106,7 +107,7 @@ final class CityDepthSceneTests: XCTestCase {
         scene.add(CitySceneEntity(sortKey: 27, box: wall, hitTarget: .plot("wall"), hitsProjectedBox: true), payload: ())
         let sink = record(scene, camera: camera)
         XCTAssertEqual(sink.target(at: point), .plot("wall"))
-        let exposedNose = camera.apply(IsoProjection.project(19.9, 9.3, 0.3))
+        let exposedNose = camera.apply(IsoProjection.project(car.maxX - 0.05, car.minY + 0.06, 0.3))
         XCTAssertEqual(sink.target(at: exposedNose), .commuteCar("node|job"))
     }
 
@@ -114,7 +115,7 @@ final class CityDepthSceneTests: XCTestCase {
     func testReverseOrderFindsForegroundTreeInsteadOfBuilding() {
         let camera = CityCamera(scale: 1, translation: .zero)
         let point = IsoProjection.project(12, 12.7, 2)
-        let tree = CityRenderer.treeDepthBox(x: 12, y: 12.7, size: 1.3, baseZ: 0)
+        let tree = CityRenderer.treeDepthBox(Tree(x: 12, y: 12.7, size: 1.3), baseZ: 0)
         let wall = CityWorldBox(x: 10, y: 10, w: 4, d: 2, z1: 7)
         let treeTarget = CityHitTarget.tree(x: 12, y: 12.7, z: 2)
         var scene = CityDepthScene<Void>()
