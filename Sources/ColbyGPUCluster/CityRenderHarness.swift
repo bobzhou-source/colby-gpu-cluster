@@ -14,7 +14,9 @@ import SwiftUI
 ///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening[#n]]
 ///                   [--city-focus-traffic signal|stop[#n]]
 ///                   [--city-focus-agent <id>] [--city-job-elapsed-seconds <sec>]
-///                   [--city-fantasy alien|meteor|zombies|kaiju-beam|golem-ward|dragon] [--city-focus-fantasy]
+///                   [--city-fantasy alien|meteor|zombies|kaiju-beam|golem-ward|dragon|cthulhu|yellow-king|eldritch]
+///                   [--city-focus-fantasy] [--city-healthy] [--city-drain <node>]
+///                   [--city-hover x,y] [--city-hover-fantasy cthulhu|yellowKing|meteor|dragon|alien|zombie|fairyRing]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
 /// retained base world, live overlay) against a synthetic snapshot, so the
@@ -106,6 +108,14 @@ enum CityRenderHarness {
         var fantasy: CityFantasyShowcase?
         /// Centers the camera on the pinned fantasy vignette.
         var focusFantasy = false
+        /// Every node accepting work, about half the GPUs free, no GPU queue.
+        var healthy = false
+        /// Drains this node (status `.drain`, label "Draining").
+        var drainNode: String?
+        /// Pointer position (view points) for the hover card.
+        var hover: CGPoint?
+        /// Hovers the pointer over this mythic entity.
+        var hoverFantasy: CityFantasyKind?
     }
 
     /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
@@ -253,6 +263,21 @@ enum CityRenderHarness {
                 options.fantasy = showcase
             case "--city-focus-fantasy":
                 options.focusFantasy = true
+            case "--city-healthy":
+                options.healthy = true
+            case "--city-drain":
+                options.drainNode = try readValue(key)
+            case "--city-hover":
+                let value = try readValue(key)
+                let parts = value.split(separator: ",").compactMap { Double($0) }
+                guard parts.count == 2 else { throw ArgumentError("\(key) expects x,y, got \(value)") }
+                options.hover = CGPoint(x: parts[0], y: parts[1])
+            case "--city-hover-fantasy":
+                let value = try readValue(key)
+                guard let kind = CityFantasyKind(rawValue: value) else {
+                    throw ArgumentError("\(key) expects one of \(CityFantasyKind.allCases.map(\.rawValue)), got \(value)")
+                }
+                options.hoverFantasy = kind
             case "--city-identity":
                 options.identity = ClusterIdentity(clusterUsername: try readValue(key), localUsername: "")
             default:
@@ -269,7 +294,8 @@ enum CityRenderHarness {
     static func auditPlacement(
         scape: CityScape,
         staticPaths: CitySceneStaticPaths,
-        vehicles: CityVehicleFrame? = nil
+        vehicles: CityVehicleFrame? = nil,
+        fantasy: CityFantasyLayout? = nil
     ) -> Int {
         let plan = staticPaths.placement
         let footprints = staticPaths.occupancy.footprints
@@ -366,8 +392,20 @@ enum CityRenderHarness {
         let fantasyClearances = Dictionary(uniqueKeysWithValues: CityWhimsy.meadowActivityBlockers.map {
             ($0, CityFantasySites.siteGap)
         })
-        let fantasyViolations = audit(fantasySites.map { (rect: $0.rect, label: "fantasy:\($0.name)") },
+        var fantasyViolations = audit(fantasySites.map { (rect: $0.rect, label: "fantasy:\($0.name)") },
                                       clearances: fantasyClearances, ownTag: .activity, name: "fantasy sites")
+        if let fantasy {
+            if let abyss = fantasy.abyss {
+                print(String(format: "placement-audit: cthulhu abyss at %.1f,%.1f", abyss.x, abyss.y))
+            }
+            for (id, site) in fantasy.kingSites.sorted(by: { $0.key < $1.key }) {
+                print(String(format: "placement-audit: yellow-king site for %@ at %.1f,%.1f", id, site.x, site.y))
+            }
+            let eldritch = fantasy.eldritchViolations(occupancy: staticPaths.occupancy, bounds: staticPaths.groundWorldBounds)
+            for line in eldritch { print("placement-audit ELDRITCH: \(line)") }
+            print("placement-audit: \(eldritch.count) eldritch site violations")
+            fantasyViolations += eldritch.count
+        }
         let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations + fantasyViolations
             + poleViolations + poleSurface + missingPoles
             + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
@@ -454,9 +492,115 @@ enum CityRenderHarness {
             return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
         case .dragon:
             return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
+        case .cthulhu:
+            return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) }
+        case .yellowKing:
+            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, 1.2) }
+        case .eldritch:
+            let points = [
+                fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) },
+                fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, 1.2) },
+                IsoProjection.project(kaiju.x, kaiju.y, 10),
+                IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 3),
+            ].compactMap { $0 }
+            print("render-city: eldritch cast at \(points.map { "\(Int($0.x)),\(Int($0.y))" }.joined(separator: " "))")
+            let xs = points.map(\.x), ys = points.map(\.y)
+            return CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
         case nil:
             return nil
         }
+    }
+
+    /// Projected point over a mythic entity for `--city-hover-fantasy`.
+    private static func fantasyHoverPoint(_ fantasy: CityFantasyFrame, kind: CityFantasyKind) -> CGPoint? {
+        switch kind {
+        case .cthulhu:
+            return fantasy.cthulhu.map {
+                IsoProjection.project($0.site.x, $0.site.y, CityWaterline.surfaceZ
+                    + ($0.stage == .risen ? CityVoxelEldritch.cthulhuHeight * 0.5 : 0.8))
+            }
+        case .yellowKing:
+            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + 0.9) }
+        case .meteor:
+            return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 0.3) }
+        case .dragon:
+            return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z) }
+        case .alien:
+            return fantasy.alien?.scouts.first.map { IsoProjection.project($0.x, $0.y, $0.z + 0.3) }
+        case .zombie:
+            return fantasy.zombies.first.map { IsoProjection.project($0.actor.x, $0.actor.y, 0.8) }
+        case .fairyRing:
+            return fantasy.fairy.map { IsoProjection.project($0.center.x, $0.center.y, 0.15) }
+        }
+    }
+
+    /// `--city-healthy`: drained/unknown nodes return to service, the big
+    /// GPU nodes run at half allocation, and the GPU queue is empty.
+    static func healthySnapshot(_ snapshot: ClusterSnapshot) -> ClusterSnapshot {
+        func heal(_ node: ClusterNode) -> ClusterNode {
+            let count = node.gpuCount
+            let used = count >= 4 ? node.allocatedGPUCount / 2 : node.allocatedGPUCount
+            let gres = node.gres.map {
+                GPUResource(gpuType: $0.gpuType, profile: $0.profile, vramGB: $0.vramGB, count: $0.count,
+                            used: count >= 4 ? used : $0.used)
+            }
+            let jobs = count >= 4 ? Array(node.jobs.prefix(used)) : node.jobs
+            var status = node.status
+            if count > 0 {
+                status = used == 0 ? .idle : used == count ? .busy : .partial
+            } else if status == .drain || status == .unknown {
+                status = .idle
+            }
+            let (state, label) = switch status {
+            case .idle: ("IDLE", "Idle")
+            case .busy: ("ALLOCATED", "Allocated")
+            default: ("MIXED", "Mixed")
+            }
+            var healed = ClusterNode(name: node.name, gres: gres, state: state, status: status, stateLabel: label,
+                                     jobs: jobs, cpu: node.cpu, memoryMB: node.memoryMB)
+            healed.kind = node.kind
+            healed.partitions = node.partitions
+            return healed
+        }
+        var snapshot = snapshot
+        snapshot.nodes = snapshot.nodes.map(heal)
+        snapshot.cpuNodes = snapshot.cpuNodes.map(heal)
+        snapshot.pending = []
+        // Cool every GPU below the hot threshold: a healthy city stirs nothing.
+        if var telemetry = snapshot.telemetry {
+            for (name, var node) in telemetry.nodes {
+                for index in node.devices.indices {
+                    node.devices[index].temperatureCelsius = node.devices[index].temperatureCelsius
+                        .map { min($0, ClusterMood.hotTemperatureCelsius - 12) }
+                }
+                telemetry.nodes[name] = node
+            }
+            snapshot.telemetry = telemetry
+        }
+        return snapshot
+    }
+
+    /// `--city-drain <node>`: that node drains with its work evicted.
+    static func drainedSnapshot(_ snapshot: ClusterSnapshot, node name: String) throws -> ClusterSnapshot {
+        func drain(_ node: ClusterNode) -> ClusterNode {
+            guard node.name == name else { return node }
+            let gres = node.gres.map {
+                GPUResource(gpuType: $0.gpuType, profile: $0.profile, vramGB: $0.vramGB, count: $0.count, used: 0)
+            }
+            var drained = ClusterNode(name: node.name, gres: gres, state: "DRAIN", status: .drain, stateLabel: "Draining",
+                                      jobs: [], cpu: node.cpu.map { SchedulerAllocation(total: $0.total, allocated: 0) },
+                                      memoryMB: node.memoryMB)
+            drained.kind = node.kind
+            drained.partitions = node.partitions
+            return drained
+        }
+        guard (snapshot.nodes + snapshot.cpuNodes).contains(where: { $0.name == name }) else {
+            throw ArgumentError("No node \(name) to drain")
+        }
+        var snapshot = snapshot
+        snapshot.nodes = snapshot.nodes.map(drain)
+        snapshot.cpuNodes = snapshot.cpuNodes.map(drain)
+        return snapshot
     }
 
     private static func render(options: Options) throws {
@@ -511,6 +655,8 @@ enum CityRenderHarness {
                 pending: snapshot.pending
             )
         }
+        if options.healthy { snapshot = healthySnapshot(snapshot) }
+        if let node = options.drainNode { snapshot = try drainedSnapshot(snapshot, node: node) }
         if let seconds = options.jobElapsedSeconds {
             snapshot = withRunningElapsed(snapshot, seconds: seconds)
         }
@@ -659,7 +805,12 @@ enum CityRenderHarness {
                                    moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
                                    sample: sample, fantasyShowcase: options.fantasy)
         if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
-            auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles)
+            let haunted = director.mythicSignals(scape: scape, date: options.date, mood: moodOverride).hauntedPlotIDs
+            auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles,
+                           fantasy: director.fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: haunted))
+        }
+        for kind in CityFantasyKind.allCases {
+            if let text = frame.fantasy.reasonText(for: kind) { print("render-city: fantasy \(kind.rawValue) · \(text)") }
         }
         if let id = options.focusAgent {
             guard let agent = frame.agents.first(where: { $0.id == id }) else {
@@ -672,6 +823,15 @@ enum CityRenderHarness {
             centerCamera(on: center)
         }
         let cameraSnapshot = camera
+        var hoverPoint = options.hover
+        if let kind = options.hoverFantasy {
+            guard let point = fantasyHoverPoint(frame.fantasy, kind: kind) else {
+                throw ArgumentError("No \(kind.rawValue) in this frame to hover over")
+            }
+            hoverPoint = cameraSnapshot.apply(point)
+            print("render-city: hovering \(kind.rawValue) at \(hoverPoint!)")
+        }
+        let hitSink = hoverPoint == nil ? nil : CitySceneHitSink()
         let geometrySignature = CityScape.geometrySignature(of: snapshot)
         let plateBounds = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
         let content = ZStack {
@@ -735,9 +895,10 @@ enum CityRenderHarness {
                     band: band,
                     frame: frame,
                     refreshState: .fresh,
-                    hoverPoint: nil,
+                    hoverPoint: hoverPoint,
                     selectedPlotID: nil,
-                    bubble: nil
+                    bubble: nil,
+                    hitSink: hitSink
                 )
             }
         }

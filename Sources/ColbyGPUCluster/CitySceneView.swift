@@ -1770,6 +1770,7 @@ struct CitySceneView: View {
                     date: date,
                     policy: CityWorldPolicy(sample: paletteFrame.sample, weatherTier: backdropMood.tier,
                                             storm: backdropMood.tier == .storm, wind: backdropMood.wind),
+                    signals: director.mythicSignals(scape: scape, date: date),
                     showcase: nil, reduceMotion: reduceMotion
                 )
             )
@@ -2407,7 +2408,7 @@ struct CitySceneView: View {
         case let .plot(id), let .civicIsland(id):
             director.triggerPlotPulse(plotID: id, at: date)
             selectedPlotID = id
-        case .duck, .worksGate, .activity:
+        case .duck, .worksGate, .activity, .fantasy:
             break // Their click bubbles follow the painted entity.
         }
     }

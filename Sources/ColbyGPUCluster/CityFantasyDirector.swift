@@ -10,6 +10,10 @@ enum CityFantasyShowcase: String, CaseIterable, Sendable {
     case kaijuBeam = "kaiju-beam"
     case golemWard = "golem-ward"
     case dragon
+    case cthulhu
+    case yellowKing = "yellow-king"
+    /// Cthulhu, the Yellow King, the golem ward and the kaiju's sky-breath together.
+    case eldritch
 }
 
 /// Static ground the fantasy vignettes own. Resolved once with the rest of
@@ -33,12 +37,15 @@ struct CityFantasySites: Sendable, Equatable {
     static let fairyHalf: CGFloat = 1.25
     static let craterHalf: CGFloat = 1.7
     static let landingHalf: CGFloat = 1.6
+    /// The Yellow King's fallback plaza omen site.
+    static let omenHalf: CGFloat = CityFantasyLayout.kingHalf
     /// Every site keeps this much open meadow around its footprint.
     static let siteGap: CGFloat = 0.5
 
     var fairyRing: CGPoint?
     var crater: CGPoint?
     var landing: Landing?
+    var omen: CGPoint?
 
     /// Footprints the placement audit checks, by name.
     var footprints: [(name: String, rect: CGRect)] {
@@ -46,6 +53,7 @@ struct CityFantasySites: Sendable, Equatable {
         if let fairyRing { out.append(("fairy-ring", Self.square(fairyRing, Self.fairyHalf))) }
         if let crater { out.append(("meteor-crater", Self.square(crater, Self.craterHalf))) }
         if let landing { out.append(("alien-landing", Self.square(landing.center, Self.landingHalf))) }
+        if let omen { out.append(("yellow-king-omen", Self.square(omen, Self.omenHalf))) }
         return out
     }
 
@@ -54,7 +62,7 @@ struct CityFantasySites: Sendable, Equatable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.fairyRing == rhs.fairyRing && lhs.crater == rhs.crater && lhs.landing == rhs.landing
+        lhs.fairyRing == rhs.fairyRing && lhs.crater == rhs.crater && lhs.landing == rhs.landing && lhs.omen == rhs.omen
     }
 
     /// Picks the three sites on open meadow and registers them. Runs after
@@ -182,6 +190,19 @@ struct CityFantasySites: Sendable, Equatable {
             occupancy.register(rect: square(point, craterHalf), tag: .activity)
             break
         }
+
+        // The Yellow King's omen: an open patch of plaza meadow near town,
+        // used when no faulted node offers ground of its own.
+        for point in ring(around: hub, radii: stride(from: 6, through: 90, by: 1.5).map { CGFloat($0) }, steps: 24)
+            .sorted(by: { lhs, rhs in
+                let l = hypot(lhs.x - hub.x, lhs.y - hub.y), r = hypot(rhs.x - hub.x, rhs.y - hub.y)
+                return abs(l - r) > 0.01 ? l < r : (lhs.x + lhs.y, lhs.x) > (rhs.x + rhs.y, rhs.x)
+            })
+        where clear(point, omenHalf + 0.4) {
+            sites.omen = point
+            occupancy.register(rect: square(point, omenHalf), tag: .activity)
+            break
+        }
         return sites
     }
 }
@@ -201,13 +222,27 @@ struct CityFantasyLayout: Sendable {
     let wardCenter: CGPoint
     /// Radius of the golem's ground ward ring, in world units.
     let wardRadius: CGFloat
-    let drainedPlotIDs: [String]
+    /// Drained, down or recently failed plots, in fault order.
+    let hauntedPlotIDs: [String]
+    /// Deep lagoon water where Cthulhu rises; nil if no clear water exists.
+    let abyss: CGPoint?
+    /// Where the Yellow King hovers beside each haunted plot.
+    let kingSites: [String: CGPoint]
+    /// The raised civic (CPU) district: its decks would hide a King on the
+    /// ground between them, so he hovers outside it.
+    let civicKeepOut: CGRect?
 
     static let lampKeepAway: CGFloat = 1.7
     static let shambleSpeed: CGFloat = 0.42
+    /// Cthulhu's reach on the water (tentacle ring plus a tentacle) and the
+    /// open water it keeps beyond it.
+    static let abyssRadius: CGFloat = CityVoxelEldritch.tentacleRing + 0.45
+    static let abyssGap: CGFloat = 0.6
+    /// Half-width of the Yellow King's hovering footprint.
+    static let kingHalf: CGFloat = 1.4
 
     @MainActor static func make(scape: CityScape, staticPaths: CitySceneStaticPaths, graph: CityNavGraph,
-                     drainedPlotIDs: [String]) -> CityFantasyLayout {
+                     hauntedPlotIDs: [String]) -> CityFantasyLayout {
         let sites = staticPaths.placement.fantasy
         let bounds = staticPaths.groundWorldBounds
         let golem = CityRenderer.sleepingTitanGeometry(worldBounds: bounds)
@@ -217,8 +252,8 @@ struct CityFantasyLayout: Sendable {
         let wardRadius = hypot(titan.width, titan.height) * 0.31 + 1.5
         let lamps = scape.lamps.map { CGPoint(x: $0.0, y: $0.1) }
 
-        // Shambler beats: from drained plots, else the town's outskirts.
-        var seeds: [CGPoint] = drainedPlotIDs.compactMap { id in
+        // Shambler beats: from haunted plots, else the town's outskirts.
+        var seeds: [CGPoint] = hauntedPlotIDs.compactMap { id in
             scape.plots.first { $0.id == id }.map { CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.d / 2) }
         }
         if seeds.isEmpty, !scape.plots.isEmpty {
@@ -270,9 +305,169 @@ struct CityFantasyLayout: Sendable {
             CGPoint(x: river.x, y: river.y), east,
             CGPoint(x: east.x + 18, y: east.y - 10),
         ]
+        let abyss = abyssSite(occupancy: staticPaths.occupancy, ward: ward, wardRadius: wardRadius)
+        let civic = scape.plots.filter(\.isCivic).reduce(CGRect.null) {
+            $0.union(CGRect(x: $1.x, y: $1.y, width: $1.w, height: $1.d))
+        }
+        let keepOut = civic.isNull ? nil : civic.insetBy(dx: -2, dy: -2)
+        var kings: [String: CGPoint] = [:]
+        for id in hauntedPlotIDs where kings[id] == nil {
+            guard let plot = scape.plots.first(where: { $0.id == id }) else { continue }
+            if let site = kingSite(near: CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2),
+                                   occupancy: staticPaths.occupancy, bounds: bounds, keepOut: keepOut) {
+                kings[id] = site
+            }
+        }
         return CityFantasyLayout(sites: sites, zombieRoutes: routes, studySpots: spots,
                                  dragonPath: dragon, wardCenter: ward, wardRadius: wardRadius,
-                                 drainedPlotIDs: drainedPlotIDs)
+                                 hauntedPlotIDs: hauntedPlotIDs, abyss: abyss, kingSites: kings,
+                                 civicKeepOut: keepOut)
+    }
+
+    // MARK: Eldritch sites (Wave 11)
+
+    /// Every Cthulhu and Yellow King site problem, for the placement audit.
+    @MainActor func eldritchViolations(occupancy: CityOccupancy, bounds: CGRect) -> [String] {
+        var out: [String] = []
+        if let abyss {
+            out += Self.abyssViolations(abyss, occupancy: occupancy, ward: wardCenter, wardRadius: wardRadius)
+        } else {
+            out.append("cthulhu: no clear abyss site")
+        }
+        let safe = bounds.insetBy(dx: 3, dy: 3)
+        for (id, site) in kingSites.sorted(by: { $0.key < $1.key }) {
+            out += Self.kingViolations(site, occupancy: occupancy, bounds: safe, keepOut: civicKeepOut)
+                .map { "\(id): \($0)" }
+        }
+        return out
+    }
+
+    /// Open meadow or plaza beside a faulted plot, nearest first and
+    /// camera-side first, clear of every King blocker (other vignettes
+    /// included). Plots deep in the civic district search farther out.
+    static func kingSite(near center: CGPoint, occupancy: CityOccupancy, bounds: CGRect,
+                         keepOut: CGRect?) -> CGPoint? {
+        let safe = bounds.insetBy(dx: 3, dy: 3)
+        for radius in stride(from: CGFloat(2.5), through: 40, by: 0.75) {
+            let points = (0..<24).map { i -> CGPoint in
+                let a = CGFloat(i) / 24 * 2 * .pi
+                return CGPoint(x: center.x + cos(a) * radius, y: center.y + sin(a) * radius)
+            }.sorted { ($0.x + $0.y, $0.x) > ($1.x + $1.y, $1.x) }
+            for point in points where kingViolations(point, occupancy: occupancy, bounds: safe, keepOut: keepOut).isEmpty {
+                return point
+            }
+        }
+        return nil
+    }
+
+    /// The King hovers over open meadow or a paved plaza: anything a plaza
+    /// activity must clear, plus water, the bridge, woods, hills and camp.
+    static let kingBlockers = CityWhimsy.plazaActivityBlockers.union([
+        .river, .bridge, .woodland, .terrain, .intersection, .campground, .campClearing,
+    ])
+
+    static func kingViolations(_ point: CGPoint, occupancy: CityOccupancy, bounds: CGRect,
+                               keepOut: CGRect?) -> [String] {
+        let rect = CityFantasySites.square(point, kingHalf + CityFantasySites.siteGap)
+        var out: [String] = []
+        if !bounds.contains(rect) { out.append("yellow-king leaves the ground plate") }
+        if let keepOut, keepOut.intersects(rect) { out.append("yellow-king x civic district") }
+        for footprint in occupancy.footprints
+        where kingBlockers.contains(footprint.tag) && footprint.rect.intersects(rect) {
+            out.append("yellow-king x \(footprint.tag)")
+        }
+        if occupancy.touchesWater(rect, margin: 0) { out.append("yellow-king x water") }
+        return out
+    }
+
+    private static let riverWater = CityOccupancy.Polygon(
+        points: CityScape.riverPolygon().map { CGPoint(x: $0.0, y: $0.1) }, tag: .river)
+    private static let riverIsland = CityOccupancy.Polygon(
+        points: CityScape.riverIslandPolygon().map { CGPoint(x: $0.0, y: $0.1) }, tag: .river)
+    /// True when no river duck's lane comes within Cthulhu's reach of
+    /// `point` anywhere along the stretch of river it spans.
+    @MainActor private static func clearOfDucks(_ point: CGPoint) -> Bool {
+        let s = riverCoordinates(point).s
+        let reach = abyssRadius + 0.3
+        for station in stride(from: s - 0.06, through: s + 0.06, by: 0.004) where (0...1).contains(station) {
+            for duck in 0..<CityRenderer.riverDuckCount {
+                let p = CityScape.riverPoint(station, lateral: CityRenderer.riverDuckLateral(duck, s: station))
+                if hypot(p.x - point.x, p.y - point.y) < reach { return false }
+            }
+        }
+        return true
+    }
+
+    /// River flow parameter and pure-x lateral offset of a world point.
+    static func riverCoordinates(_ p: CGPoint) -> (s: CGFloat, lateral: CGFloat) {
+        let s = (p.y - 28) / 112
+        return (s, p.x - CityScape.riverCenter(s).x)
+    }
+
+    /// Lagoon water clear of banks, the island, the bridge, the ferry run,
+    /// duck lanes, the rowboat's loop, the port and the golem's ward. Picks
+    /// the candidate with the widest open water around it.
+    @MainActor static func abyssSite(occupancy: CityOccupancy, ward: CGPoint, wardRadius: CGFloat) -> CGPoint? {
+        let r = abyssRadius + abyssGap
+        var candidates: [(point: CGPoint, margin: CGFloat)] = []
+        for step in 0...120 {
+            let s = 0.35 + CGFloat(step) * 0.005
+            let half = CityScape.riverHalfWidth(s)
+            let east = half + CityScape.riverLagoonBulge(s)
+            // The channel runs diagonally: perpendicular widths are lateral / sqrt 2.
+            for lateral in stride(from: CGFloat(4), through: east, by: 0.25) {
+                let margin = min((east - lateral) / 2.squareRoot(), (half + lateral) / 2.squareRoot()) - r
+                guard margin >= 0 else { continue }
+                let p = CityScape.riverPoint(s, lateral: lateral)
+                let point = CGPoint(x: p.x, y: p.y)
+                let boat = CityRenderer.rowboatWorldAnchor, port = CityVoxelWaterfront.pivot
+                guard hypot(boat.x - p.x, boat.y - p.y) >= abyssRadius + CityRenderer.rowboatLoopRadius + 1.4,
+                      hypot(port.x - p.x, port.y - p.y) >= abyssRadius + 6,
+                      hypot(ward.x - p.x, ward.y - p.y) >= wardRadius + abyssRadius + 2,
+                      clearOfDucks(point) else { continue }
+                candidates.append((point, margin))
+            }
+        }
+        candidates.sort { $0.margin != $1.margin ? $0.margin > $1.margin : ($0.point.y, $0.point.x) < ($1.point.y, $1.point.x) }
+        return candidates.first {
+            abyssViolations($0.point, occupancy: occupancy, ward: ward, wardRadius: wardRadius).isEmpty
+        }?.point
+    }
+
+    /// Every reason `point` cannot host Cthulhu; empty when clear. Shared by
+    /// site selection, the placement audit and tests.
+    @MainActor static func abyssViolations(_ point: CGPoint, occupancy: CityOccupancy, ward: CGPoint,
+                                           wardRadius: CGFloat) -> [String] {
+        var out: [String] = []
+        let r = abyssRadius + abyssGap
+        let ring = (0..<24).map { i -> CGPoint in
+            let a = CGFloat(i) / 24 * 2 * .pi
+            return CGPoint(x: point.x + cos(a) * r, y: point.y + sin(a) * r)
+        } + [point]
+        if !ring.allSatisfy(riverWater.contains) { out.append("cthulhu x shore") }
+        if ring.contains(where: riverIsland.contains) { out.append("cthulhu x island") }
+        if ring.contains(where: { CityRiverLife.isNearBridge(x: $0.x, y: $0.y) }) { out.append("cthulhu x bridge") }
+        var blockers = CityWhimsy.meadowActivityBlockers
+        blockers.remove(.river)
+        if !occupancy.isClear(rect: CityFantasySites.square(point, r), blockedBy: blockers) {
+            out.append("cthulhu x occupancy")
+        }
+        let ferryClear = abyssRadius + 1.5
+        if stride(from: CGFloat(0.06), through: 0.94, by: 0.004).contains(where: { station in
+            let f = CityVehicleSystem.ferryPath(station)
+            return hypot(f.x - point.x, f.y - point.y) < ferryClear
+        }) {
+            out.append("cthulhu x ferry")
+        }
+        if !clearOfDucks(point) { out.append("cthulhu x duck lane") }
+        let boat = CityRenderer.rowboatWorldAnchor
+        if hypot(boat.x - point.x, boat.y - point.y) < abyssRadius + CityRenderer.rowboatLoopRadius + 1.4 {
+            out.append("cthulhu x rowboat")
+        }
+        let port = CityVoxelWaterfront.pivot
+        if hypot(port.x - point.x, port.y - point.y) < abyssRadius + 6 { out.append("cthulhu x port") }
+        if hypot(ward.x - point.x, ward.y - point.y) < wardRadius + abyssRadius + 2 { out.append("cthulhu x golem") }
+        return out
     }
 
     /// The longest sidewalk run near `seed` that stays out of every warm
@@ -360,6 +555,8 @@ struct CityFantasyFrame: Sendable, Equatable {
         let beam: Double
         let scouts: [Actor]
         let elapsed: TimeInterval
+        /// Why they came, e.g. "Alien scouts · lease exp 12m".
+        var reasonText = ""
     }
 
     struct Meteor: Sendable, Equatable {
@@ -373,6 +570,9 @@ struct CityFantasyFrame: Sendable, Equatable {
         /// 1 white-hot, 0 cold glass.
         let heat: Double
         let elapsed: TimeInterval
+        /// A multi-GPU or own job lands a bigger fireball.
+        var grand = false
+        var reasonText = ""
     }
 
     struct ShootingStar: Sendable, Equatable {
@@ -392,6 +592,8 @@ struct CityFantasyFrame: Sendable, Equatable {
         var skyBeam: CGFloat = 0
         var charge: Double = 0
         var glance = 0
+        /// Live GPU heat behind the charge; nil leaves the kaiju's own reason.
+        var reasonText: String?
     }
 
     struct Golem: Sendable, Equatable {
@@ -401,6 +603,29 @@ struct CityFantasyFrame: Sendable, Equatable {
         /// Ward ring center and radius in world units.
         var center: CGPoint = .zero
         var radius: CGFloat = 0
+        var reasonText: String?
+    }
+
+    struct Cthulhu: Sendable, Equatable {
+        enum Stage: Sendable, Equatable { case stirring, risen }
+        let site: CGPoint
+        let stage: Stage
+        /// 0...1 how far the body has breached the surface.
+        let rise: Double
+        /// Animation clock in seconds (0 under reduce motion).
+        let clock: Double
+        let reasonText: String
+    }
+
+    struct YellowKing: Sendable, Equatable {
+        let x: CGFloat
+        let y: CGFloat
+        /// Hover height of the hem above the ground.
+        let z: CGFloat
+        /// 0...1 with the number of live faults.
+        let intensity: Double
+        let clock: Double
+        let reasonText: String
     }
 
     struct Dragon: Sendable, Equatable {
@@ -410,11 +635,13 @@ struct CityFantasyFrame: Sendable, Equatable {
         let heading: CGFloat
         let wing: Double
         let opacity: Double
+        var reasonText = ""
     }
 
     struct FairyRing: Sendable, Equatable {
         let center: CGPoint
         let glow: Double
+        var reasonText = ""
     }
 
     var alien: AlienVisit?
@@ -425,28 +652,53 @@ struct CityFantasyFrame: Sendable, Equatable {
     var golem = Golem()
     var dragon: Dragon?
     var fairy: FairyRing?
+    var cthulhu: Cthulhu?
+    var yellowKing: YellowKing?
+    /// Shambler hover text, shared by the whole pack.
+    var zombieReasonText = ""
     /// Walkers near these points hurry away with a "!".
     var startle: [CGPoint] = []
+    var startleReason = ""
     /// Scholars walk over to study this crater while it smokes.
     var studySite: CGPoint?
 
     static let empty = CityFantasyFrame()
 
+    /// Cthulhu, the Yellow King or shamblers: the cluster is in trouble.
+    var hasEldritch: Bool { cthulhu != nil || yellowKing != nil || !zombies.isEmpty }
+
     /// True when nothing but the always-on quiet details (golem runes and
-    /// birds, the daytime mushroom ring) is showing.
+    /// birds, the fairy ring's free-GPU glow) is showing.
     var isQuiet: Bool {
-        alien == nil && meteor == nil && stars.isEmpty && zombies.isEmpty && kaiju.skyBeam == 0
-            && golem.ward == 0 && dragon == nil && (fairy?.glow ?? 0) == 0
+        alien == nil && meteor == nil && stars.isEmpty && !hasEldritch && kaiju.skyBeam == 0
+            && golem.ward == 0 && dragon == nil
     }
+
+    /// Live hover text for a painted mythic entity; nil once it has gone.
+    func reasonText(for kind: CityFantasyKind) -> String? {
+        let text: String? = switch kind {
+        case .cthulhu: cthulhu?.reasonText
+        case .yellowKing: yellowKing?.reasonText
+        case .meteor: meteor?.reasonText
+        case .dragon: dragon?.reasonText
+        case .alien: alien?.reasonText
+        case .zombie: zombies.isEmpty ? nil : zombieReasonText
+        case .fairyRing: fairy?.reasonText
+        }
+        return text?.isEmpty == false ? text : nil
+    }
+}
+
+/// Mythic entities that carry hover/tap text.
+enum CityFantasyKind: String, CaseIterable, Sendable {
+    case cthulhu, yellowKing, meteor, dragon, alien, zombie, fairyRing
 }
 
 enum CityFantasyDirector {
     static let alienPeriod: TimeInterval = 300
     static let alienVisit: TimeInterval = 40
-    static let meteorPeriod: TimeInterval = 600
     static let meteorLife: TimeInterval = 190
     static let kaijuBeamPeriod: TimeInterval = 26
-    static let dragonPeriod: TimeInterval = 90
     static let dragonFlight: TimeInterval = 56
     /// Alien scouts are 22 texels; shamblers are exact human height.
     static let scoutTexels = 22
@@ -465,74 +717,112 @@ enum CityFantasyDirector {
         min(max((x - a) / (b - a), 0), 1)
     }
 
+    /// Live cadences: each only runs while its cluster condition holds.
+    static let pendingVisitPeriod: TimeInterval = 150
+    static let headroomDragonPeriod: TimeInterval = 180
+    static let completionStarBurst: TimeInterval = 8
+
     static func frame(
         layout: CityFantasyLayout,
         date: Date,
         dayFraction t: Double,
         policy: CityWorldPolicy,
-        mood: ClusterMood,
+        signals: CityMythicSignals,
         showcase: CityFantasyShowcase?,
         reduceMotion: Bool,
         patrol: CityWhimsy.UFOEvent,
+        patrolBusy: Bool = false,
         kaiju: CityWhimsy.KaijuPose,
         ferry: CGPoint?
     ) -> CityFantasyFrame {
         var out = CityFantasyFrame()
         let now = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let sites = layout.sites
+        let live = showcase == nil
+        let eldritch = showcase == .eldritch
+        func age(_ at: Date?) -> TimeInterval? {
+            guard let at else { return nil }
+            let seconds = date.timeIntervalSince(at)
+            return seconds >= 0 ? seconds : nil
+        }
 
-        // Alien scouts.
+        // Alien scouts: an expiring lease, queued GPU work, or night recon
+        // over open GPUs. Only a full storm grounds the saucer, and a saucer
+        // already investigating (a lease, a launch, a drain) is never recalled.
         if let landing = sites.landing {
-            let cycle = Int(floor(now / alienPeriod))
-            var elapsed: TimeInterval?
+            var visit: (elapsed: TimeInterval, scouts: Int, reason: String)?
+            let pending = signals.pendingGPU
+            let queueText = pending > 0
+                ? "Alien scouts · tracking \(pending) queued GPU \(pending == 1 ? "job" : "jobs")"
+                : "Alien scouts · a job just queued"
+            let reconText = "Alien scouts · scanning \(signals.freeGPUs) free \(signals.freeGPUs == 1 ? "GPU" : "GPUs")"
             if showcase == .alien {
-                elapsed = 18
-            } else if showcase == nil, policy.alienVisitsAllowed, !reduceMotion, hash("alien", cycle) < 0.5 {
-                let into = now - Double(cycle) * alienPeriod
-                if into < alienVisit { elapsed = into }
+                visit = (18, 2, signals.leaseMinutes.map { "Alien scouts · lease exp \($0)m" }
+                    ?? (pending > 0 ? queueText : reconText))
+            } else if live, !reduceMotion, !patrolBusy, signals.tier < .storm, !policy.golemStormWard {
+                // The patrol saucer answers the lease warning itself; scouts
+                // land as a reminder every period while it is still expiring.
+                if let leaseAge = age(signals.leaseAt), leaseAge >= alienPeriod,
+                   leaseAge.truncatingRemainder(dividingBy: alienPeriod) < alienVisit, let minutes = signals.leaseMinutes {
+                    visit = (leaseAge.truncatingRemainder(dividingBy: alienPeriod), 2, "Alien scouts · lease exp \(minutes)m")
+                }
+                if visit == nil, let into = age(signals.queuedAt), into < alienVisit {
+                    visit = (into, pending > 1 ? 2 : 1, queueText)
+                }
+                if visit == nil, pending > 0 {
+                    let into = now.truncatingRemainder(dividingBy: pendingVisitPeriod)
+                    if into < alienVisit { visit = (into, pending > 1 ? 2 : 1, queueText) }
+                }
+                if visit == nil, signals.freeGPUs > 0, policy.alienVisitsAllowed {
+                    let into = now.truncatingRemainder(dividingBy: alienPeriod)
+                    if into < alienVisit { visit = (into, signals.freeGPUs >= 4 ? 2 : 1, reconText) }
+                }
             }
-            if let elapsed {
-                let scoutCount = showcase == .alien ? 2 : 1 + Int(hash("scouts", cycle) * 2)
-                out.alien = alienFrame(landing: landing, elapsed: elapsed, patrol: patrol, scouts: scoutCount)
+            if let visit {
+                out.alien = alienFrame(landing: landing, elapsed: visit.elapsed, patrol: patrol, scouts: visit.scouts,
+                                       reason: visit.reason)
                 for scout in out.alien!.scouts where scout.opacity > 0.5 && scout.z < 0.1 {
                     out.startle.append(CGPoint(x: scout.x, y: scout.y))
                 }
             }
         }
 
-        // Shooting stars (drawn by the backdrop) and the meteor.
-        out.stars = shootingStars(date: date, policy: policy, showcase: showcase, reduceMotion: reduceMotion)
+        // Shooting stars (drawn by the backdrop) and the launch meteor.
+        out.stars = shootingStars(date: date, policy: policy, signals: signals, showcase: showcase,
+                                  reduceMotion: reduceMotion)
         if let site = sites.crater {
-            var elapsed: TimeInterval?
+            var strike: (elapsed: TimeInterval, grand: Bool, reason: String)?
             if showcase == .meteor {
-                elapsed = 42
-            } else if showcase == nil, policy.meteorsAllowed || (policy.night > 0.3 && !policy.wet) {
-                let cycle = Int(floor(now / meteorPeriod))
-                let into = now - Double(cycle) * meteorPeriod
-                // Only a strike that began inside a starry window lands.
-                if into < meteorLife, hash("meteor", cycle) < 0.5,
-                   policy.meteorsAllowed || into > 4 {
-                    elapsed = into
-                }
+                strike = (42, true, signals.started.map(meteorText) ?? "Meteor · awaiting the next job launch")
+            } else if live, let started = signals.started, let elapsed = age(started.at), elapsed < meteorLife {
+                strike = (elapsed, started.gpus >= 2 || started.own, meteorText(started))
             }
-            if let elapsed {
+            if let strike {
+                let (elapsed, grand, reason) = strike
                 let fall = elapsed < 2.2 ? elapsed / 2.2 : nil
                 let impact = elapsed >= 2.2 && elapsed < 4.6 ? (elapsed - 2.2) / 2.4 : nil
                 let crater = elapsed < 2.2 ? 0 : 1 - window(elapsed, 150, meteorLife)
                 let heat = elapsed < 2.2 ? 1 : 1 - 0.85 * window(elapsed, 4, 150)
-                out.meteor = .init(site: site, fall: fall, impact: impact, crater: crater, heat: heat, elapsed: elapsed)
+                out.meteor = .init(site: site, fall: fall, impact: impact, crater: crater, heat: heat, elapsed: elapsed,
+                                   grand: grand, reasonText: reason)
                 if elapsed > 6 && elapsed < 150 { out.studySite = site }
             }
         }
 
-        // Shamblers.
-        let zombieWindow = zombieRemaining(now: now, t: t, policy: policy, drained: !layout.drainedPlotIDs.isEmpty)
-        let zombiesOn = showcase == .zombies || (showcase == nil && !reduceMotion && zombieWindow != nil)
-        if zombiesOn, !layout.zombieRoutes.isEmpty {
-            let remaining = showcase == .zombies ? 60 : zombieWindow ?? 0
+        // Shamblers: only a drained/down node or a recent failure raises them.
+        let haunting = signals.faults.filter(\.haunts)
+        var remaining: TimeInterval?
+        if showcase == .zombies {
+            remaining = 60
+        } else if live || showcase == .yellowKing || eldritch, !haunting.isEmpty {
+            remaining = signals.hauntRemaining(at: date) ?? .infinity
+        } else if live, let since = age(signals.recoveredAt), since < 3.5 {
+            remaining = 3.5 - since
+        }
+        if let remaining, remaining > 0, !layout.zombieRoutes.isEmpty, !(reduceMotion && live && haunting.isEmpty) {
             let poof = remaining < 3.5 ? 1 - remaining / 3.5 : nil
-            let count = min(4, max(2, 2 + layout.drainedPlotIDs.count))
-            let clock = showcase == .zombies ? 31.0 : now
+            let count = min(4, max(2, 1 + haunting.count))
+            let clock = live ? now : 31.0
             for index in 0..<count {
                 let route = layout.zombieRoutes[index % layout.zombieRoutes.count]
                 let offset = CGFloat(index / layout.zombieRoutes.count) * 3.1 + CGFloat(index) * 1.3
@@ -541,16 +831,37 @@ enum CityFantasyDirector {
                 out.zombies.append(.init(actor: actor, poof: poof))
                 if poof == nil { out.startle.append(CGPoint(x: actor.x, y: actor.y)) }
             }
+            if let fault = haunting.first {
+                out.zombieReasonText = fault.kind == .drained ? "Drained shamblers · \(fault.label)" : "Shamblers · \(fault.label)"
+            } else {
+                out.zombieReasonText = poof != nil ? "Shamblers · node recovered" : "Shamblers · a drained node"
+            }
         }
 
-        // Kaiju: dorsal charge and a skyward atomic beam under heavy load.
-        if showcase == .kaijuBeam {
+        // Kaiju: dorsal charge with GPU heat; sky-breath under heavy load.
+        let heat = max(signals.load, signals.utilization ?? 0)
+        let charge = ease(window(heat, 0.5, 0.78))
+        let breath = heat >= 0.78 || signals.tier >= .surge
+        if showcase == .kaijuBeam || eldritch {
             out.kaiju.skyBeam = 0.95
             out.kaiju.charge = 1
-        } else if showcase == nil, policy.kaijuSkyBeam, !reduceMotion, kaiju.state != .roarSalute {
-            let into = now.truncatingRemainder(dividingBy: kaijuBeamPeriod)
-            out.kaiju.charge = window(into, 0, 2) * (1 - window(into, 5.5, 7))
-            if into > 2, into < 5.5 { out.kaiju.skyBeam = CGFloat(sin((into - 2) / 3.5 * .pi)) }
+        } else if live, charge > 0 || breath, kaiju.state != .roarSalute {
+            if reduceMotion {
+                out.kaiju.charge = charge
+            } else if breath {
+                let into = now.truncatingRemainder(dividingBy: kaijuBeamPeriod)
+                out.kaiju.charge = max(0.6 * charge, window(into, 0, 2) * (1 - window(into, 5.5, 7)))
+                if into > 2, into < 5.5 { out.kaiju.skyBeam = CGFloat(sin((into - 2) / 3.5 * .pi)) }
+            } else {
+                out.kaiju.charge = charge * (0.7 + 0.3 * sin(now * 1.3))
+            }
+        }
+        if out.kaiju.charge > 0 || out.kaiju.skyBeam > 0 {
+            let gauge = signals.utilization.map { "GPU util \(Int(($0 * 100).rounded()))%" }
+                ?? "\(signals.usedGPUs)/\(signals.totalGPUs) GPUs allocated"
+            let own = signals.ownJobs > 0 ? " · \(signals.ownJobs) own \(signals.ownJobs == 1 ? "job" : "jobs")" : ""
+            out.kaiju.reasonText = "Kaiju · \(breath || eldritch || showcase == .kaijuBeam ? "sky-breath" : "dorsal plates charging")"
+                + " · \(gauge)\(own)"
         }
         let facing = CGVector(dx: kaiju.heading < 0 ? 0 : 1, dy: kaiju.heading < 0 ? 1 : 0)
         let ufoPoint = out.alien.map { CGPoint(x: $0.ufo.x, y: $0.ufo.y) } ?? CGPoint(x: patrol.x, y: patrol.y)
@@ -566,48 +877,130 @@ enum CityFantasyDirector {
             }
         }
 
-        // Moss Golem.
-        let ward = policy.golemStormWard || !out.zombies.isEmpty || showcase == .golemWard
-        out.golem.ward = ward ? 1 : 0
-        out.golem.center = layout.wardCenter
-        out.golem.radius = layout.wardRadius
-        out.golem.runes = policy.golemRunes && !ward ? 1 : (showcase == .golemWard ? 0.6 : 0)
-        out.golem.birds = policy.golemBirds && !ward ? 2 : 0
+        // Cthulhu: rises from the lagoon as load, queue and heat climb.
+        let hotCount = signals.hot.count
+        let risen = signals.tier == .storm || signals.load >= 0.90 || signals.pendingGPU >= 6 || hotCount >= 2
+        let stirring = signals.tier == .surge || signals.pendingGPU >= 3 || hotCount >= 1
+        var stage: CityFantasyFrame.Cthulhu.Stage? = live ? (risen ? .risen : stirring ? .stirring : nil) : nil
+        if showcase == .cthulhu || eldritch { stage = .risen }
+        if let stage, let site = layout.abyss {
+            out.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? 1 : 0.3, clock: now,
+                                reasonText: cthulhuText(stage, signals))
+        }
 
-        // Golden-hour sky dragon.
-        let glide = showcase == .dragon ? 1 : (showcase == nil && !reduceMotion ? policy.dragonGlide : 0)
-        if glide > 0, layout.dragonPath.count >= 2 {
-            let into = showcase == .dragon ? dragonFlight * 0.46 : now.truncatingRemainder(dividingBy: dragonPeriod)
-            if into < dragonFlight {
-                let u = into / dragonFlight
-                let (point, tangent) = along(layout.dragonPath, fraction: u)
-                let fade = window(u, 0, 0.08) * (1 - window(u, 0.92, 1))
-                out.dragon = .init(x: point.x, y: point.y,
-                                   z: 17 + 1.6 * CGFloat(sin(into * 0.7)),
-                                   heading: atan2(tangent.dy, tangent.dx),
-                                   wing: (into * 0.85).truncatingRemainder(dividingBy: 1),
-                                   opacity: fade * glide)
+        // The Yellow King: drained or failed work, a lapsing lease, or stale
+        // telemetry. He hovers beside the first faulted node, else the omen.
+        if live ? !signals.faults.isEmpty : (showcase == .yellowKing || eldritch) {
+            let site = signals.faults.lazy.compactMap { $0.plotID.flatMap { layout.kingSites[$0] } }.first ?? sites.omen
+            if let site {
+                let count = signals.faults.count
+                let labels = signals.faults.prefix(2).map(\.label)
+                var reason = labels.isEmpty ? "The Yellow King · watching the plaza"
+                    : "The Yellow King · " + labels.joined(separator: " · ")
+                if count > 2 { reason += " · +\(count - 2) more" }
+                out.yellowKing = .init(x: site.x, y: site.y,
+                                       z: 0.34 + (reduceMotion ? 0 : 0.1 * CGFloat(sin(now * 1.1))),
+                                       intensity: count == 0 ? 0.8 : min(1, 0.45 + 0.2 * Double(count - 1)),
+                                       clock: now, reasonText: reason)
+                out.startle.append(site)
             }
         }
 
+        // Moss Golem: wards against the eldritch and storms; calm runes and
+        // songbirds only while the cluster is healthy.
+        var threats: [String] = []
+        if let cthulhu = out.cthulhu { threats.append(cthulhu.stage == .risen ? "risen Cthulhu" : "stirring Cthulhu") }
+        if out.yellowKing != nil { threats.append("the Yellow King") }
+        if !out.zombies.isEmpty { threats.append("shamblers") }
+        if policy.golemStormWard { threats.append("the storm") }
+        let ward = !threats.isEmpty || showcase == .golemWard
+        let healthy = signals.faults.isEmpty && signals.tier <= .active && !policy.wet
+        out.golem.ward = ward ? 1 : 0
+        out.golem.center = layout.wardCenter
+        out.golem.radius = layout.wardRadius
+        out.golem.runes = healthy && !ward ? 1 : (showcase == .golemWard ? 0.6 : 0)
+        out.golem.birds = healthy && policy.golemBirds && !ward ? 2 : 0
+        if ward {
+            out.golem.reasonText = threats.isEmpty ? "Moss Golem · warding the town"
+                : "Moss Golem · warding against \(threats.joined(separator: ", "))"
+        } else if out.golem.runes > 0 {
+            out.golem.reasonText = "Moss Golem · calm runes · cluster healthy (0 faults)"
+        }
+
+        // Sky-Dragon: a clean completion, or a lap of healthy headroom.
+        var flight: (into: TimeInterval, reason: String)?
+        let headroomText = "Sky-Dragon · \(signals.freeGPUs)/\(signals.totalGPUs) GPUs free"
+        if showcase == .dragon {
+            flight = (dragonFlight * 0.46, signals.completed.map { "Sky-Dragon · job \($0.jobID) completed" } ?? headroomText)
+        } else if live, !reduceMotion, policy.balloonsFlying {
+            if let into = age(signals.completed?.at), into < dragonFlight, let job = signals.completed {
+                flight = (into, "Sky-Dragon · job \(job.jobID) completed")
+            } else if signals.totalGPUs > 0, signals.freeFraction >= 0.25, signals.faults.isEmpty {
+                let into = now.truncatingRemainder(dividingBy: headroomDragonPeriod)
+                if into < dragonFlight { flight = (into, headroomText) }
+            }
+        }
+        if let flight, layout.dragonPath.count >= 2 {
+            let u = flight.into / dragonFlight
+            let (point, tangent) = along(layout.dragonPath, fraction: u)
+            let fade = window(u, 0, 0.08) * (1 - window(u, 0.92, 1))
+            out.dragon = .init(x: point.x, y: point.y,
+                               z: 17 + 1.6 * CGFloat(sin(flight.into * 0.7)),
+                               heading: atan2(tangent.dy, tangent.dx),
+                               wing: (flight.into * 0.85).truncatingRemainder(dividingBy: 1),
+                               opacity: fade, reasonText: flight.reason)
+        }
+
+        // Fairy ring: its glow is the cluster's free headroom.
         if let ring = sites.fairyRing {
-            out.fairy = .init(center: ring, glow: policy.fairyGlow)
+            let free = signals.freeGPUs
+            let share = signals.totalGPUs > 0 ? ease(window(signals.freeFraction, 0, 0.5)) : 0
+            out.fairy = .init(center: ring, glow: share * max(0.35, policy.fairyGlow),
+                              reasonText: free > 0 ? "Fairy Ring · \(free) \(free == 1 ? "GPU" : "GPUs") free"
+                                  : "Fairy Ring · dim · every GPU busy")
+        }
+
+        if !out.zombies.isEmpty {
+            out.startleReason = "Hurrying away from a shambler"
+        } else if out.yellowKing != nil {
+            out.startleReason = "Keeping clear of the Yellow King"
+        } else if out.alien != nil {
+            out.startleReason = "Spotted an alien scout"
         }
         return out
     }
 
-    /// Pixel shooting stars for the backdrop: clear starry nights only.
-    /// Normalized screen coordinates; pure in (date, policy, showcase).
-    static func shootingStars(date: Date, policy: CityWorldPolicy, showcase: CityFantasyShowcase?,
-                              reduceMotion: Bool) -> [CityFantasyFrame.ShootingStar] {
+    static func meteorText(_ job: CityMythicSignals.JobBeat) -> String {
+        "Meteor · job \(job.jobID) launched (\(job.user))" + (job.gpus > 1 ? " · \(job.gpus) GPUs" : "")
+    }
+
+    static func cthulhuText(_ stage: CityFantasyFrame.Cthulhu.Stage, _ signals: CityMythicSignals) -> String {
+        var parts: [String] = []
+        let gpus = signals.totalGPUs > 0 ? "\(signals.usedGPUs)/\(signals.totalGPUs) GPUs" : nil
+        let hot = signals.hottest.map { hottest in
+            let n = signals.hot.count
+            return "\(n) hot \(n == 1 ? "GPU" : "GPUs") (\(Int(hottest.celsius.rounded()))°C)"
+        }
+        let queued = signals.pendingGPU > 0 ? "\(signals.pendingGPU) queued" : nil
+        if stage == .risen {
+            parts = [gpus, queued, hot].compactMap { $0 }
+        } else {
+            parts = [hot, signals.pendingGPU >= 3 ? queued : nil].compactMap { $0 }
+            if parts.isEmpty, let gpus { parts.append(gpus) }
+        }
+        if parts.isEmpty { parts.append(signals.tier == .storm ? "storm tide" : "the deep stirs") }
+        return "Cthulhu \(stage == .risen ? "risen" : "stirring") · " + parts.joined(separator: " · ")
+    }
+
+    /// Pixel shooting stars for the backdrop: a burst when a job completes
+    /// on a clear night, and a steady trickle while GPUs stand open. Pure in
+    /// (date, policy, signals, showcase).
+    static func shootingStars(date: Date, policy: CityWorldPolicy, signals: CityMythicSignals,
+                              showcase: CityFantasyShowcase?, reduceMotion: Bool) -> [CityFantasyFrame.ShootingStar] {
         let staged = showcase == .meteor || showcase == .alien
-        guard policy.shootingStars || staged, !reduceMotion || staged else { return [] }
-        let clock = staged ? 4.5 : date.timeIntervalSinceReferenceDate
+        guard !reduceMotion || staged else { return [] }
         var stars: [CityFantasyFrame.ShootingStar] = []
-        for (slot, period) in [11.0, 17.0].enumerated() {
-            let cycle = Int(floor(clock / period))
-            let into = clock - Double(cycle) * period
-            guard into < 1.1 else { continue }
+        func star(slot: String, cycle: Int, progress: Double) {
             let seed = hash("star\(slot)", cycle)
             let sx = 0.12 + 0.76 * seed
             let sy = 0.04 + 0.16 * hash("stary\(slot)", cycle)
@@ -615,28 +1008,34 @@ enum CityFantasyDirector {
             let length = 0.10 + 0.08 * hash("starl\(slot)", cycle)
             stars.append(.init(start: CGPoint(x: sx, y: sy),
                                end: CGPoint(x: sx + Double(dir) * length, y: sy + length * 0.42),
-                               progress: into / 1.1))
+                               progress: progress))
+        }
+        if showcase == nil, !policy.wet, policy.night >= 0.35, let job = signals.completed {
+            let since = date.timeIntervalSince(job.at)
+            if since >= 0, since < completionStarBurst {
+                let cycle = Int(job.at.timeIntervalSinceReferenceDate)
+                for k in 0..<3 {
+                    let into = since - Double(k) * 0.7
+                    if into >= 0, into < 1.1 { star(slot: "done\(k)", cycle: cycle, progress: into / 1.1) }
+                }
+            }
+        }
+        let open = signals.freeGPUs > 0
+        guard staged || (showcase == nil && policy.shootingStars && open) else { return stars }
+        let clock = staged ? 4.5 : date.timeIntervalSinceReferenceDate
+        let slots = staged || signals.freeFraction >= 0.5 ? 2 : 1
+        for (slot, period) in [11.0, 17.0].prefix(slots).enumerated() {
+            let cycle = Int(floor(clock / period))
+            let into = clock - Double(cycle) * period
+            guard into < 1.1 else { continue }
+            star(slot: "\(slot)", cycle: cycle, progress: into / 1.1)
         }
         return stars
     }
 
-    /// Seconds left in the current shambler window, or nil outside one.
-    /// A drained node keeps them out all deep night (gently pulsed); with
-    /// no drain they only appear in a short window around midnight.
-    static func zombieRemaining(now: TimeInterval, t: Double, policy: CityWorldPolicy, drained: Bool) -> TimeInterval? {
-        guard policy.zombieHour else { return nil }
-        let t = t - t.rounded(.down)
-        let dawn = t < 0.5 ? (0.21 - t) * 86_400 : .infinity
-        let period: TimeInterval = drained ? 960 : 1_200
-        let open: TimeInterval = drained ? 600 : 300
-        if !drained, !(t >= 0.965 || t < 0.04) { return nil }
-        let into = now.truncatingRemainder(dividingBy: period)
-        guard into < open else { return nil }
-        return min(open - into, dawn)
-    }
-
     static func alienFrame(landing: CityFantasySites.Landing, elapsed e: TimeInterval,
-                           patrol: CityWhimsy.UFOEvent, scouts count: Int) -> CityFantasyFrame.AlienVisit {
+                           patrol: CityWhimsy.UFOEvent, scouts count: Int,
+                           reason: String) -> CityFantasyFrame.AlienVisit {
         let hoverZ: CGFloat = 13
         let approach = ease(window(e, 0, 5)) * (1 - ease(window(e, 35, 40)))
         let ufo = CityWhimsy.UFOEvent(
@@ -645,7 +1044,7 @@ enum CityFantasyDirector {
             altitude: patrol.altitude + (hoverZ - patrol.altitude) * approach,
             beam: CGFloat(max(0.5 * window(e, 5, 6.2) * (1 - window(e, 33.5, 35)), patrol.beam * (1 - approach))),
             tint: .cyan,
-            reasonText: "Landing a scout party"
+            reasonText: reason
         )
         let beam = window(e, 5, 6.2) * (1 - window(e, 33.5, 35))
         let dx = landing.inspect.x - landing.center.x, dy = landing.inspect.y - landing.center.y
@@ -670,7 +1069,7 @@ enum CityFantasyDirector {
                                 phase: (e * 1.6 + Double(index) * 0.5).truncatingRemainder(dividingBy: 1),
                                 opacity: down * (1 - up), emote: emote, walking: walking))
         }
-        return .init(landing: landing, ufo: ufo, beam: beam, scouts: scouts, elapsed: e)
+        return .init(landing: landing, ufo: ufo, beam: beam, scouts: scouts, elapsed: e, reasonText: reason)
     }
 
     /// Ping-pong along a lamp-free run: a shambler reaching the light turns

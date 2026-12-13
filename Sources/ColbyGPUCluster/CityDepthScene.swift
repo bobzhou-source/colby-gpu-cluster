@@ -139,6 +139,7 @@ enum CityHitTarget: Equatable {
     case picnic(String)
     case activity(CityWhimsy.ActivityKind)
     case civicIsland(String)
+    case fantasy(CityFantasyKind)
 
     var plotID: String? {
         switch self {

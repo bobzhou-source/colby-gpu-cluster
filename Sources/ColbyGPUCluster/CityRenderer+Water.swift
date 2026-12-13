@@ -295,6 +295,20 @@ extension CityRenderer {
         return CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
     }
 
+    static let riverDuckCount = 3
+
+    /// Duck `duck`'s hashed lane at flow `s`: its share of the channel
+    /// width, kept off the island. Fantasy placement keeps clear of it.
+    nonisolated static func riverDuckLateral(_ duck: Int, s: CGFloat) -> CGFloat {
+        let hash = UInt(bitPattern: byteHash("river-duck-\(duck)"))
+        var lateral = (CGFloat((hash >> 6) % 81) / 81 - 0.5) * (CityScape.riverHalfWidth(s) - 2)
+        let lens = CityScape.riverIslandHalfLens(s)
+        if lens > 0, lateral > CityScape.riverIslandLateral - lens - 1 {
+            lateral = CityScape.riverIslandLateral - lens - 1.5
+        }
+        return lateral
+    }
+
     /// Three toy ducks drifting slowly down-river, each on its own hashed
     /// lane: paper body, head dot ahead along the travel direction, tiny
     /// marigold beak, and a soft fading V wake. The drift loops the river
@@ -319,17 +333,12 @@ extension CityRenderer {
         let beakColor = Self.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, duskMix).color
         let wakeColor = Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.5).color
         let duckKey = spriteAtlas.firstAvailableKey(["prop.duck.anim"])
-        for duck in 0..<3 {
-            let hash = UInt(bitPattern: Self.byteHash("river-duck-\(duck)"))
+        for duck in 0..<Self.riverDuckCount {
             let phase = reduceMotion
                 ? Double(duck) / 3
                 : (Double(duck) / 3 + seconds * 0.004).truncatingRemainder(dividingBy: 1)
             let s = CGFloat(phase)
-            var lateral = (CGFloat((hash >> 6) % 81) / 81 - 0.5) * (CityScape.riverHalfWidth(s) - 2)
-            let lens = CityScape.riverIslandHalfLens(s)
-            if lens > 0, lateral > CityScape.riverIslandLateral - lens - 1 {
-                lateral = CityScape.riverIslandLateral - lens - 1.5
-            }
+            let lateral = Self.riverDuckLateral(duck, s: s)
             let world = CityScape.riverPoint(s, lateral: lateral)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = IsoProjection.project(world.x, world.y, z)

@@ -45,6 +45,7 @@ enum CityWhyText {
         case .activity(.dogWalk): return "Corgi · out for a walk"
         case .activity(.ballGame): return "Ball game · playing catch"
         case .activity(.gardening): return "Gardening · tending the sprouts"
+        case let .fantasy(kind): return frame.fantasy.reasonText(for: kind)
         case .tree, .parkedCar: return nil
         }
     }

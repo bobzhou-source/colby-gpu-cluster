@@ -51,6 +51,10 @@ final class CityWorldSimulation {
     private static let recentEventCapacity = 32
     private static let recentEventLifetime: TimeInterval = 30
     @ObservationIgnored private(set) var recentEvents: [StampedWorldEvent] = []
+    /// Longer memory of the edges the mythic vignettes answer to (launches,
+    /// completions, failures, node states, leases, queueing).
+    private static let mythicEventCapacity = 48
+    @ObservationIgnored private(set) var mythicEvents: [StampedWorldEvent] = []
     @ObservationIgnored private(set) var eventSerial = 0
     private(set) var nextLeaseBoundary: Date?
 
@@ -109,18 +113,18 @@ final class CityWorldSimulation {
     /// The walking crowd, rebuilt only when the scape's layout changes.
     /// Advancing it per frame must not invalidate observers.
     @ObservationIgnored private var agentCache: (key: UUID, system: CityAgentSystem)?
-    /// Fantasy routes and study spots, rebuilt with the crowd's layout or
-    /// when the drained set changes.
-    @ObservationIgnored private var fantasyCache: (key: UUID, drained: [String], layout: CityFantasyLayout)?
+    /// Fantasy routes, study spots and eldritch sites, rebuilt with the
+    /// crowd's layout or when the haunted set changes.
+    @ObservationIgnored private var fantasyCache: (key: UUID, haunted: [String], layout: CityFantasyLayout)?
 
-    func fantasyLayout(scape: CityScape, staticPaths: CitySceneStaticPaths, drained: [String]) -> CityFantasyLayout {
+    func fantasyLayout(scape: CityScape, staticPaths: CitySceneStaticPaths, haunted: [String]) -> CityFantasyLayout {
         let key = staticPaths.agentLayoutID
-        if let fantasyCache, fantasyCache.key == key, fantasyCache.drained == drained {
+        if let fantasyCache, fantasyCache.key == key, fantasyCache.haunted == haunted {
             return fantasyCache.layout
         }
         let graph = agentSystem(scape: scape, staticPaths: staticPaths).navGraph
-        let layout = CityFantasyLayout.make(scape: scape, staticPaths: staticPaths, graph: graph, drainedPlotIDs: drained)
-        fantasyCache = (key, drained, layout)
+        let layout = CityFantasyLayout.make(scape: scape, staticPaths: staticPaths, graph: graph, hauntedPlotIDs: haunted)
+        fantasyCache = (key, haunted, layout)
         return layout
     }
 
@@ -399,6 +403,17 @@ final class CityWorldSimulation {
             if overflow > 0 { recentEvents.removeFirst(overflow) }
             recentEvents.append(contentsOf: pending.lazy.map { StampedWorldEvent(event: $0, date: date) })
             eventSerial += events.count
+            for event in events {
+                switch event {
+                case .jobStarted, .jobCompleted, .jobFailedOrCancelled, .nodeStateChanged, .leaseExpiring, .jobQueued:
+                    mythicEvents.append(StampedWorldEvent(event: event, date: date))
+                case .nodeThermalHot, .weatherTierChanged:
+                    break
+                }
+            }
+            if mythicEvents.count > Self.mythicEventCapacity {
+                mythicEvents.removeFirst(mythicEvents.count - Self.mythicEventCapacity)
+            }
         }
         for event in events {
             switch event {
@@ -429,6 +444,9 @@ final class CityWorldSimulation {
     }
 
     private func pruneRecentEvents(at date: Date) {
+        if let oldest = mythicEvents.first, date.timeIntervalSince(oldest.date) > CityMythicSignals.memory {
+            mythicEvents.removeAll { date.timeIntervalSince($0.date) > CityMythicSignals.memory }
+        }
         guard let oldest = recentEvents.first, date.timeIntervalSince(oldest.date) > Self.recentEventLifetime else { return }
         recentEvents.removeAll { date.timeIntervalSince($0.date) > Self.recentEventLifetime }
     }
@@ -764,21 +782,29 @@ final class CityWorldSimulation {
             runningJobs: scape.runningJobs.count
         ))
         rippleKaijuRoar(kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
-        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, drained: mood.drainedPlotIDs)
+        let telemetry = previousObservation?.telemetry ?? .empty
+        let signals = mythicSignals(scape: scape, date: date, mood: mood)
+        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: signals.hauntedPlotIDs)
         let fantasy = CityFantasyDirector.frame(
-            layout: fantasyLayout, date: date, dayFraction: paletteSample.t, policy: policy, mood: mood,
-            showcase: fantasyShowcase, reduceMotion: reduceMotion, patrol: ufo, kaiju: kaiju,
+            layout: fantasyLayout, date: date, dayFraction: paletteSample.t, policy: policy, signals: signals,
+            showcase: fantasyShowcase, reduceMotion: reduceMotion, patrol: ufo,
+            patrolBusy: ufoInvestigation.map {
+                date >= $0.start && date.timeIntervalSince($0.start) < CityWhimsy.UFOInvestigation.duration
+            } ?? false,
+            kaiju: kaiju,
             ferry: CGPoint(x: vehicleFrame.ferry.x, y: vehicleFrame.ferry.y)
         )
         if let visit = fantasy.alien { ufo = visit.ufo }
         kaiju.skyBeam = fantasy.kaiju.skyBeam
         kaiju.dorsalCharge = max(kaiju.dorsalCharge, fantasy.kaiju.charge)
         kaiju.glance = fantasy.kaiju.glance
-        if fantasy.kaiju.skyBeam > 0 { kaiju.reasonText = "Venting heat skyward under heavy GPU load" }
+        // A heat patrol or salute already names its live cause; the sky-beam
+        // text explains an otherwise idle or flinching kaiju.
+        if let reason = fantasy.kaiju.reasonText, kaiju.state == .meadowLounge || kaiju.state == .stormFlinch {
+            kaiju.reasonText = reason
+        }
         for threat in fantasy.startle {
-            agents.startle(awayFrom: threat, radius: 4.5,
-                           reason: fantasy.zombies.isEmpty ? "Spotted an alien scout" : "Hurrying away from a shambler",
-                           at: date)
+            agents.startle(awayFrom: threat, radius: 4.5, reason: fantasy.startleReason, at: date)
         }
         if let site = fantasy.studySite, !fantasyLayout.studySpots.isEmpty {
             agents.gather(at: site, spots: fantasyLayout.studySpots, radius: 170,
@@ -791,11 +817,13 @@ final class CityWorldSimulation {
         return CityFrameState(
             vitals: vitals, mood: mood, policy: policy, cloudTravel: reduceMotion ? 0 : travel,
             identity: moodInputs?.identity ?? ClusterIdentity(),
-            telemetry: previousObservation?.telemetry ?? .empty,
+            telemetry: telemetry,
             agents: agents.frames,
             vehicles: vehicleFrame, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn,
             cpuPending: cpuPending, construction: construction, corgiLeapingPlotIDs: agents.corgiLeapingPlotIDs(at: date),
-            titanWake: wake, titanLoad: titanLoad, titanReasonText: titanReason, titanWatchPoint: titanWatchPoint,
+            titanWake: wake, titanLoad: titanLoad,
+            titanReasonText: fantasy.golem.ward > 0 ? fantasy.golem.reasonText ?? titanReason : titanReason,
+            titanWatchPoint: titanWatchPoint,
             kaiju: kaiju, ufo: ufo, balloon: balloon, birdScatterAt: birdScatterAt,
             titanWinkUntil: titanWinkUntil,
             celebrationsByPlot: celebrationsByPlot, gentlePuffsByPlot: gentlePuffsByPlot, hazardSighsByPlot: hazardSighsByPlot,
@@ -806,6 +834,16 @@ final class CityWorldSimulation {
             runtimeEras: effectiveEras(at: date),
             festivalLights: festivalLights(at: date),
             fantasy: fantasy
+        )
+    }
+
+    /// The live cluster facts the fantasy vignettes (and backdrop shooting
+    /// stars) answer to at `date`.
+    func mythicSignals(scape: CityScape, date: Date, mood override: ClusterMood? = nil) -> CityMythicSignals {
+        let telemetry = previousObservation?.telemetry ?? .empty
+        return CityMythicSignals.make(
+            scape: scape, mood: override ?? mood, vitals: vitals, identity: moodInputs?.identity ?? ClusterIdentity(),
+            telemetryStale: telemetry.freshness(at: date) == .stale, events: mythicEvents, date: date
         )
     }
 

@@ -928,7 +928,7 @@ struct CityVehicleSystem {
 
     /// Near the dock the route holds the mooring inset from the local bank,
     /// so the hull never cuts into the shore bevel as the river narrows.
-    private static func ferryPath(_ station: CGFloat) -> CGPoint {
+    static func ferryPath(_ station: CGFloat) -> CGPoint {
         let dock = ferryDock
         if station == dock.station { return dock.mooring }
         let blend = ease(1 - abs(station - dock.station) / 0.11)

@@ -87,7 +87,8 @@ final class CityReactivityHitTests: XCTestCase {
             CityWhyText.text(for: target, frame: frame, scape: scape, band: .province)
         }
         XCTAssertEqual(reason(.kaiju), "Saluting a visitor")
-        XCTAssertEqual(reason(.titan), "Guarding 32/64 CPU cores")
+        // A fully booked cluster storms, so risen Cthulhu draws the golem's ward.
+        XCTAssertEqual(reason(.titan), "Moss Golem · warding against risen Cthulhu, the storm")
         XCTAssertEqual(reason(.ufo), "Investigating a visitor signal")
         XCTAssertEqual(reason(.balloon), "Balloon · firing the burner")
         XCTAssertTrue(["Moored at the dock", "Crossing the river"].contains(try XCTUnwrap(reason(.ferry))))

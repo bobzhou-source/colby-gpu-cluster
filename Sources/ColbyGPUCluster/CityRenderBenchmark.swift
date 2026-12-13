@@ -186,6 +186,7 @@ enum CityRenderBenchmark {
                             date: frameDate,
                             policy: CityWorldPolicy(sample: sample, weatherTier: moodOverride.tier,
                                                     storm: storm, wind: moodOverride.wind),
+                            signals: director.mythicSignals(scape: scape, date: frameDate, mood: moodOverride),
                             showcase: scenario.fantasy, reduceMotion: false
                         )
                     )

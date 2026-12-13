@@ -71,6 +71,9 @@ struct ClusterVitals: Equatable, Sendable {
     var busiestPlotID: String?
     var busiestAnchor: CGPoint?
     var busiestJobPressure: Double = 0
+    /// GPU slots with known availability, and how many of them are allocated.
+    var totalGPUs = 0
+    var usedGPUs = 0
 
     static func build(scape: CityScape, pendingCount: Int) -> Self {
         var vitals = Self(pendingJobs: pendingCount)
@@ -93,6 +96,8 @@ struct ClusterVitals: Equatable, Sendable {
             vitals.busiestAnchor = CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2)
             vitals.busiestJobPressure = pressure
         }
+        vitals.totalGPUs = total
+        vitals.usedGPUs = used
         if total > 0 { vitals.allocationFraction = Double(used) / Double(total) }
         return vitals
     }

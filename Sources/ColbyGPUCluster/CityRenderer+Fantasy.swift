@@ -205,6 +205,76 @@ enum CityFantasyFX {
         fill(&context, path, hex, alpha)
     }
 
+    /// Cthulhu's dark-emerald whirlpool on the water surface: a deep disc,
+    /// three foam spiral arms, popping bubbles and a dashed foam rim.
+    static func drawWhirlpool(context: inout GraphicsContext, center: CGPoint, z: CGFloat, radius: CGFloat,
+                              time: Double, strength: Double) {
+        guard strength > 0.02, radius > 0.2 else { return }
+        let c = IsoProjection.project(center.x, center.y, z)
+        let rx = radius * IsoProjection.s * sqrt(2), ry = radius * IsoProjection.fy * sqrt(2)
+        for (scale, hex, alpha) in [(1.0, 0x0E3B2E, 0.5), (0.62, 0x0A2C22, 0.62), (0.3, 0x041510, 0.8)]
+            as [(CGFloat, UInt32, Double)] {
+            let rect = CGRect(x: c.x - rx * scale, y: c.y - ry * scale, width: 2 * rx * scale, height: 2 * ry * scale)
+            context.fill(Path(ellipseIn: rect), with: .color(color(hex).opacity(alpha * strength)))
+        }
+        var foam = Path(), emerald = Path(), bubbles = Path()
+        let steps = max(16, Int(radius * 9))
+        for arm in 0..<3 {
+            for k in 0..<steps {
+                let u = CGFloat(k) / CGFloat(steps)
+                let r = radius * (0.14 + 0.84 * u)
+                let theta = CGFloat(arm) * 2 * .pi / 3 + u * 3.8 - CGFloat(time * 0.9)
+                let point = IsoProjection.project(center.x + cos(theta) * r, center.y + sin(theta) * r, z)
+                if k % 3 == 0 { addTexel(&emerald, point, 2) } else if k % 3 == 1 { addTexel(&foam, point, u > 0.55 ? 2 : 1) }
+            }
+        }
+        for k in 0..<12 {
+            let u = CGFloat((time * 0.55 + Double(k) * 0.29).truncatingRemainder(dividingBy: 1))
+            let a = CGFloat(k) * 2.39 + CGFloat(time * 0.2)
+            let r = radius * (0.25 + 0.7 * CGFloat((k * 7) % 10) / 10)
+            let base = IsoProjection.project(center.x + cos(a) * r, center.y + sin(a) * r, z)
+            let pop = 1 + 2 * u
+            addTexel(&bubbles, CGPoint(x: base.x - pop * texel, y: base.y))
+            addTexel(&bubbles, CGPoint(x: base.x + pop * texel, y: base.y))
+            addTexel(&bubbles, CGPoint(x: base.x, y: base.y - pop * texel * 0.6))
+        }
+        fill(&context, emerald, 0x2FB487, 0.75 * strength)
+        fill(&context, foam, 0xCFFFEF, 0.85 * strength)
+        fill(&context, bubbles, 0x9FFFE0, 0.7 * strength)
+        drawWorldRing(context: &context, center: center, z: z, radius: radius, dot: 2, color: 0xBFF7E4,
+                      alpha: 0.7 * strength, dash: 3, phase: CGFloat(time * 0.3))
+        drawWorldRing(context: &context, center: center, z: z, radius: radius * 1.12, dot: 1, color: 0x7FE8C4,
+                      alpha: 0.45 * strength, dash: 2, phase: -CGFloat(time * 0.2))
+    }
+
+    /// The Yellow Sign: a crooked 9x9 pixel sigil with a dark keyline,
+    /// centered on `center` in screen space.
+    static func drawYellowSign(context: inout GraphicsContext, center: CGPoint, alpha: Double, scale: CGFloat) {
+        let rows = [
+            "..###....",
+            ".#...#.#.",
+            ".#..##..#",
+            "..##.#..#",
+            ".....#.#.",
+            ".###.#...",
+            "#...#.##.",
+            "#..#....#",
+            ".##......",
+        ]
+        let b = texel * max(1, scale)
+        let left = snap(center.x - 4.5 * b), top = snap(center.y - 4.5 * b)
+        var ink = Path(), keyline = Path()
+        for (row, line) in rows.enumerated() {
+            for (column, char) in line.enumerated() where char == "#" {
+                let rect = CGRect(x: left + CGFloat(column) * b, y: top + CGFloat(row) * b, width: b, height: b)
+                ink.addRect(rect)
+                keyline.addRect(rect.insetBy(dx: -b * 0.5, dy: -b * 0.5))
+            }
+        }
+        fill(&context, keyline, 0x2A1A06, 0.75 * alpha)
+        fill(&context, ink, 0xF6CF4A, alpha)
+    }
+
     /// A clean pixel shooting star in screen space (backdrop).
     static func drawShootingStar(context: inout GraphicsContext, star: CityFantasyFrame.ShootingStar,
                                  size: CGSize, pixel: CGFloat, alpha: Double) {
@@ -260,6 +330,20 @@ extension CityRenderer {
         if let fairy = f.fairy, fairy.glow > 0.05, seen(fairy.center.x, fairy.center.y) {
             field.emit(at(fairy.center.x, fairy.center.y, 0.4), 0x6FF5C8, 2.4, Float(0.85 * fairy.glow))
         }
+        if let cthulhu = f.cthulhu, seen(cthulhu.site.x, cthulhu.site.y, 4) {
+            let s = cthulhu.site, surface = CityWaterline.surfaceZ
+            let risen = cthulhu.stage == .risen
+            field.emit(at(s.x, s.y, surface + 0.4), 0x2FE0A0, Float(risen ? 6 : 4), Float(risen ? 1.1 : 0.7))
+            let eyes = Float(risen ? CityVoxelEldritch.cthulhuHeight * 0.72 : 0.9)
+            field.emit(SIMD3(Float(s.x + 0.9), Float(s.y + 0.9), Float(surface) + eyes), 0x9FFFE0,
+                       Float(risen ? 4.5 : 2.4), Float(risen ? 1.4 : 0.9))
+        }
+        if let king = f.yellowKing, seen(king.x, king.y) {
+            field.emit(at(king.x, king.y, 0.4), 0xFFB63A, 3.2, Float(0.95 * king.intensity))
+            // Fixed height (not the bob) so lit sprites near him stay cached.
+            field.emit(at(king.x, king.y, 0.34 + CityVoxelEldritch.yellowKingHeight), 0xF3DC8A, 1.4,
+                       Float(0.6 * king.intensity))
+        }
         if f.golem.ward > 0, seen(f.golem.center.x, f.golem.center.y) {
             field.emit(at(f.golem.center.x, f.golem.center.y, 1), 0x63E5A0, Float(f.golem.radius + 2), Float(0.8 * f.golem.ward))
         }
@@ -303,7 +387,8 @@ extension CityRenderer {
             queue.enqueue(CitySceneEntity(
                 id: "fantasy-fairy", layer: .world, anchor: CityWorldAnchor(x: c.x, y: c.y, z: 0),
                 sortKey: IsoProjection.sortKey(x: c.x, y: c.y),
-                box: .around(x: c.x, y: c.y, radius: CityFantasySites.fairyHalf, z0: 0, z1: 0.3)
+                box: .around(x: c.x, y: c.y, radius: CityFantasySites.fairyHalf, z0: 0, z1: 0.3),
+                hitTarget: .fantasy(.fairyRing), minimumHitRadius: 6
             )) { [self] ctx in
                 var context = ctx
                 drawVoxel(context: &context, key: CityVoxelFantasy.fairyKey(glow: glow), at: origin) {
@@ -328,17 +413,26 @@ extension CityRenderer {
             let site = meteor.site
             if let fall = meteor.fall {
                 let p = meteorPosition(site: site, fall: fall)
-                let tailWorld = meteorPosition(site: site, fall: max(0, fall - 0.22))
+                let tailWorld = meteorPosition(site: site, fall: max(0, fall - (meteor.grand ? 0.3 : 0.22)))
+                let headPoint = IsoProjection.project(p.x, p.y, p.z)
                 queue.enqueue(CitySceneEntity(
                     id: "fantasy-meteor", layer: .aerial, anchor: CityWorldAnchor(x: p.x, y: p.y, z: p.z),
-                    sortKey: IsoProjection.sortKey(x: p.x, y: p.y)
+                    sortKey: IsoProjection.sortKey(x: p.x, y: p.y),
+                    projectedVisualBounds: CGRect(x: headPoint.x - 10, y: headPoint.y - 10, width: 20, height: 20),
+                    hitTarget: .fantasy(.meteor), minimumHitRadius: 8
                 )) { [self] ctx in
                     var context = ctx
-                    let head = IsoProjection.project(p.x, p.y, p.z)
                     let tail = IsoProjection.project(tailWorld.x, tailWorld.y, tailWorld.z)
-                    CityFantasyFX.drawMeteorTrail(context: &context, head: head, tail: tail)
-                    drawVoxel(context: &context, key: CityVoxelFantasy.meteorKey, at: head, angle: Int(time * 6) & 15,
-                              surfaceZ: p.z, scale: 1.5, build: CityVoxelFantasy.meteor)
+                    CityFantasyFX.drawMeteorTrail(context: &context, head: headPoint, tail: tail)
+                    if meteor.grand {
+                        // A multi-GPU or own launch: a second, wider ember trail.
+                        CityFantasyFX.drawMeteorTrail(context: &context,
+                                                      head: CGPoint(x: headPoint.x + 3, y: headPoint.y - 2),
+                                                      tail: CGPoint(x: tail.x + 6, y: tail.y - 4))
+                    }
+                    drawVoxel(context: &context, key: CityVoxelFantasy.meteorKey, at: headPoint,
+                              angle: Int(time * 6) & 15, surfaceZ: p.z, scale: meteor.grand ? 2.25 : 1.5,
+                              build: CityVoxelFantasy.meteor)
                 }
             }
             if meteor.crater > 0.01 {
@@ -354,7 +448,8 @@ extension CityRenderer {
                 queue.enqueue(CitySceneEntity(
                     id: "fantasy-crater", layer: .world, anchor: CityWorldAnchor(x: site.x, y: site.y, z: 0),
                     sortKey: IsoProjection.sortKey(x: site.x, y: site.y),
-                    box: .around(x: site.x, y: site.y, radius: 1.5, z0: 0, z1: 0.6)
+                    box: .around(x: site.x, y: site.y, radius: 1.5, z0: 0, z1: 0.6),
+                    hitTarget: .fantasy(.meteor), minimumHitRadius: 6
                 )) { [self] ctx in
                     var context = ctx
                     context.opacity *= meteor.crater
@@ -397,6 +492,10 @@ extension CityRenderer {
                 )) { ctx in
                     var context = ctx
                     CityFantasyFX.drawSparkBurst(context: &context, center: site, progress: impact)
+                    if meteor.grand {
+                        CityFantasyFX.drawWorldRing(context: &context, center: site, radius: 1 + 5 * CGFloat(impact),
+                                                    dot: 2, color: 0xFFC46A, alpha: (1 - impact) * 0.8, dash: 2)
+                    }
                 }
             }
         }
@@ -453,7 +552,8 @@ extension CityRenderer {
                     anchor: CityWorldAnchor(x: scout.x, y: scout.y, z: scout.z),
                     sortKey: IsoProjection.sortKey(x: scout.x, y: scout.y),
                     box: .around(x: scout.x, y: scout.y, radius: 0.2, z0: scout.z,
-                                 z1: scout.z + CityScale.world(CityFantasyDirector.scoutTexels))
+                                 z1: scout.z + CityScale.world(CityFantasyDirector.scoutTexels)),
+                    hitTarget: .fantasy(.alien), minimumHitRadius: 6
                 )) { [self] ctx in
                     var context = ctx
                     context.opacity *= scout.opacity
@@ -502,7 +602,8 @@ extension CityRenderer {
             queue.enqueue(CitySceneEntity(
                 id: "fantasy-zombie-\(index)", layer: .world, anchor: CityWorldAnchor(x: actor.x, y: actor.y, z: 0),
                 sortKey: IsoProjection.sortKey(x: actor.x, y: actor.y),
-                box: .around(x: actor.x, y: actor.y, radius: 0.22, z0: 0, z1: CityScale.humanHeight)
+                box: .around(x: actor.x, y: actor.y, radius: 0.22, z0: 0, z1: CityScale.humanHeight),
+                hitTarget: fade > 0.3 ? .fantasy(.zombie) : nil, minimumHitRadius: 6
             )) { [self] ctx in
                 var context = ctx
                 if fade > 0.02 {
@@ -515,6 +616,8 @@ extension CityRenderer {
                 }
             }
         }
+
+        enqueueEldritch(queue: &queue, context: &context, caster: caster, frame: f, seen: seen)
 
         // Moss Golem: drifting runes, shoulder birds, or a storm ward.
         if titanVisible {
@@ -578,15 +681,149 @@ extension CityRenderer {
                        with: .color(CityFantasyFX.color(0x1E2430)))
             let wing = Int(dragon.wing * 4) & 3
             let angle = CityVoxelStack.angleStep(heading: dragon.heading)
+            let body = IsoProjection.project(dragon.x, dragon.y, dragon.z)
             queue.enqueue(CitySceneEntity(
                 id: "fantasy-dragon", layer: .aerial, anchor: CityWorldAnchor(x: dragon.x, y: dragon.y, z: dragon.z),
-                sortKey: IsoProjection.sortKey(x: dragon.x, y: dragon.y)
+                sortKey: IsoProjection.sortKey(x: dragon.x, y: dragon.y),
+                projectedVisualBounds: CGRect(x: body.x - 26, y: body.y - 30, width: 52, height: 40),
+                hitTarget: dragon.opacity > 0.3 ? .fantasy(.dragon) : nil, minimumHitRadius: 10
             )) { [self] ctx in
                 var context = ctx
                 context.opacity *= dragon.opacity
                 drawVoxel(context: &context, key: CityVoxelFantasy.dragonKey(wing: wing),
-                          at: IsoProjection.project(dragon.x, dragon.y, dragon.z), angle: angle, surfaceZ: dragon.z,
+                          at: body, angle: angle, surfaceZ: dragon.z,
                           scale: CityVoxelFantasy.dragonScale, nearbyLights: false) { CityVoxelFantasy.dragon(wing: wing) }
+            }
+        }
+    }
+
+    /// Cthulhu in the lagoon and the Yellow King over his omen. Both are
+    /// cached voxel stacks; per frame only texel FX and blits run.
+    private func enqueueEldritch(
+        queue: inout CityLiveQueue, context: inout GraphicsContext, caster: CityRenderer,
+        frame f: CityFantasyFrame, seen: (CGFloat, CGFloat, CGFloat) -> Bool
+    ) {
+        if let cthulhu = f.cthulhu, seen(cthulhu.site.x, cthulhu.site.y, 0) || seen(cthulhu.site.x, cthulhu.site.y, 10) {
+            let site = cthulhu.site
+            let surface = CityWaterline.surfaceZ
+            let risen = cthulhu.stage == .risen
+            let scale = CityVoxelEldritch.cthulhuScale
+            let facing = CityVoxelStack.angleStep(heading: .pi / 4)
+            let beat = Int(cthulhu.clock * 0.8) & 3
+            let origin = IsoProjection.project(site.x, site.y, surface)
+            // The outer foam ring (1.12x) stays inside the audited open water.
+            let pool = risen ? CityFantasyLayout.abyssRadius : CityVoxelEldritch.cthulhuRadius + 0.3
+            CityFantasyFX.drawWhirlpool(context: &context, center: site, z: surface, radius: pool,
+                                        time: cthulhu.clock, strength: risen ? 1 : 0.75)
+            let bodyKey = risen ? CityVoxelEldritch.cthulhuBodyKey(beat: beat) : CityVoxelEldritch.cthulhuStirringKey(beat: beat)
+            let bodyBuild = { risen ? CityVoxelEldritch.cthulhuBody(beat: beat) : CityVoxelEldritch.cthulhuStirring(beat: beat) }
+            caster.drawVoxelShadow(context: &context, key: bodyKey, at: origin, angle: facing, scale: scale,
+                                   build: bodyBuild)
+            let height = risen ? CityVoxelEldritch.cthulhuHeight : 1.6
+            let bodyBox = CityWorldBox.around(x: site.x, y: site.y, radius: CityVoxelEldritch.cthulhuRadius * 0.8,
+                                              z0: surface, z1: surface + height)
+            queue.enqueue(CitySceneEntity(
+                id: "fantasy-cthulhu", layer: .world, anchor: CityWorldAnchor(x: site.x, y: site.y, z: surface),
+                sortKey: IsoProjection.sortKey(x: site.x, y: site.y), box: bodyBox,
+                hitTarget: .fantasy(.cthulhu), minimumHitRadius: 10
+            )) { [self] ctx in
+                var context = ctx
+                drawVoxel(context: &context, key: bodyKey, at: origin, angle: facing, surfaceZ: surface, scale: scale,
+                          build: bodyBuild)
+                // Foam breaking on the camera-side waterline of the body.
+                var foam = Path()
+                let rim = CityVoxelEldritch.cthulhuRadius * (risen ? 0.85 : 0.7)
+                for k in 0..<28 {
+                    let a = .pi / 4 + (CGFloat(k) / 27 - 0.5) * .pi * 1.1
+                    let jitter = 0.12 * sin(CGFloat(cthulhu.clock) * 2.2 + CGFloat(k) * 1.7)
+                    CityFantasyFX.addTexel(&foam, IsoProjection.project(site.x + cos(a) * (rim + jitter),
+                                                                        site.y + sin(a) * (rim + jitter), surface),
+                                           k.isMultiple(of: 3) ? 3 : 2)
+                }
+                CityFantasyFX.fill(&context, foam, 0xDDFBF0, 0.85)
+                guard risen else { return }
+                // Low sea mist curling around the colossus.
+                var mist = Path()
+                for k in 0..<16 {
+                    let u = CGFloat((cthulhu.clock * 0.05 + Double(k) / 16).truncatingRemainder(dividingBy: 1))
+                    let a = CGFloat(k) * 2.4 + u * 1.4
+                    let r = CityVoxelEldritch.cthulhuRadius * (1.0 + 0.6 * CGFloat(k % 4) / 4)
+                    let point = IsoProjection.project(site.x + cos(a) * r, site.y + sin(a) * r,
+                                                      surface + 0.3 + 2.2 * u)
+                    CityFantasyFX.addTexel(&mist, point, 4)
+                }
+                CityFantasyFX.fill(&context, mist, 0xC9E6DC, 0.28)
+            }
+            if risen {
+                // Tentacles rise around the whirlpool, leaving the face clear.
+                let offsets: [CGFloat] = [-2.55, -1.7, -0.95, 0.95, 1.7, 2.55]
+                for (index, offset) in offsets.enumerated() {
+                    let a = .pi / 4 + offset
+                    let x = site.x + cos(a) * CityVoxelEldritch.tentacleRing
+                    let y = site.y + sin(a) * CityVoxelEldritch.tentacleRing
+                    let variant = index % 3
+                    let tentacleBeat = (beat + index) & 3
+                    let key = CityVoxelEldritch.cthulhuTentacleKey(variant: variant, beat: tentacleBeat)
+                    let build = { CityVoxelEldritch.cthulhuTentacle(variant: variant, beat: tentacleBeat) }
+                    let angle = CityVoxelStack.angleStep(heading: a)
+                    let foot = IsoProjection.project(x, y, surface)
+                    caster.drawVoxelShadow(context: &context, key: key, at: foot, angle: angle, scale: scale, build: build)
+                    CityFantasyFX.drawWorldRing(context: &context, center: CGPoint(x: x, y: y), z: surface, radius: 0.55,
+                                                dot: 2, color: 0xCFFFEF, alpha: 0.7, dash: 2,
+                                                phase: CGFloat(cthulhu.clock) + CGFloat(index))
+                    queue.enqueue(CitySceneEntity(
+                        id: "fantasy-tentacle-\(index)", layer: .world, anchor: CityWorldAnchor(x: x, y: y, z: surface),
+                        sortKey: IsoProjection.sortKey(x: x, y: y),
+                        box: .around(x: x, y: y, radius: 0.45, z0: surface, z1: surface + 5),
+                        hitTarget: .fantasy(.cthulhu), minimumHitRadius: 6
+                    )) { [self] ctx in
+                        var context = ctx
+                        drawVoxel(context: &context, key: key, at: foot, angle: angle, surfaceZ: surface, scale: scale,
+                                  build: build)
+                    }
+                }
+            }
+        }
+
+        if let king = f.yellowKing, seen(king.x, king.y, 0) || seen(king.x, king.y, 2) {
+            let ground = CGPoint(x: king.x, y: king.y)
+            let scale = CityVoxelEldritch.yellowKingScale
+            let beat = Int(king.clock * 1.6) & 3
+            let key = CityVoxelEldritch.yellowKingKey(beat: beat)
+            let build = { CityVoxelEldritch.yellowKing(beat: beat) }
+            let angle = CityVoxelStack.angleStep(heading: .pi / 4)
+            let pulse = 0.85 + 0.15 * sin(king.clock * 1.7)
+            CityFantasyFX.drawGroundPool(context: &context, center: ground, radius: 2.2 + 0.8 * CGFloat(king.intensity),
+                                         color: 0xFFB63A, alpha: 0.6 * king.intensity * pulse)
+            CityFantasyFX.drawWorldRing(context: &context, center: ground, radius: 1.6, dot: 1, color: 0xE0A82E,
+                                        alpha: 0.7 * king.intensity, dash: 3, phase: CGFloat(king.clock * 0.25))
+            caster.drawVoxelShadow(context: &context, key: key, at: IsoProjection.project(king.x, king.y, 0),
+                                   angle: angle, scale: scale,
+                                   elevation: Int((CGFloat(CityScale.texels(king.z)) / scale).rounded()), build: build)
+            let height = CityVoxelEldritch.yellowKingHeight
+            queue.enqueue(CitySceneEntity(
+                id: "fantasy-yellow-king", layer: .world, anchor: CityWorldAnchor(x: king.x, y: king.y, z: king.z),
+                sortKey: IsoProjection.sortKey(x: king.x, y: king.y),
+                box: .around(x: king.x, y: king.y, radius: 0.8, z0: king.z, z1: king.z + height),
+                hitTarget: .fantasy(.yellowKing), minimumHitRadius: 8
+            )) { [self] ctx in
+                var context = ctx
+                drawVoxel(context: &context, key: key, at: IsoProjection.project(king.x, king.y, king.z), angle: angle,
+                          surfaceZ: king.z, scale: scale, nearbyLights: false, build: build)
+                // Ochre wisps curling up off the robe hem.
+                var wisps = Path()
+                for k in 0..<9 {
+                    let u = CGFloat((king.clock * 0.22 + Double(k) / 9).truncatingRemainder(dividingBy: 1))
+                    let a = CGFloat(k) * 2.1 + u * 2
+                    let r = 0.7 + 0.6 * u
+                    CityFantasyFX.addTexel(&wisps, IsoProjection.project(king.x + cos(a) * r, king.y + sin(a) * r,
+                                                                         king.z + 0.15 + 0.9 * height * u), u < 0.4 ? 3 : 2)
+                }
+                CityFantasyFX.fill(&context, wisps, 0xC98F22, 0.75 * king.intensity)
+                let sign = IsoProjection.project(king.x, king.y, king.z + height + 0.8)
+                CityFantasyFX.drawYellowSign(context: &context,
+                                             center: CGPoint(x: sign.x, y: sign.y - 2 * CGFloat(sin(king.clock * 0.9))),
+                                             alpha: (0.7 + 0.3 * pulse) * king.intensity + 0.1, scale: 5)
             }
         }
     }
