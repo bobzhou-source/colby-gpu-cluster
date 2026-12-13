@@ -1224,7 +1224,7 @@ extension CityBaseRenderKey {
     static func make(
         scape: CityScape, geometrySignature: String, stages: [String: Int],
         viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand,
-        storm: Bool, content: CGRect = .infinite
+        storm: Bool, content: CGRect = .infinite, renderStyle: CityRenderStyle = .voxel
     ) -> Self {
         _ = scape
         _ = stages
@@ -1238,7 +1238,8 @@ extension CityBaseRenderKey {
             tile: CityBaseLayerPolicy.tileRect(visible: visible, content: content),
             content: content,
             band: band,
-            storm: storm
+            storm: storm,
+            renderStyle: renderStyle
         )
     }
 }
@@ -1880,7 +1881,8 @@ struct CitySceneView: View {
             camera: camera,
             band: band,
             storm: storm,
-            content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
+            content: CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths),
+            renderStyle: store.preferences.cityRenderStyle
         )
     }
 

@@ -11,7 +11,7 @@ import SwiftUI
 ///                   [--city-camera-scale 1.8] [--city-center x,y[,z]]
 ///                   [--render-style voxel|sprites] [--city-weather auto|clear|active|rain|storm|lightning]
 ///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
-///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening]
+///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening[#n]]
 ///                   [--city-focus-agent <id>] [--city-job-elapsed-seconds <sec>]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
@@ -511,13 +511,20 @@ enum CityRenderHarness {
                 centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
             }
         }
-        if let kind = options.focusActivity {
-            let match = scape.plots.lazy.compactMap { plot -> CityWhimsy.ActivityScene? in
+        if let focus = options.focusActivity {
+            // `kind` picks the first scene of that kind, `kind#n` the n-th (0-based).
+            let parts = focus.split(separator: "#", maxSplits: 1)
+            let kind = String(parts[0])
+            let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+            let matches = scape.plots.compactMap { plot -> CityWhimsy.ActivityScene? in
                 guard let scene = staticPaths.placement.activities[plot.id],
                       "\(scene.kind)" == kind else { return nil }
                 return scene
-            }.first
-            guard let match else { throw ArgumentError("No scene matches --city-focus-activity \(kind)") }
+            }
+            guard matches.indices.contains(index) else {
+                throw ArgumentError("No scene matches --city-focus-activity \(focus) (\(matches.count) \(kind) scenes)")
+            }
+            let match = matches[index]
             centerCamera(on: IsoProjection.project(match.x, match.y, match.z + 0.7))
             print("render-city: focus-activity \(kind) at world(\(match.x), \(match.y))")
         }
@@ -584,7 +591,8 @@ enum CityRenderHarness {
                     camera: cameraSnapshot,
                     band: band,
                     storm: frame.mood.tier == .storm,
-                    content: plateBounds
+                    content: plateBounds,
+                    renderStyle: options.renderStyle
                 )
                 if let plate = CityGroundPlate.render(
                     CityGroundPlateRequest(
@@ -735,7 +743,8 @@ enum CityRenderHarness {
                     camera: panned,
                     band: band,
                     storm: (moodOverride ?? director.mood).tier == .storm,
-                    content: plateBounds
+                    content: plateBounds,
+                    renderStyle: options.renderStyle
                 )
                 plate = CityGroundPlate.render(
                     CityGroundPlateRequest(

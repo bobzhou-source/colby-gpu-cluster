@@ -560,13 +560,15 @@ enum CityPlacementResolver {
     /// and occupancy both read this, so what blocks feet is what paints.
     static func cafeSeating(for shop: ShopSpec) -> (table: CGPoint, patrons: [CGPoint]) {
         let outward = shop.facingX ? CGPoint(x: 0, y: 0.9) : CGPoint(x: 0.9, y: 0)
-        let seatAxis = shop.facingX ? CGPoint(x: 0.7, y: 0) : CGPoint(x: 0, y: 0.7)
+        let seatAxis = shop.facingX ? CGPoint(x: cafeSeatAxis, y: 0) : CGPoint(x: 0, y: cafeSeatAxis)
         let table = CGPoint(x: shop.x + outward.x, y: shop.y + outward.y)
         return (table, [-1, 1].map { CGPoint(x: table.x + seatAxis.x * $0, y: table.y + seatAxis.y * $0) })
     }
 
-    static let cafeTableHalf: CGFloat = 0.3
+    /// The bistro table is 16 texels (0.44 wu) across; patrons sit at its edge.
+    static let cafeTableHalf: CGFloat = 0.24
     static let cafePatronHalf: CGFloat = 0.2
+    static let cafeSeatAxis: CGFloat = cafeTableHalf + cafePatronHalf
 
     /// Festival string-light pole bases (each span's own pole plus the
     /// closing corner pole), from the same spans the renderer strings.

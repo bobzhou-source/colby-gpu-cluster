@@ -64,7 +64,8 @@ private final class CityStackLibrary {
     /// Reuse the last settled shading while panning, even when a moving
     /// headlight crosses a bucket boundary. Never freeze pose or position.
     func sprite(key: String, angle: Int, origin: CGPoint, surfaceZ: CGFloat, frame: CityVoxelFrame,
-                lightCenter: CGPoint?, scale: CGFloat, extraLights: [CityPixelLight], build: () -> CityVoxelStack) -> Stamp {
+                lightCenter: CGPoint?, scale: CGFloat, extraLights: [CityPixelLight], nearbyLights: Bool = true,
+                build: () -> CityVoxelStack) -> Stamp {
         let stride = frame.rasterStride
         let modelScale = Float(scale)
         let pitch = modelScale * Float(stride)
@@ -76,7 +77,9 @@ private final class CityStackLibrary {
         let id = "\(asset):\(angle):\(modelScale):\(Int(ground.x)):\(Int(ground.y)):\(zBucket):\(bucket):\(frame.storm):\(frame.flash)" as NSString
         let previous = recent.object(forKey: id)
         if frame.interacting, let previous { return previous }
-        var lights = frame.lights(at: lightCenter ?? ground, surfaceZ: surfaceZ, extent: lightCenter == nil ? 1.8 : 4)
+        var lights = nearbyLights
+            ? frame.lights(at: lightCenter ?? ground, surfaceZ: surfaceZ, extent: lightCenter == nil ? 1.8 : 4)
+            : []
         if !lights.isEmpty && (pitch != 1 || lightCenter != nil || offset.worldZ != 0) {
             // The lookup has already subtracted surfaceZ. Only composites
             // translate the local origin; a center and pivot at equal z
@@ -124,7 +127,7 @@ extension CityRenderer {
 
     func drawVoxel(context: inout GraphicsContext, key: String, at origin: CGPoint, angle: Int = 0,
                    surfaceZ: CGFloat = 0, lightCenter: CGPoint? = nil, scale: CGFloat = 1,
-                   extraLights: [CityPixelLight] = [], build: () -> CityVoxelStack) {
+                   extraLights: [CityPixelLight] = [], nearbyLights: Bool = true, build: () -> CityVoxelStack) {
         if shadowLighting != nil {
             drawVoxelShadow(context: &context, key: key, at: origin, angle: angle, scale: scale, build: build)
             return
@@ -132,7 +135,8 @@ extension CityRenderer {
         guard let frame = voxelFrame else { return }
         let sprite = CityStackLibrary.shared.sprite(key: key, angle: angle, origin: origin, surfaceZ: surfaceZ, frame: frame,
                                                   lightCenter: lightCenter,
-                                                  scale: scale, extraLights: extraLights, build: build)
+                                                  scale: scale, extraLights: extraLights, nearbyLights: nearbyLights,
+                                                  build: build)
         drawStamp(sprite, context: &context, at: origin, scale: scale * CGFloat(sprite.stride))
     }
 

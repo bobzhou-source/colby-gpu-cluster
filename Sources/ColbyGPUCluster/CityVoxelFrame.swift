@@ -232,5 +232,6 @@ extension CityRenderer {
         if visible.contains(IsoProjection.project(ufo.x, ufo.y)) {
             field.add(ufo.groundLight)
         }
+        gatherLeisureLights(into: field, visible: visible)
     }
 }

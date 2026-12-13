@@ -471,7 +471,7 @@ extension CityRenderer {
             band: band
         )
         var drawing = CityDrawingContext(graphicsContext: context)
-        CityGroundPlatePainter(scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
+        CityGroundPlatePainter(scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas, renderStyle: renderStyle)
             .drawBaseWorld(
                 context: &drawing,
                 visibleRect: plan.visibleRect,

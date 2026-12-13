@@ -45,6 +45,64 @@ final class CityScaleTests: XCTestCase {
         }
     }
 
+    func testPicnicBasketStaysBelowASeatedPicnicker() {
+        XCTAssertLessThan(CityScale.Prop.picnicBasket.height, CityScale.humanSittingHeight)
+        XCTAssertLessThan(CityVoxelProps.picnicBasket().worldExtent.height, CityScale.humanSittingHeight)
+        // The basket sits on the cloth, inside the blanket's footprint.
+        XCTAssertLessThan(CityScale.Prop.picnicBasket.length, CityScale.Prop.picnicBlanket.length / 2)
+    }
+
+    func testLeisureAndPlazaVoxelModelsMatchTheirRuler() {
+        func check(_ stack: CityVoxelStack, _ extent: CityScale.Extent, name: String,
+                   file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertFalse(stack.isEmpty, "\(name) is empty", file: file, line: line)
+            let actual = stack.worldExtent
+            XCTAssertEqual(actual.halfX * 2, extent.length, accuracy: 1e-6, "\(name) length", file: file, line: line)
+            XCTAssertEqual(actual.halfY * 2, extent.width, accuracy: 1e-6, "\(name) width", file: file, line: line)
+            XCTAssertEqual(actual.height, extent.height, accuracy: 1e-6, "\(name) height", file: file, line: line)
+        }
+        check(CityVoxelProps.picnicBlanket(), CityScale.Prop.picnicBlanket, name: "picnic blanket")
+        check(CityVoxelProps.picnicBasket(), CityScale.Prop.picnicBasket, name: "picnic basket")
+        check(CityVoxelProps.gardenBed(), CityScale.Prop.gardenBed, name: "garden bed")
+        check(CityVoxelProps.bistroTable(candle: 0), CityScale.Prop.bistroTable, name: "bistro table")
+        for frame in 0..<CityVoxelProps.fountainFrames {
+            check(CityVoxelProps.fountain(frame: frame, glow: 0), CityScale.Prop.fountain, name: "fountain \(frame)")
+            check(CityVoxelProps.vendorCart(frame: frame, lantern: 0), CityScale.Prop.cart, name: "cart \(frame)")
+        }
+    }
+
+    func testVoxelBridgeMatchesTheDeck() {
+        let scale = CityBridge.modelScale
+        let texel = 1 / CityBridge.modelTexelsPerWorldUnit
+        let deck = CityBridge.deck
+        let span = CityVoxelProps.bridgeSpan()
+        XCTAssertFalse(span.isEmpty)
+        let spanExtent = span.worldExtent
+        // Deck length meets both asphalt approaches exactly; the near face
+        // stands flush with the near parapet and the pier cutwater juts out.
+        XCTAssertEqual(spanExtent.halfY * 2 * scale, deck.height, accuracy: texel)
+        XCTAssertGreaterThanOrEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth - texel)
+        XCTAssertLessThanOrEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth + 6 * texel)
+        // Top of the cobbles sits at deck grade.
+        XCTAssertEqual(spanExtent.height * scale, CityBridge.deckZ, accuracy: texel)
+        XCTAssertEqual(-span.worldBottom * scale, CityBridge.waterDrop, accuracy: texel)
+
+        let parapet = CityVoxelProps.bridgeParapet()
+        XCTAssertFalse(parapet.isEmpty)
+        let parapetExtent = parapet.worldExtent
+        XCTAssertEqual(parapetExtent.halfY * 2 * scale, deck.height, accuracy: texel)
+        XCTAssertEqual(parapetExtent.height * scale, CityBridge.parapetHeight, accuracy: 1e-6)
+        XCTAssertLessThan(parapetExtent.height * scale, CityScale.humanHeight)
+
+        // Both arches and the pier spring inside the wet span, so no masonry
+        // foot stands over a grass bank.
+        let arches = CityBridge.arches
+        for range in [arches.first, arches.pier, arches.second] {
+            XCTAssertTrue(CityBridge.wetSpan.contains(range.lowerBound) && CityBridge.wetSpan.contains(range.upperBound))
+        }
+        XCTAssertEqual(CityBridge.lampSockets.count, 2)
+    }
+
     func testDoorClearOpeningFitsAStandingActorAcrossDistricts() {
         let architecture = CityScape.build(snapshot: CityRenderHarness.civicSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400)))
         var districts = Set<CityDistrict>()

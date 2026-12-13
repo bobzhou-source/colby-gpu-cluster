@@ -982,9 +982,10 @@ extension CityRenderer {
         corgiJoyful: Bool = false,
         clicked: Bool,
         hoverPoint: CGPoint? = nil,
-        camera: CityCamera? = nil
+        camera: CityCamera? = nil,
+        leisure: Double = 1
     ) {
-        let opacity = Self.dynamicActorOpacity(lod: lod)
+        let opacity = Self.dynamicActorOpacity(lod: lod) * leisure
         guard opacity > 0 else { return }
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         switch scene.kind {
@@ -1036,11 +1037,12 @@ extension CityRenderer {
         scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, corgiJoyful: Bool, windAllocation: Double
     ) -> CGRect {
         let z = scene.z + 0.05
+        let voxel = voxelFrame != nil
         switch scene.kind {
         case .kite:
             let flyer = Self.humanSpriteBounds(at: IsoProjection.project(scene.x, scene.y, z), spriteAtlas: spriteAtlas)
             let tip = kitePose(scene: scene, plotID: plotID, time: time, windAllocation: windAllocation).tip
-            let kite = spriteAtlas.projectedSpriteBounds(key: "prop.kite.anim", at: tip)
+            let kite = (voxel ? nil : spriteAtlas.projectedSpriteBounds(key: "prop.kite.anim", at: tip))
                 ?? CGRect(x: tip.x - 2.4, y: tip.y - 3.4, width: 4.8, height: 6.8)
             return flyer.union(kite)
         case .ballGame:
@@ -1050,6 +1052,14 @@ extension CityRenderer {
                 .union(pose.ball)
         case .gardening:
             let gardener = Self.humanSpriteBounds(at: IsoProjection.project(scene.x, scene.y, z), spriteAtlas: spriteAtlas)
+            if voxel {
+                let bed = CityScale.Prop.gardenBed
+                let offset = Self.gardenBedOffset
+                return gardener.union(CityWorldBox(
+                    x: scene.x + offset.x - bed.length / 2, y: scene.y + offset.y - bed.width / 2,
+                    w: bed.length, d: bed.width, z0: scene.z, z1: scene.z + bed.height
+                ).projectedBounds)
+            }
             let first = IsoProjection.project(scene.x + 1, scene.y + 0.7, scene.z + 0.16)
             let last = IsoProjection.project(scene.x + 2.4, scene.y + 0.7, scene.z + 0.16)
             return gardener.union(CGRect(x: first.x - 0.7, y: first.y - 0.7,
@@ -1058,15 +1068,25 @@ extension CityRenderer {
             break
         }
         if scene.kind == .picnic {
-            let anchor = IsoProjection.project(scene.x, scene.y, scene.z + 0.02)
-            guard var rect = spriteAtlas.projectedSpriteBounds(key: "prop.picnic.blanket", at: anchor) else {
-                return CityWorldBox(x: scene.x - 1.4, y: scene.y - 1, w: 2.8, d: 2, z0: scene.z + 0.02, z1: scene.z + 0.02).projectedBounds
+            if voxel {
+                let blanket = CityScale.Prop.picnicBlanket
+                let seats = Self.picnicSitters.map { CGPoint(x: abs($0.dx), y: abs($0.dy)) }
+                let reachX = max(blanket.length / 2, (seats.map(\.x).max() ?? 0) + 0.2)
+                let reachY = max(blanket.width / 2, (seats.map(\.y).max() ?? 0) + 0.2)
+                let rect = CityWorldBox(x: scene.x - reachX, y: scene.y - reachY, w: 2 * reachX, d: 2 * reachY,
+                                        z0: scene.z, z1: scene.z + CityScale.humanSittingHeight).projectedBounds
+                let corgi = Self.picnicCorgiOffset
+                guard let dog = activityCorgi(plotID: plotID, walking: false, joyful: corgiJoyful) else { return rect }
+                return rect.union(dog.bounds(at: IsoProjection.project(scene.x + corgi.x, scene.y + corgi.y, z)))
             }
-            if let dog = activityCorgi(plotID: plotID, walking: false, joyful: corgiJoyful) {
-                return rect.union(dog.bounds(at: IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z)))
+            let anchor = IsoProjection.project(scene.x, scene.y, scene.z + 0.02)
+            guard var rect = spriteAtlas.projectedSpriteBounds(key: "prop.picnic.blanket", at: anchor,
+                                                               scaleMultiplier: Self.spritePicnicBlanketScale) else {
+                return CityWorldBox(x: scene.x - 0.7, y: scene.y - 0.56, w: 1.4, d: 1.12,
+                                    z0: scene.z + 0.02, z1: scene.z + 0.02).projectedBounds
             }
             let leap = corgiJoyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(time * 7.5))) : 0
-            let dog = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, z + leap)
+            let dog = IsoProjection.project(scene.x + Self.picnicCorgiOffset.x, scene.y + Self.picnicCorgiOffset.y, z + leap)
             if let dogRect = spriteAtlas.projectedSpriteBounds(key: "prop.corgi.anim", at: dog, flipX: true) {
                 rect = rect.union(dogRect)
             }
@@ -1089,20 +1109,48 @@ extension CityRenderer {
                                field: voxelFrame, reduceMotion: reduceMotion)
     }
 
+    /// Walker orbit half-axes in world units; the corgi trots `dogWalkLead`
+    /// radians ahead on a slightly wider loop, so the leash stays taut.
+    static let dogWalkOrbit = CGSize(width: 0.9, height: 0.6)
+    static let dogWalkLead = 0.75
+    static let dogWalkSpread: CGFloat = 1.1
+    /// The sprite fallback blanket is shrunk to the voxel blanket's ±0.7
+    /// footprint (a ground sprite `w` wide covers a ±w/4 iso diamond).
+    static var spritePicnicBlanketScale: CGFloat {
+        let width = CitySpriteAtlas.shared.entry(forKey: "prop.picnic.blanket")?.worldWidth ?? 4.4
+        return 0.7 * 4 / CGFloat(width)
+    }
+    /// Seated picnickers face each other across the blanket, 0.62 from its centre.
+    static let picnicSitters: [(dx: CGFloat, dy: CGFloat, faceX: CGFloat, label: String)] = [
+        (0.44, -0.44, -1, "e"),
+        (-0.44, 0.44, 1, "w"),
+    ]
+    static let picnicCorgiOffset = CGPoint(x: 0.25, y: 0.85)
+    static let gardenBedOffset = CGPoint(x: 0.6, y: 0)
+    static let wateringCanOffset = CGPoint(x: 0.2, y: 0.35)
+
     private func dogWalkPose(
         scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval
-    ) -> (walker: CGPoint, dog: CGPoint, flipX: Bool, heading: Int) {
+    ) -> (walker: CGPoint, dog: CGPoint, flipX: Bool, heading: Int, dogWorld: CGPoint) {
         let angle = time * 0.45 + Double(stableByteHash("\(plotID)-dog") % 13)
-        let wx = scene.x + CGFloat(cos(angle)) * 1.1
-        let wy = scene.y + CGFloat(sin(angle)) * 0.7
+        let orbit = Self.dogWalkOrbit
+        let wx = scene.x + CGFloat(cos(angle)) * orbit.width
+        let wy = scene.y + CGFloat(sin(angle)) * orbit.height
         let z = scene.z + 0.05
         let walker = IsoProjection.project(wx, wy, z)
-        let dog = IsoProjection.project(wx + CGFloat(cos(angle + 0.9)), wy + CGFloat(sin(angle + 0.9)) * 0.7, z)
-        let previousX = IsoProjection.project(wx + CGFloat(cos(angle + 0.75)), wy + CGFloat(sin(angle + 0.75)) * 0.7, z).x
-        let dx = -1.1 * sin(angle) - sin(angle + 0.9)
-        let dy = 0.7 * (cos(angle) + cos(angle + 0.9))
+        func dogAt(_ a: Double) -> CGPoint {
+            CGPoint(x: scene.x + CGFloat(cos(a)) * orbit.width * Self.dogWalkSpread,
+                    y: scene.y + CGFloat(sin(a)) * orbit.height * Self.dogWalkSpread)
+        }
+        let dogAngle = angle + Self.dogWalkLead
+        let dogWorld = dogAt(dogAngle)
+        let dog = IsoProjection.project(dogWorld.x, dogWorld.y, z)
+        let previous = dogAt(dogAngle - 0.15)
+        let previousX = IsoProjection.project(previous.x, previous.y, z).x
+        let dx = -Double(orbit.width) * sin(dogAngle)
+        let dy = Double(orbit.height) * cos(dogAngle)
         let heading = (Int((atan2(dy, dx) * 4 / .pi).rounded()) * 2) & 15
-        return (walker, dog, dog.x < previousX, heading)
+        return (walker, dog, dog.x < previousX, heading, dogWorld)
     }
 
     private func drawPicnic(
@@ -1117,6 +1165,11 @@ extension CityRenderer {
         hoverPoint: CGPoint? = nil,
         camera: CityCamera? = nil
     ) {
+        if voxelFrame != nil {
+            drawVoxelPicnic(context: &context, scene: scene, plotID: plotID, date: date, sample: sample,
+                            opacity: opacity, corgiJoyful: corgiJoyful, hoverPoint: hoverPoint, camera: camera)
+            return
+        }
         if let blanketKey = spriteAtlas.firstAvailableKey(["prop.picnic.blanket"]),
            shadowLighting != nil || spriteAtlas.drawStaticSprite(
                key: blanketKey,
@@ -1124,16 +1177,13 @@ extension CityRenderer {
                at: IsoProjection.project(scene.x, scene.y, scene.z + 0.02),
                sample: sample,
                litFraction: 0.0,
-               opacity: opacity
+               opacity: opacity,
+               scaleMultiplier: Self.spritePicnicBlanketScale
            ) {
             let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
             let sitSeed = abs(Self.byteHash("\(plotID)-picnic-emote"))
             let shirts = Self.pairedShirts(plotID: plotID)
-            let sitterOffsets: [(dx: CGFloat, dy: CGFloat, faceX: CGFloat, label: String)] = [
-                (-1.15, 1.15, 1, "w"),
-                (1.15, -1.15, -1, "e"),
-            ]
-            for (idx, sitter) in sitterOffsets.enumerated() {
+            for (idx, sitter) in Self.picnicSitters.reversed().enumerated() {
                 let p = IsoProjection.project(scene.x + sitter.dx, scene.y + sitter.dy, scene.z + 0.05)
                 let screenP = camera?.apply(p) ?? p
                 let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
@@ -1162,7 +1212,7 @@ extension CityRenderer {
             if actor != nil || corgiKey != nil {
                 // Voxel jumps are articulated relative to a fixed ground pivot.
                 let leap = actor == nil && corgiJoyful && !reduceMotion ? CityScale.world(5) * CGFloat(abs(sin(t * 7.5))) : 0
-                let corgiPt = IsoProjection.project(scene.x + 0.35, scene.y + 1.55, scene.z + 0.05 + leap)
+                let corgiPt = IsoProjection.project(scene.x + Self.picnicCorgiOffset.x, scene.y + Self.picnicCorgiOffset.y, scene.z + 0.05 + leap)
                 let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
                 let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
                 let excited = corgiJoyful || nearCorgi
@@ -1171,7 +1221,7 @@ extension CityRenderer {
                     drawVoxelActor(actor, context: &context, at: corgiPt, date: date, sample: sample,
                                    surfaceZ: scene.z, lift: 0.05, opacity: opacity)
                 } else if let shadowLighting {
-                    Self.roundShadow(in: &context, at: IsoProjection.project(scene.x + 0.35, scene.y + 1.55, scene.z),
+                    Self.roundShadow(in: &context, at: IsoProjection.project(scene.x + Self.picnicCorgiOffset.x, scene.y + Self.picnicCorgiOffset.y, scene.z),
                                      radius: CityScale.corgiWidth / 2, height: CityScale.corgiHeight,
                                      lighting: shadowLighting, jump: leap, opacity: opacity)
                 } else if let corgiKey {
@@ -1204,40 +1254,10 @@ extension CityRenderer {
                     )
                 }
             }
-            guard shadowLighting == nil else { return }
-            if let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"]) {
-                let windSpeed = 0.65 + 1.6 * windAllocation
-                let stakePt = IsoProjection.project(scene.x + 1.25, scene.y - 0.25, scene.z + 0.02)
-                context.fill(
-                    Path(CGRect(x: stakePt.x - 0.9, y: stakePt.y - 3.0, width: 1.8, height: 3.4)),
-                    with: .color(nightColor(124, 86, 52, sample: sample).opacity(opacity))
-                )
-                let kSeed = Double(abs(Self.byteHash("\(plotID)-kite")) % 19)
-                let sway = CGFloat(sin(t * 1.35 * windSpeed + kSeed)) * 0.45
-                // Joy launches the kite higher and into a wider figure-eight.
-                let bob = 3.05 + (corgiJoyful ? 1.6 : 0) + (corgiJoyful ? 0.7 : 0.32) * CGFloat(sin(t * 2.1 * windSpeed + kSeed))
-                let kitePt = IsoProjection.project(scene.x + 1.85 + sway, scene.y - 0.75, scene.z + bob)
-                var tether = Path()
-                tether.move(to: CGPoint(x: stakePt.x, y: stakePt.y - 2.6))
-                tether.addLine(to: CGPoint(x: kitePt.x - 1.1, y: kitePt.y - 3.5))
-                context.stroke(tether, with: .color(outlineInk(sample).opacity(0.65 * opacity)), lineWidth: 1.0)
-                _ = spriteAtlas.drawAnySprite(
-                    key: kiteKey,
-                    context: &context,
-                    at: kitePt,
-                    time: date.timeIntervalSinceReferenceDate,
-                    phaseOffset: kSeed * 0.25,
-                    speedMultiplier: windSpeed,
-                    reduceMotion: reduceMotion,
-                    sample: sample,
-                    litFraction: 0.0,
-                    opacity: opacity
-                )
-            }
             return
         }
         if shadowLighting == nil {
-            let blanket = Self.surfacePath(x: scene.x - 1.4, y: scene.y - 1, w: 2.8, d: 2, z: scene.z + 0.02)
+            let blanket = Self.surfacePath(x: scene.x - 0.7, y: scene.y - 0.56, w: 1.4, d: 1.12, z: scene.z + 0.02)
             context.fill(blanket, with: .color(nightified(RGB(r: 255, g: 158, b: 168), sample: sample, attenuation: 0.8).opacity(0.9 * opacity)))
             context.stroke(blanket, with: .color(outlineInk(sample).opacity(0.7 * opacity)), lineWidth: 0.7)
             let basket = IsoProjection.project(scene.x, scene.y, scene.z + 0.18)
@@ -1246,21 +1266,114 @@ extension CityRenderer {
                 with: .color(nightified(RGB(r: 184, g: 107, b: 46), sample: sample, attenuation: 0.8).opacity(opacity))
             )
         }
-        for side: CGFloat in [-1.35, 1.35] {
-            let p = IsoProjection.project(scene.x + side, scene.y, scene.z + 0.05)
-            let shirts = Self.pairedShirts(plotID: plotID)
-            drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(side > 0 ? "e" : "w")", heading: CGSize(width: -side, height: 0), date: date, sample: sample, surfaceZ: scene.z, lift: 0.05, opacity: opacity, shirtColor: side > 0 ? shirts.1 : shirts.0, action: .sit)
+        let shirts = Self.pairedShirts(plotID: plotID)
+        for sitter in Self.picnicSitters {
+            let p = IsoProjection.project(scene.x + sitter.dx, scene.y + sitter.dy, scene.z + 0.05)
+            drawBlob(context: &context, at: p, key: "\(plotID)-picnic-\(sitter.label)", heading: CGSize(width: sitter.faceX, height: 0),
+                     date: date, sample: sample, surfaceZ: scene.z, lift: 0.05, opacity: opacity,
+                     shirtColor: sitter.label == "e" ? shirts.1 : shirts.0, action: .sit)
+        }
+    }
+
+    /// Voxel picnic: gingham cloth, a waist-high basket between two seated
+    /// friends facing each other, and the corgi lounging just off the hem.
+    private func drawVoxelPicnic(
+        context: inout GraphicsContext,
+        scene: CityWhimsy.ActivityScene,
+        plotID: String,
+        date: Date,
+        sample: CityPalette.Sample,
+        opacity: Double,
+        corgiJoyful: Bool,
+        hoverPoint: CGPoint?,
+        camera: CityCamera?
+    ) {
+        let surface = scene.z + 0.02
+        let clothTop = surface + CityScale.Prop.picnicBlanket.height / 2
+        var props = context
+        props.opacity *= opacity
+        drawVoxel(context: &props, key: "prop.picnic.blanket.voxel",
+                  at: IsoProjection.project(scene.x, scene.y, surface), surfaceZ: surface) {
+            CityVoxelProps.picnicBlanket()
+        }
+        let t = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+        let sitSeed = abs(Self.byteHash("\(plotID)-picnic-emote"))
+        let shirts = Self.pairedShirts(plotID: plotID)
+        for (idx, sitter) in Self.picnicSitters.enumerated() {
+            let p = IsoProjection.project(scene.x + sitter.dx, scene.y + sitter.dy, scene.z + 0.05)
+            let screenP = camera?.apply(p) ?? p
+            let nearPointer = hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false
+            let heading = nearPointer
+                ? CGSize(width: (hoverPoint?.x ?? screenP.x) - screenP.x, height: 0)
+                : CGSize(width: sitter.faceX, height: 0)
+            let west = sitter.label == "w"
+            let periodicSlot = !reduceMotion && ((Int(floor(t / 4.5)) + sitSeed + (west ? 0 : 1)) % 6 == 0)
+            let emote: String? = nearPointer ? "emote.heart" : (periodicSlot ? (west ? "emote.coffee" : "emote.heart") : nil)
+            drawBlob(
+                context: &context,
+                at: p,
+                key: "\(plotID)-picnic-\(sitter.label)",
+                heading: heading,
+                date: date,
+                sample: sample,
+                surfaceZ: scene.z, lift: 0.05,
+                opacity: opacity,
+                shirtColor: west ? shirts.0 : shirts.1,
+                action: nearPointer ? .cheer : .sit,
+                emoteKey: emote
+            )
+            if idx == 0 {
+                // Between the two sitters in depth: behind the near friend, over the far one.
+                drawVoxel(context: &props, key: "prop.picnic.basket.voxel",
+                          at: IsoProjection.project(scene.x, scene.y, clothTop), angle: 1, surfaceZ: clothTop) {
+                    CityVoxelProps.picnicBasket()
+                }
+            }
+        }
+        guard let actor = activityCorgi(plotID: plotID, walking: false, joyful: corgiJoyful) else { return }
+        let offset = Self.picnicCorgiOffset
+        let corgiPt = IsoProjection.project(scene.x + offset.x, scene.y + offset.y, scene.z + 0.05)
+        drawVoxelActor(actor, context: &context, at: corgiPt, date: date, sample: sample,
+                       surfaceZ: scene.z, lift: 0.05, opacity: opacity)
+        guard shadowLighting == nil else { return }
+        let corgiScreen = camera?.apply(corgiPt) ?? corgiPt
+        let nearCorgi = hoverPoint.map { hypot($0.x - corgiScreen.x, $0.y - corgiScreen.y) <= 24.0 } ?? false
+        let periodicHeart = !reduceMotion && ((Int(floor(t / 5.5)) + sitSeed) % 5 == 0)
+        if corgiJoyful || nearCorgi || periodicHeart {
+            drawEmoteBubble(key: "emote.heart", context: &context, at: corgiPt, aboveWorldHeight: actor.height,
+                            date: date, sample: sample, opacity: opacity, phaseSeed: Double(sitSeed % 23) * 0.25)
+        }
+    }
+
+    /// Soft ground shadow under something airborne (kite, ball): shrinks and
+    /// fades with height so the object reads as lifted off the lawn.
+    static func airborneShadow(in context: inout GraphicsContext, at ground: CGPoint, radius: CGFloat,
+                               height: CGFloat, lighting: CityLighting.Sample, opacity: Double) {
+        let fade = 1 / (1 + max(0, height) * 0.55)
+        let r = radius * (0.5 + 0.5 * fade)
+        let alpha = lighting.shadowOpacity * opacity * (0.35 + 0.65 * fade)
+        guard alpha > 0.005 else { return }
+        for (grow, weight) in [(1.45, 0.4), (1.0, 0.75)] as [(CGFloat, Double)] {
+            let rx = r * grow * IsoProjection.s * 1.414, ry = r * grow * IsoProjection.fy * 1.414
+            context.fill(Path(ellipseIn: CGRect(x: ground.x - rx, y: ground.y - ry, width: 2 * rx, height: 2 * ry)),
+                         with: .color(Self.shadowInk.opacity(alpha * weight)))
         }
     }
 
     private func kitePose(
         scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, windAllocation: Double
-    ) -> (tip: CGPoint, seed: Double, windSpeed: Double) {
+    ) -> (tip: CGPoint, seed: Double, windSpeed: Double, world: (x: CGFloat, y: CGFloat, z: CGFloat)) {
         let windSpeed = 0.65 + 1.6 * windAllocation
         let seed = Double(abs(Self.byteHash("\(plotID)-kite")) % 7)
         let sway = CGFloat(sin(time * 0.8 * windSpeed + seed)) * 1.1
         let lift = 4.6 + 0.4 * CGFloat(sin(time * 1.7 * windSpeed + seed))
-        return (IsoProjection.project(scene.x + 1.6 + sway, scene.y - 0.6, scene.z + lift), seed, windSpeed)
+        let world = (x: scene.x + 1.6 + sway, y: scene.y - 0.6, z: scene.z + lift)
+        return (IsoProjection.project(world.x, world.y, world.z), seed, windSpeed, world)
+    }
+
+    /// Kite strings leave the flyer's raised hand, not a fixed screen offset.
+    private func kiteHand(anchor: CGPoint) -> CGPoint {
+        CGPoint(x: anchor.x + 0.6, y: anchor.y - CityScale.humanHeight * 0.58 * IsoProjection.fz)
     }
 
     private func drawKite(
@@ -1275,7 +1388,7 @@ extension CityRenderer {
         clicked: Bool
     ) {
         let anchor = IsoProjection.project(scene.x, scene.y, scene.z + 0.05)
-        let (tip, seed, windSpeed) = kitePose(scene: scene, plotID: plotID, time: time, windAllocation: windAllocation)
+        let (tip, seed, windSpeed, kiteWorld) = kitePose(scene: scene, plotID: plotID, time: time, windAllocation: windAllocation)
         let gust = clicked || (!reduceMotion && sin(time * 0.9 + seed) > 0.75)
         drawBlob(
             context: &context,
@@ -1288,10 +1401,31 @@ extension CityRenderer {
             opacity: opacity,
             action: gust ? .cheer : .idle
         )
+        if voxelFrame != nil {
+            if let shadowLighting {
+                Self.airborneShadow(in: &context, at: IsoProjection.project(kiteWorld.x, kiteWorld.y, scene.z),
+                                    radius: 0.2, height: kiteWorld.z - scene.z, lighting: shadowLighting, opacity: opacity)
+                return
+            }
+            let bridle = IsoProjection.project(kiteWorld.x, kiteWorld.y, kiteWorld.z - CityScale.world(1))
+            var string = Path()
+            string.move(to: kiteHand(anchor: anchor))
+            string.addLine(to: bridle)
+            context.stroke(string, with: .color(outlineInk(sample).opacity(0.5 * opacity)), lineWidth: 0.5)
+            let frame = reduceMotion ? 0 : Int(time * 5 * windSpeed) & 3
+            let baseZ = kiteWorld.z - CityScale.world(CityVoxelProps.kiteTailTexels + CityScale.Prop.kite.heightTexels / 2)
+            var kite = context
+            kite.opacity *= opacity
+            drawVoxel(context: &kite, key: "prop.kite.voxel.\(frame)",
+                      at: IsoProjection.project(kiteWorld.x, kiteWorld.y, baseZ), angle: 14, surfaceZ: baseZ) {
+                CityVoxelProps.kite(frame: frame)
+            }
+            return
+        }
         guard shadowLighting == nil else { return }
         let kiteKey = spriteAtlas.firstAvailableKey(["prop.kite.anim"])
         var string = Path()
-        string.move(to: CGPoint(x: anchor.x, y: anchor.y - 4.4))
+        string.move(to: kiteHand(anchor: anchor))
         string.addLine(to: kiteKey != nil ? CGPoint(x: tip.x - 1.1, y: tip.y - 3.5) : CGPoint(x: tip.x, y: tip.y + 1.8))
         context.stroke(string, with: .color(outlineInk(sample).opacity(0.45 * opacity)), lineWidth: 1.0)
         if let kiteKey,
@@ -1330,14 +1464,30 @@ extension CityRenderer {
         windAllocation: Double = 0.5,
         corgiJoyful: Bool = false
     ) {
-        let (walker, dog, flipX, heading) = dogWalkPose(scene: scene, plotID: plotID, time: time)
+        let (walker, dog, flipX, heading, dogWorld) = dogWalkPose(scene: scene, plotID: plotID, time: time)
         let actor = activityCorgi(plotID: plotID, walking: true, joyful: corgiJoyful, heading: heading)
         if shadowLighting == nil {
             var leash = Path()
             leash.move(to: CGPoint(x: walker.x, y: walker.y - CityScale.humanHeight * 0.55 * IsoProjection.fz))
             let collar = (actor?.height ?? CityScale.corgiHeight) - CityScale.world(6)
-            leash.addLine(to: CGPoint(x: dog.x, y: dog.y - collar * IsoProjection.fz))
+            if actor != nil {
+                // The voxel corgi's collar sits behind its head, forward of the pivot.
+                let facing = Double(heading) * .pi / 8
+                let reach = CityScale.world(5)
+                leash.addLine(to: IsoProjection.project(dogWorld.x + CGFloat(cos(facing)) * reach,
+                                                        dogWorld.y + CGFloat(sin(facing)) * reach,
+                                                        scene.z + 0.05 + collar))
+            } else {
+                leash.addLine(to: CGPoint(x: dog.x, y: dog.y - collar * IsoProjection.fz))
+            }
             context.stroke(leash, with: .color(outlineInk(sample).opacity(0.4 * opacity)), lineWidth: 0.5)
+        }
+        // Both stand on the same lawn, so screen y orders them: a corgi
+        // trotting behind the walker must not paint over their chest.
+        let corgiBehind = dog.y < walker.y
+        if corgiBehind, let actor {
+            drawVoxelActor(actor, context: &context, at: dog, date: date, sample: sample,
+                           surfaceZ: scene.z, lift: 0.05, opacity: opacity, emote: corgiJoyful ? "emote.heart" : nil)
         }
         drawBlob(
             context: &context,
@@ -1352,8 +1502,10 @@ extension CityRenderer {
             speedMultiplier: 0.85 + 0.5 * windAllocation
         )
         if let actor {
-            drawVoxelActor(actor, context: &context, at: dog, date: date, sample: sample,
-                           surfaceZ: scene.z, lift: 0.05, opacity: opacity, emote: corgiJoyful ? "emote.heart" : nil)
+            if !corgiBehind {
+                drawVoxelActor(actor, context: &context, at: dog, date: date, sample: sample,
+                               surfaceZ: scene.z, lift: 0.05, opacity: opacity, emote: corgiJoyful ? "emote.heart" : nil)
+            }
             return
         }
         if let shadowLighting {
@@ -1406,24 +1558,42 @@ extension CityRenderer {
 
     private func ballGamePose(
         scene: CityWhimsy.ActivityScene, time: TimeInterval
-    ) -> (west: CGPoint, east: CGPoint, shuttle: CGFloat, ball: CGRect) {
-        let west = IsoProjection.project(scene.x - 1.9, scene.y, scene.z + 0.05)
-        let east = IsoProjection.project(scene.x + 1.9, scene.y, scene.z + 0.05)
+    ) -> (west: CGPoint, east: CGPoint, shuttle: CGFloat, ball: CGRect, ballX: CGFloat, ballZ: CGFloat) {
+        let reach = Self.ballGameReach
+        let west = IsoProjection.project(scene.x - reach, scene.y, scene.z + 0.05)
+        let east = IsoProjection.project(scene.x + reach, scene.y, scene.z + 0.05)
         let cycle = CityWhimsy.positiveRemainder(time * 0.55, 1)
         let shuttle = reduceMotion ? 0.5 : CGFloat(cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2)
-        let ballX = scene.x - 1.9 + 3.8 * shuttle
-        let ballZ = 0.6 + 1.8 * 4 * shuttle * (1 - shuttle)
+        let ballX = scene.x - reach + 2 * reach * shuttle
+        let ballZ = 0.36 + 1.25 * 4 * shuttle * (1 - shuttle)
         let ball = IsoProjection.project(ballX, scene.y, scene.z + ballZ)
-        return (west, east, shuttle, CGRect(x: ball.x - 0.9, y: ball.y - 0.9, width: 1.8, height: 1.8))
+        return (west, east, shuttle, CGRect(x: ball.x - 0.9, y: ball.y - 0.9, width: 1.8, height: 1.8), ballX, ballZ)
     }
 
+    /// Ball players stand this far either side of the scene anchor.
+    static let ballGameReach: CGFloat = 1.25
+
     private func drawBallGame(context: inout GraphicsContext, scene: CityWhimsy.ActivityScene, plotID: String, time: TimeInterval, date: Date, sample: CityPalette.Sample, opacity: Double, clicked: Bool) {
-        let (west, east, shuttle, rect) = ballGamePose(scene: scene, time: time)
+        let (west, east, shuttle, rect, ballX, ballZ) = ballGamePose(scene: scene, time: time)
         let westAction: ActorActionState = (clicked || (!reduceMotion && shuttle < 0.18)) ? .cheer : .idle
         let eastAction: ActorActionState = (clicked || (!reduceMotion && shuttle > 0.82)) ? .cheer : .idle
         let shirts = Self.pairedShirts(plotID: plotID)
         drawBlob(context: &context, at: west, key: "\(plotID)-ball-w", heading: CGSize(width: east.x - west.x, height: east.y - west.y), date: date, sample: sample, surfaceZ: scene.z, lift: 0.05, opacity: opacity, shirtColor: shirts.0, action: westAction)
         drawBlob(context: &context, at: east, key: "\(plotID)-ball-e", heading: CGSize(width: west.x - east.x, height: west.y - east.y), date: date, sample: sample, surfaceZ: scene.z, lift: 0.05, opacity: opacity, shirtColor: shirts.1, action: eastAction)
+        if voxelFrame != nil {
+            if let shadowLighting {
+                Self.airborneShadow(in: &context, at: IsoProjection.project(ballX, scene.y, scene.z),
+                                    radius: 0.09, height: ballZ, lighting: shadowLighting, opacity: opacity)
+                return
+            }
+            let radius = CityScale.Prop.playBall.height / 2
+            let bottom = scene.z + ballZ - radius
+            var ball = context
+            ball.opacity *= opacity
+            drawVoxel(context: &ball, key: "prop.playball", at: IsoProjection.project(ballX, scene.y, bottom),
+                      surfaceZ: bottom) { CityVoxelProps.playBall() }
+            return
+        }
         guard shadowLighting == nil else { return }
         context.fill(Path(ellipseIn: rect), with: .color(nightified(RGB(r: 255, g: 209, b: 64), sample: sample, attenuation: 0.8).opacity(opacity)))
         context.stroke(Path(ellipseIn: rect), with: .color(outlineInk(sample).opacity(0.8 * opacity)), lineWidth: 0.5)
@@ -1447,6 +1617,18 @@ extension CityRenderer {
             speedMultiplier: 0.75,
             emoteKey: clicked || showEmote ? "emote.heart" : nil
         )
+        if voxelFrame != nil {
+            var props = context
+            props.opacity *= opacity
+            let can = Self.wateringCanOffset, bed = Self.gardenBedOffset
+            drawVoxel(context: &props, key: "prop.wateringcan",
+                      at: IsoProjection.project(scene.x + can.x, scene.y + can.y, scene.z), angle: 1,
+                      surfaceZ: scene.z) { CityVoxelProps.wateringCan() }
+            drawVoxel(context: &props, key: "prop.gardenbed",
+                      at: IsoProjection.project(scene.x + bed.x, scene.y + bed.y, scene.z),
+                      surfaceZ: scene.z) { CityVoxelProps.gardenBed() }
+            return
+        }
         guard shadowLighting == nil else { return }
         for index in 0..<3 {
             let sprout = IsoProjection.project(scene.x + 1.0 + CGFloat(index) * 0.7, scene.y + 0.7, scene.z + 0.16)

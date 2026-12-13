@@ -6,6 +6,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     let scape: CityScape
     let staticPaths: CitySceneStaticPaths
     let spriteAtlas: CitySpriteAtlas
+    var renderStyle: CityRenderStyle = .voxel
 
     private func nightified(_ token: RGB, sample: CityPalette.Sample, attenuation: Double = 1) -> Color {
         CityPalette.nightify(token, night: sample.night * attenuation).color
@@ -496,6 +497,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         let deck = scape.bridgeDeck
         // Same-grade underlay closes the subpixel seam against the two roads.
         fill(context: &context, CitySceneStaticPaths.projectedCorners(deck), color: asphaltColor(sample))
+        // The voxel span, arches and parapets render live over the river.
+        guard renderStyle == .sprites else { return }
         let key = "prop.bridge"
         if let sprite = spriteAtlas.projectedSpriteBounds(key: key, at: .zero, flipX: true),
            let entry = spriteAtlas.entry(forKey: key),

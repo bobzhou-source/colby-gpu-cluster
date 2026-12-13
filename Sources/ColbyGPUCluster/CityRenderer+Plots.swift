@@ -1305,7 +1305,14 @@ extension CityRenderer {
                            lollipop: t.y >= plot.y + 12)
         }
         if type == .courtyard {
-            Self.roundShadow(in: &receiver, at: IsoProjection.project(11, 10.6), radius: 1.2, height: 1.5, lighting: lighting)
+            if renderStyle == .voxel {
+                drawVoxelShadow(context: &receiver, key: CityRenderer.fountainShadowKey,
+                                at: IsoProjection.project(Self.civicFountainCenter.x, Self.civicFountainCenter.y)) {
+                    CityVoxelProps.fountain(frame: 0)
+                }
+            } else {
+                Self.roundShadow(in: &receiver, at: IsoProjection.project(11, 10.6), radius: 1.2, height: 1.5, lighting: lighting)
+            }
         }
         if renderStyle == .voxel, band == .street, type == .workshop {
             drawVoxelShadow(context: &receiver, key: "prop.server-rack", at: IsoProjection.project(plot.w * 0.69, plot.d * 0.74)) {
@@ -1325,7 +1332,7 @@ extension CityRenderer {
                     ))
                 }
                 if type == .courtyard {
-                    drawCivicFountain(context: &ctx, sample: sample, band: band, time: time)
+                    drawCivicFountain(context: &ctx, sample: sample, band: band, time: time, heroOffset: CGPoint(x: dx, y: dy), slabZ: slabZ)
                 }
                 for t in plot.trees {
                     tree(t, formal: t.y >= plot.y + 12, compact: onFloatingIsland)
@@ -1382,7 +1389,7 @@ extension CityRenderer {
                 operation(back, main: true)
                 shell(left, flatLid: true)
                 operation(left, main: false)
-                drawCivicFountain(context: &ctx, sample: sample, band: band, time: time)
+                drawCivicFountain(context: &ctx, sample: sample, band: band, time: time, heroOffset: CGPoint(x: dx, y: dy), slabZ: slabZ)
                 for t in plot.trees where t.y < plot.y + 12 { tree(t, formal: false) }
                 shell(right, flatLid: true)
                 operation(right, main: false)
@@ -1438,11 +1445,22 @@ extension CityRenderer {
         }
     }
 
+    /// Courtyard fountain centre in civic-plot local coordinates.
+    static let civicFountainCenter = CGPoint(x: 11, y: 10.6)
+
     private func drawCivicFountain(context: inout GraphicsContext, sample: CityPalette.Sample, band: ZoomBand,
-                                   time: TimeInterval) {
-        let center = CGPoint(x: 11, y: 10.6)
+                                   time: TimeInterval, heroOffset: CGPoint, slabZ: CGFloat) {
+        let center = Self.civicFountainCenter
         let anchor = IsoProjection.project(center.x, center.y)
         let light = sample.night > 0.2 ? 0.5 : 0
+        if voxelFrame != nil {
+            let frame = Self.fountainFrame(date: Date(timeIntervalSinceReferenceDate: time), speed: 1, phase: 0,
+                                           reduceMotion: reduceMotion)
+            CitySpriteAtlas.withHeroLightOriginOffset(heroOffset, worldZ: slabZ) {
+                drawVoxelFountain(context: &context, at: anchor, surfaceZ: 0, frame: frame, sample: sample)
+            }
+            return
+        }
         if renderStyle == .sprites {
             if band != .province,
                spriteAtlas.drawAnySprite(key: "prop.fountain.anim", context: &context, at: anchor,

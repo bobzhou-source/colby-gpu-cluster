@@ -61,15 +61,38 @@ import XCTest
         }
     }
 
-    func testPicnicFootprintCoversBlanketSpriteAndSitters() throws {
+    func testPicnicFootprintCoversBlanketSittersAndCorgi() throws {
         let extent = CityWhimsy.ActivityKind.picnic.extent
-        // A ground sprite worldWidth w wide covers a ±w/4 iso diamond.
-        let blanket = CitySpriteAtlas.shared.entry(forKey: "prop.picnic.blanket")?.worldWidth ?? 4.4
-        let half = CGFloat(blanket) / 4
-        XCTAssertTrue(extent.contains(CGRect(x: -half, y: -half, width: 2 * half, height: 2 * half)))
-        for sitter in [CGPoint(x: -1.15, y: 1.15), CGPoint(x: 1.15, y: -1.15)] {
-            XCTAssertTrue(extent.contains(CGRect(x: sitter.x - 0.3, y: sitter.y - 0.3, width: 0.6, height: 0.6)))
+        let blanket = CityScale.Prop.picnicBlanket
+        XCTAssertTrue(extent.contains(CGRect(x: -blanket.length / 2, y: -blanket.width / 2,
+                                             width: blanket.length, height: blanket.width)))
+        // The scaled sprite fallback blanket covers a ±0.7 iso diamond.
+        XCTAssertTrue(extent.contains(CGRect(x: -0.7, y: -0.7, width: 1.4, height: 1.4)))
+        let half = CityPlacementResolver.cafePatronHalf
+        for sitter in CityRenderer.picnicSitters {
+            // Seated across from each other, 0.62 from the blanket centre.
+            XCTAssertEqual(hypot(sitter.dx, sitter.dy), 0.62, accuracy: 0.01)
+            XCTAssertTrue(extent.contains(CGRect(x: sitter.dx - half, y: sitter.dy - half, width: 2 * half, height: 2 * half)))
         }
+        let corgi = CityRenderer.picnicCorgiOffset
+        XCTAssertEqual(hypot(corgi.x, corgi.y), 0.85, accuracy: 0.05)
+        let dog = CityScale.corgiLength / 2
+        XCTAssertTrue(extent.contains(CGRect(x: corgi.x - dog, y: corgi.y - dog, width: 2 * dog, height: 2 * dog)))
+    }
+
+    func testLawnLeisureRetiresInStormsAndAtNight() {
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .calm), 1)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0.52, tier: .calm), 1)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .storm), 0)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .surge), 0)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0, tier: .active), 1)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0.75, tier: .calm), 0)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 0.72, tier: .calm), 0)
+        XCTAssertEqual(CityWhimsy.leisureOpacity(night: 1, tier: .calm), 0)
+        // Dusk fades smoothly instead of popping.
+        let samples = stride(from: 0.52, through: 0.72, by: 0.02).map { CityWhimsy.leisureOpacity(night: $0, tier: .calm) }
+        XCTAssertEqual(samples, samples.sorted(by: >))
+        XCTAssertTrue(samples.contains { $0 > 0.2 && $0 < 0.8 })
     }
 
     func testActivityFallsBackInsideThePlazaWhenTheMeadowIsFull() throws {

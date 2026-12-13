@@ -451,6 +451,13 @@ extension CityVoxelStack {
         return CGVector(dx: CGFloat(offset.x), dy: CGFloat(offset.y))
     }
 
+    var isEmpty: Bool { boxes.isEmpty }
+
+    /// Lowest box floor in world units (negative for masonry hung below the pivot).
+    var worldBottom: CGFloat {
+        CGFloat(boxes.map(\.low.z).min() ?? 0) / CitySpriteAtlas.groundTexelsPerWorldUnit
+    }
+
     /// Ground half extents about the stamp origin along the asset's own
     /// X/Y axes, and the top of the tallest box, in world units.
     var worldExtent: (halfX: CGFloat, halfY: CGFloat, height: CGFloat) {

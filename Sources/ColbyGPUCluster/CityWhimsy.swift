@@ -313,30 +313,43 @@ enum CityWhimsy {
         return CGFloat(value * value * (3 - 2 * value))
     }
 
+    /// Lawn leisure (picnics, kites, ball games, gardening, dog walks) packs
+    /// up in storms and drifts home as evening falls: full at dusk's start,
+    /// gone by `night >= 0.72`. Campfires, lanterns and cafes are not leisure.
+    /// Surge winds count as stormy enough to pack up.
+    static func leisureOpacity(night: Double, tier: WeatherTier) -> Double {
+        guard tier < .surge else { return 0 }
+        let t = min(1, max(0, (night - 0.52) / 0.20))
+        return 1 - t * t * (3 - 2 * t)
+    }
+
     enum ActivityKind: CaseIterable, Equatable, Sendable {
         case picnic, kite, dogWalk, ballGame, gardening
 
         /// Ground extent the scene covers, relative to its anchor, in world
-        /// units: every seated/standing actor's sprite half-width, the
-        /// blanket, the corgi, the kite stake, the dog-walk orbit, the ball
-        /// players and the sprout row. Airborne pieces (kite, ball) are not
-        /// ground clutter and stay out of it.
+        /// units: every seated/standing actor's half-width, the blanket, the
+        /// corgi, the dog-walk orbit, the ball players and the garden bed.
+        /// Airborne pieces (kite, ball) are not ground clutter and stay out of it.
         var extent: CGRect {
             switch self {
             case .picnic:
-                // Blanket (4.4u-wide sprite) covers a ±1.1 ground diamond;
-                // sitters at (∓1.15, ±1.15) and the corgi at (+0.35, +1.55)
-                // add their sprite half-widths; the kite stake sits at x +1.25.
-                CGRect(x: -1.6, y: -1.6, width: 3.2, height: 3.65)
+                // Voxel blanket ±0.69 × ±0.56; sitters at (±0.44, ∓0.44) plus
+                // their 0.2 seat radius; the corgi lounges at (+0.25, +0.85).
+                CGRect(x: -0.85, y: -0.75, width: 1.7, height: 1.95)
             case .kite:
-                CGRect(x: -0.6, y: -0.9, width: 1.8, height: 1.5)
+                // Only the flyer touches the ground; the kite itself is airborne.
+                CGRect(x: -0.45, y: -0.45, width: 0.9, height: 0.9)
             case .dogWalk:
-                // Walker orbits ±1.1 × ±0.7; the corgi trails one more unit.
-                CGRect(x: -2.45, y: -1.75, width: 4.9, height: 3.5)
+                // Walker orbits ±0.9 × ±0.6; the corgi trots a 1.1× wider loop
+                // (±0.99 × ±0.66) plus half its body length.
+                CGRect(x: -1.25, y: -0.92, width: 2.5, height: 1.84)
             case .ballGame:
-                CGRect(x: -2.25, y: -0.5, width: 4.5, height: 1.0)
+                // Players at ±1.25 plus their shoulder radius.
+                CGRect(x: -1.5, y: -0.4, width: 3.0, height: 0.8)
             case .gardening:
-                CGRect(x: -0.5, y: -0.5, width: 3.1, height: 1.5)
+                // Gardener at the anchor, timber bed centred at (+0.6, 0) and the
+                // watering can at (+0.2, +0.35).
+                CGRect(x: -0.35, y: -0.35, width: 1.4, height: 0.8)
             }
         }
 

@@ -21,6 +21,8 @@ struct CityBaseRenderKey: Equatable, Sendable {
     let band: ZoomBand
     /// The plate bakes the storm wash onto the ground, so storm toggles rebuild it.
     let storm: Bool
+    /// Voxel plates leave the bridge to the live voxel model; sprite plates bake its art.
+    var renderStyle: CityRenderStyle = .voxel
 }
 
 struct CityBaseFrame {
@@ -144,6 +146,7 @@ enum CityBaseLayerPolicy {
               frameKey.displayScale == desired.displayScale,
               frameKey.band == desired.band,
               frameKey.storm == desired.storm,
+              frameKey.renderStyle == desired.renderStyle,
               !visible.isNull else { return false }
         if scaleDiverges(frameKey.scaleBucket, from: scale) { return false }
         let keep = max(visible.width, visible.height) * keepMarginFraction
@@ -280,7 +283,8 @@ enum CityGroundPlate {
         let painter = CityGroundPlatePainter(
             scape: request.scape,
             staticPaths: request.staticPaths,
-            spriteAtlas: spriteAtlas
+            spriteAtlas: spriteAtlas,
+            renderStyle: request.key.renderStyle
         )
         let buffer = UncheckedPixels(base: pixels)
         DispatchQueue.concurrentPerform(iterations: bands) { band in

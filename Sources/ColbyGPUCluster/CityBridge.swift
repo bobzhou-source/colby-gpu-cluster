@@ -40,6 +40,84 @@ enum CityBridge {
 
     static let natureClearance = deck.insetBy(dx: -1.5, dy: -1.5)
 
+    // MARK: Voxel masonry
+
+    /// Voxel bridge models are built at twice the ground scale: one model
+    /// texel is 1/18 world unit.
+    static let modelScale: CGFloat = 2
+    static var modelTexelsPerWorldUnit: CGFloat { CityScale.groundTexelsPerWorldUnit / modelScale }
+    /// Parapets stand outside the paved deck so no traffic lane loses width.
+    static let parapetDepth: CGFloat = 0.5
+    static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
+    /// The camera-facing (+x) spandrel face, flush with the near parapet.
+    static var faceX: CGFloat { deck.maxX + parapetDepth }
+    /// Depth of the masonry below the bank line, where the arches meet the water.
+    static let waterDrop: CGFloat = 1.5
+    /// Lamps stand on the pilasters over the central pier.
+    static let lampLightColor: UInt32 = 0xFFAD51
+    static let lampLightRadius: CGFloat = 6.6
+    static let lampLightPower: CGFloat = 1.72
+
+    /// y range along the near face whose waterline is drawn over the channel.
+    /// A point (faceX, y, -waterDrop) projects onto the ground point shifted
+    /// by `k` along both axes, so the face is only visible where that
+    /// shifted point lies inside the river.
+    static let wetSpan: ClosedRange<CGFloat> = {
+        let k = waterDrop * IsoProjection.fz / (2 * IsoProjection.fy)
+        let polygon = CityScape.riverPolygon()
+        let x = faceX + k
+        var low: CGFloat?, high: CGFloat = deck.minY
+        var y = deck.minY
+        while y <= deck.maxY {
+            if contains(polygon, x: x, y: y + k) {
+                if low == nil { low = y }
+                high = y
+            }
+            y += 0.05
+        }
+        let start = low ?? deck.midY
+        return start...max(start, high)
+    }()
+
+    /// Two equal arches either side of one central pier, both springing
+    /// inside the wet span so no masonry foot is cut off over the bank.
+    struct Arches: Equatable, Sendable {
+        let first: ClosedRange<CGFloat>
+        let pier: ClosedRange<CGFloat>
+        let second: ClosedRange<CGFloat>
+    }
+
+    static let arches: Arches = {
+        let abutment: CGFloat = 0.6
+        let pier: CGFloat = 0.9
+        let start = wetSpan.lowerBound + abutment, end = wetSpan.upperBound - abutment
+        let span = max(0.5, (end - start - pier) / 2)
+        let mid = (start + end) / 2
+        return Arches(first: (mid - pier / 2 - span)...(mid - pier / 2),
+                      pier: (mid - pier / 2)...(mid + pier / 2),
+                      second: (mid + pier / 2)...(mid + pier / 2 + span))
+    }()
+
+    /// World positions of the twin lamp sockets (lantern light height above
+    /// the pier pilasters, far and near parapet).
+    static var lampSockets: [SIMD3<Float>] {
+        let y = Float(arches.pier.lowerBound + arches.pier.upperBound) / 2
+        let z = Float(deckZ + parapetHeight) + CityVoxelProps.lanternLightHeight
+        return [SIMD3(Float(deck.minX - parapetDepth / 2), y, z),
+                SIMD3(Float(deck.maxX + parapetDepth / 2), y, z)]
+    }
+
+    private static func contains(_ polygon: [(CGFloat, CGFloat)], x: CGFloat, y: CGFloat) -> Bool {
+        var inside = false
+        var j = polygon.count - 1
+        for i in polygon.indices {
+            let (xi, yi) = polygon[i], (xj, yj) = polygon[j]
+            if (yi > y) != (yj > y), x < (xj - xi) * (y - yi) / (yj - yi) + xi { inside.toggle() }
+            j = i
+        }
+        return inside
+    }
+
     /// Country approach with a tangent-aligned straight lead-in. The road
     /// and deck have the same width and meet at their cut ends.
     static let approach: [(CGFloat, CGFloat)] = {

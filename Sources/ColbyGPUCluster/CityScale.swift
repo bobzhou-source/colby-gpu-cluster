@@ -81,6 +81,14 @@ enum CityScale {
         static let campfire = Extent(44, 40, 29)
         static let fountain = Extent(96, 96, 30)
         static let cart = Extent(46, 46, 56)
+        static let picnicBlanket = Extent(50, 40, 2)
+        static let picnicBasket = Extent(10, 8, 8)
+        static let kite = Extent(12, 2, 12)
+        static let playBall = Extent(6, 6, 6)
+        static let gardenBed = Extent(28, 16, 8)
+        static let wateringCan = Extent(8, 6, 6)
+        static let bistroTable = Extent(16, 16, 14)
+        static let bistroChair = Extent(8, 8, 12)
     }
 
     static let benchSeatHeightTexels = 7

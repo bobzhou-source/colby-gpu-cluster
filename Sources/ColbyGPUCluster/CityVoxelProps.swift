@@ -3,12 +3,12 @@ import CoreGraphics
 /// Props share the buildings' timber, slate and muted brass palette. Street
 /// props use ground texels; the larger camp and island stamps use coarser grids.
 enum CityVoxelProps {
-    private static let iron: UInt32 = 0x34363D
-    private static let ironEdge: UInt32 = 0x53545C
-    private static let brass: UInt32 = 0xA47849
-    private static let wood: UInt32 = 0xB47B4D
-    private static let woodEdge: UInt32 = 0xC6945D
-    private static let endGrain: UInt32 = 0x825137
+    static let iron: UInt32 = 0x34363D
+    static let ironEdge: UInt32 = 0x53545C
+    static let brass: UInt32 = 0xA47849
+    static let wood: UInt32 = 0xB47B4D
+    static let woodEdge: UInt32 = 0xC6945D
+    static let endGrain: UInt32 = 0x825137
 
     private static let lanternGlassZ = CityScale.Prop.streetLamp.heightTexels - 20
     private static let lanternGlassHeight = 10
