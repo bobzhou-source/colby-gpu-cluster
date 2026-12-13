@@ -110,7 +110,8 @@ struct CityMythicSignals: Equatable, Sendable {
             }
             guard faultedNodes.insert(node.name).inserted else { continue }
             let label = node.stateLabel.lowercased()
-            if label.contains("down") || label.contains("not_responding") || label.contains("not responding") {
+            if label.contains("down") || label.contains("not_responding") || label.contains("not responding")
+                || (node.status == .unknown && CityVoxelRuins.affects(plot)) {
                 out.faults.append(Fault(kind: .down, plotID: plot.id, label: "\(node.name) down"))
             } else if label.contains("maint") {
                 out.faults.append(Fault(kind: .maint, plotID: plot.id, label: "\(node.name) in maintenance"))

@@ -469,7 +469,9 @@ extension CityRenderer {
     }
 
     private func buildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect? {
-        if renderStyle == .voxel { return voxelBuildingVisualBounds(plot: plot, building: building) }
+        if renderStyle == .voxel || CityVoxelRuins.affects(plot) {
+            return voxelBuildingVisualBounds(plot: plot, building: building)
+        }
         let tiers = max(1, building.tiers.count)
         let visible = CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tiers, stage: densityStage(for: plot))
         let complete = visible >= tiers
@@ -534,13 +536,24 @@ extension CityRenderer {
         case let .plotSlab(plot):
             drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, shadows: shadows)
         case let .building(plot, building):
-            drawPlotBuilding(context: &context, plot: plot, building: building, sample: sample, lighting: lighting, wind: wind)
+            var buildingContext = context
+            if power.brownout(plot.id) { buildingContext.addFilter(.brightness(-0.19)) }
+            drawPlotBuilding(context: &buildingContext, plot: plot, building: building, sample: sample, lighting: lighting, wind: wind)
         case let .plotTree(_, tree, lollipop, z):
             // The podium item paints this tree's shadow onto the slab top.
             drawTree(context: &context, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, surfaceZ: z)
         case let .civicPlot(plot):
-            drawBasePlot(context: &context, plot: plot, sample: sample, lighting: lighting, band: band,
+            var island = context
+            if power.brownout(plot.id) { island.addFilter(.brightness(-0.19)) }
+            drawBasePlot(context: &island, plot: plot, sample: sample, lighting: lighting, band: band,
                          wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
+            if let failure = power.failure(plot.id), let hall = plot.civicArchetype.halls.max(by: { $0.roofH < $1.roofH }) {
+                let time = reduceMotion ? 0 : wind?.date.timeIntervalSinceReferenceDate ?? 0
+                let lift = civicIslandSpriteKey(for: plot) == nil ? 0 : liveCivicIslandFloatZ(for: plot, time: time)
+                let roof = CityWorldAnchor(x: plot.x + hall.footprint.midX, y: plot.y + hall.footprint.midY,
+                                           z: lift + CivicArchetype.slabHeight + hall.roofH)
+                drawRoofEvent(&context, anchor: roof, failure: failure, time: time, wind: voxelFrame?.mood.wind ?? 0)
+            }
         case let .lamp(point):
             drawStreetLampFixture(
                 context: &context,

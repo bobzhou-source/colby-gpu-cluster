@@ -44,8 +44,8 @@ extension CityRenderer {
         Self.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas)
     }
 
-    /// Golem runes: glowing eyes and core, orbiting pebbles, and on a
-    /// click-wink a ground ripple with hearts.
+    /// Golem runes: glowing eyes and core, and drifting leaves and hearts
+    /// on a click-wink.
     func enqueueGolemMoodFX(
         queue: inout CityLiveQueue,
         golemPose: CityIsometricTitanGeometry,
@@ -53,8 +53,7 @@ extension CityRenderer {
         load: Double,
         winkProgress: Double?,
         leafCanopy: CGPoint?,
-        sample: CityPalette.Sample,
-        time: TimeInterval
+        sample: CityPalette.Sample
     ) {
         // The stack carries its own surface runes, including their local light.
         let paintedRunes = voxelFrame == nil
@@ -87,14 +86,6 @@ extension CityRenderer {
                     intensity: glow * 0.8
                 )
             }
-            CityWeatherFX.drawRunePebbles(
-                context: &ctx,
-                center: IsoProjection.project(head.midX, head.midY, headTop + 0.8),
-                radius: 14,
-                time: reduceMotion ? 0.6 : time,
-                count: 4 + Int((load * 6).rounded()),
-                intensity: glow
-            )
             if let winkProgress {
                 let shoulder = golemPose.shoulderUp
                 let canopy = leafCanopy ?? IsoProjection.project(
@@ -103,12 +94,6 @@ extension CityRenderer {
                     shoulder.baseZ + shoulder.height + 3
                 )
                 drawTitanFallingLeaves(context: &ctx, from: canopy, progress: winkProgress, sample: sample)
-                CityWeatherFX.drawStatusRingPulse(
-                    context: &ctx,
-                    at: IsoProjection.project(torso.midX, torso.maxY + 1, 0.1),
-                    progress: winkProgress,
-                    color: .emerald
-                )
                 CityWeatherFX.drawHeartBurst(
                     context: &ctx,
                     at: IsoProjection.project(head.midX, head.midY, headTop + 1),
@@ -779,7 +764,7 @@ extension CityRenderer {
         CGPoint(x: 0.24, y: 0.70), CGPoint(x: 0.13, y: 0.72),
     ]
 
-    /// Stomp dust, telemetry-charged dorsal plates and the salute's atomic breath.
+    /// Telemetry-charged dorsal plates and atomic breath on the non-voxel rig.
     func drawKaijuMoodFX(
         context: inout GraphicsContext,
         pose: CityWhimsy.KaijuPose,
@@ -788,16 +773,6 @@ extension CityRenderer {
         let bounds = CityCreatureGeometry.kaijuProjectedBounds(for: pose)
         guard !bounds.isNull, bounds.width > 1 else { return }
         let facing: CGFloat = pose.heading >= 0 ? 1 : -1
-        let ground = IsoProjection.project(pose.x, pose.y, 0.05)
-        // Stride dust: one puff per footfall, two footfalls per cycle.
-        let footfall = Double(pose.step * 2).truncatingRemainder(dividingBy: 1)
-        if pose.stride > 0, pose.state != .stormFlinch {
-            CityWeatherFX.drawArrivalDust(
-                context: &context,
-                at: CGPoint(x: ground.x + facing * (footfall < 0.5 ? 6 : -4), y: ground.y + 2),
-                progress: footfall
-            )
-        }
         // Dorsal plates run along the back, behind the head. With the
         // landmark sheet, follow its painted plates (fractions of the frame,
         // drawn facing right; mirrored when the sprite flips).
@@ -832,16 +807,18 @@ extension CityRenderer {
             intensity: max(Double(pose.roar), 0.12 + 0.82 * pose.dorsalCharge),
             time: time
         )
-        guard let beamProgress = pose.roarProgress, pose.roar > 0 else { return }
-        CityWeatherFX.drawAtomicBeam(
-            context: &context,
-            mouth: mouth,
-            direction: CGVector(dx: facing * IsoProjection.s, dy: -IsoProjection.fz * 0.8),
-            length: 40 + 50 * CGFloat(min(1, beamProgress * 2)),
-            time: time,
-            intensity: Double(pose.roar)
-        )
-        CityWeatherFX.drawRoarShockwave(context: &context, center: ground, progress: beamProgress)
+        let strength = max(pose.roar, pose.skyBeam)
+        guard strength > 0 else { return }
+        let direction = CGVector(dx: facing * IsoProjection.s, dy: -IsoProjection.fz * (pose.skyBeam > 0 ? 2.6 : 0.8))
+        let length = pose.skyBeam > 0 ? 240 * pose.skyBeam : 40 + 50 * CGFloat(min(1, (pose.roarProgress ?? 0) * 2))
+        CityWeatherFX.drawAtomicBeam(context: &context, mouth: mouth, direction: direction,
+                                     length: length, time: time, intensity: Double(strength))
+        if !reduceMotion {
+            let norm = hypot(direction.dx, direction.dy)
+            let tip = CGPoint(x: mouth.x + direction.dx * length / norm, y: mouth.y + direction.dy * length / norm)
+            CityKaijuVignetteFX.drawSkySparks(context: &context, from: mouth, to: tip, time: time,
+                                             strength: Double(strength))
+        }
     }
 
     /// Bipedal kaiju assembled from tapered world solids: broad haunches over

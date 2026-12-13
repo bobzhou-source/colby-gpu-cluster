@@ -256,12 +256,12 @@ extension CityRenderer {
         let rig = KaijuRig(pose, frame, still: reduceMotion)
         let scale = CityScale.kaijuScale
         let base = rig.point()
-        func step(_ near: Bool) -> (phase: CGFloat, x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
+        func step(_ near: Bool) -> (x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
             let phase = (pose.step + (near ? 0.5 : 0)).truncatingRemainder(dividingBy: 1)
             let travel = phase < 0.5 ? -cos(phase * 2 * .pi) : 3 - 4 * phase
             let lift = max(0, sin(phase * 2 * .pi)) * pose.liveliness
             let swing = sin(rig.clock) * pose.liveliness * (near ? 1 : -1)
-            return (phase, travel * pose.stride * KaijuRig.density, lift * 6, near ? 15 : -15, swing)
+            return (travel * pose.stride * KaijuRig.density, lift * 6, near ? 15 : -15, swing)
         }
         if let lighting = shadowLighting {
             // Opaque limb silhouettes union inside the transparency group;
@@ -303,15 +303,9 @@ extension CityRenderer {
         piece("tip.\(rig.side)", tip) { KaijuSculpt.tail(tip: true, side: rig.side) }
         piece("tail.\(rig.side)", root) { KaijuSculpt.tail(tip: false, side: rig.side) }
         func limbs(_ near: Bool) {
-            let (phase, x, lift, lane, swing) = step(near)
+            let (x, lift, lane, swing) = step(near)
             let foot = rig.point(x, lane, lift)
             piece("leg", foot, KaijuSculpt.leg)
-            if !reduceMotion, pose.stride > 0, pose.state != .stormFlinch, phase >= 0.5, phase < 0.72 {
-                CityWeatherFX.drawArrivalDust(context: &context, at: rig.point(x + 15, lane),
-                                              progress: Double((phase - 0.5) / 0.22))
-                CityFantasyFX.drawStompRing(context: &context, at: rig.point(x + 15, lane),
-                                            progress: Double((phase - 0.5) / 0.22))
-            }
             let side = near ? rig.side : -rig.side
             piece("arm.\(side).\(rig.open)", rig.point(2 * swing, 0, rig.heave + swing * 3)) {
                 KaijuSculpt.arm(side: side, raised: rig.open)
@@ -352,8 +346,9 @@ extension CityRenderer {
             }
             glow.fill(core, with: .color(Color(red: 0.54, green: 0.99, blue: 1)))
             glow.fill(sparks, with: .color(.cyan))
-            if !reduceMotion, let progress = pose.roarProgress {
-                CityWeatherFX.drawRoarShockwave(context: &context, center: base, progress: progress)
+            if !reduceMotion {
+                CityKaijuVignetteFX.drawSkySparks(context: &context, from: from, to: to, time: frame.time,
+                                                 strength: Double(rig.beam))
             }
         }
     }

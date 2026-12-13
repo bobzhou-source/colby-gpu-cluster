@@ -80,7 +80,7 @@ private final class CityStackLibrary {
     func sprite(key: String, angle: Int, origin: CGPoint, surfaceZ: CGFloat, frame: CityVoxelFrame,
                 lightCenter: CGPoint?, scale: CGFloat, extraLights: [CityPixelLight], nearbyLights: Bool = true,
                 build: () -> CityVoxelStack) -> Stamp {
-        let stride = frame.rasterStride
+        let stride = frame.stride(for: scale)
         let modelScale = Float(scale)
         let pitch = modelScale * Float(stride)
         let asset = "\(key)@\(stride)"
@@ -139,7 +139,7 @@ extension CityRenderer {
                          build: () -> CityVoxelStack) {
         guard let lighting = shadowLighting ?? voxelFrame?.lighting,
               let shadow = CityStackLibrary.shared.shadow(key: key, angle: angle, lighting: lighting,
-                                                         stride: voxelFrame?.rasterStride ?? 1, elevation: elevation,
+                                                         stride: voxelFrame?.stride(for: scale) ?? 1, elevation: elevation,
                                                          layer: layer, build: build)
         else { return }
         drawStamp(shadow, context: &context, at: origin, scale: scale * CGFloat(shadow.stride))

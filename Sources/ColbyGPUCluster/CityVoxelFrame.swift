@@ -16,6 +16,12 @@ final class CityVoxelFrame {
     /// Sample the same surfaces less densely when several native texels
     /// fall inside one display pixel. Zoom never changes the model itself.
     let rasterStride: Int
+
+    /// A scaled-up model's texels already cover more pixels. Decimating
+    /// them like unscaled masonry erases eyes, runes and wing ribs.
+    func stride(for scale: CGFloat) -> Int {
+        scale <= 1 ? rasterStride : max(1, Int((CGFloat(rasterStride) / scale).rounded()))
+    }
     let interacting: Bool
     /// Visible runtime era and festival-light strength per plot id.
     let runtimeEras: [String: CityRuntimeEra]
@@ -46,12 +52,12 @@ final class CityVoxelFrame {
 
     private func cell(_ v: Float) -> Int { Int(floor(v / Self.cellSize)) }
 
-    func emit(_ position: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float) {
+    func emit(_ position: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float, castsPool: Bool = true) {
         add(CityPixelLight(position: position * Self.density, color: color,
-                           radius: radius * Self.density, intensity: power))
+                           radius: radius * Self.density, intensity: power), castsPool: castsPool)
     }
 
-    func add(_ light: CityPixelLight) {
+    func add(_ light: CityPixelLight, castsPool: Bool = true) {
         let p = light.position, r = light.radius
         let reach = r + 4 * Self.density
         for y in cell(p.y - reach)...cell(p.y + reach) {
@@ -59,7 +65,7 @@ final class CityVoxelFrame {
                 cells[SIMD2(x, y), default: []].append(light)
             }
         }
-        if p.z < r + Self.density {
+        if castsPool && p.z < r + Self.density {
             let unit = CGFloat(Self.density)
             pools.append((light, CGRect(x: CGFloat(p.x - r) / unit, y: CGFloat(p.y - r) / unit,
                                         width: CGFloat(2 * r) / unit, height: CGFloat(2 * r) / unit)))
@@ -183,7 +189,9 @@ extension CityRenderer {
             }
         }
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
-            CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion, field.emit)
+            CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion) {
+                field.emit($0, $1, $2, $3)
+            }
         }
         // Streets stay lit at every zoom. The full-map view thins the lamp
         // rows to every other post so its light count stays flat.
@@ -191,6 +199,7 @@ extension CityRenderer {
         for (index, lamp) in scape.lamps.enumerated()
         where index % lampStride == 0 && visible.contains(IsoProjection.project(lamp.0, lamp.1))
             && !isCivicRoadPoint(lamp, chasm: chasm) {
+            guard !power.lampOut(CGPoint(x: lamp.0, y: lamp.1)) else { continue }
             field.emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
                        0xffad51, 6.6, 1.72)
         }
@@ -210,7 +219,7 @@ extension CityRenderer {
         for (index, car) in frame.vehicles.queue.enumerated() {
             carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
         }
-        for plot in plan.lightPlots where !plot.isCivic {
+        for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) {
             gatherRisingScaffoldLights(into: field, plot: plot, date: date)
             for building in visiblePavilions(for: plot) {
                 let p = CityVoxelBuildings.origin(plot: plot, building: building)
@@ -252,7 +261,9 @@ extension CityRenderer {
         }
         let ufo = frame.ufo
         if visible.contains(IsoProjection.project(ufo.x, ufo.y)) {
-            field.add(ufo.groundLight)
+            // The cone already paints the beam. Light receiving surfaces,
+            // but leave the pressed meadow readable below it.
+            field.add(ufo.groundLight, castsPool: false)
             let phase = CityVoxelAerial.ufoFrame(at: date, reduceMotion: reduceMotion)
             if let beacon = CityVoxelAerial.ufoBeaconLight(for: ufo, frame: phase) { field.add(beacon) }
         }

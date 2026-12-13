@@ -415,7 +415,7 @@ struct CityTrafficMemory: Sendable, Equatable {
 }
 
 extension CityTrafficControl {
-    enum HoldReason: Sendable, Equatable { case signal, stopSign, pedestrian, leader }
+    enum HoldReason: Sendable, Equatable { case signal, stopSign, pedestrian, leader, ufo }
 
     struct Decision: Sendable, Equatable {
         var target: CGFloat
@@ -428,6 +428,17 @@ extension CityTrafficControl {
     static let acceleration: CGFloat = 2.4
     static let lookahead: CGFloat = 7
     static let stopSignDwell: Double = 1.0
+
+    /// Curiosity never strands a vehicle in an intersection or on a zebra.
+    func canPauseForUFO(_ car: CityTrafficParticipant) -> Bool {
+        let margin = max(car.length, car.width) / 2 + car.speed * car.speed / (2 * Self.hardBrake) + 0.25
+        for control in controls {
+            let intersection = control.intersection
+            if abs(car.position.x - intersection.point.x) < intersection.verticalHalf + margin,
+               abs(car.position.y - intersection.point.y) < intersection.horizontalHalf + margin { return false }
+        }
+        return !crosswalks.contains { $0.band.insetBy(dx: -margin, dy: -margin).contains(car.position) }
+    }
     /// Top speed for commute cars: a little above ambient cruise (2.2–4.2)
     /// and low enough to stop comfortably for anything seen within
     /// `lookahead` (sqrt(2 · 3.2 · 7) ≈ 6.7).

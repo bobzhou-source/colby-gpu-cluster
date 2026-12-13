@@ -178,6 +178,7 @@ enum CityRenderBenchmark {
             let view = ZStack {
                 Canvas { context, size in
                     let start = CityFrameProfiler.start()
+                    let signals = director.mythicSignals(scape: scape, date: frameDate, mood: moodOverride)
                     renderer.drawBackdrop(
                         context: &context, size: size, sample: sample, date: frameDate,
                         tier: moodOverride.tier, wind: moodOverride.wind,
@@ -186,9 +187,9 @@ enum CityRenderBenchmark {
                             date: frameDate,
                             policy: CityWorldPolicy(sample: sample, weatherTier: moodOverride.tier,
                                                     storm: storm, wind: moodOverride.wind),
-                            signals: director.mythicSignals(scape: scape, date: frameDate, mood: moodOverride),
-                            showcase: scenario.fantasy, reduceMotion: false
-                        )
+                            signals: signals, showcase: scenario.fantasy, reduceMotion: false
+                        ),
+                        omens: CitySkyOmens(signals: signals, showcase: scenario.fantasy)
                     )
                     CityFrameProfiler.stop(.backdrop, start)
                 }

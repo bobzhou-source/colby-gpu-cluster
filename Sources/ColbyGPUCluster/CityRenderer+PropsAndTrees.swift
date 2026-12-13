@@ -747,7 +747,7 @@ extension CityRenderer {
         var context = context
         context.blendMode = .screen
         for (index, lamp) in scape.lamps.enumerated() where index % stride == 0 {
-            if isCivicRoadPoint(lamp, chasm: chasm) { continue }
+            if isCivicRoadPoint(lamp, chasm: chasm) || power.lampOut(CGPoint(x: lamp.0, y: lamp.1)) { continue }
             let ground = IsoProjection.project(lamp.0, lamp.1, 0)
             guard visibleRect.insetBy(dx: -8, dy: -8).contains(ground) else { continue }
             let poolOpacity = CityLighting.streetLampPoolOpacity(
@@ -799,7 +799,8 @@ extension CityRenderer {
         let ground = IsoProjection.project(point.x, point.y, 0)
         let lamp = CityScale.Prop.streetLamp
         let glowZ = CGFloat(CityVoxelProps.lanternLightHeight)
-        if shadowLighting == nil {
+        let off = power.lampOut(point)
+        if shadowLighting == nil && !off {
             let headGlow = IsoProjection.project(point.x, point.y, glowZ)
             let haloRadius = 3.2 * multiplier
             context.fill(
@@ -823,12 +824,12 @@ extension CityRenderer {
                     endRadius: haloRadius
                 )
             )
-        } else if renderStyle != .voxel {
+        } else if shadowLighting != nil && renderStyle != .voxel {
             Self.roundShadow(in: &context, at: ground, radius: lamp.width / 2, height: lamp.height, lighting: lighting)
             return
         }
         if renderStyle == .voxel {
-            let intensity = voxelFrame?.localIntensity ?? lighting.localLightIntensity
+            let intensity = off ? 0 : (voxelFrame?.localIntensity ?? lighting.localLightIntensity)
             let emissionStep = min(8, Int((intensity * 8).rounded()))
             drawVoxel(context: &context, key: "prop.lantern.\(emissionStep)", at: ground) {
                 CityVoxelProps.lantern(emission: UInt8(emissionStep * 30))
@@ -841,7 +842,7 @@ extension CityRenderer {
                context: &context,
                at: ground,
                sample: sample,
-               litFraction: lighting.localLightIntensity
+               litFraction: off ? 0 : lighting.localLightIntensity
            ) {
             return
         }

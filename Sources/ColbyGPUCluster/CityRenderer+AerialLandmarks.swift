@@ -152,9 +152,6 @@ extension CityRenderer {
             return path
         }
 
-        fillSoftRadialEllipse(context: &context, center: receiver,
-                              radiusX: bottomRadius, radiusY: bottomRadius * flattening,
-                              color: tint.opacity(strength * 0.88))
         let top = CGPoint(x: emitter.x, y: emitter.y - topRadius * flattening)
         let bottom = CGPoint(x: receiver.x, y: receiver.y + bottomRadius * flattening)
         context.fill(cone(top: topRadius, bottom: bottomRadius), with: .linearGradient(

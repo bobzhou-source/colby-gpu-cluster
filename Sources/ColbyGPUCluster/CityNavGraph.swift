@@ -99,34 +99,56 @@ struct CityNavGraph: Sendable {
 
     /// Deterministic A*. Equal f is broken by the smaller node id.
     func path(from start: Int, to goal: Int) -> [Int]? {
-        guard nodes.indices.contains(start), nodes.indices.contains(goal) else { return nil }
+        path(from: start, to: goal, allowingEdge: nil)
+    }
+
+    func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)?) -> [Int]? {
+        guard nodes.indices.contains(goal) else { return nil }
+        return search(from: start, goal: goal, reaching: { _ in false }, allowingEdge: allowingEdge ?? { _, _ in true })
+    }
+
+    /// One Dijkstra search instead of attempting separate routes to every
+    /// nearby refuge. Stops at the least walking distance, not air distance.
+    func pathToRefuge(from start: Int, allowingEdge: (Node, Node) -> Bool,
+                      reaching: (Node) -> Bool) -> [Int]? {
+        search(from: start, goal: nil, reaching: reaching, allowingEdge: allowingEdge)
+    }
+
+    private func search(from start: Int, goal: Int?, reaching: (Node) -> Bool,
+                        allowingEdge: (Node, Node) -> Bool) -> [Int]? {
+        guard nodes.indices.contains(start) else { return nil }
         if start == goal { return [start] }
+        var reached: Int?
         let count = nodes.count
         var gScore = [CGFloat](repeating: .greatestFiniteMagnitude, count: count)
         var parent = [Int](repeating: -1, count: count)
         var finalized = [Bool](repeating: false, count: count)
         gScore[start] = 0
         var heap = NavHeap()
-        heap.push(f: heuristic(start, goal), id: start, g: 0)
+        heap.push(f: goal.map { heuristic(start, $0) } ?? 0, id: start, g: 0)
         while let item = heap.pop() {
             if finalized[item.id] { continue }
             if item.g > gScore[item.id] + 0.000_1 { continue }
-            if item.id == goal { break }
+            if item.id == goal || (goal == nil && reaching(nodes[item.id])) {
+                reached = item.id
+                break
+            }
             finalized[item.id] = true
             let from = nodes[item.id]
             for next in neighbors[item.id] {
+                if !allowingEdge(from, nodes[next]) { continue }
                 let step = hypot(nodes[next].x - from.x, nodes[next].y - from.y)
                 let tentative = item.g + step
                 if tentative + 0.000_1 < gScore[next] {
                     gScore[next] = tentative
                     parent[next] = item.id
-                    heap.push(f: tentative + heuristic(next, goal), id: next, g: tentative)
+                    heap.push(f: tentative + (goal.map { heuristic(next, $0) } ?? 0), id: next, g: tentative)
                 }
             }
         }
-        guard parent[goal] >= 0 else { return nil }
-        var out: [Int] = [goal]
-        var cursor = goal
+        guard let reached else { return nil }
+        var out: [Int] = [reached]
+        var cursor = reached
         while cursor != start {
             let previous = parent[cursor]
             if previous < 0 { return nil }

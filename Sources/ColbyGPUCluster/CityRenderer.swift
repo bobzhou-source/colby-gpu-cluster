@@ -15,6 +15,7 @@ struct CityRenderer {
     var voxelFrame: CityVoxelFrame?
     var shadowLighting: CityLighting.Sample?
     var storm = false
+    var power = CityBlockPower()
 
 
     init(
@@ -53,6 +54,8 @@ struct CityRenderer {
     ) {
         var renderer = self
         renderer.storm = frame.mood.tier == .storm
+        renderer.power = CityBlockPower(plots: scape.plots, events: frame.recentEvents, date: date,
+                                        notice: CityUFOGroundNotice(ufo: frame.ufo), reduceMotion: reduceMotion)
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let flash = frame.lightningFlash(time: time, reduceMotion: reduceMotion)
         if renderStyle == .voxel {
@@ -115,7 +118,8 @@ struct CityRenderer {
         let mood = frame.mood
         hitSink?.beginFrame(camera: camera)
         drawWaterShimmer(context: &context, date: date, sample: sample, speedMultiplier: frame.riverTempo,
-                         mood: mood, policy: frame.policy, visibleRect: plan.visibleRect, hitSink: hitSink)
+                         mood: mood, policy: frame.policy, visibleRect: plan.visibleRect, hitSink: hitSink,
+                         riverAvoidance: frame.riverAvoidance, cthulhu: frame.fantasy.cthulhu)
         let chasm = worksChasmBounds()
         if let chasm {
             // The drop shadow lands on the far sky first; mist drifts over it.
@@ -1034,7 +1038,12 @@ struct CityRenderer {
         }
 
         // Rows 14-16: Creature Events (Kaiju, UFO Beam, UFO Hull)
+        let creatureHistory = CityCreaturePresentation.forLayout(staticPaths.agentLayoutID)
         let kaijuRoaring = kaiju.state == .roarSalute
+        let creatureTime = date.timeIntervalSinceReferenceDate
+        creatureHistory.updateKaiju(pose: kaiju, now: creatureTime, still: reduceMotion)
+        drawKaijuStride(context: &context, history: creatureHistory, now: creatureTime, visible: plan.visibleRect)
+        enqueueKaijuFlock(queue: &queue, pose: kaiju, history: creatureHistory, now: creatureTime, visible: plan.visibleRect)
         let kaijuDrawBounds = voxelFrame != nil
             ? CityVoxelKaiju.bounds(at: IsoProjection.project(kaiju.x, kaiju.y))
             : spriteAtlas.projectedSpriteBounds(
@@ -1042,8 +1051,8 @@ struct CityRenderer {
             )
         let kaijuBounds = kaijuDrawBounds ?? CityCreatureGeometry.kaijuProjectedBounds(for: kaiju)
         // The beam can enter the viewport before the creature; it is not a hit target.
-        let kaijuCull = kaijuBounds.insetBy(dx: kaijuRoaring || kaiju.skyBeam > 0 ? -100 : 0,
-                                            dy: kaiju.skyBeam > 0 ? -220 : kaijuRoaring ? -62 : 0)
+        let kaijuCull = kaijuBounds.insetBy(dx: kaiju.skyBeam > 0 ? -230 : kaijuRoaring ? -100 : 0,
+                                            dy: kaiju.skyBeam > 0 ? -390 : kaijuRoaring ? -110 : 0)
         if plan.visibleRect.intersects(kaijuCull) {
             if voxelFrame != nil {
                 caster.drawVoxelKaiju(context: &context, pose: kaiju)
@@ -1058,7 +1067,7 @@ struct CityRenderer {
                     anchor: CityWorldAnchor(x: kaiju.x, y: kaiju.y, z: 0),
                     sortKey: IsoProjection.sortKey(x: kaiju.x, y: kaiju.y),
                     box: .around(x: kaiju.x, y: kaiju.y, radius: 3.0, z0: 0, z1: 10),
-                    screenBounds: kaijuCull,
+                    screenBounds: kaijuBounds,
                     projectedVisualBounds: kaijuBounds,
                     hitTarget: .kaiju
                 )
@@ -1185,6 +1194,9 @@ struct CityRenderer {
             )
             let atlasTitanBounds = titanKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: anchor) }
             if voxelFrame != nil {
+                let terrace = frame.fantasy.golem.center
+                drawGolemTerrace(context: &context, caster: caster, at: IsoProjection.project(terrace.x, terrace.y),
+                                 visible: plan.visibleRect)
                 caster.drawVoxelTitan(context: &context, at: anchor, wake: effectiveTitanWake, load: frame.titanLoad,
                                       winking: titanWinking, gazeTarget: gazeTarget, date: date)
             } else {
@@ -1300,8 +1312,7 @@ struct CityRenderer {
                 load: frame.titanLoad,
                 winkProgress: winkProgress,
                 leafCanopy: leafCanopy,
-                sample: sample,
-                time: fxTime
+                sample: sample
             )
         }
 
@@ -1338,7 +1349,8 @@ struct CityRenderer {
         enqueueDirectorEvents(queue: &queue, frame: frame, date: date, sample: sample, band: band)
         enqueueFantasy(queue: &queue, context: &context, caster: caster, frame: frame, plan: plan,
                        date: date, sample: sample, golemPose: golemPose, golemOffset: golemOffset,
-                       titanWake: effectiveTitanWake, titanWinking: titanWinking, titanVisible: titanVisible)
+                       titanWake: effectiveTitanWake, titanWinking: titanWinking,
+                       titanVisible: titanVisible, creatureHistory: creatureHistory)
 
         // Row 21: Birds
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)
@@ -1400,7 +1412,7 @@ struct CityRenderer {
         let labelsStart = CityFrameProfiler.start()
         defer { CityFrameProfiler.stop(.labels, labelsStart) }
 
-        // Unchanged overlay UI tail
+        // Reserve the silhouettes before laying out telemetry slips.
         let baseTitan = sleepingTitanGeometry()
         let titanOffset = hasTitanSprite ? titanSpriteWorldOffset(for: baseTitan) : .zero
         let titanRenderBounds = baseTitan.renderBounds.offsetBy(
@@ -1417,6 +1429,22 @@ struct CityRenderer {
         let routeStops = route.map { routeStops(for: $0, camera: camera) } ?? []
         let pennants = routePennants(context: overlayContext, stops: routeStops)
         drawRouteStakes(context: &overlayContext, stops: routeStops)
+        var exclusions = pennants.map(\.reach)
+        if band == .province || voxelFrame != nil { exclusions.append(titanLabelExclusion) }
+        if voxelFrame != nil, let king = frame.fantasy.yellowKing {
+            let foot = camera.apply(IsoProjection.project(king.x, king.y, king.z))
+            let height = (CityVoxelEldritch.yellowSignLift + CityVoxelEldritch.yellowSignHeight + 0.2)
+                * IsoProjection.fz * camera.scale
+            let radius = 2.3 * IsoProjection.s * camera.scale
+            exclusions.append(CGRect(x: foot.x - radius, y: foot.y - height, width: 2 * radius,
+                                     height: height).insetBy(dx: -6, dy: -8))
+        }
+        if voxelFrame != nil, let dragon = frame.fantasy.dragon {
+            let rect = CityDragonScene.bounds(at: IsoProjection.project(dragon.x, dragon.y, dragon.z),
+                                              angle: CityVoxelStack.angleStep(heading: dragon.heading))
+            exclusions.append(CGRect(origin: camera.apply(rect.origin),
+                                     size: CGSize(width: rect.width * camera.scale, height: rect.height * camera.scale)))
+        }
         drawLabels(
             context: &context,
             overlayContext: &overlayContext,
@@ -1428,8 +1456,7 @@ struct CityRenderer {
             palette: palette,
             visibleRect: plan.viewport,
             telemetry: frame.telemetry,
-            // A label gives way to the titan and to a route pennant rather than run under either.
-            exclusionRects: (band == .province ? [titanLabelExclusion] : []) + pennants.map(\.reach)
+            exclusionRects: exclusions
         )
         drawRoutePennants(context: &overlayContext, pennants: pennants)
         let bubbleOpacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) } ?? 0

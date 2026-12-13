@@ -722,7 +722,11 @@ struct CitySceneStaticPaths {
                 bounds.size.height += CityVoxelProps.islandDepth(for: plot) * IsoProjection.fz
             } else {
                 for building in plot.buildings {
-                    bounds = bounds.union(CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds)
+                    var roof = CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds
+                    // The chimney may be offscreen below an eight-unit plume.
+                    roof.origin.y -= 8 * IsoProjection.fz
+                    roof.size.height += 8 * IsoProjection.fz
+                    bounds = bounds.union(roof)
                 }
                 for tree in plot.trees {
                     let model = CityVoxelTree.model(for: tree)
@@ -1754,6 +1758,7 @@ struct CitySceneView: View {
                                  band: displayBand, storm: director.mood.tier == .storm)
         let refreshState = holdsFrame ? frozenRefreshState : store.refreshState(at: date)
         let backdropMood = director.mood
+        let signals = director.mythicSignals(scape: scape, date: date)
         ZStack(alignment: .bottomTrailing) {
             CityBackdropView(
                 scape: scape,
@@ -1770,9 +1775,9 @@ struct CitySceneView: View {
                     date: date,
                     policy: CityWorldPolicy(sample: paletteFrame.sample, weatherTier: backdropMood.tier,
                                             storm: backdropMood.tier == .storm, wind: backdropMood.wind),
-                    signals: director.mythicSignals(scape: scape, date: date),
-                    showcase: nil, reduceMotion: reduceMotion
-                )
+                    signals: signals, showcase: nil, reduceMotion: reduceMotion
+                ),
+                omens: CitySkyOmens(signals: signals, showcase: nil)
             )
             .equatable()
             cachedBaseCanvas(frame: baseFrame, key: key, displayCamera: displayCamera, holdsFrame: holdsFrame)
@@ -2527,10 +2532,12 @@ struct CityBackdropView: View, Equatable {
     let reduceMotion: Bool
     let renderStyle: CityRenderStyle
     var shootingStars: [CityFantasyFrame.ShootingStar] = []
+    var omens: CitySkyOmens
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.geometrySignature == rhs.geometrySignature
             && lhs.shootingStars == rhs.shootingStars
+            && lhs.omens == rhs.omens
             && lhs.sample == rhs.sample
             && lhs.date == rhs.date
             && lhs.tier == rhs.tier
@@ -2551,7 +2558,7 @@ struct CityBackdropView: View, Equatable {
                     tier: tier,
                     wind: wind,
                     cloudTravel: cloudTravel,
-                    shootingStars: shootingStars
+                    shootingStars: shootingStars, omens: omens
                 )
         }
     }

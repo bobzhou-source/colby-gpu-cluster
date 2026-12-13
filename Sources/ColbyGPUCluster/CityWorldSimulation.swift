@@ -93,6 +93,7 @@ final class CityWorldSimulation {
     @ObservationIgnored private var agentPendingJobs: [PendingJob] = []
     @ObservationIgnored private var agentOwnQueuedJob: PendingJob?
     @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
+    @ObservationIgnored private var riverAvoidance = CityRiverAvoidance.Transition()
 
     private(set) var vitals = ClusterVitals()
     private(set) var mood = ClusterMood.calm
@@ -763,12 +764,42 @@ final class CityWorldSimulation {
         let balloon = CityWhimsy.balloon(date: date, reduceMotion: reduceMotion, celebration: mood.load,
                                          wind: mood.wind, burnerSince: balloonBurnerStartedAt)
         let agents = agentSystem(scape: scape, staticPaths: staticPaths)
+        let riverTempo = 1 + 1.2 * vitals.allocationFraction
+        let ferry = vehicles.sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo)
+        let telemetry = previousObservation?.telemetry ?? .empty
+        let signals = mythicSignals(scape: scape, date: date, mood: mood)
+        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: signals.hauntedPlotIDs)
+        let fantasy = CityFantasyDirector.frame(
+            layout: fantasyLayout, date: date, dayFraction: paletteSample.t, policy: policy, signals: signals,
+            showcase: fantasyShowcase, reduceMotion: reduceMotion, patrol: ufo,
+            patrolBusy: ufoInvestigation.map {
+                date >= $0.start && date.timeIntervalSince($0.start) < CityWhimsy.UFOInvestigation.duration
+            } ?? false,
+            kaiju: kaiju,
+            ferry: ferry.worldPosition
+        )
+        if let visit = fantasy.alien { ufo = visit.ufo }
+        let riverEffect = riverAvoidance.sample(fantasy.cthulhu, at: date, reduceMotion: reduceMotion)
+        let ufoNotice = CityUFOGroundNotice(ufo: ufo)
         let vehicleFrame = vehicles.frame(scape: scape, placement: staticPaths.placement, date: date,
                                           reduceMotion: reduceMotion, drawsQueue: band != .province,
-                                          drawsCommute: band != .province, riverTempo: 1 + 1.2 * vitals.allocationFraction,
-                                          walkers: agents.frames.map { CGPoint(x: $0.x, y: $0.y) })
+                                          drawsCommute: band != .province, riverTempo: riverTempo,
+                                          walkers: agents.frames.map { CGPoint(x: $0.x, y: $0.y) },
+                                          ufoNotice: ufoNotice, ferry: CityVehicleSystem.divertFerry(ferry, around: riverEffect))
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
+        var hazards = CityPedestrianHazards()
+        if let cthulhu = fantasy.cthulhu, cthulhu.stage == .risen { hazards.river = cthulhu.site }
+        if let king = fantasy.yellowKing {
+            let center = CGPoint(x: king.x, y: king.y)
+            hazards.king = .init(center: center, radius: 6 + 2 * CGFloat(king.intensity))
+            for plot in scape.plots where !plot.isCivic && mood.drainedPlotIDs.contains(plot.id) {
+                let rect = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+                if rect.insetBy(dx: -20, dy: -20).contains(center) {
+                    hazards.blight.append(rect.insetBy(dx: -2, dy: -2))
+                }
+            }
+        }
         agents.advance(to: date, drivers: CityAgentDrivers(
             pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
             pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count,
@@ -780,21 +811,8 @@ final class CityWorldSimulation {
             events: recentEvents, eventSerial: eventSerial,
             recentDropoffs: vehicleFrame.recentDropoffs, reduceMotion: reduceMotion,
             runningJobs: scape.runningJobs.count
-        ))
+        ), hazards: hazards, ufoNotice: ufoNotice)
         rippleKaijuRoar(kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
-        let telemetry = previousObservation?.telemetry ?? .empty
-        let signals = mythicSignals(scape: scape, date: date, mood: mood)
-        let fantasyLayout = fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: signals.hauntedPlotIDs)
-        let fantasy = CityFantasyDirector.frame(
-            layout: fantasyLayout, date: date, dayFraction: paletteSample.t, policy: policy, signals: signals,
-            showcase: fantasyShowcase, reduceMotion: reduceMotion, patrol: ufo,
-            patrolBusy: ufoInvestigation.map {
-                date >= $0.start && date.timeIntervalSince($0.start) < CityWhimsy.UFOInvestigation.duration
-            } ?? false,
-            kaiju: kaiju,
-            ferry: CGPoint(x: vehicleFrame.ferry.x, y: vehicleFrame.ferry.y)
-        )
-        if let visit = fantasy.alien { ufo = visit.ufo }
         kaiju.skyBeam = fantasy.kaiju.skyBeam
         kaiju.dorsalCharge = max(kaiju.dorsalCharge, fantasy.kaiju.charge)
         kaiju.glance = fantasy.kaiju.glance
@@ -803,7 +821,7 @@ final class CityWorldSimulation {
         if let reason = fantasy.kaiju.reasonText, kaiju.state == .meadowLounge || kaiju.state == .stormFlinch {
             kaiju.reasonText = reason
         }
-        for threat in fantasy.startle {
+        for threat in fantasy.startle where threat != hazards.king?.center {
             agents.startle(awayFrom: threat, radius: 4.5, reason: fantasy.startleReason, at: date)
         }
         if let site = fantasy.studySite, !fantasyLayout.studySpots.isEmpty {
@@ -833,7 +851,8 @@ final class CityWorldSimulation {
             lightningFlashOverride: lightningFlashOverride,
             runtimeEras: effectiveEras(at: date),
             festivalLights: festivalLights(at: date),
-            fantasy: fantasy
+            fantasy: fantasy,
+            riverAvoidance: riverEffect
         )
     }
 

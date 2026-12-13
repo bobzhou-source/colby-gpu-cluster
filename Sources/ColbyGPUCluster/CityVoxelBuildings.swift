@@ -443,11 +443,12 @@ enum CityVoxelBuildings {
 
     static func scaffold(for design: Design, state: State, height: Int, complete: Bool, era: CityRuntimeEra) -> Scaffold? {
         if !complete {
+            guard state != .drained else { return nil }
             return Scaffold(design: design, height: max(plinth, height), repair: false, hasLift: state == .building)
         }
         switch state {
         case .drained:
-            return design.slot == 0 ? Scaffold(design: design, height: height, repair: true, hasLift: false) : nil
+            return design.slot == 0 ? Scaffold(design: design, height: height * 3 / 4, repair: true, hasLift: false) : nil
         case .building:
             return Scaffold(design: design, height: (plinth + height) * 2 / 3, repair: false, hasLift: true)
         case .free, .allocated:
@@ -497,18 +498,40 @@ enum CityVoxelBuildings {
         return lights
     }
 
+    static func ruinBreach(design: Design, building: BuildingSpec, height: Int, complete: Bool) -> CityVoxelRuins.Breach {
+        let roof = complete ? design.top(building: building) : stalledRoof(design, height: height)
+        let lower = complete ? max(plinth, Int((CGFloat(height) * (building.tiers.last?.f0 ?? 0)).rounded())) : plinth
+        return CityVoxelRuins.Breach(design: design, roof: roof, wallHeight: roof.z - slab - lower)
+    }
+
+    private static func stalledRoof(_ design: Design, height: Int) -> RoofSpan {
+        design.tier(inset: 0, z: slab + max(plinth + 4, height))
+    }
+
     static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
                       era: CityRuntimeEra = .idle) -> CityVoxelStack {
-        var painter = Painter(design: design, activity: activity, era: complete ? era : .idle)
+        let drained = activity.state == .drained
+        var painter = Painter(design: design, activity: activity, era: complete && !drained ? era : .idle)
         let scaffold = scaffold(for: design, state: activity.state, height: height, complete: complete, era: era)
         painter.foundation()
         if !complete {
-            painter.risingShell(height: height)
-            if let scaffold { painter.scaffold(scaffold) }
+            if drained {
+                let roof = stalledRoof(design, height: height)
+                let breach = ruinBreach(design: design, building: building, height: height, complete: false)
+                painter.breach = breach
+                painter.storey(roof, bottom: slab + plinth, index: 0)
+                painter.breach = nil
+                breach.dress(&painter.stack, roof: roof, seed: design.seed)
+                painter.rubble()
+            } else {
+                painter.risingShell(height: height)
+                if let scaffold { painter.scaffold(scaffold) }
+            }
             return painter.stack
         }
 
         let roof = design.top(building: building)
+        if drained { painter.breach = ruinBreach(design: design, building: building, height: height, complete: true) }
         if building.tiers.isEmpty {
             painter.storey(design.wing, bottom: slab + plinth, index: 0)
         } else {
@@ -522,9 +545,16 @@ enum CityVoxelBuildings {
         }
         painter.entry()
         painter.roof(roof)
-        painter.equipment(roof, fixtures: building.fixtures)
-        painter.eraLayers(roof, fixtures: building.fixtures)
-        if activity.state == .drained || activity.state == .building { painter.barrier() }
+        if let breach = painter.breach {
+            painter.silentChimney(roof)
+            painter.breach = nil
+            breach.dress(&painter.stack, roof: roof, seed: design.seed)
+            painter.rubble()
+        } else {
+            painter.equipment(roof, fixtures: building.fixtures)
+            painter.eraLayers(roof, fixtures: building.fixtures)
+            if activity.state == .building { painter.barrier() }
+        }
         if let scaffold { painter.scaffold(scaffold) }
         return painter.stack
     }
@@ -545,6 +575,7 @@ enum CityVoxelBuildings {
         /// Runtime era layers this pavilion paints (see `layerEra`).
         let era: CityRuntimeEra
         var stack = CityVoxelStack(baseZ: slab)
+        var breach: CityVoxelRuins.Breach?
 
         /// Thriving plots dress every window box and centre balcony in planters.
         private var lush: Bool { era >= .thriving && !drained && !unknown }
@@ -556,7 +587,7 @@ enum CityVoxelBuildings {
         private var unknown: Bool { activity.state == .unknown }
         private var wall: UInt32 {
             if unknown { return mix(design.facade, 0xa5afb7, 76) }
-            if drained { return mix(design.facade, 0x8c8490, 25) }
+            if drained { return mix(design.facade, 0x64666a, 56) }
             return mix(design.facade, 0xf4b76f, 4 + activity.heat * 4)
         }
         private var slate: UInt32 {
@@ -569,6 +600,7 @@ enum CityVoxelBuildings {
             case 6: 0x985e44
             default: 0x495460
             }
+            if drained { return mix(pigment, 0x353641, 53) }
             return unknown ? mix(pigment, 0x8d9ba6, 52) : pigment
         }
 
@@ -578,7 +610,13 @@ enum CityVoxelBuildings {
                                   _ color: UInt32, _ material: CityVoxelMaterial = .matte,
                                   emission: UInt8 = 0, normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
             guard w > 0, d > 0, h > 0 else { return }
-            stack.box(x, y, z, w, d, h, color, material: material, emission: emission, normal: normal, ao: ao)
+            if let breach {
+                breach.retain(x, y, z, w, d, h) { x, y, z, w, d, h in
+                    stack.box(x, y, z, w, d, h, color, material: material, emission: emission, normal: normal, ao: ao)
+                }
+            } else {
+                stack.box(x, y, z, w, d, h, color, material: material, emission: emission, normal: normal, ao: ao)
+            }
         }
 
         /// Paints a small solid on one of the two street-facing façades.
@@ -593,8 +631,9 @@ enum CityVoxelBuildings {
         }
 
         mutating func foundation() {
+            let block = drained ? 0x807976 : stone
             box(-4, -4, slab, w + 8, d + 8, 4, 0x666168, .stone, ao: 70)
-            box(-2, -2, slab + 4, w + 4, d + 4, plinth - 4, stone, .stone)
+            box(-2, -2, slab + 4, w + 4, d + 4, plinth - 4, block, .stone)
             let span = RoofSpan(x: -2, y: -2, w: w + 4, d: d + 4, z: slab + plinth)
             for side in [false, true] {
                 let length = side ? span.d : span.w
@@ -603,11 +642,28 @@ enum CityVoxelBuildings {
                     for start in stride(from: 10 + course * 8, to: length - 5, by: 21) {
                         let brightness = Int(hash(start + course * 177) * 27)
                         face(span, side: side, along: start, at: slab + 6 + course * 5,
-                             width: 13, height: 3, mix(stone, paper, brightness), .stone)
+                             width: 13, height: 3, mix(block, paper, brightness), .stone)
                     }
                 }
             }
-            box(-4, -4, span.z - 2, w + 8, d + 8, 4, mix(stone, paper, 30), .stone)
+            box(-4, -4, span.z - 2, w + 8, d + 8, 4, mix(block, paper, 30), .stone)
+        }
+
+        mutating func rubble() {
+            let frontWidth = design.crossWing ? design.wing.frontWidth : w
+            for index in 0..<max(2, frontWidth / 25) {
+                let x = max(0, frontWidth - 24 - index * min(24, frontWidth / 3))
+                CityVoxelRuins.masonry(&stack, x: x, y: d + 4 + index % 2 * 7, z: slab,
+                                       seed: design.seed &+ UInt32(index) &* 0x9e37_79b9)
+            }
+        }
+
+        mutating func silentChimney(_ roof: RoofSpan) {
+            let vent = design.chimney(on: roof)
+            let base = roof.z + design.roofSlope(atX: vent.x, y: vent.y, on: roof) - 3
+            box(vent.x - 7, vent.y - 7, base, 14, 14, 11, 0x79574e, .stone)
+            box(vent.x - 7, vent.y - 7, base + 11, 14, 4, 5, 0x85685d, .stone)
+            box(vent.x - 7, vent.y - 3, base + 11, 4, 8, 3, 0x58505a, .stone)
         }
 
         mutating func storey(_ span: RoofSpan, bottom: Int, index: Int) {
@@ -634,7 +690,7 @@ enum CityVoxelBuildings {
             let height = span.z - bottom
             guard height > 3 else { return }
             let upper = index > 0
-            let plaster = mix(wall, paper, index * 11)
+            let plaster = mix(wall, paper, index * (drained ? 4 : 11))
             box(span.x, span.y, bottom, span.w, span.d, height, plaster, .stone)
             let lightBeam = mix(timber, 0xb98960, 21 + variant * 4)
             let frameWidth = design.district == .hamlet ? 7 : 5
@@ -685,6 +741,10 @@ enum CityVoxelBuildings {
                         }
                     }
                 }
+                if drained {
+                    CityVoxelRuins.wall(&stack, span: span, bottom: bottom, side: side,
+                                        seed: design.seed &+ UInt32(index * 43 + (side ? 13 : 0)), breach: breach)
+                }
                 let fleckCount = min(48, height * length / (masonry ? 550 : 850))
                 for index in 0..<fleckCount {
                     let position = Int(hash(index * 7 + (side ? 159 : 0)) * Double(max(1, length - 12)))
@@ -698,19 +758,16 @@ enum CityVoxelBuildings {
 
         private mutating func glazing(_ span: RoofSpan, side: Bool, along x: Int, at z: Int, width: Int, height: Int,
                                       sequence: Int, plaster: UInt32, dormer: Bool = false) {
+            if drained {
+                CityVoxelRuins.window(&stack, span: span, side: side, x: x, z: z, width: width,
+                                      height: height, sequence: sequence, breach: breach)
+                return
+            }
             let casing = mix(timber, paper, unknown ? 39 : 15)
-            let lit = !drained && !unknown && activity.occupancy > 0
+            let lit = !unknown && activity.occupancy > 0
                 && (sequence == 0 || hash(sequence + 181) < Double(activity.occupancy) * 0.245)
             let glass = lit ? mix(windowGold, 0xffa851, activity.heat, 4) : (unknown ? 0x99a8ae : 0x496474)
             let amber = lit ? UInt8(124 + activity.heat * 21 + (sequence % 3) * 9) : 0
-            if drained {
-                face(span, side: side, along: x - 2, at: z - 2, width: width + 4, height: height + 5, depth: 5, ink)
-                for slat in stride(from: 0, to: height, by: 5) {
-                    face(span, side: side, along: x, at: z + slat, width: width, height: min(4, height - slat),
-                         offset: 5, depth: 2, slat % 10 == 0 ? 0x898992 : 0x72777d, .metal)
-                }
-                return
-            }
             face(span, side: side, along: x - 2, at: z - 2, width: width + 4, height: height + 5, depth: 2, ink, ao: 75)
             face(span, side: side, along: x + 1, at: z + 1, width: width - 2, height: height - 2, offset: 2, depth: 1,
                  glass, .glass, emission: amber, ao: 34)
@@ -843,7 +900,7 @@ enum CityVoxelBuildings {
         mutating func entry() {
             let x = design.doorX - design.doorW / 2, width = design.doorW
             let z = slab + plinth, h = design.doorH
-            if !unknown {
+            if !unknown && !drained {
                 box(design.diodeX - 4, d, design.diodeZ - 4, 9, 8, 8, iron, .metal)
                 box(design.diodeX - 3, d + 8, design.diodeZ - 2, 6, 1, 4, ink, .glass)
             }
@@ -1516,10 +1573,6 @@ enum CityVoxelBuildings {
                 box(x + dx, y, slab + 3, 3, 5, 24, timber, .wood)
             }
             box(x, y, slab + 13, width, 4, 10, 0xe5ad50, .wood)
-            if drained {
-                box(x - 1, y - 1, slab + 27, 7, 7, 3, iron, .metal)
-                box(x, y, slab + 30, 5, 5, 6, 0xff922c, .glass, emission: 205)
-            }
             for row in 0..<5 {
                 for strip in stride(from: row + 3, to: width, by: 11) {
                     box(x + strip, y + 4, slab + 13 + row * 2, min(4, width - strip), 1, 2, ink)

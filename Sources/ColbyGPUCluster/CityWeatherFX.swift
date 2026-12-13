@@ -441,19 +441,6 @@ enum CityWeatherFX {
         }
     }
 
-    static func drawSteamPlume(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        time: TimeInterval,
-        wind: Double,
-        sample: CityPalette.Sample,
-        reduceMotion: Bool
-    ) {
-        let pigment = mix(CalmCityStyle.paper, CalmCityStyle.ink, 0.12 + unitClamp(sample.night) * 0.25)
-        drawVapor(&context, at: point, time: time, wind: unitClamp(wind), color: pigment,
-                  rise: 14, alpha: 0.58, reduceMotion: reduceMotion)
-    }
-
     static func drawDomeArcs(
         context: inout GraphicsContext,
         center: CGPoint,
@@ -550,17 +537,6 @@ enum CityWeatherFX {
         fillTexels(&context, lamp.x - fxBlock, lamp.y - fxBlock, 2 * fxBlock, 2 * fxBlock, CalmCityStyle.marigold, blink)
     }
 
-    static func drawGreySmoke(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        time: TimeInterval,
-        reduceMotion: Bool
-    ) {
-        let pigment = mix(CalmCityStyle.lavender, CalmCityStyle.ink, 0.35)
-        drawVapor(&context, at: point, time: time, wind: 0.22, color: pigment,
-                  rise: 16, alpha: 0.48, reduceMotion: reduceMotion)
-    }
-
     static func drawChimneyExhaust(
         context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
         wind: Double, heat: Int, sample: CityPalette.Sample, reduceMotion: Bool
@@ -621,26 +597,6 @@ enum CityWeatherFX {
             }
             context.fill(wisp, with: .color(color.color.opacity(opacity)))
         }
-    }
-
-    static func drawWindowFlicker(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        time: TimeInterval,
-        sample: CityPalette.Sample,
-        reduceMotion: Bool
-    ) {
-        guard point.x.isFinite, point.y.isFinite else { return }
-        let on: Bool
-        if reduceMotion {
-            on = true
-        } else {
-            let bucket = Int(floor(finite(time) / 0.4))
-            let roll = unit(mixHash(bucket, mixHash(Int(point.x * 10), Int(point.y * 10))))
-            on = roll > 0.12
-        }
-        let alpha = (on ? 0.45 + unitClamp(sample.night) * 0.5 : 0.12)
-        fillTexels(&context, point.x, point.y, fxBlock, fxBlock, CalmCityStyle.marigold, alpha)
     }
 
     static func drawDataPacketStream(
@@ -748,40 +704,6 @@ enum CityWeatherFX {
         fillTexels(&context, point.x, point.y - height, fxTexel, height, pigment, alpha * 0.9)
         fillTexels(&context, point.x - fxTexel, point.y - 4 * fxTexel, 3 * fxTexel, 4 * fxTexel, pigment, alpha)
         fillGlow(&context, point, 6 + CGFloat(progress) * 4, 3, CalmCityStyle.marigold, alpha * 0.4)
-    }
-
-    static func drawFireworkRings(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        progress: Double,
-        hue: RGB
-    ) {
-        let alpha = fade(progress)
-        guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
-        let pigment = clamped(hue)
-        for ring in 0..<3 {
-            let radius = CGFloat(4 + ring * 3) + CGFloat(unitClamp(progress)) * CGFloat(10 + ring * 6)
-            drawScreenIsoRing(
-                &context,
-                at: point,
-                radius: radius,
-                dot: fxBlock,
-                color: ring == 1 ? mix(pigment, CalmCityStyle.paper, 0.35) : pigment,
-                alpha: alpha * (0.9 - Double(ring) * 0.2)
-            )
-        }
-    }
-
-    static func drawStatusRingPulse(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        progress: Double,
-        color: StatusRing
-    ) {
-        let alpha = fade(progress)
-        guard alpha > 0.02, point.x.isFinite, point.y.isFinite else { return }
-        let radius = 4 + CGFloat(unitClamp(progress)) * 14
-        drawScreenIsoRing(&context, at: point, radius: radius, dot: fxBlock, color: color.pigment, alpha: alpha * 0.9)
     }
 
     static func leafBurstPigment(bloomingCherry: Bool) -> RGB {
@@ -923,20 +845,6 @@ enum CityWeatherFX {
                    fxBlock * 2, fxBlock * 2, core, charge)
     }
 
-    static func drawRoarShockwave(context: inout GraphicsContext, center: CGPoint, progress: Double) {
-        let alpha = fade(progress)
-        guard alpha > 0.02, center.x.isFinite, center.y.isFinite else { return }
-        let radius = 4 + CGFloat(unitClamp(progress)) * 34
-        drawScreenIsoRing(
-            &context,
-            at: center,
-            radius: radius,
-            dot: fxBlock,
-            color: mix(CalmCityStyle.paper, CalmCityStyle.water, 0.3),
-            alpha: alpha
-        )
-    }
-
     static func drawDorsalGlow(
         context: inout GraphicsContext,
         points: [CGPoint],
@@ -957,31 +865,6 @@ enum CityWeatherFX {
                        CalmCityStyle.water, charge * 0.85 * twinkle)
             fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock, pigment, charge * twinkle)
             drawn += 1
-        }
-    }
-
-    static func drawRunePebbles(
-        context: inout GraphicsContext,
-        center: CGPoint,
-        radius: CGFloat,
-        time: TimeInterval,
-        count: Int,
-        intensity: Double
-    ) {
-        let pebbles = min(12, max(0, count))
-        guard pebbles > 0, intensity > 0.01, intensity.isFinite, radius.isFinite, radius > 0,
-              center.x.isFinite, center.y.isFinite else { return }
-        let clock = finite(time)
-        let charge = min(1, intensity)
-        for index in 0..<pebbles {
-            let angle = clock * 0.7 + Double(index) / Double(pebbles) * Double.pi * 2
-            let pigment = index.isMultiple(of: 2) ? CalmCityStyle.marigold : mix(CalmCityStyle.water, CalmCityStyle.paper, 0.3)
-            fillTexels(
-                &context,
-                center.x + CGFloat(cos(angle)) * radius,
-                center.y + CGFloat(sin(angle)) * radius * groundSquash,
-                fxBlock, fxBlock, pigment, 0.55 + 0.4 * charge
-            )
         }
     }
 

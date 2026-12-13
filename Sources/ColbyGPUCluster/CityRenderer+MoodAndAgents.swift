@@ -88,12 +88,6 @@ extension CityRenderer {
                 context.stroke(path, with: .color(status.pigment.color.opacity(0.85 * fade)), lineWidth: 1.6)
                 context.fill(path, with: .color(status.pigment.color.opacity(0.10 * fade)))
             }
-            CityWeatherFX.drawStatusRingPulse(
-                context: &context,
-                at: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, z),
-                progress: reduceMotion ? 0.55 : progress,
-                color: status
-            )
         }
     }
 
@@ -308,57 +302,34 @@ extension CityRenderer {
                 }
                 continue
             }
-            guard let node = mood.nodesByPlotID[plot.id],
-                  node.hasOwnJob || node.isHot || node.isDrained || node.hasDome
-            else { continue }
-            let towers = visiblePavilions(for: plot)
-            guard let tower = towers.max(by: { $0.h < $1.h }) else { continue }
+            guard let node = mood.nodesByPlotID[plot.id] else { continue }
+            let failure = power.failure(plot.id)
+            let slot = mood.slotTelemetry(plotID: plot.id)
+            let cooling = !CityVoxelRuins.affects(plot) && CityBlockPower.cooling(
+                temperature: slot?.temperatureCelsius, utilization: slot?.utilizationPercent)
+            guard cooling || node.isDrained || failure != nil || (node.hasOwnJob && voxelFrame == nil) else { continue }
+            guard let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
             let height = min(tower.h, Self.maxBuildingWorldHeight)
-            let voxelRoof = voxelFrame != nil && tower == completedChimneyHost(for: plot)
-                ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : nil
+            let voxelRoof = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : nil
             let roofBase = voxelRoof ?? CityWorldAnchor(
                 x: plot.x + tower.ox + tower.bw * 0.5,
                 y: plot.y + tower.oy + tower.bd * 0.5,
                 z: CityScale.plotSlabHeight + height + 0.5
             )
             let roof = IsoProjection.project(roofBase.x, roofBase.y, roofBase.z)
-            let roofZ = roofBase.z + 0.9
+            let roofZ = roofBase.z
             // Sits on the tower's roof: z-separated from the tower below,
             // and its footprint makes anything in front of the tower front
             // of the FX too.
             queue.add(
-                box: CityWorldBox(x: plot.x + tower.ox, y: plot.y + tower.oy, w: tower.bw, d: tower.bd, z0: roofZ, z1: roofZ + 4),
+                box: CityWorldBox(x: plot.x + tower.ox, y: plot.y + tower.oy, w: tower.bw, d: tower.bd, z0: roofZ, z1: roofZ + 8),
                 screenBounds: nil,
                 priority: plot.x + plot.y + 0.1
             ) { [self] ctx in
-                if node.isDrained {
-                    for index in 0..<4 {
-                        let along = 0.2 + 0.2 * CGFloat(index)
-                        CityWeatherFX.drawWindowFlicker(
-                            context: &ctx,
-                            at: IsoProjection.project(
-                                plot.x + tower.ox + tower.bw * along,
-                                plot.y + tower.oy + tower.bd,
-                                CityScale.plotSlabHeight + height * (0.35 + 0.12 * CGFloat(index % 2))
-                            ),
-                            time: time + Double(index) * 0.37,
-                            sample: sample,
-                            reduceMotion: reduceMotion
-                        )
-                    }
-                    CityWeatherFX.drawGreySmoke(context: &ctx, at: roof, time: time, reduceMotion: reduceMotion)
+                if failure != nil || cooling {
+                    drawRoofEvent(&ctx, anchor: roofBase, failure: failure, time: time, wind: mood.wind)
                 }
-                if node.isHot {
-                    CityWeatherFX.drawSteamPlume(
-                        context: &ctx,
-                        at: roof,
-                        time: time,
-                        wind: mood.wind,
-                        sample: sample,
-                        reduceMotion: reduceMotion
-                    )
-                }
-                if node.hasDome && (node.isHot || node.load >= 0.5) {
+                if node.hasDome && cooling && failure == nil {
                     CityWeatherFX.drawDomeArcs(
                         context: &ctx,
                         center: CGPoint(x: roof.x, y: roof.y - 4),

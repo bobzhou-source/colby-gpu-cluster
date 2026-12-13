@@ -246,10 +246,15 @@ Operational state is part of the architecture:
 
 - **Allocated** — warm workshop glazing, lit entrances, rooftop extractors.
 - **Free** — intact, quiet buildings with open loading doors.
-- **Unavailable** — scaffolds, ladders, netting, and striped barriers. This
-  covers drain, down, maintenance, and reserved states; the inspector keeps the
-  scheduler's own state label.
+- **Unavailable** — broken roofs, exposed timbers, shuttered windows and rubble
+  mark drained or down GPU blocks. The inspector keeps the scheduler's own label.
 - **Unknown** — desaturated, veiled buildings.
+
+At 72°C or 85% GPU activity, rooftop coolers vent steam through orange fins.
+A failed or cancelled job briefly cuts the building lights and leaves dark
+smoke. Hover over a visitor to see what brought it here: look for Cthulhu in
+rough water, the Yellow King near damaged blocks, or the Sky-Dragon after a
+clean completion. At night, twin moons and black stars accompany the King.
 
 Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay
@@ -301,6 +306,11 @@ the demo's own-job lights. `--city-weather auto` derives weather from the fixtur
 `clear`, `active`, `rain`, `storm`, and `lightning` override it without changing
 the jobs. `--bench-frames N` reports median, p95, and maximum frame costs for
 the live overlay during a pan and a separate ground-plate raster.
+
+To frame one encounter, add `--city-fantasy cthulhu --city-focus-fantasy
+--city-camera-scale 6`. For a storm overview, use `--city-scenario colby
+--city-weather storm --city-drain n8 --city-fantasy eldritch --city-t 0.95`.
+For a clear day, use `--city-healthy --city-weather clear --city-fantasy dragon`.
 
 ### Frame-cost benchmark
 

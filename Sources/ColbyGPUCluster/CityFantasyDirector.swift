@@ -220,12 +220,13 @@ struct CityFantasyLayout: Sendable {
     let studySpots: [StudySpot]
     let dragonPath: [CGPoint]
     let wardCenter: CGPoint
-    /// Radius of the golem's ground ward ring, in world units.
+    /// Radius of the protected terrace, in world units.
     let wardRadius: CGFloat
     /// Drained, down or recently failed plots, in fault order.
     let hauntedPlotIDs: [String]
     /// Deep lagoon water where Cthulhu rises; nil if no clear water exists.
     let abyss: CGPoint?
+    var abyssMonoliths: [CityAbyssMonolith] = []
     /// Where the Yellow King hovers beside each haunted plot.
     let kingSites: [String: CGPoint]
     /// The raised civic (CPU) district: its decks would hide a King on the
@@ -293,19 +294,25 @@ struct CityFantasyLayout: Sendable {
             }
         }
 
-        // The dragon rides the thermals over the northern ridge, crosses the
-        // river and sails off over the far ridge.
-        let mountains = staticPaths.mountains.sorted { ($0.x + $0.y, $0.x) < ($1.x + $1.y, $1.x) }
-        let river = CityScape.riverCenter(0.12)
-        let west = mountains.first.map { CGPoint(x: $0.x - 6, y: $0.y + 4) } ?? CGPoint(x: bounds.minX + 20, y: bounds.minY + 30)
-        let east = mountains.dropFirst().first.map { CGPoint(x: $0.x + 4, y: $0.y - 6) }
-            ?? CGPoint(x: bounds.maxX - 30, y: bounds.minY + 10)
+        // Sweep from the GPU district across the river to the open meadow.
+        // Two northern peaks can belong to the same ridge, leaving the
+        // entire shadow over unoccupied scenery.
+        var district = CGRect.null
+        for plot in scape.plots where !plot.isCivic {
+            district = district.union(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d))
+        }
+        let town = district.isNull ? CGPoint(x: bounds.midX, y: bounds.midY)
+            : CGPoint(x: district.midX, y: district.midY)
+        let meadow = sites.crater ?? CGPoint(x: bounds.maxX - 32, y: bounds.maxY - 35)
         let dragon = [
-            CGPoint(x: west.x - 18, y: west.y + 10), west,
-            CGPoint(x: river.x, y: river.y), east,
-            CGPoint(x: east.x + 18, y: east.y - 10),
+            CGPoint(x: town.x - 46, y: town.y + 26), town,
+            CGPoint(x: town.x + (meadow.x - town.x) * 0.52 + 10, y: town.y + (meadow.y - town.y) * 0.52 - 10),
+            meadow, CGPoint(x: meadow.x + 38, y: meadow.y - 12),
         ]
         let abyss = abyssSite(occupancy: staticPaths.occupancy, ward: ward, wardRadius: wardRadius)
+        let monoliths = abyss.map {
+            monolithSites(around: $0, occupancy: staticPaths.occupancy, bounds: bounds, ward: ward, wardRadius: wardRadius)
+        } ?? []
         let civic = scape.plots.filter(\.isCivic).reduce(CGRect.null) {
             $0.union(CGRect(x: $1.x, y: $1.y, width: $1.w, height: $1.d))
         }
@@ -320,7 +327,7 @@ struct CityFantasyLayout: Sendable {
         }
         return CityFantasyLayout(sites: sites, zombieRoutes: routes, studySpots: spots,
                                  dragonPath: dragon, wardCenter: ward, wardRadius: wardRadius,
-                                 hauntedPlotIDs: hauntedPlotIDs, abyss: abyss, kingSites: kings,
+                                 hauntedPlotIDs: hauntedPlotIDs, abyss: abyss, abyssMonoliths: monoliths, kingSites: kings,
                                  civicKeepOut: keepOut)
     }
 
@@ -331,6 +338,8 @@ struct CityFantasyLayout: Sendable {
         var out: [String] = []
         if let abyss {
             out += Self.abyssViolations(abyss, occupancy: occupancy, ward: wardCenter, wardRadius: wardRadius)
+            out += Self.monolithAudit(abyssMonoliths, abyss: abyss, occupancy: occupancy, bounds: bounds,
+                                      ward: wardCenter, wardRadius: wardRadius)
         } else {
             out.append("cthulhu: no clear abyss site")
         }
@@ -384,6 +393,148 @@ struct CityFantasyLayout: Sendable {
         points: CityScape.riverPolygon().map { CGPoint(x: $0.0, y: $0.1) }, tag: .river)
     private static let riverIsland = CityOccupancy.Polygon(
         points: CityScape.riverIslandPolygon().map { CGPoint(x: $0.0, y: $0.1) }, tag: .river)
+
+    /// The actual rock can lean over its base. Reserve the full stack
+    /// envelope, not just its stem, against the bevel, island and traffic.
+    private static let monolithGap: CGFloat = 0.35
+    private static let monolithBlockers = Set(CityOccupancy.Tag.allCases).subtracting([.river])
+    private static let monolithOpenWater: CityOccupancy.Polygon = {
+        let stations = CityScape.riverStations
+        let west = stations.map { CGPoint(x: $0.x + $0.west, y: $0.y) }
+        let east = stations.reversed().map { CGPoint(x: $0.x + $0.east - CityShoreline.bevelRun, y: $0.y) }
+        return .init(points: west + east, tag: .river)
+    }()
+
+    private static let monolithSearchOffsets: [(station: CGFloat, lateral: CGFloat)] = {
+        var offsets: [(station: CGFloat, lateral: CGFloat, score: Int)] = []
+        for along in -9...9 {
+            for across in -5...2 {
+                offsets.append((CGFloat(along) * 0.004, CGFloat(across) * 0.7, along * along + across * across * 3))
+            }
+        }
+        offsets.sort { ($0.score, $0.station, $0.lateral) < ($1.score, $1.station, $1.lateral) }
+        return offsets.map { ($0.station, $0.lateral) }
+    }()
+
+    /// Stagger the silhouettes along the lagoon, off the face and arms.
+    /// These are event-only occupants: use the same scene registry and keep
+    /// their mutual reservations out of the calm city's terrain/nav graph.
+    @MainActor static func monolithSites(around abyss: CGPoint, occupancy: CityOccupancy, bounds: CGRect,
+                                        ward: CGPoint, wardRadius: CGFloat) -> [CityAbyssMonolith] {
+        let origin = riverCoordinates(abyss)
+        let motifs: [(station: CGFloat, inset: CGFloat, bank: CGFloat)] = [
+            (-0.055, 4.1, 1), (0.055, 4.8, 1), (-0.105, 3.7, -1), (0.105, 4.3, 1),
+        ]
+        var result: [CityAbyssMonolith] = []
+        result.reserveCapacity(motifs.count)
+        for (variant, motif) in motifs.enumerated() {
+            search: for side in [motif.bank, -motif.bank] {
+                for offset in monolithSearchOffsets {
+                    let s = origin.s + motif.station + offset.station
+                    guard (0.60...0.98).contains(s) else { continue }
+                    let bulge = side > 0 ? CityScape.riverLagoonBulge(s) : 0
+                    let lateral = side * (CityScape.riverHalfWidth(s) + bulge - motif.inset + offset.lateral)
+                    let p = CityScape.riverPoint(s, lateral: lateral)
+                    let rock = CityAbyssMonolith(variant: variant, center: CGPoint(x: p.x, y: p.y))
+                    let pad = rock.footprint.insetBy(dx: -monolithGap, dy: -monolithGap)
+                    guard !result.contains(where: { $0.footprint.intersects(pad) }),
+                          monolithViolations(rock, abyss: abyss, occupancy: occupancy, bounds: bounds,
+                                             ward: ward, wardRadius: wardRadius, forPlacement: true).isEmpty else { continue }
+                    result.append(rock)
+                    break search
+                }
+            }
+        }
+        return result
+    }
+
+    @MainActor static func monolithAudit(_ rocks: [CityAbyssMonolith], abyss: CGPoint, occupancy: CityOccupancy,
+                                        bounds: CGRect, ward: CGPoint, wardRadius: CGFloat) -> [String] {
+        var out: [String] = []
+        if !(3...5).contains(rocks.count) { out.append("rlyeh: expected 3–5 clear monoliths, found \(rocks.count)") }
+        for (i, rock) in rocks.enumerated() {
+            let pad = rock.footprint.insetBy(dx: -monolithGap, dy: -monolithGap)
+            if rocks[..<i].contains(where: { $0.footprint.intersects(pad) }) {
+                out.append("rlyeh[\(i)] x monolith")
+            }
+            out += monolithViolations(rock, abyss: abyss, occupancy: occupancy, bounds: bounds,
+                                      ward: ward, wardRadius: wardRadius).map { "rlyeh[\(i)] \($0)" }
+        }
+        return out
+    }
+
+    /// Tests the entire envelope, including the tilted top. All four corners
+    /// must be in the channel and no concave bank edge may cut the rect.
+    private static func monolithIsInWater(_ rect: CGRect) -> Bool {
+        let polygon = monolithOpenWater
+        guard polygon.contains(CGPoint(x: rect.minX, y: rect.minY)),
+              polygon.contains(CGPoint(x: rect.minX, y: rect.maxY)),
+              polygon.contains(CGPoint(x: rect.maxX, y: rect.minY)),
+              polygon.contains(CGPoint(x: rect.maxX, y: rect.maxY)) else { return false }
+        for i in polygon.points.indices {
+            let a = polygon.points[i], b = polygon.points[(i + 1) % polygon.points.count]
+            if citySegmentIntersects(a, b, rect) { return false }
+        }
+        return true
+    }
+
+    @MainActor static func monolithViolations(_ rock: CityAbyssMonolith, abyss: CGPoint, occupancy: CityOccupancy,
+                                             bounds: CGRect, ward: CGPoint, wardRadius: CGFloat,
+                                             forPlacement: Bool = false) -> [String] {
+        var out: [String] = []
+        let rect = rock.footprint.insetBy(dx: -monolithGap, dy: -monolithGap)
+        func distance(_ p: CGPoint) -> CGFloat {
+            hypot(max(rect.minX - p.x, 0, p.x - rect.maxX), max(rect.minY - p.y, 0, p.y - rect.maxY))
+        }
+        if !bounds.contains(rect) { out.append("leaves the ground plate") }
+        if !monolithIsInWater(rect) { out.append("x shore") }
+        let sand = CityShoreline.islandSandStep
+        if riverIsland.intersects(rect: rect.insetBy(dx: -sand, dy: -sand)) { out.append("x island") }
+        if CityBridge.natureClearance.intersects(rect) { out.append("x bridge") }
+        if distance(abyss) < abyssRadius + abyssGap { out.append("x cthulhu") }
+        if distance(ward) < wardRadius + 2 { out.append("x golem") }
+        if distance(CityVoxelWaterfront.pivot) < CityShoreline.ferryDockClearance { out.append("x port") }
+        let rowboat = CityScale.Watercraft.rowboat
+        if distance(CityRenderer.rowboatWorldAnchor) < CityRenderer.rowboatLoopRadius + hypot(rowboat.length, rowboat.width) / 2 {
+            out.append("x rowboat")
+        }
+        if forPlacement, !out.isEmpty { return out }
+        let ferry = CityScale.Watercraft.ferry
+        if monolithCrossesLane(rect, clearance: hypot(ferry.length, ferry.width) / 2, route: CityVehicleSystem.ferryPath) {
+            out.append("x ferry")
+        }
+        for duck in 0..<CityRenderer.riverDuckCount {
+            if monolithCrossesLane(rect, clearance: 0.45, route: { s in
+                let point = CityScape.riverPoint(s, lateral: CityRenderer.riverDuckLateral(duck, s: s))
+                return CGPoint(x: point.x, y: point.y)
+            }) {
+                out.append("x duck lane")
+                break
+            }
+        }
+        if CityShoreline.features.contains(where: {
+            distance(CGPoint(x: $0.x, y: $0.y)) < $0.radius
+        }) { out.append("x shoreline prop") }
+        if forPlacement, !out.isEmpty { return out }
+        if !occupancy.isClear(rect: rect, blockedBy: monolithBlockers) { out.append("x occupancy") }
+        return out
+    }
+
+    private static func monolithCrossesLane(_ rect: CGRect, clearance: CGFloat,
+                                           route: (CGFloat) -> CGPoint) -> Bool {
+        let pad = rect.insetBy(dx: -clearance, dy: -clearance)
+        // Routes follow river y; inspect only the stretch alongside the rock.
+        let first = max(0, (pad.minY - 29) / 112), last = min(1, (pad.maxY - 27) / 112)
+        guard last >= first else { return false }
+        let steps = max(1, Int(ceil((last - first) / 0.003)))
+        var a = route(first)
+        for i in 1...steps {
+            let b = route(first + (last - first) * CGFloat(i) / CGFloat(steps))
+            if citySegmentIntersects(a, b, pad) { return true }
+            a = b
+        }
+        return false
+    }
     /// True when no river duck's lane comes within Cthulhu's reach of
     /// `point` anywhere along the stretch of river it spans.
     @MainActor private static func clearOfDucks(_ point: CGPoint) -> Bool {
@@ -559,16 +710,24 @@ struct CityFantasyFrame: Sendable, Equatable {
         var reasonText = ""
     }
 
+    struct CropCircle: Sendable, Equatable {
+        let center: CGPoint
+        /// Pressed blades recover after the saucer leaves.
+        let opacity: Double
+    }
+
     struct Meteor: Sendable, Equatable {
         let site: CGPoint
         /// 0...1 while the fireball falls.
         let fall: Double?
-        /// 0...1 dust and spark ring after impact.
+        /// 0...1 time through the initial dust and spark burst.
         let impact: Double?
-        /// 0...1 crater visibility; fades back to meadow as it cools.
+        /// 0...1 visibility of the crater and its surrounding blast scar.
         let crater: Double
         /// 1 white-hot, 0 cold glass.
         let heat: Double
+        let reentrySmoke: Double
+        let steam: Double
         let elapsed: TimeInterval
         /// A multi-GPU or own job lands a bigger fireball.
         var grand = false
@@ -600,7 +759,7 @@ struct CityFantasyFrame: Sendable, Equatable {
         var runes: Double = 0
         var birds = 0
         var ward: Double = 0
-        /// Ward ring center and radius in world units.
+        /// Center and radius of the golem's defended terrace in world units.
         var center: CGPoint = .zero
         var radius: CGFloat = 0
         var reasonText: String?
@@ -615,6 +774,7 @@ struct CityFantasyFrame: Sendable, Equatable {
         /// Animation clock in seconds (0 under reduce motion).
         let clock: Double
         let reasonText: String
+        var monoliths: [CityAbyssMonolith] = []
     }
 
     struct YellowKing: Sendable, Equatable {
@@ -645,6 +805,7 @@ struct CityFantasyFrame: Sendable, Equatable {
     }
 
     var alien: AlienVisit?
+    var cropCircle: CropCircle?
     var meteor: Meteor?
     var stars: [ShootingStar] = []
     var zombies: [Zombie] = []
@@ -668,9 +829,9 @@ struct CityFantasyFrame: Sendable, Equatable {
     var hasEldritch: Bool { cthulhu != nil || yellowKing != nil || !zombies.isEmpty }
 
     /// True when nothing but the always-on quiet details (golem runes and
-    /// birds, the fairy ring's free-GPU glow) is showing.
+    /// birds, the fairy grove's insects) is showing.
     var isQuiet: Bool {
-        alien == nil && meteor == nil && stars.isEmpty && !hasEldritch && kaiju.skyBeam == 0
+        alien == nil && cropCircle == nil && meteor == nil && stars.isEmpty && !hasEldritch && kaiju.skyBeam == 0
             && golem.ward == 0 && dragon == nil
     }
 
@@ -697,6 +858,8 @@ enum CityFantasyKind: String, CaseIterable, Sendable {
 enum CityFantasyDirector {
     static let alienPeriod: TimeInterval = 300
     static let alienVisit: TimeInterval = 40
+    private static let cropCircleLife: TimeInterval = 55
+    static let meteorFallDuration: TimeInterval = 2.2
     static let meteorLife: TimeInterval = 190
     static let kaijuBeamPeriod: TimeInterval = 26
     static let dragonFlight: TimeInterval = 56
@@ -751,37 +914,49 @@ enum CityFantasyDirector {
         // already investigating (a lease, a launch, a drain) is never recalled.
         if let landing = sites.landing {
             var visit: (elapsed: TimeInterval, scouts: Int, reason: String)?
+            var pressed = 0.0
+            func consider(_ elapsed: TimeInterval, _ scouts: Int, _ reason: @autoclosure () -> String) {
+                guard elapsed < cropCircleLife else { return }
+                if elapsed < alienVisit {
+                    guard visit == nil else { return }
+                    visit = (elapsed, scouts, reason())
+                }
+                // No longer an active visit once the hull rejoins the patrol,
+                // but the meadow can still show the mark it left behind.
+                pressed = max(pressed, ease(window(elapsed, 5, 9))
+                    * (1 - ease(window(elapsed, alienVisit + 2, cropCircleLife))))
+            }
+
             let pending = signals.pendingGPU
             let queueText = pending > 0
                 ? "Alien scouts · tracking \(pending) queued GPU \(pending == 1 ? "job" : "jobs")"
                 : "Alien scouts · a job just queued"
             let reconText = "Alien scouts · scanning \(signals.freeGPUs) free \(signals.freeGPUs == 1 ? "GPU" : "GPUs")"
             if showcase == .alien {
-                visit = (18, 2, signals.leaseMinutes.map { "Alien scouts · lease exp \($0)m" }
+                consider(18, 2, signals.leaseMinutes.map { "Alien scouts · lease exp \($0)m" }
                     ?? (pending > 0 ? queueText : reconText))
             } else if live, !reduceMotion, !patrolBusy, signals.tier < .storm, !policy.golemStormWard {
                 // The patrol saucer answers the lease warning itself; scouts
                 // land as a reminder every period while it is still expiring.
-                if let leaseAge = age(signals.leaseAt), leaseAge >= alienPeriod,
-                   leaseAge.truncatingRemainder(dividingBy: alienPeriod) < alienVisit, let minutes = signals.leaseMinutes {
-                    visit = (leaseAge.truncatingRemainder(dividingBy: alienPeriod), 2, "Alien scouts · lease exp \(minutes)m")
+                if let leaseAge = age(signals.leaseAt), leaseAge >= alienPeriod, let minutes = signals.leaseMinutes {
+                    consider(leaseAge.truncatingRemainder(dividingBy: alienPeriod), 2, "Alien scouts · lease exp \(minutes)m")
                 }
-                if visit == nil, let into = age(signals.queuedAt), into < alienVisit {
-                    visit = (into, pending > 1 ? 2 : 1, queueText)
+                if let into = age(signals.queuedAt) {
+                    consider(into, pending > 1 ? 2 : 1, queueText)
                 }
-                if visit == nil, pending > 0 {
-                    let into = now.truncatingRemainder(dividingBy: pendingVisitPeriod)
-                    if into < alienVisit { visit = (into, pending > 1 ? 2 : 1, queueText) }
+                if pending > 0 {
+                    consider(now.truncatingRemainder(dividingBy: pendingVisitPeriod), pending > 1 ? 2 : 1, queueText)
                 }
-                if visit == nil, signals.freeGPUs > 0, policy.alienVisitsAllowed {
-                    let into = now.truncatingRemainder(dividingBy: alienPeriod)
-                    if into < alienVisit { visit = (into, signals.freeGPUs >= 4 ? 2 : 1, reconText) }
+                if signals.freeGPUs > 0, policy.alienVisitsAllowed {
+                    consider(now.truncatingRemainder(dividingBy: alienPeriod), signals.freeGPUs >= 4 ? 2 : 1, reconText)
                 }
             }
+            if pressed > 0 { out.cropCircle = .init(center: landing.center, opacity: pressed) }
             if let visit {
-                out.alien = alienFrame(landing: landing, elapsed: visit.elapsed, patrol: patrol, scouts: visit.scouts,
-                                       reason: visit.reason)
-                for scout in out.alien!.scouts where scout.opacity > 0.5 && scout.z < 0.1 {
+                let active = alienFrame(landing: landing, elapsed: visit.elapsed, patrol: patrol, scouts: visit.scouts,
+                                        reason: visit.reason)
+                out.alien = active
+                for scout in active.scouts where scout.opacity > 0.5 && scout.z < 0.1 {
                     out.startle.append(CGPoint(x: scout.x, y: scout.y))
                 }
             }
@@ -793,18 +968,23 @@ enum CityFantasyDirector {
         if let site = sites.crater {
             var strike: (elapsed: TimeInterval, grand: Bool, reason: String)?
             if showcase == .meteor {
-                strike = (42, true, signals.started.map(meteorText) ?? "Meteor · awaiting the next job launch")
+                // The crater has settled, but its steam and the entry trail are both still visible.
+                strike = (7, true, signals.started.map(meteorText) ?? "Meteor · awaiting the next job launch")
             } else if live, let started = signals.started, let elapsed = age(started.at), elapsed < meteorLife {
                 strike = (elapsed, started.gpus >= 2 || started.own, meteorText(started))
             }
             if let strike {
                 let (elapsed, grand, reason) = strike
-                let fall = elapsed < 2.2 ? elapsed / 2.2 : nil
-                let impact = elapsed >= 2.2 && elapsed < 4.6 ? (elapsed - 2.2) / 2.4 : nil
-                let crater = elapsed < 2.2 ? 0 : 1 - window(elapsed, 150, meteorLife)
-                let heat = elapsed < 2.2 ? 1 : 1 - 0.85 * window(elapsed, 4, 150)
-                out.meteor = .init(site: site, fall: fall, impact: impact, crater: crater, heat: heat, elapsed: elapsed,
-                                   grand: grand, reasonText: reason)
+                let landingTime = meteorFallDuration
+                let burstEnd = landingTime + 2.4
+                let fall = elapsed < landingTime ? elapsed / landingTime : nil
+                let impact = elapsed >= landingTime && elapsed < burstEnd ? window(elapsed, landingTime, burstEnd) : nil
+                let crater = elapsed < landingTime ? 0 : 1 - window(elapsed, 150, meteorLife)
+                let heat = 1 - 0.85 * window(elapsed, 4, 150)
+                let smoke = window(elapsed, 0, 0.35) * (1 - ease(window(elapsed, burstEnd, 12)))
+                let steam = ease(window(elapsed, landingTime, 3.8)) * (1 - ease(window(elapsed, 38, 145)))
+                out.meteor = .init(site: site, fall: fall, impact: impact, crater: crater, heat: heat,
+                                   reentrySmoke: smoke, steam: steam, elapsed: elapsed, grand: grand, reasonText: reason)
                 if elapsed > 6 && elapsed < 150 { out.studySite = site }
             }
         }
@@ -878,19 +1058,15 @@ enum CityFantasyDirector {
         }
 
         // Cthulhu: rises from the lagoon as load, queue and heat climb.
-        let hotCount = signals.hot.count
-        let risen = signals.tier == .storm || signals.load >= 0.90 || signals.pendingGPU >= 6 || hotCount >= 2
-        let stirring = signals.tier == .surge || signals.pendingGPU >= 3 || hotCount >= 1
-        var stage: CityFantasyFrame.Cthulhu.Stage? = live ? (risen ? .risen : stirring ? .stirring : nil) : nil
-        if showcase == .cthulhu || eldritch { stage = .risen }
-        if let stage, let site = layout.abyss {
+        let omens = CitySkyOmens(signals: signals, showcase: showcase)
+        if let stage = omens.abyss, let site = layout.abyss {
             out.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? 1 : 0.3, clock: now,
-                                reasonText: cthulhuText(stage, signals))
+                                reasonText: cthulhuText(stage, signals), monoliths: layout.abyssMonoliths)
         }
 
         // The Yellow King: drained or failed work, a lapsing lease, or stale
         // telemetry. He hovers beside the first faulted node, else the omen.
-        if live ? !signals.faults.isEmpty : (showcase == .yellowKing || eldritch) {
+        if omens.carcosa {
             let site = signals.faults.lazy.compactMap { $0.plotID.flatMap { layout.kingSites[$0] } }.first ?? sites.omen
             if let site {
                 let count = signals.faults.count
@@ -931,7 +1107,7 @@ enum CityFantasyDirector {
         var flight: (into: TimeInterval, reason: String)?
         let headroomText = "Sky-Dragon · \(signals.freeGPUs)/\(signals.totalGPUs) GPUs free"
         if showcase == .dragon {
-            flight = (dragonFlight * 0.46, signals.completed.map { "Sky-Dragon · job \($0.jobID) completed" } ?? headroomText)
+            flight = (dragonFlight * 0.807, signals.completed.map { "Sky-Dragon · job \($0.jobID) completed" } ?? headroomText)
         } else if live, !reduceMotion, policy.balloonsFlying {
             if let into = age(signals.completed?.at), into < dragonFlight, let job = signals.completed {
                 flight = (into, "Sky-Dragon · job \(job.jobID) completed")
@@ -945,19 +1121,19 @@ enum CityFantasyDirector {
             let (point, tangent) = along(layout.dragonPath, fraction: u)
             let fade = window(u, 0, 0.08) * (1 - window(u, 0.92, 1))
             out.dragon = .init(x: point.x, y: point.y,
-                               z: 17 + 1.6 * CGFloat(sin(flight.into * 0.7)),
+                               z: 26 + 1.6 * CGFloat(sin(flight.into * 0.7)),
                                heading: atan2(tangent.dy, tangent.dx),
                                wing: (flight.into * 0.85).truncatingRemainder(dividingBy: 1),
                                opacity: fade, reasonText: flight.reason)
         }
 
-        // Fairy ring: its glow is the cluster's free headroom.
+        // Free headroom controls the size of the dancing swarm.
         if let ring = sites.fairyRing {
             let free = signals.freeGPUs
             let share = signals.totalGPUs > 0 ? ease(window(signals.freeFraction, 0, 0.5)) : 0
             out.fairy = .init(center: ring, glow: share * max(0.35, policy.fairyGlow),
                               reasonText: free > 0 ? "Fairy Ring · \(free) \(free == 1 ? "GPU" : "GPUs") free"
-                                  : "Fairy Ring · dim · every GPU busy")
+                                  : "Fairy Ring · dormant · every GPU busy")
         }
 
         if !out.zombies.isEmpty {

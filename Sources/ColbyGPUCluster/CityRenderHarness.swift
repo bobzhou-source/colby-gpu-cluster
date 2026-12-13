@@ -398,6 +398,9 @@ enum CityRenderHarness {
             if let abyss = fantasy.abyss {
                 print(String(format: "placement-audit: cthulhu abyss at %.1f,%.1f", abyss.x, abyss.y))
             }
+            for rock in fantasy.abyssMonoliths {
+                print(String(format: "placement-audit: R'lyeh basalt at %.1f,%.1f", rock.footprint.midX, rock.footprint.midY))
+            }
             for (id, site) in fantasy.kingSites.sorted(by: { $0.key < $1.key }) {
                 print(String(format: "placement-audit: yellow-king site for %@ at %.1f,%.1f", id, site.x, site.y))
             }
@@ -481,7 +484,10 @@ enum CityRenderHarness {
             }
             return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
         case .meteor:
-            return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 0.6) }
+            return fantasy.meteor.map {
+                let trail = CityRenderer.meteorPosition(site: $0.site, fall: 0.88)
+                return IsoProjection.project(trail.x, trail.y, trail.z)
+            }
         case .zombies:
             guard !fantasy.zombies.isEmpty else { return nil }
             let xs = fantasy.zombies.map(\.actor.x), ys = fantasy.zombies.map(\.actor.y)
@@ -495,7 +501,7 @@ enum CityRenderHarness {
         case .cthulhu:
             return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) }
         case .yellowKing:
-            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, 1.2) }
+            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, CityVoxelEldritch.yellowSignLift * 0.6) }
         case .eldritch:
             let points = [
                 fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) },
@@ -520,7 +526,7 @@ enum CityRenderHarness {
                     + ($0.stage == .risen ? CityVoxelEldritch.cthulhuHeight * 0.5 : 0.8))
             }
         case .yellowKing:
-            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + 0.9) }
+            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + CityVoxelEldritch.yellowKingHeight * 0.5) }
         case .meteor:
             return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 0.3) }
         case .dragon:
@@ -572,6 +578,7 @@ enum CityRenderHarness {
                 for index in node.devices.indices {
                     node.devices[index].temperatureCelsius = node.devices[index].temperatureCelsius
                         .map { min($0, ClusterMood.hotTemperatureCelsius - 12) }
+                    node.devices[index].utilizationPercent = node.devices[index].utilizationPercent.map { min($0, 70) }
                 }
                 telemetry.nodes[name] = node
             }
@@ -844,7 +851,8 @@ enum CityRenderHarness {
                     tier: frame.mood.tier,
                     wind: frame.mood.wind,
                     cloudTravel: frame.cloudTravel,
-                    shootingStars: frame.fantasy.stars
+                    shootingStars: frame.fantasy.stars,
+                    omens: CitySkyOmens(frame: frame.fantasy)
                 )
             }
             Canvas { context, size in

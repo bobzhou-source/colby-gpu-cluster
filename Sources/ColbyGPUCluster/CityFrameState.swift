@@ -46,6 +46,7 @@ struct CityFrameState {
     let festivalLights: [String: Double]
     /// Wave 8 fantasy vignettes (aliens, meteor, shamblers, dragon, ...).
     var fantasy: CityFantasyFrame = .empty
+    var riverAvoidance: CityRiverAvoidance? = nil
 
     func runtimeEra(plotID: String) -> CityRuntimeEra { runtimeEras[plotID] ?? .idle }
 

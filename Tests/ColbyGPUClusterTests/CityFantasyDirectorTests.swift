@@ -86,7 +86,7 @@ final class CityFantasyDirectorTests: XCTestCase {
         full.usedGPUs = 16
         let dim = frame(colby, at: 0, t: 0, night: 1, signals: full)
         XCTAssertEqual(dim.fairy?.glow ?? 1, 0)
-        XCTAssertEqual(dim.fairy?.reasonText, "Fairy Ring · dim · every GPU busy")
+        XCTAssertEqual(dim.fairy?.reasonText, "Fairy Ring · dormant · every GPU busy")
     }
 
     func testStormQueueOrHeatRaisesCthulhu() {
@@ -426,11 +426,55 @@ final class CityFantasyDirectorTests: XCTestCase {
         XCTAssertEqual(CityFantasyDirector.scoutTexels, 22)
         XCTAssertEqual(CGFloat(CityFantasyDirector.scoutTexels) / unit, 0.61, accuracy: 0.005)
         XCTAssertEqual(CGFloat(CityScale.humanHeightTexels) / unit, 0.67, accuracy: 0.005)
-        // The legends are cached voxel stacks at colossal and tall-figure scale.
-        let body = CityVoxelEldritch.cthulhuBody(beat: 0)
-        XCTAssertGreaterThan(body.worldExtent.height * CityVoxelEldritch.cthulhuScale, 8, "Cthulhu towers over the town")
-        let king = CityVoxelEldritch.yellowKing(beat: 0)
-        XCTAssertEqual(king.worldExtent.height * CityVoxelEldritch.yellowKingScale, CityVoxelEldritch.yellowKingHeight,
-                       accuracy: 0.2)
+    }
+
+    func testCthulhuStaysAtTheWaterlineWithRoomForBothWings() {
+        let scale = CityVoxelEldritch.cthulhuScale
+        let extent = CityVoxelEldritch.cthulhuBody(beat: 2)
+        XCTAssertEqual(extent.worldBottom, 0)
+        XCTAssertLessThanOrEqual(extent.groundFootHalfExtent * scale, CityVoxelEldritch.cthulhuRadius + 0.01)
+        XCTAssertEqual(extent.worldExtent.height * scale, CityVoxelEldritch.cthulhuHeight, accuracy: 0.01)
+        XCTAssertGreaterThan(extent.worldExtent.halfY * scale, CityVoxelEldritch.cthulhuRadius * 1.7)
+    }
+
+    func testRisenCthulhuShowsSixSeparateSeafoamEyes() {
+        let front = CityVoxelStack.angleStep(heading: .pi / 4)
+        let face = CityVoxelEldritch.cthulhuBody(beat: 0).rasterize(angle: front)
+        var remaining = Set(face.pixels.indices.filter {
+            let pixel = face.pixels[$0]
+            return pixel.material == .glass && pixel.emission >= 200 && pixel.alpha > 0
+        })
+        var eyeCount = 0
+        while let seed = remaining.first {
+            remaining.remove(seed)
+            eyeCount += 1
+            var edge = [seed]
+            while let i = edge.popLast() {
+                let x = i % face.width
+                let neighbors = [x > 0 ? i - 1 : -1, x < face.width - 1 ? i + 1 : -1, i - face.width, i + face.width]
+                for j in neighbors where remaining.remove(j) != nil { edge.append(j) }
+            }
+        }
+        XCTAssertEqual(eyeCount, 6, "Eyebrows, cheeks and tentacles leave all six luminous eyes visible")
+    }
+
+    func testYellowKingLoomsWithoutExtendingTheSiteAndCarriesADetachedSign() {
+        let scale = CityVoxelEldritch.yellowKingScale
+        let unit = CitySpriteAtlas.groundTexelsPerWorldUnit
+        for beat in 0..<4 {
+            let king = CityVoxelEldritch.yellowKing(beat: beat)
+            let height = king.worldExtent.height * scale
+            XCTAssertEqual(height, CityVoxelEldritch.yellowKingHeight, accuracy: 0.01)
+            XCTAssertGreaterThan(height, 31 * 4 / unit * 1.75, "The king is substantially taller than the old figure")
+            XCTAssertLessThanOrEqual(king.worldExtent.halfX * scale, CityFantasyLayout.kingHalf)
+            XCTAssertLessThanOrEqual(king.worldExtent.halfY * scale, CityFantasyLayout.kingHalf)
+        }
+        let sign = CityVoxelEldritch.yellowSign()
+        XCTAssertGreaterThan(CityVoxelEldritch.yellowSignLift + sign.worldBottom * scale - 0.16,
+                             CityVoxelEldritch.yellowKingHeight, "The sign never dips into the crown")
+        XCTAssertEqual(sign.worldExtent.height * scale, CityVoxelEldritch.yellowSignHeight, accuracy: 0.01)
+        let stamp = sign.rasterize(angle: 2, stride: 6)
+        XCTAssertTrue(stamp.pixels.contains { $0.alpha > 0 && $0.emission > 180 },
+                      "The raised gold face survives overview sampling")
     }
 }

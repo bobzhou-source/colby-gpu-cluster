@@ -30,7 +30,8 @@ extension CityRenderer {
         tier: WeatherTier = .calm,
         wind: Double = ClusterMood.calm.wind,
         cloudTravel: Double? = nil,
-        shootingStars: [CityFantasyFrame.ShootingStar] = []
+        shootingStars: [CityFantasyFrame.ShootingStar] = [],
+        omens: CitySkyOmens = CitySkyOmens(frame: .empty)
     ) {
         // The lower sheet stays close to bare paper at every daylight hour;
         // only the band behind the far rim takes the hour's pigment.
@@ -80,6 +81,15 @@ extension CityRenderer {
                                                alpha: min(1, strength * 1.6))
             }
         }
+        if omens.abyss != nil, tier == .storm, !reduceMotion {
+            let pulse = CitySkyOmens.lightning(time)
+            if pulse > 0 {
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+                    Gradient(colors: [CityFantasyFX.color(0x97FFDA).opacity(0.26 * pulse), .clear]),
+                    startPoint: CGPoint(x: size.width * 0.83, y: 0),
+                    endPoint: CGPoint(x: size.width * 0.76, y: size.height * 0.32)))
+            }
+        }
         if let cloudKey = reactiveCloudSpriteKey(tier: tier) {
             drawReactiveCloudSprites(
                 cloudKey: cloudKey,
@@ -117,6 +127,30 @@ extension CityRenderer {
         drawSheetKey(context: &context, size: size, sample: sample)
         if sample.t > 0.25 && sample.t < 0.75 {
             drawCelestialBody(context: &context, size: size, sample: sample, pixelStepped: pixelArtActive)
+            return
+        }
+        if omens.carcosa {
+            let presence = omens.blackStarVisibility(night: sample.night)
+            guard presence > 0 else { return }
+            for (index, moon) in CitySkyOmens.moons.enumerated() {
+                let center = CGPoint(x: size.width * moon.x, y: size.height * moon.y)
+                drawPixelMoon(context: &context, center: center, diameter: unit * (index == 0 ? 0.072 : 0.044),
+                              presence: presence * 0.82, waxing: index == 0)
+            }
+            var corona = Path(), cores = Path()
+            for (index, star) in CitySkyOmens.blackStars.enumerated() {
+                let p = max(1, (unit * (index % 3 == 0 ? 0.0022 : 0.0015)).rounded())
+                let x = (star.x * size.width / p).rounded() * p
+                let y = (star.y * size.height / p).rounded() * p
+                for row in -3...3 {
+                    let w = CGFloat([2, 1, 0, 0][abs(row)])
+                    let strip = CGRect(x: x - w * p, y: y + CGFloat(row) * p, width: p * (2 * w + 1), height: p)
+                    corona.addRect(strip.insetBy(dx: -p * 0.6, dy: -p * 0.6))
+                    cores.addRect(strip)
+                }
+            }
+            CityFantasyFX.fill(&context, corona, 0xF4D895, presence * 0.68)
+            CityFantasyFX.fill(&context, cores, 0x100F20, presence)
             return
         }
         // The moon prints only once the sky has gone to indigo, so it never

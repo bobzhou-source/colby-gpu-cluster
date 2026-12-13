@@ -144,6 +144,23 @@ final class CityAgentSystem {
         case dispatched(plot: String, jobID: String)
     }
 
+    private struct TripTarget {
+        let goal: Int
+        let reason: String
+        let arrivalReason: String
+        let dwell: TimeInterval
+        let state: AgentState
+        let emote: String?
+        let partner: String?
+    }
+
+    private struct Shelter {
+        let threat: CityPedestrianHazards.Threat
+        let point: CGPoint
+
+        var reason: String { threat.reason }
+    }
+
     private struct Agent {
         let identity: Identity
         var id: String { identity.id }
@@ -183,6 +200,9 @@ final class CityAgentSystem {
         var cheerUntil: Date?
         /// Startled by a shambler or scout: hurries off with a "!".
         var alarmUntil: Date?
+        var deferredTrip: TripTarget?
+        var shelter: Shelter?
+        var reviewAfterCrossing = false
         /// Crater this scholar already walked over to study.
         var studySite: CGPoint?
     }
@@ -209,6 +229,9 @@ final class CityAgentSystem {
     private let plotPatrolNodes: [String: Int]
 
     private var drivers = CityAgentDrivers()
+    private var hazards = CityPedestrianHazards()
+    private var ufoNotice: CityUFOGroundNotice?
+    private var hazardReviewPending = false
     private var lastConsumedEventSerial = 0
     private var eventOwnJobs: [String: String] = [:]
     private var eventJobs: [String: String] = [:]
@@ -347,8 +370,11 @@ final class CityAgentSystem {
     /// Steps every agent to `date`. The first call settles the roster in place.
     /// Later calls integrate `date - last`. Gaps over a couple of seconds fast-forward
     /// along the current polyline instead of teleporting.
-    func advance(to date: Date, drivers: CityAgentDrivers) {
+    func advance(to date: Date, drivers: CityAgentDrivers, hazards: CityPedestrianHazards = .init(),
+                 ufoNotice: CityUFOGroundNotice? = nil) {
         stepDate = date
+        let hazardChanged = self.hazards != hazards || (self.drivers.reduceMotion && !drivers.reduceMotion)
+        self.ufoNotice = ufoNotice
         if let lastDate {
             let dt = date.timeIntervalSince(lastDate)
             if dt.isFinite, dt > 0 {
@@ -359,7 +385,8 @@ final class CityAgentSystem {
                     if !drivers.reduceMotion, !isPaused(agent, at: date) {
                         // A cheer pauses the current trip rather than letting its
                         // whole elapsed interval catch up once the pose ends.
-                        let resumes = max(agent.cheerUntil ?? lastDate, agent.leapUntil ?? lastDate, lastDate)
+                        let resumes = agent.shelter == nil
+                            ? max(agent.cheerUntil ?? lastDate, agent.leapUntil ?? lastDate, lastDate) : lastDate
                         integrate(&agent, dt: min(dt, max(0, date.timeIntervalSince(resumes))))
                     }
                     if case .stroll = agent.assignment, id.hasPrefix("commuter-") {
@@ -374,11 +401,17 @@ final class CityAgentSystem {
                 if retiredCommuter { refreshAgentIDs() }
             }
         }
-        if lastDate == nil || self.drivers != drivers || lastConsumedEventSerial != drivers.eventSerial || campSeatFreed {
+        self.hazards = hazards
+        let needsRetarget = lastDate == nil || self.drivers != drivers
+            || lastConsumedEventSerial != drivers.eventSerial || campSeatFreed
+        if needsRetarget {
             campSeatFreed = false
             let count = max(0, drivers.eventSerial - lastConsumedEventSerial)
             retarget(drivers: drivers, events: drivers.events.suffix(count), at: date)
             lastConsumedEventSerial = drivers.eventSerial
+        }
+        if !drivers.reduceMotion {
+            reviewHazards(at: date, changed: hazardChanged || (needsRetarget && !hazards.isEmpty))
         }
         if lastDate == nil {
             for id in agentIDs {
@@ -419,7 +452,8 @@ final class CityAgentSystem {
     func startle(awayFrom threat: CGPoint, radius: CGFloat, reason: String, at date: Date) {
         var changed = false
         for id in agentIDs {
-            guard var agent = agents[id], agent.archetype != .corgi else { continue }
+            guard var agent = agents[id], agent.archetype != .corgi,
+                  agent.shelter == nil, agent.deferredTrip == nil, !isCrossing(agent) else { continue }
             if let until = agent.alarmUntil, date < until { continue }
             let distance = hypot(agent.x - threat.x, agent.y - threat.y)
             guard distance <= radius else { continue }
@@ -453,17 +487,22 @@ final class CityAgentSystem {
         var changed = false
         var taken = Set(agentIDs.compactMap { agents[$0]?.studySite == site ? $0 : nil })
         for spot in spots.dropFirst(taken.count) {
+            let node = graph.nodes[spot.node]
+            guard hazards.threat(at: spot.spot) == nil,
+                  hazards.canTraverse(from: CGPoint(x: node.x, y: node.y), to: spot.spot) else { continue }
             var best: String?
             var bestDistance = radius
             for id in agentIDs where !taken.contains(id) {
-                guard let agent = agents[id], agent.archetype == .scholar || agent.archetype == .researcher else { continue }
+                guard let agent = agents[id], agent.shelter == nil, agent.deferredTrip == nil,
+                      !isCrossing(agent), agent.archetype == .scholar || agent.archetype == .researcher else { continue }
                 let distance = hypot(agent.x - site.x, agent.y - site.y)
                 if distance < bestDistance { best = id; bestDistance = distance }
             }
             guard let id = best, var agent = agents[id] else { break }
+            head(&agent, to: spot.node, plot: agent.plotID, reason: reason, dwell: 60, state: .idle, emote: "emote.wonder")
+            guard agent.deferredTrip == nil else { continue }
             taken.insert(id)
             agent.studySite = site
-            head(&agent, to: spot.node, plot: agent.plotID, reason: reason, dwell: 60, state: .idle, emote: "emote.wonder")
             if agent.modeTrip, let last = agent.waypoints.last {
                 agent.waypoints.append(Waypoint(x: spot.spot.x, y: spot.spot.y, z: last.z))
                 agent.legLength = polylineLength(agent.waypoints)
@@ -990,13 +1029,14 @@ final class CityAgentSystem {
 
     /// If a scheduler edge interrupts a trip, turn around on its current edge.
     /// Segment endpoints are legal graph nodes; never snap or cut a corner.
-    private func routeOrigin(for agent: Agent) -> Int? {
+    private func routeOrigin(for agent: Agent, opposite: Bool = false) -> Int? {
         guard agent.modeTrip else { return agent.nodeID }
         var remaining = agent.legDist
         for (a, b) in zip(agent.waypoints, agent.waypoints.dropFirst()) {
             let length = hypot(b.x - a.x, b.y - a.y)
             if remaining <= length {
-                return (remaining < length * 0.5 ? a.node ?? b.node : b.node ?? a.node) ?? agent.nodeID
+                let towardA = (remaining < length * 0.5) != opposite
+                return (towardA ? a.node ?? b.node : b.node ?? a.node) ?? agent.nodeID
             }
             remaining -= length
         }
@@ -1013,15 +1053,34 @@ final class CityAgentSystem {
         emote: String?,
         partner: String?
     ) -> Bool {
+        let checkHazards = agent.archetype != .corgi && !hazards.isEmpty
+        if checkHazards {
+            let node = graph.nodes[origin]
+            guard hazards.threat(at: CGPoint(x: graph.nodes[goal].x, y: graph.nodes[goal].y)) == nil,
+                  hazards.canTraverse(from: CGPoint(x: agent.x, y: agent.y), to: CGPoint(x: node.x, y: node.y))
+            else { return false }
+        }
         let path: [Int]
         if origin == goal {
             path = [origin]
-        } else if graph.neighbors[origin].contains(goal) {
+        } else if graph.neighbors[origin].contains(goal), !checkHazards || allowsHazardEdge(graph.nodes[origin], graph.nodes[goal]) {
             path = [origin, goal]
         } else {
-            guard let route = graph.path(from: origin, to: goal) else { return false }
+            guard let route = graph.path(from: origin, to: goal, allowingEdge: checkHazards ? allowsHazardEdge : nil)
+            else { return false }
             path = route
         }
+        installTrip(&agent, path: path, dwell: dwell, arrival: arrival, emote: emote, partner: partner)
+        return true
+    }
+
+    private func allowsHazardEdge(_ a: CityNavGraph.Node, _ b: CityNavGraph.Node) -> Bool {
+        hazards.canTraverse(from: CGPoint(x: a.x, y: a.y), to: CGPoint(x: b.x, y: b.y))
+    }
+
+    private func installTrip(_ agent: inout Agent, path: [Int], dwell: TimeInterval, arrival: AgentState,
+                             emote: String?, partner: String?) {
+        let origin = path[0]
         var points: [Waypoint] = []
         points.reserveCapacity(path.count + 1)
         let first = graph.nodes[origin]
@@ -1030,7 +1089,7 @@ final class CityAgentSystem {
         }
         points.append(contentsOf: path.lazy.map(nodeWaypoint))
         let length = polylineLength(points)
-        agent.destinationID = goal
+        agent.destinationID = path.last
         agent.arrivalState = arrival
         agent.arrivalEmote = emote
         agent.arrivalDwell = dwell
@@ -1042,7 +1101,7 @@ final class CityAgentSystem {
         agent.waitingForSignal = false
         if length <= 0.000_001 {
             arrive(&agent)
-            return true
+            return
         }
         agent.legDist = 0
         agent.modeTrip = true
@@ -1052,7 +1111,6 @@ final class CityAgentSystem {
         agent.nodeID = origin
         agent.dwell = 0
         applySample(&agent)
-        return true
     }
 
     private func head(
@@ -1061,13 +1119,152 @@ final class CityAgentSystem {
         emote: String? = nil, partner: String? = nil
     ) {
         agent.plotID = plot
-        agent.reasonText = reason
-        agent.arrivalReasonText = arrivalReason ?? reason
-        guard let origin = routeOrigin(for: agent),
-              startTrip(&agent, from: origin, to: goal, dwell: dwell, arrival: state, emote: emote, partner: partner) else {
-            holdIdle(&agent)
+        head(&agent, toward: TripTarget(goal: goal, reason: reason, arrivalReason: arrivalReason ?? reason,
+                                       dwell: dwell, state: state, emote: emote, partner: partner))
+    }
+
+    private func head(_ agent: inout Agent, toward trip: TripTarget) {
+        if agent.shelter != nil {
+            agent.deferredTrip = trip
             return
         }
+        if agent.archetype != .corgi, !hazards.isEmpty, isCrossing(agent) {
+            agent.deferredTrip = trip
+            agent.reviewAfterCrossing = true
+            hazardReviewPending = true
+        } else if route(&agent, toward: trip) {
+            agent.deferredTrip = nil
+        } else if !hazards.isEmpty, agent.archetype != .corgi {
+            agent.deferredTrip = trip
+            waitOutHazard(&agent)
+        } else {
+            agent.reasonText = trip.reason
+            holdIdle(&agent)
+        }
+    }
+
+    private func route(_ agent: inout Agent, toward trip: TripTarget) -> Bool {
+        let origin = routeOrigin(for: agent)
+        func start(_ id: Int) -> Bool {
+            startTrip(&agent, from: id, to: trip.goal, dwell: trip.dwell, arrival: trip.state,
+                      emote: trip.emote, partner: trip.partner)
+        }
+        if let origin, start(origin) {
+            agent.reasonText = agent.modeTrip ? trip.reason : trip.arrivalReason
+        } else if !hazards.isEmpty, let alternate = routeOrigin(for: agent, opposite: true),
+                  alternate != origin, start(alternate) {
+            agent.reasonText = agent.modeTrip ? trip.reason : trip.arrivalReason
+        } else {
+            return false
+        }
+        agent.arrivalReasonText = trip.arrivalReason
+        return true
+    }
+
+    private func currentTrip(_ agent: Agent) -> TripTarget? {
+        guard agent.modeTrip, let goal = agent.destinationID else { return nil }
+        return TripTarget(goal: goal, reason: agent.reasonText, arrivalReason: agent.arrivalReasonText,
+                          dwell: agent.arrivalDwell, state: agent.arrivalState, emote: agent.arrivalEmote,
+                          partner: agent.arrivalPartner)
+    }
+
+    private func waitOutHazard(_ agent: inout Agent) {
+        holdIdle(&agent)
+        agent.dwell = .infinity
+        agent.reportedSpeed = 0
+        agent.reasonText = agent.shelter?.reason ?? "Waiting for a clear sidewalk"
+    }
+
+    private func isCrossing(_ agent: Agent) -> Bool {
+        guard agent.modeTrip, !agent.waitingForSignal else { return false }
+        let point = CGPoint(x: agent.x, y: agent.y)
+        return traffic.crosswalks.contains { $0.band.contains(point) }
+    }
+
+    private func routeIsClear(_ agent: Agent) -> Bool {
+        var remaining = agent.legDist
+        var a = CGPoint(x: agent.x, y: agent.y)
+        for (from, to) in zip(agent.waypoints, agent.waypoints.dropFirst()) {
+            let length = hypot(to.x - from.x, to.y - from.y)
+            if remaining >= length {
+                remaining -= length
+                continue
+            }
+            remaining = 0
+            let b = CGPoint(x: to.x, y: to.y)
+            guard hazards.canTraverse(from: a, to: b) else { return false }
+            a = b
+        }
+        return hazards.threat(at: a) == nil
+    }
+
+    private func reviewHazards(at date: Date, changed: Bool) {
+        guard changed || hazardReviewPending else { return }
+        hazardReviewPending = false
+        for id in agentIDs {
+            guard var agent = agents[id], agent.archetype != .corgi,
+                  changed || agent.reviewAfterCrossing else { continue }
+            if isCrossing(agent) {
+                agent.reviewAfterCrossing = true
+                hazardReviewPending = true
+                agents[id] = agent
+                continue
+            }
+            agent.reviewAfterCrossing = false
+            let point = CGPoint(x: agent.x, y: agent.y)
+            if let threat = hazards.threat(at: point) {
+                if agent.shelter == nil || !agent.modeTrip || !routeIsClear(agent) {
+                    if agent.shelter == nil, agent.deferredTrip == nil { agent.deferredTrip = currentTrip(agent) }
+                    agent.shelter = Shelter(threat: threat, point: point)
+                    agent.alarmUntil = date.addingTimeInterval(5)
+                    agent.cheerUntil = nil
+                    flee(&agent, from: point, reason: threat.reason)
+                }
+            } else if let shelter = agent.shelter {
+                // Finish the evac and stay inland until the original hazard
+                // is gone, unless another hazard now blocks the refuge.
+                if !hazards.affects(shelter.point, threat: shelter.threat) || (agent.modeTrip && !routeIsClear(agent)) {
+                    agent.shelter = nil
+                    agent.alarmUntil = nil
+                    if let trip = agent.deferredTrip { head(&agent, toward: trip) }
+                    else { beginNextLeg(&agent) }
+                }
+            } else if let trip = agent.deferredTrip {
+                head(&agent, toward: trip)
+            } else if !hazards.isEmpty, let trip = currentTrip(agent), !routeIsClear(agent) {
+                head(&agent, toward: trip)
+            } else {
+                agents[id]?.reviewAfterCrossing = false
+                continue
+            }
+            agents[id] = agent
+        }
+    }
+
+    private func flee(_ agent: inout Agent, from point: CGPoint, reason: String) {
+        func localPath(from origin: Int) -> [Int]? {
+            let first = graph.nodes[origin]
+            guard hazards.canTraverse(from: point, to: CGPoint(x: first.x, y: first.y)) else { return nil }
+            return graph.pathToRefuge(from: origin, allowingEdge: { a, b in
+                let dx = b.x - point.x, dy = b.y - point.y
+                return dx * dx + dy * dy < 324 && allowsHazardEdge(a, b)
+            }, reaching: { node in
+                switch node.kind {
+                case .sidewalk, .park, .apron, .doorway:
+                    let position = CGPoint(x: node.x, y: node.y)
+                    return hypot(position.x - point.x, position.y - point.y) > 1
+                        && hazards.isRefuge(position, from: point)
+                default: return false
+                }
+            })
+        }
+        let origin = routeOrigin(for: agent)
+        let opposite = routeOrigin(for: agent, opposite: true)
+        let path = origin.flatMap(localPath) ?? (origin == opposite ? nil : opposite.flatMap(localPath))
+        guard let path else { waitOutHazard(&agent); return }
+        agent.reasonText = reason
+        agent.arrivalReasonText = reason
+        installTrip(&agent, path: path, dwell: .infinity, arrival: .idle, emote: nil, partner: nil)
     }
 
     private func fixChatHeadings() {
@@ -1108,16 +1305,26 @@ final class CityAgentSystem {
             default: base = 2.25
             }
         }
-        let alarmed = agent.alarmUntil.map { stepDate <= $0 } ?? false
+        let alarmed = (agent.shelter != nil && agent.modeTrip)
+            || (agent.alarmUntil.map { stepDate <= $0 } ?? false)
         return base * CGFloat(drivers.pedestrianHurryFactor) * (alarmed ? 1.7 : 1)
     }
 
     private func isPaused(_ agent: Agent, at date: Date) -> Bool {
         if drivers.reduceMotion { return true }
-        if agent.archetype == .corgi, let until = agent.leapUntil, date <= until { return true }
+        if agent.archetype == .corgi {
+            if noticedUFO(agent) != nil { return true }
+            if let until = agent.leapUntil, date <= until { return true }
+        }
+        if agent.shelter != nil { return false }
         if let until = agent.cheerUntil, date <= until { return true }
-        if celebrating(agent, at: date) { return true }
-        return false
+        return celebrating(agent, at: date)
+    }
+
+    private func noticedUFO(_ agent: Agent) -> CGPoint? {
+        guard agent.archetype == .corgi, let ufoNotice,
+              ufoNotice.contains(CGPoint(x: agent.x, y: agent.y)), !isCrossing(agent) else { return nil }
+        return ufoNotice.center
     }
 
     private func celebrating(_ agent: Agent, at date: Date) -> Bool {
@@ -1385,11 +1592,13 @@ final class CityAgentSystem {
             let ownLantern = agent.archetype == .own && agent.plotID != nil
             let courierLantern = agent.archetype == .courier && agent.identity.appearanceSeed & 1 == 0
             let seatedCamper = if case .camp = agent.assignment { agent.baseState == .sit } else { false }
+            let heading = noticedUFO(agent).map { AgentHeading.from(dx: $0.x - agent.x, dy: $0.y - agent.y) }
+                ?? agent.heading
             frames.append(CityAgentFrame(
                 id: id,
                 archetype: agent.archetype,
                 state: presented.state,
-                heading: agent.heading,
+                heading: heading,
                 x: agent.x,
                 y: agent.y,
                 z: agent.z,
@@ -1408,8 +1617,12 @@ final class CityAgentSystem {
     }
 
     private func presentation(_ agent: Agent, at date: Date) -> (state: AgentState, emote: String?, partnerID: String?, reason: String?) {
-        if let until = agent.alarmUntil, date <= until, !drivers.reduceMotion {
-            return (agent.modeTrip ? .hurry : .idle, "emote.alarm", nil, agent.reasonText)
+        if noticedUFO(agent) != nil {
+            return (.sit, "emote.alarm", nil, "Watching the low-flying saucer")
+        }
+        if !drivers.reduceMotion,
+           (agent.shelter != nil && agent.modeTrip) || (agent.alarmUntil.map { date <= $0 } ?? false) {
+            return (agent.modeTrip && !agent.waitingForSignal ? .hurry : .idle, "emote.alarm", nil, agent.reasonText)
         }
         if agent.archetype == .corgi, let until = agent.leapUntil, date <= until {
             return (.cheer, "emote.heart", nil, "Leaping for joy")

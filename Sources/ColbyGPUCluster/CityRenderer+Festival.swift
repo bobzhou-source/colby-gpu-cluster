@@ -45,7 +45,7 @@ extension CityRenderer {
         let pixel = IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit * CGFloat(voxelFrame.rasterStride)
         let plotZ = CityScale.plotSlabHeight
         let top = plotZ + Self.festivalPoleHeight
-        for plot in plan.visiblePlots where !plot.isCivic {
+        for plot in plan.visiblePlots where !plot.isCivic && !power.brownout(plot.id) {
             guard let strength = frame.festivalLights[plot.id] else { continue }
             let glow = Self.festivalGlow(strength: strength, night: sample.night)
             guard glow > 0.01 else { continue }
@@ -73,7 +73,7 @@ extension CityRenderer {
     /// One warm pool per lit edge, under the middle of each strand run.
     func gatherFestivalLights(into field: CityVoxelFrame, plan: CityRenderPlan) {
         guard field.sample.night > Self.festivalNightThreshold, !field.festivalLights.isEmpty else { return }
-        for plot in plan.lightPlots where !plot.isCivic {
+        for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) {
             guard let strength = field.festivalLights[plot.id] else { continue }
             let glow = Self.festivalGlow(strength: strength, night: field.sample.night)
             guard glow > 0.01 else { continue }

@@ -569,12 +569,13 @@ struct CityVehicleSystem {
     /// holds traffic behind the stop bar.
     mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool,
                         drawsQueue: Bool, drawsCommute: Bool, riverTempo: Double,
-                        walkers: [CGPoint] = []) -> CityVehicleFrame {
+                        walkers: [CGPoint] = [], ufoNotice: CityUFOGroundNotice? = nil,
+                        ferry: CityVehicle? = nil) -> CityVehicleFrame {
         placeQueue(anchors: placement.queueAnchors, date: date)
         commuteSpots = placement.commuteSpots
         let activeAmbient = min(scape.ambientTraffic.driverCount, ambientTrafficCount(runningJobs: scape.runningJobs))
         if !reduceMotion {
-            advanceTraffic(to: date, scape: scape, walkers: walkers, active: activeAmbient)
+            advanceTraffic(to: date, scape: scape, walkers: walkers, active: activeAmbient, ufoNotice: ufoNotice)
         }
         publishDropoffs(at: date, placement: placement)
         var commute: [String: [CityVehicle]] = [:]
@@ -587,14 +588,15 @@ struct CityVehicleSystem {
             commuteByPlotID: commute, queue: drawsQueue ? queue.map { $0.pose(at: date, reduceMotion: reduceMotion) } : [],
             ambient: reduceMotion ? scape.ambientTraffic.sample(at: date, reduceMotion: true, count: activeAmbient)
                 : ambientVehicles(scape.ambientTraffic, active: activeAmbient, at: date),
-            ferry: sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo),
+            ferry: ferry ?? sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo),
             recentDropoffs: recentDropoffs
         )
     }
 
     // MARK: - Right-of-way stepping
 
-    private mutating func advanceTraffic(to date: Date, scape: CityScape, walkers: [CGPoint], active: Int) {
+    private mutating func advanceTraffic(to date: Date, scape: CityScape, walkers: [CGPoint], active: Int,
+                                         ufoNotice: CityUFOGroundNotice?) {
         let ambient = scape.ambientTraffic
         let signature = ambient.signature
         if traffic.signature != signature || traffic.clock.map({ date < $0 || date.timeIntervalSince($0) > Self.trafficResetGap }) ?? true {
@@ -617,8 +619,9 @@ struct CityVehicleSystem {
         while clock.addingTimeInterval(Self.trafficStep) <= date {
             clock = clock.addingTimeInterval(Self.trafficStep)
             let live = clock > liveFrom
+            let current = clock > date.addingTimeInterval(-1)
             stepTraffic(at: clock, dt: Self.trafficStep, scape: scape, active: active,
-                        occupied: clock > date.addingTimeInterval(-1) ? occupied : [], includeCommute: live)
+                        occupied: current ? occupied : [], includeCommute: live, ufoNotice: current ? ufoNotice : nil)
         }
         traffic.clock = clock
         let present = Set((0..<active).map(ambient.driverID)).union(movingPlots.flatMap { commuters(in: $0).map(\.id) })
@@ -629,7 +632,8 @@ struct CityVehicleSystem {
     }
 
     private mutating func stepTraffic(at time: Date, dt: TimeInterval, scape: CityScape, active: Int,
-                                      occupied: [(crosswalk: Int, walker: CGPoint)], includeCommute: Bool) {
+                                      occupied: [(crosswalk: Int, walker: CGPoint)], includeCommute: Bool,
+                                      ufoNotice: CityUFOGroundNotice?) {
         let ambient = scape.ambientTraffic
         let control = scape.trafficControl
         var participants: [CityTrafficParticipant] = []
@@ -673,10 +677,15 @@ struct CityVehicleSystem {
         var decisions: [CityTrafficControl.Decision] = []
         decisions.reserveCapacity(participants.count)
         for index in participants.indices {
-            var memory = traffic.memory[participants[index].id] ?? CityTrafficMemory()
-            decisions.append(control.decide(index, among: participants, memory: &memory,
-                                            occupiedCrosswalks: occupied, date: time, clock: clock, dt: dt))
-            traffic.memory[participants[index].id] = memory
+            let car = participants[index]
+            var memory = traffic.memory[car.id] ?? CityTrafficMemory()
+            var decision = control.decide(index, among: participants, memory: &memory,
+                                          occupiedCrosswalks: occupied, date: time, clock: clock, dt: dt)
+            if let ufoNotice, ufoNotice.contains(car.position), control.canPauseForUFO(car) {
+                decision = .init(target: 0, reason: .ufo)
+            }
+            decisions.append(decision)
+            traffic.memory[car.id] = memory
         }
         for index in 0..<active {
             let id = participants[index].id
@@ -694,7 +703,7 @@ struct CityVehicleSystem {
             traffic.commuteSpeeds[car.carID] = speed
             // Near the trip's eased ends the free pace itself is slow; there
             // the trip runs on its own clock.
-            let throttle = car.free > 0.05 ? min(1, speed / car.free) : 1
+            let throttle = decision.reason == .ufo && speed == 0 ? 0 : (car.free > 0.05 ? min(1, speed / car.free) : 1)
             if throttle < 1 { delayCommute(car.carID, in: car.plotID, by: dt * Double(1 - throttle)) }
         }
     }
@@ -866,7 +875,7 @@ struct CityVehicleSystem {
 
     /// Retime travel only. Polls that change the load must neither jump the
     /// ferry to a new point nor truncate an in-progress mooring pause.
-    private mutating func sampleFerry(date: Date, reduceMotion: Bool, speedMultiplier: Double) -> CityVehicle {
+    mutating func sampleFerry(date: Date, reduceMotion: Bool, speedMultiplier: Double) -> CityVehicle {
         let travel = 20 / max(0.1, speedMultiplier)
         guard let clock = ferryClock else {
             let phase = Self.ferryPhase(date.timeIntervalSinceReferenceDate, travel: travel)
@@ -924,6 +933,18 @@ struct CityVehicleSystem {
         return CityVehicle(id: "river-ferry", x: point.x, y: point.y,
                            kind: .ferry(ahead: ahead, behind: behind, station: station),
                            reasonText: docked ? "Moored at the dock" : "Crossing the river", isDocked: docked)
+    }
+
+    static func divertFerry(_ ferry: CityVehicle, around avoidance: CityRiverAvoidance?) -> CityVehicle {
+        guard let avoidance, !ferry.isDocked,
+              case let .ferry(ahead, behind, station) = ferry.kind else { return ferry }
+        let center = avoidance.position(ferry.worldPosition, bankClearance: FerryDock.mooringInset)
+        guard center != ferry.worldPosition else { return ferry }
+        return CityVehicle(id: ferry.id, x: center.x, y: center.y,
+                           kind: .ferry(ahead: avoidance.position(ahead, bankClearance: FerryDock.mooringInset),
+                                        behind: avoidance.position(behind, bankClearance: FerryDock.mooringInset),
+                                        station: station),
+                           reasonText: "Steering clear of the lagoon")
     }
 
     /// Near the dock the route holds the mooring inset from the local bank,

@@ -83,7 +83,9 @@ extension CityRenderer {
         mood: ClusterMood,
         policy: CityWorldPolicy,
         visibleRect: CGRect,
-        hitSink: CitySceneHitSink?
+        hitSink: CitySceneHitSink?,
+        riverAvoidance: CityRiverAvoidance?,
+        cthulhu: CityFantasyFrame.Cthulhu?
     ) {
         guard CityRenderPolicies.canDrawWaterShimmer(scape.river) else { return }
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -95,6 +97,38 @@ extension CityRenderer {
         let waterZ = voxel ? CityWaterline.surfaceZ : 0
         var water = context
         if voxel { water.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.3)) }
+        if let cthulhu {
+            drawAbyssWater(context: &water, cthulhu: cthulhu, time: tempoDate.timeIntervalSinceReferenceDate,
+                           sample: sample, wind: mood.wind, visible: visible)
+            drawAbyssShoreFog(context: &context, cthulhu: cthulhu, time: time, wind: mood.wind, visible: visible)
+        } else {
+            drawCalmRiverSurface(context: &water, tempoDate: tempoDate, z: waterZ, visibleRect: visible)
+            if voxel { drawVoxelPortRipples(context: &water, time: time, visibleRect: visible) }
+            if policy.wet {
+                drawRiverRain(context: &water, storm: mood.tier == .storm, time: time, z: waterZ + 0.03, sample: sample,
+                              visibleRect: visible)
+            }
+        }
+        if let pose = Self.rowboatPose(time: time, policy: policy, riverAvoidance: riverAvoidance) {
+            if voxel {
+                let origin = IsoProjection.project(pose.position.x, pose.position.y, CityWaterline.surfaceZ)
+                if visibleRect.insetBy(dx: -18, dy: -12).contains(origin) {
+                    var boat = context
+                    boat.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.9))
+                    drawVoxelRowboat(context: &boat, at: pose.position, angle: pose.angle, frame: pose.frame)
+                }
+            } else {
+                let mooring = riverAvoidance?.position(Self.rowboatWorldAnchor, bankClearance: 3) ?? Self.rowboatWorldAnchor
+                drawMooredRowboat(context: &context, at: mooring, time: time, wind: mood.wind,
+                                  sample: sample, visibleRect: visibleRect)
+            }
+        }
+        drawRiverReeds(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
+        drawRiverDucks(context: &water, date: date, z: waterZ + 0.02, sample: sample, speedMultiplier: speedMultiplier,
+                       riverAvoidance: riverAvoidance, hitSink: hitSink)
+    }
+
+    private func drawCalmRiverSurface(context: inout GraphicsContext, tempoDate: Date, z: CGFloat, visibleRect: CGRect) {
         for (index, value) in Self.waterShimmerValues(for: tempoDate).enumerated() {
             let hash = value.distribution
             guard hash >= 0.5 else { continue }
@@ -107,31 +141,12 @@ extension CityRenderer {
             }
             let world = CityScape.riverPoint(s, lateral: lateral)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
-            let point = IsoProjection.project(world.x, world.y, waterZ + 0.02)
-            guard visible.contains(point) else { continue }
-            water.fill(Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1)), with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
+            let point = IsoProjection.project(world.x, world.y, z + 0.02)
+            guard visibleRect.contains(point) else { continue }
+            let glint = Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1))
+            context.fill(glint, with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
         }
-        drawRiverRippleRings(context: &water, date: tempoDate, z: waterZ + 0.02, visibleRect: visible)
-        if voxel { drawVoxelPortRipples(context: &water, time: time, visibleRect: visible) }
-        if policy.wet {
-            drawRiverRain(context: &water, storm: mood.tier == .storm, time: time, z: waterZ + 0.03, sample: sample,
-                          visibleRect: visibleRect)
-        }
-        if let pose = Self.rowboatPose(time: time, policy: policy) {
-            if voxel {
-                let origin = IsoProjection.project(pose.position.x, pose.position.y, CityWaterline.surfaceZ)
-                if visibleRect.insetBy(dx: -18, dy: -12).contains(origin) {
-                    var boat = context
-                    boat.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.9))
-                    drawVoxelRowboat(context: &boat, at: pose.position, angle: pose.angle, frame: pose.frame)
-                }
-            } else {
-                drawMooredRowboat(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
-            }
-        }
-        drawRiverReeds(context: &context, time: time, wind: mood.wind, sample: sample, visibleRect: visibleRect)
-        drawRiverDucks(context: &water, date: date, z: waterZ + 0.02, sample: sample, speedMultiplier: speedMultiplier,
-                       hitSink: hitSink)
+        drawRiverRippleRings(context: &context, date: tempoDate, z: z + 0.02, visibleRect: visibleRect)
     }
 
     /// Expanding-fading ripple rings at the hash-picked ripple stations:
@@ -215,24 +230,34 @@ extension CityRenderer {
 
     /// The dinghy rows a slow oval around its lagoon anchor, bow along the
     /// loop, and stays ashore whenever the weather turns wet.
-    static func rowboatPose(time: TimeInterval, policy: CityWorldPolicy) -> RowboatPose? {
+    static func rowboatPose(time: TimeInterval, policy: CityWorldPolicy, riverAvoidance: CityRiverAvoidance? = nil) -> RowboatPose? {
         guard policy.rowboatActive else { return nil }
         let theta = 2 * Double.pi * time / rowboatLapSeconds
         let r = rowboatLoopRadius
         let anchor = rowboatWorldAnchor
-        let position = CGPoint(x: anchor.x + r * CGFloat(cos(theta)), y: anchor.y + 0.8 * r * CGFloat(sin(theta)))
-        let heading = atan2(0.8 * CGFloat(cos(theta)), -CGFloat(sin(theta)))
+        func oval(_ theta: Double) -> CGPoint {
+            CGPoint(x: anchor.x + r * CGFloat(cos(theta)), y: anchor.y + 0.8 * r * CGFloat(sin(theta)))
+        }
+        let position: CGPoint
+        let heading: CGFloat
+        if let avoidance = riverAvoidance {
+            position = avoidance.position(oval(theta), bankClearance: 3)
+            let ahead = avoidance.position(oval(theta + 0.025), bankClearance: 3)
+            let behind = avoidance.position(oval(theta - 0.025), bankClearance: 3)
+            heading = atan2(ahead.y - behind.y, ahead.x - behind.x)
+        } else {
+            position = oval(theta)
+            heading = atan2(0.8 * CGFloat(cos(theta)), -CGFloat(sin(theta)))
+        }
         let stroke = Int((time * 2.5).rounded(.down))
         let frame = ((stroke % CityVoxelWatercraft.rowerFrameCount) + CityVoxelWatercraft.rowerFrameCount)
             % CityVoxelWatercraft.rowerFrameCount
         return RowboatPose(position: position, angle: CityVoxelStack.angleStep(heading: heading), frame: frame)
     }
 
-    private static let rowboatAnchor = IsoProjection.project(rowboatWorldAnchor.x, rowboatWorldAnchor.y, 0)
-
-    private func drawMooredRowboat(context: inout GraphicsContext, time: TimeInterval, wind: Double,
+    private func drawMooredRowboat(context: inout GraphicsContext, at mooring: CGPoint, time: TimeInterval, wind: Double,
                                   sample: CityPalette.Sample, visibleRect: CGRect) {
-        let anchor = Self.rowboatAnchor
+        let anchor = IsoProjection.project(mooring.x, mooring.y)
         guard visibleRect.insetBy(dx: -18, dy: -12).contains(anchor) else { return }
         let wave = CGFloat(sin(time * 2.1))
         let boat = CGPoint(x: anchor.x + 0.45 * wave, y: anchor.y + CGFloat(0.6 + 0.65 * wind) * wave)
@@ -322,6 +347,7 @@ extension CityRenderer {
         z: CGFloat,
         sample: CityPalette.Sample,
         speedMultiplier: Double,
+        riverAvoidance: CityRiverAvoidance?,
         hitSink: CitySceneHitSink?
     ) {
         let tempo = max(0.1, speedMultiplier)
@@ -337,14 +363,22 @@ extension CityRenderer {
             let phase = reduceMotion
                 ? Double(duck) / 3
                 : (Double(duck) / 3 + seconds * 0.004).truncatingRemainder(dividingBy: 1)
-            let s = CGFloat(phase)
+            let s = riverAvoidance?.duckStation(CGFloat(phase)) ?? CGFloat(phase)
             let lateral = Self.riverDuckLateral(duck, s: s)
-            let world = CityScape.riverPoint(s, lateral: lateral)
+            func waterPoint(_ station: CGFloat) -> CGPoint {
+                if let avoidance = riverAvoidance {
+                    return avoidance.position(station: station, lateral: Self.riverDuckLateral(duck, s: station),
+                                              bankClearance: 1.5)
+                }
+                let p = CityScape.riverPoint(station, lateral: lateral)
+                return CGPoint(x: p.x, y: p.y)
+            }
+            let world = waterPoint(s)
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = IsoProjection.project(world.x, world.y, z)
-            // Screen-space heading from the flow direction at this station.
-            let aheadWorld = CityScape.riverPoint(min(1, s + 0.01), lateral: lateral)
-            let behindWorld = CityScape.riverPoint(max(0, s - 0.01), lateral: lateral)
+            // Follow the detour with the same sampled heading as the wake.
+            let aheadWorld = waterPoint(min(1, s + 0.01))
+            let behindWorld = waterPoint(max(0, s - 0.01))
             let ahead = IsoProjection.project(aheadWorld.x, aheadWorld.y, z)
             let behind = IsoProjection.project(behindWorld.x, behindWorld.y, z)
             let rawDir = CGPoint(x: ahead.x - behind.x, y: ahead.y - behind.y)
