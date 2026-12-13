@@ -293,26 +293,16 @@ extension CityRenderer {
                 return CitySceneStaticPaths.propProjectedBounds(prop).intersects(plan.visibleRect)
             }
         }
-        let civicPlotIDs: Set<String> = chasm != nil
-            ? Set(scape.plots.filter(\.isCivic).map(\.id))
-            : []
-        let parkedCars = band == .street
-            ? plan.visibleParkedCars.filter { car in
-                guard case let .curb(plotID, _) = car.kind else { return false }
-                if civicPlotIDs.contains(plotID) || isCivicRoadPoint((car.x, car.y), chasm: chasm) {
-                    return false
-                }
-                return CitySceneStaticPaths.parkedCarProjectedBounds(car).intersects(plan.visibleRect)
-            }
-            : []
+        // Placement already culls the parked cars and keeps them clear of
+        // the chasm. Their plot ID is ownership, not a rendering surface.
+        let parkedCars = plan.visibleParkedCars
         let shadows = queue.shadows
         for lamp in lamps {
             caster.drawStreetLampFixture(context: &ground, point: lamp, sample: sample, lighting: lighting,
                                          multiplier: band == .street ? 1 : 0.7)
         }
         for car in parkedCars {
-            guard case let .curb(plotID, _) = car.kind else { continue }
-            shadows.add(on: plotID) { ctx in caster.drawVehicle(context: &ctx, car: car, sample: sample) }
+            caster.drawVehicle(context: &ground, car: car, sample: sample)
         }
         for prop in props {
             if let id = receiver(x: prop.x, y: prop.y, z: prop.z, plan: plan) {
@@ -378,10 +368,8 @@ extension CityRenderer {
             bounds = body
             target = treeHitTarget(tree, bounds: body, lollipop: lollipop)
         case let .parkedCar(car):
-            if case .curb = car.kind {
-                bounds = vehicleVisualBounds(car)
-                target = .parkedCar(Self.parkedCarID(car))
-            }
+            bounds = vehicleVisualBounds(car)
+            target = .parkedCar(Self.parkedCarID(car))
         case .titan:
             target = .titan
         default:

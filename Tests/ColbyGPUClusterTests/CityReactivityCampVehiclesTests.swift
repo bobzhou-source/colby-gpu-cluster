@@ -62,7 +62,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertNil(sample(1.2, night: night, stokedAt: now).stokeProgress)
     }
 
-    func testQueueCarKeepsPoseOnDispatchAndDropsPassengerAtCurbInCity() throws {
+    func testQueueCarKeepsPoseOnDispatchAndDropsPassengerAtItsParkingSpot() throws {
         let waiting = snapshot(queue: [pending("94883"), pending("94884")], date: now)
         let scape = CityScape.build(snapshot: waiting)
         let paths = CitySceneStaticPaths(scape: scape)
@@ -100,16 +100,21 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertNotEqual(advances.worldPosition, queued.last?.worldPosition)
         XCTAssertNotEqual(advances.worldPosition, anchors.first)
         XCTAssertEqual(frame(1).vehicles.queue.first?.worldPosition, anchors.first)
-        let drivable = paths.occupancy.footprints.filter { [.road, .avenue, .entryPath, .bridge, .curbLane].contains($0.tag) }
+        let drivable = paths.occupancy.footprints.filter { [.road, .avenue, .bridge, .parkingLot, .parkingDriveway].contains($0.tag) }
         let spots = try XCTUnwrap(paths.placement.commuteSpots[plotID])
-        let merging = try XCTUnwrap(frame(0.12).vehicles.commuteByPlotID[plotID]?.first)
-        XCTAssertTrue(abs(merging.x - 78) < 1e-9 || abs(merging.y - car.y) < 1e-9,
-                      "Promotion must turn onto the queue spine, not cut diagonally to the entry lane")
+        let spot = try XCTUnwrap(spots.first)
+        let slabs = paths.occupancy.footprints.filter { $0.tag == .plot }.map(\.rect)
+        func assertDrivable(_ vehicle: CityVehicle, at time: TimeInterval) {
+            XCTAssertTrue(drivable.contains { $0.rect.insetBy(dx: -0.001, dy: -0.001).contains(vehicle.worldPosition) },
+                          "\(time): \(vehicle.worldPosition) is off asphalt")
+            XCTAssertFalse(slabs.contains { $0.intersects(vehicle.groundFootprint) }, "\(time): \(vehicle.id) clips a podium")
+            XCTAssertLessThan(vehicle.surfaceZ, 0.5)
+        }
         for sample in 0..<60 {
             let step = Double(sample) * 0.04
             let moving = try XCTUnwrap(director.vehicles.commuteFrames(plotID: plotID, scape: running, spots: spots,
                                                    date: dispatch.addingTimeInterval(step), reduceMotion: false).first)
-            XCTAssertTrue(drivable.contains { $0.rect.contains(moving.worldPosition) }, "Arrival at \(step): \(moving.worldPosition)")
+            assertDrivable(moving, at: step)
         }
         XCTAssertTrue(frame(1, band: .province).vehicles.commuteByPlotID.isEmpty)
         XCTAssertTrue(initial.vehicles.recentDropoffs.isEmpty)
@@ -118,14 +123,11 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let parked = try XCTUnwrap(curb.commuteByPlotID[plotID]?.first)
         XCTAssertTrue(parked.parked)
         XCTAssertEqual(parked.id, car.id)
-        // A car moving off the road must take its contact plane, hit box
-        // and luminous sockets up onto the raised berth together.
-        XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, 0)
-        XCTAssertEqual(CityVoxelVehicles.depthBox(for: parked).minZ, CityWhimsy.plotSlabHeight)
-        var roadCar = parked
-        roadCar.surfaceZ = 0
-        XCTAssertEqual(CityVoxelVehicles.projectedBounds(for: roadCar).midY - CityVoxelVehicles.projectedBounds(for: parked).midY,
-                       CityWhimsy.plotSlabHeight * IsoProjection.fz, accuracy: 1e-8)
+        XCTAssertEqual(parked.worldPosition, spot.center)
+        XCTAssertEqual(parked.voxelHeading.direction, spot.heading)
+        XCTAssertEqual(parked.surfaceZ, 0)
+        XCTAssertEqual(CityVoxelVehicles.depthBox(for: parked).minZ, 0)
+        XCTAssertTrue(spot.footprint.contains(parked.groundFootprint))
         XCTAssertEqual(curb.recentDropoffs.map(\.position), [parked.worldPosition])
         XCTAssertEqual(curb.recentDropoffs.map(\.jobID), ["94883"])
         XCTAssertEqual(frame(3).vehicles.recentDropoffs, curb.recentDropoffs)
@@ -142,7 +144,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             let step = Double(sample) * 0.04
             let moving = try XCTUnwrap(director.vehicles.commuteFrames(plotID: plotID, scape: closed, spots: spots,
                                                    date: exitDate.addingTimeInterval(step), reduceMotion: false).first)
-            XCTAssertTrue(drivable.contains { $0.rect.contains(moving.worldPosition) }, "Departure at \(step): \(moving.worldPosition)")
+            assertDrivable(moving, at: step)
         }
         let departedFrame = director.frame(scape: closed, staticPaths: paths, date: exitDate.addingTimeInterval(3), band: .city, reduceMotion: false)
         XCTAssertTrue(departedFrame.vehicles.commuteByPlotID[plotID]?.isEmpty == true)

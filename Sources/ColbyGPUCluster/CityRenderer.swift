@@ -854,7 +854,9 @@ struct CityRenderer {
                     var context = ctx
                     drawVehicle(context: &context, car: car, sample: sample, hazardOn: hazard)
                     guard renderStyle == .sprites else { return }
-                    if let cone = CityRenderPolicies.headlightCone(band: band) { drawHeadlightCone(context: &context, at: anchor, alongX: false, cone: cone) }
+                    if let cone = CityRenderPolicies.headlightCone(band: band) {
+                        drawHeadlightCone(context: &context, at: anchor, heading: car.voxelHeading.direction, cone: cone)
+                    }
                     // Queued cars idle with hazard blinkers on.
                     CityWeatherFX.drawHazardBlinker(
                         context: &context,
@@ -900,10 +902,7 @@ struct CityRenderer {
             ) { [self] ctx in
                 var context = ctx
                 // The ferry passes under the bridge: the deck stays on top.
-                var deck = staticPaths.bridgeTop
-                deck.addPath(staticPaths.bridgeSoutheast)
-                deck.addPath(staticPaths.bridgeSouthwest)
-                context.clip(to: deck, options: .inverse)
+                context.clip(to: staticPaths.bridgeTop, options: .inverse)
                 let rawTrailX = behindPoint.x - aheadPoint.x
                 let rawTrailY = behindPoint.y - aheadPoint.y
                 let trailLen = hypot(rawTrailX, rawTrailY)

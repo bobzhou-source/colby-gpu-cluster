@@ -4,7 +4,8 @@ import XCTest
 
 @MainActor
 enum CityDioramaFixture {
-    static let scape = CityScape.build(snapshot: CityRenderHarness.demoSnapshot())
+    static let snapshot = CityRenderHarness.demoSnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    static let scape = CityScape.build(snapshot: snapshot)
     static let paths = CitySceneStaticPaths(scape: scape)
     static let graph = CityNavGraph(
         scape: scape,
@@ -94,13 +95,7 @@ final class CityNavGraphTests: XCTestCase {
         }
         let hard = RectGrid(rects: hardRects)
         let roads = RectGrid(rects: roadRects)
-        let deck = scape.bridgeDeck
-        let bridgeZone = CGRect(
-            x: deck.min.0 - 16,
-            y: deck.min.1 - 16,
-            width: deck.max.0 - deck.min.0 + 32,
-            height: deck.max.1 - deck.min.1 + 32
-        )
+        let deck = scape.bridgeDeck.insetBy(dx: -0.001, dy: -0.001)
         let chasms = scape.plots.filter(\.isCivic).map {
             CGRect(x: $0.x - 4.5, y: $0.y - 4.5, width: $0.w + 9, height: $0.d + 9)
         }
@@ -113,7 +108,8 @@ final class CityNavGraphTests: XCTestCase {
                 return
             }
             if riverPolygons.contains(where: { $0.contains(point) }) {
-                XCTAssertTrue(node.kind == .bridge || node.kind == .transit, "node \(node.id) stands in the river")
+                XCTAssertTrue(deck.contains(point) && (node.kind == .bridge || node.kind == .transit),
+                              "node \(node.id) stands in the river off the bridge")
             }
             for chasm in chasms where chasm.contains(point) {
                 XCTFail("node \(node.id) is in the civic chasm")
@@ -153,8 +149,7 @@ final class CityNavGraphTests: XCTestCase {
                         return
                     }
                     if riverPolygons.contains(where: { $0.contains(point) }) {
-                        let bridgeEnd = a.kind == .bridge || a.kind == .transit || b.kind == .bridge || b.kind == .transit
-                        if !bridgeZone.contains(point) && !bridgeEnd {
+                        if !deck.contains(point) {
                             XCTFail("edge \(index)-\(next) crosses open water at \(point)")
                             return
                         }
@@ -170,6 +165,20 @@ final class CityNavGraphTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    func testParkingAislesConnectToSidewalksAndGPUDoorways() throws {
+        let graph = self.graph
+        let doorway = try XCTUnwrap(scape.plots.lazy.filter { !$0.isCivic }.compactMap { graph.doorway(forPlot: $0.id) }.first)
+        XCTAssertFalse(scape.parkingLots.isEmpty)
+        for lot in scape.parkingLots {
+            let aisle = try XCTUnwrap(graph.nodes.first {
+                $0.kind == .apron && lot.aisleRect.insetBy(dx: -0.001, dy: -0.001).contains(CGPoint(x: $0.x, y: $0.y))
+            }, "\(lot.id) has no walkable aisle")
+            XCTAssertEqual(aisle.z, 0, lot.id)
+            let route = try XCTUnwrap(graph.path(from: aisle.id, to: doorway), "\(lot.id) is disconnected from the GPU city")
+            XCTAssertTrue(route.contains { graph.nodes[$0].kind == .sidewalk }, "\(lot.id) has no route via a sidewalk")
         }
     }
 
@@ -324,7 +333,6 @@ private func streetIntersections(_ scape: CityScape) -> [CGPoint] {
     }
     append(scape.localStreets)
     append([scape.avenue])
-    append(scape.plots.compactMap { scape.entryPath(for: $0.id) })
     for index in segments.indices {
         let lhs = segments[index]
         for other in (index + 1)..<segments.count {

@@ -40,7 +40,7 @@ final class CitySceneTests: XCTestCase {
 
         XCTAssertEqual(scape.blocks.map { $0.node.name }, ["h200-01", "rtx-01", "a100-01", "l40s-01", "l4-alpha", "l4-beta", "mig-alpha", "mig-beta"])
         XCTAssertEqual(scape.plots.count, 8)
-        XCTAssertEqual(scape.localStreets.count, scape.plots.count)
+        XCTAssertTrue(scape.localStreets.isEmpty, "single-plot blocks need no interior streets")
         assertNoOverlap(scape)
     }
 
@@ -299,7 +299,7 @@ final class CitySceneTests: XCTestCase {
         )
     }
 
-    func testDirectorAnimatesNewJobThenParksItAtLotCorner() throws {
+    func testDirectorAnimatesNewJobThenParksItAtItsStreetLevelSpot() throws {
         let idleScape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
         let runningScape = CityScape.build(snapshot: try snapshot(
             sinfo: "h200-01|alloc|gpu:H200:1",
@@ -320,17 +320,23 @@ final class CitySceneTests: XCTestCase {
         }
         XCTAssertEqual(start, arrivalDate)
 
-        let spots = [CGPoint(x: 20, y: 10)]
-        let midpoint = director.vehicles.commuteFrames(plotID: "h200-01", scape: runningScape, spots: spots,
-                                                        date: arrivalDate.addingTimeInterval(1), reduceMotion: false)
-        XCTAssertEqual(midpoint.only?.id, arrivingCar.id)
-        XCTAssertNotEqual(midpoint.only?.x, spots[0].x)
+        let paths = CitySceneStaticPaths(scape: runningScape)
+        let spot = try XCTUnwrap(paths.placement.commuteSpots["h200-01"]?.first)
+        func car(at date: Date) throws -> CityVehicle {
+            let frame = director.frame(scape: runningScape, staticPaths: paths, date: date, band: .city, reduceMotion: false)
+            return try XCTUnwrap(frame.vehicles.commuteByPlotID["h200-01"]?.only)
+        }
+        let midpoint = try car(at: arrivalDate.addingTimeInterval(1))
+        XCTAssertEqual(midpoint.id, arrivingCar.id)
+        XCTAssertFalse(midpoint.parked)
+        XCTAssertNotEqual(midpoint.worldPosition, spot.center)
 
-        let parkedDate = arrivalDate.addingTimeInterval(CityVehicleSystem.commuteDuration + 0.1)
-        let parked = try XCTUnwrap(director.vehicles.commuteFrames(plotID: "h200-01", scape: runningScape, spots: spots,
-                                                                  date: parkedDate, reduceMotion: false).only)
+        let parked = try car(at: arrivalDate.addingTimeInterval(CityVehicleSystem.commuteDuration + 0.1))
         XCTAssertEqual(parked.id, arrivingCar.id)
-        XCTAssertEqual(CGPoint(x: parked.x, y: parked.y), spots[0])
+        XCTAssertTrue(parked.parked)
+        XCTAssertEqual(parked.worldPosition, spot.center)
+        XCTAssertEqual(parked.voxelHeading.direction, spot.heading)
+        XCTAssertEqual(parked.surfaceZ, 0)
     }
 
     func testDirectorSpacesSameDirectionCarsAlongSharedRoute() throws {
@@ -352,29 +358,16 @@ final class CitySceneTests: XCTestCase {
         director.reconcile(scape: runningScape, date: arrivalDate, reduceMotion: false)
 
         let sampleDate = arrivalDate.addingTimeInterval(1)
-        let positions = director.vehicles.spacedCarPositions(
-            plotID: "h200-01",
-            scape: runningScape,
-            date: sampleDate
-        )
-        let first = try XCTUnwrap(positions["h200-01|100"])
-        let second = try XCTUnwrap(positions["h200-01|101"])
-        let metrics = try XCTUnwrap(runningScape.entryRouteMetrics(for: "h200-01"))
-        let raw = CGFloat(sampleDate.timeIntervalSince(arrivalDate) / CityVehicleSystem.commuteDuration)
-        let leaderProgress = raw * raw * (3 - 2 * raw)
-        let gap = (CityVehicle.commuteStyle(forID: "h200-01|100").length
-            + CityVehicle.commuteStyle(forID: "h200-01|101").length) / 2 + 0.3
-        let followerProgress = leaderProgress - gap / metrics.length
-        let expectedLeader = metrics.sample(progress: leaderProgress)
-        let expectedFollower = metrics.sample(progress: followerProgress)
-
-        XCTAssertEqual(first.x, expectedLeader.x + (expectedLeader.alongX ? 0 : -0.28), accuracy: 1e-9)
-        XCTAssertEqual(first.y, expectedLeader.y + (expectedLeader.alongX ? -0.28 : 0), accuracy: 1e-9)
-        XCTAssertEqual(second.x, expectedFollower.x + (expectedFollower.alongX ? 0 : -0.28), accuracy: 1e-9)
-        XCTAssertEqual(second.y, expectedFollower.y + (expectedFollower.alongX ? -0.28 : 0), accuracy: 1e-9)
+        let paths = CitySceneStaticPaths(scape: runningScape)
+        let frame = director.frame(scape: runningScape, staticPaths: paths, date: sampleDate, band: .city, reduceMotion: false)
+        let cars = try XCTUnwrap(frame.vehicles.commuteByPlotID["h200-01"])
+        let first = try XCTUnwrap(cars.first { $0.id == "h200-01|100" })
+        let second = try XCTUnwrap(cars.first { $0.id == "h200-01|101" })
+        XCTAssertFalse(first.parked || second.parked)
+        XCTAssertFalse(first.groundFootprint.intersects(second.groundFootprint), "simultaneous arrivals cannot stack")
     }
 
-    func testDirectorDefersConvoyFollowersUntilMinimumGapFitsOnRoute() throws {
+    func testDirectorDefersArrivalsAtSharedOriginButDeparturesStartAtSeparateSpots() throws {
         let idleScape = CityScape.build(snapshot: try snapshot(
             sinfo: "h200-01|idle|gpu:H200:1"
         ))
@@ -388,25 +381,28 @@ final class CitySceneTests: XCTestCase {
         let initialDate = Date(timeIntervalSince1970: 1_000)
         let transitionDate = initialDate.addingTimeInterval(10)
 
+        let paths = CitySceneStaticPaths(scape: idleScape)
+        func cars(_ director: CityWorldSimulation, scape: CityScape, date: Date) -> [CityVehicle] {
+            director.frame(scape: scape, staticPaths: paths, date: date, band: .city,
+                           reduceMotion: false).vehicles.commuteByPlotID["h200-01"] ?? []
+        }
+
         let arrivingDirector = CityWorldSimulation()
         arrivingDirector.reconcile(scape: idleScape, date: initialDate, reduceMotion: false)
         arrivingDirector.reconcile(scape: runningScape, date: transitionDate, reduceMotion: false)
-        let arrivals = arrivingDirector.vehicles.spacedCarPositions(
-            plotID: "h200-01",
-            scape: runningScape,
-            date: transitionDate
-        )
-        XCTAssertEqual(arrivals.count, 1)
+        XCTAssertEqual(cars(arrivingDirector, scape: runningScape, date: transitionDate).count, 1)
 
         let leavingDirector = CityWorldSimulation()
         leavingDirector.reconcile(scape: runningScape, date: initialDate, reduceMotion: false)
+        let parked = cars(leavingDirector, scape: runningScape, date: initialDate)
+        XCTAssertEqual(parked.count, 2)
         leavingDirector.reconcile(scape: idleScape, date: transitionDate, reduceMotion: false)
-        let departures = leavingDirector.vehicles.spacedCarPositions(
-            plotID: "h200-01",
-            scape: idleScape,
-            date: transitionDate
-        )
-        XCTAssertEqual(departures.count, 1)
+        let departures = cars(leavingDirector, scape: idleScape, date: transitionDate)
+        XCTAssertEqual(Set(departures.map(\.id)), Set(parked.map(\.id)))
+        for car in departures {
+            XCTAssertEqual(car.worldPosition, parked.first { $0.id == car.id }?.worldPosition)
+            XCTAssertFalse(car.parked)
+        }
     }
 
     func testDirectorLeavesCarsOrRemovesThemForReducedMotionAndParksInitialJobs() throws {
@@ -517,25 +513,33 @@ final class CitySceneTests: XCTestCase {
                            reduceMotion: false, observation: WorldObservation(snapshot: poll))
     }
 
-    func testEntryPathsStartAtBridgeSideAvenueEndpointAndEndAtPlotLotCorner() throws {
+    func testEntryPathsStartAtTheBridgeJoinAndEndAtPlotSidewalks() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
-        h200-01|idle|gpu:H200:2
+        h200-01|idle|gpu:H200:4
         a100-01|idle|gpu:A100:1
         """))
-        let bridgeSideEndpoint = (x: CGFloat(78), y: CGFloat(90))
-        XCTAssertTrue(scape.avenue.contains { $0.0 == bridgeSideEndpoint.x && $0.1 == bridgeSideEndpoint.y })
-
+        let streets = scape.roadNetwork.segments.filter(\.hasSidewalks)
         for plot in scape.plots {
-            let path = try XCTUnwrap(scape.entryPath(for: plot.id))
-            let start = try XCTUnwrap(path.first)
+            let path = try XCTUnwrap(scape.entryPath(for: plot.id)).map { CGPoint(x: $0.0, y: $0.1) }
             let end = try XCTUnwrap(path.last)
-            XCTAssertEqual(start.0, bridgeSideEndpoint.0, accuracy: 1e-9)
-            XCTAssertEqual(start.1, bridgeSideEndpoint.1, accuracy: 1e-9)
-            XCTAssertEqual(end.0, plot.lotCorner.x, accuracy: 1e-9)
-            XCTAssertEqual(end.1, plot.lotCorner.y, accuracy: 1e-9)
-            XCTAssertTrue(zip(path, path.dropFirst()).allSatisfy { start, end in
-                start.0 == end.0 || start.1 == end.1
-            })
+            XCTAssertEqual(path.first, CityBridge.join)
+            let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+            XCTAssertTrue(slab.insetBy(dx: -1.1, dy: -1.1).contains(end), "\(plot.id) entry is not next to its slab")
+            XCTAssertTrue(streets.contains { street in
+                let distance: CGFloat
+                if street.isHorizontal, (street.a.x...street.b.x).contains(end.x) {
+                    distance = abs(end.y - street.a.y)
+                } else if street.isVertical, (street.a.y...street.b.y).contains(end.y) {
+                    distance = abs(end.x - street.a.x)
+                } else {
+                    return false
+                }
+                return distance >= street.half - 0.001
+                    && distance <= street.half + CityRoadNetwork.sidewalkWidth(forHalf: street.half) + 0.001
+            }, "\(plot.id) entry does not meet a sidewalk")
+            for (a, b) in zip(path, path.dropFirst()) {
+                XCTAssertFalse(citySegmentIntersects(a, b, slab.insetBy(dx: 0.001, dy: 0.001)), "\(plot.id) entry cuts onto the slab")
+            }
         }
     }
 
@@ -665,7 +669,9 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(pointSignature(lhs.lamps), pointSignature(rhs.lamps), file: file, line: line)
         XCTAssertEqual(pointSignature(lhs.avenue), pointSignature(rhs.avenue), file: file, line: line)
         XCTAssertEqual(routeSignature(lhs.ambientTraffic.routes), routeSignature(rhs.ambientTraffic.routes), file: file, line: line)
-        XCTAssertEqual(pointSignature([lhs.bridgeDeck.min, lhs.bridgeDeck.max]), pointSignature([rhs.bridgeDeck.min, rhs.bridgeDeck.max]), file: file, line: line)
+        XCTAssertEqual(lhs.bridgeDeck, rhs.bridgeDeck, file: file, line: line)
+        XCTAssertEqual(lhs.parkingLots, rhs.parkingLots, file: file, line: line)
+        XCTAssertEqual(lhs.parkingBays, rhs.parkingBays, file: file, line: line)
         XCTAssertEqual(pointSignature(lhs.river), pointSignature(rhs.river), file: file, line: line)
         XCTAssertEqual(lhs.plazas, rhs.plazas, file: file, line: line)
     }
@@ -687,13 +693,20 @@ final class CitySceneTests: XCTestCase {
             route.segments.map { "\($0.startX),\($0.startY),\($0.endX),\($0.endY),\($0.length),\($0.prefixLength)" } + ["length:\(route.length)"]
         }
     }
-    func testCityScapeExposesIngressAndInternalLocalStreetsAfterAllocatorCutover() throws {
+    func testCityScapeExposesPavedInternalLocalStreets() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
         h200-01|idle|gpu:H200:4
         l4-01|idle|gpu:L4:2
         """))
-        XCTAssertGreaterThan(scape.localStreets.count, scape.plots.count)
-        XCTAssertTrue(scape.localStreets.allSatisfy { $0.count >= 2 })
+        let paths = CitySceneStaticPaths(scape: scape)
+        let city = try XCTUnwrap(paths.roadPaint[.city])
+        let blockStreets = zip(scape.localStreets, scape.localStreetRoles).compactMap { street, role in role == .block ? street : nil }
+        XCTAssertFalse(blockStreets.isEmpty)
+        for street in blockStreets {
+            let a = try XCTUnwrap(street.first)
+            let b = try XCTUnwrap(street.dropFirst().first)
+            XCTAssertTrue(city.asphalt.contains(IsoProjection.project((a.0 + b.0) / 2, (a.1 + b.1) / 2)))
+        }
     }
     func testStaticSceneRoadPaintCoversTheConnectedNetwork() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
@@ -705,7 +718,7 @@ final class CitySceneTests: XCTestCase {
 
         XCTAssertFalse(scape.arterials.isEmpty)
         XCTAssertFalse(scape.roadNetwork.crosswalks.isEmpty)
-        for layer in [city.entry, city.sidewalk, city.curb, city.asphalt, city.goldDashes, city.goldSolid, city.zebra] {
+        for layer in [city.sidewalk, city.curb, city.asphalt, city.goldDashes, city.goldSolid, city.zebra] {
             XCTAssertFalse(layer.isEmpty)
         }
         // Every boulevard's asphalt lies inside the painted city asphalt.
@@ -715,9 +728,9 @@ final class CitySceneTests: XCTestCase {
             let centre = IsoProjection.project((start.0 + end.0) / 2, (start.1 + end.1) / 2)
             XCTAssertTrue(city.asphalt.contains(centre), "boulevard \(road.points) unpainted")
         }
-        XCTAssertEqual(paths.geometrySignature[1], scape.roadNetwork.segments.count)
-        XCTAssertEqual(paths.geometrySignature[3], scape.roadNetwork.crosswalks.count)
-        XCTAssertEqual(paths.geometrySignature[4], 1)
+        let country = try XCTUnwrap(paths.roadPaint[.country])
+        XCTAssertFalse(country.asphalt.isEmpty)
+        XCTAssertTrue(country.sidewalk.isEmpty)
     }
 
 
@@ -730,49 +743,10 @@ final class CitySceneTests: XCTestCase {
         let first = CitySceneStaticPaths(scape: scape)
         let second = CitySceneStaticPaths(scape: scape)
 
-        XCTAssertGreaterThan(first.geometrySignature[1], 0)
         XCTAssertEqual(first.geometrySignature, second.geometrySignature)
+        XCTAssertEqual(first.placement, second.placement)
         XCTAssertEqual(first.roadPaint[.city]?.asphalt.boundingRect, second.roadPaint[.city]?.asphalt.boundingRect)
         XCTAssertEqual(first.roadPaint[.city]?.goldDashes.boundingRect, second.roadPaint[.city]?.goldDashes.boundingRect)
-    }
-
-    func testCommuteSeatsParkInTheCurbLaneNotOnThePlaza() throws {
-        for scape in [
-            CityScape.build(snapshot: try snapshot(sinfo: """
-            h200-01|alloc|gpu:H200:4
-            a100-01|alloc|gpu:A100:4
-            l40s-01|alloc|gpu:L40S:4
-            """)),
-            CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))),
-        ] {
-            let first = CitySceneStaticPaths(scape: scape)
-            let second = CitySceneStaticPaths(scape: scape)
-
-            XCTAssertEqual(first.placement, second.placement)
-            XCTAssertFalse(first.placement.commuteSpots.isEmpty)
-            let blockers = first.occupancy.footprints.filter { [.building, .activity, .lotCorner].contains($0.tag) }
-            let staticCars = first.placement.parkedCars.map(\.groundFootprint)
-            for (plotID, spots) in first.placement.commuteSpots {
-                let plot = try XCTUnwrap(scape.plots.first { $0.id == plotID })
-                let curbY = plot.y + plot.d - CityPlacementResolver.curbLaneInset
-                var seatRects: [CGRect] = []
-                for spot in spots {
-                    XCTAssertEqual(spot.y, curbY, accuracy: 0.001, "\(plotID) seat left the curb lane")
-                    XCTAssertTrue((plot.x + 1.3...plot.x + plot.w - 1.3).contains(spot.x), "\(plotID) seat overhangs the slab")
-                    let rect = CityPlacementResolver.commuteSeatFootprint(at: spot)
-                    for blocker in blockers {
-                        XCTAssertFalse(rect.intersects(blocker.rect), "\(plotID) seat hits a \(blocker.tag)")
-                    }
-                    for car in staticCars {
-                        XCTAssertFalse(rect.intersects(car), "\(plotID) seat stacks on a parked car")
-                    }
-                    for other in seatRects {
-                        XCTAssertFalse(rect.intersects(other), "\(plotID) seats overlap")
-                    }
-                    seatRects.append(rect)
-                }
-            }
-        }
     }
 
     func testPropsAndCarsNeverLandOnActivities() throws {
@@ -795,14 +769,14 @@ final class CitySceneTests: XCTestCase {
             }
             for spot in paths.placement.commuteSpots.values.flatMap({ $0 }) {
                 XCTAssertFalse(
-                    ground.intersects(CityPlacementResolver.commuteSeatFootprint(at: spot)),
+                    ground.intersects(spot.footprint),
                     "commute car on \(plotID) activity"
                 )
             }
         }
     }
 
-    func testStaticGroundAndGridCoverEveryEnlargedLotWithPadding() throws {
+    func testStaticGroundCoversEveryEnlargedPlot() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
         h200-01|idle|gpu:H200:4
         rtx-01|idle|gpu:RTX:4
@@ -816,7 +790,6 @@ final class CitySceneTests: XCTestCase {
         for plot in scape.plots {
             let lot = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
             XCTAssertTrue(paths.groundWorldBounds.contains(lot), "\(plot.id) extends beyond ground")
-            XCTAssertTrue(paths.gridWorldBounds.contains(lot), "\(plot.id) extends beyond grid")
         }
     }
 
@@ -1195,7 +1168,6 @@ final class CitySceneTests: XCTestCase {
         let staticPaths = CitySceneStaticPaths(scape: scape)
 
         XCTAssertEqual(staticPaths.renderBoundsByPlotID.count, scape.plots.count)
-        XCTAssertFalse(staticPaths.avenuePath.cgPath.isEmpty)
         // The bridge run plus at least one closed block loop, every one drivable.
         XCTAssertGreaterThan(scape.ambientTraffic.routes.count, 1)
         XCTAssertTrue(scape.ambientTraffic.routes.allSatisfy { $0.length > 0 })

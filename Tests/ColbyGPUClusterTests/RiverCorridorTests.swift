@@ -27,13 +27,13 @@ final class RiverCorridorTests: XCTestCase {
         }
     }
 
-    /// Under the deck and its avenue approach (s 0.38...0.66) the river is
-    /// exactly the legacy straight band, so the bridge alignment never drifts.
-    func testBridgeCorridorPinsLegacyBand() {
-        for station in CityScape.riverStations where (0.38...0.66).contains(station.s) {
-            XCTAssertEqual(station.x, 130 - 112 * station.s, accuracy: 1e-9)
-            XCTAssertEqual(station.west, -10, accuracy: 1e-9)
-            XCTAssertEqual(station.east, 10, accuracy: 1e-9)
+    func testBanksAreStraightThroughTheNarrowedCrossing() {
+        let deck = CityBridge.deck
+        let crossing = CityScape.riverStations.filter { $0.y > deck.minY && $0.y < deck.maxY }
+        XCTAssertFalse(crossing.isEmpty)
+        for station in crossing {
+            XCTAssertEqual(station.x + station.west + station.y, 146, accuracy: 1e-9)
+            XCTAssertEqual(station.x + station.east + station.y, 158, accuracy: 1e-9)
         }
     }
 

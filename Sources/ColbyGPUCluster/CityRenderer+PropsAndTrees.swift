@@ -1107,14 +1107,15 @@ extension CityRenderer {
         case .curb:
             let token = Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count]
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: token, sample: sample,
-                    kind: car.roadStyle, bodyToken: token, desaturate: 0.25)
+                    kind: car.roadStyle, lampsOn: car.lampsOn, bodyToken: token, desaturate: 0.25)
         case let .commute(color):
             let kind = car.roadStyle
             let body = kind == .van ? Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count] : nil
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: kind, bodyToken: body)
+                    kind: kind, lampsOn: car.lampsOn, bodyToken: body)
         case let .queued(color):
-            drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample, kind: car.roadStyle)
+            drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
+                    kind: car.roadStyle, lampsOn: car.lampsOn)
         case .ambient, .ferry:
             break // The atlas paths for distant traffic and the ferry are separate.
         }
@@ -1164,9 +1165,11 @@ extension CityRenderer {
         }
     }
 
-    func drawHeadlightCone(context: inout GraphicsContext, at world: (CGFloat, CGFloat), alongX: Bool, cone: CityRenderPolicies.HeadlightCone) {
-        let forward: (CGFloat, CGFloat) = alongX ? (cone.length, 0) : (0, cone.length)
-        let lateral: (CGFloat, CGFloat) = alongX ? (0, cone.length * 0.36) : (cone.length * 0.36, 0)
+    func drawHeadlightCone(
+        context: inout GraphicsContext, at world: (CGFloat, CGFloat), heading: CGVector, cone: CityRenderPolicies.HeadlightCone
+    ) {
+        let forward = (heading.dx * cone.length, heading.dy * cone.length)
+        let lateral = (-heading.dy * cone.length * 0.36, heading.dx * cone.length * 0.36)
         let coneColor = Color(red: 1, green: 0.86, blue: 0.48)
         if spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0 {
             let bands: [(f0: CGFloat, f1: CGFloat, w0: CGFloat, w1: CGFloat, alphaScale: Double)] = [
@@ -1206,11 +1209,14 @@ extension CityRenderer {
         colorToken: RGB,
         sample: CityPalette.Sample,
         kind: CityScale.Vehicle,
+        lampsOn: Bool,
         bodyToken: RGB? = nil,
         desaturate: Double = 0
     ) {
         let center = CGPoint(x: world.0, y: world.1)
         let alongX = abs(heading.dx) >= abs(heading.dy)
+        let forward: CGFloat = (alongX ? heading.dx : heading.dy) < 0 ? -1 : 1
+        let axis = CGVector(dx: alongX ? forward : 0, dy: alongX ? 0 : forward)
         let wheelRadius = kind.wheelDiameter / 2
         let lowerZ = wheelRadius * 0.6
         let shoulderZ = kind.height * 0.57
@@ -1234,10 +1240,10 @@ extension CityRenderer {
                key: carKey,
                context: &context,
                at: IsoProjection.project(world.0, world.1, 0),
-               headingRadians: atan2(Double(heading.dx + heading.dy), Double(heading.dx - heading.dy)),
+               headingRadians: CitySpriteAtlas.headingRadians(dx: heading.dx, dy: heading.dy),
                flipX: !alongX,
                sample: sample,
-               litFraction: sample.night > 0.2 ? 1.0 : 0.25,
+               litFraction: lampsOn ? (sample.night > 0.2 ? 1.0 : 0.25) : 0,
                opacity: desaturate > 0 ? 0.90 : 1.0,
                accentColor: bodyColor
            ) {
@@ -1256,7 +1262,12 @@ extension CityRenderer {
             )
         }
 
-        let body = CityActorFootprints.carBody(center: center, alongX: alongX, style: kind)
+        func faceForward(_ vertices: [CGPoint]) -> [CGPoint] {
+            guard forward < 0 else { return vertices }
+            // The footprints are authored nose-first along a positive axis.
+            return vertices.map { CGPoint(x: 2 * center.x - $0.x, y: 2 * center.y - $0.y) }
+        }
+        let body = faceForward(CityActorFootprints.carBody(center: center, alongX: alongX, style: kind))
         drawExtrudedFootprint(
             context: &context,
             vertices: body,
@@ -1270,7 +1281,7 @@ extension CityRenderer {
 
         switch kind {
         case .sedan, .taxi:
-            let cabin = CityActorFootprints.carCabin(center: center, alongX: alongX, style: kind)
+            let cabin = faceForward(CityActorFootprints.carCabin(center: center, alongX: alongX, style: kind))
             drawExtrudedFootprint(
                 context: &context,
                 vertices: cabin,
@@ -1315,7 +1326,6 @@ extension CityRenderer {
             }
         case .van, .serviceTruck:
             // Boxy cargo over the rear 60% of the body footprint.
-            let axis = CGVector(dx: alongX ? 1 : 0, dy: alongX ? 0 : 1)
             let cargo = CityActorFootprints.orientedRectangle(
                 center: CGPoint(x: center.x - axis.dx * kind.length * 0.2, y: center.y - axis.dy * kind.length * 0.2),
                 heading: axis,
@@ -1323,61 +1333,50 @@ extension CityRenderer {
                 width: kind.width * 0.96
             )
             let cargoColor = nightified(bodyRGB.map { Self.mixed(CalmCityStyle.paper, $0, 0.55) } ?? CalmCityStyle.paper, sample: sample, attenuation: 0.85)
-            drawExtrudedFootprint(
-                context: &context,
-                vertices: cargo,
-                lowerZ: shoulderZ,
-                upperZ: roofZ,
-                top: cargoColor,
-                right: cargoColor.opacity(0.78),
-                left: cargoColor.opacity(0.62),
-                rimWidth: 0.45
-            )
             let cab = CityActorFootprints.orientedRectangle(
                 center: CGPoint(x: center.x + axis.dx * kind.length * 0.27, y: center.y + axis.dy * kind.length * 0.27),
                 heading: axis,
                 length: kind.length * 0.32,
                 width: kind.width * 0.68
             )
-            drawExtrudedFootprint(
-                context: &context,
-                vertices: cab,
-                lowerZ: shoulderZ,
-                upperZ: roofZ,
-                top: bodyColor,
-                right: bodyColor.opacity(0.78),
-                left: bodyColor.opacity(0.62),
-                rimWidth: 0.45
-            )
-            let face = CGPoint(x: center.x + axis.dx * kind.length * 0.43, y: center.y + axis.dy * kind.length * 0.43)
-            let side = CGVector(dx: -axis.dy * kind.width * 0.28, dy: axis.dx * kind.width * 0.28)
-            fill(
-                context: &context,
-                [
-                    IsoProjection.project(face.x + side.dx, face.y + side.dy, roofZ * 0.72),
-                    IsoProjection.project(face.x - side.dx, face.y - side.dy, roofZ * 0.72),
-                    IsoProjection.project(face.x - side.dx, face.y - side.dy, roofZ * 0.94),
-                    IsoProjection.project(face.x + side.dx, face.y + side.dy, roofZ * 0.94),
-                ],
-                color: glass.opacity(0.85)
-            )
+            func drawSection(_ vertices: [CGPoint], color: Color, context: inout GraphicsContext) {
+                drawExtrudedFootprint(
+                    context: &context, vertices: vertices, lowerZ: shoulderZ, upperZ: roofZ,
+                    top: color, right: color.opacity(0.78), left: color.opacity(0.62), rimWidth: 0.45
+                )
+            }
+            if forward > 0 {
+                drawSection(cargo, color: cargoColor, context: &context)
+                drawSection(cab, color: bodyColor, context: &context)
+                let face = CGPoint(x: center.x + axis.dx * kind.length * 0.43, y: center.y + axis.dy * kind.length * 0.43)
+                let side = CGVector(dx: -axis.dy * kind.width * 0.28, dy: axis.dx * kind.width * 0.28)
+                fill(
+                    context: &context,
+                    [
+                        IsoProjection.project(face.x + side.dx, face.y + side.dy, roofZ * 0.72),
+                        IsoProjection.project(face.x - side.dx, face.y - side.dy, roofZ * 0.72),
+                        IsoProjection.project(face.x - side.dx, face.y - side.dy, roofZ * 0.94),
+                        IsoProjection.project(face.x + side.dx, face.y + side.dy, roofZ * 0.94),
+                    ],
+                    color: glass.opacity(0.85)
+                )
+            } else {
+                drawSection(cab, color: bodyColor, context: &context)
+                drawSection(cargo, color: cargoColor, context: &context)
+            }
         }
 
-        let front = (world.0 + (alongX ? kind.length / 2 : 0), world.1 + (alongX ? 0 : kind.length / 2))
-        let rear = (world.0 - (alongX ? kind.length / 2 : 0), world.1 - (alongX ? 0 : kind.length / 2))
-        let lateral: (CGFloat, CGFloat) = alongX ? (0, kind.width * 0.28) : (kind.width * 0.28, 0)
+        // Only the positive-axis end faces the camera. Its lights are
+        // headlights when forward points toward us, taillights otherwise.
+        let end = (world.0 + abs(axis.dx) * kind.length / 2, world.1 + abs(axis.dy) * kind.length / 2)
+        let lateral = (-axis.dy * kind.width * 0.28, axis.dx * kind.width * 0.28)
+        let lampToken = forward > 0 ? RGB(r: 255, g: 224, b: 140) : RGB(r: 255, g: 77, b: 51)
+        let lampColor = lampsOn ? lampToken.color : nightified(lampToken, sample: sample).opacity(0.64)
         for multiplier: CGFloat in [-1, 1] {
             drawCarLamp(
                 context: &context,
-                at: (front.0 + lateral.0 * multiplier, front.1 + lateral.1 * multiplier),
-                sideFace: alongX, height: shoulderZ * 0.7,
-                color: Color(red: 1, green: 0.88, blue: 0.55)
-            )
-            drawCarLamp(
-                context: &context,
-                at: (rear.0 + lateral.0 * multiplier, rear.1 + lateral.1 * multiplier),
-                sideFace: alongX, height: shoulderZ * 0.7,
-                color: Color(red: 1, green: 0.30, blue: 0.20)
+                at: (end.0 + lateral.0 * multiplier, end.1 + lateral.1 * multiplier),
+                sideFace: alongX, height: shoulderZ * 0.7, color: lampColor
             )
         }
     }

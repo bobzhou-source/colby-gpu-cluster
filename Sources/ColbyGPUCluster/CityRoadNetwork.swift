@@ -17,15 +17,10 @@ struct CityRoad: Sendable {
     /// Cross-streets fill the 6 wu gap between blocks: 4 wu of asphalt and
     /// a 1 wu sidewalk on each side, flush with both blocks.
     static let crossStreetHalfWidth: CGFloat = 2
-
-    /// Occupancy class: wide roads read as avenue, narrow ones as street.
-    var occupancyTag: CityOccupancy.Tag { halfWidth > 1 ? .avenue : .road }
 }
 
 /// What a local street is for; it sets the painted asphalt width.
 enum CityLocalStreetRole: Sendable, Equatable {
-    /// Plot driveway stub from the boulevard; the entry drive paints it.
-    case ingress
     /// Street between two plot columns or rows inside a block.
     case block
     /// Civic quarter street off the works gate.
@@ -41,8 +36,6 @@ struct CityRoadNetwork: Sendable {
     /// edge along every boulevard and cross-street; block streets a 0.6 one.
     static func sidewalkWidth(forHalf half: CGFloat) -> CGFloat { half >= 1.5 ? CityScale.sidewalkWidth : 0.6 }
     static let curbWidth: CGFloat = 0.14
-    /// Painted half-width of an entry drive; its occupancy keeps 1.5.
-    static let entryDriveHalfWidth: CGFloat = 0.9
     /// Zebra depth along the crossed road, and its centre's distance past
     /// the other road's asphalt edge.
     static let crosswalkDepth: CGFloat = 0.9
@@ -52,23 +45,14 @@ struct CityRoadNetwork: Sendable {
     /// Only roads at least this wide get zebra crossings.
     static let crosswalkMinimumHalfWidth: CGFloat = 1.5
 
-    static let northRiverCrossing: [((CGFloat, CGFloat), (CGFloat, CGFloat))] = [
-        ((60, 60), (60, 76)), ((60, 76), (78, 76)), ((78, 76), (78, 90)),
-    ]
-    /// With the bridge sprite, the north-bank avenue runs along dry land to
-    /// the bridge's north abutment instead of the legacy crossing.
-    static let cleanBridgeApproach: [(CGFloat, CGFloat)] = [(60, 60), (60, 67), (78, 67), (78, 74)]
-
     enum Marking: Sendable, Hashable { case boulevard, street }
 
     enum Layer: Sendable, Hashable, CaseIterable {
         case city
         /// Civic quarter streets; unpainted over the works chasm.
         case civic
-        /// Legacy avenue crossing, replaced by `cleanApproach` when the
-        /// bridge sprite draws.
-        case northCrossing
-        case cleanApproach
+        /// Country approach, without sidewalks.
+        case country
     }
 
     struct Segment: Sendable, Equatable {
@@ -134,30 +118,33 @@ struct CityRoadNetwork: Sendable {
         localStreetRoles: [CityLocalStreetRole]
     ) {
         var raw: [Segment] = []
-        func append(_ line: [(CGFloat, CGFloat)], half: CGFloat, marking: Marking, layer: (((CGFloat, CGFloat), (CGFloat, CGFloat))) -> Layer, sidewalks: (((CGFloat, CGFloat), (CGFloat, CGFloat))) -> Bool) {
+        func append(_ line: [(CGFloat, CGFloat)], half: CGFloat, marking: Marking, layer: Layer, sidewalks: Bool) {
             for pair in zip(line, line.dropFirst()) where pair.0 != pair.1 {
                 raw.append(Segment(
                     a: CGPoint(x: pair.0.0, y: pair.0.1), b: CGPoint(x: pair.1.0, y: pair.1.1),
-                    half: half, marking: marking, layer: layer(pair), hasSidewalks: sidewalks(pair)
+                    half: half, marking: marking, layer: layer, hasSidewalks: sidewalks
                 ))
             }
         }
-        // The countryside avenue north of the city keeps no sidewalks.
-        func isCountryside(_ pair: ((CGFloat, CGFloat), (CGFloat, CGFloat))) -> Bool {
-            max(pair.0.1, pair.1.1) <= 90 && max(pair.0.0, pair.1.0) <= 78
+        append(CityBridge.approach, half: CityBridge.halfWidth, marking: .boulevard, layer: .country, sidewalks: false)
+        append(CityBridge.stub, half: CityBridge.halfWidth, marking: .boulevard, layer: .city, sidewalks: false)
+        // South of the join the avenue rides the spine. Append only its
+        // uncovered extension to the works gate (no second pavement strip).
+        if let end = avenue.last, end.1 > CityBridge.join.y {
+            let spineEnd = arterials.filter { $0.kind == .boulevard && $0.points.allSatisfy { $0.0 == CityBridge.centerX } }
+                .flatMap(\.points).map(\.1).max() ?? CityBridge.join.y
+            if end.1 > spineEnd {
+                append([(CityBridge.centerX, spineEnd), end], half: CityRoad.civicSouthHalfWidth, marking: .street,
+                       layer: .city, sidewalks: false)
+            }
         }
-        append(avenue, half: CityRoad.boulevardHalfWidth, marking: .boulevard, layer: { pair in
-            Self.northRiverCrossing.contains { $0.0 == pair.0 && $0.1 == pair.1 } ? .northCrossing : .city
-        }, sidewalks: { !isCountryside($0) })
-        append(Self.cleanBridgeApproach, half: CityRoad.boulevardHalfWidth, marking: .boulevard,
-               layer: { _ in .cleanApproach }, sidewalks: { _ in false })
         for road in arterials {
             append(road.points, half: road.halfWidth, marking: road.kind == .boulevard ? .boulevard : .street,
-                   layer: { _ in .city }, sidewalks: { _ in true })
+                   layer: .city, sidewalks: true)
         }
-        for (street, role) in zip(localStreets, localStreetRoles) where role != .ingress {
+        for (street, role) in zip(localStreets, localStreetRoles) {
             append(street, half: role.halfWidth, marking: .street,
-                   layer: { _ in role == .civic ? .civic : .city }, sidewalks: { _ in role == .block })
+                   layer: role == .civic ? .civic : .city, sidewalks: role == .block)
         }
         let segments = Self.merged(raw)
 
@@ -280,6 +267,103 @@ struct CityRoadNetwork: Sendable {
             flush()
         }
         return result + diagonal
+    }
+
+    /// Paint bounds for a straight road, with square intersection caps.
+    func asphaltRect(for segment: Segment) -> CGRect {
+        let start = capExtension(of: segment, atStart: true)
+        let end = capExtension(of: segment, atStart: false)
+        if segment.isHorizontal {
+            return CGRect(x: segment.a.x - start, y: segment.a.y - segment.half,
+                          width: segment.b.x - segment.a.x + start + end, height: segment.half * 2)
+        }
+        return CGRect(x: segment.a.x - segment.half, y: segment.a.y - start,
+                      width: segment.half * 2, height: segment.b.y - segment.a.y + start + end)
+    }
+
+    /// One source shortest paths to paved locations. Intersections split
+    /// each road into edges, so a trip can turn onto any connected street.
+    struct DrivingRoutes {
+        private let segments: [Segment]
+        private let vertices: [CGPoint]
+        private let sections: [[Int]]
+        private let distances: [CGFloat]
+        private let parents: [Int?]
+
+        init(network: CityRoadNetwork, origin: CGPoint) {
+            let segments = network.segments.filter { $0.layer != .country && ($0.isHorizontal || $0.isVertical) }
+            var vertices: [CGPoint] = []
+            var indices: [Int64: Int] = [:]
+            func vertex(_ point: CGPoint) -> Int {
+                let key = CityRoadNetwork.pointKey(point)
+                if let id = indices[key] { return id }
+                let id = vertices.count
+                indices[key] = id
+                vertices.append(point)
+                return id
+            }
+            let originID = vertex(origin)
+            let junctions = network.intersections.map(\.point) + segments.flatMap { [$0.a, $0.b] } + [origin]
+            let sections = segments.map { segment in
+                Set(junctions.lazy.filter { Self.contains($0, in: segment) }.map(vertex)).sorted {
+                    let a = vertices[$0], b = vertices[$1]
+                    return segment.isHorizontal ? a.x < b.x : a.y < b.y
+                }
+            }
+            var links = [[(Int, CGFloat)]](repeating: [], count: vertices.count)
+            for line in sections {
+                for (a, b) in zip(line, line.dropFirst()) {
+                    let length = Self.distance(vertices[a], vertices[b])
+                    links[a].append((b, length))
+                    links[b].append((a, length))
+                }
+            }
+            var distances = [CGFloat](repeating: .infinity, count: vertices.count)
+            var parents = [Int?](repeating: nil, count: vertices.count)
+            var visited = [Bool](repeating: false, count: vertices.count)
+            distances[originID] = 0
+            while let next = vertices.indices.lazy.filter({ !visited[$0] && distances[$0].isFinite })
+                .min(by: { (distances[$0], $0) < (distances[$1], $1) }) {
+                visited[next] = true
+                for (id, length) in links[next] where distances[next] + length < distances[id] {
+                    distances[id] = distances[next] + length
+                    parents[id] = next
+                }
+            }
+            self.segments = segments
+            self.vertices = vertices
+            self.sections = sections
+            self.distances = distances
+            self.parents = parents
+        }
+
+        func path(to point: CGPoint) -> [CGPoint]? {
+            var best: (cost: CGFloat, id: Int)?
+            for (index, segment) in segments.enumerated() where Self.contains(point, in: segment) {
+                for id in sections[index] where distances[id].isFinite {
+                    let cost = distances[id] + Self.distance(vertices[id], point)
+                    if best == nil || cost < best!.cost { best = (cost, id) }
+                }
+            }
+            guard let best else { return nil }
+            var route = [point]
+            var vertex: Int? = best.id
+            while let id = vertex {
+                if vertices[id] != route.last { route.append(vertices[id]) }
+                vertex = parents[id]
+            }
+            return Array(route.reversed())
+        }
+
+        private static func contains(_ point: CGPoint, in segment: Segment) -> Bool {
+            let tolerance: CGFloat = 0.000_01
+            return point.x >= segment.a.x - tolerance && point.x <= segment.b.x + tolerance
+                && point.y >= segment.a.y - tolerance && point.y <= segment.b.y + tolerance
+        }
+
+        private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            abs(a.x - b.x) + abs(a.y - b.y)
+        }
     }
 
     // MARK: - Paint geometry

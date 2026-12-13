@@ -49,14 +49,11 @@ final class CityActorFootprintTests: XCTestCase {
         XCTAssertGreaterThan(alongX.last?.x ?? 0, 0)
     }
 
-    func testConcreteVehicleFootprintsUseTheirRenderedHeadingAndFitReservedCurbSeats() {
-        let center = CGPoint(x: 10, y: 20)
-        let seat = CityPlacementResolver.commuteSeatFootprint(at: center)
-        let sedan = CityVehicleSystem.parked(plotID: "plot", x: center.x, y: center.y, hash: 0)
-        var truck = CityVehicleSystem.parked(plotID: "plot", x: center.x, y: center.y, hash: 9)
-        XCTAssertTrue(seat.contains(sedan.groundFootprint))
-        XCTAssertGreaterThan(seat.width, sedan.groundFootprint.width)
-        XCTAssertEqual(seat, truck.groundFootprint)
+    func testConcreteVehicleFootprintsUseTheirRenderedHeading() {
+        var truck = CityVehicle(id: "truck", x: 10, y: 20, kind: .curb(plotID: "plot", hash: 9))
+        let seat = truck.groundFootprint
+        XCTAssertEqual(seat.width, CityScale.Vehicle.serviceTruck.length, accuracy: 1e-9)
+        XCTAssertEqual(seat.height, CityScale.Vehicle.serviceTruck.width, accuracy: 1e-9)
 
         truck.voxelDirection = CGVector(dx: 0, dy: -1)
         XCTAssertEqual(truck.groundFootprint.width, seat.height, accuracy: 1e-9)

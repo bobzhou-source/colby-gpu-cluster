@@ -245,12 +245,14 @@ enum CityRenderHarness {
     }
 
     /// Deterministic placement audit (CITY_PLACEMENT_AUDIT=1): verifies every
-    /// resolved prop footprint and parked car honors its occupancy clearances
-    /// against every registered footprint, and that every prop stands wholly
-    /// on one surface. Ground truth for art-direction passes — screen-space
-    /// inspection cannot distinguish iso adjacency from overlap.
+    /// prop and parking footprint clears its registered obstacles, and that
+    /// props and cars stand on their intended surfaces.
     @discardableResult
-    static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths) -> Int {
+    static func auditPlacement(
+        scape: CityScape,
+        staticPaths: CitySceneStaticPaths,
+        vehicles: CityVehicleFrame? = nil
+    ) -> Int {
         let plan = staticPaths.placement
         let footprints = staticPaths.occupancy.footprints
         func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
@@ -294,14 +296,35 @@ enum CityRenderHarness {
             print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)")
         }
         print("placement-audit: \(offSurface.count) props off their surface")
-        var curbClearances = Dictionary(uniqueKeysWithValues: CityPlacementResolver.curbFootprintBlockers.map { ($0, CGFloat.zero) })
-        curbClearances[.prop] = CityOccupancy.propBlockers[.parkedCar]
-        let cars = plan.parkedCars.map { (rect: $0.groundFootprint, label: $0.id) }
-        let seats = plan.commuteSpots.flatMap { plotID, spots in
-            spots.map { (rect: CityPlacementResolver.commuteSeatFootprint(at: $0), label: "commute@\(plotID)") }
+        let cars = plan.parkedCars.map { (rect: $0.groundFootprint, label: $0.id, z: $0.surfaceZ) }
+        let seats = plan.commuteSpots.keys.sorted().flatMap { plotID in
+            (plan.commuteSpots[plotID] ?? []).enumerated().map { index, spot in
+                (rect: spot.footprint, label: "commute@\(plotID)[\(index)]", z: spot.surfaceZ)
+            }
         }
-        let carViolations = audit(cars + seats, clearances: curbClearances, ownTag: .parkedCar)
-        let total = propViolations + offSurface.count + carViolations
+        let parking = cars + seats
+        let carViolations = audit(parking.map { (rect: $0.rect, label: $0.label) },
+                                  clearances: CityOccupancy.parkedCarBlockers, ownTag: .parkedCar)
+        let slabs = footprints.filter { $0.tag == .plot }
+        var offStreet = 0
+        func checkStreetSurface(rect: CGRect, z: CGFloat, label: String) {
+            if z != 0 || slabs.contains(where: { $0.rect.intersects(rect) }) {
+                offStreet += 1
+                print("placement-audit SURFACE: \(label) is off street level at \(rect), z=\(z)")
+            }
+        }
+        for vehicle in parking {
+            checkStreetSurface(rect: vehicle.rect, z: vehicle.z, label: vehicle.label)
+        }
+        if let vehicles {
+            for plotID in vehicles.commuteByPlotID.keys.sorted() {
+                for car in vehicles.commuteByPlotID[plotID] ?? [] {
+                    checkStreetSurface(rect: car.groundFootprint, z: car.surfaceZ, label: car.id)
+                }
+            }
+        }
+        print("placement-audit: \(offStreet) vehicles or parking spots off street level")
+        let total = propViolations + offSurface.count + carViolations + offStreet
         print("placement-audit: total violations=\(total)")
         return total
     }
@@ -513,9 +536,6 @@ enum CityRenderHarness {
         }
         print(String(format: "render-city: titanWakeTarget=%.3f wakeAtRender=%.3f", director.titanWakeTarget, director.titanWake(at: options.date)))
 
-        if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
-            auditPlacement(scape: scape, staticPaths: staticPaths)
-        }
         if ProcessInfo.processInfo.environment["CITY_LAMP_DEBUG"] != nil {
             auditLampBurial(scape: scape, staticPaths: staticPaths, camera: camera, size: options.size)
         }
@@ -525,6 +545,9 @@ enum CityRenderHarness {
         let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
                                    band: band, reduceMotion: false, construction: construction,
                                    moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash)
+        if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
+            auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles)
+        }
         if let id = options.focusAgent {
             guard let agent = frame.agents.first(where: { $0.id == id }) else {
                 throw ArgumentError("No agent \(id). Available: \(frame.agents.map(\.id).joined(separator: ", "))")

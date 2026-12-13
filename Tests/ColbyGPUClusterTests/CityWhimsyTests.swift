@@ -28,7 +28,7 @@ import XCTest
         XCTAssertGreaterThan(paths.placement.activities.count, scape.plots.filter { !$0.isCivic }.count / 2)
         let margin = CityWhimsy.activityMargin - 0.001
         let hard = paths.occupancy.footprints.filter {
-            [.road, .entryPath, .avenue, .river, .bridge, .building, .shop, .tree].contains($0.tag)
+            [.road, .avenue, .parkingLot, .parkingDriveway, .river, .bridge, .building, .shop, .tree].contains($0.tag)
         }
         for (plotID, scene) in paths.placement.activities {
             let plot = try XCTUnwrap(scape.plots.first { $0.id == plotID })

@@ -394,10 +394,11 @@ extension CityRenderer {
         let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm))
         let cull = plan.visibleRect.insetBy(dx: -19, dy: -19)
         let cone = CityRenderPolicies.headlightCone(band: band)
-        for plot in scape.sortedPlots where chasm == nil || !plot.isCivic {
+        for plot in scape.sortedPlots {
             guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
-            for car in cars where cull.contains(IsoProjection.project(car.x, car.y)) {
-                queue.shadows.add(on: car.surfaceZ > 0 ? plot.id : nil) { ctx in
+            for car in cars where cull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) {
+                guard chasm?.contains(car.worldPosition) != true else { continue }
+                queue.shadows.add(on: nil) { ctx in
                     caster.drawVehicle(context: &ctx, car: car, sample: sample)
                 }
                 let voxel = renderStyle == .voxel
@@ -412,7 +413,7 @@ extension CityRenderer {
                     if !voxel, car.lampsOn, let cone {
                         var light = context
                         light.translateBy(x: 0, y: -car.surfaceZ * IsoProjection.fz)
-                        drawHeadlightCone(context: &light, at: (car.x, car.y), alongX: car.alongX, cone: cone)
+                        drawHeadlightCone(context: &light, at: (car.x, car.y), heading: car.voxelHeading.direction, cone: cone)
                     }
                 }
                 if let progress = CityWorldSimulation.eventProgress(since: frame.carHonks[car.id],

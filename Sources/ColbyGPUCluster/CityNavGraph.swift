@@ -29,7 +29,6 @@ struct CityNavGraph: Sendable {
     static let blockers: [CityOccupancy.Tag: CGFloat] = [
         .road: 0.05,
         .avenue: 0.05,
-        .entryPath: 0.02,
         .intersection: 0,
         .river: 0,
         .building: 0.08,
@@ -155,10 +154,9 @@ struct CityNavGraph: Sendable {
     func isClear(point: CGPoint) -> Bool {
         let hit = index.hit(point)
         if hit.hard || containsChasm(point) { return false }
-        // The avenue runs onto the deck, so a bridge lane may sit in a road
-        // footprint as well as in the river. Crosswalks may sit in the road.
+        // Crosswalks and the dry bridge landings may touch asphalt.
         let onBridge = near(point, segments: bridgeSegments, radius: 0.5)
-        if hit.road || hit.avenue || hit.entry || hit.intersection {
+        if hit.road || hit.avenue || hit.intersection {
             if !onBridge && !near(point, segments: crosswalkSegments, radius: 0.42) { return false }
         }
         if hit.river, !onBridge { return false }
@@ -259,11 +257,10 @@ private struct HitMask {
     var hard = false
     var road = false
     var avenue = false
-    var entry = false
     var intersection = false
     var river = false
 
-    var blocked: Bool { hard || road || avenue || entry || river }
+    var blocked: Bool { hard || road || avenue || river }
 }
 
 /// Flat grid of blocker footprints. A query touches only the cell under the
@@ -310,6 +307,7 @@ private struct OccupancyIndex: Sendable {
             let clearance = CityNavGraph.blockers[polygon.tag] ?? -1
             guard clearance >= 0, polygon.isWithin(clearance, of: point) else { continue }
             if polygon.tag == .river { mask.river = true }
+            if polygon.tag == .avenue { mask.avenue = true }
         }
         return mask
     }
@@ -359,7 +357,6 @@ private struct OccupancyIndex: Sendable {
             mask.hard = true
         case .road: mask.road = true
         case .avenue: mask.avenue = true
-        case .entryPath: mask.entry = true
         case .intersection: mask.intersection = true
         case .river: mask.river = true
         default: break
@@ -558,10 +555,10 @@ private final class NavGraphBuilder {
     let plotBuckets: [Int: [Int]]
     let chasms: [CGRect]
     let deck: CGRect
-    let deckNear: CGRect
+    let deckLanding: CGRect
     let intersections: [CGPoint]
     let intersectionBuckets: [Int: [Int]]
-    /// Street, avenue and entry-path centre lines, bucketed for crossing tests.
+    /// Paint centre lines, bucketed for crossing tests.
     let roadSegments: [TaggedSegment]
     let roadBuckets: [Int: [Int]]
     let roadCell: CGFloat = 6
@@ -606,15 +603,8 @@ private final class NavGraphBuilder {
         self.chasms = scape.plots.filter(\.isCivic).map {
             CGRect(x: $0.x - 4.5, y: $0.y - 4.5, width: $0.w + 9, height: $0.d + 9).insetBy(dx: -0.25, dy: -0.25)
         }
-        let span = scape.bridgeDeck
-        let deck = CGRect(
-            x: span.min.0,
-            y: span.min.1,
-            width: span.max.0 - span.min.0,
-            height: span.max.1 - span.min.1
-        )
-        self.deck = deck
-        self.deckNear = deck.insetBy(dx: -14, dy: -14)
+        self.deck = scape.bridgeDeck
+        self.deckLanding = scape.bridgeDeck.insetBy(dx: -0.7, dy: -0.7)
         let intersections = Self.intersectionPoints(scape: scape)
         self.intersections = intersections
         let intersectionCell: CGFloat = 4
@@ -654,9 +644,12 @@ private final class NavGraphBuilder {
         links.reserveCapacity(8192)
         layStreets()
         layCrosswalks()
+        layBridge()
+        layParking()
         joinLooseEnds(radius: 8)
         let hub = chooseHub()
         layAprons()
+        layEntryAprons()
         linkAprons()
         layParks()
         linkParks()
@@ -832,7 +825,8 @@ private final class NavGraphBuilder {
         for (index, street) in scape.localStreets.enumerated() {
             tagged.append((street, scape.localStreetHalfWidth(index)))
         }
-        tagged.append((scape.avenue, 3))
+        // Country walkers follow the verge; there is no painted sidewalk.
+        tagged.append((CityBridge.approach, CityBridge.halfWidth))
         for road in scape.arterials {
             tagged.append((road.points, road.halfWidth))
         }
@@ -844,7 +838,11 @@ private final class NavGraphBuilder {
     }
 
     func laySide(_ points: [(CGFloat, CGFloat)], half: CGFloat, side: CGFloat) {
-        let offset = half + CityRoadNetwork.landingOffset
+        // Lamps sit near the curb. Walk along the outer part of a full
+        // sidewalk, then turn in toward a zebra's curb landing as needed.
+        let verge = half >= 1.5 ? CityRoadNetwork.sidewalkWidth(forHalf: half) - 0.16
+                               : CityRoadNetwork.landingOffset
+        let offset = half + verge
         var samples: [(CGPoint, CGPoint, CGPoint)] = []
         for (start, end) in zip(points, points.dropFirst()) {
             let startPoint = CGPoint(x: start.0, y: start.1)
@@ -899,6 +897,7 @@ private final class NavGraphBuilder {
 
     func layCrosswalks() {
         layPaintedCrosswalks()
+        layConnectorCrossings()
         let segments = Self.taggedSegments(scape: scape, includeArterials: false)
         guard !segments.isEmpty else { return }
         let cell: CGFloat = 6
@@ -959,9 +958,43 @@ private final class NavGraphBuilder {
         }
     }
 
+    /// Short connectors interrupt the adjoining boulevard sidewalk, but
+    /// are too narrow for zebras. Carry the sidewalk across their mouths
+    /// rather than forcing a detour around the next whole block.
+    func layConnectorCrossings() {
+        let kinds: Set<CityNavGraph.Kind> = [.sidewalk, .apron, .crosswalk]
+        let offset = CityRoadNetwork.landingOffset
+        for junction in scape.roadNetwork.intersections {
+            let reachX = junction.verticalHalf + offset
+            let reachY = junction.horizontalHalf + offset
+            for side: CGFloat in [-1, 1] {
+                if junction.verticalHalf < CityRoadNetwork.crosswalkMinimumHalfWidth {
+                    let y = junction.point.y + side * reachY
+                    connectCorners(CGPoint(x: junction.point.x - reachX, y: y),
+                                   CGPoint(x: junction.point.x + reachX, y: y))
+                }
+                if junction.horizontalHalf < CityRoadNetwork.crosswalkMinimumHalfWidth {
+                    let x = junction.point.x + side * reachX
+                    connectCorners(CGPoint(x: x, y: junction.point.y - reachY),
+                                   CGPoint(x: x, y: junction.point.y + reachY))
+                }
+            }
+        }
+
+        func connectCorners(_ a: CGPoint, _ b: CGPoint) {
+            guard let left = accept(a), let right = accept(b) else { return }
+            let leftID = addNode(a, kind: left.kind, z: left.z, plotID: left.plotID)
+            let rightID = addNode(b, kind: right.kind, z: right.z, plotID: right.plotID)
+            guard tryConnect(leftID, rightID) else { return }
+            _ = linkNearby(leftID, radius: 7, kinds: kinds, limit: 6)
+            _ = linkNearby(rightID, radius: 7, kinds: kinds, limit: 6)
+        }
+    }
+
     /// Every zebra the ground painter draws is a walkable crossing: link
     /// its two sidewalk landings.
     func layPaintedCrosswalks() {
+        let sidewalkKinds: Set<CityNavGraph.Kind> = [.sidewalk, .apron, .crosswalk]
         for crosswalk in scape.roadNetwork.crosswalks {
             let (left, right) = crosswalk.landings
             let tangent = crosswalk.crossesHorizontal ? CGPoint(x: 1, y: 0) : CGPoint(x: 0, y: 1)
@@ -975,7 +1008,78 @@ private final class NavGraphBuilder {
                 return nil
             }
             guard let leftID = landing(left), let rightID = landing(right) else { continue }
-            _ = tryConnect(leftID, rightID)
+            // Unlike an inferred street crossing, the actual zebra already
+            // establishes where asphalt may be crossed. Still check every
+            // obstacle along the exact walking link.
+            guard addLink(leftID, rightID, crosswalk: true) else { continue }
+            _ = linkNearby(leftID, radius: 9, kinds: sidewalkKinds, limit: 8)
+            _ = linkNearby(rightID, radius: 9, kinds: sidewalkKinds, limit: 8)
+        }
+    }
+
+    func layBridge() {
+        for side: CGFloat in [-1, 1] {
+            let x = deck.midX + side * (deck.width / 2 - 0.65)
+            let lane = (0...5).map { step in
+                CGPoint(x: x, y: deck.minY + CGFloat(step) * deck.height / 5)
+            }
+            let ids = lane.map { addNode($0, kind: .bridge, z: CityBridge.deckZ, plotID: nil, merge: false) }
+            for (a, b) in zip(ids, ids.dropFirst()) { _ = tryConnect(a, b) }
+            for (id, end) in [(ids[0], deck.minY - 0.25), (ids[5], deck.maxY + 0.25)] {
+                let verge = CGPoint(x: deck.midX + side * (deck.width / 2 + 0.4), y: end)
+                guard let placed = accept(verge) else { continue }
+                let landing = addNode(verge, kind: placed.kind, z: placed.z, plotID: nil)
+                _ = tryConnect(id, landing)
+                _ = linkNearby(landing, radius: 10, kinds: [.sidewalk, .crosswalk], limit: 4)
+            }
+        }
+    }
+
+    func layParking() {
+        for lot in scape.parkingLots {
+            // Cars are hard blockers in the stall rows. The central aisle
+            // provides a clear dropoff at walking distance from every berth.
+            let exit = lot.sidewalkAccess
+            guard let placed = accept(exit) else { continue }
+            let sidewalk = addNode(exit, kind: placed.kind, z: placed.z, plotID: nil)
+            _ = linkNearby(sidewalk, radius: 8, kinds: [.sidewalk, .crosswalk], limit: 4)
+            let entrance = addNode(lot.aisleEntrance, kind: .apron, z: 0, plotID: nil)
+            _ = tryConnect(sidewalk, entrance)
+            var previous = entrance
+            for x in stride(from: lot.aisleEntrance.x + 1.2, through: lot.aisleRect.maxX - 0.5, by: 2.2) {
+                let point = CGPoint(x: x, y: lot.aisleRect.midY)
+                guard accept(point) != nil else { continue }
+                let id = addNode(point, kind: .apron, z: 0, plotID: nil)
+                _ = tryConnect(previous, id)
+                previous = id
+            }
+        }
+    }
+
+    func layEntryAprons() {
+        for plot in plots where !plot.civic {
+            guard let path = scape.entryPath(for: plot.id), path.count > 1, let curb = path.last else { continue }
+            let road = path[path.count - 2]
+            let distance = hypot(curb.0 - road.0, curb.1 - road.1)
+            let nx = (curb.0 - road.0) / distance, ny = (curb.1 - road.1) / distance
+            let curbPoint = CGPoint(x: curb.0, y: curb.1)
+            let plotSide = nx > 0 ? plot.rect.minX : nx < 0 ? -plot.rect.maxX
+                : ny > 0 ? plot.rect.minY : -plot.rect.maxY
+            let setback = plotSide - (curb.0 * nx + curb.1 * ny) + 0.7
+            for offset: CGFloat in [0, -2, 2, -4, 4] {
+                let base = CGPoint(x: curbPoint.x - ny * offset, y: curbPoint.y + nx * offset)
+                let landing = CGPoint(x: base.x + nx * CityRoadNetwork.landingOffset,
+                                      y: base.y + ny * CityRoadNetwork.landingOffset)
+                let apron = CGPoint(x: base.x + nx * setback, y: base.y + ny * setback)
+                guard let street = accept(landing), let platform = accept(apron),
+                      platform.plotID == plot.id, classify(landing, apron) != nil else { continue }
+                let sidewalk = addNode(landing, kind: street.kind, z: street.z, plotID: street.plotID)
+                let step = addNode(apron, kind: platform.kind, z: platform.z, plotID: plot.id)
+                _ = tryConnect(sidewalk, step)
+                _ = linkNearby(sidewalk, radius: 9, kinds: [.sidewalk, .crosswalk], limit: 8)
+                _ = linkNearby(step, radius: 8, kinds: [.apron], limit: 6)
+                break
+            }
         }
     }
 
@@ -1120,7 +1224,7 @@ private final class NavGraphBuilder {
         let components = componentLists()
         guard let largest = components.max(by: { $0.count < $1.count }) else { return nil }
         let anchors = CityVehicleSystem.queueAnchors(count: 4)
-        let east = CGPoint(x: deck.maxX, y: deck.midY)
+        let east = CGPoint(x: deck.maxX + CityRoadNetwork.landingOffset, y: CityBridge.join.y)
         var best: Int?
         var bestScore = CGFloat.greatestFiniteMagnitude
         for id in largest {
@@ -1543,13 +1647,22 @@ private final class NavGraphBuilder {
     /// (merges already happened), so the exact segment test runs on the
     /// segment agents will actually walk.
     @discardableResult
-    func addLink(_ i: Int, _ j: Int) -> Bool {
+    func addLink(_ i: Int, _ j: Int, crosswalk: Bool = false) -> Bool {
         guard i != j, nodes.indices.contains(i), nodes.indices.contains(j) else { return false }
         let key = pairKey(i, j)
         if linkKeys.contains(key) { return true }
         let a = CGPoint(x: nodes[i].x, y: nodes[i].y)
         let b = CGPoint(x: nodes[j].x, y: nodes[j].y)
-        guard let kind = linkKind(a, b) else { return false }
+        let kind: LinkKind
+        if crosswalk {
+            let hit = segmentHit(a, b)
+            guard !hit.hard, !hit.river, !segmentHitsChasm(a, b),
+                  confirm(a, b, kind: .crosswalk) else { return false }
+            kind = .crosswalk
+        } else {
+            guard let inferred = linkKind(a, b) else { return false }
+            kind = inferred
+        }
         linkKeys.insert(key)
         links.append(Link(a: min(i, j), b: max(i, j), kind: kind))
         return true
@@ -1578,8 +1691,8 @@ private final class NavGraphBuilder {
             let hit = index.hit(point)
             if hit.hard { return false }
             if hit.river, kind != .bridge { return false }
-            if hit.road || hit.avenue || hit.entry || hit.intersection {
-                if kind == .bridge, !hit.entry { continue }
+            if hit.road || hit.avenue || hit.intersection {
+                if kind == .bridge { continue }
                 if kind != .crosswalk { return false }
             }
         }
@@ -1590,12 +1703,12 @@ private final class NavGraphBuilder {
         let hit = segmentHit(a, b)
         if hit.hard || segmentHitsChasm(a, b) { return nil }
         let road = hit.road || hit.avenue
-        if hit.river {
-            if road || hit.entry { return nil }
-            if deckNear.contains(a), deckNear.contains(b) { return .bridge }
-            return nil
-        }
-        if road || hit.entry || hit.intersection {
+        let deckBounds = deck.insetBy(dx: -0.000_01, dy: -0.000_01)
+        let aOnDeck = deckBounds.contains(a), bOnDeck = deckBounds.contains(b)
+        if aOnDeck && bOnDeck { return .bridge }
+        if hit.river { return nil }
+        if (aOnDeck || bOnDeck), deckLanding.contains(a), deckLanding.contains(b) { return .bridge }
+        if road || hit.intersection {
             return isRoadCrossing(a, b) ? .crosswalk : nil
         }
         return .strict
@@ -1616,7 +1729,7 @@ private final class NavGraphBuilder {
         for index in roadSegments(near: a, b) {
             let road = roadSegments[index]
             // The strip as `segmentHit` sees it: asphalt plus its nav clearance.
-            let tag: CityOccupancy.Tag = road.crossAnywhere ? .entryPath : (road.half > 1 ? .avenue : .road)
+            let tag: CityOccupancy.Tag = road.half > 1 ? .avenue : .road
             let band = road.half + (CityNavGraph.blockers[tag] ?? 0)
             guard segmentDistance(a, b, road.a, road.b) <= band else { continue }
             widest = max(widest, road.half)
@@ -1629,7 +1742,7 @@ private final class NavGraphBuilder {
                let hit = lineCrossing(a, b, road.a, road.b),
                hit.u >= -road.half / roadLength, hit.u <= 1 + road.half / roadLength {
                 let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-                if !road.crossAnywhere, !nearIntersection(mid, radius: 4.5) { return false }
+                if !nearIntersection(mid, radius: 4.5) { return false }
                 crossed = true
                 continue
             }
@@ -1664,17 +1777,15 @@ private final class NavGraphBuilder {
         if containsChasm(point) { return nil }
         let hit = index.hit(point)
         if hit.hard { return nil }
-        let roadLike = hit.road || hit.avenue || hit.entry
+        if deck.insetBy(dx: -0.000_01, dy: -0.000_01).contains(point) { return (.bridge, CityBridge.deckZ, nil) }
+        let roadLike = hit.road || hit.avenue
         if let plot = plot(at: point) {
             if plot.civic { return nil }
             if roadLike || hit.river { return nil }
             return (.apron, 0.7, plot.id)
         }
         if roadLike { return nil }
-        if hit.river || deck.contains(point) {
-            if deckNear.contains(point) { return (.bridge, 0.5, nil) }
-            return nil
-        }
+        if hit.river { return nil }
         return (.sidewalk, 0, nil)
     }
 
@@ -1698,7 +1809,6 @@ private final class NavGraphBuilder {
                 mask.hard = true
             case .road: mask.road = true
             case .avenue: mask.avenue = true
-            case .entryPath: mask.entry = true
             case .intersection: mask.intersection = true
             case .river: mask.river = true
             default: break
@@ -1710,6 +1820,7 @@ private final class NavGraphBuilder {
                 let clearance = CityNavGraph.blockers[polygon.tag] ?? -1
                 guard clearance >= 0, polygon.intersects(segmentFrom: a, to: b, clearance: clearance) else { continue }
                 if polygon.tag == .river { mask.river = true }
+                if polygon.tag == .avenue { mask.avenue = true }
             }
         }
         return mask
@@ -1935,7 +2046,7 @@ private final class NavGraphBuilder {
 
     static func intersectionPoints(scape: CityScape) -> [CGPoint] {
         var points = cityStreetIntersectionPoints(scape: scape).map { CGPoint(x: $0.0, y: $0.1) }
-        points.append(contentsOf: scape.avenue.map { CGPoint(x: $0.0, y: $0.1) })
+        points.append(CityBridge.join)
         points.append(contentsOf: scape.localStreets.flatMap { $0.map { CGPoint(x: $0.0, y: $0.1) } })
         let segments = taggedSegments(scape: scape)
         let cell: CGFloat = 12
@@ -1979,20 +2090,17 @@ private final class NavGraphBuilder {
         var a: CGPoint
         var b: CGPoint
         var half: CGFloat
-        /// Entry drives are crossed wherever a footpath meets them; streets
-        /// and the avenue only at an intersection.
-        var crossAnywhere = false
     }
 
     static func taggedSegments(scape: CityScape, includeArterials: Bool = true) -> [TaggedSegment] {
         var segments: [TaggedSegment] = []
-        func append(_ lines: [[(CGFloat, CGFloat)]], half: CGFloat, crossAnywhere: Bool = false) {
+        func append(_ lines: [[(CGFloat, CGFloat)]], half: CGFloat) {
             for line in lines {
                 for (start, end) in zip(line, line.dropFirst()) {
                     let a = CGPoint(x: start.0, y: start.1)
                     let b = CGPoint(x: end.0, y: end.1)
                     if hypot(a.x - b.x, a.y - b.y) > 0.05 {
-                        segments.append(TaggedSegment(a: a, b: b, half: half, crossAnywhere: crossAnywhere))
+                        segments.append(TaggedSegment(a: a, b: b, half: half))
                     }
                 }
             }
@@ -2000,14 +2108,12 @@ private final class NavGraphBuilder {
         for (index, street) in scape.localStreets.enumerated() {
             append([street], half: scape.localStreetHalfWidth(index))
         }
-        append([scape.avenue], half: 3)
         if includeArterials {
+            append([CityBridge.approach, CityBridge.stub], half: CityBridge.halfWidth)
             for road in scape.arterials {
                 append([road.points], half: road.halfWidth)
             }
         }
-        let entries = scape.plots.compactMap { scape.entryPath(for: $0.id) }
-        append(entries, half: 1.5, crossAnywhere: true)
         return segments
     }
 }

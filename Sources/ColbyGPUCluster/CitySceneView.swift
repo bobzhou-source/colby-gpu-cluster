@@ -157,23 +157,10 @@ struct CitySceneStaticPaths {
         return reach < campClearingRadius || reach - treeCanopyRadius(tree) < campRingRadius + 0.3
     }
     let agentLayoutID = UUID()
-    struct CulledPath {
-        let path: Path
-        let bounds: CGRect
-        let isCivic: Bool
-
-        init(path: Path, bounds: CGRect, isCivic: Bool = false) {
-            self.path = path
-            self.bounds = bounds
-            self.isCivic = isCivic
-        }
-    }
-
     /// Projected paint of one road layer, filled pass by pass so every
     /// sidewalk sits under every curb, every curb under all asphalt, and the
     /// markings on top: corners and tees then read as one paved surface.
     struct RoadPaint {
-        var entry = Path()
         var sidewalk = Path()
         var curb = Path()
         var asphalt = Path()
@@ -183,7 +170,71 @@ struct CitySceneStaticPaths {
         var zebra = Path()
     }
 
+    /// Retained ground paint for parking; no slab or raised road surface.
+    struct ParkingPaint {
+        private(set) var curb = Path()
+        private(set) var asphalt = Path()
+        private(set) var planting = Path()
+        private(set) var aprons = Path()
+        private(set) var lines = Path()
+        private(set) var stalls = Path()
+        private(set) var stopBases = Path()
+        private(set) var stops = Path()
 
+        init(lots: [CityParkingLot]) {
+            func add(_ rect: CGRect, z: CGFloat = 0, to path: inout Path) {
+                guard rect.width > 0, rect.height > 0 else { return }
+                path.addPath(CitySceneStaticPaths.closedPath(CitySceneStaticPaths.projectedCorners(rect, z: z)))
+            }
+            let edge = CityRoadNetwork.curbWidth
+            for lot in lots {
+                add(lot.rect, to: &curb)
+                let inside = lot.rect.insetBy(dx: edge, dy: edge)
+                add(inside, to: &asphalt)
+                let drive = lot.drivewayRect
+                // Overlap the road seam and cut through the inner edge of the
+                // lot's curb. Keep the apron exactly its authored width.
+                let alongX = drive.maxX <= lot.rect.minX || drive.minX >= lot.rect.maxX
+                add(drive.insetBy(dx: alongX ? -(edge + 0.03) : 0, dy: alongX ? 0 : -(edge + 0.03)), to: &aprons)
+                for rowHeading: CGFloat in [-1, 1] {
+                    let row = lot.stalls.reduce(CGRect.null) { bounds, stall in
+                        stall.heading.dy * rowHeading > 0 ? bounds.union(stall.rect) : bounds
+                    }
+                    guard !row.isNull else { continue }
+                    let atNorth = rowHeading < 0
+                    let stripStart = atNorth ? inside.minY : row.maxY + 0.12
+                    let stripEnd = atNorth ? row.minY - 0.12 : inside.maxY
+                    if stripEnd > stripStart {
+                        add(CGRect(x: row.minX - 0.27, y: stripStart,
+                                   width: row.width + 0.54, height: stripEnd - stripStart), to: &planting)
+                    }
+                }
+                let aisle = lot.aisleRect
+                if let start = lot.stalls.first?.rect.minX, let end = lot.stalls.last?.rect.maxX {
+                    for y in [aisle.minY + 0.13, aisle.maxY - 0.13] {
+                        add(CGRect(x: start, y: y, width: end - start, height: 0.055), to: &lines)
+                    }
+                }
+                for stall in lot.stalls {
+                    let rect = stall.rect
+                    let pointsNorth = stall.heading.dy < 0
+                    let head = pointsNorth ? rect.minY : rect.maxY
+                    let stripe: CGFloat = 0.08
+                    let markStart = rect.minY + (pointsNorth ? 0 : 0.12)
+                    let markLength = rect.height - 0.12
+                    for x in [rect.minX, rect.maxX] {
+                        add(CGRect(x: x - stripe / 2, y: markStart, width: stripe, height: markLength), to: &stalls)
+                    }
+                    add(CGRect(x: rect.minX, y: head - stripe / 2, width: rect.width, height: stripe), to: &stalls)
+                    let stopWidth = rect.width * 0.58
+                    let stopY = head - stall.heading.dy * 0.16
+                    let stop = CGRect(x: rect.midX - stopWidth / 2, y: stopY - 0.065, width: stopWidth, height: 0.13)
+                    add(stop.insetBy(dx: -0.04, dy: -0.04), to: &stopBases)
+                    add(stop, z: 0.06, to: &stops)
+                }
+            }
+        }
+    }
 
     /// One retained massif with model dimensions and precomputed projected paths.
     struct Mountain {
@@ -279,18 +330,12 @@ struct CitySceneStaticPaths {
     let ground: Path
     /// World-space terrain extent, derived once from the current city geometry.
     let groundWorldBounds: CGRect
-    /// Grid extent rounded out to grid intervals so it always covers terrain.
-    let gridWorldBounds: CGRect
-    let grid: Path
     let river: Path
     let riverIsland: Path
     /// Road paint per network layer; the painter picks the active layers.
     let roadPaint: [CityRoadNetwork.Layer: RoadPaint]
-    let blockOutlines: [CulledPath]
+    let parkingPaint: ParkingPaint
     let bridgeTop: Path
-    let bridgeSoutheast: Path
-    let bridgeSouthwest: Path
-    let avenuePath: Path
     let renderBoundsByPlotID: [String: CGRect]
     /// World-space placement registry: every static feature's footprint.
     let occupancy: CityOccupancy
@@ -320,12 +365,12 @@ struct CitySceneStaticPaths {
     let forestIndex: ProjectedCullIndex
     let propIndex: ProjectedCullIndex
     let parkedCarIndex: ProjectedCullIndex
-    /// Grid, road segments, intersections, crosswalks, painted city
-    /// sidewalk (1/0), block outlines.
+    /// Version, road segments, intersections, crosswalks, sidewalk flag,
+    /// followed by the retained plot and parking-lot rectangles.
     let geometrySignature: [Int]
 
     init(scape: CityScape) {
-        let terrainBounds = Self.worldBounds(for: scape).insetBy(dx: -16, dy: -16)
+        let terrainBounds = Self.groundBounds(plots: scape.plots)
         self.groundWorldBounds = terrainBounds
         self.ground = Self.closedPath([
             IsoProjection.project(terrainBounds.minX, terrainBounds.minY),
@@ -342,11 +387,15 @@ struct CitySceneStaticPaths {
         let plotKeepouts = scape.plots.map {
             CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).insetBy(dx: -4, dy: -4)
         }
-        let bridgeSpan = scape.bridgeDeck
-        let deckKeepout = CGRect(
-            x: bridgeSpan.min.0, y: bridgeSpan.min.1,
-            width: bridgeSpan.max.0 - bridgeSpan.min.0, height: bridgeSpan.max.1 - bridgeSpan.min.1
-        ).insetBy(dx: -2.5, dy: -2.5)
+        let lotKeepouts = scape.parkingLots.flatMap { [$0.rect, $0.drivewayRect] }
+        let chasm = CityRenderer.worksChasmBounds(
+            plots: scape.plots.filter(\.isCivic), groundWorldBounds: terrainBounds, gate: scape.worksGate
+        )
+        let deckKeepout = CityBridge.natureClearance
+        func clearsReservedGround(_ rect: CGRect) -> Bool {
+            !deckKeepout.intersects(rect) && !(chasm?.intersects(rect) ?? false)
+                && !lotKeepouts.contains { $0.intersects(rect) }
+        }
         var riverKeepout = Path()
         if let first = scape.river.first {
             riverKeepout.move(to: CGPoint(x: first.0, y: first.1))
@@ -425,7 +474,13 @@ struct CitySceneStaticPaths {
                         >= ($0.radius + radius) * 0.9
                 }
 
+                let companion = CGRect(
+                    x: candidate.companionX - candidate.companionRadius,
+                    y: candidate.companionY - candidate.companionRadius,
+                    width: 2 * candidate.companionRadius, height: 2 * candidate.companionRadius
+                )
                 if safeTerrain.contains(candidate.footprint),
+                   clearsReservedGround(candidate.footprint.union(companion)),
                    clearsPlots,
                    clearsInfrastructure,
                    clearsMountains {
@@ -460,7 +515,7 @@ struct CitySceneStaticPaths {
             }),
             arterialClearance(point) > radius + 1,
             Self.polylineDistance(from: point, to: scape.river) > radius + 3,
-            !deckKeepout.insetBy(dx: -3, dy: -3).contains(point),
+            clearsReservedGround(CGRect(x: px - radius, y: py - radius, width: 2 * radius, height: 2 * radius)),
             !titanKeepout.insetBy(dx: -radius, dy: -radius).contains(point),
             mountains.allSatisfy({
                 hypot($0.x - point.x, $0.y - point.y)
@@ -496,7 +551,7 @@ struct CitySceneStaticPaths {
         func acceptsWoodlandPoint(_ point: CGPoint) -> Bool {
             terrainBounds.insetBy(dx: 1.5, dy: 1.5).contains(point)
                 && !plotKeepouts.contains(where: { $0.contains(point) })
-                && !deckKeepout.contains(point)
+                && clearsReservedGround(CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4))
                 && !riverKeepout.contains(point)
                 && !titanKeepout.contains(point)
                 && Self.polylineDistance(from: point, to: scape.river) > 3
@@ -559,7 +614,11 @@ struct CitySceneStaticPaths {
             forest.append(contentsOf: clusterTrees)
         }
 
-        let landmarkSeed = forest.max { lhs, rhs in
+        let landmarkRadius = Self.treeCanopyRadius(Tree(x: 0, y: 0, size: Tree.landmarkSize))
+        let landmarkSeed = forest.lazy.filter { tree in
+            clearsReservedGround(CGRect(x: tree.x - landmarkRadius, y: tree.y - landmarkRadius,
+                                        width: 2 * landmarkRadius, height: 2 * landmarkRadius))
+        }.max { lhs, rhs in
             func plotClearance(_ tree: Tree) -> CGFloat {
                 plotKeepouts.map { rect in
                     hypot(tree.x - rect.midX, tree.y - rect.midY)
@@ -587,6 +646,7 @@ struct CitySceneStaticPaths {
                 }
             }
             guard distanceFromLandmark >= max(14, forestClusterRadius * 1.05),
+                  clearsReservedGround(CGRect(x: center.x - 6.5, y: center.y - 6.5, width: 13, height: 13)),
                   !titanKeepout.insetBy(dx: -6.5, dy: -6.5).contains(center),
                   arterialClearance(center) >= 7,
                   surroundingTreeCount >= 16,
@@ -615,57 +675,26 @@ struct CitySceneStaticPaths {
                 Self.campClearingExcludes(tree, camp: $0.center)
             }
         }
+        // These trees are intentional fixtures on the landscaped strips.
+        // The same retained tree pipeline supplies culling, shadows, and hits.
+        let woodlandCount = forest.count
+        for lot in scape.parkingLots {
+            for point in lot.treePositions {
+                forest.append(Tree(x: point.x, y: point.y, size: 0.55))
+            }
+        }
         self.campgrounds = campgrounds
         self.giantTree = landmark
         self.forest = forest.sorted {
             ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
         }
-        let minX = (terrainBounds.minX / 10).rounded(.down) * 10
-        let maxX = (terrainBounds.maxX / 10).rounded(.up) * 10
-        let minY = (terrainBounds.minY / 10).rounded(.down) * 10
-        let maxY = (terrainBounds.maxY / 10).rounded(.up) * 10
-        self.gridWorldBounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-        var grid = Path()
-        for value in stride(from: minX, through: maxX, by: 10) {
-            grid.move(to: IsoProjection.project(value, minY))
-            grid.addLine(to: IsoProjection.project(value, maxY))
-        }
-        for value in stride(from: minY, through: maxY, by: 10) {
-            grid.move(to: IsoProjection.project(minX, value))
-            grid.addLine(to: IsoProjection.project(maxX, value))
-        }
-        self.grid = grid
         self.river = Self.closedPath(scape.river.map { IsoProjection.project($0.0, $0.1) })
         self.riverIsland = Self.closedPath(CityScape.riverIslandPolygon().map { IsoProjection.project($0.0, $0.1) })
 
         let roadPaint = Self.roadPaint(scape: scape)
         self.roadPaint = roadPaint
-
-        self.blockOutlines = scape.blocks.map { block in
-            let bounds = CGRect(x: block.bounds.x, y: block.bounds.y, width: block.bounds.w, height: block.bounds.d)
-            let corners = [
-                IsoProjection.project(bounds.minX, bounds.minY, 0.15),
-                IsoProjection.project(bounds.maxX, bounds.minY, 0.15),
-                IsoProjection.project(bounds.maxX, bounds.maxY, 0.15),
-                IsoProjection.project(bounds.minX, bounds.maxY, 0.15),
-            ]
-            return CulledPath(path: Self.closedPath(corners), bounds: Self.bounds(for: corners))
-        }
-
-        let deck = scape.bridgeDeck
-        let x = deck.min.0, y = deck.min.1, w = deck.max.0 - deck.min.0, d = deck.max.1 - deck.min.1, h: CGFloat = 0.5
-        let a = IsoProjection.project(x, y, h), b = IsoProjection.project(x + w, y, h), c = IsoProjection.project(x + w, y + d, h), e = IsoProjection.project(x, y + d, h)
-        let b0 = IsoProjection.project(x + w, y), c0 = IsoProjection.project(x + w, y + d), e0 = IsoProjection.project(x, y + d)
-        self.bridgeTop = Self.closedPath([a, b, c, e])
-        self.bridgeSoutheast = Self.closedPath([b, b0, c0, c])
-        self.bridgeSouthwest = Self.closedPath([e, c, c0, e0])
-        var avenuePath = Path()
-        let avenuePoints = scape.avenue.map { IsoProjection.project($0.0, $0.1, 0.06) }
-        if let first = avenuePoints.first {
-            avenuePath.move(to: first)
-            avenuePath.addLines(Array(avenuePoints.dropFirst()))
-        }
-        self.avenuePath = avenuePath
+        self.parkingPaint = ParkingPaint(lots: scape.parkingLots)
+        self.bridgeTop = Self.closedPath(Self.projectedCorners(scape.bridgeDeck, z: CityBridge.deckZ))
         self.renderBoundsByPlotID = Dictionary(uniqueKeysWithValues: scape.plots.map { plot in
             var bounds = Self.renderBounds(for: plot)
             if plot.isCivic {
@@ -688,9 +717,11 @@ struct CitySceneStaticPaths {
         var occupancy = CityOccupancy(scape: scape)
         // Forest trees reserve their canopy for placement; feet only route
         // around the trunk.
-        for tree in self.forest {
+        for (index, tree) in forest.enumerated() {
             let model = CityVoxelTree.model(for: tree)
-            occupancy.register(center: (tree.x, tree.y), half: model.canopyRadius(tree), tag: .woodland)
+            if index < woodlandCount {
+                occupancy.register(center: (tree.x, tree.y), half: model.canopyRadius(tree), tag: .woodland)
+            }
             occupancy.register(center: (tree.x, tree.y), half: model.trunkRadius(tree), tag: .tree)
         }
         // The clearing is a placement reservation; the equipment inside it
@@ -715,13 +746,13 @@ struct CitySceneStaticPaths {
             )
         }
         occupancy.register(rect: titanKeepout, tag: .terrain)
-        let chasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: terrainBounds, spriteAtlas: .shared)
+        let paintedChasm = CityRenderer.worksChasmBounds(scape: scape, groundWorldBounds: terrainBounds, spriteAtlas: .shared)
         self.placement = CityPlacementResolver.resolve(
             scape: scape,
             occupancy: &occupancy,
             groundBounds: terrainBounds,
             undressedStreets: Set(scape.localStreets.indices.filter {
-                CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: chasm, gate: scape.worksGate)
+                CityRenderer.isUnpaintedCivicStreet(scape.localStreets[$0], chasm: paintedChasm, gate: scape.worksGate)
             })
         )
         self.occupancy = occupancy
@@ -742,14 +773,26 @@ struct CitySceneStaticPaths {
         let carBounds = self.placement.parkedCars.map(Self.parkedCarProjectedBounds)
         self.parkedCarProjectedBounds = carBounds
         self.parkedCarIndex = ProjectedCullIndex(bounds: carBounds)
-        self.geometrySignature = [
-            1,
+        var signature = [
+            2,
             scape.roadNetwork.segments.count,
             scape.roadNetwork.intersections.count,
             scape.roadNetwork.crosswalks.count,
             roadPaint[.city]?.sidewalk.isEmpty == false ? 1 : 0,
-            self.blockOutlines.count,
+            scape.plots.count,
+            scape.parkingLots.count,
         ]
+        func appendRect(_ rect: CGRect) {
+            for value in [rect.minX, rect.minY, rect.width, rect.height] {
+                signature.append(Int((value * 1000).rounded()))
+            }
+        }
+        for plot in scape.plots { appendRect(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)) }
+        for lot in scape.parkingLots {
+            appendRect(lot.rect)
+            appendRect(lot.drivewayRect)
+        }
+        self.geometrySignature = signature
     }
 
     func matchesFramedScape(_ scape: CityScape) -> Bool {
@@ -910,9 +953,7 @@ struct CitySceneStaticPaths {
         }
     }
 
-    /// Projected road paint for every network layer: entry drives, sidewalk
-    /// and curb bands, asphalt with square intersection caps, absolute-phase
-    /// centreline dashes kept out of intersection boxes, and zebra bars.
+    /// Projected sidewalk and curb bands, joined asphalt, and markings.
     private static func roadPaint(scape: CityScape) -> [CityRoadNetwork.Layer: RoadPaint] {
         let network = scape.roadNetwork
         var paint = Dictionary(uniqueKeysWithValues: CityRoadNetwork.Layer.allCases.map { ($0, RoadPaint()) })
@@ -921,19 +962,31 @@ struct CitySceneStaticPaths {
             path.addLines(corners.map { IsoProjection.project($0.x, $0.y) })
             path.closeSubpath()
         }
-        // Entry drives: driveway asphalt under the sidewalks, square-jointed.
-        for plot in scape.plots {
-            guard let entry = scape.entryPath(for: plot.id) else { continue }
-            let layer: CityRoadNetwork.Layer = plot.isCivic ? .civic : .city
-            let half = CityRoadNetwork.entryDriveHalfWidth
-            for (start, end) in zip(entry, entry.dropFirst()) where start != end {
-                add(CityRoadNetwork.quad(CGPoint(x: start.0, y: start.1), CGPoint(x: end.0, y: end.1),
-                                         half: half, startExtension: half, endExtension: half),
-                    to: &paint[layer, default: RoadPaint()].entry)
+        // Add round patches only at interior joints; the two exposed ends
+        // are square, including the flush seam at the bridge.
+        let country = network.segments.filter { $0.layer == .country }
+        if let first = country.first {
+            var layer = RoadPaint()
+            for segment in country {
+                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half,
+                                         startExtension: 0, endExtension: 0), to: &layer.asphalt)
+                add(CityRoadNetwork.quad(segment.a, segment.b, half: 0.08,
+                                         startExtension: 0, endExtension: 0), to: &layer.goldSolid)
             }
+            for sample in CityBridge.approach.dropFirst().dropLast() {
+                func joint(radius: CGFloat) -> [CGPoint] {
+                    (0..<24).map { step in
+                        let angle = -2 * CGFloat.pi * CGFloat(step) / 24
+                        return CGPoint(x: sample.0 + radius * cos(angle), y: sample.1 + radius * sin(angle))
+                    }
+                }
+                add(joint(radius: first.half), to: &layer.asphalt)
+                add(joint(radius: 0.08), to: &layer.goldSolid)
+            }
+            paint[.country] = layer
         }
         let curb = CityRoadNetwork.curbWidth
-        for segment in network.segments {
+        for segment in network.segments where segment.layer != .country {
             var layerPaint = paint[segment.layer, default: RoadPaint()]
             let sidewalk = CityRoadNetwork.sidewalkWidth(forHalf: segment.half)
             let startCap = network.capExtension(of: segment, atStart: true)
@@ -1066,21 +1119,19 @@ struct CitySceneStaticPaths {
         return best
     }
 
-    private static func worldBounds(for scape: CityScape) -> CGRect {
-        var bounds = scape.plots.reduce(CGRect.null) { bounds, plot in
+    static func groundBounds(plots: [CityPlot]) -> CGRect {
+        var bounds = plots.reduce(CityBridge.deck) { bounds, plot in
             bounds.union(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d))
         }
-        let deck = scape.bridgeDeck
-        let contextPoints = scape.avenue + scape.river + [
-            deck.min,
-            (deck.max.0, deck.min.1),
-            deck.max,
-            (deck.min.0, deck.max.1),
-        ]
-        for point in contextPoints {
-            bounds = bounds.union(CGRect(x: point.0, y: point.1, width: 0, height: 0))
+        for (x, y) in CityBridge.approach + CityScape.riverPolygon() {
+            bounds = bounds.union(CGRect(x: x, y: y, width: 0, height: 0))
         }
-        return bounds
+        return bounds.insetBy(dx: -16, dy: -16)
+    }
+
+    static func projectedCorners(_ rect: CGRect, z: CGFloat = 0) -> [CGPoint] {
+        [IsoProjection.project(rect.minX, rect.minY, z), IsoProjection.project(rect.maxX, rect.minY, z),
+         IsoProjection.project(rect.maxX, rect.maxY, z), IsoProjection.project(rect.minX, rect.maxY, z)]
     }
 
     private static func closedPath(_ points: [CGPoint]) -> Path {

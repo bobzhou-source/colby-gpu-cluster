@@ -811,7 +811,7 @@ final class CityAgentSystem {
                 }
             }
             guard !alreadyWalking, let door = graph.doorway(forPlot: dropoff.plotID),
-                  let curb = graph.nearestNode(to: dropoff.position, kinds: [.sidewalk, .apron, .crosswalk]),
+                  let curb = graph.nearestNode(to: dropoff.walkAccess, kinds: [.sidewalk, .apron, .crosswalk]),
                   curb != door else { continue }
             guard agents.count < 100 else { continue }
             let id = "commuter-\(dropoff.jobID)"

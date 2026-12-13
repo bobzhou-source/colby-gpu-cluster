@@ -27,13 +27,9 @@ enum CityRiverLife {
         return result
     }()
 
-    /// Keep props and ripple rings out from underneath the deck.
-    static func isNearBridge(x: CGFloat, y: CGFloat, scape: CityScape) -> Bool {
-        let deck = scape.bridgeDeck
-        let midY = (deck.min.1 + deck.max.1) / 2
-        let clampedX = min(max(x, deck.min.0), deck.max.0)
-        let dx = x - clampedX, dy = y - midY
-        return dx * dx + dy * dy < 36
+    /// World-space exclusion for the deck and both dry-land abutments.
+    static func isNearBridge(x: CGFloat, y: CGFloat) -> Bool {
+        CityBridge.natureClearance.contains(CGPoint(x: x, y: y))
     }
 
     static let unit = (IsoProjection.s * IsoProjection.s + IsoProjection.fy * IsoProjection.fy).squareRoot()
@@ -96,8 +92,6 @@ extension CityRenderer {
             let hash = value.distribution
             guard hash >= 0.5 else { continue }
             let s = (CGFloat(Double(index % 9)) / 9 + CGFloat(hash) * 0.08).truncatingRemainder(dividingBy: 1)
-            // The bridge deck hides the corridor stretch; skip unseen sparkle.
-            if (0.46...0.62).contains(s) { continue }
             var lateral = (CGFloat(hash) - 0.5) * 2 * (CityScape.riverHalfWidth(s) - 1.5)
             // Keep sparkle off the island lens.
             let lens = CityScape.riverIslandHalfLens(s)
@@ -105,6 +99,7 @@ extension CityRenderer {
                 lateral = CityScape.riverIslandLateral - lens - 1.5
             }
             let world = CityScape.riverPoint(s, lateral: lateral)
+            guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = IsoProjection.project(world.x, world.y, 0.02)
             guard visible.contains(point) else { continue }
             context.fill(Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1)), with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
@@ -125,8 +120,9 @@ extension CityRenderer {
         let ink = CalmCityStyle.ink.color
         for station in CityRiverLife.stations {
             let hash = station.hash
-            guard hash % 6 == 4, !CityRiverLife.isNearBridge(x: station.x, y: station.y, scape: scape) else { continue }
+            guard hash % 6 == 4 else { continue }
             let world = Self.waterStations[station.index]
+            guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let center = IsoProjection.project(world.x, world.y, 0.02)
             guard visibleRect.contains(center) else { continue }
             if reduceMotion {
@@ -169,7 +165,7 @@ extension CityRenderer {
             guard storm || hash % 3 == 0 else { continue }
             let world = Self.waterStations[station.index]
             let center = IsoProjection.project(world.x, world.y, 0.03)
-            guard visible.contains(center), !CityRiverLife.isNearBridge(x: world.x, y: world.y, scape: scape) else { continue }
+            guard visible.contains(center), !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let period = 0.78 + Double((hash >> 4) % 11) * 0.045
             let cycle = time / period + Double((hash >> 12) % 71) / 71
             let phase = cycle - floor(cycle)
@@ -216,7 +212,7 @@ extension CityRenderer {
             let spread = (CGFloat((hash >> 4) % 61) / 61 - 0.5) * 0.7
             let height = 0.6 + CGFloat((hash >> 10) % 41) / 41 * 0.4
             return (point: CGPoint(x: world.x, y: world.y + spread), height: height, cattail: hash % 10 < 3)
-        }
+        }.filter { !CityRiverLife.isNearBridge(x: $0.point.x, y: $0.point.y) }
         return (world: world, stems: stems, phase: Double(station.index) * 0.62)
     }
 
@@ -228,8 +224,7 @@ extension CityRenderer {
         var stems = Path(), heads = Path()
         for clump in Self.riverReeds {
             let world = clump.world
-            guard visible.contains(IsoProjection.project(world.x, world.y)),
-                  !CityRiverLife.isNearBridge(x: world.x, y: world.y, scape: scape) else { continue }
+            guard visible.contains(IsoProjection.project(world.x, world.y)) else { continue }
             let breeze = reduceMotion ? 0.6 : 0.63 + 0.37 * sin(time * 2.2 + clump.phase)
             let lean = CGFloat(0.035 + (0.09 + 0.38 * wind) * breeze)
             for stem in clump.stems {
@@ -288,7 +283,7 @@ extension CityRenderer {
                 lateral = CityScape.riverIslandLateral - lens - 1.5
             }
             let world = CityScape.riverPoint(s, lateral: lateral)
-            guard !CityRiverLife.isNearBridge(x: world.x, y: world.y, scape: scape) else { continue }
+            guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = IsoProjection.project(world.x, world.y, 0.02)
             // Screen-space heading from the flow direction at this station.
             let aheadWorld = CityScape.riverPoint(min(1, s + 0.01), lateral: lateral)

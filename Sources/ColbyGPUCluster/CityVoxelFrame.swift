@@ -200,9 +200,9 @@ extension CityRenderer {
         }
         gatherFestivalLights(into: field, plan: plan)
         if !frame.vehicles.commuteByPlotID.isEmpty {
-            for plot in scape.sortedPlots where chasm == nil || !plot.isCivic {
+            for plot in scape.sortedPlots {
                 guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
-                for car in cars { carLights(car) }
+                for car in cars where chasm?.contains(car.worldPosition) != true { carLights(car) }
             }
         }
         if frame.campground.tentCount > 0 {

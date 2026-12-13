@@ -101,7 +101,8 @@ func cityStreetIntersectionPoints(scape: CityScape) -> [(CGFloat, CGFloat)] {
 /// own tag and query against everything already here.
 struct CityOccupancy: Sendable, Equatable {
     enum Tag: String, Sendable, Hashable, CaseIterable {
-        case road, entryPath, avenue, river, bridge
+        case road, avenue, river, bridge
+        case parkingLot, parkingDriveway, parkingStall
         case plot, plotCore, building, shop, tree
         case lamp, intersection, lotCorner
         /// Physical camp equipment (hearth, padded tents, benches, thermos,
@@ -116,8 +117,6 @@ struct CityOccupancy: Sendable, Equatable {
         /// Small fixed furniture that is not a resolved prop: café tables
         /// and seated patrons, festival pole bases, works-gate piers.
         case fixture
-        /// Band a GPU plot keeps for curb cars; props stay out of it.
-        case curbLane
     }
 
     struct Footprint: Sendable, Equatable {
@@ -335,20 +334,21 @@ extension CityOccupancy {
     /// decides the surface separately, so a prop is either wholly on a slab
     /// or wholly on open ground.
     static let propBlockers: [Tag: CGFloat] = [
-        .road: 0.2, .entryPath: 0.2, .avenue: 0.3, .river: 0.25, .bridge: 0.25,
+        .road: 0.2, .avenue: 0.3, .river: 0.25, .bridge: 0.25,
+        .parkingLot: 0.25, .parkingDriveway: 0.25,
         .building: 0.15, .shop: 0.3, .tree: 0.25, .woodland: 0.25,
         .lamp: 0.3, .intersection: 0.3, .lotCorner: 0.2,
         .campground: 0.2, .campClearing: 0.2, .terrain: 0.5, .prop: 0.4, .parkedCar: 0.4,
-        .activity: 0.3, .fixture: 0.25, .curbLane: 0.05,
+        .activity: 0.3, .fixture: 0.25,
     ]
 
-    /// Center clearances for curb seats. The whole vehicle must also clear
-    /// the actual obstacles, including roads crossing the lane.
+    /// Vehicle-body clearances; street and lot pavement are the parking
+    /// surface, not obstacles. Physical fixtures sit outside the stall box.
     static let parkedCarBlockers: [Tag: CGFloat] = [
-        .building: 0.8, .shop: 1.1, .tree: 0.8, .woodland: 0.8,
-        .lamp: 0.9, .intersection: 1.5, .lotCorner: 1.3,
-        .campground: 0.2, .campClearing: 0.2, .terrain: 0.5, .prop: 0.9, .parkedCar: 0.5,
-        .activity: 0.9,
+        .plot: 0.05, .building: 0.1, .shop: 0.15, .tree: 0.1, .woodland: 0.1,
+        .lamp: 0.1, .intersection: 0.25, .river: 0.15, .bridge: 0.15,
+        .campground: 0.2, .campClearing: 0.2, .terrain: 0.25, .prop: 0.15, .parkedCar: 0.15,
+        .activity: 0.15, .fixture: 0.15, .parkingDriveway: 0.1,
     ]
 
     /// Registers everything derivable from the scape alone. Campground
@@ -356,26 +356,31 @@ extension CityOccupancy {
     /// before placement resolution runs.
     init(scape: CityScape) {
         self.init()
-        for (index, street) in scape.localStreets.enumerated() {
-            register(polyline: street, halfWidth: scape.localStreetHalfWidth(index), tag: .road)
-        }
-        register(polyline: scape.avenue, halfWidth: 3.0, tag: .avenue)
-        for road in scape.arterials {
-            register(polyline: road.points, halfWidth: road.halfWidth, tag: road.occupancyTag)
+        for segment in scape.roadNetwork.segments {
+            let tag: Tag = segment.half > 1 ? .avenue : .road
+            if segment.isHorizontal || segment.isVertical {
+                register(rect: scape.roadNetwork.asphaltRect(for: segment), tag: tag)
+            } else {
+                let dx = segment.b.x - segment.a.x, dy = segment.b.y - segment.a.y
+                let scale = segment.half / hypot(dx, dy)
+                let x = -dy * scale, y = dx * scale
+                let a = segment.a, b = segment.b
+                register(polygon: [(a.x + x, a.y + y), (b.x + x, b.y + y),
+                                   (b.x - x, b.y - y), (a.x - x, a.y - y)], tag: tag)
+            }
         }
         register(polygon: scape.river, tag: .river)
+        for lot in scape.parkingLots {
+            register(rect: lot.rect, tag: .parkingLot)
+            register(rect: lot.drivewayRect, tag: .parkingDriveway)
+            for stall in lot.stalls { register(rect: stall.rect, tag: .parkingStall) }
+            for tree in lot.treePositions { register(center: (tree.x, tree.y), half: 0.3, tag: .tree) }
+        }
         for plot in scape.plots {
-            if let entry = scape.entryPath(for: plot.id) {
-                register(polyline: entry, halfWidth: 1.5, tag: .entryPath)
-            }
             let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
             // Civic plots float over the works chasm, which opens past the slab.
             register(rect: plot.isCivic ? slab.insetBy(dx: -4.5, dy: -4.5) : slab, tag: .plot)
             register(rect: slab.insetBy(dx: 0.8, dy: 0.8), tag: .plotCore)
-            if !plot.isCivic {
-                register(rect: CityPlacementResolver.curbLaneRect(for: plot), tag: .curbLane)
-                register(rect: CityVehicleSystem.curbAccessRect(for: plot), tag: .curbLane)
-            }
             for building in plot.buildings {
                 register(
                     rect: CGRect(x: plot.x + building.ox, y: plot.y + building.oy, width: building.bw, height: building.bd),
@@ -390,14 +395,7 @@ extension CityOccupancy {
             }
             register(center: (plot.lotCorner.x, plot.lotCorner.y), half: 0.5, tag: .lotCorner)
         }
-        let deck = scape.bridgeDeck
-        register(
-            rect: CGRect(
-                x: deck.min.0, y: deck.min.1,
-                width: deck.max.0 - deck.min.0, height: deck.max.1 - deck.min.1
-            ),
-            tag: .bridge
-        )
+        register(rect: scape.bridgeDeck, tag: .bridge)
         for lamp in scape.lamps {
             register(center: lamp, half: 0.3, tag: .lamp)
         }
@@ -538,8 +536,9 @@ struct CityPlacementPlan: Sendable, Equatable {
     var activities: [String: CityWhimsy.ActivityScene] = [:]
     let props: [Prop]
     let parkedCars: [ParkedCar]
-    /// Curb-lane seats for parked commute cars, nearest the lot corner first.
-    let commuteSpots: [String: [CGPoint]]
+    /// Distinct parking assignments, nearest available lot stalls first.
+    let commuteSpots: [String: [CityParkingSpot]]
+    let occupiedBays: [CityParkingSpot]
     /// Ground spots for the CPU queue crowd by the works gate, nearest the
     /// gate first: open sidewalk/plaza only, never asphalt, slab or furniture.
     var cpuQueueSlots: [CGPoint] = []
@@ -548,13 +547,6 @@ struct CityPlacementPlan: Sendable, Equatable {
 }
 
 enum CityPlacementResolver {
-    /// Curb lane: parked cars sit this far inside a plot's street-facing edge.
-    static let curbLaneInset: CGFloat = 0.8
-    /// The longest and widest model covers any future commuter assigned a seat.
-    private static let curbSeatVehicle = CityScale.Vehicle.serviceTruck
-    private static let commuteSeatPitch = curbSeatVehicle.length + 0.4
-    static let curbFootprintBlockers = Set(CityOccupancy.parkedCarBlockers.keys)
-        .union([.road, .entryPath, .avenue, .fixture])
     /// Height of a GPU plot podium top, where slab props stand.
     static let slabZ: CGFloat = CityWhimsy.plotSlabHeight
     /// A slab prop keeps its whole footprint this far inside the podium wall.
@@ -591,7 +583,7 @@ enum CityPlacementResolver {
 
     /// What a CPU-queue waiter's standing spot must clear.
     static let queueWaiterBlockers: [CityOccupancy.Tag: CGFloat] = [
-        .road: 0.15, .avenue: 0.2, .entryPath: 0.15, .intersection: 0.1, .river: 0.3, .bridge: 0.3,
+        .road: 0.15, .avenue: 0.2, .parkingLot: 0.15, .parkingDriveway: 0.15, .intersection: 0.1, .river: 0.3, .bridge: 0.3,
         .plot: 0.25, .building: 0.25, .shop: 0.25, .tree: 0.2, .lamp: 0.2, .lotCorner: 0.1,
         .prop: 0.25, .fixture: 0.2, .parkedCar: 0.25, .campground: 0.25, .terrain: 0.3, .activity: 0.25,
     ]
@@ -621,17 +613,6 @@ enum CityPlacementResolver {
         return slots
     }
 
-    static func commuteSeatFootprint(at center: CGPoint) -> CGRect {
-        CityActorFootprints.roadVehicleBounds(center: center, heading: CGVector(dx: -1, dy: 0), style: curbSeatVehicle)
-    }
-
-    /// Every spot a curb car may take on a plot: the band along the
-    /// street-facing (y + d) edge between the outermost car seats.
-    static func curbLaneRect(for plot: CityPlot) -> CGRect {
-        let depth = curbSeatVehicle.width
-        return CGRect(x: plot.x + 0.35, y: plot.y + plot.d - curbLaneInset - depth / 2, width: plot.w - 0.7, height: depth)
-    }
-
     /// The walkable surface a prop footprint stands on wholly: `slabZ`
     /// when it lies inside a GPU podium at least `slabEdgeInset` from the
     /// wall, 0 when it is on open ground `slabClearance` off every podium.
@@ -641,7 +622,7 @@ enum CityPlacementResolver {
         var nearSlab = false
         for footprint in occupancy.footprints {
             switch footprint.tag {
-            case .road, .avenue, .entryPath:
+            case .road, .avenue, .parkingLot, .parkingDriveway:
                 if footprint.rect.insetBy(dx: -roadClearance, dy: -roadClearance).intersects(rect) { return nil }
             case .bridge:
                 if footprint.rect.insetBy(dx: -slabClearance, dy: -slabClearance).intersects(rect) { return nil }
@@ -653,7 +634,7 @@ enum CityPlacementResolver {
                 break
             }
         }
-        for polygon in occupancy.polygons where polygon.tag == .river {
+        for polygon in occupancy.polygons where polygon.tag == .river || polygon.tag == .road || polygon.tag == .avenue {
             if polygon.intersects(rect: rect.insetBy(dx: -slabClearance, dy: -slabClearance)) { return nil }
         }
         guard nearSlab else { return 0 }
@@ -698,15 +679,6 @@ enum CityPlacementResolver {
         return nil
     }
 
-    /// Keep the authored center clearances and ensure the body itself does
-    /// not nose into a blocker or the asphalt crossing the curb lane.
-    private static func isClearForCurbCar(_ footprint: CGRect, in occupancy: CityOccupancy) -> Bool {
-        let gap = CityOccupancy.propBlockers[.parkedCar] ?? 0
-        return occupancy.isClear(point: (footprint.midX, footprint.midY), clearances: CityOccupancy.parkedCarBlockers)
-            && occupancy.isClear(rect: footprint.insetBy(dx: -gap, dy: -gap), blockedBy: [.prop])
-            && occupancy.isClear(rect: footprint, blockedBy: curbFootprintBlockers)
-    }
-
     /// Ports the former render-time placement loops, replacing their
     /// hand-rolled keepouts with occupancy queries. Props resolve first and
     /// register, so parked cars yield to them; both yield to everything the
@@ -743,14 +715,12 @@ enum CityPlacementResolver {
             return true
         }
 
-        // Corner planters dress each GPU podium: the front pair stands just
-        // behind the curb lane, the back pair in the far corners. A corner
-        // taken by a building or the entry drive slides inward along its
-        // edge until the planter clears it.
+        // Corner planters dress the podium; a corner taken by a building
+        // slides inward along its edge until the planter clears it.
         let planterExtent = CityPlacementPlan.Prop.Extent.planter
         for plot in scape.plots where !plot.isCivic {
             let inset = slabEdgeInset + planterExtent.halfWidth + 0.02
-            let frontY = curbLaneRect(for: plot).minY - (CityOccupancy.propBlockers[.curbLane] ?? 0) - planterExtent.halfDepth - 0.02
+            let frontY = plot.y + plot.d - slabEdgeInset - planterExtent.halfDepth - 0.02
             let corners: [(CGFloat, CGFloat)] = [
                 (plot.x + inset, frontY),
                 (plot.x + plot.w - inset, frontY),
@@ -867,54 +837,53 @@ enum CityPlacementResolver {
             _ = place(candidates, kind: .mailbox)
         }
 
-        // Curb-parked cars along each plot's street-facing (y + d) edge:
-        // 0-2 by plot hash, tucked 0.8 off the curb line, desaturated at draw
-        // time. Cars yield to props because props registered first.
+        let candidates = scape.parkingLotSpots + scape.parkingBays
+        let lotCount = scape.parkingLotSpots.count
+        var free = candidates.map { occupancy.isClear(rect: $0.footprint, clearances: CityOccupancy.parkedCarBlockers) }
+        var occupiedBays: [CityParkingSpot] = []
+        func takeSpot(for plot: CityPlot) -> CityParkingSpot? {
+            let x = plot.x + plot.w / 2, y = plot.y + plot.d / 2
+            func nearest(_ indices: Range<Int>) -> Int? {
+                var best: Int?, bestDistance = CGFloat.infinity
+                for index in indices where free[index] {
+                    let point = candidates[index].center
+                    let dx = point.x - x, dy = point.y - y
+                    let distance = dx * dx + dy * dy
+                    if distance < bestDistance { best = index; bestDistance = distance }
+                }
+                return best
+            }
+            while let index = nearest(0..<lotCount) ?? nearest(lotCount..<candidates.count) {
+                free[index] = false
+                let spot = candidates[index]
+                guard occupancy.isClear(rect: spot.footprint, clearances: CityOccupancy.parkedCarBlockers) else { continue }
+                if spot.target == .bay { occupiedBays.append(spot) }
+                return spot
+            }
+            return nil
+        }
         var parkedCars: [CityPlacementPlan.ParkedCar] = []
         for plot in scape.plots {
-            let plotHash = cityStableByteHash(plot.id) & Int.max
-            let count = plotHash % 3
-            guard count > 0 else { continue }
-            let curbY = plot.y + plot.d - curbLaneInset
-            let midX = plot.x + plot.w / 2
+            let count = (cityStableByteHash(plot.id) & Int.max) % 3
             for index in 0..<count {
-                let pitch = curbSeatVehicle.length + 0.65
-                let cx = midX + (CGFloat(index) - CGFloat(count - 1) / 2) * pitch
-                guard cx >= plot.x + 1.35, cx <= plot.x + plot.w - 1.35 else { continue }
+                guard let spot = takeSpot(for: plot) else { break }
                 let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
-                let car = CityVehicleSystem.parked(plotID: plot.id, x: cx, y: curbY, hash: hash)
-                let footprint = car.groundFootprint
-                guard isClearForCurbCar(footprint, in: occupancy) else { continue }
-                occupancy.register(rect: footprint, tag: .parkedCar)
+                let car = CityVehicleSystem.parked(plotID: plot.id, x: spot.center.x, y: spot.center.y, hash: hash, heading: spot.heading)
+                occupancy.register(rect: car.groundFootprint, tag: .parkedCar)
                 parkedCars.append(car)
             }
         }
 
-        // Commute cars park in the same curb lane as the static parked cars:
-        // nose-to-tail along the street-facing (y + d) rim, starting at the
-        // lot-corner end where the entry path arrives and stepping back
-        // along x. Seats register as parked cars so they never stack on a
-        // static car, an activity, or each other.
-        var commuteSpots: [String: [CGPoint]] = [:]
-        for plot in scape.plots where !plot.isCivic {
-            let curbY = plot.y + plot.d - curbLaneInset
-            var seats: [CGPoint] = []
-            var cx = plot.x + plot.w - 1.35
-            while cx >= plot.x + 1.35, seats.count < 14 {
-                let center = CGPoint(x: cx, y: curbY)
-                let footprint = commuteSeatFootprint(at: center)
-                if isClearForCurbCar(footprint, in: occupancy) {
-                    occupancy.register(rect: footprint, tag: .parkedCar)
-                    seats.append(center)
-                    cx -= commuteSeatPitch
-                } else {
-                    // A blocker needn't consume a full berth. Search the
-                    // residual curb instead of stranding a car on the road.
-                    cx -= CityScale.world(9)
-                }
-            }
-            if !seats.isEmpty {
-                commuteSpots[plot.id] = seats
+        // Give every GPU plot a first berth before reserving additional job
+        // slots. Reserve the largest car so workload changes cannot grow a
+        // vehicle into an adjacent stall or walker.
+        let gpuPlots = scape.plots.filter { !$0.isCivic }
+        var commuteSpots: [String: [CityParkingSpot]] = [:]
+        allocation: for _ in 0..<14 where !gpuPlots.isEmpty {
+            for plot in gpuPlots {
+                guard let spot = takeSpot(for: plot) else { break allocation }
+                occupancy.register(rect: spot.footprint, tag: .parkedCar)
+                commuteSpots[plot.id, default: []].append(spot)
             }
         }
 
@@ -923,6 +892,7 @@ enum CityPlacementResolver {
             props: props,
             parkedCars: parkedCars,
             commuteSpots: commuteSpots,
+            occupiedBays: occupiedBays,
             cpuQueueSlots: scape.worksGate.map { cpuQueueSlots(gate: $0, occupancy: occupancy) } ?? [],
             queueAnchors: CityVehicleSystem.validatedQueueAnchors(occupancy: occupancy)
         )

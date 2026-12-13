@@ -21,13 +21,6 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         paths.occupancy.polygons.filter { $0.tag == .river }
     }
 
-    /// The bridge and its approach spans, where walkers cross water at deck height.
-    private var bridgeZone: CGRect {
-        let deck = scape.bridgeDeck
-        return CGRect(x: deck.min.0 - 16, y: deck.min.1 - 16,
-                      width: deck.max.0 - deck.min.0 + 32, height: deck.max.1 - deck.min.1 + 32)
-    }
-
     func testNoSampledWalkerStandsInsideAPhysicalObstacle() throws {
         let graph = CityNavGraph(scape: scape, occupancy: paths.occupancy, groundBounds: paths.groundWorldBounds,
                                  campgrounds: paths.campgrounds)
@@ -39,10 +32,7 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         drivers.pendingGPU = 3
         let obstacles = paths.occupancy.footprints.filter { Self.physicalTags.contains($0.tag) }
         let rivers = riverPolygons
-        let bridge = bridgeZone
-        let deck = CGRect(x: scape.bridgeDeck.min.0, y: scape.bridgeDeck.min.1,
-                          width: scape.bridgeDeck.max.0 - scape.bridgeDeck.min.0,
-                          height: scape.bridgeDeck.max.1 - scape.bridgeDeck.min.1)
+        let deck = scape.bridgeDeck.insetBy(dx: -0.001, dy: -0.001)
         var sawRunner = false
         var sawStroller = false
         var sawCorgi = false
@@ -61,9 +51,7 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                     XCTFail("\(frame.id) at t=\(second) stands inside a \(hit.tag) at \(point)")
                     return
                 }
-                // On the deck, or on its ramps (lifted off the ground plane).
-                let onBridge = deck.contains(point) || (frame.z > 0 && bridge.contains(point))
-                if !onBridge, rivers.contains(where: { $0.contains(point) }) {
+                if !deck.contains(point), rivers.contains(where: { $0.contains(point) }) {
                     XCTFail("\(frame.id) at t=\(second) walks on the river at \(point) z \(frame.z)")
                     return
                 }
@@ -86,9 +74,6 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         XCTAssertTrue(blockers.contains { $0.1 == .activity }, "activities are nav blockers")
         XCTAssertTrue(blockers.contains { $0.1 == .campground }, "camp equipment is a nav blocker")
         let rivers = riverPolygons
-        let bridge = scape.bridgeDeck
-        let bridgeZone = CGRect(x: bridge.min.0 - 16, y: bridge.min.1 - 16,
-                                width: bridge.max.0 - bridge.min.0 + 32, height: bridge.max.1 - bridge.min.1 + 32)
         var edges = 0
         for index in graph.nodes.indices {
             for next in graph.neighbors[index] where next > index {
@@ -100,9 +85,8 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                     return
                 }
                 if rivers.contains(where: { $0.intersects(segmentFrom: start, to: end, clearance: 0) }) {
-                    let bridgeEnd = [a.kind, b.kind].contains { $0 == .bridge || $0 == .transit }
-                    XCTAssertTrue(bridgeEnd && bridgeZone.contains(start) && bridgeZone.contains(end),
-                                  "edge \(index)-\(next) \(a.kind)->\(b.kind) crosses open water")
+                    XCTAssertTrue([a.kind, b.kind].contains { $0 == .bridge || $0 == .transit },
+                                  "edge \(index)-\(next) \(a.kind)->\(b.kind) crosses water without a bridge node")
                 }
             }
         }
@@ -133,6 +117,76 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testCountryApproachAndCityStubMeetDryBridgeAbutments() throws {
+        let deck = scape.bridgeDeck
+        let north = CGPoint(x: deck.midX, y: deck.minY)
+        let south = CGPoint(x: deck.midX, y: deck.maxY)
+        let network = scape.roadNetwork
+        let country = network.segments.filter { $0.layer == .country }
+        XCTAssertFalse(country.isEmpty)
+        XCTAssertTrue(country.allSatisfy { !$0.hasSidewalks })
+        XCTAssertTrue(country.contains { $0.b == north && $0.isVertical && abs($0.half * 2 - deck.width) < 0.001 },
+                      "the final country road section must meet the full deck width")
+        XCTAssertTrue(network.segments.contains {
+            $0.layer == .city && $0.a == south && $0.b == CityBridge.join && !$0.hasSidewalks
+                && abs($0.half * 2 - deck.width) < 0.001
+        }, "the city stub must meet the south end of the deck")
+        XCTAssertTrue(paths.occupancy.footprints.contains { $0.tag == .bridge && $0.rect == deck })
+
+        let water = riverPolygons
+        XCTAssertTrue(water.contains { $0.contains(CGPoint(x: deck.midX, y: deck.midY)) }, "the deck must actually span the river")
+        for y in [deck.minY, deck.maxY - 0.99] {
+            let bearing = CGRect(x: deck.minX, y: y, width: deck.width, height: 0.99)
+            XCTAssertFalse(water.contains { $0.intersects(rect: bearing) }, "abutment \(bearing) sits in the river")
+        }
+
+        for segment in network.segments where segment.layer == .city {
+            let sidewalk = segment.hasSidewalks ? CityRoadNetwork.sidewalkWidth(forHalf: segment.half) : 0
+            let pavement = network.asphaltRect(for: segment).insetBy(dx: -sidewalk, dy: -sidewalk)
+            XCTAssertFalse(water.contains { $0.intersects(rect: pavement) }, "city paving reaches the river: \(pavement)")
+        }
+
+        let paint = try XCTUnwrap(paths.roadPaint[.country])
+        let width = try XCTUnwrap(country.first?.half)
+        let approach = CityBridge.approach.map { CGPoint(x: $0.0, y: $0.1) }
+        XCTAssertEqual(approach.last, north)
+        for (a, b) in zip(approach, approach.dropFirst()) {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let length = hypot(dx, dy)
+            let edge = width - 0.01
+            let steps = max(2, Int(ceil(length / 0.2)))
+            for step in 1..<steps {
+                let t = CGFloat(step) / CGFloat(steps)
+                let center = CGPoint(x: a.x + dx * t, y: a.y + dy * t)
+                XCTAssertTrue(paint.goldSolid.contains(IsoProjection.project(center.x, center.y)),
+                              "missing country marking at \(center)")
+                for offset in [-edge, 0, edge] {
+                    let point = CGPoint(x: center.x - dy / length * offset, y: center.y + dx / length * offset)
+                    XCTAssertTrue(paint.asphalt.contains(IsoProjection.project(point.x, point.y)), "approach gap at \(point)")
+                    XCTAssertFalse(water.contains { $0.contains(point) }, "country paving touches water at \(point)")
+                }
+            }
+        }
+        for joint in approach.dropFirst().dropLast() {
+            let projected = IsoProjection.project(joint.x, joint.y)
+            XCTAssertTrue(paint.asphalt.contains(projected), "approach gap at curved join \(joint)")
+            XCTAssertTrue(paint.goldSolid.contains(projected), "marking gap at curved join \(joint)")
+        }
+    }
+
+    func testWaterPlantsKeepClearOfTheDeckAndBothAbutments() {
+        let deck = scape.bridgeDeck
+        let reserved = deck.insetBy(dx: -1.49, dy: -1.49)
+        for x in [reserved.minX, deck.midX, reserved.maxX] {
+            for y in [reserved.minY, deck.midY, reserved.maxY] {
+                XCTAssertTrue(CityRiverLife.isNearBridge(x: x, y: y), "reed/lily exclusion misses (\(x), \(y))")
+            }
+        }
+        let clearance = CityBridge.natureClearance
+        XCTAssertFalse(CityRiverLife.isNearBridge(x: clearance.minX - 0.01, y: deck.midY))
+        XCTAssertFalse(CityRiverLife.isNearBridge(x: deck.midX, y: clearance.maxY + 0.01))
     }
 
     func testRiverPolygonBlocksTheLagoonButNotTheDryBanks() {

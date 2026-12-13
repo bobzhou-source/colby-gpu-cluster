@@ -437,13 +437,23 @@ extension CityRenderer {
     nonisolated static func worksChasmBounds(
         scape: CityScape, groundWorldBounds: CGRect, spriteAtlas: CitySpriteAtlas
     ) -> CGRect? {
-        let floatingCivic = scape.plots.filter { civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil }
-        guard !floatingCivic.isEmpty else { return nil }
-        let civicBounds = floatingCivic.reduce(CGRect.null) { rect, plot in
+        worksChasmBounds(
+            plots: scape.plots.filter { civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil },
+            groundWorldBounds: groundWorldBounds, gate: scape.worksGate
+        )
+    }
+
+    /// Same footprint for terrain placement and painting. Pass the civic
+    /// plots that the chasm will enclose, independent of sprite availability.
+    nonisolated static func worksChasmBounds(
+        plots: [CityPlot], groundWorldBounds: CGRect, gate: CGPoint?
+    ) -> CGRect? {
+        guard !plots.isEmpty else { return nil }
+        let civicBounds = plots.reduce(CGRect.null) { rect, plot in
             rect.union(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d))
         }
         let safeTerrain = groundWorldBounds.insetBy(dx: 3.5, dy: 3.5)
-        let gateMinX = scape.worksGate.map { $0.x + 2.8 } ?? (civicBounds.minX - 4.0)
+        let gateMinX = gate.map { $0.x + 2.8 } ?? (civicBounds.minX - 4.0)
         let minX = max(safeTerrain.minX, max(gateMinX, civicBounds.minX - 4.5))
         let minY = max(safeTerrain.minY, civicBounds.minY - 2.6)
         let maxX = min(safeTerrain.maxX, civicBounds.maxX + 4.5)

@@ -315,7 +315,7 @@ extension CityRenderer {
     /// What the hammerer's standing spot must clear on the podium.
     static let hammererBlockers: [CityOccupancy.Tag: CGFloat] = [
         .building: 0.2, .shop: 0.25, .tree: 0.2, .lamp: 0.2, .prop: 0.2, .fixture: 0.2,
-        .parkedCar: 0.2, .curbLane: 0, .activity: 0.2, .road: 0.1, .entryPath: 0.1,
+        .parkedCar: 0.2, .activity: 0.2, .road: 0.1,
     ]
 
     /// The hard-hat hammering the first rising shell's south face, with a

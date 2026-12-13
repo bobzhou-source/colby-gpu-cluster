@@ -24,8 +24,8 @@ enum CityWhimsy {
 
 
     /// Immutable polyline data prepared once and sampled repeatedly by animation frames.
-    struct RouteMetrics: Sendable {
-        struct Segment: Sendable {
+    struct RouteMetrics: Equatable, Sendable {
+        struct Segment: Equatable, Sendable {
             let startX: CGFloat
             let startY: CGFloat
             let endX: CGFloat
@@ -37,10 +37,10 @@ enum CityWhimsy {
 
         let segments: [Segment]
         let length: CGFloat
-        private let fallback: (x: CGFloat, y: CGFloat)
+        private let fallback: CGPoint
 
         init(_ points: [(CGFloat, CGFloat)]) {
-            fallback = points.first ?? (0, 0)
+            fallback = points.first.map { CGPoint(x: $0.0, y: $0.1) } ?? .zero
             var builtSegments: [Segment] = []
             builtSegments.reserveCapacity(max(0, points.count - 1))
             var accumulatedLength: CGFloat = 0
@@ -68,7 +68,7 @@ enum CityWhimsy {
         }
 
         func sample(distance: CGFloat) -> (x: CGFloat, y: CGFloat) {
-            guard let segment = segment(containing: distance) else { return fallback }
+            guard let segment = segment(containing: distance) else { return (fallback.x, fallback.y) }
             let clamped = min(max(0, distance), length)
             let fraction = (clamped - segment.prefixLength) / segment.length
             return (
@@ -375,13 +375,13 @@ enum CityWhimsy {
 
     /// Footprints an activity must clear when it sits on the open meadow.
     static let meadowActivityBlockers: Set<CityOccupancy.Tag> = [
-        .road, .entryPath, .avenue, .river, .bridge, .plot, .building, .shop, .tree, .woodland,
+        .road, .avenue, .river, .bridge, .plot, .building, .shop, .tree, .woodland, .parkingLot, .parkingDriveway,
         .lamp, .intersection, .campground, .campClearing, .terrain, .prop, .fixture, .parkedCar, .activity,
     ]
 
     /// Footprints an activity must clear when it falls back onto its plaza.
     static let plazaActivityBlockers: Set<CityOccupancy.Tag> = [
-        .road, .entryPath, .avenue,
+        .road, .avenue, .parkingLot, .parkingDriveway,
         .building, .shop, .tree, .lamp, .lotCorner, .prop, .fixture, .parkedCar, .activity,
     ]
 
@@ -509,7 +509,7 @@ enum CityWhimsy {
         init(bounds: CGRect, occupancy: CityOccupancy) {
             let blockedTags: Set<CityOccupancy.Tag> = [
                 .plot, .building, .shop, .bridge, .campground, .terrain, .tree, .woodland,
-                .road, .avenue, .entryPath, .prop, .fixture, .activity, .campClearing,
+                .road, .avenue, .parkingLot, .parkingDriveway, .prop, .fixture, .activity, .campClearing,
             ]
             let footprint = CityCreatureGeometry.kaijuFootprint(for: KaijuPose(x: 0, y: 0, heading: -1, bob: 0))
                 .insetBy(dx: -0.25, dy: -0.25)

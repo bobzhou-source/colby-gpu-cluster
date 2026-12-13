@@ -38,7 +38,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
             let bounds = paths.groundWorldBounds
             let blocked: Set<CityOccupancy.Tag> = [
                 .plot, .building, .shop, .bridge, .campground, .terrain, .tree, .woodland,
-                .road, .avenue, .entryPath, .prop, .fixture, .activity, .campClearing, .river,
+                .road, .avenue, .parkingLot, .parkingDriveway, .prop, .fixture, .activity, .campClearing, .river,
             ]
             let habitat = CityWhimsy.KaijuHabitat(bounds: bounds, occupancy: paths.occupancy)
             XCTAssertGreaterThan(habitat.corridor.length, 25, "The monster needs a genuine route, not one safe point")

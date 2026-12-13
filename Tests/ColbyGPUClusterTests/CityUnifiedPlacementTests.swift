@@ -11,18 +11,21 @@ final class CityUnifiedPlacementTests: XCTestCase {
         let scape: CityScape
         let paths: CitySceneStaticPaths
         let graph: CityNavGraph
+        let snapshot: ClusterSnapshot
     }
 
     private static let colby: World = {
-        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000)))
+        let snapshot = CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+        let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let graph = CityNavGraph(scape: scape, occupancy: paths.occupancy, groundBounds: paths.groundWorldBounds, campgrounds: paths.campgrounds)
-        return World(name: "colby", scape: scape, paths: paths, graph: graph)
+        return World(name: "colby", scape: scape, paths: paths, graph: graph, snapshot: snapshot)
     }()
 
     private var worlds: [World] {
         [
-            World(name: "demo", scape: CityDioramaFixture.scape, paths: CityDioramaFixture.paths, graph: CityDioramaFixture.graph),
+            World(name: "demo", scape: CityDioramaFixture.scape, paths: CityDioramaFixture.paths,
+                  graph: CityDioramaFixture.graph, snapshot: CityDioramaFixture.snapshot),
             Self.colby,
         ]
     }
@@ -30,19 +33,28 @@ final class CityUnifiedPlacementTests: XCTestCase {
     func testPlacementAuditWhenEnabled() {
         guard ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] == "1" else { return }
         for world in worlds {
-            XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths), 0, world.name)
+            XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths,
+                                                              vehicles: settledVehicles(in: world)), 0, world.name)
         }
     }
 
-    private func asphalt(_ world: World) -> [CGRect] {
-        world.paths.occupancy.footprints.filter { [.road, .avenue, .entryPath].contains($0.tag) }.map(\.rect)
+    private func settledVehicles(in world: World) -> CityVehicleFrame {
+        let director = CityWorldSimulation()
+        let date = world.snapshot.generatedAt
+        director.reconcile(scape: world.scape, date: date, reduceMotion: true, observation: .init(snapshot: world.snapshot))
+        return director.frame(scape: world.scape, staticPaths: world.paths, date: date, band: .city, reduceMotion: true).vehicles
+    }
+
+    private func asphalt(_ world: World, includingParking: Bool = true) -> [CGRect] {
+        let tags: Set<CityOccupancy.Tag> = includingParking ? [.road, .avenue, .parkingLot, .parkingDriveway] : [.road, .avenue]
+        return world.paths.occupancy.footprints.filter { tags.contains($0.tag) }.map(\.rect)
     }
 
     private func slabs(_ scape: CityScape) -> [(rect: CGRect, civic: Bool)] {
         scape.plots.map { (CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d), $0.isCivic) }
     }
 
-    func testNoPropFootprintTouchesRoadAvenueOrEntryPath() {
+    func testNoPropFootprintTouchesRoadOrParkingAsphalt() {
         for world in worlds {
             let roads = asphalt(world)
             XCTAssertGreaterThan(world.paths.placement.props.count, 20, world.name)
@@ -173,21 +185,18 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let planters = world.paths.placement.props.filter {
                 if case .planter = $0.kind { $0.z == CityPlacementResolver.slabZ } else { false }
             }
-            // Front corner planters sit just behind each GPU plot's curb lane.
             let dressed = world.scape.plots.filter { plot in
-                !plot.isCivic && planters.contains { prop in
-                    let lane = CityPlacementResolver.curbLaneRect(for: plot)
-                    return abs(prop.y - lane.minY) < 1 && prop.x > plot.x && prop.x < plot.x + plot.w
-                }
+                let front = CGRect(x: plot.x, y: plot.y + plot.d - 3, width: plot.w, height: 3)
+                return !plot.isCivic && planters.contains { front.contains($0.rotatedFootprintRect) }
             }
             XCTAssertGreaterThan(dressed.count, world.scape.plots.filter { !$0.isCivic }.count / 3, world.name)
         }
     }
 
-    func testLampFootsClearAsphaltAndPodiumWalls() {
+    func testLampFootsClearStreetsAndPodiumWalls() {
         let foot = CityVoxelProps.lantern(emission: 0).groundFootHalfExtent
         for world in worlds {
-            let roads = asphalt(world)
+            let roads = asphalt(world, includingParking: false)
             let slabs = slabs(world.scape)
             for lamp in world.scape.lamps {
                 let rect = CGRect(x: lamp.0 - foot, y: lamp.1 - foot, width: foot * 2, height: foot * 2)
@@ -197,17 +206,141 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
-    func testParkedCarsStayInTheirCurbLane() {
+    func testParkingLotsClearTheirSurroundingsAndDrivewaysJoinRoadAsphalt() {
         for world in worlds {
-            let roads = asphalt(world)
-            let cars = world.paths.placement.parkedCars.map(\.groundFootprint)
-                + world.paths.placement.commuteSpots.values.flatMap { $0 }.map(CityPlacementResolver.commuteSeatFootprint)
-            for car in cars {
-                let lane = world.scape.plots.first {
-                    CityPlacementResolver.curbLaneRect(for: $0).insetBy(dx: -1e-9, dy: -1e-9).contains(car)
+            let lots = world.scape.parkingLots
+            let target = world.name == "colby" ? 2...4 : 4...8
+            XCTAssertTrue(target.contains(lots.count), "\(world.name) has \(lots.count) parking lots")
+            let bounds = world.paths.groundWorldBounds
+            let occupancy = world.paths.occupancy
+            let network = world.scape.roadNetwork
+            let roads = network.segments.filter { $0.layer != .country }.map(network.asphaltRect(for:))
+            let cityPaint = world.paths.roadPaint[.city]?.asphalt
+            let reserved: Set<CityOccupancy.Tag> = [.plot, .bridge, .campClearing, .campground]
+            let obstacles = occupancy.footprints.filter { reserved.contains($0.tag) }.map(\.rect)
+            let chasm = CityRenderer.worksChasmBounds(
+                plots: world.scape.plots.filter(\.isCivic), groundWorldBounds: bounds, gate: world.scape.worksGate
+            )
+            let registeredLots = occupancy.footprints.filter { $0.tag == .parkingLot }.map(\.rect)
+            let registeredAprons = occupancy.footprints.filter { $0.tag == .parkingDriveway }.map(\.rect)
+            let registeredStalls = occupancy.footprints.filter { $0.tag == .parkingStall }.map(\.rect)
+            for (index, lot) in lots.enumerated() {
+                for rect in [lot.rect, lot.drivewayRect] {
+                    XCTAssertTrue(bounds.contains(rect), "\(lot.id) extends beyond the terrain")
+                    XCTAssertFalse(obstacles.contains { $0.intersects(rect) }, "\(lot.id) overlaps a plot, bridge or camp")
+                    XCTAssertFalse(occupancy.touchesWater(rect, margin: 0), "\(lot.id) overlaps the river")
+                    XCTAssertFalse(chasm?.intersects(rect) ?? false, "\(lot.id) overlaps the civic chasm")
                 }
-                XCTAssertNotNil(lane, "\(world.name) car \(car) outside every curb lane")
-                XCTAssertFalse(roads.contains { $0.intersects(car) }, "\(world.name) car \(car) parked on asphalt")
+                XCTAssertFalse(lots.dropFirst(index + 1).contains { $0.rect.intersects(lot.rect) }, "\(lot.id) overlaps another lot")
+                XCTAssertFalse(roads.contains { $0.intersects(lot.rect.insetBy(dx: 0.001, dy: 0.001)) },
+                               "\(lot.id) encroaches on a road")
+                XCTAssertTrue(registeredLots.contains(lot.rect))
+                XCTAssertTrue(registeredAprons.contains(lot.drivewayRect))
+                XCTAssertTrue(lot.rect.contains(lot.aisleRect))
+                XCTAssertFalse(lot.stalls.isEmpty)
+                for stall in lot.stalls {
+                    XCTAssertTrue(lot.rect.contains(stall.rect))
+                    XCTAssertTrue(registeredStalls.contains(stall.rect))
+                }
+
+                XCTAssertTrue(cityPaint?.contains(IsoProjection.project(lot.roadAccess.x, lot.roadAccess.y)) ?? false,
+                              "\(lot.id) driveway misses painted street asphalt")
+                XCTAssertTrue(lot.aisleRect.insetBy(dx: -0.001, dy: -0.001).contains(lot.aisleEntrance))
+                let connector = [lot.rect, lot.drivewayRect] + roads
+                let dx = lot.aisleEntrance.x - lot.roadAccess.x
+                let dy = lot.aisleEntrance.y - lot.roadAccess.y
+                let steps = max(1, Int(ceil(hypot(dx, dy) / 0.1)))
+                for step in 0...steps {
+                    let t = CGFloat(step) / CGFloat(steps)
+                    let point = CGPoint(x: lot.roadAccess.x + dx * t, y: lot.roadAccess.y + dy * t)
+                    XCTAssertTrue(connector.contains { $0.insetBy(dx: -0.001, dy: -0.001).contains(point) },
+                                  "\(lot.id) has a break between asphalt and aisle at \(point)")
+                }
+            }
+        }
+    }
+
+    func testParallelBaysHugWideStreetCurbsClearOfJunctionsAndDriveways() {
+        for world in worlds {
+            let network = world.scape.roadNetwork
+            let boulevards = network.segments.filter { $0.layer == .city && $0.hasSidewalks && $0.half >= 2.5 }
+            let junctions = network.intersections.map {
+                CGRect(x: $0.point.x - $0.verticalHalf, y: $0.point.y - $0.horizontalHalf,
+                       width: 2 * $0.verticalHalf, height: 2 * $0.horizontalHalf)
+            }
+            let keepouts = network.crosswalks.map(\.band) + junctions
+                + world.scape.parkingLots.map(\.drivewayRect) + [world.scape.bridgeDeck]
+            XCTAssertFalse(world.scape.parkingBays.isEmpty, world.name)
+            for bay in world.scape.parkingBays {
+                XCTAssertFalse(keepouts.contains { $0.intersects(bay.footprint) }, "\(world.name) obstructed bay at \(bay.center)")
+                XCTAssertTrue(boulevards.contains { street in
+                    guard network.asphaltRect(for: street).contains(bay.footprint) else { return false }
+                    if street.isHorizontal, bay.heading.dy == 0 {
+                        return street.half - abs(bay.center.y - street.a.y) - bay.footprint.height / 2 < 0.5
+                    }
+                    if street.isVertical, bay.heading.dx == 0 {
+                        return street.half - abs(bay.center.x - street.a.x) - bay.footprint.width / 2 < 0.5
+                    }
+                    return false
+                }, "\(world.name) bay at \(bay.center) must lie parallel to a wide road's edge")
+            }
+        }
+    }
+
+    func testEveryParkedCarFitsAStreetLevelStallOrBay() throws {
+        for world in worlds {
+            let plan = world.paths.placement
+            let registered = world.paths.occupancy.footprints.filter { $0.tag == .parkedCar }.map(\.rect)
+            let slabs = slabs(world.scape).map(\.rect)
+            let lots = world.scape.parkingLots
+            let stalls = lots.flatMap(\.stalls)
+            let bays = world.scape.parkingBays
+            let commute = plan.commuteSpots.values.flatMap { $0 }
+            XCTAssertFalse(plan.parkedCars.isEmpty, world.name)
+            XCTAssertFalse(commute.isEmpty, world.name)
+            let footprints = plan.parkedCars.map(\.groundFootprint) + commute.map(\.footprint)
+            for (index, footprint) in footprints.enumerated() {
+                XCTAssertTrue(registered.contains(footprint), "\(world.name) unregistered \(footprint)")
+                XCTAssertFalse(slabs.contains { $0.intersects(footprint) }, "\(world.name) \(footprint) clips a slab")
+                XCTAssertFalse(footprints.dropFirst(index + 1).contains { $0.intersects(footprint) },
+                               "\(world.name) overlapping parking placements at \(footprint)")
+            }
+            for car in plan.parkedCars {
+                let heading = car.voxelHeading.direction
+                let inStall = stalls.contains { $0.center == car.worldPosition && $0.heading == heading && $0.rect.contains(car.groundFootprint) }
+                let inBay = bays.contains { $0.center == car.worldPosition && $0.heading == heading && $0.footprint.contains(car.groundFootprint) }
+                XCTAssertTrue(inStall || inBay, "\(world.name) \(car.id) is not in a stall or bay")
+                XCTAssertEqual(car.surfaceZ, 0, car.id)
+            }
+            for spot in commute {
+                XCTAssertEqual(spot.surfaceZ, 0, world.name)
+                switch spot.target {
+                case let .lot(id, index):
+                    let lot = try XCTUnwrap(lots.first { $0.id == id })
+                    guard lot.stalls.indices.contains(index) else {
+                        XCTFail("\(id) has no stall \(index)")
+                        continue
+                    }
+                    let stall = lot.stalls[index]
+                    XCTAssertEqual(spot.center, stall.center)
+                    XCTAssertEqual(spot.heading, stall.heading)
+                    XCTAssertTrue(stall.rect.contains(spot.footprint))
+                case .bay:
+                    XCTAssertTrue(bays.contains(spot), "\(world.name) commute target is not a street bay")
+                }
+            }
+
+            let settled = settledVehicles(in: world).commuteByPlotID
+            XCTAssertFalse(settled.values.allSatisfy(\.isEmpty), "\(world.name) never showed a commuter")
+            for (plotID, cars) in settled {
+                for car in cars {
+                    XCTAssertTrue(car.parked, car.id)
+                    XCTAssertEqual(car.surfaceZ, 0, car.id)
+                    XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, 0, car.id)
+                    XCTAssertTrue(plan.commuteSpots[plotID]?.contains {
+                        $0.center == car.worldPosition && $0.heading == car.voxelHeading.direction && $0.footprint.contains(car.groundFootprint)
+                    } ?? false, "\(car.id) rendered away from its assigned parking geometry")
+                }
             }
         }
     }

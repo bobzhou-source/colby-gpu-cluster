@@ -19,34 +19,18 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         CityPalette.surface(day: day, night: night, sample: sample, nightAttenuation: attenuation, daylightLift: daylightLift).color
     }
 
-    private func worksChasmBounds() -> CGRect? {
-        let floatingCivic = scape.plots.filter { $0.isCivic && civicIslandSpriteKey(for: $0) != nil }
-        guard !floatingCivic.isEmpty else { return nil }
-        let civicBounds = floatingCivic.reduce(CGRect.null) { rect, plot in
-            rect.union(CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d))
-        }
-        let safeTerrain = staticPaths.groundWorldBounds.insetBy(dx: 3.5, dy: 3.5)
-        let gateMinX = scape.worksGate.map { $0.x + 2.8 } ?? (civicBounds.minX - 4.0)
-        let minX = max(safeTerrain.minX, max(gateMinX, civicBounds.minX - 4.5))
-        let minY = max(safeTerrain.minY, civicBounds.minY - 2.6)
-        let maxX = min(safeTerrain.maxX, civicBounds.maxX + 4.5)
-        let maxY = min(safeTerrain.maxY, civicBounds.maxY + 3.0)
-        guard maxX > minX, maxY > minY else { return nil }
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-    }
-
-    private func civicIslandSpriteKey(for plot: CityPlot) -> String? {
-        CityRenderer.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas)
-    }
-
     private func drawWildflowerDrifts(context: inout CityDrawingContext, sample: CityPalette.Sample, chasm: CGRect?) {
         let bounds = staticPaths.groundWorldBounds
         let polylines = [scape.avenue] + scape.localStreets + [scape.river]
         let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
         func clearOfInfrastructure(_ x: CGFloat, _ y: CGFloat) -> Bool {
-            if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(CGPoint(x: x, y: y)) {
-                return false
-            }
+            let point = CGPoint(x: x, y: y)
+            if let chasm, chasm.insetBy(dx: -1.5, dy: -1.5).contains(point) { return false }
+            if CityRiverLife.isNearBridge(x: x, y: y)
+                || scape.parkingLots.contains(where: {
+                    $0.rect.insetBy(dx: -0.4, dy: -0.4).contains(point)
+                        || $0.drivewayRect.insetBy(dx: -0.4, dy: -0.4).contains(point)
+                }) { return false }
             for polyline in polylines {
                 for point in polyline where abs(point.0 - x) < 8 && abs(point.1 - y) < 8 {
                     if hypot(point.0 - x, point.1 - y) < 2.6 { return false }
@@ -236,8 +220,8 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     ) {
         let bounds = staticPaths.groundWorldBounds.insetBy(dx: 4, dy: 4)
         let blockers: Set<CityOccupancy.Tag> = [
-            .road, .entryPath, .avenue, .bridge, .plotCore, .building, .campground, .campClearing, .terrain,
-            .tree, .woodland,
+            .road, .avenue, .bridge, .plotCore, .building, .campground, .campClearing, .terrain,
+            .tree, .woodland, .parkingLot, .parkingDriveway, .parkingStall,
         ]
         // The cadastre probes ~2k parcels; a linear occupancy scan per parcel
         // dominated the whole plate, so bin the blockers once per render.
@@ -377,8 +361,9 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         sample: CityPalette.Sample,
         band: ZoomBand
     ) {
-        let chasm = worksChasmBounds()
-        let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
+        let chasm = CityRenderer.worksChasmBounds(
+            scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas
+        )
         drawDioramaBase(context: &context, sample: sample)
         if !spriteAtlas.drawTiledTexture(
             key: "ground.meadow",
@@ -412,54 +397,56 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         drawHills(context: &context, sample: sample, visibleRect: visibleRect, chasm: chasm)
         drawMountains(context: &context, sample: sample, visibleRect: visibleRect)
 
-        let hasBridgeSprite = spriteAtlas.hasSprite(key: "prop.bridge")
-        if hasBridgeSprite || pixelArtActive {
-            drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm, cleanBridgeApproach: hasBridgeSprite)
-            drawWater(context: &context, sample: sample, band: band)
-            drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
-        } else {
-            drawWater(context: &context, sample: sample, band: band)
-            drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm, cleanBridgeApproach: false)
-            drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
-        }
+        drawWater(context: &context, sample: sample, band: band)
+        drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm)
+        drawBridge(context: &context, sample: sample)
         drawCityDetail(context: &context, visibleRect: visibleRect, band: band, sample: sample, chasm: chasm)
         if let chasm {
             drawWorksSkyChasm(context: &context, chasm: chasm, sample: sample, band: band)
         }
     }
 
-    /// The connected road network, pass by pass across the active layers:
-    /// entry drives, warm stone sidewalks, bright curbs, slate asphalt, then
-    /// centreline paint and zebras. Civic streets stay unpainted over the
-    /// works chasm; the bridge sprite swaps the legacy river crossing for
-    /// the clean dry-land approach.
+    private func asphaltColor(_ sample: CityPalette.Sample) -> Color {
+        surfaceColor(day: RGB(r: 84, g: 88, b: 94), night: RGB(r: 30, g: 36, b: 58), sample: sample)
+    }
+
+    /// Civic streets stay unpainted over the chasm. Parking aprons cut across
+    /// the same sidewalk and curb passes as the rest of the paved network.
     private func drawRoadNetwork(
         context: inout CityDrawingContext,
         sample: CityPalette.Sample,
         band: ZoomBand,
-        chasm: CGRect?,
-        cleanBridgeApproach: Bool
+        chasm: CGRect?
     ) {
-        let layers = CityRoadNetwork.Layer.allCases.filter { layer in
-            switch layer {
-            case .city: true
-            case .civic: chasm == nil
-            case .northCrossing: !cleanBridgeApproach
-            case .cleanApproach: cleanBridgeApproach
-            }
-        }.compactMap { staticPaths.roadPaint[$0] }
-        let asphalt = surfaceColor(day: RGB(r: 84, g: 88, b: 94), night: RGB(r: 30, g: 36, b: 58), sample: sample)
+        let layers: [CityRoadNetwork.Layer] = chasm == nil ? [.country, .city, .civic] : [.country, .city]
+        let asphalt = asphaltColor(sample)
         let sidewalk = surfaceColor(day: RGB(r: 206, g: 196, b: 178), night: RGB(r: 70, g: 72, b: 94), sample: sample)
         let curb = surfaceColor(day: RGB(r: 236, g: 230, b: 218), night: RGB(r: 92, g: 96, b: 120), sample: sample)
         let gold = surfaceColor(day: RGB(r: 224, g: 182, b: 82), night: RGB(r: 186, g: 150, b: 80), sample: sample)
         let paper = CalmCityStyle.paper.color
         let zebraOpacity = 0.85 - 0.25 * sample.night
-        for paint in layers { context.fill(paint.entry, with: .color(asphalt)) }
-        for paint in layers { context.fill(paint.sidewalk, with: .color(sidewalk)) }
-        for paint in layers { context.fill(paint.curb, with: .color(curb)) }
-        for paint in layers { context.fill(paint.asphalt, with: .color(asphalt)) }
-        for paint in layers {
-            if band == .province {
+        let roadPaint = layers.compactMap { layer in staticPaths.roadPaint[layer].map { (layer, $0) } }
+        for (_, paint) in roadPaint { context.fill(paint.sidewalk, with: .color(sidewalk)) }
+        for (_, paint) in roadPaint { context.fill(paint.curb, with: .color(curb)) }
+        for (_, paint) in roadPaint { context.fill(paint.asphalt, with: .color(asphalt)) }
+        let parking = staticPaths.parkingPaint
+        if !parking.curb.isEmpty {
+            context.fill(parking.curb, with: .color(curb))
+            context.fill(parking.asphalt, with: .color(asphalt))
+            let planting = CityRenderer.mixed(CalmCityStyle.ground, CalmCityStyle.leafDeep, 0.26)
+            context.fill(parking.planting, with: .color(nightified(planting, sample: sample)))
+            context.fill(parking.aprons, with: .color(asphalt))
+            let lotInk = nightified(CalmCityStyle.paper, sample: sample)
+            context.fill(parking.lines, with: .color(lotInk.opacity(0.32)))
+            context.fill(parking.stalls, with: .color(lotInk.opacity(0.9)))
+            context.fill(parking.stopBases, with: .color(nightified(CalmCityStyle.ink, sample: sample)))
+            context.fill(parking.stops, with: .color(nightified(DistrictStyle.Civic.limestone, sample: sample)))
+        }
+        if band != .province {
+            drawParkingBays(context: &context, sample: sample)
+        }
+        for (layer, paint) in roadPaint {
+            if band == .province || layer == .country {
                 context.fill(paint.goldSolid, with: .color(gold))
             } else {
                 context.fill(paint.goldDashes, with: .color(gold))
@@ -469,38 +456,86 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         }
     }
 
-    private func drawBridge(context: inout CityDrawingContext, sample: CityPalette.Sample, roadFill: Color) {
-        let deck = scape.bridgeDeck
-        if spriteAtlas.hasSprite(key: "prop.bridge") {
-            let bridgeCenter = IsoProjection.project(78, 81.2, 0.05)
-            if spriteAtlas.drawStaticSprite(
-                key: "prop.bridge",
-                context: &context,
-                at: bridgeCenter,
-                sample: sample,
-                litFraction: sample.night > 0.2 ? 1.0 : 0.35,
-                scaleMultiplier: 1.50,
-                flipX: true
-            ) {
-                return
+    private func drawParkingBays(context: inout CityDrawingContext, sample: CityPalette.Sample) {
+        var brackets = Path()
+        for spot in staticPaths.placement.occupiedBays {
+            let along = spot.heading
+            let across = CGVector(dx: -along.dy, dy: along.dx)
+            let halfLength = (abs(along.dx) * spot.footprint.width + abs(along.dy) * spot.footprint.height) / 2 + 0.22
+            let halfWidth = (abs(across.dx) * spot.footprint.width + abs(across.dy) * spot.footprint.height) / 2 + 0.06
+            func point(_ end: CGFloat, _ side: CGFloat) -> CGPoint {
+                IsoProjection.project(spot.center.x + end * along.dx + side * across.dx,
+                                      spot.center.y + end * along.dy + side * across.dy)
+            }
+            for end in [-halfLength, halfLength] {
+                brackets.move(to: point(end, -halfWidth))
+                brackets.addLine(to: point(end, halfWidth))
+                let inner = end > 0 ? end - 0.26 : end + 0.26
+                brackets.move(to: point(end, 0))
+                brackets.addLine(to: point(inner, 0))
             }
         }
-        let bridgeCenter = IsoProjection.project(
-            (deck.min.0 + deck.max.0) / 2,
-            (deck.min.1 + deck.max.1) / 2,
-            0.05
-        )
-        if !spriteAtlas.drawStaticSprite(
-            key: "prop.bridge",
-            context: &context,
-            at: bridgeCenter,
-            sample: sample,
-            litFraction: sample.night > 0.2 ? 1.0 : 0.35,
-            flipX: true
-        ) {
-            context.fill(staticPaths.bridgeTop, with: .color(nightified(CalmCityStyle.paper, sample: sample)))
-            context.fill(staticPaths.bridgeSoutheast, with: .color(roadFill))
-            context.fill(staticPaths.bridgeSouthwest, with: .color(roadFill))
+        if !brackets.isEmpty {
+            context.stroke(brackets, with: .color(nightified(CalmCityStyle.paper, sample: sample).opacity(0.46)), lineWidth: 0.55)
+        }
+    }
+
+    private func drawBridge(context: inout CityDrawingContext, sample: CityPalette.Sample) {
+        let deck = scape.bridgeDeck
+        // Same-grade underlay closes the subpixel seam against the two roads.
+        fill(context: &context, CitySceneStaticPaths.projectedCorners(deck), color: asphaltColor(sample))
+        let key = "prop.bridge"
+        if let sprite = spriteAtlas.projectedSpriteBounds(key: key, at: .zero, flipX: true),
+           let entry = spriteAtlas.entry(forKey: key),
+           let width = entry.pixelWidth, let height = entry.pixelHeight {
+            // Art landmarks in source pixels: deck centre (160, 93), long
+            // edge (227, 91), short edge (58, -29). The art is not true
+            // 2:1 iso, so map both deck edges exactly onto the projected
+            // deck (flipped: long edge runs +y, short edge runs -x).
+            let kx = sprite.width / CGFloat(width), ky = sprite.height / CGFloat(height)
+            let u1 = CGVector(dx: -227 * kx, dy: 91 * ky), u2 = CGVector(dx: -58 * kx, dy: -29 * ky)
+            let v1 = CGVector(dx: -IsoProjection.s * deck.height, dy: IsoProjection.fy * deck.height)
+            let v2 = CGVector(dx: -IsoProjection.s * deck.width, dy: -IsoProjection.fy * deck.width)
+            let det = u1.dx * u2.dy - u2.dx * u1.dy
+            let a = (v1.dx * u2.dy - v2.dx * u1.dy) / det, c = (v2.dx * u1.dx - v1.dx * u2.dx) / det
+            let b = (v1.dy * u2.dy - v2.dy * u1.dy) / det, d = (v2.dy * u1.dx - v1.dy * u2.dx) / det
+            let sx = a * kx, sy = d * ky
+            let center = IsoProjection.project(deck.midX, deck.midY, CityBridge.deckZ)
+            let anchorX = sprite.minX + CGFloat(width - 160) * kx
+            let anchorY = sprite.minY + 93 * ky
+            let transform = CGAffineTransform(a: a, b: b, c: c, d: d,
+                                              tx: center.x - a * anchorX - c * anchorY,
+                                              ty: center.y - b * anchorX - d * anchorY)
+
+            // Keep faces only over water. The deck's upward screen-space
+            // sweep includes lamps and parapets, without spilling on the
+            // ground in front of the south abutment.
+            // Parapets stand just outside the paved deck edges.
+            let corners = CitySceneStaticPaths.projectedCorners(deck.insetBy(dx: -0.8, dy: 0), z: CityBridge.deckZ)
+            let lift = 55 * sy // include both lamps and their posts
+            func raised(_ index: Int) -> CGPoint {
+                CGPoint(x: corners[index].x, y: corners[index].y - lift)
+            }
+            var clip = staticPaths.river
+            // Match the river's winding so the overlap is filled (non-zero).
+            let northPost = CGPoint(x: corners[1].x + 9 * sx, y: corners[1].y - 8 * sy)
+            clip.addLines([corners[3], corners[2], corners[1], northPost,
+                           CGPoint(x: northPost.x, y: raised(1).y), raised(0), raised(3)])
+            clip.closeSubpath()
+            context.saveGState()
+            context.clip(to: clip)
+            context.concatenate(transform)
+            let drewSprite = spriteAtlas.drawStaticSprite(
+                key: key, context: &context, at: .zero, sample: sample,
+                litFraction: sample.night > 0.2 ? 1.0 : 0.35, flipX: true
+            )
+            context.restoreGState()
+            if drewSprite { return }
+        }
+        let parapet = nightified(DistrictStyle.Civic.limestone, sample: sample)
+        for x in [deck.minX, deck.maxX] {
+            stroke(context: &context, [IsoProjection.project(x, deck.minY, CityBridge.deckZ),
+                                        IsoProjection.project(x, deck.maxY, CityBridge.deckZ)], color: parapet, width: 1.3)
         }
     }
 
@@ -658,7 +693,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
 
         // Stone overlook balustrade along North (minY) and East (maxX) borders
         let postSpacing: CGFloat = 4.0
-        let railBaseZ: CGFloat = 0.48
         let railTopZ: CGFloat = 0.72
         let northRailStart = IsoProjection.project(chasm.minX, chasm.minY, railTopZ)
         let northRailEnd = IsoProjection.project(chasm.maxX, chasm.minY, railTopZ)
@@ -693,7 +727,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 sw: pillarFaces.left.color,
                 topStroke: copingInk
             )
-            _ = railBaseZ
         }
         let stepY = max(1, Int((chasm.height / postSpacing).rounded()))
         for j in 1...stepY {
@@ -860,7 +893,9 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                 s = 0.83 + 0.06 * CGFloat(hash % 83) / 83
                 lateral = bankOffsets(s).east * (0.35 + CGFloat((hash >> 8) % 5) * 0.08)
             }
-            let point = spot(s, lateral)
+            let world = CityScape.riverPoint(s, lateral: lateral)
+            guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
+            let point = IsoProjection.project(world.x, world.y)
             context.fill(Path(ellipseIn: CGRect(x: point.x - 2.6, y: point.y - 1.5, width: 5.2, height: 3)), with: .color(nightified(CalmCityStyle.leafDeep, sample: sample)))
             context.fill(Path(ellipseIn: CGRect(x: point.x - 1.6, y: point.y - 1.1, width: 3.2, height: 1.9)), with: .color(nightified(CalmCityStyle.leaf, sample: sample)))
             if hash % 3 == 0 {
@@ -876,7 +911,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         let padColor = nightified(CityRenderer.mixed(CalmCityStyle.leaf, CalmCityStyle.water, 0.25), sample: sample, attenuation: 0.8)
         let blossomColor = nightified(CalmCityStyle.blossom, sample: sample, attenuation: 0.8)
         for station in CityRiverLife.stations {
-            guard !CityRiverLife.isNearBridge(x: station.x, y: station.y, scape: scape) else { continue }
             let hash = station.hash
             switch hash % 6 {
             case 0, 1, 2:
@@ -889,7 +923,9 @@ struct CityGroundPlatePainter: @unchecked Sendable {
                     let along = (CGFloat((padHash >> 10) % 61) / 61 - 0.5) * 1.8
                     let width = (0.3 + CGFloat((padHash >> 16) % 41) / 41 * 0.2) * unit
                     let world = CityScape.riverPoint(station.s, lateral: lateral)
-                    let point = IsoProjection.project(world.x, world.y + along, 0.02)
+                    let y = world.y + along
+                    guard !CityRiverLife.isNearBridge(x: world.x, y: y) else { continue }
+                    let point = IsoProjection.project(world.x, y, 0.02)
                     context.fill(
                         Path(ellipseIn: CGRect(x: point.x - width / 2, y: point.y - width * 0.31, width: width, height: width * 0.62)),
                         with: .color(padColor)
@@ -1206,12 +1242,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         let b0 = IsoProjection.project(x + w, y, z0), c0 = IsoProjection.project(x + w, y + d, z0), e0 = IsoProjection.project(x, y + d, z0)
         fill(context: &context, [a, b, c, e], color: top); fill(context: &context, [b, b0, c0, c], color: se); fill(context: &context, [e, c, c0, e0], color: sw)
         if let topStroke { stroke(context: &context, [a, b, c, e, a], color: topStroke, width: 0.6) }
-    }
-
-    private func dashedPlot(context: inout CityDrawingContext, plot: CityPlot) {
-        let corners = [IsoProjection.project(plot.x, plot.y, 0.8), IsoProjection.project(plot.x + plot.w, plot.y, 0.8), IsoProjection.project(plot.x + plot.w, plot.y + plot.d, 0.8), IsoProjection.project(plot.x, plot.y + plot.d, 0.8)]
-        var path = Path(); path.addLines(corners + [corners[0]])
-        context.stroke(path, with: .color(Color(red: 0.32, green: 0.90, blue: 0.58).opacity(0.6)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
     }
 
     func fill(context: inout CityDrawingContext, _ points: [CGPoint], color: Color) { var path = Path(); path.addLines(points); path.closeSubpath(); context.fill(path, with: .color(color)) }

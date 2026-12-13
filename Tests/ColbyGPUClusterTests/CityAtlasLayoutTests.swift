@@ -53,11 +53,7 @@ final class CityAtlasLayoutTests: XCTestCase {
         let quarter = civicLots.reduce(CGRect.null) { $0.union($1) }
         let terrain = CitySceneStaticPaths(scape: scape).groundWorldBounds
         let titan = CityRenderer.sleepingTitanGeometry(worldBounds: terrain).worldFootprintBounds
-        let deck = CGRect(
-            x: scape.bridgeDeck.min.0, y: scape.bridgeDeck.min.1,
-            width: scape.bridgeDeck.max.0 - scape.bridgeDeck.min.0,
-            height: scape.bridgeDeck.max.1 - scape.bridgeDeck.min.1
-        )
+        let deck = scape.bridgeDeck
         let riverBounds = scape.river.reduce(CGRect.null) {
             $0.union(CGRect(x: $1.0, y: $1.1, width: 0, height: 0))
         }
@@ -83,7 +79,9 @@ final class CityAtlasLayoutTests: XCTestCase {
         XCTAssertTrue(terrain.contains(gate))
         let avenueTerminus = try XCTUnwrap(scape.avenue.last)
         XCTAssertEqual(CGPoint(x: avenueTerminus.0, y: avenueTerminus.1), gate)
-        XCTAssertTrue(zip(scape.avenue, scape.avenue.dropFirst()).allSatisfy { start, end in
+        let cityStart = try XCTUnwrap(scape.avenue.firstIndex { CGPoint(x: $0.0, y: $0.1) == CityBridge.join })
+        let city = scape.avenue[cityStart...]
+        XCTAssertTrue(zip(city, city.dropFirst()).allSatisfy { start, end in
             start.0 == end.0 || start.1 == end.1
         })
     }
@@ -188,72 +186,21 @@ final class CityAtlasLayoutTests: XCTestCase {
         XCTAssertEqual(expandedPositions["town-a"], basePositions["town-a"])
     }
 
-    func testAvenueLocalStreetsAndEntryPathsExposeRowEntriesForEveryBlock() throws {
-        let input = snapshot([
+    func testAvenueFollowsTheSpineWithoutRetracingSideStreets() throws {
+        let result = CityAtlasLayout.place(snapshot: snapshot([
             node(name: "metro", tier: .h200, gpuCount: 1),
             node(name: "mid", tier: .a100, gpuCount: 2),
             node(name: "town", tier: .l4, gpuCount: 1),
-        ])
-        let result = CityAtlasLayout.place(snapshot: input)
-        let scape = CityScape.build(snapshot: input)
-        let spineX = CGFloat(78)
-        let finalRowEntryY = try XCTUnwrap(result.blocks.map { $0.bounds.y }.max()) - 4
-        let historicalTerminusIndex = try XCTUnwrap(result.avenue.firstIndex {
-            $0.0 == spineX && $0.1 == 90
-        })
-        let rowEntryYs = result.blocks.map { $0.bounds.y - 4 }.reduce(into: [CGFloat]()) { entries, rowY in
-            if entries.last != rowY {
-                entries.append(rowY)
-            }
-        }
-        let spineYProgression = result.avenue[historicalTerminusIndex...]
-            .filter { $0.0 == spineX }
-            .map(\.1)
-        let spineTraversals = result.avenue.indices.dropLast().compactMap { index -> [CGFloat]? in
-            guard index >= historicalTerminusIndex else { return nil }
-            let start = result.avenue[index]
-            let end = result.avenue[result.avenue.index(after: index)]
-            guard start.0 == spineX, end.0 == spineX, start.1 != end.1 else { return nil }
-            return [start.1, end.1]
-        }
-
-        XCTAssertEqual(historicalTerminusIndex, 7)
-        XCTAssertEqual(spineYProgression.first, rowEntryYs.first)
-        XCTAssertEqual(spineYProgression, spineYProgression.sorted())
-        XCTAssertEqual(spineTraversals, zip(rowEntryYs, rowEntryYs.dropFirst()).map { [$0.0, $0.1] })
-        XCTAssertTrue(result.avenue.contains { $0.0 == spineX && $0.1 == finalRowEntryY })
-        for (index, segment) in zip(result.avenue.indices, zip(result.avenue, result.avenue.dropFirst())) {
-            let (start, end) = segment
-            XCTAssertTrue(
-                start.0 == end.0 || start.1 == end.1,
-                "avenue segment \(index) must be axis-aligned: \(start) -> \(end)"
-            )
-        }
+        ]))
+        let join = try XCTUnwrap(result.avenue.firstIndex { CGPoint(x: $0.0, y: $0.1) == CityBridge.join })
+        let city = result.avenue[join...]
+        let end = try XCTUnwrap(city.last)
+        XCTAssertGreaterThan(city.count, 1)
+        XCTAssertTrue(city.allSatisfy { $0.0 == CityBridge.centerX })
+        XCTAssertTrue(zip(city, city.dropFirst()).allSatisfy { start, end in start.1 < end.1 })
         for block in result.blocks {
-            let rowY = block.bounds.y - 4
-            let blockEntry = (x: block.bounds.x + block.bounds.w / 2, y: rowY)
-            XCTAssertTrue(result.avenue.contains { $0.0 == spineX && $0.1 == rowY }, "\(block.id) row must touch spine")
-            XCTAssertTrue(result.avenue.contains { $0.0 == blockEntry.x && $0.1 == blockEntry.y }, "\(block.id) must have avenue entry")
-
-            let plots = result.plots.filter { $0.node.id == block.id }
-            for plot in plots {
-                let street = try XCTUnwrap(result.localStreets.first { path in
-                    guard let start = path.first, let end = path.last else { return false }
-                    return start.0 == blockEntry.x
-                        && start.1 == blockEntry.y
-                        && end.0 == plot.x + plot.w / 2
-                        && end.1 == plot.y + plot.d / 2
-                }, "\(plot.id) must have a local street from its row entry")
-                XCTAssertTrue(zip(street, street.dropFirst()).allSatisfy { start, end in
-                    start.0 == end.0 || start.1 == end.1
-                })
-
-                let entryPath = try XCTUnwrap(scape.entryPath(for: plot.id))
-                XCTAssertTrue(entryPath.contains { $0.0 == blockEntry.x && $0.1 == blockEntry.y }, "\(plot.id) entry path must include its row entry")
-                let finalPoint = try XCTUnwrap(entryPath.last)
-                XCTAssertEqual(finalPoint.0, plot.lotCorner.x, accuracy: 1e-9)
-                XCTAssertEqual(finalPoint.1, plot.lotCorner.y, accuracy: 1e-9)
-            }
+            let boulevardY = block.bounds.y - 4
+            XCTAssertTrue((CityBridge.join.y...end.1).contains(boulevardY), "\(block.id) boulevard must meet the avenue")
         }
     }
 
@@ -300,7 +247,9 @@ final class CityAtlasLayoutTests: XCTestCase {
         let large = CityAtlasLayout.place(snapshot: snapshot((0..<32).map {
             node(name: String(format: "overflow-%02d", $0), tier: .h200, gpuCount: 8)
         }))
-        XCTAssertGreaterThan(large.avenue.last?.0 ?? 0, 78)
+        let spine = large.avenue.dropFirst(CityBridge.approach.count)
+        XCTAssertTrue(spine.allSatisfy { $0.0 == CityBridge.centerX })
+        XCTAssertEqual(spine.map(\.1), Array(Set(spine.map(\.1))).sorted())
     }
 
     func testGeneratedTiersCoverBuildingHeightWithIncreasingSetbacks() {
@@ -391,7 +340,8 @@ final class CityAtlasLayoutTests: XCTestCase {
         let result = CityAtlasLayout.place(snapshot: snapshot([
             node(name: "lamp-block", tier: .a100, gpuCount: 4),
         ]))
-        let lamps = CityAtlasLayout.lampPositions(localStreets: result.localStreets, plots: result.plots)
+        let roads = result.arterials
+        let lamps = CityAtlasLayout.lampPositions(localStreets: result.localStreets, plots: result.plots, arterials: roads)
 
         XCTAssertFalse(lamps.isEmpty)
         for lamp in lamps {
@@ -401,7 +351,7 @@ final class CityAtlasLayoutTests: XCTestCase {
                     .contains(CGPoint(x: lamp.0, y: lamp.1))
             }, "lamp must clear every plot footprint")
             XCTAssertGreaterThanOrEqual(
-                result.localStreets.map { distance(from: lamp, to: $0) }.min() ?? 0,
+                (result.localStreets + roads.map(\.points)).map { distance(from: lamp, to: $0) }.min() ?? 0,
                 0.4,
                 "lamp must be offset from the street centerline"
             )
@@ -422,8 +372,9 @@ final class CityAtlasLayoutTests: XCTestCase {
             node(name: "quad", tier: .a100, gpuCount: 4),
             node(name: "double", tier: .l4, gpuCount: 2),
         ]))
-        let ingressStreetCount = result.plots.count
-        let internalStreets = Array(result.localStreets.dropFirst(ingressStreetCount))
+        let internalStreets = zip(result.localStreets, result.localStreetRoles).compactMap { street, role in
+            role == .block ? street : nil
+        }
 
         XCTAssertFalse(internalStreets.isEmpty)
         for street in internalStreets {
@@ -543,33 +494,6 @@ fixture-campus:2.866207,1.554918,5.968414,4.580775,2.371895|10.110614,1.101325,7
         })
     }
 
-    func testPlaceConnectsEveryDistrictToItsBlocksArterialEntryWithAxisAlignedLocalStreet() {
-        let result = CityAtlasLayout.place(snapshot: snapshot([
-            node(name: "double", tier: .a100, gpuCount: 2),
-            node(name: "quad", tier: .l4, gpuCount: 4),
-        ]))
-        XCTAssertGreaterThan(result.localStreets.count, result.plots.count)
-
-        for (plot, street) in zip(result.plots, result.localStreets.prefix(result.plots.count)) {
-            let block = try! XCTUnwrap(result.blocks.first { $0.id == plot.node.id })
-            let first = try! XCTUnwrap(street.first)
-            let last = try! XCTUnwrap(street.last)
-            let entry = (x: block.bounds.x + block.bounds.w / 2, y: block.bounds.y - 4)
-            let centre = (x: plot.x + plot.w / 2, y: plot.y + plot.d / 2)
-            XCTAssertEqual(first.0, entry.x, accuracy: 1e-9)
-            XCTAssertEqual(first.1, entry.y, accuracy: 1e-9)
-            XCTAssertEqual(last.0, centre.x, accuracy: 1e-9)
-            XCTAssertEqual(last.1, centre.y, accuracy: 1e-9)
-            XCTAssertTrue(result.avenue.contains { $0.0 == entry.x && $0.1 == entry.y })
-            XCTAssertTrue(zip(street, street.dropFirst()).allSatisfy { start, end in
-                start.0 == end.0 || start.1 == end.1
-            })
-            let blockRect = rect(block.bounds)
-            XCTAssertTrue(street.dropFirst().allSatisfy { point in
-                blockRect.contains(CGPoint(x: point.0, y: point.1))
-            })
-        }
-    }
 }
 
 private struct PlotLayoutSignature: Equatable {

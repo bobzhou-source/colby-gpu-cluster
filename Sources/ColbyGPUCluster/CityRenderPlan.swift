@@ -30,7 +30,8 @@ struct CityRenderPlan {
         }
         self.visibleForest = staticPaths.forestIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
         self.visibleProps = staticPaths.propIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
-        self.visibleParkedCars = staticPaths.parkedCarIndices(intersecting: visibleRect).map { staticPaths.placement.parkedCars[$0] }
+        self.visibleParkedCars = band == .province ? [] : staticPaths.parkedCarIndices(intersecting: visibleRect)
+            .map { staticPaths.placement.parkedCars[$0] }
         self.band = band
         self.lifeScale = CityRenderer.lifeScale(in: band)
     }
