@@ -9,6 +9,8 @@ extension CityRenderer {
         case plotTree
         case civicPlot
         case lamp
+        case trafficSignal
+        case stopSign
         case prop
         case parkedCar
         case titan
@@ -24,6 +26,11 @@ extension CityRenderer {
         case plotTree(CityPlot, Tree, lollipop: Bool, z: CGFloat)
         case civicPlot(CityPlot)
         case lamp(CGPoint)
+        /// Mast and arm sort as separate boxes: the arm overhangs the lane
+        /// high above the traffic passing under it.
+        case trafficSignalMast(CityPlacementPlan.TrafficSignalPost)
+        case trafficSignalArm(CityPlacementPlan.TrafficSignalPost, CityTrafficControl.Aspect)
+        case stopSign(CityPlacementPlan.StopSignPost)
         case prop(CityPlacementPlan.Prop)
         case parkedCar(CityPlacementPlan.ParkedCar)
         case titan(CityIsometricTitanGeometry, CityTitanSolid)
@@ -36,6 +43,8 @@ extension CityRenderer {
             case .plotTree: .plotTree
             case .civicPlot: .civicPlot
             case .lamp: .lamp
+            case .trafficSignalMast, .trafficSignalArm: .trafficSignal
+            case .stopSign: .stopSign
             case .prop: .prop
             case .parkedCar: .parkedCar
             case .titan: .titan
@@ -105,6 +114,8 @@ extension CityRenderer {
         plots: [CityPlot],
         forest: [Tree],
         lamps: [CGPoint],
+        trafficSignals: [(post: CityPlacementPlan.TrafficSignalPost, aspect: CityTrafficControl.Aspect)] = [],
+        stopSigns: [CityPlacementPlan.StopSignPost] = [],
         props: [CityPlacementPlan.Prop] = [],
         parkedCars: [CityPlacementPlan.ParkedCar] = [],
         voxel: Bool = false,
@@ -185,6 +196,30 @@ extension CityRenderer {
                 screenBounds: box.projectedBounds.insetBy(dx: -4, dy: -4),
                 priority: box.centroidKey,
                 item: .lamp(lamp)
+            ))
+        }
+        for (post, aspect) in trafficSignals {
+            let mast = post.mastBox, arm = post.armBox
+            entries.append(WorldDepthEntry(
+                box: mast,
+                screenBounds: mast.projectedBounds.insetBy(dx: -3, dy: -3),
+                priority: mast.centroidKey,
+                item: .trafficSignalMast(post)
+            ))
+            entries.append(WorldDepthEntry(
+                box: arm,
+                screenBounds: arm.projectedBounds.insetBy(dx: -3, dy: -3),
+                priority: arm.centroidKey,
+                item: .trafficSignalArm(post, aspect)
+            ))
+        }
+        for post in stopSigns {
+            let box = post.worldBox
+            entries.append(WorldDepthEntry(
+                box: box,
+                screenBounds: box.projectedBounds.insetBy(dx: -3, dy: -3),
+                priority: box.centroidKey,
+                item: .stopSign(post)
             ))
         }
         for prop in props {
@@ -287,6 +322,23 @@ extension CityRenderer {
                 return cullRect.contains(IsoProjection.project(point.x, point.y, 0)) ? point : nil
             }
         }
+        // Traffic poles are as tall as lamps (signals) or read as street
+        // furniture (STOP), and draw at the same bands as the lamps.
+        var trafficSignals: [(post: CityPlacementPlan.TrafficSignalPost, aspect: CityTrafficControl.Aspect)] = []
+        var stopSigns: [CityPlacementPlan.StopSignPost] = []
+        if band != .province {
+            let placement = staticPaths.placement
+            let control = scape.trafficControl
+            for post in placement.trafficSignals
+                where post.armBox.projectedBounds.union(post.mastBox.projectedBounds).intersects(plan.visibleRect) {
+                guard !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) else { continue }
+                trafficSignals.append((post, control.aspect(forApproach: post.approach, at: wind.date)))
+            }
+            stopSigns = placement.stopSigns.filter { post in
+                !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm)
+                    && post.worldBox.projectedBounds.intersects(plan.visibleRect)
+            }
+        }
         var props: [CityPlacementPlan.Prop] = []
         if band == .street {
             props = plan.visibleProps.filter { prop in
@@ -301,6 +353,12 @@ extension CityRenderer {
         for lamp in lamps {
             caster.drawStreetLampFixture(context: &ground, point: lamp, sample: sample, lighting: lighting,
                                          multiplier: band == .street ? 1 : 0.7)
+        }
+        for (post, _) in trafficSignals {
+            caster.drawTrafficSignal(context: &ground, post: post, part: .whole, sample: sample)
+        }
+        for post in stopSigns {
+            caster.drawStopSign(context: &ground, post: post, sample: sample)
         }
         for car in parkedCars {
             caster.drawVehicle(context: &ground, car: car, sample: sample)
@@ -321,6 +379,8 @@ extension CityRenderer {
             plots: plan.visiblePlots,
             forest: forest,
             lamps: lamps,
+            trafficSignals: trafficSignals,
+            stopSigns: stopSigns,
             props: props,
             parkedCars: parkedCars,
             voxel: renderStyle == .voxel,
@@ -463,6 +523,12 @@ extension CityRenderer {
                 lighting: lighting,
                 multiplier: band == .street ? 1 : 0.7
             )
+        case let .trafficSignalMast(post):
+            drawTrafficSignal(context: &context, post: post, part: .mast, sample: sample)
+        case let .trafficSignalArm(post, aspect):
+            drawTrafficSignal(context: &context, post: post, part: .arm(aspect), sample: sample)
+        case let .stopSign(post):
+            drawStopSign(context: &context, post: post, sample: sample)
         case let .prop(prop):
             drawStreetProp(context: &context, prop: prop, sample: sample)
         case let .parkedCar(car):

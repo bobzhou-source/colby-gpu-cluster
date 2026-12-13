@@ -1320,6 +1320,8 @@ struct CityScape: Sendable {
     let avenue: [(CGFloat, CGFloat)]
     let worksGate: CGPoint?
     let ambientTraffic: CityVehicleSystem.AmbientTraffic
+    /// Signals, STOP signs and stop bars derived from `roadNetwork`.
+    let trafficControl: CityTrafficControl
     var bridgeDeck: CGRect { CityBridge.deck }
     let river: [(CGFloat, CGFloat)]
     let plazas: [CityPlaza]
@@ -1524,6 +1526,7 @@ struct CityScape: Sendable {
             avenue: avenue,
             worksGate: worksGate,
             ambientTraffic: ambientTraffic,
+            trafficControl: trafficControl,
             river: river,
             plazas: plazas,
             entryPaths: entryPaths,
@@ -1577,6 +1580,7 @@ struct CityScape: Sendable {
             avenue: layout.avenue,
             worksGate: layout.worksGate,
             ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: layout.trafficRoutes),
+            trafficControl: CityTrafficControl(network: roadNetwork),
             river: Self.riverPolygon(),
             plazas: CityAtlasLayout.plazas(
                 plots: layout.plots,

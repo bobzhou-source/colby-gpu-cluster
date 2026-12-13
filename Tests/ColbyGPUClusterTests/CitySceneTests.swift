@@ -331,7 +331,11 @@ final class CitySceneTests: XCTestCase {
         XCTAssertFalse(midpoint.parked)
         XCTAssertNotEqual(midpoint.worldPosition, spot.center)
 
-        let parked = try car(at: arrivalDate.addingTimeInterval(CityVehicleSystem.commuteDuration + 0.1))
+        // Lights, STOP signs and the car ahead can hold the trip past its free
+        // duration; it still parks within a generous budget.
+        var elapsed = CityVehicleSystem.commuteDuration
+        while try car(at: arrivalDate.addingTimeInterval(elapsed)).parked == false, elapsed < 60 { elapsed += 0.1 }
+        let parked = try car(at: arrivalDate.addingTimeInterval(elapsed))
         XCTAssertEqual(parked.id, arrivingCar.id)
         XCTAssertTrue(parked.parked)
         XCTAssertEqual(parked.worldPosition, spot.center)
@@ -444,9 +448,14 @@ final class CitySceneTests: XCTestCase {
 
         director.reconcile(scape: runningScape, date: initialDate, reduceMotion: false)
         director.reconcile(scape: idleScape, date: departureDate, reduceMotion: false)
-        let parkedDate = departureDate.addingTimeInterval(CityVehicleSystem.commuteDuration + 0.1)
         let paths = CitySceneStaticPaths(scape: idleScape)
-        let frame = director.frame(scape: idleScape, staticPaths: paths, date: parkedDate, band: .street, reduceMotion: false)
+        // Drive the departure through traffic until it has left town.
+        var date = departureDate
+        var frame = director.frame(scape: idleScape, staticPaths: paths, date: date, band: .street, reduceMotion: false)
+        while frame.vehicles.commuteByPlotID["h200-01"] != [], date < departureDate.addingTimeInterval(60) {
+            date += 0.1
+            frame = director.frame(scape: idleScape, staticPaths: paths, date: date, band: .street, reduceMotion: false)
+        }
         XCTAssertEqual(frame.vehicles.commuteByPlotID["h200-01"], [], "Expired departures leave the visible frame")
         XCTAssertEqual(director.vehicles.commuters(in: "h200-01").count, 1, "Sampling does not mutate trip lifecycles")
     }
@@ -468,8 +477,14 @@ final class CitySceneTests: XCTestCase {
         let arrivingAt = date.addingTimeInterval(10)
         director.reconcile(scape: scape, date: arrivingAt, reduceMotion: false)
 
-        let sampleDate = arrivingAt.addingTimeInterval(CityVehicleSystem.commuteDuration / 2)
-        let street = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
+        // The convoy enters one car at a time behind the lead; drive the
+        // traffic until all three are on the road together.
+        var sampleDate = arrivingAt
+        var street = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
+        while street.vehicles.commuteByPlotID["h200-01"]?.count != 3, sampleDate < arrivingAt.addingTimeInterval(30) {
+            sampleDate += 0.1
+            street = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
+        }
         let province = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .province, reduceMotion: false)
         let returned = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
         let cars = try XCTUnwrap(street.vehicles.commuteByPlotID["h200-01"])

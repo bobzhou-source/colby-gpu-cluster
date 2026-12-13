@@ -104,7 +104,9 @@ struct CityOccupancy: Sendable, Equatable {
         case road, avenue, river, bridge
         case parkingLot, parkingDriveway, parkingStall
         case plot, plotCore, building, shop, tree
-        case lamp, intersection, lotCorner
+        /// Street poles: lamps, traffic-signal masts and STOP posts.
+        case lamp
+        case intersection, lotCorner
         /// Physical camp equipment (hearth, padded tents, benches, thermos,
         /// bedroll): what feet must walk around.
         case campground
@@ -530,6 +532,90 @@ struct CityPlacementPlan: Sendable, Equatable {
         }
     }
 
+    /// Mast of one signal head, standing on the far-right sidewalk corner
+    /// past the junction; the arm reaches back over the approach's lane.
+    struct TrafficSignalPost: Sendable, Equatable {
+        static let footHalf = CityScale.world(CityVoxelProps.signalFootTexels) / 2
+
+        let approach: Int
+        let position: CGPoint
+        /// Unit axis vector from the mast out over the approach lane.
+        let armDirection: CGVector
+        let armLength: CGFloat
+
+        /// The mast base: all that blocks feet. The arm overhangs the road.
+        var footprint: CGRect {
+            CGRect(x: position.x - Self.footHalf, y: position.y - Self.footHalf,
+                   width: Self.footHalf * 2, height: Self.footHalf * 2)
+        }
+
+        /// Travel direction of the approach: local +Y of the stamp, so the
+        /// lenses on local -Y face the oncoming driver.
+        var approachDirection: CGVector { CGVector(dx: -armDirection.dy, dy: armDirection.dx) }
+        /// Stamp angle turning local +X onto the arm.
+        var angleStep: Int { CityVoxelStack.angleStep(heading: atan2(armDirection.dy, armDirection.dx)) }
+        var armTexels: Int { CityScale.texels(armLength) }
+
+        /// World point of local model texel (x, y, z).
+        func world(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let along = CityScale.world(1) * x, back = CityScale.world(1) * y
+            return CGPoint(x: position.x + armDirection.dx * along + approachDirection.dx * back,
+                           y: position.y + armDirection.dy * along + approachDirection.dy * back)
+        }
+
+        /// Lens-centre of the head, where the frame emits its aspect glow.
+        var headPoint: CGPoint {
+            world(CGFloat(armTexels) - CGFloat(CityVoxelProps.signalHousingWidthTexels) / 2, -5)
+        }
+
+        var mastBox: CityWorldBox {
+            .around(x: position.x, y: position.y, radius: Self.footHalf, z0: 0,
+                    z1: CityScale.world(CityVoxelProps.signalMastTopTexels + 1))
+        }
+
+        /// The arm and hanging head, high over the lane.
+        var armBox: CityWorldBox {
+            let a = world(2, -7), b = world(CGFloat(armTexels) + 2, 3)
+            return CityWorldBox(x: min(a.x, b.x), y: min(a.y, b.y), w: abs(a.x - b.x), d: abs(a.y - b.y),
+                                z0: CityScale.world(CityVoxelProps.signalHousingBottomTexels - 2),
+                                z1: CityScale.world(CityVoxelProps.signalArmZTexels + 3))
+        }
+    }
+
+    /// STOP post on the right-hand sidewalk beside the stop bar.
+    struct StopSignPost: Sendable, Equatable {
+        static let footHalf = CityScale.world(CityVoxelProps.stopFootTexels) / 2
+
+        let approach: Int
+        let position: CGPoint
+        /// Unit vector the sign face looks along: toward the oncoming driver.
+        let facing: CGVector
+
+        var footprint: CGRect {
+            CGRect(x: position.x - Self.footHalf, y: position.y - Self.footHalf,
+                   width: Self.footHalf * 2, height: Self.footHalf * 2)
+        }
+
+        /// Stamp angle turning local +Y onto the travel direction, so the
+        /// face on local -Y looks along `facing`.
+        var angleStep: Int { Prop.angleStep(rear: CGVector(dx: -facing.dx, dy: -facing.dy)) }
+
+        /// The post plus the octagon plate beside it.
+        var worldBox: CityWorldBox {
+            let half = CityScale.world(CityVoxelProps.stopFaceTexels) / 2
+            let along = CGVector(dx: -facing.dy, dy: facing.dx)
+            let plate = CityScale.world(5)
+            let xs = [position.x + along.dx * half, position.x - along.dx * half,
+                      position.x + facing.dx * plate, position.x - facing.dx * Self.footHalf]
+            let ys = [position.y + along.dy * half, position.y - along.dy * half,
+                      position.y + facing.dy * plate, position.y - facing.dy * Self.footHalf]
+            let minX = xs.min()!, minY = ys.min()!
+            return CityWorldBox(x: minX, y: minY, w: max(xs.max()! - minX, Self.footHalf * 2),
+                                d: max(ys.max()! - minY, Self.footHalf * 2),
+                                z0: 0, z1: CityScale.world(CityVoxelProps.stopSignTopTexels))
+        }
+    }
+
     typealias ParkedCar = CityVehicle
 
     /// Leisure vignette per plot id (picnic, kite, dog walk, ...).
@@ -544,6 +630,10 @@ struct CityPlacementPlan: Sendable, Equatable {
     var cpuQueueSlots: [CGPoint] = []
     /// Occupancy-validated commuter-lane stops for queued cars.
     var queueAnchors: [CGPoint] = []
+    /// One mast per approach of every signalled junction.
+    var trafficSignals: [TrafficSignalPost] = []
+    /// One post per STOP-controlled approach.
+    var stopSigns: [StopSignPost] = []
 }
 
 enum CityPlacementResolver {
@@ -693,7 +783,12 @@ enum CityPlacementResolver {
         groundBounds: CGRect? = nil,
         undressedStreets: Set<Int> = []
     ) -> CityPlacementPlan {
-        // Activities claim their ground first, so every prop and car placed
+        let dressing = occupancy.footprints.filter { $0.tag == .building }.flatMap { buildingDressing($0.rect) }
+        // Traffic poles are street infrastructure: they stand first, and
+        // every activity, prop and parked car below yields to them.
+        let posts = trafficPosts(scape: scape, occupancy: &occupancy, dressing: dressing)
+
+        // Activities claim their ground next, so every prop and car placed
         // below yields to the picnic blanket, kite flyer or dog-walk orbit.
         var activities: [String: CityWhimsy.ActivityScene] = [:]
         for plot in scape.plots where !plot.isCivic {
@@ -706,7 +801,6 @@ enum CityPlacementResolver {
             activities[plot.id] = scene
         }
 
-        let dressing = occupancy.footprints.filter { $0.tag == .building }.flatMap { buildingDressing($0.rect) }
         var props: [CityPlacementPlan.Prop] = []
         func place(_ candidates: [(x: CGFloat, y: CGFloat, angleStep: Int)], kind: CityPlacementPlan.Prop.Kind) -> Bool {
             guard let prop = firstFit(candidates, kind: kind, scape: scape, occupancy: occupancy, dressing: dressing) else {
@@ -896,7 +990,144 @@ enum CityPlacementResolver {
             commuteSpots: commuteSpots,
             occupiedBays: occupiedBays,
             cpuQueueSlots: scape.worksGate.map { cpuQueueSlots(gate: $0, occupancy: occupancy) } ?? [],
-            queueAnchors: CityVehicleSystem.validatedQueueAnchors(occupancy: occupancy)
+            queueAnchors: CityVehicleSystem.validatedQueueAnchors(occupancy: occupancy),
+            trafficSignals: posts.signals,
+            stopSigns: posts.stops
         )
+    }
+
+    /// Gap a traffic pole keeps past every crosswalk landing and the
+    /// corner walk between two landings, beyond the nav graph's own lamp
+    /// clearance, so no zebra loses its curb or its corner turn.
+    static let trafficPostWalkGap: CGFloat = (CityNavGraph.blockers[.lamp] ?? 0) + 0.06
+
+    /// What a traffic pole keeps clear of: the prop gaps, minus the
+    /// activities, props and parked cars that resolve after the poles and
+    /// keep their own gaps from them. Poles stand just behind the curb, so
+    /// an avenue keeps only the street-level asphalt gap.
+    static let trafficPostBlockers: [CityOccupancy.Tag: CGFloat] = CityOccupancy.propBlockers
+        .filter { ![.activity, .prop, .parkedCar].contains($0.key) }
+        .merging([.avenue: roadClearance]) { _, curbside in curbside }
+
+    /// One signal mast per approach of every `.signal` control and one STOP
+    /// post per STOP approach, derived only from `scape.trafficControl`.
+    /// Each tries its preferred spot (the far-right corner past the junction,
+    /// the curb beside the stop bar), then deterministic shifts along and
+    /// across the sidewalk; it must stand on open ground off the asphalt,
+    /// clear of everything registered, of building dressing and of the walks
+    /// at the zebras. Placed poles register as `.lamp`.
+    private static func trafficPosts(
+        scape: CityScape,
+        occupancy: inout CityOccupancy,
+        dressing: [CGRect]
+    ) -> (signals: [CityPlacementPlan.TrafficSignalPost], stops: [CityPlacementPlan.StopSignPost]) {
+        let control = scape.trafficControl
+        guard !control.approaches.isEmpty else { return ([], []) }
+        let buildingGap = CityOccupancy.propBlockers[.building] ?? 0
+        let landings = scape.roadNetwork.crosswalks.flatMap { [$0.landings.0, $0.landings.1] }
+        // Corner turns: landings of different zebras that share a corner.
+        var walks: [(CGPoint, CGPoint)] = []
+        for i in landings.indices {
+            for j in (i + 1)..<landings.count where i / 2 != j / 2 {
+                let a = landings[i], b = landings[j]
+                if hypot(a.x - b.x, a.y - b.y) < 1.8 { walks.append((a, b)) }
+            }
+        }
+
+        func fits(_ point: CGPoint, half: CGFloat) -> Bool {
+            let rect = CGRect(x: point.x - half, y: point.y - half, width: half * 2, height: half * 2)
+            guard occupancy.isClear(rect: rect, clearances: trafficPostBlockers),
+                  !dressing.contains(where: { $0.insetBy(dx: -buildingGap, dy: -buildingGap).intersects(rect) }),
+                  surfaceZ(of: rect, scape: scape, occupancy: occupancy) == 0
+            else { return false }
+            let reach = rect.insetBy(dx: -trafficPostWalkGap, dy: -trafficPostWalkGap)
+            return !landings.contains { reach.contains($0) }
+                && !walks.contains { segment($0.0, $0.1, intersects: reach) }
+        }
+
+        let asphalt = occupancy.footprints.filter { $0.tag == .road || $0.tag == .avenue }.map(\.rect)
+        var signals: [CityPlacementPlan.TrafficSignalPost] = []
+        var stops: [CityPlacementPlan.StopSignPost] = []
+        for item in control.controls where item.kind == .signal {
+            let center = item.intersection.point
+            for index in item.approaches {
+                let approach = control.approaches[index]
+                let d = approach.direction, r = approach.right
+                func corner(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
+                    CGPoint(x: center.x + d.dx * along + r.dx * across, y: center.y + d.dy * along + r.dy * across)
+                }
+                // Preferred corner first, then the nearest open ground on the
+                // far-right corner: tucked toward the curbs, or out along
+                // either leg past its zebra. A far corner taken by a lane or
+                // a lot falls back to the near-right corner behind the bar.
+                var offsets: [(along: CGFloat, across: CGFloat)] = []
+                for along in stride(from: 0.28 as CGFloat, through: 3.0, by: 0.08) {
+                    for across in stride(from: 0.28 as CGFloat, through: 1.2, by: 0.08) {
+                        offsets.append((along, across))
+                    }
+                }
+                offsets.sort { abs($0.along - 0.5) + abs($0.across - 0.5) < abs($1.along - 0.5) + abs($1.across - 0.5) }
+                let candidates = [approach.farRightCorner(of: center)]
+                    + offsets.map { corner(approach.crossHalf + $0.along, approach.roadHalf + $0.across) }
+                    + offsets.map { corner(-approach.crossHalf - $0.along, approach.roadHalf + $0.across) }
+                let half = CityPlacementPlan.TrafficSignalPost.footHalf
+                // The head hangs over the middle of the right-hand half-lane,
+                // and only where that lane is asphalt: the far corner of a
+                // T-junction's stem looks out over grass, so the stem's mast
+                // falls back to the near corner.
+                let laneMid = (0.08 + approach.roadHalf - 0.1) / 2
+                var placed: CityPlacementPlan.TrafficSignalPost?
+                for spot in candidates where fits(spot, half: half) {
+                    let reach = (spot.x - center.x) * r.dx + (spot.y - center.y) * r.dy - laneMid
+                    let armTexels = 2 * Int((reach * CityScale.groundTexelsPerWorldUnit / 2).rounded())
+                    let post = CityPlacementPlan.TrafficSignalPost(
+                        approach: index, position: spot, armDirection: CGVector(dx: -r.dx, dy: -r.dy),
+                        armLength: CityScale.world(armTexels)
+                    )
+                    if asphalt.contains(where: { $0.contains(post.headPoint) }) {
+                        placed = post
+                        break
+                    }
+                }
+                guard let post = placed else { continue }
+                occupancy.register(rect: post.footprint, tag: .lamp)
+                signals.append(post)
+            }
+        }
+        for (index, approach) in control.approaches.enumerated() where approach.stopSign {
+            let d = approach.direction, r = approach.right
+            let preferred = approach.curbsideBeforeBar
+            let curb = approach.roadHalf + CityRoadNetwork.sidewalkWidth(forHalf: approach.roadHalf) * 0.5
+            // Beside the bar first; then the nearest open sidewalk around it,
+            // back along the block or forward onto the corner past the zebra.
+            var offsets: [(back: CGFloat, across: CGFloat)] = []
+            for back in stride(from: -1.6 as CGFloat, through: 1.6, by: 0.1) {
+                for across in [0.26, 0.3, 0.36, 0.42, 0.5, 0.6, 0.72, 0.86, 1.0] as [CGFloat] {
+                    offsets.append((back, approach.roadHalf + across - curb))
+                }
+            }
+            offsets.sort { abs($0.back) + abs($0.across) < abs($1.back) + abs($1.across) }
+            var candidates = [preferred]
+            for offset in offsets {
+                candidates.append(CGPoint(x: preferred.x - d.dx * offset.back + r.dx * offset.across,
+                                          y: preferred.y - d.dy * offset.back + r.dy * offset.across))
+            }
+            let half = CityPlacementPlan.StopSignPost.footHalf
+            guard let spot = candidates.first(where: { fits($0, half: half) }) else { continue }
+            let post = CityPlacementPlan.StopSignPost(approach: index, position: spot,
+                                                      facing: CGVector(dx: -d.dx, dy: -d.dy))
+            occupancy.register(rect: post.footprint, tag: .lamp)
+            stops.append(post)
+        }
+        return (signals, stops)
+    }
+
+    private static func segment(_ a: CGPoint, _ b: CGPoint, intersects rect: CGRect) -> Bool {
+        if rect.contains(a) || rect.contains(b) { return true }
+        let steps = max(2, Int((hypot(b.x - a.x, b.y - a.y) / 0.04).rounded(.up)))
+        return (1..<steps).contains { step in
+            let t = CGFloat(step) / CGFloat(steps)
+            return rect.contains(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+        }
     }
 }

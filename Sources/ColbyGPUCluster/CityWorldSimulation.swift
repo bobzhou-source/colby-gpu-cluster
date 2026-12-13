@@ -732,7 +732,8 @@ final class CityWorldSimulation {
         let agents = agentSystem(scape: scape, staticPaths: staticPaths)
         let vehicleFrame = vehicles.frame(scape: scape, placement: staticPaths.placement, date: date,
                                           reduceMotion: reduceMotion, drawsQueue: band != .province,
-                                          drawsCommute: band != .province, riverTempo: 1 + 1.2 * vitals.allocationFraction)
+                                          drawsCommute: band != .province, riverTempo: 1 + 1.2 * vitals.allocationFraction,
+                                          walkers: agents.frames.map { CGPoint(x: $0.x, y: $0.y) })
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
         agents.advance(to: date, drivers: CityAgentDrivers(

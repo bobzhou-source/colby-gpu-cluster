@@ -12,6 +12,7 @@ import SwiftUI
 ///                   [--render-style voxel|sprites] [--city-weather auto|clear|active|rain|storm|lightning]
 ///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
 ///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening[#n]]
+///                   [--city-focus-traffic signal|stop[#n]]
 ///                   [--city-focus-agent <id>] [--city-job-elapsed-seconds <sec>]
 ///
 /// Drives the production `CityRenderer` three-layer pipeline (backdrop,
@@ -77,6 +78,7 @@ enum CityRenderHarness {
         /// Centers the camera on the first plot whose leisure vignette is
         /// this `CityWhimsy.ActivityKind` (`picnic`, `kite`, `dogWalk`, ...).
         var focusActivity: String?
+        var focusTraffic: String?
         var focusAgent: String?
         /// `full` marks every non-drain GPU used: titan wakes, balloon
         /// celebrates, fireflies vanish, UFO scans the busiest plot.
@@ -217,6 +219,8 @@ enum CityRenderHarness {
                 options.focusUFO = true
             case "--city-focus-activity":
                 options.focusActivity = try readValue(key)
+            case "--city-focus-traffic":
+                options.focusTraffic = try readValue(key)
             case "--city-focus-agent":
                 options.focusAgent = try readValue(key)
             case "--city-scenario":
@@ -260,7 +264,8 @@ enum CityRenderHarness {
             let dy = max(b.minY - a.maxY, 0, a.minY - b.maxY)
             return hypot(dx, dy)
         }
-        func audit(_ items: [(rect: CGRect, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag) -> Int {
+        func audit(_ items: [(rect: CGRect, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag,
+                   name: String? = nil) -> Int {
             var violations = 0
             var worst: (margin: CGFloat, label: String)?
             for item in items {
@@ -281,7 +286,7 @@ enum CityRenderHarness {
                     print("placement-audit VIOLATION: \(item.label) within \(clearance) of the \(polygon.tag.rawValue) polygon")
                 }
             }
-            print("placement-audit: \(items.count) \(ownTag.rawValue)s, violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
+            print("placement-audit: \(items.count) \(name ?? "\(ownTag.rawValue)s"), violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
             return violations
         }
         let propViolations = audit(
@@ -296,6 +301,21 @@ enum CityRenderHarness {
             print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)")
         }
         print("placement-audit: \(offSurface.count) props off their surface")
+        let control = scape.trafficControl
+        let signalApproaches = control.controls.filter { $0.kind == .signal }.reduce(0) { $0 + $1.approaches.count }
+        print("placement-audit: \(plan.trafficSignals.count) trafficSignals / \(signalApproaches) signal approaches, "
+              + "\(plan.stopSigns.count) stopSigns / \(control.stopApproachCount) stop approaches")
+        let poles = plan.trafficSignals.map { (rect: $0.footprint, label: "signal@approach\($0.approach)") }
+            + plan.stopSigns.map { (rect: $0.footprint, label: "stop@approach\($0.approach)") }
+        let poleViolations = audit(poles, clearances: CityPlacementResolver.trafficPostBlockers, ownTag: .lamp,
+                                   name: "traffic poles")
+        var poleSurface = 0
+        for pole in poles where CityPlacementResolver.surfaceZ(of: pole.rect, scape: scape, occupancy: staticPaths.occupancy) != 0 {
+            poleSurface += 1
+            print("placement-audit SURFACE: \(pole.label) is not on open ground at \(pole.rect)")
+        }
+        let missingPoles = signalApproaches - plan.trafficSignals.count + control.stopApproachCount - plan.stopSigns.count
+        if missingPoles != 0 { print("placement-audit MISSING: \(missingPoles) traffic poles found no sidewalk spot") }
         let cars = plan.parkedCars.map { (rect: $0.groundFootprint, label: $0.id, z: $0.surfaceZ) }
         let seats = plan.commuteSpots.keys.sorted().flatMap { plotID in
             (plan.commuteSpots[plotID] ?? []).enumerated().map { index, spot in
@@ -326,6 +346,7 @@ enum CityRenderHarness {
         print("placement-audit: \(offStreet) vehicles or parking spots off street level")
         let civicViolations = CityVoxelCivic.auditPlacement(scape: scape)
         let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations
+            + poleViolations + poleSurface + missingPoles
             + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
         print("placement-audit: total violations=\(total)")
         return total
@@ -529,6 +550,26 @@ enum CityRenderHarness {
             let match = matches[index]
             centerCamera(on: IsoProjection.project(match.x, match.y, match.z + 0.7))
             print("render-city: focus-activity \(kind) at world(\(match.x), \(match.y))")
+        }
+        if let focus = options.focusTraffic {
+            // `signal#n` centres the n-th signalled junction, `stop#n` the
+            // n-th placed STOP post (0-based; `#n` defaults to 0).
+            let parts = focus.split(separator: "#", maxSplits: 1)
+            let kind = String(parts[0])
+            let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+            let points: [CGPoint] = switch kind {
+            case "signal": scape.trafficControl.controls.filter { $0.kind == .signal }.map(\.intersection.point)
+            case "stop": staticPaths.placement.stopSigns.map(\.position)
+            default: []
+            }
+            guard points.indices.contains(index) else {
+                throw ArgumentError("Nothing matches --city-focus-traffic \(focus) (\(points.count) \(kind) targets)")
+            }
+            let point = points[index]
+            centerCamera(on: IsoProjection.project(point.x, point.y, 0.6))
+            var detail = ""
+            if kind == "stop" { detail = " facing \(staticPaths.placement.stopSigns[index].facing)" }
+            print("render-city: focus-traffic \(kind)#\(index) at world(\(point.x), \(point.y))\(detail)")
         }
         let band = ZoomBand(scale: camera.scale)
         var stages = director.effectiveStages(at: options.date)

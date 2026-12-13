@@ -243,6 +243,133 @@ enum CityVoxelProps {
         return stack
     }
 
+    // MARK: Traffic control
+
+    /// Cast foot of the signal mast; its half is the mast's occupancy footprint.
+    static let signalFootTexels = 6
+    static let signalMastTopTexels = 82
+    /// Underside of the horizontal arm.
+    static let signalArmZTexels = 76
+    static let signalHousingWidthTexels = 7
+    /// Housing hangs from the arm tip; lenses stack red over amber over green.
+    static let signalHousingBottomTexels = 56
+    private static let signalLensZ = [70, 64, 58]
+    /// Lens-centre height for the signal-head light the frame emits.
+    static var signalLightHeight: Float { Float(CityScale.world(signalLensZ[1] + 2)) }
+    static let stopFootTexels = 4
+    static let stopSignTopTexels = 40
+    static let stopFaceTexels = 13
+
+    static func signalColor(_ aspect: CityTrafficControl.Aspect) -> UInt32 {
+        switch aspect {
+        case .green: 0x3EE07A
+        case .yellow: 0xFFB43A
+        case .red: 0xFF3B30
+        }
+    }
+
+    /// Signal mast alone: cast foot, steel pole and cap, standing at the origin.
+    static func signalMast() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        addSignalMast(&stack)
+        return stack
+    }
+
+    private static func addSignalMast(_ stack: inout CityVoxelStack) {
+        let foot = signalFootTexels, top = signalMastTopTexels
+        stack.box(-foot / 2, -foot / 2, 0, foot, foot, 3, 0x86828B, material: .stone)
+        stack.box(-2, -2, 3, 4, 4, top - 3, iron, material: .metal)
+        stack.box(1, -2, 6, 1, 1, top - 9, ironEdge, material: .metal)
+        stack.box(-2, -2, top - 9, 4, 4, 1, ironEdge, material: .metal)
+        stack.box(-2, -2, top, 4, 4, 1, ironEdge, material: .metal)
+    }
+
+    /// Arm along local +X from the mast to `armTexels`, with a 3-lamp head
+    /// hanging at its tip. Lenses face local -Y (toward the oncoming driver);
+    /// only `aspect` glows, the other two stay dark glass behind their visors.
+    static func signalArm(armTexels: Int, aspect: CityTrafficControl.Aspect) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        addSignalArm(&stack, armTexels: armTexels, aspect: aspect)
+        return stack
+    }
+
+    private static func addSignalArm(_ stack: inout CityVoxelStack, armTexels: Int, aspect: CityTrafficControl.Aspect) {
+        let armZ = signalArmZTexels
+        stack.box(2, -1, armZ, armTexels - 2, 2, 2, iron, material: .metal)
+        stack.box(2, -1, armZ + 2, armTexels - 4, 1, 1, ironEdge, material: .metal)
+        // Diagonal brace under the arm root.
+        for step in 0..<6 {
+            stack.box(2 + step * 2, -1, armZ - 6 + step, 2, 2, 1, iron, material: .metal)
+        }
+        let w = signalHousingWidthTexels
+        let x0 = armTexels - w
+        let bottom = signalHousingBottomTexels
+        let height = armZ - bottom
+        stack.box(x0 + 3, -1, armZ - 1, 1, 2, 1, ironEdge, material: .metal)
+        // Black backplate with a yellow retroreflective rim, then the housing.
+        let plateX = x0 - 2, plateW = w + 4, plateZ = bottom - 2, plateH = height + 3
+        let rim: UInt32 = 0xE3C04B
+        stack.box(plateX, -1, plateZ, plateW, 1, plateH, 0x1D1F23, material: .metal)
+        stack.box(plateX, -2, plateZ, plateW, 1, 1, rim, material: .matte)
+        stack.box(plateX, -2, plateZ + plateH - 1, plateW, 1, 1, rim, material: .matte)
+        stack.box(plateX, -2, plateZ + 1, 1, 1, plateH - 2, rim, material: .matte)
+        stack.box(plateX + plateW - 1, -2, plateZ + 1, 1, 1, plateH - 2, rim, material: .matte)
+        stack.box(x0, -4, bottom, w, 3, height, 0x2A2C31, material: .metal)
+        stack.box(x0, -1, bottom, w, 2, height, 0x2A2C31, material: .metal)
+        let lit: [CityTrafficControl.Aspect] = [.red, .yellow, .green]
+        let dark: [UInt32] = [0x4A2321, 0x4A3A1D, 0x1E3A2B]
+        for (index, z) in signalLensZ.enumerated() {
+            let on = lit[index] == aspect
+            stack.box(x0 + 1, -5, z, w - 2, 1, 5, on ? signalColor(aspect) : dark[index],
+                      material: .glass, emission: on ? 255 : 0)
+            stack.box(x0 + 1, -7, z + 5, w - 2, 2, 1, 0x232529, material: .metal)
+        }
+    }
+
+    /// Mast, arm and an unlit head: one aspect-free model for the shadow pass.
+    static func signalSilhouette(armTexels: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        addSignalMast(&stack)
+        addSignalArm(&stack, armTexels: armTexels, aspect: .red)
+        return stack
+    }
+
+    /// Thin galvanized post with a double-faced crimson octagon (white rim,
+    /// white legend) around a grey aluminium core. Local -Y faces the driver;
+    /// the mirrored +Y face keeps the sign readable from the fixed isometric
+    /// camera when the driver's side faces away from it.
+    static func stopSign() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let foot = stopFootTexels, top = stopSignTopTexels, size = stopFaceTexels
+        let steel: UInt32 = 0x9EA4AA
+        stack.box(-foot / 2, -foot / 2, 0, foot, foot, 1, 0x6F7177, material: .metal)
+        stack.box(-1, -1, 1, 2, 2, top - 4, steel, material: .metal)
+        let x0 = -size / 2, z0 = top - size
+        let cut = 4
+        func octagon(y: Int, inset: Int, color: UInt32, material: CityVoxelMaterial) {
+            let span = size - 2 * inset
+            for row in 0..<span {
+                let corner = max(0, cut - inset - row, row - (span - 1 - (cut - inset)))
+                stack.box(x0 + inset + corner, y, z0 + inset + row, span - 2 * corner, 1, 1, color, material: material)
+            }
+        }
+        octagon(y: -2, inset: 0, color: 0x8E9399, material: .metal)
+        octagon(y: -3, inset: 0, color: 0xF2EEE6, material: .matte)
+        octagon(y: -4, inset: 1, color: 0xC41E2A, material: .matte)
+        octagon(y: -1, inset: 0, color: 0xF2EEE6, material: .matte)
+        octagon(y: 0, inset: 1, color: 0xC41E2A, material: .matte)
+        let legend = ["##.##.##.##", "#....#.#.##", "##..#.##.#."]
+        let width = legend[0].count
+        for (row, line) in legend.enumerated() {
+            for (column, mark) in line.enumerated() where mark == "#" {
+                stack.box(x0 + 1 + column, -5, z0 + 7 - row, 1, 1, 1, 0xF2EEE6, material: .matte)
+                // Mirrored so the back face reads left to right too.
+                stack.box(x0 + width - column, 1, z0 + 7 - row, 1, 1, 1, 0xF2EEE6, material: .matte)
+            }
+        }
+        return stack
+    }
+
     static func mailbox() -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.mailbox

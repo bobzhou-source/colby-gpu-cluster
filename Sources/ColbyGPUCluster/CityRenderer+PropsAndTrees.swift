@@ -51,6 +51,110 @@ extension CityRenderer {
 
     nonisolated static func planterVariant(seed: Int) -> Int { (seed >> 8) & 3 }
 
+    enum TrafficSignalPart {
+        /// Mast, arm and head in one: the ground shadow pass.
+        case whole
+        case mast
+        case arm(CityTrafficControl.Aspect)
+    }
+
+    /// Signal mast on its sidewalk corner, the arm reaching over the lane
+    /// and the head lit in the approach's current aspect. Stamps are cached
+    /// by arm length and aspect; the stamp angle orients the arm.
+    func drawTrafficSignal(
+        context: inout GraphicsContext,
+        post: CityPlacementPlan.TrafficSignalPost,
+        part: TrafficSignalPart,
+        sample: CityPalette.Sample
+    ) {
+        let ground = IsoProjection.project(post.position.x, post.position.y, 0)
+        let arm = post.armTexels
+        if renderStyle == .voxel {
+            switch part {
+            case .whole:
+                drawVoxel(context: &context, key: "prop.signal.\(arm)", at: ground, angle: post.angleStep) {
+                    CityVoxelProps.signalSilhouette(armTexels: arm)
+                }
+            case .mast:
+                drawVoxel(context: &context, key: "prop.signal.mast", at: ground, angle: post.angleStep) {
+                    CityVoxelProps.signalMast()
+                }
+            case let .arm(aspect):
+                let middle = post.world(CGFloat(arm) / 2, 0)
+                drawVoxel(context: &context, key: "prop.signal.arm.\(arm).\(aspect)", at: ground, angle: post.angleStep,
+                          lightCenter: IsoProjection.project(middle.x, middle.y, 0)) {
+                    CityVoxelProps.signalArm(armTexels: arm, aspect: aspect)
+                }
+            }
+            return
+        }
+        let mastTop = CityScale.world(CityVoxelProps.signalMastTopTexels)
+        if let shadowLighting {
+            Self.boxShadow(in: &context, footprint: post.footprint, height: mastTop, lighting: shadowLighting)
+            return
+        }
+        let steel = RGB(r: 52, g: 54, b: 61)
+        let top = nightified(Self.mixed(steel, CalmCityStyle.paper, 0.25), sample: sample, attenuation: 0.8)
+        let se = nightified(steel, sample: sample, attenuation: 0.8)
+        let sw = nightified(Self.mixed(steel, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.8)
+        let pole = CityScale.world(4)
+        switch part {
+        case .whole, .mast:
+            box(context: &context, x: post.position.x - pole / 2, y: post.position.y - pole / 2, w: pole, d: pole,
+                h: mastTop, top: top, se: se, sw: sw)
+            if case .mast = part { return }
+            fallthrough
+        case .arm:
+            let armZ = CityScale.world(CityVoxelProps.signalArmZTexels)
+            let a = post.world(2, -1), b = post.world(CGFloat(arm), 1)
+            box(context: &context, x: min(a.x, b.x), y: min(a.y, b.y), w: abs(a.x - b.x), d: abs(a.y - b.y),
+                h: armZ + CityScale.world(2), z0: armZ, top: top, se: se, sw: sw)
+            let housing = CityScale.world(CityVoxelProps.signalHousingWidthTexels)
+            let c = post.world(CGFloat(arm) - CGFloat(CityVoxelProps.signalHousingWidthTexels), -4)
+            let e = post.world(CGFloat(arm), 1)
+            let bottom = CityScale.world(CityVoxelProps.signalHousingBottomTexels)
+            let dark = nightified(RGB(r: 42, g: 44, b: 49), sample: sample, attenuation: 0.6)
+            box(context: &context, x: min(c.x, e.x), y: min(c.y, e.y), w: max(abs(c.x - e.x), housing / 2),
+                d: max(abs(c.y - e.y), housing / 2), h: armZ, z0: bottom, top: dark, se: dark, sw: dark)
+            guard case let .arm(aspect) = part else { return }
+            let head = post.headPoint
+            let lens = IsoProjection.project(head.x, head.y, CGFloat(CityVoxelProps.signalLightHeight))
+            let token = CityVoxelProps.signalColor(aspect)
+            let color = Color(red: Double(token >> 16 & 0xFF) / 255, green: Double(token >> 8 & 0xFF) / 255,
+                              blue: Double(token & 0xFF) / 255)
+            context.fill(Path(ellipseIn: CGRect(x: lens.x - 0.6, y: lens.y - 0.6, width: 1.2, height: 1.2)), with: .color(color))
+        }
+    }
+
+    /// STOP post on the curb beside the bar, face toward the oncoming driver.
+    func drawStopSign(
+        context: inout GraphicsContext,
+        post: CityPlacementPlan.StopSignPost,
+        sample: CityPalette.Sample
+    ) {
+        let ground = IsoProjection.project(post.position.x, post.position.y, 0)
+        if renderStyle == .voxel {
+            drawVoxel(context: &context, key: "prop.stop", at: ground, angle: post.angleStep) { CityVoxelProps.stopSign() }
+            return
+        }
+        let height = CityScale.world(CityVoxelProps.stopSignTopTexels)
+        if let shadowLighting {
+            Self.boxShadow(in: &context, footprint: post.footprint, height: height, lighting: shadowLighting)
+            return
+        }
+        let steel = nightified(RGB(r: 158, g: 164, b: 170), sample: sample, attenuation: 0.8)
+        let pole = CityScale.world(2)
+        box(context: &context, x: post.position.x - pole / 2, y: post.position.y - pole / 2, w: pole, d: pole,
+            h: height - CityScale.world(4), top: steel, se: steel, sw: steel)
+        let face = CityScale.world(CityVoxelProps.stopFaceTexels)
+        let center = IsoProjection.project(post.position.x + post.facing.dx * CityScale.world(4),
+                                           post.position.y + post.facing.dy * CityScale.world(4), height - face / 2)
+        let radius = face / 2 * IsoProjection.s
+        let crimson = nightified(RGB(r: 196, g: 30, b: 42), sample: sample, attenuation: 0.7)
+        context.fill(Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)),
+                     with: .color(crimson))
+    }
+
     /// Wood-slat bench facing the road: a seat box on two stubby legs with a
     /// back slat standing on the side the stamp angle turns local +Y onto.
     private func drawStreetPropBench(
@@ -1086,7 +1190,8 @@ extension CityRenderer {
         if renderStyle == .voxel {
             let center = car.voxelCenter
             let appearance = CityVoxelVehicles.appearance(for: car, headlightsOn: headlightsOn && shadowLighting == nil,
-                                                          hazardOn: hazardOn && shadowLighting == nil)
+                                                          hazardOn: hazardOn && shadowLighting == nil,
+                                                          braking: car.braking && shadowLighting == nil)
             drawVoxel(context: &context, key: appearance.cacheKey, at: IsoProjection.project(center.x, center.y, car.surfaceZ),
                       angle: car.voxelHeading.angle, surfaceZ: car.surfaceZ) {
                 appearance.build()
@@ -1117,10 +1222,11 @@ extension CityRenderer {
             let kind = car.roadStyle
             let body = kind == .van ? Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count] : nil
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: kind, lampsOn: headlightsOn && car.canRunLights, bodyToken: body)
+                    kind: kind, lampsOn: headlightsOn && car.canRunLights, braking: car.braking && car.canRunLights,
+                    bodyToken: body)
         case let .queued(color):
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: color, sample: sample,
-                    kind: car.roadStyle, lampsOn: headlightsOn)
+                    kind: car.roadStyle, lampsOn: headlightsOn, braking: car.braking && car.canRunLights)
         case .ambient, .ferry:
             break // The atlas paths for distant traffic and the ferry are separate.
         }
@@ -1221,6 +1327,7 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         kind: CityScale.Vehicle,
         lampsOn: Bool,
+        braking: Bool = false,
         bodyToken: RGB? = nil,
         desaturate: Double = 0
     ) {
@@ -1382,7 +1489,10 @@ extension CityRenderer {
         let end = (world.0 + abs(axis.dx) * kind.length / 2, world.1 + abs(axis.dy) * kind.length / 2)
         let lateral = (-axis.dy * kind.width * 0.28, axis.dx * kind.width * 0.28)
         let lampToken = forward > 0 ? RGB(r: 255, g: 224, b: 140) : RGB(r: 255, g: 77, b: 51)
-        let lampColor = lampsOn ? lampToken.color : nightified(lampToken, sample: sample).opacity(0.64)
+        // Brake lights burn crimson by day as well as night.
+        let braked = braking && forward < 0
+        let lampColor = braked ? RGB(r: 255, g: 26, b: 20).color
+            : lampsOn ? lampToken.color : nightified(lampToken, sample: sample).opacity(0.64)
         for multiplier: CGFloat in [-1, 1] {
             drawCarLamp(
                 context: &context,

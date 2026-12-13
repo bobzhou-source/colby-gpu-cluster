@@ -173,12 +173,20 @@ final class CityAgentSystem {
         var arrivalDwell: TimeInterval = .infinity
         var arrivalPartner: String?
         var reportedSpeed: CGFloat = 0
+        /// Signalized crosswalk bands along the current trip, as distances
+        /// along `waypoints` where the walker steps off and back on a curb.
+        var crossings: [CityTrafficControl.WalkCrossing] = []
+        var nextCrossing = 0
+        var waitingForSignal = false
         var leapUntil: Date?
         var leapPlotID: String?
         var cheerUntil: Date?
     }
 
     private let campgrounds: [CGPoint]
+    private let traffic: CityTrafficControl
+    /// Clock of the step being integrated, for walk-signal checks.
+    private var stepDate = Date.distantPast
     /// Sidewalk and crosswalk nodes strollers wander between.
     private let streetIDs: [Int]
     private let corgiActivities: [String: CityWhimsy.ActivityScene]
@@ -218,6 +226,7 @@ final class CityAgentSystem {
          campgrounds: [CGPoint] = []) {
         self.graph = graph
         self.campgrounds = campgrounds
+        self.traffic = scape.trafficControl
         self.corgiActivities = placement.activities.filter { $0.value.kind == .picnic || $0.value.kind == .dogWalk }
         self.streetIDs = graph.nodes.compactMap { $0.kind == .sidewalk || $0.kind == .crosswalk ? $0.id : nil }
         let boxes = scape.plots.map { plot in
@@ -335,6 +344,7 @@ final class CityAgentSystem {
     /// Later calls integrate `date - last`. Gaps over a couple of seconds fast-forward
     /// along the current polyline instead of teleporting.
     func advance(to date: Date, drivers: CityAgentDrivers) {
+        stepDate = date
         if let lastDate {
             let dt = date.timeIntervalSince(lastDate)
             if dt.isFinite, dt > 0 {
@@ -960,6 +970,9 @@ final class CityAgentSystem {
         agent.arrivalPartner = partner
         agent.waypoints = points
         agent.legLength = length
+        agent.crossings = traffic.walkCrossings(along: points.map { CGPoint(x: $0.x, y: $0.y) })
+        agent.nextCrossing = 0
+        agent.waitingForSignal = false
         if length <= 0.000_001 {
             arrive(&agent)
             return true
@@ -1069,15 +1082,17 @@ final class CityAgentSystem {
                 beginNextLeg(&agent)
                 continue
             }
-            let speed = walkingSpeed(agent)
-            let left = max(0, agent.legLength - agent.legDist)
-            let timeToEnd = Double(left / speed)
-            if timeToEnd > remaining {
-                agent.legDist += speed * CGFloat(remaining)
+            // Walkers wait on the curb for a red crossing ahead; one already
+            // on the zebra always finishes it.
+            let walked = traffic.walk(agent.crossings, next: &agent.nextCrossing, travelled: &agent.legDist,
+                                      length: agent.legLength, speed: walkingSpeed(agent),
+                                      time: remaining, endingAt: stepDate)
+            agent.waitingForSignal = walked.waiting
+            guard walked.leftover > 0 else {
                 applySample(&agent)
                 return
             }
-            remaining -= timeToEnd
+            remaining = walked.leftover
             arrive(&agent)
             if !agent.modeTrip, agent.dwell <= 0 {
                 beginNextLeg(&agent)
@@ -1101,6 +1116,8 @@ final class CityAgentSystem {
         }
         agent.legDist = agent.legLength
         agent.modeTrip = false
+        agent.waitingForSignal = false
+        agent.crossings = []
         agent.baseState = agent.arrivalState
         agent.reasonText = agent.arrivalReasonText
         agent.emote = agent.arrivalEmote
@@ -1334,6 +1351,9 @@ final class CityAgentSystem {
             return (.cheer, emote, nil, "Celebrating a finished job")
         }
         var state = agent.baseState
+        if agent.modeTrip, agent.waitingForSignal, !drivers.reduceMotion {
+            return (.idle, nil, nil, "Waiting for the walk signal")
+        }
         if agent.modeTrip {
             if drivers.reduceMotion {
                 state = .idle

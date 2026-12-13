@@ -194,6 +194,19 @@ extension CityRenderer {
             field.emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
                        0xffad51, 6.6, 1.72)
         }
+        // Signal heads cast their aspect onto the arm and the asphalt after
+        // dusk and in the wet, at the bands that draw the masts.
+        if headlightsOn, band != .province {
+            let control = scape.trafficControl
+            for post in staticPaths.placement.trafficSignals {
+                let head = post.headPoint
+                guard visible.contains(IsoProjection.project(head.x, head.y)),
+                      !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) else { continue }
+                let aspect = control.aspect(forApproach: post.approach, at: date)
+                field.emit(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight),
+                           CityVoxelProps.signalColor(aspect), 2.6, 1.25)
+            }
+        }
         for (index, car) in frame.vehicles.queue.enumerated() {
             carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
         }

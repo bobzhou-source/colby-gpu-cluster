@@ -44,6 +44,9 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     var parked: Bool = false
     var reasonText: String = ""
     var isDocked: Bool = false
+    /// Decelerating or held at a light, STOP bar, crosswalk or queue: the
+    /// tail lamps glow brake-red.
+    var braking: Bool = false
 
     var worldPosition: CGPoint { CGPoint(x: x, y: y) }
 
@@ -221,6 +224,28 @@ struct CityVehicleSystem {
     private var dropoffTickets: [DropoffTicket] = []
     private var ferryClock: (date: Date, phase: TimeInterval, travel: TimeInterval)?
     private(set) var recentDropoffs: [Dropoff] = []
+    private var traffic = TrafficState()
+
+    /// Stateful right-of-way simulation shared by ambient and commute cars.
+    /// Ambient drivers carry their own route distance and speed. Commute cars
+    /// keep their eased trips but run on a dilated clock: each holds a real
+    /// speed (capped at `CityTrafficControl.commuteCruise`, so it can always
+    /// stop for a light it sees), and the trip clock slows to match it.
+    private struct TrafficState {
+        var signature = 0
+        var clock: Date?
+        var distances: [Double] = []
+        var speeds: [CGFloat] = []
+        var styles: [CityScale.Vehicle] = []
+        var memory: [String: CityTrafficMemory] = [:]
+        var commuteSpeeds: [String: CGFloat] = [:]
+    }
+
+    static let trafficStep: TimeInterval = 1.0 / 30
+    /// A cold start (first frame, a jump in time, a new map) replays this much
+    /// driving from the parametric layout so queues look natural immediately.
+    static let trafficWarmup: TimeInterval = 30
+    static let trafficResetGap: TimeInterval = 5
 
     mutating func removePlot(_ id: String) {
         carsByPlotID[id] = nil
@@ -504,7 +529,8 @@ struct CityVehicleSystem {
         return commuters(in: plotID).compactMap { car in
             func movingCar(_ seat: Seat, reason: String) -> CityVehicle {
                 CityVehicle(id: car.id, x: seat.x, y: seat.y, alongX: seat.alongX,
-                            kind: .commute(car.colorToken), voxelDirection: seat.direction, reasonText: reason)
+                            kind: .commute(car.colorToken), voxelDirection: seat.direction, reasonText: reason,
+                            braking: !reduceMotion && traffic.memory[car.id]?.braking == true)
             }
             switch Self.effectivePhase(car.phase, at: date, reduceMotion: reduceMotion) {
             case .parked:
@@ -539,10 +565,17 @@ struct CityVehicleSystem {
         dropoffTickets.removeAll { $0.date <= date }
     }
 
+    /// `walkers` are pedestrian positions; any walker on a crosswalk ahead
+    /// holds traffic behind the stop bar.
     mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool,
-                        drawsQueue: Bool, drawsCommute: Bool, riverTempo: Double) -> CityVehicleFrame {
+                        drawsQueue: Bool, drawsCommute: Bool, riverTempo: Double,
+                        walkers: [CGPoint] = []) -> CityVehicleFrame {
         placeQueue(anchors: placement.queueAnchors, date: date)
         commuteSpots = placement.commuteSpots
+        let activeAmbient = min(scape.ambientTraffic.driverCount, ambientTrafficCount(runningJobs: scape.runningJobs))
+        if !reduceMotion {
+            advanceTraffic(to: date, scape: scape, walkers: walkers, active: activeAmbient)
+        }
         publishDropoffs(at: date, placement: placement)
         var commute: [String: [CityVehicle]] = [:]
         if drawsCommute {
@@ -552,11 +585,149 @@ struct CityVehicleSystem {
         }
         return CityVehicleFrame(
             commuteByPlotID: commute, queue: drawsQueue ? queue.map { $0.pose(at: date, reduceMotion: reduceMotion) } : [],
-            ambient: scape.ambientTraffic.sample(at: date, reduceMotion: reduceMotion,
-                                                  count: ambientTrafficCount(runningJobs: scape.runningJobs)),
+            ambient: reduceMotion ? scape.ambientTraffic.sample(at: date, reduceMotion: true, count: activeAmbient)
+                : ambientVehicles(scape.ambientTraffic, active: activeAmbient, at: date),
             ferry: sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo),
             recentDropoffs: recentDropoffs
         )
+    }
+
+    // MARK: - Right-of-way stepping
+
+    private mutating func advanceTraffic(to date: Date, scape: CityScape, walkers: [CGPoint], active: Int) {
+        let ambient = scape.ambientTraffic
+        let signature = ambient.signature
+        if traffic.signature != signature || traffic.clock.map({ date < $0 || date.timeIntervalSince($0) > Self.trafficResetGap }) ?? true {
+            let start = date.addingTimeInterval(-Self.trafficWarmup)
+            let seconds = start.timeIntervalSinceReferenceDate
+            let count = ambient.driverCount
+            traffic = TrafficState(
+                signature: signature, clock: start,
+                distances: (0..<count).map { ambient.distance(of: $0, at: seconds) },
+                speeds: (0..<count).map { ambient.cruiseSpeed(of: $0) },
+                styles: (0..<count).map { CityVehicle.roadStyle(forHash: cityStableByteHash(ambient.driverID($0)) & Int.max) },
+                memory: [:], commuteSpeeds: traffic.commuteSpeeds
+            )
+        }
+        guard var clock = traffic.clock else { return }
+        let occupied = scape.trafficControl.crosswalkOccupancy(walkers)
+        // Walkers and commuters are only known for "now"; replayed warm-up
+        // seconds drive the ambient fleet alone.
+        let liveFrom = date.addingTimeInterval(-Self.trafficResetGap)
+        while clock.addingTimeInterval(Self.trafficStep) <= date {
+            clock = clock.addingTimeInterval(Self.trafficStep)
+            let live = clock > liveFrom
+            stepTraffic(at: clock, dt: Self.trafficStep, scape: scape, active: active,
+                        occupied: clock > date.addingTimeInterval(-1) ? occupied : [], includeCommute: live)
+        }
+        traffic.clock = clock
+        let present = Set((0..<active).map(ambient.driverID)).union(movingPlots.flatMap { commuters(in: $0).map(\.id) })
+        if traffic.memory.count > present.count + 24 {
+            traffic.memory = traffic.memory.filter { present.contains($0.key) }
+            traffic.commuteSpeeds = traffic.commuteSpeeds.filter { present.contains($0.key) }
+        }
+    }
+
+    private mutating func stepTraffic(at time: Date, dt: TimeInterval, scape: CityScape, active: Int,
+                                      occupied: [(crosswalk: Int, walker: CGPoint)], includeCommute: Bool) {
+        let ambient = scape.ambientTraffic
+        let control = scape.trafficControl
+        var participants: [CityTrafficParticipant] = []
+        participants.reserveCapacity(active + 4)
+        for index in 0..<active {
+            let pose = ambient.pose(of: index, distance: traffic.distances[index])
+            participants.append(CityTrafficParticipant(
+                id: ambient.driverID(index), position: pose.position, heading: pose.heading,
+                length: traffic.styles[index].length, speed: traffic.speeds[index], cruise: ambient.cruiseSpeed(of: index),
+                width: traffic.styles[index].width,
+                ahead: ambient.pose(of: index, distance: ambient.advance(
+                    index, distance: traffic.distances[index],
+                    by: Double(max(traffic.speeds[index], 1) * CityTrafficControl.conflictHorizon)))
+            ))
+        }
+        var commuting: [(plotID: String, carID: String, free: CGFloat)] = []
+        if includeCommute {
+            let probe: TimeInterval = 0.05
+            for plotID in movingPlots.sorted() {
+                let now = spacedCarPositions(plotID: plotID, scape: scape, date: time)
+                guard !now.isEmpty else { continue }
+                let later = spacedCarPositions(plotID: plotID, scape: scape, date: time.addingTimeInterval(probe))
+                let horizon = spacedCarPositions(plotID: plotID, scape: scape,
+                                                 date: time.addingTimeInterval(Double(CityTrafficControl.conflictHorizon)))
+                for (id, seat) in now.sorted(by: { $0.key < $1.key }) {
+                    let next = later[id] ?? seat
+                    let free = hypot(next.x - seat.x, next.y - seat.y) / CGFloat(probe)
+                    let style = CityVehicle.commuteStyle(forID: id)
+                    let ahead = horizon[id].map { (position: CGPoint(x: $0.x, y: $0.y), heading: $0.direction) }
+                    participants.append(CityTrafficParticipant(
+                        id: id, position: CGPoint(x: seat.x, y: seat.y), heading: seat.direction,
+                        length: style.length, speed: min(traffic.commuteSpeeds[id] ?? 0, free),
+                        cruise: min(free, CityTrafficControl.commuteCruise), width: style.width,
+                        ahead: ahead
+                    ))
+                    commuting.append((plotID, id, free))
+                }
+            }
+        }
+        let clock = time.timeIntervalSinceReferenceDate
+        var decisions: [CityTrafficControl.Decision] = []
+        decisions.reserveCapacity(participants.count)
+        for index in participants.indices {
+            var memory = traffic.memory[participants[index].id] ?? CityTrafficMemory()
+            decisions.append(control.decide(index, among: participants, memory: &memory,
+                                            occupiedCrosswalks: occupied, date: time, clock: clock, dt: dt))
+            traffic.memory[participants[index].id] = memory
+        }
+        for index in 0..<active {
+            let id = participants[index].id
+            var memory = traffic.memory[id] ?? CityTrafficMemory()
+            let speed = CityTrafficControl.apply(decisions[index], speed: traffic.speeds[index], memory: &memory, dt: dt)
+            traffic.memory[id] = memory
+            traffic.speeds[index] = speed
+            traffic.distances[index] = ambient.advance(index, distance: traffic.distances[index], by: Double(speed) * dt)
+        }
+        for (offset, car) in commuting.enumerated() {
+            let decision = decisions[active + offset]
+            var memory = traffic.memory[car.carID] ?? CityTrafficMemory()
+            let speed = CityTrafficControl.apply(decision, speed: participants[active + offset].speed, memory: &memory, dt: dt)
+            traffic.memory[car.carID] = memory
+            traffic.commuteSpeeds[car.carID] = speed
+            // Near the trip's eased ends the free pace itself is slow; there
+            // the trip runs on its own clock.
+            let throttle = car.free > 0.05 ? min(1, speed / car.free) : 1
+            if throttle < 1 { delayCommute(car.carID, in: car.plotID, by: dt * Double(1 - throttle)) }
+        }
+    }
+
+    /// Holds one commuter's eased trip in place by pushing its clock back.
+    private mutating func delayCommute(_ carID: String, in plotID: String, by delay: TimeInterval) {
+        guard var cars = carsByPlotID[plotID], let index = cars.firstIndex(where: { $0.id == carID }) else { return }
+        switch cars[index].phase {
+        case let .arriving(start): cars[index].phase = .arriving(start: start.addingTimeInterval(delay))
+        case let .leaving(start): cars[index].phase = .leaving(start: start.addingTimeInterval(delay))
+        case .parked: return
+        }
+        carsByPlotID[plotID] = cars
+        for ticket in dropoffTickets.indices where dropoffTickets[ticket].carID == carID {
+            let old = dropoffTickets[ticket]
+            dropoffTickets[ticket] = DropoffTicket(plotID: old.plotID, jobID: old.jobID, carID: old.carID,
+                                                   date: old.date.addingTimeInterval(delay))
+        }
+    }
+
+    private func ambientVehicles(_ ambient: AmbientTraffic, active: Int, at date: Date) -> [CityVehicle] {
+        let remainder = traffic.clock.map { max(0, date.timeIntervalSince($0)) } ?? 0
+        return (0..<active).map { index in
+            let speed = traffic.speeds.indices.contains(index) ? traffic.speeds[index] : 0
+            let distance = ambient.advance(index, distance: traffic.distances[index], by: Double(speed) * remainder)
+            return ambient.vehicle(index, distance: distance,
+                                   braking: traffic.memory[ambient.driverID(index)]?.braking == true)
+        }
+    }
+
+    /// Debug/test view of one driver's live speed.
+    func ambientSpeed(_ index: Int) -> CGFloat? {
+        traffic.speeds.indices.contains(index) ? traffic.speeds[index] : nil
     }
 
     static func parked(plotID: String, x: CGFloat, y: CGFloat, hash: Int, heading: CGVector = CGVector(dx: 1, dy: 0)) -> CityVehicle {
@@ -840,18 +1011,54 @@ struct CityVehicleSystem {
             return CGPoint(x: point.x - dy / length * lane, y: point.y + dx / length * lane)
         }
 
+        /// Free-flow parametric layout: every driver at cruise speed with no
+        /// rules. Reduced motion and cold starts read it directly.
         func sample(at date: Date, reduceMotion: Bool, count: Int = .max) -> [CityVehicle] {
             let seconds = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-            return drivers.prefix(count).map { driver in
-                let route = routes[driver.routeIndex]
-                let distance = CityWhimsy.positiveRemainder(
-                    driver.start + (driver.forward ? driver.speed * seconds : -driver.speed * seconds), Double(route.length)
-                )
-                let position = lanePosition(routeIndex: driver.routeIndex, distance: CGFloat(distance), forward: driver.forward)
-                let direction = CityVehicleSystem.routeDirection(route, distance: CGFloat(distance), forward: driver.forward)
-                return CityVehicle(id: driver.id, x: position.x, y: position.y,
-                                   kind: .ambient(direction: direction, forward: driver.forward, brightness: driver.brightness))
-            }
+            return drivers.indices.prefix(count).map { vehicle($0, distance: distance(of: $0, at: seconds), braking: false) }
+        }
+
+        var driverCount: Int { drivers.count }
+
+        /// Changes whenever the route set or the driver roster changes.
+        var signature: Int {
+            var hash = drivers.count &* 1_000_003 &+ routes.count
+            for route in routes { hash = hash &* 31 &+ Int((route.length * 1000).rounded()) }
+            return hash
+        }
+
+        func driverID(_ index: Int) -> String { drivers[index].id }
+        func cruiseSpeed(of index: Int) -> CGFloat { CGFloat(drivers[index].speed) }
+
+        func distance(of index: Int, at seconds: Double) -> Double {
+            let driver = drivers[index]
+            return CityWhimsy.positiveRemainder(
+                driver.start + (driver.forward ? driver.speed * seconds : -driver.speed * seconds),
+                Double(routes[driver.routeIndex].length)
+            )
+        }
+
+        /// Moves a driver `travel` world units along its own direction.
+        func advance(_ index: Int, distance: Double, by travel: Double) -> Double {
+            let driver = drivers[index]
+            return CityWhimsy.positiveRemainder(distance + (driver.forward ? travel : -travel),
+                                                Double(routes[driver.routeIndex].length))
+        }
+
+        func pose(of index: Int, distance: Double) -> (position: CGPoint, heading: CGVector) {
+            let driver = drivers[index]
+            let position = lanePosition(routeIndex: driver.routeIndex, distance: CGFloat(distance), forward: driver.forward)
+            let heading = CityVehicleSystem.routeDirection(routes[driver.routeIndex], distance: CGFloat(distance),
+                                                           forward: driver.forward)
+            return (position, heading)
+        }
+
+        func vehicle(_ index: Int, distance: Double, braking: Bool) -> CityVehicle {
+            let driver = drivers[index]
+            let pose = pose(of: index, distance: distance)
+            return CityVehicle(id: driver.id, x: pose.position.x, y: pose.position.y,
+                               kind: .ambient(direction: pose.heading, forward: driver.forward, brightness: driver.brightness),
+                               braking: braking)
         }
     }
 

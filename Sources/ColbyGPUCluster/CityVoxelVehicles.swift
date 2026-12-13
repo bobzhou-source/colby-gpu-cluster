@@ -47,6 +47,7 @@ enum CityVoxelVehicles {
         let rawValue: UInt8
         static let running = Self(rawValue: 1)
         static let hazard = Self(rawValue: 2)
+        static let brake = Self(rawValue: 4)
     }
 
     struct Appearance {
@@ -73,7 +74,10 @@ enum CityVoxelVehicles {
         }
     }
 
-    static func appearance(for car: CityVehicle, headlightsOn: Bool = false, hazardOn: Bool = false) -> Appearance {
+    private static let brakeLight: UInt32 = 0xff1a14
+
+    static func appearance(for car: CityVehicle, headlightsOn: Bool = false, hazardOn: Bool = false,
+                           braking: Bool = false) -> Appearance {
         let hash = car.roadStyleHash
         let style = CityVehicle.roadStyle(forHash: hash)
         let paint: UInt32
@@ -87,6 +91,7 @@ enum CityVoxelVehicles {
         if car.canRunLights {
             if headlightsOn { lamps.insert(.running) }
             if hazardOn { lamps.insert(.hazard) }
+            if braking { lamps.insert(.brake) }
         }
         let body = style == .taxi ? mix(0xdca746, paint, 0.16) : paint
         return Appearance(style: style, paint: body, lamps: lamps)
@@ -129,7 +134,12 @@ enum CityVoxelVehicles {
         let height = Float(profile.lampZ) + 1.5
         if headlightsOn {
             socket(front, height, 0xffce83, 4.2, 1.42, beam: heading.angle)
-            socket(-front, height, taillight, 1.48, 1.04)
+            // Brakes flare the rear socket wider and hotter than the tails.
+            if car.braking {
+                socket(-front - 3, height, brakeLight, 2.1, 1.45)
+            } else {
+                socket(-front, height, taillight, 1.48, 1.04)
+            }
             if style == .serviceTruck {
                 socket(12, Float(style.heightTexels - 1), amberLight, 0.52, 0.38)
             } else if style == .taxi {
@@ -376,12 +386,14 @@ enum CityVoxelVehicles {
 
     private static func lampsAndBumpers(_ stack: inout CityVoxelStack, profile: Profile, lamps: LampState) {
         let end = profile.halfLength, width = profile.halfWidth, y = profile.lampY
-        let running = lamps.contains(.running), hazard = lamps.contains(.hazard)
+        let running = lamps.contains(.running), hazard = lamps.contains(.hazard), brake = lamps.contains(.brake)
         for face in 0..<2 {
             let front = face == 0
             let x = front ? end : -end - 1
             let z = profile.lampZ
-            let lens = front ? headlight : taillight
+            let lens = front ? headlight : (brake ? brakeLight : taillight)
+            // Brake lenses burn by day too; tails glow only with the headlights.
+            let lit = front ? running : running || brake
             let trim: UInt32 = front ? 0xb8b4a2 : 0x9e685f
             stack.box(x, -width + 2, z - 4, 1, (width - 2) * 2, 2, chrome, material: .metal)
             stack.box(x, -4, z, 1, 8, 2, undercarriage, material: .metal)
@@ -389,8 +401,8 @@ enum CityVoxelVehicles {
             for side in 0..<2 {
                 let lampY = side == 0 ? -y - 2 : y - 2
                 let markerY = side == 0 ? -width : width - 2
-                stack.box(x, lampY, z, 1, 4, 3, running ? lens : trim, material: .glass,
-                          emission: running ? (front ? 255 : 220) : 0)
+                stack.box(x, lampY, z, 1, 4, 3, lit ? lens : trim, material: .glass,
+                          emission: lit ? (front || brake ? 255 : 220) : 0)
                 stack.box(x, markerY, z, 1, 2, 1, hazard ? amberLight : 0xb98347, material: .glass,
                           emission: hazard ? 235 : 0)
             }

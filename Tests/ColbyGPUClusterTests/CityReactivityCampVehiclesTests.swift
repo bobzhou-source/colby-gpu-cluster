@@ -123,9 +123,13 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertTrue(frame(1, band: .province).vehicles.commuteByPlotID.isEmpty)
         XCTAssertTrue(initial.vehicles.recentDropoffs.isEmpty)
 
-        let curb = frame(CityVehicleSystem.commuteDuration + 0.01).vehicles
+        // The trip obeys lights, STOP signs and the car ahead, so it can run
+        // past its free 2.4 s; it still parks within a generous budget.
+        var parkTime = CityVehicleSystem.commuteDuration
+        while frame(parkTime).vehicles.commuteByPlotID[plotID]?.first?.parked != true, parkTime < 60 { parkTime += 0.1 }
+        let curb = frame(parkTime).vehicles
         let parked = try XCTUnwrap(curb.commuteByPlotID[plotID]?.first)
-        XCTAssertTrue(parked.parked)
+        XCTAssertTrue(parked.parked, "parks within a minute of dispatch")
         XCTAssertEqual(parked.id, car.id)
         XCTAssertEqual(parked.worldPosition, spot.center)
         XCTAssertEqual(parked.voxelHeading.direction, spot.heading)
@@ -134,9 +138,9 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertTrue(spot.footprint.contains(parked.groundFootprint))
         XCTAssertEqual(curb.recentDropoffs.map(\.position), [parked.worldPosition])
         XCTAssertEqual(curb.recentDropoffs.map(\.jobID), ["94883"])
-        XCTAssertEqual(frame(3).vehicles.recentDropoffs, curb.recentDropoffs)
+        XCTAssertEqual(frame(parkTime + 0.6).vehicles.recentDropoffs, curb.recentDropoffs)
 
-        let exitDate = dispatch.addingTimeInterval(4)
+        let exitDate = dispatch.addingTimeInterval(parkTime + 1.6)
         let drained = snapshot(jobs: [job("94883")], queue: [pending("94884")], drained: true, date: exitDate)
         let closed = running.updatingActivity(from: drained)
         director.reconcile(scape: closed, date: exitDate, reduceMotion: false, observation: .init(snapshot: drained))
@@ -150,8 +154,13 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                                                    date: exitDate.addingTimeInterval(step), reduceMotion: false).first)
             assertDrivable(moving, at: step)
         }
-        let departedFrame = director.frame(scape: closed, staticPaths: paths, date: exitDate.addingTimeInterval(3), band: .city, reduceMotion: false)
-        XCTAssertTrue(departedFrame.vehicles.commuteByPlotID[plotID]?.isEmpty == true)
+        var departTime = CityVehicleSystem.commuteDuration
+        func departed(_ time: TimeInterval) -> Bool {
+            director.frame(scape: closed, staticPaths: paths, date: exitDate.addingTimeInterval(time), band: .city, reduceMotion: false)
+                .vehicles.commuteByPlotID[plotID]?.isEmpty == true
+        }
+        while !departed(departTime), departTime < 60 { departTime += 0.1 }
+        XCTAssertTrue(departed(departTime), "departs within a minute")
     }
 
     func testAmbientTrafficRespondsToRunningLoads() {

@@ -471,6 +471,19 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             }
             context.fill(paint.zebra, with: .color(marking.opacity(zebraOpacity)))
         }
+        guard band != .province else { return }
+        // Solid stop bars across each controlled approach's right-hand lane.
+        var bars = Path()
+        for approach in scape.trafficControl.approaches {
+            let bar = approach.bar
+            if chasm?.intersects(bar) == true { continue }
+            bars.addLines([
+                IsoProjection.project(bar.minX, bar.minY), IsoProjection.project(bar.maxX, bar.minY),
+                IsoProjection.project(bar.maxX, bar.maxY), IsoProjection.project(bar.minX, bar.maxY),
+            ])
+            bars.closeSubpath()
+        }
+        context.fill(bars, with: .color(marking.opacity(min(1, zebraOpacity + 0.08))))
     }
 
     private func drawParkingBays(context: inout CityDrawingContext, sample: CityPalette.Sample) {
