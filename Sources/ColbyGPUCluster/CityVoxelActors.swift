@@ -60,23 +60,34 @@ struct CityVoxelActors {
     }
 
     var key: String { "actor:\(role.rawValue):\(variant):\(state.rawValue):\(beat):\(lantern ? 1 : 0)" }
+
     private var stride: Int { beat == 0 ? 1 : beat == 2 ? -1 : 0 }
     private var walking: Bool { state == .walk || state == .hurry || state == .umbrellaWalk }
-    private var jump: Int { state == .cheer ? [0, 10, 15, 10][beat] : 0 }
+    private var jump: Int { state == .cheer ? [0, 3, 5, 3][beat] : 0 }
     private var bob: Int { walking ? beat & 1 : 0 }
-    private var lean: Int { state == .hurry ? 5 : state == .work ? 2 - stride : 0 }
-    private var waist: Int { (state == .sit ? 14 : 20) + bob + jump }
-    private var lamp: SIMD3<Int> { SIMD3(16 + lean, -11, waist - 2 + stride) }
+    private var lean: Int { state == .hurry ? 2 : state == .work ? 1 - stride : 0 }
+    private var waist: Int { (state == .sit ? 6 : 9) + bob + jump }
+    private var headZ: Int { waist + 8 + (state == .idle ? beat : 0) }
+    private var lamp: SIMD3<Int> { SIMD3(3 + lean, -4, waist - 2) }
 
+    /// Texel scale matches the road fleet: a standing person (24) reaches a
+    /// sedan's roof, an umbrella (31) a van's, and a corgi (11) its wheel arch.
     var height: CGFloat {
-        let h = role == .corgi ? 40 + jump : waist + (state == .umbrellaWalk ? 65 : 48)
+        let h = role == .corgi ? (state == .sit ? 12 : 11) + jump + bob
+            : state == .umbrellaWalk ? waist + 21 : headZ + 7
         return CGFloat(h) / CitySpriteAtlas.groundTexelsPerWorldUnit
     }
 
     func bounds(at foot: CGPoint) -> CGRect {
-        let half: CGFloat = state == .umbrellaWalk ? 7 : role == .corgi ? 5 : 4.5
+        let half: CGFloat = switch state {
+        case _ where role == .corgi: 2.3
+        case .work: 2.8
+        case .umbrellaWalk: 2.5
+        case .hurry: 1.9
+        default: 1.6
+        }
         let h = height * IsoProjection.fz
-        return CGRect(x: foot.x - half, y: foot.y - h, width: 2 * half, height: h + 1.5)
+        return CGRect(x: foot.x - half, y: foot.y - h - 1, width: 2 * half, height: h + 2)
     }
 
     @MainActor
@@ -103,8 +114,10 @@ struct CityVoxelActors {
 
     private static let ink: UInt32 = 0x211E30
     private static let cream: UInt32 = 0xFFF0D1
-    private static let brass: UInt32 = 0xE99F39
     private static let leather: UInt32 = 0x79432E
+    private static let gold: UInt32 = 0xFFBA35
+    private static let hiVis: UInt32 = 0xFF8F2B
+    private static let reflective: UInt32 = 0xE9EEF0
     private static let hairColors: [UInt32] = [0x332939, 0x773F30, 0x42303B, 0xBA683F, 0x283149, 0x603831, 0xAFA5AB, 0x392333]
     private static let skinColors: [UInt32] = [0xFFCE9B, 0xCB825A, 0xF6B682, 0x96553D]
     private static let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9]
@@ -115,321 +128,224 @@ struct CityVoxelActors {
         case .own: 0x3F6092
         case .worker: variant & 1 == 0 ? 0x426F9F : 0x3F818F
         case .courier: variant & 1 == 0 ? 0x367860 : 0x376877
-        case .scholar: variant & 1 == 0 ? 0x48968F : 0x875A93
+        case .scholar: variant & 1 == 0 ? 0x34406A : 0x63355A
         default: Self.coats[variant & 7]
         }
     }
-    private var scarf: UInt32 { role == .own || role == .courier ? 0xFFBA35 : Self.coats[(variant + 3) & 7] }
 
+    /// Three quarters brightness, per channel.
+    private static func shade(_ c: UInt32) -> UInt32 { ((c >> 1) & 0x7F7F7F) + ((c >> 2) & 0x3F3F3F) }
+    /// A quarter of the way to white, per channel; never carries.
+    private static func tint(_ c: UInt32) -> UInt32 { c + ((~c >> 2) & 0x3F3F3F) }
+
+    /// 9 leg + 8 torso + 6 head + 1 hair or hat texels. Legs and arms are
+    /// two-texel columns; each role reads from one bold cue.
     private func human(_ s: inout CityVoxelStack) {
-        let pants: UInt32 = variant & 2 == 0 ? 0x343951 : 0x374764
-        let z = waist, x = lean
-        for side in [-1, 1] {
-            let y = side * 4
-            let swing = stride * side * (state == .hurry ? 10 : 7)
-            let step = walking ? swing : state == .sit ? 10 : state == .cheer ? side * 5 : side
-            let lift = walking && beat == (side == 1 ? 3 : 1) ? (state == .hurry ? 7 : 4) : 0
-            let sole = jump + lift + (state == .cheer && side == 1 ? 5 : 0)
-            let kneeX = state == .sit ? 11 : step / 2 + 2 + lift / 2
-            let kneeZ = state == .sit ? z : z - 9 + lift / 2
-            s.link((0, y, z), (kneeX, y, kneeZ), 7, pants)
-            s.link((kneeX, y, kneeZ), (step, y, sole + 4), 6, pants)
-            s.round(step + 1, y, sole, 10, 7, 3, Self.ink)
-            s.round(step, y, sole + 2, 8, 7, 4, role == .worker ? Self.leather : 0x494056)
-            s.box(step + 2, y - 2, sole + 4, 2, 4, 1, 0xCBAE92)
-        }
-        s.round(0, 0, z - 3, 11, 15, 6, pants)
-        s.round(0, 0, z, 13, 17, 5, coat)
-        s.round(x / 2, 0, z + 4, 12, 16, 8, coat)
-        s.round(x, 0, z + 10, 12, 18, 6, coat)
-        s.round(x, 0, z + 15, 9, 13, 3, skin)
-        if role == .worker {
-            s.round(0, 0, z, 14, 18, 3, Self.leather)
-            s.box(7, -2, z, 1, 4, 3, Self.brass, material: .metal)
-            s.round(x, 0, z + 10, 13, 19, 2, 0xFFE398)
-        } else {
-            for i in 0..<3 {
-                let edge = (i == 0 ? 0 : i == 1 ? x / 2 : x) + 6
-                s.box(edge, -2, z + 3 + i * 4, 1, 4, 4, role == .own ? 0x90B7DC : Self.cream)
-                s.box(edge + 1, -1, z + 4 + i * 4, 1, 1, 1, Self.leather)
+        let z = waist, x = lean, robe = role == .scholar
+        let pants: UInt32 = robe ? 0x2B2A3C : variant & 2 == 0 ? 0x343951 : 0x47506C
+        let shoe: UInt32 = role == .worker ? Self.leather : 0x2E2939
+        for y in [-3, 1] {
+            let side = y < 0 ? -1 : 1
+            if state == .sit {
+                s.box(-1, y, z - 3, 5, 2, 3, pants)
+                s.box(2, y, 1, 2, 2, z - 4, pants)
+                s.box(2, y, 0, 3, 2, 1, shoe)
+                continue
             }
+            let swing = walking ? stride * side * (state == .hurry ? 3 : 2) : 0
+            let lift = walking && beat == (side == 1 ? 3 : 1) ? (state == .hurry ? 2 : 1) : 0
+            let sole = jump + lift, knee = (z + sole + 1) / 2
+            s.box(swing / 2 - 1, y, knee, 2, 2, z - knee, pants)
+            s.box(swing - 1, y, sole + 1, 2, 2, knee - sole - 1, pants)
+            s.box(swing - 1, y, sole, 3, 2, 1, shoe)
         }
-        if role == .own || role == .visitor || role == .courier {
-            s.round(x, 0, z + 14, 15, 18, 4, scarf)
-            s.link((x - 5, 4, z + 16), (-14, 5, z + 12 + stride), 4, scarf)
-            s.link((-14, 5, z + 12 + stride), (-20, 6, z + 14 + stride * 2), 3, scarf)
+        let body = role == .worker ? Self.hiVis : coat
+        s.box(-2, -3, z - 1, 4, 6, 2, pants)
+        if robe && state != .sit {
+            s.box(-2, -3, jump + 3, 4, 6, z - jump - 3, coat)
+            s.box(-2, -3, jump + 3, 4, 6, 1, Self.shade(coat))
         }
-        if role == .courier || role == .scholar || variant & 1 != 0 {
-            let pack: UInt32 = role == .courier ? 0xCB7D34 : variant & 2 == 0 ? 0x6A4343 : 0x33506B
-            let back = x / 2 - 8
-            s.round(back, 0, z + 2, 8, 14, 12, pack)
-            s.round(back, 0, z + 11, 9, 14, 4, Self.leather)
-            s.box(back - 5, -2, z + 7, 2, 4, 4, Self.brass, material: .metal)
-            for side in [-1, 1] {
-                s.link((x - 5, side * 6, z + 14), (x + 4, side * 6, z + 15), 3, Self.leather)
-                s.link((x + 4, side * 6, z + 15), (x / 2 + 5, side * 6, z + 7), 2, Self.leather)
+        s.box(-2 + x / 2, -3, z, 4, 6, 4, body)
+        s.box(-2 + x, -3, z + 4, 4, 6, 4, body)
+        s.box(-2 + x, -3, z + 7, 4, 6, 1, Self.tint(body))
+        if !robe { s.box(-2 + x / 2, -3, z, 4, 6, 1, Self.shade(body)) }
+        switch role {
+        case .worker:
+            s.box(-2 + x / 2, -3, z + 2, 4, 6, 1, Self.reflective)
+        case .own:
+            let flutter = walking ? 1 : 0
+            s.box(-3 + x, -4, z + 6, 6, 8, 2, Self.gold)
+            s.box(-3 + x - flutter, 1, z + 3 + flutter, 1 + flutter, 2, 3, Self.gold)
+        case .courier:
+            let satchel: UInt32 = 0xC9772F
+            s.box(-3, 3, z - 2, 3, 2, 3, satchel)
+            s.box(-3, 3, z, 3, 2, 1, Self.shade(satchel))
+            for i in 0..<6 {
+                let front = i < 4 ? 1 + x : 1 + x / 2
+                s.box(front, -3 + i, z + 7 - i, 1, 1, 1, Self.leather)
             }
+        case .scholar:
+            s.box(-2 + x, -3, z + 7, 4, 6, 1, Self.gold)
+            s.box(-3 + x, -2, z + 4, 1, 4, 4, Self.gold)
+        case .researcher where variant & 1 != 0:
+            let pack: UInt32 = variant & 2 == 0 ? 0x6A4343 : 0x33506B
+            s.box(-4 + x, -2, z + 2, 2, 4, 5, pack)
+            s.box(-4 + x, -2, z + 6, 2, 4, 1, Self.shade(pack))
+        default:
+            break
         }
         arms(&s)
-        head(&s, x: x + lean / 2, z: z + 18 + (state == .idle ? beat : 0))
+        head(&s)
         if state == .umbrellaWalk { umbrella(&s) }
     }
 
-    private func head(_ s: inout CityVoxelStack, x: Int, z: Int) {
-        // Tilt the face up towards the isometric camera. A continuous skin
-        // plane behind both pupils keeps the far eye inside the silhouette.
-        s.round(x + 4, 0, z - 1, 15, 15, 4, skin)
-        s.round(x + 3, 0, z + 1, 20, 21, 5, skin)
-        s.round(x + 2, 0, z + 5, 21, 23, 9, skin)
-        s.box(x + 9, -8, z + 3, 5, 16, 8, skin)
-        s.box(x + 9, -5, z + 1, 5, 10, 3, skin)
-        s.box(x + 9, -8, z + 11, 4, 16, 4, skin)
-        s.round(x, 0, z + 13, 21, 21, 5, skin)
-        let smiling = state == .cheer || (state == .chat && beat == 1)
-        let blush: UInt32 = skin == 0x96553D ? 0xC36447 : 0xF58971
-        for side in [-1, 1] {
-            let y = side * 5
-            s.round(x + 2, side * 11, z + 5, 6, 5, 7, skin)
-            s.round(x + 3, side * 13, z + 7, 3, 2, 3, blush)
-            s.box(x + 13, y - 2, z + 12 + (state == .chat && side == 1 ? 1 : 0), 1, 4, 1, hair)
-            if smiling {
-                s.box(x + 14, y - 2, z + 8, 1, 4, 2, Self.ink)
-                s.box(x + 14, y - 1, z + 10, 1, 2, 1, Self.ink)
-            } else {
-                s.box(x + 14, y - 2, z + 6, 1, 4, 5, 0x261F32)
-                s.box(x + 14, y - 1, z + 5, 1, 2, 2, 0x603830)
-                s.box(x + 15, y - 1, z + 9, 1, 2, 2, 0xFFFAE7, emission: 58)
-            }
-            s.box(x + 13, side * 7 - 2, z + 4, 1, 4, 2, blush)
+    private func head(_ s: inout CityVoxelStack) {
+        let x = lean, z = headZ
+        s.box(x - 2, -3, z, 5, 6, 6, skin)
+        let helmet = role == .worker || state == .work
+        let cap = !helmet && role == .courier
+        let beanie = !helmet && role == .visitor && variant & 3 == 0
+        let back = variant & 4 == 0 ? 2 : 0
+        s.box(x - 3, -3, z + 5, 6, 6, 2, hair)
+        s.box(x - 3, -3, z + back, 2, 6, 6 - back, hair)
+        if !helmet && !cap && !beanie {
+            s.box(x + 2, variant & 1 == 0 ? -3 : 0, z + 4, 1, 3, 1, hair)
         }
-        s.box(x + 14, -2, z + 2, 1, 4, smiling ? 3 : 1, 0x893846)
-        if smiling { s.box(x + 15, -1, z + 2, 1, 2, 1, 0xFF857E) }
-        else { s.box(x + 14, 2, z + 3, 1, 1, 1, 0x893846) }
-        s.box(x + 14, -1, z + 6, 1, 2, 1, 0xFFCC93)
-        let helmet = state == .work || role == .worker
-        let cap = !helmet && (role == .visitor || role == .courier || (role == .researcher && variant & 3 == 2))
-        hairLocks(&s, x: x, z: z, covered: helmet || cap)
+        for y in [-2, 1] { s.box(x + 2, y, z + 2, 1, 1, 1, Self.ink) }
         if helmet {
-            s.round(x + 1, 0, z + 15, 29, 28, 2, 0xD77C17)
-            s.round(x, 0, z + 17, 26, 26, 4, 0xFFB322)
-            s.round(x, 0, z + 21, 22, 23, 4, 0xFFC737)
-            s.round(x, 0, z + 25, 15, 17, 2, 0xFFDA56)
-            s.round(x, 0, z + 26, 18, 5, 2, 0xFFB322)
-            s.box(x + 13, -3, z + 17, 1, 6, 3, Self.cream)
-        } else if role == .own {
-            s.round(x, 0, z + 17, 25, 27, 3, Self.leather)
-            for side in [-1, 1] {
-                s.round(x + 11, side * 5, z + 15, 6, 8, 7, Self.brass)
-                s.box(x + 14, side * 5 - 3, z + 16, 1, 6, 5, 0x3A506E, material: .glass)
-                s.box(x + 15, side * 5, z + 19, 1, 2, 2, Self.cream)
-            }
-            s.link((x - 3, 3, z + 22), (x + 2, 5, z + 26), 4, hair)
-        } else if role == .scholar || (role == .researcher && variant & 3 == 1) {
-            s.round(x - 12, 0, z + 15, 6, 9, 6, scarf)
-            s.round(x - 16, 0, z + 10, 9, 11, 12, hair)
-            s.round(x - 18, stride, z + 5, 7, 9, 8, hair)
-            s.round(x - 19, stride, z + 2, 4, 6, 6, hair)
+            s.box(x - 3, -4, z + 5, 7, 8, 1, 0xE5A01E)
+            s.box(x - 2, -3, z + 6, 5, 6, 1, 0xFFC93A)
         } else if cap {
-            s.round(x - 1, 0, z + 15, 26, 27, 5, scarf)
-            s.round(x - 2, 0, z + 20, 24, 24, 4, coat)
-            s.round(x - 3, 0, z + 24, 18, 18, 3, coat)
-            s.round(x - 4, 0, z + 27, 10, 11, 2, coat)
-            if role == .courier { s.round(x + 12, 0, z + 15, 11, 21, 2, coat) }
-            else { s.round(x - 5, 0, z + 28, 7, 7, 5, Self.cream) }
-        }
-    }
-
-    /// Separate swept clumps, not concentric discs. Each lock has its own
-    /// crown, tapered point and a short specular streak along the part.
-    private func hairLocks(_ s: inout CityVoxelStack, x: Int, z: Int, covered: Bool) {
-        let shine = ((hair & 0xFEFEFE) >> 1) + 0x554553
-        let part = variant & 1 == 0 ? 1 : -1
-        s.round(x - 5, 0, z + 6, 15, 22, 12, hair)
-        for side in [-1, 1] {
-            s.round(x - 5, side * 9, z + 9, 13, 8, 9, hair)
-            s.round(x + 4, side * 10, z + 12, 9, 6, 6, hair)
-            s.round(x + 6, side * 11, z + 9, 5, 4, 6, hair)
-            s.round(x + 7, side * 11, z + 7, 3, 3, 4, hair)
-        }
-        for i in -2...2 {
-            let y = i * 4 * part
-            let peak = 24 - i * i + ((i + variant) & 1)
-            let front = 11 - i * i / 2
-            let fall = covered ? 13 + ((i + variant) & 1) : 14 + ((i + variant) & 3)
-            s.round(x - 9 + abs(i), y, z + 4 + ((i + variant) & 3), 9, 7, 12, hair)
-            s.round(x + front + 1, y - part, z + fall - 1, 3, 3, 3, hair)
-            if covered { continue }
-            s.round(x + front, y, z + fall, 5, 6, 5, hair)
-            s.round(x - 2, y, z + 15, 22 - i * i, 8, peak - 15, hair)
-            s.round(x + 7, y - part, z + 17, 10 - abs(i), 7, peak - 16, hair)
-            s.round(x - 5, y + part, z + peak - 2, 11, 6, 4, hair)
-            if i == 0 || i == 1 {
-                s.round(x + 2, y, z + peak, 6, 5, 3, hair)
-                s.box(x + 2, y - 1, z + peak + 3, 3, 2, 1, shine)
-            }
-            if i == -1 || i == 2 {
-                s.box(x + 7, y - part, z + peak + 1, 3, 2, 1, shine)
-            }
-        }
-        if !covered && role == .researcher {
-            s.link((x - 6, part * 4, z + 22), (x - 9, part * 7, z + 27), 4, hair)
-            s.round(x - 11, part * 8, z + 27, 5, 3, 2, hair)
+            let red: UInt32 = 0xD9483B
+            s.box(x - 3, -3, z + 5, 6, 6, 2, red)
+            s.box(x + 3, -3, z + 5, 2, 6, 1, Self.shade(red))
+        } else if beanie {
+            s.box(x - 3, -3, z + 5, 6, 6, 2, Self.coats[(variant + 3) & 7])
         }
     }
 
     private func arms(_ s: inout CityVoxelStack) {
         let z = waist, x = lean
-        for side in [-1, 1] {
-            let y = side * 10
-            let swing = walking ? -side * stride * (state == .hurry ? 10 : 7) : 0
-            var hand = (x: x + 2 + swing, y: y, z: z + 1 + abs(swing) / 2)
-            var elbow = (x: x + swing / 2 - 2, y: y, z: z + 7)
+        for y in [-5, 3] {
+            let side = y < 0 ? -1 : 1
             if state == .cheer {
-                elbow = (x, y * 2, z + 18)
-                hand = (x + 3, side * (22 + stride * 2), z + 28 + beat % 2 * 3)
-            } else if side == -1 && lantern {
-                hand = (lamp.x, lamp.y, lamp.z + 9)
-                elbow.x = x + 6
-            } else if side == 1 && state == .umbrellaWalk {
-                hand = (7, 14, z + 10)
-            } else if side == 1 && state == .work {
-                hand = (x + 13 - stride * 3, y, z + 7 + stride * 6)
-                elbow.x = x + 5
-            } else if state == .sit || state == .wait {
-                hand = (10, side * 5, z + 7 + beat * 3)
-                elbow.x = 3
-            } else if state == .chat && side == 1 {
-                hand = (10, y + 2, z + 12 + stride * 5)
-                elbow.x = 4
+                let reach = y + 2 * side
+                s.box(x - 1, y + side, z + 7, 2, 2, 3, coat)
+                s.box(x - 1, reach, z + 10, 2, 2, 2, coat)
+                s.box(x - 1, reach, z + 12 + ((side + beat) & 1), 2, 2, 1, skin)
+                continue
             }
-            s.link((x, side * 8, z + 12), elbow, 7, coat)
-            s.link(elbow, hand, 6, coat)
-            s.round(hand.x, hand.y, hand.z - 3, 6, 6, 6, skin)
+            let swing = walking ? -side * stride * (state == .hurry ? 3 : 2) : 0
+            s.box(x - 1 + swing / 2, y, z + 4, 2, 2, 4, coat)
+            if side < 0 && lantern {
+                s.box(x, y, z + 1, 2, 2, 3, coat)
+                s.box(lamp.x - 1, y, lamp.z + 2, 2, 2, 1, skin)
+            } else if side > 0 && state == .umbrellaWalk {
+                s.box(x + 1, y, z + 4, 2, 2, 2, coat)
+                s.box(x + 1, y, z + 6, 2, 2, 1, skin)
+            } else if side > 0 && state == .work {
+                s.box(x + 1, y, z + 5, 3, 2, 2, coat)
+                s.box(x + 4, y, z + 5, 1, 2, 2, skin)
+            } else if side > 0 && state == .chat {
+                s.box(x + 1, y, z + 4, 2, 2, 2, coat)
+                s.box(x + 3, y, z + 5 + stride, 1, 2, 1, skin)
+            } else if state == .sit || state == .wait {
+                s.box(x, y, z + 3, 3, 2, 2, coat)
+                s.box(x + 3, side < 0 ? -3 : 1, z + 3, 1, 2, 2, skin)
+            } else {
+                s.box(x - 1 + swing, y, z + 2, 2, 2, 2, coat)
+                s.box(x - 1 + swing, y, z + 1, 2, 2, 1, skin)
+                if side < 0 && role == .scholar { s.box(x + 1 + swing, y, z, 1, 2, 3, 0xB03A3E) }
+            }
         }
         if lantern {
-            let p = lamp
-            s.box(p.x - 1, p.y - 1, p.z + 4, 2, 2, 5, Self.ink, material: .metal)
-            s.round(p.x, p.y, p.z - 5, 9, 9, 2, Self.leather)
-            s.box(p.x - 3, p.y - 3, p.z - 3, 6, 6, 7, 0xFFCA53, material: .glass, emission: 255)
-            s.round(p.x, p.y, p.z + 4, 9, 9, 2, Self.brass)
-            for dx in [-4, 3] { for dy in [-4, 3] {
-                s.box(p.x + dx, p.y + dy, p.z - 3, 1, 1, 7, Self.leather)
-            } }
+            s.box(lamp.x - 1, lamp.y - 1, lamp.z + 1, 2, 2, 1, Self.ink, material: .metal)
+            s.box(lamp.x - 1, lamp.y - 1, lamp.z - 1, 2, 2, 2, 0xFFCA53, material: .glass, emission: 255)
         } else if state == .work {
-            let tip = x + 23 - stride * 6, h = z + 10 + stride * 10
-            s.link((x + 12 - stride * 3, 10, z + 7 + stride * 6), (tip, 10, h), 3, 0x8D9EB3)
-            s.box(tip - 2, 8, h - 3, 4, 4, 7, 0xCAD6DC, material: .metal)
-            for dz in [-3, 2] { s.box(tip + 1, 8, h + dz, 4, 4, 2, 0xE2E6E4, material: .metal) }
+            s.box(x + 5, 3, z + 5 + stride, 2, 2, 1, 0xCAD6DC, material: .metal)
+            s.box(x + 5, 4, z + 3 + stride, 1, 1, 2, 0x8D9EB3, material: .metal)
             if stride < 0 {
-                for i in 0..<5 {
-                    s.box(tip + 4 + i * 2, 6 + (i * 7) % 12, h + (i * 5) % 13, 2, 2, 3, 0xFFD452, emission: 255)
+                s.box(x + 7, 2, z + 5, 1, 1, 1, 0xFFD452, emission: 255)
+                s.box(x + 8, 5, z + 3, 1, 1, 1, 0xFFD452, emission: 255)
+            }
+        } else if state == .sit || state == .wait {
+            let h = z + 3 + beat
+            if state == .wait && variant & 1 == 0 {
+                s.box(x + 3, -1, h, 1, 2, 3, 0x2F3446)
+            } else {
+                s.box(x + 3, -1, h, 2, 2, 2, Self.cream)
+            }
+        }
+    }
+
+    /// An eight-gore dome, one texel per ring, centred over the head. Each
+    /// row is inked as runs of one gore colour.
+    private func umbrella(_ s: inout CityVoxelStack) {
+        let z = waist + 16, panel = Self.coats[variant & 7]
+        s.box(1, 4, waist + 7, 1, 1, 9, Self.ink, material: .metal)
+        for (i, r) in [8, 7, 5, 3].enumerated() {
+            for y in -r..<r {
+                let row = Double(y) + 0.5
+                let half = Int((Double(r * r) - row * row).squareRoot().rounded())
+                var start = -half, light = false
+                for x in -half...half {
+                    let gore = x < half && Int(floor((atan2(row, Double(x) + 0.5) / .pi + 1) * 4)) & 1 == 1
+                    if x == -half { light = gore; continue }
+                    guard x == half || gore != light else { continue }
+                    s.box(1 + start, 2 + y, z + i, x - start, 1, 1, light ? Self.cream : panel)
+                    start = x
+                    light = gore
                 }
             }
-        } else if state == .wait && variant & 1 == 0 {
-            let h = z + 3 + beat * 3
-            s.box(10, -7, h, 2, 14, 11, Self.leather)
-            s.box(9, -6, h + 1, 1, 12, 9, Self.cream)
-            s.box(9, -3, h + 9, 4, 6, 3, 0x96A3AF, material: .metal)
-        } else if state == .sit || state == .wait {
-            let h = z + 4 + beat * 3
-            s.round(11, 0, h, 7, 7, 7, Self.cream)
-            s.round(11, 0, h + 6, 8, 8, 2, 0xFFFCDE)
-            s.round(11, 0, h + 8, 6, 6, 1, Self.leather)
-            s.box(11, -1, h + 10, 1, 2, 3, Self.cream)
-            s.box(10, 0, h + 13, 1, 2, 2, Self.cream)
         }
+        s.box(0, 1, z + 4, 2, 2, 1, Self.ink)
     }
 
-    private func umbrella(_ s: inout CityVoxelStack) {
-        let z = waist + 48
-        let panel: UInt32 = Self.coats[variant & 7]
-        s.box(6, 13, waist + 5, 2, 2, 40, Self.ink, material: .metal)
-        s.link((7, 14, z - 5), (-4, 2, z + 8), 2, Self.ink)
-        // Successive conical rings, alternating gores following the slope.
-        for (i, r) in [26, 25, 23, 20, 16, 11, 6].enumerated() {
-            for y in Swift.stride(from: -r, to: r, by: 2) {
-                let x = Int(Double(r * r - (y + 1) * (y + 1)).squareRoot().rounded())
-                let seam = min(x, abs(y + 1))
-                let h = z + i * 2
-                s.box(-4 - x, y + 2, h, x - seam, 2, 2, panel)
-                s.box(-4 - seam, y + 2, h, seam * 2, 2, 2, Self.cream)
-                s.box(-4 + seam, y + 2, h, x - seam, 2, 2, panel)
-            }
-        }
-        s.round(-4, 2, z + 14, 4, 4, 4, Self.ink)
-    }
-
+    /// Low loaf body, two-texel legs, upright ears and a tail nub.
     private func dog(_ s: inout CityVoxelStack) {
-        let sitting = state == .sit, airborne = state == .cheer
         let fur: UInt32 = 0xED973F, white: UInt32 = 0xFFF2CE
-        let saddle: UInt32 = variant == 0 ? fur : 0x39313A
-        let base = jump + bob, haunch = base + (sitting ? 2 : 6)
-        let neck = base + (sitting ? 14 : 11)
-        for side in [-1, 1] {
-            for front in [-1, 1] {
-                let x = front * 9, y = side * 5
-                let swing = walking ? side * front * stride * 4 : airborne ? front * 5 : 0
-                let lift = walking && beat == (side * front == 1 ? 3 : 1) ? 3 : 0
-                let tip = sitting && front < 0 ? x + 5 : x + swing
-                s.link((x, y, front > 0 ? neck : haunch + 3), (tip, y, jump + lift + 3), 5, fur)
-                s.round(tip + 1, y, jump + lift, 8, 6, 4, white)
+        let saddle: UInt32 = variant == 0 ? 0xD27E34 : 0x39313A
+        if state == .sit {
+            s.box(-5, -3, 0, 5, 6, 4, fur)
+            s.box(-5, -3, 3, 4, 6, 1, saddle)
+            s.box(-2, -3, 3, 5, 6, 4, fur)
+            s.box(2, -2, 2, 1, 4, 5, white)
+            for y in [-3, 1] {
+                s.box(2, y, 0, 2, 2, 3, fur)
+                s.box(2, y, 0, 2, 2, 1, white)
+                s.box(0, y, 0, 2, 2, 1, white)
+            }
+            s.box(-6, -1 + stride, 1, 1, 2, 2, fur)
+            dogHead(&s, x: 2, z: 6, fur: fur, white: white)
+            return
+        }
+        let base = jump + bob
+        for x in [-5, 1] {
+            for y in [-3, 1] {
+                let side = y < 0 ? -1 : 1, front = x > 0 ? 1 : -1
+                let swing = walking ? side * front * stride : state == .cheer ? front : 0
+                let lift = walking && beat == (side * front == 1 ? 3 : 1) ? 1 : 0
+                s.box(x + swing, y, jump + lift, 2, 2, base + 2 - jump - lift, fur)
+                s.box(x + swing, y, jump + lift, 2, 2, 1, white)
             }
         }
-        s.round(-6, 0, haunch, 19, 17, 10, fur)
-        s.round(-5, 0, haunch + 7, 19, 16, 6, saddle)
-        s.round(-5, 0, haunch + 12, 14, 12, 3, saddle)
-        s.round(2, 0, neck - 5, 16, 15, 8, white)
-        s.round(4, 0, neck, 15, 17, 9, saddle)
-        s.round(9, 0, neck - 2, 11, 18, 12, white)
-        s.round(10, 0, neck + 8, 13, 18, 3, 0xBA4141)
-        s.box(16, -2, neck + 6, 2, 4, 4, Self.brass, material: .metal)
-        let wag = stride * 5
-        s.link((-12, 0, haunch + 6), (-18, wag, haunch + 10), 6, fur)
-        s.round(-19, wag, haunch + 8, 8, 8, 7, fur)
-        s.link((-20, wag, haunch + 12), (-19, wag + 1, haunch + 18), 5, white)
-        let h = neck + 7
-        s.round(12, 0, h, 17, 19, 7, white)
-        s.round(11, 0, h + 4, 18, 21, 8, fur)
-        s.round(10, 0, h + 11, 16, 18, 4, saddle)
-        s.round(10, 0, h + 14, 12, 13, 2, saddle)
-        for side in [-1, 1] {
-            let y = side * 5
-            for i in 0..<5 {
-                let w = 9 - i * 2, ear = side * (7 + i)
-                s.round(8, ear, h + 11 + i * 2, max(3, w - 1), w, 3, saddle)
-                if i < 4 { s.box(8 + w / 2, ear - max(1, w / 2 - 1), h + 12 + i * 2, 1, max(1, w - 2), 2, 0xEC8973) }
-            }
-            s.round(18, y, h + 7, 5, 5, 5, Self.ink)
-            s.box(21, y, h + 10, 1, 2, 2, 0xFFFFFF)
-            s.round(17, y + side, h + 12, 3, 4, 2, 0xFFBF69)
-        }
-        s.box(19, -2, h + 6, 2, 4, 6, white)
-        s.box(17, -1, h + 11, 2, 3, 4, white)
-        s.round(21, 0, h + 1, 7, 11, 3, Self.ink)
-        s.round(22, 0, h + 3, 8, 12, 5, white)
-        s.round(25, 0, h + 6, 5, 6, 4, Self.ink)
-        s.box(26, -1, h + 10, 1, 2, 1, 0x99A1BC)
-        s.round(24, 0, h - 1, 4, 5, 4, 0xEB6370)
-    }
-}
-
-private extension CityVoxelStack {
-    /// Compact chamfered cross-section, centered on the joint in XY.
-    mutating func round(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32) {
-        let r = min(w, d) / 4, left = x - w / 2, back = y - d / 2
-        box(left, back + r, z, w, d - 2 * r, h, color)
-        if r > 0 {
-            box(left + r, back, z, w - 2 * r, d, h, color)
-            if r > 1 { box(left + r / 2, back + r / 2, z, w - 2 * (r / 2), d - 2 * (r / 2), h, color) }
-        }
+        s.box(-6, -3, base + 2, 10, 6, 4, fur)
+        s.box(-6, -3, base + 5, 8, 6, 1, saddle)
+        s.box(3, -2, base + 2, 1, 4, 3, white)
+        s.box(-7, -1 + stride, base + 4, 1, 2, 2, fur)
+        dogHead(&s, x: 2, z: base + 5, fur: fur, white: white)
     }
 
-    mutating func link(_ from: (Int, Int, Int), _ to: (Int, Int, Int), _ size: Int, _ color: UInt32) {
-        let dx = to.0 - from.0, dy = to.1 - from.1, dz = to.2 - from.2
-        let n = max(1, max(abs(dx), abs(dy), abs(dz)) / max(2, size / 2))
-        for i in 0...n {
-            round(from.0 + dx * i / n, from.1 + dy * i / n, from.2 + dz * i / n - size / 2,
-                  size, size, size, color)
+    private func dogHead(_ s: inout CityVoxelStack, x: Int, z: Int, fur: UInt32, white: UInt32) {
+        s.box(x - 1, -3, z, 1, 6, 1, 0xBA4141)
+        s.box(x, -3, z, 5, 6, 4, fur)
+        s.box(x + 4, -1, z + 1, 1, 2, 3, white)
+        s.box(x + 5, -2, z, 2, 4, 2, white)
+        s.box(x + 7, -1, z + 1, 1, 2, 1, Self.ink)
+        for y in [-2, 1] { s.box(x + 4, y, z + 2, 1, 1, 1, Self.ink) }
+        for y in [-3, 1] {
+            s.box(x, y, z + 4, 2, 2, 2, fur)
+            s.box(x + 1, y < 0 ? -2 : 1, z + 4, 1, 1, 1, 0xEC8973)
         }
     }
 }

@@ -795,9 +795,10 @@ extension CityRenderer {
     /// (an umbrella walk), so nothing behind them paints over their head.
     func blobDepth(x: CGFloat, y: CGFloat, z: CGFloat, foot: CGPoint) -> (box: CityWorldBox, bounds: CGRect) {
         let voxel = voxelFrame != nil
-        let height = voxel ? 86 / CitySpriteAtlas.groundTexelsPerWorldUnit : Self.spriteActorHeight
-        let half: CGFloat = voxel ? 7 : 4.5
-        let rise = height * IsoProjection.fz
+        let height = voxel ? 31 / CitySpriteAtlas.groundTexelsPerWorldUnit : Self.spriteActorHeight
+        let half: CGFloat = voxel ? 2.8 : 4.5
+        // Voxel crowns lean back up to one point past their height line.
+        let rise = height * IsoProjection.fz + (voxel ? 1 : 0)
         return (.around(x: x, y: y, radius: 0.22, z0: z, z1: z + height),
                 CGRect(x: foot.x - half, y: foot.y - rise, width: 2 * half, height: rise + 1.5))
     }
