@@ -350,7 +350,21 @@ enum CityPixelLighting {
     }
 
     private var geometry = CostCache<GeometryKey, CityVoxelBuffer>(byteLimit: 112 * 1024 * 1024, countLimit: 768)
-    private var shaded = CostCache<ImageKey, Sprite>(byteLimit: 64 * 1024 * 1024, countLimit: 1536)
+    // A street-zoom frame can show more shaded sprites than the soft budget
+    // holds (about 63 MB for a 1600x1000 point window at 2x). Entries the
+    // current frame already drew may overflow it, so the next frame hits
+    // instead of re-rasterizing every building and tree.
+    private var shaded = CostCache<ImageKey, Sprite>(byteLimit: 64 * 1024 * 1024, countLimit: 1536,
+                                                     pinnedByteLimit: 320 * 1024 * 1024)
+
+    /// Marks a new overlay frame: sprites drawn in this or the previous frame
+    /// stay pinned against eviction up to the shaded ceiling.
+    func beginFrame() {
+        shaded.beginFrame()
+    }
+
+    /// Shaded sprites rendered since launch: every miss shades a sprite.
+    var shadedMisses: Int { shaded.misses }
 
     func sprite(
         key: String,
@@ -376,12 +390,16 @@ enum CityPixelLighting {
         if let cached = geometry.value(for: geometryKey) {
             buffer = cached
         } else {
+            let buildStart = CityFrameProfiler.start()
             buffer = build()
+            CityFrameProfiler.stop(.voxelBuild, buildStart)
             geometry.insert(buffer, for: geometryKey, cost: buffer.pixels.count * MemoryLayout<CityVoxelPixel>.stride)
         }
         let palette = CityPalette.sample(t: Double(time) / Double(ticks))
+        let shadeStart = CityFrameProfiler.start()
         let image = CityPixelLighting.shade(buffer, sample: palette, lights: imageKey.lights,
                                            storm: storm, flash: flash, modelScale: modelScale)
+        CityFrameProfiler.stop(.voxelShade, shadeStart)
         let sprite = Sprite(image: image, anchor: buffer.anchor)
         shaded.insert(sprite, for: imageKey, cost: image.bytesPerRow * image.height
             + imageKey.lights.count * MemoryLayout<CityPixelLight>.stride)
@@ -413,6 +431,15 @@ enum CityPixelLighting {
         return snapped
     }
 
+    /// Least-recently-used cache bounded by bytes and entry count.
+    ///
+    /// Strict LRU misses on every lookup once a frame cycles through more
+    /// entries than fit: each miss evicts the entry the same frame needs
+    /// next. With `pinnedByteLimit` above `byteLimit`, entries used in the
+    /// current or previous frame (see `beginFrame()`) are evicted only
+    /// beyond that ceiling or 7/8 of the count limit, so a large visible set
+    /// overflows instead of thrashing. Without `beginFrame()` calls every
+    /// entry counts as recent and the ceiling is the hard bound.
     struct CostCache<Key: Hashable, Value> {
         private struct Entry {
             let value: Value
@@ -422,17 +449,34 @@ enum CityPixelLighting {
 
         let byteLimit: Int
         let countLimit: Int
+        let pinnedByteLimit: Int
         private var tick: UInt64 = 0
+        private var frameStart: UInt64 = 0
+        private var pinnedSince: UInt64 = 0
         private var bytes = 0
         private var entries: [Key: Entry] = [:]
+        /// Lookups that found nothing, for benchmarks and cache tests.
+        private(set) var misses = 0
 
-        init(byteLimit: Int, countLimit: Int) {
+        init(byteLimit: Int, countLimit: Int, pinnedByteLimit: Int? = nil) {
             self.byteLimit = byteLimit
             self.countLimit = countLimit
+            self.pinnedByteLimit = max(byteLimit, pinnedByteLimit ?? byteLimit)
+        }
+
+        var byteCount: Int { bytes }
+        var count: Int { entries.count }
+
+        mutating func beginFrame() {
+            pinnedSince = frameStart
+            frameStart = tick
         }
 
         mutating func value(for key: Key) -> Value? {
-            guard let index = entries.index(forKey: key) else { return nil }
+            guard let index = entries.index(forKey: key) else {
+                misses += 1
+                return nil
+            }
             entries.values[index].used = tick
             tick &+= 1
             return entries.values[index].value
@@ -440,14 +484,32 @@ enum CityPixelLighting {
 
         mutating func insert(_ value: Value, for key: Key, cost: Int) {
             guard cost <= byteLimit else { return }
-            while bytes + cost > byteLimit || entries.count >= countLimit {
-                guard let oldest = entries.min(by: { $0.value.used < $1.value.used }) else { break }
-                bytes -= oldest.value.cost
-                entries.removeValue(forKey: oldest.key)
+            if bytes + cost > byteLimit || entries.count >= countLimit {
+                evict(toFit: cost)
             }
-            entries[key] = Entry(value: value, cost: cost, used: tick)
+            if let replaced = entries.updateValue(Entry(value: value, cost: cost, used: tick), forKey: key) {
+                bytes -= replaced.cost
+            }
             bytes += cost
             tick &+= 1
+        }
+
+        /// Evicts least recently used entries down to 7/8 of both limits in
+        /// one sorted pass, so a full cache does not rescan every entry on
+        /// each insert. Entries pinned by the current or previous frame stay
+        /// while the pinned ceiling and count limit allow.
+        private mutating func evict(toFit cost: Int) {
+            let byteTarget = byteLimit - byteLimit / 8
+            let countTarget = countLimit - countLimit / 8
+            for (key, entry) in entries.sorted(by: { $0.value.used < $1.value.used }) {
+                guard bytes + cost > byteTarget || entries.count >= countTarget else { break }
+                if pinnedByteLimit > byteLimit, entry.used >= pinnedSince,
+                   bytes + cost <= pinnedByteLimit, entries.count < countTarget {
+                    break
+                }
+                bytes -= entry.cost
+                entries.removeValue(forKey: key)
+            }
         }
     }
 }

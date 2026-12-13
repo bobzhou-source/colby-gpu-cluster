@@ -874,10 +874,20 @@ final class CitySpriteAtlas: @unchecked Sendable {
         let screenScale = sqrt(abs(transform.a * transform.d - transform.b * transform.c))
         let texelPoints = unitW / CGFloat(max(1, tinted.width)) * screenScale
         let interpolation: Image.Interpolation = texelPoints >= 0.5 ? .none : .medium
+        // Issue only the tiles that reach the visible part of the path; the
+        // mosaic choice above still follows the whole path, so every drawn
+        // tile matches the unculled fill.
+        let visible = CityRenderPolicies.viewportCulling ? clipped.clipBoundingRect : bounds
+        guard !visible.isNull, !visible.isEmpty else { return true }
+        let firstCol = max(startCol, Int(floor((visible.minX - origin.x) / tileW)))
+        let lastCol = min(endCol, Int(ceil((visible.maxX - origin.x) / tileW)))
+        let firstRow = max(startRow, Int(floor((visible.minY - origin.y) / tileH)))
+        let lastRow = min(endRow, Int(ceil((visible.maxY - origin.y) / tileH)))
+        guard lastCol > firstCol, lastRow > firstRow else { return true }
         let resolvedTile = clipped.resolve(Image(decorative: tileImage, scale: 1).interpolation(interpolation))
-        for row in startRow..<endRow {
+        for row in firstRow..<lastRow {
             let ty = origin.y + CGFloat(row) * tileH
-            for col in startCol..<endCol {
+            for col in firstCol..<lastCol {
                 let tx = origin.x + CGFloat(col) * tileW
                 clipped.draw(resolvedTile, in: CGRect(x: tx, y: ty, width: tileW, height: tileH))
             }

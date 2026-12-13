@@ -9,6 +9,13 @@ enum CityLighting {
     /// Offsets are world XY displacement per ten world units of elevation.
     static let maximumShadowLength = 16.0
 
+    /// Projected margin that holds the longest cast shadow of a caster
+    /// `height` world units tall, whatever the sun's azimuth.
+    static func castShadowMargin(height: CGFloat) -> CGSize {
+        let reach = CGFloat(maximumShadowLength) * max(0, height) / 10 * CGFloat(2).squareRoot()
+        return CGSize(width: reach * IsoProjection.s, height: reach * IsoProjection.fy)
+    }
+
     struct GeometryKey: Hashable, Sendable {
         let shadowXQuarterUnits: Int
         let shadowYQuarterUnits: Int

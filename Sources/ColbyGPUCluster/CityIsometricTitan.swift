@@ -702,6 +702,11 @@ struct CityIsometricTitanGeometry: Equatable, Sendable {
     /// and determinism checks read this, so a pose that swings a mass out
     /// of the authored envelope shows up here.
     var allSolids: [CityTitanSolid] {
+        Self.painterOrder(declaredSolids)
+    }
+
+    /// Every mass in declaration order, for order-independent bounds.
+    private var declaredSolids: [CityTitanSolid] {
         [torso,
          thighDown, shinDown, footDown, thighUp, shinUp, footUp,
          upperArmDown, forearmDown, handDown,
@@ -710,7 +715,22 @@ struct CityIsometricTitanGeometry: Equatable, Sendable {
          ankleCoreDown, ankleCoreUp, elbowCoreDown, wristCoreDown,
          wristCoreUp, elbowCoreUp, shoulderCoreUp,
          neck, head, brow, nose, mouth, eyeSlit, eyeOpen, pupil]
-            .sorted { $0.sortKey < $1.sortKey }
+    }
+
+    private var declaredGroundedSolids: [CityTitanSolid] {
+        [torso,
+         thighDown, shinDown, footDown, thighUp, shinUp, footUp,
+         upperArmDown, forearmDown, handDown, forearmUp, handUp,
+         hipCoreDown, hipCoreUp, kneeCoreDown, kneeCoreUp,
+         ankleCoreDown, ankleCoreUp, elbowCoreDown, wristCoreDown, wristCoreUp]
+    }
+
+    /// Stable sort on each solid's sort key, computed once per solid
+    /// rather than once per comparison.
+    private static func painterOrder(_ solids: [CityTitanSolid]) -> [CityTitanSolid] {
+        solids.map { (key: $0.sortKey, solid: $0) }
+            .sorted { $0.key < $1.key }
+            .map(\.solid)
     }
 
     /// Truly static masses: identical in every pose (all articulation
@@ -720,12 +740,7 @@ struct CityIsometricTitanGeometry: Equatable, Sendable {
     /// golem keeps its trunk, both legs, the arm it sleeps on, and the
     /// draped forearm on the ground through the whole wake transition.
     var groundedSolids: [CityTitanSolid] {
-        [torso,
-         thighDown, shinDown, footDown, thighUp, shinUp, footUp,
-         upperArmDown, forearmDown, handDown, forearmUp, handUp,
-         hipCoreDown, hipCoreUp, kneeCoreDown, kneeCoreUp,
-         ankleCoreDown, ankleCoreUp, elbowCoreDown, wristCoreDown, wristCoreUp]
-            .sorted { $0.sortKey < $1.sortKey }
+        Self.painterOrder(declaredGroundedSolids)
     }
 
     /// Posed masses that move with breath and wake: the sky-side shoulder
@@ -733,26 +748,26 @@ struct CityIsometricTitanGeometry: Equatable, Sendable {
     /// assembly. The renderer draws these per frame in the live overlay
     /// with frame-correct depth anchors and occlusion.
     var dynamicSolids: [CityTitanSolid] {
-        [shoulderUp, shoulderCoreUp, upperArmUp, elbowCoreUp, neck, head]
-            .sorted { $0.sortKey < $1.sortKey }
+        Self.painterOrder([shoulderUp, shoulderCoreUp, upperArmUp, elbowCoreUp, neck, head])
     }
 
     var worldFootprintBounds: CGRect {
-        allSolids.reduce(into: CGRect.null) { bounds, solid in
+        declaredSolids.reduce(into: CGRect.null) { bounds, solid in
             bounds = bounds.union(solid.worldBounds)
         }
     }
 
     var nearSortKey: CGFloat {
-        allSolids.map {
-            IsoProjection.sortKey(x: $0.worldBounds.maxX, y: $0.worldBounds.maxY)
+        declaredSolids.map {
+            let bounds = $0.worldBounds
+            return IsoProjection.sortKey(x: bounds.maxX, y: bounds.maxY)
         }.max() ?? IsoProjection.sortKey(x: baseX, y: baseY)
     }
 
     // MARK: - Bounds
 
     var projectedBounds: CGRect {
-        let points = allSolids.flatMap { solid in
+        let points = declaredSolids.flatMap { solid in
             solid.facets.flatMap(\.projectedPoints)
         }
         guard
@@ -767,7 +782,7 @@ struct CityIsometricTitanGeometry: Equatable, Sendable {
     }
 
     var renderBounds: CGRect {
-        let contactPoints = groundedSolids.flatMap(\.worldFootprint).map {
+        let contactPoints = declaredGroundedSolids.flatMap(\.worldFootprint).map {
             CityWorldPoint3D(x: $0.x, y: $0.y, z: 0.02).projected
         }
         guard

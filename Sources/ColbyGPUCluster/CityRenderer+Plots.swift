@@ -26,11 +26,18 @@ extension CityRenderer {
     /// The tallest fully built pavilion: it carries the plot's era crown
     /// (scaffold, cupola, spire) even while taller towers are still rising.
     func eraHost(for plot: CityPlot) -> BuildingSpec? {
+        // Every pavilion asks this each frame: scan in place, no filtered copies.
+        // Ties keep the first tallest, as `max(by:)` does.
         let stage = densityStage(for: plot)
-        return visiblePavilions(for: plot).filter {
-            let tiers = max(1, $0.tiers.count)
-            return CityDensity.visibleTierCount(revealStage: $0.revealStage, tierCount: tiers, stage: stage) >= tiers
-        }.max { $0.h < $1.h }
+        var host: BuildingSpec?
+        for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: stage) {
+            let tiers = max(1, building.tiers.count)
+            guard CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tiers, stage: stage) >= tiers,
+                  host.map({ $0.h < building.h }) ?? true
+            else { continue }
+            host = building
+        }
+        return host
     }
 
     func buildingSpriteKey(for plot: CityPlot, buildingIndex: Int) -> String? {

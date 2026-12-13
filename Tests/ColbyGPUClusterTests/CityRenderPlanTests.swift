@@ -31,8 +31,14 @@ final class CityRenderPlanTests: XCTestCase {
         let expectedVisiblePlotIDs = scape.sortedPlots
             .filter { staticPaths.renderBoundsByPlotID[$0.id, default: .null].intersects(plan.visibleRect) }
             .map(\.id)
+        let expectedLightPlotIDs = scape.sortedPlots
+            .filter { staticPaths.lightBoundsByPlotID[$0.id, default: .null].intersects(plan.visibleRect) }
+            .map(\.id)
 
         XCTAssertEqual(plan.visiblePlots.map(\.id), expectedVisiblePlotIDs)
+        XCTAssertEqual(plan.onscreenPlots.map(\.id), expectedVisiblePlotIDs)
+        XCTAssertEqual(plan.lightPlots.map(\.id), expectedLightPlotIDs)
+        XCTAssertTrue(Set(expectedVisiblePlotIDs).isSubset(of: expectedLightPlotIDs))
         XCTAssertEqual(plan.visibleRect, CGRect(x: targetBounds.midX - 50, y: targetBounds.midY - 50, width: 100, height: 100))
         XCTAssertTrue(plan.visiblePlots.contains { $0.id == targetPlot.id })
     }

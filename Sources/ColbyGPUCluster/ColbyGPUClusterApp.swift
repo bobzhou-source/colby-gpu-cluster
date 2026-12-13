@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let status = CityRenderHarness.runIfRequested() {
+        if let status = CityRenderHarness.runIfRequested() ?? CityRenderBenchmark.runIfRequested() {
             exit(status)
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(

@@ -302,6 +302,23 @@ the demo's own-job lights. `--city-weather auto` derives weather from the fixtur
 the jobs. `--bench-frames N` reports median, p95, and maximum frame costs for
 the live overlay during a pan and a separate ground-plate raster.
 
+### Frame-cost benchmark
+
+Measure Release frame cost on fixed scenarios, each in a fresh process:
+
+```bash
+swift build -c release
+scripts/city_bench.sh /tmp/city-bench 30
+```
+
+Each scenario (`colby-full-day`, `colby-full-night`, `demo-full-day`,
+`street-day`, `street-night`, `street-storm`, `pan-sweep-night`) writes
+`<scenario>.json` with the cold first frame, mean, p50 and p95 of the
+steady frames, a per-phase breakdown and voxel cache misses per frame, plus
+the cold and last frames as PNGs. `sim-tick` times 120 simulation ticks on
+the Colby and demo worlds. To run one scenario, use
+`.build/release/ColbyGPUCluster --bench-city street-night --bench-out /tmp/city-bench --bench-frames 30`.
+
 ## Data contract
 
 Any status page must return `colby-gpu-status/1`:

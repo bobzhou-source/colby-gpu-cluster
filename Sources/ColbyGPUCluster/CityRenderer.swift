@@ -56,9 +56,11 @@ struct CityRenderer {
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let flash = frame.lightningFlash(time: time, reduceMotion: reduceMotion)
         if renderStyle == .voxel {
+            CityVoxelCache.shared.beginFrame()
             renderer.voxelFrame = CityVoxelFrame(sample: sample, frame: frame, time: time, flash: flash,
                                                  cameraScale: camera.scale, interacting: isInteracting)
         }
+        let profile = CityFrameProfiler.start()
         CitySpriteAtlas.withHeroLighting(renderer.voxelFrame) {
             renderer.paintLiveOverlay(
                 context: &context, size: size, date: date, sample: sample, palette: palette,
@@ -67,6 +69,7 @@ struct CityRenderer {
                 bubble: bubble, route: route, hitSink: hitSink, flash: flash
             )
         }
+        CityFrameProfiler.stop(.overlay, profile)
     }
 
     private func paintLiveOverlay(
@@ -133,11 +136,15 @@ struct CityRenderer {
                                 tentCount: frame.campground.tentCount)
         drawMoodGround(context: &context, mood: mood, policy: frame.policy, plan: plan, sample: sample, time: fxTime)
         if let voxelFrame {
+            let lightsStart = CityFrameProfiler.start()
             gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date)
+            CityFrameProfiler.stop(.lights, lightsStart)
             drawVoxelBridgeSpan(context: &context, visibleRect: plan.visibleRect)
             enqueueVoxelBridge(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
             enqueueShoreline(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
+            let poolsStart = CityFrameProfiler.start()
             voxelFrame.drawPools(context: &context)
+            CityFrameProfiler.stop(.lights, poolsStart)
         } else {
             drawStreetLampPools(context: &context, visibleRect: plan.visibleRect, lighting: lighting,
                                 multiplier: band == .street ? 1 : band == .city ? 0.7 : 0.55,
@@ -145,6 +152,7 @@ struct CityRenderer {
         }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
         enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date, policy: frame.policy)
+        let staticWorldStart = CityFrameProfiler.start()
         enqueueStaticWorld(
             queue: &queue,
             ground: &context,
@@ -158,6 +166,7 @@ struct CityRenderer {
             golemPose: golemPose,
             hitSink: hitSink
         )
+        CityFrameProfiler.stop(.staticWorld, staticWorldStart)
         enqueueVoxelTerrain(queue: &queue, plan: plan, lighting: lighting)
         enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
         enqueueFestivalLights(queue: &queue, plan: plan, frame: frame, sample: sample, band: band)
@@ -1371,6 +1380,7 @@ struct CityRenderer {
         
         // Draw the unified queue
         queue.draw(context: &context, hitSink: hitSink)
+        let skyStart = CityFrameProfiler.start()
         drawMoodSky(
             worldContext: &context,
             screenContext: &overlayContext,
@@ -1386,8 +1396,10 @@ struct CityRenderer {
                                    titan: titanBounds, time: fxTime)
                 : (nil, nil)
         )
-        
-        
+        CityFrameProfiler.stop(.skyFX, skyStart)
+        let labelsStart = CityFrameProfiler.start()
+        defer { CityFrameProfiler.stop(.labels, labelsStart) }
+
         // Unchanged overlay UI tail
         let baseTitan = sleepingTitanGeometry()
         let titanOffset = hasTitanSprite ? titanSpriteWorldOffset(for: baseTitan) : .zero
@@ -1408,13 +1420,13 @@ struct CityRenderer {
         drawLabels(
             context: &context,
             overlayContext: &overlayContext,
-            plots: plan.visiblePlots,
+            plots: plan.onscreenPlots,
             scale: camera.scale,
             date: date,
             camera: camera,
             band: band,
             palette: palette,
-            visibleRect: plan.visibleRect,
+            visibleRect: plan.viewport,
             telemetry: frame.telemetry,
             // A label gives way to the titan and to a route pennant rather than run under either.
             exclusionRects: (band == .province ? [titanLabelExclusion] : []) + pennants.map(\.reach)

@@ -210,7 +210,7 @@ extension CityRenderer {
         for (index, car) in frame.vehicles.queue.enumerated() {
             carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index))
         }
-        for plot in plan.visiblePlots where !plot.isCivic {
+        for plot in plan.lightPlots where !plot.isCivic {
             gatherRisingScaffoldLights(into: field, plot: plot, date: date)
             for building in visiblePavilions(for: plot) {
                 let p = CityVoxelBuildings.origin(plot: plot, building: building)

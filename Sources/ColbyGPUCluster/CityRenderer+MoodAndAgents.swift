@@ -251,9 +251,11 @@ extension CityRenderer {
         )
         CityWeatherFX.drawCloudShadows(shadows, in: &context, sample: sample)
         guard policy.wet else { return }
-        let visible = plan.visibleRect.insetBy(dx: -12, dy: -12)
+        // Ripples are budgeted per screen (24 anchors, phase by index), so
+        // anchor them on the viewport rather than the culling margins.
+        let visible = plan.viewport.insetBy(dx: -12, dy: -12)
         var anchors: [CGPoint] = []
-        for plot in plan.visiblePlots where !plot.isCivic {
+        for plot in plan.onscreenPlots where !plot.isCivic {
             for corner in [(plot.x - 0.6, plot.y + plot.d + 0.6), (plot.x + plot.w + 0.6, plot.y + plot.d * 0.5)] {
                 if visible.contains(IsoProjection.project(corner.0, corner.1, 0)) {
                     anchors.append(CGPoint(x: corner.0, y: corner.1))
@@ -395,12 +397,16 @@ extension CityRenderer {
             }
         }
         // Data packets arc from the nearest sky island to each busy tower.
+        // Streams link on-screen islands and towers; the culling margin's
+        // extra plots only draw, they never re-route a stream.
+        let onscreenIDs = Set(plan.onscreenPlots.lazy.map(\.id))
+        islandTops.removeAll { !onscreenIDs.contains($0.plot.id) }
         guard !islandTops.isEmpty else { return }
         var streams = 0
         for plotID in mood.activePlotIDs {
             guard streams < 8,
                   let node = mood.nodesByPlotID[plotID],
-                  let plot = plan.visiblePlots.first(where: { $0.id == plotID }),
+                  let plot = plan.onscreenPlots.first(where: { $0.id == plotID }),
                   let tower = eraHost(for: plot)
             else { continue }
             let roof = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : CityWorldAnchor(
@@ -646,9 +652,11 @@ extension CityRenderer {
         flash: Double,
         lightningTargets: (CGFloat?, CGFloat?)
     ) {
+        // Motes are budgeted per screen (40 anchor trees in view), so pick
+        // them from the viewport itself rather than the culling rect.
         let anchors = staticPaths.forest.lazy
             .map { CGPoint(x: $0.x, y: $0.y + 0.6) }
-            .filter { plan.visibleRect.contains(IsoProjection.project($0.x, $0.y, 0)) }
+            .filter { plan.viewport.contains(IsoProjection.project($0.x, $0.y, 0)) }
             .prefix(40)
         let particles = CityWeatherFX.ambientParticles(
             time: time,

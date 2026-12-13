@@ -35,11 +35,25 @@ private final class CityStackLibrary {
     // Like the shaded surface cache, bound both bytes and entries. A single
     // memory-pressure purge must not force a whole city to rerasterize.
     private var shadows = CityVoxelCache.CostCache<ShadowKey, Stamp>(byteLimit: 96 << 20, countLimit: 1536)
-    private let recent = NSCache<NSString, Stamp>()
+
+    /// One placed sprite: its shading inputs and the ground spot that picks
+    /// its nearby lights.
+    private struct PlacementKey: Hashable {
+        let asset: String
+        let angle: Int
+        let modelScale: Float
+        let groundX, groundY, zBucket, timeBucket: Int
+        let storm, flash: Bool
+    }
+
+    private var recent = CityVoxelCache.CostCache<PlacementKey, Stamp>(byteLimit: 96 << 20, countLimit: 8192)
 
     private init() {
         models.countLimit = 384
-        recent.totalCostLimit = 96 << 20
+    }
+
+    var misses: [String: Int] {
+        ["shaded": CityVoxelCache.shared.shadedMisses, "shadow": shadows.misses, "placement": recent.misses]
     }
 
     func model(_ key: String, build: () -> CityVoxelStack) -> CityVoxelStack {
@@ -74,8 +88,10 @@ private final class CityStackLibrary {
         let offset = CitySpriteAtlas.heroLightOffset
         let ground = CGPoint(x: origin.x + offset.projected.x, y: origin.y + offset.projected.y)
         let zBucket = Int(((surfaceZ + offset.worldZ) * CitySpriteAtlas.groundTexelsPerWorldUnit).rounded())
-        let id = "\(asset):\(angle):\(modelScale):\(Int(ground.x)):\(Int(ground.y)):\(zBucket):\(bucket):\(frame.storm):\(frame.flash)" as NSString
-        let previous = recent.object(forKey: id)
+        let id = PlacementKey(asset: asset, angle: angle, modelScale: modelScale, groundX: Int(ground.x),
+                              groundY: Int(ground.y), zBucket: zBucket, timeBucket: bucket,
+                              storm: frame.storm, flash: frame.flash)
+        let previous = recent.value(for: id)
         if frame.interacting, let previous { return previous }
         var lights = nearbyLights
             ? frame.lights(at: lightCenter ?? ground, surfaceZ: surfaceZ, extent: lightCenter == nil ? 1.8 : 4)
@@ -108,12 +124,16 @@ private final class CityStackLibrary {
         }
         if let previous, previous.image === result.image { return previous }
         let stamp = Stamp(result, stride: stride)
-        recent.setObject(stamp, forKey: id, cost: result.image.bytesPerRow * result.image.height)
+        recent.insert(stamp, for: id, cost: result.image.bytesPerRow * result.image.height)
         return stamp
     }
 }
 
 extension CityRenderer {
+    /// Cumulative voxel cache misses by cache: shaded sprites, cast shadows
+    /// and per-placement stamps.
+    static var voxelCacheMisses: [String: Int] { CityStackLibrary.shared.misses }
+
     func drawVoxelShadow(context: inout GraphicsContext, key: String, at origin: CGPoint, angle: Int = 0,
                          scale: CGFloat = 1, elevation: Int = 0, layer: CityVoxelStack.ShadowLayer = .combined,
                          build: () -> CityVoxelStack) {

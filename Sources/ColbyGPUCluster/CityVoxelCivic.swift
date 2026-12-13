@@ -924,7 +924,7 @@ extension CityRenderer {
     /// Silo lanterns for the world light field, at the plinth's live lift.
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan, date: Date) {
         let density = Float(CityScale.groundTexelsPerWorldUnit)
-        for plot in plan.visiblePlots where plot.isCivic {
+        for plot in plan.lightPlots where plot.isCivic {
             let lift = civicIslandSpriteKey(for: plot) != nil
                 ? liveCivicIslandFloatZ(for: plot, time: date.timeIntervalSinceReferenceDate) : 0
             let pivot = CityVoxelCivic.siloPivot(plot.civicArchetype)

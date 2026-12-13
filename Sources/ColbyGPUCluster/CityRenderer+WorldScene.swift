@@ -297,78 +297,104 @@ extension CityRenderer {
         golemPose: CityIsometricTitanGeometry,
         hitSink: CitySceneHitSink?
     ) {
-        var forest = plan.visibleForest
-        for tree in Self.riverIslandTrees where CitySceneStaticPaths.forestTreeProjectedBounds(tree).intersects(plan.visibleRect) {
-            forest.append(tree)
+        // Bodies cull to the culling rect; shadow casters to the rect grown
+        // by their longest sun shadow, so neither pops at the edges.
+        let keepout = chasm?.insetBy(dx: -1.5, dy: -1.5)
+        func cullForest(_ trees: [Tree], _ bounds: (Tree) -> CGRect) -> [Tree] {
+            var forest = trees
+            for tree in Self.riverIslandTrees where bounds(tree).intersects(plan.visibleRect) { forest.append(tree) }
+            if let keepout { forest.removeAll { keepout.contains(CGPoint(x: $0.x, y: $0.y)) } }
+            return forest
         }
-        if let chasm {
-            let keepout = chasm.insetBy(dx: -1.5, dy: -1.5)
-            forest.removeAll { keepout.contains(CGPoint(x: $0.x, y: $0.y)) }
-        }
+        let forest = cullForest(plan.visibleForest, CitySceneStaticPaths.forestTreeProjectedBounds)
+        let shadowForest = cullForest(plan.shadowForest, CitySceneStaticPaths.forestTreeShadowBounds)
         let caster = shadowPainter(lighting)
         if voxelFrame != nil {
-            for tree in forest { drawVoxelTreeShadow(context: &ground, tree: tree, lollipop: false, z: 0) }
-        } else if !forest.isEmpty {
+            for tree in shadowForest { drawVoxelTreeShadow(context: &ground, tree: tree, lollipop: false, z: 0) }
+        } else if !shadowForest.isEmpty {
             var grove = RoundedShadows()
-            for tree in forest { grove.addTree(tree, lighting: lighting) }
+            for tree in shadowForest { grove.addTree(tree, lighting: lighting) }
             grove.draw(in: &ground, lighting: lighting)
         }
+        // A lamp is a point foot under a pole: its head shows while the
+        // foot is still below the bottom edge.
         var lamps: [CGPoint] = []
+        var shadowLamps: [CGPoint] = []
         if band != .province {
-            let cullRect = plan.visibleRect.insetBy(dx: -4, dy: -4)
-            lamps = scape.lamps.compactMap { lamp in
-                if isCivicRoadPoint(lamp, chasm: chasm) { return nil }
+            let lampHeight = CityScale.Prop.streetLamp.height
+            let bodyRect = plan.visibleRect.insetBy(dx: -8, dy: -8)
+                .union(plan.visibleRect.offsetBy(dx: 0, dy: lampHeight * IsoProjection.fz + 8))
+            let shadow = CityLighting.castShadowMargin(height: lampHeight)
+            let shadowRect = bodyRect.insetBy(dx: -shadow.width, dy: -shadow.height)
+            for lamp in scape.lamps where !isCivicRoadPoint(lamp, chasm: chasm) {
+                let foot = IsoProjection.project(lamp.0, lamp.1, 0)
+                guard shadowRect.contains(foot) else { continue }
                 let point = CGPoint(x: lamp.0, y: lamp.1)
-                return cullRect.contains(IsoProjection.project(point.x, point.y, 0)) ? point : nil
+                shadowLamps.append(point)
+                if bodyRect.contains(foot) { lamps.append(point) }
             }
         }
         // Traffic poles are as tall as lamps (signals) or read as street
         // furniture (STOP), and draw at the same bands as the lamps.
+        func castsIntoView(_ bounds: CGRect, height: CGFloat) -> Bool {
+            let shadow = CityLighting.castShadowMargin(height: height)
+            return bounds.insetBy(dx: -shadow.width - 4, dy: -shadow.height - 4).intersects(plan.visibleRect)
+        }
         var trafficSignals: [(post: CityPlacementPlan.TrafficSignalPost, aspect: CityTrafficControl.Aspect)] = []
+        var shadowSignals: [CityPlacementPlan.TrafficSignalPost] = []
         var stopSigns: [CityPlacementPlan.StopSignPost] = []
+        var shadowStopSigns: [CityPlacementPlan.StopSignPost] = []
         if band != .province {
             let placement = staticPaths.placement
             let control = scape.trafficControl
-            for post in placement.trafficSignals
-                where post.armBox.projectedBounds.union(post.mastBox.projectedBounds).intersects(plan.visibleRect) {
-                guard !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) else { continue }
-                trafficSignals.append((post, control.aspect(forApproach: post.approach, at: wind.date)))
+            for post in placement.trafficSignals where !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) {
+                let bounds = post.armBox.projectedBounds.union(post.mastBox.projectedBounds)
+                guard castsIntoView(bounds, height: max(post.armBox.maxZ, post.mastBox.maxZ)) else { continue }
+                shadowSignals.append(post)
+                if bounds.intersects(plan.visibleRect) {
+                    trafficSignals.append((post, control.aspect(forApproach: post.approach, at: wind.date)))
+                }
             }
-            stopSigns = placement.stopSigns.filter { post in
-                !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm)
-                    && post.worldBox.projectedBounds.intersects(plan.visibleRect)
+            for post in placement.stopSigns where !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) {
+                let bounds = post.worldBox.projectedBounds
+                guard castsIntoView(bounds, height: post.worldBox.maxZ) else { continue }
+                shadowStopSigns.append(post)
+                if bounds.intersects(plan.visibleRect) { stopSigns.append(post) }
             }
         }
         var props: [CityPlacementPlan.Prop] = []
+        var shadowProps: [CityPlacementPlan.Prop] = []
         if band == .street {
-            props = plan.visibleProps.filter { prop in
-                if isCivicRoadPoint((prop.x, prop.y), chasm: chasm) { return false }
-                return CitySceneStaticPaths.propProjectedBounds(prop).intersects(plan.visibleRect)
-            }
+            props = plan.visibleProps.filter { !isCivicRoadPoint(($0.x, $0.y), chasm: chasm) }
+            shadowProps = plan.shadowProps.filter { !isCivicRoadPoint(($0.x, $0.y), chasm: chasm) }
         }
         // Placement already culls the parked cars and keeps them clear of
         // the chasm. Their plot ID is ownership, not a rendering surface.
         let parkedCars = plan.visibleParkedCars
         let shadows = queue.shadows
-        for lamp in lamps {
+        for lamp in shadowLamps {
             caster.drawStreetLampFixture(context: &ground, point: lamp, sample: sample, lighting: lighting,
                                          multiplier: band == .street ? 1 : 0.7)
         }
-        for (post, _) in trafficSignals {
+        for post in shadowSignals {
             caster.drawTrafficSignal(context: &ground, post: post, part: .whole, sample: sample)
         }
-        for post in stopSigns {
+        for post in shadowStopSigns {
             caster.drawStopSign(context: &ground, post: post, sample: sample)
         }
-        for car in parkedCars {
+        for car in plan.shadowParkedCars {
             caster.drawVehicle(context: &ground, car: car, sample: sample)
         }
-        for prop in props {
+        for prop in shadowProps {
             if let id = receiver(x: prop.x, y: prop.y, z: prop.z, plan: plan) {
                 shadows.add(on: id) { ctx in caster.drawStreetProp(context: &ctx, prop: prop, sample: sample) }
-            } else {
-                caster.drawStreetProp(context: &ground, prop: prop, sample: sample)
+                continue
             }
+            // A prop on an off-screen podium shades only that podium.
+            let onHiddenPodium = prop.z >= CityScale.plotSlabHeight && scape.sortedPlots.contains { plot in
+                !plot.isCivic && prop.x >= plot.x && prop.x < plot.x + plot.w && prop.y >= plot.y && prop.y < plot.y + plot.d
+            }
+            if !onHiddenPodium { caster.drawStreetProp(context: &ground, prop: prop, sample: sample) }
         }
         let time = wind.date.timeIntervalSinceReferenceDate
         let titanVisible = voxelFrame == nil && !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)

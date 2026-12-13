@@ -119,6 +119,58 @@ struct CityOccupancy: Sendable, Equatable {
         /// Small fixed furniture that is not a resolved prop: café tables
         /// and seated patrons, festival pole bases, works-gate piers.
         case fixture
+
+        /// Dense index for per-query tag tables. Queries scan every
+        /// footprint, and hashing the String raw value once per footprint
+        /// dominated scene placement.
+        var ordinal: Int {
+            switch self {
+            case .road: 0
+            case .avenue: 1
+            case .river: 2
+            case .bridge: 3
+            case .parkingLot: 4
+            case .parkingDriveway: 5
+            case .parkingStall: 6
+            case .plot: 7
+            case .plotCore: 8
+            case .building: 9
+            case .shop: 10
+            case .tree: 11
+            case .lamp: 12
+            case .intersection: 13
+            case .lotCorner: 14
+            case .campground: 15
+            case .campClearing: 16
+            case .woodland: 17
+            case .terrain: 18
+            case .prop: 19
+            case .parkedCar: 20
+            case .activity: 21
+            case .fixture: 22
+            }
+        }
+
+        // Tag-keyed tables are probed per footprint in placement and
+        // nav-graph queries; hash the ordinal, not the String raw value.
+        static func == (lhs: Tag, rhs: Tag) -> Bool { lhs.ordinal == rhs.ordinal }
+        func hash(into hasher: inout Hasher) { hasher.combine(ordinal) }
+    }
+
+    /// A clearance per tag, read by ordinal; nil marks a tag the query ignores.
+    private struct TagTable {
+        private static let tagCount = Tag.allCases.count
+        private var clearance = [CGFloat?](repeating: nil, count: tagCount)
+
+        init(_ clearances: [Tag: CGFloat]) {
+            for (tag, value) in clearances { clearance[tag.ordinal] = value }
+        }
+
+        init(_ tags: Set<Tag>) {
+            for tag in tags { clearance[tag.ordinal] = 0 }
+        }
+
+        subscript(tag: Tag) -> CGFloat? { clearance[tag.ordinal] }
     }
 
     struct Footprint: Sendable, Equatable {
@@ -263,6 +315,7 @@ struct CityOccupancy: Sendable, Equatable {
     /// Point query: true when any footprint whose tag appears in `clearances`
     /// lies within (its own bounds + that tag's clearance) of the point.
     func isBlocked(point: (CGFloat, CGFloat), clearances: [Tag: CGFloat]) -> Bool {
+        let clearances = TagTable(clearances)
         for footprint in footprints {
             guard let clearance = clearances[footprint.tag] else { continue }
             if footprint.rect.insetBy(dx: -clearance, dy: -clearance).contains(CGPoint(x: point.0, y: point.1)) {
@@ -283,6 +336,7 @@ struct CityOccupancy: Sendable, Equatable {
     /// Rect query: false when any footprint whose tag appears in
     /// `clearances`, grown by that tag's clearance, overlaps `rect`.
     func isClear(rect: CGRect, clearances: [Tag: CGFloat]) -> Bool {
+        let clearances = TagTable(clearances)
         for footprint in footprints {
             guard let clearance = clearances[footprint.tag] else { continue }
             if footprint.rect.insetBy(dx: -clearance, dy: -clearance).intersects(rect) { return false }
@@ -296,10 +350,11 @@ struct CityOccupancy: Sendable, Equatable {
 
     /// Rect query for bulk placements (tents, structures, activities).
     func isClear(rect: CGRect, blockedBy tags: Set<Tag>) -> Bool {
-        for footprint in footprints where tags.contains(footprint.tag) {
+        let tags = TagTable(tags)
+        for footprint in footprints where tags[footprint.tag] != nil {
             if footprint.rect.intersects(rect) { return false }
         }
-        for polygon in polygons where tags.contains(polygon.tag) {
+        for polygon in polygons where tags[polygon.tag] != nil {
             if polygon.intersects(rect: rect) { return false }
         }
         return true
@@ -318,6 +373,7 @@ struct CityOccupancy: Sendable, Equatable {
     /// Segment query: false when segment ab touches any footprint or polygon
     /// whose tag appears in `clearances`, grown by that tag's clearance.
     func isClear(segmentFrom a: CGPoint, to b: CGPoint, clearances: [Tag: CGFloat]) -> Bool {
+        let clearances = TagTable(clearances)
         for footprint in footprints {
             guard let clearance = clearances[footprint.tag] else { continue }
             if citySegmentIntersects(a, b, footprint.rect.insetBy(dx: -clearance, dy: -clearance)) { return false }

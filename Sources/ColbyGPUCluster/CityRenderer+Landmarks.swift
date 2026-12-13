@@ -499,14 +499,10 @@ extension CityRenderer {
 
     nonisolated static func civicIslandSpriteKey(for plot: CityPlot, spriteAtlas: CitySpriteAtlas) -> String? {
         guard plot.isCivic else { return nil }
-        let isOOD = plot.node.partitions.contains { $0.localizedCaseInsensitiveContains("ood") }
-            || plot.node.name.localizedCaseInsensitiveContains("ood")
-        let isDebug = plot.node.partitions.contains { $0.localizedCaseInsensitiveContains("debug") }
-            || plot.node.name.localizedCaseInsensitiveContains("debug")
         let archetypeKey = "island.\(plot.civicArchetype.rawValue)"
         var candidates: [String] = []
-        if isOOD { candidates.append("island.ood") }
-        if isDebug { candidates.append("island.debug") }
+        if plot.isOODCivic { candidates.append("island.ood") }
+        if plot.isDebugCivic { candidates.append("island.debug") }
         candidates.append(archetypeKey)
         return spriteAtlas.firstAvailableKey(candidates)
     }

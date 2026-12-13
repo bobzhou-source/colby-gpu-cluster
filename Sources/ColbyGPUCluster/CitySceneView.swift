@@ -66,6 +66,12 @@ enum CityRenderPolicies {
     ]
     static func canDrawWaterShimmer(_ river: [(CGFloat, CGFloat)]) -> Bool { river.count >= 2 }
     static func shouldMirrorBlob(heading: CGSize) -> Bool { heading.width < 0 }
+
+    /// Viewport culling of the live overlay (render plan, ground tiles).
+    /// Off, every object is issued and the canvas clip alone trims it: the
+    /// reference that culled frames must match pixel for pixel.
+    /// Written only by tests, before rendering on the main thread.
+    nonisolated(unsafe) static var viewportCulling = true
 }
 
 enum CityScapeUpdatePlan: Equatable {
@@ -339,6 +345,10 @@ struct CitySceneStaticPaths {
     let parkingPaint: ParkingPaint
     let bridgeTop: Path
     let renderBoundsByPlotID: [String: CGRect]
+    /// `renderBoundsByPlotID` grown by the reach of the plot's building
+    /// lights onto neighbouring receivers, so a light on an off-screen lot
+    /// still shades what it touches on screen.
+    let lightBoundsByPlotID: [String: CGRect]
     /// World-space placement registry: every static feature's footprint.
     let occupancy: CityOccupancy
     /// Resolved sidewalk-prop and curb-parked-car placements (scape-only).
@@ -365,8 +375,11 @@ struct CitySceneStaticPaths {
     let propProjectedBounds: [CGRect]
     let parkedCarProjectedBounds: [CGRect]
     let forestIndex: ProjectedCullIndex
+    let forestShadowIndex: ProjectedCullIndex
     let propIndex: ProjectedCullIndex
+    let propShadowIndex: ProjectedCullIndex
     let parkedCarIndex: ProjectedCullIndex
+    let parkedCarShadowIndex: ProjectedCullIndex
     /// Version, road segments, intersections, crosswalks, sidewalk flag,
     /// followed by the retained plot and parking-lot rectangles.
     let geometrySignature: [Int]
@@ -694,7 +707,15 @@ struct CitySceneStaticPaths {
         self.roadPaint = roadPaint
         self.parkingPaint = ParkingPaint(lots: scape.parkingLots)
         self.bridgeTop = Self.closedPath(Self.projectedCorners(scape.bridgeDeck, z: CityBridge.deckZ))
-        self.renderBoundsByPlotID = Dictionary(uniqueKeysWithValues: scape.plots.map { plot in
+        var renderBoundsByPlotID: [String: CGRect] = [:]
+        var lightBoundsByPlotID: [String: CGRect] = [:]
+        // A building light reaches a receiver's pivot within its radius (the
+        // beacon's 170 texels, under 5 units) plus the receiver's light
+        // extent (up to 4 units). The receiver may stand south of the lot
+        // and rise into view, so the top also grows by the tallest tower.
+        let lightReach: CGFloat = 9 * CGFloat(2).squareRoot()
+        let receiverRise = (CityRenderer.maxBuildingWorldHeight + 4) * IsoProjection.fz
+        for plot in scape.plots {
             var bounds = Self.renderBounds(for: plot)
             if plot.isCivic {
                 // The rim may be off screen while the suspended crag is still visible.
@@ -708,8 +729,16 @@ struct CitySceneStaticPaths {
                     bounds = bounds.union(model.visualBounds(tree, baseZ: CityScale.plotSlabHeight, includeWind: true))
                 }
             }
-            return (plot.id, bounds)
-        })
+            // Every cast shadow of a lot (towers, crowns, rising shells)
+            // is clipped to its own podium, inside these bounds.
+            renderBoundsByPlotID[plot.id] = bounds
+            var lit = bounds.insetBy(dx: -lightReach * IsoProjection.s, dy: -lightReach * IsoProjection.fy)
+            lit.origin.y -= receiverRise
+            lit.size.height += receiverRise
+            lightBoundsByPlotID[plot.id] = lit
+        }
+        self.renderBoundsByPlotID = renderBoundsByPlotID
+        self.lightBoundsByPlotID = lightBoundsByPlotID
 
         // Placement awareness: register woodland + campgrounds alongside the
         // scape-derived footprints, then resolve props and parked cars once.
@@ -784,12 +813,15 @@ struct CitySceneStaticPaths {
         let forestProjected = self.forest.map(Self.forestTreeProjectedBounds)
         self.forestProjectedBounds = forestProjected
         self.forestIndex = ProjectedCullIndex(bounds: forestProjected)
+        self.forestShadowIndex = ProjectedCullIndex(bounds: self.forest.map(Self.forestTreeShadowBounds))
         let propBounds = self.placement.props.map(Self.propProjectedBounds)
         self.propProjectedBounds = propBounds
         self.propIndex = ProjectedCullIndex(bounds: propBounds)
+        self.propShadowIndex = ProjectedCullIndex(bounds: self.placement.props.map(Self.propShadowBounds))
         let carBounds = self.placement.parkedCars.map(Self.parkedCarProjectedBounds)
         self.parkedCarProjectedBounds = carBounds
         self.parkedCarIndex = ProjectedCullIndex(bounds: carBounds)
+        self.parkedCarShadowIndex = ProjectedCullIndex(bounds: self.placement.parkedCars.map(Self.parkedCarShadowBounds))
         var signature = [
             2,
             scape.roadNetwork.segments.count,
@@ -824,12 +856,24 @@ struct CitySceneStaticPaths {
         forestIndex.indices(intersecting: rect)
     }
 
+    func forestShadowIndices(intersecting rect: CGRect) -> [Int] {
+        forestShadowIndex.indices(intersecting: rect)
+    }
+
     func propIndices(intersecting rect: CGRect) -> [Int] {
         propIndex.indices(intersecting: rect)
     }
 
+    func propShadowIndices(intersecting rect: CGRect) -> [Int] {
+        propShadowIndex.indices(intersecting: rect)
+    }
+
     func parkedCarIndices(intersecting rect: CGRect) -> [Int] {
         parkedCarIndex.indices(intersecting: rect)
+    }
+
+    func parkedCarShadowIndices(intersecting rect: CGRect) -> [Int] {
+        parkedCarShadowIndex.indices(intersecting: rect)
     }
 
     static func computeFramedWorldBounds(
@@ -863,13 +907,33 @@ struct CitySceneStaticPaths {
         return sprite.union(voxel).insetBy(dx: -8, dy: -8)
     }
 
+    /// The crown plus the longest sun shadow it lays on the ground.
+    static func forestTreeShadowBounds(_ tree: Tree) -> CGRect {
+        let foot = IsoProjection.project(tree.x, tree.y, 0)
+        let voxel = CityVoxelTree.model(for: tree).visualBounds(tree, includeWind: true)
+        let shadow = CityLighting.castShadowMargin(height: voxel.height / IsoProjection.fz)
+        return forestTreeProjectedBounds(tree)
+            .union(CGRect(origin: foot, size: .zero).insetBy(dx: -shadow.width - 8, dy: -shadow.height - 8))
+    }
+
     static func propProjectedBounds(_ prop: CityPlacementPlan.Prop) -> CGRect {
-        // The voxel stamp's sun shadow falls a few pixels past the box.
+        // The voxel stamp's contact shadow falls a few pixels past the box.
         prop.worldBox.projectedBounds.insetBy(dx: -12, dy: -12)
+    }
+
+    static func propShadowBounds(_ prop: CityPlacementPlan.Prop) -> CGRect {
+        let shadow = CityLighting.castShadowMargin(height: prop.worldBox.maxZ)
+        return propProjectedBounds(prop).insetBy(dx: -shadow.width, dy: -shadow.height)
     }
 
     static func parkedCarProjectedBounds(_ car: CityPlacementPlan.ParkedCar) -> CGRect {
         CityVoxelVehicles.projectedBounds(for: car).insetBy(dx: -12, dy: -14)
+    }
+
+    static func parkedCarShadowBounds(_ car: CityPlacementPlan.ParkedCar) -> CGRect {
+        let bounds = CityVoxelVehicles.projectedBounds(for: car)
+        let shadow = CityLighting.castShadowMargin(height: bounds.height / IsoProjection.fz)
+        return parkedCarProjectedBounds(car).insetBy(dx: -shadow.width, dy: -shadow.height)
     }
 
     /// Uniform grid over projected space. Query returns original indices in

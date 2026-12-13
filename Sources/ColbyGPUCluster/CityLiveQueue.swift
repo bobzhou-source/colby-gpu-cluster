@@ -156,13 +156,20 @@ struct CityLiveQueue {
     /// Appends to the current hit frame, after ground-layer targets such as ducks.
     @MainActor
     func draw(context: inout GraphicsContext, hitSink: CitySceneHitSink?) {
+        let shadowStart = CityFrameProfiler.start()
         shadows.drawGround(in: &context)
+        CityFrameProfiler.stop(.groundShadows, shadowStart)
         let scene = box.scene
         let items = scene.items
-        for index in scene.paintOrder() {
+        let sortStart = CityFrameProfiler.start()
+        let order = scene.paintOrder()
+        CityFrameProfiler.stop(.depthSort, sortStart)
+        let drawStart = CityFrameProfiler.start()
+        for index in order {
             let item = items[index]
             hitSink?.record(item.entity)
             item.payload(&context)
         }
+        CityFrameProfiler.stop(.depthDraw, drawStart)
     }
 }

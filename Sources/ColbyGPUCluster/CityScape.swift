@@ -218,6 +218,11 @@ struct CityPlot: Identifiable, Sendable {
     /// Small trees placed on this plot's unobstructed apron.
     let trees: [Tree]
     let shops: [ShopSpec]
+    /// Civic nodes named or partitioned for OOD / debug work float on those
+    /// islands. Resolved once here: the renderer asks on every frame, and
+    /// locale-aware matching is far too slow for that.
+    let isOODCivic: Bool
+    let isDebugCivic: Bool
 
     /// Creates a plot with no trees unless explicitly provided.
     init(
@@ -252,6 +257,14 @@ struct CityPlot: Identifiable, Sendable {
         self.hasCrane = hasCrane
         self.trees = trees
         self.shops = shops
+        let civic = node.kind == .cpu
+        isOODCivic = civic && Self.nodeMentions("ood", node)
+        isDebugCivic = civic && Self.nodeMentions("debug", node)
+    }
+
+    private static func nodeMentions(_ word: String, _ node: ClusterNode) -> Bool {
+        node.partitions.contains { $0.localizedCaseInsensitiveContains(word) }
+            || node.name.localizedCaseInsensitiveContains(word)
     }
 
     var id: String { plotID }

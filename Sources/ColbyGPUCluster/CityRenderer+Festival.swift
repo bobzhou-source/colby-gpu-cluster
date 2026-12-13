@@ -73,7 +73,7 @@ extension CityRenderer {
     /// One warm pool per lit edge, under the middle of each strand run.
     func gatherFestivalLights(into field: CityVoxelFrame, plan: CityRenderPlan) {
         guard field.sample.night > Self.festivalNightThreshold, !field.festivalLights.isEmpty else { return }
-        for plot in plan.visiblePlots where !plot.isCivic {
+        for plot in plan.lightPlots where !plot.isCivic {
             guard let strength = field.festivalLights[plot.id] else { continue }
             let glow = Self.festivalGlow(strength: strength, night: field.sample.night)
             guard glow > 0.01 else { continue }
