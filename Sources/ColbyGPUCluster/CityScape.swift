@@ -311,7 +311,10 @@ enum CityAtlasLayout {
         plots: [CityPlot],
         blocks: [CityBlock],
         localStreets: [[(CGFloat, CGFloat)]],
+        localStreetRoles: [CityLocalStreetRole],
+        arterials: [CityRoad],
         drivableStreets: [[(CGFloat, CGFloat)]],
+        trafficRoutes: [CityTrafficRoute],
         avenue: [(CGFloat, CGFloat)],
         worksGate: CGPoint?
     ) {
@@ -403,7 +406,8 @@ enum CityAtlasLayout {
         )
         var avenue = historicalAvenue
         guard !blocks.isEmpty else {
-            return (plots: plots, blocks: blocks, localStreets: [], drivableStreets: [], avenue: avenue, worksGate: nil)
+            return (plots: plots, blocks: blocks, localStreets: [], localStreetRoles: [], arterials: [],
+                    drivableStreets: [], trafficRoutes: [], avenue: avenue, worksGate: nil)
         }
         let spineX = firstBlockX - 6
         for (rowIndex, row) in rows.enumerated() {
@@ -419,9 +423,115 @@ enum CityAtlasLayout {
         if let worksGate {
             appendAvenuePoint((worksGate.x, worksGate.y), to: &avenue)
         }
-        let streets = localStreets(plots: plots, blocks: blocks, worksGate: worksGate)
-        return (plots: plots, blocks: blocks, localStreets: streets,
-                drivableStreets: drivableStreets(streets, plots: plots), avenue: avenue, worksGate: worksGate)
+        let (streets, roles) = localStreets(plots: plots, blocks: blocks, worksGate: worksGate)
+        let grid = roadGrid(
+            rows: rows, blocks: blocks, plots: plots, spineX: spineX,
+            gpuRowsEndY: gpuRowsEndY, hasCivicQuarter: worksGate != nil
+        )
+        let civicStreets = zip(streets, roles).filter { $0.1 == .civic }.map(\.0)
+        let civicDrivable = drivableStreets(civicStreets, plots: plots)
+        // Bridge traffic runs the historical avenue down the spine and back.
+        var bridgeRun = Array(historicalAvenue)
+        if let southY = grid.boulevardYs.last { bridgeRun.append((spineX, southY)) }
+        let bridgeRoute = CityTrafficRoute(points: bridgeRun + bridgeRun.reversed().dropFirst(), laneOffset: 0.45)
+        return (plots: plots, blocks: blocks, localStreets: streets, localStreetRoles: roles,
+                arterials: grid.roads,
+                drivableStreets: grid.roads.map(\.points) + grid.blockStreets + civicDrivable,
+                trafficRoutes: [bridgeRoute] + grid.loops + civicDrivable.map { CityTrafficRoute(points: $0, laneOffset: 0.10) },
+                avenue: avenue, worksGate: worksGate)
+    }
+
+    /// The connected road grid between GPU rows. Each row gets a boulevard
+    /// along its front (`row.y - 4`), the last row a south boulevard, and
+    /// every block a cross-street in the 6 wu gap on its east side. The east
+    /// edge steps with the rows: a boulevard runs only as far east as the
+    /// wider of the two rows it separates, so no road crosses open country.
+    /// Internal block streets extend through connectors to the surrounding
+    /// boulevards and cross-streets. Traffic loops circle every block.
+    private static func roadGrid(
+        rows: [(district: CityDistrict, y: CGFloat)],
+        blocks: [CityBlock],
+        plots: [CityPlot],
+        spineX: CGFloat,
+        gpuRowsEndY: CGFloat?,
+        hasCivicQuarter: Bool
+    ) -> (roads: [CityRoad], boulevardYs: [CGFloat], blockStreets: [[(CGFloat, CGFloat)]], loops: [CityTrafficRoute]) {
+        let rowBlocks = rows.map { row in
+            blocks.filter { $0.district == row.district }.sorted { $0.bounds.x < $1.bounds.x }
+        }
+        guard let gpuRowsEndY, !rows.isEmpty, rowBlocks.allSatisfy({ !$0.isEmpty }) else {
+            return ([], [], [], [])
+        }
+        // Above a civic quarter the south boulevard narrows and rises so its
+        // sidewalk clears the quarter's street at the works gate.
+        let southY = hasCivicQuarter ? gpuRowsEndY + 3 : gpuRowsEndY + 4
+        let southHalf = hasCivicQuarter ? CityRoad.civicSouthHalfWidth : CityRoad.boulevardHalfWidth
+        let boulevardYs = rows.map { $0.y - 4 } + [southY]
+        // Street x positions per row: the spine, then each block's east side.
+        let streetXs = rowBlocks.map { row in [spineX] + row.map { $0.bounds.x + $0.bounds.w + 3 } }
+        let eastXs = streetXs.map { $0.last ?? spineX }
+        var roads: [CityRoad] = []
+        for (index, y) in boulevardYs.enumerated() {
+            let east = max(index > 0 ? eastXs[index - 1] : spineX, index < rows.count ? eastXs[index] : spineX)
+            roads.append(CityRoad(
+                points: [(spineX, y), (east, y)],
+                halfWidth: index == rows.count ? southHalf : CityRoad.boulevardHalfWidth,
+                kind: .boulevard
+            ))
+        }
+        roads.append(CityRoad(points: [(spineX, boulevardYs[0]), (spineX, southY)],
+                              halfWidth: CityRoad.boulevardHalfWidth, kind: .boulevard))
+        var blockStreets: [[(CGFloat, CGFloat)]] = []
+        var loops: [CityTrafficRoute] = []
+        let outerOffset: CGFloat = 0.75
+        let innerOffset: CGFloat = 0.45
+        // The perimeter: down the spine, along the south boulevard, then up
+        // the stepped east edge.
+        var perimeter: [(CGFloat, CGFloat)] = [(spineX, boulevardYs[0])]
+        for (index, east) in eastXs.enumerated() {
+            perimeter.append((east, boulevardYs[index]))
+            perimeter.append((east, boulevardYs[index + 1]))
+        }
+        perimeter.append((spineX, southY))
+        perimeter.append((spineX, boulevardYs[0]))
+        loops.append(CityTrafficRoute(points: perimeter, laneOffset: outerOffset))
+        for (rowIndex, row) in rowBlocks.enumerated() {
+            let north = boulevardYs[rowIndex], south = boulevardYs[rowIndex + 1]
+            for (blockIndex, block) in row.enumerated() {
+                let west = streetXs[rowIndex][blockIndex], east = streetXs[rowIndex][blockIndex + 1]
+                roads.append(CityRoad(points: [(east, north), (east, south)],
+                                      halfWidth: CityRoad.crossStreetHalfWidth, kind: .crossStreet))
+                loops.append(CityTrafficRoute(
+                    points: [(west, north), (east, north), (east, south), (west, south), (west, north)],
+                    laneOffset: outerOffset
+                ))
+                let blockPlots = plots.filter { block.plotIDs.contains($0.id) }
+                let rect = CGRect(x: block.bounds.x, y: block.bounds.y, width: block.bounds.w, height: block.bounds.d)
+                for street in internalStreets(for: block, plots: blockPlots) {
+                    guard let first = street.first, let last = street.last else { continue }
+                    if first.0 == last.0 {
+                        let x = first.0
+                        roads.append(CityRoad(points: [(x, north), (x, rect.minY)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
+                        roads.append(CityRoad(points: [(x, rect.maxY), (x, south)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
+                        blockStreets.append([(x, north), (x, south)])
+                        loops.append(CityTrafficRoute(
+                            points: [(x, north), (x, south), (east, south), (east, north), (x, north)],
+                            laneOffset: innerOffset
+                        ))
+                    } else {
+                        let y = first.1
+                        roads.append(CityRoad(points: [(west, y), (rect.minX, y)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
+                        roads.append(CityRoad(points: [(rect.maxX, y), (east, y)], halfWidth: CityLocalStreetRole.block.halfWidth, kind: .connector))
+                        blockStreets.append([(west, y), (east, y)])
+                        loops.append(CityTrafficRoute(
+                            points: [(west, y), (east, y), (east, south), (west, south), (west, y)],
+                            laneOffset: innerOffset
+                        ))
+                    }
+                }
+            }
+        }
+        return (roads, boulevardYs, blockStreets, loops)
     }
 
     private static func appendAvenuePoint(_ point: (CGFloat, CGFloat), to avenue: inout [(CGFloat, CGFloat)]) {
@@ -516,7 +626,7 @@ enum CityAtlasLayout {
 
     private static func localStreets(
         plots: [CityPlot], blocks: [CityBlock], worksGate: CGPoint?
-    ) -> [[(CGFloat, CGFloat)]] {
+    ) -> (streets: [[(CGFloat, CGFloat)]], roles: [CityLocalStreetRole]) {
         let blocksByPlotID = Dictionary(uniqueKeysWithValues: blocks.flatMap { block in
             block.plotIDs.map { ($0, block) }
         })
@@ -538,7 +648,9 @@ enum CityAtlasLayout {
             guard block.plotIDs.count > 1 else { return [] }
             return Self.internalStreets(for: block, plots: plots.filter { blocksByPlotID[$0.id]?.id == block.id })
         }
-        guard let worksGate else { return ingressStreets + internalStreets }
+        let gpuRoles = Array(repeating: CityLocalStreetRole.ingress, count: ingressStreets.count)
+            + Array(repeating: CityLocalStreetRole.block, count: internalStreets.count)
+        guard let worksGate else { return (ingressStreets + internalStreets, gpuRoles) }
 
         // One entry on the province avenue; narrower streets branch off its
         // extension to serve each row of the quarter without crossing lots.
@@ -550,7 +662,9 @@ enum CityAtlasLayout {
             [(worksGate.x, y)] + (entriesByRow[y] ?? []).sorted { $0.0 < $1.0 }
         }
         let civicSpine = rowYs.map { (worksGate.x, $0) }
-        return ingressStreets + internalStreets + civicCrossStreets + (civicSpine.count > 1 ? [civicSpine] : [])
+        let civicStreets = civicCrossStreets + (civicSpine.count > 1 ? [civicSpine] : [])
+        return (ingressStreets + internalStreets + civicStreets,
+                gpuRoles + Array(repeating: CityLocalStreetRole.civic, count: civicStreets.count))
     }
 
     /// Clip traffic-only centerlines at the curb; the painted streets and
@@ -674,28 +788,36 @@ enum CityAtlasLayout {
     static func lampPositions(
         localStreets: [[(CGFloat, CGFloat)]],
         plots: [CityPlot],
-        wideRoads: [(polyline: [(CGFloat, CGFloat)], halfWidth: CGFloat)] = []
+        wideRoads: [(polyline: [(CGFloat, CGFloat)], halfWidth: CGFloat)] = [],
+        localHalfWidths: [CGFloat] = [],
+        arterials: [CityRoad] = [],
+        crosswalks: [CityRoadNetwork.Crosswalk] = []
     ) -> [(CGFloat, CGFloat)] {
         let spacing: CGFloat = 6
         // Half the voxel lantern's cast foot, plus the gap it keeps from any
         // asphalt edge.
         let footHalf = CityVoxelProps.lantern(emission: 0).groundFootHalfExtent
         let asphaltGap: CGFloat = 0.05
-        let localRoadHalfWidth: CGFloat = 0.5
+        func localHalf(_ index: Int) -> CGFloat {
+            localHalfWidths.indices.contains(index) ? localHalfWidths[index] : 0.5
+        }
         let vertexClearance: CGFloat = 1
-        // Mid-sidewalk: the painted strip spans roadHalf+0.155...roadHalf+0.505
-        // (center 0.83 for the 0.5 local-road half-width). The previous 0.55
-        // planted poles on the curb seam, half in the asphalt.
-        let sidewalkOffset: CGFloat = 0.83
+        // Mid-sidewalk: the painted strip spans roadHalf...roadHalf+0.6, so
+        // poles stand at roadHalf+0.33, never on the curb seam.
+        let sidewalkInset: CGFloat = 0.33
         let plotClearance: CGFloat = 0.4
         let plotFootprints = plots.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
+        let crosswalkKeepouts = crosswalks.map { $0.band.insetBy(dx: -0.9, dy: -0.9) }
         func clearsAsphalt(_ point: (CGFloat, CGFloat)) -> Bool {
-            localStreets.allSatisfy { distance(from: point, to: $0) >= localRoadHalfWidth + footHalf + asphaltGap }
+            localStreets.indices.allSatisfy { distance(from: point, to: localStreets[$0]) >= localHalf($0) + footHalf + asphaltGap }
                 && wideRoads.allSatisfy { distance(from: point, to: $0.polyline) >= $0.halfWidth + footHalf + asphaltGap }
+                && arterials.allSatisfy { distance(from: point, to: $0.points) >= $0.halfWidth + footHalf + asphaltGap }
+                && !crosswalkKeepouts.contains { $0.contains(CGPoint(x: point.0, y: point.1)) }
         }
         var lamps: [(CGFloat, CGFloat)] = []
 
         for (streetIndex, street) in localStreets.enumerated() where street.count > 1 {
+            let sidewalkOffset = localHalf(streetIndex) + sidewalkInset
             var distanceToNextLamp = spacing
             for (_, pair) in zip(street.indices, zip(street, street.dropFirst())) {
                 let start = pair.0, end = pair.1
@@ -734,6 +856,37 @@ enum CityAtlasLayout {
                     distanceToNextLamp = spacing
                 }
                 distanceToNextLamp -= length - travelled
+            }
+        }
+
+        // Boulevards and cross-streets: a pole every 14 wu, alternating
+        // sides, kept off corners and crosswalks and clear of the lamps the
+        // local streets already planted on the same sidewalk.
+        let arterialSpacing: CGFloat = 14
+        let junctions = arterials.flatMap(\.points) + localStreets.compactMap(\.first)
+        var arterialIndex = 0
+        for road in arterials where road.kind != .connector {
+            for (start, end) in zip(road.points, road.points.dropFirst()) {
+                let deltaX = end.0 - start.0, deltaY = end.1 - start.1
+                let length = hypot(deltaX, deltaY)
+                guard length > arterialSpacing else { continue }
+                let normal = (-deltaY / length, deltaX / length)
+                let offset = road.halfWidth + sidewalkInset
+                for travelled in stride(from: arterialSpacing / 2, through: length - arterialSpacing / 2, by: arterialSpacing) {
+                    let centre = (start.0 + deltaX * travelled / length, start.1 + deltaY * travelled / length)
+                    arterialIndex += 1
+                    guard junctions.allSatisfy({ hypot($0.0 - centre.0, $0.1 - centre.1) >= road.halfWidth + 3 }) else { continue }
+                    let preferred: CGFloat = arterialIndex.isMultiple(of: 2) ? 1 : -1
+                    for sign in [preferred, -preferred] {
+                        let point = (centre.0 + normal.0 * offset * sign, centre.1 + normal.1 * offset * sign)
+                        let plotDistance = plotFootprints.map { distance(from: point, to: $0) }.min() ?? .greatestFiniteMagnitude
+                        guard plotDistance >= plotClearance, clearsAsphalt(point),
+                              lamps.allSatisfy({ hypot($0.0 - point.0, $0.1 - point.1) >= 4 })
+                        else { continue }
+                        lamps.append(point)
+                        break
+                    }
+                }
             }
         }
         return lamps
@@ -1138,12 +1291,27 @@ enum CityAtlasLayout {
     }
 }
 
+/// One closed (or open, for civic streets) ambient-traffic circuit and the
+/// lane offset that keeps its cars on the asphalt of every road it uses.
+struct CityTrafficRoute: Sendable {
+    let points: [(CGFloat, CGFloat)]
+    let laneOffset: CGFloat
+}
+
 struct CityScape: Sendable {
     let plots: [CityPlot]
     let sortedPlots: [CityPlot]
     let runningJobs: [ClusterJob]
     let blocks: [CityBlock]
     let localStreets: [[(CGFloat, CGFloat)]]
+    /// Parallel to `localStreets`: what each street is for and how wide it paints.
+    let localStreetRoles: [CityLocalStreetRole]
+    /// Boulevards, cross-streets and connectors of the connected road grid.
+    let arterials: [CityRoad]
+    /// Shared merged road geometry, intersections and crosswalks.
+    let roadNetwork: CityRoadNetwork
+    /// Every centreline a car may drive: the grid, block streets carried
+    /// through to it, and the clipped civic streets.
     let drivableStreets: [[(CGFloat, CGFloat)]]
     let lamps: [(CGFloat, CGFloat)]
     /// Painter order is stable scene geometry, not a per-frame render concern.
@@ -1159,6 +1327,11 @@ struct CityScape: Sendable {
 
     func entryPath(for plotID: String) -> [(CGFloat, CGFloat)]? {
         entryPaths[plotID]
+    }
+
+    /// Painted asphalt half-width of local street `index`.
+    func localStreetHalfWidth(_ index: Int) -> CGFloat {
+        localStreetRoles.indices.contains(index) ? localStreetRoles[index].halfWidth : 0.5
     }
 
     func entryRouteMetrics(for plotID: String) -> CityWhimsy.RouteMetrics? {
@@ -1342,6 +1515,9 @@ struct CityScape: Sendable {
             runningJobs: Self.runningJobs(from: snapshot),
             blocks: updatedBlocks,
             localStreets: localStreets,
+            localStreetRoles: localStreetRoles,
+            arterials: arterials,
+            roadNetwork: roadNetwork,
             drivableStreets: drivableStreets,
             lamps: lamps,
             avenue: avenue,
@@ -1370,6 +1546,13 @@ struct CityScape: Sendable {
         let sortedPlots = layout.plots.sorted {
             IsoProjection.sortKey(x: $0.x, y: $0.y) < IsoProjection.sortKey(x: $1.x, y: $1.y)
         }
+        let roadNetwork = CityRoadNetwork(
+            avenue: layout.avenue, arterials: layout.arterials,
+            localStreets: layout.localStreets, localStreetRoles: layout.localStreetRoles
+        )
+        let entryRoads = layout.plots.compactMap { paths[$0.id].map { ($0, CGFloat(1.5)) } }
+        let localRoads = zip(layout.localStreets, layout.localStreetRoles).map { ($0.0, $0.1.halfWidth) }
+        let arterialRoads = layout.arterials.map { ($0.points, $0.halfWidth) }
 
         return CityScape(
             plots: layout.plots,
@@ -1377,21 +1560,27 @@ struct CityScape: Sendable {
             runningJobs: Self.runningJobs(from: snapshot),
             blocks: layout.blocks,
             localStreets: layout.localStreets,
+            localStreetRoles: layout.localStreetRoles,
+            arterials: layout.arterials,
+            roadNetwork: roadNetwork,
             drivableStreets: layout.drivableStreets,
             lamps: CityAtlasLayout.lampPositions(
                 localStreets: layout.localStreets,
                 plots: layout.plots,
-                wideRoads: [(layout.avenue, 3.0)] + layout.plots.compactMap { paths[$0.id].map { ($0, 1.5) } }
+                wideRoads: [(layout.avenue, 3.0)] + entryRoads,
+                localHalfWidths: layout.localStreetRoles.map(\.halfWidth),
+                arterials: layout.arterials,
+                crosswalks: roadNetwork.crosswalks
             ),
             avenue: layout.avenue,
             worksGate: layout.worksGate,
-            ambientTraffic: CityVehicleSystem.AmbientTraffic(avenue: layout.avenue, streets: layout.drivableStreets),
+            ambientTraffic: CityVehicleSystem.AmbientTraffic(routes: layout.trafficRoutes),
             bridgeDeck: (min: (74, 84), max: (82, 94)),
             river: Self.riverPolygon(),
             plazas: CityAtlasLayout.plazas(
                 plots: layout.plots,
                 blocks: layout.blocks,
-                roads: layout.localStreets.map { ($0, 0.5) } + layout.plots.compactMap { paths[$0.id].map { ($0, 1.5) } }
+                roads: localRoads + arterialRoads + entryRoads
             ),
             entryPaths: paths,
             entryRouteMetricsByPlotID: entryRouteMetricsByPlotID

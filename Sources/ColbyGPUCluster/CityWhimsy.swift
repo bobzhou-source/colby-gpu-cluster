@@ -407,28 +407,36 @@ enum CityWhimsy {
             let fractions: [CGFloat] = [0.3, 0.55, 0.8]
             return (0..<count).map { fractions[(rotation + $0) % fractions.count] }
         }
-        // Meadow candidates, camera-facing edges first (+y, +x), then the
-        // far edges, each sampled at three hash-rotated stations.
-        var meadow: [(CGFloat, CGFloat)] = []
-        for fraction in along(3) {
-            meadow.append((plot.x + plot.w * fraction, plotRect.maxY + gap - extent.minY))
-        }
-        for fraction in along(3) {
-            meadow.append((plotRect.maxX + gap - extent.minX, plot.y + plot.d * fraction))
-        }
-        for fraction in along(3) {
-            meadow.append((plot.x + plot.w * fraction, plotRect.minY - gap - extent.maxY))
-        }
-        for fraction in along(3) {
-            meadow.append((plotRect.minX - gap - extent.maxX, plot.y + plot.d * fraction))
+        // Meadow candidates `reach` beyond the plot edge, camera-facing edges
+        // first (+y, +x), then the far edges, each sampled at three
+        // hash-rotated stations.
+        func meadow(reach: CGFloat) -> [(CGFloat, CGFloat)] {
+            var points: [(CGFloat, CGFloat)] = []
+            for fraction in along(3) {
+                points.append((plot.x + plot.w * fraction, plotRect.maxY + reach - extent.minY))
+            }
+            for fraction in along(3) {
+                points.append((plotRect.maxX + reach - extent.minX, plot.y + plot.d * fraction))
+            }
+            for fraction in along(3) {
+                points.append((plot.x + plot.w * fraction, plotRect.minY - reach - extent.maxY))
+            }
+            for fraction in along(3) {
+                points.append((plotRect.minX - reach - extent.maxX, plot.y + plot.d * fraction))
+            }
+            return points
         }
         let safeGround = groundBounds?.insetBy(dx: 3, dy: 3)
-        for (cx, cy) in meadow {
-            let rect = kind.footprint(x: cx, y: cy)
-            if let safeGround, !safeGround.contains(rect) { continue }
-            guard occupancy.isClear(rect: rect.insetBy(dx: -gap, dy: -gap), blockedBy: meadowActivityBlockers) else { continue }
-            return ActivityScene(kind: kind, x: cx, y: cy, z: 0)
+        func firstMeadow(_ candidates: [(CGFloat, CGFloat)]) -> ActivityScene? {
+            for (cx, cy) in candidates {
+                let rect = kind.footprint(x: cx, y: cy)
+                if let safeGround, !safeGround.contains(rect) { continue }
+                guard occupancy.isClear(rect: rect.insetBy(dx: -gap, dy: -gap), blockedBy: meadowActivityBlockers) else { continue }
+                return ActivityScene(kind: kind, x: cx, y: cy, z: 0)
+            }
+            return nil
         }
+        if let scene = firstMeadow(meadow(reach: gap)) { return scene }
         // Plaza fallback: the whole extent inside the curb stroke, off the
         // street-facing curb lane, clear of buildings and trees.
         let inner = CGRect(
@@ -437,7 +445,10 @@ enum CityWhimsy {
             width: plotRect.width - gap - gap,
             height: plotRect.height - gap - plotCurbLaneDepth
         )
-        guard inner.width >= extent.width, inner.height >= extent.height else { return nil }
+        // Last resort when the street grid hugs the plot and the plaza is
+        // full: the open ground across the street.
+        let acrossTheStreet = [CGFloat(3), 5, 7, 9].flatMap { meadow(reach: gap + $0) }
+        guard inner.width >= extent.width, inner.height >= extent.height else { return firstMeadow(acrossTheStreet) }
         let minX = inner.minX - extent.minX, maxX = inner.maxX - extent.maxX
         let minY = inner.minY - extent.minY, maxY = inner.maxY - extent.maxY
         let plaza: [(CGFloat, CGFloat)] = [
@@ -452,7 +463,7 @@ enum CityWhimsy {
             guard occupancy.isClear(rect: rect.insetBy(dx: -0.4, dy: -0.4), blockedBy: plazaActivityBlockers) else { continue }
             return ActivityScene(kind: kind, x: cx, y: cy, z: plotSlabHeight)
         }
-        return nil
+        return firstMeadow(acrossTheStreet)
     }
 
     struct KaijuPose: Equatable, Sendable {

@@ -35,17 +35,6 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
-    private func isCivicRoadPoint(_ point: (CGFloat, CGFloat), chasm: CGRect?) -> Bool {
-        guard let chasm else { return false }
-        if chasm.insetBy(dx: -0.5, dy: -0.5).contains(CGPoint(x: point.0, y: point.1)) {
-            return true
-        }
-        if let gate = scape.worksGate, point.1 >= gate.y - 1.2, point.0 >= gate.x - 1.5 {
-            return true
-        }
-        return false
-    }
-
     private func civicIslandSpriteKey(for plot: CityPlot) -> String? {
         CityRenderer.civicIslandSpriteKey(for: plot, spriteAtlas: spriteAtlas)
     }
@@ -425,12 +414,12 @@ struct CityGroundPlatePainter: @unchecked Sendable {
 
         let hasBridgeSprite = spriteAtlas.hasSprite(key: "prop.bridge")
         if hasBridgeSprite || pixelArtActive {
-            drawMainlandRoads(context: &context, sample: sample, chasm: chasm, cleanBridgeApproach: hasBridgeSprite)
+            drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm, cleanBridgeApproach: hasBridgeSprite)
             drawWater(context: &context, sample: sample, band: band)
             drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
         } else {
             drawWater(context: &context, sample: sample, band: band)
-            drawMainlandRoads(context: &context, sample: sample, chasm: chasm, cleanBridgeApproach: false)
+            drawRoadNetwork(context: &context, sample: sample, band: band, chasm: chasm, cleanBridgeApproach: false)
             drawBridge(context: &context, sample: sample, roadFill: nightified(CalmCityStyle.road, sample: sample))
         }
         drawCityDetail(context: &context, visibleRect: visibleRect, band: band, sample: sample, chasm: chasm)
@@ -439,60 +428,44 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         }
     }
 
-    private func drawMainlandRoads(
+    /// The connected road network, pass by pass across the active layers:
+    /// entry drives, warm stone sidewalks, bright curbs, slate asphalt, then
+    /// centreline paint and zebras. Civic streets stay unpainted over the
+    /// works chasm; the bridge sprite swaps the legacy river crossing for
+    /// the clean dry-land approach.
+    private func drawRoadNetwork(
         context: inout CityDrawingContext,
         sample: CityPalette.Sample,
+        band: ZoomBand,
         chasm: CGRect?,
         cleanBridgeApproach: Bool
     ) {
-        let roadFill = nightified(CalmCityStyle.road, sample: sample)
-        let hasGravel = spriteAtlas.hasSprite(key: "ground.gravel")
-        let pixelArtActive = hasGravel || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
-        var combinedRoad = Path()
-        for road in staticPaths.roads {
-            if chasm != nil && road.isCivicEntry { continue }
-            if cleanBridgeApproach && road.isNorthRiverCrossing { continue }
-            if hasGravel || pixelArtActive {
-                combinedRoad.addPath(road.fill)
+        let layers = CityRoadNetwork.Layer.allCases.filter { layer in
+            switch layer {
+            case .city: true
+            case .civic: chasm == nil
+            case .northCrossing: !cleanBridgeApproach
+            case .cleanApproach: cleanBridgeApproach
+            }
+        }.compactMap { staticPaths.roadPaint[$0] }
+        let asphalt = surfaceColor(day: RGB(r: 84, g: 88, b: 94), night: RGB(r: 30, g: 36, b: 58), sample: sample)
+        let sidewalk = surfaceColor(day: RGB(r: 206, g: 196, b: 178), night: RGB(r: 70, g: 72, b: 94), sample: sample)
+        let curb = surfaceColor(day: RGB(r: 236, g: 230, b: 218), night: RGB(r: 92, g: 96, b: 120), sample: sample)
+        let gold = surfaceColor(day: RGB(r: 224, g: 182, b: 82), night: RGB(r: 186, g: 150, b: 80), sample: sample)
+        let paper = CalmCityStyle.paper.color
+        let zebraOpacity = 0.85 - 0.25 * sample.night
+        for paint in layers { context.fill(paint.entry, with: .color(asphalt)) }
+        for paint in layers { context.fill(paint.sidewalk, with: .color(sidewalk)) }
+        for paint in layers { context.fill(paint.curb, with: .color(curb)) }
+        for paint in layers { context.fill(paint.asphalt, with: .color(asphalt)) }
+        for paint in layers {
+            if band == .province {
+                context.fill(paint.goldSolid, with: .color(gold))
             } else {
-                context.fill(road.fill, with: .color(roadFill))
+                context.fill(paint.goldDashes, with: .color(gold))
+                context.fill(paint.streetDashes, with: .color(paper.opacity(0.6)))
             }
-        }
-        if cleanBridgeApproach {
-            // Route north-bank avenue cleanly along dry land to the bridge's north abutment (78, 70)
-            let approach: [(CGFloat, CGFloat)] = [(60, 60), (60, 67), (78, 67), (78, 74)]
-            let halfWidth: CGFloat = 3.0
-            for pair in zip(approach, approach.dropFirst()) {
-                let dx = pair.1.0 - pair.0.0, dy = pair.1.1 - pair.0.1
-                let length = max(1, hypot(dx, dy))
-                let nx = -dy / length * halfWidth, ny = dx / length * halfWidth
-                let points = [
-                    (pair.0.0 + nx, pair.0.1 + ny),
-                    (pair.1.0 + nx, pair.1.1 + ny),
-                    (pair.1.0 - nx, pair.1.1 - ny),
-                    (pair.0.0 - nx, pair.0.1 - ny),
-                ].map { IsoProjection.project($0.0, $0.1) }
-                var strip = Path()
-                strip.addLines(points)
-                strip.closeSubpath()
-                combinedRoad.addPath(strip)
-            }
-        }
-        if pixelArtActive && !combinedRoad.isEmpty {
-            let mossyShoulder = nightified(CityRenderer.mixed(CalmCityStyle.leafDeep, CalmCityStyle.ground, 0.42), sample: sample)
-            context.stroke(
-                combinedRoad,
-                with: .color(mossyShoulder.opacity(0.65)),
-                style: StrokeStyle(lineWidth: 2.2, lineCap: .square, lineJoin: .miter)
-            )
-            if !spriteAtlas.drawTiledTexture(
-                key: "ground.gravel",
-                context: &context,
-                in: combinedRoad,
-                sample: sample
-            ) {
-                context.fill(combinedRoad, with: .color(roadFill))
-            }
+            context.fill(paint.zebra, with: .color(paper.opacity(zebraOpacity)))
         }
     }
 
@@ -1206,86 +1179,24 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         sample: CityPalette.Sample,
         chasm: CGRect?
     ) {
-        let pixelArtActive = spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0
-        let asphalt = pixelArtActive
-            ? surfaceColor(day: RGB(r: 126, g: 124, b: 122), night: RGB(r: 36, g: 42, b: 64), sample: sample)
-            : surfaceColor(day: RGB(r: 166, g: 160, b: 152), night: RGB(r: 38, g: 44, b: 68), sample: sample)
-        let curbStone = surfaceColor(day: RGB(r: 196, g: 192, b: 184), night: RGB(r: 54, g: 60, b: 86), sample: sample)
-        let curbInk = nightified(CalmCityStyle.ink, sample: sample).opacity(0.28)
-        let laneMarkingOpacity = band == .province ? 0.45 : 0.85
-        for (street, laneMarkings) in zip(staticPaths.localStreets, staticPaths.laneMarkings) where street.bounds.intersects(visibleRect) {
-            if chasm != nil && street.isCivic { continue }
-            if pixelArtActive {
-                context.stroke(street.path, with: .color(curbInk), style: StrokeStyle(lineWidth: 7.0, lineCap: .square, lineJoin: .miter))
-                context.stroke(street.path, with: .color(curbStone), style: StrokeStyle(lineWidth: 6.2, lineCap: .square, lineJoin: .miter))
-                context.stroke(street.path, with: .color(asphalt), style: StrokeStyle(lineWidth: 4.8, lineCap: .square, lineJoin: .miter))
-                if laneMarkingOpacity > 0 {
-                    context.stroke(
-                        laneMarkings.path,
-                        with: .color(CalmCityStyle.paper.color.opacity(laneMarkingOpacity * 0.72)),
-                        style: StrokeStyle(lineWidth: 0.9, lineCap: .square, dash: [6.0, 4.5])
-                    )
-                }
-            } else {
-                context.stroke(street.path, with: .color(asphalt), lineWidth: 5.0)
-                if laneMarkingOpacity > 0 {
-                    context.stroke(
-                        laneMarkings.path,
-                        with: .color(CalmCityStyle.paper.color.opacity(laneMarkingOpacity * 0.8)),
-                        style: StrokeStyle(lineWidth: 0.9, dash: [7.2, 4.2])
-                    )
-                }
-            }
-        }
-        if pixelArtActive && band != .province {
-            let fleckLight = surfaceColor(day: RGB(r: 164, g: 160, b: 154), night: RGB(r: 58, g: 66, b: 96), sample: sample).opacity(0.55)
-            let fleckDark = nightified(CalmCityStyle.ink, sample: sample).opacity(0.20)
-            var lightFlecks = Path()
-            var darkFlecks = Path()
-            for (streetIndex, street) in scape.localStreets.enumerated() where street.count > 1 {
-                if chasm != nil && street.contains(where: { isCivicRoadPoint($0, chasm: chasm) }) { continue }
-                for segIndex in 0..<(street.count - 1) {
-                    let a = street[segIndex], b = street[segIndex + 1]
-                    let len = hypot(b.0 - a.0, b.1 - a.1)
-                    guard len > 1 else { continue }
-                    let count = min(12, max(2, Int(len / 3.2)))
-                    for i in 0..<count {
-                        let fh = UInt(bitPattern: CityRenderer.byteHash("asphalt-fleck-\(streetIndex)-\(segIndex)-\(i)"))
-                        let t = CGFloat(fh % 97) / 97.0
-                        let lat = (CGFloat((fh >> 7) % 100) / 100.0 - 0.5) * 0.65
-                        let dx = (b.0 - a.0) / len
-                        let dy = (b.1 - a.1) / len
-                        let wx = a.0 + (b.0 - a.0) * t - dy * lat
-                        let wy = a.1 + (b.1 - a.1) * t + dx * lat
-                        let p = IsoProjection.project(wx, wy, 0.05)
-                        guard visibleRect.contains(p) else { continue }
-                        let dot = CGRect(x: p.x.rounded() - 0.5, y: p.y.rounded() - 0.4, width: 1.0, height: 0.8)
-                        if (fh >> 14) % 2 == 0 {
-                            lightFlecks.addRect(dot)
-                        } else {
-                            darkFlecks.addRect(dot)
-                        }
-                    }
-                }
-            }
-            context.fill(lightFlecks, with: .color(fleckLight))
-            context.fill(darkFlecks, with: .color(fleckDark))
-        }
-        // Manhole dots at street midpoints: the smallest street-furniture
-        // mark, only worth its ink at street zoom.
+        // Manhole dots in the lane beside each street's midpoint: the
+        // smallest street-furniture mark, only worth its ink at street zoom.
         if band == .street {
-            let manholeInk = nightified(CalmCityStyle.ink, sample: sample).opacity(0.16)
-            for street in scape.localStreets where street.count > 1 {
-                if chasm != nil && street.contains(where: { isCivicRoadPoint($0, chasm: chasm) }) { continue }
-                for index in 0..<(street.count - 1) {
-                    let a = street[index], b = street[index + 1]
-                    let mid = IsoProjection.project((a.0 + b.0) / 2, (a.1 + b.1) / 2, 0.04)
-                    guard visibleRect.contains(mid) else { continue }
-                    context.fill(
-                        Path(ellipseIn: CGRect(x: mid.x - 1.1, y: mid.y - 0.55, width: 2.2, height: 1.1)),
-                        with: .color(manholeInk)
-                    )
-                }
+            let manholeInk = nightified(CalmCityStyle.ink, sample: sample).opacity(0.22)
+            for segment in scape.roadNetwork.segments where segment.marking == .street {
+                if chasm != nil && segment.layer == .civic { continue }
+                let length = hypot(segment.b.x - segment.a.x, segment.b.y - segment.a.y)
+                guard length > 4 else { continue }
+                let lane = segment.half * 0.5
+                let mid = IsoProjection.project(
+                    (segment.a.x + segment.b.x) / 2 - (segment.b.y - segment.a.y) / length * lane,
+                    (segment.a.y + segment.b.y) / 2 + (segment.b.x - segment.a.x) / length * lane
+                )
+                guard visibleRect.contains(mid) else { continue }
+                context.fill(
+                    Path(ellipseIn: CGRect(x: mid.x - 1.1, y: mid.y - 0.55, width: 2.2, height: 1.1)),
+                    with: .color(manholeInk)
+                )
             }
         }
     }

@@ -167,18 +167,18 @@ struct CitySceneStaticPaths {
         }
     }
 
-    struct RoadStrip {
-        let fill: Path
-        let outline: Path
-        let isCivicEntry: Bool
-        let isNorthRiverCrossing: Bool
-
-        init(fill: Path, outline: Path, isCivicEntry: Bool = false, isNorthRiverCrossing: Bool = false) {
-            self.fill = fill
-            self.outline = outline
-            self.isCivicEntry = isCivicEntry
-            self.isNorthRiverCrossing = isNorthRiverCrossing
-        }
+    /// Projected paint of one road layer, filled pass by pass so every
+    /// sidewalk sits under every curb, every curb under all asphalt, and the
+    /// markings on top: corners and tees then read as one paved surface.
+    struct RoadPaint {
+        var entry = Path()
+        var sidewalk = Path()
+        var curb = Path()
+        var asphalt = Path()
+        var goldDashes = Path()
+        var goldSolid = Path()
+        var streetDashes = Path()
+        var zebra = Path()
     }
 
 
@@ -282,11 +282,8 @@ struct CitySceneStaticPaths {
     let grid: Path
     let river: Path
     let riverIsland: Path
-    let roads: [RoadStrip]
-    let localStreets: [CulledPath]
-    let sidewalks: [CulledPath]
-    let curbs: Path
-    let laneMarkings: [CulledPath]
+    /// Road paint per network layer; the painter picks the active layers.
+    let roadPaint: [CityRoadNetwork.Layer: RoadPaint]
     let blockOutlines: [CulledPath]
     let bridgeTop: Path
     let bridgeSoutheast: Path
@@ -318,20 +315,12 @@ struct CitySceneStaticPaths {
     let forestProjectedBounds: [CGRect]
     let propProjectedBounds: [CGRect]
     let parkedCarProjectedBounds: [CGRect]
-    let roadProjectedBounds: [CGRect]
-    let localStreetProjectedBounds: [CGRect]
     let forestIndex: ProjectedCullIndex
     let propIndex: ProjectedCullIndex
     let parkedCarIndex: ProjectedCullIndex
-    let roadIndex: ProjectedCullIndex
-    let localStreetIndex: ProjectedCullIndex
-    var gridPathCount: Int { 1 }
-    var roadPathCount: Int { roads.count }
-    var localStreetPathCount: Int { localStreets.count }
-    var laneMarkingPathCount: Int { laneMarkings.count }
-    var geometrySignature: [Int] {
-        [gridPathCount, roadPathCount, localStreetPathCount, laneMarkingPathCount, sidewalks.count, curbs.cgPath.isEmpty ? 0 : 1, blockOutlines.count]
-    }
+    /// Grid, road segments, intersections, crosswalks, painted city
+    /// sidewalk (1/0), block outlines.
+    let geometrySignature: [Int]
 
     init(scape: CityScape) {
         let terrainBounds = Self.worldBounds(for: scape).insetBy(dx: -16, dy: -16)
@@ -365,6 +354,11 @@ struct CitySceneStaticPaths {
             riverKeepout.closeSubpath()
         }
         let streets = [scape.avenue] + scape.localStreets
+        // The road grid keeps scenery back by each road's own width.
+        let arterials = scape.arterials
+        func arterialClearance(_ point: CGPoint) -> CGFloat {
+            arterials.map { Self.polylineDistance(from: point, to: $0.points) - $0.halfWidth }.min() ?? .greatestFiniteMagnitude
+        }
         // A visually continuous but gapped horizon range belongs only on the
         // far north/west terrain bands. Every full footprint stays inset from
         // the painted terrain boundary.
@@ -423,6 +417,7 @@ struct CitySceneStaticPaths {
                     from: point,
                     to: scape.river
                 ) > radius + 4
+                    && arterialClearance(point) > radius + 1
                 let clearsMountains = mountains.allSatisfy {
                     hypot($0.x - point.x, $0.y - point.y)
                         >= ($0.radius + radius) * 0.9
@@ -461,6 +456,7 @@ struct CitySceneStaticPaths {
             streets.allSatisfy({
                 Self.polylineDistance(from: point, to: $0) > radius + 2.5
             }),
+            arterialClearance(point) > radius + 1,
             Self.polylineDistance(from: point, to: scape.river) > radius + 3,
             !deckKeepout.insetBy(dx: -3, dy: -3).contains(point),
             !titanKeepout.insetBy(dx: -radius, dy: -radius).contains(point),
@@ -508,6 +504,7 @@ struct CitySceneStaticPaths {
                 && streets.allSatisfy({
                     Self.polylineDistance(from: point, to: $0) > 3.5
                 })
+                && arterialClearance(point) > 3
                 && mountains.allSatisfy({
                     hypot($0.x - point.x, $0.y - point.y) > $0.radius + 4
                 })
@@ -591,6 +588,7 @@ struct CitySceneStaticPaths {
             }
             guard distanceFromLandmark >= max(14, forestClusterRadius * 1.05),
                   !titanKeepout.insetBy(dx: -6.5, dy: -6.5).contains(center),
+                  arterialClearance(center) >= 7,
                   surroundingTreeCount >= 16,
                   campgrounds.allSatisfy({
                       hypot(
@@ -640,41 +638,8 @@ struct CitySceneStaticPaths {
         self.river = Self.closedPath(scape.river.map { IsoProjection.project($0.0, $0.1) })
         self.riverIsland = Self.closedPath(CityScape.riverIslandPolygon().map { IsoProjection.project($0.0, $0.1) })
 
-        var roads: [RoadStrip] = []
-        Self.appendRoadStrips(for: scape.avenue, halfWidth: 3.0, to: &roads)
-        for plot in scape.plots {
-            if let entryPath = scape.entryPath(for: plot.id) {
-                Self.appendRoadStrips(for: entryPath, halfWidth: 1.5, isCivicEntry: plot.isCivic, to: &roads)
-            }
-        }
-        self.roads = roads
-
-        var localStreets: [CulledPath] = []
-        var laneMarkings: [CulledPath] = []
-        var sidewalks: [CulledPath] = []
-        var curbs = Path()
-        Self.appendSidewalks(for: scape.avenue, roadHalfWidth: 3.0, to: &sidewalks, curbs: &curbs)
-        for street in scape.localStreets {
-            Self.appendSidewalks(for: street, roadHalfWidth: 0.5, to: &sidewalks, curbs: &curbs)
-        }
-        let civicStreetFloorY = scape.worksGate.map { $0.y - 0.5 }
-        for street in scape.localStreets {
-            let points = street.map { IsoProjection.project($0.0, $0.1, 0.05) }
-            let bounds = Self.bounds(for: points)
-            var streetPath = Path()
-            streetPath.addLines(points)
-            let isCivicStreet = civicStreetFloorY.map { floorY in
-                street.contains { $0.1 >= floorY }
-            } ?? false
-            localStreets.append(CulledPath(path: streetPath, bounds: bounds, isCivic: isCivicStreet))
-
-            let lanePath = Self.laneMarkings(for: street)
-            laneMarkings.append(CulledPath(path: lanePath, bounds: bounds, isCivic: isCivicStreet))
-        }
-        self.localStreets = localStreets
-        self.laneMarkings = laneMarkings
-        self.sidewalks = sidewalks
-        self.curbs = curbs
+        let roadPaint = Self.roadPaint(scape: scape)
+        self.roadPaint = roadPaint
 
         self.blockOutlines = scape.blocks.map { block in
             let bounds = CGRect(x: block.bounds.x, y: block.bounds.y, width: block.bounds.w, height: block.bounds.d)
@@ -774,12 +739,14 @@ struct CitySceneStaticPaths {
         let carBounds = self.placement.parkedCars.map(Self.parkedCarProjectedBounds)
         self.parkedCarProjectedBounds = carBounds
         self.parkedCarIndex = ProjectedCullIndex(bounds: carBounds)
-        let roadBounds = self.roads.map { $0.fill.boundingRect.insetBy(dx: -6, dy: -6) }
-        self.roadProjectedBounds = roadBounds
-        self.roadIndex = ProjectedCullIndex(bounds: roadBounds)
-        let streetBounds = self.localStreets.map { $0.bounds.insetBy(dx: -8, dy: -8) }
-        self.localStreetProjectedBounds = streetBounds
-        self.localStreetIndex = ProjectedCullIndex(bounds: streetBounds)
+        self.geometrySignature = [
+            1,
+            scape.roadNetwork.segments.count,
+            scape.roadNetwork.intersections.count,
+            scape.roadNetwork.crosswalks.count,
+            roadPaint[.city]?.sidewalk.isEmpty == false ? 1 : 0,
+            self.blockOutlines.count,
+        ]
     }
 
     /// Trunk half-extent as a fraction of a forest tree's canopy reservation.
@@ -803,14 +770,6 @@ struct CitySceneStaticPaths {
 
     func parkedCarIndices(intersecting rect: CGRect) -> [Int] {
         parkedCarIndex.indices(intersecting: rect)
-    }
-
-    func roadIndices(intersecting rect: CGRect) -> [Int] {
-        roadIndex.indices(intersecting: rect)
-    }
-
-    func localStreetIndices(intersecting rect: CGRect) -> [Int] {
-        localStreetIndex.indices(intersecting: rect)
     }
 
     static func computeFramedWorldBounds(
@@ -962,76 +921,138 @@ struct CitySceneStaticPaths {
         }
     }
 
-    private static func appendRoadStrips(
-        for path: [(CGFloat, CGFloat)],
-        halfWidth: CGFloat,
-        isCivicEntry: Bool = false,
-        to roads: inout [RoadStrip]
+    /// Projected road paint for every network layer: entry drives, sidewalk
+    /// and curb bands, asphalt with square intersection caps, absolute-phase
+    /// centreline dashes kept out of intersection boxes, and zebra bars.
+    private static func roadPaint(scape: CityScape) -> [CityRoadNetwork.Layer: RoadPaint] {
+        let network = scape.roadNetwork
+        var paint = Dictionary(uniqueKeysWithValues: CityRoadNetwork.Layer.allCases.map { ($0, RoadPaint()) })
+        func add(_ corners: [CGPoint], to path: inout Path) {
+            guard !corners.isEmpty else { return }
+            path.addLines(corners.map { IsoProjection.project($0.x, $0.y) })
+            path.closeSubpath()
+        }
+        // Entry drives: driveway asphalt under the sidewalks, square-jointed.
+        for plot in scape.plots {
+            guard let entry = scape.entryPath(for: plot.id) else { continue }
+            let layer: CityRoadNetwork.Layer = plot.isCivic ? .civic : .city
+            let half = CityRoadNetwork.entryDriveHalfWidth
+            for (start, end) in zip(entry, entry.dropFirst()) where start != end {
+                add(CityRoadNetwork.quad(CGPoint(x: start.0, y: start.1), CGPoint(x: end.0, y: end.1),
+                                         half: half, startExtension: half, endExtension: half),
+                    to: &paint[layer, default: RoadPaint()].entry)
+            }
+        }
+        let curb = CityRoadNetwork.curbWidth
+        for segment in network.segments {
+            var layerPaint = paint[segment.layer, default: RoadPaint()]
+            let sidewalk = CityRoadNetwork.sidewalkWidth(forHalf: segment.half)
+            let startCap = network.capExtension(of: segment, atStart: true)
+            let endCap = network.capExtension(of: segment, atStart: false)
+            if segment.hasSidewalks {
+                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + sidewalk,
+                                         startExtension: startCap + sidewalk, endExtension: endCap + sidewalk),
+                    to: &layerPaint.sidewalk)
+                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + curb,
+                                         startExtension: startCap + curb, endExtension: endCap + curb),
+                    to: &layerPaint.curb)
+            }
+            add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half,
+                                     startExtension: startCap, endExtension: endCap),
+                to: &layerPaint.asphalt)
+            appendMarkings(for: segment, gaps: network.markingGaps(on: segment), to: &layerPaint, add: add)
+            paint[segment.layer] = layerPaint
+        }
+        for crosswalk in network.crosswalks {
+            appendZebra(crosswalk, to: &paint[.city, default: RoadPaint()].zebra, add: add)
+        }
+        return paint
+    }
+
+    /// Centreline paint. Dash phase is anchored to world coordinates so the
+    /// rhythm never restarts at a junction; boulevards carry a gold double
+    /// line (one solid line at province zoom), streets a white single dash.
+    private static func appendMarkings(
+        for segment: CityRoadNetwork.Segment,
+        gaps: [ClosedRange<CGFloat>],
+        to paint: inout RoadPaint,
+        add: (_ corners: [CGPoint], _ path: inout Path) -> Void
     ) {
-        for pair in zip(path, path.dropFirst()) {
-            let dx = pair.1.0 - pair.0.0, dy = pair.1.1 - pair.0.1
-            let length = max(1, hypot(dx, dy))
-            let nx = -dy / length * halfWidth, ny = dx / length * halfWidth
-            let points = [(pair.0.0 + nx, pair.0.1 + ny), (pair.1.0 + nx, pair.1.1 + ny), (pair.1.0 - nx, pair.1.1 - ny), (pair.0.0 - nx, pair.0.1 - ny)].map { IsoProjection.project($0.0, $0.1) }
-            let isNorthCrossing = !isCivicEntry && halfWidth >= 2.5 && (
-                (pair.0 == (60, 60) && pair.1 == (60, 76))
-                    || (pair.0 == (60, 76) && pair.1 == (78, 76))
-                    || (pair.0 == (78, 76) && pair.1 == (78, 90))
-            )
-            roads.append(RoadStrip(
-                fill: closedPath(points),
-                outline: closedPath(points),
-                isCivicEntry: isCivicEntry,
-                isNorthRiverCrossing: isNorthCrossing
-            ))
+        let dx = segment.b.x - segment.a.x, dy = segment.b.y - segment.a.y
+        let length = hypot(dx, dy)
+        let endTrim: CGFloat = 0.5
+        guard length > endTrim * 2 + 0.6 else { return }
+        let ux = dx / length, uy = dy / length
+        // Station along the road in absolute world terms.
+        let origin = segment.a.x * ux + segment.a.y * uy
+        let lo = origin + endTrim, hi = origin + length - endTrim
+        func point(_ station: CGFloat, lateral: CGFloat) -> CGPoint {
+            let t = station - origin
+            return CGPoint(x: segment.a.x + ux * t - uy * lateral, y: segment.a.y + uy * t + ux * lateral)
+        }
+        func line(_ from: CGFloat, _ to: CGFloat, lateral: CGFloat, width: CGFloat, into path: inout Path) {
+            add(CityRoadNetwork.quad(point(from, lateral: lateral), point(to, lateral: lateral),
+                                     half: width / 2, startExtension: 0, endExtension: 0), &path)
+        }
+        func clear(_ from: CGFloat, _ to: CGFloat) -> Bool {
+            !gaps.contains { $0.lowerBound < to && $0.upperBound > from }
+        }
+        // Open stretches between intersection gaps, for the solid line.
+        var openSpans: [(CGFloat, CGFloat)] = [(lo, hi)]
+        for gap in gaps.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            openSpans = openSpans.flatMap { span -> [(CGFloat, CGFloat)] in
+                guard gap.lowerBound < span.1, gap.upperBound > span.0 else { return [span] }
+                return [(span.0, gap.lowerBound), (gap.upperBound, span.1)].filter { $0.1 - $0.0 > 0.4 }
+            }
+        }
+        let period: CGFloat = 2.0
+        switch segment.marking {
+        case .boulevard:
+            for span in openSpans {
+                line(span.0, span.1, lateral: 0, width: 0.22, into: &paint.goldSolid)
+            }
+            var station = (lo / period).rounded(.up) * period
+            while station + 1.2 <= hi {
+                if clear(station, station + 1.2) {
+                    for lateral: CGFloat in [-0.16, 0.16] {
+                        line(station, station + 1.2, lateral: lateral, width: 0.12, into: &paint.goldDashes)
+                    }
+                }
+                station += period
+            }
+        case .street:
+            var station = (lo / period).rounded(.up) * period
+            while station + 0.9 <= hi {
+                if clear(station, station + 0.9) {
+                    line(station, station + 0.9, lateral: 0, width: 0.1, into: &paint.streetDashes)
+                }
+                station += period
+            }
         }
     }
 
-    private static func appendSidewalks(for street: [(CGFloat, CGFloat)], roadHalfWidth: CGFloat, to sidewalks: inout [CulledPath], curbs: inout Path) {
-        for side: CGFloat in [-1, 1] {
-            var strip = Path()
-            var projectedPoints: [CGPoint] = []
-            for (start, end) in zip(street, street.dropFirst()) {
-                let dx = end.0 - start.0, dy = end.1 - start.1
-                let length = hypot(dx, dy)
-                guard length > 0 else { continue }
-                let nx = -dy / length, ny = dx / length
-                let centerOffset = (roadHalfWidth + 0.33) * side
-                let inner = centerOffset - 0.175, outer = centerOffset + 0.175
-                let quad = [
-                    IsoProjection.project(start.0 + nx * inner, start.1 + ny * inner, 0.03),
-                    IsoProjection.project(end.0 + nx * inner, end.1 + ny * inner, 0.03),
-                    IsoProjection.project(end.0 + nx * outer, end.1 + ny * outer, 0.03),
-                    IsoProjection.project(start.0 + nx * outer, start.1 + ny * outer, 0.03),
-                ]
-                strip.addLines(quad)
-                strip.closeSubpath()
-                projectedPoints.append(contentsOf: quad)
-
-                let curbOffset = (roadHalfWidth + 0.08) * side
-                curbs.move(to: IsoProjection.project(start.0 + nx * curbOffset, start.1 + ny * curbOffset, 0.04))
-                curbs.addLine(to: IsoProjection.project(end.0 + nx * curbOffset, end.1 + ny * curbOffset, 0.04))
-            }
-            guard !projectedPoints.isEmpty else { continue }
-            sidewalks.append(CulledPath(path: strip, bounds: bounds(for: projectedPoints)))
+    /// Zebra bars run along the road, stacked across it curb to curb.
+    private static func appendZebra(
+        _ crosswalk: CityRoadNetwork.Crosswalk,
+        to path: inout Path,
+        add: (_ corners: [CGPoint], _ path: inout Path) -> Void
+    ) {
+        let pitch: CGFloat = 0.6, bar: CGFloat = 0.3, inset: CGFloat = 0.2
+        let span = crosswalk.roadHalf * 2 - inset * 2
+        let count = Int((span + pitch - bar) / pitch)
+        guard count > 0 else { return }
+        let first = -(CGFloat(count - 1) * pitch) / 2
+        let depth = CityRoadNetwork.crosswalkDepth
+        for index in 0..<count {
+            let across = first + CGFloat(index) * pitch
+            let rect = crosswalk.crossesHorizontal
+                ? CGRect(x: crosswalk.center.x - depth / 2, y: crosswalk.center.y + across - bar / 2, width: depth, height: bar)
+                : CGRect(x: crosswalk.center.x + across - bar / 2, y: crosswalk.center.y - depth / 2, width: bar, height: depth)
+            add([
+                CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY),
+            ], &path)
         }
-    }
-
-    private static func laneMarkings(for path: [(CGFloat, CGFloat)]) -> Path {
-        var markings = Path()
-        for pair in zip(path, path.dropFirst()) {
-            let dx = pair.1.0 - pair.0.0
-            let dy = pair.1.1 - pair.0.1
-            let length = hypot(dx, dy)
-            guard length > 0 else { continue }
-            let ux = dx / length
-            let uy = dy / length
-            for distance in stride(from: CGFloat(0.8), to: length, by: 2.4) {
-                markings.move(to: IsoProjection.project(pair.0.0 + ux * distance, pair.0.1 + uy * distance, 0.07))
-                markings.addLine(to: IsoProjection.project(pair.0.0 + ux * min(distance + 0.9, length), pair.0.1 + uy * min(distance + 0.9, length), 0.07))
-            }
-        }
-        return markings
     }
 
 

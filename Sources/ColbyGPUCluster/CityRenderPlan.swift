@@ -7,8 +7,6 @@ struct CityRenderPlan {
     let visibleForest: [Tree]
     let visibleProps: [CityPlacementPlan.Prop]
     let visibleParkedCars: [CityPlacementPlan.ParkedCar]
-    let visibleRoadIndices: [Int]
-    let visibleLocalStreetIndices: [Int]
     let band: ZoomBand
     let lifeScale: CityRenderer.LifeScale
 
@@ -33,8 +31,6 @@ struct CityRenderPlan {
         self.visibleForest = staticPaths.forestIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
         self.visibleProps = staticPaths.propIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
         self.visibleParkedCars = staticPaths.parkedCarIndices(intersecting: visibleRect).map { staticPaths.placement.parkedCars[$0] }
-        self.visibleRoadIndices = staticPaths.roadIndices(intersecting: visibleRect)
-        self.visibleLocalStreetIndices = staticPaths.localStreetIndices(intersecting: visibleRect)
         self.band = band
         self.lifeScale = CityRenderer.lifeScale(in: band)
     }

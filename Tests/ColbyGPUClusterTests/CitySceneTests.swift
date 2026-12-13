@@ -694,16 +694,29 @@ final class CitySceneTests: XCTestCase {
         XCTAssertGreaterThan(scape.localStreets.count, scape.plots.count)
         XCTAssertTrue(scape.localStreets.allSatisfy { $0.count >= 2 })
     }
-    func testStaticSceneSidewalksCoverEveryStreetPairAndAvenuePair() throws {
+    func testStaticSceneRoadPaintCoversTheConnectedNetwork() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: """
         h200-01|idle|gpu:H200:2
         a100-01|idle|gpu:A100:1
         """))
         let paths = CitySceneStaticPaths(scape: scape)
+        let city = try XCTUnwrap(paths.roadPaint[.city])
 
-        XCTAssertEqual(paths.sidewalks.count, scape.localStreets.count * 2 + 2)
-        XCTAssertEqual(paths.geometrySignature[4], paths.sidewalks.count)
-        XCTAssertEqual(paths.geometrySignature[5], 1)
+        XCTAssertFalse(scape.arterials.isEmpty)
+        XCTAssertFalse(scape.roadNetwork.crosswalks.isEmpty)
+        for layer in [city.entry, city.sidewalk, city.curb, city.asphalt, city.goldDashes, city.goldSolid, city.zebra] {
+            XCTAssertFalse(layer.isEmpty)
+        }
+        // Every boulevard's asphalt lies inside the painted city asphalt.
+        for road in scape.arterials where road.kind == .boulevard {
+            let start = road.points[0]
+            let end = road.points[road.points.count - 1]
+            let centre = IsoProjection.project((start.0 + end.0) / 2, (start.1 + end.1) / 2)
+            XCTAssertTrue(city.asphalt.contains(centre), "boulevard \(road.points) unpainted")
+        }
+        XCTAssertEqual(paths.geometrySignature[1], scape.roadNetwork.segments.count)
+        XCTAssertEqual(paths.geometrySignature[3], scape.roadNetwork.crosswalks.count)
+        XCTAssertEqual(paths.geometrySignature[4], 1)
     }
 
 
@@ -716,14 +729,10 @@ final class CitySceneTests: XCTestCase {
         let first = CitySceneStaticPaths(scape: scape)
         let second = CitySceneStaticPaths(scape: scape)
 
-        XCTAssertGreaterThan(first.gridPathCount, 0)
-        XCTAssertGreaterThan(first.roadPathCount, 0)
-        XCTAssertGreaterThan(first.localStreetPathCount, 0)
-        XCTAssertGreaterThan(first.laneMarkingPathCount, 0)
-        XCTAssertEqual(first.sidewalks.count, scape.localStreets.count * 2 + 2)
-        XCTAssertEqual(first.geometrySignature[4], first.sidewalks.count)
-        XCTAssertEqual(first.geometrySignature[5], 1)
+        XCTAssertGreaterThan(first.geometrySignature[1], 0)
         XCTAssertEqual(first.geometrySignature, second.geometrySignature)
+        XCTAssertEqual(first.roadPaint[.city]?.asphalt.boundingRect, second.roadPaint[.city]?.asphalt.boundingRect)
+        XCTAssertEqual(first.roadPaint[.city]?.goldDashes.boundingRect, second.roadPaint[.city]?.goldDashes.boundingRect)
     }
 
     func testCommuteSeatsParkInTheCurbLaneNotOnThePlaza() throws {
@@ -1200,7 +1209,9 @@ final class CitySceneTests: XCTestCase {
 
         XCTAssertEqual(staticPaths.renderBoundsByPlotID.count, scape.plots.count)
         XCTAssertFalse(staticPaths.avenuePath.cgPath.isEmpty)
-        XCTAssertEqual(scape.ambientTraffic.routes.count, 1 + scape.localStreets.count)
+        // The bridge run plus at least one closed block loop, every one drivable.
+        XCTAssertGreaterThan(scape.ambientTraffic.routes.count, 1)
+        XCTAssertTrue(scape.ambientTraffic.routes.allSatisfy { $0.length > 0 })
         XCTAssertEqual(scape.entryRouteMetricsByPlotID.count, scape.plots.count)
         for plot in scape.plots {
             let metrics = try XCTUnwrap(scape.entryRouteMetrics(for: plot.id))

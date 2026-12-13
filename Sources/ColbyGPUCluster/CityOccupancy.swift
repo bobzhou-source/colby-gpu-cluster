@@ -70,7 +70,7 @@ func cityPointSegmentDistance(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> C
 func cityStreetIntersectionPoints(scape: CityScape) -> [(CGFloat, CGFloat)] {
     var points: [(CGFloat, CGFloat)] = []
     var segments: [((CGFloat, CGFloat), (CGFloat, CGFloat))] = []
-    for street in scape.localStreets {
+    for street in scape.localStreets + scape.arterials.map(\.points) {
         points.append(contentsOf: street)
         for (a, b) in zip(street, street.dropFirst()) { segments.append((a, b)) }
     }
@@ -356,10 +356,13 @@ extension CityOccupancy {
     /// before placement resolution runs.
     init(scape: CityScape) {
         self.init()
-        for street in scape.localStreets {
-            register(polyline: street, halfWidth: 0.5, tag: .road)
+        for (index, street) in scape.localStreets.enumerated() {
+            register(polyline: street, halfWidth: scape.localStreetHalfWidth(index), tag: .road)
         }
         register(polyline: scape.avenue, halfWidth: 3.0, tag: .avenue)
+        for road in scape.arterials {
+            register(polyline: road.points, halfWidth: road.halfWidth, tag: road.occupancyTag)
+        }
         register(polygon: scape.river, tag: .river)
         for plot in scape.plots {
             if let entry = scape.entryPath(for: plot.id) {
@@ -764,9 +767,15 @@ enum CityPlacementResolver {
         // stepping outward from the asphalt until its whole footprint stands
         // on open ground or inside a podium. A bench runs along the street,
         // seat facing it, backrest away from it.
-        let roadHalfWidth: CGFloat = 0.5
+        // Street furniture stands behind the pedestrian line the nav graph
+        // walks (roadHalf + landingOffset), so sidewalks stay passable.
+        let furnitureSetback = max(
+            roadClearance,
+            CityRoadNetwork.landingOffset + (CityNavGraph.blockers[.prop] ?? 0) + 0.1
+        )
         for (streetIndex, street) in scape.localStreets.enumerated()
         where street.count > 1 && !undressedStreets.contains(streetIndex) {
+            let roadHalfWidth = scape.localStreetHalfWidth(streetIndex)
             var distanceToNext: CGFloat = 3.5
             var slot = 0
             for (start, end) in zip(street, street.dropFirst()) {
@@ -790,7 +799,7 @@ enum CityPlacementResolver {
                         let rear = CGVector(dx: nx * sign, dy: ny * sign)
                         let angle = kind == .bench ? CityPlacementPlan.Prop.angleStep(rear: rear) : 0
                         for step in 0..<14 {
-                            let offset = roadHalfWidth + roadClearance + halfDepth + 0.02 + CGFloat(step) * 0.1
+                            let offset = roadHalfWidth + furnitureSetback + halfDepth + 0.02 + CGFloat(step) * 0.1
                             candidates.append((center.0 + rear.dx * offset, center.1 + rear.dy * offset, angle))
                         }
                     }
@@ -804,6 +813,7 @@ enum CityPlacementResolver {
         // out along the corner diagonal (far-from-camera side first) until
         // the base stands clear of the asphalt and any podium wall.
         for (streetIndex, street) in scape.localStreets.enumerated() where !undressedStreets.contains(streetIndex) {
+            let roadHalfWidth = scape.localStreetHalfWidth(streetIndex)
             for (vertexIndex, vertex) in street.enumerated() {
                 let seed = cityStableByteHash("hydrant-\(streetIndex)-\(vertexIndex)") & Int.max
                 guard seed % 2 == 0 else { continue }

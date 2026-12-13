@@ -94,9 +94,14 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let roads = world.paths.occupancy.footprints.filter { $0.tag == .road }.map(\.rect)
             for prop in world.paths.placement.props where prop.kind == .bench {
                 let rear = prop.rearNormal
+                // Only asphalt straight ahead or behind counts: a drive
+                // running alongside the bench is not the street it faces.
+                let facing = roads.filter {
+                    abs(rear.dx) < 0.5 ? ($0.minX...$0.maxX).contains(prop.x) : ($0.minY...$0.maxY).contains(prop.y)
+                }
                 func gap(_ dx: CGFloat, _ dy: CGFloat) -> CGFloat {
                     let point = CGPoint(x: prop.x + dx, y: prop.y + dy)
-                    return roads.map { hypot(max($0.minX - point.x, 0, point.x - $0.maxX), max($0.minY - point.y, 0, point.y - $0.maxY)) }.min() ?? 0
+                    return facing.map { hypot(max($0.minX - point.x, 0, point.x - $0.maxX), max($0.minY - point.y, 0, point.y - $0.maxY)) }.min() ?? 0
                 }
                 XCTAssertGreaterThan(gap(rear.dx * 0.3, rear.dy * 0.3), gap(-rear.dx * 0.3, -rear.dy * 0.3), "\(world.name) bench at \(prop.x),\(prop.y)")
             }

@@ -829,10 +829,13 @@ private final class NavGraphBuilder {
 
     func layStreets() {
         var tagged: [(points: [(CGFloat, CGFloat)], half: CGFloat)] = []
-        for street in scape.localStreets {
-            tagged.append((street, 0.5))
+        for (index, street) in scape.localStreets.enumerated() {
+            tagged.append((street, scape.localStreetHalfWidth(index)))
         }
         tagged.append((scape.avenue, 3))
+        for road in scape.arterials {
+            tagged.append((road.points, road.halfWidth))
+        }
         for street in tagged where street.points.count > 1 {
             for side: CGFloat in [-1, 1] {
                 laySide(street.points, half: street.half, side: side)
@@ -841,7 +844,7 @@ private final class NavGraphBuilder {
     }
 
     func laySide(_ points: [(CGFloat, CGFloat)], half: CGFloat, side: CGFloat) {
-        let offset = half + 0.33
+        let offset = half + CityRoadNetwork.landingOffset
         var samples: [(CGPoint, CGPoint, CGPoint)] = []
         for (start, end) in zip(points, points.dropFirst()) {
             let startPoint = CGPoint(x: start.0, y: start.1)
@@ -895,7 +898,8 @@ private final class NavGraphBuilder {
     }
 
     func layCrosswalks() {
-        let segments = Self.taggedSegments(scape: scape)
+        layPaintedCrosswalks()
+        let segments = Self.taggedSegments(scape: scape, includeArterials: false)
         guard !segments.isEmpty else { return }
         let cell: CGFloat = 6
         func hash(_ x: Int, _ y: Int) -> Int { x &* 73856093 ^ y &* 19349663 }
@@ -952,6 +956,26 @@ private final class NavGraphBuilder {
                 else { continue }
                 _ = tryConnect(leftID, rightID)
             }
+        }
+    }
+
+    /// Every zebra the ground painter draws is a walkable crossing: link
+    /// its two sidewalk landings.
+    func layPaintedCrosswalks() {
+        for crosswalk in scape.roadNetwork.crosswalks {
+            let (left, right) = crosswalk.landings
+            let tangent = crosswalk.crossesHorizontal ? CGPoint(x: 1, y: 0) : CGPoint(x: 0, y: 1)
+            func landing(_ point: CGPoint) -> Int? {
+                for shift: CGFloat in [0, 0.3, -0.3] {
+                    let candidate = CGPoint(x: point.x + tangent.x * shift, y: point.y + tangent.y * shift)
+                    if let placed = accept(candidate) {
+                        return addNode(candidate, kind: placed.kind, z: placed.z, plotID: placed.plotID)
+                    }
+                }
+                return nil
+            }
+            guard let leftID = landing(left), let rightID = landing(right) else { continue }
+            _ = tryConnect(leftID, rightID)
         }
     }
 
@@ -1960,7 +1984,7 @@ private final class NavGraphBuilder {
         var crossAnywhere = false
     }
 
-    static func taggedSegments(scape: CityScape) -> [TaggedSegment] {
+    static func taggedSegments(scape: CityScape, includeArterials: Bool = true) -> [TaggedSegment] {
         var segments: [TaggedSegment] = []
         func append(_ lines: [[(CGFloat, CGFloat)]], half: CGFloat, crossAnywhere: Bool = false) {
             for line in lines {
@@ -1973,8 +1997,15 @@ private final class NavGraphBuilder {
                 }
             }
         }
-        append(scape.localStreets, half: 0.5)
+        for (index, street) in scape.localStreets.enumerated() {
+            append([street], half: scape.localStreetHalfWidth(index))
+        }
         append([scape.avenue], half: 3)
+        if includeArterials {
+            for road in scape.arterials {
+                append([road.points], half: road.halfWidth)
+            }
+        }
         let entries = scape.plots.compactMap { scape.entryPath(for: $0.id) }
         append(entries, half: 1.5, crossAnywhere: true)
         return segments

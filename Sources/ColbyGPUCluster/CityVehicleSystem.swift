@@ -768,24 +768,34 @@ struct CityVehicleSystem {
         }
 
         let routes: [CityWhimsy.RouteMetrics]
-        private let hasAvenue: Bool
+        private let laneOffsets: [CGFloat]
         private let drivers: [Driver]
+        static let maximumDrivers = 40
 
-        init(avenue: [(CGFloat, CGFloat)], streets: [[(CGFloat, CGFloat)]]) {
-            self.init(routes: [avenue] + streets, hasAvenue: true)
+        init(routes: [CityTrafficRoute]) {
+            self.init(routes: routes.map(\.points), laneOffsets: routes.map(\.laneOffset))
         }
 
-        init(routes: [[(CGFloat, CGFloat)]], hasAvenue: Bool = false) {
+        /// Routes whose first point equals their last are closed loops and
+        /// wrap seamlessly. Cars are dealt round-robin, one per route per
+        /// pass in a hashed order, so any rendered prefix spreads across the
+        /// whole network instead of crowding the first routes.
+        init(routes: [[(CGFloat, CGFloat)]], laneOffsets: [CGFloat] = []) {
             self.routes = routes.map(CityWhimsy.RouteMetrics.init)
-            self.hasAvenue = hasAvenue
+            self.laneOffsets = routes.indices.map { laneOffsets.indices.contains($0) ? laneOffsets[$0] : 0.10 }
+            let counts = self.routes.map { $0.length > 0 ? min(3, max(1, Int($0.length / 50))) : 0 }
             var drivers: [Driver] = []
-            drivers.reserveCapacity(min(40, routes.count * 6))
-            for (routeIndex, metrics) in self.routes.enumerated() {
-                guard drivers.count < 40 else { break }
-                let length = metrics.length
-                guard length > 0 else { continue }
-                let count = min(6, max(2, Int(length / 14)))
-                for carIndex in 0..<min(count, 40 - drivers.count) {
+            drivers.reserveCapacity(Self.maximumDrivers)
+            for carIndex in 0..<(counts.max() ?? 0) {
+                let pass = self.routes.indices
+                    .filter { counts[$0] > carIndex }
+                    .sorted {
+                        let lhs = CityWhimsy.unitSeed("far-traffic-order:\(carIndex):\($0)")
+                        let rhs = CityWhimsy.unitSeed("far-traffic-order:\(carIndex):\($1)")
+                        return lhs != rhs ? lhs < rhs : $0 < $1
+                    }
+                for routeIndex in pass where drivers.count < Self.maximumDrivers {
+                    let length = self.routes[routeIndex].length
                     let prefix = "far-traffic:\(routeIndex):\(carIndex)"
                     drivers.append(Driver(
                         id: "far-traffic-\(drivers.count)", routeIndex: routeIndex,
@@ -812,8 +822,10 @@ struct CityVehicleSystem {
             let length = hypot(dx, dy)
             let fromStart = hypot(point.x - segment.start.x, point.y - segment.start.y)
             let toEnd = hypot(point.x - segment.end.x, point.y - segment.end.y)
-            let offset: CGFloat = hasAvenue && routeIndex == 0 ? 0.45 : 0.10
-            let lane = offset * min(1, fromStart, toEnd) * (forward ? 1 : -1)
+            let offset = laneOffsets[routeIndex]
+            // Ease across a corner over about twice the lane offset.
+            let taper = max(1, offset * 2)
+            let lane = offset * min(1, fromStart / taper, toEnd / taper) * (forward ? 1 : -1)
             return CGPoint(x: point.x - dy / length * lane, y: point.y + dx / length * lane)
         }
 
