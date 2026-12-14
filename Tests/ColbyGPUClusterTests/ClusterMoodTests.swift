@@ -90,9 +90,13 @@ final class ClusterMoodTests: XCTestCase {
         let own = plots(named: "n1", in: built)
         XCTAssertFalse(own.isEmpty)
         XCTAssertTrue(own.allSatisfy {
-            $0.hasOwnJob && $0.isHot && $0.hasDome && $0.gpuTier.rawValue == GPUTier.h200.rawValue && $0.runningJobs == 4 && $0.load == 1
+            $0.isHot && $0.hasDome && $0.gpuTier.rawValue == GPUTier.h200.rawValue && $0.runningJobs <= 1 && $0.load == 1
         })
-        XCTAssertTrue(plots(named: "n2", in: built).allSatisfy { $0.hasOwnJob && !$0.isHot && abs($0.load - 0.625) < 1e-9 })
+        XCTAssertEqual(own.reduce(0) { $0 + $1.runningJobs }, 4)
+        XCTAssertEqual(own.count(where: \.hasOwnJob), 1)
+        let second = plots(named: "n2", in: built)
+        XCTAssertTrue(second.allSatisfy { !$0.isHot && abs($0.load - 0.625) < 1e-9 })
+        XCTAssertEqual(second.count(where: \.hasOwnJob), 1)
         XCTAssertTrue(plots(named: "n3", in: built).allSatisfy {
             $0.isHot && $0.hasDome && $0.gpuTier.rawValue == GPUTier.rtxpro6000.rawValue && !$0.hasOwnJob
         })
@@ -102,7 +106,7 @@ final class ClusterMoodTests: XCTestCase {
         XCTAssertTrue(plots(named: "n8", in: built).allSatisfy { $0.isDrained && !$0.isHot && $0.runningJobs == 0 })
         XCTAssertTrue(plots(named: "n4", in: built).allSatisfy { !$0.isHot && !$0.hasDome && $0.utilization == nil && $0.runningJobs == 0 })
 
-        let ownIDs = own.map(\.plotID)
+        let ownIDs = own.filter(\.hasOwnJob).map(\.plotID)
         XCTAssertTrue(ownIDs.allSatisfy { built.ownJobPlotIDs.contains($0) && built.hotPlotIDs.contains($0) && built.domePlotIDs.contains($0) && built.isHotPlotIDs.contains($0) && built.activePlotIDs.contains($0) })
         XCTAssertEqual(built.ownJobPlotIDs, built.ownJobPlotIDs.sorted())
         XCTAssertEqual(built.activePlotIDs, built.activePlotIDs.sorted())
@@ -141,9 +145,11 @@ final class ClusterMoodTests: XCTestCase {
 
     func testHotFromFreshUtilizationOnly() {
         let hot = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 85, age: 10))
-        XCTAssertTrue(plots(named: "n4", in: hot).allSatisfy {
-            $0.isHot && $0.hasDome && abs(($0.utilization ?? -1) - 0.85) < 1e-9 && $0.load == 0
-        })
+        let slots = plots(named: "n4", in: hot)
+        XCTAssertEqual(slots.filter(\.isHot).map(\.plotID), ["n4-gpu1"])
+        XCTAssertEqual(slots.filter(\.hasDome).map(\.plotID), ["n4-gpu1"])
+        XCTAssertEqual(slots.compactMap(\.utilization), [0.85])
+        XCTAssertTrue(slots.allSatisfy { $0.load == 0 })
         let warm = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 84, age: 10))
         XCTAssertTrue(plots(named: "n4", in: warm).allSatisfy { !$0.isHot && !$0.hasDome })
         let stale = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, age: 120))
@@ -201,6 +207,8 @@ final class ClusterMoodTests: XCTestCase {
         let wetMotes = CityWeatherFX.ambientParticles(time: 4, tier: .storm, wind: 0.95, wet: true, sample: night, anchors: anchors)
         XCTAssertTrue(wetMotes.contains { $0.kind == .leaf })
         XCTAssertFalse(wetMotes.contains { $0.kind == .firefly })
+        let wetDay = CityWeatherFX.ambientParticles(time: 4, tier: .calm, wind: 0.1, wet: true, sample: day, anchors: anchors)
+        XCTAssertFalse(wetDay.contains { $0.kind == .butterfly })
 
         let slowEarly = leaves(wind: 0.45, time: 2, sample: day, anchors: anchors)
         let slowLate = leaves(wind: 0.45, time: 4, sample: day, anchors: anchors)
@@ -210,6 +218,39 @@ final class ClusterMoodTests: XCTestCase {
         XCTAssertEqual(slowEarly.count, slowLate.count)
         XCTAssertEqual(fastEarly.count, fastLate.count)
         XCTAssertGreaterThan(meanDrift(fastEarly, fastLate), meanDrift(slowEarly, slowLate))
+    }
+
+    func testSmokeHasSteppedShouldersNotAUniformTranslucentSquare() {
+        var billow = Path()
+        CityFantasyFX.addBillow(&billow, .zero, 40)
+        let bounds = billow.boundingRect
+        XCTAssertTrue(billow.contains(CGPoint(x: bounds.midX, y: bounds.midY)))
+        let inset = CityWeatherFX.fxTexel
+        for x in [bounds.minX + inset, bounds.maxX - inset] {
+            for y in [bounds.minY + inset, bounds.maxY - inset] {
+                XCTAssertFalse(billow.contains(CGPoint(x: x, y: y)))
+            }
+        }
+    }
+
+    func testRipplesAreSmallAndStayInPhaseWhenOtherPavementLeavesTheViewport() {
+        let first = CityRoadNetwork.Puddle(center: CGPoint(x: 6, y: 1), radius: 0.7, z: 0)
+        let second = CityRoadNetwork.Puddle(center: CGPoint(x: 12, y: 5), radius: 0.8, z: CityScale.plotSlabHeight)
+        for t in [0.1, 1.7, 3.9] {
+            let both = CityWeatherFX.puddleRipples(time: t, anchors: [first, second], intensity: 1)
+                .filter { $0.z == second.z }
+            let single = CityWeatherFX.puddleRipples(time: t, anchors: [second], intensity: 1)
+            XCTAssertFalse(single.isEmpty)
+            XCTAssertEqual(both.count, single.count)
+            for (a, b) in zip(both, single) {
+                XCTAssertEqual(a.center, b.center)
+                XCTAssertEqual(a.radius, b.radius)
+                XCTAssertEqual(a.alpha, b.alpha)
+                let offset = hypot(a.center.x - second.center.x, a.center.y - second.center.y)
+                XCTAssertLessThan(offset + a.radius + CityScale.world(2), second.radius)
+                XCTAssertLessThan(a.radius, second.radius / 2)
+            }
+        }
     }
 
     func testLightningOnlyFlashesInStorm() {

@@ -33,6 +33,12 @@ extension CityRenderer {
         shootingStars: [CityFantasyFrame.ShootingStar] = [],
         omens: CitySkyOmens = CitySkyOmens(frame: .empty)
     ) {
+        Self.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: omens.doomsday)
+        drawBackdropSky(context: &context, size: size, sample: sample, date: date, tier: tier,
+                        wind: wind, cloudTravel: cloudTravel, shootingStars: shootingStars, omens: omens)
+    }
+
+    static func drawBackdropPaper(context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, doomsday: Bool) {
         // The lower sheet stays close to bare paper at every daylight hour;
         // only the band behind the far rim takes the hour's pigment.
         let sheet = Self.mixed(sample.skyHorizon, CalmCityStyle.paper, 0.78 * (1 - sample.night))
@@ -50,7 +56,7 @@ extension CityRenderer {
                 endPoint: CGPoint(x: 0, y: size.height)
             )
         )
-        if omens.doomsday {
+        if doomsday {
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
                 Gradient(stops: [
                     .init(color: CityFantasyFX.color(0x26182D), location: 0),
@@ -60,6 +66,13 @@ extension CityRenderer {
                     .init(color: CityFantasyFX.color(0x211A2C), location: 1)
                 ]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
         }
+    }
+
+    func drawBackdropSky(
+        context: inout GraphicsContext, size: CGSize, sample: CityPalette.Sample, date: Date,
+        tier: WeatherTier, wind: Double, cloudTravel: Double?,
+        shootingStars: [CityFantasyFrame.ShootingStar], omens: CitySkyOmens
+    ) {
         let unit = min(size.width, size.height)
         let pixelArtActive = renderStyle == .voxel || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -269,51 +282,64 @@ extension CityRenderer {
         }
     }
 
-    /// All floating pieces (including their hit boxes and emitters) use the
-    /// same lift, including the projection on the basin under the mist.
-    func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval) -> CGFloat {
-        Self.liveCivicIslandFloatZ(for: plot, time: time, reduceMotion: reduceMotion)
-    }
-
-    nonisolated static func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval, reduceMotion: Bool) -> CGFloat {
-        let base = 1.9 - 0.14 * CGFloat(plot.cpuBucket ?? 0)
-        guard !reduceMotion else { return base }
-        let load = Double(plot.cpuBucket ?? 0) / 4
-        let phase = Double(plot.x * 0.13 + plot.y * 0.21)
-        return base + CGFloat(0.23 * (1 - 0.80 * load) * sin(time * 0.85 + phase))
-    }
-
-    nonisolated static let worksChasmFloorZ: CGFloat = -5.4
-
-    func islandShadow(for plot: CityPlot, time: TimeInterval, lighting: CityLighting.Sample) -> CGRect {
-        let lift = liveCivicIslandFloatZ(for: plot, time: time) + CivicArchetype.slabHeight
-        let floorZ = Self.worksChasmFloorZ
-        let delta = lighting.displacement(height: lift - floorZ)
-        let center = IsoProjection.project(plot.x + plot.w / 2 + delta.width,
-                                           plot.y + plot.d / 2 + delta.height, floorZ)
-        let span = (plot.w + plot.d) * (0.53 - 0.012 * lift)
+    func islandShadow(for pose: SitePose, receiverZ: CGFloat, lighting: CityLighting.Sample) -> CGRect {
+        let r = pose.site.footprint
+        let gap = pose.deckZ - receiverZ
+        let delta = lighting.displacement(height: gap)
+        let center = IsoProjection.project(r.midX + delta.width, r.midY + delta.height, receiverZ)
+        let span = (r.width + r.height) * max(0.30, 0.53 - 0.008 * gap)
         let rx = span * IsoProjection.s, ry = span * IsoProjection.fy
         return CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
     }
 
-    func drawIslandShadows(context: inout GraphicsContext, chasm: CGRect, plan: CityRenderPlan,
-                           time: TimeInterval, lighting: CityLighting.Sample) {
-        var canvas = context
-        var clipped = false
-        for plot in scape.plots where civicIslandKey(for: plot) != nil {
-            let rect = islandShadow(for: plot, time: time, lighting: lighting)
-            guard plan.visibleRect.intersects(rect) else { continue }
-            if !clipped {
-                // The pit rim conceals the near edge of its recessed floor.
-                canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0))
-                canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height,
-                                                z: Self.worksChasmFloorZ))
-                clipped = true
-            }
-            fillSoftRadialEllipse(context: &canvas, center: CGPoint(x: rect.midX, y: rect.midY),
+    /// The water and exposed ledges receive different sections of each light
+    /// and different projections of the island. Exclude masonry from the river.
+    func drawCanyonReceivers(context: inout GraphicsContext, chasm: CGRect, plan: CityRenderPlan,
+                             lighting: CityLighting.Sample) {
+        let opening = Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0)
+        guard plan.visibleRect.intersects(opening.boundingRect) else { return }
+        var basin = context
+        basin.clip(to: opening)
+        var water = basin
+        let river = LightReceiver(footprint: chasm, elevation: CanyonTerrain.waterZ, material: .water)
+        water.clip(to: river.path)
+        var outcrops = Path()
+        func shadow(_ ctx: inout GraphicsContext, _ pose: SitePose, _ z: CGFloat) {
+            let rect = islandShadow(for: pose, receiverZ: z, lighting: lighting)
+            guard plan.visibleRect.intersects(rect) else { return }
+            fillSoftRadialEllipse(context: &ctx, center: CGPoint(x: rect.midX, y: rect.midY),
                                   radiusX: rect.width / 2, radiusY: rect.height / 2,
                                   color: Self.shadowInk.opacity(lighting.shadowOpacity + lighting.contactOpacity * 0.7))
         }
+        for plot in scape.plots where plot.isCivic {
+            let pose = sitePose(for: plot)
+            let site = pose.site, r = site.support
+            let bed = LightReceiver(footprint: r, elevation: site.bedrockContactZ, material: .bedrock)
+            let cap = bed.path
+            guard plan.visibleRect.intersects(cap.boundingRect.insetBy(dx: 0, dy: -15)) else { continue }
+            let top = bed.elevation, base = river.elevation
+            outcrops.move(to: IsoProjection.project(r.minX, r.minY, top))
+            outcrops.addLine(to: IsoProjection.project(r.maxX, r.minY, top))
+            outcrops.addLine(to: IsoProjection.project(r.maxX, r.minY, base))
+            outcrops.addLine(to: IsoProjection.project(r.maxX, r.maxY, base))
+            outcrops.addLine(to: IsoProjection.project(r.minX, r.maxY, base))
+            outcrops.addLine(to: IsoProjection.project(r.minX, r.maxY, top))
+            outcrops.closeSubpath()
+            var shelf = basin
+            shelf.clip(to: cap)
+            shadow(&shelf, pose, top)
+            if !pose.powered {
+                let foot = site.keelCenter
+                fillSoftRadialEllipse(context: &shelf, center: IsoProjection.project(foot.x, foot.y, top),
+                                      radiusX: 23, radiusY: 12, color: Self.shadowInk.opacity(0.58))
+            }
+            voxelFrame?.drawPools(context: &shelf, receiver: bed)
+        }
+        if !outcrops.isEmpty { water.clip(to: outcrops, options: .inverse) }
+        for plot in scape.plots where plot.isCivic {
+            shadow(&water, sitePose(for: plot), river.elevation)
+        }
+        voxelFrame?.drawPools(context: &water, receiver: river)
     }
 
     private static let chasmMistKeys = ["chasm.mist.0", "chasm.mist.1"]
@@ -365,7 +391,7 @@ extension CityRenderer {
         }
         var mist = context
         mist.clip(to: clip)
-        let opacity = 0.66 - 0.30 * sample.night
+        let opacity = 0.23 - 0.10 * sample.night
         let firstKey = renderStyle == .sprites ? spriteAtlas.firstAvailableKey(Self.chasmMistKeys) : nil
         let secondKey = firstKey != nil && spriteAtlas.hasSprite(key: "chasm.mist.1") ? "chasm.mist.1" : firstKey
         var radiusX: CGFloat = 88
@@ -624,49 +650,84 @@ extension CityRenderer {
         drawing.apply(to: &context)
     }
 
-    /// Paint the island's rock and water below the independently sorted occupants.
-    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat,
-                              waterfall: Bool, time: TimeInterval, load: Double, ruined: Bool) {
+    /// Clip only the near walls. The deck can hover above the far coping.
+    func clipCanyonDepth(_ context: inout GraphicsContext) {
+        guard let rim = staticPaths.canyon?.rim else { return }
+        let far = IsoProjection.project(rim.minX, rim.minY, 14)
+        let left = IsoProjection.project(rim.minX, rim.maxY)
+        let right = IsoProjection.project(rim.maxX, rim.minY)
+        var path = Path()
+        path.addLines([CGPoint(x: left.x, y: far.y), CGPoint(x: right.x, y: far.y), right,
+                       IsoProjection.project(rim.maxX, rim.maxY), left])
+        path.closeSubpath()
+        context.clip(to: path)
+    }
+
+    /// Socket and anchor are on the outer +Y face. The chain pays out with
+    /// lift and sags when switched off, without moving either endpoint.
+    func drawPowerChain(context: inout GraphicsContext, pose: SitePose, load: Double, broken: Bool) {
+        let socket = pose.tetherSocket, anchor = pose.site.powerAnchor
+        let a = IsoProjection.project(socket.x, socket.y, socket.z)
+        let b = IsoProjection.project(anchor.x, anchor.y, anchor.z)
+        let core = pose.powered ? Color(red: 0.39, green: 0.91, blue: 1) : CalmCityStyle.road.color
+        let links = max(2, Int(hypot(b.x - a.x, b.y - a.y) / 4))
+        var strand = Path(), rings = Path()
+        for i in 0...links {
+            let t = CGFloat(i) / CGFloat(links)
+            let sag: CGFloat = pose.powered ? 0 : t * (1 - t) * 28
+            let point = CGPoint(x: a.x + (b.x - a.x) * t - sag, y: a.y + (b.y - a.y) * t + sag)
+            if broken && t > 0.22 && t < 0.88 { continue }
+            if i == 0 || (broken && t >= 0.88 && CGFloat(i - 1) / CGFloat(links) < 0.88) {
+                strand.move(to: point)
+            } else { strand.addLine(to: point) }
+            let width: CGFloat = i.isMultiple(of: 2) ? 3.8 : 2.2
+            rings.addRect(CGRect(x: point.x - width / 2, y: point.y - 1, width: width, height: 2))
+        }
+        context.stroke(strand, with: .color(CalmCityStyle.ink.color), lineWidth: 3.3)
+        context.fill(rings, with: .color(core.opacity(pose.powered ? 0.65 + 0.35 * load : 0.7)))
+        if pose.powered { context.stroke(strand, with: .color(core.opacity(0.38 + 0.62 * load)), lineWidth: 1.2) }
+        for point in [a, b] {
+            let socket = CGRect(x: point.x - 3, y: point.y - 2.5, width: 6, height: 5)
+            context.fill(Path(socket), with: .color(CalmCityStyle.ink.color))
+            context.fill(Path(socket.insetBy(dx: 1, dy: 1)), with: .color(core))
+        }
+    }
+
+    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, pose: SitePose,
+                              time: TimeInterval, load: Double, broken: Bool) {
+        clipCanyonDepth(&context)
         let texels = CityVoxelProps.islandTexelsPerUnit
         let width = max(1, Int((plot.w * texels).rounded()))
         let depth = max(1, Int((plot.d * texels).rounded()))
         let variant = Self.byteHash(plot.id) & 7
-        let surfaceZ = floatZ + CivicArchetype.slabHeight
+        let surfaceZ = pose.deckZ
         let x = plot.x + plot.w / 2, y = plot.y + plot.d / 2
         let anchor = IsoProjection.project(x, y, surfaceZ)
         let night = ((voxelFrame?.sample.night ?? 0) * 16).rounded() / 16
-        let spill = CityVoxelProps.chasmBounce(width: width, depth: depth, night: night)
-        let era = runtimeEra(for: plot)
+        let spill = pose.powered ? CityVoxelProps.chasmBounce(width: width, depth: depth, night: night) : []
+        let era = pose.powered ? runtimeEra(for: plot) : .idle
+        let waterfall = pose.waterfall != nil
         drawVoxel(
-            context: &context, key: "island.slate.\(width).\(depth).\(variant).\(waterfall).e\(era.rawValue)",
+            context: &context, key: "island.slate.\(width).\(depth).\(variant).\(pose.powered).\(waterfall).e\(era.rawValue)",
             at: anchor, surfaceZ: surfaceZ, scale: CityScale.islandScale, extraLights: spill
         ) {
-            CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
+            CityVoxelProps.island(width: width, depth: depth, variant: variant, powered: pose.powered, waterfall: waterfall, era: era)
         }
-        if !ruined {
-            CityVoxelProps.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era) { crystal in
-                let p = crystal.glint
-                let facet = IsoProjection.project(x + CGFloat(p.x) / texels, y + CGFloat(p.y) / texels,
-                                                  surfaceZ + CGFloat(p.z) / texels)
-                CityWeatherFX.drawIslandCrystalGlow(context: &context, at: facet, load: load,
-                                                   time: reduceMotion ? 0 : time, era: era, crystalBlue: crystal.blue)
-            }
+        drawPowerChain(context: &context, pose: pose, load: load, broken: broken)
+        guard pose.powered else { return }
+        CityVoxelProps.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era) { crystal in
+            let p = crystal.glint
+            let facet = IsoProjection.project(x + CGFloat(p.x) / texels, y + CGFloat(p.y) / texels, surfaceZ + CGFloat(p.z) / texels)
+            CityWeatherFX.drawIslandCrystalGlow(context: &context, at: facet, load: load,
+                                               time: reduceMotion ? 0 : time, era: era, crystalBlue: crystal.blue)
         }
-        guard waterfall else { return }
-        let spillY = CityVoxelProps.islandSpillY(depth: depth)
-        let lipX = width - width / 2
-        let lip = IsoProjection.project(x + CGFloat(lipX) / texels, y + CGFloat(spillY) / texels, surfaceZ)
-        let speed = 1 + 0.35 * Double(plot.cpuBucket ?? 0)
-        let phase = reduceMotion ? 0 : Int((time * speed * 4).rounded(.down)) & 3
+        guard let fall = pose.waterfall else { return }
+        let lip = IsoProjection.project(fall.lip.x, fall.lip.y, surfaceZ)
+        let phase = reduceMotion ? 0 : Int((time * (1 + 1.4 * load) * 4).rounded(.down)) & 3
         let span = CityVoxelProps.islandSpillHalfWidth(depth: depth)
-        let drop = min(88, max(44, depth / 3))
-        let shift = SIMD3(Float(lipX), Float(spillY), 0)
-        let spillLights = spill.map { light in
-            CityPixelLight(position: light.position - shift, color: light.color,
-                           radius: light.radius, intensity: light.intensity)
-        }
+        let drop = fall.dropTexels
         drawVoxel(context: &context, key: "island.waterfall.\(span).\(drop).\(phase)", at: lip,
-                  surfaceZ: surfaceZ, scale: CityScale.islandScale, extraLights: spillLights, nearbyLights: false) {
+                  surfaceZ: surfaceZ, scale: CityScale.islandScale) {
             CityVoxelProps.islandWaterfall(halfWidth: span, drop: drop, phase: phase)
         }
     }

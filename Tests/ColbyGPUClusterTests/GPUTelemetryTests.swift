@@ -130,6 +130,11 @@ final class GPUTelemetryParsingTests: XCTestCase {
         XCTAssertNil(node.memoryUsedMiB)
         XCTAssertNil(node.memoryTotalMiB)
         XCTAssertNil(node.powerDrawWatts)
+        XCTAssertEqual(node.reportedPower?.watts, 15.8)
+        XCTAssertEqual(node.reportedPower?.count, 1)
+        XCTAssertEqual(node.reportedMemory?.used, 100)
+        XCTAssertEqual(node.reportedMemory?.total, 23_034)
+        XCTAssertEqual(node.reportedMemory?.count, 1)
         // A maximum stays meaningful under partial coverage.
         XCTAssertEqual(node.temperatureCelsius, 27)
     }
@@ -185,6 +190,21 @@ final class GPUTelemetryParsingTests: XCTestCase {
         XCTAssertNil(node.utilizationPercent)
         XCTAssertNil(node.devices[0].memoryUsedMiB)
         XCTAssertTrue(node.isPartial)
+    }
+
+    func testMissingFractionalAndInvalidIndicesNeverClaimAPhysicalSlot() throws {
+        let payload = """
+        {"timestamp": "2026-08-25T23:00:00Z", "nodes": [
+          {"node":"n2","gpus":[{"utilization_percent":10},{"index":1.9,"utilization_percent":20},
+            {"index":-3,"utilization_percent":30},{"index":0,"utilization_percent":80}]}
+        ]}
+        """
+        let snapshot = try GPUTelemetryReader.snapshot(from: Data(payload.utf8), sourcePath: nil)
+        let node = try XCTUnwrap(snapshot.nodes["n2"])
+        XCTAssertEqual(node.utilizationPercent, 35)
+        XCTAssertEqual(node.device(at: 0)?.utilizationPercent, 80)
+        XCTAssertNil(node.device(at: 1))
+        XCTAssertEqual(node.devices.compactMap(\.index), [0])
     }
 
     func testDuplicateNodeAndDeviceEntriesDoNotDoubleCountCoverage() throws {

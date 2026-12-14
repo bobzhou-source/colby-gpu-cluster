@@ -407,6 +407,66 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertEqual(snapshot.headline, ClusterSnapshot.empty.headline)
     }
 
+    func testPublisherCensusPreservesHealthAllocationAndCoverageSeparately() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:04Z",
+         "coverage":{
+           "nodes":{"status":"complete","observed_at":"2026-12-05T14:00:00Z"},
+           "jobs":{"status":"complete","observed_at":"2026-12-05T14:00:01Z"},
+           "node_details":{"status":"partial","observed_at":"2026-12-05T14:00:04Z"},
+           "reservations":{"status":"unavailable","observed_at":null}},
+         "nodes":[
+           {"name":"g1","state":"mixed+maint","gpus":[{"type":"H200","total":4,"used":2}],
+            "gpu_usage_source":"slurm_gres_used","last_busy_at":"2026-12-05T13:59:00Z"},
+           {"name":"g2","state":"idle*@","gpus_total":2,"gpus_used":0},
+           {"name":"g3","state":"idle-","gpus_total":2,"gpus_used":0},
+           {"name":"c1","state":"idle","partitions":["normal"],"gpus_total":0,
+            "cpus_total":64,"cpus_alloc":0,"cpus_idle":48,"mem_total_mb":512000,"mem_alloc_mb":null}],
+         "jobs":[
+           {"id":"1","state":"COMPLETING","nodes":["g1","g1"],"partition":"gpu","gres":"gres/gpu:H200:2",
+            "allocated_gpus":{"g1":[{"index":0,"type":"H200"},{"index":3,"type":"H200"}]}},
+           {"id":"2","state":"SUSPENDED","nodes":["c1"],"partition":"normal","gpus":0},
+           {"id":"3","state":"PENDING","partition":"normal","gpus":0,"start_estimate":"2026-12-05T15:00:00Z"}],
+         "reservations":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8), localPath: "/tmp/status.json")
+        XCTAssertFalse(snapshot.hasMissingHubSchedulerData)
+        XCTAssertTrue(snapshot.queuePublished)
+        XCTAssertNil(snapshot.reservationNodes)
+        XCTAssertEqual(snapshot.coverage?["nodes"]?.observedAt, snapshot.generatedAt.addingTimeInterval(-4))
+        let gpu = try XCTUnwrap(snapshot.nodes.first { $0.name == "g1" })
+        XCTAssertEqual(gpu.schedulerState, "mixed+maint")
+        XCTAssertEqual(gpu.stateLabel, "Maintenance")
+        XCTAssertEqual(gpu.lastBusyAt, snapshot.generatedAt.addingTimeInterval(-64))
+        XCTAssertEqual(gpu.gpuUsageSource, "slurm_gres_used")
+        XCTAssertEqual(gpu.jobs.map(\.id), ["1"])
+        let job = try XCTUnwrap(gpu.jobs.first)
+        XCTAssertEqual(job.gpuRequests, [.init(type: "H200", count: 2)])
+        XCTAssertEqual(job.allocatedGPUs?["g1"]?.compactMap(\.index), [0, 3])
+        XCTAssertEqual(snapshot.nodes.first { $0.name == "g2" }?.stateLabel, "Not responding")
+        XCTAssertEqual(snapshot.nodes.first { $0.name == "g3" }?.stateLabel, "Idle · held for a queued job")
+        let cpu = try XCTUnwrap(snapshot.cpuNodes.first)
+        XCTAssertEqual(cpu.cpu?.free, 48)
+        XCTAssertEqual(cpu.memoryMB, .init(total: 512000, allocated: nil))
+        XCTAssertEqual(cpu.jobs.first?.state, "SUSPENDED")
+        XCTAssertNil(cpu.jobs.first?.allocatedGPUs)
+        XCTAssertEqual(snapshot.cpuPending.first?.startEstimate, ISO8601Parsing.date("2026-12-05T15:00:00Z"))
+    }
+
+    func testIncompleteCensusDoesNotRepresentPublishedRowsAsACompleteQueue() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z",
+         "coverage":{"nodes":{"status":"complete","observed_at":"2026-12-05T14:00:00Z"},
+                     "jobs":{"status":"partial","observed_at":"2026-12-05T14:00:00Z","partitions":["debug"]}},
+         "nodes":[],"jobs":[{"id":1,"state":"PENDING","partition":"debug","gpus":0}]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        XCTAssertEqual(snapshot.missingHubSchedulerFields, ["snapshot.jobs"])
+        XCTAssertEqual(snapshot.coverage?["jobs"]?.partitions, ["debug"])
+        XCTAssertFalse(snapshot.queuePublished)
+        XCTAssertEqual(snapshot.cpuPending.map(\.id), ["1"])
+    }
+
     // MARK: - Rejections
 
     func testUnsupportedSchemaIsRejected() {

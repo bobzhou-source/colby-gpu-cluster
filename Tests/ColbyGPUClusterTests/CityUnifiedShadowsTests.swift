@@ -67,6 +67,33 @@ final class CityUnifiedShadowsTests: XCTestCase {
         XCTAssertGreaterThan(hypot(translated.x - point.x, translated.y - point.y), pitch)
     }
 
+    func testRaisedBridgeCastsOntoTheWaterDatumNotTheRoadGrade() throws {
+        let bridge = CityVoxelProps.bridgeWaterCaster()
+        let litFromEast = CityLighting.sample(palette: CityPalette.sample(t: 0.29))
+        let litFromWest = CityLighting.sample(palette: CityPalette.sample(t: 0.742))
+        let stride = 3
+        let east = try XCTUnwrap(bridge.shadow(lighting: litFromEast, stride: stride, layer: .opaqueCast))
+        let west = try XCTUnwrap(bridge.shadow(lighting: litFromWest, stride: stride, layer: .opaqueCast))
+        XCTAssertGreaterThan(east.anchor.x, west.anchor.x, "morning and evening cast toward opposite banks")
+        let eastInk = try XCTUnwrap(east.image.dataProvider?.data) as Data
+        let westInk = try XCTUnwrap(west.image.dataProvider?.data) as Data
+        XCTAssertNotEqual(eastInk, westInk)
+
+        let density = CityScale.groundTexelsPerWorldUnit
+        let drop = Int((-CityWaterline.surfaceZ * density).rounded())
+        let higher = try XCTUnwrap(bridge.shadow(lighting: litFromEast, stride: stride,
+                                               elevation: -drop, layer: .opaqueCast))
+        let pitch = IsoProjection.s * CGFloat(stride) / density
+        let water = IsoProjection.project(CityBridge.deck.midX, CityBridge.deck.midY, CityWaterline.surfaceZ)
+        let street = IsoProjection.project(CityBridge.deck.midX, CityBridge.deck.midY)
+        let delta = CityRenderer.pavementCastAnchor(.zero, height: CGFloat(drop) / density,
+                                                    geometry: litFromEast.geometryKey)
+        XCTAssertLessThan(delta.x, 0)
+        XCTAssertEqual(water.x - east.anchor.x * pitch, street.x - higher.anchor.x * pitch + delta.x, accuracy: pitch)
+        XCTAssertEqual(water.y - east.anchor.y * pitch,
+                       street.y - higher.anchor.y * pitch + delta.y + CityWaterline.screenDrop, accuracy: pitch)
+    }
+
     func testCreasesUseNativeTexelsAndPlinthHasItsOwnDatum() {
         var model = CityVoxelStack(baseZ: 25)
         model.box(-48, -48, 25, 96, 96, 24, 0xFFFFFF)
@@ -125,29 +152,76 @@ final class CityUnifiedShadowsTests: XCTestCase {
         }
     }
 
-    func testIslandDropTracksBobbingAndLightButFreezesWithReducedMotion() throws {
+    func testIslandShadowTracksPhysicalDeckAndEachReceiverWithoutTimeDrift() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
         let scape = CityScape.build(snapshot: CityRenderHarness.civicSnapshot(date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false)
-        let plot = try XCTUnwrap(scape.plots.first { $0.isCivic })
+        let plot = try XCTUnwrap(scape.plots.first { $0.isCivic && ($0.cpuFraction ?? 0) > 0 })
+        let site = try XCTUnwrap(paths.canyon?.landingSites[plot.id])
         let moon = CityLighting.sample(palette: CityPalette.sample(t: 0.94))
         let sun = CityLighting.sample(palette: CityPalette.sample(t: 0.37))
-        let start = renderer.islandShadow(for: plot, time: 0, lighting: moon)
-        let end = renderer.islandShadow(for: plot, time: 2, lighting: moon)
-        let floor = CityRenderer.worksChasmFloorZ
-        let casterHeight = renderer.liveCivicIslandFloatZ(for: plot, time: 0) + CivicArchetype.slabHeight - floor
-        let atFloor = moon.displacement(height: casterHeight)
-        let center = IsoProjection.project(plot.x + plot.w / 2 + atFloor.width, plot.y + plot.d / 2 + atFloor.height, floor)
-        XCTAssertEqual(start.midY, center.y, accuracy: 0.00001)
-        let lift = renderer.liveCivicIslandFloatZ(for: plot, time: 2) - renderer.liveCivicIslandFloatZ(for: plot, time: 0)
-        let delta = moon.displacement(height: lift)
-        XCTAssertNotEqual(start.midX, end.midX)
-        XCTAssertEqual(end.midX - start.midX, (delta.width - delta.height) * IsoProjection.s, accuracy: 0.00001)
-        XCTAssertNotEqual(start.midX, renderer.islandShadow(for: plot, time: 0, lighting: sun).midX)
+        let up = site.pose(powered: true), down = site.pose(powered: false)
         let still = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
-        XCTAssertEqual(still.islandShadow(for: plot, time: 0, lighting: moon),
-                       still.islandShadow(for: plot, time: 2, lighting: moon))
+        for z in [CanyonTerrain.waterZ, site.bedrockContactZ] {
+            let projected = renderer.islandShadow(for: up, receiverZ: z, lighting: moon)
+            let delta = moon.displacement(height: up.deckZ - z)
+            let center = IsoProjection.project(plot.x + plot.w / 2 + delta.width, plot.y + plot.d / 2 + delta.height, z)
+            XCTAssertEqual(projected.midX, center.x, accuracy: 0.00001)
+            XCTAssertEqual(projected.midY, center.y, accuracy: 0.00001)
+            XCTAssertNotEqual(projected.midX, renderer.islandShadow(for: down, receiverZ: z, lighting: moon).midX)
+            XCTAssertNotEqual(projected.midX, renderer.islandShadow(for: up, receiverZ: z, lighting: sun).midX)
+            XCTAssertEqual(projected, still.islandShadow(for: still.sitePose(for: plot), receiverZ: z, lighting: moon))
+        }
+    }
+
+    func testCanyonFloorLightsCannotDisplaceARoofEmitterAtTheSameXY() throws {
+        let scape = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
+        let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths,
+                                                date: Date(timeIntervalSince1970: 1_700_000_000),
+                                                band: .street, reduceMotion: false)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: frame, time: 0,
+                                   flash: 0, cameraScale: 1, interacting: false)
+        for i in 0..<5 {
+            field.emit(SIMD3(2, 8, -16), 0x00EE00 + UInt32(i), 4, 4)
+        }
+        field.emit(SIMD3(2, 8, 8), 0xFFDDEE, 2, 1)
+        let deck = IsoProjection.project(2, 8, 3.5)
+        XCTAssertTrue(field.lights(at: deck, surfaceZ: 3.5).isEmpty)
+        XCTAssertEqual(field.lights(at: deck, surfaceZ: 3.5, zRange: 0...5).map(\.color), [0xFFDDEE])
+        let below = field.lights(at: IsoProjection.project(2, 8, -16), surfaceZ: -16)
+        XCTAssertEqual(below.count, 4)
+        XCTAssertFalse(below.contains { $0.color == 0xFFDDEE })
+    }
+
+    func testLightCellRevisionTracksChangesWithinAndAcrossFrames() throws {
+        let scape = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
+        let state = CityWorldSimulation().frame(scape: scape, staticPaths: paths,
+                                                date: Date(timeIntervalSince1970: 1_700_000_000),
+                                                band: .street, reduceMotion: false)
+        func field(at x: Float) -> CityVoxelFrame {
+            let frame = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: state, time: 0,
+                                       flash: 0, cameraScale: 3.2, interacting: false)
+            frame.emit(SIMD3(x, 8, 0), 0xFFFFFF, 4, 1)
+            return frame
+        }
+        let point = IsoProjection.project(2, 8)
+        let original = field(at: 2)
+        let first = try XCTUnwrap(original.lightQuery(at: point, surfaceZ: 0, around: nil))
+        let unchanged = field(at: 2)
+        let same = try XCTUnwrap(unchanged.lightQuery(at: point, surfaceZ: 0, around: nil))
+        XCTAssertEqual(first.revision, same.revision)
+
+        let changed = field(at: 3)
+        let moved = try XCTUnwrap(changed.lightQuery(at: point, surfaceZ: 0, around: nil))
+        XCTAssertNotEqual(same.revision, moved.revision)
+        let movedLight = try XCTUnwrap(changed.lights(moved, extent: 1.8, zRange: 0...0).first)
+        XCTAssertEqual(movedLight.position.x, Float(CityScale.groundTexelsPerWorldUnit), accuracy: 0.001)
+
+        changed.emit(SIMD3(2, 8, 0), 0xFFAA44, 4, 1)
+        let added = try XCTUnwrap(changed.lightQuery(at: point, surfaceZ: 0, around: nil))
+        XCTAssertNotEqual(added.revision, moved.revision)
+        XCTAssertEqual(changed.lights(added, extent: 1.8, zRange: 0...0).map(\.color), [0xFFFFFF, 0xFFAA44])
     }
 
     func testPodiumPointLightLookupReturnsLocalCoordinates() throws {

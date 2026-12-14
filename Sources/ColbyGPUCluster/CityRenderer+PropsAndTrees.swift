@@ -806,7 +806,7 @@ extension CityRenderer {
         let off = power.lampOut(point)
         if off && renderStyle == .voxel && power.lampFallen(point) {
             drawVoxel(context: &context, key: "prop.lantern.broken", at: ground) { CityVoxelProps.brokenLantern() }
-            if shadowLighting == nil && !reduceMotion {
+            if shadowLighting == nil && !reduceMotion && voxelFrame?.policy.wet != true {
                 let tick = Int(ruinTime * 12) &+ Int(point.x * 13 + point.y * 7)
                 if tick & 15 < 5 {
                     var sparks = Path()
@@ -821,7 +821,7 @@ extension CityRenderer {
             }
             return
         }
-        if shadowLighting == nil && !off {
+        if shadowLighting == nil && !off && renderStyle == .sprites {
             let headGlow = IsoProjection.project(point.x, point.y, glowZ)
             let haloRadius = 3.2 * multiplier
             context.fill(
@@ -1186,10 +1186,6 @@ extension CityRenderer {
 
     static func drawsFarTraffic(in _: ZoomBand) -> Bool { true }
 
-    nonisolated static func parkedCarID(_ car: CityPlacementPlan.ParkedCar) -> String {
-        car.id
-    }
-
     func vehicleDepthBox(_ car: CityVehicle) -> CityWorldBox {
         if renderStyle != .voxel, case .ambient = car.kind { return Self.farTrafficDescriptor(for: car).box }
         return CityVoxelVehicles.depthBox(for: car)
@@ -1236,10 +1232,6 @@ extension CityRenderer {
         let center = car.voxelCenter
         let world = (center.x, center.y)
         switch car.kind {
-        case .curb:
-            let token = Self.carBodyTokens[(car.roadStyleHash / 10) % Self.carBodyTokens.count]
-            drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: token, sample: sample,
-                    kind: car.roadStyle, lampsOn: false, bodyToken: token, desaturate: 0.25)
         case let .commute(color), let .queued(color):
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction,
                     colorToken: CityParkingGeometry.commuterPaint(color, seed: car.roadStyleHash), sample: sample,
@@ -1350,9 +1342,7 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         kind: CityScale.Vehicle,
         lampsOn: Bool,
-        braking: Bool = false,
-        bodyToken: RGB? = nil,
-        desaturate: Double = 0
+        braking: Bool = false
     ) {
         let center = CGPoint(x: world.0, y: world.1)
         let alongX = abs(heading.dx) >= abs(heading.dy)
@@ -1362,14 +1352,7 @@ extension CityRenderer {
         let lowerZ = wheelRadius * 0.6
         let shoulderZ = kind.height * 0.57
         let roofZ = kind == .taxi ? CityScale.Vehicle.sedan.height : kind.height
-        let bodyRGB = bodyToken.map { desaturate > 0 ? Self.mixed($0, CalmCityStyle.paper, desaturate) : $0 }
-        let bodyTokenResolved: RGB
-        switch kind {
-        case .sedan, .van, .serviceTruck:
-            bodyTokenResolved = bodyRGB ?? colorToken
-        case .taxi:
-            bodyTokenResolved = Self.mixed(Self.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, 0.05), CalmCityStyle.paper, desaturate)
-        }
+        let bodyTokenResolved = kind == .taxi ? Self.mixed(CalmCityStyle.marigold, CalmCityStyle.ink, 0.05) : colorToken
         // Bodies join the nocturne; only lamps and headlight cones stay emissive.
         let bodyColor = nightified(bodyTokenResolved, sample: sample, attenuation: 0.85).opacity(0.98)
         let glassToken = kind == .taxi ? Self.mixed(CalmCityStyle.water, CalmCityStyle.ink, 0.3) : CalmCityStyle.water
@@ -1385,7 +1368,7 @@ extension CityRenderer {
                flipX: !alongX,
                sample: sample,
                litFraction: lampsOn ? (sample.night > 0.2 ? 1.0 : 0.25) : 0,
-               opacity: desaturate > 0 ? 0.90 : 1.0,
+               opacity: 1,
                accentColor: bodyColor
            ) {
             return
@@ -1473,7 +1456,7 @@ extension CityRenderer {
                 length: kind.length * 0.6,
                 width: kind.width * 0.96
             )
-            let cargoColor = nightified(bodyRGB.map { Self.mixed(CalmCityStyle.paper, $0, 0.55) } ?? CalmCityStyle.paper, sample: sample, attenuation: 0.85)
+            let cargoColor = nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.85)
             let cab = CityActorFootprints.orientedRectangle(
                 center: CGPoint(x: center.x + axis.dx * kind.length * 0.27, y: center.y + axis.dy * kind.length * 0.27),
                 heading: axis,
@@ -1524,16 +1507,6 @@ extension CityRenderer {
             )
         }
     }
-
-    /// The `carColor(for:)` palette restated as 0...255 RGB tokens so van
-    /// two-tone and curb desaturation mixes stay in token space.
-    static let carBodyTokens: [RGB] = [
-        RGB(r: 63.75, g: 224.4, b: 234.6),
-        RGB(r: 255, g: 79.05, b: 160.65),
-        RGB(r: 255, g: 209.1, b: 63.75),
-        RGB(r: 234.6, g: 239.7, b: 249.9),
-        RGB(r: 76.5, g: 132.6, b: 242.25),
-    ]
 
     private func drawCarLamp(context: inout GraphicsContext, at world: (CGFloat, CGFloat), sideFace: Bool,
                              height: CGFloat, color: Color) {

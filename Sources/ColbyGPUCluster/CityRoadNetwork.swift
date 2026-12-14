@@ -317,12 +317,15 @@ struct CityRoadNetwork: Sendable {
     /// Extent of the outer yellow stripe on a boulevard.
     static let boulevardPaintHalfWidth: CGFloat = 0.22
     static let countryTurnaround: CGFloat = 2.0
-    /// A stretch of bridge approach gives every commuter the same inbound
-    /// lane before its first turn at the boulevard.
-    static let commuteEntry = CGPoint(x: CityBridge.centerX, y: CityBridge.join.y - 4)
+    /// Two inbound tracks between the centre paint and the raised walk.
+    /// One world unit leaves > 0.2 between two service trucks. The queue
+    /// feeds the inner through lane before the first boulevard stop bar.
+    static let bridgeThroughOffset = boulevardPaintHalfWidth + 0.5
+    static let bridgeQueueOffset = bridgeThroughOffset + 1
+    static let commuteEntry = CGPoint(x: CityBridge.centerX, y: CityBridge.join.y - 8)
 
     static var commuteLaneEntry: CGPoint {
-        CGPoint(x: commuteEntry.x - rightLaneOffset(half: CityBridge.halfWidth, marking: .boulevard), y: commuteEntry.y)
+        CGPoint(x: commuteEntry.x - bridgeThroughOffset, y: commuteEntry.y)
     }
 
     static func rightLaneOffset(half: CGFloat, marking: Marking) -> CGFloat {
@@ -382,6 +385,9 @@ struct CityRoadNetwork: Sendable {
                 return abs(rx * direction.dy - ry * direction.dx) < 0.0001
                     && cityPointSegmentDistance(mid, road.a, road.b) < 0.0001
             }.max { $0.half < $1.half }
+            if a.x == CityBridge.centerX, b.x == a.x, direction.dy > 0, a.y < CityBridge.join.y {
+                return Leg(a: a, b: b, direction: direction, offset: Self.bridgeThroughOffset)
+            }
             let bridge = CityBridge.deck.contains(mid)
             let half = road?.half ?? (bridge ? CityBridge.halfWidth : CityLocalStreetRole.block.halfWidth)
             let marking = road?.marking ?? (bridge ? .boulevard : .street)

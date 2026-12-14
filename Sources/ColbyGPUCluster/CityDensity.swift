@@ -4,7 +4,7 @@ import Foundation
 /// Job-progress-driven district density.
 ///
 /// Every plot's maximum layout is generated once by `CityAtlasLayout`; each
-/// element carries an immutable `revealStage`. A node's running-job progress
+/// element carries an immutable `revealStage`. A site's running-job progress
 /// selects one of ten construction stages, and crossing a 10% boundary
 /// unlocks only the newly assigned geometry. Refreshes therefore stay
 /// visually stable, and the retained base re-renders exactly when a stage
@@ -28,9 +28,9 @@ enum CityDensity {
     /// the band of its runtime era: elapsed runtime decides structural
     /// maturity on GPU and CPU nodes alike, and progress only picks a stage
     /// within that band. Jobs without elapsed time fall back to the kickoff
-    /// band; nodes without running jobs keep the progress-only stage.
+    /// band; sites without running jobs stay at the baseline.
     static func stage(for node: ClusterNode) -> Int {
-        let progressStage = stage(progress: windowFillFraction(for: node))
+        let progressStage = stage(progress: node.jobs.lazy.filter { $0.state == "RUNNING" }.compactMap(\.progress).max())
         let band = CityRuntimeEra(node: node).stages
         return min(band.upperBound, max(band.lowerBound, progressStage))
     }
@@ -88,7 +88,7 @@ enum CityDensity {
     static func targetStages(scape: CityScape) -> [String: Int] {
         scape.plots.reduce(into: [:]) { stages, plot in
             guard !plot.isCivic else { return }
-            stages[plot.id] = stage(for: plot.node)
+            stages[plot.id] = plot.mode == .lit ? stage(for: plot.node) : 0
         }
     }
 }

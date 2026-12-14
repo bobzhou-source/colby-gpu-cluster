@@ -66,11 +66,14 @@ import XCTest
         XCTAssertEqual(anchors.count, 6)
         let truck = CityScale.Vehicle.serviceTruck
         for anchor in anchors {
-            XCTAssertGreaterThan(anchor.x - truck.width / 2, CityBridge.deck.minX)
+            XCTAssertGreaterThan(anchor.x - truck.width / 2, CityBridge.deck.minX + 0.85)
+            XCTAssertGreaterThan(CityBridge.centerX - (CityRoadNetwork.commuteLaneEntry.x + truck.width / 2),
+                                 CityRoadNetwork.boulevardPaintHalfWidth)
             XCTAssertLessThan(anchor.x + truck.width / 2, CityRoadNetwork.commuteLaneEntry.x - truck.width / 2)
         }
         for (first, next) in zip(anchors, anchors.dropFirst()) {
-            XCTAssertGreaterThan(next.y - first.y, truck.length)
+            XCTAssertGreaterThan(first.y - next.y, truck.length)
+            XCTAssertLessThan(first.y, CityRoadNetwork.commuteEntry.y)
         }
     }
 
@@ -104,7 +107,8 @@ import XCTest
 
         XCTAssertEqual(ambientTrafficCount(runningJobs: []), 0)
         XCTAssertEqual(ambientTrafficCount(runningJobs: Array(jobs.prefix(2))), 8)
-        XCTAssertEqual(ambientTrafficCount(runningJobs: jobs), 18)
+        XCTAssertEqual(ambientTrafficCount(runningJobs: jobs), 22)
+        XCTAssertEqual(ambientTrafficCount(runningJobs: Array(repeating: jobs[0], count: 50)), 40)
         XCTAssertLessThan(ambientTrafficCount(runningJobs: Array(jobs.prefix(3))), ambientTrafficCount(runningJobs: jobs))
     }
 
@@ -114,7 +118,8 @@ import XCTest
         let date = Date(timeIntervalSinceReferenceDate: 1_000)
         let scape = CityScape.build(snapshot: ClusterSnapshot(
             generatedAt: date,
-            nodes: [node(jobs: [
+            nodes: [ClusterNode(name: "a100-01", gpuType: "A100", profile: "a100", vramGB: 80, gpuCount: 2,
+                                state: "alloc", status: .busy, stateLabel: "Allocated", jobs: [
                 job(id: "same-a", user: "alice"),
                 job(id: "same-b", user: "alice"),
             ])],
@@ -130,7 +135,7 @@ import XCTest
 
 
 
-    func testDirectorKeepsSeparateCarsForSameJobAcrossGPUPlots() {
+    func testDirectorKeepsOneCarForSameJobAcrossGPUPlots() {
         let date = Date(timeIntervalSinceReferenceDate: 1_000)
         let scape = CityScape.build(snapshot: ClusterSnapshot(
             generatedAt: date,
@@ -154,10 +159,9 @@ import XCTest
         director.reconcile(scape: scape, date: date, reduceMotion: false)
         director.reconcile(scape: scape, date: date.addingTimeInterval(1), reduceMotion: false)
 
-        XCTAssertEqual(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.count, 2)
-        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.id)).count, 2)
-        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.jobID)), ["shared-job"])
-        XCTAssertEqual(Set(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.plotID)).count, 2)
+        let commuters = scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }
+        XCTAssertEqual(commuters.map(\.jobID), ["shared-job"])
+        XCTAssertEqual(commuters.first?.plotID, scape.allocations.primaryPlotID(for: "shared-job"))
     }
 
     private func node(name: String = "a100-01", status: NodeStatus = .busy, jobs: [ClusterJob]) -> ClusterNode {

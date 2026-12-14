@@ -151,6 +151,7 @@ struct RouterView: View {
                     Text("\(error) Showing the last ranking.")
                         .lineLimit(2)
                     Spacer(minLength: 0)
+                    retryButton
                 }
                 .font(palette.text(11.5))
                 .foregroundStyle(palette.secondary)
@@ -200,6 +201,20 @@ struct RouterView: View {
         }
     }
 
+    private var retryButton: some View {
+        Button(action: onRetry) {
+            Text("Retry")
+                .font(palette.text(12, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(palette.divider) }
+        }
+        .buttonStyle(AtlasButtonStyle(palette: palette))
+        .fixedSize()
+        .help("Refresh the router ranking and ledger")
+    }
+
     private func message(_ title: String, detail: String, retry: Bool = false) -> some View {
         VStack(spacing: 6) {
             Text(title).font(palette.display(15))
@@ -207,17 +222,7 @@ struct RouterView: View {
                 .font(palette.text(12))
                 .foregroundStyle(palette.secondary)
                 .lineLimit(3)
-            if retry {
-                Button(action: onRetry) {
-                    Text("Retry")
-                        .font(palette.text(12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .frame(height: 26)
-                        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(palette.divider) }
-                }
-                .buttonStyle(AtlasButtonStyle(palette: palette))
-                .padding(.top, 2)
-            }
+            if retry { retryButton.padding(.top, 2) }
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 30)
@@ -473,7 +478,7 @@ struct RouterView: View {
                     }
                 }
                 if let error = store.harnessError {
-                    ledgerNote("\(error)\(rows.isEmpty ? "" : " Showing the last reading.")", status: .busy)
+                    ledgerNote("\(error)\(rows.isEmpty ? "" : " Showing the last reading.")", status: .busy, retry: true)
                 }
                 if store.hasLoadedHarness, store.harnessError == nil, store.leases == nil, store.board == nil {
                     ledgerNote("This hub publishes no lease registry or board.", status: .unknown)
@@ -544,7 +549,7 @@ struct RouterView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func ledgerNote(_ text: String, status: NodeStatus) -> some View {
+    private func ledgerNote(_ text: String, status: NodeStatus, retry: Bool = false) -> some View {
         HStack(spacing: 8) {
             PlotMark(color: palette.status(status))
             Text(text)
@@ -552,6 +557,7 @@ struct RouterView: View {
                 .foregroundStyle(palette.secondary)
                 .lineLimit(2)
             Spacer(minLength: 0)
+            if retry { retryButton }
         }
         .padding(.horizontal, panelInset)
         .frame(minHeight: 24)

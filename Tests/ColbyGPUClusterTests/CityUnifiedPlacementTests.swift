@@ -324,25 +324,17 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let registered = world.paths.occupancy.footprints.filter { $0.tag == .parkedCar }.map(\.rect)
             let slabs = slabs(world.scape).map(\.rect)
             let lots = world.scape.parkingLots
-            let stalls = lots.flatMap(\.stalls)
             let bays = world.scape.parkingBays
             let commute = plan.commuteSpots.values.flatMap { $0 }
             let reserved = commute + Array(plan.fleetSpots.values)
-            XCTAssertFalse(plan.parkedCars.isEmpty, world.name)
             XCTAssertFalse(commute.isEmpty, world.name)
-            let footprints = plan.parkedCars.map(\.groundFootprint) + reserved.map(\.footprint)
+            let footprints = reserved.map(\.footprint)
+            XCTAssertEqual(registered.count, footprints.count, "Only physical parking reservations belong in occupancy")
             for (index, footprint) in footprints.enumerated() {
                 XCTAssertTrue(registered.contains(footprint), "\(world.name) unregistered \(footprint)")
                 XCTAssertFalse(slabs.contains { $0.intersects(footprint) }, "\(world.name) \(footprint) clips a slab")
                 XCTAssertFalse(footprints.dropFirst(index + 1).contains { $0.intersects(footprint) },
                                "\(world.name) overlapping parking placements at \(footprint)")
-            }
-            for car in plan.parkedCars {
-                let heading = car.voxelHeading.direction
-                let inStall = stalls.contains { $0.center == car.worldPosition && $0.heading == heading && $0.rect.contains(car.groundFootprint) }
-                let inBay = bays.contains { $0.center == car.worldPosition && $0.heading == heading && $0.footprint.contains(car.groundFootprint) }
-                XCTAssertTrue(inStall || inBay, "\(world.name) \(car.id) is not in a stall or bay")
-                XCTAssertEqual(car.surfaceZ, 0, car.id)
             }
             for spot in reserved {
                 XCTAssertEqual(spot.surfaceZ, 0, world.name)
@@ -362,24 +354,22 @@ final class CityUnifiedPlacementTests: XCTestCase {
                 }
             }
 
-            let settled = settledVehicles(in: world).commuteByPlotID
+            let vehicleFrame = settledVehicles(in: world)
+            let settled = vehicleFrame.commuteByPlotID
             XCTAssertFalse(settled.values.allSatisfy(\.isEmpty), "\(world.name) never showed a commuter")
             for (plotID, cars) in settled {
                 for car in cars {
                     XCTAssertTrue(car.parked, car.id)
                     XCTAssertEqual(car.surfaceZ, 0, car.id)
                     XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, 0, car.id)
-                    let assigned: [CityParkingSpot]
-                    if case .service = car.kind,
-                       let plot = world.scape.plots.first(where: { $0.id == plotID }),
-                       let spot = plan.fleetSpots[plot.node.name] {
-                        assigned = [spot]
-                    } else {
-                        assigned = plan.commuteSpots[plotID] ?? []
-                    }
-                    XCTAssertTrue(assigned.contains {
-                        $0.center == car.worldPosition && $0.heading == car.voxelHeading.direction && $0.footprint.contains(car.groundFootprint)
-                    }, "\(car.id) rendered away from its assigned parking geometry")
+                    let asset = try XCTUnwrap(vehicleFrame.assets[car.id])
+                    let assigned = try XCTUnwrap(asset.spot)
+                    XCTAssertEqual(asset.plotID, plotID)
+                    XCTAssertEqual(asset.phase, .parked)
+                    XCTAssertTrue(reserved.contains(assigned), "\(car.id) not in the physical parking inventory")
+                    XCTAssertEqual(assigned.center, car.worldPosition)
+                    XCTAssertEqual(assigned.heading, car.voxelHeading.direction)
+                    XCTAssertTrue(assigned.footprint.contains(car.groundFootprint))
                 }
             }
         }

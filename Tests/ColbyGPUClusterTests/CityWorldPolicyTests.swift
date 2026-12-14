@@ -23,6 +23,7 @@ final class CityWorldPolicyTests: XCTestCase {
             XCTAssertEqual(p.campfireIntensity, scenario.fire, accuracy: 1e-9, scenario.name)
             XCTAssertEqual(p.campersOutside, !wet, scenario.name)
             XCTAssertEqual(p.balloonsFlying, !wet, scenario.name)
+            XCTAssertEqual(p.kitesFlying, scenario.lawn > 0, scenario.name)
             XCTAssertEqual(p.birdsActive, scenario.birds, scenario.name)
             XCTAssertEqual(p.rowboatActive, !wet, scenario.name)
             XCTAssertEqual(p.vehicleHeadlightsOn, scenario.headlamps, scenario.name)
@@ -45,8 +46,10 @@ final class CityWorldPolicyTests: XCTestCase {
             CityWorldPolicy(night: 0, weatherTier: .active, storm: false, wind: wind)
         }
         XCTAssertTrue(policy(at: 0.85).balloonsFlying)
+        XCTAssertTrue(policy(at: 0.85).kitesFlying)
         let gust = policy(at: 0.86)
         XCTAssertFalse(gust.balloonsFlying)
+        XCTAssertFalse(gust.kitesFlying)
         XCTAssertTrue(gust.birdsActive)
         XCTAssertTrue(gust.rowboatActive)
         XCTAssertEqual(gust.lawnLeisureOpacity, 1)

@@ -199,6 +199,19 @@ final class CityNPCClearanceTests: XCTestCase {
         XCTAssertEqual(kite.box.maxZ - kite.box.minZ,
                        CityScale.world(CityVoxelProps.kiteTailTexels) + CityScale.Prop.kite.height, accuracy: 1e-9)
 
+        // A stale participant list must not leave a cyan kite/string
+        // hanging over the street when rain grounds the flyer.
+        let rainy = CityWorldSimulation().frame(scape: scape, staticPaths: paths, date: start,
+                                                band: .street, reduceMotion: true,
+                                                moodOverride: frame.mood.withWeatherTier(.surge), sample: sample)
+        renderer.voxelFrame = CityVoxelFrame(sample: sample, frame: rainy, time: 0, flash: 0,
+                                             cameraScale: 2, interacting: false)
+        var rainyQueue = CityLiveQueue()
+        renderer.enqueueLeisureActivity(queue: &rainyQueue, plotID: "kite", scene: .init(kind: .kite, x: 8, y: 3),
+                                        participants: [flyer], time: 0, sample: sample, caster: caster,
+                                        opacity: 1, windAllocation: 0.5)
+        XCTAssertTrue(rainyQueue.sortedItems().isEmpty)
+
         let blanket = try XCTUnwrap(items.first { $0.id == "activity-picnic" })
         let basket = try XCTUnwrap(items.first { $0.id == "activity-picnic-basket" })
         XCTAssertEqual(basket.box.minZ, blanket.box.maxZ, accuracy: 1e-9)

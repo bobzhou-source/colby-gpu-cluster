@@ -16,7 +16,7 @@ final class CityBlockPowerTests: XCTestCase {
         XCTAssertTrue(hot.allSatisfy { $0.color >> 16 > ($0.color & 255) })
     }
 
-    func testMultiPlotFlashThenBrownoutThenFadingSmoke() throws {
+    func testMultiPlotServiceBeaconsNeverCauseAnOutage() throws {
         let snapshot = CityRenderHarness.colbySnapshot(date: now)
         let job = try XCTUnwrap(snapshot.nodes.first?.jobs.first)
         let event = StampedWorldEvent(event: .jobFailedOrCancelled(job: job, plotIDs: ["a", "b"], state: "FAILED"), date: now)
@@ -29,12 +29,17 @@ final class CityBlockPowerTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(frame(0.1).failure("a")).arc)
         XCTAssertFalse(try XCTUnwrap(frame(0.1, still: true).failure("a")).arc)
         XCTAssertFalse(frame(0.38).brownout("a"))
-        XCTAssertTrue(frame(0.5).brownout("a"))
-        XCTAssertTrue(frame(1).brownout("b"))
+        XCTAssertFalse(frame(0.5).brownout("a"))
+        XCTAssertFalse(frame(1).brownout("b"))
+        XCTAssertFalse(frame(1, still: true).brownout("a"))
         let late = try XCTUnwrap(frame(15).failure("b"))
-        XCTAssertFalse(late.brownout)
         XCTAssertFalse(late.arc)
-        XCTAssertEqual(late.smoke, 0.5, accuracy: 0.001)
+        XCTAssertEqual(late.strength, 0.5, accuracy: 0.001)
+        let still = CityVoxelRuins.serviceBeacon(arc: false).rasterize(stride: 3)
+        let spark = CityVoxelRuins.serviceBeacon(arc: true).rasterize(stride: 3)
+        XCTAssertTrue(still.pixels.contains { $0.emission > 0 })
+        XCTAssertGreaterThan(spark.height, still.height)
+        XCTAssertTrue(spark.pixels.contains { $0.emission == 255 })
         XCTAssertNil(frame(18).failure("b"))
     }
 

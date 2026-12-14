@@ -8,23 +8,18 @@ enum RuinTier: Int, Comparable, Sendable {
 
     var dark: Bool { self >= .abandoned }
 
-    static let quarantineSeconds: TimeInterval = 18
-    static let cascadeSeconds: TimeInterval = 30
-
-    static func tier(for plot: CityPlot, recent: Self? = nil) -> Self? {
+    static func tier(for plot: CityPlot) -> Self? {
         let node = plot.node
         // State and flags may come from sinfo shorthand or the structured feed.
         // A closed lot alone says nothing: unknown allocation, reservations and
         // a routine restart are not demolition evidence.
-        let state = node.state.lowercased()
+        let state = (node.schedulerState ?? node.state).lowercased()
         let label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let flags = state.split { $0 == "+" || $0 == "," }.map {
             $0.drop(while: \.isWhitespace).prefix { $0.isLetter || $0 == "_" }
         }
-        if state.contains("*") || flags.contains(where: { ["down", "not_responding", "no_resp", "fail", "failing"].contains($0) })
+        if state.contains("*") || flags.contains(where: { ["down", "not_responding", "no_resp", "fail", "failed", "failing"].contains($0) })
             || ["down", "not responding", "not_responding", "failed", "failing"].contains(label) { return .collapsed }
-
-        if recent == .collapsed { return .collapsed }
 
         if flags.contains("maint") || label == "maintenance" { return .quarantined }
         if flags.contains(where: { ["draining", "drng"].contains($0) }) { return .quarantined }
@@ -37,36 +32,7 @@ enum RuinTier: Int, Comparable, Sendable {
                 || node.gres.contains { ($0.used ?? 0) > 0 } || (node.cpu?.allocated ?? 0) > 0
             return active ? .quarantined : .abandoned
         }
-        return recent
-    }
-
-    /// Index local damage once per director frame; each job can affect
-    /// several plots, but duplicates cannot turn a single fault into a cascade.
-    static func recentTiers(events: [StampedWorldEvent], at date: Date) -> [String: Self] {
-        var tiers: [String: Self] = [:]
-        var faults: [String: Set<String>] = [:]
-        for entry in events {
-            let age = date.timeIntervalSince(entry.date)
-            guard age >= 0, age < cascadeSeconds,
-                  case let .jobFailedOrCancelled(job, ids, reason) = entry.event else { continue }
-            let terminal = reason.split(whereSeparator: { $0 == "+" || $0.isWhitespace }).first?.uppercased()
-            // Routine cancellations, time limits, and preemption can trigger an
-            // inspection, not a structural failure. Count unexpected faults only.
-            let unexpected = terminal != "CANCELLED" && terminal != "CANCELED"
-                && terminal != "TIMEOUT" && terminal != "PREEMPTED"
-            for id in ids where tiers[id] != .collapsed {
-                if unexpected {
-                    faults[id, default: []].insert(job.id)
-                    if faults[id, default: []].count >= 3 {
-                        tiers[id] = .collapsed
-                        faults.removeValue(forKey: id)
-                        continue
-                    }
-                }
-                if age < quarantineSeconds { tiers[id] = .quarantined }
-            }
-        }
-        return tiers
+        return nil
     }
 }
 
@@ -77,6 +43,23 @@ enum CityVoxelRuins {
     static let splinter: UInt32 = 0x856447
     static let amberCloth: UInt32 = 0xF4B733
     static let leaf: UInt32 = 0x4b694a
+
+    /// An amber service box with a short white-hot discharge at the fault.
+    static func serviceBeacon(arc: Bool) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-13, -12, 0, 26, 24, 6, 0x464858, material: .metal)
+        stack.box(-9, -8, 6, 18, 16, 14, 0xF59B35, material: .glass, emission: 170)
+        stack.box(-10, -9, 20, 20, 18, 3, 0x645D59, material: .metal)
+        if arc {
+            for sign in [-1, 1] {
+                for i in 0..<6 {
+                    let x = sign * (6 * i + (i.isMultiple(of: 2) ? 6 : 0))
+                    stack.box(x - 4, -2, 23 + 5 * i, 9, 5, 6, 0xFFF1B0, material: .glass, emission: 255)
+                }
+            }
+        }
+        return stack
+    }
 
     static func apron(of plot: CityPlot) -> CGRect {
         CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).insetBy(dx: -3.5, dy: -3.5)

@@ -22,13 +22,11 @@ struct CityCamera: Equatable, Sendable {
         )
     }
 
-    mutating func zoom(by factor: CGFloat, anchor: CGPoint) {
+    mutating func zoom(by factor: CGFloat, anchor: CGPoint, fittedScale: CGFloat? = nil) {
         scale = Self.sanitizedScale(scale)
         let worldAtAnchor = invert(anchor)
-        let requestedScale = scale * factor
-        scale = scale < Self.scaleRange.lowerBound && requestedScale < Self.scaleRange.lowerBound
-            ? Self.sanitizedScale(requestedScale)
-            : requestedScale.clamped(to: Self.scaleRange)
+        let floor = min(Self.scaleRange.lowerBound, fittedScale.map(Self.sanitizedScale) ?? scale)
+        scale = (scale * factor).clamped(to: floor...Self.scaleRange.upperBound)
         translation = CGSize(
             width: anchor.x - worldAtAnchor.x * scale,
             height: anchor.y - worldAtAnchor.y * scale

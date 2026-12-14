@@ -15,6 +15,7 @@ struct CityWorldDirectives {
     let celebrationPulse: Double
     let celebrationElapsed: TimeInterval?
     let ruinTiers: [String: RuinTier]
+    var sites: [String: SiteLifecycle] { power.sites }
     let telemetry: CityTelemetryDirectives
     let power: CityBlockPower
     let hazards: CityPedestrianHazards
@@ -83,10 +84,11 @@ extension CityWorldDirector {
                       vitals: ClusterVitals, wind: Double, events: [StampedWorldEvent],
                       celebrations: [String: Date], kaiju pose: KaijuPose, roarAt: Date?,
                       visitor: Date?, burner: Date?, river: CityRiverAvoidance.Transition,
-                      telemetry: CityTelemetryDirectives) -> (directives: CityWorldDirectives, river: CityRiverAvoidance.Transition) {
+                      telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle] = [:])
+        -> (directives: CityWorldDirectives, river: CityRiverAvoidance.Transition) {
         let signals = sky.signals
         let mission = UFOMission(scanTarget: vitals.busiestAnchor,
-                                 scanSite: plots.first { $0.id == vitals.busiestPlotID }?.node.name,
+                                 scanSite: signals.busiestHost,
                                  scanIntensity: vitals.busiestJobPressure,
                                  queueTarget: vitals.pendingJobs > 0 ? CityVehicleSystem.queueHead : nil,
                                  queueDepth: vitals.pendingJobs)
@@ -97,8 +99,8 @@ extension CityWorldDirector {
                                 patrol: patrol, patrolBusy: stop != nil, kaiju: pose, plots: plots)
         let ufo = fantasy.alien?.ufo ?? patrol
         let notice = CityUFOGroundNotice(ufo: ufo)
-        let power = CityBlockPower(plots: plots, ruinTiers: signals.ruinTiers, events: events, date: date,
-                                   notice: notice, reduceMotion: reduceMotion)
+        let power = CityBlockPower(circuits: signals.circuits, ruinTiers: signals.ruinTiers, events: events, date: date,
+                                   notice: notice, reduceMotion: reduceMotion, sites: sites, repairPlots: signals.repairPlots)
         var transition = river
         let avoidance = transition.sample(fantasy.cthulhu, at: date, reduceMotion: reduceMotion)
         var hazards = CityPedestrianHazards()
@@ -106,11 +108,7 @@ extension CityWorldDirector {
         if let king = fantasy.yellowKing {
             hazards.king = .init(center: CGPoint(x: king.x, y: king.y), radius: 6 + 2 * CGFloat(king.intensity))
         }
-        if !signals.ruinTiers.isEmpty {
-            for plot in plots where signals.ruinTiers[plot.id]?.dark == true {
-                hazards.blight.append(CityVoxelRuins.apron(of: plot))
-            }
-        }
+        hazards.blight = signals.ruinAprons
 
         var panic: [CGPoint] = []
         var elapsed: TimeInterval?
@@ -210,10 +208,8 @@ enum CityFantasyShowcase: String, CaseIterable, Sendable {
     case eldritch
 }
 
-/// The live cluster facts the fantasy vignettes answer to (Wave 11). Built
-/// once per frame from the snapshot, mood and the simulation's mythic event
-/// memory; the director never reads the clock alone to decide *whether*
-/// something happens, only *how* it animates.
+/// Observation-scoped facts shared by weather, vignettes and utility circuits.
+/// Event memory is applied separately, without reinterpreting live node state.
 struct CityMythicSignals: Equatable, Sendable {
     enum FaultKind: String, Sendable, Equatable {
         case drained, down, maint, failedJob, lease
@@ -259,6 +255,10 @@ struct CityMythicSignals: Equatable, Sendable {
     var hot: [HotGPU] = []
     var faults: [Fault] = []
     var ruinTiers: [String: RuinTier] = [:]
+    var repairPlots = Set<String>()
+    var ruinAprons: [CGRect] = []
+    var circuits = CityBlockPower.Circuits()
+    var busiestHost: String?
     var firstFreeGPU: CGPoint?
     var ownMilestone: Date?
     /// Most recent `jobStarted` / clean `jobCompleted` in memory.
@@ -289,11 +289,18 @@ struct CityMythicSignals: Equatable, Sendable {
         var utilSum = 0.0, utilCount = 0
         var ownJobs = Set<String>()
         var faultedNodes: [String: (tier: RuinTier, index: Int)] = [:]
-        let recent = RuinTier.recentTiers(events: events, at: date)
         for plot in scape.plots {
             let node = plot.node
-            let tier = RuinTier.tier(for: plot, recent: recent[plot.id])
-            if let tier { out.ruinTiers[plot.id] = tier }
+            let tier = RuinTier.tier(for: plot)
+            if plot.id == vitals.busiestPlotID { out.busiestHost = node.name }
+            if let tier {
+                out.ruinTiers[plot.id] = tier
+                if tier.dark {
+                    let apron = CityVoxelRuins.apron(of: plot)
+                    out.ruinAprons.append(apron)
+                    if !plot.isCivic { out.circuits.add(apron, tier: tier) }
+                }
+            }
             if !plot.isCivic, plot.mode == .vacant, tier == nil, out.firstFreeGPU == nil {
                 out.firstFreeGPU = CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2)
             }
@@ -326,12 +333,18 @@ struct CityMythicSignals: Equatable, Sendable {
         }
         if utilCount > 0 { out.utilization = utilSum / Double(utilCount) }
         out.ownJobs = ownJobs.count
+        return events.isEmpty ? out : out.applying(events: events, date: date)
+    }
 
+    /// Apply to the immutable, event-free observation. A changing event age
+    /// does not require a new scan of all hosts or a telemetry reduction.
+    func applying(events: [StampedWorldEvent], date: Date) -> Self {
+        var out = self
         // Newest first: select the latest edge of each kind.
         var failedJobs = Set<String>()
         for stamped in events.reversed() {
             let age = date.timeIntervalSince(stamped.date)
-            guard age >= 0, age <= memory else { continue }
+            guard age >= 0, age <= Self.memory else { continue }
             if out.ownMilestone == nil {
                 switch stamped.event {
                 case .jobStarted(_, _, _, true), .jobCompleted(_, _, true, true, _):
@@ -347,7 +360,9 @@ struct CityMythicSignals: Equatable, Sendable {
                 out.completed = JobBeat(jobID: job.id, user: job.user, gpus: max(1, job.requestedGPUCount ?? plotIDs.count),
                                         own: isOwn, plotIDs: plotIDs, at: stamped.date)
             case let .jobFailedOrCancelled(job, plotIDs, state):
-                guard age < CityWorldDirector.cropCircleLife, failedJobs.insert(job.id).inserted else { break }
+                guard CityBlockPower.isIncident(state), failedJobs.insert(job.id).inserted else { break }
+                if age < CityBlockPower.repairDuration { out.repairPlots.formUnion(plotIDs) }
+                guard age < CityWorldDirector.cropCircleLife else { break }
                 out.faults.append(Fault(kind: .failedJob, plotID: plotIDs.first,
                                         label: "job \(job.id) \(state.uppercased())", at: stamped.date))
             case let .jobQueued(job) where out.queuedAt == nil && (job.requestedGPUCount ?? 0) > 0:
@@ -679,16 +694,12 @@ enum CityWorldDirector {
             } else if live, !reduceMotion, !patrolBusy, signals.tier < .storm, !policy.golemStormWard {
                 // The patrol saucer answers the lease warning itself; scouts
                 // land as a reminder every period while it is still expiring.
-                for fault in signals.faults where fault.kind == .lease || fault.kind == .failedJob {
-                    guard let elapsed = age(fault.at), let plot = plots.first(where: { $0.id == fault.plotID }) else { continue }
+                for fault in signals.faults where fault.kind == .lease {
+                    guard let elapsed = age(fault.at), elapsed >= alienPeriod,
+                          let plot = plots.first(where: { $0.id == fault.plotID }) else { continue }
                     let target = CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2)
-                    if fault.kind == .lease, elapsed >= alienPeriod {
-                        consider(elapsed.truncatingRemainder(dividingBy: alienPeriod), 2, "Alien scouts · \(fault.label)",
-                                 target: target, kind: .lease)
-                    } else if fault.kind == .failedJob {
-                        consider(elapsed, 2, "Alien scouts · investigating brownout at \(plot.node.name)",
-                                 target: target, kind: .brownout)
-                    }
+                    consider(elapsed.truncatingRemainder(dividingBy: alienPeriod), 2, "Alien scouts · \(fault.label)",
+                             target: target, kind: .lease)
                 }
                 if policy.meteorsAllowed, let crater = sites.crater, let elapsed = age(signals.started?.at),
                    elapsed >= UFOInvestigation.duration {
@@ -1250,55 +1261,83 @@ struct CityUFOGroundNotice: Sendable, Equatable {
     }
 }
 
-/// One circuit decision for the glass, cast light and pool of each lamp,
-/// and for both the baked windows and local light sources of a failed job.
+/// Workload incidents prompt local inspections; only the site and scheduler
+/// govern power. A cancelled job is not evidence of a malfunction.
 struct CityBlockPower {
+    static let repairDuration: TimeInterval = 120
+
+    static func isIncident(_ state: String) -> Bool {
+        switch state.split(whereSeparator: { $0 == "+" || $0.isWhitespace }).first?.uppercased() {
+        case "CANCELLED", "CANCELED", "PREEMPTED", "TIMEOUT", nil: false
+        default: true
+        }
+    }
+
     struct Failure {
         let age: TimeInterval
         let still: Bool
         var arc: Bool { !still && (age < 0.24 || (0.46..<0.65).contains(age)) }
-        var brownout: Bool {
-            if still { return age < 3 }
-            return age < 0.32 || (0.44..<1.7).contains(age) || (1.88..<2.6).contains(age)
+        var strength: Double { min(1, (18 - age) / 6) }
+    }
+
+    private(set) var sites: [String: SiteLifecycle] = [:]
+    private(set) var repairPlots = Set<String>()
+
+    struct Circuits: Equatable, Sendable {
+        var deadBlocks: [CGRect] = []
+        var collapsedBlocks: [CGRect] = []
+
+        mutating func add(_ apron: CGRect, tier: RuinTier) {
+            deadBlocks.append(apron)
+            if tier == .collapsed { collapsedBlocks.append(apron) }
         }
-        var smoke: Double { min(1, (18 - age) / 6) }
     }
 
     private var failures: [String: Failure] = [:]
-    private var deadBlocks: [CGRect] = []
-    private var collapsedBlocks: [CGRect] = []
+    private var circuits = Circuits()
     private var interference: CityUFOGroundNotice?
     private var tick = 0
 
     init() {}
 
     init(plots: [CityPlot], ruinTiers: [String: RuinTier], events: [StampedWorldEvent], date: Date,
-         notice: CityUFOGroundNotice?, reduceMotion: Bool) {
-        for plot in plots where !plot.isCivic && ruinTiers[plot.id]?.dark == true {
-            let apron = CityVoxelRuins.apron(of: plot)
-            deadBlocks.append(apron)
-            if ruinTiers[plot.id] == .collapsed { collapsedBlocks.append(apron) }
+         notice: CityUFOGroundNotice?, reduceMotion: Bool, sites: [String: SiteLifecycle] = [:],
+         repairPlots: Set<String> = []) {
+        var circuits = Circuits()
+        for plot in plots where !plot.isCivic {
+            if let tier = ruinTiers[plot.id], tier.dark { circuits.add(CityVoxelRuins.apron(of: plot), tier: tier) }
         }
+        self.init(circuits: circuits, ruinTiers: ruinTiers, events: events, date: date,
+                  notice: notice, reduceMotion: reduceMotion, sites: sites, repairPlots: repairPlots)
+    }
+
+    init(circuits: Circuits, ruinTiers: [String: RuinTier], events: [StampedWorldEvent], date: Date,
+         notice: CityUFOGroundNotice?, reduceMotion: Bool, sites: [String: SiteLifecycle], repairPlots: Set<String>) {
+        self.sites = sites
+        self.circuits = circuits
+        self.repairPlots = repairPlots.filter { sites[$0]?.abandonment.removesBuildings != true }
         for event in events.reversed() {
-            guard case let .jobFailedOrCancelled(_, ids, _) = event.event else { continue }
+            guard case let .jobFailedOrCancelled(_, ids, state) = event.event else { continue }
             let age = date.timeIntervalSince(event.date)
-            guard age >= 0, age < 18 else { continue }
-            for id in ids where failures[id] == nil { failures[id] = Failure(age: age, still: reduceMotion) }
+            guard age >= 0, age < 18, Self.isIncident(state) else { continue }
+            for id in ids where failures[id] == nil && ruinTiers[id] == nil && !stage(for: id).removesBuildings {
+                failures[id] = Failure(age: age, still: reduceMotion)
+            }
         }
         interference = notice
         tick = reduceMotion ? 0 : Int(date.timeIntervalSinceReferenceDate * 5)
     }
 
-    var blackout: Bool { failures.values.contains(where: \.brownout) }
-    func brownout(_ id: String) -> Bool { failures[id]?.brownout == true }
+    func stage(for id: String) -> AbandonmentStage { sites[id]?.abandonment ?? .maintained }
+    func brownout(_ id: String) -> Bool { stage(for: id) != .maintained || sites[id]?.health?.dark == true }
     func failure(_ id: String) -> Failure? { failures[id] }
 
     func lampFallen(_ point: CGPoint) -> Bool {
-        collapsedBlocks.contains { $0.contains(point) }
+        circuits.collapsedBlocks.contains { $0.contains(point) }
     }
 
     func lampOut(_ point: CGPoint) -> Bool {
-        if deadBlocks.contains(where: { $0.contains(point) }) { return true }
+        if circuits.deadBlocks.contains(where: { $0.contains(point) }) { return true }
         guard interference?.contains(point) == true else { return false }
         let phase = tick &+ Int(point.x * 13 + point.y * 7)
         return (phase & 7) < 3 || (phase & 7) == 5

@@ -22,7 +22,8 @@ final class CityVoxelActorScaleTests: XCTestCase {
     }
 
     private func vehicleHeight(hash: Int) -> CGFloat {
-        let car = CityVehicle(id: "scale-\(hash)", x: 0, y: 0, kind: .curb(plotID: "p", hash: hash))
+        let car = CityVehicle(id: "scale-\(hash)", x: 0, y: 0, kind: .commute(carColorRGB(for: "p")),
+                              parked: true, commuteStyleSeed: hash)
         return texels(CityVoxelVehicles.appearance(for: car).build())
     }
 

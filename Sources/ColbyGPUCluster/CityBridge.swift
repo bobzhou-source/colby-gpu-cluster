@@ -1,21 +1,27 @@
 import CoreGraphics
 
 /// One crossing shared by paving, traffic, walking, shoreline props and art.
-enum CityBridge {
+struct CityBridge: Sendable {
+    static let shared = CityBridge()
     static let centerX: CGFloat = 78
     static let halfWidth = CityRoad.boulevardHalfWidth
     static let join = CGPoint(x: centerX, y: 90)
-    static let deckZ: CGFloat = 1 / modelTexelsPerWorldUnit
-    static let rampLength: CGFloat = 0.8
+    static let deckCrownZ: CGFloat = 1.04
+    static let sillZ: CGFloat = 0.19
+    static let rampLength: CGFloat = 2
+    static let foundationZ: CGFloat = CityWaterline.surfaceZ - 0.50
+
+    private init() {}
+
+    private static func ease(_ t: CGFloat) -> CGFloat {
+        let u = min(1, max(0, t))
+        return u * u * (3 - 2 * u)
+    }
 
     /// The eased constriction is flat across the abutments and the first
     /// paved city corner, and rejoins the unmodified channel at each end.
     static func narrows(atRiverY y: CGFloat) -> CGFloat {
-        func ease(_ t: CGFloat) -> CGFloat {
-            let u = min(1, max(0, t))
-            return u * u * (3 - 2 * u)
-        }
-        return ease((y - 46) / 17) * ease((108 - y) / 20)
+        ease((y - 46) / 17) * ease((108 - y) / 20)
     }
 
     static let deck: CGRect = {
@@ -39,7 +45,52 @@ enum CityBridge {
         return CGRect(x: left, y: north, width: halfWidth * 2, height: south - north)
     }()
 
-    static let natureClearance = deck.insetBy(dx: -1.5, dy: -1.5)
+    static let gradeBounds = deck.insetBy(dx: 0, dy: -rampLength)
+    static let natureClearance = deck.insetBy(dx: -1.5, dy: -(rampLength + 0.8))
+
+    /// Street grade outside the crossing. Inside it the same continuous
+    /// surface carries the carriageway, both walking lanes and the kerbs.
+    func surfaceZ(at point: CGPoint) -> CGFloat {
+        let bounds = Self.gradeBounds
+        guard point.x >= bounds.minX, point.x <= bounds.maxX,
+              point.y > bounds.minY, point.y < bounds.maxY else { return 0 }
+        return surfaceZ(alongY: point.y)
+    }
+
+    /// Sample the longitudinal profile for masonry outside the paved width too.
+    func surfaceZ(alongY y: CGFloat) -> CGFloat {
+        let deck = Self.deck
+        if y < deck.minY {
+            return Self.sillZ * Self.ease((y - Self.gradeBounds.minY) / Self.rampLength)
+        }
+        if y > deck.maxY {
+            return Self.sillZ * Self.ease((Self.gradeBounds.maxY - y) / Self.rampLength)
+        }
+        let crown = Self.crownY
+        let u = y <= crown ? (y - deck.minY) / (crown - deck.minY)
+                          : (deck.maxY - y) / (deck.maxY - crown)
+        return Self.sillZ + (Self.deckCrownZ - Self.sillZ) * Self.ease(u)
+    }
+
+    /// Shared samples for projected receiver outlines. Include each seam and the
+    /// crown exactly rather than letting chord sampling miss the grade extrema.
+    static func profileStations(in range: ClosedRange<CGFloat>) -> [CGFloat] {
+        let steps = max(1, Int(ceil((range.upperBound - range.lowerBound) * 4)))
+        var result = (0...steps).map {
+            range.lowerBound + (range.upperBound - range.lowerBound) * CGFloat($0) / CGFloat(steps)
+        }
+        for y in [deck.minY, crownY, deck.maxY] where y > range.lowerBound && y < range.upperBound {
+            result.append(y)
+        }
+        result.sort()
+        return result
+    }
+
+    func projectedSurface(in rect: CGRect) -> [CGPoint] {
+        let stations = Self.profileStations(in: rect.minY...rect.maxY)
+        return stations.map { IsoProjection.project(rect.minX, $0, surfaceZ(alongY: $0)) }
+            + stations.reversed().map { IsoProjection.project(rect.maxX, $0, surfaceZ(alongY: $0)) }
+    }
 
     /// Granite wedges join both road grades without narrowing the bridge.
     static let approachRamps = [
@@ -58,8 +109,11 @@ enum CityBridge {
     static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
     /// The camera-facing (+x) spandrel face, flush with the near parapet.
     static var faceX: CGFloat { deck.maxX + parapetDepth }
-    /// Distance from the deck surface to the river where the arches spring.
-    static let waterDrop: CGFloat = deckZ - CityWaterline.surfaceZ
+    static let walkwayWidth: CGFloat = 0.86
+    static let portalRelief: CGFloat = 0.46
+    static let portalBand: CGFloat = 0.30
+    static let cutwaterReach: CGFloat = 1.08
+    static let cutwaterRise: CGFloat = 1.13
     /// Lamps stand on the pilasters over the central pier.
     static let lampLightColor: UInt32 = 0xFFAD51
     static let lampLightRadius: CGFloat = 6.6
@@ -96,7 +150,7 @@ enum CityBridge {
 
     static let arches: Arches = {
         let abutment: CGFloat = 0.6
-        let pier: CGFloat = 0.9
+        let pier: CGFloat = 1.18
         let start = wetSpan.lowerBound + abutment, end = wetSpan.upperBound - abutment
         let span = max(0.5, (end - start - pier) / 2)
         let mid = (start + end) / 2
@@ -105,14 +159,33 @@ enum CityBridge {
                       second: (mid + pier / 2)...(mid + pier / 2 + span))
     }()
 
-    /// World positions of the twin lamp sockets (lantern light height above
-    /// the pier pilasters, far and near parapet).
-    static var lampSockets: [SIMD3<Float>] {
-        let y = Float(arches.pier.lowerBound + arches.pier.upperBound) / 2
-        let z = Float(deckZ + parapetHeight) + CityVoxelProps.lanternLightHeight
-        return [SIMD3(Float(deck.minX - parapetDepth / 2), y, z),
-                SIMD3(Float(deck.maxX + parapetDepth / 2), y, z)]
+    static let crownY = (arches.pier.lowerBound + arches.pier.upperBound) / 2
+
+    /// Elliptic barrels spring at the water and run through the entire bridge.
+    /// Leave enough stone over the crown for the voussoirs and the deck bed.
+    func soffitZ(alongY y: CGFloat) -> CGFloat? {
+        for arch in [Self.arches.first, Self.arches.second] where arch.contains(y) {
+            let half = (arch.upperBound - arch.lowerBound) / 2
+            let centre = arch.lowerBound + half
+            let u = (y - centre) / half
+            let rise = min(half * 0.64, surfaceZ(alongY: centre) - CityWaterline.surfaceZ - 0.25)
+            return min(surfaceZ(alongY: y) - 0.20,
+                       CityWaterline.surfaceZ + rise * sqrt(max(0, 1 - u * u)))
+        }
+        return nil
     }
+
+    static let lampBaseZ: CGFloat = {
+        let water = CityWaterline.surfaceZ, t = modelTexelsPerWorldUnit
+        return water + ((deckCrownZ - water) * t).rounded() / t + parapetHeight
+    }()
+
+    /// World positions of the twin lantern emitters on the crown pilasters.
+    static let lampSockets: [SIMD3<Float>] = {
+        let z = Float(lampBaseZ) + CityVoxelProps.lanternLightHeight
+        return [SIMD3(Float(deck.minX - parapetDepth / 2), Float(crownY), z),
+                SIMD3(Float(deck.maxX + parapetDepth / 2), Float(crownY), z)]
+    }()
 
     private static func contains(_ polygon: [(CGFloat, CGFloat)], x: CGFloat, y: CGFloat) -> Bool {
         var inside = false

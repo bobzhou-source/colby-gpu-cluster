@@ -195,10 +195,11 @@ enum CityWeatherFX {
         var samples = [Int](repeating: 0, count: 3)
         for streak in streaks {
             let length = max(1, streak.length)
+            let x = streak.x.rounded(), y = streak.y.rounded()
             for step in 0..<length {
                 let fade = 1 - Double(step) / Double(length + 1)
                 let band = min(2, Int((1 - fade) * 3))
-                bands[band].addRect(CGRect(x: streak.x + CGFloat(step), y: streak.y + CGFloat(step) * 2, width: 2, height: 2))
+                bands[band].addRect(CGRect(x: x + CGFloat(step), y: y + CGFloat(step) * 2, width: 1, height: 2))
                 weight[band] += streak.alpha * fade
                 samples[band] += 1
             }
@@ -221,12 +222,17 @@ enum CityWeatherFX {
         ripples.reserveCapacity(min(anchors.count, 24) * rings)
         for index in Swift.stride(from: 0, to: anchors.count, by: step) {
             let anchor = anchors[index]
+            let seed = mixHash(CityScale.texels(anchor.center.x), CityScale.texels(anchor.center.y))
             for ring in 0..<rings {
-                let period = 1.7 + Double(ring) * 0.45
-                let phase = wrap(clock / period + unit(mixHash(index, ring + 2)), 1)
-                let radius = anchor.radius * CGFloat(0.22 + 0.78 * phase)
-                let alpha = max(0.05, (1 - phase) * min(0.8, intensity))
-                ripples.append((center: anchor.center, radius: radius, z: anchor.z, alpha: alpha))
+                let period = 0.86 + Double(ring) * 0.23
+                let phase = wrap(clock / period + unit(mixHash(seed, ring + 2)), 1)
+                let radius = min(0.34, anchor.radius * 0.48) * CGFloat(0.24 + 0.76 * phase)
+                let alpha = (1 - phase) * min(0.8, intensity)
+                // Separate impacts across the slick. Reserve the whole outer
+                // wavelet and its texel fringe inside the paved footprint.
+                let dx = anchor.radius * (ring == 0 ? -0.22 : 0.22)
+                let center = CGPoint(x: anchor.center.x + dx, y: anchor.center.y - dx)
+                ripples.append((center: center, radius: radius, z: anchor.z, alpha: alpha))
             }
         }
         return ripples
@@ -234,23 +240,30 @@ enum CityWeatherFX {
 
     static func drawPuddles(_ anchors: [CityRoadNetwork.Puddle], in context: inout GraphicsContext,
                             sample: CityPalette.Sample, intensity: Double) {
-        guard !anchors.isEmpty else { return }
-        var fringe = Path(), surface = Path(), glints = Path()
+        guard intensity > 0, !anchors.isEmpty else { return }
+        var surface = Path(), glints = Path()
         for anchor in anchors {
             let center = anchor.projected
-            let rx = anchor.radius * IsoProjection.s * 1.41421356
-            let ry = anchor.radius * IsoProjection.fy * 1.41421356
-            let bowl = CGRect(x: center.x - rx, y: center.y - ry, width: 2 * rx, height: 2 * ry)
-            fringe.addEllipse(in: bowl)
-            surface.addEllipse(in: bowl.insetBy(dx: rx * 0.07, dy: ry * 0.12))
-            glints.addEllipse(in: CGRect(x: center.x - rx * 0.57, y: center.y - ry * 0.54,
-                                        width: rx * 1.01, height: ry * 0.17))
+            let rx = anchor.radius * IsoProjection.s * sqrt(2)
+            // Broken reflections, not filled disks. The five thin strips
+            // sit well inside the projected bounds of the checked anchor.
+            let step = max(fxTexel, snapTexel(rx * groundSquash * 0.10))
+            let mirror: CGFloat = CityScale.texels(anchor.center.x).isMultiple(of: 2) ? 1 : -1
+            for row in -2...2 {
+                let reach = snapTexel(rx * (0.81 - CGFloat(abs(row)) * 0.17))
+                let shift = mirror * CGFloat(row) * step
+                let y = center.y + CGFloat(row) * step
+                let strip = texelRect(center.x + shift - reach, y, 2 * reach, step)
+                surface.addRect(strip)
+                if row == -1 || row == 2 {
+                    glints.addRect(texelRect(strip.minX + reach * 0.35, y, reach, fxTexel))
+                }
+            }
         }
         let basin = Color(red: 0.04, green: 0.075, blue: 0.12)
         let sheen = mix(sample.skyHorizon, CalmCityStyle.water, 0.25).color
-        context.fill(fringe, with: .color(basin.opacity(0.16 + 0.12 * intensity)))
-        context.fill(surface, with: .color(basin.opacity(0.23 + 0.17 * intensity)))
-        context.fill(glints, with: .color(sheen.opacity((0.15 + 0.10 * intensity) * (1 - 0.45 * sample.night))))
+        context.fill(surface, with: .color(basin.opacity(0.24 * intensity)))
+        context.fill(glints, with: .color(sheen.opacity(0.30 * intensity * (1 - 0.45 * sample.night))))
     }
 
     static func drawPuddleRipples(
@@ -261,15 +274,24 @@ enum CityWeatherFX {
         let pigment = mix(CalmCityStyle.water, CalmCityStyle.paper, 0.25 + unitClamp(sample.night) * 0.2)
         let dim = 0.45 + 0.55 * (1 - unitClamp(sample.night))
         for ripple in ripples {
-            drawWorldRing(
-                &context,
-                x: ripple.center.x,
-                y: ripple.center.y,
-                z: ripple.z,
-                radius: ripple.radius,
-                color: pigment,
-                alpha: ripple.alpha * dim * 0.62
-            )
+            let alpha = ripple.alpha * dim * 0.7
+            guard alpha > 0.02 else { continue }
+            let center = IsoProjection.project(ripple.center.x, ripple.center.y, ripple.z)
+            let rx = ripple.radius * IsoProjection.s * sqrt(2)
+            let ry = rx * groundSquash
+            // Two short crests, sampled by column at native pitch. No
+            // dotted circumference that can read as a selection marker.
+            let columns = Int(rx * 0.72 / fxTexel)
+            var wave = Path()
+            for column in -columns...columns {
+                let x = CGFloat(column) * fxTexel
+                let dy = ry * sqrt(max(0, 1 - x * x / (rx * rx)))
+                wave.addRect(texelRect(center.x + x, center.y + dy, fxTexel, fxTexel))
+                if column <= 0 {
+                    wave.addRect(texelRect(center.x + x, center.y - dy, fxTexel, fxTexel))
+                }
+            }
+            context.fill(wave, with: .color(pigment.color.opacity(alpha)))
         }
     }
 
@@ -374,7 +396,7 @@ enum CityWeatherFX {
             if particles.count >= 120 { break }
             let anchor = anchors[index]
             guard anchor.x.isFinite, anchor.y.isFinite else { continue }
-            if daylight && tier == .calm {
+            if daylight && !wet && tier == .calm {
                 appendButterfly(&particles, anchor: anchor, index: index, time: clock)
             }
             if nightLife {
@@ -417,11 +439,12 @@ enum CityWeatherFX {
 
     static func drawFirefly(context: inout GraphicsContext, at point: CGPoint, tint: Color, alpha: Double) {
         guard alpha > 0.02 else { return }
-        let radius = 3 * fxTexel
-        let halo = CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)
-        context.fill(Path(ellipseIn: halo), with: .color(tint.opacity(alpha * 0.20)))
         let core = texelRect(point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock)
-        context.fill(Path(core), with: .color(tint.opacity(alpha * 0.85)))
+        var glimmer = Path()
+        glimmer.addRect(core.insetBy(dx: -fxBlock, dy: 0))
+        glimmer.addRect(core.insetBy(dx: 0, dy: -fxTexel))
+        context.fill(glimmer, with: .color(tint.opacity(alpha * 0.27)))
+        context.fill(Path(core), with: .color(tint.opacity(alpha)))
     }
 
     // MARK: Node FX
@@ -884,42 +907,6 @@ enum CityWeatherFX {
             }
         }
         context.fill(plate, with: .color(color.color.opacity(alpha * 0.48)))
-    }
-
-    private static func drawWorldRing(
-        _ context: inout GraphicsContext,
-        x: CGFloat,
-        y: CGFloat,
-        z: CGFloat = 0,
-        radius: CGFloat,
-        color: RGB,
-        alpha: Double
-    ) {
-        // A ground circle projects to an axis-aligned ellipse with a sqrt(2) wider radius.
-        drawScreenIsoRing(&context, at: IsoProjection.project(x, y, z),
-                          radius: radius * IsoProjection.s * sqrt(2),
-                          dot: fxTexel, color: color, alpha: alpha)
-    }
-
-    private static func drawScreenIsoRing(
-        _ context: inout GraphicsContext,
-        at center: CGPoint,
-        radius: CGFloat,
-        dot: CGFloat,
-        color: RGB,
-        alpha: Double
-    ) {
-        guard alpha > 0.02, radius > 0, radius.isFinite, center.x.isFinite, center.y.isFinite else { return }
-        let step = max(dot, fxBlock) * 1.24
-        let count = min(640, max(12, Int((2 * .pi * radius / step).rounded(.up))))
-        var ring = Path()
-        for index in 0..<count {
-            let theta = CGFloat(index) / CGFloat(count) * .pi * 2
-            let x = center.x + cos(theta) * radius - dot / 2
-            let y = center.y + sin(theta) * radius * groundSquash - dot / 2
-            ring.addRect(texelRect(x, y, dot, dot))
-        }
-        context.fill(ring, with: .color(color.color.opacity(alpha)))
     }
 
     private static func drawPixelHeart(_ context: inout GraphicsContext, _ origin: CGPoint, _ alpha: Double) {

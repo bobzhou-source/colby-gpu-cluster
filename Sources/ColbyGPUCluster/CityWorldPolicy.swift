@@ -10,6 +10,7 @@ struct CityWorldPolicy: Equatable, Sendable {
     let night: Double
     let wet: Bool
     let lawnLeisureOpacity: Double
+    let kitesFlying: Bool
     let cafePatronOpacity: Double
     let campfireIntensity: Double
     let campersOutside: Bool
@@ -50,6 +51,7 @@ struct CityWorldPolicy: Equatable, Sendable {
 
         let fade = Self.smoothstep(0.52, 0.72, n)
         lawnLeisureOpacity = wet ? 0 : 1 - fade
+        kitesFlying = lawnLeisureOpacity > 0 && wind <= Self.highWind
 
         if wet {
             cafePatronOpacity = 0

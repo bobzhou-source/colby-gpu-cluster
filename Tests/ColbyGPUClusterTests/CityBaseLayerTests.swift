@@ -136,6 +136,77 @@ final class CityBaseLayerTests: XCTestCase {
         )
     }
 
+    func testUncoveredTileEdgesAndChangedTopologyNeverReachTheScreen() {
+        let landed = key(scale: 1)
+        let visible = CGRect(x: 100, y: 20, width: 300, height: 260)
+        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(landed, for: landed, visible: visible))
+        XCTAssertFalse(CityBaseLayerPolicy.canDisplay(landed, for: landed, visible: visible.offsetBy(dx: 0.1, dy: 0)))
+        var changed = landed
+        changed.renderStyle = .sprites
+        XCTAssertFalse(CityBaseLayerPolicy.canDisplay(landed, for: changed, visible: visible))
+        for (topology, content) in [("different", CGRect.infinite), ("campus", landed.tile)] {
+            let incompatible = CityBaseRenderKey(geometrySignature: topology, paletteBucket: 42, displayScale: 2,
+                                                 scaleBucket: 1, tile: landed.tile, content: content, band: .city, storm: false)
+            XCTAssertFalse(CityBaseLayerPolicy.canDisplay(landed, for: incompatible, visible: visible))
+        }
+    }
+
+    func testSameRungZoomRefinesToDeviceScaleAndBandStyleAndCoverageBypassSettleDelay() {
+        let original = key(scale: 1.4)
+        let landed = CityBaseFrame(key: original, image: Self.image(color: 1), pixelScale: 2.2)
+        let visible = CGRect(x: 80, y: 80, width: 160, height: 140)
+        func delay(_ key: CityBaseRenderKey, _ scale: CGFloat, _ moving: Bool = true, dx: CGFloat = 0) -> Duration? {
+            CityBaseLayerPolicy.requestDelay(displayed: landed, desired: key, visible: visible.offsetBy(dx: dx, dy: 0),
+                                             scale: scale, interacting: moving)
+        }
+        XCTAssertNil(delay(original, 1.1))
+        XCTAssertEqual(delay(original, 1.16), .milliseconds(100))
+        XCTAssertEqual(delay(original, 1.16, false), .zero)
+        XCTAssertEqual(delay(original, 1.1, dx: 161), .zero)
+        var style = original
+        style.renderStyle = .sprites
+        XCTAssertEqual(delay(style, 1.1), .zero)
+        let band = CityBaseRenderKey(geometrySignature: "campus", paletteBucket: 42, displayScale: 2,
+                                     scaleBucket: 1.4, tile: original.tile, content: .infinite, band: .province, storm: false)
+        XCTAssertEqual(delay(band, 1.1), .zero)
+        XCTAssertEqual(CityVoxelFrame.rasterStride(cameraScale: 0.9, displayScale: 1), 3)
+        XCTAssertEqual(CityVoxelFrame.rasterStride(cameraScale: 0.9, displayScale: 2), 2)
+        XCTAssertEqual(CityVoxelFrame.rasterStride(cameraScale: 1.5, displayScale: 2), 1)
+    }
+
+    func testRasterPaddingDoesNotStretchPixelsAtFractionalZoom() throws {
+        let tile = CGRect(x: -13, y: -18, width: 31.21, height: 17.067)
+        let key = CityBaseRenderKey(geometrySignature: "fixture", paletteBucket: 48, displayScale: 2,
+                                    scaleBucket: 1.4, tile: tile, content: .infinite, band: .city, storm: false)
+        let camera = CityCamera(scale: 1.13, translation: .zero)
+        let plate = try XCTUnwrap(CityGroundPlate.render(.init(scape: CityDioramaFixture.scape,
+            staticPaths: CityDioramaFixture.paths, sample: CityPalette.sample(t: 0.5), key: key, cameraScale: camera.scale)))
+        let destination = CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: camera)
+        XCTAssertEqual(destination.width * 2, CGFloat(plate.image.width), accuracy: 1e-9)
+        XCTAssertEqual(destination.height * 2, CGFloat(plate.image.height), accuracy: 1e-9)
+        XCTAssertEqual(plate.projectedRect.origin, tile.origin)
+        XCTAssertTrue(plate.projectedRect.contains(tile))
+    }
+
+    func testFastPanUsesOneWholeCompatibleOverviewUntilDetailLands() async throws {
+        let coordinator = CityBaseRenderCoordinator()
+        let content = CGRect(x: -800, y: -200, width: 1600, height: 600)
+        let detail = CityBaseRenderKey(geometrySignature: "campus", paletteBucket: 42, displayScale: 2,
+                                       scaleBucket: 4, tile: CGRect(x: 0, y: 0, width: 400, height: 300),
+                                       content: content, band: .street, storm: false)
+        let startup = try XCTUnwrap(CityBaseDemand(desired: detail, visible: detail.tile, scale: 4,
+                                                  displayed: nil, interacting: false, fit: 0.5))
+        XCTAssertEqual(startup.key.tile, content)
+        let overview = startup.key
+        coordinator.request(key: overview, delay: .zero) { Self.plate(key: overview, color: 1) }
+        for _ in 0..<40 where coordinator.frame == nil { try await Task.sleep(for: .milliseconds(5)) }
+        coordinator.request(key: detail, delay: .zero) { Self.plate(key: detail, color: 2) }
+        for _ in 0..<40 where coordinator.frame?.key != detail { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(coordinator.displayFrame(for: detail, visible: detail.tile)?.key, detail)
+        let panned = detail.tile.offsetBy(dx: 24, dy: 0)
+        XCTAssertEqual(coordinator.displayFrame(for: detail, visible: panned)?.key, overview)
+    }
+
     func testStaleFrameKeepsDisplayingWhileReplacementIsPending() async {
         let coordinator = CityBaseRenderCoordinator()
         let first = key(scale: 1)
@@ -152,12 +223,41 @@ final class CityBaseLayerTests: XCTestCase {
         }
         try? await Task.sleep(for: .milliseconds(20))
         XCTAssertEqual(coordinator.frame?.key, first, "stale plate stays visible while the next plate is pending")
-        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(first, for: second))
+        XCTAssertTrue(CityBaseLayerPolicy.canDisplay(first, for: second, visible: first.tile))
 
         for _ in 0..<40 where coordinator.frame?.key != second {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(coordinator.frame?.key, second)
+    }
+
+    func testCancelledRasterRetainsItsSlotAndOnlyLatestPendingCropRuns() async throws {
+        let coordinator = CityBaseRenderCoordinator()
+        let probe = RenderProbe()
+        let release = DispatchSemaphore(value: 0)
+        let first = key(scale: 1)
+        coordinator.request(key: first, delay: .zero) {
+            probe.record(tileX: 0, onMain: Thread.isMainThread)
+            _ = release.wait(timeout: .now() + 2)
+            return Self.plate(key: first, color: 1)
+        }
+        for _ in 0..<40 where probe.renderCount == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(probe.renderCount, 1)
+        coordinator.cancel()
+        for index in 1...3 {
+            let crop = key(scale: 2, tileShift: CGFloat(index))
+            coordinator.request(key: crop, delay: .zero) {
+                probe.record(tileX: crop.tile.minX, onMain: Thread.isMainThread)
+                return Self.plate(key: crop, color: 2)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(probe.renderCount, 1, "Cancellation must not let a second raster run alongside the first")
+        XCTAssertNil(coordinator.frame)
+        release.signal()
+        for _ in 0..<40 where coordinator.frame == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(probe.renderCount, 2)
+        XCTAssertEqual(coordinator.frame?.key.tile.minX, 3)
     }
 
     func testDebounceCoalescesBurstsAndRenderRunsOffMainThread() async {
@@ -231,6 +331,20 @@ final class CityBaseLayerTests: XCTestCase {
                 "\(name): a freshly keyed plate must cover its own view"
             )
         }
+    }
+
+    func testRetinaStreetZoomSacrificesPanSlackBeforeVisibleResolution() {
+        let viewport = CGSize(width: 1920, height: 1080)
+        let camera = CityCamera(scale: 4, translation: CGSize(width: -431, height: -135))
+        let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
+        let key = CityBaseRenderKey.make(scape: CityDioramaFixture.scape, geometrySignature: "large", stages: [:],
+                                         viewport: viewport, displayScale: 2, paletteBucket: 48, camera: camera,
+                                         band: .street, storm: false)
+        XCTAssertTrue(key.tile.contains(visible))
+        let raster = CityBaseLayerPolicy.rasterSize(tile: key.tile, scaleBucket: camera.scale, displayScale: key.displayScale)
+        XCTAssertEqual(raster.pixelScale, 8, accuracy: 0.0001)
+        XCTAssertLessThanOrEqual(raster.width, CityBaseLayerPolicy.maxTextureSide)
+        XCTAssertTrue(CityBaseLayerPolicy.covers(key, desired: key, visible: visible, scale: camera.scale))
     }
 
     func testOversizedTileDropsDensityInsteadOfExceedingTextureCap() {
@@ -414,13 +528,15 @@ final class CityBaseLayerTests: XCTestCase {
 
     private nonisolated final class RenderProbe: @unchecked Sendable {
         private let lock = NSLock()
-        private(set) var renderCount = 0
-        private(set) var sawMainThread = false
+        private var count = 0
+        private var main = false
+        var renderCount: Int { lock.withLock { count } }
+        var sawMainThread: Bool { lock.withLock { main } }
 
         func record(tileX: CGFloat, onMain: Bool) {
             lock.lock()
-            renderCount += 1
-            sawMainThread = onMain
+            count += 1
+            main = main || onMain
             lock.unlock()
             _ = tileX
         }

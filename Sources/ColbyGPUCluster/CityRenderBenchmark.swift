@@ -176,15 +176,23 @@ enum CityRenderBenchmark {
         // by one ImageRenderer pass. Returns wall milliseconds and the image.
         func frame(at frameDate: Date, camera: CityCamera, plate: CityBaseFrame?) -> (ms: Double, image: CGImage?) {
             let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let simStart = CityFrameProfiler.start()
             let sky = director.worldSky(scape: scape, date: frameDate, mood: moodOverride, sample: sample,
                                         showcase: scenario.fantasy, reduceMotion: false)
+            let state = director.frame(scape: scape, staticPaths: staticPaths, date: frameDate, band: band,
+                                       reduceMotion: false, construction: director.activeDensityTransitions(at: frameDate),
+                                       moodOverride: moodOverride, sample: sample,
+                                       fantasyShowcase: scenario.fantasy, sky: sky)
+            CityFrameProfiler.stop(.sim, simStart)
             let view = ZStack {
                 Canvas { context, size in
+                    let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
+                    guard !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) else { return }
                     let start = CityFrameProfiler.start()
                     renderer.drawBackdrop(
                         context: &context, size: size, sample: sample, date: frameDate,
                         tier: moodOverride.tier, wind: moodOverride.wind,
-                        cloudTravel: director.cloudTravel(at: frameDate),
+                        cloudTravel: state.cloudTravel,
                         shootingStars: sky.stars, omens: sky.omens
                     )
                     CityFrameProfiler.stop(.backdrop, start)
@@ -195,15 +203,9 @@ enum CityRenderBenchmark {
                         pixelScale: plate.pixelScale, cameraScale: camera.scale, displayScale: displayScale
                     )
                     let image = context.resolve(Image(decorative: plate.image, scale: 1).interpolation(exact ? .none : .medium))
-                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.key.tile, camera: camera))
+                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: camera))
                 }
                 Canvas { context, size in
-                    let simStart = CityFrameProfiler.start()
-                    let state = director.frame(scape: scape, staticPaths: staticPaths, date: frameDate, band: band,
-                                               reduceMotion: false, construction: director.activeDensityTransitions(at: frameDate),
-                                               moodOverride: moodOverride, sample: sample,
-                                               fantasyShowcase: scenario.fantasy, sky: sky)
-                    CityFrameProfiler.stop(.sim, simStart)
                     renderer.drawLiveOverlay(
                         context: &context, size: size, date: frameDate, sample: sample,
                         palette: AppTheme.graphite.palette, camera: camera, band: band, frame: state,
@@ -212,6 +214,7 @@ enum CityRenderBenchmark {
                 }
             }
             .frame(width: size.width, height: size.height)
+            .environment(\.displayScale, displayScale)
             let imageRenderer = ImageRenderer(content: view)
             imageRenderer.scale = displayScale
             let image = imageRenderer.cgImage
@@ -319,7 +322,11 @@ enum CityRenderBenchmark {
                 if tick == 0 { cold = ms } else { samples.append(ms) }
             }
             let name = map == .colby ? "colby" : "demo"
-            report[name] = ["coldTickMs": cold, "ticks": stats(samples)]
+            let resumeStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            _ = director.frame(scape: scape, staticPaths: staticPaths, date: date.addingTimeInterval(1_800),
+                               band: .province, reduceMotion: false, sample: sample)
+            let resume = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - resumeStart) / 1_000_000
+            report[name] = ["coldTickMs": cold, "ticks": stats(samples), "resumeTickMs": resume]
         }
         return report
     }
@@ -336,11 +343,13 @@ enum CityRenderBenchmark {
 enum CityFrameProfiler {
     enum Phase: Int, CaseIterable {
         case sim, backdrop, overlay, lights, staticWorld, depthSort, depthDraw, groundShadows, skyFX, labels
-        case voxelBuild, voxelShade
+        case voxelBuild, voxelShade, traffic, population
 
         var label: String {
             switch self {
             case .sim: "sim.frame"
+            case .traffic: "sim.traffic"
+            case .population: "sim.population"
             case .backdrop: "backdrop"
             case .overlay: "overlay (total)"
             case .lights: "overlay.lights"

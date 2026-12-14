@@ -9,9 +9,9 @@ final class CityVoxelCivicTests: XCTestCase {
     func testHallStacksFillTheirFootprintUnionAndHeight() {
         for type in types {
             let union = CityVoxelCivic.hallFootprint(type)
-            for look in [CityVoxelCivic.HallLook(state: .allocated, lit: 4, entrance: .lit),
-                         CityVoxelCivic.HallLook(state: .drained, lit: 0, entrance: .shut),
-                         CityVoxelCivic.HallLook(state: .free, lit: 0, entrance: .open)] {
+            for look in [CityVoxelCivic.HallLook(state: .allocated, entrance: .open),
+                         CityVoxelCivic.HallLook(state: .drained, entrance: .shut),
+                         CityVoxelCivic.HallLook(state: .free, entrance: .open)] {
                 let stack = CityVoxelCivic.hall(type, look: look)
                 XCTAssertFalse(stack.isEmpty, "\(type)")
                 let extent = stack.worldExtent
@@ -25,7 +25,7 @@ final class CityVoxelCivicTests: XCTestCase {
 
     func testSiloStackFillsItsFootprintAndRoofHeight() {
         for type in types {
-            let stack = CityVoxelCivic.silo(type, look: CityVoxelCivic.SiloLook(state: .allocated, memory: 3, lantern: 8))
+            let stack = CityVoxelCivic.silo(type, look: CityVoxelCivic.SiloLook(state: .allocated))
             XCTAssertFalse(stack.isEmpty)
             let extent = stack.worldExtent
             XCTAssertEqual(extent.halfX * 2, type.silo.w, accuracy: texel, "\(type) silo width")
@@ -51,49 +51,53 @@ final class CityVoxelCivicTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(silo.width, CityScale.minBuildingDoorWidthTexels)
     }
 
-    func testGlazingGlowGrowsWithLoadAndGaugeWithMemory() {
+    func testOccupiedGlazingAndGaugeUseIndependentMasksOnFixedGeometry() throws {
         for type in types {
-            let glow = [0, 2, 4].map { lit in
-                emissivePixels(CityVoxelCivic.hall(type, look: .init(state: lit == 0 ? .free : .allocated,
-                                                                       lit: lit, entrance: .shut)))
+            let cores = type == .assembly ? 128 : type == .workshop ? 64 : 32
+            let node = ClusterNode(name: "offices", gres: [], state: "ALLOCATED", status: .busy, stateLabel: "Running",
+                                   jobs: [], cpu: SchedulerAllocation(total: cores, allocated: cores), kind: .cpu)
+            let site = CityPlot(node: node, gpuIndex: 0, gpuCount: 0, x: 3, y: 7, w: 22,
+                                d: 17, mode: .lit, buildings: [], hasCrane: false)
+            let plan = CityVoxelCivic.plan(for: site, ruin: nil)
+            XCTAssertEqual(plan.entrances.count, CityVoxelCivic.doors(type).count)
+            XCTAssertEqual(plan.roofSockets.count, type.halls.count)
+            XCTAssertEqual(plan.rooms.count, type == .assembly ? 9 : type == .workshop ? 7 : 5)
+            XCTAssertEqual(plan.apertures.count, type == .assembly ? 11 : plan.rooms.count)
+            XCTAssertTrue(CityVoxelCivic.plan(for: site, ruin: .quarantined).operationalRooms.isEmpty)
+            let active = CityVoxelCivic.HallLook(state: .allocated, entrance: .open)
+            let free = CityVoxelCivic.HallLook(state: .free, entrance: .open)
+            XCTAssertEqual(active.key(type), free.key(type))
+            XCTAssertEqual(active.silhouetteKey(type), free.silhouetteKey(type))
+            let hall = CityVoxelCivic.hall(type, look: active)
+            let silo = CityVoxelCivic.silo(type, look: .init(state: .allocated)).rasterize(stride: 2)
+            // Look into the gap between sheds as well as at the street frontage.
+            let windows = [0, 15].flatMap { angle in
+                hall.rasterize(angle: angle, stride: 2).pixels.filter {
+                    $0.emissionGroup > 0 && $0.emissionGroup < RoomEmissionMask.gauge
+                }
             }
-            XCTAssertEqual(glow[0], 0, "\(type) idle hall is dark")
-            XCTAssertLessThan(glow[0], glow[1], "\(type)")
-            XCTAssertLessThan(glow[1], glow[2], "\(type)")
-            let gauge = [0, 2, 4].map { memory in
-                emissivePixels(CityVoxelCivic.silo(type, look: .init(state: .free, memory: memory, lantern: 0)))
+            XCTAssertEqual(Set(windows.map { Int($0.emissionGroup) - 1 }), Set(plan.rooms.indices))
+            let tube = silo.pixels.filter { (RoomEmissionMask.gauge..<RoomEmissionMask.transom).contains($0.emissionGroup) }
+            func energy(_ pixels: [CityVoxelPixel], count: Int, memory: Int, darkness: Double = 1) -> Int {
+                let mask = RoomEmissionMask(plan: plan, occupied: Set(plan.rooms.prefix(count).map(\.id)), powered: true,
+                                            light: .init(darkness: darkness), material: .init(memory: memory))
+                return pixels.reduce(0) { $0 + Int(mask.emission(Int($1.emissionGroup), maximum: $1.emission)) }
             }
-            XCTAssertEqual(gauge[0], 0, "\(type) empty gauge is dark")
-            XCTAssertLessThan(gauge[0], gauge[1], "\(type)")
-            XCTAssertLessThan(gauge[1], gauge[2], "\(type)")
-        }
-    }
-
-    func testNoonGlassAndSiloGaugeDoNotEmitAndTwilightHasDistinctCacheEntries() {
-        let day = CityWindowLight(darkness: CityPalette.sample(t: 0.50).night)
-        let twilight = CityWindowLight(darkness: CityPalette.sample(t: 0.775).night)
-        let night = CityWindowLight(darkness: CityPalette.sample(t: 0.96).night)
-        for type in types {
-            let halls = [day, twilight, night].map {
-                CityVoxelCivic.HallLook(state: .allocated, lit: 4, entrance: .lit, windowLight: $0)
+            for (pixels, isHall) in [(windows, true), (tube, false)] {
+                let count = plan.rooms.count
+                let empty = energy(pixels, count: isHall ? 0 : count, memory: isHall ? 4 : 0)
+                let half = energy(pixels, count: count / 2, memory: 2)
+                let full = energy(pixels, count: count, memory: 4)
+                XCTAssertEqual(empty, 0)
+                XCTAssertLessThan(empty, half)
+                XCTAssertLessThan(half, full)
+                let day = energy(pixels, count: count, memory: 4, darkness: 0)
+                let dusk = energy(pixels, count: count, memory: 4, darkness: 0.5)
+                XCTAssertEqual(day, 0)
+                XCTAssertLessThan(day, dusk)
+                XCTAssertLessThan(dusk, full)
+                XCTAssertTrue(pixels.contains { ($0.color >> 16) < ($0.color & 255) })
             }
-            let silos = [day, twilight, night].map {
-                CityVoxelCivic.SiloLook(state: .allocated, memory: 4, lantern: $0.bucket * 2, windowLight: $0)
-            }
-            func checkGlazing(_ models: [CityVoxelStack]) {
-                let glass = models.map { $0.rasterize(stride: 2).pixels.filter { $0.alpha > 0 && $0.material == .glass } }
-                XCTAssertTrue(glass[0].contains { ($0.color >> 16) < ($0.color & 255) }, "\(type) lost reflective glass")
-                let energy = glass.map { $0.reduce(0) { $0 + Int($1.emission) } }
-                XCTAssertEqual(energy[0], 0, "\(type) emits in daylight")
-                XCTAssertLessThan(energy[0], energy[1], "\(type) stays dark at twilight")
-                XCTAssertLessThan(energy[1], energy[2], "\(type) twilight is as bright as full night")
-            }
-            checkGlazing(halls.map { CityVoxelCivic.hall(type, look: $0) })
-            checkGlazing(silos.map { CityVoxelCivic.silo(type, look: $0) })
-            XCTAssertEqual(Set(halls.map { $0.key(type) }).count, 3)
-            XCTAssertEqual(Set(silos.map { $0.key(type) }).count, 3)
-            XCTAssertEqual(halls[0].key(type), CityVoxelCivic.HallLook(state: .allocated, lit: 1, entrance: .lit,
-                                                                     windowLight: day).key(type))
         }
     }
 
@@ -151,8 +155,12 @@ final class CityVoxelCivicTests: XCTestCase {
         let width = Int((plot.w * density).rounded()), depth = Int((plot.d * density).rounded())
         let variant = CityRenderer.byteHash(plot.id) & 7
         let bottom = -CityVoxelProps.islandDepth(for: plot)
-        let model = CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: true, era: .citadel)
-        XCTAssertGreaterThanOrEqual(model.worldBottom * CityScale.islandScale, bottom - 0.0001)
+        let model = CityVoxelProps.island(width: width, depth: depth, variant: variant, powered: true, waterfall: true, era: .citadel)
+        XCTAssertEqual(model.worldBottom * CityScale.islandScale, bottom, accuracy: 0.0001)
+        let grounded = CityVoxelProps.island(width: width, depth: depth, variant: variant, powered: false, waterfall: true, era: .citadel)
+        XCTAssertEqual(grounded.worldBottom * CityScale.islandScale, bottom, accuracy: 0.0001)
+        XCTAssertEqual(emissivePixels(grounded), 0)
+        XCTAssertGreaterThan(emissivePixels(model), 0)
         var idle: [SIMD3<Int>] = [], citadel: [SIMD3<Int>] = []
         CityVoxelProps.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: true, era: .idle) {
             idle.append($0.glint)

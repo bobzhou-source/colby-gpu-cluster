@@ -115,6 +115,38 @@ struct CityTrafficControl: Sendable {
     /// each walk, nil for uncontrolled crossings.
     let crosswalkSignals: [CrosswalkGate?]
     let crosswalks: [CityRoadNetwork.Crosswalk]
+    private let gateIndex: [Tile: [Gate]]
+    private let zebraIndex: [Tile: [Int]]
+
+    struct Tile: Hashable, Sendable {
+        static let pitch: CGFloat = 12
+        let x: Int
+        let y: Int
+
+        init(_ p: CGPoint) {
+            x = Int(floor(p.x / Self.pitch))
+            y = Int(floor(p.y / Self.pitch))
+        }
+
+        static func covering(_ bounds: CGRect, _ visit: (Tile) -> Void) {
+            let low = Tile(bounds.origin), high = Tile(CGPoint(x: bounds.maxX, y: bounds.maxY))
+            for y in low.y...high.y {
+                for x in low.x...high.x { visit(Tile(x: x, y: y)) }
+            }
+        }
+
+        init(x: Int, y: Int) { self.x = x; self.y = y }
+    }
+
+    /// Through lanes at a minor-road STOP do not get painted bars, but
+    /// still participate in the same conflict-box reservation.
+    struct Gate: Sendable {
+        let control: Int
+        let approach: Int?
+        let direction: CGVector
+        let roadHalf: CGFloat
+        let setback: CGFloat
+    }
 
     static let empty = CityTrafficControl(network: .empty)
 
@@ -215,6 +247,34 @@ struct CityTrafficControl: Sendable {
         self.controls = controls
         self.approaches = approaches
         crosswalks = network.crosswalks
+        var gates: [Tile: [Gate]] = [:]
+        for (i, junction) in controls.enumerated() {
+            let box = junction.intersection
+            var arms = junction.approaches.map { index in
+                let a = approaches[index]
+                return Gate(control: i, approach: index, direction: a.direction, roadHalf: a.roadHalf,
+                            setback: Self.stopDistance(crossHalf: a.crossHalf))
+            }
+            if let axis = junction.majorAxis {
+                for sign: CGFloat in [-1, 1] {
+                    let ew = axis == .eastWest
+                    arms.append(Gate(control: i, approach: nil,
+                                     direction: CGVector(dx: ew ? sign : 0, dy: ew ? 0 : sign),
+                                     roadHalf: ew ? box.horizontalHalf : box.verticalHalf,
+                                     setback: Self.stopDistance(crossHalf: ew ? box.verticalHalf : box.horizontalHalf)))
+                }
+            }
+            let reach = Self.lookahead + max(box.horizontalHalf, box.verticalHalf) + 4
+            Tile.covering(CGRect(origin: box.point, size: .zero).insetBy(dx: -reach, dy: -reach)) {
+                gates[$0, default: []].append(contentsOf: arms)
+            }
+        }
+        gateIndex = gates
+        var stripes: [Tile: [Int]] = [:]
+        for (index, crossing) in network.crosswalks.enumerated() {
+            Tile.covering(crossing.band.insetBy(dx: -0.12, dy: -0.12)) { stripes[$0, default: []].append(index) }
+        }
+        zebraIndex = stripes
         crosswalkSignals = network.crosswalks.map { crosswalk in
             for (index, control) in controls.enumerated() where control.kind == .signal {
                 let p = control.intersection.point
@@ -262,23 +322,26 @@ struct CityTrafficControl: Sendable {
         return phase(for: gate.control, at: date).walks(gate.axis)
     }
 
-    /// The nearest approach whose stop bar lies ahead of `point` on its
-    /// right-hand lane, with the distance along `heading` to the bar.
-    func approachAhead(of point: CGPoint, heading: CGVector, within reach: CGFloat) -> (index: Int, distance: CGFloat)? {
-        var best: (Int, CGFloat)?
-        for (index, approach) in approaches.enumerated() {
-            let d = approach.direction
-            guard heading.dx * d.dx + heading.dy * d.dy > 0.92 else { continue }
-            let center = controls[approach.control].intersection.point
-            let toCenter = (center.x - point.x) * d.dx + (center.y - point.y) * d.dy
-            guard toCenter > 0 else { continue }
-            let lateral = (point.x - center.x) * approach.right.dx + (point.y - center.y) * approach.right.dy
-            guard lateral > 0.02, lateral < approach.roadHalf + 0.2 else { continue }
-            let along = (approach.stopLine.x - point.x) * d.dx + (approach.stopLine.y - point.y) * d.dy
-            guard along > -1.5, along < reach else { continue }
-            if best == nil || along < best!.1 { best = (index, along) }
+    private func gateAhead(of car: CityTrafficParticipant) -> (gate: Gate, gap: CGFloat)? {
+        var best: (gate: Gate, gap: CGFloat)?
+        guard let gates = gateIndex[Tile(car.position)] else { return nil }
+        for gate in gates {
+            let d = gate.direction
+            guard car.heading.dx * d.dx + car.heading.dy * d.dy > 0.92 else { continue }
+            let center = controls[gate.control].intersection.point
+            let dx = center.x - car.position.x, dy = center.y - car.position.y
+            let lateral = dx * d.dy - dy * d.dx
+            guard lateral > 0.02, lateral < gate.roadHalf + 0.15 else { continue }
+            let gap = dx * d.dx + dy * d.dy - gate.setback - Self.stopBarWidth / 2 - Self.stopBarClearance - car.length / 2
+            guard gap >= -0.05, gap < Self.lookahead, gap < (best?.gap ?? .infinity) else { continue }
+            // Do not queue for a light after the turn into our own driveway.
+            if let cursor = car.cursor, gap > 0 {
+                let future = cursor.pose(ahead: gap)
+                if future.heading.dx * d.dx + future.heading.dy * d.dy < 0.9 { continue }
+            }
+            best = (gate, max(0, gap))
         }
-        return best.map { (index: $0.0, distance: $0.1) }
+        return best
     }
 }
 
@@ -398,6 +461,15 @@ struct CityTrafficParticipant: Sendable {
     /// Pose along the vehicle's own route `conflictHorizon` seconds ahead at
     /// `max(speed, 1)`; nil means straight ahead.
     var ahead: (position: CGPoint, heading: CGVector)?
+    var cursor: VehicleAgent? = nil
+
+    var laneID: LaneEdge.ID { cursor?.lane.id ?? .init(position, heading) }
+    var station: CGFloat { cursor.map { $0.lane.origin + $0.s } ?? (position.x * heading.dx + position.y * heading.dy) }
+
+    func pose(ahead distance: CGFloat) -> (position: CGPoint, heading: CGVector) {
+        if let cursor { return cursor.pose(ahead: distance) }
+        return (CGPoint(x: position.x + heading.dx * distance, y: position.y + heading.dy * distance), heading)
+    }
 }
 
 /// Per-vehicle rule memory carried between steps.
@@ -405,11 +477,6 @@ struct CityTrafficMemory: Sendable, Equatable {
     /// STOP approach the vehicle is waiting at, and how long it has stood.
     var stopApproach: Int?
     var waited: Double = 0
-    /// Approach it may now proceed through (STOP served, or yellow run).
-    var cleared: Int?
-    /// Seconds spent held only by crossing traffic, to break rare 4-way ties.
-    var crossHold: Double = 0
-    var crossIgnoreUntil: Double = 0
     var braking = false
     var brakeHold: Double = 0
 }
@@ -420,6 +487,13 @@ extension CityTrafficControl {
     struct Decision: Sendable, Equatable {
         var target: CGFloat
         var reason: HoldReason?
+        var travelLimit: CGFloat = .infinity
+
+        mutating func stop(in gap: CGFloat, for reason: HoldReason, leaderSpeed: CGFloat = 0) {
+            travelLimit = min(travelLimit, max(0, gap))
+            let safe = CityTrafficControl.safeSpeed(distance: gap, leaderSpeed: leaderSpeed)
+            if safe < target { target = safe; self.reason = reason }
+        }
     }
 
     /// Comfortable deceleration used to plan stops, and the hard limit.
@@ -428,6 +502,33 @@ extension CityTrafficControl {
     static let acceleration: CGFloat = 2.4
     static let lookahead: CGFloat = 7
     static let stopSignDwell: Double = 1.0
+
+    /// Seed part of the initial demand in the approach queues that an
+    /// already-running city would have. Stay on the driver's own directed
+    /// route, stagger by free-flow headway and leave the box and zebra free.
+    func seedApproach(_ driver: inout VehicleAgent, ordinal: Int) {
+        guard !controls.isEmpty else { return }
+        let back = driver.style.length / 2 + 1.5 + CGFloat(ordinal % 5) * 3.5
+        for offset in controls.indices {
+            let junction = controls[(ordinal + offset) % controls.count]
+            guard junction.kind == .signal else { continue }
+            var prefix: CGFloat = 0
+            for edge in driver.path.edges {
+                defer { prefix += edge.length }
+                for index in junction.approaches {
+                    let arm = approaches[index]
+                    let d = arm.direction
+                    guard edge.heading.dx * d.dx + edge.heading.dy * d.dy > 0.999 else { continue }
+                    let dx = arm.stopLine.x - edge.start.x, dy = arm.stopLine.y - edge.start.y
+                    let station = dx * d.dx + dy * d.dy
+                    guard station >= back, station < edge.length, abs(dx * d.dy - dy * d.dx) < arm.roadHalf / 2 else { continue }
+                    let delta = prefix + station - back - driver.distance
+                    driver.advance(delta < 0 ? delta + driver.path.length : delta)
+                    return
+                }
+            }
+        }
+    }
 
     /// Curiosity never strands a vehicle in an intersection or on a zebra.
     func canPauseForUFO(_ car: CityTrafficParticipant) -> Bool {
@@ -459,161 +560,222 @@ extension CityTrafficControl {
     func crosswalkOccupancy(_ walkers: [CGPoint]) -> [(crosswalk: Int, walker: CGPoint)] {
         guard !walkers.isEmpty else { return [] }
         var result: [(Int, CGPoint)] = []
-        for (index, crosswalk) in crosswalks.enumerated() {
-            let band = crosswalk.band.insetBy(dx: -0.12, dy: -0.12)
-            for walker in walkers where band.contains(walker) { result.append((index, walker)) }
+        for walker in walkers {
+            guard let candidates = zebraIndex[Tile(walker)] else { continue }
+            for i in candidates where crosswalks[i].band.insetBy(dx: -0.12, dy: -0.12).contains(walker) {
+                result.append((i, walker))
+            }
         }
-        return result.map { (crosswalk: $0.0, walker: $0.1) }
+        return result
     }
 
-    /// The speed vehicle `index` should hold this step and why it is held.
-    func decide(_ index: Int, among vehicles: [CityTrafficParticipant], memory: inout CityTrafficMemory,
-                occupiedCrosswalks: [(crosswalk: Int, walker: CGPoint)], date: Date, clock: Double, dt: Double) -> Decision {
-        let me = vehicles[index]
-        let h = me.heading
-        let half = me.length / 2
-        var decision = Decision(target: me.cruise, reason: nil)
-        func limit(_ speed: CGFloat, _ reason: HoldReason) {
-            if speed < decision.target {
-                decision.target = speed
-                decision.reason = reason
-            }
+    /// Resolve requests as a batch, independent of array/dictionary order.
+    /// Only the winning car occupies a box, and it owns no downstream box.
+    /// A blocked outlet never joins the eligible set or holds a reservation.
+    struct Reservations {
+        fileprivate struct Owner {
+            let id: String
+            let direction: CGVector
+            let entry: CGPoint
+            let entryGap: CGFloat
+        }
+        fileprivate var owners: [Int: Owner] = [:]
+        fileprivate var since: [String: (control: Int, date: Date)] = [:]
+
+        func owner(at control: Int) -> String? { owners[control]?.id }
+    }
+
+    private struct Request {
+        let driver: Int
+        let gate: Gate
+        let gap: CGFloat
+        let since: Date
+    }
+
+    /// Local broad phase for crossing and turning bodies. Longitudinal
+    /// headway is handled separately by LaneIndex, never by all-pairs scans.
+    struct Neighborhood {
+        private var tiles: [Tile: [Int]] = [:]
+
+        mutating func insert(_ index: Int, at p: CGPoint) {
+            tiles[Tile(p), default: []].append(index)
         }
 
-        // Signals and STOP bars: the front bumper halts behind the bar.
-        if let ahead = approachAhead(of: me.position, heading: h, within: Self.lookahead + half) {
-            let approach = approaches[ahead.index]
-            let gap = ahead.distance - Self.stopBarWidth / 2 - Self.stopBarClearance - half
-            if memory.cleared != ahead.index, gap > -0.05 {
-                if approach.stopSign {
-                    limit(Self.safeSpeed(distance: gap), .stopSign)
-                    if gap < 0.45, me.speed < 0.08 {
-                        if memory.stopApproach != ahead.index { memory.stopApproach = ahead.index; memory.waited = 0 }
-                        memory.waited += dt
-                        if memory.waited >= Self.stopSignDwell,
-                           crossTrafficClear(at: approach.control, excluding: index, among: vehicles) {
-                            memory.cleared = ahead.index
-                            memory.stopApproach = nil
-                            decision = Decision(target: me.cruise, reason: nil)
-                        }
-                    }
-                } else {
-                    switch aspect(forApproach: ahead.index, at: date) {
-                    case .green:
-                        break
-                    case .yellow:
-                        if gap >= me.speed * me.speed / (2 * Self.comfortBrake) {
-                            limit(Self.safeSpeed(distance: gap), .signal)
-                        } else {
-                            memory.cleared = ahead.index
-                        }
-                    case .red:
-                        if gap >= me.speed * me.speed / (2 * Self.hardBrake) - 0.05 {
-                            limit(Self.safeSpeed(distance: gap), .signal)
-                        } else {
-                            memory.cleared = ahead.index
-                        }
-                    }
+        func contains(near p: CGPoint, radius: CGFloat, _ matches: (Int) -> Bool) -> Bool {
+            let lo = Tile(CGPoint(x: p.x - radius, y: p.y - radius))
+            let hi = Tile(CGPoint(x: p.x + radius, y: p.y + radius))
+            for y in lo.y...hi.y {
+                for x in lo.x...hi.x {
+                    if let local = tiles[Tile(x: x, y: y)], local.contains(where: matches) { return true }
                 }
             }
-            if let cleared = memory.cleared, cleared != ahead.index { memory.cleared = nil }
-        } else {
-            memory.cleared = nil
-            memory.stopApproach = nil
+            return false
         }
+    }
 
-        // Walkers on a crosswalk ahead, signalized or not.
-        for (crosswalkIndex, walker) in occupiedCrosswalks {
-            let crosswalk = crosswalks[crosswalkIndex]
-            let normal = crosswalk.crossesHorizontal ? CGVector(dx: 1, dy: 0) : CGVector(dx: 0, dy: 1)
-            guard abs(h.dx * normal.dx + h.dy * normal.dy) > 0.5 else { continue }
-            let band = crosswalk.band
-            let corners = [CGPoint(x: band.minX, y: band.minY), CGPoint(x: band.maxX, y: band.minY),
-                           CGPoint(x: band.minX, y: band.maxY), CGPoint(x: band.maxX, y: band.maxY)]
-            let along = corners.map { ($0.x - me.position.x) * h.dx + ($0.y - me.position.y) * h.dy }
-            let near = along.min() ?? 0
-            let gap = near - half - 0.25
-            guard gap > -0.2, gap < Self.lookahead else { continue }
-            let walkerAlong = (walker.x - me.position.x) * h.dx + (walker.y - me.position.y) * h.dy
-            let walkerLateral = (walker.x - me.position.x) * h.dy - (walker.y - me.position.y) * h.dx
-            guard walkerAlong > 0, abs(walkerLateral) < 1.3 else { continue }
-            limit(Self.safeSpeed(distance: gap), .pedestrian)
+    private func box(_ index: Int, margin: CGFloat) -> CGRect {
+        let c = controls[index].intersection
+        return CGRect(x: c.point.x - c.verticalHalf, y: c.point.y - c.horizontalHalf,
+                      width: 2 * c.verticalHalf, height: 2 * c.horizontalHalf).insetBy(dx: -margin, dy: -margin)
+    }
+
+    private func clearExit(_ request: Request, cars: [CityTrafficParticipant], nearby: Neighborhood,
+                           occupied: [(crosswalk: Int, walker: CGPoint)]) -> Bool {
+        let car = cars[request.driver]
+        let junction = request.gate.control
+        let center = controls[junction].intersection.point
+        let crossing = box(junction, margin: 0.1)
+        let clearance = box(junction, margin: CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2 + car.length / 2 + 0.1)
+        // Follow the actual turn, not the incoming heading projected
+        // straight through a corner. Check for a full car-length of space
+        // after the far zebra, including the rear of a standing queue.
+        var d = request.gap + request.gate.setback + car.length / 2
+        var exit = car.pose(ahead: d)
+        let maximum = d + clearance.width + clearance.height
+        while clearance.contains(exit.position), d < maximum {
+            d += 0.4
+            exit = car.pose(ahead: d)
         }
+        if nearby.contains(near: center, radius: max(clearance.width, clearance.height) + 3, { index in
+            guard index != request.driver else { return false }
+            let other = cars[index]
+            if crossing.contains(other.position) { return true }
+            let dx = other.position.x - exit.position.x, dy = other.position.y - exit.position.y
+            let lateral = abs(dx * exit.heading.dy - dy * exit.heading.dx)
+            let along = dx * exit.heading.dx + dy * exit.heading.dy
+            return lateral < (car.width + other.width) / 2 + 0.06
+                && along > -3.5 && along < Self.followingGap(leaderLength: other.length, followerLength: car.length)
+        }) { return false }
+        return !occupied.contains { clearance.contains($0.walker) && abs(($0.walker.x - exit.position.x) * exit.heading.dy
+            - ($0.walker.y - exit.position.y) * exit.heading.dx) < 1.2 }
+    }
 
-        // The vehicle ahead in this lane or crossing its path.
-        var crossOnly = true
-        var leaderLimit: CGFloat = .infinity
-        for (otherIndex, other) in vehicles.enumerated() where otherIndex != index {
-            let rx = other.position.x - me.position.x, ry = other.position.y - me.position.y
-            let along = rx * h.dx + ry * h.dy
-            guard along > 0, along < Self.lookahead + me.length else { continue }
-            let lateral = abs(rx * h.dy - ry * h.dx)
-            let facing = h.dx * other.heading.dx + h.dy * other.heading.dy
-            guard facing > -0.3 else { continue }
-            let gap = Self.followingGap(leaderLength: other.length, followerLength: me.length)
-            let inLane = lateral < 0.6 || (lateral < 0.9 && along < gap)
-            guard inLane else { continue }
-            let crossing = facing < 0.5
-            if crossing {
-                guard clock >= memory.crossIgnoreUntil else { continue }
-                // Two crossing vehicles that both see the other ahead: only
-                // the one farther from the conflict waits.
-                let backAlong = -(rx * other.heading.dx + ry * other.heading.dy)
-                let backLateral = abs(rx * other.heading.dy - ry * other.heading.dx)
-                if backAlong > 0, backLateral < 0.6, backAlong > along || (backAlong == along && other.id < me.id) {
+    func decisions(for cars: [CityTrafficParticipant], memory: inout [CityTrafficMemory],
+                   reservations: inout Reservations, occupied: [(crosswalk: Int, walker: CGPoint)],
+                   date: Date, dt: TimeInterval) -> [Decision] {
+        var nearby = Neighborhood()
+        var byID: [String: Int] = [:]
+        for (i, car) in cars.enumerated() {
+            nearby.insert(i, at: car.position)
+            byID[car.id] = i
+        }
+        let lanes = CityMobilityGraph.LaneIndex(cars)
+        var committed = Set<String>()
+        for (junction, owner) in reservations.owners {
+            if let i = byID[owner.id] {
+                let car = cars[i]
+                let moved = (car.position.x - owner.entry.x) * owner.direction.dx + (car.position.y - owner.entry.y) * owner.direction.dy
+                if (moved >= 0 && moved < owner.entryGap + 0.5) || box(junction, margin: car.length / 2 + 1.1).contains(car.position) {
+                    committed.insert(owner.id)
                     continue
                 }
             }
-            let leaderSpeed = max(0, other.speed * facing)
-            let speed = Self.safeSpeed(distance: along - gap, leaderSpeed: crossing ? 0 : leaderSpeed)
-            if speed < leaderLimit {
-                leaderLimit = speed
-                crossOnly = crossing
-            }
+            reservations.owners[junction] = nil
         }
-        // Bodies that would touch within the next half second, including
-        // vehicles making intersecting turns or joining from an apron: a
-        // turning car yields to straight traffic, otherwise the one farther
-        // from the conflict waits. Poses ahead follow each car's own route.
-        let mine = me.ahead ?? Self.straightAhead(me)
-        let straight = Self.isAxisAligned(h) && Self.isAxisAligned(mine.heading)
-        let reach = max(me.speed, 1) * Self.conflictHorizon
-        for (otherIndex, other) in vehicles.enumerated() where otherIndex != index && clock >= memory.crossIgnoreUntil {
-            let rx = other.position.x - me.position.x, ry = other.position.y - me.position.y
-            guard abs(rx) + abs(ry) < me.length + other.length + 2 * reach + 1 else { continue }
-            let theirs: (position: CGPoint, heading: CGVector) = other.speed > 0.05
-                ? other.ahead ?? Self.straightAhead(other) : (other.position, other.heading)
-            guard Self.bodiesOverlap(mine.position, mine.heading, me.length, me.width,
-                                     theirs.position, theirs.heading, other.length, other.width, margin: 0.06)
-                || Self.bodiesOverlap(mine.position, mine.heading, me.length, me.width,
-                                      other.position, other.heading, other.length, other.width, margin: 0.06)
-            else { continue }
-            let otherStraight = Self.isAxisAligned(other.heading) && Self.isAxisAligned((other.ahead ?? theirs).heading)
-            let yields: Bool
-            if straight != otherStraight {
-                yields = !straight
-            } else {
-                let mineAlong = rx * h.dx + ry * h.dy
-                let theirAlong = -(rx * other.heading.dx + ry * other.heading.dy)
-                yields = mineAlong > theirAlong + 0.01 || (abs(mineAlong - theirAlong) <= 0.01 && me.id > other.id)
+        var winners: [Int: Request] = [:]
+        var waiting: [String: (control: Int, date: Date)] = [:]
+        var decisions = cars.map { Decision(target: $0.cruise) }
+        for (i, car) in cars.enumerated() {
+            if let j = lanes.leader(of: car, within: Self.lookahead + car.length) {
+                let leader = cars[j]
+                let gap = leader.station - car.station - Self.followingGap(leaderLength: leader.length, followerLength: car.length)
+                decisions[i].stop(in: gap, for: .leader, leaderSpeed: leader.speed)
             }
-            if yields { leaderLimit = min(leaderLimit, 0) }
-        }
-        if leaderLimit < decision.target {
-            limit(leaderLimit, .leader)
-            if crossOnly, me.speed < 0.05 {
-                memory.crossHold += dt
-                if memory.crossHold > 6 {
-                    memory.crossIgnoreUntil = clock + 1.5
-                    memory.crossHold = 0
+            for (index, walker) in occupied {
+                let crossing = crosswalks[index]
+                let h = car.heading
+                guard (crossing.crossesHorizontal ? abs(h.dx) : abs(h.dy)) > 0.5 else { continue }
+                let dx = walker.x - car.position.x, dy = walker.y - car.position.y
+                guard dx * h.dx + dy * h.dy > 0, abs(dx * h.dy - dy * h.dx) < 1.3 else { continue }
+                let band = crossing.band
+                let distance = (band.midX - car.position.x) * h.dx + (band.midY - car.position.y) * h.dy
+                let gap = distance - (abs(h.dx) * band.width + abs(h.dy) * band.height + car.length) / 2 - 0.25
+                if gap >= -0.2, gap < Self.lookahead { decisions[i].stop(in: gap, for: .pedestrian) }
+            }
+            guard !committed.contains(car.id), let (gate, gap) = gateAhead(of: car) else {
+                memory[i].stopApproach = nil
+                memory[i].waited = 0
+                continue
+            }
+            let stop = gate.approach.map { approaches[$0].stopSign } ?? false
+            let reason: HoldReason = stop ? .stopSign : .signal
+            let brakingDistance = car.speed * car.speed / (2 * Self.comfortBrake)
+            var eligible = true
+            if stop {
+                if memory[i].stopApproach != gate.approach {
+                    memory[i].stopApproach = gate.approach
+                    memory[i].waited = 0
                 }
-            } else {
-                memory.crossHold = 0
+                if gap < 0.15 && car.speed < 0.08 { memory[i].waited += dt }
+                eligible = memory[i].waited >= Self.stopSignDwell
+            } else if let index = gate.approach {
+                let aspect = aspect(forApproach: index, at: date)
+                eligible = aspect == .green || (aspect == .yellow && gap < brakingDistance)
             }
-        } else {
-            memory.crossHold = 0
+            guard gap <= max(0.4, brakingDistance + car.speed * CGFloat(dt) + 0.15) else {
+                if !eligible { decisions[i].stop(in: gap, for: reason) }
+                continue
+            }
+            let old = reservations.since[car.id]
+            let since = old?.control == gate.control ? old!.date : date
+            waiting[car.id] = (gate.control, since)
+            let request = Request(driver: i, gate: gate, gap: gap, since: since)
+            if eligible, reservations.owners[gate.control] == nil,
+               decisions[i].travelLimit > gap + 0.1,
+               clearExit(request, cars: cars, nearby: nearby, occupied: occupied) {
+                if let old = winners[gate.control] {
+                    if (old.since, cars[old.driver].id) <= (since, car.id) {
+                        decisions[i].stop(in: gap, for: reason)
+                        continue
+                    }
+                    decisions[old.driver].stop(in: old.gap, for: .leader)
+                }
+                winners[gate.control] = request
+            } else {
+                decisions[i].stop(in: gap, for: reason)
+            }
         }
-        return decision
+        reservations.since = waiting
+        for (junction, winner) in winners {
+            let car = cars[winner.driver]
+            // Planning a stop does not acquire the box: signal changes and
+            // a newly blocked outlet still apply until the nose reaches it.
+            if winner.gap <= max(0.1, (car.speed + Self.acceleration * CGFloat(dt)) * CGFloat(dt)) {
+                reservations.owners[junction] = .init(id: car.id, direction: car.heading, entry: car.position, entryGap: winner.gap)
+                committed.insert(car.id)
+            }
+        }
+        // Uncontrolled merges and corners: reserve the swept body. A sole
+        // winner is selected by commitment, then distance and stable ID.
+        // There is no timeout that lets two overlapping vehicles proceed.
+        for (i, car) in cars.enumerated() {
+            let future = car.ahead ?? Self.straightAhead(car)
+            let turn = future.heading != car.heading
+            let conflict = nearby.contains(near: car.position, radius: 8) { j in
+                guard i != j else { return false }
+                let other = cars[j]
+                let dx = other.position.x - car.position.x, dy = other.position.y - car.position.y
+                guard abs(dx) + abs(dy) < 10 else { return false }
+                let theirs = other.ahead ?? Self.straightAhead(other)
+                if car.laneID == other.laneID, !turn, other.heading == theirs.heading { return false }
+                let blocked = Self.bodiesOverlap(future.position, future.heading, car.length, car.width,
+                                                 other.position, other.heading, other.length, other.width, margin: 0.04)
+                let colliding = Self.bodiesOverlap(future.position, future.heading, car.length, car.width,
+                                                   theirs.position, theirs.heading, other.length, other.width, margin: 0.04)
+                guard blocked || colliding else { return false }
+                if blocked, other.speed < 0.05 {
+                    let now = car.pose(ahead: car.speed * CGFloat(dt) + 0.03)
+                    if Self.bodiesOverlap(now.position, now.heading, car.length, car.width,
+                                          other.position, other.heading, other.length, other.width, margin: 0.01) { return true }
+                }
+                if committed.contains(car.id) != committed.contains(other.id) { return committed.contains(other.id) }
+                let mine = dx * car.heading.dx + dy * car.heading.dy
+                let his = -dx * other.heading.dx - dy * other.heading.dy
+                return mine > his + 0.01 || (abs(mine - his) <= 0.01 && car.id > other.id)
+            }
+            if conflict { decisions[i].stop(in: 0, for: .leader) }
+        }
+        return decisions
     }
 
     /// How far ahead, in seconds of travel, cars check for body conflicts.
@@ -624,8 +786,6 @@ extension CityTrafficControl {
         let reach = max(car.speed, 1) * conflictHorizon
         return (CGPoint(x: car.position.x + car.heading.dx * reach, y: car.position.y + car.heading.dy * reach), car.heading)
     }
-
-    static func isAxisAligned(_ heading: CGVector) -> Bool { max(abs(heading.dx), abs(heading.dy)) > 0.995 }
 
     /// Oriented car bodies (centers, unit headings, length × width) overlap
     /// once each is grown by `margin`.
@@ -642,35 +802,17 @@ extension CityTrafficControl {
         return true
     }
 
-    /// No through-road vehicle is inside the box or closing on it.
-    func crossTrafficClear(at controlIndex: Int, excluding index: Int, among vehicles: [CityTrafficParticipant]) -> Bool {
-        let control = controls[controlIndex]
-        let p = control.intersection.point
-        let box = CGRect(x: p.x - control.intersection.verticalHalf, y: p.y - control.intersection.horizontalHalf,
-                         width: control.intersection.verticalHalf * 2, height: control.intersection.horizontalHalf * 2)
-            .insetBy(dx: -0.4, dy: -0.4)
-        let majorHalf = control.majorAxis == .eastWest ? control.intersection.horizontalHalf : control.intersection.verticalHalf
-        let alongMajor = control.majorAxis == .eastWest
-        for (otherIndex, other) in vehicles.enumerated() where otherIndex != index {
-            if box.contains(other.position) { return false }
-            guard other.speed > 0.2, abs(alongMajor ? other.heading.dx : other.heading.dy) > 0.7 else { continue }
-            let toCenter = (p.x - other.position.x) * other.heading.dx + (p.y - other.position.y) * other.heading.dy
-            let lateral = abs((p.x - other.position.x) * other.heading.dy - (p.y - other.position.y) * other.heading.dx)
-            if toCenter > 0, toCenter < 8, lateral < majorHalf + 0.3 { return false }
-        }
-        return true
-    }
-
     /// Advances one vehicle's speed toward its decision with bounded
     /// acceleration and braking, and latches the brake light.
     static func apply(_ decision: Decision, speed: CGFloat, memory: inout CityTrafficMemory, dt: Double) -> CGFloat {
         let step = CGFloat(dt)
-        let next: CGFloat
+        var next: CGFloat
         if decision.target >= speed {
             next = min(decision.target, speed + acceleration * step)
         } else {
             next = max(decision.target, speed - hardBrake * step, 0)
         }
+        if step > 0 { next = min(next, decision.travelLimit / step) }
         let decelerating = next < speed - 0.02 * step
         let held = decision.reason != nil && next < 0.08
         if decelerating || held {

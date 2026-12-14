@@ -1,8 +1,7 @@
 import CoreGraphics
 
-/// Only twilight and night expose the warm interiors. Geometry has four
-/// discrete transition steps, independent of the continuous sky shading.
-struct CityWindowLight: Equatable {
+/// Four illumination epochs; they never alter masonry or its silhouette.
+struct CityWindowLight: Hashable, Sendable {
     static let night = Self(darkness: 1)
 
     let bucket: Int
@@ -42,7 +41,6 @@ enum CityVoxelBuildings {
     private static let stone: UInt32 = 0x989387
     private static let paper: UInt32 = 0xeed9ad
     private static let gold: UInt32 = 0xffbe63
-    private static let windowGold: UInt32 = 0xffcf8a
     private static let beaconGold: UInt32 = 0xffd27a
     /// Texels above the top tier that `worldBounds` reserves for roofs.
     private static let crownHeadroom = 151
@@ -53,14 +51,13 @@ enum CityVoxelBuildings {
 
     struct Activity {
         let state: State
-        /// Discrete so an updated reading does not churn the geometry cache.
         let heat: Int
-        let occupancy: Int
         let owner: Bool
         var ruin: RuinTier? = nil
         var warning: Int = 0
         var isStalled = false
         var windowLight: CityWindowLight = .night
+        var emission: RoomEmissionMask = .empty
     }
 
     enum ScaffoldFace: CaseIterable {
@@ -360,16 +357,6 @@ enum CityVoxelBuildings {
             return SIMD3(x, y, roof.z + rise(of: roof) + 28)
         }
 
-        func representativeWindow(building: BuildingSpec) -> SIMD3<Float> {
-            let baseHeight = min(height, Int((CGFloat(height) * (building.tiers.first?.f1 ?? 1)).rounded())) - plinth
-            let recessed = arcade && baseHeight >= 86
-            let ground = recessed ? min(78, baseHeight * 2 / 3) : baseHeight
-            let rowCenter = rowLayout(ground, ground: true).center(0) + slab + plinth
-            let width = crossWing ? wing.frontWidth : recessed ? w - 31 : w
-            let bays = bayCount(width, base: true)
-            return SIMD3(Float(width / (2 * bays)), Float(d + 9), Float(rowCenter))
-        }
-
         func bayCount(_ width: Int, base: Bool) -> Int {
             let rhythm = switch district {
             case .hamlet, .town: 52
@@ -405,6 +392,161 @@ enum CityVoxelBuildings {
         func center(_ row: Int) -> Int { bay * row + bay * 54 / 100 }
     }
 
+    /// The sole tier/wing/arcade subdivision. Both room allocation and the
+    /// mason consume the same opening ranges, including missing door bays.
+    struct Masonry: Sendable {
+        struct Hall: Sendable {
+            let span: RoofSpan
+            let bottom, index, sideStart: Int
+            let rows: Rows
+            let front, side: Range<Int>
+        }
+        struct FloorPlan: Sendable {
+            let span: RoofSpan
+            let bottom: Int
+            let halls: [Hall]
+        }
+        let design: Design
+        let height: Int
+        let complete: Bool
+        let tiers: [FloorPlan]
+        let inventory: MasonryInventory
+        let tierKey: String
+        var state: State
+
+        /// Walk the massing once, without constructing any wall solids. The
+        /// completed-capacity pass only visits these spans and counts bays.
+        private static func walk(design: Design, building: BuildingSpec, height: Int,
+                                 hall: (RoofSpan, Int, Int, Int) -> Void,
+                                 finish: (RoofSpan, Int) -> Void) {
+            for index in 0..<max(1, building.tiers.count) {
+                let tier = building.tiers.isEmpty ? nil : building.tiers[index]
+                let top = Int((CGFloat(design.height) * (tier?.f1 ?? 1)).rounded())
+                guard top <= height else { break }
+                let bottom = slab + max(plinth, Int((CGFloat(design.height) * (tier?.f0 ?? 0)).rounded()))
+                let span = design.tier(inset: tier?.inset ?? 0, z: slab + top)
+                if design.crossWing {
+                    let front = RoofSpan(x: span.x, y: span.y, w: span.frontWidth, d: span.d, z: span.z)
+                    let rear = RoofSpan(x: span.x + front.w, y: span.y, w: span.w - front.w, d: span.rearDepth, z: span.z)
+                    hall(front, bottom, index, rear.d)
+                    hall(rear, bottom, index, 0)
+                } else if design.arcade && index == 0 && span.z - bottom >= 86 {
+                    let deck = bottom + min(78, (span.z - bottom) * 2 / 3)
+                    let inset = RoofSpan(x: span.x, y: span.y, w: span.w - 31, d: span.d, z: deck)
+                    hall(inset, bottom, index, 0)
+                    hall(span, deck, index + 1, 0)
+                } else {
+                    hall(span, bottom, index, 0)
+                }
+                finish(span, bottom)
+            }
+        }
+
+        private struct Bays {
+            let length, count, width: Int
+
+            init(_ length: Int, design: Design, ground: Bool) {
+                self.length = length
+                count = design.bayCount(length, base: ground && length >= 78)
+                width = min(42, max(9, length / count * (design.masonry ? 61 : 54) / 100))
+            }
+
+            func center(_ bay: Int) -> Int { length * (2 * bay + 1) / (2 * count) }
+
+            func crossesDoor(_ bay: Int, x: Int, design: Design) -> Bool {
+                abs(x + center(bay) - design.doorX) < (design.doorW + width) / 2 + 2
+            }
+        }
+
+        static func completedRoomCount(design: Design, building: BuildingSpec) -> Int {
+            var count = 0
+            walk(design: design, building: building, height: design.height) { span, bottom, index, sideStart in
+                guard span.z - bottom > 3 else { return }
+                let rows = design.rowLayout(span.z - bottom, ground: index == 0)
+                let front = Bays(span.w, design: design, ground: index == 0)
+                let side = Bays(span.d - sideStart, design: design, ground: index == 0)
+                // The side always owns the corner even if the door removes
+                // the corresponding front window.
+                count += rows.count * (front.count + side.count - 1)
+                if index == 0 {
+                    for bay in 0..<(front.count - 1) where front.crossesDoor(bay, x: span.x, design: design) {
+                        count -= 1
+                    }
+                }
+            } finish: { _, _ in }
+            return count
+        }
+
+        init(design: Design, building: BuildingSpec, height: Int, complete: Bool, state: State = .free) {
+            self.state = state
+            self.design = design
+            self.height = height
+            self.complete = complete
+            var tiers: [FloorPlan] = []
+            var inventory = MasonryInventory()
+            var mass = 0
+            var halls: [Hall] = []
+            Self.walk(design: design, building: building, height: height) { span, bottom, index, sideStart in
+                let rows = design.rowLayout(span.z - bottom, ground: index == 0)
+                func openings(side: Bool) -> Range<Int> {
+                    let first = inventory.openings.count
+                    guard span.z - bottom > 3 else { return first..<first }
+                    let bays = Bays(side ? span.d - sideStart : span.w, design: design, ground: index == 0)
+                    for row in 0..<rows.count {
+                        let z = bottom + rows.center(row)
+                        for bay in 0..<bays.count {
+                            if !side && index == 0 && row == 0 && bays.crossesDoor(bay, x: span.x, design: design) { continue }
+                            let center = bays.center(bay)
+                            let p = side ? SIMD3(span.x + span.w + 3, span.y + sideStart + center, z)
+                                         : SIMD3(span.x + center, span.y + span.d + 3, z)
+                            inventory.add(mass: mass, floor: z, side: side, distanceFromCorner: bays.count - 1 - bay,
+                                          position: p, width: bays.width, height: rows.head)
+                        }
+                    }
+                    return first..<inventory.openings.count
+                }
+                let front = openings(side: false), side = openings(side: true)
+                mass += 1
+                halls.append(Hall(span: span, bottom: bottom, index: index, sideStart: sideStart,
+                                  rows: rows, front: front, side: side))
+            } finish: { span, bottom in
+                tiers.append(FloorPlan(span: span, bottom: bottom, halls: halls))
+                halls = []
+            }
+            self.tiers = tiers
+            tierKey = tiers.map { "\($0.span.x),\($0.span.y),\($0.span.w),\($0.span.d),\($0.bottom),\($0.span.z)" }.joined(separator: ";")
+            self.inventory = inventory
+        }
+    }
+
+    static func plan(for plot: CityPlot, building: BuildingSpec, slot: Int, stage: Int, ruin: RuinTier?,
+                     previous: BuildingPlan? = nil) -> BuildingPlan {
+        let design = previous?.pavilion?.design ?? Design(plot: plot, building: building, slot: slot)
+        let tierCount = max(1, building.tiers.count)
+        let visible = CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tierCount, stage: stage)
+        let complete = visible == tierCount
+        let height = complete ? design.height : Int((CGFloat(design.height) * building.tiers[visible - 1].f1).rounded())
+        let state = CityRenderer.voxelPavilionState(plot: plot, slot: slot, state: CalmCityStyle.buildingState(for: plot))
+        let operational = ruin == nil && (state == .free || state == .allocated)
+        if var previous, previous.pavilion?.height == height, previous.pavilion?.complete == complete {
+            previous.update(state: state, operational: operational)
+            return previous
+        }
+        let masonry = Masonry(design: design, building: building, height: height, complete: complete, state: state)
+        let base = origin(plot: plot, building: building)
+        let datum = CityWorldAnchor(x: base.x, y: base.y, z: 0)
+        let entrance = EntranceSocket(anchor: datum.offset(texels: SIMD3(design.doorX, design.d + 8, slab + plinth)),
+                                      width: design.doorClearWidth, height: design.doorH)
+        let roof = complete ? design.top(building: building) : stalledRoof(design, building: building, height: height)
+        let crest = complete ? design.roofPeak(on: roof)
+            : SIMD3(roof.x + roof.w / 2, roof.y + roof.d / 2, roof.z + (design.pitched ? min(12, design.rise(of: roof)) : 5))
+        var bounds = worldBounds(plot: plot, building: building)
+        if !complete { bounds.maxZ = CityScale.world(roof.z + 18) }
+        return BuildingPlan(id: BuildingID(plotID: plot.id, slot: slot), inventory: masonry.inventory, origin: datum,
+                            operational: operational,
+                            entrances: [entrance], roofSockets: [RoofSocket(anchor: datum.offset(texels: crest))],
+                            physicalBounds: bounds, pavilion: masonry)
+    }
     static func origin(plot: CityPlot, building: BuildingSpec) -> CGPoint {
         CGPoint(x: plot.x + building.ox, y: plot.y + building.oy)
     }
@@ -594,10 +736,9 @@ enum CityVoxelBuildings {
                   support: CGRect(x: -6, y: -5, width: 33, height: 10))
             mount(.beacon, at: shoulder(76, 23), extent: footprint(9, 9))
         }
-        if activity.owner {
-            let lamp = design.ownerLamp(on: roof)
-            mount(.ownerLamp, at: SIMD2(lamp.x, lamp.y), extent: footprint(12, 12), absoluteZ: lamp.z)
-        }
+        // Ownership energizes a reserved socket; it never relocates equipment.
+        let lamp = design.ownerLamp(on: roof)
+        mount(.ownerLamp, at: SIMD2(lamp.x, lamp.y), extent: footprint(12, 12), absoluteZ: lamp.z)
 
         func fixtureMount(_ kind: RoofLayout.Kind, _ dx: CGFloat, _ dy: CGFloat, _ rx: Int, _ ry: Int) {
             mount(kind, at: SIMD2(roof.x + roof.w / 2 + units(dx), roof.y + roof.d / 2 + units(dy)),
@@ -693,7 +834,7 @@ enum CityVoxelBuildings {
         var liftWidth: Int { min(18, (right - middle - 3) & ~1) }
         var liftX: Int { (middle + 3 + right - liftWidth) / 2 }
         let liftDepth = CityScale.humanShoulderTexels + 2
-        var hoistBeamBottom: Int { workDeckTop + CityScale.humanHeightTexels + 5 }
+        var hoistBeamBottom: Int { workDeckTop + CityVoxelProps.hoistHeadroom }
 
         func deckTop(_ level: Int) -> Int {
             footingHeight + span * level / levels - 2
@@ -754,30 +895,23 @@ enum CityVoxelBuildings {
     }
 
     static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double,
-                       era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil) -> [CityPixelLight] {
+                       era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil,
+                       plan: BuildingPlan? = nil, complete: Bool = true) -> [CityPixelLight] {
         let light = CityWindowLight(darkness: night)
         guard light.isOn, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
         let night = Float(light.amount)
         if activity.ruin == .quarantined {
             return activity.warning == 0 ? [] : [
-                CityPixelLight(position: design.representativeWindow(building: building), color: gold, radius: 68,
+                CityPixelLight(position: design.doorLamp, color: gold, radius: 68,
                                intensity: night * Float(activity.warning) * 0.07)
             ]
         }
-        if activity.isStalled {
-            return [CityPixelLight(position: design.representativeWindow(building: building), color: 0xB9CFDA,
-                                   radius: 60, intensity: night * 0.12)]
-        }
-        var lights = [CityPixelLight(position: design.doorLamp, color: gold, radius: 116,
-                                     intensity: night * (activity.state == .allocated ? 0.60 : 0.40))]
-        if activity.occupancy > 0 {
-            let warm = mix(windowGold, 0xffa851, activity.heat, 4)
-            lights.append(CityPixelLight(position: design.representativeWindow(building: building), color: warm,
-                                         radius: 105, intensity: night * (0.18 + 0.06 * Float(activity.heat))))
-        }
-        if activity.owner || era == .citadel {
+        var lights = [CityPixelLight(position: design.doorLamp, color: activity.isStalled ? 0x91aab8 : gold, radius: 116,
+                                     intensity: night * (activity.isStalled ? 0.12 : activity.state == .allocated ? 0.60 : 0.40))]
+        plan?.appendLights(to: &lights, emission: activity.emission)
+        if complete && (activity.owner || era == .citadel) {
             let layout = planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
-            if let point = layout.point(for: .ownerLamp) {
+            if activity.owner, let point = layout.point(for: .ownerLamp) {
                 lights.append(CityPixelLight(position: SIMD3(Float(point.x), Float(point.y), Float(point.z)), color: 0xffb43b,
                                              radius: 110, intensity: night * 0.78))
             }
@@ -812,14 +946,17 @@ enum CityVoxelBuildings {
         return design.tier(inset: inset, z: slab + max(plinth + 4, height))
     }
 
+    enum Layer { case combined, shell, fittings }
+
     static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
-                      era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil) -> CityVoxelStack {
+                      era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil,
+                      masonry: Masonry? = nil, layer: Layer = .combined) -> CityVoxelStack {
         let ruin = activity.ruin
         let scaffold = ruin == nil
             ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) : nil
-        var painter = Painter(design: design, activity: activity, era: complete && ruin == nil ? era : .idle,
-                              scaffoldFace: scaffold?.design.scaffoldFace)
-        painter.foundation()
+        var painter = Painter(design: design, activity: activity, era: complete && ruin == nil && layer != .shell ? era : .idle,
+                              scaffoldFace: layer == .shell ? nil : scaffold?.design.scaffoldFace)
+        if layer != .fittings { painter.foundation() }
         if ruin == .collapsed {
             let main = collapse(design: design, height: height)
             main.dress(&painter.stack)
@@ -832,36 +969,32 @@ enum CityVoxelBuildings {
             }
             return painter.stack
         }
-        if !complete {
-            if let ruin {
-                painter.settledTiers(building, height: height)
-                painter.finishRuin(ruin, roof: stalledRoof(design, building: building, height: height))
-            } else {
-                if activity.state == .building {
-                    painter.risingShell(height: height)
-                } else {
-                    painter.settledTiers(building, height: height)
-                }
-                if let scaffold { painter.scaffold(scaffold) }
-            }
+        if !complete && activity.state == .building && ruin == nil {
+            painter.risingShell(height: height)
+            if let scaffold { painter.scaffold(scaffold) }
             return painter.stack
         }
 
         let roof = design.top(building: building)
-        if building.tiers.isEmpty {
-            painter.storey(design.wing, bottom: slab + plinth, index: 0)
-        } else {
-            for (index, tier) in building.tiers.enumerated() {
-                let tierTop = slab + Int((CGFloat(height) * tier.f1).rounded())
-                let tierBottom = slab + max(plinth, Int((CGFloat(height) * tier.f0).rounded()))
-                let span = design.tier(inset: tier.inset, z: tierTop)
-                painter.storey(span, bottom: tierBottom, index: index)
-                if index + 1 < building.tiers.count { painter.terrace(span, depth: 4 + index) }
+        if layer != .fittings {
+            let model = masonry ?? Masonry(design: design, building: building, height: height, complete: complete)
+            for (index, tier) in model.tiers.enumerated() {
+                painter.storey(tier, inventory: model.inventory)
+                if index + 1 < model.tiers.count { painter.terrace(tier.span, depth: 4 + index) }
             }
+            if !complete {
+                let cap = stalledRoof(design, building: building, height: height)
+                painter.entry()
+                painter.temporaryRoof(cap)
+                if let ruin { painter.finishRuin(ruin, roof: cap) }
+                return painter.stack
+            }
+            painter.roof(roof)
+            if layer == .shell { return painter.stack }
         }
         let layout = planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
         painter.entry()
-        painter.roof(roof, layout: layout)
+        painter.secondaryRoofs(roof, layout: layout)
         if let ruin, ruin.dark {
             painter.finishRuin(ruin, roof: roof)
         } else {
@@ -903,7 +1036,7 @@ enum CityVoxelBuildings {
             if unknown { return mix(design.facade, 0xa5afb7, 76) }
             if drained { return mix(design.facade, 0x64666a, 56) }
             if activity.ruin == .quarantined { return mix(design.facade, 0xB6A490, 22) }
-            return mix(design.facade, 0xf4b76f, 4 + activity.heat * 4)
+            return mix(design.facade, 0xf4b76f, 4)
         }
         private var slate: UInt32 {
             let pigment: UInt32 = switch (design.seed >> 16) % 8 {
@@ -923,24 +1056,20 @@ enum CityVoxelBuildings {
 
         private mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int,
                                   _ color: UInt32, _ material: CityVoxelMaterial = .matte,
-                                  emission: UInt8 = 0, normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
+                                  emission: UInt8 = 0, group: UInt16 = 0, normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
             guard w > 0, d > 0, h > 0 else { return }
-            let emission = switch activity.ruin {
-            case .quarantined: UInt8(Int(emission) * activity.warning / 8)
-            case .abandoned, .collapsed: UInt8(0)
-            case nil: emission
-            }
-            stack.box(x, y, z, w, d, h, color, material: material, emission: emission, normal: normal, ao: ao)
+            stack.box(x, y, z, w, d, h, color, material: material, emission: drained ? 0 : emission,
+                      emissionGroup: group, normal: normal, ao: ao)
         }
 
         /// Paints a small solid on one of the two street-facing façades.
         private mutating func face(_ span: RoofSpan, side: Bool, along: Int, at z: Int, width: Int, height: Int,
                                    offset: Int = 0, depth: Int = 2, _ color: UInt32,
-                                   _ material: CityVoxelMaterial = .wood, emission: UInt8 = 0, ao: UInt8 = 0) {
+                                   _ material: CityVoxelMaterial = .wood, emission: UInt8 = 0, group: UInt16 = 0, ao: UInt8 = 0) {
             if side {
-                box(span.x + span.w + offset, span.y + along, z, depth, width, height, color, material, emission: emission, ao: ao)
+                box(span.x + span.w + offset, span.y + along, z, depth, width, height, color, material, emission: emission, group: group, ao: ao)
             } else {
-                box(span.x + along, span.y + span.d + offset, z, width, depth, height, color, material, emission: emission, ao: ao)
+                box(span.x + along, span.y + span.d + offset, z, width, depth, height, color, material, emission: emission, group: group, ao: ao)
             }
         }
 
@@ -983,27 +1112,17 @@ enum CityVoxelBuildings {
             box(vent.x - 7, vent.y - 3, base + 11, 4, 8, 3, 0x58505a, .stone)
         }
 
-        mutating func storey(_ span: RoofSpan, bottom: Int, index: Int) {
-            if design.crossWing {
-                let front = RoofSpan(x: span.x, y: span.y, w: span.frontWidth, d: span.d, z: span.z)
-                let rear = RoofSpan(x: span.x + front.w, y: span.y, w: span.w - front.w, d: span.rearDepth, z: span.z)
-                hall(front, bottom: bottom, index: index, sideStart: rear.d)
-                hall(rear, bottom: bottom, index: index)
-            } else if design.arcade && index == 0 && span.z - bottom >= 86 {
-                // The right-hand bay is open at ground level. The upper floor
-                // spans the walkway and the columns actually support its edge.
-                let deck = bottom + min(78, (span.z - bottom) * 2 / 3)
-                let inset = RoofSpan(x: span.x, y: span.y, w: span.w - 31, d: span.d, z: deck)
-                hall(inset, bottom: bottom, index: index)
-                hall(span, bottom: deck, index: index + 1)
-                colonnade(span, side: true, start: 5, length: span.d - 10, floor: bottom, deck: deck, offset: -8)
+        mutating func storey(_ tier: Masonry.FloorPlan, inventory: MasonryInventory) {
+            for hall in tier.halls { self.hall(hall, inventory: inventory) }
+            if design.arcade, tier.halls.count == 2 {
+                let span = tier.span, deck = tier.halls[1].bottom
+                colonnade(span, side: true, start: 5, length: span.d - 10, floor: tier.bottom, deck: deck, offset: -8)
                 box(span.w - 31, 0, deck - 4, 33, span.d, 5, mix(stone, paper, 47), .stone)
-            } else {
-                hall(span, bottom: bottom, index: index)
             }
         }
 
-        private mutating func hall(_ span: RoofSpan, bottom: Int, index: Int, sideStart: Int = 0) {
+        private mutating func hall(_ hall: Masonry.Hall, inventory: MasonryInventory) {
+            let span = hall.span, bottom = hall.bottom, index = hall.index, sideStart = hall.sideStart
             let height = span.z - bottom
             guard height > 3 else { return }
             let upper = index > 0
@@ -1011,7 +1130,7 @@ enum CityVoxelBuildings {
             box(span.x, span.y, bottom, span.w, span.d, height, plaster, .stone)
             let lightBeam = mix(timber, 0xb98960, 21 + variant * 4)
             let frameWidth = design.district == .hamlet ? 7 : 5
-            let rows = design.rowLayout(height, ground: !upper)
+            let rows = hall.rows
             let masonry = design.masonry
             for side in [false, true] {
                 let start = side ? sideStart : 0
@@ -1038,24 +1157,19 @@ enum CityVoxelBuildings {
                         }
                     }
                 }
-                for row in 0..<rows.count {
-                    let centerZ = bottom + rows.center(row)
-                    let head = rows.head
-                    for bay in 0..<bays {
-                        let center = length * (2 * bay + 1) / (2 * bays)
-                        let width = min(42, max(9, length / bays * (masonry ? 61 : 54) / 100))
-                        let sill = centerZ - head / 2
-                        if !side && !upper && row == 0 && abs(span.x + center - design.doorX) < (design.doorW + width) / 2 + 2 {
-                            continue
-                        }
-                        let seq = 1013 * index + (side ? 397 : 0) + row * 13 + bay
-                        glazing(span, side: side, along: center - width / 2, at: sill, width: width, height: head,
-                                sequence: seq, plaster: plaster)
-                        if !side && scaffoldFace != .front && (upper || row > 0) && width >= 22 && !design.arcade && !drained
-                            && bay == bays / 2 && (lush || hash(seq + 42) < 0.50) {
-                            balcony(x: span.x + center - width / 2 - 5, y: span.y + span.d,
-                                    z: sill - 5, width: width + 10, depth: 21)
-                        }
+                for i in (side ? hall.side : hall.front) {
+                    let opening = inventory.openings[i]
+                    let p = opening.position, width = opening.width
+                    let center = side ? p.y - span.y : p.x - span.x
+                    let sill = p.z - opening.height / 2
+                    let seq = 1013 * index + (side ? 397 : 0) + i
+                    glazing(span, side: side, along: center - width / 2, at: sill, width: width, height: opening.height,
+                            sequence: seq, plaster: plaster, group: opening.group)
+                    if !side && scaffoldFace != .front && (upper || p.z > bottom + rows.center(0))
+                        && width >= 22 && !design.arcade && !drained && bays - 1 - opening.bay.x == bays / 2
+                        && (lush || hash(seq + 42) < 0.50) {
+                        balcony(x: span.x + center - width / 2 - 5, y: span.y + span.d,
+                                z: sill - 5, width: width + 10, depth: 21)
                     }
                 }
                 if let tier = activity.ruin {
@@ -1074,33 +1188,22 @@ enum CityVoxelBuildings {
         }
 
         private mutating func glazing(_ span: RoofSpan, side: Bool, along x: Int, at z: Int, width: Int, height: Int,
-                                      sequence: Int, plaster: UInt32, dormer: Bool = false) {
+                                      sequence: Int, plaster: UInt32, dormer: Bool = false, group: UInt16 = 0) {
             if drained {
                 CityVoxelRuins.window(&stack, span: span, side: side, x: x, z: z, width: width,
                                       height: height, sequence: sequence)
                 return
             }
             let casing = mix(timber, paper, unknown ? 39 : 15)
-            let light = activity.windowLight
-            let lit = light.isOn && !unknown && activity.occupancy > 0
-                && (sequence == 0 || hash(sequence + 181) < Double(activity.occupancy) * 0.245)
-            let stalled = activity.isStalled
             let reflective: UInt32 = unknown ? 0x99a8ae : side ? 0x4d697e : 0x607f91
-            let warm = stalled ? 0xA3BAC4 : mix(windowGold, 0xffa851, activity.heat, 4)
-            let maxEmission = stalled ? 45 : 124 + activity.heat * 21 + (sequence % 3) * 9
-            let glass = lit ? light.color(reflective: reflective, warm: warm) : reflective
-            let emission = lit ? light.emission(maxEmission) : 0
             face(span, side: side, along: x - 2, at: z - 2, width: width + 4, height: height + 5, depth: 2, ink, ao: 75)
             face(span, side: side, along: x + 1, at: z + 1, width: width - 2, height: height - 2, offset: 2, depth: 1,
-                 glass, .glass, emission: emission, ao: 34)
-            if lit && !stalled {
-                // Upper transom in shadow; brighter desk lamps below the rail.
+                 reflective, .glass, emission: group == 0 ? 0 : 150, group: group, ao: 34)
+            if group != 0 {
                 face(span, side: side, along: x + 1, at: z + height * 2 / 3, width: width - 2,
-                     height: height / 3 - 1, offset: 3, depth: 1,
-                     light.color(reflective: reflective, warm: 0xf39855), .glass, emission: light.emission(maxEmission - 22))
+                     height: height / 3 - 1, offset: 3, depth: 1, reflective, .glass, emission: 128, group: group)
                 face(span, side: side, along: x + 2, at: z + 2, width: width - 4,
-                     height: max(2, height / 6), offset: 3, depth: 1,
-                     light.color(reflective: reflective, warm: 0xffdc92), .glass, emission: light.emission(maxEmission + 24))
+                     height: max(2, height / 6), offset: 3, depth: 1, reflective, .glass, emission: 179, group: group)
             }
             let lintel = mix(plaster, paper, 30)
             face(span, side: side, along: x - 4, at: z + height, width: width + 8, height: 4, depth: 6, lintel, .stone)
@@ -1109,7 +1212,7 @@ enum CityVoxelBuildings {
             face(span, side: side, along: x + width - 2, at: z, width: 2, height: height, depth: 5, casing)
             face(span, side: side, along: x + width / 2 - 1, at: z, width: 2, height: height, depth: 5, casing)
             face(span, side: side, along: x + 2, at: z + height * 63 / 100, width: width - 4, height: 2, depth: 5, casing)
-            if !lit && !unknown && width > 14 {
+            if !unknown && width > 14 {
                 face(span, side: side, along: x + 4, at: z + height / 2 + 1, width: 3, height: max(2, height / 5 - 1),
                      offset: 3, depth: 1, 0x89a5ae, .glass)
             }
@@ -1234,13 +1337,9 @@ enum CityVoxelBuildings {
                 return
             }
             box(x - 4, d, z - 1, width + 8, 5, h + 8, timber, .wood)
-            let door: UInt32 = switch activity.state {
-            case .allocated: 0x944f3c
-            case .free: 0x3d5e54
-            case .unknown: 0x899798
-            default: 0x78634a
-            }
-            box(x + doorLeafInset, d + 5, z + 1, design.doorClearWidth, 3, h, door, .wood, ao: 44)
+            let door: UInt32 = unknown ? 0x899798 : activity.state == .building ? 0x78634a : 0x3d5e54
+            box(x + doorLeafInset, d + 5, z + 1, design.doorClearWidth, 3, h, door, .wood,
+                group: RoomEmissionMask.door, ao: 44)
             for u in stride(from: 6, to: width - doorLeafInset, by: 6) {
                 box(x + u, d + 8, z + 3, 1, 1, h - 5, mix(door, ink, 40), .wood)
             }
@@ -1251,8 +1350,7 @@ enum CityVoxelBuildings {
 
             if !unknown {
                 let p = design.doorLamp
-                lantern(x: Int(p.x), y: Int(p.y), z: Int(p.z),
-                        color: activity.isStalled ? 0x91AAB8 : gold, wide: false)
+                lantern(x: Int(p.x), y: Int(p.y), z: Int(p.z), wide: false)
             }
             guard scaffoldFace != .front else { return }
             if design.arcade {
@@ -1293,14 +1391,13 @@ enum CityVoxelBuildings {
             }
         }
 
-        private mutating func lantern(x: Int, y: Int, z: Int, color: UInt32, wide: Bool) {
-            let light = activity.windowLight
-            let glass = light.color(reflective: 0x8395a2, warm: color)
+        private mutating func lantern(x: Int, y: Int, z: Int, wide: Bool) {
+            let glass: UInt32 = 0x8395a2
             if wide {
                 // The owner's beacon has its own gilded cage and flared cap.
                 box(x - 11, y - 11, z - 12, 22, 22, 4, timber, .wood)
                 box(x - 10, y - 10, z - 8, 20, 20, 2, 0xe8a644, .metal)
-                box(x - 7, y - 7, z - 6, 14, 14, 15, glass, .glass, emission: light.emission(242))
+                box(x - 7, y - 7, z - 6, 14, 14, 15, glass, .glass, emission: 242, group: RoomEmissionMask.ownerLamp)
                 for u in [-9, 6] {
                     for v in [-9, 6] { box(x + u, y + v, z - 6, 3, 3, 15, brass, .metal) }
                 }
@@ -1314,7 +1411,7 @@ enum CityVoxelBuildings {
             let size = 8
             box(x - size / 2, y - size / 2, z - 6, size, size, 3, iron, .metal)
             box(x - size / 2 + 1, y - size / 2 + 1, z - 3, size - 2, size - 2, 8, glass, .glass,
-                emission: light.emission(activity.isStalled ? 35 : 215))
+                emission: 215, group: RoomEmissionMask.lantern)
             box(x - size / 2 - 1, y - size / 2 - 1, z + 5, size + 2, size + 2, 3, timber, .wood)
             for ox in [-size / 2, size / 2 - 1] {
                 box(x + ox, y + size / 2 - 1, z - 3, 1, 1, 8, iron, .metal)
@@ -1322,7 +1419,7 @@ enum CityVoxelBuildings {
             box(x - 1, y - 1, z + 8, 2, 2, 3, brass, .metal)
         }
 
-        mutating func roof(_ span: RoofSpan, layout: RoofLayout) {
+        mutating func roof(_ span: RoofSpan) {
             let rise = design.rise(of: span)
             if !design.pitched {
                 ledge(span, depth: 8)
@@ -1359,6 +1456,10 @@ enum CityVoxelBuildings {
             }
             if design.clock { dial(span, rise: rise) }
             if design.cupola || design.turret { tower(span, rise: rise) }
+        }
+
+        mutating func secondaryRoofs(_ span: RoofSpan, layout: RoofLayout) {
+            let rise = design.rise(of: span)
             for mount in layout.mounts {
                 switch mount.kind {
                 case let .dormer(secondary, sequence): dormer(secondary, eave: span.z, sequence: sequence)
@@ -1423,16 +1524,12 @@ enum CityVoxelBuildings {
             let x = span.x + span.w / 2, y = span.y + span.d
             let z = span.z + rise * 40 / 100
             let r = min(22, rise / 3, span.w / 5)
-            let light = activity.windowLight
-            let lit = light.isOn && !unknown && !drained && activity.occupancy > 0 && !activity.isStalled
             for v in -r...r {
                 let half = Int(Double(r * r - v * v).squareRoot())
                 box(x - half, y, z + v, half * 2 + 1, 6, 1, brass, .metal)
                 if abs(v) <= r - 3 {
                     let inside = Int(Double((r - 3) * (r - 3) - v * v).squareRoot())
-                    box(x - inside, y + 6, z + v, inside * 2 + 1, 1, 1,
-                        lit ? light.color(reflective: paper, warm: windowGold) : paper,
-                        .glass, emission: lit ? light.emission(149) : 0)
+                    box(x - inside, y + 6, z + v, inside * 2 + 1, 1, 1, paper, .glass)
                 }
             }
             for sign in [-1, 1] {
@@ -1598,7 +1695,7 @@ enum CityVoxelBuildings {
                 case .ownerLamp:
                     let foot = roof.z + design.roofSlope(atX: p.x, y: p.y, on: roof) - 3
                     box(p.x - 2, p.y - 2, foot, 4, 4, p.z - foot - 3, brass, .metal)
-                    lantern(x: p.x, y: p.y, z: p.z, color: 0xffb43b, wide: true)
+                    lantern(x: p.x, y: p.y, z: p.z, wide: true)
                 case .monitor, .tower, .crown, .dormer, .crossGable, .tank, .pennant, .beacon:
                     break
                 }
@@ -1623,20 +1720,18 @@ enum CityVoxelBuildings {
         private mutating func cooler(x: Int, y: Int, z: Int) {
             box(x - 10, y - 7, z - 4, 20, 14, 17, iron, .metal)
             box(x - 11, y - 8, z + 11, 22, 16, 3, 0x9aaab0, .metal)
-            let fins = mix(0x75969b, 0xdd864b, activity.heat, 4)
+            let fins: UInt32 = 0x75969b
             for u in [-5, 5] {
                 octagon(x: x + u, y: y, z: z + 14, r: 5, h: 1, color: ink, material: .metal)
-                box(x + u - 4, y - 1, z + 15, 8, 2, 1, fins, .metal)
-                box(x + u - 1, y - 4, z + 15, 2, 8, 1, fins, .metal)
+                box(x + u - 4, y - 1, z + 15, 8, 2, 1, fins, .metal, group: RoomEmissionMask.fins)
+                box(x + u - 1, y - 4, z + 15, 2, 8, 1, fins, .metal, group: RoomEmissionMask.fins)
                 box(x + u - 1, y - 1, z + 16, 3, 3, 1, iron, .metal)
             }
             for slat in 0..<3 {
                 box(x - 7, y + 7, z + 3 + slat * 3, 12, 1, 1, ink, .metal)
-                box(x + 10, y - 5, z + 3 + slat * 3, 1, 10, 1, fins, .metal)
+                box(x + 10, y - 5, z + 3 + slat * 3, 1, 10, 1, fins, .metal, group: RoomEmissionMask.fins)
             }
-            let running = activity.state == .allocated && !activity.isStalled
-            box(x + 6, y + 8, z + 4, 3, 2, 2, running ? 0x7bc7a7 : 0x75827b, .metal,
-                emission: running ? 70 : 0)
+            box(x + 6, y + 8, z + 4, 3, 2, 2, 0x75827b, .metal, emission: 70, group: RoomEmissionMask.indicator)
         }
 
         private mutating func mast(x: Int, y: Int, z: Int, height: Int) {
@@ -1650,7 +1745,7 @@ enum CityVoxelBuildings {
                     box(x + sign * radius - 1, y - 1, z + e - 2, 3, 4, 6, brass, .metal)
                 }
             }
-            box(x - 2, y - 2, z + height - 3, 5, 5, 4, 0xec7950, .glass, emission: activity.windowLight.emission(105))
+            box(x - 2, y - 2, z + height - 3, 5, 5, 4, 0x8395a2, .glass, emission: 105, group: RoomEmissionMask.beacon)
         }
 
         /// Runtime-era dressing not emitted by the regular roof fixtures.
@@ -1725,12 +1820,8 @@ enum CityVoxelBuildings {
             box(x - 10, y - 10, foot, 20, 20, 10, mix(wall, stone, 25), .stone, ao: 30)
             box(x - 11, y - 11, drum - 2, 22, 22, 2, trim, .stone)
             octagon(x: x, y: y, z: drum, r: 8, h: 14, color: mix(wall, paper, 18), material: .stone)
-            let light = activity.windowLight
-            let lit = light.isOn && !drained && activity.occupancy > 0
-            let glass = lit ? light.color(reflective: 0x607f91, warm: activity.isStalled ? 0xA3BAC4 : windowGold) : 0x607f91
-            let emission = lit ? light.emission(activity.isStalled ? 40 : 160) : 0
-            box(x - 3, y + 7, drum + 3, 6, 2, 8, glass, .glass, emission: emission)
-            box(x + 7, y - 3, drum + 3, 2, 6, 8, glass, .glass, emission: emission)
+            box(x - 3, y + 7, drum + 3, 6, 2, 8, 0x607f91, .glass)
+            box(x + 7, y - 3, drum + 3, 2, 6, 8, 0x607f91, .glass)
             for u in [-8, 6] {
                 for v in [-8, 6] { box(x + u, y + v, drum, 2, 2, 14, timber, .wood) }
             }
@@ -1756,10 +1847,7 @@ enum CityVoxelBuildings {
                 box(x - half, y - half, z, half * 2 + 1, half * 2 + 1, h, n == 1 ? mix(slate, paper, 20) : slate, .slate)
             }
             box(x - 6, y - 6, lantern, 12, 12, 2, 0xe8a644, .metal)
-            let light = activity.windowLight
-            box(x - 4, y - 4, lantern + 2, 8, 8, 8,
-                light.color(reflective: 0x8395a2, warm: activity.isStalled ? 0x91AAB8 : beaconGold),
-                .glass, emission: light.emission(activity.isStalled ? 35 : 252))
+            box(x - 4, y - 4, lantern + 2, 8, 8, 8, 0x8395a2, .glass, emission: 252, group: RoomEmissionMask.beacon)
             for u in [-5, 3] {
                 for v in [-5, 3] { box(x + u, y + v, lantern + 2, 2, 2, 8, brass, .metal) }
             }
@@ -1782,17 +1870,7 @@ enum CityVoxelBuildings {
         /// A landed density tier is an occupied building, not a permanent skin
         /// of construction wrap. Finish the visible storeys and cap their roof
         /// without placing the final tower's rooftop equipment too early.
-        mutating func settledTiers(_ building: BuildingSpec, height: Int) {
-            var roof = design.tier(inset: 0, z: slab + height)
-            for (index, tier) in building.tiers.enumerated() {
-                let top = Int((CGFloat(design.height) * tier.f1).rounded())
-                guard top <= height else { break }
-                if index > 0 { terrace(roof, depth: 3 + index) }
-                roof = design.tier(inset: tier.inset, z: slab + top)
-                let bottom = max(plinth, Int((CGFloat(design.height) * tier.f0).rounded()))
-                storey(roof, bottom: slab + bottom, index: index)
-            }
-            entry()
+        mutating func temporaryRoof(_ roof: RoofSpan) {
             if design.pitched {
                 gable(roof, alongX: design.ridgeAlongX, rise: min(12, design.rise(of: roof)), overhang: 6, textured: false)
             } else {
@@ -1848,8 +1926,9 @@ enum CityVoxelBuildings {
                 for v in [0, outer] {
                     member(site.middle, v, cap, b - site.middle + 3, 3, 4, color, .metal)
                 }
-                for u in [site.liftX + 1, site.liftX + site.liftWidth - 5] {
-                    member(u, 0, cap, 4, outer + 3, 4, color, .metal)
+                for u in [site.liftX, site.liftX + site.liftWidth - 2] {
+                    member(u - 1, 0, cap, 4, outer + 3, 4, color, .metal)
+                    member(u - 1, site.deckY + site.liftDepth / 2 - 2, cap - 2, 4, 4, 3, 0x4C5359, .metal)
                 }
             }
             for level in 1...site.levels {
@@ -1861,8 +1940,10 @@ enum CityVoxelBuildings {
                 member(site.deckX, site.deckY, deckZ, site.deckWidth, site.deckFront - site.deckY, 3, deck, .wood)
                 member(site.deckX, outer, top, site.deckWidth, 1, 1, timber, .wood)
                 member(a, outer, top + 10, site.deckWidth - 3, 3, 3, color, .metal)
-                let lo = level % 2 == 0 ? a : site.middle
-                let hi = level % 2 == 0 ? site.middle : b
+                // Brace the fixed landing, never the open travel path of the cab.
+                let leftBay = site.hasLift || level.isMultiple(of: 2)
+                let lo = leftBay ? a : site.middle
+                let hi = leftBay ? site.middle : b
                 for step in 0..<max(1, (hi - lo) / 5) {
                     let x = lo + step * 5
                     let z = below + max(0, deckZ - below) * (x - lo) / max(1, hi - lo)

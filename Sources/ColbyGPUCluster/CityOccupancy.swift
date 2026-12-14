@@ -696,18 +696,9 @@ struct CityPlacementPlan: Sendable, Equatable {
         }
     }
 
-    typealias ParkedCar = CityVehicle
-
     /// Leisure vignette per plot id (picnic, kite, dog walk, ...).
     var activities: [String: CityWorldDirector.ActivityScene] = [:]
     let props: [Prop]
-    let parkedCars: [ParkedCar]
-    /// Separate stable fill ranks for lot stalls and curb bays.
-    var parkedCarFillRanks: [Double] = []
-
-    func showsParkedCar(at index: Int, fill: Double) -> Bool {
-        parkedCarFillRanks[index] <= fill
-    }
 
     /// Distinct parking assignments, nearest available lot stalls first.
     let commuteSpots: [String: [CityParkingSpot]]
@@ -1163,28 +1154,6 @@ enum CityPlacementResolver {
             }
             return nil
         }
-        var parkedCars: [CityPlacementPlan.ParkedCar] = []
-        var lotCars: [Int] = [], curbCars: [Int] = []
-        for plot in scape.plots where !plot.isCivic {
-            let count = (cityStableByteHash(plot.id) & Int.max) % 3
-            for index in 0..<count {
-                guard let spot = takeSpot(for: plot, preferLot: index == 0) else { break }
-                let hash = cityStableByteHash("\(plot.id)-parked-\(index)") & Int.max
-                let car = CityVehicleSystem.parked(plotID: plot.id, x: spot.center.x, y: spot.center.y, hash: hash, heading: spot.heading)
-                occupancy.register(rect: car.groundFootprint, tag: .parkedCar)
-                if spot.target == .bay { curbCars.append(parkedCars.count) }
-                else { lotCars.append(parkedCars.count) }
-                parkedCars.append(car)
-            }
-        }
-        var parkedCarFillRanks = [Double](repeating: 0, count: parkedCars.count)
-        for group in [lotCars, curbCars] {
-            let ranked = group.sorted { parkedCars[$0].roadStyleHash < parkedCars[$1].roadStyleHash }
-            for (rank, index) in ranked.enumerated() {
-                parkedCarFillRanks[index] = (Double(rank) + 0.5) / Double(ranked.count)
-            }
-        }
-
         // Reserve the largest body so a maintenance pickup and a loaded
         // service truck can share the same berth without changing clearance.
         var fleetSpots: [String: CityParkingSpot] = [:]
@@ -1194,11 +1163,12 @@ enum CityPlacementResolver {
             fleetSpots[plot.node.name] = spot
             occupancy.register(rect: spot.footprint, tag: .parkedCar)
         }
-        // Give every GPU plot a first berth before reserving extra job slots.
-        let gpuPlots = scape.plots.filter { !$0.isCivic }
+        // Topology owns pavement, never an occupant. Each plot gets first
+        // choice of its nearest stalls; unused capacity is shared at dispatch.
+        let destinations = scape.plots.sorted { $0.id < $1.id }
         var commuteSpots: [String: [CityParkingSpot]] = [:]
-        allocation: for _ in 0..<14 where !gpuPlots.isEmpty {
-            for plot in gpuPlots {
+        allocation: while !destinations.isEmpty {
+            for plot in destinations {
                 guard let spot = takeSpot(for: plot) else { break allocation }
                 occupancy.register(rect: spot.footprint, tag: .parkedCar)
                 commuteSpots[plot.id, default: []].append(spot)
@@ -1211,8 +1181,6 @@ enum CityPlacementResolver {
         return CityPlacementPlan(
             activities: activities,
             props: props,
-            parkedCars: parkedCars,
-            parkedCarFillRanks: parkedCarFillRanks,
             commuteSpots: commuteSpots,
             fleetSpots: fleetSpots,
             occupiedBays: occupiedBays,
@@ -1344,23 +1312,44 @@ enum CityPlacementResolver {
         for (index, approach) in control.approaches.enumerated() where approach.stopSign {
             let d = approach.direction, r = approach.right
             let preferred = approach.curbsideBeforeBar
-            let curb = approach.roadHalf + CityRoadNetwork.sidewalkWidth(forHalf: approach.roadHalf) * 0.5
-            // Beside the bar first; then the nearest open sidewalk around it,
-            // back along the block or forward onto the corner past the zebra.
-            var offsets: [(back: CGFloat, across: CGFloat)] = []
-            for back in stride(from: -1.6 as CGFloat, through: 1.6, by: 0.1) {
-                for across in [0.26, 0.3, 0.36, 0.42, 0.5, 0.6, 0.72, 0.86, 1.0] as [CGFloat] {
-                    offsets.append((back, approach.roadHalf + across - curb))
-                }
-            }
-            offsets.sort { abs($0.back) + abs($0.across) < abs($1.back) + abs($1.across) }
-            var candidates = [preferred]
-            for offset in offsets {
-                candidates.append(CGPoint(x: preferred.x - d.dx * offset.back + r.dx * offset.across,
-                                          y: preferred.y - d.dy * offset.back + r.dy * offset.across))
-            }
             let half = CityPlacementPlan.StopSignPost.footHalf
-            guard let spot = candidates.first(where: { fits($0, half: half) }) else { continue }
+            let curb = approach.roadHalf + CityRoadNetwork.sidewalkWidth(forHalf: approach.roadHalf) * 0.5
+            // A narrow connector may have only a sliver of usable curb
+            // between a landing and the nearest building. Try the matching
+            // upstream sidewalk on both sides rather than omitting the sign.
+            func stand() -> CGPoint? {
+                if fits(preferred, half: half) { return preferred }
+                let center = CGPoint(x: preferred.x - r.dx * curb, y: preferred.y - r.dy * curb)
+                for distance in 0...45 {
+                    let back = CGFloat(distance) * 0.1
+                    for shift in [back, -back] where shift >= -1.6 {
+                        for side: CGFloat in [1, -1] {
+                            for gap: CGFloat in [0.36, 0.42, 0.5, 0.6, 0.72, 0.86, 1.0, roadClearance + half + 0.002] {
+                                let lateral = side * (approach.roadHalf + gap)
+                                let p = CGPoint(x: center.x - d.dx * shift + r.dx * lateral,
+                                                y: center.y - d.dy * shift + r.dy * lateral)
+                                if fits(p, half: half) { return p }
+                            }
+                        }
+                    }
+                }
+                // Between podiums the connector may have no usable shoulder
+                // beyond the corner at all. Continue around the corner on
+                // the cross-street sidewalk, keeping the face toward drivers.
+                for side: CGFloat in [1, -1] {
+                    for reach in stride(from: CGFloat(1.05), through: 3, by: 0.05) {
+                        let lateral = side * (approach.roadHalf + reach)
+                        for gap in stride(from: roadClearance + half + 0.002, through: 0.95, by: 0.05) {
+                            let shift = CityTrafficControl.stopDistance(crossHalf: approach.crossHalf) - approach.crossHalf - gap
+                            let p = CGPoint(x: center.x + d.dx * shift + r.dx * lateral,
+                                            y: center.y + d.dy * shift + r.dy * lateral)
+                            if fits(p, half: half) { return p }
+                        }
+                    }
+                }
+                return nil
+            }
+            guard let spot = stand() else { continue }
             let post = CityPlacementPlan.StopSignPost(approach: index, position: spot,
                                                       facing: CGVector(dx: -d.dx, dy: -d.dy))
             occupancy.register(rect: post.footprint, tag: .lamp)

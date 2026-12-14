@@ -19,13 +19,9 @@ extension CityRenderer {
     static func titanSpriteWorldOffset(
         for golemPose: CityIsometricTitanGeometry,
         scape: CityScape,
-        staticPaths: CitySceneStaticPaths,
-        spriteAtlas: CitySpriteAtlas = .shared,
-        renderStyle: CityRenderStyle = .voxel
+        staticPaths: CitySceneStaticPaths
     ) -> CGSize {
-        let islandPlots = scape.plots.filter {
-            $0.isCivic && (renderStyle == .voxel || civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil)
-        }
+        let islandPlots = scape.plots.filter(\.isCivic)
         return titanWorldOffset(for: golemPose.worldFootprintBounds, in: staticPaths.groundWorldBounds, civicPlots: islandPlots)
     }
 
@@ -47,8 +43,7 @@ extension CityRenderer {
     }
 
     func titanSpriteWorldOffset(for golemPose: CityIsometricTitanGeometry) -> CGSize {
-        Self.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths,
-                                   spriteAtlas: spriteAtlas, renderStyle: renderStyle)
+        Self.titanSpriteWorldOffset(for: golemPose, scape: scape, staticPaths: staticPaths)
     }
 
     /// Golem runes: glowing eyes and core, and drifting leaves and hearts
@@ -419,21 +414,7 @@ extension CityRenderer {
 
     // MARK: - Works quarter and civic islands
 
-    func worksChasmBounds() -> CGRect? {
-        Self.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds,
-                             spriteAtlas: spriteAtlas, renderStyle: renderStyle)
-    }
-
-    nonisolated static func worksChasmBounds(
-        scape: CityScape, groundWorldBounds: CGRect, spriteAtlas: CitySpriteAtlas, renderStyle: CityRenderStyle = .sprites
-    ) -> CGRect? {
-        worksChasmBounds(
-            plots: scape.plots.filter {
-                $0.isCivic && (renderStyle == .voxel || civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil)
-            },
-            groundWorldBounds: groundWorldBounds, gate: scape.worksGate
-        )
-    }
+    func worksChasmBounds() -> CGRect? { staticPaths.canyon?.rim }
 
     /// Same footprint for terrain placement and painting. Pass the civic
     /// plots that the chasm will enclose, independent of sprite availability.
@@ -514,28 +495,27 @@ extension CityRenderer {
         plot: CityPlot,
         phase: TimeInterval,
         sample: CityPalette.Sample,
-        floatZ: CGFloat = 0,
-        onFloatingIsland: Bool = false
+        pose: SitePose
     ) {
-        guard plot.mode == .half || plot.mode == .lit else { return }
+        guard pose.powered, !power.brownout(plot.id) else { return }
+        let load = min(1, plot.cpuFraction ?? 0)
         let archetype = plot.civicArchetype
-        let islandSortKey: CGFloat? = onFloatingIsland
-            ? IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.01
-            : nil
+        let islandSortKey = IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.01
         if let bucket = plot.cpuBucket, bucket > 0 {
-            let period: TimeInterval = bucket >= 3 ? 1.8 : 3.2
+            let period: TimeInterval = 3.6 - 2.1 * load
             let silo = archetype.silo
             let stack = archetype.chimney ?? silo
-            let islandKey = onFloatingIsland ? civicIslandKey(for: plot) : nil
+            let islandKey = civicIslandKey(for: plot)
             let siloOffset = civicIslandSiloOffset(for: plot, islandKey: islandKey)
-            let stackOffsetX: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dx : civicIslandHallNudge) : 0
-            let stackOffsetY: CGFloat = onFloatingIsland ? (archetype.chimney == nil ? siloOffset.dy : civicIslandHallNudge) : 0
+            let nudge = islandKey == nil ? 0 : civicIslandHallNudge
+            let stackOffsetX = archetype.chimney == nil ? siloOffset.dx : nudge
+            let stackOffsetY = archetype.chimney == nil ? siloOffset.dy : nudge
             enqueueSmoke(
                 queue: &queue,
                 id: plot.id,
                 x: plot.x + stack.x + stackOffsetX + stack.w / 2,
                 y: plot.y + stack.y + stackOffsetY + stack.d / 2,
-                z: CivicArchetype.slabHeight + stack.roofH + floatZ,
+                z: pose.deckZ + stack.roofH,
                 period: period,
                 phase: phase,
                 sample: sample,
@@ -547,7 +527,7 @@ extension CityRenderer {
                     id: "\(plot.id)-silo",
                     x: plot.x + silo.x + siloOffset.dx + silo.w / 2,
                     y: plot.y + silo.y + siloOffset.dy + silo.d / 2,
-                    z: CivicArchetype.slabHeight + silo.roofH + floatZ,
+                    z: pose.deckZ + silo.roofH,
                     period: period,
                     phase: phase,
                     sample: sample,
@@ -556,16 +536,16 @@ extension CityRenderer {
             }
         }
         guard archetype == .assembly, plot.mode == .lit else { return }
-        let angle = reduceMotion ? 0 : phase * 2 * .pi * 0.6
+        let angle = reduceMotion ? 0 : phase * 2 * .pi * (0.18 + 0.72 * load)
         let dx = 0.32 * CGFloat(cos(angle)), dy = 0.32 * CGFloat(sin(angle))
         for (i, vent) in Self.annexVents.enumerated() {
-            let x = plot.x + vent.x, y = plot.y + vent.y, z = CivicArchetype.slabHeight + 2.5 + floatZ
+            let x = plot.x + vent.x, y = plot.y + vent.y, z = pose.deckZ + 2.5
             let p = IsoProjection.project(x, y, z)
             queue.enqueue(.init(
                 id: "fan-\(plot.id)-\(i)",
                 layer: .world,
                 anchor: .init(x: x, y: y, z: z),
-                sortKey: islandSortKey ?? IsoProjection.sortKey(x: x, y: y),
+                sortKey: islandSortKey,
                 box: .around(x: x, y: y, radius: 0.35, z0: z, z1: z + 0.2),
                 screenBounds: CGRect(x: p.x - 4, y: p.y - 3, width: 8, height: 6)
             )) { ctx in
@@ -1634,7 +1614,7 @@ extension CityRenderer {
                     }
                 }
             }
-            guard healthy, transition.bloom > 0 else { return }
+            guard healthy, transition.bloom > 0, voxelFrame?.policy.wet != true else { return }
             var pollen = Path(), fireflies = Path()
             let cycle = CGFloat((time * 0.24).truncatingRemainder(dividingBy: 1))
             for (index, bed) in CityVoxelGolemTerrace.beds.enumerated() {
@@ -1645,7 +1625,7 @@ extension CityRenderer {
                 let point = IsoProjection.project(x + bed.x + sin(phase) * 0.48, y + bed.y + u * 0.54,
                                                   groundZ + height * (0.72 + 2.6 * u))
                 if night > 0.45 && (index % 2 == 0 || sin(phase) > 0) {
-                    CityFantasyFX.addTexel(&fireflies, point, 10)
+                    CityFantasyFX.addTexel(&fireflies, point, 2)
                 } else {
                     CityFantasyFX.addTexel(&pollen, point, u < 0.52 ? 6 : 4)
                 }
@@ -1673,7 +1653,7 @@ extension CityRenderer {
             let darkness = max(0, 1 - age / CityCreaturePresentation.trailDuration)
             stamp.fill(print.heading < 0 ? CityKaijuVignetteFX.leftPrint : CityKaijuVignetteFX.rightPrint,
                        with: .color(CityFantasyFX.color(0x413E35).opacity(0.22 * darkness)))
-            if age < 0.82 {
+            if age < 0.82, voxelFrame?.policy.wet != true {
                 CityKaijuVignetteFX.drawDust(context: &context, foot: print, age: age / 0.82)
             }
         }
@@ -1760,8 +1740,8 @@ enum CityKaijuVignetteFX {
             let x = toe.x + sign * (2 + 4 * u) + cos(a) * (2 + 2.7 * travel)
             let y = toe.y + sin(a) * (1.1 + travel) - u * CGFloat(4 + i % 4 * 2)
             let point = CGPoint(x: x, y: y)
-            CityFantasyFX.addTexel(&body, point, size)
-            CityFantasyFX.addTexel(&fringe, CGPoint(x: x - 0.8, y: y - 0.9), size * 0.65)
+            CityFantasyFX.addBillow(&body, point, size)
+            CityFantasyFX.addBillow(&fringe, CGPoint(x: x - 0.8, y: y - 0.9), size * 0.65)
         }
         let fade = min(1, age * 10) * pow(1 - age, 1.25)
         CityFantasyFX.fill(&context, body, 0xA39477, fade * 0.56)

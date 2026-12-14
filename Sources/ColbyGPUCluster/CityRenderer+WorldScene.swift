@@ -12,7 +12,6 @@ extension CityRenderer {
         case trafficSignal
         case stopSign
         case prop
-        case parkedCar
         case titan
     }
 
@@ -32,7 +31,6 @@ extension CityRenderer {
         case trafficSignalArm(CityPlacementPlan.TrafficSignalPost, CityTrafficControl.Aspect)
         case stopSign(CityPlacementPlan.StopSignPost)
         case prop(CityPlacementPlan.Prop)
-        case parkedCar(CityPlacementPlan.ParkedCar)
         case titan(CityIsometricTitanGeometry, CityTitanSolid)
 
         var kind: WorldDepthKind {
@@ -46,7 +44,6 @@ extension CityRenderer {
             case .trafficSignalMast, .trafficSignalArm: .trafficSignal
             case .stopSign: .stopSign
             case .prop: .prop
-            case .parkedCar: .parkedCar
             case .titan: .titan
             }
         }
@@ -117,25 +114,22 @@ extension CityRenderer {
         trafficSignals: [(post: CityPlacementPlan.TrafficSignalPost, aspect: CityTrafficControl.Aspect)] = [],
         stopSigns: [CityPlacementPlan.StopSignPost] = [],
         props: [CityPlacementPlan.Prop] = [],
-        parkedCars: [CityPlacementPlan.ParkedCar] = [],
         voxel: Bool = false,
         titan: CityIsometricTitanGeometry? = nil,
         titanSolids: [CityTitanSolid] = [],
         pavilions: (CityPlot) -> [BuildingSpec] = { $0.buildings },
         plotTrees: (CityPlot) -> [Tree] = { $0.trees },
         forestSurfaceZ: (Tree) -> CGFloat = { _ in 0 },
-        civicFloatZ: (CityPlot) -> CGFloat? = { _ in nil }
+        civicPose: (CityPlot) -> SitePose = { LandingSite(plot: $0).pose(for: $0, ruin: RuinTier.tier(for: $0)) }
     ) -> [WorldDepthEntry] {
         var entries: [WorldDepthEntry] = []
-        entries.reserveCapacity(plots.count * 6 + forest.count + lamps.count + props.count + parkedCars.count + titanSolids.count)
+        entries.reserveCapacity(plots.count * 6 + forest.count + lamps.count + props.count + titanSolids.count)
         let plotZ = CityScale.plotSlabHeight
         for plot in plots {
             if plot.isCivic {
-                let floatZ = civicFloatZ(plot)
-                let z0: CGFloat = floatZ.map {
-                    voxel ? $0 + CivicArchetype.slabHeight - CityVoxelProps.islandDepth(for: plot) : $0 - 3.5
-                } ?? 0
-                let z1: CGFloat = (floatZ ?? 0) + 14
+                let pose = civicPose(plot)
+                let z0 = pose.undersideZ
+                let z1 = pose.deckZ + 14
                 let box = CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: z0, z1: z1)
                 entries.append(WorldDepthEntry(
                     box: box,
@@ -233,15 +227,6 @@ extension CityRenderer {
                 item: .prop(prop)
             ))
         }
-        for car in parkedCars {
-            let box = CityVoxelVehicles.depthBox(for: car)
-            entries.append(WorldDepthEntry(
-                box: box,
-                screenBounds: box.projectedBounds.insetBy(dx: -3, dy: -3),
-                priority: box.centroidKey,
-                item: .parkedCar(car)
-            ))
-        }
         if let titan {
             for solid in titanSolids {
                 entries.append(WorldDepthEntry(
@@ -257,10 +242,9 @@ extension CityRenderer {
         return entries
     }
 
-    /// A thin slab just past the sky island's +x face, so waterfalls,
-    /// runes and fans hanging off the island's front always paint after it.
-    nonisolated static func islandFrontBox(plot: CityPlot, floatZ: CGFloat) -> CityWorldBox {
-        CityWorldBox(x: plot.x + plot.w, y: plot.y, w: 0.4, d: plot.d, z0: floatZ - 3.5, z1: floatZ + 1)
+    nonisolated static func islandFrontBox(pose: SitePose) -> CityWorldBox {
+        let r = pose.site.footprint
+        return CityWorldBox(x: r.maxX, y: r.minY, w: 0.4, d: r.height, z0: pose.undersideZ, z1: pose.deckZ)
     }
 
     nonisolated static func titanDepthBox(_ solid: CityTitanSolid) -> CityWorldBox {
@@ -369,12 +353,15 @@ extension CityRenderer {
         var props: [CityPlacementPlan.Prop] = []
         var shadowProps: [CityPlacementPlan.Prop] = []
         if band == .street {
-            props = plan.visibleProps.filter { !isCivicRoadPoint(($0.x, $0.y), chasm: chasm) }
-            shadowProps = plan.shadowProps.filter { !isCivicRoadPoint(($0.x, $0.y), chasm: chasm) }
+            func stillPresent(_ prop: CityPlacementPlan.Prop) -> Bool {
+                guard !isCivicRoadPoint((prop.x, prop.y), chasm: chasm) else { return false }
+                guard prop.z >= CityScale.plotSlabHeight,
+                      let id = receiver(x: prop.x, y: prop.y, z: prop.z, plan: plan) else { return true }
+                return !power.stage(for: id).removesBuildings
+            }
+            props = plan.visibleProps.filter(stillPresent)
+            shadowProps = plan.shadowProps.filter(stillPresent)
         }
-        // Placement already culls the parked cars and keeps them clear of
-        // the chasm. Their plot ID is ownership, not a rendering surface.
-        let parkedCars = plan.visibleParkedCars
         let shadows = queue.shadows
         for lamp in shadowLamps {
             caster.drawStreetLampFixture(context: &ground, point: lamp, sample: sample, lighting: lighting,
@@ -385,9 +372,6 @@ extension CityRenderer {
         }
         for post in shadowStopSigns {
             caster.drawStopSign(context: &ground, post: post, sample: sample)
-        }
-        for car in plan.shadowParkedCars {
-            caster.drawVehicle(context: &ground, car: car, sample: sample)
         }
         for prop in shadowProps {
             if let id = receiver(x: prop.x, y: prop.y, z: prop.z, plan: plan) {
@@ -400,7 +384,6 @@ extension CityRenderer {
             }
             if !onHiddenPodium { caster.drawStreetProp(context: &ground, prop: prop, sample: sample) }
         }
-        let time = wind.date.timeIntervalSinceReferenceDate
         let titanVisible = voxelFrame == nil && !hasTitanSprite && plan.visibleRect.intersects(golemPose.renderBounds)
         let titanSolids = titanVisible
             ? (golemPose.groundedSolids + golemPose.dynamicSolids).filter { $0 != golemPose.neck && $0 != golemPose.head }
@@ -412,7 +395,6 @@ extension CityRenderer {
             trafficSignals: trafficSignals,
             stopSigns: stopSigns,
             props: props,
-            parkedCars: parkedCars,
             voxel: renderStyle == .voxel,
             titan: titanVisible ? golemPose : nil,
             titanSolids: titanSolids,
@@ -422,12 +404,19 @@ extension CityRenderer {
                 return plot.trees.filter { CityDensity.isRevealed($0.revealStage, at: stage) }
             },
             forestSurfaceZ: { voxelFrame == nil ? 0 : staticPaths.forestSurfaceZ($0) },
-            civicFloatZ: { plot in
-                civicIslandKey(for: plot) != nil ? liveCivicIslandFloatZ(for: plot, time: time) : nil
-            }
+            civicPose: { sitePose(for: $0) }
         )
+        let bodyCull = plan.visibleRect.insetBy(dx: -6, dy: -6)
         for entry in entries {
             let item = entry.item
+            // A visible plot can extend several screens past the camera.
+            // Casts use their own expanded view; cull only the actual body.
+            if voxelFrame != nil, let screen = entry.screenBounds, !bodyCull.intersects(screen) {
+                switch item {
+                case .building, .plotTree, .forestTree, .lamp, .prop: continue
+                default: break
+                }
+            }
             let cpuLoad: Double
             if case let .civicPlot(plot) = item {
                 cpuLoad = cpuLoadByPlotID[plot.id] ?? 0
@@ -469,9 +458,6 @@ extension CityRenderer {
             let body = treeVisualBounds(tree, band: band, lollipop: lollipop).offsetBy(dx: 0, dy: -z * IsoProjection.fz)
             bounds = body
             target = treeHitTarget(tree, bounds: body, lollipop: lollipop)
-        case let .parkedCar(car):
-            bounds = vehicleVisualBounds(car)
-            target = .parkedCar(Self.parkedCarID(car))
         case .titan:
             target = .titan
         default:
@@ -565,10 +551,10 @@ extension CityRenderer {
                          wind: wind, cpuLoad: cpuLoad, hitSink: hitSink)
             if let failure = power.failure(plot.id), let hall = plot.civicArchetype.halls.max(by: { $0.roofH < $1.roofH }) {
                 let time = reduceMotion ? 0 : wind?.date.timeIntervalSinceReferenceDate ?? 0
-                let lift = civicIslandKey(for: plot) == nil ? 0 : liveCivicIslandFloatZ(for: plot, time: time)
+                let deckZ = sitePose(for: plot).deckZ
                 let roof = CityWorldAnchor(x: plot.x + hall.footprint.midX, y: plot.y + hall.footprint.midY,
-                                           z: lift + CivicArchetype.slabHeight + hall.roofH)
-                drawRoofEvent(&context, anchor: roof, failure: failure, time: time, wind: voxelFrame?.mood.wind ?? 0)
+                                           z: deckZ + hall.roofH)
+                drawRoofEvent(&context, anchor: roof, failure: failure, sample: sample, time: time, wind: voxelFrame?.mood.wind ?? 0)
             }
         case let .lamp(point):
             drawStreetLampFixture(
@@ -586,8 +572,6 @@ extension CityRenderer {
             drawStopSign(context: &context, post: post, sample: sample)
         case let .prop(prop):
             drawStreetProp(context: &context, prop: prop, sample: sample)
-        case let .parkedCar(car):
-            drawVehicle(context: &context, car: car, sample: sample, hazardOn: false)
         case let .titan(geometry, solid):
             drawTitanSolid(context: &context, sample: sample, geometry: geometry, solid: solid)
         }

@@ -376,9 +376,7 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         band: ZoomBand,
         storm: Bool
     ) {
-        let chasm = CityRenderer.worksChasmBounds(
-            scape: scape, groundWorldBounds: staticPaths.groundWorldBounds, spriteAtlas: spriteAtlas, renderStyle: renderStyle
-        )
+        let chasm = staticPaths.canyon?.rim
         drawDioramaBase(context: &context, sample: sample, storm: storm)
         if renderStyle == .voxel || !spriteAtlas.drawTiledTexture(
             key: "ground.meadow",
@@ -419,11 +417,11 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         drawBridge(context: &context, sample: sample)
         drawCityDetail(context: &context, visibleRect: visibleRect, band: band, sample: sample, chasm: chasm)
         if storm {
-            // Terrain only: the chasm sky and the paper margins stay clear.
+            // The recessed basin is graded separately below.
             context.fill(staticPaths.ground, with: .color(CityRenderer.stormWash(night: sample.night)))
         }
         if let chasm {
-            drawWorksSkyChasm(context: &context, chasm: chasm, sample: sample, band: band, storm: storm)
+            drawWorksCanyon(context: &context, chasm: chasm, sample: sample, band: band, storm: storm)
         }
     }
 
@@ -532,89 +530,38 @@ struct CityGroundPlatePainter: @unchecked Sendable {
     }
 
     private func drawBridge(context: inout CityDrawingContext, sample: CityPalette.Sample) {
-        let deck = scape.bridgeDeck
-        // Same-grade underlay closes the subpixel seam against the two roads.
-        fill(context: &context, CitySceneStaticPaths.projectedCorners(deck), color: asphaltColor(sample))
-        // The voxel span, arches and parapets render live over the river.
+        // The live voxel bridge replaces this retained vector rendering.
         guard renderStyle == .sprites else { return }
-        let key = "prop.bridge"
-        if let sprite = spriteAtlas.projectedSpriteBounds(key: key, at: .zero, flipX: true),
-           let entry = spriteAtlas.entry(forKey: key),
-           let width = entry.pixelWidth, let height = entry.pixelHeight {
-            // Art landmarks in source pixels: deck centre (160, 93), long
-            // edge (227, 91), short edge (58, -29). The art is not true
-            // 2:1 iso, so map both deck edges exactly onto the projected
-            // deck (flipped: long edge runs +y, short edge runs -x).
-            let kx = sprite.width / CGFloat(width), ky = sprite.height / CGFloat(height)
-            let u1 = CGVector(dx: -227 * kx, dy: 91 * ky), u2 = CGVector(dx: -58 * kx, dy: -29 * ky)
-            let v1 = CGVector(dx: -IsoProjection.s * deck.height, dy: IsoProjection.fy * deck.height)
-            let v2 = CGVector(dx: -IsoProjection.s * deck.width, dy: -IsoProjection.fy * deck.width)
-            let det = u1.dx * u2.dy - u2.dx * u1.dy
-            let a = (v1.dx * u2.dy - v2.dx * u1.dy) / det, c = (v2.dx * u1.dx - v1.dx * u2.dx) / det
-            let b = (v1.dy * u2.dy - v2.dy * u1.dy) / det, d = (v2.dy * u1.dx - v1.dy * u2.dx) / det
-            let sx = a * kx, sy = d * ky
-            let center = IsoProjection.project(deck.midX, deck.midY, CityBridge.deckZ)
-            let anchorX = sprite.minX + CGFloat(width - 160) * kx
-            let anchorY = sprite.minY + 93 * ky
-            let transform = CGAffineTransform(a: a, b: b, c: c, d: d,
-                                              tx: center.x - a * anchorX - c * anchorY,
-                                              ty: center.y - b * anchorX - d * anchorY)
-
-            // The deck's upward screen-space sweep includes lamps and
-            // parapets. Below the deck, the near arch face hangs straight
-            // down from the near parapet edge wherever that edge spans
-            // water and enters each bank on a vertical line. It reaches
-            // just past the shore onto the bank footing where the arch feet
-            // stand, then the ground covers it; the face over the dry
-            // approaches stays buried, so both road ends stay flush.
-            // Parapets stand just outside the paved deck edges.
-            let corners = CitySceneStaticPaths.projectedCorners(deck.insetBy(dx: -0.8, dy: 0), z: CityBridge.deckZ)
-            let lift = 55 * sy // include both lamps and their posts
-            func raised(_ index: Int) -> CGPoint {
-                CGPoint(x: corners[index].x, y: corners[index].y - lift)
-            }
-            let northPost = CGPoint(x: corners[1].x + 9 * sx, y: corners[1].y - 8 * sy)
-            var sweep = Path()
-            sweep.addLines([corners[3], corners[2], corners[1], northPost,
-                            CGPoint(x: northPost.x, y: raised(1).y), raised(0), raised(3)])
-            sweep.closeSubpath()
-            let nearX = deck.maxX + 0.8
-            let wet = stride(from: deck.minY, through: deck.maxY, by: 0.1).filter {
-                staticPaths.river.contains(IsoProjection.project(nearX, $0, CityBridge.deckZ))
-            }
-            var clip = staticPaths.river.union(sweep)
-            if let north = wet.first, let south = wet.last {
-                let top = IsoProjection.project(nearX, north, CityBridge.deckZ)
-                let bottom = IsoProjection.project(nearX, south, CityBridge.deckZ)
-                let drop = max(0, sprite.applying(transform).maxY - top.y)
-                var skirt = Path()
-                skirt.addLines([bottom, top, CGPoint(x: top.x, y: top.y + drop), CGPoint(x: bottom.x, y: bottom.y + drop)])
-                skirt.closeSubpath()
-                let footing = staticPaths.river.strokedPath(StrokeStyle(lineWidth: 2 * Self.bridgeFootingReach))
-                clip = clip.union(skirt.intersection(footing.union(staticPaths.river)))
-            }
-            context.saveGState()
-            context.clip(to: clip)
-            context.concatenate(transform)
-            let drewSprite = spriteAtlas.drawStaticSprite(
-                key: key, context: &context, at: .zero, sample: sample,
-                litFraction: sample.night > 0.2 ? 1.0 : 0.35, flipX: true
-            )
-            context.restoreGState()
-            if drewSprite { return }
+        func stone(_ r: Double, _ g: Double, _ b: Double) -> Color {
+            nightified(RGB(r: r, g: g, b: b), sample: sample)
         }
-        let parapet = nightified(DistrictStyle.Civic.limestone, sample: sample)
-        for x in [deck.minX, deck.maxX] {
-            stroke(context: &context, [IsoProjection.project(x, deck.minY, CityBridge.deckZ),
-                                        IsoProjection.project(x, deck.maxY, CityBridge.deckZ)], color: parapet, width: 1.3)
+        let ramps = CityBridgeArtwork.thresholds
+        context.fill(ramps.riser, with: .color(stone(115, 106, 96)))
+        context.fill(ramps.light, with: .color(stone(174, 165, 151)))
+        context.fill(ramps.dark, with: .color(stone(151, 144, 135)))
+        context.fill(CityBridgeArtwork.nearFace, with: .color(stone(140, 128, 111)))
+        for arch in CityBridgeArtwork.archivolts {
+            context.fill(arch, with: .color(stone(207, 186, 155)))
+        }
+        context.fill(CityBridgeArtwork.cutwater, with: .color(stone(166, 151, 126)))
+        context.fill(CityBridgeArtwork.top, with: .color(stone(163, 150, 135)))
+        for walkway in CityBridgeArtwork.walkways {
+            context.fill(walkway, with: .color(stone(185, 170, 149)))
+        }
+        for parapet in CityBridgeArtwork.parapets {
+            context.fill(parapet, with: .color(stone(186, 170, 144)))
+        }
+        for socket in CityBridge.lampSockets {
+            let x = CGFloat(socket.x), y = CGFloat(socket.y)
+            let base = IsoProjection.project(x, y, CityBridge.lampBaseZ)
+            let light = IsoProjection.project(x, y, CGFloat(socket.z))
+            stroke(context: &context, [base, light], color: stone(70, 62, 54), width: 1.05)
+            context.fill(Path(ellipseIn: CGRect(x: light.x - 1.3, y: light.y - 1.5, width: 2.6, height: 3)),
+                         with: .color(stone(245, 174, 86)))
         }
     }
 
-    /// Screen units the arch feet sit below the river's shore line in the
-    /// `prop.bridge` art.
-    private static let bridgeFootingReach: CGFloat = 13
-
-    private func drawWorksSkyChasm(
+    private func drawWorksCanyon(
         context: inout CityDrawingContext,
         chasm: CGRect,
         sample: CityPalette.Sample,
@@ -632,29 +579,15 @@ struct CityGroundPlatePainter: @unchecked Sendable {
         chasmPath.addLines([nw, ne, se, sw])
         chasmPath.closeSubpath()
 
-        // 1. Recessed sky-chasm basin (lighter than island rock undersides at night)
-        let dayChasmTop = CityRenderer.mixed(sample.skyTop, CalmCityStyle.water, 0.22)
-        let dayChasmBottom = CityRenderer.mixed(sample.skyHorizon, CalmCityStyle.skyTop, 0.52)
-        let nightChasmTop = RGB(r: 44, g: 60, b: 106)
-        let nightChasmBottom = RGB(r: 62, g: 82, b: 134)
-        let chasmTop = CityRenderer.mixed(dayChasmTop, nightChasmTop, sample.night).color
-        let chasmBottom = CityRenderer.mixed(dayChasmBottom, nightChasmBottom, sample.night).color
-        context.fill(
-            chasmPath,
-            with: .linearGradient(
-                Gradient(colors: [chasmTop, chasmBottom]),
-                startPoint: nw,
-                endPoint: se
-            )
-        )
-
-        // 2. Interior stepped cut-limestone cliff rim & bedrock walls (north & west faces)
+        // The near lip hides everything below its sightline.
+        let waterZ = CanyonTerrain.waterZ
+        context.fill(chasmPath, with: .color(material(Self.bankSlateWet)))
         context.saveGState()
         context.clip(to: chasmPath)
         let fz = IsoProjection.fz
         let corniceH = 0.65 * fz
         let ashlarH = 2.1 * fz
-        let cliffBottom = -CityRenderer.worksChasmFloorZ * fz
+        let cliffBottom = -CanyonTerrain.riverbedZ * fz
 
         func wallQuad(_ a: CGPoint, _ b: CGPoint, _ top: CGFloat, _ bottom: CGFloat) -> Path {
             var p = Path()
@@ -717,23 +650,41 @@ struct CityGroundPlatePainter: @unchecked Sendable {
             width: 1.2
         )
 
-        // The diffuse sea stays on the plate; individual banks drift in the live pass.
-        let cloudBody = CityRenderer.mixed(CalmCityStyle.paper, sample.skyHorizon, 0.45)
-        let veilColor = CityRenderer.mixed(dayChasmBottom, cloudBody, 0.50)
-        context.fill(
-            chasmPath,
-            with: .linearGradient(
-                Gradient(colors: [
-                    veilColor.color.opacity(0.06),
-                    nightified(veilColor, sample: sample, attenuation: 0.45).opacity(0.38 * (1 - 0.48 * sample.night)),
-                ]),
-                startPoint: nw,
-                endPoint: se
-            )
-        )
+        let water = chasmPath.offsetBy(dx: 0, dy: -waterZ * fz)
+        let deep = material(Self.waterDeep)
+        let shallows = material(Self.waterMid)
+        context.fill(water, with: .linearGradient(Gradient(colors: [deep, shallows, deep]),
+                                                 startPoint: nw, endPoint: se))
+        context.stroke(water, with: .color(material(Self.waterShelf)), lineWidth: 1.6)
+        if let canyon = staticPaths.canyon {
+            for plot in scape.plots where plot.isCivic {
+                guard let site = canyon.landingSites[plot.id] else { continue }
+                let pad = site.support
+                let contact = site.bedrockContactZ
+                let lip = min(contact - 0.2, waterZ + 0.32)
+                // Mineral rings and moss grade from the actual high-water mark.
+                let wet = material(Self.bankSlateWet)
+                let moss = material(Self.grassLip)
+                let shelf = material(Self.bankSlate)
+                let rim = material(Self.pebbleLight)
+                box(context: &context, x: pad.minX, y: pad.minY, w: pad.width, d: pad.height,
+                    h: lip, z0: waterZ, top: moss, se: wet, sw: moss)
+                box(context: &context, x: pad.minX, y: pad.minY, w: pad.width, d: pad.height,
+                    h: contact, z0: lip, top: material(Self.pebble), se: wet, sw: shelf, topStroke: rim)
+                let anchor = site.powerAnchor
+                box(context: &context, x: anchor.x - 0.46, y: anchor.y - 0.46, w: 0.92, d: 0.92,
+                    h: anchor.z, z0: anchor.z - 0.12, top: material(CalmCityStyle.ink), se: wet, sw: shelf, topStroke: rim)
+                for i in 0..<6 {
+                    let x = pad.minX + CGFloat(i) * pad.width / 6
+                    let y = pad.maxY + 0.25 + CGFloat(i % 3) * 0.24
+                    stroke(context: &context, [IsoProjection.project(x, y, waterZ), IsoProjection.project(x + 0.84, y, waterZ)],
+                           color: material(Self.waterFoam).opacity(0.5), width: 0.75)
+                }
+            }
+        }
         context.restoreGState()
 
-        // 4. Stone landing terrace cleanly meeting the WORKS gate outside the chasm coping
+        // Stone landing terrace cleanly meeting the WORKS gate outside the chasm coping
         if let gate = scape.worksGate {
             let landing = CGRect(
                 x: min(gate.x - 2.2, chasm.minX),

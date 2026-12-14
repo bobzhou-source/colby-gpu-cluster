@@ -35,6 +35,23 @@ final class HubTransportTests: XCTestCase {
         XCTAssertFalse(store.isRefreshing)
     }
 
+    func testFreshEnvelopeDoesNotHideAnOutdatedJobsCensus() async {
+        let hub = self.hub
+        let initial = fixture("hub")
+        var oldCoverage = initial
+        oldCoverage.coverage = [
+            "nodes": .init(status: .complete, observedAt: initial.generatedAt),
+            "jobs": .init(status: .complete, observedAt: initial.generatedAt.addingTimeInterval(-180)),
+        ]
+        let covered = oldCoverage
+        let fallback = fixture("ssh")
+        let store = ClusterStore(fetchSnapshot: { $0 == hub ? covered : fallback })
+        await store.configureRefresh(.init(source: hub, enabled: false, interval: 60, sshHost: "colby"))?.value
+
+        XCTAssertEqual(store.activeTransportBadge, "SSH")
+        XCTAssertEqual(store.snapshot, fallback)
+    }
+
     func testExplicitHubUsesConfiguredPrivateSSHThenCountsOnlyPage() async {
         let requests = HubRequests()
         let page = self.page
@@ -324,6 +341,46 @@ final class HubTransportTests: XCTestCase {
         XCTAssertEqual(store.snapshot.nodes.first?.name, "stream")
         XCTAssertEqual(store.activeTransportBadge, "Hub Live")
         XCTAssertNil(store.errorMessage)
+    }
+
+    func testWatchGapRevalidatesSchedulerAndRequestsReplayFromLastDeliveredEvent() async throws {
+        let sleeps = HubSleeps()
+        let requests = HubRequests()
+        let initial = fixture("initial")
+        let recovered = fixture("recovered", at: initial.generatedAt.addingTimeInterval(1))
+        let store = ClusterStore(fetchSnapshot: { source in
+            await requests.record(source) == 1 ? initial : recovered
+        }, sleep: { try await sleeps.sleep($0) }, streamEvents: { _, after in
+            HubEventStream { inbox, signal in
+                do {
+                    if after == nil {
+                        try inbox.append(.snapshot(initial), signal: signal)
+                        var closed = HubWatchEvent(type: .leaseClosed, leaseID: "one")
+                        closed.eventID = 20
+                        try inbox.append(.watch(closed), signal: signal)
+                    } else if after == 20 {
+                        try inbox.append(.watchCursor(.init(eventID: 21, epoch: "same")), signal: signal)
+                    }
+                    var terminal = HubWatchEvent(type: .jobTerminal, jobID: "42", state: "FAILED")
+                    terminal.eventID = 22
+                    terminal.hubEpoch = "same"
+                    try inbox.append(.watch(terminal), signal: signal)
+                    if after == 20 { try inbox.append(.snapshot(recovered), signal: signal) }
+                } catch {
+                    signal.finish(throwing: error)
+                }
+                return { signal.finish() }
+            }
+        })
+        defer { store.shutdown() }
+        await store.configureRefresh(.init(source: hub, enabled: true, interval: 60))?.value
+        try await eventually { await sleeps.retries == [.seconds(2)] }
+        XCTAssertEqual(store.hubEvents.compactMap(\.eventID), [20])
+        try await eventually { await requests.sources.count == 2 }
+        await sleeps.releaseRetry(0)
+        try await eventually { store.hubEvents.compactMap(\.eventID) == [20, 22] && store.activeTransportBadge == "Hub Live" }
+        XCTAssertEqual(store.snapshot, recovered)
+        XCTAssertEqual(store.hubEvents.last?.state, "FAILED")
     }
 
     private func fixture(_ name: String, at time: Date = .now, incomplete: [String] = []) -> ClusterSnapshot {

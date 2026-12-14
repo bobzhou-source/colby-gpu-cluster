@@ -78,23 +78,6 @@ extension CityRenderer {
 
     // MARK: Voxel stone bridge
 
-    /// Screen silhouette of the bridge masonry: both parapets, the deck and
-    /// the near face down to the water. The ferry is hidden inside it while
-    /// it passes behind or under the span.
-    static let bridgeHull: Path = {
-        let deck = CityBridge.deck
-        let x0 = deck.minX - CityBridge.parapetDepth, x1 = CityBridge.faceX + 5 / CityBridge.modelTexelsPerWorldUnit
-        let y0 = deck.minY, y1 = deck.maxY
-        let z0 = CityWaterline.surfaceZ, z1 = CityBridge.deckZ + CityBridge.parapetHeight
-        var path = Path()
-        path.addLines([
-            IsoProjection.project(x0, y0, z1), IsoProjection.project(x1, y0, z1), IsoProjection.project(x1, y0, z0),
-            IsoProjection.project(x1, y1, z0), IsoProjection.project(x0, y1, z0), IsoProjection.project(x0, y1, z1),
-        ])
-        path.closeSubpath()
-        return path
-    }()
-
     /// The bridge lamps as fixed model-texel lights around a bridge model
     /// pivot, so passing headlights never re-rasterize the long stamps.
     private static func bridgeLampLights(pivot: SIMD3<Float>) -> [CityPixelLight] {
@@ -105,111 +88,64 @@ extension CityRenderer {
         }
     }
 
-    /// Two shallow granite wedges, divided into alternating pavers. The
-    /// short lip joins the deck exactly and the opposite edge is road grade.
-    private static let bridgeThresholds: (light: Path, dark: Path, riser: Path) = {
-        var light = Path(), dark = Path(), riser = Path()
-        let z = CityBridge.deckZ
-        for (index, ramp) in CityBridge.approachRamps.enumerated() {
-            let (roadY, deckY) = index == 0 ? (ramp.minY, ramp.maxY) : (ramp.maxY, ramp.minY)
-            let blockCount = max(1, Int((ramp.width / 0.65).rounded()))
-            let blockWidth = ramp.width / CGFloat(blockCount)
-            for i in 0..<blockCount {
-                let x0 = ramp.minX + CGFloat(i) * blockWidth
-                let x1 = x0 + blockWidth
-                let points = [IsoProjection.project(x0, roadY), IsoProjection.project(x1, roadY),
-                              IsoProjection.project(x1, deckY, z), IsoProjection.project(x0, deckY, z)]
-                if (i + index).isMultiple(of: 2) {
-                    light.addLines(points)
-                    light.closeSubpath()
-                } else {
-                    dark.addLines(points)
-                    dark.closeSubpath()
-                }
-            }
-            riser.addLines([IsoProjection.project(ramp.maxX, roadY), IsoProjection.project(ramp.maxX, deckY),
-                            IsoProjection.project(ramp.maxX, deckY, z)])
-            riser.closeSubpath()
-        }
-        return (light, dark, riser)
-    }()
-
-    private static let bridgeSpanTop: Path = {
-        let footprint = CityBridge.deck.insetBy(dx: -CityBridge.parapetDepth, dy: 0)
-        var top = Path()
-        top.addLines(CitySceneStaticPaths.projectedCorners(footprint, z: CityBridge.deckZ))
-        top.closeSubpath()
-        return top
-    }()
-
-    /// Cobbled deck, near spandrel face and arches. Painted on the ground
-    /// layer: the deck top within the paved deck (plus parapet footings),
-    /// the face only where it hangs over the river. Like the roads, the deck
-    /// takes its lamp light from the ground pools drawn over it, so the
-    /// stamp itself is unlit and never re-rasterizes for passing headlights.
+    /// The complete bridge casts one light-dependent silhouette on the
+    /// recessed surface, clipped by the two banks, not the deck footprint.
     func drawVoxelBridgeSpan(context: inout GraphicsContext, visibleRect: CGRect) {
-        guard let voxelFrame, visibleRect.insetBy(dx: -16, dy: -16).intersects(Self.bridgeHull.boundingRect) else { return }
+        guard let voxelFrame else { return }
         let deck = CityBridge.deck
-        let deckZ = CityBridge.deckZ
-        let origin = IsoProjection.project(deck.midX, deck.midY, deckZ)
-        let opening = staticPaths.river
-        var water = context
-        water.clip(to: opening)
-        water.clip(to: opening.offsetBy(dx: 0, dy: CityWaterline.screenDrop))
-        drawVoxelShadow(context: &water, key: "prop.bridge.span",
-                        at: IsoProjection.project(deck.midX, deck.midY, CityWaterline.surfaceZ),
-                        scale: CityBridge.modelScale, build: CityVoxelProps.bridgeSpan)
+        let waterZ = CityWaterline.surfaceZ
+        let margin = CityLighting.castShadowMargin(height: CityBridge.lampBaseZ + CityScale.Prop.streetLamp.height - waterZ)
+        guard visibleRect.insetBy(dx: -margin.width, dy: -margin.height).intersects(CityBridgeArtwork.hull.boundingRect) else { return }
+        let origin = IsoProjection.project(deck.midX, deck.midY, waterZ)
+        let castAlpha = voxelFrame.lighting.geometryKey.castAlpha
+        if castAlpha > 0 {
+            var water = context
+            water.opacity *= Double(castAlpha) / 255
+            water.clip(to: staticPaths.river)
+            water.clip(to: staticPaths.river.offsetBy(dx: 0, dy: CityWaterline.screenDrop))
+            drawVoxelShadow(context: &water, key: "prop.bridge.water", at: origin, layer: .opaqueCast,
+                            minimumStride: Int(CityBridge.modelScale), build: CityVoxelProps.bridgeWaterCaster)
+        }
 
         func granite(_ color: RGB) -> Color {
             let stone = voxelFrame.storm ? Self.mixed(color, CalmCityStyle.ink, 0.32) : color
             return nightified(stone, sample: voxelFrame.sample)
         }
-        let thresholds = Self.bridgeThresholds
+        let thresholds = CityBridgeArtwork.thresholds
         context.fill(thresholds.riser, with: .color(granite(RGB(r: 115, g: 106, b: 96))))
         context.fill(thresholds.light, with: .color(granite(RGB(r: 174, g: 165, b: 151))))
         context.fill(thresholds.dark, with: .color(granite(RGB(r: 151, g: 144, b: 135))))
 
-        let top = Self.bridgeSpanTop
-        for pass in 0..<2 {
-            var ctx = context
-            if pass == 0 {
-                ctx.clip(to: top)
-            } else {
-                ctx.clip(to: opening)
-                ctx.clip(to: top, options: .inverse)
-            }
-            drawVoxel(context: &ctx, key: "prop.bridge.span", at: origin, surfaceZ: deckZ, scale: CityBridge.modelScale,
-                      nearbyLights: false, build: CityVoxelProps.bridgeSpan)
+        let pivot = SIMD3(Float(deck.midX), Float(deck.midY), Float(waterZ))
+        drawVoxel(context: &context, key: "prop.bridge.span", at: origin, surfaceZ: waterZ,
+                  scale: CityBridge.modelScale, extraLights: Self.bridgeLampLights(pivot: pivot), nearbyLights: false) {
+            CityVoxelProps.bridgeSpan(aboveWaterOnly: true)
         }
     }
 
     /// Parapets and the twin lamps over the pier, depth-sorted with the
     /// traffic on the deck and the ferry below.
-    func enqueueVoxelBridge(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample) {
+    func enqueueVoxelBridge(queue: inout CityLiveQueue, visibleRect: CGRect) {
         guard let voxelFrame else { return }
         let deck = CityBridge.deck
-        let pd = CityBridge.parapetDepth, deckZ = CityBridge.deckZ
-        let capZ = deckZ + CityBridge.parapetHeight
-        let caster = shadowPainter(lighting)
+        let pd = CityBridge.parapetDepth, waterZ = CityWaterline.surfaceZ
+        let capZ = CityBridge.lampBaseZ
         let emissionStep = min(8, Int((voxelFrame.localIntensity * 8).rounded()))
         let lampKey = "prop.lantern.\(emissionStep)"
         let lamp = CityScale.Prop.streetLamp
         for (index, cx) in [deck.minX - pd / 2, CityBridge.faceX - pd / 2].enumerated() {
             let box = CityWorldBox(minX: cx - pd / 2, maxX: cx + pd / 2, minY: deck.minY, maxY: deck.maxY,
-                                   minZ: deckZ, maxZ: capZ)
+                                   minZ: CityBridge.sillZ, maxZ: capZ)
             let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
             if visibleRect.intersects(bounds) {
-                let foot = IsoProjection.project(cx, deck.midY, deckZ)
-                let lights = Self.bridgeLampLights(pivot: SIMD3(Float(cx), Float(deck.midY), Float(deckZ)))
-                queue.shadows.add { ctx in
-                    caster.drawVoxel(context: &ctx, key: "prop.bridge.parapet", at: foot, surfaceZ: deckZ,
-                                     scale: CityBridge.modelScale, build: CityVoxelProps.bridgeParapet)
-                }
+                let foot = IsoProjection.project(cx, deck.midY, waterZ)
+                let lights = Self.bridgeLampLights(pivot: SIMD3(Float(cx), Float(deck.midY), Float(waterZ)))
                 queue.enqueue(CitySceneEntity(
-                    id: "bridge-parapet-\(index)", layer: .world, anchor: CityWorldAnchor(x: cx, y: deck.midY, z: deckZ),
+                    id: "bridge-parapet-\(index)", layer: .world,
+                    anchor: CityWorldAnchor(x: cx, y: deck.midY, z: CityBridge.deckCrownZ),
                     sortKey: box.centroidKey, box: box, screenBounds: bounds, projectedVisualBounds: bounds
                 )) { [self] ctx in
-                    drawVoxel(context: &ctx, key: "prop.bridge.parapet", at: foot, surfaceZ: deckZ,
+                    drawVoxel(context: &ctx, key: "prop.bridge.parapet", at: foot, surfaceZ: waterZ,
                               scale: CityBridge.modelScale, extraLights: lights, nearbyLights: false,
                               build: CityVoxelProps.bridgeParapet)
                 }
@@ -220,11 +156,6 @@ extension CityRenderer {
             let lampBounds = lampBox.projectedBounds.insetBy(dx: -2, dy: -2)
             guard visibleRect.intersects(lampBounds) else { continue }
             let lampFoot = IsoProjection.project(lx, ly, capZ)
-            queue.shadows.add { ctx in
-                caster.drawVoxel(context: &ctx, key: lampKey, at: lampFoot, surfaceZ: capZ) {
-                    CityVoxelProps.lantern(emission: UInt8(emissionStep * 30))
-                }
-            }
             queue.enqueue(CitySceneEntity(
                 id: "bridge-lamp-\(index)", layer: .world, anchor: CityWorldAnchor(x: lx, y: ly, z: capZ),
                 sortKey: lampBox.centroidKey, box: lampBox, screenBounds: lampBounds, projectedVisualBounds: lampBounds

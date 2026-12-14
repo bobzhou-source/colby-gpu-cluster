@@ -1,57 +1,87 @@
 import CoreGraphics
-import Foundation
 
-/// Twin-arch stone bridge built to `CityBridge.deck`, in model texels at
-/// `CityBridge.modelScale` (18 per world unit). The span (cobbled deck and
-/// the camera-facing spandrel face with its arches) is one stamp with
-/// its deck surface at the pivot; the two parapets are separate stamps so they
-/// depth-sort against the traffic and the ferry.
+/// Stone bridge built at 18 texels per world unit. The shared stamp pivot
+/// and cast receiver are both the river surface; negative Z is submerged.
 extension CityVoxelProps {
     struct BridgeLayout: Sendable {
         let halfLength: Int
         let halfWidth: Int
         let parapet: Int
-        let drop: Int
+        let ground: Int
+        let foundation: Int
         let pierCentre: Int
         let pierHalf: Int
-        let arches: [(centre: Double, half: Double)]
+        let cutwater: Int
+        private let columns: [Column]
+
+        private struct Column: Equatable, Sendable {
+            let deck: Int
+            let soffit: Int?
+            let bed: Int
+        }
 
         static let current = BridgeLayout()
 
         private init() {
             let t = CityBridge.modelTexelsPerWorldUnit
             let deck = CityBridge.deck
-            halfLength = Int((deck.height * t / 2).rounded())
+            let bridge = CityBridge.shared
+            func localY(_ y: CGFloat) -> Int { Int(((y - deck.midY) * t).rounded()) }
+            func localZ(_ z: CGFloat) -> Int { Int(((z - CityWaterline.surfaceZ) * t).rounded()) }
+            let hl = Int((deck.height * t / 2).rounded())
+            let bedrock = localZ(CityBridge.foundationZ)
+            let street = localZ(0)
+            let north = localY(CityBridge.wetSpan.lowerBound), south = localY(CityBridge.wetSpan.upperBound)
+            halfLength = hl
             halfWidth = Int((deck.width * t / 2).rounded())
             parapet = Int((CityBridge.parapetDepth * t).rounded())
-            drop = Int((CityBridge.waterDrop * t).rounded())
-            let layout = CityBridge.arches
-            func local(_ y: CGFloat) -> Double { Double((y - deck.midY) * t) }
-            pierCentre = Int(((local(layout.pier.lowerBound) + local(layout.pier.upperBound)) / 2).rounded())
-            pierHalf = Int(((local(layout.pier.upperBound) - local(layout.pier.lowerBound)) / 2).rounded())
-            arches = [layout.first, layout.second].map { span in
-                let a = local(span.lowerBound), b = local(span.upperBound)
-                return ((a + b) / 2, (b - a) / 2)
+            ground = street
+            foundation = bedrock
+            pierCentre = localY(CityBridge.crownY)
+            pierHalf = Int(((CityBridge.arches.pier.upperBound - CityBridge.crownY) * t).rounded())
+            cutwater = Int((CityBridge.cutwaterReach * t).rounded())
+            columns = (-hl..<hl).map { y in
+                let worldY = deck.midY + (CGFloat(y) + 0.5) / t
+                let top = localZ(bridge.surfaceZ(alongY: worldY))
+                let soffit = bridge.soffitZ(alongY: worldY).map { min(top - 3, localZ($0)) }
+                return Column(deck: top, soffit: soffit, bed: (north..<south).contains(y) ? bedrock : street)
             }
         }
 
-        /// Height of the arch soffit above the face bottom at local `y`, or
-        /// nil outside both arches.
-        func soffit(atColumn y: Int) -> Int? {
-            let centre = Double(y) + 0.5
-            for arch in arches where abs(centre - arch.centre) < arch.half {
-                let u = (centre - arch.centre) / arch.half
-                // Low segmental arches: the voussoir ring (3 texels) stays
-                // under the deck's string course (2 texels).
-                let rise = min(arch.half * 0.92, Double(drop - 6))
-                return 1 + Int((rise * (1 - u * u).squareRoot()).rounded())
+        func deck(atColumn y: Int) -> Int { columns[y + halfLength].deck }
+        func soffit(atColumn y: Int) -> Int? { columns[y + halfLength].soffit }
+        func bed(atColumn y: Int) -> Int { columns[y + halfLength].bed }
+
+        /// Keep neighboring columns in one box wherever the quantized profile
+        /// agrees. Stone courses can split these runs without filling the vault.
+        fileprivate func deckRuns(from start: Int, to end: Int, _ body: (Int, Int, Int) -> Void) {
+            var y = start
+            while y < end {
+                let top = deck(atColumn: y)
+                var next = y + 1
+                while next < end, deck(atColumn: next) == top { next += 1 }
+                body(y, next - y, top)
+                y = next
             }
-            return nil
+        }
+
+        fileprivate func vaultRuns(_ body: (Int, Int, Int, Int, Bool) -> Void) {
+            var y = -halfLength
+            while y < halfLength {
+                let column = columns[y + halfLength]
+                var end = y + 1
+                while end < halfLength, columns[end + halfLength] == column { end += 1 }
+                body(y, end - y, column.deck, column.soffit ?? column.bed, column.soffit != nil)
+                y = end
+            }
         }
     }
 
-    private static let cobbles: [UInt32] = [0x8F8A84, 0x9C958C, 0x857F7A, 0xA39B90, 0x938C83]
+    private static let cobbles: [UInt32] = [0x92908A, 0xA19A92, 0x827E7A, 0xA9A095, 0x8C8580]
     private static let ashlar: [UInt32] = [0xB2A691, 0xA79A86, 0xBDB19C, 0x9E927F]
+    private static let wetAshlar: UInt32 = 0x748076
+    private static let coping: UInt32 = 0xD2C6AF
+    private static let portalStone: [UInt32] = [0xE2D3BA, 0xBFA98B, 0xD9C6A9, 0xCCB89B]
 
     private static func hash(_ a: Int, _ b: Int) -> Int {
         var h = UInt32(truncatingIfNeeded: a &* 73_856_093 ^ b &* 19_349_663)
@@ -60,136 +90,153 @@ extension CityVoxelProps {
         return Int(h >> 7)
     }
 
-    /// Cobbled deck plus the near spandrel face, two arches and the pier.
-    static func bridgeSpan() -> CityVoxelStack {
+    static func bridgeSpan(aboveWaterOnly: Bool = false) -> CityVoxelStack {
         let b = BridgeLayout.current
-        let bottom = -b.drop
-        var stack = CityVoxelStack(baseZ: bottom)
-        let hl = b.halfLength, hw = b.halfWidth, p = b.parapet
-        // Mortar bed under the cobbles and the parapet footings.
-        stack.box(-hw - p, -hl, -1, 2 * (hw + p), 2 * hl, 1, 0x6A645E, material: .stone)
-        // Running-bond cobble courses across the carriageway; granite
-        // thresholds where the asphalt approaches meet the deck.
-        var row = 0
-        var y = -hl
-        while y < hl {
-            let depth = min(3, hl - y)
-            let threshold = y < -hl + 4 || y + depth > hl - 4
-            if threshold {
-                var x = -hw
-                var slab = 0
-                while x < hw {
-                    let length = min(12, hw - x)
-                    stack.box(x, y, -1, length - 1, depth, 1, slab & 1 == 0 ? 0xB3AA9C : 0xA9A092, material: .stone)
-                    x += length
-                    slab += 1
+        let hl = b.halfLength, hw = b.halfWidth, face = hw + b.parapet
+        let t = CityBridge.modelTexelsPerWorldUnit
+        let relief = Int((CityBridge.portalRelief * t).rounded())
+        let band = Int((CityBridge.portalBand * t).rounded())
+        var stack = CityVoxelStack()
+
+        // One cavity through the full width for each barrel, not a painted
+        // arch over a solid deck. The pier and both springings reach bedrock.
+        b.vaultRuns { y, depth, top, bed, vaulted in
+            let underside = aboveWaterOnly ? max(0, bed) : bed
+            stack.box(-face, y, underside, 2 * face, depth, top - underside, 0x776F63, material: .stone)
+            for side in [-1, 1] {
+                let x = side == -1 ? -face : face - 3
+                for course in stride(from: b.foundation, to: top, by: 3) {
+                    let low = max(course, underside), high = min(course + 3, top)
+                    guard high > low else { continue }
+                    var start = y
+                    while start < y + depth {
+                        let offset = ((course - b.foundation) / 3 & 1) * 4
+                        let keyed = start + hl + offset
+                        let width = min(8 - keyed % 8, y + depth - start)
+                        let stone = high <= 2 ? wetAshlar : ashlar[hash(course, keyed / 8) % ashlar.count]
+                        stack.box(x, start, low, 3, width, high - low, stone, material: .stone)
+                        start += width
+                    }
                 }
-            } else {
-                var x = -hw - (row & 1) * 2
+                if vaulted {
+                    // Proud archivolts expose a pale lip in front of the dark
+                    // barrel. Their lower edge is the real vault silhouette.
+                    let front = side == -1 ? x - relief : x
+                    let height = min(band, top - underside - 1)
+                    var start = y
+                    while start < y + depth {
+                        let key = start + hl
+                        let run = min(6 - key % 6, y + depth - start)
+                        let stone = portalStone[hash(key / 6, 19) % portalStone.count]
+                        stack.box(front, start, underside, 3 + relief, run, height, stone, material: .stone)
+                        start += run
+                    }
+                }
+                stack.box(x, y, top - 2, 3, depth, 2, coping, material: .stone)
+            }
+        }
+
+        // Mortar remains exposed in running-bond joints. Three-texel courses
+        // follow the crown; no cobble or kerb is held at a flat pivot height.
+        for (row, y) in stride(from: -hl, to: hl, by: 3).enumerated() {
+            let threshold = y < -hl + 6 || y >= hl - 6
+            let pitch = threshold ? 9 : 6
+            b.deckRuns(from: y, to: min(hl, y + (threshold ? 3 : 2))) { startY, depth, top in
+                var x = -hw - (row & 1) * (pitch / 2)
                 var stone = 0
                 while x < hw {
-                    let start = max(-hw, x), end = min(hw, x + 4)
-                    if end > start {
-                        stack.box(start, y, -1, end - start, depth - 1, 1, cobbles[hash(row, stone) % cobbles.count],
-                                  material: .stone)
-                    }
-                    x += 5
+                    let start = max(-hw, x), end = min(hw, x + pitch - 1)
+                    let tone = threshold ? ashlar[stone % ashlar.count] : cobbles[hash(row, stone) % cobbles.count]
+                    stack.box(start, startY, top - 1, end - start, depth, 1, tone, material: .stone)
+                    x += pitch
                     stone += 1
                 }
             }
-            y += depth
-            row += 1
         }
-        // Granite kerbs along both edges of the carriageway.
-        stack.box(-hw, -hl, -1, 3, 2 * hl, 1, 0xA8A196, material: .stone)
-        stack.box(hw - 3, -hl, -1, 3, 2 * hl, 1, 0xA8A196, material: .stone)
+        // A clear smooth-paved track on each edge reads separately from the
+        // noisy carriageway cobbles and coincides with the walking lanes.
+        let walk = Int((CityBridge.walkwayWidth * t).rounded())
+        for y in stride(from: -hl, to: hl, by: 8) {
+            b.deckRuns(from: y, to: min(y + 8, hl)) { start, depth, top in
+                let stone: UInt32 = ((y + hl) / 8).isMultiple(of: 2) ? 0xBBAE9D : 0xADA397
+                for x in [-hw, hw - walk] {
+                    stack.box(x, start, top - 1, walk, depth, 1, stone, material: .stone)
+                }
+                for x in [-hw + walk, hw - walk - 2] {
+                    stack.box(x, start, top - 1, 2, depth, 1, coping, material: .stone)
+                }
+            }
+        }
 
-        // Near spandrel face: ashlar courses with the arch openings cut out.
-        let face = hw + p
-        let course = 3
-        let courses = (b.drop + course - 1) / course
-        for c in 0..<courses {
-            let z0 = bottom + c * course
-            let z1 = min(0, z0 + course)
-            var runStart = -hl
-            var runKey: (low: Int, color: UInt32)? = nil
-            func flush(_ end: Int) {
-                guard let key = runKey, end > runStart else { return }
-                stack.box(face - 3, runStart, key.low, 3, end - runStart, z1 - key.low, key.color, material: .stone)
-            }
-            for yi in -hl...hl {
-                var key: (low: Int, color: UInt32)? = nil
-                if yi < hl {
-                    let low = b.soffit(atColumn: yi).map { max(z0, bottom + $0) } ?? z0
-                    if low < z1 {
-                        let block = (yi + hl + (c & 1) * 4) / 8
-                        let wet = c == 0
-                        key = (low, wet ? 0x5C6656 : ashlar[hash(c, block) % ashlar.count])
-                    }
-                }
-                if key?.low != runKey?.low || key?.color != runKey?.color {
-                    flush(yi)
-                    runStart = yi
-                    runKey = key
-                }
+        // Tangent-facing cutwaters taper in plan and elevation, both founded
+        // at the same submerged bed as the pier. A moss course marks water.
+        let shoulder = min(b.deck(atColumn: b.pierCentre) - 4, Int((CityBridge.cutwaterRise * t).rounded()))
+        let footing = aboveWaterOnly ? 0 : b.foundation
+        for k in 0..<b.cutwater {
+            let half = max(1, b.pierHalf * (b.cutwater - k) / b.cutwater)
+            let top = shoulder - k * (shoulder - 3) / b.cutwater
+            for side in [-1, 1] {
+                let x = side == 1 ? face + k : -face - k - 1
+                let y = b.pierCentre - half - side * k / 4
+                let stone: UInt32 = side == 1 ? 0xC0AA8D : 0xAA947D
+                stack.box(x, y, footing, 1, 2 * half, top - footing, stone, material: .stone)
+                stack.box(x, y, max(-1, footing), 1, 2 * half, aboveWaterOnly ? 3 : 4, wetAshlar, material: .stone)
+                stack.box(x, y, top - 2, 1, 2 * half, 2, coping, material: .stone)
             }
         }
-        // Voussoir rings around the open river beneath each arch.
-        for yi in -hl..<hl {
-            guard let soffit = b.soffit(atColumn: yi) else { continue }
-            let ring: UInt32 = ((yi + hl) / 3) & 1 == 0 ? 0xCFC3AC : 0xB9AC95
-            stack.box(face - 3, yi, bottom + soffit, 3, 1, 3, ring, material: .stone)
-        }
-        // Pier cutwater pointing downstream toward the camera.
-        let cutwaterTop = bottom + 1 + min(b.drop - 6, b.pierHalf + 4)
-        for k in 0..<5 {
-            let half = b.pierHalf - k * b.pierHalf / 5
-            guard half > 0 else { break }
-            stack.box(face + k, b.pierCentre - half, bottom, 1, 2 * half, cutwaterTop - bottom - k,
-                      k & 1 == 0 ? 0xA79A86 : 0xB2A691, material: .stone)
-        }
-        stack.box(face, b.pierCentre - b.pierHalf, bottom, 5, 2 * b.pierHalf, 2, 0x5C6656, material: .stone)
-        // String course at deck level.
-        stack.box(face, -hl, -2, 1, 2 * hl, 2, 0xD2C6AF, material: .stone)
         return stack
     }
 
-    /// Carved stone parapet with coping, pilasters at the ends and over the
-    /// pier, and a timber rail on short posts, waist-high to a walker (rail
-    /// top 8 model texels, about 0.44 world units). Local X spans the
-    /// parapet depth; the deck runs along local Y.
+    /// Side-local X, but the same world-Y profile and vertical pivot as the span.
     static func bridgeParapet() -> CityVoxelStack {
-        var stack = CityVoxelStack()
         let b = BridgeLayout.current
-        let hl = b.halfLength, p = b.parapet
-        let x0 = -p / 2
+        let hl = b.halfLength, p = b.parapet, x = -p / 2
+        var stack = CityVoxelStack()
+        b.deckRuns(from: -hl, to: hl) { y, depth, z in
+            for course in 0..<2 {
+                var start = y
+                while start < y + depth {
+                    let key = start + hl + course * 4
+                    let run = min(y + depth - start, 8 - key % 8)
+                    stack.box(x, start, z + course * 2, p, run, 2, ashlar[hash(course, key / 8) % ashlar.count],
+                              material: .stone)
+                    start += run
+                }
+            }
+            stack.box(x - 1, y, z + 4, p + 2, depth, 1, coping, material: .stone)
+            stack.box(-1, y, z + 7, 2, depth, 1, woodEdge, material: .wood)
+        }
+        for post in stride(from: -hl + 9, to: hl - 9, by: 12) where abs(post - b.pierCentre) > 8 {
+            stack.box(-1, post, b.deck(atColumn: post) + 5, 2, 2, 2, endGrain, material: .wood)
+        }
         let top = parapetTopTexels
-        for c in 0..<2 {
-            var y = -hl + (c & 1) * 4
-            var block = 0
-            if c & 1 == 1 {
-                stack.box(x0, -hl, c * 2, p, 4, 2, ashlar[hash(c + 7, -1) % ashlar.count], material: .stone)
-            }
-            while y < hl {
-                let length = min(8, hl - y)
-                stack.box(x0, y, c * 2, p, length, 2, ashlar[hash(c + 7, block) % ashlar.count], material: .stone)
-                y += length
-                block += 1
-            }
-        }
-        stack.box(x0 - 1, -hl, 4, p + 2, 2 * hl, 1, 0xD2C6AF, material: .stone)
-        var post = -hl + 9
-        while post < hl - 9 {
-            if abs(post - b.pierCentre) > 8 {
-                stack.box(-1, post, 5, 2, 2, 2, endGrain, material: .wood)
-            }
-            post += 12
-        }
-        stack.box(-1, -hl, 7, 2, 2 * hl, 1, woodEdge, material: .wood)
-        stack.box(-1, -hl, 7, 1, 2 * hl, 1, wood, material: .wood)
         for centre in [-hl + 6, b.pierCentre, hl - 6] {
-            stack.box(x0 - 1, centre - 5, 0, p + 2, 10, top - 1, 0xBDB19C, material: .stone)
-            stack.box(x0 - 2, centre - 6, top - 1, p + 4, 12, 1, 0xD8CCB5, material: .stone)
+            let z = b.deck(atColumn: centre)
+            b.deckRuns(from: centre - 5, to: centre + 5) { y, depth, deckZ in
+                stack.box(x - 1, y, deckZ, p + 2, depth, z + top - 1 - deckZ, 0xBDB19C, material: .stone)
+            }
+            stack.box(x - 2, centre - 6, z + top - 1, p + 4, 12, 1, 0xD8CCB5, material: .stone)
+        }
+        return stack
+    }
+
+    /// One union on the actual receiver; no dark seams where the parapets,
+    /// lanterns and stone overlap along the same incident rays.
+    static func bridgeWaterCaster() -> CityVoxelStack {
+        let deck = CityBridge.deck
+        let water = CityWaterline.surfaceZ
+        let t = Float(CityBridge.modelTexelsPerWorldUnit)
+        let parapet = bridgeParapet()
+        var stack = bridgeSpan()
+        for socket in CityBridge.lampSockets {
+            stack.add(parapet, at: SIMD3((socket.x - Float(deck.midX)) * t, 0, 0), reversed: false)
+        }
+        stack.magnify(by: Float(CityBridge.modelScale))
+        let lantern = lantern(emission: 0)
+        let density = Float(CityScale.groundTexelsPerWorldUnit)
+        for socket in CityBridge.lampSockets {
+            stack.add(lantern, at: SIMD3(socket.x - Float(deck.midX), socket.y - Float(deck.midY),
+                                        Float(CityBridge.lampBaseZ - water)) * density, reversed: false)
         }
         return stack
     }

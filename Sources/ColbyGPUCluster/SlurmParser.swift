@@ -187,8 +187,9 @@ enum SlurmParser {
         _ jobs: [ClusterJob], include: (ClusterJob, String) -> Bool
     ) -> [String: [ClusterJob]] {
         var running: [String: [ClusterJob]] = [:]
-        for job in jobs where job.state == "RUNNING" {
-            for name in expandNodeList(job.nodeList) where include(job, name) {
+        for job in jobs where job.holdsAllocation {
+            var seen = Set<String>()
+            for name in expandNodeList(job.nodeList) where seen.insert(name).inserted && include(job, name) {
                 running[name, default: []].append(job)
             }
         }
@@ -271,9 +272,11 @@ enum SlurmParser {
             let statusAndLabel: (NodeStatus, String) = switch state {
             case _ where kind == .cpu && rawState.hasSuffix("*"): (.drain, "Not responding")
             case "idle": (.idle, "Idle")
-            case "mix": (.partial, "Partial")
-            case "alloc", "comp": (.busy, state == "comp" ? "Completing" : "Allocated")
-            case "drain", "drng", "drned", "resv", "down", "maint", "boot": (.drain, state.capitalized)
+            case "mix", "mixed": (.partial, "Partial")
+            case "alloc", "allocated": (.busy, "Allocated")
+            case "comp", "completing": (.busy, "Completing")
+            case "drain", "drng", "drned", "draining", "drained", "resv", "reserved",
+                 "down", "maint", "boot", "reboot", "fail", "failing": (.drain, state.capitalized)
             default:
                 (.unknown, allPartitions && fields.count >= 9 && !fields[8].trimmingCharacters(in: .whitespaces).isEmpty
                     ? fields[8].trimmingCharacters(in: .whitespaces) : state.isEmpty ? "Unknown" : state.capitalized)

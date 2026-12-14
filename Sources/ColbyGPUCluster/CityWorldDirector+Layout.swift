@@ -5,7 +5,7 @@ import CoreGraphics
 /// nav graph and walkers yield to them, and audited like every prop.
 struct CityFantasySites: Sendable, Equatable {
     enum InspectKind: String, Sendable, Equatable {
-        case lease, crater, brownout, freeGPU, queue
+        case lease, crater, freeGPU, queue
     }
 
     struct Landing: Sendable, Equatable {

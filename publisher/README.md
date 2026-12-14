@@ -12,10 +12,10 @@ command:
 
 | Command | Purpose |
 |---|---|
-| `sinfo -p <partition> -N -h -o '%N\|%t\|%G\|%C\|%m\|%E\|%P'` | per-node state, GRES, CPUs, memory, reason |
-| `squeue -p <partition> -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%V\|%b\|%E\|%v'` | job GRES, dependencies, and reservations |
+| `sinfo --all -N -h --Format …` | CPU and GPU nodes, states, GresUsed, CPU counts, memory, reasons and partitions |
+| `squeue --all -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%P\|%b\|%E\|%v\|%C'` | jobs, actual partitions, start or expected start, requests, dependencies and reservations |
 | `scontrol show res` | reservations |
-| `scontrol --oneliner show nodes` | scheduler-allocated memory (`AllocMem`) by node |
+| `scontrol --oneliner show nodes` | scheduler-allocated memory (`AllocMem`) and `LastBusyTime` when reported |
 
 Raw stdout is parsed and written as one JSON object:
 
@@ -24,13 +24,20 @@ Raw stdout is parsed and written as one JSON object:
   "schema": "colby-gpu-status/1",
   "cluster": "Colby HPC",
   "generated_at": "2026-10-05T14:30:00-04:00",
+  "coverage": {
+    "nodes": {"status": "complete", "observed_at": "2026-10-05T14:29:58-04:00"},
+    "jobs": {"status": "complete", "observed_at": "2026-10-05T14:29:59-04:00"},
+    "reservations": {"status": "complete", "observed_at": "2026-10-05T14:30:00-04:00"},
+    "node_details": {"status": "complete", "observed_at": "2026-10-05T14:30:00-04:00"}
+  },
   "topology_fingerprint": "sha256-of-normalized-node-gres-and-partitions",
   "nodes": [{"name": "n15", "state": "mixed", "partitions": ["gpu"], "gpu_type": "h200",
-             "gpus_total": 4, "gpus_used": 2, "cpus_total": 64, "cpus_alloc": 32,
+             "gpus_total": 4, "gpus_used": 2, "gpu_usage_source": "slurm_gres_used",
+             "cpus_total": 64, "cpus_alloc": 32, "cpus_idle": 32,
              "gpus": [{"type": "h200", "total": 4, "used": 2}],
              "mem_total_mb": 515000, "mem_alloc_mb": 128000, "reason": null}],
   "jobs": [{"id": "1001", "user": "alice", "name": "train-h200", "state": "RUNNING",
-            "partition": "gpu", "nodes": ["n15", "n16"], "gpus": 4, "elapsed_s": 93784,
+            "partition": "gpu", "nodes": ["n15", "n16"], "gpus": 4, "gres": "gpu:h200:4", "elapsed_s": 93784,
             "time_limit_s": 604800, "start_time": "2026-10-04T12:26:56-04:00", "reason": null}],
   "reservations": [{"name": "workshop", "nodes": ["n21", "n22"],
                     "start": "2026-10-15T14:00:00-04:00",
@@ -40,8 +47,9 @@ Raw stdout is parsed and written as one JSON object:
 
 Parsing notes:
 
-* Node states are normalized to `idle`, `mixed`, `allocated`, `drain`, `down`,
-  `reserved` or `unknown`; Slurm flag characters (`*~#%!@^-$+`) are stripped.
+* Node-state aliases are normalized, but compact and named Slurm flags are
+  retained, such as `idle*`, `idle-` and `mixed+maint`. Draining and drained
+  nodes, failures and reboots are distinguishable.
 * Each distinct GPU/MIG type has its own `nodes[].gpus` total and used count;
   mixed `gpu:A100:1,gpu:1g.20gb:4` is never counted as five A100s.
   `gpu_type`/`gpus_total`/`gpus_used` retain only the primary full GPU
@@ -52,28 +60,32 @@ Parsing notes:
   converted to seconds; `UNLIMITED` becomes `null`.
 * All timestamps are emitted as ISO8601 with a timezone offset (naive Slurm
   timestamps are interpreted as local time).
-* Explicit `GresUsed` wins. Otherwise running-job GRES is attributed by type;
-  untyped requests are attributable only when a node has one configured type.
-  On mixed nodes an untyped request is not guessed onto a specific type.
-* `mem_alloc_mb` is Slurm's per-node `AllocMem`, not OS free or used memory.
-  If unavailable, the version 1 feed uses `0` to preserve the integer field.
+* `GresUsed` measures allocation on a node. `used` is `null` when allocation
+  is unreported or cannot be attributed to that type. Job `gres` preserves
+  requested types/counts; it never implies device binding or measured usage.
+* `mem_alloc_mb` is Slurm's per-node `AllocMem`, not OS free or used memory;
+  `null` is unknown and `0` is measured zero. `last_busy_at` is present when
+  the scheduler reports node idle history.
+* `coverage` describes each view independently. A failed optional read is
+  `unavailable` with no timestamp, not a new observation of zero activity.
+  A restricted census is `partial` and names the requested partitions.
 * `topology_fingerprint` is a SHA-256 of normalized node names, GRES types and
   totals, and partitions; utilization and ordering do not change it.
 
 ## Usage
 
 ```bash
-# default: writes ./status.json, partition "gpu", cluster "Colby HPC"
+# default: writes ./status.json for all CPU and GPU partitions, cluster "Colby HPC"
 python3 publish_status.py
 
 # explicit destination and cluster label
 python3 publish_status.py --out /var/www/html/colby-gpu-status/status.json --cluster "Colby HPC"
 
-# different partition
+# deliberately publish a scoped census
 python3 publish_status.py --partition debug
 ```
 
-Options: `--out PATH`, `--cluster NAME`, `--partition NAME`,
+Options: `--out PATH`, `--cluster NAME`, `--partition NAME[,NAME…]`,
 `--anonymize-users`, `--from-fixture-dir DIR`.
 
 The output is written atomically: a temporary file in the destination directory

@@ -85,6 +85,7 @@ enum CityRenderHarness {
         var focusTraffic: String?
         var focusPort = false
         var arrivals: String?
+        var preRoll: TimeInterval = 0
         var focusAgent: String?
         /// `full` marks every non-drain GPU used: titan wakes, balloon
         /// celebrates, fireflies vanish, UFO scans the busiest plot.
@@ -179,6 +180,9 @@ enum CityRenderHarness {
 
         while let key = args.next() {
             switch key {
+            case "--city-preroll":
+                options.preRoll = try number(key, positive: true)
+                guard options.preRoll <= 120 else { throw ArgumentError("Pre-roll is limited to 120 seconds") }
             case "--city-t":
                 options.dayFraction = try number(key)
             case "--city-zoom":
@@ -371,7 +375,7 @@ enum CityRenderHarness {
             }
         }
         if missingPoles != 0 { print("placement-audit MISSING: \(missingPoles) traffic poles found no sidewalk spot") }
-        let cars = plan.parkedCars.map { (rect: $0.groundFootprint, label: $0.id, z: $0.surfaceZ) }
+        let cars = plan.fleetSpots.map { (rect: $0.value.footprint, label: "fleet@\($0.key)", z: $0.value.surfaceZ) }
         let seats = plan.commuteSpots.keys.sorted().flatMap { plotID in
             (plan.commuteSpots[plotID] ?? []).enumerated().map { index, spot in
                 (rect: spot.footprint, label: "commute@\(plotID)[\(index)]", z: spot.surfaceZ)
@@ -394,7 +398,8 @@ enum CityRenderHarness {
         if let vehicles {
             for plotID in vehicles.commuteByPlotID.keys.sorted() {
                 for car in vehicles.commuteByPlotID[plotID] ?? [] {
-                    checkStreetSurface(rect: car.groundFootprint, z: car.surfaceZ, label: car.id)
+                    let elevation = CityBridge.shared.surfaceZ(at: car.worldPosition)
+                    checkStreetSurface(rect: car.groundFootprint, z: car.surfaceZ - elevation, label: car.id)
                 }
             }
         }
@@ -427,6 +432,7 @@ enum CityRenderHarness {
         let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations + fantasyViolations
             + poleViolations + poleSurface + missingPoles
             + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
+            + CanyonTerrain.auditPlacement(plots: scape.plots, terrain: staticPaths.canyon)
         print("placement-audit: total violations=\(total)")
         return total
     }
@@ -638,7 +644,8 @@ enum CityRenderHarness {
         var snapshot: ClusterSnapshot
         switch options.scenario {
         case "civic": snapshot = civicSnapshot(date: options.date)
-        case "colby": snapshot = colbySnapshot(date: options.date)
+        case "colby", "canyon": snapshot = colbySnapshot(date: options.date)
+        case "decay": snapshot = decaySnapshot(date: options.date, used: 1)
         case "incidents": snapshot = try incidentSnapshot(date: options.date)
         default: snapshot = demoSnapshot(date: options.date)
         }
@@ -691,25 +698,46 @@ enum CityRenderHarness {
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
 
-        let director = CityWorldSimulation()
+        let accelerated = options.scenario == "decay" || options.scenario == "canyon"
+        let director = CityWorldSimulation(durations: accelerated
+            ? .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4) : .standard)
+        let leadTime = options.preRoll > 0 ? options.preRoll : (options.arrivals == nil ? 10 : 3.5)
+        let observedAt = options.date.addingTimeInterval(-leadTime)
+        if accelerated {
+            for seconds in stride(from: 4, through: 1, by: -1) {
+                let instant = observedAt.addingTimeInterval(-Double(seconds))
+                let earlier = options.scenario == "decay" ? decaySnapshot(date: instant, used: seconds + 1)
+                    : colbySnapshot(date: instant)
+                director.reconcile(scape: CityScape.build(snapshot: earlier), date: instant, reduceMotion: true,
+                                   identity: options.identity,
+                                   observation: .init(snapshot: earlier, telemetry: earlier.telemetry ?? .empty))
+            }
+            snapshot.generatedAt = observedAt
+            snapshot.telemetry?.sampledAt = observedAt
+        }
         if let name = options.arrivals {
             var before = snapshot
             guard let index = before.nodes.firstIndex(where: { $0.name == name && !$0.jobs.isEmpty }) else {
                 throw ArgumentError("No jobs to replay on \(name)")
             }
             before.nodes[index].jobs = []
-            director.reconcile(scape: CityScape.build(snapshot: before), date: options.date.addingTimeInterval(-10),
+            director.reconcile(scape: CityScape.build(snapshot: before), date: observedAt.addingTimeInterval(-6.5),
                                reduceMotion: false, identity: options.identity,
                                observation: WorldObservation(snapshot: before, telemetry: before.telemetry ?? .empty))
         }
-        // The cold traffic replay starts these trips at their real dispatch
-        // time. Allow the first few cars to enter the bridge in sequence.
-        let leadTime = options.arrivals == nil ? 10 : 3.5
-        director.reconcile(scape: scape, date: options.date.addingTimeInterval(-leadTime), reduceMotion: false,
+        director.reconcile(scape: scape, date: observedAt, reduceMotion: false,
                            identity: options.identity,
                            observation: WorldObservation(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
         let moodOverride = options.weather.tier.map { director.mood.withWeatherTier($0) }
-        if options.scenario == "incidents" && options.fantasy == nil {
+        if options.preRoll > 0 || options.arrivals != nil {
+            // Sample actual traffic ticks offline. Live wake never replays this interval.
+            for tick in 0..<Int(ceil(leadTime * 12)) {
+                _ = director.frame(scape: scape, staticPaths: staticPaths,
+                                   date: observedAt.addingTimeInterval(Double(tick) / 12),
+                                   band: .city, reduceMotion: false, moodOverride: moodOverride,
+                                   sample: sample, fantasyShowcase: options.fantasy)
+            }
+        } else if options.scenario == "incidents" && options.fantasy == nil {
             // Sample the same simulation clock as the live view, including
             // the transition from the first alarm to the evacuation.
             for tick in 0..<16 {
@@ -822,6 +850,7 @@ enum CityRenderHarness {
             let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
             let points: [CGPoint] = switch kind {
             case "signal": scape.trafficControl.controls.filter { $0.kind == .signal }.map(\.intersection.point)
+            case "bridge": [CGPoint(x: CityBridge.deck.midX, y: CityBridge.deck.midY)]
             case "stop": staticPaths.placement.stopSigns.map(\.position)
             default: []
             }
@@ -867,11 +896,20 @@ enum CityRenderHarness {
         for kind in CityFantasyKind.allCases {
             if let text = frame.fantasy.reasonText(for: kind) { print("render-city: fantasy \(kind.rawValue) · \(text)") }
         }
+        print("render-city: occupied rooms=\(frame.occupiedRooms.count) buildings=\(frame.buildingPlans.count)")
+        if accelerated {
+            for plot in scape.plots {
+                guard let site = director.sites[plot.id] else { continue }
+                print("render-city: \(plot.id) \(site.abandonment) center=\(plot.x + plot.w/2),\(plot.y + plot.d/2),\(frame.sitePoses[plot.id]?.deckZ ?? 0)")
+            }
+        }
         if let id = options.focusAgent {
             let parts = id.split(separator: "#", maxSplits: 1)
             let ordinal = parts.count > 1 ? Int(parts[1]) ?? 0 : 1
             let pose = parts.first.map(String.init) ?? id
-            let matches = frame.agents.filter { $0.state.rawValue == pose && $0.opacity > 0.5 }
+            let matches = frame.agents.filter {
+                $0.opacity > 0.5 && (pose == "hoist" ? $0.scaffoldLift != nil : $0.state.rawValue == pose)
+            }
             guard let agent = frame.agents.first(where: { $0.id == id })
                 ?? (ordinal > 0 && ordinal <= matches.count ? matches[ordinal - 1] : nil) else {
                 let choices = frame.agents.map { "\($0.id):\($0.state.rawValue)" }
@@ -976,7 +1014,7 @@ enum CityRenderHarness {
                     let image = context.resolve(
                         Image(decorative: plate.image, scale: 1).interpolation(exact ? .none : .medium)
                     )
-                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.key.tile, camera: cameraSnapshot))
+                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: cameraSnapshot))
                 } else {
                     renderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band,
                                            storm: frame.mood.tier == .storm)
@@ -1001,6 +1039,7 @@ enum CityRenderHarness {
             }
         }
         .frame(width: options.size.width, height: options.size.height)
+        .environment(\.displayScale, options.renderScale)
 
         let imageRenderer = ImageRenderer(content: content)
         imageRenderer.scale = options.renderScale
@@ -1074,11 +1113,11 @@ enum CityRenderHarness {
             panned.translation.width += steps * 3
             panned.translation.height += steps * 1.5
             let date = options.date.addingTimeInterval(Double(frame) / 60)
+            let state = director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths, date: date,
+                                       band: band, reduceMotion: renderer.reduceMotion, construction: construction,
+                                       moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
+                                       sample: paletteFrame.sample)
             let overlayContent = Canvas { context, size in
-                let frame = director.frame(scape: renderer.scape, staticPaths: renderer.staticPaths, date: date,
-                                           band: band, reduceMotion: renderer.reduceMotion, construction: construction,
-                                           moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
-                                           sample: paletteFrame.sample)
                 renderer.drawLiveOverlay(
                     context: &context,
                     size: size,
@@ -1087,7 +1126,7 @@ enum CityRenderHarness {
                     palette: options.theme.palette,
                     camera: panned,
                     band: band,
-                    frame: frame,
+                    frame: state,
                     refreshState: .fresh,
                     hoverPoint: nil,
                     selectedPlotID: nil,
@@ -1095,7 +1134,7 @@ enum CityRenderHarness {
                 )
             }
             .frame(width: options.size.width, height: options.size.height)
-            let overlayRenderer = ImageRenderer(content: overlayContent)
+            let overlayRenderer = ImageRenderer(content: overlayContent.environment(\.displayScale, options.renderScale))
             overlayRenderer.scale = options.renderScale
             overlay.append(time { _ = overlayRenderer.cgImage })
 
@@ -1168,6 +1207,26 @@ enum CityRenderHarness {
                 start: options.date.addingTimeInterval(-CityWorldSimulation.densityTransitionDuration * progress)
             )
         ]
+    }
+
+    /// Release one device per observation. At the final sample the five
+    /// vacant plots have zero through four verified seconds of idle history.
+    static func decaySnapshot(date: Date, used: Int) -> ClusterSnapshot {
+        let resource = GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 6, used: used)
+        let job = ClusterJob(id: "4100", user: "avery", name: "forecast", state: "RUNNING",
+                             elapsedSeconds: 4_000, limitSeconds: 7_200, remainingSeconds: 3_200,
+                             nodeList: "n1", reason: "", gpuRequests: [.init(type: "h200", count: used)],
+                             allocatedGPUs: ["n1": (0..<used).map { AllocatedGPU(index: $0, type: "h200") }])
+        let host = ClusterNode(name: "n1", gres: [resource], state: "MIXED", status: .partial,
+                               stateLabel: "Mixed", jobs: [job])
+        let drained = ClusterNode(name: "n2", gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: 0)],
+                                  state: "DRAINED", status: .drain, stateLabel: "Drained", jobs: [])
+        let devices = (0..<6).map { index in
+            GPUDeviceTelemetry(index: index, name: "H200", utilizationPercent: index < used ? 92 : 0)
+        }
+        var snapshot = ClusterSnapshot(generatedAt: date, nodes: [host, drained], pending: [])
+        snapshot.telemetry = .init(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: devices)])
+        return snapshot
     }
 
     /// Sixteen-node stand-in for the live Colby atlas, exercising every tier,

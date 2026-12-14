@@ -49,8 +49,8 @@ final class CityReactivityTests: XCTestCase {
         let active = observation(nodes: [node(jobs: [promoted]), node("n2", jobs: [promoted, immediate])], offset: 10)
         let starts = events(queued, active).filter { if case .jobStarted = $0 { true } else { false } }
         XCTAssertEqual(starts, [
-            .jobStarted(job: promoted, plotIDs: ["n1-gpu1", "n1-gpu2", "n2-gpu1", "n2-gpu2"], fromQueue: true, isOwn: true),
-            .jobStarted(job: immediate, plotIDs: ["n2-gpu1", "n2-gpu2"], fromQueue: false, isOwn: false),
+            .jobStarted(job: promoted, plotIDs: ["n1-gpu1", "n2-gpu1"], fromQueue: true, isOwn: true),
+            .jobStarted(job: immediate, plotIDs: ["n2-gpu2"], fromQueue: false, isOwn: false),
         ])
     }
 
@@ -75,13 +75,14 @@ final class CityReactivityTests: XCTestCase {
         let exits = events(active, idle).filter {
             switch $0 { case .jobCompleted, .jobFailedOrCancelled: true; default: false }
         }
-        let ids = ["n1-gpu1", "n1-gpu2"]
+        // Five jobs, two known slots. Host-only results are retained without
+        // inventing three more device assignments.
         XCTAssertEqual(exits, [
-            .jobCompleted(job: done, plotIDs: ids, confirmed: true, isOwn: false, celebrate: true),
-            .jobFailedOrCancelled(job: failed, plotIDs: ids, state: "OUT_OF_MEMORY"),
-            .jobFailedOrCancelled(job: cancelled, plotIDs: ids, state: "CANCELLED"),
-            .jobFailedOrCancelled(job: timedOut, plotIDs: ids, state: "TIMEOUT"),
-            .jobCompleted(job: watchCompleted, plotIDs: ids, confirmed: true, isOwn: false, celebrate: true),
+            .jobCompleted(job: done, plotIDs: ["n1-gpu1"], confirmed: true, isOwn: false, celebrate: true),
+            .jobFailedOrCancelled(job: failed, plotIDs: ["n1-gpu2"], state: "OUT_OF_MEMORY"),
+            .jobFailedOrCancelled(job: cancelled, plotIDs: [], state: "CANCELLED"),
+            .jobFailedOrCancelled(job: timedOut, plotIDs: [], state: "TIMEOUT"),
+            .jobCompleted(job: watchCompleted, plotIDs: [], confirmed: true, isOwn: false, celebrate: true),
         ])
     }
 
@@ -94,11 +95,13 @@ final class CityReactivityTests: XCTestCase {
         var idle = observation(nodes: [node(), node("n2"), node("n3"), node("n4")], offset: 5)
         idle.hubEvents = [.init(type: .jobTerminal, jobID: short.id, state: "GONE"),
                           .init(type: .jobTerminal, jobID: failed.id, state: "FAILED")]
-        let exits = events(active, idle).filter { if case .jobCompleted = $0 { true } else { false } }
+        let exits = events(active, idle).filter {
+            switch $0 { case .jobCompleted, .departedUnknown: true; default: false }
+        }
         XCTAssertEqual(exits, [
-            .jobCompleted(job: short, plotIDs: ["n1-gpu1", "n1-gpu2"], confirmed: false, isOwn: false, celebrate: false),
-            .jobCompleted(job: long, plotIDs: ["n2-gpu1", "n2-gpu2"], confirmed: false, isOwn: false, celebrate: true),
-            .jobCompleted(job: own, plotIDs: ["n3-gpu1", "n3-gpu2"], confirmed: false, isOwn: true, celebrate: true),
+            .departedUnknown(job: short, plotIDs: ["n1-gpu1"]),
+            .departedUnknown(job: long, plotIDs: ["n2-gpu1"]),
+            .departedUnknown(job: own, plotIDs: ["n3-gpu1"]),
         ])
 
         let director = CityWorldSimulation()
@@ -106,9 +109,9 @@ final class CityReactivityTests: XCTestCase {
         let final = initial.updatingActivity(from: idle.snapshot)
         director.reconcile(scape: initial, date: now, reduceMotion: false, identity: identity, observation: active)
         director.reconcile(scape: final, date: idle.snapshot.generatedAt, reduceMotion: false, identity: identity, observation: idle)
-        XCTAssertEqual(director.gentlePuffsByPlot.keys.sorted(), ["n1-gpu1", "n1-gpu2"])
-        XCTAssertEqual(director.celebrationsByPlot.keys.sorted(), ["n2-gpu1", "n2-gpu2", "n3-gpu1", "n3-gpu2"])
-        XCTAssertEqual(director.hazardSighsByPlot.keys.sorted(), ["n4-gpu1", "n4-gpu2"])
+        XCTAssertTrue(director.gentlePuffsByPlot.isEmpty)
+        XCTAssertTrue(director.celebrationsByPlot.isEmpty)
+        XCTAssertEqual(director.hazardSighsByPlot.keys.sorted(), ["n4-gpu1"])
     }
 
     func testRealTemperatureEdgeAndPerSlotReadings() throws {
@@ -124,8 +127,7 @@ final class CityReactivityTests: XCTestCase {
         var hot = observation(nodes: [node()], offset: 5)
         hot.telemetry = telemetry(72, at: hot.snapshot.generatedAt)
         XCTAssertEqual(events(old, hot), [
-            .nodeThermalHot(plotID: "n1-gpu1", tempC: 72, utilPct: 30),
-            .nodeThermalHot(plotID: "n1-gpu2", tempC: 72, utilPct: 30),
+            .nodeThermalHot(plotID: "n1-gpu1", tempC: 72, utilPct: 10),
         ])
         var stillHot = observation(nodes: [node()], offset: 10)
         stillHot.telemetry = telemetry(77, at: stillHot.snapshot.generatedAt)
@@ -134,10 +136,11 @@ final class CityReactivityTests: XCTestCase {
         let scape = CityScape.build(snapshot: hot.snapshot)
         let mood = ClusterMood.build(scape: scape, identity: identity, telemetry: hot.telemetry, pendingGPU: 0,
                                      pendingCPU: 0, now: hot.snapshot.generatedAt)
-        XCTAssertTrue(try XCTUnwrap(mood.nodesByPlotID["n1-gpu2"]).isHot)
-        XCTAssertEqual(mood.nodesByPlotID["n1-gpu2"]?.powerDrawWatts, 260)
-        XCTAssertEqual(mood.nodesByPlotID["n1-gpu2"]?.memoryUsedMiB, 29)
-        XCTAssertEqual(mood.nodesByPlotID["n1-gpu2"]?.memoryTotalMiB, 282)
+        XCTAssertTrue(try XCTUnwrap(mood.nodesByPlotID["n1-gpu1"]).isHot)
+        XCTAssertFalse(try XCTUnwrap(mood.nodesByPlotID["n1-gpu2"]).isHot)
+        XCTAssertEqual(mood.nodesByPlotID["n1-gpu2"]?.powerDrawWatts, 210)
+        XCTAssertEqual(mood.nodesByPlotID["n1-gpu2"]?.memoryUsedMiB, 21)
+        XCTAssertEqual(mood.nodesByPlotID["n1-gpu2"]?.memoryTotalMiB, 142)
         let one = try XCTUnwrap(mood.slotTelemetry(plotID: "n1-gpu1"))
         let two = try XCTUnwrap(mood.slotTelemetry(plotID: "n1-gpu2"))
         XCTAssertEqual([one.utilizationPercent, one.temperatureCelsius, one.powerDrawWatts, one.memoryUsedMiB, one.memoryTotalMiB],
@@ -148,8 +151,8 @@ final class CityReactivityTests: XCTestCase {
         let incomplete = telemetry(73, at: now, twoDevices: false)
         let fallback = ClusterMood.build(scape: scape, identity: identity, telemetry: incomplete,
                                          pendingGPU: 0, pendingCPU: 0, now: now)
-        XCTAssertEqual(fallback.slotTelemetry(plotID: "n1-gpu1"), fallback.slotTelemetry(plotID: "n1-gpu2"))
-        XCTAssertEqual(fallback.slotTelemetry(plotID: "n1-gpu2")?.temperatureCelsius, 73)
+        XCTAssertEqual(fallback.slotTelemetry(plotID: "n1-gpu1")?.temperatureCelsius, 73)
+        XCTAssertNil(fallback.slotTelemetry(plotID: "n1-gpu2"))
         let saturated = CityScape.build(snapshot: observation(nodes: [node(jobs: [running("15")])]).snapshot)
         let cool = ClusterMood.build(scape: saturated, identity: identity, telemetry: old.telemetry,
                                      pendingGPU: 0, pendingCPU: 0, now: now)
@@ -179,7 +182,9 @@ final class CityReactivityTests: XCTestCase {
             SnapshotLease(id: "successor", profile: "h200", state: "pending", jobID: nil, jobState: nil, node: "n1",
                           expiresAt: expiry.addingTimeInterval(3600)),
         ]
-        XCTAssertTrue(events(observed, withSuccessor).isEmpty)
+        XCTAssertEqual(events(observed, withSuccessor), [
+            .leaseExpiring(leaseID: "first", plotID: "n1-gpu1", remainingSeconds: 1799),
+        ])
         withSuccessor.snapshot.leases = [SnapshotLease(id: "first", profile: "h200", state: "held", jobID: nil,
                                                         jobState: nil, node: "n1", expiresAt: expiry, successorJobID: "21")]
         XCTAssertTrue(events(observed, withSuccessor).isEmpty)

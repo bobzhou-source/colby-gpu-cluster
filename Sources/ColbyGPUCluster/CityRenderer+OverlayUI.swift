@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 
 func sceneDimming(for state: SnapshotRefreshState) -> Double {
@@ -20,7 +21,8 @@ enum CityWhyText {
         switch target {
         case let .plot(id), let .civicIsland(id):
             return scape.plots.first(where: { $0.id == id }).map {
-                plotTooltipText(for: $0, band: band, reading: frame.directives.telemetry[$0.id])
+                plotTooltipText(for: $0, band: band, reading: frame.directives.telemetry[$0.id],
+                                site: frame.directives.sites[$0.id])
             }
         case let .agent(id):
             guard let agent = frame.agents.first(where: { $0.id == id }) else { return nil }
@@ -58,33 +60,60 @@ enum CityWhyText {
         case .activity(.ballGame): return "Ball game · playing catch"
         case .activity(.gardening): return "Gardening · tending the sprouts"
         case let .fantasy(kind): return frame.fantasy.reasonText(for: kind)
-        case .tree, .parkedCar: return nil
+        case .tree: return nil
         }
     }
 
     private static func queueTargetText(_ cue: CityTelemetryDirectives.QueueCue, scape: CityScape) -> String {
-        guard !cue.targetPlotIDs.isEmpty else { return "" }
+        let arrival = cue.startEstimate.map { " · Expected start \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
+        guard !cue.targetPlotIDs.isEmpty else { return arrival }
         var seen = Set<String>()
         let names = cue.targetPlotIDs.compactMap { id -> String? in
             guard let name = scape.plots.first(where: { $0.id == id })?.node.name,
                   seen.insert(name).inserted else { return nil }
             return name
         }
-        return names.isEmpty ? "" : " · \(names.joined(separator: ", "))"
+        return (names.isEmpty ? "" : " · \(names.joined(separator: ", "))") + arrival
     }
 
-    private static func plotTooltipText(for plot: CityPlot, band: ZoomBand, reading: CityTelemetryDirectives.Plot?) -> String {
+    private static func plotTooltipText(for plot: CityPlot, band: ZoomBand, reading: CityTelemetryDirectives.Plot?,
+                                        site: SiteLifecycle?) -> String {
+        var lifecycle = ""
+        if let site {
+            if site.uncertain { lifecycle += " · Last known, status uncertain" }
+            if site.abandonment != .maintained {
+                let stage = switch site.abandonment {
+                case .maintained: "Maintained"
+                case .weathered: "Weathered"
+                case .overgrown: "Overgrown"
+                case .derelict: "Derelict"
+                case .reclaimed: "Reclaimed"
+                }
+                lifecycle += " · \(stage)"
+            }
+            if site.verifiedIdle >= 1 { lifecycle += " · \(DurationText.compact(Int(site.verifiedIdle))) verified idle" }
+        }
         if plot.isCivic {
             let allocated = plot.node.cpu?.allocated.map(String.init) ?? "?"
             let total = plot.node.cpu?.total.map(String.init) ?? "?"
             let state = plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel
             let era = CityRuntimeEra.label(for: plot.node).map { " · \($0)" } ?? ""
-            return "\(plot.node.name) · \(allocated)/\(total) cores · \(state)\(era)" + leaseText(reading)
+            var text = "\(plot.node.name) · \(allocated)/\(total) cores · \(state)\(era)"
+            if band == .street {
+                for job in CityRenderer.jobPlateLines(node: plot.node) { text += " · \(job)" }
+            }
+            return text + lifecycle + leaseText(reading)
         }
-        let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
+        let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU plot \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
         var text = name
-        // Slurm reports jobs on the node, not which hardware slot runs them.
+        if band == .street {
+            let resource = plot.gres
+            text += " · " + CityRenderer.hardwareSignText(gpuIndex: 1, gpuCount: 1,
+                gpuType: resource?.gpuType ?? plot.node.gpuType, vramGB: resource?.vramGB ?? plot.node.vramGB)
+        }
         if let job = plot.node.jobs.first(where: { $0.state == "RUNNING" }) {
+            if band == .street { text += " · Job \(job.id)" }
+            text += " · \(plot.bindingConfidence.label)"
             if band == .province { text += " · \(plot.node.jobs.count { $0.state == "RUNNING" }) running" }
             text += " · \(job.name) · \(job.user)"
             if let era = CityRuntimeEra.label(for: plot.node) { text += " · \(era)" }
@@ -92,9 +121,27 @@ enum CityWhyText {
                 text += " · \(DurationText.compact(remaining)) left"
             }
         } else {
-            text += " · \(band == .province ? plot.node.freeInText : CalmCityStyle.buildingState(for: plot).rawValue)"
+            switch plot.mode {
+            case .vacant:
+                text += site?.occupancy == .reserved || reading?.leases.isEmpty == false ? " · Reserved capacity" : " · Vacant"
+                if plot.node.allocatedGPUCount > 0 { text += " · Estimated placement" }
+            case .lit, .half:
+                if let job = plot.node.jobs.first {
+                    text += " · \(plot.bindingConfidence.label) · \(job.name) · \(job.state)"
+                } else {
+                    text += " · Allocated · Host only, job unreported"
+                }
+            case .closed: text += " · \(plot.node.stateLabel)"
+            case .unknown: text += " · Usage unknown"
+            }
         }
         if let reading {
+            if reading.isHostReading {
+                text += " · Host telemetry"
+            } else if reading.utilizationPercent != nil || reading.temperatureCelsius != nil ||
+                        reading.vramFraction != nil || reading.powerWattsPerDevice != nil {
+                text += " · Device #\(plot.gpuIndex - 1)"
+            }
             if let utilization = reading.utilizationPercent, utilization.isFinite {
                 text += " · \(utilization.formatted(.number.precision(.fractionLength(0))))% util"
             }
@@ -107,7 +154,7 @@ enum CityWhyText {
             if let watts = reading.powerWattsPerDevice, watts.isFinite {
                 text += " · \(watts.formatted(.number.precision(.fractionLength(0)))) W/GPU"
             }
-            if reading.isStalled { text += " · Stalled (<10% util)" }
+            if reading.isStalled { text += " · Sustained low utilization" }
             if reading.isStale { text += " · GPU telemetry stale" }
             if let seconds = reading.freeingSoonSeconds {
                 text += " · Opening soon (~\(DurationText.compact(seconds)))"
@@ -120,14 +167,14 @@ enum CityWhyText {
             }
             if let quota = reading.routerQuotaReason { text += " · Router: \(quota)" }
         }
-        return text + leaseText(reading)
+        return text + lifecycle + leaseText(reading)
     }
 
     private static func leaseText(_ reading: CityTelemetryDirectives.Plot?) -> String {
         guard let reading else { return "" }
         var text = reading.isOwn ? " · Own" : ""
         for lease in reading.leases {
-            let label = lease.jobLabel.map { "Lease: \($0)" }
+            let label = "Lease: \(lease.jobLabel ?? lease.id)" + (lease.state.map { " (\($0))" } ?? "")
             let purpose = lease.purpose.flatMap { $0 == lease.jobLabel ? nil : "Purpose: \($0)" }
             let owner = lease.owner.map { "Owner: \($0)" }
             for part in [label, purpose, owner].compactMap({ $0 }) { text += " · \(part)" }
@@ -137,13 +184,13 @@ enum CityWhyText {
 }
 
 extension CityRenderer {
-    static func nonOverlappingLabelRects(_ candidates: [CGRect]) -> [CGRect] {
-        candidates.reduce(into: []) { placed, candidate in
-            if !placed.contains(where: { $0.intersects(candidate) }) { placed.append(candidate) }
-        }
+    static func reserveLabel(_ frame: CGRect, inside screen: CGRect, reserved: inout [CGRect]) -> Bool {
+        guard screen.contains(frame), !reserved.contains(where: { $0.intersects(frame) }) else { return false }
+        reserved.append(frame.insetBy(dx: -6, dy: -3))
+        return true
     }
 
-    static func jobPlateLines(node: ClusterNode) -> [String] {
+    nonisolated static func jobPlateLines(node: ClusterNode) -> [String] {
         let runningJobs = node.jobs.filter { $0.state == "RUNNING" }
         var lines = runningJobs.prefix(2).map { job in
             let elapsed = job.elapsedSeconds.map(DurationText.compact) ?? "0m"
@@ -158,20 +205,9 @@ extension CityRenderer {
 
     /// The single hardware/VRAM fact for a plot, stated once — with the GPU
     /// ordinal only when the node actually has more than one unit.
-    static func hardwareSignText(gpuIndex: Int, gpuCount: Int, gpuType: String, vramGB: Double) -> String {
+    nonisolated static func hardwareSignText(gpuIndex: Int, gpuCount: Int, gpuType: String, vramGB: Double) -> String {
         let hardware = vramGB > 0 ? "\(gpuType) · POP \(Int(vramGB)) GB" : "\(gpuType) · POP unknown"
         return gpuCount > 1 ? "GPU \(gpuIndex)/\(gpuCount) · \(hardware)" : hardware
-    }
-
-    private static func hardwareSignText(for plot: CityPlot) -> String {
-        if plot.isCivic {
-            guard let cores = plot.node.cpu?.total else { return "CPU · cores ?" }
-            let ram = plot.node.memoryMB?.total.map { "\(Int((Double($0) / 1024).rounded()))G" } ?? "RAM ?"
-            return "CPU · \(cores)c · \(ram)"
-        }
-        return hardwareSignText(gpuIndex: plot.gpuIndex, gpuCount: plot.gpuCount,
-                                gpuType: plot.gres?.gpuType ?? plot.node.gpuType,
-                                vramGB: plot.gres?.vramGB ?? plot.node.vramGB)
     }
 
     func drawFreshnessOverlay(context: inout GraphicsContext, size: CGSize, state: SnapshotRefreshState, date: Date) {
@@ -203,8 +239,7 @@ extension CityRenderer {
 
     private func drawText(context: inout GraphicsContext, _ string: String, at point: CGPoint, font: Font, color: Color, anchor: UnitPoint) { context.draw(Text(string).font(font).foregroundStyle(color), at: point, anchor: anchor) }
 
-    /// One row of a plot's label slip. Rows fade with their zoom band and
-    /// give up their height as they go, so the slip closes around them.
+    /// One row of a route pennant.
     private struct SlipRow {
         let text: String
         let font: Font
@@ -248,15 +283,6 @@ extension CityRenderer {
         return layout
     }
 
-    /// A plot's lettering is one paper slip set in ink, like a specimen
-    /// label pinned to the plate: it reads on roof, field and water at any
-    /// hour without halos or drop shadows. `leadingRowSitsAbove` hangs the
-    /// first row above the anchor so signage keeps its ground position.
-    private func drawSlip(context: inout GraphicsContext, at anchor: CGPoint, rows: [SlipRow], leadingRowSitsAbove: Bool) {
-        guard let layout = layoutSlip(context: context, rows: rows, leadingRowSitsAbove: leadingRowSitsAbove) else { return }
-        drawSlip(context: &context, at: anchor, layout: layout)
-    }
-
     private func drawSlip(context: inout GraphicsContext, at anchor: CGPoint, layout: SlipLayout) {
         let origin = CGPoint(x: anchor.x - layout.width / 2, y: anchor.y - layout.lead)
         let shape = Path(roundedRect: layout.frame(at: anchor), cornerRadius: 2.5)
@@ -281,131 +307,82 @@ extension CityRenderer {
         .system(size: size, weight: weight).monospacedDigit()
     }
 
+    /// Persistent labels identify a site. The hit-tested tooltip owns volatile
+    /// facts (timers, users, thermal readings), so none churn the badge cache.
+    private struct BadgeKey: Hashable {
+        let host: String
+        let ordinal: Int
+        let count: Int
+        let mark: Color
+        let scale: CGFloat
+    }
+
+    private struct Badge {
+        let image: Image
+        let size: CGSize
+    }
+
+    private static var badges = CityVoxelCache.CostCache<BadgeKey, Badge>(byteLimit: 4 << 20, countLimit: 512)
+
+    private static func badge(_ key: BadgeKey) -> Badge? {
+        if let cached = badges.value(for: key) { return cached }
+        let title = key.count > 1 ? "\(key.host) · \(key.ordinal)/\(key.count)" : key.host
+        let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        let ink = NSColor(CalmCityStyle.ink.color)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [
+            .font: font, .foregroundColor: ink,
+        ]))
+        let width = ceil(CTLineGetTypographicBounds(line, nil, nil, nil)) + 20
+        let size = CGSize(width: width, height: 17)
+        let pixels = Int(width * key.scale)
+        let height = Int(size.height * key.scale)
+        guard pixels <= 2048, let canvas = CGContext(data: nil, width: pixels, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        canvas.scaleBy(x: key.scale, y: key.scale)
+        canvas.setFillColor(NSColor(CalmCityStyle.paper.color).withAlphaComponent(0.94).cgColor)
+        canvas.setStrokeColor(ink.withAlphaComponent(0.3).cgColor)
+        canvas.setLineWidth(0.5)
+        canvas.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5),
+                              cornerWidth: 3, cornerHeight: 3, transform: nil))
+        canvas.drawPath(using: .fillStroke)
+        canvas.setFillColor(NSColor(key.mark).cgColor)
+        canvas.fill(CGRect(x: 5, y: 6, width: 5, height: 5))
+        canvas.textPosition = CGPoint(x: 14, y: 5)
+        CTLineDraw(line, canvas)
+        guard let bitmap = canvas.makeImage() else { return nil }
+        let badge = Badge(image: Image(decorative: bitmap, scale: key.scale), size: size)
+        badges.insert(badge, for: key, cost: bitmap.bytesPerRow * bitmap.height)
+        return badge
+    }
+
     func drawLabels(
-        context: inout GraphicsContext,
-        overlayContext: inout GraphicsContext,
-        plots: [CityPlot],
-        scale: CGFloat,
-        date: Date,
-        camera: CityCamera,
-        band: ZoomBand,
-        palette: AppPalette,
-        visibleRect: CGRect,
-        telemetry: GPUTelemetrySnapshot,
+        overlayContext: inout GraphicsContext, plots: [CityPlot], scale: CGFloat,
+        camera: CityCamera, band: ZoomBand, palette: AppPalette, visibleRect: CGRect,
         exclusionRects: [CGRect]
     ) {
-        var activityLabels: [String: String?] = [:]
-        let labels = plots.enumerated().map { index, plot in
-            let activity = plot.isCivic ? nil : (activityLabels[plot.node.name] ?? gpuActivityLabel(nodeName: plot.node.name, telemetry: telemetry, at: date))
-            if !plot.isCivic { activityLabels[plot.node.name] = activity }
-            return (index: index, activity: activity,
-                    rect: labelGroupRect(for: plot, band: band, camera: camera, activity: activity))
-        }
-        let labelRects = labels.map(\.rect)
-            .filter { rect in !exclusionRects.contains { $0.intersects(rect) } }
-        var accepted = Self.nonOverlappingLabelRects(labelRects)
-        // Labels whose anchor sits well outside the viewport belong to a plot
-        // that is only clipped in by a corner; skip them so they never hover
-        // over unrelated neighboring geometry.
-        let labelCullRect = visibleRect.insetBy(dx: -110, dy: -150)
-        var telemetryNodes = Set<String>()
-        for label in labels {
-            let plot = plots[label.index]
-            guard let index = accepted.firstIndex(of: label.rect) else { continue }
-            accepted.remove(at: index)
-            let plateOpacity = nodeLabelOpacity(scale: scale)
-            let sign = labelAnchor(for: plot)
-            guard labelCullRect.contains(sign) else { continue }
-            let signageOpacity = citySignageOpacity(scale: scale)
-            var rows: [SlipRow] = []
-            let showsPlate = plateOpacity >= SlipLayout.minimumRowAlpha
-            if showsPlate {
-                rows.append(SlipRow(
-                    text: plotLabel(for: plot),
-                    font: .system(size: 11.5, weight: .semibold, design: .serif),
-                    alpha: plateOpacity
-                ))
-            }
-            rows.append(SlipRow(text: Self.hardwareSignText(for: plot), font: Self.labelFont(weight: .medium), alpha: signageOpacity))
-            let era = CityRuntimeEra.label(for: plot.node)
-            if band == .street {
-                for line in Self.jobPlateLines(node: plot.node) {
-                    rows.append(SlipRow(text: line, font: Self.labelFont(weight: .regular), alpha: 0.78))
-                }
-                if let era { rows.append(SlipRow(text: era, font: Self.labelFont(weight: .medium), alpha: 0.86)) }
-            }
-            if showsPlate {
-                let status = plateStatus(for: plot, palette: palette)
-                let suffix = band != .street ? era.map { " · \($0)" } ?? "" : ""
-                rows.append(SlipRow(text: status.0 + suffix, font: Self.labelFont(weight: .medium), alpha: plateOpacity, mark: status.1))
-                // One measured cue per visible node, never per inferred GPU plot.
-                if let activity = label.activity, plateOpacity * 0.78 >= SlipLayout.minimumRowAlpha,
-                   telemetryNodes.insert(plot.node.name).inserted {
-                    rows.append(SlipRow(text: activity, font: Self.labelFont(weight: .regular), alpha: plateOpacity * 0.78))
-                }
-            }
-            drawSlip(context: &overlayContext, at: camera.apply(sign), rows: rows, leadingRowSitsAbove: showsPlate)
+        guard band != .province, scale > 0.8 else { return }
+        let screen = CGRect(origin: .zero, size: CGSize(width: visibleRect.width * scale,
+                                                       height: visibleRect.height * scale)).insetBy(dx: 5, dy: 5)
+        let rasterScale = max(1, overlayContext.environment.displayScale.rounded(.up))
+        var reserved = exclusionRects
+        reserved.reserveCapacity(reserved.count + plots.count)
+        var layer = overlayContext
+        layer.opacity *= min(1, Double((scale - 0.8) / 0.7))
+        for plot in plots {
+            // Hang the badge just beyond the front edge, not over the roof.
+            let z = plot.isCivic ? sitePose(for: plot).deckZ : CityScale.plotSlabHeight
+            let foot = camera.apply(IsoProjection.project(plot.x + plot.w, plot.y + plot.d, z))
+            guard screen.contains(foot) else { continue }
+            let key = BadgeKey(host: plot.node.name, ordinal: plot.gpuIndex, count: plot.gpuCount,
+                               mark: statusMark(for: plot, palette: palette), scale: rasterScale)
+            guard let badge = Self.badge(key) else { continue }
+            let origin = CGPoint(x: (foot.x - badge.size.width * 0.5).rounded(), y: (foot.y + 2).rounded())
+            let frame = CGRect(origin: origin, size: badge.size)
+            guard Self.reserveLabel(frame, inside: screen, reserved: &reserved) else { continue }
+            layer.draw(badge.image, in: frame)
         }
     }
-
-    /// Node name, hardware, optional job rows, scheduler status, and a
-    /// separate measured node-GPU row share one screen-space collision box.
-    /// Ground anchor for a plot's label group. The anchor rides the plot's
-    /// tallest revealed pavilion so signage sits beside real mass instead of
-    /// floating over the empty apron/mottle in front of the plot.
-    private func labelAnchor(for plot: CityPlot) -> CGPoint {
-        let pavilions = visiblePavilions(for: plot)
-        if let tallest = pavilions.max(by: { $0.h < $1.h }) {
-            return IsoProjection.project(
-                plot.x + tallest.ox + tallest.bw / 2,
-                plot.y + tallest.oy + tallest.bd + 0.8,
-                1
-            )
-        }
-        return IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d + 0.8, 1)
-    }
-
-    /// Fixed-size text requires screen-space collision bounds at every zoom.
-    private func labelGroupRect(for plot: CityPlot, band: ZoomBand, camera: CityCamera, activity: String?) -> CGRect {
-        let sign = camera.apply(labelAnchor(for: plot))
-        let era = CityRuntimeEra.label(for: plot.node)
-        let streetLines = band == .street ? Self.jobPlateLines(node: plot.node) + (era.map { [$0] } ?? []) : []
-        let jobLineCount = streetLines.count
-        let lines = [
-            plotLabel(for: plot),
-            Self.hardwareSignText(for: plot),
-            (plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel)
-                + (band != .street ? era.map { " · \($0)" } ?? "" : ""),
-            activity ?? "",
-        ] + streetLines
-        let width = CGFloat(lines.map(\.count).max() ?? 0) * 7 + 4
-        let minY = sign.y - 14
-        let maxY = sign.y + 24 + CGFloat(jobLineCount) * 10 + 12
-        return CGRect(x: sign.x - width / 2, y: minY, width: width, height: maxY - minY)
-    }
-
-    /// One measured row per node. A retained older reading is still shown,
-    /// carrying its age so it cannot be mistaken for current; with no usable
-    /// reading the row is omitted rather than printing "unknown" everywhere.
-    private func gpuActivityLabel(nodeName: String, telemetry gpuTelemetry: GPUTelemetrySnapshot, at date: Date) -> String? {
-        guard let node = gpuTelemetry.nodes[nodeName],
-              let value = node.utilizationPercent,
-              let sampledAt = gpuTelemetry.sampledAt else {
-            return nil
-        }
-        let coverage = node.isPartial ? " · partial" : ""
-        switch gpuTelemetry.freshness(at: date) {
-        case .unavailable:
-            return nil
-        case .stale:
-            return "GPU \(Int(value.rounded()))%\(coverage) · \(GPUTelemetrySummaryView.ageText(sampledAt: sampledAt, now: date))"
-        case .fresh:
-            return "GPU \(Int(value.rounded()))%\(coverage)"
-        }
-    }
-
-
-
 
     func drawWhyBubble(
         context: inout GraphicsContext, text: String, at anchor: CGPoint, size: CGSize,
@@ -607,30 +584,12 @@ extension CityRenderer {
         CityFantasyFX.drawGlyphEmote(glyph, context: &context, at: anchor, opacity: opacity, scale: scaleMultiplier)
     }
 
-    /// Typography ramp: the diorama stays wordless at province, node plates
-    /// bloom through the city band, and street zoom hands off to hardware
-    /// signage and job lines as the plates retire.
-    private func nodeLabelOpacity(scale: CGFloat) -> Double {
-        let fadeIn = max(0, min(1, Double((scale - 0.8) / 0.7)))
-        let fadeOut = max(0, min(1, Double((3.5 - scale) / 2)))
-        return min(fadeIn, fadeOut)
-    }
-
-    private func citySignageOpacity(scale: CGFloat) -> Double {
-        max(0, min(1, Double((scale - 2.2) / 1.2)))
-    }
-
-    private func plateStatus(for plot: CityPlot, palette: AppPalette) -> (String, Color) {
+    private func statusMark(for plot: CityPlot, palette: AppPalette) -> Color {
         switch CalmCityStyle.buildingState(for: plot) {
-        case .free: ("available", palette.status(.idle))
-        case .allocated: ("allocated", palette.status(plot.mode == .lit ? .busy : .partial))
-        case .drained: (plot.node.stateLabel.lowercased(), palette.status(.drain))
-        case .unknown: (plot.mode == .unknown ? "usage unknown" : "unverified", palette.status(.unknown))
+        case .free: palette.status(.idle)
+        case .allocated: palette.status(plot.mode == .lit ? .busy : .partial)
+        case .drained: palette.status(.drain)
+        case .unknown: palette.status(.unknown)
         }
-    }
-
-    private func plotLabel(for plot: CityPlot) -> String {
-        guard !plot.isCivic, plot.gpuCount > 1 else { return plot.node.name }
-        return "\(plot.node.name) · GPU \(plot.gpuIndex)/\(plot.gpuCount)"
     }
 }

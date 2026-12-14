@@ -317,6 +317,14 @@ for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use
 on a world coordinate, or `--city-focus n15` to center on a node. The default
 animation date is fixed; `--city-date` takes Unix seconds.
 
+`--city-scenario decay` releases a GPU on each successive observation,
+showing the five idle stages beside active and drained sites. `--city-scenario
+canyon` uses the same accelerated idle clock in the Works Quarter. For a
+traffic close-up use `--city-focus-traffic bridge --city-arrivals n16
+--city-preroll 6` with the Colby scenario. Pre-roll advances the offline
+simulation in seconds before taking the picture. `--city-focus-agent hoist`
+follows a visible construction worker riding the lift.
+
 Use `--city-scenario incidents --city-identity qzhou29` to compare a draining
 node finishing work (`n7`), an empty drained node (`n8`), and a down node
 (`n2`). The same fixture has a distributed job on `n1` and `n10` with

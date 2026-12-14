@@ -11,6 +11,10 @@ struct CityFrameState {
     let telemetry: GPUTelemetrySnapshot
     let agents: [CityAgentFrame]
     let vehicles: CityVehicleFrame
+    let buildingPlans: [BuildingID: BuildingPlan]
+    let occupiedRooms: Set<RoomID>
+    let sitePoses: [String: SitePose]
+    let ruinAprons: [CGRect]
     let rowboat: CityWatercraftCrew.RowboatPose?
     let campground: CityCampgroundQueue
     let campfireStokes: [Int: Date]
@@ -80,10 +84,9 @@ struct ClusterVitals: Equatable, Sendable {
         var vitals = Self(pendingJobs: pendingCount)
         var total = 0
         var used = 0
-        var seen = Set<String>()
+        vitals.runningJobs = Set(scape.blocks.lazy.filter { $0.node.kind != .cpu }.flatMap { $0.node.jobs.map(\.id) }).count
         var bestCount = 0
         for plot in scape.plots where !plot.isCivic {
-            if seen.insert(plot.node.name).inserted { vitals.runningJobs += plot.node.jobs.count }
             if plot.mode == .vacant { total += 1 }
             guard plot.mode == .lit || plot.mode == .half else { continue }
             total += 1

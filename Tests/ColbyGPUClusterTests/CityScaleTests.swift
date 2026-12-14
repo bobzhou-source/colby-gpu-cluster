@@ -56,7 +56,8 @@ final class CityScaleTests: XCTestCase {
         XCTAssertEqual(CityVoxelProps.campBench(index: 1).worldExtent.height * CityScale.campgroundScale,
                        CityCampgroundLayout.benches[1].height, accuracy: 1e-6)
         for (hash, style) in [(0, CityScale.Vehicle.sedan), (5, .taxi), (7, .van), (9, .serviceTruck)] {
-            let car = CityVehicleSystem.parked(plotID: "ruler", x: 0, y: 0, hash: hash)
+            let car = CityVehicle(id: "ruler", x: 0, y: 0, kind: .commute(carColorRGB(for: "ruler")),
+                                  parked: true, commuteStyleSeed: hash)
             check(CityVoxelVehicles.appearance(for: car).build(), CityScale.Extent(style.lengthTexels, style.widthTexels, style.heightTexels))
             XCTAssertEqual(car.groundFootprint.width, style.length, accuracy: 1e-6)
             XCTAssertEqual(car.groundFootprint.height, style.width, accuracy: 1e-6)
@@ -115,10 +116,12 @@ final class CityScaleTests: XCTestCase {
         // stands flush with the near parapet and the pier cutwater juts out.
         XCTAssertEqual(spanExtent.halfY * 2 * scale, deck.height, accuracy: texel)
         XCTAssertGreaterThanOrEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth - texel)
-        XCTAssertLessThanOrEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth + 6 * texel)
-        // The deck surface is the stamp's pivot; its receiver is the river.
-        XCTAssertEqual(spanExtent.height, 0, accuracy: 1e-6)
-        XCTAssertEqual(CityBridge.deckZ + span.worldBottom * scale, CityWaterline.surfaceZ, accuracy: texel / 2)
+        XCTAssertEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth + CityBridge.cutwaterReach,
+                       accuracy: 1.5 * texel)
+        // The water is the stamp's pivot, with masonry on both sides of it.
+        XCTAssertEqual(CityWaterline.surfaceZ + spanExtent.height * scale, CityBridge.deckCrownZ, accuracy: texel / 2)
+        XCTAssertEqual(CityWaterline.surfaceZ + span.worldBottom * scale, CityBridge.foundationZ, accuracy: texel / 2)
+        XCTAssertEqual(CityVoxelProps.bridgeSpan(aboveWaterOnly: true).worldBottom, 0)
         XCTAssertEqual(CityBridge.approachRamps[0].maxY, deck.minY, accuracy: 1e-6)
         XCTAssertEqual(CityBridge.approachRamps[1].minY, deck.maxY, accuracy: 1e-6)
         for ramp in CityBridge.approachRamps {
@@ -130,8 +133,8 @@ final class CityScaleTests: XCTestCase {
         XCTAssertFalse(parapet.isEmpty)
         let parapetExtent = parapet.worldExtent
         XCTAssertEqual(parapetExtent.halfY * 2 * scale, deck.height, accuracy: texel)
-        XCTAssertEqual(parapetExtent.height * scale, CityBridge.parapetHeight, accuracy: 1e-6)
-        XCTAssertLessThan(parapetExtent.height * scale, CityScale.humanHeight)
+        XCTAssertEqual(CityWaterline.surfaceZ + parapetExtent.height * scale, CityBridge.lampBaseZ, accuracy: texel)
+        XCTAssertLessThan(CityBridge.parapetHeight, CityScale.humanHeight)
 
         // Both arches and the pier spring inside the wet span, so no masonry
         // foot stands over a grass bank.
@@ -139,7 +142,53 @@ final class CityScaleTests: XCTestCase {
         for range in [arches.first, arches.pier, arches.second] {
             XCTAssertTrue(CityBridge.wetSpan.contains(range.lowerBound) && CityBridge.wetSpan.contains(range.upperBound))
         }
-        XCTAssertEqual(CityBridge.lampSockets.count, 2)
+        let layout = CityVoxelProps.BridgeLayout.current
+        XCTAssertNil(layout.soffit(atColumn: layout.pierCentre))
+        XCTAssertLessThan(layout.bed(atColumn: layout.pierCentre), 0)
+        for vault in [arches.first, arches.second] {
+            let midY = (vault.lowerBound + vault.upperBound) / 2
+            let column = Int(((midY - deck.midY) / texel).rounded(.down))
+            let opening = layout.soffit(atColumn: column) ?? 0
+            XCTAssertGreaterThan(CGFloat(opening) * texel, 0.7, "each barrel is open through the deck")
+            XCTAssertGreaterThanOrEqual(layout.deck(atColumn: column) - opening, 3, "deck bed over each vault")
+        }
+        let sockets = CityBridge.lampSockets
+        XCTAssertEqual(sockets.count, 2)
+        XCTAssertLessThan(CGFloat(sockets[0].x), deck.minX)
+        XCTAssertGreaterThan(CGFloat(sockets[1].x), deck.maxX)
+        for socket in sockets {
+            XCTAssertEqual(CGFloat(socket.y), CityBridge.crownY, accuracy: 0.000_01)
+            XCTAssertEqual(CGFloat(socket.z - CityVoxelProps.lanternLightHeight), CityBridge.lampBaseZ, accuracy: 0.000_01)
+        }
+    }
+
+    func testBridgeProfileClimbsAndRejoinsTheStreetWithoutAHeightOrSlopeStep() {
+        let bridge = CityBridge.shared
+        let bounds = CityBridge.gradeBounds
+        let deck = CityBridge.deck
+        let crown = CityBridge.crownY
+        let x = deck.midX
+        func at(_ y: CGFloat) -> CGFloat { bridge.surfaceZ(at: CGPoint(x: x, y: y)) }
+        XCTAssertTrue((0.85...1.10).contains(at(crown)))
+        XCTAssertEqual(at(bounds.minY), 0)
+        XCTAssertEqual(at(bounds.maxY), 0)
+        XCTAssertEqual(bridge.surfaceZ(at: CGPoint(x: deck.minX - 0.2, y: crown)), 0)
+        XCTAssertGreaterThan(at((bounds.minY + deck.minY) / 2), 0)
+        XCTAssertGreaterThan(at((bounds.maxY + deck.maxY) / 2), 0)
+        let sides: [(CGFloat, CGFloat, CGFloat)] = [(bounds.minY, crown, 1), (crown, bounds.maxY, -1)]
+        for (start, end, sign) in sides {
+            var previous = at(start)
+            for i in 1...24 {
+                let height = at(start + (end - start) * CGFloat(i) / 24)
+                XCTAssertGreaterThan((height - previous) * sign, 0)
+                previous = height
+            }
+        }
+        let delta: CGFloat = 0.001
+        for seam in [bounds.minY, deck.minY, crown, deck.maxY, bounds.maxY] {
+            XCTAssertLessThan(abs(at(seam + delta) - at(seam)) / delta, 0.002)
+            XCTAssertLessThan(abs(at(seam) - at(seam - delta)) / delta, 0.002)
+        }
     }
 
     func testDoorClearOpeningFitsAStandingActorAcrossDistricts() {

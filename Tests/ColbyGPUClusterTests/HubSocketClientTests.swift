@@ -236,22 +236,58 @@ final class HubSocketClientTests: XCTestCase {
     func testMixedEventsSocketSubscribesToWatchAndDeliversTerminalBeforeSnapshot() async throws {
         let terminal = #"{"schema":"mleh-hub-event/v1","type":"job.terminal","details":{"job_id":"42","state":"FAILED"}}"#
         let snapshot = Self.snapshotJSON(node: "n1")
+        let unhandled = #"{"schema":"mleh-hub-event/v1","type":"job.state","hub_epoch":"epoch-a"}"#
         let (messages, request) = try await withServer({ peer in
             try peer.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
-            try peer.send("event: watch\ndata: \(terminal)\n\nevent: snapshot\ndata: \(snapshot)\n\n")
+            try peer.send("id: 10\nevent: watch\ndata: \(unhandled)\n\nid: 11\nevent: watch\ndata: \(terminal)\n\nevent: snapshot\ndata: \(snapshot)\n\n")
         }) { path in
             var messages: [HubStreamEvent] = []
-            for try await message in HubSocketClient().streamEvents(socketPath: path) { messages.append(message) }
+            for try await message in HubSocketClient().streamEvents(socketPath: path, after: 9) { messages.append(message) }
             return messages
         }
-        XCTAssertEqual(request.line, "GET /v1/events?types=snapshot,watch HTTP/1.1")
-        XCTAssertEqual(messages.count, 2)
-        guard messages.count == 2, case let .watch(event) = messages[0], case let .snapshot(update) = messages[1] else {
-            return XCTFail("Expected terminal proof, then the corresponding scheduler snapshot")
+        XCTAssertEqual(request.line, "GET /v1/events?types=snapshot,watch&since_id=9 HTTP/1.1")
+        XCTAssertEqual(messages.count, 3)
+        guard messages.count == 3, case let .watch(event) = messages[1], case let .snapshot(update) = messages[2] else {
+            return XCTFail("Expected the cursor, terminal proof, then the corresponding scheduler snapshot")
         }
+        XCTAssertEqual(messages[0], .watchCursor(.init(eventID: 10, epoch: "epoch-a")))
+        XCTAssertEqual(event.eventID, 11)
         XCTAssertEqual(event.jobID, "42")
         XCTAssertEqual(event.state, "FAILED")
         XCTAssertEqual(update.nodes.map(\.name), ["n1"])
+    }
+
+    func testBurstCoalescesOnlySnapshotsAndKeepsEveryLifecycleFrameInOrder() async throws {
+        let stream = HubEventStream { inbox, signal in
+            do {
+                for id in 1...100 {
+                    let snapshot = ClusterSnapshot(generatedAt: Date(timeIntervalSince1970: Double(id)),
+                                                   nodes: [], pending: [])
+                    try inbox.append(.snapshot(snapshot), signal: signal)
+                    var watch = HubWatchEvent(type: .leaseClosed, leaseID: "lease-\(id)")
+                    watch.eventID = id
+                    try inbox.append(.watch(watch), signal: signal)
+                }
+                signal.finish()
+            } catch {
+                signal.finish(throwing: error)
+            }
+            return {}
+        }
+
+        var ids: [Int] = []
+        var snapshots: [Date] = []
+        for try await event in stream {
+            switch event {
+            case let .watch(watch): ids.append(try XCTUnwrap(watch.eventID))
+            case let .snapshot(snapshot):
+                XCTAssertEqual(ids.last, 99, "The retained snapshot must not move past a later lifecycle frame")
+                snapshots.append(snapshot.generatedAt)
+            case .watchCursor: XCTFail("Unexpected unhandled watch record")
+            }
+        }
+        XCTAssertEqual(ids, Array(1...100))
+        XCTAssertEqual(snapshots, [Date(timeIntervalSince1970: 100)])
     }
 
     func testCancellingSSEConsumerClosesAStillOpenSocket() async throws {

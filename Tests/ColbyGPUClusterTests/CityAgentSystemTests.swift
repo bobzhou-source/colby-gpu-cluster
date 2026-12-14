@@ -19,6 +19,50 @@ final class CityAgentSystemTests: XCTestCase {
         )
     }
 
+    func testWalkerFollowsTheContinuousBridgeGradeBetweenNavigationNodes() throws {
+        let system = makeSystem()
+        let graph = system.navGraph
+        let grade = CityBridge.gradeBounds, deck = CityBridge.deck
+        let north = CGPoint(x: deck.maxX + 0.4, y: grade.minY - 0.25)
+        let curb = try XCTUnwrap(graph.nearestNode(to: north, kinds: [.sidewalk, .apron, .crosswalk]))
+        let plot = try XCTUnwrap(gpuPlots.filter { $0.y > grade.maxY }.min { $0.y < $1.y })
+        let door = try XCTUnwrap(graph.doorway(forPlot: plot.id))
+        let route = try XCTUnwrap(graph.path(from: curb, to: door))
+        let width = grade.minX...grade.maxX
+        XCTAssertTrue(zip(route, route.dropFirst()).contains { start, end in
+            let a = graph.nodes[start], b = graph.nodes[end]
+            return width.contains(a.x) && width.contains(b.x) && a.y <= CityBridge.crownY && b.y >= CityBridge.crownY
+        }, "walker must take the crossing, not a waterfront shortcut")
+
+        let drivers = CityAgentDrivers()
+        system.advance(to: start, drivers: drivers)
+        let id = "bridge-test-walker"
+        let access = CGPoint(x: graph.nodes[curb].x, y: graph.nodes[curb].y)
+        guard case .walking = system.guideParty(id: id, job: "bridge-job", plot: plot.id, own: false, from: access, since: start) else {
+            return XCTFail("the party was not dispatched onto the bridge")
+        }
+        system.retainParties([id])
+
+        var usedNorthRamp = false, crested = false, usedSouthRamp = false
+        var betweenNodes = false
+        for step in 1...160 {
+            system.advance(to: start + Double(step) * 0.10, drivers: drivers)
+            let walker = try XCTUnwrap(system.frames.first { $0.id == id })
+            let point = CGPoint(x: walker.x, y: walker.y)
+            let surface = CityBridge.shared.surfaceZ(at: point)
+            guard surface > 0 else { continue }
+            XCTAssertEqual(walker.z, surface, accuracy: 0.000_01)
+            usedNorthRamp = usedNorthRamp || point.y < deck.minY
+            usedSouthRamp = usedSouthRamp || point.y > deck.maxY
+            crested = crested || walker.z > 0.85
+            if !betweenNodes, let node = graph.nearestNode(to: point, kinds: [.bridge]) {
+                betweenNodes = hypot(graph.nodes[node].x - point.x, graph.nodes[node].y - point.y) > 0.2
+            }
+            if usedNorthRamp && crested && usedSouthRamp && betweenNodes { break }
+        }
+        XCTAssertTrue(usedNorthRamp && crested && usedSouthRamp && betweenNodes)
+    }
+
     func testHeadingAndSprites() {
         XCTAssertEqual(AgentHeading.from(dx: 2, dy: 0.4), .se)
         XCTAssertEqual(AgentHeading.from(dx: 0.2, dy: 3), .sw)

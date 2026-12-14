@@ -144,7 +144,7 @@ final class CitySceneTests: XCTestCase {
 
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: true)
-        XCTAssertEqual(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.count, 2)
+        XCTAssertEqual(scape.plots.flatMap { director.vehicles.commuters(in: $0.id) }.map(\.jobID), ["42"])
         XCTAssertEqual(director.titanWakeTarget, 7.0 / 27, accuracy: 0.0001)
 
         let complete = payload.replacingOccurrences(of: #""used":null"#, with: #""used":0"#)
@@ -224,7 +224,7 @@ final class CitySceneTests: XCTestCase {
         )
     }
 
-    func testUpdatePolicyDistinguishesCivicBucketsQueuesAndTopologyWithoutANewTimestamp() {
+    func testUpdatePolicyPreservesExactCivicAllocationsQueuesAndTopologyWithoutANewTimestamp() throws {
         var node = ClusterNode(name: "works-01", gres: [], state: "mix", status: .partial,
                                stateLabel: "Mixed", jobs: [])
         node.kind = .cpu
@@ -235,7 +235,12 @@ final class CitySceneTests: XCTestCase {
 
         snapshot.cpuNodes[0].cpu = SchedulerAllocation(total: 100, allocated: 52)
         snapshot.cpuNodes[0].memoryMB = SchedulerAllocation(total: 100, allocated: 44)
-        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: initial, next: CityScapeContent(snapshot)), .unchanged)
+        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: initial, next: CityScapeContent(snapshot)), .activityOnly)
+        let original = CityScape.build(snapshot: ClusterSnapshot(generatedAt: .distantPast, nodes: [], pending: [], cpuNodes: [node]))
+        let refreshed = try XCTUnwrap(original.updatingActivity(from: snapshot).plots.first)
+        XCTAssertEqual(refreshed.cpuBucket, original.plots.first?.cpuBucket)
+        XCTAssertEqual(refreshed.node.cpu?.allocated, 52)
+        XCTAssertEqual(refreshed.node.memoryMB?.allocated, 44)
 
         snapshot.cpuNodes[0].memoryMB = SchedulerAllocation(total: 100, allocated: 96)
         let heavier = CityScapeContent(snapshot)
@@ -333,7 +338,7 @@ final class CitySceneTests: XCTestCase {
 
         // Lights, STOP signs and the car ahead can hold the trip past its free
         // duration; it still parks within a generous budget.
-        var elapsed = CityVehicleSystem.commuteDuration
+        var elapsed = 1.0
         while try car(at: arrivalDate.addingTimeInterval(elapsed)).parked == false, elapsed < 60 { elapsed += 0.1 }
         let parked = try car(at: arrivalDate.addingTimeInterval(elapsed))
         XCTAssertEqual(parked.id, arrivingCar.id)
@@ -345,10 +350,10 @@ final class CitySceneTests: XCTestCase {
 
     func testDirectorSpacesSameDirectionCarsAlongSharedRoute() throws {
         let idleScape = CityScape.build(snapshot: try snapshot(
-            sinfo: "h200-01|idle|gpu:H200:1"
+            sinfo: "h200-01|idle|gpu:H200:2"
         ))
         let runningScape = CityScape.build(snapshot: try snapshot(
-            sinfo: "h200-01|alloc|gpu:H200:1",
+            sinfo: "h200-01|alloc|gpu:H200:2",
             squeue: """
             100|alice|train-a|RUNNING|00:10:00|02:00:00|1|h200-01|h200-01
             101|bob|train-b|RUNNING|00:10:00|02:00:00|1|h200-01|h200-01
@@ -369,9 +374,9 @@ final class CitySceneTests: XCTestCase {
             let frame = director.frame(scape: runningScape, staticPaths: paths,
                                        date: arrivalDate.addingTimeInterval(Double(tick) * 0.1),
                                        band: .city, reduceMotion: false)
-            let cars = frame.vehicles.commuteByPlotID["h200-01"] ?? []
-            guard let first = cars.first(where: { $0.id == "h200-01|100" }),
-                  let second = cars.first(where: { $0.id == "h200-01|101" }),
+            let cars = frame.vehicles.commuteByPlotID.values.flatMap { $0 }
+            guard let first = cars.first(where: { frame.vehicles.assets[$0.id]?.jobID == "100" }),
+                  let second = cars.first(where: { frame.vehicles.assets[$0.id]?.jobID == "101" }),
                   !first.parked, !second.parked else { continue }
             sharedLane = true
             XCTAssertFalse(first.groundFootprint.intersects(second.groundFootprint), "simultaneous arrivals cannot stack")
@@ -381,10 +386,10 @@ final class CitySceneTests: XCTestCase {
 
     func testDirectorDefersArrivalsAtSharedOriginButDeparturesStartAtSeparateSpots() throws {
         let idleScape = CityScape.build(snapshot: try snapshot(
-            sinfo: "h200-01|idle|gpu:H200:1"
+            sinfo: "h200-01|idle|gpu:H200:2"
         ))
         let runningScape = CityScape.build(snapshot: try snapshot(
-            sinfo: "h200-01|alloc|gpu:H200:1",
+            sinfo: "h200-01|alloc|gpu:H200:2",
             squeue: """
             100|alice|train-a|RUNNING|00:10:00|02:00:00|1|h200-01|h200-01
             101|bob|train-b|RUNNING|00:10:00|02:00:00|1|h200-01|h200-01
@@ -396,7 +401,7 @@ final class CitySceneTests: XCTestCase {
         let paths = CitySceneStaticPaths(scape: idleScape)
         func cars(_ director: CityWorldSimulation, scape: CityScape, date: Date) -> [CityVehicle] {
             director.frame(scape: scape, staticPaths: paths, date: date, band: .city,
-                           reduceMotion: false).vehicles.commuteByPlotID["h200-01"] ?? []
+                           reduceMotion: false).vehicles.commuteByPlotID.values.flatMap { $0 }
         }
 
         let arrivingDirector = CityWorldSimulation()
@@ -444,7 +449,7 @@ final class CitySceneTests: XCTestCase {
         XCTAssertTrue(reducedMotionDirector.vehicles.commuters(in: "h200-01").isEmpty, "Reduced motion must remove departing cars immediately.")
     }
 
-    func testExpiredDepartureRenderingDoesNotMutateCommuterLifecycle() throws {
+    func testCompletedDepartureReleasesTheCarAndItsReservation() throws {
         let runningScape = CityScape.build(snapshot: try snapshot(
             sinfo: "h200-01|alloc|gpu:H200:1",
             squeue: "100|alice|train|RUNNING|01:00:00|02:00:00|1|h200-01|h200-01"
@@ -460,17 +465,18 @@ final class CitySceneTests: XCTestCase {
         // Drive the departure through traffic until it has left town.
         var date = departureDate
         var frame = director.frame(scape: idleScape, staticPaths: paths, date: date, band: .street, reduceMotion: false)
-        while frame.vehicles.commuteByPlotID["h200-01"] != [], date < departureDate.addingTimeInterval(60) {
+        while frame.vehicles.commuteByPlotID["h200-01"] != nil, date < departureDate.addingTimeInterval(60) {
             date += 0.1
             frame = director.frame(scape: idleScape, staticPaths: paths, date: date, band: .street, reduceMotion: false)
         }
-        XCTAssertEqual(frame.vehicles.commuteByPlotID["h200-01"], [], "Expired departures leave the visible frame")
-        XCTAssertEqual(director.vehicles.commuters(in: "h200-01").count, 1, "Sampling does not mutate trip lifecycles")
+        XCTAssertNil(frame.vehicles.commuteByPlotID["h200-01"])
+        XCTAssertNil(frame.vehicles.assets["h200-01|100"])
+        XCTAssertTrue(director.vehicles.commuters(in: "h200-01").isEmpty)
     }
 
     func testCommutersSurviveProvinceZoomAndKeepStableConvoyOrder() throws {
         let scape = CityScape.build(snapshot: try snapshot(
-            sinfo: "h200-01|alloc|gpu:H200:1",
+            sinfo: "h200-01|alloc|gpu:H200:3",
             squeue: """
             102|alice|train-c|RUNNING|01:00:00|02:00:00|1|h200-01|h200-01
             100|alice|train-a|RUNNING|01:00:00|02:00:00|1|h200-01|h200-01
@@ -479,7 +485,7 @@ final class CitySceneTests: XCTestCase {
         ))
         let paths = CitySceneStaticPaths(scape: scape)
         let director = CityWorldSimulation()
-        let idle = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
+        let idle = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:3"))
         let date = Date(timeIntervalSince1970: 1_000)
         director.reconcile(scape: idle, date: date, reduceMotion: false)
         let arrivingAt = date.addingTimeInterval(10)
@@ -489,16 +495,17 @@ final class CitySceneTests: XCTestCase {
         // traffic until all three are on the road together.
         var sampleDate = arrivingAt
         var street = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
-        while street.vehicles.commuteByPlotID["h200-01"]?.count != 3, sampleDate < arrivingAt.addingTimeInterval(30) {
+        while street.vehicles.commuteByPlotID.values.joined().count != 3, sampleDate < arrivingAt.addingTimeInterval(30) {
             sampleDate += 0.1
             street = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
         }
         let province = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .province, reduceMotion: false)
         let returned = director.frame(scape: scape, staticPaths: paths, date: sampleDate, band: .street, reduceMotion: false)
-        let cars = try XCTUnwrap(street.vehicles.commuteByPlotID["h200-01"])
-        XCTAssertEqual(cars.map(\.id), ["h200-01|100", "h200-01|101", "h200-01|102"])
-        XCTAssertTrue(province.vehicles.commuteByPlotID.isEmpty)
-        XCTAssertEqual(returned.vehicles.commuteByPlotID["h200-01"], cars)
+        let cars = scape.plots.flatMap { street.vehicles.commuteByPlotID[$0.id] ?? [] }
+        XCTAssertEqual(cars.compactMap { street.vehicles.assets[$0.id]?.jobID }, ["100", "101", "102"])
+        XCTAssertEqual(province.vehicles.commuteByPlotID, street.vehicles.commuteByPlotID)
+        XCTAssertEqual(province.vehicles.assets, street.vehicles.assets)
+        XCTAssertEqual(returned.vehicles.commuteByPlotID, street.vehicles.commuteByPlotID)
     }
 
     func testActivityRefreshesWhenJobCrossesVisualBoundaryInsideProgressBucket() {
@@ -517,17 +524,21 @@ final class CitySceneTests: XCTestCase {
                                                   next: content(elapsed: 600, remaining: 9_999)), .activityOnly)
     }
 
-    func testTimestampAndInBucketProgressPollDoesNotInvalidateSimulation() throws {
-        let first = try snapshot(sinfo: "h200-01|alloc|gpu:H200:1",
-                                 squeue: "100|alice|train|RUNNING|00:21:00|01:00:00|1|h200-01|h200-01")
-        var poll = try snapshot(sinfo: "h200-01|alloc|gpu:H200:1",
-                                squeue: "100|alice|train|RUNNING|00:22:00|01:00:00|1|h200-01|h200-01")
+    func testInBucketProgressRefreshesExactJobTimesWithoutInvalidatingVisualSimulationState() throws {
+        let hardware = "h200-01|alloc|gpu:H200:1|gpu:H200:1(IDX:0)"
+        let first = try snapshot(sinfo: hardware, squeue: "100|alice|train|RUNNING|00:21:00|01:00:00|1|h200-01|h200-01")
+        var poll = try snapshot(sinfo: hardware, squeue: "100|alice|train|RUNNING|00:22:00|01:00:00|1|h200-01|h200-01")
         poll.generatedAt = first.generatedAt.addingTimeInterval(30)
         let current = CityScapeContent(first)
         let next = CityScapeContent(poll)
-        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: current, next: next), .unchanged)
+        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: current, next: next), .activityOnly)
+        var timestampOnly = first
+        timestampOnly.generatedAt = poll.generatedAt
+        XCTAssertEqual(CityScapeUpdatePolicy.plan(current: current, next: CityScapeContent(timestampOnly)), .unchanged)
 
         let scape = CityScape.build(snapshot: first)
+        let updated = scape.updatingActivity(from: poll)
+        XCTAssertEqual(updated.plots.first?.node.jobs.first?.elapsedSeconds, 22 * 60)
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: first.generatedAt, reduceMotion: false, observation: WorldObservation(snapshot: first))
         withObservationTracking {
@@ -548,7 +559,7 @@ final class CitySceneTests: XCTestCase {
         } onChange: {
             XCTFail("A poll with identical city content notified observers")
         }
-        director.reconcile(scape: scape.updatingActivity(from: poll), date: poll.generatedAt,
+        director.reconcile(scape: updated, date: poll.generatedAt,
                            reduceMotion: false, observation: WorldObservation(snapshot: poll))
     }
 
@@ -795,11 +806,8 @@ final class CitySceneTests: XCTestCase {
             for prop in paths.placement.props {
                 XCTAssertFalse(ground.contains(CGPoint(x: prop.x, y: prop.y)), "prop on \(plotID) activity")
             }
-            for car in paths.placement.parkedCars {
-                XCTAssertFalse(
-                    ground.intersects(car.groundFootprint),
-                    "parked car on \(plotID) activity"
-                )
+            for spot in paths.placement.fleetSpots.values {
+                XCTAssertFalse(ground.intersects(spot.footprint), "service truck on \(plotID) activity")
             }
             for spot in paths.placement.commuteSpots.values.flatMap({ $0 }) {
                 XCTAssertFalse(
@@ -899,18 +907,55 @@ final class CitySceneTests: XCTestCase {
         )
     }
 
-    func testRetainedBasePolicyUsesBoundedCadenceAndInvalidationDelays() {
+    func testPresentationCanSpeedUpWithoutSpeedingUpSimulationAndEmptyWorldPauses() {
         XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: false), 1 / 12, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.liveCadence(reduceMotion: true), 1, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.sceneCadence(reduceMotion: false, interacting: true), 1 / 60, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.sceneCadence(reduceMotion: true, interacting: true), 1 / 60, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.sceneCadence(reduceMotion: false, interacting: false), 1 / 12, accuracy: 1e-12)
         XCTAssertEqual(CitySceneRenderPolicy.scrollZoomHold, 0.25, accuracy: 1e-12)
-        XCTAssertEqual(CitySceneRenderPolicy.baseDelay(for: .camera, isVisible: true), .milliseconds(100))
-        for invalidation in [CityBaseInvalidation.geometry, .palette, .displayScale, .visibility, .viewport] {
-            XCTAssertEqual(CitySceneRenderPolicy.baseDelay(for: invalidation, isVisible: true), .zero)
-        }
-        XCTAssertNil(CitySceneRenderPolicy.baseDelay(for: .camera, isVisible: false))
+        XCTAssertEqual(CityRenderUpdatePolicy(isWindowVisible: true, hasData: false), .frozenCanvases)
+        XCTAssertEqual(CityRenderUpdatePolicy(isWindowVisible: false, hasData: true), .frozenCanvases)
+        XCTAssertEqual(CityRenderUpdatePolicy(isWindowVisible: true, hasData: true), .liveTimelines)
+    }
+
+    func testCivicCullingIncludesBedrockAndLiftedRoof() throws {
+        let node = ClusterNode(name: "works-01", gres: [], state: "IDLE", status: .idle,
+                               stateLabel: "Idle", jobs: [], cpu: .init(total: 64, allocated: 0), kind: .cpu)
+        let snapshot = ClusterSnapshot(generatedAt: .distantPast, nodes: [], pending: [], cpuNodes: [node])
+        let scape = CityScape.build(snapshot: snapshot)
+        let plot = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let bounds = try XCTUnwrap(paths.renderBoundsByPlotID[plot.id])
+        let swept = LandingSite(plot: plot).sweptBounds
+        let low = IsoProjection.project(swept.maxX, swept.maxY, swept.minZ)
+        let high = IsoProjection.project(swept.minX, swept.minY, swept.maxZ)
+        XCTAssertLessThan(swept.minZ, 0)
+        XCTAssertGreaterThan(bounds.maxY, plot.screenBounds().maxY)
+        XCTAssertGreaterThanOrEqual(bounds.maxY + 0.000_001, low.y)
+        XCTAssertLessThanOrEqual(bounds.minY - 0.000_001, high.y)
+        XCTAssertTrue(try XCTUnwrap(paths.lightBoundsByPlotID[plot.id]).contains(low))
+    }
+
+    func testPublishedWorldKeepsItsOwnObservationAndEventsAcrossTicks() throws {
+        let first = try snapshot(sinfo: "h200-01|idle|gpu:H200:1|gpu:H200:0(IDX:N/A)")
+        let running = try snapshot(sinfo: "h200-01|alloc|gpu:H200:1|gpu:H200:1(IDX:0)",
+                                   squeue: "42|alice|train|RUNNING|00:01:00|01:00:00|1|h200-01|h200-01")
+        let scape = CityScape.build(snapshot: first)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let director = CityWorldSimulation()
+        let now = first.generatedAt
+        director.reconcile(scape: scape, date: now, reduceMotion: true, observation: .init(snapshot: first))
+        let published = CityScenePublication(director: director, scape: scape, paths: paths, date: now,
+                                             band: .city, reduceMotion: true, demo: false)
+        let next = scape.updatingActivity(from: running)
+        director.reconcile(scape: next, date: now + 30, reduceMotion: true, observation: .init(snapshot: running))
+        let changed = CityScenePublication(director: director, scape: next, paths: paths, date: now + 30,
+                                           band: .city, reduceMotion: true, demo: false)
+        XCTAssertEqual(published.frame.vitals.runningJobs, 0)
+        XCTAssertEqual(changed.frame.vitals.runningJobs, 1)
+        XCTAssertGreaterThan(changed.frame.eventSerial, published.frame.eventSerial)
+        XCTAssertEqual(published.frame.cloudTravel, 0)
     }
 
     func testWorldBuildGateDropsStaleGenerations() {
@@ -1007,18 +1052,20 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual((side.currentPoint?.y ?? 0) - (front.currentPoint?.y ?? 0), 2 * shear, accuracy: 0.001)
     }
 
-    func testRendererLabelPlacementPolicyRejectsIntersectingGroups() {
+    func testRendererLabelPlacementRejectsOverlapAndPartialEdgeClipping() {
+        let screen = CGRect(x: 5, y: 5, width: 160, height: 90)
         let candidates = [
             CGRect(x: 10, y: 10, width: 70, height: 30),
             CGRect(x: 45, y: 25, width: 60, height: 30),
             CGRect(x: 110, y: 10, width: 50, height: 20),
+            CGRect(x: 4, y: 60, width: 40, height: 17),
+            CGRect(x: 120, y: 60, width: 46, height: 17),
+            CGRect(x: 70, y: 79, width: 40, height: 17),
+            CGRect(x: 90, y: 4, width: 12, height: 17),
         ]
-
-        XCTAssertEqual(
-            CityRenderer.nonOverlappingLabelRects(candidates),
-            [candidates[0], candidates[2]],
-            "label groups must be emitted once and never overlap a previously emitted group"
-        )
+        var reserved: [CGRect] = []
+        let visible = candidates.filter { CityRenderer.reserveLabel($0, inside: screen, reserved: &reserved) }
+        XCTAssertEqual(visible, [candidates[0], candidates[2]])
     }
 
     func testShadowCasterCapacityStaysContinuousAcrossZoom() {
@@ -1150,7 +1197,8 @@ final class CitySceneTests: XCTestCase {
             301|alice|train-a|RUNNING|00:10:00|01:00:00|1|h200-01|h200-01
             """
         ))
-        let h200 = try XCTUnwrap(busy.plots.first { $0.node.name == "h200-01" }).id
+        let h200 = try XCTUnwrap(busy.allocations.primaryPlotID(for: "301"))
+        XCTAssertEqual(busy.plots.first { $0.id == h200 }?.node.name, "h200-01")
         let a100 = try XCTUnwrap(busy.plots.first { $0.node.name == "a100-01" }).id
         let director = CityWorldSimulation()
         let t0 = Date(timeIntervalSinceReferenceDate: 800_000_000)
@@ -1161,14 +1209,14 @@ final class CitySceneTests: XCTestCase {
         let t1 = t0.addingTimeInterval(5)
         director.reconcile(scape: busy, date: t1, reduceMotion: false)
         XCTAssertEqual(director.statusRingsByPlot[a100], CityWorldSimulation.StatusRing(start: t1, drained: true))
-        XCTAssertEqual(director.arrivalsByPlot[h200], t1)
+        XCTAssertEqual(director.arrivalsByPlot, [h200: t1])
         XCTAssertNil(director.arrivalsByPlot[a100])
 
         let t2 = t1.addingTimeInterval(CityWorldSimulation.statusRingDuration + 1)
         director.reconcile(scape: idle, date: t2, reduceMotion: false)
         XCTAssertEqual(director.statusRingsByPlot[a100], CityWorldSimulation.StatusRing(start: t2, drained: false), "Recovery rings emerald.")
         XCTAssertNil(director.arrivalsByPlot[h200], "Expired job-start flares are dropped.")
-        XCTAssertNotNil(director.celebrationsByPlot[h200], "A finished job still earns fireworks.")
+        XCTAssertNil(director.celebrationsByPlot[h200], "Disappearance without terminal evidence is not a successful completion.")
 
         XCTAssertEqual(CityWorldSimulation.eventProgress(since: t2, duration: 2, at: t2.addingTimeInterval(1)), 0.5)
         XCTAssertNil(CityWorldSimulation.eventProgress(since: t2, duration: 2, at: t2.addingTimeInterval(2)))
@@ -1176,25 +1224,25 @@ final class CitySceneTests: XCTestCase {
     }
 
 
-    func testPavilionWindowsUseJobPressureInsteadOfStaticNightHashes() {
-        let building = BuildingSpec(
-            ox: 1, oy: 2, bw: 5, bd: 4, h: 8,
-            crackSeed: false,
-            facade: RGB(r: 100, g: 120, b: 140)
-        )
-        let idle = (0..<200).count {
-            CityRenderer.pavilionWindowIsLit(
-                plotID: "occupancy", building: building, sequence: $0, t: 0.78, jobPressure: 0
-            )
+    func testPavilionWindowsFollowTheOccupiedRoomNotJobPressure() throws {
+        let scape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
+        let plot = try XCTUnwrap(scape.plots.first)
+        let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
+            .first { $0.roomCapacity > 0 })
+        let worker = try XCTUnwrap(plan.operationalRooms.last)
+        let occupied = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night)
+        let vacant = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night)
+        XCTAssertEqual(occupied.roomCount, 1)
+        XCTAssertEqual(vacant.roomCount, 0)
+        let beacon = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
+                                      material: .init(owner: true))
+        XCTAssertEqual(occupied.glazingOnly, beacon.glazingOnly)
+        XCTAssertNotEqual(occupied.hardwareOnly, beacon.hardwareOnly)
+        XCTAssertEqual(vacant.glazingOnly, .empty)
+        for pane in plan.apertures {
+            XCTAssertEqual(occupied.contains(pane.room.index + 1), pane.room == worker.id)
+            XCTAssertFalse(vacant.contains(pane.room.index + 1))
         }
-        let busy = (0..<200).count {
-            CityRenderer.pavilionWindowIsLit(
-                plotID: "occupancy", building: building, sequence: $0, t: 0.78, jobPressure: 1
-            )
-        }
-
-        XCTAssertEqual(idle, 0)
-        XCTAssertGreaterThan(busy, 150)
     }
 
     func testSceneBuildPrecomputesRenderAndRouteCaches() throws {

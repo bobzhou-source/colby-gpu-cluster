@@ -27,10 +27,15 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let slots = scape.plots.filter { $0.node.name == "n1" }.sorted { $0.gpuIndex < $1.gpuIndex }
         let readings = try slots.map { try XCTUnwrap(fresh.directives.telemetry[$0.id]) }
         XCTAssertEqual(readings.map(\.vramBand), [.normal, .warm, .critical, .critical])
-        XCTAssertEqual(readings.map(\.isStalled), [true, false, true, false])
+        XCTAssertEqual(readings.map(\.isStalled), [false, false, false, false])
         XCTAssertEqual(readings.map(\.powerWattsPerDevice), [80, 120, 160, 40])
         let tooltip = try XCTUnwrap(CityWhyText.text(for: .plot(slots[2].id), frame: fresh, scape: scape, band: .city))
-        for part in ["90% VRAM", "OOM risk", "160 W/GPU", "Stalled"] { XCTAssertTrue(tooltip.contains(part), tooltip) }
+        for part in ["90% VRAM", "OOM risk", "160 W/GPU", "Host only"] { XCTAssertTrue(tooltip.contains(part), tooltip) }
+        XCTAssertFalse(tooltip.contains("Stalled"))
+        let vacant = try XCTUnwrap(CityWhyText.text(for: .plot(slots[3].id), frame: fresh, scape: scape, band: .province))
+        XCTAssertTrue(vacant.contains("Vacant"), vacant)
+        XCTAssertFalse(vacant.contains("running"), vacant)
+        XCTAssertTrue(vacant.contains("40 W/GPU"), vacant)
 
         let stale = frame(at: date.addingTimeInterval(GPUTelemetrySnapshot.freshWindow + 1))
         let previousSlot = try XCTUnwrap(stale.directives.telemetry[slots[2].id])
@@ -49,12 +54,13 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let snapshot = ClusterSnapshot(generatedAt: date, nodes: [node("n1", count: 4, used: 4)], pending: [])
         let scape = CityScape.build(snapshot: snapshot)
         let telemetry = GPUTelemetrySnapshot(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [
-            device(0, util: 80, memory: 40, watts: 200), device(1, util: 80, memory: 80, watts: 400),
+            device(nil, util: 80, memory: 40, watts: 200), device(nil, util: 80, memory: 80, watts: 400),
         ])])
         let mood = ClusterMood.build(scape: scape, identity: identity, telemetry: telemetry, pendingGPU: 0, pendingCPU: 0, now: date)
         let signals = CityTelemetryDirectives.make(scape: scape, mood: mood, telemetry: telemetry, date: date,
                                                   observation: WorldObservation(snapshot: snapshot), identity: identity)
         XCTAssertEqual(Set(signals.plots.values.compactMap(\.powerWattsPerDevice)), [300])
+        XCTAssertTrue(signals.plots.values.allSatisfy(\.isHostReading))
         let lure = try XCTUnwrap(CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood,
             vitals: ClusterVitals.build(scape: scape, pendingCount: 0)))
         XCTAssertEqual(lure.dorsalCharge, 0.65 * 0.80 + 0.35 * 0.75, accuracy: 0.0001)
@@ -72,6 +78,8 @@ final class CityTelemetryDirectivesTests: XCTestCase {
             PendingJob(id: "quota", user: "peer", name: "quota", reason: "AssocGrpGRES", limitSeconds: nil),
             PendingJob(id: "partition", user: "peer", name: "partition", reason: "PartitionDown", limitSeconds: nil),
             PendingJob(id: "plain", user: "peer", name: "resources", reason: "Resources", limitSeconds: nil),
+            PendingJob(id: "clock", user: "peer", name: "later", reason: "(BeginTime)", limitSeconds: nil,
+                       nodeList: "n4", startEstimate: date.addingTimeInterval(600)),
         ]
         let cpuPending = PendingJob(id: "cpu", user: "peer", name: "unavailable", reason: "ReqNodeNotAvail, UnavailableNodes:c1",
                                     limitSeconds: nil, partition: "normal")
@@ -103,6 +111,9 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(signals.queue["partition"]?.isQuota, false)
         XCTAssertEqual(signals.queue["cpu"]?.kind, .blocked)
         XCTAssertNil(signals.queue["plain"])
+        XCTAssertEqual(signals.queue["clock"]?.kind, .reservation)
+        XCTAssertEqual(signals.queue["clock"]?.targetPlotIDs, [open])
+        XCTAssertEqual(signals.queue["clock"]?.startEstimate, date.addingTimeInterval(600))
         XCTAssertEqual(signals[first]?.freeingSoonSeconds, 1_799)
         XCTAssertEqual(signals[first]?.isOwn, true)
         XCTAssertNil(signals[reserved]?.freeingSoonSeconds)
@@ -147,6 +158,37 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(expired.directives.telemetry[first.id]?.isOwn, false)
     }
 
+    func testRainGroundsPacketArcsWithoutLosingDistributedJobData() {
+        let job = running("42", user: "qzhou29", hosts: "n[1-2]", remaining: 1_799)
+        let snapshot = ClusterSnapshot(generatedAt: date, nodes: [
+            node("n1", used: 1, jobs: [job]), node("n2", used: 1, jobs: [job])
+        ], pending: [])
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let world = CityWorldSimulation()
+        world.reconcile(scape: scape, date: date, reduceMotion: true, identity: identity,
+                        observation: WorldObservation(snapshot: snapshot))
+        let size = CGSize(width: 960, height: 720)
+        let camera = CityCamera.fitting(worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: paths),
+                                        in: size, margin: 24, labelInset: 20)
+        let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: size, band: .city)
+        let sample = CityPalette.sample(t: 0.5)
+        let stages = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, CityDensity.stageCount) })
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true,
+                                    densityStages: stages, renderStyle: .voxel)
+        for tier in [WeatherTier.active, .surge, .storm] {
+            let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true,
+                                    moodOverride: world.mood.withWeatherTier(tier), sample: sample)
+            XCTAssertEqual(frame.directives.telemetry.links.map(\.jobID), ["42"])
+            renderer.voxelFrame = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
+                                                 cameraScale: camera.scale, interacting: false)
+            var queue = CityLiveQueue()
+            renderer.enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: .city, date: date)
+            let arcs = queue.sortedItems().filter { $0.id.hasPrefix("telemetry-link-") }
+            XCTAssertEqual(arcs.count, tier == .active ? 1 : 0, "\(tier)")
+        }
+    }
+
     private func node(_ name: String, profile: String = "h200", count: Int = 1, used: Int,
                       jobs: [ClusterJob] = []) -> ClusterNode {
         let status: NodeStatus = used == 0 ? .idle : used == count ? .busy : .partial
@@ -160,7 +202,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
                    limitSeconds: 3_600 + remaining, remainingSeconds: remaining, nodeList: hosts, reason: "")
     }
 
-    private func device(_ index: Int, util: Double?, memory: Double, watts: Double) -> GPUDeviceTelemetry {
+    private func device(_ index: Int?, util: Double?, memory: Double, watts: Double) -> GPUDeviceTelemetry {
         GPUDeviceTelemetry(index: index, name: "GPU", utilizationPercent: util, memoryUsedMiB: memory,
                            memoryTotalMiB: 100, powerDrawWatts: watts, temperatureCelsius: 65)
     }

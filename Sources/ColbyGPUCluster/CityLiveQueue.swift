@@ -125,6 +125,7 @@ struct CityLiveQueue {
     }
 
     private var box = Box()
+    var provinceDepth: CityProvinceDepth?
     let shadows = CitySurfaceShadows()
 
     private mutating func ensureUnique() {
@@ -155,7 +156,7 @@ struct CityLiveQueue {
 
     /// Appends to the current hit frame, after ground-layer targets such as ducks.
     @MainActor
-    func draw(context: inout GraphicsContext, hitSink: CitySceneHitSink?) {
+    func draw(context: inout GraphicsContext, hitSink: CitySceneHitSink?, recording: CityProvinceDepth? = nil) {
         let shadowStart = CityFrameProfiler.start()
         shadows.drawGround(in: &context)
         CityFrameProfiler.stop(.groundShadows, shadowStart)
@@ -167,8 +168,13 @@ struct CityLiveQueue {
         let drawStart = CityFrameProfiler.start()
         for index in order {
             let item = items[index]
-            hitSink?.record(item.entity)
-            item.payload(&context)
+            if let provinceDepth {
+                provinceDepth.draw(item.entity, in: context, sink: hitSink, paint: item.payload)
+            } else {
+                recording?.record(item.entity.box)
+                hitSink?.record(item.entity)
+                item.payload(&context)
+            }
         }
         CityFrameProfiler.stop(.depthDraw, drawStart)
     }

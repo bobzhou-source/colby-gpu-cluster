@@ -23,6 +23,12 @@ struct CityBaseRenderKey: Equatable, Sendable {
     let storm: Bool
     /// Voxel plates leave the bridge to the live voxel model; sprite plates bake its art.
     var renderStyle: CityRenderStyle = .voxel
+
+    func hasSamePaint(as other: Self) -> Bool {
+        geometrySignature == other.geometrySignature && content == other.content
+            && paletteBucket == other.paletteBucket && displayScale == other.displayScale
+            && band == other.band && storm == other.storm && renderStyle == other.renderStyle
+    }
 }
 
 struct CityBaseFrame {
@@ -30,11 +36,17 @@ struct CityBaseFrame {
     let image: CGImage
     /// Device pixels per projected world unit actually used to rasterize.
     let pixelScale: CGFloat
+
+    /// The image is ceiled to complete device pixels. Compressing it back
+    /// into `key.tile` shears the ground away from the live overlay.
+    var projectedRect: CGRect {
+        CGRect(origin: key.tile.origin,
+               size: CGSize(width: CGFloat(image.width) / pixelScale, height: CGFloat(image.height) / pixelScale))
+    }
 }
 
 enum CityBaseLayerPolicy {
     static let cameraSettleDelay: Duration = .milliseconds(100)
-    static let debounceDelay: Duration = .milliseconds(100)
     static let scaleDivergence: CGFloat = 1.4
     /// Longest plate side in device pixels. Clamped default-fit plates at 2×
     /// stay well inside it; larger tiles drop pixel density instead of
@@ -82,12 +94,33 @@ enum CityBaseLayerPolicy {
         )
     }
 
+    /// The opaque meadow is convex. All four viewport corners must be
+    /// strictly inside both it and the retained bitmap, including a texel
+    /// of guard space, before the paper and animated sky can be omitted.
+    static func hidesBackdrop(plate: CityBaseFrame?, visible: CGRect, paths: CitySceneStaticPaths) -> Bool {
+        guard let plate, plate.key.renderStyle == .voxel else { return false }
+        let guardBand = 2 / plate.pixelScale
+        let r = visible.insetBy(dx: -guardBand, dy: -guardBand)
+        guard plate.projectedRect.contains(r) else { return false }
+        func covered(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            let world = IsoProjection.unproject(CGPoint(x: x, y: y))
+            return paths.groundWorldBounds.contains(CGPoint(x: world.x, y: world.y))
+        }
+        return covered(r.minX, r.minY) && covered(r.maxX, r.minY)
+            && covered(r.maxX, r.maxY) && covered(r.minX, r.maxY)
+    }
+
     /// Projected bounds of every pixel the ground plate can paint: the
     /// diorama slab with its strata and umbra (up to 64 units below the
     /// lawn), and each mountain's massif plus its full rock sprite.
     static func contentBounds(staticPaths: CitySceneStaticPaths) -> CGRect {
         let ground = staticPaths.ground.boundingRect
-        let slab = CGRect(x: ground.minX, y: ground.minY, width: ground.width, height: ground.height + 64)
+        var slab = CGRect(x: ground.minX, y: ground.minY, width: ground.width, height: ground.height + 64)
+        if let rim = staticPaths.canyon?.rim {
+            let channel = CityWorldBox(x: rim.minX, y: rim.minY, w: rim.width, d: rim.height,
+                                       z0: CanyonTerrain.riverbedZ, z1: 0)
+            slab = slab.union(channel.projectedBounds)
+        }
         return staticPaths.mountains
             .reduce(slab) { $0.union(mountainPaintBounds($1)) }
             .insetBy(dx: -contentPadding, dy: -contentPadding)
@@ -108,14 +141,23 @@ enum CityBaseLayerPolicy {
         return sprite.union(mountain.projectedBounds)
     }
 
-    /// Visible rect plus `panMarginFraction` slack per side, snapped to the
-    /// tile grid, then clamped to `content` so the plate never rasterizes
-    /// empty sky beyond the diorama.
-    static func tileRect(visible: CGRect, content: CGRect) -> CGRect {
+    /// Spend excess texture capacity on pan slack, not the other way
+    /// around. A 1920 pt Retina window fits at native density, but a fixed
+    /// 25% margin on both sides would force even its visible pixels blurry.
+    private static func tilePadding(visible: CGRect, pixelScale: CGFloat) -> (margin: CGFloat, grid: CGFloat) {
+        let span = max(visible.width, visible.height)
+        let slack = max(0, (CGFloat(maxTextureSide) / pixelScale - span) / 2)
+        return (min(span * panMarginFraction, max(0, slack - tileGrid)), min(tileGrid, slack))
+    }
+
+    static func tileRect(visible: CGRect, content: CGRect, pixelScale: CGFloat = 1) -> CGRect {
         guard !visible.isNull, visible.width > 0, visible.height > 0 else { return .null }
-        let margin = max(visible.width, visible.height) * panMarginFraction
+        let (margin, grid) = tilePadding(visible: visible, pixelScale: pixelScale)
+        if grid < 0.001 {
+            let clipped = visible.intersection(content)
+            return clipped.isEmpty ? visible : clipped
+        }
         let padded = visible.insetBy(dx: -margin, dy: -margin)
-        let grid = tileGrid
         let minX = floor(padded.minX / grid) * grid
         let minY = floor(padded.minY / grid) * grid
         let maxX = ceil(padded.maxX / grid) * grid
@@ -141,19 +183,13 @@ enum CityBaseLayerPolicy {
         visible: CGRect,
         scale: CGFloat
     ) -> Bool {
-        guard frameKey.geometrySignature == desired.geometrySignature,
-              frameKey.paletteBucket == desired.paletteBucket,
-              frameKey.displayScale == desired.displayScale,
-              frameKey.band == desired.band,
-              frameKey.storm == desired.storm,
-              frameKey.renderStyle == desired.renderStyle,
-              !visible.isNull else { return false }
+        guard frameKey.hasSamePaint(as: desired), !visible.isNull else { return false }
         if scaleDiverges(frameKey.scaleBucket, from: scale) { return false }
-        let keep = max(visible.width, visible.height) * keepMarginFraction
+        let padding = tilePadding(visible: visible, pixelScale: scale * max(1, desired.displayScale))
+        let keep = padding.margin * (keepMarginFraction / panMarginFraction)
         let needed = visible.insetBy(dx: -keep, dy: -keep).intersection(frameKey.content)
         guard !needed.isNull, needed.width > 0, needed.height > 0 else { return true }
-        // Half a unit of tolerance absorbs float noise on content-clamped sides.
-        return frameKey.tile.insetBy(dx: -0.5, dy: -0.5).contains(needed)
+        return frameKey.tile.insetBy(dx: -0.000_001, dy: -0.000_001).contains(needed)
     }
 
     static func needsRequest(
@@ -166,13 +202,29 @@ enum CityBaseLayerPolicy {
         return !covers(displayed, desired: desired, visible: visible, scale: scale)
     }
 
-    /// Stale-while-revalidate: any landed plate stays on screen. Geometry
-    /// or palette changes still show the previous plate until the new one
-    /// arrives, so drags, polls, and ribbon toggles never blank the city.
-    static func canDisplay(_ frameKey: CityBaseRenderKey, for desiredKey: CityBaseRenderKey) -> Bool {
-        _ = frameKey
-        _ = desiredKey
-        return true
+    /// Transient palette/LOD differences are safe while a replacement lands.
+    /// Never expose a tile edge, a different canyon, or a baked sprite bridge
+    /// beneath a second, live voxel bridge.
+    static func canDisplay(_ frameKey: CityBaseRenderKey, for desiredKey: CityBaseRenderKey, visible: CGRect) -> Bool {
+        guard frameKey.geometrySignature == desiredKey.geometrySignature,
+              frameKey.content == desiredKey.content, frameKey.renderStyle == desiredKey.renderStyle,
+              !visible.isNull else { return false }
+        let needed = visible.intersection(desiredKey.content)
+        return needed.isEmpty || frameKey.tile.insetBy(dx: -0.000_001, dy: -0.000_001).contains(needed)
+    }
+
+    /// A ladder rung is not the resolution of an image. Even a tiny zoom
+    /// inside that rung needs a new, device-sharp raster once motion stops.
+    static func requestDelay(displayed: CityBaseFrame?, desired: CityBaseRenderKey, visible: CGRect,
+                             scale: CGFloat, interacting: Bool) -> Duration? {
+        guard let displayed, displayed.key.hasSamePaint(as: desired),
+              canDisplay(displayed.key, for: desired, visible: visible) else { return .zero }
+        if needsRequest(displayed: displayed.key, desired: desired, visible: visible, scale: scale) {
+            return .zero
+        }
+        let target = rasterSize(tile: desired.tile, scaleBucket: scale, displayScale: desired.displayScale)
+        guard abs(displayed.pixelScale / target.pixelScale - 1) > 0.000_1 else { return nil }
+        return interacting ? cameraSettleDelay : .zero
     }
 
     static func screenTransform(from rendered: CityCamera, to displayed: CityCamera) -> CGAffineTransform {
@@ -224,6 +276,37 @@ enum CityBaseLayerPolicy {
             height = max(1, min(maxTextureSide, Int(ceil(tile.height * pixelScale))))
         }
         return (width, height, pixelScale)
+    }
+}
+
+/// The observation dependency includes exact scale and coverage, not just
+/// a snapped tile. Panning across an edge inside one grid cell must wake it.
+struct CityBaseDemand: Equatable {
+    let key: CityBaseRenderKey
+    let scale: CGFloat
+    let delay: Duration
+
+    init?(desired: CityBaseRenderKey, visible: CGRect, scale: CGFloat,
+          displayed: CityBaseFrame?, interacting: Bool, fit: CGFloat?) {
+        guard !visible.isEmpty, !desired.tile.isEmpty,
+              let delay = CityBaseLayerPolicy.requestDelay(displayed: displayed, desired: desired,
+                                                            visible: visible, scale: scale, interacting: interacting)
+        else { return nil }
+        self.delay = delay
+        if displayed == nil, !desired.content.isInfinite, !desired.tile.contains(desired.content), let fit {
+            // A focused launch or a style switch at street level has no
+            // compatible overview yet. Seed one before refining the crop.
+            self.scale = fit
+            key = CityBaseRenderKey(
+                geometrySignature: desired.geometrySignature, paletteBucket: desired.paletteBucket,
+                displayScale: desired.displayScale, scaleBucket: CityBaseLayerPolicy.scaleBucket(for: fit),
+                tile: desired.content, content: desired.content, band: desired.band, storm: desired.storm,
+                renderStyle: desired.renderStyle
+            )
+        } else {
+            key = desired
+            self.scale = scale
+        }
     }
 }
 
@@ -336,59 +419,69 @@ enum CityGroundPlate {
 @Observable
 final class CityBaseRenderCoordinator {
     private(set) var frame: CityBaseFrame?
-    private var task: Task<Void, Never>?
-    private var pending: (key: CityBaseRenderKey, render: @Sendable () -> CityBaseFrame?)?
-    private var generation = 0
-    private(set) var renderStartedOnMainThread: Bool?
+    /// A single whole-world plate is the fallback for a jump beyond the
+    /// current detail tile. Never composite two independently scaled crops.
+    private(set) var overview: CityBaseFrame?
 
-    /// Debounces camera churn: a new request resets the settle timer so a
-    /// drag coalesces into one plate. The previous frame stays published
-    /// until the replacement lands. At most one raster runs at a time;
-    /// a newer pending key replaces an older one before the next start.
+    private struct Request {
+        let key: CityBaseRenderKey
+        let render: @Sendable () -> CityBaseFrame?
+    }
+
+    @ObservationIgnored private var delayTask: Task<Void, Never>?
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var pending: Request?
+
+    func displayFrame(for key: CityBaseRenderKey, visible: CGRect) -> CityBaseFrame? {
+        if let frame, CityBaseLayerPolicy.canDisplay(frame.key, for: key, visible: visible) { return frame }
+        if let overview, CityBaseLayerPolicy.canDisplay(overview.key, for: key, visible: visible) { return overview }
+        return nil
+    }
+
+    /// Only the settle timer is replaceable. A cancelled worker keeps its
+    /// slot through the detached raster's completion, even across hide/show.
     func request(
         key: CityBaseRenderKey,
         delay: Duration,
         render: @escaping @Sendable () -> CityBaseFrame?
     ) {
-        pending = (key, render)
-        generation += 1
-        let started = generation
-        task?.cancel()
-        task = Task { [weak self] in
-            if delay > .zero {
-                try? await Task.sleep(for: delay)
-            }
-            guard let self, !Task.isCancelled, self.generation == started else { return }
-            await self.drain(started: started)
-            if self.generation == started {
-                self.task = nil
+        delayTask?.cancel()
+        delayTask = nil
+        pending = Request(key: key, render: render)
+        if delay > .zero {
+            delayTask = Task { [weak self] in
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard !Task.isCancelled else { return }
+                self?.delayTask = nil
+                self?.startIfReady()
             }
         }
+        startIfReady()
     }
 
     func cancel() {
         pending = nil
-        task?.cancel()
-        task = nil
-        generation += 1
+        delayTask?.cancel()
+        delayTask = nil
+        worker?.cancel()
     }
 
-    private func drain(started: Int) async {
-        while !Task.isCancelled, generation == started, let next = pending {
-            pending = nil
-            let render = next.render
-            let rendered = await Task.detached(priority: .userInitiated) {
-                render()
-            }.value
-            guard !Task.isCancelled, generation == started else { return }
-            if let rendered {
-                frame = rendered
+    private func startIfReady() {
+        guard worker == nil, delayTask == nil, let request = pending else { return }
+        pending = nil
+        worker = Task { [weak self] in
+            defer {
+                self?.worker = nil
+                self?.startIfReady()
             }
-            if pending != nil {
-                // A request arrived while this raster was in flight. Debounce
-                // again so a continuing drag still coalesces.
-                try? await Task.sleep(for: CityBaseLayerPolicy.debounceDelay)
-                guard !Task.isCancelled, generation == started else { return }
+            guard !Task.isCancelled else { return }
+            let rendered = await Task.detached(priority: .userInitiated) {
+                request.render()
+            }.value
+            guard let self else { return }
+            if !Task.isCancelled, pending == nil, let rendered, rendered.key == request.key {
+                frame = rendered
+                if rendered.key.tile.contains(rendered.key.content) { overview = rendered }
             }
         }
     }

@@ -84,7 +84,6 @@ enum CityVoxelVehicles {
         let paint: UInt32
         var packing = false
         switch car.kind {
-        case .curb: paint = mix(townCoats[(hash / 10) % townCoats.count], 0xc0b6a1, 0.27)
         case let .commute(color), let .queued(color):
             paint = coat(CityParkingGeometry.commuterPaint(color, seed: hash))
         case let .service(loading):
@@ -435,7 +434,7 @@ extension CityRenderer {
             guard let cars = frame.vehicles.commuteByPlotID[plot.id] else { continue }
             for car in cars where cull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) {
                 guard chasm?.contains(car.worldPosition) != true else { continue }
-                queue.shadows.add(on: nil) { ctx in
+                queue.shadows.add(on: car.surfaceZ > 0 ? CityBridgeArtwork.receiverID : nil) { ctx in
                     caster.drawVehicle(context: &ctx, car: car, sample: sample)
                 }
                 let voxel = renderStyle == .voxel

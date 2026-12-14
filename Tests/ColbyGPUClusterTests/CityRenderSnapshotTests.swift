@@ -264,10 +264,8 @@ final class CityRenderSnapshotTests: XCTestCase {
 
 
 
-    /// Ground-hung telemetry keeps one white ink and a plum sticker shadow:
-    /// the sign must show bright text pixels AND dark shadow pixels at night
-    /// and at midday, so it stays legible on the plum night ground and on the
-    /// bright cream daytime apron alike.
+    /// The street badge must retain a light paper field and dark lettering
+    /// against both the night ground and the bright daytime apron.
     func testHardwareSignTextStaysLegibleAtNightAndMidday() throws {
         let testSize = CGSize(width: 460, height: 360)
         let focusedSnapshot = ClusterSnapshot(
@@ -277,18 +275,12 @@ final class CityRenderSnapshotTests: XCTestCase {
         )
         let focusedScape = CityScape.build(snapshot: focusedSnapshot)
         let plot = try XCTUnwrap(focusedScape.plots.first)
-        let revealed = plot.buildings.filter { CityDensity.isRevealed($0.revealStage, at: 0) }
-        let tallest = try XCTUnwrap(revealed.max { $0.h < $1.h })
-        let sign = IsoProjection.project(
-            plot.x + tallest.ox + tallest.bw / 2,
-            plot.y + tallest.oy + tallest.bd + 0.8,
-            1
-        )
+        let sign = IsoProjection.project(plot.x + plot.w, plot.y + plot.d, CityScale.plotSlabHeight)
         let camera = CityCamera(
             scale: 4,
             translation: CGSize(width: testSize.width / 2 - sign.x * 4, height: testSize.height / 2 - sign.y * 4)
         )
-        let textRect = CGRect(x: testSize.width / 2 - 70, y: testSize.height / 2 - 2, width: 140, height: 20)
+        let textRect = CGRect(x: testSize.width / 2 - 3, y: testSize.height / 2 + 4, width: 17, height: 13)
         for (t, label) in [(0.0, "night"), (0.5, "midday")] {
             let image = try renderPNG(snapshot: focusedSnapshot, camera: camera, t: t, band: .city, size: testSize)
             XCTAssertGreaterThanOrEqual(
@@ -296,14 +288,14 @@ final class CityRenderSnapshotTests: XCTestCase {
                     min(red, min(green, blue)) > 0.7
                 },
                 12,
-                "The \(label) hardware sign needs bright text pixels."
+                "The \(label) badge needs a bright background."
             )
             XCTAssertGreaterThanOrEqual(
                 matchingPixelCount(in: image, rect: textRect) { red, green, blue in
                     max(red, max(green, blue)) < 0.5
                 },
                 8,
-                "The \(label) hardware sign needs dark sticker-shadow pixels for contrast."
+                "The \(label) badge needs dark ink for contrast."
             )
         }
     }

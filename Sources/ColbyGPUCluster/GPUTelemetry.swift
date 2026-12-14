@@ -13,7 +13,8 @@ enum GPUTelemetryFreshness: Equatable, Sendable {
 /// One physically reported GPU. Every metric stays optional: a device that did not report a
 /// value is `nil`, never `0`.
 struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
-    var index: Int
+    /// Missing indices can contribute to host aggregates, never to a slot.
+    var index: Int?
     var name: String
     var utilizationPercent: Double?
     var memoryUsedMiB: Double?
@@ -22,7 +23,7 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     var temperatureCelsius: Double?
 
     init(
-        index: Int,
+        index: Int?,
         name: String,
         utilizationPercent: Double? = nil,
         memoryUsedMiB: Double? = nil,
@@ -53,13 +54,33 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
         self.devices = devices
     }
 
+    /// Array order is unrelated to physical GPU order. Ambiguous indices
+    /// are no better evidence than missing ones.
+    func device(at index: Int) -> GPUDeviceTelemetry? {
+        guard index >= 0 else { return nil }
+        var match: GPUDeviceTelemetry?
+        for device in devices where device.index == index {
+            if match != nil { return nil }
+            match = device
+        }
+        return match
+    }
+
+    func reading(for plot: CityPlot) -> SlotTelemetry? {
+        guard !plot.isCivic, !devices.isEmpty else { return nil }
+        if plot.node.gres.contains(where: { $0.profile == "mig" }) || devices.allSatisfy({ $0.index == nil }) {
+            return SlotTelemetry(node: self)
+        }
+        return device(at: plot.gpuIndex - 1).map(SlotTelemetry.init(device:))
+    }
+
     /// Physical devices present in the sample for this node.
     var deviceCount: Int { devices.count }
 
     /// Devices that reported a usable utilization percentage.
     var reportingDeviceCount: Int {
         var count = 0
-        for device in devices where device.utilizationPercent != nil {
+        for device in devices where device.utilizationPercent.map({ (0...100).contains($0) }) == true {
             count += 1
         }
         return count
@@ -70,7 +91,7 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
         var total = 0.0
         var count = 0
         for device in devices {
-            guard let value = device.utilizationPercent else { continue }
+            guard let value = device.utilizationPercent, (0...100).contains(value) else { continue }
             total += value
             count += 1
         }
@@ -82,27 +103,33 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
     var isPartial: Bool { reportingDeviceCount != deviceCount }
 
     /// Summed used memory, only when every device reported both used and total memory.
-    var memoryUsedMiB: Double? { pairedMemory?.used }
+    var memoryUsedMiB: Double? { reportedMemory.flatMap { $0.count == deviceCount ? $0.used : nil } }
 
     /// Summed total memory, only when every device reported both used and total memory.
-    var memoryTotalMiB: Double? { pairedMemory?.total }
+    var memoryTotalMiB: Double? { reportedMemory.flatMap { $0.count == deviceCount ? $0.total : nil } }
 
     /// Summed board power, only when every device reported power.
     var powerDrawWatts: Double? {
-        guard !devices.isEmpty else { return nil }
+        reportedPower.flatMap { $0.count == deviceCount ? $0.watts : nil }
+    }
+
+    /// A subset sum is useful with an explicit coverage label, but it is not host power.
+    var reportedPower: (watts: Double, count: Int)? {
         var total = 0.0
+        var count = 0
         for device in devices {
-            guard let value = device.powerDrawWatts else { return nil }
+            guard let value = device.powerDrawWatts, value.isFinite, value >= 0 else { continue }
             total += value
+            count += 1
         }
-        return total
+        return count > 0 && total.isFinite ? (total, count) : nil
     }
 
     /// Hottest reported device temperature; partial coverage is acceptable for a maximum.
     var temperatureCelsius: Double? {
         var hottest: Double?
         for device in devices {
-            guard let value = device.temperatureCelsius else { continue }
+            guard let value = device.temperatureCelsius, value.isFinite, value > -273.15 else { continue }
             if let current = hottest {
                 hottest = Swift.max(current, value)
             } else {
@@ -112,18 +139,19 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
         return hottest
     }
 
-    private var pairedMemory: (used: Double, total: Double)? {
-        guard !devices.isEmpty else { return nil }
+    /// Always aggregate numerator and denominator over exactly the same devices.
+    var reportedMemory: (used: Double, total: Double, count: Int)? {
         var used = 0.0
         var total = 0.0
+        var count = 0
         for device in devices {
-            guard let deviceUsed = device.memoryUsedMiB, let deviceTotal = device.memoryTotalMiB else {
-                return nil
-            }
+            guard let deviceUsed = device.memoryUsedMiB, let deviceTotal = device.memoryTotalMiB,
+                  deviceUsed.isFinite, deviceUsed >= 0, deviceTotal.isFinite, deviceTotal > 0 else { continue }
             used += deviceUsed
             total += deviceTotal
+            count += 1
         }
-        return (used, total)
+        return count > 0 && used.isFinite && total.isFinite ? (used, total, count) : nil
     }
 }
 
@@ -368,7 +396,7 @@ enum GPUTelemetryReader {
                     guard seen.insert(explicitIndex).inserted else { continue }
                 }
                 node.devices.append(
-                    device(from: deviceEntry, index: explicitIndex ?? node.devices.count)
+                    device(from: deviceEntry, index: explicitIndex)
                 )
             }
             explicitIndices[name] = seen
@@ -383,7 +411,7 @@ enum GPUTelemetryReader {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func device(from entry: [String: Any], index: Int) -> GPUDeviceTelemetry {
+    private static func device(from entry: [String: Any], index: Int?) -> GPUDeviceTelemetry {
         GPUDeviceTelemetry(
             index: index,
             name: (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
@@ -422,8 +450,8 @@ enum GPUTelemetryReader {
     }
 
     private static func integer(_ raw: Any?) -> Int? {
-        guard let value = double(raw) else { return nil }
-        return Int(exactly: value.rounded(.towardZero))
+        guard let value = double(raw), value >= 0 else { return nil }
+        return Int(exactly: value)
     }
 }
 

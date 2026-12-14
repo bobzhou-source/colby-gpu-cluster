@@ -133,7 +133,6 @@ enum CityHitTarget: Equatable {
     case campground(Int)
     case worksGate
     case tree(x: CGFloat, y: CGFloat, z: CGFloat, bloomingCherry: Bool = false)
-    case parkedCar(String)
     case commuteCar(String)
     case queuedCar(String)
     case picnic(String)
@@ -153,11 +152,14 @@ enum CityHitTarget: Equatable {
 /// interactive regions are retained and capacity is reused across frames.
 @MainActor
 final class CitySceneHitSink {
-    private var entities: [CitySceneEntity] = []
+    private(set) var entities: [CitySceneEntity] = []
+    func appendProjected(_ items: [CitySceneEntity]) { entities.append(contentsOf: items) }
     private var camera = CityCamera(scale: 1, translation: .zero)
+    private var canyonRim: CGRect?
 
-    func beginFrame(camera: CityCamera) {
+    func beginFrame(camera: CityCamera, canyonRim: CGRect? = nil) {
         self.camera = camera
+        self.canyonRim = canyonRim
         entities.removeAll(keepingCapacity: true)
     }
 
@@ -177,6 +179,10 @@ final class CitySceneHitSink {
                 // x and y equally. One shared offset must intersect all three
                 // world-axis intervals, not just the screen bounding rect.
                 let p = IsoProjection.unproject(camera.invert(point))
+                // At z=0 the sightline has already crossed the near wall.
+                // The island's hidden underside cannot win a hit on the rim.
+                if case .civicIsland = entity.hitTarget, let rim = canyonRim,
+                   p.x > rim.maxX || p.y > rim.maxY { continue }
                 let box = entity.box
                 let zToXY = IsoProjection.fz / (2 * IsoProjection.fy)
                 let far = max(box.minX - p.x, box.minY - p.y, box.minZ * zToXY)

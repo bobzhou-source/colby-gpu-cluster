@@ -187,26 +187,29 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                        limitSeconds: 3600, remainingSeconds: 3590, nodeList: "n15", reason: "")
         }
         let node = ClusterNode(name: "n15",
-                               gres: [GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: 1)],
+                               gres: [GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 3, used: 3)],
                                state: "allocated", status: .busy, stateLabel: "Busy", jobs: jobs)
         let convoy = CityScape.build(snapshot: ClusterSnapshot(generatedAt: start, nodes: [node], pending: []))
         let placement = CitySceneStaticPaths(scape: convoy).placement
         let plot = try XCTUnwrap(convoy.plots.first)
-        let spots = try XCTUnwrap(placement.commuteSpots[plot.id])
+        XCTAssertFalse(try XCTUnwrap(placement.commuteSpots[plot.id]).isEmpty)
         let ids = Set(jobs.map(\.id))
         var vehicles = CityVehicleSystem()
         _ = vehicles.frame(scape: convoy, placement: placement, date: start, reduceMotion: true,
-                           drawsQueue: false, drawsCommute: false, riverTempo: 1)
-        vehicles.reconcile(plot: plot, previous: [], current: ids, queuedOrigins: [:],
-                           endedJobs: [], date: start, animate: true)
+                           riverTempo: 1)
+        for site in convoy.plots {
+            vehicles.reconcile(plot: site, previous: [], current: ids, queuedOrigins: [:],
+                               endedJobs: [], date: start, animate: true)
+        }
 
         var commuteChecked = 0
         var styles: Set<CityScale.Vehicle> = []
         var paints: [RGB] = []
-        func sampleTrip(_ departure: Date, system: CityVehicleSystem) {
-            for t in stride(from: 0.0, to: CityVehicleSystem.commuteDuration, by: 0.025) {
-                let samples = system.commuteFrames(plotID: plot.id, scape: convoy, spots: spots,
-                                                   date: departure.addingTimeInterval(t), reduceMotion: false)
+        func sampleTrip(_ departure: Date) {
+            for t in stride(from: 0.0, through: 30.0, by: 0.1) {
+                let frame = vehicles.frame(scape: convoy, placement: placement, date: departure + t,
+                                           reduceMotion: false, riverTempo: 1)
+                let samples = frame.commuteByPlotID.values.flatMap { $0 }
                 check(samples, in: convoy, checked: &commuteChecked)
                 for car in samples {
                     styles.insert(car.roadStyle)
@@ -217,12 +220,15 @@ final class CityUnifiedPathwaysTests: XCTestCase {
                 }
             }
         }
-        sampleTrip(start, system: vehicles)
-        let departure = start.addingTimeInterval(CityVehicleSystem.commuteDuration + 1)
-        vehicles.settle(at: departure, reduceMotion: false)
-        vehicles.reconcile(plot: plot, previous: ids, current: [], queuedOrigins: [:],
-                           endedJobs: ids, date: departure, animate: true)
-        sampleTrip(departure, system: vehicles)
+        sampleTrip(start)
+        let departure = start.addingTimeInterval(300)
+        let settled = vehicles.frame(scape: convoy, placement: placement, date: departure, reduceMotion: false, riverTempo: 1)
+        XCTAssertEqual(settled.commuteByPlotID.values.joined().filter(\.parked).count, 3)
+        for site in convoy.plots {
+            vehicles.reconcile(plot: site, previous: ids, current: [], queuedOrigins: [:],
+                               endedJobs: ids, date: departure, animate: true)
+        }
+        sampleTrip(departure)
         XCTAssertGreaterThan(commuteChecked, 10)
         XCTAssertEqual(styles.count, 3, "The same user's convoy uses three silhouettes")
         XCTAssertGreaterThan(paints.count, 1, "Shared owner color shouldn't mean identical paint")
@@ -264,29 +270,27 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         }
     }
 
-    func testParkingFillTracksLoadWithoutMovingOccupiedSpots() {
-        let colby = Self.colby
-        let geometry = Self.colbyPaths
-        let bounds = geometry.framedWorldBounds
-        let camera = CityCamera(scale: 1, translation: CGSize(width: -bounds.minX, height: -bounds.minY))
-        func plan(_ fraction: Double) -> CityRenderPlan {
-            CityRenderPlan(scape: colby, staticPaths: geometry, camera: camera, size: bounds.size,
-                           band: .city, allocationFraction: fraction)
-        }
-        let idle = plan(0), middle = plan(0.5), busy = plan(1)
-        XCTAssertLessThan(idle.visibleParkedCars.count, middle.visibleParkedCars.count)
-        XCTAssertLessThan(middle.visibleParkedCars.count, busy.visibleParkedCars.count)
-        for plan in [idle, middle] {
-            for car in plan.visibleParkedCars {
-                XCTAssertTrue(busy.visibleParkedCars.contains(car))
-                XCTAssertTrue(plan.shadowParkedCars.contains(car))
-            }
-        }
-        let bays = geometry.placement.occupiedBays.map(\.center)
-        let busyBays = busy.visibleParkedCars.filter { bays.contains($0.worldPosition) }
-        let idleBays = idle.visibleParkedCars.filter { bays.contains($0.worldPosition) }
-        XCTAssertGreaterThan(busyBays.count, idleBays.count, "Curb bays fill as well as lots")
-        XCTAssertGreaterThan(busy.visibleParkedCars.count - busyBays.count, idle.visibleParkedCars.count - idleBays.count)
+    func testParkingBelongsToJobsAndNotGlobalLoad() throws {
+        let world = Self.colby
+        let placement = Self.colbyPaths.placement
+        let plot = try XCTUnwrap(world.plots.first { !$0.node.jobs.isEmpty && !$0.isCivic && $0.mode == .lit })
+        let job = try XCTUnwrap(plot.node.jobs.first)
+        var system = CityVehicleSystem()
+        let empty = system.frame(scape: world, placement: placement, date: start, reduceMotion: true, riverTempo: 1)
+        XCTAssertFalse(world.runningJobs.isEmpty)
+        XCTAssertTrue(empty.commuteByPlotID.isEmpty, "global load cannot populate empty parking")
+        system.reconcile(plot: plot, previous: [], current: [job.id], queuedOrigins: [:], endedJobs: [], date: start, animate: false)
+        let parked = system.frame(scape: world, placement: placement, date: start, reduceMotion: true, riverTempo: 1)
+        let cars = parked.commuteByPlotID.values.flatMap { $0 }
+        XCTAssertEqual(cars.count, 1)
+        let car = try XCTUnwrap(cars.first)
+        let asset = try XCTUnwrap(parked.assets[car.id])
+        XCTAssertEqual(asset.jobID, job.id)
+        XCTAssertEqual(asset.spot?.center, car.worldPosition)
+        XCTAssertTrue(car.parked)
+        XCTAssertEqual(asset.phase, .parked)
+        let later = system.frame(scape: world, placement: placement, date: start + 1800, reduceMotion: false, riverTempo: 1)
+        XCTAssertEqual(later.assets[car.id], asset)
     }
 
     func testCountryApproachAndCityStubMeetDryBridgeAbutments() throws {

@@ -267,7 +267,8 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertEqual(snapshot.pending, baseline.pending)
         XCTAssertEqual(telemetry.sampledAt, Date(timeIntervalSince1970: 1_767_225_600))
         XCTAssertEqual(telemetry.nodes["n2"]?.utilizationPercent, 0)
-        XCTAssertEqual(telemetry.nodes["n2"]?.devices.first?.index, 0)
+        XCTAssertNil(telemetry.nodes["n2"]?.devices.first?.index,
+                     "An overflowing hardware index cannot be attributed to GPU zero.")
     }
 
     func testIncompleteOrMisplacedTelemetryFrameDoesNotChangeSchedulerSuccess() throws {

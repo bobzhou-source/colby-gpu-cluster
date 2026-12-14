@@ -17,6 +17,10 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertTrue(second.contains("91% util"), second)
         XCTAssertTrue(second.contains("78°C"), second)
         XCTAssertFalse(second.contains("52°C"), second)
+        XCTAssertTrue(first.contains("Estimated placement"), first)
+        XCTAssertTrue(second.contains("Host only"), second)
+        XCTAssertFalse(second.contains("train-cats"), second)
+        XCTAssertFalse(second.contains("alice"), second)
         XCTAssertNil(CityWhyText.text(for: .plot("missing"), frame: frame, scape: scape, band: .city))
     }
 
@@ -57,11 +61,15 @@ final class CityReactivityHitTests: XCTestCase {
     func testQueueAndStreetTargetsExplainTheirOwnActivity() throws {
         let (scape, paths, director) = fixture()
         let date = now.addingTimeInterval(4)
-        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true)
+        // Test the open queue, not the fully booked fixture's evacuation.
+        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true,
+                                   moodOverride: director.mood.withWeatherTier(.calm), fantasyShowcase: .golemWard)
         func reason(_ target: CityHitTarget) throws -> String {
             try XCTUnwrap(CityWhyText.text(for: target, frame: frame, scape: scape, band: .city), "\(target)")
         }
-        let waiter = try reason(.agent("pend-0"))
+        let queued = try XCTUnwrap(frame.agents.first { $0.pendingJobID == "q1" })
+        XCTAssertEqual(queued.id, director.crewLedger.crews["q1"]?.members.first)
+        let waiter = try reason(.agent(queued.id))
         XCTAssertTrue(waiter.contains("Resources"), waiter)
         let commute = try XCTUnwrap(frame.vehicles.commuteByPlotID["n1-gpu1"]?.first)
         let commuteText = try reason(.commuteCar(commute.id))

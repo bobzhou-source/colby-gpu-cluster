@@ -32,7 +32,7 @@ final class ClusterStore {
     @ObservationIgnored private var lastCompleteGeneration: Date?
     private let cacheURL: URL?
     private let sleep: @Sendable (Duration) async throws -> Void
-    private let streamHubEvents: @Sendable (String) -> AsyncThrowingStream<HubStreamEvent, Error>
+    private let streamHubEvents: @Sendable (String, Int?) -> HubEventStream
     private let privateSSH: ClusterClient
     @ObservationIgnored private var privateSSHHosts: Set<String> = []
     private let telemetryNow: @Sendable () -> Date
@@ -47,6 +47,7 @@ final class ClusterStore {
     @ObservationIgnored private var hubStream: Task<Void, Never>?
     @ObservationIgnored private var hubStreamGeneration = 0
     @ObservationIgnored private var hubStreamLive = false
+    @ObservationIgnored private var hubWatchCursor: HubWatchCursor?
     @ObservationIgnored private var isSleeping = false
     @ObservationIgnored private var reconnectAfterWakeFetch = false
     private var configuration: RefreshConfiguration?
@@ -57,7 +58,7 @@ final class ClusterStore {
     /// Bumped whenever the source or host changes so a slow in-flight read cannot land late.
     @ObservationIgnored private var gpuTelemetryGeneration = 0
     @ObservationIgnored private var cacheLoadTask: Task<Void, Never>?
-    @ObservationIgnored private var cacheWriteTask: Task<Void, Never>?
+    @ObservationIgnored private let cacheWriter: SnapshotCacheWriter
     @ObservationIgnored private var cacheEpoch = 0
     @ObservationIgnored private var lastCachedContent: ClusterSnapshot?
     @ObservationIgnored private var lastCachedSource: String?
@@ -72,7 +73,9 @@ final class ClusterStore {
         readGPUTelemetry: @escaping @Sendable (String) async throws -> GPUTelemetrySnapshot = { path in
             try await GPUTelemetryReader.read(path: path)
         },
-        streamSnapshots: (@Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>)? = nil
+        streamSnapshots: (@Sendable (String) -> AsyncThrowingStream<ClusterSnapshot, Error>)? = nil,
+        streamEvents: (@Sendable (String, Int?) -> HubEventStream)? = nil,
+        cacheWriter: SnapshotCacheWriter = SnapshotCacheWriter()
     ) {
         let sharedSSH = ClusterClient()
         let privateSSH = ClusterClient(muxMode: .private)
@@ -90,28 +93,31 @@ final class ClusterStore {
             }
         }
         self.cacheURL = cacheURL
+        self.cacheWriter = cacheWriter
         self.sleep = sleep
         self.preferences = preferences
         self.telemetryNow = telemetryNow
         self.readGPUTelemetry = readGPUTelemetry
-        if let streamSnapshots {
-            streamHubEvents = { path in
-                AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        if let streamEvents {
+            streamHubEvents = streamEvents
+        } else if let streamSnapshots {
+            streamHubEvents = { path, _ in
+                HubEventStream { inbox, signal in
                     let consumer = Task {
                         do {
                             for try await snapshot in streamSnapshots(path) {
-                                if case .terminated = continuation.yield(.snapshot(snapshot)) { return }
+                                try inbox.append(.snapshot(snapshot), signal: signal)
                             }
-                            continuation.finish()
+                            signal.finish()
                         } catch {
-                            continuation.finish(throwing: error)
+                            signal.finish(throwing: error)
                         }
                     }
-                    continuation.onTermination = { _ in consumer.cancel() }
+                    return { consumer.cancel() }
                 }
             }
         } else {
-            streamHubEvents = { HubSocketClient().streamEvents(socketPath: $0) }
+            streamHubEvents = { HubSocketClient().streamEvents(socketPath: $0, after: $1) }
         }
     }
 
@@ -140,7 +146,7 @@ final class ClusterStore {
             gpuTelemetryGeneration &+= 1
         }
 
-        if next.hubSource != previous?.hubSource, !hubEvents.isEmpty { hubEvents = [] }
+        if next.hubSource != previous?.hubSource { resetHubWatchHistory() }
         let routeChanged = next.hubSource != previous?.hubSource
             || next.sshFallback != previous?.sshFallback
             || next.allowsStatusPageFallback != (previous?.allowsStatusPageFallback ?? false)
@@ -168,7 +174,7 @@ final class ClusterStore {
         cancelWakeRefresh()
         cancelHubStream()
         activeSource = source
-        if !hubEvents.isEmpty { hubEvents = [] }
+        resetHubWatchHistory()
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
         invalidateRefresh()
@@ -238,12 +244,12 @@ final class ClusterStore {
     }
 
     @discardableResult
-    private func requestRefresh(afterHubFailure: Error? = nil) -> Task<Void, Never>? {
+    private func requestRefresh(afterHubFailure: Error? = nil, queueIfRefreshing: Bool = false) -> Task<Void, Never>? {
         guard !isSleeping, !isSettlingWake, let source = activeSource, source.isConfigured else { return nil }
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
         if let refreshTask {
-            if refreshTask.isCancelled { refreshQueued = true }
+            if refreshTask.isCancelled || queueIfRefreshing { refreshQueued = true }
             if afterHubFailure != nil, refreshTask.isCancelled || !isPollingFallback {
                 queuedHubFailure = afterHubFailure
             }
@@ -282,6 +288,7 @@ final class ClusterStore {
         async let separateTelemetry: Void = readSeparateTelemetry(for: source)
         await settleCacheRestore()
         do {
+            try checkRefresh(generation)
             let (next, transport) = try await fetchObservation(
                 source, fetch: fetch, generation: generation, afterHubFailure: afterHubFailure
             )
@@ -289,7 +296,10 @@ final class ClusterStore {
             // A stream that recovered during a fallback poll has priority over its late result.
             if !hubStreamLive || transport.isHub {
                 publish(next, for: source, transport: transport)
-                await flushCacheWrites()
+                if transport != .hubLive {
+                    await cacheWriter.flush()
+                    try checkRefresh(generation)
+                }
             }
         } catch is CancellationError {
             return
@@ -327,6 +337,7 @@ final class ClusterStore {
                 socketReady = await Task.detached(priority: .utility) {
                     FileManager.default.fileExists(atPath: resolved)
                 }.value
+                try checkRefresh(generation)
             }
             if socketReady {
                 let lastObservation = lastSuccessfulAt
@@ -369,6 +380,7 @@ final class ClusterStore {
         }
         do {
             var page = try await fetch(.statusPage(url: ClusterSourceDefaults.statusPageURL))
+            try checkRefresh(generation)
             guard !page.nodes.isEmpty || !page.cpuNodes.isEmpty else { throw StatusFeedError.invalidSnapshot }
             for index in page.nodes.indices { page.nodes[index].jobs = [] }
             for index in page.cpuNodes.indices { page.cpuNodes[index].jobs = [] }
@@ -394,10 +406,17 @@ final class ClusterStore {
 
     private func validateHubSnapshot(_ snapshot: ClusterSnapshot, for source: ClusterSource) throws {
         let maximumAge = min(120, RefreshLoopPolicy.staleAfter(interval: configuration?.interval, source: source))
-        guard RefreshLoopPolicy.isCurrent(snapshot.generatedAt, at: .now, maximumAge: maximumAge) else {
-            throw HubSnapshotError.stale
-        }
         guard !snapshot.hasMissingHubSchedulerData else { throw HubSnapshotError.incomplete }
+        guard Self.isCurrent(snapshot, at: .now, maximumAge: maximumAge) else { throw HubSnapshotError.stale }
+    }
+
+    private static func isCurrent(_ snapshot: ClusterSnapshot, at now: Date, maximumAge: TimeInterval) -> Bool {
+        guard RefreshLoopPolicy.isCurrent(snapshot.generatedAt, at: now, maximumAge: maximumAge) else { return false }
+        guard let coverage = snapshot.coverage else { return true }
+        return ["nodes", "jobs"].allSatisfy { key in
+            guard let observed = coverage[key]?.observedAt else { return false }
+            return RefreshLoopPolicy.isCurrent(observed, at: now, maximumAge: maximumAge)
+        }
     }
 
     @discardableResult
@@ -411,7 +430,7 @@ final class ClusterStore {
         if errorMessage != nil { errorMessage = nil }
         if lastErrorAt != nil { lastErrorAt = nil }
         if consecutiveSnapshotFailures != 0 { consecutiveSnapshotFailures = 0 }
-        if !fallback, transport.isHub || next.incomplete.isEmpty {
+        if !fallback, !next.hasMissingHubSchedulerData {
             lastCompleteGeneration = next.generatedAt
             enqueueCacheSaveIfNeeded(next, source: source, fromHub: transport.isHub)
         }
@@ -420,7 +439,12 @@ final class ClusterStore {
 
     private static func cacheContent(_ snapshot: ClusterSnapshot) -> ClusterSnapshot {
         var copy = snapshot
-        copy.generatedAt = Date(timeIntervalSinceReferenceDate: 0)
+        let zero = Date(timeIntervalSinceReferenceDate: 0)
+        copy.generatedAt = zero
+        copy.coverage = snapshot.coverage?.mapValues {
+            SnapshotSectionCoverage(status: $0.status, observedAt: $0.observedAt.map { _ in zero },
+                                    partitions: $0.partitions)
+        }
         return copy
     }
 
@@ -433,15 +457,36 @@ final class ClusterStore {
         lastCachedContent = content
         lastCachedSource = source.identity
         lastCachedFromHub = fromHub
-        let previous = cacheWriteTask
-        cacheWriteTask = Task.detached(priority: .utility) {
-            await previous?.value
+        cacheWriter.enqueue {
             ClusterSnapshotCache.save(snapshot, to: cacheURL, source: source, fromHub: fromHub)
         }
     }
 
-    private func flushCacheWrites() async {
-        await cacheWriteTask?.value
+    private func resetHubWatchHistory() {
+        hubWatchCursor = nil
+        if !hubEvents.isEmpty { hubEvents = [] }
+    }
+
+    private func advanceHubWatch(_ cursor: HubWatchCursor, replayingGap: Bool) throws -> Bool {
+        guard cursor.eventID > 0 else { return true }
+        if let previous = hubWatchCursor {
+            if cursor.eventID <= previous.eventID {
+                guard let epoch = cursor.epoch, let previousEpoch = previous.epoch, epoch != previousEpoch else {
+                    return false
+                }
+                // The daemon can lose its ring on restart. Revalidate without
+                // treating the new epoch's lower IDs as duplicates forever.
+                requestRefresh(queueIfRefreshing: true)
+            } else if cursor.eventID - previous.eventID > 1 {
+                // First request replay from the last delivered event. If the
+                // retained window still has a gap, the scheduler read is the
+                // only remaining revalidation; never fabricate the lost edges.
+                guard replayingGap else { throw HubSnapshotError.watchGap }
+                requestRefresh(queueIfRefreshing: true)
+            }
+        }
+        hubWatchCursor = HubWatchCursor(eventID: cursor.eventID, epoch: cursor.epoch ?? hubWatchCursor?.epoch)
+        return true
     }
 
     private func startHubStream(path: String, needsFallbackOnDisconnect: Bool, retryAfterDelay: Bool = false) {
@@ -452,33 +497,42 @@ final class ClusterStore {
         let retryDelays: [Duration] = [.seconds(2), .seconds(4), .seconds(8), .seconds(30)]
         hubStream = Task { [weak self, streamHubEvents, sleep] in
             var needsFallback = needsFallbackOnDisconnect
+            var replayingGap = false
             var retry = 0
             if retryAfterDelay {
                 do { try await sleep(retryDelays[0]) } catch { return }
                 retry = 1
             }
-            while !Task.isCancelled {
+            while !Task.isCancelled, self?.hubStreamGeneration == generation {
                 var firstLiveFrame: ContinuousClock.Instant?
                 let failure: Error
                 do {
-                    for try await event in streamHubEvents(path) {
+                    let events = streamHubEvents(path, self?.hubWatchCursor?.eventID)
+                    defer { events.cancel() }
+                    for try await event in events {
                         guard let self, !Task.isCancelled, self.hubStreamGeneration == generation else { return }
                         let next: ClusterSnapshot
                         switch event {
                         case let .watch(watch):
-                            if !self.hubEvents.contains(watch) {
-                                var events = self.hubEvents
-                                if events.count == 64 { events.removeFirst() }
-                                events.append(watch)
-                                self.hubEvents = events
+                            if let eventID = watch.eventID {
+                                guard try self.advanceHubWatch(
+                                    .init(eventID: eventID, epoch: watch.hubEpoch), replayingGap: replayingGap
+                                ) else { continue }
+                                replayingGap = false
+                            } else if self.hubEvents.contains(watch) {
+                                continue
                             }
+                            if self.hubEvents.count == 512 { self.hubEvents.removeFirst() }
+                            self.hubEvents.append(watch)
+                            continue
+                        case let .watchCursor(cursor):
+                            if try self.advanceHubWatch(cursor, replayingGap: replayingGap) { replayingGap = false }
                             continue
                         case let .snapshot(snapshot):
                             next = snapshot
                         }
                         try self.validateHubSnapshot(next, for: source)
                         if self.publish(next, for: source, transport: .hubLive) {
-                            await self.flushCacheWrites()
                             firstLiveFrame = firstLiveFrame ?? .now
                             needsFallback = true
                             self.hubStreamLive = true
@@ -498,7 +552,10 @@ final class ClusterStore {
                 if let firstLiveFrame, ContinuousClock.now - firstLiveFrame >= .seconds(30) { retry = 0 }
                 self?.hubStreamLive = false
                 if self?.snapshotTransport == .hubLive { self?.snapshotTransport = .hub }
-                if needsFallback {
+                if (failure as? HubSnapshotError) == .watchGap || (failure as? HubSocketError) == .watchBacklog {
+                    replayingGap = true
+                    self?.requestRefresh(queueIfRefreshing: true)
+                } else if needsFallback {
                     self?.requestRefresh(afterHubFailure: failure)
                     needsFallback = false
                 }
@@ -649,7 +706,7 @@ final class ClusterStore {
         self.wakeRefresh = nil
         reconnectAfterWakeFetch = false
         isSettlingWake = false
-        let stillRefreshing = refreshTask != nil
+        let stillRefreshing = refreshTask?.isCancelled == false && !isSleeping
         if isRefreshing != stillRefreshing { isRefreshing = stillRefreshing }
     }
 
@@ -660,6 +717,7 @@ final class ClusterStore {
         cancelWakeRefresh()
         cancelHubStream()
         invalidateRefresh()
+        if isRefreshing { isRefreshing = false }
     }
 
     @discardableResult
@@ -674,10 +732,17 @@ final class ClusterStore {
         isSettlingWake = true
         if !isRefreshing { isRefreshing = true }
         let task = Task { [weak self, sleep] in
-            do { try await sleep(.seconds(4)) } catch { return }
+            do { try await sleep(.seconds(4)) } catch {
+                if !Task.isCancelled { self?.cancelWakeRefresh() }
+                return
+            }
             guard let self, !Task.isCancelled else { return }
             self.isSettlingWake = false
-            await self.requestRefresh()?.value
+            if let refresh = self.requestRefresh() {
+                await refresh.value
+            } else if self.isRefreshing {
+                self.isRefreshing = false
+            }
             guard !Task.isCancelled else { return }
             self.wakeRefresh = nil
             if self.reconnectAfterWakeFetch {
@@ -742,46 +807,78 @@ final class ClusterStore {
         invalidateRefresh()
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
-        let pendingWrites = cacheWriteTask
+        if isRefreshing { isRefreshing = false }
+        let deadline: DispatchTime = .now() + .milliseconds(400)
+        let teardown = DispatchGroup()
+        let client = privateSSH
         let hosts = privateSSHHosts
         privateSSHHosts.removeAll()
-        let client = privateSSH
-        Self.finishOffMainActor {
-            if let pendingWrites {
-                let flushed = DispatchSemaphore(value: 0)
-                Task.detached {
-                    await pendingWrites.value
-                    flushed.signal()
-                }
-                flushed.wait()
+        if !hosts.isEmpty {
+            DispatchQueue.global(qos: .userInitiated).async(group: teardown) {
+                for host in hosts { client.shutdown(host: host) }
             }
-            for host in hosts { client.shutdown(host: host) }
         }
-    }
-
-    /// Runs blocking teardown work off the main actor and waits so app
-    /// termination still completes the SSH mux shutdown before exit.
-    private static func finishOffMainActor(_ work: @escaping @Sendable () -> Void) {
-        if Thread.isMainThread {
-            DispatchQueue.global(qos: .userInitiated).sync(execute: work)
-        } else {
-            work()
-        }
+        cacheWriter.wait(until: deadline)
+        _ = teardown.wait(timeout: deadline)
     }
 
     func refreshState(at now: Date) -> SnapshotRefreshState {
         let hasNodes = !snapshot.nodes.isEmpty || !snapshot.cpuNodes.isEmpty
         let hasSnapshot = lastSuccessfulAt != nil || (hasLoaded && (errorMessage == nil || hasNodes))
         guard hasSnapshot else { return isRefreshing ? .refreshing : .unavailable }
-        let incomplete = snapshotTransport?.isHub == true ? snapshot.hasMissingHubSchedulerData : !snapshot.incomplete.isEmpty
-        if isCachedSnapshot || errorMessage != nil || incomplete
-            || !RefreshLoopPolicy.isCurrent(
-                snapshot.generatedAt, at: now,
+        if isCachedSnapshot || errorMessage != nil || snapshot.hasMissingHubSchedulerData
+            || !Self.isCurrent(
+                snapshot, at: now,
                 maximumAge: RefreshLoopPolicy.staleAfter(interval: configuration?.interval, source: activeSource)
             ) {
             return .stale
         }
         return isRefreshing ? .refreshing : .fresh
+    }
+}
+
+/// Best-effort atomic cache writes. While one write is in progress, only the
+/// newest complete observation needs saving; no stream consumer awaits I/O.
+final class SnapshotCacheWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let group = DispatchGroup()
+    private var pending: (@Sendable () -> Void)?
+    private var isDraining = false
+
+    func enqueue(_ write: @escaping @Sendable () -> Void) {
+        let start = lock.withLock {
+            pending = write
+            guard !isDraining else { return false }
+            isDraining = true
+            group.enter()
+            return true
+        }
+        if start { DispatchQueue.global(qos: .utility).async { self.drain() } }
+    }
+
+    private func drain() {
+        while let write = lock.withLock({ () -> (@Sendable () -> Void)? in
+            guard let pending else {
+                isDraining = false
+                group.leave()
+                return nil
+            }
+            self.pending = nil
+            return pending
+        }) {
+            write()
+        }
+    }
+
+    func flush() async {
+        guard lock.withLock({ isDraining }) else { return }
+        await withCheckedContinuation { continuation in
+            group.notify(queue: .global(qos: .utility)) { continuation.resume() }
+        }
+    }
+
+    func wait(until deadline: DispatchTime) {
+        _ = group.wait(timeout: deadline)
     }
 }
 
@@ -802,14 +899,15 @@ private enum SnapshotTransport {
     }
 }
 
-private enum HubSnapshotError: LocalizedError {
-    case stale, incomplete, disconnected
+private enum HubSnapshotError: LocalizedError, Equatable {
+    case stale, incomplete, disconnected, watchGap
 
     var errorDescription: String? {
         switch self {
         case .stale: "The local hub returned an outdated snapshot."
         case .incomplete: "The local hub snapshot is missing scheduler data."
         case .disconnected: "The local hub's event stream disconnected."
+        case .watchGap: "The local hub's lifecycle event sequence has a gap."
         }
     }
 }

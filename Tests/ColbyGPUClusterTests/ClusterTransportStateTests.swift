@@ -113,6 +113,19 @@ final class ClusterTransportStateTests: XCTestCase {
         XCTAssertEqual(store.refreshState(at: observed), .fresh)
     }
 
+    func testInterruptedWakeSettlingDoesNotLeaveRefreshInProgress() async {
+        let good = fixture(node: "loaded")
+        let store = ClusterStore(fetchSnapshot: { _ in good }, sleep: { duration in
+            if duration == .seconds(4) { throw URLError(.cancelled) }
+            try await Task.sleep(for: duration)
+        })
+        defer { store.shutdown() }
+        await store.configureRefresh(.init(source: page, enabled: true, interval: 30))?.value
+        await store.systemDidWake()?.value
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertEqual(store.refreshState(at: observed), .fresh)
+    }
+
     func testNetworkRecoveryDuringWakeFetchRetriesImmediatelyAndCoalescesEdges() async {
         let clock = RefreshSleepProbe()
         let fetches = RefreshFetchProbe()
@@ -389,6 +402,35 @@ final class ClusterTransportStateTests: XCTestCase {
         store.fetchSnapshot = { _ in changed }
         await store.refresh(source: page)
         XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: page), changed)
+    }
+
+    func testShutdownIsBoundedWhileCacheCoalescesPendingWrites() async {
+        let cache = SnapshotCacheWriter()
+        let store = ClusterStore(cacheWriter: cache)
+        let release = DispatchSemaphore(value: 0)
+        let writes = AsyncStream<Int>.makeStream()
+        cache.enqueue {
+            writes.continuation.yield(1)
+            _ = release.wait(timeout: .now() + 2)
+        }
+        var iterator = writes.stream.makeAsyncIterator()
+        let first = await iterator.next()
+        XCTAssertEqual(first, 1)
+        cache.enqueue { writes.continuation.yield(2) }
+        cache.enqueue { writes.continuation.yield(3) }
+
+        let start = ContinuousClock.now
+        store.shutdown()
+        let elapsed = ContinuousClock.now - start
+        release.signal()
+        await cache.flush()
+        writes.continuation.finish()
+
+        XCTAssertLessThan(elapsed, .milliseconds(500))
+        let newest = await iterator.next()
+        let end = await iterator.next()
+        XCTAssertEqual(newest, 3)
+        XCTAssertNil(end)
     }
 
     private func fixture(node: String, offset: TimeInterval = 0, incomplete: [String] = []) -> ClusterSnapshot {

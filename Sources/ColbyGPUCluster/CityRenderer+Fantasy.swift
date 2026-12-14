@@ -48,6 +48,33 @@ enum CityFantasyFX {
         path.addRect(CGRect(x: snap(point.x - side / 2), y: snap(point.y - side / 2), width: side, height: side))
     }
 
+    /// Seven stepped rows with asymmetric lobes, not a scaled-up texel.
+    /// Size is the requested diameter in native ground texels.
+    static func addBillow(_ path: inout Path, _ point: CGPoint, _ size: CGFloat) {
+        let pitch = max(1, (size / 8).rounded()) * texel
+        let x = snap(point.x), y = snap(point.y)
+        func strip(_ start: Int, _ row: Int, _ width: Int, _ height: Int = 1) {
+            path.addRect(CGRect(x: x + CGFloat(start) * pitch, y: y + CGFloat(row) * pitch,
+                                width: CGFloat(width) * pitch, height: CGFloat(height) * pitch))
+        }
+        strip(-1, -3, 3)
+        strip(-2, -2, 5)
+        strip(-4, -1, 7)
+        strip(-4, 0, 8, 2)
+        strip(-3, 2, 6)
+        strip(-2, 3, 2)
+    }
+
+    /// Sample along the major axis to keep a one-texel cord continuous.
+    static func addThread(_ path: inout Path, from a: CGPoint, to b: CGPoint) {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let steps = max(1, Int(ceil(max(abs(dx), abs(dy)) / texel)))
+        for i in 0...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            addTexel(&path, CGPoint(x: a.x + dx * t, y: a.y + dy * t))
+        }
+    }
+
     static func fill(_ context: inout GraphicsContext, _ path: Path, _ hex: UInt32, _ alpha: Double) {
         guard alpha > 0.02, !path.isEmpty else { return }
         context.fill(path, with: .color(color(hex).opacity(min(1, alpha))))
@@ -349,7 +376,9 @@ extension CityRenderer {
                 hitTarget: .fantasy(.fairyRing), minimumHitRadius: 6
             )) { [self] ctx in
                 drawVoxel(context: &ctx, key: key, at: origin, build: build)
-                CityFairyGroveFX.drawInsects(context: &ctx, center: c, glow: fairy.glow, night: sample.night, time: time)
+                if !state.policy.wet {
+                    CityFairyGroveFX.drawInsects(context: &ctx, center: c, glow: fairy.glow, night: sample.night, time: time)
+                }
             }
         }
 
@@ -383,8 +412,8 @@ extension CityRenderer {
                             let point = IsoProjection.project(first.x + dx * u + sway + spread * 1.6,
                                                               first.y + dy * u, first.z * (1 - u) + spread * 1.2)
                             let size: CGFloat = (meteor.grand ? 46 : 40) + (index % 4 == 0 ? 10 : 0) + 24 * spread
-                            CityFantasyFX.addTexel(&coal, point, size)
-                            CityFantasyFX.addTexel(&ash, CGPoint(x: point.x + size * CityFantasyFX.texel * 0.30,
+                            CityFantasyFX.addBillow(&coal, point, size)
+                            CityFantasyFX.addBillow(&ash, CGPoint(x: point.x + size * CityFantasyFX.texel * 0.30,
                                                                  y: point.y - size * CityFantasyFX.texel * 0.24),
                                                    (size * 0.68).rounded())
                         }
@@ -454,12 +483,12 @@ extension CityRenderer {
                             let point = IsoProjection.project(site.x + 1.4 * drift + wobble, site.y + 0.38 * drift,
                                                               0.54 + 6.7 * u)
                             let size = (12 + 43 * u).rounded()
-                            CityFantasyFX.addTexel(&cloud, point, size)
+                            CityFantasyFX.addBillow(&cloud, point, size)
                             let offset = CityFantasyFX.texel * size
                             let edge = CGPoint(x: point.x - offset * 0.22, y: point.y - offset * 0.20)
-                            CityFantasyFX.addTexel(&steam, edge, (size * 0.76).rounded())
+                            CityFantasyFX.addBillow(&steam, edge, (size * 0.76).rounded())
                             if u < 0.52 {
-                                CityFantasyFX.addTexel(&lit, edge, (size * 0.44).rounded())
+                                CityFantasyFX.addBillow(&lit, edge, (size * 0.44).rounded())
                             }
                         }
                         CityFantasyFX.fill(&context, cloud, 0x7C738C, 0.58 * meteor.steam)
@@ -559,7 +588,7 @@ extension CityRenderer {
                     context.opacity *= scout.opacity
                     let foot = IsoProjection.project(scout.x, scout.y, scout.z)
                     drawVoxel(context: &context, key: key, at: foot, angle: angle, surfaceZ: scout.z, build: build)
-                    if scanning, index == 0 {
+                    if scanning, index == 0, !state.policy.wet {
                         // Scanner sweep: a pulsing dotted cyan line to the subject.
                         let from = IsoProjection.project(scout.x + cos(scout.heading) * 0.15,
                                                          scout.y + sin(scout.heading) * 0.15, 0.28)
@@ -1315,7 +1344,7 @@ extension CityRenderer {
                 let u = CGFloat(knot - 6) / 7
                 let q = p(u * run, 1.7 * sin(phase + u * 6))
                 let span = loft * (1 - 0.7 * abs(u))
-                wisps.addRect(CGRect(x: q.x - span, y: q.y - span, width: 2 * span, height: 1.4 * span))
+                CityFantasyFX.addBillow(&wisps, q, span * 1.4 / CityFantasyFX.texel)
             }
             context.fill(wisps, with: .color(mist.opacity(alpha * 0.36)))
             context.fill(bank, with: .linearGradient(
@@ -1351,45 +1380,40 @@ extension CityRenderer {
     }
 
     func drawRoofEvent(_ context: inout GraphicsContext, anchor: CityWorldAnchor, failure: CityBlockPower.Failure?,
-                       time: Double, wind: Double) {
+                       sample: CityPalette.Sample, time: Double, wind: Double) {
         var point = IsoProjection.project(anchor.x, anchor.y, anchor.z)
-        if failure == nil, voxelFrame != nil {
+        if let failure {
+            // A local service marker remains legible under Reduce Motion.
+            // Only the brief discharge animates; no smoke or power loss.
+            var marker = context
+            marker.opacity *= failure.strength
+            if voxelFrame != nil {
+                drawVoxel(context: &marker, key: "roof.service.\(failure.arc)", at: point,
+                          surfaceZ: anchor.z, nearbyLights: false) { CityVoxelRuins.serviceBeacon(arc: failure.arc) }
+            } else {
+                drawRuinStamp(context: &marker, key: "roof.service.\(failure.arc)", at: point, sample: sample) {
+                    CityVoxelRuins.serviceBeacon(arc: failure.arc)
+                }
+            }
+            return
+        }
+        if voxelFrame != nil {
             drawVoxel(context: &context, key: "roof.cooler", at: point, surfaceZ: anchor.z, nearbyLights: false,
                       build: Self.coolingStack)
             point.y -= 25 * CityFantasyFX.texel
         }
-        let dark = failure != nil
-        let rise: CGFloat = dark ? 60 : 46
+        let rise: CGFloat = 14
         let seed = Double(anchor.x * 0.67 + anchor.y * 0.31)
         let phase = reduceMotion ? 0.06 : time * 0.31 + seed
-        let strength = failure?.smoke ?? 1
         for i in 0..<9 {
             let cycle = phase + Double(i) / 9
             let u = cycle - floor(cycle)
-            let x = point.x + (3 + 16 * wind) * u * u + sin(seed + u * 8) * (0.7 + 2 * u)
+            let x = point.x + (1 + 4 * wind) * u * u + sin(seed + u * 8) * (0.35 + u)
             let y = point.y - rise * u
-            let width = CGFloat(2.2 + 5.2 * u)
             var cloud = Path()
-            for row in -2...2 {
-                let r = width * (1 - Double(abs(row)) * 0.18)
-                let offset = sin(Double(row + i) * 3.7) * width * 0.42
-                cloud.addRect(CGRect(x: CityFantasyFX.snap(x + offset - r), y: CityFantasyFX.snap(y) + CGFloat(row) * width * 0.55,
-                                     width: 2 * r, height: width * 0.57))
-            }
-            let color: UInt32 = dark ? (i % 2 == 0 ? 0x211F32 : 0x453C48) : (i % 2 == 0 ? 0xE4EFF1 : 0xFFF6DD)
-            CityFantasyFX.fill(&context, cloud, color, strength * (dark ? 0.92 : 0.68) * (1 - u))
-        }
-        if let failure, failure.arc {
-            var discharge = Path()
-            for side in [-1.0, 1.0] {
-                let offset = side * (failure.age < 0.3 ? 1 : 1.4)
-                discharge.move(to: point)
-                for (dx, dy) in [(4.0, -3.0), (2.0, -5.0), (7.0, -8.0), (6.0, -10.0), (10.0, -12.0)] {
-                    discharge.addLine(to: CGPoint(x: point.x + dx * offset, y: point.y + dy))
-                }
-            }
-            context.stroke(discharge, with: .color(CityFantasyFX.color(0x6897FF)), lineWidth: 2.2)
-            context.stroke(discharge, with: .color(.white), lineWidth: 0.95)
+            CityFantasyFX.addBillow(&cloud, CGPoint(x: x, y: y), 8 + 16 * u)
+            let color: UInt32 = i % 2 == 0 ? 0xE4EFF1 : 0xFFF6DD
+            CityFantasyFX.fill(&context, cloud, color, 0.68 * (1 - u))
         }
     }
 }

@@ -98,7 +98,12 @@ extension CityRenderer {
         let voxel = renderStyle == .voxel
         let waterZ = voxel ? CityWaterline.surfaceZ : 0
         var water = context
-        if voxel { water.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.3)) }
+        if voxel {
+            water.clip(to: waterlineVisibleRegion(height: CityWaterline.surfaceZ + 0.3))
+        } else if visible.intersects(CityBridgeArtwork.hull.boundingRect) {
+            // Sprite-style masonry is already in the retained ground plate.
+            water.clip(to: CityBridgeArtwork.hull, options: .inverse)
+        }
         if let cthulhu {
             drawAbyssWater(context: &water, cthulhu: cthulhu, time: tempoDate.timeIntervalSinceReferenceDate,
                            sample: sample, wind: mood.wind, visible: visible)

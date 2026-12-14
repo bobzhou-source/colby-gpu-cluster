@@ -17,12 +17,10 @@ struct CityRenderPlan {
     let onscreenPlots: [CityPlot]
     let visibleForest: [Tree]
     let visibleProps: [CityPlacementPlan.Prop]
-    let visibleParkedCars: [CityPlacementPlan.ParkedCar]
     /// Supersets of the above whose cast sun shadows reach the culling rect.
     /// Only their ground shadows paint; bodies come from the visible lists.
     let shadowForest: [Tree]
     let shadowProps: [CityPlacementPlan.Prop]
-    let shadowParkedCars: [CityPlacementPlan.ParkedCar]
     let band: ZoomBand
     let lifeScale: CityRenderer.LifeScale
 
@@ -31,8 +29,7 @@ struct CityRenderPlan {
         staticPaths: CitySceneStaticPaths,
         camera: CityCamera,
         size: CGSize,
-        band: ZoomBand,
-        allocationFraction: Double = 0
+        band: ZoomBand
     ) {
         let viewport = CGRect(
             x: -camera.translation.width / camera.scale,
@@ -55,15 +52,8 @@ struct CityRenderPlan {
         }
         self.visibleForest = staticPaths.forestIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
         self.visibleProps = staticPaths.propIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
-        let fill = CityParkingGeometry.civilianFill(allocationFraction: allocationFraction)
-        let placement = staticPaths.placement
-        func filledCars(_ indices: [Int]) -> [CityPlacementPlan.ParkedCar] {
-            indices.compactMap { placement.showsParkedCar(at: $0, fill: fill) ? placement.parkedCars[$0] : nil }
-        }
-        self.visibleParkedCars = band == .province ? [] : filledCars(staticPaths.parkedCarIndices(intersecting: visibleRect))
         self.shadowForest = staticPaths.forestShadowIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
         self.shadowProps = staticPaths.propShadowIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
-        self.shadowParkedCars = band == .province ? [] : filledCars(staticPaths.parkedCarShadowIndices(intersecting: visibleRect))
         self.band = band
         self.lifeScale = CityRenderer.lifeScale(in: band)
     }

@@ -110,7 +110,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             XCTAssertTrue(drivable.contains { $0.rect.insetBy(dx: -0.001, dy: -0.001).contains(vehicle.worldPosition) },
                           "\(time): \(vehicle.worldPosition) is off asphalt")
             XCTAssertFalse(slabs.contains { $0.intersects(vehicle.groundFootprint) }, "\(time): \(vehicle.id) clips a podium")
-            XCTAssertLessThan(vehicle.surfaceZ, 0.5)
+            XCTAssertEqual(vehicle.surfaceZ, CityBridge.shared.surfaceZ(at: vehicle.worldPosition), accuracy: 1e-8)
         }
         for sample in 1...60 {
             let step = Double(sample) * 0.04
@@ -122,14 +122,15 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                 XCTAssertNotEqual(follower.worldPosition, queued.last?.worldPosition)
                 XCTAssertNotEqual(follower.worldPosition, anchors.first)
             }
-            if sample == 25 { XCTAssertEqual(live.queue.first?.worldPosition, anchors.first) }
+            if let follower = live.queue.first {
+                XCTAssertFalse(follower.groundFootprint.intersects(moving.groundFootprint), "Queue must wait for the head to clear")
+            }
+            if sample == 60 { XCTAssertEqual(live.queue.first?.worldPosition, anchors.first) }
         }
-        XCTAssertTrue(frame(2.4, band: .province).vehicles.commuteByPlotID.isEmpty)
+        XCTAssertEqual(frame(2.4, band: .province).vehicles.commuteByPlotID[plotID]?.first?.id, car.id)
         XCTAssertTrue(initial.vehicles.recentDropoffs.isEmpty)
 
-        // The trip obeys lights, STOP signs and the car ahead, so it can run
-        // past its free 2.4 s; it still parks within a generous budget.
-        var parkTime = CityVehicleSystem.commuteDuration
+        var parkTime = 2.4
         while frame(parkTime).vehicles.commuteByPlotID[plotID]?.first?.parked != true, parkTime < 60 { parkTime += 0.1 }
         let curb = frame(parkTime).vehicles
         let parked = try XCTUnwrap(curb.commuteByPlotID[plotID]?.first)
@@ -154,11 +155,11 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertTrue(leaving.reasonText.hasPrefix("Leaving n15 · 94883"))
         for sample in 1..<60 {
             let step = Double(sample) * 0.04
-            let moving = try XCTUnwrap(director.vehicles.commuteFrames(plotID: plotID, scape: closed, spots: spots,
-                                                   date: exitDate.addingTimeInterval(step), reduceMotion: false).first)
+            let moving = try XCTUnwrap(director.frame(scape: closed, staticPaths: paths, date: exitDate + step,
+                                                     band: .city, reduceMotion: false).vehicles.commuteByPlotID[plotID]?.first)
             assertDrivable(moving, at: step)
         }
-        var departTime = CityVehicleSystem.commuteDuration
+        var departTime = 2.4
         func departed(_ time: TimeInterval) -> Bool {
             director.frame(scape: closed, staticPaths: paths, date: exitDate.addingTimeInterval(time), band: .city, reduceMotion: false)
                 .vehicles.commuteByPlotID[plotID]?.contains(where: { $0.id == car.id }) != true
@@ -174,7 +175,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         func population(_ jobs: [ClusterJob]) -> Int {
             let scape = idle.updatingActivity(from: snapshot(jobs: jobs, date: now))
             return vehicles.frame(scape: scape, placement: paths.placement, date: now, reduceMotion: false,
-                                  drawsQueue: true, drawsCommute: true, riverTempo: 1).ambient.count
+                                  riverTempo: 1).ambient.count
         }
         XCTAssertEqual(population([]), 0)
         let low = population([job("1")])
@@ -214,7 +215,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         var vehicles = CityVehicleSystem()
         func pose(_ seconds: TimeInterval, speed: Double) -> CityVehicle {
             vehicles.frame(scape: scape, placement: paths.placement, date: Date(timeIntervalSinceReferenceDate: seconds),
-                           reduceMotion: false, drawsQueue: false, drawsCommute: false, riverTempo: speed).ferry
+                           reduceMotion: false, riverTempo: speed).ferry
         }
         let docked = pose(5.25, speed: 1)
         XCTAssertTrue(docked.isDocked)

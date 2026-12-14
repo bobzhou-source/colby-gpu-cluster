@@ -94,9 +94,20 @@ final class CityDepthSceneTests: XCTestCase {
     }
 
     @MainActor
+    func testCanyonRimBlocksOnlyTheHiddenPartOfAnIsland() {
+        let camera = CityCamera(scale: 2, translation: CGSize(width: 12, height: -30))
+        let sink = CitySceneHitSink()
+        sink.beginFrame(camera: camera, canyonRim: CGRect(x: 0, y: 0, width: 20, height: 20))
+        let box = CityWorldBox(x: 10, y: 10, w: 8, d: 8, z0: -16, z1: -2)
+        sink.record(CitySceneEntity(sortKey: 20, box: box, hitTarget: .civicIsland("cpu"), hitsProjectedBox: true))
+        XCTAssertEqual(sink.target(at: camera.apply(IsoProjection.project(14, 14, -2))), .civicIsland("cpu"))
+        XCTAssertNil(sink.target(at: camera.apply(IsoProjection.project(17, 17, -14))))
+    }
+
+    @MainActor
     func testCommuteCarHitsUntilPaintedOverByBuilding() {
         let camera = CityCamera(scale: 3, translation: CGSize(width: -520, height: -115))
-        let vehicle = CityVehicleSystem.parked(plotID: "node", x: 19, y: 9.5, hash: 0)
+        let vehicle = CityVehicle(id: "node", x: 19, y: 9.5, kind: .commute(carColorRGB(for: "node")), parked: true)
         let car = CityVoxelVehicles.depthBox(for: vehicle)
         let wall = CityWorldBox(x: 10, y: 10, w: 10, d: 4, z1: 8)
         let illuminatedCar = CitySceneEntity(sortKey: 28.5, box: car, hitTarget: .commuteCar("node|job"))

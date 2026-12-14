@@ -3,6 +3,22 @@ import XCTest
 
 @MainActor
 final class CityRuntimeEraTests: XCTestCase {
+    func testFestivalLightsAreSuspendedEmissiveGlassOnAContinuousMetalCable() throws {
+        let span = CityRenderer.festivalSpan(length: 144, closes: true, phase: 0, amber: 2, gold: 4)
+        for angle in [0, 4] {
+            let pixels = span.rasterize(angle: angle).pixels.filter { $0.alpha != 0 }
+            let glass = pixels.filter { $0.material == .glass }
+            XCTAssertTrue(glass.contains { $0.emission == 255 })
+            XCTAssertTrue(glass.contains { $0.emission == 127 })
+            let low = try XCTUnwrap(glass.map(\.z).min())
+            let high = try XCTUnwrap(glass.map(\.z).max())
+            XCTAssertGreaterThan(high - low, 6, "a hanging string must sag")
+            XCTAssertTrue(pixels.contains { $0.material == .wood && $0.z < low })
+            XCTAssertTrue(pixels.contains { $0.material == .metal && $0.z > high })
+            XCTAssertTrue(pixels.allSatisfy { $0.emission == 0 || $0.material == .glass })
+        }
+    }
+
     private func job(_ id: String, elapsed: Int?, limit: Int? = 100_000, state: String = "RUNNING") -> ClusterJob {
         ClusterJob(id: id, user: "user-\(id)", name: "train-\(id)", state: state, elapsedSeconds: elapsed,
                    limitSeconds: limit, remainingSeconds: nil, nodeList: "n1", reason: "None")
@@ -70,7 +86,10 @@ final class CityRuntimeEraTests: XCTestCase {
         XCTAssertGreaterThan(matureStage, 0)
 
         let done = start.addingTimeInterval(60)
-        director.reconcile(scape: finished, date: done, reduceMotion: false)
+        var completed = gpuNode([])
+        completed.jobs = [job("a", elapsed: 64_860, state: "COMPLETED")]
+        director.reconcile(scape: finished, date: done, reduceMotion: false,
+                           observation: .init(snapshot: .init(generatedAt: done, nodes: [completed], pending: [])))
         XCTAssertEqual(director.settledEras[plot.id], .idle)
         XCTAssertNotNil(director.windDownByPlot[plot.id])
         XCTAssertEqual(director.effectiveEras(at: done)[plot.id], .citadel)
@@ -111,7 +130,7 @@ final class CityRuntimeEraTests: XCTestCase {
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic && !$0.buildings.isEmpty })
         let building = try XCTUnwrap(plot.buildings.first)
         let design = CityVoxelBuildings.Design(plot: plot, building: building, slot: 0)
-        let activity = CityVoxelBuildings.Activity(state: .allocated, heat: 2, occupancy: 2, owner: false)
+        let activity = CityVoxelBuildings.Activity(state: .allocated, heat: 2, owner: false)
         func stack(_ era: CityRuntimeEra) -> CityVoxelStack {
             CityVoxelBuildings.stack(design: design, building: building, activity: activity, height: design.height,
                                      complete: true, era: CityVoxelBuildings.layerEra(era, host: true))

@@ -22,9 +22,9 @@ from typing import Dict, Iterable, Optional, Tuple
 
 
 SCHEMA = "colby-gpu-status/1"
-NULL_VALUES = {"", "(null)", "null", "none", "n/a", "unknown", "invalid"}
-STATE_FLAGS = "*~#%!@^-$+"
-CPU_COUNT_RE = re.compile(r"^\d+/\d+/\d+/\d+$")
+EMPTY_GRES = {"(null)", "null", "none"}
+NULL_VALUES = {"", "n/a", "unknown", "invalid"} | EMPTY_GRES
+STATE_SUFFIX_FLAGS = "*~#%!@^-$"
 DURATION_RE = re.compile(r"^(?:(\d+)-)?(\d+)(?::(\d+))?(?::(\d+))?$")
 MIG_PROFILE_RE = re.compile(r"^\d+g\.?\d+gb(?:[.+-][a-z0-9]+)*$")
 FULL_GPU_TYPES = frozenset({
@@ -40,19 +40,35 @@ STATE_MAP = {
     "mixed": "mixed",
     "alloc": "allocated",
     "allocated": "allocated",
-    "comp": "allocated",
-    "completing": "allocated",
+    "comp": "completing",
+    "completing": "completing",
     "drain": "drain",
-    "drng": "drain",
-    "drned": "drain",
-    "drained": "drain",
+    "drng": "draining",
+    "draining": "draining",
+    "drned": "drained",
+    "drained": "drained",
     "down": "down",
     "resv": "reserved",
     "reserved": "reserved",
+    "maint": "maint",
+    "fail": "fail",
+    "failg": "failing",
+    "failing": "failing",
+    "boot": "boot",
+    "reboot": "reboot",
+    "reboot_issued": "reboot_issued",
+    "reboot_requested": "reboot_requested",
+    "power_down": "power_down",
+    "powered_down": "powered_down",
+    "powering_down": "powering_down",
+    "powering_up": "powering_up",
+    "planned": "planned",
+    "unk": "unknown",
+    "unknown": "unknown",
 }
 
-SINFO_FORMAT = "%N|%t|%G|%C|%m|%E|%P"
-SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%R|%S|%V|%b|%E|%v"
+SINFO_FORMAT = "NodeList:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,Reason:|,Partition:"
+SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%R|%S|%P|%b|%E|%v|%C"
 COMMAND_TIMEOUT_SECONDS = 10
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
 NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
@@ -67,9 +83,11 @@ def is_null(value: Optional[str]) -> bool:
 
 
 def normalize_state(value: str) -> str:
-    """Map a Slurm state word (flags stripped) onto the contract vocabulary."""
-    state = value.strip().translate(str.maketrans("", "", STATE_FLAGS)).lower()
-    return STATE_MAP.get(state, "unknown")
+    """Normalize the state word while retaining compact and named flags."""
+    text = value.strip().lower()
+    word, sep, flags = text.partition("+")
+    base = word.rstrip(STATE_SUFFIX_FLAGS)
+    return STATE_MAP.get(base, "unknown") + word[len(base):] + sep + flags
 
 
 def parse_duration(value: Optional[str]) -> Optional[int]:
@@ -146,38 +164,42 @@ def _gpu_type_order(key: str | None) -> tuple[int, str]:
     return (3 if MIG_PROFILE_RE.fullmatch(key) else 1), key
 
 
-def _apply_gpu_usage(node: dict, used: dict[str | None, int]) -> None:
+def _apply_gpu_usage(node: dict, used: _GpuCounts) -> None:
     gpus = node["gpus"]
     if not gpus:
         return
-    if len(gpus) == 1:
-        gpu = gpus[0]
-        key = _gpu_type_key(gpu["type"])
-        gpu["used"] = sum(used.values()) if key is None else used.get(key, 0) + used.get(None, 0)
-    else:
-        # An untyped request could target any configured type on this node.
-        for gpu in gpus:
-            key = _gpu_type_key(gpu["type"])
-            gpu["used"] = used.get(key, 0) if key is not None else 0
+    keys = {_gpu_type_key(gpu["type"]) for gpu in gpus}
+    unmapped_type = any(key is not None and key not in keys and count > 0 for key, (_, count) in used.items())
+    untyped = used.get(None, (None, 0))[1] if None not in keys else 0
+    ambiguous = unmapped_type or (len(gpus) > 1 and untyped > 0)
+    for gpu in gpus:
+        count = used.get(_gpu_type_key(gpu["type"]), (None, 0))[1]
+        gpu["used"] = None if ambiguous else min(count + untyped, gpu["total"])
     node["gpus_used"] = gpus[0]["used"]
+    node["gpu_usage_source"] = "slurm_gres_used"
 
 
-def parse_cpu_counts(value: str) -> tuple[int, int]:
-    """``%C`` is ``alloc/idle/other/total`` -> ``(cpus_alloc, cpus_total)``."""
+def parse_cpu_counts(value: str) -> tuple[int | None, int | None, int | None]:
+    """``%C`` is ``alloc/idle/other/total``."""
     fields = value.strip().split("/")
-    if len(fields) != 4:
-        return 0, 0
-    try:
-        return int(fields[0]), int(fields[3])
-    except ValueError:
-        return 0, 0
+    if len(fields) == 4 and all(field.isascii() and field.isdecimal() for field in fields):
+        return int(fields[0]), int(fields[1]), int(fields[3])
+    return None, None, None
 
 
-def parse_memory_mb(value: Optional[str]) -> int:
+def parse_memory_mb(value: Optional[str]) -> int | None:
     if is_null(value):
-        return 0
+        return None
     match = re.match(r"\s*(\d+(?:\.\d+)?)", value or "")
-    return int(float(match.group(1))) if match else 0
+    return int(float(match.group(1))) if match else None
+
+
+def _known_max(first: int | None, second: int | None) -> int | None:
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return max(first, second)
 
 
 def parse_partitions(value: Optional[str]) -> list[str]:
@@ -239,28 +261,28 @@ def to_iso8601(value: Optional[str]) -> Optional[str]:
     return parsed.isoformat(timespec="seconds")
 
 
-def parse_sinfo(raw: str, gres_used_present: Optional[dict[str, bool]] = None) -> list[dict]:
+def parse_sinfo(raw: str) -> list[dict]:
     """Parse ``sinfo -N -h`` lines into node records.
 
     Two shapes are accepted: the plain ``%N|%t|%G|%C|%m|%E|%P`` capture, and an
     extended capture with an explicit GresUsed column inserted after ``%G``.
 
-    When ``gres_used_present`` is supplied it is filled with ``name -> bool``,
-    recording which nodes reported an explicit GresUsed value.
+    Explicit GresUsed reports allocation, not device utilization or job binding.
     """
     nodes: dict[str, dict] = {}
     configured_by_node: dict[str, _GpuCounts] = {}
     used_by_node: dict[str, _GpuCounts] = {}
+    unknown_values = NULL_VALUES - EMPTY_GRES
     for line in raw.splitlines():
         if not line.strip():
             continue
-        fields = line.rstrip("\n").split("|")
+        fields = line.split("|")
         if len(fields) == 7:
             name, state, gres, cpu, memory, reason, partitions = fields
-            gres_used, has_gres_used = "", False
+            gres_used = None
         elif len(fields) >= 8:
-            name, state, gres, gres_used, cpu, memory, reason, partitions = fields[:8]
-            has_gres_used = True
+            name, state, gres, gres_used, cpu, memory = fields[:6]
+            reason, partitions = "|".join(fields[6:-1]), fields[-1]
         else:
             continue
 
@@ -269,6 +291,8 @@ def parse_sinfo(raw: str, gres_used_present: Optional[dict[str, bool]] = None) -
             continue
 
         for by_node, value in ((configured_by_node, gres), (used_by_node, gres_used)):
+            if value is None or value.strip().lower() in unknown_values:
+                continue
             counts = parse_gres(value)
             merged = by_node.get(name)
             if merged is None:
@@ -278,54 +302,60 @@ def parse_sinfo(raw: str, gres_used_present: Optional[dict[str, bool]] = None) -
                 existing_spelling, existing_count = merged.get(key, (spelling, 0))
                 # A node listed in multiple partitions repeats the same inventory.
                 merged[key] = existing_spelling, max(existing_count, count)
-        cpus_alloc, cpus_total = parse_cpu_counts(cpu)
+        cpus_alloc, cpus_idle, cpus_total = parse_cpu_counts(cpu)
         record = {
             "name": name,
             "state": normalize_state(state),
             "partitions": parse_partitions(partitions),
             "gpu_type": None,
-            "gpus_total": 0,
-            "gpus_used": 0,
+            "gpus_total": None,
+            "gpus_used": None,
             "cpus_total": cpus_total,
             "cpus_alloc": cpus_alloc,
+            "cpus_idle": cpus_idle,
             "mem_total_mb": parse_memory_mb(memory),
-            "mem_alloc_mb": 0,
+            "mem_alloc_mb": None,
             "reason": None if is_null(reason) else reason.strip(),
         }
 
-        if gres_used_present is not None:
-            gres_used_present[name] = gres_used_present.get(name, False) or has_gres_used
         existing = nodes.get(name)
         if existing is None:
             nodes[name] = record
             continue
         existing["partitions"] = list(dict.fromkeys(existing["partitions"] + record["partitions"]))
-        existing["cpus_total"] = max(existing["cpus_total"], record["cpus_total"])
-        existing["cpus_alloc"] = max(existing["cpus_alloc"], record["cpus_alloc"])
-        existing["mem_total_mb"] = max(existing["mem_total_mb"], record["mem_total_mb"])
+        for field in ("cpus_total", "cpus_alloc", "cpus_idle", "mem_total_mb"):
+            existing[field] = _known_max(existing[field], record[field])
         if existing["reason"] is None:
             existing["reason"] = record["reason"]
 
     for name, node in nodes.items():
-        configured = configured_by_node[name]
+        configured = configured_by_node.get(name)
+        if configured is None:
+            node["gpus"] = []
+            continue
+        node["gpus_total"] = 0
         gpus = [
-            {"type": configured[key][0], "total": configured[key][1], "used": 0}
+            {"type": configured[key][0], "total": configured[key][1], "used": None}
             for key in sorted(configured, key=_gpu_type_order)
+            if configured[key][1] > 0
         ]
         node["gpus"] = gpus
         if gpus:
             node["gpu_type"] = gpus[0]["type"]
             node["gpus_total"] = gpus[0]["total"]
-            if used_by_node[name]:
-                _apply_gpu_usage(node, {key: count for key, (_, count) in used_by_node[name].items()})
+            if name in used_by_node:
+                _apply_gpu_usage(node, used_by_node[name])
 
     return list(nodes.values())
 
 
 def _normalize_job_state(value: str) -> Optional[str]:
     state = value.strip().upper()
-    state = {"R": "RUNNING", "PD": "PENDING"}.get(state, state)
-    return state if state in {"RUNNING", "PENDING"} else None
+    state = {
+        "R": "RUNNING", "PD": "PENDING", "CF": "CONFIGURING", "CG": "COMPLETING",
+        "S": "SUSPENDED", "ST": "STOPPED", "RS": "RESIZING",
+    }.get(state, state)
+    return state if re.fullmatch(r"[A-Z]+(?:_[A-Z]+)*", state) else None
 
 
 def _clean_reason(value: Optional[str]) -> Optional[str]:
@@ -337,73 +367,78 @@ def _clean_reason(value: Optional[str]) -> Optional[str]:
     return text or None
 
 
-def parse_squeue(
-    raw: str,
-    partition: str,
-    running_gpu_usage: Optional[dict[str, dict[str | None, int]]] = None,
-) -> list[dict]:
-    """Parse jobs and optionally aggregate running requests by node and GPU type."""
-    jobs: list[dict] = []
+def parse_squeue(raw: str) -> list[dict]:
+    """Preserve scheduler states, placement, and typed requests without inferring bindings."""
+    jobs: dict[str, dict] = {}
     for line in raw.splitlines():
         if not line.strip():
             continue
         fields = line.rstrip("\n").split("|")
         if len(fields) < 11:
             continue
-        job_id, user, name, state, elapsed, limit, _node_count, node_list, reason, start, expected = fields[:11]
+        job_id, user, name, state, elapsed, limit, _node_count, node_list, reason, start, partition = fields[:11]
+        job_id = job_id.strip()
         normalized = _normalize_job_state(state)
-        if normalized is None:
+        if not job_id or normalized is None:
             continue
 
-        counts = parse_gres(fields[11] if len(fields) >= 12 else None)
-        running_nodes = expand_nodelist(node_list) if normalized == "RUNNING" else []
-        if running_gpu_usage is not None and counts:
-            for node in running_nodes:
-                used = running_gpu_usage.setdefault(node, {})
-                for key, (_, count) in counts.items():
-                    used[key] = used.get(key, 0) + count
+        gres = fields[11].strip() if len(fields) >= 12 else ""
+        counts = parse_gres(gres)
+        gres_known = bool(counts) or not is_null(gres) or gres.lower() in EMPTY_GRES
 
         job = {
-            "id": job_id.strip(),
+            "id": job_id,
             "user": user.strip(),
             "name": name.strip(),
             "state": normalized,
-            "partition": partition,
-            "nodes": running_nodes,
-            "gpus": sum(count for _, count in counts.values()),
+            "partition": ",".join(parse_partitions(partition)) or None,
+            "nodes": [] if normalized == "PENDING" else list(dict.fromkeys(expand_nodelist(node_list))),
+            "gres": gres if gres_known else None,
+            "gpus": sum(count for _, count in counts.values()) if gres_known else None,
             "elapsed_s": parse_duration(elapsed),
             "time_limit_s": parse_duration(limit),
             "reason": None if normalized == "RUNNING" else _clean_reason(reason),
         }
-        if normalized == "RUNNING":
-            job["start_time"] = to_iso8601(start)
+        if normalized == "PENDING":
+            job["start_estimate"] = to_iso8601(start)
         else:
-            job["start_estimate"] = to_iso8601(expected)
-            for key, value in zip(("dependency", "reservation"), fields[12:14]):
-                value = value.strip()
-                if value not in ("", "(null)", "N/A"):
-                    job[key] = value
-        jobs.append(job)
-    return jobs
+            job["start_time"] = to_iso8601(start)
+        for key, value in zip(("dependency", "reservation"), fields[12:14]):
+            if not is_null(value):
+                job[key] = value.strip()
+        if len(fields) > 14 and fields[14].strip().isdecimal():
+            job["cpus"] = int(fields[14])
+
+        if job_id in jobs:
+            existing = jobs[job_id]
+            existing["partition"] = ",".join(dict.fromkeys(
+                parse_partitions(existing["partition"]) + parse_partitions(job["partition"])
+            )) or None
+            existing["nodes"] = list(dict.fromkeys(existing["nodes"] + job["nodes"]))
+        else:
+            jobs[job_id] = job
+    return list(jobs.values())
 
 
-def parse_node_alloc_memory(raw: str) -> dict[str, int]:
-    """Read scheduler-allocated MB from ``scontrol --oneliner show nodes``."""
-    memory_by_node: dict[str, int] = {}
+def parse_node_details(raw: str) -> dict[str, dict]:
+    """Read optional allocation and idle-history fields in one `scontrol` census."""
+    details: dict[str, dict] = {}
     for line in raw.splitlines():
         fields = iter(line.split())
         name_key, _, name = next(fields, "").partition("=")
         if name_key != "NodeName" or not name:
             continue
+        row: dict = {}
         for field in fields:
             key, _, value = field.partition("=")
             if key == "Reason":
                 break  # A free-text reason can itself contain words with '='.
-            if key == "AllocMem":
-                if value.isascii() and value.isdecimal():
-                    memory_by_node[name] = int(value)
-                break
-    return memory_by_node
+            if key == "AllocMem" and value.isascii() and value.isdecimal():
+                row["mem_alloc_mb"] = int(value)
+            elif key == "LastBusyTime":
+                row["last_busy_at"] = to_iso8601(value)
+        details[name] = row
+    return details
 
 
 def parse_reservations(raw: str) -> list[dict]:
@@ -483,42 +518,61 @@ def _topology_fingerprint(nodes: list[dict]) -> str:
 def build_status(
     sinfo_raw: str,
     squeue_raw: str,
-    reservations_raw: str,
+    reservations_raw: str | None,
     *,
-    node_details_raw: str = "",
+    node_details_raw: str | None = None,
     cluster: str = "Colby HPC",
-    partition: str = "gpu",
+    partitions: str | None = None,
     anonymize_users: bool = False,
     now: Optional[dt.datetime] = None,
+    observed_at: dict[str, str] | None = None,
 ) -> dict:
-    gres_used_present: dict[str, bool] = {}
-    nodes = parse_sinfo(sinfo_raw, gres_used_present)
-    running_gpu_usage: dict[str, dict[str | None, int]] = {}
-    jobs = parse_squeue(squeue_raw, partition, running_gpu_usage)
-    for node in nodes:
-        name = node["name"]
-        if not gres_used_present[name] and name in running_gpu_usage:
-            _apply_gpu_usage(node, running_gpu_usage[name])
-    if node_details_raw:
-        memory_by_node = parse_node_alloc_memory(node_details_raw)
+    nodes = parse_sinfo(sinfo_raw)
+    jobs = parse_squeue(squeue_raw)
+    if node_details_raw is not None:
+        details = parse_node_details(node_details_raw)
         for node in nodes:
-            node["mem_alloc_mb"] = memory_by_node.get(node["name"], 0)
-    timestamp = now or dt.datetime.now()
+            node.update(details.get(node["name"], {}))
+    timestamp = _timestamp(now)
+    coverage = {}
+    for section, raw in (
+        ("nodes", sinfo_raw), ("jobs", squeue_raw), ("reservations", reservations_raw),
+        ("node_details", node_details_raw),
+    ):
+        if raw is None:
+            coverage[section] = {"status": "unavailable", "observed_at": None}
+            continue
+        partial = (
+            (section in ("nodes", "jobs") and partitions is not None)
+            or (section == "nodes" and any(node["gpus_total"] is None for node in nodes))
+            or (section == "node_details" and any(node["mem_alloc_mb"] is None for node in nodes))
+        )
+        coverage[section] = {
+            "status": "partial" if partial else "complete",
+            "observed_at": observed_at.get(section, timestamp) if observed_at is not None else timestamp,
+        }
+        if section in ("nodes", "jobs") and partitions is not None:
+            coverage[section]["partitions"] = parse_partitions(partitions)
     status = {
         "schema": SCHEMA,
         "cluster": cluster,
-        "generated_at": timestamp.astimezone().isoformat(timespec="seconds"),
+        "generated_at": timestamp,
+        "coverage": coverage,
         "topology_fingerprint": _topology_fingerprint(nodes),
         "nodes": nodes,
         "jobs": jobs,
-        "reservations": parse_reservations(reservations_raw),
+        "reservations": parse_reservations(reservations_raw or ""),
     }
     if anonymize_users:
         anonymize_status_users(status)
     return status
 
 
-def _run_slurm(command: list[str], *, required: bool = True) -> str:
+def _timestamp(now: dt.datetime | None = None) -> str:
+    return (now or dt.datetime.now()).astimezone().isoformat(timespec="seconds")
+
+
+def _run_slurm(command: list[str], *, required: bool = True) -> str | None:
     try:
         completed = subprocess.run(
             command, capture_output=True, text=True, check=False, timeout=COMMAND_TIMEOUT_SECONDS
@@ -535,33 +589,42 @@ def _run_slurm(command: list[str], *, required: bool = True) -> str:
     if required:
         raise PublisherError(message)
     print(f"publish_status.py: warning: {message}", file=sys.stderr)
-    return ""
+    return None
 
 
-def collect_live(partition: str) -> tuple[str, str, str, str]:
-    """Collect required node/job data and best-effort reservation/memory data."""
-    sinfo = _run_slurm(["sinfo", "-p", partition, "-N", "-h", "-o", SINFO_FORMAT])
-    squeue = _run_slurm(["squeue", "-p", partition, "-h", "-o", SQUEUE_FORMAT])
-    reservations = _run_slurm(["scontrol", "show", "res"], required=False)
-    node_details = _run_slurm(["scontrol", "--oneliner", "show", "nodes"], required=False)
-    return sinfo, squeue, reservations, node_details
+def collect_live(partitions: str | None) -> tuple[str, str, str | None, str | None, dict[str, str]]:
+    """Collect one CPU/GPU census, plus two optional scheduler views."""
+    observed_at: dict[str, str] = {}
+
+    def capture(section: str, command: list[str], *, required: bool = True) -> str | None:
+        raw = _run_slurm(command, required=required)
+        if raw is not None:
+            observed_at[section] = _timestamp()
+        return raw
+
+    scope = ["-p", partitions] if partitions is not None else []
+    sinfo = capture("nodes", ["sinfo", *scope, "--all", "-N", "-h", "--Format", SINFO_FORMAT])
+    squeue = capture("jobs", ["squeue", *scope, "--all", "-h", "-o", SQUEUE_FORMAT])
+    reservations = capture("reservations", ["scontrol", "show", "res"], required=False)
+    node_details = capture("node_details", ["scontrol", "--oneliner", "show", "nodes"], required=False)
+    return sinfo or "", squeue or "", reservations, node_details, observed_at
 
 
-def collect_fixtures(directory: Path) -> tuple[str, str, str, str]:
+def collect_fixtures(directory: Path) -> tuple[str, str, str, str | None]:
     """Read captured output; legacy fixture directories may omit node details."""
-    contents: list[str] = []
-    for filename in (*FIXTURE_FILENAMES, NODE_DETAILS_FIXTURE):
+    def read(filename: str, *, optional: bool = False) -> str | None:
         path = directory / filename
         try:
-            contents.append(path.read_text(encoding="utf-8"))
+            return path.read_text(encoding="utf-8")
         except FileNotFoundError as error:
-            if filename == NODE_DETAILS_FIXTURE:
-                contents.append("")
-                continue
+            if optional:
+                return None
             raise PublisherError(f"missing fixture file: {path}") from error
         except OSError as error:
             raise PublisherError(f"could not read fixture file {path}: {error}") from error
-    return contents[0], contents[1], contents[2], contents[3]
+
+    nodes, jobs, reservations = (read(filename) or "" for filename in FIXTURE_FILENAMES)
+    return nodes, jobs, reservations, read(NODE_DETAILS_FIXTURE, optional=True)
 
 
 def atomic_write_json(path: Path, payload: dict) -> None:
@@ -598,7 +661,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Publish Colby GPU Slurm status as JSON.")
     parser.add_argument("--out", type=Path, default=Path("status.json"), help="output JSON path (default: ./status.json)")
     parser.add_argument("--cluster", default="Colby HPC", help="cluster display name (default: Colby HPC)")
-    parser.add_argument("--partition", default="gpu", help="Slurm partition to query (default: gpu)")
+    parser.add_argument("--partition", help="restrict coverage to these comma-separated Slurm partitions (default: all)")
     parser.add_argument("--anonymize-users", action="store_true", help="hash users other than the invoking user")
     parser.add_argument("--from-fixture-dir", type=Path, help="dev flag: read sinfo/squeue/scontrol captures from DIR")
     return parser.parse_args(argv)
@@ -607,8 +670,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
     try:
+        observed_at = None
         if args.from_fixture_dir is None:
-            sinfo_raw, squeue_raw, reservations_raw, node_details_raw = collect_live(args.partition)
+            sinfo_raw, squeue_raw, reservations_raw, node_details_raw, observed_at = collect_live(args.partition)
         else:
             sinfo_raw, squeue_raw, reservations_raw, node_details_raw = collect_fixtures(args.from_fixture_dir)
         status = build_status(
@@ -617,8 +681,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             reservations_raw,
             node_details_raw=node_details_raw,
             cluster=args.cluster,
-            partition=args.partition,
+            partitions=args.partition,
             anonymize_users=args.anonymize_users,
+            observed_at=observed_at,
         )
         atomic_write_json(args.out, status)
     except (PublisherError, OSError, ValueError) as error:

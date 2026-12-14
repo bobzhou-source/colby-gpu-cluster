@@ -19,7 +19,7 @@ struct SlotTelemetry: Sendable, Equatable {
     private let deviceCount: Int
     var powerWattsPerDevice: Double? { powerDrawWatts.map { $0 / Double(max(1, deviceCount)) } }
 
-    fileprivate init(device: GPUDeviceTelemetry) {
+    init(device: GPUDeviceTelemetry) {
         isDeviceReading = true
         deviceCount = 1
         utilizationPercent = device.utilizationPercent
@@ -29,7 +29,7 @@ struct SlotTelemetry: Sendable, Equatable {
         memoryTotalMiB = device.memoryTotalMiB
     }
 
-    fileprivate init(node: GPUNodeTelemetry) {
+    init(node: GPUNodeTelemetry) {
         isDeviceReading = false
         deviceCount = node.deviceCount
         utilizationPercent = node.utilizationPercent
@@ -40,8 +40,8 @@ struct SlotTelemetry: Sendable, Equatable {
     }
 }
 
-/// Per-plot reading of one scheduler node. Plots share the same aggregate readings,
-/// but only the slot reading is narrowed to one device when the topology matches.
+/// A site-local reading. Logical slices and unindexed hardware can carry an
+/// explicitly host-scoped sample, never a neighboring device's measurements.
 struct NodeMood: Sendable, Equatable {
     let plotID: String
     let nodeName: String
@@ -133,7 +133,6 @@ struct ClusterMood: Sendable, Equatable {
         let load = (vitals ?? ClusterVitals.build(scape: scape, pendingCount: pendingGPU)).allocationFraction
         let tier = tier(load: load, pendingGPU: pendingGPU)
         let readings = telemetry.freshness(at: now) == .fresh ? telemetry.nodes : [:]
-        let aggregates = readings.mapValues(SlotTelemetry.init(node:))
         var nodes: [String: NodeMood] = [:]
         nodes.reserveCapacity(scape.plots.count)
         var cpuLoad: [String: Double] = [:]
@@ -145,7 +144,7 @@ struct ClusterMood: Sendable, Equatable {
         var drainedIDs: [String] = []
         for plot in scape.plots {
             let node = plot.node
-            let gpuTier: GPUTier = plot.isCivic ? .other : (GPUTier(rawValue: node.profile) ?? .other)
+            let gpuTier: GPUTier = plot.isCivic ? .other : (GPUTier(rawValue: plot.gres?.profile ?? node.profile) ?? .other)
             let nodeLoad: Double
             if plot.isCivic {
                 nodeLoad = clampedUnit(CivicActivity.fraction(for: node.cpu) ?? 0)
@@ -153,17 +152,10 @@ struct ClusterMood: Sendable, Equatable {
             } else {
                 nodeLoad = gpuAllocation(node)
             }
-            let aggregate = aggregates[node.name]
-            let utilization = telemetryUnit(aggregate?.utilizationPercent)
-            let hot = !plot.isCivic && ((aggregate?.temperatureCelsius ?? 0) >= hotTemperatureCelsius
-                || (utilization ?? 0) >= 0.85 || (aggregate == nil && nodeLoad >= 0.75))
-            let slot: SlotTelemetry?
-            if !plot.isCivic, let devices = readings[node.name]?.devices,
-               devices.count == plot.gpuCount, devices.indices.contains(plot.gpuIndex - 1) {
-                slot = SlotTelemetry(device: devices[plot.gpuIndex - 1])
-            } else {
-                slot = aggregate
-            }
+            let slot = readings[node.name]?.reading(for: plot)
+            let utilization = telemetryUnit(slot?.utilizationPercent)
+            let hot = !plot.isCivic && ((slot?.temperatureCelsius ?? 0) >= hotTemperatureCelsius
+                || (utilization ?? 0) >= 0.85 || (readings[node.name] == nil && plot.mode == .lit && nodeLoad >= 0.75))
             let domeTier: Bool
             switch gpuTier {
             case .h200, .rtxpro6000: domeTier = true
@@ -184,10 +176,10 @@ struct ClusterMood: Sendable, Equatable {
                 gpuTier: gpuTier,
                 load: nodeLoad,
                 utilization: utilization,
-                temperatureCelsius: aggregate?.temperatureCelsius,
-                powerDrawWatts: aggregate?.powerDrawWatts,
-                memoryUsedMiB: aggregate?.memoryUsedMiB,
-                memoryTotalMiB: aggregate?.memoryTotalMiB,
+                temperatureCelsius: slot?.temperatureCelsius,
+                powerDrawWatts: slot?.powerDrawWatts,
+                memoryUsedMiB: slot?.memoryUsedMiB,
+                memoryTotalMiB: slot?.memoryTotalMiB,
                 slotTelemetry: slot,
                 hasOwnJob: own,
                 isHot: hot,

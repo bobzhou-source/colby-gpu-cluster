@@ -30,7 +30,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         XCTAssertNil(RuinTier.tier(for: plot(.idle, state: "idle", label: "Idle", mode: .vacant)))
     }
 
-    func testFreshFailuresQuarantineAndOnlyDistinctUnexpectedFaultsCascade() {
+    func testRepeatedWorkloadFailuresOnlyDispatchLocalService() {
         let site = plot(.busy, state: "allocated", label: "Allocated", mode: .lit)
         let date = Date(timeIntervalSinceReferenceDate: 100)
         func failure(_ id: String, _ age: Double, reason: String = "FAILED", plotID: String? = nil) -> StampedWorldEvent {
@@ -39,17 +39,53 @@ final class CityVoxelRuinsTests: XCTestCase {
             return StampedWorldEvent(event: .jobFailedOrCancelled(job: job, plotIDs: [plotID ?? site.id], state: reason),
                                      date: date.addingTimeInterval(-age))
         }
-        func tier(_ events: StampedWorldEvent...) -> RuinTier? {
-            RuinTier.tier(for: site, recent: RuinTier.recentTiers(events: events, at: date)[site.id])
+        let events = [failure("one", 2), failure("two", 12), failure("three", 27),
+                      failure("four", 3, reason: "cancelled by 1102", plotID: "other"),
+                      failure("five", 2, reason: "PREEMPTED", plotID: "other"),
+                      failure("six", 2, reason: "TIMEOUT 10:00", plotID: "other")]
+        let signals = CityMythicSignals(tier: .storm).applying(events: events, date: date)
+        XCTAssertEqual(signals.repairPlots, [site.id])
+        XCTAssertTrue(signals.ruinTiers.isEmpty)
+        XCTAssertTrue(signals.faults.allSatisfy { $0.kind == .failedJob })
+        let sky = CitySkyOmens(signals: signals, showcase: nil)
+        XCTAssertFalse(sky.carcosa)
+        XCTAssertFalse(sky.doomsday)
+        let power = CityBlockPower(plots: [site], ruinTiers: signals.ruinTiers, events: events,
+                                   date: date, notice: nil, reduceMotion: false, repairPlots: signals.repairPlots)
+        XCTAssertEqual(power.repairPlots, [site.id])
+        XCTAssertNotNil(power.failure(site.id))
+        XCTAssertNil(power.failure("other"))
+        XCTAssertFalse(power.brownout(site.id))
+        XCTAssertFalse(power.lampFallen(.zero))
+        XCTAssertTrue(CityMythicSignals().applying(events: events, date: date.addingTimeInterval(120)).repairPlots.isEmpty)
+    }
+
+    @MainActor
+    func testSchedulerDamageAndJobRepairDispatchCanCoexistOnDifferentHosts() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let snapshot = CityRenderHarness.decaySnapshot(date: date, used: 1)
+        let scape = CityScape.build(snapshot: snapshot)
+        let faulty = try XCTUnwrap(scape.plots.first { $0.node.name == "n2" })
+        let healthy = try XCTUnwrap(scape.plots.first { !$0.node.jobs.isEmpty })
+        let job = try XCTUnwrap(healthy.node.jobs.first)
+        let events = (1...3).map { age in
+            StampedWorldEvent(event: .jobFailedOrCancelled(job: job, plotIDs: [healthy.id], state: "FAILED"),
+                              date: date - Double(age))
         }
-        let recent = failure("one", 2)
-        XCTAssertEqual(tier(recent), .quarantined)
-        XCTAssertEqual(tier(recent, recent, failure("two", 4, reason: "cancelled by 1102"),
-                            failure("three", 5, reason: "TIMEOUT 10:00"), failure("four", 3, reason: "PREEMPTED")),
-                       .quarantined)
-        XCTAssertEqual(tier(recent, failure("two", 12), failure("three", 27)), .collapsed)
-        XCTAssertNil(tier(failure("one", 18), failure("two", -1), failure("three", 1, plotID: "different")))
-        XCTAssertNil(tier(failure("one", 30), failure("two", 30), failure("three", 30)))
+        let vitals = ClusterVitals.build(scape: scape, pendingCount: 0)
+        let signals = CityMythicSignals.make(scape: scape, mood: .calm, vitals: vitals, identity: ClusterIdentity(),
+                                             events: events, date: date)
+        XCTAssertEqual(Set(signals.ruinTiers.keys), [faulty.id])
+        XCTAssertEqual(signals.repairPlots, [healthy.id])
+        XCTAssertEqual(signals.ruinAprons.count, 1)
+        XCTAssertEqual(signals.busiestHost, healthy.node.name)
+        let placement = CitySceneStaticPaths(scape: scape).placement
+        var vehicles = CityVehicleSystem()
+        let fleet = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
+                                   riverTempo: 1, ruinTiers: signals.ruinTiers, repairPlots: signals.repairPlots)
+        XCTAssertNotNil(fleet.repairDeployments[healthy.id])
+        XCTAssertEqual(fleet.repairDeployments[healthy.id], placement.fleetSpots[healthy.node.name]?.walkAccess)
+        XCTAssertTrue(fleet.repairDeployments.keys.allSatisfy { $0 == faulty.id || $0 == healthy.id })
     }
 
     func testEachRoofVariantLosesItsUpperMassAndOnlyCoalsEmitAtOverviewStride() {
@@ -59,12 +95,13 @@ final class CityVoxelRuinsTests: XCTestCase {
                                     facade: RGB(r: 198, g: 175, b: 147),
                                     tiers: [.init(f0: 0, f1: 0.62, inset: 0), .init(f0: 0.62, f1: 1, inset: 0.16)])
         let site = plot(.drain, state: "drain", label: "Drain", buildings: [building])
-        let occupied = CityVoxelBuildings.Activity(state: .allocated, heat: 4, occupancy: 4, owner: false)
+        let occupied = CityVoxelBuildings.Activity(state: .allocated, heat: 4, owner: false)
         // A delayed utilization poll may still say hot/owned; damage wins.
-        let collapsed = CityVoxelBuildings.Activity(state: .allocated, heat: 4, occupancy: 4, owner: true, ruin: .collapsed)
-        let abandoned = CityVoxelBuildings.Activity(state: .allocated, heat: 4, occupancy: 4, owner: true, ruin: .abandoned)
-        let quarantine = CityVoxelBuildings.Activity(state: .free, heat: 0, occupancy: 1, owner: false,
+        let collapsed = CityVoxelBuildings.Activity(state: .allocated, heat: 4, owner: true, ruin: .collapsed)
+        let abandoned = CityVoxelBuildings.Activity(state: .allocated, heat: 4, owner: true, ruin: .abandoned)
+        let quarantine = CityVoxelBuildings.Activity(state: .free, heat: 0, owner: false,
                                                     ruin: .quarantined, warning: 2)
+        let warningMask = RoomEmissionMask(plan: nil, occupied: [], powered: true, light: .night, material: .init(warning: 2))
         let stride = 2
         for slot in 0..<10 {
             let design = CityVoxelBuildings.Design(plot: site, building: building, slot: slot)
@@ -90,7 +127,9 @@ final class CityVoxelRuinsTests: XCTestCase {
             XCTAssertFalse(blight.pixels.contains { $0.emission > 0 }, "Abandoned hall kept stale lights")
             XCTAssertFalse(warning.pixels.contains { $0.color == CityVoxelRuins.cavity && $0.material == .matte },
                            "Quarantine boarded an intact facade")
-            let maxWarning = warning.pixels.map(\.emission).max() ?? 0
+            let maxWarning = warning.pixels.map {
+                warningMask.emission(Int($0.emissionGroup), maximum: $0.emission)
+            }.max() ?? 0
             XCTAssertGreaterThan(maxWarning, 0)
             XCTAssertLessThan(maxWarning, 70)
             XCTAssertTrue(ruin.pixels.contains { $0.material == .wood })
@@ -133,9 +172,9 @@ final class CityVoxelRuinsTests: XCTestCase {
     }
 
     func testCivicRoofShapesAlsoLoseDepthAndStaleGaugesGoDark() {
-        let busy = CityVoxelCivic.HallLook(state: .allocated, lit: 4, entrance: .lit)
-        let ruin = CityVoxelCivic.HallLook(state: .allocated, lit: 4, entrance: .lit, ruin: .collapsed)
-        let stale = CityVoxelCivic.SiloLook(state: .allocated, memory: 4, lantern: 8, ruin: .abandoned)
+        let busy = CityVoxelCivic.HallLook(state: .allocated, entrance: .open)
+        let ruin = CityVoxelCivic.HallLook(state: .allocated, entrance: .open, ruin: .collapsed)
+        let stale = CityVoxelCivic.SiloLook(state: .allocated, ruin: .abandoned)
         let stride = 3
         for type in [CivicArchetype.assembly, .workshop, .courtyard] {
             let occupied = CityVoxelCivic.hall(type, look: busy).rasterize(stride: stride)
@@ -175,7 +214,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         var truckID: String?
         for tier: RuinTier in [.quarantined, .abandoned, .collapsed] {
             let damaged = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
-                                         drawsQueue: false, drawsCommute: false, riverTempo: 1, ruinTiers: [plot.id: tier])
+                                         riverTempo: 1, ruinTiers: [plot.id: tier])
             let truck = try XCTUnwrap(damaged.commuteByPlotID[plot.id]?.first)
             if let truckID { XCTAssertEqual(truck.id, truckID) }
             truckID = truck.id
@@ -186,7 +225,7 @@ final class CityVoxelRuinsTests: XCTestCase {
             XCTAssertEqual(damaged.repairDeployments, [plot.id: spot.walkAccess])
         }
         let restored = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
-                                      drawsQueue: false, drawsCommute: false, riverTempo: 1)
+                                      riverTempo: 1)
         XCTAssertNil(restored.commuteByPlotID[plot.id])
         XCTAssertTrue(restored.repairDeployments.isEmpty)
     }

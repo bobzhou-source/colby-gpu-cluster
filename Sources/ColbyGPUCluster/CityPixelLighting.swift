@@ -183,18 +183,22 @@ enum CityPixelLighting {
         sample: CityPalette.Sample,
         lights: [CityPixelLight],
         storm: Bool,
-        flash: Bool
+        flash: Bool,
+        emission: RoomEmissionMask = .empty
     ) -> CGImage {
-        shade(buffer, sky: Sky(sample: sample, storm: storm), lights: lights, storm: storm, flash: flash)
+        shade(buffer, sky: Sky(sample: sample, storm: storm), lights: lights, storm: storm, flash: flash,
+              modelScale: buffer.modelScale, emission: emission)
     }
 
     fileprivate static func shade(
-        _ buffer: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], storm: Bool, flash: Bool
+        _ buffer: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], storm: Bool, flash: Bool,
+        modelScale: Float, emission: RoomEmissionMask
     ) -> CGImage {
         // Preserve the silhouette at lower resolution without drawing a
         // proportionally heavier outline on scaled-up models.
-        let rimCoverage = 1 / (255 * max(1, buffer.modelScale))
-        let pitch = buffer.groundTexelsPerRasterPixel
+        let rimCoverage = 1 / (255 * max(1, modelScale))
+        let legacyEmission = 0.28 + 0.72 * sky.local
+        let pitch = Float(buffer.stride) * modelScale
         let nearby = lights.compactMap { NearbyLight($0, buffer: buffer, local: sky.local, pitch: pitch) }
         let width = buffer.width
         let height = buffer.height
@@ -222,7 +226,8 @@ enum CityPixelLighting {
                     }
                     let n = px.normal
                     let response = material(px.material)
-                    let base = rgb(px.color)
+                    let group = Int(px.emissionGroup)
+                    let base = rgb(group == 0 ? px.color : emission.color(group, reflective: px.color))
                     let ao = Float(px.ao) * (1 / 255)
                     let rim = Float(px.rim) * rimCoverage
                     let direction = max(0, simd_dot(n, sky.orbit))
@@ -265,9 +270,16 @@ enum CityPixelLighting {
                         color += simd_max(.zero, flashTint - color) * exposure
                     }
                     if px.emission != 0 {
-                        let pulse = Float(px.emission) * (1 / 255) * (0.28 + 0.72 * sky.local)
-                        let filament = base * 1.04 + SIMD3<Float>(51, 46, 37)
-                        color += simd_max(.zero, filament - color) * pulse
+                        // Room sockets already resolve power and illumination
+                        // in the emission layer. Legacy authored lamps retain
+                        // their existing local-sky grading.
+                        let pulse = group == 0
+                            ? Float(px.emission) * (1 / 255) * legacyEmission
+                            : Float(emission.emission(group, maximum: px.emission)) * (1 / 255)
+                        if pulse > 0 {
+                            let filament = base * 1.04 + SIMD3<Float>(51, 46, 37)
+                            color += simd_max(.zero, filament - color) * pulse
+                        }
                     }
                     output[index] = premultipliedRGBA(color, alpha: px.alpha)
                 }
@@ -345,20 +357,32 @@ enum CityPixelLighting {
 
     final class Stamp {
         let image: CGImage
+        let byteCost: Int
+        fileprivate var shadedSlot: Int?
         private let bounds: CGRect
         private lazy var drawable = Image(decorative: image, scale: 1).interpolation(.none)
 
         init(image: CGImage, anchor: CGPoint, stride: Int) {
             self.image = image
+            byteCost = image.bytesPerRow * image.height
             let pitch = IsoProjection.s * CGFloat(stride) / CityScale.groundTexelsPerWorldUnit
             bounds = CGRect(x: -anchor.x * pitch, y: -anchor.y * pitch,
                             width: CGFloat(image.width) * pitch, height: CGFloat(image.height) * pitch)
         }
 
         @MainActor
-        func draw(in context: GraphicsContext, at origin: CGPoint, scale: CGFloat, frame: CityVoxelFrame?) {
+        func draw(in context: GraphicsContext, at origin: CGPoint, scale: CGFloat, frame: CityVoxelFrame?,
+                  visibleRect: CGRect? = nil) {
             let rect = CGRect(x: origin.x + bounds.minX * scale, y: origin.y + bounds.minY * scale,
                               width: bounds.width * scale, height: bounds.height * scale)
+            if let visibleRect {
+                guard rect.intersects(visibleRect) else { return }
+            } else if let frame, let visible = frame.viewport, !rect.intersects(visible),
+                      context.transform == frame.worldTransform {
+                // Island-local halls and shadows are translated by the deck.
+                // Their parent already culled them in world coordinates.
+                return
+            }
             if let frame, frame.rasterStride == 6 {
                 context.draw(frame.resolve(self, image: drawable, in: context), in: rect)
             } else {
@@ -371,15 +395,21 @@ enum CityPixelLighting {
         let name: String
         let angle: Int
         let stride: Int
+        let creaseScale: Float
+    }
+
+    private struct IlluminationKey: Hashable {
+        let time: Int
+        let lights: [CityPixelLight]
         let modelScale: Float
+        let storm: Bool
+        let flash: Bool
     }
 
     private struct ImageKey: Hashable {
         let geometry: GeometryKey
-        let time: Int
-        let lights: [CityPixelLight]
-        let storm: Bool
-        let flash: Bool
+        let illumination: IlluminationKey
+        let emission: RoomEmissionMask
     }
 
     private var geometry = CostCache<GeometryKey, CityVoxelBuffer>(byteLimit: 112 * 1024 * 1024, countLimit: 768)
@@ -402,6 +432,21 @@ enum CityPixelLighting {
     /// Shaded sprites rendered since launch: every miss shades a sprite.
     var shadedMisses: Int { shaded.misses }
 
+    /// Placement aliases are weak. Re-pin through the slot only if it
+    /// still holds this exact image; an eviction may have reused the slot.
+    func keepAlive(_ stamp: Stamp) -> Bool {
+        guard let slot = stamp.shadedSlot else { return false }
+        return shaded.touch(at: slot) { $0 === stamp }
+    }
+
+    private static let illuminationTicks = 192
+
+    /// Preserve every regular 15-minute city frame while grouping close
+    /// render pins. Render from the bucket, not its first visitor.
+    static func illuminationEpoch(_ sample: CityPalette.Sample) -> Int {
+        Int((sample.t * Double(illuminationTicks)).rounded()) % illuminationTicks
+    }
+
     func sprite(
         key: String,
         angle: Int,
@@ -411,16 +456,18 @@ enum CityPixelLighting {
         flash: Bool,
         modelScale: Float = 1,
         stride: Int = 1,
+        emission: RoomEmissionMask = .empty,
         build: () -> CityVoxelBuffer
     ) -> Stamp {
-        let geometryKey = GeometryKey(name: key, angle: angle & 15, stride: stride, modelScale: modelScale)
-        // Preserve every regular 15-minute city frame while grouping close
-        // render pins. Render from the bucket, not its first visitor.
-        let ticks = 192
-        let time = Int((sample.t * Double(ticks)).rounded()) % ticks
-        let imageKey = ImageKey(
-            geometry: geometryKey, time: time, lights: Self.quantize(lights), storm: storm, flash: flash
-        )
+        let creaseScale = max(1, modelScale)
+        let geometryKey = GeometryKey(name: key, angle: angle & 15, stride: stride, creaseScale: creaseScale)
+        let time = Self.illuminationEpoch(sample)
+        let snapped = Self.quantize(lights)
+        // Sub-native scaling changes world-space lighting distances, not
+        // the raster shape or crease coverage. Only a lit image needs it.
+        let shadeScale = snapped.isEmpty ? creaseScale : modelScale
+        let illumination = IlluminationKey(time: time, lights: snapped, modelScale: shadeScale, storm: storm, flash: flash)
+        let imageKey = ImageKey(geometry: geometryKey, illumination: illumination, emission: emission)
         if let sprite = shaded.value(for: imageKey) { return sprite }
 
         let buffer: CityVoxelBuffer
@@ -437,14 +484,17 @@ enum CityPixelLighting {
         if let lastSky, lastSky.time == time, lastSky.storm == storm {
             sky = lastSky.value
         } else {
-            sky = CityPixelLighting.Sky(sample: CityPalette.sample(t: Double(time) / Double(ticks)), storm: storm)
+            sky = CityPixelLighting.Sky(
+                sample: CityPalette.sample(t: Double(time) / Double(Self.illuminationTicks)), storm: storm
+            )
             lastSky = (time, storm, sky)
         }
-        let image = CityPixelLighting.shade(buffer, sky: sky, lights: imageKey.lights, storm: storm, flash: flash)
+        let image = CityPixelLighting.shade(buffer, sky: sky, lights: snapped, storm: storm, flash: flash,
+                                           modelScale: shadeScale, emission: emission)
         CityFrameProfiler.stop(.voxelShade, shadeStart)
         let sprite = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride)
-        shaded.insert(sprite, for: imageKey, cost: image.bytesPerRow * image.height
-            + imageKey.lights.count * MemoryLayout<CityPixelLight>.stride)
+        sprite.shadedSlot = shaded.insert(sprite, for: imageKey,
+                                          cost: sprite.byteCost + snapped.count * MemoryLayout<CityPixelLight>.stride)
         return sprite
     }
 
@@ -466,92 +516,176 @@ enum CityPixelLighting {
                 beamHeading: light.beamHeading
             ))
         }
-        snapped.sort {
-            ($0.position.x, $0.position.y, $0.position.z, $0.radius, $0.color, $0.intensity)
-                < ($1.position.x, $1.position.y, $1.position.z, $1.radius, $1.color, $1.intensity)
+        if snapped.count > 1 {
+            snapped.sort {
+                let a = ($0.position.x, $0.position.y, $0.position.z, $0.radius, $0.color, $0.intensity)
+                let b = ($1.position.x, $1.position.y, $1.position.z, $1.radius, $1.color, $1.intensity)
+                return a == b ? ($0.beamHeading ?? -1) < ($1.beamHeading ?? -1) : a < b
+            }
         }
         return snapped
     }
 
-    /// Least-recently-used cache bounded by bytes and entry count.
-    ///
-    /// Strict LRU misses on every lookup once a frame cycles through more
-    /// entries than fit: each miss evicts the entry the same frame needs
-    /// next. With `pinnedByteLimit` above `byteLimit`, entries used in the
-    /// current or previous frame (see `beginFrame()`) are evicted only
-    /// beyond that ceiling or 7/8 of the count limit, so a large visible set
-    /// overflows instead of thrashing. Without `beginFrame()` calls every
-    /// entry counts as recent and the ceiling is the hard bound.
+    /// An intrusive LRU: a hit relinks one slot, and eviction walks only
+    /// the entries it actually removes. Two pinned generations can exceed
+    /// the soft byte budget but never the hard byte or entry limit.
     struct CostCache<Key: Hashable, Value> {
         private struct Entry {
-            let value: Value
+            let key: Key
+            var value: Value
             let cost: Int
-            var used: UInt64
+            var generation: UInt64
+            var previous = -1
+            var next = -1
+        }
+
+        private struct List {
+            var head = -1
+            var tail = -1
         }
 
         let byteLimit: Int
         let countLimit: Int
         let pinnedByteLimit: Int
-        private var tick: UInt64 = 0
-        private var frameStart: UInt64 = 0
-        private var pinnedSince: UInt64 = 0
-        private var bytes = 0
-        private var entries: [Key: Entry] = [:]
+        private let usesPinning: Bool
+        private var generation: UInt64 = 2
+        // Oldest to newest within each list. Lists 1 and 2 are the previous
+        // and current frames; list 0 is the entire evictable partition.
+        private var lists = [List(), List(), List()]
+        private var slots: [Entry?] = []
+        private var freeSlots: [Int] = []
+        private var indices: [Key: Int] = [:]
         /// Lookups that found nothing, for benchmarks and cache tests.
         private(set) var misses = 0
+        private(set) var byteCount = 0
 
         init(byteLimit: Int, countLimit: Int, pinnedByteLimit: Int? = nil) {
+            precondition(byteLimit >= 0 && countLimit >= 0)
             self.byteLimit = byteLimit
             self.countLimit = countLimit
             self.pinnedByteLimit = max(byteLimit, pinnedByteLimit ?? byteLimit)
+            usesPinning = self.pinnedByteLimit > byteLimit
         }
 
-        var byteCount: Int { bytes }
-        var count: Int { entries.count }
+        var count: Int { indices.count }
 
         mutating func beginFrame() {
-            pinnedSince = frameStart
-            frameStart = tick
+            guard usesPinning else { return }
+            // Expire the entire old generation by splicing its list onto
+            // the evictable tail. No per-entry retagging is needed.
+            let aged = lists[1]
+            if aged.head >= 0 {
+                let tail = lists[0].tail
+                if tail >= 0 {
+                    slots[tail]!.next = aged.head
+                    slots[aged.head]!.previous = tail
+                } else {
+                    lists[0].head = aged.head
+                }
+                lists[0].tail = aged.tail
+            }
+            lists[1] = lists[2]
+            lists[2] = List()
+            generation &+= 1
+            trimEvictable(to: byteLimit)
         }
 
         mutating func value(for key: Key) -> Value? {
-            guard let index = entries.index(forKey: key) else {
+            guard let index = indices[key] else {
                 misses += 1
                 return nil
             }
-            entries.values[index].used = tick
-            tick &+= 1
-            return entries.values[index].value
+            touch(index)
+            return slots[index]!.value
         }
 
-        mutating func insert(_ value: Value, for key: Key, cost: Int) {
-            guard cost <= byteLimit else { return }
-            if bytes + cost > byteLimit || entries.count >= countLimit {
-                evict(toFit: cost)
-            }
-            if let replaced = entries.updateValue(Entry(value: value, cost: cost, used: tick), forKey: key) {
-                bytes -= replaced.cost
-            }
-            bytes += cost
-            tick &+= 1
+        mutating func touch(at index: Int, matching: (Value) -> Bool) -> Bool {
+            guard let value = slots[index]?.value, matching(value) else { return false }
+            touch(index)
+            return true
         }
 
-        /// Evicts least recently used entries down to 7/8 of both limits in
-        /// one sorted pass, so a full cache does not rescan every entry on
-        /// each insert. Entries pinned by the current or previous frame stay
-        /// while the pinned ceiling and count limit allow.
-        private mutating func evict(toFit cost: Int) {
-            let byteTarget = byteLimit - byteLimit / 8
-            let countTarget = countLimit - countLimit / 8
-            for (key, entry) in entries.sorted(by: { $0.value.used < $1.value.used }) {
-                guard bytes + cost > byteTarget || entries.count >= countTarget else { break }
-                if pinnedByteLimit > byteLimit, entry.used >= pinnedSince,
-                   bytes + cost <= pinnedByteLimit, entries.count < countTarget {
-                    break
+        @discardableResult
+        mutating func insert(_ value: Value, for key: Key, cost: Int) -> Int? {
+            precondition(cost >= 0)
+            guard countLimit > 0 else { return nil }
+            if let index = indices[key] {
+                if slots[index]!.cost == cost {
+                    slots[index]!.value = value
+                    touch(index)
+                    return index
                 }
-                bytes -= entry.cost
-                entries.removeValue(forKey: key)
+                remove(index, from: list(for: slots[index]!.generation))
             }
+            guard cost <= pinnedByteLimit else { return nil }
+
+            trimEvictable(to: byteLimit - cost)
+            let hardTarget = pinnedByteLimit - cost
+            while byteCount > hardTarget || count >= countLimit {
+                let oldest = lists[0].head >= 0 ? 0 : lists[1].head >= 0 ? 1 : 2
+                remove(lists[oldest].head, from: oldest)
+            }
+
+            let entry = Entry(key: key, value: value, cost: cost, generation: usesPinning ? generation : 0)
+            let index: Int
+            if let available = freeSlots.popLast() {
+                index = available
+                slots[index] = entry
+            } else {
+                index = slots.count
+                slots.append(entry)
+            }
+            indices[key] = index
+            byteCount += cost
+            append(index, to: usesPinning ? 2 : 0)
+            return index
+        }
+
+        private func list(for stamp: UInt64) -> Int {
+            if stamp == generation { return 2 }
+            if stamp == generation &- 1 { return 1 }
+            return 0
+        }
+
+        private mutating func touch(_ index: Int) {
+            let source = list(for: slots[index]!.generation)
+            let destination = usesPinning ? 2 : 0
+            guard source != destination || slots[index]!.next >= 0 else { return }
+            unlink(index, from: source)
+            slots[index]!.generation = usesPinning ? generation : 0
+            append(index, to: destination)
+        }
+
+        private mutating func trimEvictable(to target: Int) {
+            while byteCount > target, lists[0].head >= 0 {
+                remove(lists[0].head, from: 0)
+            }
+        }
+
+        private mutating func remove(_ index: Int, from list: Int) {
+            unlink(index, from: list)
+            indices.removeValue(forKey: slots[index]!.key)
+            byteCount -= slots[index]!.cost
+            slots[index] = nil
+            freeSlots.append(index)
+        }
+
+        private mutating func unlink(_ index: Int, from list: Int) {
+            let previous = slots[index]!.previous
+            let next = slots[index]!.next
+            if previous >= 0 { slots[previous]!.next = next }
+            else { lists[list].head = next }
+            if next >= 0 { slots[next]!.previous = previous }
+            else { lists[list].tail = previous }
+        }
+
+        private mutating func append(_ index: Int, to list: Int) {
+            let tail = lists[list].tail
+            slots[index]!.previous = tail
+            slots[index]!.next = -1
+            if tail >= 0 { slots[tail]!.next = index }
+            else { lists[list].head = index }
+            lists[list].tail = index
         }
     }
 }

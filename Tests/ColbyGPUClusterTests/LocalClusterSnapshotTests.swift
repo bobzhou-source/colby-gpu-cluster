@@ -130,6 +130,20 @@ final class LocalClusterSnapshotTests: XCTestCase {
         XCTAssertTrue(store.gpuTelemetry.isEmpty)
     }
 
+    func testOptionalHubSectionsDoNotMakeLocalFileStaleOrUncacheable() async throws {
+        let path = try makeFile("""
+        {"schema":"colby-gpu-status/1","generated_at":"2026-12-05T14:00:00Z","nodes":[],"jobs":[],
+         "incomplete":["capacity.topology","capacity.telemetry","leases.leases"]}
+        """)
+        let source = ClusterSource.localSnapshotFile(path: path)
+        let cache = URL(fileURLWithPath: path + ".cache")
+        addTeardownBlock { try? FileManager.default.removeItem(at: cache) }
+        let store = ClusterStore(cacheURL: cache)
+        await store.refresh(source: source)
+        XCTAssertEqual(store.refreshState(at: store.snapshot.generatedAt), .fresh)
+        XCTAssertEqual(ClusterSnapshotCache.load(from: cache, source: source), store.snapshot)
+    }
+
     private func makeFile(_ body: String) throws -> String {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("snapshot-fixture-\(UUID()).json")
         try Data(body.utf8).write(to: url, options: .atomic)

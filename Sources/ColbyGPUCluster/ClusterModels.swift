@@ -74,6 +74,11 @@ struct JobGPURequest: Hashable, Codable, Sendable {
     let count: Int
 }
 
+struct AllocatedGPU: Hashable, Codable, Sendable {
+    let index: Int?
+    let type: String?
+}
+
 struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let user: String
@@ -90,6 +95,16 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var memoryMB: Int? = nil
     var dependency: String? = nil
     var reservation: String? = nil
+    var allocatedGPUs: [String: [AllocatedGPU]]? = nil
+    var startTime: Date? = nil
+    var startEstimate: Date? = nil
+
+    var holdsAllocation: Bool {
+        switch state {
+        case "RUNNING", "STARTING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "RESIZING": true
+        default: false
+        }
+    }
 
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
     var requestsGPU: Bool { gpuRequests?.contains { $0.count > 0 } == true }
@@ -100,7 +115,8 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
             id: id, user: user, name: name, reason: reason.isEmpty ? "Pending" : reason,
             limitSeconds: limitSeconds, gpuRequests: gpuRequests,
             partition: partition, cpus: cpus, memoryMB: memoryMB,
-            nodeList: nodeList.isEmpty ? nil : nodeList, dependency: dependency, reservation: reservation
+            nodeList: nodeList.isEmpty ? nil : nodeList, dependency: dependency, reservation: reservation,
+            startEstimate: startEstimate
         )
     }
 
@@ -161,6 +177,9 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var memoryMB: SchedulerAllocation? = nil
     var kind: NodeComputeKind = .gpu
     var partitions: [String] = []
+    var lastBusyAt: Date? = nil
+    var schedulerState: String? = nil
+    var gpuUsageSource: String? = nil
 
     private var primaryGPU: GPUResource? {
         guard let first = gres.first else { return nil }
@@ -230,7 +249,10 @@ extension ClusterNode {
             cpu: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .cpu),
             memoryMB: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .memoryMB),
             kind: try values.decodeIfPresent(NodeComputeKind.self, forKey: .kind) ?? .gpu,
-            partitions: try values.decodeIfPresent([String].self, forKey: .partitions) ?? []
+            partitions: try values.decodeIfPresent([String].self, forKey: .partitions) ?? [],
+            lastBusyAt: try values.decodeIfPresent(Date.self, forKey: .lastBusyAt),
+            schedulerState: try values.decodeIfPresent(String.self, forKey: .schedulerState),
+            gpuUsageSource: try values.decodeIfPresent(String.self, forKey: .gpuUsageSource)
         )
     }
 }
@@ -248,6 +270,7 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     var nodeList: String? = nil
     var dependency: String? = nil
     var reservation: String? = nil
+    var startEstimate: Date? = nil
 
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
 
@@ -302,6 +325,16 @@ struct SnapshotLease: Identifiable, Hashable, Codable, Sendable {
     var successorJobID: String? = nil
 }
 
+struct SnapshotSectionCoverage: Codable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case complete, partial, unavailable
+    }
+
+    let status: Status
+    let observedAt: Date?
+    var partitions: [String]? = nil
+}
+
 struct ClusterSnapshot: Codable, Equatable, Sendable {
     var generatedAt: Date
     var nodes: [ClusterNode]
@@ -318,6 +351,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var cpuNodes: [ClusterNode] = []
     var cpuPending: [PendingJob] = []
     var reservationNodes: [String: Set<String>]? = nil
+    var coverage: [String: SnapshotSectionCoverage]? = nil
 
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
 
@@ -325,9 +359,17 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     /// current: topology and telemetry are best-effort, leases are optional.
     static let optionalHubFields: Set<String> = ["capacity.topology", "capacity.telemetry", "leases.leases"]
 
-    /// `incomplete` minus the optional sections, in the hub's order.
+    /// `incomplete` minus the optional sections, augmented by explicit census coverage.
     var missingHubSchedulerFields: [String] {
-        incomplete.filter { !Self.optionalHubFields.contains($0) }
+        var missing = incomplete.filter { !Self.optionalHubFields.contains($0) }
+        if let coverage {
+            for (section, field) in [("nodes", "capacity.nodes"), ("jobs", "snapshot.jobs")] {
+                if coverage[section]?.status != .complete || coverage[section]?.observedAt == nil {
+                    if !missing.contains(field) { missing.append(field) }
+                }
+            }
+        }
+        return missing
     }
 
     var hasMissingHubSchedulerData: Bool { !missingHubSchedulerFields.isEmpty }

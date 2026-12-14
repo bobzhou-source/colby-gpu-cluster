@@ -163,6 +163,92 @@ final class CityPerformanceTests: XCTestCase {
             cache.insert(key, for: key, cost: 10)
             XCTAssertLessThanOrEqual(cache.byteCount, 300)
         }
+        XCTAssertNil(cache.value(for: 49))
+        XCTAssertEqual(cache.value(for: 50), 50)
+        XCTAssertEqual(cache.value(for: 79), 79)
+
+        // One visible stamp can be larger than the soft budget, but not
+        // larger than the hard ceiling. It ages out like any other stamp.
+        cache.insert(80, for: 80, cost: 300)
+        cache.insert(81, for: 81, cost: 301)
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertEqual(cache.byteCount, 300)
+        XCTAssertEqual(cache.value(for: 80), 80)
+        XCTAssertNil(cache.value(for: 81))
+        cache.beginFrame()
+        cache.beginFrame()
+        XCTAssertNil(cache.value(for: 80))
+        XCTAssertEqual(cache.byteCount, 0)
+    }
+
+    func testCostCachePromotesHitsAndEvictsExpiredEntriesBeforePinnedEntries() {
+        var cache = CityVoxelCache.CostCache<Int, Int>(byteLimit: 60, countLimit: 8, pinnedByteLimit: 140)
+        cache.beginFrame()
+        for key in 0..<3 { cache.insert(key, for: key, cost: 10) }
+        cache.beginFrame()
+        for key in 3..<5 { cache.insert(key, for: key, cost: 10) }
+        XCTAssertEqual(cache.value(for: 0), 0)  // previous to current
+        cache.beginFrame()
+        XCTAssertEqual(cache.value(for: 2), 2)  // evictable to current
+        cache.insert(5, for: 5, cost: 30)
+
+        XCTAssertNil(cache.value(for: 1))
+        XCTAssertEqual(cache.byteCount, 70)  // only pinned entries remain
+        cache.beginFrame()
+        XCTAssertNil(cache.value(for: 3), "the oldest of the newly expired entries is removed first")
+        XCTAssertEqual(cache.value(for: 4), 4)
+        XCTAssertEqual(cache.value(for: 0), 0)
+        XCTAssertEqual(cache.value(for: 2), 2)
+        XCTAssertEqual(cache.value(for: 5), 5)
+        XCTAssertEqual(cache.byteCount, 60)
+    }
+
+    func testCostCacheHardCountEvictsLeastRecentPinnedEntry() {
+        var cache = CityVoxelCache.CostCache<Int, Int>(byteLimit: 12, countLimit: 3, pinnedByteLimit: 100)
+        for key in 0..<3 { cache.insert(key, for: key, cost: 4) }
+        cache.beginFrame()
+        XCTAssertEqual(cache.value(for: 0), 0)
+        cache.insert(3, for: 3, cost: 4)
+        XCTAssertEqual(cache.count, 3)
+        XCTAssertNil(cache.value(for: 1))
+        XCTAssertEqual(cache.value(for: 2), 2)
+        XCTAssertEqual(cache.value(for: 0), 0)
+        XCTAssertEqual(cache.value(for: 3), 3)
+    }
+
+    func testPlacementAliasCannotPromoteARecycledCacheSlot() throws {
+        var cache = CityVoxelCache.CostCache<Int, String>(byteLimit: 10, countLimit: 2, pinnedByteLimit: 20)
+        let slot = try XCTUnwrap(cache.insert("first", for: 1, cost: 10))
+        cache.insert("second", for: 2, cost: 10)
+        cache.beginFrame()
+        XCTAssertTrue(cache.touch(at: slot) { $0 == "first" })
+        cache.insert("third", for: 3, cost: 10)
+        XCTAssertEqual(cache.value(for: 1), "first")
+        XCTAssertNil(cache.value(for: 2))
+        XCTAssertEqual(cache.value(for: 3), "third")
+        cache.insert("fourth", for: 4, cost: 10)
+        XCTAssertFalse(cache.touch(at: slot) { $0 == "first" })
+        XCTAssertEqual(cache.value(for: 4), "fourth")
+    }
+
+    func testCostCacheReplacesWithoutChargingTheOldCostOrDroppingOtherKeys() {
+        var cache = CityVoxelCache.CostCache<Int, String>(byteLimit: 20, countLimit: 2)
+        cache.insert("first", for: 1, cost: 10)
+        cache.insert("old", for: 2, cost: 10)
+        cache.insert("new", for: 2, cost: 8)
+        XCTAssertEqual(cache.count, 2)
+        XCTAssertEqual(cache.byteCount, 18)
+        XCTAssertEqual(cache.value(for: 1), "first")
+        XCTAssertEqual(cache.value(for: 2), "new")
+
+        cache.insert("larger", for: 2, cost: 20)
+        XCTAssertEqual(cache.byteCount, 20)
+        XCTAssertEqual(cache.count, 1)
+        XCTAssertNil(cache.value(for: 1))
+        XCTAssertEqual(cache.value(for: 2), "larger")
+        cache.insert("too large", for: 2, cost: 21)
+        XCTAssertNil(cache.value(for: 2))
+        XCTAssertEqual(cache.byteCount, 0)
     }
 
     /// Voxel sprites are keyed in world space: panning back and forth over

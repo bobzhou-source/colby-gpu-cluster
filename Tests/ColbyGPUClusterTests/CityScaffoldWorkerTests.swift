@@ -44,6 +44,7 @@ final class CityScaffoldWorkerTests: XCTestCase {
         let crew = CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: first)
         let later = CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: second)
         XCTAssertEqual(crew.filter(\.onLift).map(\.foot), [first.foot])
+        XCTAssertEqual(crew.first?.foot, first.foot, "with a single spare crew member, the operator must ride")
         XCTAssertEqual(later.filter(\.onLift).map(\.foot), [second.foot])
         XCTAssertEqual(crew.filter { !$0.onLift }, later.filter { !$0.onLift })
         XCTAssertNotEqual(first.top, second.top)
@@ -54,12 +55,45 @@ final class CityScaffoldWorkerTests: XCTestCase {
         for pose in [first, second, parked] {
             XCTAssertEqual(pose.deckTexels + pose.cableHeight, site.hoistBeamBottom)
             XCTAssertGreaterThanOrEqual(pose.cableHeight, CityScale.humanHeightTexels)
-            let rig = CityVoxelProps.scaffoldHoist(width: site.liftWidth, depth: site.liftDepth, cableHeight: pose.cableHeight)
+            var rig = CityVoxelProps.scaffoldCradle(width: pose.width, depth: pose.depth)
+            let extra = pose.cableHeight - CityVoxelProps.hoistHeadroom
+            if extra > 0 {
+                let cables = CityVoxelProps.scaffoldCables(width: pose.width, height: extra)
+                rig.add(cables, at: SIMD3(0, 0, Float(CityVoxelProps.hoistHeadroom)), reversed: false)
+            }
             let visible = rig.rasterize().pixels.filter { $0.alpha != 0 }
             let top = try XCTUnwrap(visible.map(\.z).max())
             XCTAssertEqual(top, Float(pose.cableHeight), accuracy: 0.01)
             XCTAssertTrue(visible.contains { $0.material == .wood && $0.z == 0 })
             XCTAssertTrue(visible.allSatisfy { $0.emission == 0 }, "work lights should shade the rig; it isn't emissive")
+        }
+    }
+
+    func testHoistCablesRunStraightAboveTheHelmetAndWorkerIsInsideTheRail() throws {
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = CityWorldSimulation().frame(scape: CityDioramaFixture.scape, staticPaths: CityDioramaFixture.paths,
+                                                date: Date(timeIntervalSince1970: 1_700_000_000),
+                                                band: .street, reduceMotion: true, sample: sample)
+        let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
+                                   cameraScale: 2, interacting: false)
+        let worker = CityVoxelActors(role: .worker, state: .idle, angle: 0, seed: 0, phase: 0,
+                                     field: field, reduceMotion: true).build()
+        let car = CityVoxelProps.scaffoldCradle(width: 18, depth: 12, rider: worker)
+        for angle in [0, 4] {
+            let pixels = car.rasterize(angle: angle).pixels.filter { $0.alpha != 0 }
+            XCTAssertTrue(pixels.contains { $0.color == 0xFFC93A }, "helmet must clear the frame")
+            XCTAssertTrue(pixels.contains { $0.color == 0xFF8F2B }, "vest must show above the rail")
+            XCTAssertTrue(pixels.contains { $0.material == .metal && $0.z == 12 }, "missing waist rail")
+            let cables = CityVoxelProps.scaffoldCables(width: 18, height: 90).rasterize(angle: angle)
+            func columns(_ row: Int) -> [Int] {
+                (0..<cables.width).filter { cables.pixels[row * cables.width + $0].alpha > 0 }
+            }
+            let middle = columns(cables.height / 2)
+            XCTAssertFalse(middle.isEmpty)
+            XCTAssertTrue(zip(middle, middle.dropFirst()).contains { $1 - $0 > 8 }, "two separated suspension lines")
+            for row in (cables.height / 3)..<(cables.height * 2 / 3) {
+                XCTAssertEqual(columns(row), middle, "suspension cable drifted at angle \(angle)")
+            }
         }
     }
 

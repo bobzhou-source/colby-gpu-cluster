@@ -362,7 +362,7 @@ extension CityRenderer {
             var water = ctx
             water.clip(to: opening)
             water.clip(to: surface)
-            if underBridge { water.clip(to: Self.bridgeHull, options: .inverse) }
+            if underBridge { water.clip(to: CityBridgeArtwork.hull, options: .inverse) }
             caster.drawVoxelFerry(context: &water, ferry: ferry, angle: angle, wakeCount: wakeCount, load: load,
                                   port: port, starboard: starboard, date: date, sample: sample)
         }
@@ -373,12 +373,12 @@ extension CityRenderer {
                 anchor: CityWorldAnchor(x: pos.x, y: pos.y, z: CityWaterline.surfaceZ),
                 sortKey: IsoProjection.sortKey(x: pos.x, y: pos.y),
                 box: box, screenBounds: bounds, projectedVisualBounds: bounds,
-                hitTarget: staticPaths.bridgeTop.contains(origin) ? nil : .ferry
+                hitTarget: underBridge && CityBridgeArtwork.hull.contains(origin) ? nil : .ferry
             )
         ) { [self] ctx in
             var context = ctx
             context.clip(to: visibleWater)
-            if underBridge { context.clip(to: Self.bridgeHull, options: .inverse) }
+            if underBridge { context.clip(to: CityBridgeArtwork.hull, options: .inverse) }
             drawVoxelFerry(context: &context, ferry: ferry, angle: angle, wakeCount: wakeCount, load: load,
                            port: port, starboard: starboard, date: date, sample: sample)
             // Clip the hull against the shore, not the rising whistle
@@ -386,7 +386,7 @@ extension CityRenderer {
             let lanternPoint = IsoProjection.project(lantern.x, lantern.y, lantern.z)
             if visibleWater.contains(lanternPoint) {
                 var effects = ctx
-                if underBridge { effects.clip(to: Self.bridgeHull, options: .inverse) }
+                if underBridge { effects.clip(to: CityBridgeArtwork.hull, options: .inverse) }
                 drawFerryFX(context: &effects, lantern: lanternPoint, horn: horn, celebration: celebration,
                             celebrationElapsed: celebrationElapsed, date: date, sample: sample)
             }

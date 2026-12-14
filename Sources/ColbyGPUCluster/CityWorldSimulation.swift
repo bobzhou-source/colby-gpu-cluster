@@ -82,6 +82,61 @@ final class CityWorldSimulation {
 
     @ObservationIgnored private var seenJobIDsByPlot: [String: Set<String>] = [:]
     @ObservationIgnored private(set) var previousObservation: WorldObservation?
+    @ObservationIgnored private var previousAllocations: AllocationLedger?
+    @ObservationIgnored private var stallEvidence = CityStallEvidence()
+    @ObservationIgnored private var siteLedger: SiteLifecycleLedger
+    @ObservationIgnored private(set) var sites: [String: SiteLifecycle] = [:]
+    @ObservationIgnored private(set) var crewLedger = CrewLedger()
+    @ObservationIgnored private var plansByPlot: [String: [BuildingPlan]] = [:]
+    @ObservationIgnored private var buildingPlans: [BuildingID: BuildingPlan] = [:]
+    @ObservationIgnored private var planStages: [String: Int] = [:]
+    private struct PlanInput: Equatable {
+        let bounds: CGRect
+        let buildings: [BuildingSpec]
+        let district: CityDistrict
+        let civic: CivicArchetype?
+        let observatory: Bool
+        let clocktower: Bool
+        let state: CalmCityStyle.BuildingState
+        let worksite: Bool
+        let stage: Int
+        let ruin: RuinTier?
+        let reclaimed: Bool
+
+        init(_ plot: CityPlot, stage: Int, ruin: RuinTier?, reclaimed: Bool) {
+            bounds = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
+            buildings = plot.buildings
+            district = CityAtlasLayout.kind(for: plot.node)
+            civic = plot.isCivic ? plot.civicArchetype : nil
+            observatory = plot.isOODCivic
+            clocktower = plot.isDebugCivic
+            state = CalmCityStyle.buildingState(for: plot)
+            worksite = plot.node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" }
+            self.stage = stage
+            self.ruin = ruin
+            self.reclaimed = reclaimed
+        }
+    }
+    @ObservationIgnored private var planInputs: [String: PlanInput] = [:]
+    @ObservationIgnored private var reclaimedPlots = Set<String>()
+    @ObservationIgnored private var festivalPlots: [String: Double] = [:]
+    @ObservationIgnored private var dependencies = Set<String>()
+    @ObservationIgnored private var sitePoses: [String: SitePose] = [:]
+    @ObservationIgnored private var observedSignals = CityMythicSignals()
+    @ObservationIgnored private var cafePlots = Set<String>()
+    @ObservationIgnored private var activityPlots: [CityPlot] = []
+    @ObservationIgnored private var crewPending: [PendingJob] = []
+    @ObservationIgnored private var clusterID: String?
+
+    init(defaults: UserDefaults? = nil, durations: SiteLifecycle.Durations = .standard) {
+        siteLedger = SiteLifecycleLedger(defaults: defaults, durations: durations)
+    }
+
+    func interruptObservations() {
+        siteLedger.interrupt()
+        stallEvidence = CityStallEvidence()
+        telemetryCache = nil
+    }
     @ObservationIgnored private var telemetryCache: (freshness: GPUTelemetryFreshness, directives: CityTelemetryDirectives)?
     @ObservationIgnored private var observationDate: Date?
     @ObservationIgnored private var moodInputs: MoodInputs?
@@ -265,7 +320,7 @@ final class CityWorldSimulation {
         }
         let directives = CityTelemetryDirectives.make(
             scape: scape, mood: mood, telemetry: telemetry, date: date, observation: previousObservation,
-            identity: moodInputs?.identity ?? ClusterIdentity()
+            identity: moodInputs?.identity ?? ClusterIdentity(), stalledPlotIDs: stallEvidence.stalledPlotIDs
         )
         telemetryCache = (freshness, directives)
         return directives
@@ -277,20 +332,43 @@ final class CityWorldSimulation {
                    pending: [PendingJob] = [], cpuPending: [PendingJob] = []) {
         var snapshot = ClusterSnapshot(generatedAt: date, nodes: [], pending: pending, cpuPending: cpuPending)
         var seen = Set<String>()
-        for plot in scape.plots where seen.insert(plot.node.name).inserted {
-            if plot.isCivic { snapshot.cpuNodes.append(plot.node) } else { snapshot.nodes.append(plot.node) }
+        for block in scape.blocks where seen.insert(block.node.name).inserted {
+            if block.node.kind == .cpu { snapshot.cpuNodes.append(block.node) } else { snapshot.nodes.append(block.node) }
         }
         reconcile(scape: scape, date: date, reduceMotion: reduceMotion, identity: identity,
                   observation: WorldObservation(snapshot: snapshot, telemetry: telemetry))
     }
 
     func reconcile(scape: CityScape, date: Date, reduceMotion: Bool,
-                   identity: ClusterIdentity = ClusterIdentity(), observation next: WorldObservation) {
+                   identity: ClusterIdentity = ClusterIdentity(), observation next: WorldObservation,
+                   clusterID: String = "fixture") {
+        if let current = self.clusterID, current != clusterID {
+            interruptObservations()
+            previousObservation = nil
+            previousAllocations = nil
+            seenJobIDsByPlot.removeAll()
+            vehicles = CityVehicleSystem()
+            crewLedger = CrewLedger()
+            recentEvents.removeAll()
+            mythicEvents.removeAll()
+            agentCache = nil
+            kaijuTravel = nil
+            windDownByPlot = [:]
+            densityTransitions = [:]
+            celebrationsByPlot = [:]
+            arrivalsByPlot = [:]
+            statusRingsByPlot = [:]
+        }
+        self.clusterID = clusterID
         pruneRecentEvents(at: date)
         let previous = previousObservation
+        sites = siteLedger.reconcile(scape: scape, observation: next, clusterID: clusterID, date: date)
+        let reclaimed = Set(sites.compactMap { $0.value.abandonment.removesBuildings ? $0.key : nil })
+        let inventoryChanged = reclaimed != reclaimedPlots
+        reclaimedPlots = reclaimed
         let inputs = MoodInputs(identity: identity, fresh: next.telemetry.freshness(at: date) == .fresh)
         let leaseBoundaryReached = nextLeaseBoundary.map { $0 <= date } ?? false
-        if let previous, moodInputs == inputs, !leaseBoundaryReached, next.hasSameContent(as: previous) {
+        if let previous, moodInputs == inputs, !leaseBoundaryReached, !inventoryChanged, next.hasSameContent(as: previous) {
             if next.snapshot.generatedAt != previous.snapshot.generatedAt { previousObservation = next }
             return
         }
@@ -308,6 +386,7 @@ final class CityWorldSimulation {
         }
         if queuesChanged || moodInputs?.identity != identity {
             let pending = snapshot.gpuPending + snapshot.allCPUPending
+            crewPending = pending
             let ownQueued = pending.first { identity.isOwn($0.user) }
             agentOwnQueuedJob = ownQueued
             agentPendingJobs = Array(pending.lazy.filter { $0.id != ownQueued?.id }.prefix(8))
@@ -340,8 +419,11 @@ final class CityWorldSimulation {
                 kaijuLure = CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
             }
         }
+        stallEvidence.observe(scape: scape, mood: mood, telemetry: next.telemetry, date: date)
         let events = ClusterWorldEvent.diff(previous: previous, current: next, previousTier: previousTier,
-                                            currentTier: mood.tier, identity: identity, at: date, previousAt: observationDate)
+                                            currentTier: mood.tier, identity: identity, at: date, previousAt: observationDate,
+                                            previousAllocations: previousAllocations, currentAllocations: scape.allocations)
+        previousAllocations = scape.allocations
         let queuedOrigins = vehicles.promoteQueuedCars(for: events, scape: scape, at: date, reduceMotion: reduceMotion)
         if queuesChanged, previous?.snapshot.gpuPending != snapshot.gpuPending {
             vehicles.setQueue(snapshot.gpuPending, at: date, reduceMotion: reduceMotion)
@@ -353,7 +435,7 @@ final class CityWorldSimulation {
             case let .jobCompleted(job, plots, _, _, _):
                 for id in plots { endedJobs[id, default: []].insert(job.id) }
                 completedPlots.formUnion(plots)
-            case let .jobFailedOrCancelled(job, plots, _):
+            case let .jobFailedOrCancelled(job, plots, _), let .departedUnknown(job, plots):
                 for id in plots { endedJobs[id, default: []].insert(job.id) }
             default:
                 break
@@ -369,7 +451,55 @@ final class CityWorldSimulation {
         if nextLeaseBoundary != boundary { nextLeaseBoundary = boundary }
         previousObservation = next
         observationDate = date
+        let identityChanged = moodInputs?.identity != identity
         moodInputs = inputs
+        observedSignals = CityMythicSignals.make(scape: scape, mood: mood, vitals: vitals, identity: identity,
+                                                 events: [], date: date)
+        if nodesChanged {
+            let tiers = observedSignals.ruinTiers
+            sitePoses = CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: tiers)
+            cafePlots = Set(scape.plots.lazy.filter {
+                ($0.mode == .lit || $0.mode == .half) && $0.shops.contains { $0.kind == .cafe }
+            }.map(\.id))
+        }
+        let cues = telemetryDirectives(scape: scape, telemetry: next.telemetry, date: date)
+        dependencies.removeAll(keepingCapacity: true)
+        for cue in cues.queue.values where cue.kind == .dependency { dependencies.formUnion(cue.targetPlotIDs) }
+        activityPlots = scape.plots.filter { plot in
+            dependencies.contains(plot.id) || cues[plot.id]?.isStalled == true || densityTransitions[plot.id] != nil
+                || settledEras[plot.id] == .kickoff || plot.node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" }
+        }
+        if nodesChanged || queuesChanged || identityChanged || inventoryChanged {
+            festivalPlots = settledEras.reduce(into: [:]) { lights, entry in
+                if entry.value == .citadel && !reclaimedPlots.contains(entry.key) { lights[entry.key] = 1 }
+            }
+            reconcileRooms(scape: scape, stages: effectiveStages(at: date), rebuild: nodesChanged || inventoryChanged)
+        }
+    }
+
+    /// Only an observation or a physical construction boundary can change room supply.
+    private func reconcileRooms(scape: CityScape, stages: [String: Int], rebuild: Bool) {
+        if rebuild {
+            let live = Set(scape.plots.map(\.id))
+            for id in Set(planInputs.keys).subtracting(live) {
+                planInputs[id] = nil
+                for plan in plansByPlot.removeValue(forKey: id) ?? [] { buildingPlans[plan.id] = nil }
+            }
+        }
+        for plot in scape.plots where rebuild || planStages[plot.id] != stages[plot.id] {
+            let input = PlanInput(plot, stage: stages[plot.id] ?? 0, ruin: observedSignals.ruinTiers[plot.id],
+                                  reclaimed: reclaimedPlots.contains(plot.id))
+            guard planInputs[plot.id] != input else { continue }
+            planInputs[plot.id] = input
+            for plan in plansByPlot[plot.id] ?? [] { buildingPlans.removeValue(forKey: plan.id) }
+            let plans = input.reclaimed ? [] : BuildingPlan.plans(
+                for: plot, stage: input.stage, ruin: input.ruin, reusing: plansByPlot[plot.id] ?? [])
+            plansByPlot[plot.id] = plans
+            for plan in plans { buildingPlans[plan.id] = plan }
+        }
+        planStages = stages
+        crewLedger.reconcile(scape: scape, plans: plansByPlot, pending: crewPending,
+                             identity: moodInputs?.identity ?? ClusterIdentity())
     }
 
     private func reconcilePlots(scape: CityScape, at date: Date, reduceMotion: Bool, hasReconciled: Bool,
@@ -385,7 +515,9 @@ final class CityWorldSimulation {
                          completedPlots: reduceMotion ? [] : completedPlots)
         for plot in scape.plots {
             let id = plot.id
-            let current = Set(plot.node.jobs.lazy.filter(CityVehicleSystem.occupiesCurb).map(\.id))
+            let current = Set(plot.node.jobs.lazy.filter {
+                CityVehicleSystem.occupiesCurb($0) && scape.allocations.primaryPlotID(for: $0.id) == id
+            }.map(\.id))
             let previous = seenJobIDsByPlot[id] ?? []
             seenJobIDsByPlot[id] = current
             vehicles.reconcile(plot: plot, previous: previous, current: current,
@@ -422,7 +554,7 @@ final class CityWorldSimulation {
                 switch event {
                 case .jobStarted, .jobCompleted, .jobFailedOrCancelled, .nodeStateChanged, .leaseExpiring, .jobQueued:
                     mythicEvents.append(StampedWorldEvent(event: event, date: date))
-                case .nodeThermalHot, .weatherTierChanged:
+                case .nodeThermalHot, .weatherTierChanged, .departedUnknown, .leaseAcquired:
                     break
                 }
             }
@@ -634,9 +766,9 @@ final class CityWorldSimulation {
     /// Courtyard festival string-light strength per plot at `date`: full on
     /// citadel plots, fading to zero across a citadel's wind-down.
     func festivalLights(at date: Date) -> [String: Double] {
-        var lights: [String: Double] = [:]
-        for (plotID, era) in settledEras where era == .citadel { lights[plotID] = 1 }
-        for (plotID, windDown) in windDownByPlot where windDown.fromEra == .citadel && lights[plotID] == nil {
+        var lights = festivalPlots
+        for (plotID, windDown) in windDownByPlot where windDown.fromEra == .citadel && lights[plotID] == nil
+            && sites[plotID]?.abandonment.removesBuildings != true {
             let fade = 1 - windDown.progress(at: date)
             if fade > 0 { lights[plotID] = fade }
         }
@@ -731,7 +863,7 @@ final class CityWorldSimulation {
                                   stages: [String: Int], eras: [String: CityRuntimeEra], date: Date,
                                   reduceMotion: Bool) -> (citizens: [CityActivityCitizen], openCafes: Set<String>) {
         var result: [CityActivityCitizen] = []
-        var openCafes = Set<String>()
+        let openCafes = cafePlots
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         if let gate = scape.worksGate {
             for (slot, job) in cpuPending.prefix(placement.cpuQueueSlots.count).enumerated() {
@@ -747,22 +879,20 @@ final class CityWorldSimulation {
             }
         }
 
-        var dependencies = Set<String>()
-        for cue in directives.telemetry.queue.values where cue.kind == .dependency {
-            dependencies.formUnion(cue.targetPlotIDs)
+        var candidates = activityPlots
+        for id in construction.keys where !candidates.contains(where: { $0.id == id }) {
+            if let plot = scape.plots.first(where: { $0.id == id }) { candidates.append(plot) }
         }
-        for plot in scape.plots {
+        for plot in candidates {
             let id = plot.id
-            if (plot.mode == .lit || plot.mode == .half), plot.shops.contains(where: { $0.kind == .cafe }) {
-                openCafes.insert(id)
-            }
+            guard sites[id]?.abandonment.removesBuildings != true else { continue }
             let stalled = directives.telemetry[id]?.isStalled == true
             if (stalled || dependencies.contains(id)), let site = placement.telemetryFrontages[id],
                directives.ruinTiers[id]?.dark != true {
                 let seed = cityStableByteHash(id)
                 let courier = dependencies.contains(id)
                 let heading = CityVehicleHeading(direction: site.tangent).angle
-                let lift = plot.isCivic ? CityRenderer.liveCivicIslandFloatZ(for: plot, time: time, reduceMotion: reduceMotion) : 0
+                let lift = sitePoses[id]?.lift ?? 0
                 func append(role: AgentArchetype, shift: CGFloat, state: AgentState, angle: Int, emote: String, reason: String) {
                     let foot = CityWorldAnchor(x: site.worker.x + site.tangent.dx * shift,
                                                y: site.worker.y + site.tangent.dy * shift, z: site.worker.z + lift)
@@ -833,7 +963,7 @@ final class CityWorldSimulation {
                                                     angle: site.design.scaffoldFace.alongX ? 0 : 4, plotID: id,
                                                     opacity: working ? (reduceMotion && isRising ? Double(eased) : 1) : 0,
                                                     reason: worker.onLift ? "Riding the site hoist" : "Working on the scaffold",
-                                                    footprint: apron)))
+                                                    footprint: apron, scaffoldLift: worker.onLift ? lift : nil)))
                 }
             }
         }
@@ -870,7 +1000,7 @@ final class CityWorldSimulation {
             reduceMotion: reduceMotion, showcase: fantasyShowcase, vitals: vitals, wind: mood.wind,
             events: recentEvents, celebrations: celebrationsByPlot, kaiju: pose, roarAt: kaijuSalute?.start,
             visitor: ufoInvestigationRequestedAt, burner: balloonBurnerStartedAt, river: riverAvoidance,
-            telemetry: telemetryDirectives(scape: scape, telemetry: telemetry, date: date)
+            telemetry: telemetryDirectives(scape: scape, telemetry: telemetry, date: date), sites: sites
         )
         riverAvoidance = result.river
         let directives = result.directives
@@ -885,21 +1015,35 @@ final class CityWorldSimulation {
             walkers.append(point)
             if pedestrian.state == .sprintPanic { fleeing.append(point) }
         }
+        let trafficStart = CityFrameProfiler.start()
         let vehicleFrame = vehicles.frame(scape: scape, placement: staticPaths.placement, date: date,
-                                          reduceMotion: reduceMotion, drawsQueue: band != .province,
-                                          drawsCommute: band != .province, riverTempo: riverTempo,
+                                          reduceMotion: reduceMotion, riverTempo: riverTempo,
                                           walkers: walkers, ufoNotice: directives.ufoNotice,
                                           ferry: CityVehicleSystem.divertFerry(ferry, around: directives.riverAvoidance),
                                           ruinTiers: directives.ruinTiers, telemetry: directives.telemetry,
-                                          fleeing: fleeing, layoutID: staticPaths.agentLayoutID)
+                                          fleeing: fleeing, layoutID: staticPaths.agentLayoutID,
+                                          repairPlots: directives.power.repairPlots)
+        CityFrameProfiler.stop(.traffic, trafficStart)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
         let eras = effectiveEras(at: date)
         let rowboat = CityWatercraftCrew.rowboatPose(time: reduceMotion ? 0 : date.timeIntervalSinceReferenceDate,
                                                     policy: policy, riverAvoidance: directives.riverAvoidance)
+        let roomStart = CityFrameProfiler.start()
+        var stages = effectiveStages(at: date)
+        for (id, transition) in construction { stages[id] = transition.fromStage }
+        if stages != planStages { reconcileRooms(scape: scape, stages: stages, rebuild: false) }
+        let population = CityPopulationConditions(dark: policy.zombieHour || fantasyShowcase == .zombies,
+                                                   evacuating: fantasy.doomsday || fantasy.cthulhu?.stage == .risen,
+                                                   ward: fantasy.golem)
+        let construction = construction.filter { sites[$0.key]?.abandonment.removesBuildings != true }
         var activity = activityCitizens(scape: scape, placement: staticPaths.placement, directives: directives, policy: policy,
-                                        construction: construction, stages: effectiveStages(at: date), eras: eras,
+                                        construction: construction, stages: stages, eras: eras,
                                         date: date, reduceMotion: reduceMotion)
+        activity.citizens = crewLedger.advance(vehicles: vehicleFrame, activities: activity.citizens,
+                                                openCafes: activity.openCafes, policy: policy, population: population,
+                                                agents: agents, at: date)
+        CityFrameProfiler.stop(.population, roomStart)
         activity.citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(
             ferry: vehicleFrame.ferry, rowboat: rowboat, directives: directives
         ))
@@ -912,15 +1056,13 @@ final class CityWorldSimulation {
             hotPlotIDs: moodOverride?.hotPlotIDs ?? agentHotPlotIDs, ownJobIDsByPlot: agentOwnJobIDs,
             pendingJobs: agentPendingJobs, ownQueuedJob: agentOwnQueuedJob,
             events: recentEvents, eventSerial: eventSerial,
-            recentDropoffs: vehicleFrame.recentDropoffs, reduceMotion: reduceMotion,
+            reduceMotion: reduceMotion,
             runningJobs: scape.runningJobs.count,
-            campJoggersActive: policy.campersOutside && !directives.power.blackout,
+            campJoggersActive: policy.campersOutside,
             celebrationPulse: directives.celebrationPulse, ruinTiers: directives.ruinTiers,
-            repairDeployments: vehicleFrame.repairDeployments
+            repairDeployments: vehicleFrame.repairDeployments, coupledCrew: true
         ), hazards: directives.hazards, ufoNotice: directives.ufoNotice, ferry: vehicleFrame.ferry.portCall,
-                       population: .init(dark: policy.zombieHour || fantasyShowcase == .zombies,
-                                         evacuating: fantasy.doomsday || fantasy.cthulhu?.stage == .risen, ward: fantasy.golem),
-                       power: directives.power, policy: policy, activityCitizens: activity.citizens, openCafes: activity.openCafes)
+                       population: population, power: directives.power, policy: policy, activityCitizens: activity.citizens)
         rippleKaijuRoar(directives.kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
         for threat in fantasy.startle where threat != directives.hazards.king?.center {
             agents.startle(awayFrom: threat, radius: 4.5, reason: fantasy.startleReason, at: date)
@@ -944,7 +1086,9 @@ final class CityWorldSimulation {
             identity: moodInputs?.identity ?? ClusterIdentity(),
             telemetry: telemetry,
             agents: agents.frames,
-            vehicles: vehicleFrame, rowboat: rowboat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn,
+            vehicles: vehicleFrame, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms,
+            sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
+            rowboat: rowboat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn,
             cpuPending: cpuPending, construction: construction, corgiLeapingPlotIDs: agents.corgiLeapingPlotIDs(at: date),
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: fantasy.golem.ward > 0 ? fantasy.golem.reasonText ?? titanReason : titanReason,
@@ -964,10 +1108,13 @@ final class CityWorldSimulation {
     /// The live cluster facts the fantasy vignettes (and backdrop shooting
     /// stars) answer to at `date`.
     func mythicSignals(scape: CityScape, date: Date, mood override: ClusterMood? = nil) -> CityMythicSignals {
-        CityMythicSignals.make(
-            scape: scape, mood: override ?? mood, vitals: vitals, identity: moodInputs?.identity ?? ClusterIdentity(),
-            events: mythicEvents, date: date
-        )
+        var signals = observedSignals
+        if let override {
+            signals.tier = override.tier
+            signals.load = override.load
+            signals.pendingGPU = override.pendingGPU
+        }
+        return mythicEvents.isEmpty ? signals : signals.applying(events: mythicEvents, date: date)
     }
 
     func worldSky(scape: CityScape, date: Date, mood: ClusterMood, sample: CityPalette.Sample,

@@ -63,10 +63,7 @@ struct CityHUDModel: Equatable, Sendable {
     let otherJobs: [JobRow]
     let command: String
 
-    /// Per-GPU plot occupancy is a synthetic assignment: SLURM GresUsed counts
-    /// don't identify hardware indices, so the plot ordinal is inferred. The
-    /// caveat lives in tooltips so the rows themselves stay scannable.
-    static let inferredPlotHelp = "Plot position is inferred from the scheduler's allocation count; SLURM does not report which physical GPU is in use."
+    let isVacant: Bool
 
     init(
         plot: CityPlot,
@@ -77,6 +74,7 @@ struct CityHUDModel: Equatable, Sendable {
         let node = plot.node
         let isGPU = node.kind == .gpu
         nodeName = node.name
+        isVacant = plot.mode == .vacant
         hardwareText = InspectorText.hardware(node)
         partitionText = !isGPU && !node.partitions.isEmpty
             ? "Partition \(node.partitions.joined(separator: ", "))"
@@ -90,10 +88,16 @@ struct CityHUDModel: Equatable, Sendable {
             statusKey = node.status
         }
 
-        if isGPU, plot.gpuCount > 1, let resource = plot.gres {
-            plotCaption = "Plot \(plot.gpuIndex) of \(plot.gpuCount)"
+        if isGPU, let resource = plot.gres {
             let use = Self.plotUseText(plot.mode)
-            plotDetail = "\(resource.gpuType) · \(use)\n\(Self.inferredPlotHelp)"
+            let position = plot.gpuCount > 1 ? "Plot \(plot.gpuIndex)/\(plot.gpuCount)" : "Plot"
+            plotCaption = "\(position) · \(use) · \(plot.bindingConfidence.label)"
+            let detail = switch plot.bindingConfidence {
+            case .schedulerConfirmed: "Scheduler device index \(plot.gpuIndex - 1)."
+            case .deterministicEstimate: "The scheduler reports a host assignment, not a physical GPU for this job."
+            case .hostOnly: "Host capacity only. No job is bound to this device."
+            }
+            plotDetail = "\(resource.gpuType) · \(use)\n\(detail)"
         } else {
             plotCaption = nil
             plotDetail = nil
@@ -102,8 +106,8 @@ struct CityHUDModel: Equatable, Sendable {
         var meters: [Meter] = []
         if isGPU {
             meters.append(Meter(.gpu, allocated: Self.reportedGPUUsage(node).map(Double.init), total: Double(node.totalGPUCount)))
-            if let telemetry, !telemetry.devices.isEmpty {
-                meters.append(Meter(.vram, allocated: telemetry.memoryUsedMiB, total: telemetry.memoryTotalMiB))
+            if let reading = telemetry?.reading(for: plot) {
+                meters.append(Meter(.vram, allocated: reading.memoryUsedMiB, total: reading.memoryTotalMiB))
             }
         }
         meters.append(Meter(.cpu, allocation: node.cpu))
@@ -171,7 +175,7 @@ struct CityHUDModel: Equatable, Sendable {
 
     private static func plotUseText(_ mode: CityMode) -> String {
         switch mode {
-        case .vacant: "Free"
+        case .vacant: "Vacant"
         case .lit, .half: "Allocated"
         case .closed: "Unavailable"
         case .unknown: "Usage unknown"
@@ -241,44 +245,32 @@ enum InspectorText {
     }
 }
 
-/// Measured `nvidia-smi` telemetry for one scheduler node, rendered natively so
-/// the inspector and standalone captures share one truthful presentation.
-///
-/// Map plot ordinals are inferred from GresUsed counts while sampled GPU
-/// indices are hardware facts, so the two are never joined: every number here
-/// is node-scoped and labelled as such. Missing values stay missing — nothing
-/// is substituted with zero, and no bar implies job completion.
+/// Hardware measurements and job-placement confidence are independent. Show
+/// stale samples as last known; an absent slot is not the host average.
 struct GPUTelemetrySummaryView: View {
     let snapshot: GPUTelemetrySnapshot
-    let nodeName: String
+    let plot: CityPlot
     let palette: AppPalette
     let now: Date
 
-    init(snapshot: GPUTelemetrySnapshot, nodeName: String, palette: AppPalette, now: Date = Date()) {
-        self.snapshot = snapshot
-        self.nodeName = nodeName
-        self.palette = palette
-        self.now = now
-    }
-
     var body: some View {
-        let node = snapshot.nodes[nodeName]
-        let hasMeasurements = node?.devices.isEmpty == false
-        let sampledAt = hasMeasurements ? snapshot.sampledAt : nil
-        let freshness = hasMeasurements ? snapshot.freshness(at: now) : .unavailable
+        let node = snapshot.nodes[plot.node.name]
+        let reading = node?.reading(for: plot)
+        let sampledAt = reading == nil ? nil : snapshot.sampledAt
+        let freshness = reading == nil ? GPUTelemetryFreshness.unavailable : snapshot.freshness(at: now)
         let status = Self.sampleStatusText(freshness: freshness, sampledAt: sampledAt, now: now)
         let sample = Self.compactSampleText(freshness: freshness, sampledAt: sampledAt, now: now, forInspector: true)
-        let utilization = node.map(Self.utilizationText)
-        let reporting = node.flatMap { $0.isPartial ? Self.coverageText($0) : nil }
-        let measurements = node.map(Self.metricRows) ?? []
+        let scope = reading?.isDeviceReading == true ? "GPU #\(plot.gpuIndex - 1)" : "Host"
+        let utilization = reading?.utilizationPercent.map { String(format: "%.0f%% util", $0) }
+        let measurements = Self.metricRows(reading, node: node)
         let sourceError = snapshot.readError
-        let display = [node == nil ? "No sample for this node" : sample,
-                       sourceError == nil ? nil : "Source unreadable", reporting, utilization]
+        let display = [reading == nil ? "No sample for this slot" : "\(scope) · \(sample)",
+                       sourceError == nil ? nil : "Source unreadable", utilization]
             .compactMap { $0 } + measurements.map(\.value)
-        let details = [status, utilization.map { "Utilization: \($0)" } ?? "No sample for this node", reporting]
-            .compactMap { $0 } + measurements.map { "\($0.label): \($0.value)" }
-                + (sourceError == nil ? [] : ["Source unreadable"])
-        let help = ["Whole-node nvidia-smi reading for \(nodeName); individual plots are not measured."]
+        let details = [status, utilization ?? "Utilization unavailable"]
+            + measurements.map { "\($0.label): \($0.value)" }
+            + (sourceError == nil ? [] : ["Source unreadable"])
+        let help = ["\(plot.node.name) · \(scope) · \(plot.bindingConfidence.label)"]
             + details + [sourceError].compactMap { $0 }
 
         HStack {
@@ -291,7 +283,7 @@ struct GPUTelemetrySummaryView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Measured GPU telemetry for node \(nodeName)")
+        .accessibilityLabel("Measured \(scope) telemetry for \(plot.node.name)")
         .help(help.joined(separator: "\n"))
     }
 
@@ -346,25 +338,23 @@ struct GPUTelemetrySummaryView: View {
         return seconds < 0 ? "\(duration) ahead of this Mac's clock" : "\(duration) ago"
     }
 
-    static func utilizationText(_ node: GPUNodeTelemetry) -> String {
-        guard let utilization = node.utilizationPercent else { return "Not reported" }
-        return String(format: "%.0f%%", utilization)
-    }
-
-    /// Shown only for partial coverage: with every GPU reporting there is
-    /// nothing to qualify.
-    static func coverageText(_ node: GPUNodeTelemetry) -> String {
-        "\(node.reportingDeviceCount) of \(node.deviceCount) GPUs"
-    }
-
-    /// Only aggregates the telemetry model already vouched for as complete.
-    static func metricRows(_ node: GPUNodeTelemetry) -> [(label: String, value: String)] {
+    static func metricRows(_ slot: SlotTelemetry?, node: GPUNodeTelemetry?) -> [(label: String, value: String)] {
+        guard let slot else { return [] }
         var rows: [(label: String, value: String)] = []
-        if let power = node.powerDrawWatts {
+        if let power = slot.powerDrawWatts {
             rows.append(("Power", "\(power.formatted(.number.precision(.fractionLength(0)))) W"))
+        } else if !slot.isDeviceReading, let node, let power = node.reportedPower {
+            rows.append(("Reported power", String(format: "%.0f W (%d/%d GPUs)", power.watts, power.count, node.deviceCount)))
         }
-        if let temperature = node.temperatureCelsius {
-            rows.append(("Peak temp", String(format: "%.0f °C", temperature)))
+        if !slot.isDeviceReading, let node {
+            if node.isPartial { rows.append(("Utilization coverage", "\(node.reportingDeviceCount)/\(node.deviceCount) GPUs")) }
+            if let memory = node.reportedMemory, memory.count < node.deviceCount {
+                rows.append(("Reported VRAM", String(format: "%.0f%% VRAM (%d/%d GPUs)", 100 * memory.used / memory.total,
+                                                     memory.count, node.deviceCount)))
+            }
+        }
+        if let temperature = slot.temperatureCelsius {
+            rows.append((slot.isDeviceReading ? "Temperature" : "Peak temp", String(format: "%.0f °C", temperature)))
         }
         return rows
     }
@@ -489,7 +479,8 @@ private struct JobList: View {
     }
 
     private var noJobsText: String {
-        switch model.statusKey {
+        if model.isVacant { return "No jobs on this plot" }
+        return switch model.statusKey {
         case .drain: "None reported"
         case .unknown: "Unknown"
         case .busy, .partial: "Not reported"
@@ -592,7 +583,8 @@ struct CityHUDView: View {
             plot: plot,
             sshHost: sshHost,
             identity: identity,
-            telemetry: showsTelemetry && plot.node.kind == .gpu ? gpuTelemetry.nodes[plot.node.name] : nil
+            telemetry: showsTelemetry && plot.node.kind == .gpu && gpuTelemetry.freshness(at: now) == .fresh
+                ? gpuTelemetry.nodes[plot.node.name] : nil
         )
     }
 
@@ -636,7 +628,7 @@ struct CityHUDView: View {
             Hairline(palette: palette)
             UtilizationMeters(meters: model.meters, palette: palette)
             if plot.node.kind == .gpu, showsTelemetry {
-                GPUTelemetrySummaryView(snapshot: gpuTelemetry, nodeName: model.nodeName, palette: palette, now: now)
+                GPUTelemetrySummaryView(snapshot: gpuTelemetry, plot: plot, palette: palette, now: now)
             }
             Hairline(palette: palette)
         }
@@ -731,9 +723,9 @@ struct CityHUDView: View {
         HStack(spacing: 5) {
             PlotMark(color: palette.status(.partial))
             if let lastSuccessfulAt {
-                Text("Last known · updated \(lastSuccessfulAt, style: .relative)")
+                Text("Scheduler stale · \(GPUTelemetrySummaryView.ageText(sampledAt: lastSuccessfulAt, now: now, spaced: true))")
             } else {
-                Text("Last known · may be outdated")
+                Text("Scheduler stale · last update unknown")
             }
         }
         .font(palette.text(11))

@@ -38,6 +38,7 @@ NODE_KEYS = {
     "gpus_used",
     "cpus_total",
     "cpus_alloc",
+    "cpus_idle",
     "mem_total_mb",
     "mem_alloc_mb",
     "reason",
@@ -50,12 +51,13 @@ JOB_KEYS = {
     "partition",
     "nodes",
     "gpus",
+    "gres",
     "elapsed_s",
     "time_limit_s",
     "reason",
 }
 RESERVATION_KEYS = {"name", "nodes", "start", "end", "users"}
-VALID_STATES = {"idle", "mixed", "allocated", "drain", "down", "reserved", "unknown"}
+OPTIONAL_NODE_KEYS = {"gpu_usage_source", "last_busy_at"}
 
 
 def read_fixture(name: str) -> str:
@@ -129,10 +131,10 @@ class TestStateMapping(unittest.TestCase):
             "mix": "mixed",
             "mixed": "mixed",
             "alloc": "allocated",
-            "comp": "allocated",
+            "comp": "completing",
             "drain": "drain",
-            "drng": "drain",
-            "drned": "drain",
+            "drng": "draining",
+            "drned": "drained",
             "down": "down",
             "resv": "reserved",
         }
@@ -140,26 +142,29 @@ class TestStateMapping(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(ps.normalize_state(raw), expected)
 
-    def test_flags_are_stripped(self):
+    def test_compact_and_named_health_flags_are_preserved(self):
         cases = {
-            "idle*": "idle",
-            "mix~": "mixed",
-            "alloc#": "allocated",
-            "drng%": "drain",
-            "drned!": "drain",
-            "down@": "down",
-            "resv^": "reserved",
-            "idle-": "idle",
-            "idle$": "idle",
-            "idle+": "idle",
-            "*~#%!@^-$+idle": "idle",
+            "idle*": "idle*",
+            "mix~": "mixed~",
+            "alloc#": "allocated#",
+            "drng%": "draining%",
+            "drned!": "drained!",
+            "down@": "down@",
+            "resv^": "reserved^",
+            "idle-": "idle-",
+            "idle$": "idle$",
+            "idle+": "idle+",
+            "MIX+MAINT+FAIL+REBOOT_ISSUED": "mixed+maint+fail+reboot_issued",
+            "BOOT": "boot",
+            "MAINT": "maint",
+            "FAILG": "failing",
         }
         for raw, expected in cases.items():
             with self.subTest(raw=raw):
                 self.assertEqual(ps.normalize_state(raw), expected)
 
     def test_unknown_states_are_unknown(self):
-        for raw in ("boot", "maint", "future", ""):
+        for raw in ("future", ""):
             with self.subTest(raw=raw):
                 self.assertEqual(ps.normalize_state(raw), "unknown")
 
@@ -196,8 +201,8 @@ class TestNodeParsing(unittest.TestCase):
         self.assertEqual(node["state"], "idle")
         self.assertEqual(node["gpu_type"], "h200")
         self.assertEqual(node["gpus_total"], 4)
-        self.assertEqual(node["gpus_used"], 0)
-        self.assertEqual(node["gpus"], [{"type": "h200", "total": 4, "used": 0}])
+        self.assertIsNone(node["gpus_used"])
+        self.assertEqual(node["gpus"], [{"type": "h200", "total": 4, "used": None}])
         self.assertEqual(node["cpus_alloc"], 0)
         self.assertEqual(node["cpus_total"], 64)
         self.assertEqual(node["mem_total_mb"], 515000)
@@ -211,16 +216,17 @@ class TestNodeParsing(unittest.TestCase):
         self.assertEqual(nodes[0]["gpus_total"], 4)
         self.assertEqual(nodes[0]["gpus"], [{"type": "h200", "total": 4, "used": 2}])
 
-    def test_gres_used_presence_map(self):
-        raw = "n1|idle|gpu:h200:4|0/64/0/64|515000|(null)|gpu\n"
+    def test_gres_used_provenance_requires_scheduler_measurement(self):
+        raw = "n1|idle|gpu:h200:4|N/A|0/64/0/64|515000|(null)|gpu\n"
         raw += "n2|mixed|gpu:h200:4|gpu:h200:2|32/64/0/64|515000|(null)|gpu\n"
-        present: dict = {}
-        ps.parse_sinfo(raw, present)
-        self.assertEqual(present, {"n1": False, "n2": True})
+        n1, n2 = ps.parse_sinfo(raw)
+        self.assertNotIn("gpu_usage_source", n1)
+        self.assertIsNone(n1["gpus_used"])
+        self.assertEqual(n2["gpu_usage_source"], "slurm_gres_used")
 
     def test_reason_and_flags(self):
         nodes = ps.parse_sinfo("n3|drng*|gpu:A100:2|gpu:A100:0|0/48/0/48|257000|KernelPanic|gpu\n")
-        self.assertEqual(nodes[0]["state"], "drain")
+        self.assertEqual(nodes[0]["state"], "draining*")
         self.assertEqual(nodes[0]["reason"], "KernelPanic")
 
     def test_partition_star_is_stripped(self):
@@ -303,7 +309,7 @@ class TestNodelistExpansion(unittest.TestCase):
 
 class TestSqueueParsing(unittest.TestCase):
     def test_running_and_pending(self):
-        jobs = ps.parse_squeue(read_fixture("squeue.txt"), "gpu")
+        jobs = ps.parse_squeue(read_fixture("squeue.txt"))
         by_id = {job["id"]: job for job in jobs}
         self.assertEqual(by_id["1001"]["state"], "RUNNING")
         self.assertEqual(by_id["1001"]["nodes"], ["n15", "n16"])
@@ -316,25 +322,28 @@ class TestSqueueParsing(unittest.TestCase):
         self.assertEqual(by_id["1004"]["state"], "PENDING")
         self.assertEqual(by_id["1004"]["nodes"], [])
         self.assertEqual(by_id["1004"]["reason"], "Resources")
-        self.assertIsNotNone(by_id["1004"]["start_estimate"])
+        self.assertEqual(by_id["1004"]["start_estimate"], ps.to_iso8601("2026-10-06T09:00:00"))
         self.assertNotIn("start_time", by_id["1004"])
         self.assertIsNone(by_id["1005"]["time_limit_s"])
 
     def test_retains_scheduler_dependency_and_reservation(self):
-        line = "42|alice|eval|PENDING|0:00|1:00:00|1||Dependency|N/A|N/A|gpu:1|afterok:41|workshop"
-        job, = ps.parse_squeue(line, "gpu")
+        line = "42|alice|eval|PENDING|0:00|1:00:00|1||Dependency|N/A|gpu|gpu:1|afterok:41|workshop"
+        job, = ps.parse_squeue(line)
         self.assertEqual(job["dependency"], "afterok:41")
         self.assertEqual(job["reservation"], "workshop")
 
-    def test_short_and_unknown_lines_ignored(self):
-        self.assertEqual(ps.parse_squeue("1001|alice\n", "gpu"), [])
-        long_line = "1|a|j|COMPLETING|0:01|1:00:00|1|n1|n1|2026-10-05T00:00:00|N/A|gpu:1\n"
-        self.assertEqual(ps.parse_squeue(long_line, "gpu"), [])
+    def test_short_lines_are_ignored_and_allocated_nonrunning_states_are_preserved(self):
+        self.assertEqual(ps.parse_squeue("1001|alice\n"), [])
+        cpu = "1|a|j|COMPLETING|0:01|1:00:00|1|c1|c1|2026-10-05T00:00:00|normal|(null)\n"
+        job, = ps.parse_squeue(cpu + cpu.replace("|normal|", "|debug|"))
+        self.assertEqual((job["state"], job["partition"], job["nodes"], job["gpus"]),
+                         ("COMPLETING", "normal,debug", ["c1"], 0))
 
-    def test_eleven_field_lines_get_zero_gpus(self):
-        line = "1|a|j|RUNNING|0:01|1:00:00|1|n1|n1|2026-10-05T00:00:00|N/A\n"
-        jobs = ps.parse_squeue(line, "gpu")
-        self.assertEqual(jobs[0]["gpus"], 0)
+    def test_missing_gres_is_unknown_not_a_cpu_request(self):
+        line = "1|a|j|RUNNING|0:01|1:00:00|1|n1|n1|2026-10-05T00:00:00|gpu\n"
+        job, = ps.parse_squeue(line)
+        self.assertIsNone(job["gpus"])
+        self.assertIsNone(job["gres"])
 
 
 class TestReservationParsing(unittest.TestCase):
@@ -412,7 +421,7 @@ class TestContract(unittest.TestCase):
     def test_top_level_shape(self):
         self.assertEqual(
             set(self.status),
-            {"schema", "cluster", "generated_at", "topology_fingerprint", "nodes", "jobs", "reservations"},
+            {"schema", "cluster", "generated_at", "topology_fingerprint", "nodes", "jobs", "reservations", "coverage"},
         )
         self.assertEqual(self.status["schema"], SCHEMA)
         self.assertEqual(self.status["cluster"], "Colby HPC")
@@ -428,21 +437,20 @@ class TestContract(unittest.TestCase):
         self.assertTrue(nodes)
         for node in nodes:
             with self.subTest(node=node.get("name")):
-                self.assertEqual(set(node), NODE_KEYS)
-                self.assertIn(node["state"], VALID_STATES)
+                self.assertEqual(set(node) - OPTIONAL_NODE_KEYS, NODE_KEYS)
                 self.assertIsInstance(node["partitions"], list)
                 self.assertIsInstance(node["gpus"], list)
                 for gpu in node["gpus"]:
                     self.assertEqual(set(gpu), {"type", "total", "used"})
                     self.assertTrue(gpu["type"] is None or isinstance(gpu["type"], str))
                     self.assertIsInstance(gpu["total"], int)
-                    self.assertIsInstance(gpu["used"], int)
+                    self.assertTrue(gpu["used"] is None or isinstance(gpu["used"], int))
                 self.assertIsInstance(node["gpus_total"], int)
-                self.assertIsInstance(node["gpus_used"], int)
+                self.assertTrue(node["gpus_used"] is None or isinstance(node["gpus_used"], int))
                 self.assertIsInstance(node["cpus_total"], int)
                 self.assertIsInstance(node["cpus_alloc"], int)
                 self.assertIsInstance(node["mem_total_mb"], int)
-                self.assertIsInstance(node["mem_alloc_mb"], int)
+                self.assertTrue(node["mem_alloc_mb"] is None or isinstance(node["mem_alloc_mb"], int))
                 self.assertTrue(node["gpu_type"] is None or isinstance(node["gpu_type"], str))
                 self.assertTrue(node["reason"] is None or isinstance(node["reason"], str))
 
@@ -451,21 +459,26 @@ class TestContract(unittest.TestCase):
         self.assertGreater(by_name["n15"]["gpus_total"], 0)
         self.assertEqual(by_name["n20"]["gpu_type"], "A100")
         self.assertEqual(by_name["n20"]["gpus_used"], 2)
-        self.assertEqual(by_name["n21"]["state"], "drain")
+        self.assertEqual(by_name["n21"]["state"], "draining*")
         self.assertEqual(by_name["n21"]["reason"], "KernelPanic")
         self.assertEqual(by_name["n30"]["gpu_type"], "1g.20gb")
         self.assertEqual(by_name["n30"]["gpus_total"], 7)
         self.assertTrue(any(node["gpus_total"] > 0 for node in self.status["nodes"]))
 
-    def test_node_memory_uses_scheduler_allocation_and_preserves_partition_scope(self):
+    def test_census_includes_cpu_capacity_and_distinguishes_zero_from_missing_ram(self):
         by_name = {node["name"]: node for node in self.status["nodes"]}
-        self.assertNotIn("cpu1", by_name)
+        self.assertEqual(by_name["cpu1"]["partitions"], ["normal", "debug"])
+        self.assertEqual(by_name["cpu1"]["mem_alloc_mb"], 32000)
+        self.assertEqual(by_name["cpu1"]["cpus_idle"], 24)
         self.assertEqual(by_name["n16"]["mem_total_mb"], 515000)
         self.assertEqual(by_name["n16"]["mem_alloc_mb"], 128000)
         self.assertEqual(by_name["n20"]["mem_alloc_mb"], 64000)
-        for name in ("n15", "n21", "n22", "n30", "n31"):
+        self.assertEqual(by_name["n15"]["mem_alloc_mb"], 0)
+        self.assertEqual(by_name["n15"]["last_busy_at"], "2026-10-05T12:30:00+00:00")
+        for name in ("n21", "n22", "n30", "n31"):
             with self.subTest(node=name):
-                self.assertEqual(by_name[name]["mem_alloc_mb"], 0)
+                self.assertIsNone(by_name[name]["mem_alloc_mb"])
+        self.assertEqual(self.status["coverage"]["node_details"]["status"], "partial")
 
     def test_jobs_are_contract_valid(self):
         states = {job["state"] for job in self.status["jobs"]}
@@ -473,9 +486,8 @@ class TestContract(unittest.TestCase):
         self.assertIn("PENDING", states)
         for job in self.status["jobs"]:
             with self.subTest(job=job.get("id")):
-                self.assertIn(job["state"], {"RUNNING", "PENDING"})
+                self.assertIn(job["state"], {"RUNNING", "PENDING", "COMPLETING"})
                 self.assertTrue(JOB_KEYS.issubset(job))
-                self.assertEqual(job["partition"], "gpu")
                 self.assertIsInstance(job["gpus"], int)
                 self.assertIsInstance(job["nodes"], list)
                 self.assertTrue(job["elapsed_s"] is None or isinstance(job["elapsed_s"], int))
@@ -484,10 +496,15 @@ class TestContract(unittest.TestCase):
                 if job["state"] == "RUNNING":
                     self.assertEqual(job["reason"], None)
 
-    def test_partition_option_is_applied(self):
-        status = fixture_status(partition="debug")
-        self.assertTrue(status["jobs"])
-        self.assertTrue(all(job["partition"] == "debug" for job in status["jobs"]))
+    def test_scoped_census_is_partial_and_never_relabels_job_partitions(self):
+        status = fixture_status(partitions="normal,debug")
+        jobs = {job["id"]: job for job in status["jobs"]}
+        self.assertEqual(jobs["1008"]["partition"], "normal,debug")
+        self.assertEqual(jobs["1008"]["gpus"], 0)
+        self.assertEqual(jobs["1007"]["nodes"], ["cpu1"])
+        self.assertEqual(jobs["1001"]["partition"], "gpu")
+        self.assertEqual(status["coverage"]["jobs"]["status"], "partial")
+        self.assertEqual(status["coverage"]["nodes"]["partitions"], ["normal", "debug"])
 
     def test_reservations_are_contract_valid(self):
         reservations = self.status["reservations"]
@@ -500,34 +517,23 @@ class TestContract(unittest.TestCase):
                 for key in ("start", "end"):
                     self.assertIsNotNone(dt.datetime.fromisoformat(reservation[key]).utcoffset())
 
-    def test_running_job_gpus_are_summed_per_node_without_gres_used(self):
-        sinfo = "n9|alloc|gpu:h200:8|64/128/0/128|1030000|(null)|gpu\n"
-        squeue = (
-            "1|alice|a|RUNNING|1:00|1:00:00|1|n9|n9|N/A|N/A|gpu:h200:1\n"
-            "2|bob|b|RUNNING|1:00|1:00:00|1|n9|n9|N/A|N/A|gpu:H200:3\n"
-        )
-        status = ps.build_status(sinfo, squeue, "", partition="gpu")
-        self.assertEqual(status["nodes"][0]["gpus_used"], 4)
-
-    def test_untyped_running_usage_is_assigned_only_to_a_sole_configured_type(self):
+    def test_multinode_job_requests_do_not_invent_node_usage_or_device_binding(self):
         sinfo = (
             "n1|mixed|gpu:B200:2|32/64/0/64|515000|(null)|gpu\n"
             "n2|mixed|gpu:B200:2,gpu:1g35gb:4|32/64/0/64|515000|(null)|gpu\n"
-            "n3|mixed|gpu:2|32/64/0/64|515000|(null)|gpu\n"
         )
-        squeue = (
-            "1|alice|a|RUNNING|1:00|1:00:00|3|n[1-3]|n[1-3]|N/A|N/A|gres/gpu:1\n"
-            "2|alice|b|RUNNING|1:00|1:00:00|1|n2|n2|N/A|N/A|gres/gpu:1g35gb:2\n"
+        squeue = "1|alice|a|RUNNING|1:00|1:00:00|2|n[1-2]|n[1-2]|N/A|gpu|gres/gpu:B200:1\n"
+        census = ps.build_status(sinfo, squeue, "")
+        self.assertTrue(all(node["gpus_used"] is None for node in census["nodes"]))
+        job, = census["jobs"]
+        self.assertEqual(job["gres"], "gres/gpu:B200:1")
+        self.assertNotIn("allocated_gpus", job)
+
+    def test_untyped_observed_gres_does_not_imply_type_specific_usage_on_a_mixed_host(self):
+        node, = ps.parse_sinfo(
+            "n1|mixed|gpu:B200:2,gpu:1g35gb:4|gpu:1,gpu:B200:1|32/64/0/64|515000|(null)|gpu\n"
         )
-        n1, n2, n3 = ps.build_status(sinfo, squeue, "")["nodes"]
-        self.assertEqual(n1["gpus"], [{"type": "B200", "total": 2, "used": 1}])
-        self.assertEqual(n1["gpus_used"], 1)
-        self.assertEqual(
-            n2["gpus"],
-            [{"type": "B200", "total": 2, "used": 0}, {"type": "1g35gb", "total": 4, "used": 2}],
-        )
-        self.assertEqual(n2["gpus_used"], 0)
-        self.assertEqual(n3["gpus"], [{"type": None, "total": 2, "used": 1}])
+        self.assertEqual([gpu["used"] for gpu in node["gpus"]], [None, None])
 
     def test_explicit_gres_used_wins_even_when_zero(self):
         sinfo = "n1|mixed|gpu:A100:2,gpu:1g.20gb:7|(null)|32/64/0/64|515000|(null)|gpu\n"
@@ -598,7 +604,7 @@ class TestAnonymization(unittest.TestCase):
             self.assertIn(self.expected_mask("cdiaz"), reservation_users)
             self.assertNotIn("cdiaz", reservation_users)
             for node in payload["nodes"]:
-                self.assertEqual(set(node), NODE_KEYS)
+                self.assertEqual(set(node) - OPTIONAL_NODE_KEYS, NODE_KEYS)
 
     def test_cli_without_flag_keeps_names(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -622,7 +628,7 @@ class TestFixtureModeCli(unittest.TestCase):
             self.assertEqual(by_name["n16"]["mem_alloc_mb"], 128000)
             self.assertTrue(payload["nodes"])
             states = {job["state"] for job in payload["jobs"]}
-            self.assertEqual(states, {"RUNNING", "PENDING"})
+            self.assertEqual(states, {"RUNNING", "PENDING", "COMPLETING"})
             self.assertTrue(any(node["gpus_total"] > 0 for node in payload["nodes"]))
             self.assertEqual(sorted(os.listdir(directory)), ["status.json"])
 
@@ -636,7 +642,8 @@ class TestFixtureModeCli(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             payload = json.loads(destination.read_text(encoding="utf-8"))
             self.assertTrue(payload["nodes"])
-            self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {0})
+            self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {None})
+            self.assertEqual(payload["coverage"]["node_details"], {"status": "unavailable", "observed_at": None})
 
     def test_missing_fixture_reports_clear_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -690,6 +697,13 @@ class TestMainInProcess(unittest.TestCase):
         def fake_run(command, *, timeout, **kwargs):
             self.assertGreater(timeout, 0)
             self.assertLessEqual(timeout, 15)
+            if command[0] in ("sinfo", "squeue"):
+                self.assertIn("--all", command)
+                self.assertNotIn("-p", command)
+            if command[0] == "squeue":
+                self.assertIn("%S", command[-1])
+                self.assertIn("%P", command[-1])
+                self.assertNotIn("%V", command[-1])
             key = tuple(command if command[0] == "scontrol" else command[:1])
             fixture = captures[key]
             output = read_fixture(fixture)
@@ -734,8 +748,13 @@ class TestMainInProcess(unittest.TestCase):
                 self.assertEqual(by_name["n16"]["mem_alloc_mb"], 128000)
                 self.assertTrue(payload["jobs"])
                 self.assertEqual(payload["reservations"], [])
+                self.assertEqual(payload["coverage"]["reservations"], {"status": "unavailable", "observed_at": None})
+                for section in ("nodes", "jobs"):
+                    coverage = payload["coverage"][section]
+                    self.assertEqual(coverage["status"], "complete")
+                    self.assertIsNotNone(dt.datetime.fromisoformat(coverage["observed_at"]).utcoffset())
 
-    def test_memory_query_timeout_keeps_reservations_and_uses_legacy_zero(self):
+    def test_memory_query_timeout_keeps_reservations_and_reports_unknown_ram(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "status.json"
             code, stderr = self.run_live(destination, "scontrol-nodes.txt", "timeout")
@@ -743,21 +762,22 @@ class TestMainInProcess(unittest.TestCase):
             self.assertIn("scontrol --oneliner show nodes: timed out", stderr)
             payload = json.loads(destination.read_text(encoding="utf-8"))
             self.assertTrue(payload["nodes"])
-            self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {0})
+            self.assertEqual({node["mem_alloc_mb"] for node in payload["nodes"]}, {None})
             self.assertTrue(payload["reservations"])
+            self.assertEqual(payload["coverage"]["node_details"], {"status": "unavailable", "observed_at": None})
 
 
 class TestHelpers(unittest.TestCase):
     def test_memory_parsing(self):
         self.assertEqual(ps.parse_memory_mb("515000"), 515000)
         self.assertEqual(ps.parse_memory_mb("64000M"), 64000)
-        self.assertEqual(ps.parse_memory_mb("(null)"), 0)
-        self.assertEqual(ps.parse_memory_mb("garbage"), 0)
+        self.assertIsNone(ps.parse_memory_mb("(null)"))
+        self.assertIsNone(ps.parse_memory_mb("garbage"))
 
     def test_cpu_count_parsing(self):
-        self.assertEqual(ps.parse_cpu_counts("16/64/0/64"), (16, 64))
-        self.assertEqual(ps.parse_cpu_counts("0/64/0/64"), (0, 64))
-        self.assertEqual(ps.parse_cpu_counts("bogus"), (0, 0))
+        self.assertEqual(ps.parse_cpu_counts("16/40/8/64"), (16, 40, 64))
+        self.assertEqual(ps.parse_cpu_counts("0/64/0/64"), (0, 64, 64))
+        self.assertEqual(ps.parse_cpu_counts("bogus"), (None, None, None))
 
     def test_iso_conversion(self):
         converted = ps.to_iso8601("2026-10-05T14:30:00")

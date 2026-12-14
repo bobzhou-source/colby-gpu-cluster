@@ -259,13 +259,18 @@ final class CityVoxelLightingTests: XCTestCase {
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic && !$0.buildings.isEmpty })
         let building = try XCTUnwrap(plot.buildings.first)
         let design = CityVoxelBuildings.Design(plot: plot, building: building, slot: 0)
-        let idle = CityVoxelBuildings.Activity(state: .free, heat: 0, occupancy: 0, owner: false)
-        let busy = CityVoxelBuildings.Activity(state: .allocated, heat: 4, occupancy: 4, owner: true)
-        let abandoned = CityVoxelBuildings.Activity(state: .allocated, heat: 4, occupancy: 4, owner: true, ruin: .abandoned)
+        let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: 10, ruin: nil).first)
+        let idle = CityVoxelBuildings.Activity(state: .free, heat: 0, owner: false)
+        let mask = RoomEmissionMask(plan: plan, occupied: Set(plan.rooms.map(\.id)), powered: true,
+                                    light: .night, material: .init(heat: 4, owner: true, running: true))
+        let busy = CityVoxelBuildings.Activity(state: .allocated, heat: 4, owner: true, emission: mask)
+        let abandoned = CityVoxelBuildings.Activity(state: .allocated, heat: 4, owner: true, ruin: .abandoned, emission: mask)
         func emittingGlass(_ state: CityVoxelBuildings.Activity) -> Int {
             let buffer = CityVoxelBuildings.stack(design: design, building: building, activity: state,
                                                   height: design.height, complete: true).rasterize()
-            return buffer.pixels.count { $0.material == .glass && $0.emission > 0 }
+            return buffer.pixels.count {
+                $0.material == .glass && state.emission.emission(Int($0.emissionGroup), maximum: $0.emission) > 0
+            }
         }
         let running = emittingGlass(busy)
         XCTAssertGreaterThan(running, emittingGlass(idle))
@@ -296,5 +301,85 @@ final class CityVoxelLightingTests: XCTestCase {
         XCTAssertEqual(builds, 1)
         XCTAssertFalse(render(0, angle: 1) === night)
         XCTAssertEqual(builds, 2)
+    }
+
+    func testRoomAndMaterialLayersShadeOnlyTaggedPixelsWithoutRebuildingGeometry() throws {
+        var inventory = MasonryInventory()
+        for bay in 0..<257 {
+            inventory.add(mass: 0, floor: 0, side: false, distanceFromCorner: bay,
+                          position: SIMD3(bay, 12, 10), width: 1, height: 8)
+        }
+        let plan = BuildingPlan(id: BuildingID(plotID: "layered facade", slot: 0), inventory: inventory,
+                                origin: CityWorldAnchor(x: 0, y: 0, z: 0), operational: true,
+                                entrances: [], roofSockets: [],
+                                physicalBounds: CityWorldBox(x: 0, y: 0, w: 8, d: 1, z1: 1))
+        let room = try XCTUnwrap(plan.rooms.last)
+        let occupied = RoomEmissionMask(plan: plan, occupied: [room.id], powered: true, light: .night)
+        let vacant = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night)
+        let heated = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night, material: .init(heat: 4))
+        var stack = block()
+        stack.box(0, 12, 10, 5, 1, 8, 0x253044, material: .glass, emission: 255, emissionGroup: 1)
+        stack.box(-8, 12, 10, 5, 1, 8, 0x253044, material: .glass, emission: 255, emissionGroup: 257)
+        stack.box(0, 12, 24, 5, 1, 8, 0x253044, material: .metal, emissionGroup: RoomEmissionMask.fins)
+        let buffer = stack.rasterize()
+        let cache = CityVoxelCache()
+        var builds = 0
+        func render(_ emission: RoomEmissionMask) -> CGImage {
+            cache.sprite(key: "layered facade", angle: 0, sample: CityPalette.sample(t: 0), lights: [],
+                         storm: false, flash: false, emission: emission) {
+                builds += 1
+                return buffer
+            }.image
+        }
+
+        let off = render(vacant)
+        let on = render(occupied)
+        let hot = render(heated)
+        XCTAssertTrue(off === render(vacant))
+        XCTAssertTrue(on === render(occupied))
+        XCTAssertTrue(hot === render(heated))
+        XCTAssertEqual(builds, 1)
+        let dark = [UInt8](try XCTUnwrap(off.dataProvider?.data) as Data)
+        let light = [UInt8](try XCTUnwrap(on.dataProvider?.data) as Data)
+        let warm = [UInt8](try XCTUnwrap(hot.dataProvider?.data) as Data)
+        XCTAssertTrue(buffer.pixels.contains(where: { $0.emissionGroup == 1 }))
+        var changedRoom = false, changedMaterial = false
+        for index in buffer.pixels.indices {
+            let start = index * 4
+            let rgb = start..<start + 3
+            let group = buffer.pixels[index].emissionGroup
+            if dark[rgb] != light[rgb] {
+                XCTAssertEqual(group, 257, "room state must only affect its own aperture")
+                changedRoom = true
+            }
+            if dark[rgb] != warm[rgb] {
+                XCTAssertEqual(group, RoomEmissionMask.fins, "heat must only affect the designated material")
+                changedMaterial = true
+            }
+            XCTAssertEqual(dark[start + 3], light[start + 3], "emission preserves silhouette")
+            XCTAssertEqual(dark[start + 3], warm[start + 3], "material preserves silhouette")
+        }
+        XCTAssertTrue(changedRoom)
+        XCTAssertTrue(changedMaterial)
+    }
+
+    func testSubNativePlacementScaleReusesGeometryButKeepsWorldSpaceLighting() throws {
+        let cache = CityVoxelCache()
+        var builds = 0
+        func render(_ scale: Float, _ lights: [CityPixelLight] = []) -> CGImage {
+            cache.sprite(key: "scaled block", angle: 0, sample: CityPalette.sample(t: 0), lights: lights,
+                         storm: false, flash: false, modelScale: scale) {
+                builds += 1
+                return block().rasterize(modelScale: scale)
+            }.image
+        }
+        XCTAssertTrue(render(0.5) === render(0.75))
+        let lamp = CityPixelLight(position: SIMD3(10, 12, 28), color: 0xFFB943, radius: 25, intensity: 1)
+        let small = render(0.5, [lamp])
+        let larger = render(0.75, [lamp])
+        let smallPixels = try XCTUnwrap(small.dataProvider?.data) as Data
+        let largerPixels = try XCTUnwrap(larger.dataProvider?.data) as Data
+        XCTAssertNotEqual(smallPixels, largerPixels)
+        XCTAssertEqual(builds, 1)
     }
 }

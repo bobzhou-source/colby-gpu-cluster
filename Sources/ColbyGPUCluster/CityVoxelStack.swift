@@ -15,10 +15,12 @@ struct CityVoxelPixel: Sendable {
     let material: CityVoxelMaterial
     var ao: UInt8
     let emission: UInt8
+    /// Zero is an ordinary baked material. Other groups resolve at shade time.
+    let emissionGroup: UInt16
     var rim: UInt8
 
     init(color: UInt32, alpha: UInt8, normal: SIMD3<Float>, z: Float, material: CityVoxelMaterial,
-         ao: UInt8, emission: UInt8, rim: UInt8) {
+         ao: UInt8, emission: UInt8, rim: UInt8, emissionGroup: UInt16 = 0) {
         self.normal = normal
         self.color = color
         self.z = z
@@ -26,6 +28,7 @@ struct CityVoxelPixel: Sendable {
         self.material = material
         self.ao = ao
         self.emission = emission
+        self.emissionGroup = emissionGroup
         self.rim = rim
     }
 
@@ -42,8 +45,6 @@ struct CityVoxelBuffer: Sendable {
     let pixels: [CityVoxelPixel]
     let stride: Int
     let modelScale: Float
-
-    var groundTexelsPerRasterPixel: Float { Float(stride) * modelScale }
 
     init(width: Int, height: Int, anchor: CGPoint, pixels: [CityVoxelPixel],
          stride: Int = 1, modelScale: Float = 1) {
@@ -66,10 +67,15 @@ struct CityVoxelStack {
         let color: UInt32
         let material: CityVoxelMaterial
         let emission: UInt8
+        let emissionGroup: UInt16
         let ao: UInt8
     }
 
     private var boxes: [Box] = []
+    private var bottom = Float.infinity
+    private var top = -Float.infinity
+
+    var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
 
     /// Native texel height of the supporting plane in model coordinates.
     private let baseZ: Float
@@ -81,7 +87,7 @@ struct CityVoxelStack {
     }
 
     mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32,
-                      material: CityVoxelMaterial = .matte, emission: UInt8 = 0,
+                      material: CityVoxelMaterial = .matte, emission: UInt8 = 0, emissionGroup: UInt16 = 0,
                       normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
         guard w > 0, d > 0, h > 0 else { return }
         let low = SIMD3(Float(x), Float(y), Float(z))
@@ -90,19 +96,23 @@ struct CityVoxelStack {
             let lengthSquared = simd_length_squared(value)
             return lengthSquared > 0 ? value / lengthSquared.squareRoot() : nil
         }
+        bottom = min(bottom, low.z)
+        top = max(top, high.z)
         boxes.append(Box(low: low, high: high, normal: unitNormal, color: color,
-                         material: material, emission: emission, ao: ao))
+                         material: material, emission: emission, emissionGroup: emissionGroup, ao: ao))
     }
 
     func reflectingY(_ reflect: Bool) -> Self {
         guard reflect else { return self }
         var result = Self(baseZ: Int(baseZ), silhouetteInk: silhouetteInk)
         result.boxes.reserveCapacity(boxes.count)
+        result.bottom = bottom
+        result.top = top
         for box in boxes {
             let low = SIMD3(box.low.x, -box.high.y, box.low.z)
             let high = SIMD3(box.high.x, -box.low.y, box.high.z)
             result.boxes.append(Box(low: low, high: high, normal: box.normal.map { SIMD3($0.x, -$0.y, $0.z) },
-                                    color: box.color, material: box.material, emission: box.emission, ao: box.ao))
+                                    color: box.color, material: box.material, emission: box.emission, emissionGroup: box.emissionGroup, ao: box.ao))
         }
         return result
     }
@@ -111,6 +121,8 @@ struct CityVoxelStack {
     /// composing it with an actor. Bounds can be rescaled in place.
     mutating func magnify(by factor: Float) {
         precondition(baseZ == 0 && factor > 0)
+        bottom *= factor
+        top *= factor
         for i in boxes.indices {
             boxes[i].low *= factor
             boxes[i].high *= factor
@@ -120,12 +132,14 @@ struct CityVoxelStack {
     /// Compose a native stamp in the same grid. A half-turn around Z keeps
     /// its boxes axis-aligned and lets interior objects correctly occlude it.
     mutating func add(_ other: Self, at offset: SIMD3<Float>, reversed: Bool) {
+        bottom = min(bottom, other.bottom + offset.z)
+        top = max(top, other.top + offset.z)
         for box in other.boxes {
             if reversed {
                 let low = SIMD3(-box.high.x, -box.high.y, box.low.z) + offset
                 let high = SIMD3(-box.low.x, -box.low.y, box.high.z) + offset
                 boxes.append(Box(low: low, high: high, normal: box.normal.map { SIMD3(-$0.x, -$0.y, $0.z) },
-                                 color: box.color, material: box.material, emission: box.emission, ao: box.ao))
+                                 color: box.color, material: box.material, emission: box.emission, emissionGroup: box.emissionGroup, ao: box.ao))
             } else {
                 var placed = box
                 placed.low += offset
@@ -152,7 +166,8 @@ struct CityVoxelStack {
                     let normal = customNormal ?? projection.rotate(face.normal)
                     let plane = face.depth(in: projection)
                     var texel = CityVoxelPixel(color: box.color, alpha: 255, normal: normal, z: 0,
-                                               material: box.material, ao: box.ao, emission: box.emission, rim: 0)
+                                               material: box.material, ao: box.ao, emission: box.emission, rim: 0,
+                                               emissionGroup: box.emissionGroup)
                     quad.spans(in: bounds) { y, startX, endX in
                         let row = (y - bounds.top) * bounds.width - bounds.left
                         let baseZ = plane.bias.addingProduct(plane.dy, Float(y) + 0.5)
@@ -520,7 +535,7 @@ extension CityVoxelStack {
 
     /// Lowest box floor in world units (negative for masonry hung below the pivot).
     var worldBottom: CGFloat {
-        CGFloat(boxes.map(\.low.z).min() ?? 0) / CitySpriteAtlas.groundTexelsPerWorldUnit
+        CGFloat(heightRange.lowerBound) / CitySpriteAtlas.groundTexelsPerWorldUnit
     }
 
     /// Ground half extents about the stamp origin along the asset's own

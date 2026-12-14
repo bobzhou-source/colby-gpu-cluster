@@ -66,7 +66,7 @@ extension CityRenderer {
                   let progress = CityWorldSimulation.eventProgress(since: ring.start, duration: CityWorldSimulation.statusRingDuration, at: date)
             else { continue }
             let status: StatusRing = ring.drained ? .amber : .emerald
-            let z = (plot.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight) + 0.02
+            let z = (plot.isCivic ? sitePose(for: plot).deckZ : CityScale.plotSlabHeight) + 0.02
             let waves = reduceMotion ? [0.55] : [progress, progress - 0.3].filter { $0 > 0 }
             for wave in waves {
                 let grow = 1 + 6 * CGFloat(wave)
@@ -114,7 +114,7 @@ extension CityRenderer {
             ) { ctx in
                 // Dust kicked up along the pad's front edge, plus the
                 // entrance flare climbing the door.
-                for i in 0..<3 {
+                for i in 0..<3 where !frame.policy.wet {
                     let along = (CGFloat(i) + 0.5) / 3
                     CityWeatherFX.drawArrivalDust(
                         context: &ctx,
@@ -137,7 +137,7 @@ extension CityRenderer {
             let load = plot.isCivic
                 ? Double(plot.cpuBucket ?? 0) / 4
                 : Double(plot.node.allocatedGPUCount) / Double(max(1, plot.node.totalGPUCount))
-            let height = (plot.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight) + CGFloat(p) * (3 + 16 * CGFloat(load))
+            let height = (plot.isCivic ? sitePose(for: plot).deckZ : CityScale.plotSlabHeight) + CGFloat(p) * (3 + 16 * CGFloat(load))
             queue.enqueue(
                 CitySceneEntity(
                     id: "pulse-\(plotID)",
@@ -176,17 +176,6 @@ extension CityRenderer {
                     progress: p,
                     bloomingCherry: burst.bloomingCherry
                 )
-            }
-        }
-        if !frame.carHonks.isEmpty {
-            let fill = CityParkingGeometry.civilianFill(allocationFraction: frame.vitals.allocationFraction)
-            let placement = staticPaths.placement
-            for (index, car) in placement.parkedCars.enumerated() where placement.showsParkedCar(at: index, fill: fill) {
-                guard let start = frame.carHonks[Self.parkedCarID(car)],
-                      let progress = CityWorldSimulation.eventProgress(since: start, duration: CityWorldSimulation.carHonkDuration, at: date)
-                else { continue }
-                enqueueHonk(queue: &queue, id: Self.parkedCarID(car), x: car.x, y: car.y, alongX: true,
-                            progress: progress, surfaceZ: car.surfaceZ)
             }
         }
     }
@@ -299,8 +288,8 @@ extension CityRenderer {
             let reserved = reservations.contains(plot.id)
             guard voxelFrame != nil, freeing || reserved,
                   let site = staticPaths.placement.telemetryFrontages[plot.id] else { continue }
-            let floating = plot.isCivic && civicIslandKey(for: plot) != nil
-            let lift = floating ? liveCivicIslandFloatZ(for: plot, time: time) : 0
+            let floating = plot.isCivic
+            let lift = floating ? sitePose(for: plot).lift : 0
             let groundCaster = plot.isCivic ? nil : caster
             let layer: CityLiveLayer = floating ? .aerial : .world
             let propAngle = CityVehicleHeading(direction: site.tangent).angle
@@ -313,12 +302,13 @@ extension CityRenderer {
             }
             if freeing {
                 enqueueTelemetryProp(queue: &queue, view: plan.visibleRect, id: "\(plot.id)-dispatch-crates",
-                                     key: "telemetry.dispatch-crates", anchor: site.staging, radius: 0.49,
-                                     height: CityScale.world(33), caster: caster, receiver: plot.id,
+                                     key: "telemetry.dispatch-crates",
+                                     anchor: CityWorldAnchor(x: site.staging.x, y: site.staging.y, z: site.staging.z + lift),
+                                     radius: 0.49, height: CityScale.world(33), layer: layer, caster: groundCaster, receiver: plot.id,
                                      build: CityVoxelProps.dispatchCrates)
             }
         }
-        if !data.links.isEmpty {
+        if !frame.policy.wet, !data.links.isEmpty {
             enqueueTelemetryLinks(queue: &queue, plan: plan, links: data.links, time: time, night: sample.night)
         }
     }
@@ -346,7 +336,7 @@ extension CityRenderer {
 
     private func enqueueTelemetryLinks(queue: inout CityLiveQueue, plan: CityRenderPlan,
                                        links: [CityTelemetryDirectives.Link], time: Double, night: Double) {
-        // Both ends can be offscreen while the arc crosses the viewport.
+        // A roof may serve several links; resolve its live pose just once.
         var anchors: [String: CityWorldAnchor] = [:]
         func roof(_ id: String) -> CityWorldAnchor? {
             if let existing = anchors[id] { return existing }
@@ -354,9 +344,9 @@ extension CityRenderer {
             let anchor: CityWorldAnchor
             if plot.isCivic {
                 let mass = plot.civicArchetype.silo
-                let lift = civicIslandKey(for: plot) == nil ? 0 : liveCivicIslandFloatZ(for: plot, time: time)
+                let deckZ = sitePose(for: plot).deckZ
                 anchor = CityWorldAnchor(x: plot.x + mass.footprint.midX, y: plot.y + mass.footprint.midY,
-                                         z: CivicArchetype.slabHeight + mass.roofH + lift)
+                                         z: deckZ + mass.roofH)
             } else {
                 guard let tower = eraHost(for: plot) else { return nil }
                 anchor = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower)
@@ -377,27 +367,29 @@ extension CityRenderer {
             let width = max(1, abs(a.x - b.x))
             let bounds = CGRect(x: min(a.x, b.x), y: crest.y, width: width, height: max(a.y, b.y) - crest.y)
                 .insetBy(dx: -5, dy: -5)
-            guard plan.visibleRect.intersects(bounds) else { continue }
-            let path = Path { path in
-                path.move(to: a)
-                path.addQuadCurve(to: b, control: crest)
+            // Don't draw a disconnected arc across a zoomed street. At
+            // least one of the linked rooftops must be in the viewport.
+            guard plan.viewport.contains(a) || plan.viewport.contains(b) else { continue }
+            func point(_ t: CGFloat) -> CGPoint {
+                let s = 1 - t
+                return CGPoint(x: s * s * a.x + 2 * s * t * crest.x + t * t * b.x,
+                               y: s * s * a.y + 2 * s * t * crest.y + t * t * b.y)
             }
             let id = "telemetry-link-\(link.jobID)-\(link.sourcePlotID)-\(link.destinationPlotID)"
             queue.enqueue(.init(id: id, layer: .aerial, anchor: from, sortKey: from.x + from.y,
                                 screenBounds: bounds)) { ctx in
-                let contour = CityFantasyFX.color(0x244068)
-                let core = CityFantasyFX.color(0x88CFFA)
-                ctx.stroke(path, with: .color(contour.opacity(0.35 + 0.16 * night)), lineWidth: 2.2)
-                ctx.stroke(path, with: .color(core.opacity(0.46 + 0.28 * night)), lineWidth: 0.85)
-                var packets = Path(), sparks = Path()
+                var trail = Path(), packets = Path(), sparks = Path()
+                let count = min(256, max(8, Int(span / (6 * CityFantasyFX.texel))))
+                for tick in 0...count {
+                    CityFantasyFX.addTexel(&trail, point(CGFloat(tick) / CGFloat(count)), 2)
+                }
+                CityFantasyFX.fill(&ctx, trail, 0x88CFFA, 0.4 + 0.28 * night)
                 for index in 0..<3 {
                     let t = CGFloat(CityWorldDirector.positiveRemainder(
                         (reduceMotion ? 0.12 : time * 0.48) + seed + Double(index) / 3, 1))
-                    let s = 1 - t
-                    let p = CGPoint(x: s * s * a.x + 2 * s * t * crest.x + t * t * b.x,
-                                    y: s * s * a.y + 2 * s * t * crest.y + t * t * b.y)
-                    CityFantasyFX.addTexel(&packets, p, 11)
-                    CityFantasyFX.addTexel(&sparks, p, 5)
+                    let p = point(t)
+                    CityFantasyFX.addTexel(&packets, p, 4)
+                    CityFantasyFX.addTexel(&sparks, p, 2)
                 }
                 CityFantasyFX.fill(&ctx, packets, 0x78C7FA, 0.9)
                 CityFantasyFX.fill(&ctx, sparks, 0xF4FAFF, 1)
@@ -406,7 +398,8 @@ extension CityRenderer {
     }
 
     private func enqueueStaleVeil(queue: inout CityLiveQueue, plot: CityPlot, time: Double, night: Double) {
-        let anchor = CityWorldAnchor(x: plot.x + plot.w * 0.48, y: plot.y + plot.d * 0.65, z: 1.5)
+        let lift = plot.isCivic ? sitePose(for: plot).lift : 0
+        let anchor = CityWorldAnchor(x: plot.x + plot.w * 0.48, y: plot.y + plot.d * 0.65, z: 1.5 + lift)
         let center = IsoProjection.project(anchor.x, anchor.y, anchor.z)
         let width = (plot.w + plot.d) * IsoProjection.s * 0.65
         let height = 0.23 * width
@@ -443,15 +436,17 @@ extension CityRenderer {
     ) {
         var islandTops: [(plot: CityPlot, top: CGPoint, load: Double)] = []
         for plot in plan.visiblePlots {
+            guard !power.brownout(plot.id) else { continue }
             if plot.isCivic {
-                guard civicIslandKey(for: plot) != nil else { continue }
+                guard renderStyle == .sprites else { continue }
                 let load = mood.cpuLoadByPlotID[plot.id] ?? 0
-                let floatZ = liveCivicIslandFloatZ(for: plot, time: time)
+                let pose = sitePose(for: plot)
+                guard pose.powered else { continue }
+                let floatZ = pose.lift
                 let cx = plot.x + plot.w * 0.5
                 let cy = plot.y + plot.d * 0.5
                 guard ruinTier(for: plot)?.dark != true else { continue }
                 islandTops.append((plot, IsoProjection.project(cx, cy, floatZ + 2.4), load))
-                guard renderStyle != .voxel else { continue }
                 let crystalX = plot.x + plot.w - 1.2
                 let crystalY = plot.y + plot.d - 1.2
                 let era = runtimeEra(for: plot)
@@ -479,7 +474,7 @@ extension CityRenderer {
             let slot = mood.slotTelemetry(plotID: plot.id)
             let cooling = tier == nil && telemetry?[plot.id]?.isStalled != true && CityBlockPower.cooling(
                 temperature: slot?.temperatureCelsius, utilization: slot?.utilizationPercent)
-            guard cooling || failure?.arc == true || (tier == nil && node.hasOwnJob && voxelFrame == nil) else { continue }
+            guard cooling || failure != nil || (tier == nil && node.hasOwnJob && voxelFrame == nil) else { continue }
             guard let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
             let height = min(tower.h, Self.maxBuildingWorldHeight)
             let voxelRoof = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : nil
@@ -498,8 +493,8 @@ extension CityRenderer {
                 screenBounds: nil,
                 priority: plot.x + plot.y + 0.1
             ) { [self] ctx in
-                if cooling || failure?.arc == true {
-                    drawRoofEvent(&ctx, anchor: roofBase, failure: failure, time: time, wind: mood.wind)
+                if cooling || failure != nil {
+                    drawRoofEvent(&ctx, anchor: roofBase, failure: failure, sample: sample, time: time, wind: mood.wind)
                 }
                 if node.hasDome && cooling && failure == nil {
                     CityWeatherFX.drawDomeArcs(
@@ -520,6 +515,8 @@ extension CityRenderer {
                 }
             }
         }
+        // Voxel links represent real shared jobs, not the nearest island.
+        guard !islandTops.isEmpty, mood.tier < .surge else { return }
         // Data packets arc from the nearest sky island to each busy tower.
         // Streams link on-screen islands and towers; the culling margin's
         // extra plots only draw, they never re-route a stream.
@@ -533,7 +530,7 @@ extension CityRenderer {
                   let plot = plan.onscreenPlots.first(where: { $0.id == plotID }),
                   let tower = eraHost(for: plot)
             else { continue }
-            let roof = voxelFrame != nil ? CityVoxelBuildings.roofAnchor(plot: plot, building: tower) : CityWorldAnchor(
+            let roof = CityWorldAnchor(
                 x: plot.x + tower.ox + tower.bw * 0.5,
                 y: plot.y + tower.oy + tower.bd * 0.5,
                 z: CityScale.plotSlabHeight + min(tower.h, Self.maxBuildingWorldHeight) + 0.6
@@ -598,10 +595,11 @@ extension CityRenderer {
                 frame.emote == "emote.alarm" ? frame.emote
                 : telemetryQueueEmote(jobID: frame.pendingJobID) ?? frame.emote
             let elevated = frame.activity == .scaffold || frame.afloat
-            let id = elevated ? nil : receiver(x: frame.x, y: frame.y, z: frame.z, plan: plan)
-            let floorZ: CGFloat = if id != nil { CityScale.plotSlabHeight }
-                else if frame.z >= CityBridge.deckZ && CityBridge.deck.contains(CGPoint(x: frame.x, y: frame.y)) { CityBridge.deckZ }
-                else { 0 }
+            let bridgeZ = elevated ? 0 : CityBridge.shared.surfaceZ(at: CGPoint(x: frame.x, y: frame.y))
+            let id: String? = if elevated { nil }
+                else if bridgeZ > 0 { CityBridgeArtwork.receiverID }
+                else { receiver(x: frame.x, y: frame.y, z: frame.z, plan: plan) }
+            let floorZ = bridgeZ > 0 ? bridgeZ : id != nil ? CityScale.plotSlabHeight : 0
             let lift = max(0, frame.z - floorZ)
             let visualBounds: CGRect?
             let actorHeight: CGFloat
@@ -609,13 +607,22 @@ extension CityRenderer {
             let draw: CityLiveDraw
             if let voxelFrame {
                 let actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
-                visualBounds = actor.bounds(at: foot)
-                actorHeight = actor.height
-                extent = switch frame.state {
-                case _ where frame.archetype == .corgi: CityScale.corgiLength / 2
-                case .shambleZombie: CityScale.world(13)
-                case .workRepair, .repair, .studyInspect: CityScale.world(9)
-                default: CityScale.humanShoulder / 2
+                let cradle = frame.scaffoldLift
+                if let cradle {
+                    voxelFrame.occupiedHoists[cradle.shaft] = cradle
+                    extent = max(cradle.deck.width, cradle.deck.height) / 2
+                    actorHeight = CityScale.world(CityVoxelProps.hoistHeadroom)
+                    visualBounds = CityWorldBox.around(x: frame.x, y: frame.y, radius: extent,
+                                                       z0: frame.z - CityScale.world(4), z1: frame.z + actorHeight).projectedBounds
+                } else {
+                    visualBounds = actor.bounds(at: foot)
+                    actorHeight = actor.height
+                    extent = switch frame.state {
+                    case _ where frame.archetype == .corgi: CityScale.corgiLength / 2
+                    case .shambleZombie: CityScale.world(13)
+                    case .workRepair, .repair, .studyInspect: CityScale.world(9)
+                    default: CityScale.humanShoulder / 2
+                    }
                 }
                 if !elevated {
                     queue.shadows.add(on: id) { ctx in
@@ -624,8 +631,18 @@ extension CityRenderer {
                     }
                 }
                 draw = { [self] ctx in
-                    drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample,
-                                   surfaceZ: frame.z, opacity: opacity, emote: emote, phase: frame.animationPhase)
+                    if let cradle {
+                        var canvas = ctx
+                        canvas.opacity *= opacity
+                        drawScaffoldCradle(context: &canvas, lift: cradle, rider: actor)
+                        if let emote {
+                            drawEmoteBubble(key: emote, context: &canvas, at: foot, aboveWorldHeight: actor.height,
+                                            date: date, sample: sample, phaseSeed: frame.animationPhase)
+                        }
+                    } else {
+                        drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample,
+                                       surfaceZ: frame.z, opacity: opacity, emote: emote, phase: frame.animationPhase)
+                    }
                     Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed, opacity: opacity)
                 }
             } else {
@@ -1097,6 +1114,7 @@ extension CityRenderer {
         participants: [CityAgentFrame], time: TimeInterval, sample: CityPalette.Sample,
         caster: CityRenderer, opacity: Double, windAllocation: Double
     ) {
+        guard opacity > 0 else { return }
         let anchor = CityWorldAnchor(x: scene.x, y: scene.y, z: scene.z)
         let id = "activity-\(plotID)"
         let receiver = scene.z >= CityScale.plotSlabHeight ? plotID : nil
@@ -1161,7 +1179,9 @@ extension CityRenderer {
                 }
             }
         case .kite:
-            guard let flyer = participants.first else { return }
+            guard voxelFrame?.policy.kitesFlying != false,
+                  let flyer = participants.first(where: { $0.activity == .kite && !$0.shelteredIndoors && $0.opacity > 0 })
+            else { return }
             let wind = 0.65 + 1.6 * windAllocation
             let seed = Double(Self.byteHash("\(plotID)-kite") & 7)
             let x = scene.x + 1.6 + 1.1 * CGFloat(sin(time * 0.8 * wind + seed))
@@ -1177,10 +1197,11 @@ extension CityRenderer {
             shadow(x: x, y: y, z: z, radius: 0.2)
             queue.enqueue(.init(id: id, layer: .aerial, anchor: .init(x: x, y: y, z: z), sortKey: box.centroidKey,
                                 box: box, screenBounds: visual, hitTarget: target, minimumHitRadius: 4)) { ctx in
+                let hand = IsoProjection.project(flyer.x, flyer.y + CityScale.world(4), flyer.z + CityScale.world(11))
+                let knot = IsoProjection.project(x, y, z - CityScale.world(1))
                 var string = Path()
-                string.move(to: IsoProjection.project(flyer.x, flyer.y + CityScale.world(4), flyer.z + CityScale.world(11)))
-                string.addLine(to: IsoProjection.project(x, y, z - CityScale.world(1)))
-                ctx.stroke(string, with: .color(outlineInk(sample).opacity(0.5 * opacity)), lineWidth: 0.5)
+                CityFantasyFX.addThread(&string, from: hand, to: knot)
+                ctx.fill(string, with: .color(outlineInk(sample).opacity(0.75 * opacity)))
                 if voxelFrame != nil {
                     let index = Int(time * 5 * wind) & 3
                     var canvas = ctx
@@ -1211,11 +1232,10 @@ extension CityRenderer {
             let bounds = CGRect(x: min(hand.x, collar.x), y: min(hand.y, collar.y),
                                 width: abs(hand.x - collar.x), height: abs(hand.y - collar.y)).insetBy(dx: -0.5, dy: -0.5)
             var leash = Path()
-            leash.move(to: hand)
-            leash.addLine(to: collar)
+            CityFantasyFX.addThread(&leash, from: hand, to: collar)
             queue.enqueue(.init(id: "\(id)-leash", anchor: anchor, sortKey: min(dog.x + dog.y, owner.x + owner.y),
                                 screenBounds: bounds)) { ctx in
-                ctx.stroke(leash, with: .color(outlineInk(sample).opacity(0.5 * opacity)), lineWidth: 0.5)
+                ctx.fill(leash, with: .color(outlineInk(sample).opacity(0.8 * opacity)))
             }
         case .ballGame:
             guard participants.count == 2 else { return }

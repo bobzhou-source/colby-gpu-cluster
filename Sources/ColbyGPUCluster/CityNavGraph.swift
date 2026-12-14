@@ -630,7 +630,7 @@ private final class NavGraphBuilder {
             CGRect(x: $0.x - 4.5, y: $0.y - 4.5, width: $0.w + 9, height: $0.d + 9).insetBy(dx: -0.25, dy: -0.25)
         }
         self.deck = scape.bridgeDeck
-        self.deckLanding = scape.bridgeDeck.insetBy(dx: -0.7, dy: -0.7)
+        self.deckLanding = CityBridge.gradeBounds.insetBy(dx: -0.7, dy: -0.7)
         let intersections = Self.intersectionPoints(scape: scape)
         self.intersections = intersections
         let intersectionCell: CGFloat = 4
@@ -1086,13 +1086,17 @@ private final class NavGraphBuilder {
 
     func layBridge() {
         for side: CGFloat in [-1, 1] {
-            let x = deck.midX + side * (deck.width / 2 - 0.65)
-            let lane = (0...5).map { step in
-                CGPoint(x: x, y: deck.minY + CGFloat(step) * deck.height / 5)
+            let x = deck.midX + side * (deck.width / 2 - CityBridge.walkwayWidth / 2)
+            let grade = CityBridge.gradeBounds
+            let crown = CityBridge.crownY
+            let stations = [grade.minY, deck.minY, (deck.minY + crown) / 2, crown,
+                            (crown + deck.maxY) / 2, deck.maxY, grade.maxY]
+            let ids = stations.map { y in
+                let point = CGPoint(x: x, y: y)
+                return addNode(point, kind: .bridge, z: CityBridge.shared.surfaceZ(at: point), plotID: nil, merge: false)
             }
-            let ids = lane.map { addNode($0, kind: .bridge, z: CityBridge.deckZ, plotID: nil, merge: false) }
             for (a, b) in zip(ids, ids.dropFirst()) { _ = tryConnect(a, b) }
-            for (id, end) in [(ids[0], deck.minY - 0.25), (ids[5], deck.maxY + 0.25)] {
+            for (id, end) in [(ids[0], grade.minY - 0.25), (ids[stations.count - 1], grade.maxY + 0.25)] {
                 let verge = CGPoint(x: deck.midX + side * (deck.width / 2 + 0.4), y: end)
                 guard let placed = accept(verge) else { continue }
                 let landing = addNode(verge, kind: placed.kind, z: placed.z, plotID: nil)
@@ -1772,11 +1776,19 @@ private final class NavGraphBuilder {
         let hit = segmentHit(a, b)
         if hit.hard || segmentHitsChasm(a, b) { return nil }
         let road = hit.road || hit.avenue
-        let deckBounds = deck.insetBy(dx: -0.000_01, dy: -0.000_01)
+        let deckBounds = CityBridge.gradeBounds.insetBy(dx: -0.000_01, dy: -0.000_01)
         let aOnDeck = deckBounds.contains(a), bOnDeck = deckBounds.contains(b)
         if aOnDeck && bOnDeck { return .bridge }
         if hit.river { return nil }
-        if (aOnDeck || bOnDeck), deckLanding.contains(a), deckLanding.contains(b) { return .bridge }
+        if aOnDeck || bOnDeck {
+            // A verge joins at the foot of a ramp. Cutting in through a
+            // raised kerb mid-slope would create a vertical step off the road.
+            let inner = aOnDeck ? a : b, outer = aOnDeck ? b : a
+            let grade = CityBridge.gradeBounds
+            let north = abs(inner.y - grade.minY) < 0.000_01 && outer.y <= grade.minY
+            let south = abs(inner.y - grade.maxY) < 0.000_01 && outer.y >= grade.maxY
+            return (north || south) && deckLanding.contains(a) && deckLanding.contains(b) ? .bridge : nil
+        }
         if road || hit.intersection {
             return isRoadCrossing(a, b) ? .crosswalk : nil
         }
@@ -1846,7 +1858,9 @@ private final class NavGraphBuilder {
         if containsChasm(point) { return nil }
         let hit = index.hit(point)
         if hit.hard { return nil }
-        if deck.insetBy(dx: -0.000_01, dy: -0.000_01).contains(point) { return (.bridge, CityBridge.deckZ, nil) }
+        if CityBridge.gradeBounds.insetBy(dx: -0.000_01, dy: -0.000_01).contains(point) {
+            return (.bridge, CityBridge.shared.surfaceZ(at: point), nil)
+        }
         let roadLike = hit.road || hit.avenue
         if let plot = plot(at: point) {
             if plot.civic { return nil }

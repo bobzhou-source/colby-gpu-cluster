@@ -32,7 +32,7 @@ struct CityParkingSpot: Equatable, Sendable {
     let roadAccess: CGPoint
     let walkAccess: CGPoint
     let route: CityRoadNetwork.DrivingPath
-    var surfaceZ: CGFloat { CityBridge.deck.contains(center) ? CityBridge.deckZ : 0 }
+    var surfaceZ: CGFloat { CityBridge.shared.surfaceZ(at: center) }
 
     var footprint: CGRect {
         CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: .serviceTruck)
@@ -40,10 +40,6 @@ struct CityParkingSpot: Equatable, Sendable {
 }
 
 enum CityParkingGeometry {
-    static func civilianFill(allocationFraction: Double) -> Double {
-        0.10 + 0.85 * min(1, max(0, allocationFraction))
-    }
-
     static func commuterPaint(_ color: RGB, seed: Int) -> RGB {
         let shade = Double((seed / 10) % 8) * 0.03 - 0.105
         func tint(_ channel: Double) -> Double {

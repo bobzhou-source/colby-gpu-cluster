@@ -13,8 +13,11 @@ struct CityRenderer {
     let renderStyle: CityRenderStyle
     let isInteracting: Bool
     var voxelFrame: CityVoxelFrame?
+    var sitePoses: [String: SitePose] = [:]
     var shadowLighting: CityLighting.Sample?
     var telemetry: CityTelemetryDirectives?
+    var buildingPlans: [BuildingID: BuildingPlan] = [:]
+    var occupiedRooms: Set<RoomID> = []
     var storm = false
     var ruinTiers: [String: RuinTier]?
     var ruinAprons: [CGRect] = []
@@ -58,11 +61,12 @@ struct CityRenderer {
     ) {
         var renderer = self
         renderer.telemetry = frame.directives.telemetry
+        renderer.buildingPlans = frame.buildingPlans
+        renderer.occupiedRooms = frame.occupiedRooms
+        renderer.sitePoses = frame.sitePoses
         renderer.storm = frame.mood.tier == .storm
         renderer.ruinTiers = frame.directives.ruinTiers
-        renderer.ruinAprons = scape.plots.compactMap {
-            frame.directives.ruinTiers[$0.id]?.dark == true ? CityVoxelRuins.apron(of: $0) : nil
-        }
+        renderer.ruinAprons = frame.ruinAprons
         renderer.ruinTime = date.timeIntervalSinceReferenceDate
         renderer.power = frame.directives.power
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -70,7 +74,8 @@ struct CityRenderer {
         if renderStyle == .voxel {
             CityVoxelCache.shared.beginFrame()
             renderer.voxelFrame = CityVoxelFrame(sample: sample, frame: frame, time: time, flash: flash,
-                                                 cameraScale: camera.scale, interacting: isInteracting)
+                                                 cameraScale: camera.scale, interacting: isInteracting,
+                                                 displayScale: context.environment.displayScale)
         }
         let profile = CityFrameProfiler.start()
         CitySpriteAtlas.withHeroLighting(renderer.voxelFrame) {
@@ -102,9 +107,10 @@ struct CityRenderer {
             staticPaths: staticPaths,
             camera: camera,
             size: size,
-            band: band,
-            allocationFraction: frame.vitals.allocationFraction
+            band: band
         )
+        voxelFrame?.viewport = plan.visibleRect.insetBy(dx: -1, dy: -1)
+        voxelFrame?.worldTransform = context.transform
         let smokePhase = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
         let caster = shadowPainter(lighting)
@@ -126,27 +132,18 @@ struct CityRenderer {
             breath: golemBreath
         )
         let mood = frame.mood
-        hitSink?.beginFrame(camera: camera)
+        hitSink?.beginFrame(camera: camera, canyonRim: staticPaths.canyon?.rim)
         drawWaterShimmer(context: &context, date: date, sample: sample, speedMultiplier: frame.riverTempo,
                          mood: mood, policy: frame.policy, visibleRect: plan.visibleRect, hitSink: hitSink,
                          riverAvoidance: frame.riverAvoidance, cthulhu: frame.fantasy.cthulhu,
                          panicSources: frame.directives.panicSources, panicElapsed: frame.directives.panicElapsed)
         let chasm = worksChasmBounds()
-        if let chasm {
-            // The drop shadow lands on the recessed floor; mist drifts over it.
-            drawIslandShadows(context: &context, chasm: chasm, plan: plan, time: smokePhase, lighting: lighting)
-            drawChasmMist(context: &context, chasm: chasm, visibleRect: plan.visibleRect,
-                          sample: sample, travel: frame.cloudTravel)
-        }
         // Layer 1: one depth-sorted pass for every vertical object. The
         // stationary world (buildings, civic islands, trees, lamps, props,
         // parked cars, golem masses) joins the live actors here, so nothing
         // is clipped, skipped or punched: nearer objects paint later.
         var queue = CityLiveQueue()
         let boatCrew = CityWatercraftCrew(agents: renderStyle == .voxel ? frame.agents : [])
-        if let chasm, renderStyle == .voxel {
-            enqueueVoxelChasmRail(queue: &queue, chasm: chasm, visibleRect: plan.visibleRect)
-        }
         // One cluster mood drives weather, node FX, wind and walkers.
         let fxTime = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let windSpeed = (0.55 + 2.0 * vitals.allocationFraction) * mood.windSpeedMultiplier
@@ -156,46 +153,80 @@ struct CityRenderer {
         var pavement = groundReceiver(context, chasm: chasm)
         drawMoodGround(context: &pavement, mood: mood, policy: frame.policy, plan: plan,
                        receivers: queue.shadows, sample: sample, time: fxTime)
-        drawPlotStreetShadows(context: pavement, plan: plan, sample: sample, lighting: lighting,
-                              band: band, construction: construction, date: date)
-        if let voxelFrame {
+        let wind = TreeWind(date: date, speed: windSpeed, gust: mood.wind)
+        func stationary(in ctx: inout GraphicsContext, solids: inout CityLiveQueue, sink: CitySceneHitSink?) {
+            let staticWorldStart = CityFrameProfiler.start()
+            enqueueStaticWorld(queue: &solids, ground: &ctx, plan: plan, sample: sample, lighting: lighting,
+                               band: band, chasm: chasm, wind: wind, cpuLoadByPlotID: mood.cpuLoadByPlotID,
+                               golemPose: golemPose, hitSink: sink)
+            CityFrameProfiler.stop(.staticWorld, staticWorldStart)
+            enqueueVoxelTerrain(queue: &solids, plan: plan)
+        }
+        func receivers(in ground: inout GraphicsContext, solids: inout CityLiveQueue, baking: Bool = false) {
+            drawPlotStreetShadows(context: ground, plan: plan, sample: sample, lighting: lighting,
+                                  band: band, construction: construction, date: date)
+            if let voxelFrame {
+                let lightsStart = CityFrameProfiler.start()
+                gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date,
+                             stationary: baking ? true : nil)
+                voxelFrame.drawPools(context: &ground, receiver: LightReceiver(
+                    footprint: staticPaths.groundWorldBounds, elevation: 0, material: .pavement))
+                CityFrameProfiler.stop(.lights, lightsStart)
+                if let chasm { enqueueVoxelChasmRail(queue: &solids, chasm: chasm, visibleRect: plan.visibleRect) }
+            }
+        }
+        func canyon(in ctx: inout GraphicsContext) {
+            if let chasm {
+                drawCanyonReceivers(context: &ctx, chasm: chasm, plan: plan, lighting: lighting)
+                drawChasmMist(context: &ctx, chasm: chasm, visibleRect: plan.visibleRect,
+                              sample: sample, travel: frame.cloudTravel)
+            }
+        }
+        var retained: CityProvincePlate?
+        let displayScale = context.environment.displayScale
+        if band == .province, voxelFrame != nil, !isInteracting, construction.isEmpty,
+           max(size.width, size.height) * displayScale <= CGFloat(CityBaseLayerPolicy.maxTextureSide) {
+            let key = CityProvincePlate.Key(
+                layout: staticPaths.agentLayoutID, observation: scape.observationID, camera: camera,
+                size: size, scale: displayScale, sample: sample, weather: mood.tier, flash: flash > 0.02,
+                still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites,
+                telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras)
+            retained = CityProvincePlate.render(key: key) { [self] ctx, solids, sink in
+                var ground = groundReceiver(ctx, chasm: chasm)
+                receivers(in: &ground, solids: &solids, baking: true)
+                canyon(in: &ctx)
+                stationary(in: &ctx, solids: &solids, sink: sink)
+            }
+        }
+        if let retained, let voxelFrame {
             let lightsStart = CityFrameProfiler.start()
-            gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date)
+            voxelFrame.beginMovingLayer()
+            gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date, stationary: false)
+            voxelFrame.drawPools(context: &pavement, receiver: LightReceiver(
+                footprint: staticPaths.groundWorldBounds, elevation: 0, material: .pavement))
             CityFrameProfiler.stop(.lights, lightsStart)
+            retained.composite(in: &context, queue: &queue, sink: hitSink)
+        } else {
+            receivers(in: &pavement, solids: &queue)
+        }
+        if let voxelFrame {
             drawVoxelBridgeSpan(context: &context, visibleRect: plan.visibleRect)
-            enqueueVoxelBridge(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
+            enqueueVoxelBridge(queue: &queue, visibleRect: plan.visibleRect)
             enqueueShoreline(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
             if let pose = frame.rowboat, let rower = boatCrew.rower {
                 enqueueVoxelRowboat(queue: &queue, pose: pose, rower: rower,
                                     visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
             }
-            let poolsStart = CityFrameProfiler.start()
-            voxelFrame.drawPools(context: &pavement)
-            CityFrameProfiler.stop(.lights, poolsStart)
         } else {
             drawStreetLampPools(context: &pavement, visibleRect: plan.visibleRect, lighting: lighting,
                                 multiplier: band == .street ? 1 : band == .city ? 0.7 : 0.55,
                                 stride: band == .province ? 2 : 1, chasm: chasm)
         }
+        if retained == nil { canyon(in: &context) }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
         enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: band, date: date)
         enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date, policy: frame.policy, lod: lod)
-        let staticWorldStart = CityFrameProfiler.start()
-        enqueueStaticWorld(
-            queue: &queue,
-            ground: &context,
-            plan: plan,
-            sample: sample,
-            lighting: lighting,
-            band: band,
-            chasm: chasm,
-            wind: TreeWind(date: date, speed: windSpeed, gust: mood.wind),
-            cpuLoadByPlotID: mood.cpuLoadByPlotID,
-            golemPose: golemPose,
-            hitSink: hitSink
-        )
-        CityFrameProfiler.stop(.staticWorld, staticWorldStart)
-        enqueueVoxelTerrain(queue: &queue, plan: plan)
+        if retained == nil { stationary(in: &context, solids: &queue, sink: hitSink) }
         enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
         enqueueFestivalLights(queue: &queue, plan: plan, frame: frame, sample: sample, band: band)
         enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample,
@@ -214,7 +245,13 @@ struct CityRenderer {
                          dy: renderStyle == .voxel ? -16 : -farTrafficRadius)
                 .contains(point)
             else { continue }
-            caster.drawVehicle(context: &context, car: car, sample: sample)
+            if car.surfaceZ > 0 {
+                queue.shadows.add(on: CityBridgeArtwork.receiverID) { ctx in
+                    caster.drawVehicle(context: &ctx, car: car, sample: sample)
+                }
+            } else {
+                caster.drawVehicle(context: &context, car: car, sample: sample)
+            }
             queue.enqueue(descriptor) { [self] ctx in
                 var context = ctx
                 drawFarTrafficSprite(
@@ -228,7 +265,6 @@ struct CityRenderer {
             }
         }
 
-        let hasWaterfallAnim = renderStyle == .sprites && spriteAtlas.hasSprite(key: "fx.waterfall.anim")
         let hasVentAnim = renderStyle == .sprites && band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
         let actorOpacity = Self.dynamicActorOpacity(lod: lod)
         let leisure = actorOpacity * frame.policy.lawnLeisureOpacity
@@ -375,15 +411,16 @@ struct CityRenderer {
             
             
             if plot.isCivic {
+                let pose = sitePose(for: plot)
+                guard pose.powered else { continue }
                 let islandKey = civicIslandKey(for: plot)
-                let floatZ: CGFloat = islandKey != nil ? liveCivicIslandFloatZ(for: plot, time: fxTime) : 0
+                let floatZ = pose.lift
                 enqueueCivicMachinery(
                     queue: &queue,
                     plot: plot,
                     phase: smokePhase,
                     sample: sample,
-                    floatZ: floatZ,
-                    onFloatingIsland: islandKey != nil
+                    pose: pose
                 )
                 if renderStyle == .sprites, let islandKey {
                     let midX = plot.x + plot.w / 2
@@ -397,41 +434,7 @@ struct CityRenderer {
                     let islandH = islandW * aspect
                     let anchorPt = IsoProjection.project(midX, midY, floatZ)
 
-                    if islandKey == "island.assembly", hasWaterfallAnim {
-                        // The painted island's waterfall socket is inset.
-                        let wfPt = CGPoint(x: anchorPt.x + 0.293 * islandW, y: anchorPt.y + 0.125 * islandH)
-                        if plan.visibleRect.insetBy(dx: -24, dy: -24).contains(wfPt) {
-                            let wfSpeed = 1.0 + 0.35 * Double(plot.cpuBucket ?? 0)
-                            let wfPhase = Double(abs(Self.byteHash("\(plot.id)-wf")) % 19) * 0.2
-                            queue.enqueue(
-                                CitySceneEntity(
-                                    id: "island-waterfall-\(plot.id)",
-                                    layer: .world,
-                                    anchor: CityWorldAnchor(x: plot.x + plot.w, y: plot.y + plot.d, z: floatZ),
-                                    sortKey: IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.02,
-                                    box: Self.islandFrontBox(plot: plot, floatZ: floatZ),
-                                    screenBounds: CGRect(x: wfPt.x - 14, y: wfPt.y - 8, width: 28, height: 46)
-                                )
-                            ) { [self] ctx in
-                                var context = ctx
-                                _ = spriteAtlas.drawAnySprite(
-                                    key: "fx.waterfall.anim",
-                                    context: &context,
-                                    at: wfPt,
-                                    time: date.timeIntervalSinceReferenceDate,
-                                    phaseOffset: wfPhase,
-                                    speedMultiplier: wfSpeed,
-                                    reduceMotion: reduceMotion,
-                                    sample: sample,
-                                    litFraction: 0.0,
-                                    scaleMultiplier: scaleMult * 0.95
-                                )
-                            }
-                        }
-                    }
-
-                    if band != .province, hasWaterfallAnim,
-                       (plot.cpuBucket ?? 0) > 0,
+                    if band != .province,
                        islandKey == "island.ood" || islandKey == "island.courtyard" {
                         let runePt = CGPoint(x: anchorPt.x, y: anchorPt.y + 0.20 * islandH)
                         if plan.visibleRect.insetBy(dx: -24, dy: -24).contains(runePt) {
@@ -441,7 +444,7 @@ struct CityRenderer {
                                     layer: .world,
                                     anchor: CityWorldAnchor(x: plot.x + plot.w, y: plot.y + plot.d, z: floatZ),
                                     sortKey: IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d) + 0.03,
-                                    box: Self.islandFrontBox(plot: plot, floatZ: floatZ),
+                                    box: Self.islandFrontBox(pose: pose),
                                     screenBounds: CGRect(x: runePt.x - 6, y: runePt.y - 4, width: 12, height: 10)
                                 )
                             ) { [self] ctx in
@@ -472,11 +475,12 @@ struct CityRenderer {
             
             // Row 5: Lawn props; people are rendered from the core crowd.
             if leisure > 0, !plot.isCivic, plot.mode != .closed, ruinTier(for: plot)?.dark != true,
+               !power.stage(for: plot.id).removesBuildings,
                let scene = staticPaths.placement.activities[plot.id],
                !ruinClearsLeisure(at: CGPoint(x: scene.x, y: scene.y)) {
                 enqueueLeisureActivity(queue: &queue, plotID: plot.id, scene: scene,
                                        participants: activityParticipants[plot.id] ?? [], time: fxTime, sample: sample,
-                                       caster: caster, opacity: leisure, windAllocation: vitals.allocationFraction)
+                                       caster: caster, opacity: leisure, windAllocation: mood.wind)
             }
             if !frame.policy.wet, !plot.isCivic, sample.night > 0.3, plot.node.jobs.isEmpty,
                plot.node.totalGPUCount > 0,
@@ -509,7 +513,7 @@ struct CityRenderer {
             
             
             // Row 17: Searchlight
-            if !plot.isCivic, band != .province,
+            if !frame.policy.wet, !plot.isCivic, band != .province,
                plot.mode == .lit, GPUTier(rawValue: plot.node.profile) == .h200,
                !power.brownout(plot.id), frame.directives.telemetry[plot.id]?.isStalled != true,
                let tallest = eraHost(for: plot) {
@@ -547,8 +551,9 @@ struct CityRenderer {
                 }
             }
 
-            // Thermal load sparks come from working machines, never stalled ones.
-            if !plot.isCivic, telemetry?[plot.id]?.isStalled != true {
+            // Voxel heat is already emitted from the chimney and exchanger
+            // mounts. The sprite-only proxy has no actual roof attachment.
+            if renderStyle == .sprites, !frame.policy.wet, !plot.isCivic, telemetry?[plot.id]?.isStalled != true {
                 let plotState = CalmCityStyle.buildingState(for: plot)
                 let telemetryUtil = (mood.nodesByPlotID[plot.id]?.utilization ?? 0) * 100
                 if plotState == .allocated && (vitals.allocationFraction > 0.35 || telemetryUtil > 60) {
@@ -607,7 +612,7 @@ struct CityRenderer {
                     enqueueExitPuff(plot: plot, progress: progress, hazard: false, reduceMotion: reduceMotion, queue: &queue)
                 }
             }
-            if band != .province, let launch = frame.celebrationsByPlot[plot.id],
+            if !frame.policy.wet, band != .province, let launch = frame.celebrationsByPlot[plot.id],
                (0..<3.2).contains(date.timeIntervalSince(launch)) {
                 let fireworkScale = plan.lifeScale.fireworkRadius
                 for (sparkIndex, spark) in CityWorldDirector.fireworkParticles(
@@ -628,7 +633,11 @@ struct CityRenderer {
                         let context = ctx
                         let point = IsoProjection.project(spark.x, spark.y, spark.z)
                         let radius = spark.radius * fireworkScale
-                        context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)), with: .color(spark.tint.color))
+                        if renderStyle == .voxel {
+                            CityWeatherFX.drawFirefly(context: &ctx, at: point, tint: spark.tint.color, alpha: 1)
+                        } else {
+                            context.fill(Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2)), with: .color(spark.tint.color))
+                        }
                     }
                 }
             }
@@ -741,7 +750,13 @@ struct CityRenderer {
                 guard case .queued = car.kind, queueCull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) else { continue }
                 let anchor = (car.x, car.y)
                 let hazard = CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index)
-                caster.drawVehicle(context: &context, car: car, sample: sample, hazardOn: hazard)
+                if car.surfaceZ > 0 {
+                    queue.shadows.add(on: CityBridgeArtwork.receiverID) { ctx in
+                        caster.drawVehicle(context: &ctx, car: car, sample: sample, hazardOn: hazard)
+                    }
+                } else {
+                    caster.drawVehicle(context: &context, car: car, sample: sample, hazardOn: hazard)
+                }
                 queue.enqueue(
                     CitySceneEntity(
                         id: car.id,
@@ -806,6 +821,7 @@ struct CityRenderer {
             let behindPoint = IsoProjection.project(behind.x, behind.y, 0.04)
             let wakeCount = 3 + Int(round(vitals.allocationFraction * 4))
             let loadFraction = CGFloat(vitals.allocationFraction)
+            let behindBridge = pos.x < CityBridge.faceX + size.length / 2
             queue.enqueue(
                 CitySceneEntity(
                     id: ferry.id,
@@ -815,12 +831,11 @@ struct CityRenderer {
                     box: .around(x: pos.x, y: pos.y, radius: size.length / 2, z0: 0, z1: size.height),
                     screenBounds: ferryBounds,
                     projectedVisualBounds: ferryBounds,
-                    hitTarget: staticPaths.bridgeTop.contains(ferryPoint) ? nil : .ferry
+                    hitTarget: behindBridge && CityBridgeArtwork.hull.contains(ferryPoint) ? nil : .ferry
                 )
             ) { [self] ctx in
                 var context = ctx
-                // The ferry passes under the bridge: the deck stays on top.
-                context.clip(to: staticPaths.bridgeTop, options: .inverse)
+                if behindBridge { context.clip(to: CityBridgeArtwork.hull, options: .inverse) }
                 let rawTrailX = behindPoint.x - aheadPoint.x
                 let rawTrailY = behindPoint.y - aheadPoint.y
                 let trailLen = hypot(rawTrailX, rawTrailY)
@@ -1246,7 +1261,10 @@ struct CityRenderer {
             }
         }
         
-        // Draw the unified queue
+        // The raised crossing receives its actors' shadows before drawing them.
+        var bridgeSurface = context
+        bridgeSurface.clip(to: staticPaths.bridgeTop)
+        queue.shadows.drawSurface(CityBridgeArtwork.receiverID, in: &bridgeSurface)
         queue.draw(context: &context, hitSink: hitSink)
         let skyStart = CityFrameProfiler.start()
         drawMoodSky(
@@ -1305,16 +1323,13 @@ struct CityRenderer {
                                      size: CGSize(width: rect.width * camera.scale, height: rect.height * camera.scale)))
         }
         drawLabels(
-            context: &context,
             overlayContext: &overlayContext,
             plots: plan.onscreenPlots,
             scale: camera.scale,
-            date: date,
             camera: camera,
             band: band,
             palette: palette,
             visibleRect: plan.viewport,
-            telemetry: frame.telemetry,
             exclusionRects: exclusions
         )
         drawRoutePennants(context: &overlayContext, pennants: pennants)
@@ -1489,9 +1504,13 @@ struct CityRenderer {
                 let rise = CGFloat(0.35 + t * (hazard ? 3.1 : 2.1)) - abs(offset) * 0.16
                 let p = IsoProjection.project(x + offset * drift, y - offset * drift * 0.35, rise)
                 let r = CGFloat(hazard ? 0.95 : 0.75) + CGFloat(t * 0.7)
-                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
-                context.fill(voxel ? Path(rect) : Path(ellipseIn: rect),
-                             with: .color((i.isMultiple(of: 2) ? light : base).opacity(fade * 0.9)))
+                var wisp = Path()
+                if voxel {
+                    CityFantasyFX.addBillow(&wisp, p, r / CityFantasyFX.texel)
+                } else {
+                    wisp.addEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
+                }
+                context.fill(wisp, with: .color((i.isMultiple(of: 2) ? light : base).opacity(fade * 0.9)))
             }
         }
     }
@@ -1567,8 +1586,9 @@ extension CityRenderer {
     /// loiterers stand on.
     func enqueuePlazas(queue: inout CityLiveQueue, plan: CityRenderPlan, band: ZoomBand, vitals: ClusterVitals,
                        sample: CityPalette.Sample, date: Date, opacity actorOpacity: Double, celebration: Double = 0) {
-        let fountainKey = spriteAtlas.firstAvailableKey(band == .province ? ["prop.fountain"] : ["prop.fountain.anim", "prop.fountain"])
-        let cartKey = spriteAtlas.firstAvailableKey(["prop.cart"])
+        let fountainKey = renderStyle == .sprites
+            ? spriteAtlas.firstAvailableKey(band == .province ? ["prop.fountain"] : ["prop.fountain.anim", "prop.fountain"]) : nil
+        let cartKey = renderStyle == .sprites ? spriteAtlas.firstAvailableKey(["prop.cart"]) : nil
         let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
         let caster = shadowPainter(lighting)
         let visible = plan.visibleRect.insetBy(dx: -24, dy: -24)

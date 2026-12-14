@@ -335,7 +335,7 @@ final class CityFantasyReactionsTests: XCTestCase {
         var vehicles = CityVehicleSystem()
         func sample(_ elapsed: TimeInterval, notice: CityUFOGroundNotice? = nil) -> CityVehicleFrame {
             vehicles.frame(scape: scape, placement: placement, date: start.addingTimeInterval(elapsed),
-                           reduceMotion: false, drawsQueue: false, drawsCommute: false, riverTempo: 1, ufoNotice: notice)
+                           reduceMotion: false, riverTempo: 1, ufoNotice: notice)
         }
         let initial = sample(0)
         let index = try XCTUnwrap(initial.ambient.indices.first { index in

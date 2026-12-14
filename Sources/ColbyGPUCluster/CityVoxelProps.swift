@@ -98,9 +98,12 @@ enum CityVoxelProps {
         return stack
     }
 
-    /// Local origin is the top of the timber floor. The cable ends align
-    /// with the two sheaves in the scaffold cap beam.
-    static func scaffoldHoist(width: Int, depth: Int, cableHeight: Int) -> CityVoxelStack {
+    /// Include the lower suspension in the car so the forward cable and
+    /// guardrail occlude the rider, not the other way around. Only the
+    /// straight extension above the head changes length as the car travels.
+    static let hoistHeadroom = CityScale.humanHeightTexels + 5
+
+    static func scaffoldCradle(width: Int, depth: Int, rider: CityVoxelStack? = nil) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let left = -width / 2, back = -depth / 2
         let right = left + width
@@ -109,17 +112,27 @@ enum CityVoxelProps {
             stack.box(x, back + 1, -2, min(4, right - x), depth - 2, 2,
                       (x - left).isMultiple(of: 8) ? wood : woodEdge, material: .wood)
         }
-        for y in [back, back + depth - 2] {
-            stack.box(left, y, -2, width, 2, 2, ironEdge, material: .metal)
-            stack.box(left, y, 11, width, 2, 2, ironEdge, material: .metal)
+        if let rider { stack.add(rider, at: .zero, reversed: false) }
+        for y in [back, back + depth - 1] {
+            stack.box(left, y, -2, width, 1, 2, ironEdge, material: .metal)
+            stack.box(left, y, 10, width, 1, 2, ironEdge, material: .metal)
             for x in [left, right - 2] {
-                stack.box(x, y, 0, 2, 2, 12, ironEdge, material: .metal)
-                stack.box(x, y, 8, 2, 2, 2, 0xB88A4B, material: .metal)
+                stack.box(x, y, 0, 2, 1, 10, ironEdge, material: .metal)
+                stack.box(x, y, 7, 2, 1, 2, 0xB88A4B, material: .metal)
             }
         }
-        for x in [left + 2, right - 4] {
-            stack.box(x - 1, -2, 0, 4, 4, 3, iron, material: .metal)
-            stack.box(x, -1, 3, 2, 2, cableHeight - 3, 0x81919B, material: .metal)
+        for x in [left, right - 2] {
+            stack.box(x, -2, 0, 2, 4, 3, iron, material: .metal)
+            stack.box(x, back, 10, 2, depth, 2, ironEdge, material: .metal)
+            stack.box(x, -1, 3, 2, 2, hoistHeadroom - 3, 0x81919B, material: .metal)
+        }
+        return stack
+    }
+
+    static func scaffoldCables(width: Int, height: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        for x in [-width / 2, width / 2 - 2] {
+            stack.box(x, -1, -1, 2, 2, height + 1, 0x81919B, material: .metal)
         }
         return stack
     }
@@ -586,6 +599,7 @@ enum CityVoxelProps {
 
     static func islandSpillY(depth: Int) -> Int { -(depth / 2) + depth * 42 / 100 }
     static func islandSpillHalfWidth(depth: Int) -> Int { max(4, depth / 23) }
+    static let islandSpillReach: CGFloat = 1.5
 
     /// Limestone overlook: machined footings, piers, and twin cap courses.
     /// The north side supplies the shared corner post.
@@ -615,19 +629,19 @@ enum CityVoxelProps {
     static func islandWaterfall(halfWidth: Int, drop: Int, phase: Int) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let tones: [UInt32] = [0x5298B5, 0x84BFD1, 0xB0E0E7]
+        let reach = Int((islandSpillReach * islandTexelsPerUnit).rounded())
         for y in stride(from: -halfWidth, to: halfWidth, by: 2) {
             let stream = (y + halfWidth) / 2
-            let length = drop - stream * 11 % 24
-            for fall in stride(from: 0, to: length, by: 5) {
-                let height = min(5, length - fall)
-                let x = 1 + fall * fall / (drop * 6) + stream % 3
+            for fall in stride(from: 0, to: drop, by: 5) {
+                let height = min(5, drop - fall)
+                let x = (reach - 1) * (fall + height) / drop
                 let foam = ((fall / 5 - phase + stream * 3) & 3) == 0
                 let color = foam ? 0xDDF6F5 : tones[stream % tones.count]
                 stack.box(x, y, -fall - height, 2, 2, height, color, material: .glass,
                           emission: foam ? 42 : 6)
             }
             let spray = (stream + phase) & 3
-            stack.box(4 + length / 6 + spray, y, -length - 4 - spray, 2, 2, 3,
+            stack.box(reach - 2, y, -drop, 3 + spray, 2, 2 + spray,
                       0xB7DEEC, material: .glass, emission: 22)
         }
         return stack
@@ -709,10 +723,10 @@ enum CityVoxelProps {
 
     /// `era` is the CPU node's runtime era: longer runs grow bigger, brighter
     /// crystal clusters, a taller machinery stack and a thicker waterfall mist.
-    static func island(width: Int, depth: Int, variant: Int, waterfall: Bool = false,
-                       era: CityRuntimeEra = .idle) -> CityVoxelStack {
+    static func island(width: Int, depth: Int, variant: Int, powered: Bool, waterfall: Bool,
+                       era: CityRuntimeEra) -> CityVoxelStack {
         var stack = CityVoxelStack()
-        let rank = era.rawValue
+        let rank = powered ? era.rawValue : 0
         let x0 = -width / 2, y0 = -depth / 2
         let x1 = x0 + width, y1 = y0 + depth
         let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall)
@@ -736,7 +750,18 @@ enum CityVoxelProps {
                 }
             }
         }
-        grid.forEachCrystal(rank: rank) { crystal(&stack, cluster: $0) }
+        // The contact shoe reaches the declared underside even on variants
+        // whose tallest basalt tooth is shorter. Shards never carry the load.
+        let shoe = keel(width, depth) + 30
+        let cx = width / 4, cy = depth / 4
+        stack.box(cx - 12, cy - 12, -shoe, 24, 24, shoe - 16, 0x373F56, material: .slate)
+        stack.box(cx - 15, cy - 15, -shoe, 30, 30, 5, 0x535966, material: .stone)
+        if powered {
+            grid.forEachCrystal(rank: rank) { crystal(&stack, cluster: $0) }
+        } else {
+            // Only the waterline end of the shoe stays wet on a settled site.
+            stack.box(cx - 16, cy - 16, -shoe, 32, 32, 2, 0x425A51, material: .foliage)
+        }
 
         // Individually jointed coping above a recessed dark drip moulding.
         stack.box(x0, y0, -9, width, depth, 3, 0x474A55, material: .stone)
@@ -771,7 +796,7 @@ enum CityVoxelProps {
             let stone: UInt32 = (i + variant).isMultiple(of: 3) ? 0xA69A86 : 0xB6A992
             stack.box(i * tile, depth / 3, 0, tile - 2, depth / 12, 1, stone, material: .stone)
         }
-        if waterfall {
+        if powered && waterfall {
             let run = max(10, width / 9)
             for bank in [-1, 1] {
                 let y = spillY + bank * (channel + 2)

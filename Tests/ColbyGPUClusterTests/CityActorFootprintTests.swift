@@ -50,7 +50,7 @@ final class CityActorFootprintTests: XCTestCase {
     }
 
     func testConcreteVehicleFootprintsUseTheirRenderedHeading() {
-        var truck = CityVehicle(id: "truck", x: 10, y: 20, kind: .curb(plotID: "plot", hash: 9))
+        var truck = CityVehicle(id: "truck", x: 10, y: 20, kind: .service(packing: false), parked: true)
         let seat = truck.groundFootprint
         XCTAssertEqual(seat.width, CityScale.Vehicle.serviceTruck.length, accuracy: 1e-9)
         XCTAssertEqual(seat.height, CityScale.Vehicle.serviceTruck.width, accuracy: 1e-9)

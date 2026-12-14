@@ -126,7 +126,7 @@ final class CitySpriteAtlasTests: XCTestCase {
                 }
                 Canvas { context, _ in
                     let image = context.resolve(Image(decorative: plate.image, scale: 1).interpolation(.none))
-                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.key.tile, camera: camera))
+                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: camera))
                 }
                 Canvas { context, viewport in
                     scene.drawLiveOverlay(context: &context, size: viewport, date: frameDate, sample: sample,
@@ -148,6 +148,7 @@ final class CitySpriteAtlasTests: XCTestCase {
             ("night", overview, 0.02, .calm),
             ("storm", overview, 0.61, .storm),
             ("street", street, 0.71, .active),
+            ("street rain", street, 0.02, .surge),
         ]
         for (index, (name, camera, time, tier)) in scenes.enumerated() {
             try render(.voxel, camera: camera, time: time, tier: tier, offset: Double(index + 1))
@@ -344,17 +345,19 @@ final class CitySpriteAtlasTests: XCTestCase {
             .write(to: dir.appendingPathComponent("manifest.json"))
 
         let atlas = CitySpriteAtlas(directoryURL: dir)
-        let scape = CityScape.build(snapshot: sampleSnapshot())
+        let scape = CityScape.build(snapshot: sampleSnapshot(saturated: false))
         let staticPaths = CitySceneStaticPaths(scape: scape)
         let daySample = CityPalette.sample(t: 0.50)
         let nightSample = CityPalette.sample(t: 0.0)
         let size = CGSize(width: 480, height: 360)
-        let camera = CityCamera.fitting(
-            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
-            in: size,
-            margin: 16,
-            labelInset: 20
-        )
+        let site = try XCTUnwrap(scape.plots.first { $0.node.jobs.contains { $0.user == "alice" } })
+        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
+        renderer.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
+        let tower = try XCTUnwrap(renderer.eraHost(for: site) ?? renderer.visiblePavilions(for: site).first)
+        let point = IsoProjection.project(site.x + tower.ox + tower.bw / 2, site.y + tower.oy + tower.bd / 2,
+                                          CityScale.plotSlabHeight + min(tower.h, CityRenderer.maxBuildingWorldHeight) + 0.5)
+        let camera = CityCamera(scale: 2, translation: CGSize(width: size.width / 2 - point.x * 2,
+                                                             height: size.height / 2 - point.y * 2))
 
         // 1. When weather.cloud.calm is present, procedural suyari-gasumi mist bars are omitted cleanly
         let bdWithSpriteClouds = try renderCityLayer(size: size) { ctx, sz in
@@ -377,33 +380,28 @@ final class CitySpriteAtlasTests: XCTestCase {
         XCTAssertNotEqual(ferrySlow.y, ferryFast.y)
 
         let director = CityWorldSimulation()
-        director.reconcile(scape: scape, date: date, reduceMotion: false)
-        let liveStranger = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
-            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-            director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "someone_else"))
-            r.drawLiveOverlay(
-                context: &ctx, size: sz, date: date, sample: nightSample,
-                palette: AppTheme.graphite.palette, camera: camera, band: .city,
-                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: nightSample),
-                refreshState: .fresh,
-                hoverPoint: nil, selectedPlotID: nil, bubble: nil
-            )
+        director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "someone_else"))
+        let stranger = director.frame(scape: scape, staticPaths: staticPaths, date: date, band: .city,
+                                      reduceMotion: false, sample: nightSample)
+        XCTAssertFalse(try XCTUnwrap(stranger.mood.nodesByPlotID[site.id]).hasOwnJob)
+        // Isolate the beacon layer: foreground buildings can cover a roof.
+        func nodeFX(_ frame: CityFrameState) throws -> CGImage {
+            let plan = CityRenderPlan(scape: scape, staticPaths: staticPaths, camera: camera, size: size, band: .city)
+            var queue = CityLiveQueue()
+            renderer.enqueueNodeMoodFX(queue: &queue, mood: frame.mood, plan: plan, sample: nightSample,
+                                       time: date.timeIntervalSinceReferenceDate, band: .city)
+            return try renderCityLayer(size: size) { ctx, _ in
+                ctx.translateBy(x: camera.translation.width, y: camera.translation.height)
+                ctx.scaleBy(x: camera.scale, y: camera.scale)
+                queue.draw(context: &ctx, hitSink: nil)
+            }
         }
-        let liveOwn = try renderCityLayer(size: size) { ctx, sz in
-            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
-            r.spriteAtlas = CitySpriteAtlas(directoryURL: dir, enabled: false)
-            director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "alice"))
-            r.drawLiveOverlay(
-                context: &ctx, size: sz, date: date, sample: nightSample,
-                palette: AppTheme.graphite.palette, camera: camera, band: .city,
-                frame: director.frame(scape: r.scape, staticPaths: r.staticPaths,
-                                     date: date, band: .city, reduceMotion: r.reduceMotion, sample: nightSample),
-                refreshState: .fresh,
-                hoverPoint: nil, selectedPlotID: nil, bubble: nil
-            )
-        }
+        let liveStranger = try nodeFX(stranger)
+        director.reconcile(scape: scape, date: date, reduceMotion: false, identity: ClusterIdentity(clusterUsername: "alice"))
+        let own = director.frame(scape: scape, staticPaths: staticPaths, date: date, band: .city,
+                                 reduceMotion: false, sample: nightSample)
+        XCTAssertTrue(try XCTUnwrap(own.mood.nodesByPlotID[site.id]).hasOwnJob)
+        let liveOwn = try nodeFX(own)
         XCTAssertFalse(try rgbaBytes(of: liveStranger) == rgbaBytes(of: liveOwn))
     }
 
@@ -1432,14 +1430,18 @@ final class CitySpriteAtlasTests: XCTestCase {
             r.spriteAtlas = disabledAtlas
             r.drawBaseWorld(context: &ctx, size: sz, sample: sample, camera: camera, band: .city)
         }
-        // Island sprite pixels never reach the retained base; the Works
-        // Quarter chasm still transforms the ground vs procedural streets.
+        // A missing island illustration no longer fills the canyon with
+        // streets. Both atlases must expose the same physical basin.
         assertProceduralFallbackMatches(
             try rgbaBytes(of: baseOpaque),
             try rgbaBytes(of: baseTransparent),
             label: "drawBaseWorld must draw zero civic island sprites"
         )
-        XCTAssertNotEqual(try rgbaBytes(of: baseTransparent), try rgbaBytes(of: baseDisabled))
+        let basin = CGRect(x: 128, y: 98, width: 64, height: 44)
+        let withArt = try XCTUnwrap(baseTransparent.cropping(to: basin))
+        let withoutArt = try XCTUnwrap(baseDisabled.cropping(to: basin))
+        assertProceduralFallbackMatches(try rgbaBytes(of: withArt), try rgbaBytes(of: withoutArt),
+                                        label: "missing island art must preserve the bedrock and water")
 
         let hits = CitySceneHitSink()
         let liveOpaque = try renderCityLayer(size: size) { ctx, sz in
@@ -1454,8 +1456,24 @@ final class CitySpriteAtlasTests: XCTestCase {
                 hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: hits
             )
         }
-        let islandFace = camera.apply(CGPoint(x: focus.x, y: focus.y + 46))
+        let pose = try XCTUnwrap(director.frame(scape: scape, staticPaths: staticPaths, date: date,
+                                                 band: .city, reduceMotion: true, sample: sample).sitePoses[cpuPlot.id])
+        let islandFace = camera.apply(IsoProjection.project(pose.site.footprint.midX, pose.site.footprint.midY,
+                                                           pose.undersideZ + 1))
         XCTAssertEqual(hits.target(at: islandFace), .civicIsland(cpuPlot.id))
+        let proceduralHits = CitySceneHitSink()
+        _ = try renderCityLayer(size: size) { ctx, sz in
+            var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
+            r.spriteAtlas = disabledAtlas
+            r.drawLiveOverlay(
+                context: &ctx, size: sz, date: date, sample: sample,
+                palette: AppTheme.graphite.palette, camera: camera, band: .city,
+                frame: director.frame(scape: scape, staticPaths: staticPaths,
+                                      date: date, band: .city, reduceMotion: true, sample: sample),
+                refreshState: .fresh, hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: proceduralHits
+            )
+        }
+        XCTAssertEqual(proceduralHits.target(at: islandFace), .civicIsland(cpuPlot.id))
         let liveTransparent = try renderCityLayer(size: size) { ctx, sz in
             var r = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: true, renderStyle: .sprites)
             r.spriteAtlas = transparentAtlas
@@ -2019,16 +2037,17 @@ final class CitySpriteAtlasTests: XCTestCase {
 
     // MARK: - Fixtures & Pixel Helpers
 
-    private func sampleSnapshot(generatedAt: Date = Date(timeIntervalSinceReferenceDate: 700_000_000)) -> ClusterSnapshot {
+    private func sampleSnapshot(generatedAt: Date = Date(timeIntervalSinceReferenceDate: 700_000_000),
+                                saturated: Bool = true) -> ClusterSnapshot {
         let jobs = [
             ClusterJob(id: "j1", user: "alice", name: "train", state: "RUNNING", elapsedSeconds: 90, limitSeconds: 600, remainingSeconds: 510, nodeList: "h200-0", reason: ""),
         ]
         let gpuNode = ClusterNode(
             name: "h200-0",
-            gres: [GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 8, used: 8)],
-            state: "ALLOCATED",
-            status: .busy,
-            stateLabel: "Allocated",
+            gres: [GPUResource(gpuType: "H200", profile: "h200", vramGB: 141, count: 8, used: saturated ? 8 : 1)],
+            state: saturated ? "ALLOCATED" : "MIXED",
+            status: saturated ? .busy : .partial,
+            stateLabel: saturated ? "Allocated" : "Partial",
             jobs: jobs
         )
         let cpuNode = ClusterNode(

@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Courtyard festival string lights for citadel-era plots: pixel-snapped
-/// catenary strands on timber poles along the plot's two street edges, with
-/// alternating amber and gold bulbs and one soft warm pool per edge.
+/// Courtyard festival lights: each catenary is one shaded voxel model,
+/// shared by equal spans along both street edges.
 extension CityRenderer {
     nonisolated static let festivalPoleHeight: CGFloat = 2.3
     nonisolated static let festivalSag: CGFloat = 0.42
@@ -42,7 +41,6 @@ extension CityRenderer {
                                sample: CityPalette.Sample, band: ZoomBand) {
         guard let voxelFrame, band != .province, sample.night > Self.festivalNightThreshold,
               !frame.festivalLights.isEmpty else { return }
-        let pixel = IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit * CGFloat(voxelFrame.rasterStride)
         let plotZ = CityScale.plotSlabHeight
         let top = plotZ + Self.festivalPoleHeight
         let celebration = frame.directives.celebrationPulse
@@ -62,13 +60,23 @@ extension CityRenderer {
                 guard plan.visibleRect.intersects(bounds) else { continue }
                 let phase = beat + Double(seed + index) * 1.6
                 let twinkle = celebration == 0 ? 0 : celebration * (0.5 + 0.5 * sin(phase))
+                let length = CityScale.texels(abs(span.b.x - span.a.x) + abs(span.b.y - span.a.y))
+                let angle = span.a.x == span.b.x ? 4 : 0
+                let phaseIndex = (seed + index) & 1
+                let amber = Int((glow * (1 - 0.35 * twinkle) * 4).rounded())
+                let gold = Int((min(1, glow * (1 + 0.45 * twinkle)) * 4).rounded())
+                let origin = IsoProjection.project(span.a.x, span.a.y, plotZ)
                 queue.enqueue(CitySceneEntity(
                     id: "festival-\(plot.id)-\(index)", layer: .world,
-                    anchor: CityWorldAnchor(x: box.minX, y: box.minY, z: plotZ), sortKey: box.centroidKey,
+                    anchor: CityWorldAnchor(x: span.a.x, y: span.a.y, z: plotZ), sortKey: box.centroidKey,
                     box: box, projectedVisualBounds: bounds
                 )) { context in
-                    Self.drawFestivalSpan(context: &context, a: span.a, b: span.b, closes: span.closes,
-                                          top: top, pixel: pixel, glow: glow, twinkle: twinkle, seed: seed + index)
+                    let key = "festival:\(length):\(span.closes):\(phaseIndex):\(amber):\(gold)"
+                    drawVoxel(context: &context, key: key, at: origin, angle: angle, surfaceZ: plotZ,
+                              nearbyLights: false) {
+                        Self.festivalSpan(length: length, closes: span.closes, phase: phaseIndex,
+                                          amber: amber, gold: gold)
+                    }
                 }
             }
         }
@@ -89,61 +97,44 @@ extension CityRenderer {
         }
     }
 
-    private static let festivalWire = Color(red: 0.17, green: 0.14, blue: 0.13)
-    private static let festivalPole = Color(red: 0.36, green: 0.24, blue: 0.18)
-    private static let festivalCap = Color(red: 0.68, green: 0.47, blue: 0.27)
-    private static let festivalDull = Color(red: 0.52, green: 0.40, blue: 0.27)
-    private static let festivalAmber = Color(red: 1.0, green: 0.70, blue: 0.28)
-    private static let festivalGold = Color(red: 1.0, green: 0.84, blue: 0.42)
-    private static let festivalHalo = Color(red: 1.0, green: 0.77, blue: 0.42)
-
-    private static func drawFestivalSpan(context: inout GraphicsContext, a: CGPoint, b: CGPoint, closes: Bool,
-                                         top: CGFloat, pixel: CGFloat, glow: Double, twinkle: Double, seed: Int) {
-        func snap(_ p: CGPoint) -> CGPoint {
-            CGPoint(x: (p.x / pixel).rounded(.down) * pixel, y: (p.y / pixel).rounded(.down) * pixel)
+    /// The wire, sockets and hangers share a height function. Merge adjacent
+    /// steps so a long horizontal run costs a single rasterized box.
+    nonisolated static func festivalSpan(length: Int, closes: Bool, phase: Int,
+                                          amber: Int, gold: Int) -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        let top = CityScale.texels(festivalPoleHeight)
+        let sag = CityScale.texels(festivalSag)
+        func pole(_ x: Int) {
+            stack.box(x - 2, -2, 0, 4, 4, top + 2, 0x885942, material: .wood)
+            stack.box(x - 3, -3, 0, 6, 6, 6, 0x554C48, material: .metal)
+            stack.box(x - 3, -3, top - 2, 6, 6, 3, 0x715845, material: .metal)
+            stack.box(x - 3, -3, top + 2, 6, 6, 2, 0xC59156, material: .wood)
         }
-        func point(_ t: CGFloat) -> CGPoint {
-            let z = top - festivalSag * 4 * t * (1 - t)
-            return snap(IsoProjection.project(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, z))
+        pole(0)
+        if closes { pole(length) }
+        func height(_ x: Int) -> Int {
+            let t = Double(x) / Double(length)
+            return top - Int((Double(sag * 4) * t * (1 - t)).rounded())
         }
-        var poles = Path(), caps = Path()
-        for pole in closes ? [a, b] : [a] {
-            let foot = snap(IsoProjection.project(pole.x, pole.y, CityScale.plotSlabHeight))
-            let head = snap(IsoProjection.project(pole.x, pole.y, top + 0.1))
-            poles.addRect(CGRect(x: foot.x - pixel, y: head.y, width: 2 * pixel, height: foot.y - head.y))
-            caps.addRect(CGRect(x: head.x - 2 * pixel, y: head.y - pixel, width: 4 * pixel, height: 2 * pixel))
+        var start = 0
+        while start < length {
+            let z = height(start)
+            var end = start + 1
+            while end < length && height(end) == z { end += 1 }
+            stack.box(start, -1, z - 1, end - start, 2, 2, 0x41363A, material: .metal)
+            start = end
         }
-        context.fill(poles, with: .color(festivalPole))
-        context.fill(caps, with: .color(festivalCap))
-
-        let start = point(0), end = point(1), middle = point(0.5)
-        let reach = max(abs(end.x - start.x), abs(end.y - start.y), abs(middle.y - start.y))
-        let steps = max(2, Int(reach / pixel) * 2)
-        var wire = Path()
-        var last = CGPoint(x: CGFloat.nan, y: 0)
-        for step in 0...steps {
-            let p = point(CGFloat(step) / CGFloat(steps))
-            guard p != last else { continue }
-            wire.addRect(CGRect(x: p.x, y: p.y, width: pixel, height: pixel))
-            last = p
-        }
-        context.fill(wire, with: .color(festivalWire.opacity(0.92)))
-
-        let length = hypot(b.x - a.x, b.y - a.y)
-        let count = max(2, Int(length / 0.42))
-        var amber = Path(), gold = Path(), halo = Path()
+        let count = max(2, length / CityScale.texels(0.42))
         for index in 1..<count {
-            let p = point(CGFloat(index) / CGFloat(count))
-            let bulb = CGRect(x: p.x, y: p.y + pixel, width: 2 * pixel, height: 2 * pixel)
-            if (index + seed).isMultiple(of: 2) { amber.addRect(bulb) } else { gold.addRect(bulb) }
-            halo.addEllipse(in: bulb.insetBy(dx: -4 * pixel, dy: -3 * pixel))
+            let x = length * index / count
+            let z = height(x)
+            let warm = (index + phase).isMultiple(of: 2)
+            let emission = UInt8((warm ? amber : gold) * 255 / 4)
+            stack.box(x - 1, -1, z - 4, 2, 2, 4, 0x675044, material: .metal)
+            stack.box(x - 2, -2, z - 8, 4, 4, 5, warm ? 0xFFAF45 : 0xFFDA74,
+                      material: .glass, emission: emission)
+            stack.box(x - 1, -1, z - 9, 2, 2, 1, 0xFFF4BB, material: .glass, emission: emission)
         }
-        context.fill(amber, with: .color(festivalDull))
-        context.fill(gold, with: .color(festivalDull))
-        var lit = context
-        lit.blendMode = .plusLighter
-        lit.fill(halo, with: .color(festivalHalo.opacity((0.4 + 0.24 * twinkle) * glow)))
-        context.fill(amber, with: .color(festivalAmber.opacity(glow * (1 - 0.35 * twinkle))))
-        context.fill(gold, with: .color(festivalGold.opacity(min(1, glow * (1 + 0.45 * twinkle)))))
+        return stack
     }
 }

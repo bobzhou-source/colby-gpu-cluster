@@ -26,6 +26,7 @@ enum HubSocketError: LocalizedError, Equatable, Sendable {
     case unexpectedEOF
     case payloadTooLarge
     case invalidUTF8
+    case watchBacklog
 
     var errorDescription: String? {
         switch self {
@@ -37,6 +38,7 @@ enum HubSocketError: LocalizedError, Equatable, Sendable {
         case .unexpectedEOF: "The hub closed the connection before its response was complete."
         case .payloadTooLarge: "The hub payload exceeds the 2 MiB limit."
         case .invalidUTF8: "The hub payload is not valid UTF-8."
+        case .watchBacklog: "The hub delivered lifecycle events faster than they could be consumed."
         }
     }
 }
@@ -100,9 +102,119 @@ struct HubWatchEvent: Equatable, Sendable, Decodable {
     }
 }
 
+struct HubWatchCursor: Equatable, Sendable {
+    let eventID: Int
+    let epoch: String?
+}
+
 enum HubStreamEvent: Equatable, Sendable {
     case snapshot(ClusterSnapshot)
     case watch(HubWatchEvent)
+    /// The server sequences event types the city intentionally does not display.
+    case watchCursor(HubWatchCursor)
+}
+
+/// One replaceable snapshot and a bounded FIFO of lifecycle frames. The wake
+/// stream is only a signal: dropping a redundant signal cannot drop an event.
+struct HubEventStream: AsyncSequence, Sendable {
+    typealias Element = HubStreamEvent
+
+    fileprivate final class Lifetime: Sendable {
+        let stop: @Sendable () -> Void
+
+        init(stop: @escaping @Sendable () -> Void) { self.stop = stop }
+        deinit { stop() }
+    }
+
+    private let signals: AsyncThrowingStream<Void, Error>
+    private let inbox: HubEventInbox
+    private let lifetime: Lifetime
+
+    init(start: (HubEventInbox, AsyncThrowingStream<Void, Error>.Continuation) -> @Sendable () -> Void) {
+        let (signals, signal) = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let inbox = HubEventInbox()
+        self.signals = signals
+        self.inbox = inbox
+        let stop = start(inbox, signal)
+        lifetime = Lifetime(stop: stop)
+        signal.onTermination = { _ in stop() }
+    }
+
+    func cancel() { lifetime.stop() }
+
+    func makeAsyncIterator() -> Iterator {
+        Iterator(signals: signals.makeAsyncIterator(), inbox: inbox, lifetime: lifetime)
+    }
+
+    struct Iterator: AsyncIteratorProtocol {
+        fileprivate var signals: AsyncThrowingStream<Void, Error>.Iterator
+        fileprivate let inbox: HubEventInbox
+        fileprivate let lifetime: Lifetime
+
+        mutating func next() async throws -> HubStreamEvent? {
+            while !Task.isCancelled {
+                if let event = inbox.pop() { return event }
+                guard try await signals.next() != nil else { return nil }
+            }
+            throw CancellationError()
+        }
+    }
+}
+
+final class HubEventInbox: @unchecked Sendable {
+    /// Accommodate a full replay from the hub's 500-record history.
+    private static let watchLimit = 512
+    private enum WatchFrame {
+        case watch(HubWatchEvent)
+        case cursor(HubWatchCursor)
+    }
+
+    private let lock = NSLock()
+    private var lifecycle: [WatchFrame] = []
+    private var head = 0
+    private var latest: ClusterSnapshot?
+    private var snapshotAfter = 0
+
+    func append(_ event: HubStreamEvent, signal: AsyncThrowingStream<Void, Error>.Continuation) throws {
+        try lock.withLock {
+            switch event {
+            case let .snapshot(snapshot):
+                latest = snapshot
+                snapshotAfter = lifecycle.count
+            case let .watch(watch):
+                try push(.watch(watch))
+            case let .watchCursor(cursor):
+                try push(.cursor(cursor))
+            }
+        }
+        if case .terminated = signal.yield(()) { throw CancellationError() }
+    }
+
+    private func push(_ frame: WatchFrame) throws {
+        guard lifecycle.count - head < Self.watchLimit else { throw HubSocketError.watchBacklog }
+        lifecycle.append(frame)
+    }
+
+    fileprivate func pop() -> HubStreamEvent? {
+        lock.withLock {
+            if let latest, snapshotAfter <= head {
+                self.latest = nil
+                return .snapshot(latest)
+            }
+            guard head < lifecycle.count else { return nil }
+            let frame = lifecycle[head]
+            head += 1
+            if head == lifecycle.count || head == Self.watchLimit {
+                lifecycle.removeFirst(head)
+                snapshotAfter = max(0, snapshotAfter - head)
+                head = 0
+            }
+            switch frame {
+            case let .watch(watch): return .watch(watch)
+            case let .cursor(cursor): return .watchCursor(cursor)
+            }
+        }
+    }
 }
 
 struct HubSocketClient: Sendable {
@@ -166,71 +278,81 @@ struct HubSocketClient: Sendable {
     }
 
     func streamSnapshots(socketPath: String) -> AsyncThrowingStream<ClusterSnapshot, Error> {
-        stream(socketPath: socketPath, includesWatch: false) {
-            if case let .snapshot(snapshot) = $0 { return snapshot }
-            return nil
+        let path = Self.resolvedPath(socketPath)
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+            let stop = startStream(path: path, watch: false, after: nil, emit: { event in
+                if case let .snapshot(snapshot) = event, case .terminated = continuation.yield(snapshot) {
+                    throw CancellationError()
+                }
+            }, finish: { error in continuation.finish(throwing: error) })
+            continuation.onTermination = { _ in stop() }
         }
     }
 
-    func streamEvents(socketPath: String) -> AsyncThrowingStream<HubStreamEvent, Error> {
-        stream(socketPath: socketPath, includesWatch: true) { $0 }
+    func streamEvents(socketPath: String, after eventID: Int? = nil) -> HubEventStream {
+        let path = Self.resolvedPath(socketPath)
+        return HubEventStream { inbox, signal in
+            startStream(path: path, watch: true, after: eventID, emit: { event in
+                try inbox.append(event, signal: signal)
+            }, finish: { error in signal.finish(throwing: error) })
+        }
     }
 
-    private func stream<Value: Sendable>(socketPath: String, includesWatch: Bool,
-                                         transform: @escaping @Sendable (HubStreamEvent) -> Value?)
-        -> AsyncThrowingStream<Value, Error> {
-        let path = Self.resolvedPath(socketPath)
-        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(includesWatch ? 64 : 8)) { continuation in
-            let cancellation: HubSocketCancellation
+    private func startStream(
+        path: String, watch: Bool, after eventID: Int?,
+        emit: @escaping @Sendable (HubStreamEvent) throws -> Void,
+        finish: @escaping @Sendable (Error?) -> Void
+    ) -> @Sendable () -> Void {
+        let cancellation: HubSocketCancellation
+        do {
+            cancellation = try HubSocketCancellation()
+        } catch {
+            finish(error)
+            return {}
+        }
+        DispatchQueue.global(qos: .utility).async {
             do {
-                cancellation = try HubSocketCancellation()
-            } catch {
-                continuation.finish(throwing: error)
-                return
-            }
-            continuation.onTermination = { _ in cancellation.cancel() }
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    func consume(_ endpoint: String) throws {
-                        let connection = try HubHTTPConnection.open(
-                            path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation
-                        )
-                        let framing = try connection.request(endpoint, accept: "text/event-stream", keepAlive: true)
-                        connection.beginStreaming()
-                        var decoder = HubSSEDecoder()
-                        try connection.readBody(framing) { bytes in
-                            try decoder.feed(bytes) { message in
-                                let event: HubStreamEvent
-                                switch message {
-                                case let .snapshot(data):
-                                    // SSE lines are UTF-8; don't let Foundation infer another JSON encoding.
-                                    guard !data.contains(0) else { throw HubSocketError.invalidUTF8 }
-                                    event = .snapshot(try StatusFeedMapper.snapshot(from: data, localPath: path, inferStaleLeases: true))
-                                case let .watch(watch):
-                                    event = .watch(watch)
-                                }
-                                if let value = transform(event), case .terminated = continuation.yield(value) {
-                                    throw CancellationError()
-                                }
+                func consume(_ endpoint: String) throws {
+                    let connection = try HubHTTPConnection.open(
+                        path: path, timeout: Self.streamConnectTimeout, cancellation: cancellation
+                    )
+                    let framing = try connection.request(endpoint, accept: "text/event-stream", keepAlive: true)
+                    connection.beginStreaming()
+                    var decoder = HubSSEDecoder()
+                    try connection.readBody(framing) { bytes in
+                        try decoder.feed(bytes) { message in
+                            switch message {
+                            case let .snapshot(data):
+                                // Do not let Foundation infer a non-UTF-8 JSON encoding.
+                                guard !data.contains(0) else { throw HubSocketError.invalidUTF8 }
+                                try emit(.snapshot(StatusFeedMapper.snapshot(
+                                    from: data, localPath: path, inferStaleLeases: true
+                                )))
+                            case let .watch(event):
+                                if watch { try emit(.watch(event)) }
+                            case let .watchCursor(cursor):
+                                if watch { try emit(.watchCursor(cursor)) }
                             }
                         }
-                        try decoder.finish()
                     }
-                    if includesWatch {
-                        do {
-                            try consume("/v1/events?types=snapshot,watch")
-                        } catch HubSocketError.badStatus(400), HubSocketError.badStatus(404) {
-                            try consume("/v1/events")
-                        }
-                    } else {
+                    try decoder.finish()
+                }
+                if watch {
+                    let resume = eventID.map { "&since_id=\($0)" } ?? ""
+                    do {
+                        try consume("/v1/events?types=snapshot,watch" + resume)
+                    } catch HubSocketError.badStatus(400), HubSocketError.badStatus(404) {
                         try consume("/v1/events")
                     }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+                } else {
+                    try consume("/v1/events")
                 }
+                finish(nil)
+            } catch {
+                finish(error)
             }
         }
+        return { cancellation.cancel() }
     }
 
     private static func run<T: Sendable>(
@@ -623,6 +745,18 @@ struct HubSSEDecoder {
     enum Message: Equatable {
         case snapshot(Data)
         case watch(HubWatchEvent)
+        case watchCursor(HubWatchCursor)
+    }
+
+    private struct WatchEnvelope: Decodable {
+        let eventID: Int?
+        let epoch: String?
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: HubKey.self)
+            eventID = values.integer("event_id") ?? values.integer("eventID")
+            epoch = values.text("hub_epoch") ?? values.text("hubEpoch")
+        }
     }
 
     private enum EventName { case snapshot, watch }
@@ -633,6 +767,7 @@ struct HubSSEDecoder {
     private var eventData = Data()
     private var hasData = false
     private var eventName: EventName?
+    private var eventID: Int?
     private var firstLine = true
     private var skipLF = false
 
@@ -673,9 +808,18 @@ struct HubSSEDecoder {
                 case .snapshot:
                     try emit(.snapshot(eventData))
                 case .watch:
-                    // Unsupported or malformed watch records must not interrupt snapshots.
-                    if !eventData.contains(0), let watch = try? JSONDecoder().decode(HubWatchEvent.self, from: eventData) {
+                    // Unhandled types still occupy a sequence number. Use the SSE
+                    // id when available, including when the body cannot be decoded.
+                    let decoder = JSONDecoder()
+                    if !eventData.contains(0),
+                       var watch = try? decoder.decode(HubWatchEvent.self, from: eventData) {
+                        watch.eventID = eventID ?? watch.eventID
                         try emit(.watch(watch))
+                    } else {
+                        let envelope = try? decoder.decode(WatchEnvelope.self, from: eventData)
+                        if let id = eventID ?? envelope?.eventID {
+                            try emit(.watchCursor(HubWatchCursor(eventID: id, epoch: envelope?.epoch)))
+                        }
                     }
                 case nil:
                     break
@@ -684,6 +828,7 @@ struct HubSSEDecoder {
             eventData.removeAll(keepingCapacity: true)
             hasData = false
             eventName = nil
+            eventID = nil
             return
         }
         guard String(data: line, encoding: .utf8) != nil else { throw HubSocketError.invalidUTF8 }
@@ -696,6 +841,8 @@ struct HubSSEDecoder {
             if value.elementsEqual("snapshot".utf8) { eventName = .snapshot }
             else if value.elementsEqual("watch".utf8) { eventName = .watch }
             else { eventName = nil }
+        } else if field.elementsEqual("id".utf8) {
+            eventID = Int(String(decoding: value, as: UTF8.self)).flatMap { $0 > 0 ? $0 : nil }
         } else if field.elementsEqual("data".utf8) {
             let separator = hasData ? 1 : 0
             guard value.count <= Self.limit - eventData.count - separator else { throw HubSocketError.payloadTooLarge }

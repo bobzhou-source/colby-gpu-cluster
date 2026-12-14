@@ -272,7 +272,7 @@ final class CityCameraTests: XCTestCase {
         }
     }
 
-    func testFirstZoomOutFromBelowFloorUsesFittedScaleBeforeEnteringControlRange() {
+    func testZoomOutStopsAtFitEvenAfterZoomingIntoStreetView() {
         let viewport = CGSize(width: 500, height: 680)
         let fitted = CityCamera.fitting(
             worldScreenBounds: CGRect(x: 0, y: 0, width: 1_000, height: 1_000),
@@ -284,10 +284,12 @@ final class CityCameraTests: XCTestCase {
         let anchor = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
         let worldAtAnchor = camera.invert(anchor)
 
-        camera.zoom(by: 0.8, anchor: anchor)
-
-        XCTAssertEqual(camera.scale, fitted.scale * 0.8, accuracy: 1e-9)
-        XCTAssertLessThan(camera.scale, fitted.scale)
+        camera.zoom(by: 0.8, anchor: anchor, fittedScale: fitted.scale)
+        XCTAssertEqual(camera.scale, fitted.scale)
+        camera.zoom(by: 10, anchor: anchor, fittedScale: fitted.scale)
+        XCTAssertGreaterThan(camera.scale, 3)
+        camera.zoom(by: 0.01, anchor: anchor, fittedScale: fitted.scale)
+        XCTAssertEqual(camera.scale, fitted.scale)
         XCTAssertEqual(camera.apply(worldAtAnchor).x, anchor.x, accuracy: 1e-9)
         XCTAssertEqual(camera.apply(worldAtAnchor).y, anchor.y, accuracy: 1e-9)
     }

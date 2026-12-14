@@ -26,7 +26,9 @@ enum ClusterWorldEvent: Equatable, Sendable {
     case jobStarted(job: ClusterJob, plotIDs: [String], fromQueue: Bool, isOwn: Bool)
     case jobCompleted(job: ClusterJob, plotIDs: [String], confirmed: Bool, isOwn: Bool, celebrate: Bool)
     case jobFailedOrCancelled(job: ClusterJob, plotIDs: [String], state: String)
-    case nodeThermalHot(plotID: String, tempC: Double, utilPct: Double)
+    case departedUnknown(job: ClusterJob, plotIDs: [String])
+    case nodeThermalHot(plotID: String, tempC: Double, utilPct: Double?)
+    case leaseAcquired(leaseID: String, plotID: String?)
     case nodeStateChanged(plotID: String, from: NodeStatus, to: NodeStatus, stateLabel: String)
     case leaseExpiring(leaseID: String, plotID: String?, remainingSeconds: Int)
     case weatherTierChanged(from: WeatherTier, to: WeatherTier)
@@ -53,7 +55,8 @@ enum ClusterWorldEvent: Equatable, Sendable {
 
     static func diff(previous: WorldObservation?, current: WorldObservation,
                      previousTier: WeatherTier, currentTier: WeatherTier, identity: ClusterIdentity,
-                     at date: Date, previousAt: Date? = nil) -> [Self] {
+                    at date: Date, previousAt: Date? = nil, previousAllocations: AllocationLedger? = nil,
+                    currentAllocations: AllocationLedger? = nil) -> [Self] {
         guard let previous else { return [] }
         let oldSnapshot = previous.snapshot
         let snapshot = current.snapshot
@@ -61,46 +64,46 @@ enum ClusterWorldEvent: Equatable, Sendable {
         let newPending = Set(snapshot.pending.lazy.map(\.id)).union(snapshot.cpuPending.lazy.map(\.id))
         let oldNodes = Self.nodes(in: oldSnapshot)
         let newNodes = Self.nodes(in: snapshot)
-        let oldJobs = ObservedJobs(oldNodes)
-        let newJobs = ObservedJobs(newNodes)
+        let oldLedger = previousAllocations ?? AllocationLedger(snapshot: oldSnapshot)
+        let newLedger = currentAllocations ?? AllocationLedger(snapshot: snapshot, previous: oldLedger)
+        let oldJobs = Dictionary(uniqueKeysWithValues: oldLedger.jobs.map { ($0.id, $0) })
+        let currentIDs = Set(newLedger.jobs.map(\.id))
         var events: [Self] = []
 
         var queued = oldPending
         for job in snapshot.pending where queued.insert(job.id).inserted { events.append(.jobQueued(job: job)) }
         for job in snapshot.cpuPending where queued.insert(job.id).inserted { events.append(.jobQueued(job: job)) }
 
-        for id in newJobs.jobs.keys.sorted() {
-            guard let job = newJobs.jobs[id], job.state == "RUNNING", oldJobs.jobs[id]?.state != "RUNNING" else { continue }
-            events.append(.jobStarted(job: job, plotIDs: newJobs.plotIDs(for: job, nodes: newNodes),
-                                      fromQueue: oldPending.contains(id), isOwn: identity.isOwn(job.user)))
+        for job in newLedger.jobs where job.state == "RUNNING" && oldJobs[job.id]?.state != "RUNNING" {
+            events.append(.jobStarted(job: job, plotIDs: newLedger.anchors(for: job.id),
+                                      fromQueue: oldPending.contains(job.id), isOwn: identity.isOwn(job.user)))
         }
 
         let canInferExit = !snapshot.hasMissingHubSchedulerData && snapshot.jobsScope == oldSnapshot.jobsScope
             && (snapshot.queuePublished || !oldSnapshot.queuePublished)
         var terminalByJob: [String: String]?
-        for id in oldJobs.jobs.keys.sorted() where !newPending.contains(id) {
-            guard let job = oldJobs.jobs[id], Self.terminalState(job.state) == nil,
-                  newJobs.jobs[id] == nil || Self.terminalState(newJobs.jobs[id]?.state) != nil else { continue }
+        for job in oldLedger.jobs where !newPending.contains(job.id) {
+            let id = job.id
+            guard let assigned = oldLedger.byJobID[id], !currentIDs.contains(id) else { continue }
             if terminalByJob == nil { terminalByJob = Self.terminalStates(in: current) }
-            let terminal = Self.terminalState(newJobs.jobs[id]?.state) ?? terminalByJob?[id]
-            // Don't infer an exit from temporarily missing scheduler data or an unobserved node.
-            guard terminal != nil || (canInferExit && (oldJobs.nodesByJob[id]?.allSatisfy { name in
-                guard let node = newNodes[name] else { return false }
-                return node.status != .unknown
-            } ?? false)) else { continue }
-            let plots = oldJobs.plotIDs(for: job, nodes: oldNodes)
-            let isOwn = identity.isOwn(job.user)
-            if let terminal, terminal != "COMPLETED" {
+            let terminal = terminalByJob?[id]
+            let plots = oldLedger.anchors(for: id)
+            if terminal == "COMPLETED" {
+                events.append(.jobCompleted(job: job, plotIDs: plots, confirmed: true,
+                                            isOwn: identity.isOwn(job.user), celebrate: true))
+            } else if let terminal {
                 events.append(.jobFailedOrCancelled(job: job, plotIDs: plots, state: terminal))
-            } else {
-                events.append(.jobCompleted(job: job, plotIDs: plots, confirmed: terminal == "COMPLETED", isOwn: isOwn,
-                                            celebrate: terminal == "COMPLETED" || isOwn || (job.elapsedSeconds ?? 0) >= 600))
+            } else if canInferExit, assigned.allSatisfy({ allocation in
+                guard let node = newNodes[allocation.host] else { return false }
+                return node.status != .unknown
+            }) {
+                events.append(.departedUnknown(job: job, plotIDs: plots))
             }
         }
 
         let priorDate = previousAt ?? oldSnapshot.generatedAt
         let freshTelemetry = current.telemetry.freshness(at: date) == .fresh
-        let previousHasReading = previous.telemetry.freshness(at: priorDate) != .unavailable
+        let previousHasReading = previous.telemetry.freshness(at: priorDate) == .fresh
         for name in newNodes.keys.sorted() {
             guard let node = newNodes[name] else { continue }
             if let old = oldNodes[name], old.status != node.status || old.state != node.state || old.stateLabel != node.stateLabel {
@@ -108,22 +111,30 @@ enum ClusterWorldEvent: Equatable, Sendable {
                     events.append(.nodeStateChanged(plotID: id, from: old.status, to: node.status, stateLabel: node.stateLabel))
                 }
             }
-            if freshTelemetry, let telemetry = current.telemetry.nodes[name],
-               let temp = telemetry.temperatureCelsius, temp >= ClusterMood.hotTemperatureCelsius,
-               !previousHasReading || (previous.telemetry.nodes[name]?.temperatureCelsius ?? 0) < ClusterMood.hotTemperatureCelsius {
-                for id in CityAtlasLayout.plotIDs(for: node) {
-                    events.append(.nodeThermalHot(plotID: id, tempC: temp, utilPct: telemetry.utilizationPercent ?? 0))
+            if freshTelemetry, let telemetry = current.telemetry.nodes[name], node.kind == .gpu,
+               !node.gres.contains(where: { $0.profile == "mig" }) {
+                for (index, id) in CityAtlasLayout.plotIDs(for: node).enumerated() {
+                    guard let device = telemetry.device(at: index), let temp = device.temperatureCelsius,
+                          temp >= ClusterMood.hotTemperatureCelsius else { continue }
+                    if previousHasReading, let prior = previous.telemetry.nodes[name]?.device(at: index)?.temperatureCelsius,
+                       prior >= ClusterMood.hotTemperatureCelsius { continue }
+                    events.append(.nodeThermalHot(plotID: id, tempC: temp, utilPct: device.utilizationPercent))
                 }
             }
         }
 
-        let oldExpiring = Self.expiringLeases(in: previous, at: priorDate)
-        let expiring = Self.expiringLeases(in: current, at: date)
-        for id in expiring.keys.sorted() where oldExpiring[id] == nil {
-            guard let lease = expiring[id] else { continue }
-            let plotID = lease.node.flatMap { newNodes[$0] }.flatMap(CityAtlasLayout.firstPlotID(for:))
-            events.append(.leaseExpiring(leaseID: id, plotID: plotID,
-                                         remainingSeconds: Int(lease.expiry.timeIntervalSince(date))))
+        let before = CityLeaseLedger(observation: previous, allocations: oldLedger, at: priorDate)
+        let after = CityLeaseLedger(observation: current, allocations: newLedger, at: date)
+        for id in after.entries.keys.sorted() {
+            guard let entry = after.entries[id] else { continue }
+            let old = before.entries[id]
+            if !entry.isAcquiring, old == nil || old?.isAcquiring == true {
+                events.append(.leaseAcquired(leaseID: id, plotID: entry.plotID))
+            }
+            if let expiry = entry.warning(at: date), old?.warning(at: priorDate) == nil {
+                events.append(.leaseExpiring(leaseID: id, plotID: entry.plotID,
+                                             remainingSeconds: Int(expiry.timeIntervalSince(date))))
+            }
         }
         if previousTier != currentTier { events.append(.weatherTierChanged(from: previousTier, to: currentTier)) }
         return events
@@ -131,8 +142,12 @@ enum ClusterWorldEvent: Equatable, Sendable {
 
     /// Time-driven lease edges must still fire when no publisher changes at the boundary.
     static func nextLeaseBoundary(in observation: WorldObservation, after date: Date) -> Date? {
-        leasesWithoutSuccessors(in: observation, at: date).values.lazy
-            .map { $0.expiry.addingTimeInterval(-leaseWarningWindow) }.filter { $0 > date }.min()
+        let successors = CityLeaseLedger.successors(in: observation)
+        return CityLeaseLedger.activeRows(in: observation, at: date).values.compactMap { row -> Date? in
+            guard let expiry = row.expiresAt else { return nil }
+            let warning = expiry.addingTimeInterval(-CityLeaseLedger.warningWindow)
+            return warning > date && !successors.contains(row.id) ? warning : expiry
+        }.min()
     }
 
     private static func nodes(in snapshot: ClusterSnapshot) -> [String: ClusterNode] {
@@ -140,25 +155,6 @@ enum ClusterWorldEvent: Equatable, Sendable {
         for node in snapshot.nodes { nodes[node.name] = node }
         for node in snapshot.cpuNodes { nodes[node.name] = node }
         return nodes
-    }
-
-    private struct ObservedJobs {
-        var jobs: [String: ClusterJob] = [:]
-        var nodesByJob: [String: [String]] = [:]
-
-        init(_ nodes: [String: ClusterNode]) {
-            for node in nodes.values {
-                for job in node.jobs {
-                    jobs[job.id] = job
-                    nodesByJob[job.id, default: []].append(node.name)
-                }
-            }
-        }
-
-        func plotIDs(for job: ClusterJob, nodes: [String: ClusterNode]) -> [String] {
-            let assigned = SlurmParser.expandNodeList(job.nodeList).union(nodesByJob[job.id] ?? [])
-            return assigned.sorted().flatMap { name in nodes[name].map(CityAtlasLayout.plotIDs(for:)) ?? [] }
-        }
     }
 
     private static func terminalState(_ raw: String?) -> String? {
@@ -175,6 +171,9 @@ enum ClusterWorldEvent: Equatable, Sendable {
             guard let id, let state = terminalState(state) else { return }
             result[id] = state
         }
+        for node in observation.snapshot.nodes + observation.snapshot.cpuNodes {
+            for job in node.jobs where !job.holdsAllocation { record(job.id, job.state) }
+        }
         for lease in observation.harness?.leases ?? [] { record(lease.jobID, lease.schedulerState) }
         for lease in observation.snapshot.leases ?? [] { record(lease.jobID, lease.jobState) }
         for lease in observation.snapshot.staleLeases ?? [] { record(lease.jobID, lease.jobState) }
@@ -182,82 +181,4 @@ enum ClusterWorldEvent: Equatable, Sendable {
         return result
     }
 
-    private static let leaseWarningWindow: TimeInterval = 1_800
-    private static let closedLeaseStates: Set<String> = ["closed", "completed", "expired", "failed", "cancelled", "canceled", "retired", "released", "terminal"]
-
-    private struct LeaseLane: Hashable {
-        let node: String
-        let profile: String
-    }
-
-    private struct LeaseExpiry {
-        let node: String?
-        let profile: String?
-        let expiry: Date
-
-        var lane: LeaseLane? {
-            guard let node, let profile else { return nil }
-            return LeaseLane(node: node, profile: profile)
-        }
-    }
-
-    private static func expiringLeases(in observation: WorldObservation, at date: Date) -> [String: LeaseExpiry] {
-        leasesWithoutSuccessors(in: observation, at: date).filter { $0.value.expiry.timeIntervalSince(date) <= leaseWarningWindow }
-    }
-
-    private static func leasesWithoutSuccessors(in observation: WorldObservation, at date: Date) -> [String: LeaseExpiry] {
-        var leases: [String: LeaseExpiry] = [:]
-        var inactive = Set<String>()
-        var hasSuccessor = Set<String>()
-        func close(_ id: String) {
-            inactive.insert(id)
-            leases.removeValue(forKey: id)
-        }
-        func record(_ id: String, node: String?, profile: String?, state: String?, expiry: Date?,
-                    closed: Bool = false, successorJobID: String? = nil) {
-            if closed || state.map({ closedLeaseStates.contains($0.lowercased()) }) == true || expiry.map({ $0 <= date }) == true {
-                close(id)
-                return
-            }
-            inactive.remove(id)
-            if successorJobID != nil { hasSuccessor.insert(id) }
-            let prior = leases[id]
-            if let expiry = expiry ?? prior?.expiry {
-                leases[id] = LeaseExpiry(node: node ?? prior?.node, profile: profile ?? prior?.profile, expiry: expiry)
-            }
-        }
-        for lease in observation.board?.gpus ?? [] {
-            record(lease.id, node: lease.node, profile: lease.profile, state: lease.leaseState, expiry: lease.expiresAt)
-        }
-        for lease in observation.harness?.leases ?? [] {
-            record(lease.id, node: lease.node, profile: lease.profile, state: lease.state, expiry: lease.expiresAt,
-                   closed: lease.isStale, successorJobID: lease.successorJobID)
-        }
-        for lease in observation.snapshot.leases ?? [] {
-            record(lease.id, node: lease.node, profile: lease.profile, state: lease.state, expiry: lease.expiresAt,
-                   successorJobID: lease.successorJobID)
-        }
-        for lease in observation.snapshot.staleLeases ?? [] { close(lease.id) }
-        for event in observation.hubEvents {
-            guard let id = event.leaseID else { continue }
-            if event.type == .leaseClosed {
-                close(id)
-            } else if event.type == .leaseExpiring, leases[id] == nil, !inactive.contains(id) {
-                let expiry = event.expiresAt ?? event.remainingSeconds.map { seconds in
-                    (event.observedAt ?? observation.snapshot.generatedAt).addingTimeInterval(Double(seconds))
-                }
-                record(id, node: event.node, profile: event.profile, state: event.state, expiry: expiry)
-            }
-        }
-        var latestByLane: [LeaseLane: Date] = [:]
-        for lease in leases.values {
-            guard let lane = lease.lane else { continue }
-            if latestByLane[lane, default: .distantPast] < lease.expiry { latestByLane[lane] = lease.expiry }
-        }
-        return leases.filter { id, lease in
-            guard !hasSuccessor.contains(id) else { return false }
-            guard let lane = lease.lane, let latest = latestByLane[lane] else { return true }
-            return latest == lease.expiry
-        }
-    }
 }

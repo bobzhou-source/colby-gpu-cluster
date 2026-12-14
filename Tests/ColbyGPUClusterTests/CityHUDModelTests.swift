@@ -45,7 +45,7 @@ final class CityHUDModelTests: XCTestCase {
         )
         let model = CityHUDModel(plot: plot)
         XCTAssertEqual(model.hardwareText, "1× A100")
-        XCTAssertEqual(model.plotCaption, "Plot 2 of 3")
+        XCTAssertEqual(model.plotCaption, "Plot 2/3 · Allocated · Host only")
         XCTAssertTrue(model.plotDetail?.contains("1g.20gb · Allocated") == true)
         XCTAssertEqual(
             CityRenderer.hardwareSignText(gpuIndex: 1, gpuCount: 1, gpuType: "B200", vramGB: 0),
@@ -57,6 +57,19 @@ final class CityHUDModelTests: XCTestCase {
             nodeList: "n16", reason: "", gpuRequests: [JobGPURequest(type: nil, count: 2)]
         )
         XCTAssertTrue(CityHUDModel.jobTimingDetail(requested).contains("requests 2 GPUs"))
+    }
+
+    func testInspectorVRAMFollowsReportedDeviceIndexAndNeverSubstitutesTheHostTotal() throws {
+        let resource = GPUResource(gpuType: "A100", profile: "a100", vramGB: 80, count: 3, used: 1)
+        let node = ClusterNode(name: "n1", gres: [resource], state: "mixed", status: .partial, stateLabel: "Mixed", jobs: [])
+        let sample = GPUNodeTelemetry(name: "n1", devices: [
+            .init(index: 2, name: "A100", memoryUsedMiB: 4096, memoryTotalMiB: 8192),
+            .init(index: 0, name: "A100", memoryUsedMiB: 1024, memoryTotalMiB: 8192),
+        ])
+        let selected = CityHUDModel(plot: plot(node: node, gpuIndex: 3, gpuCount: 3), telemetry: sample)
+        XCTAssertEqual(selected.meters.first { $0.kind == .vram }?.fraction, 0.5)
+        let unknown = CityHUDModel(plot: plot(node: node, gpuIndex: 2, gpuCount: 3), telemetry: sample)
+        XCTAssertNil(unknown.meters.first { $0.kind == .vram }?.fraction)
     }
 
     func testUnspecifiedGRESDoesNotDisplayZeroGPURequest() throws {
