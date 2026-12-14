@@ -43,10 +43,15 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(condition(at: 6)?.id, weathered.id, "A repeat at the same wear grade keeps the retained plate")
         let overgrown = try XCTUnwrap(condition(at: 10))
         XCTAssertTrue(overgrown.paint.contains { $0.stage == .overgrown && !$0.paint.weeds.isEmpty && !$0.paint.curb.isEmpty })
-        XCTAssertTrue(overgrown.lamps.values.contains(.overgrown))
+        let deadLamp = try XCTUnwrap(overgrown.lamps.first { $0.value == .overgrown }?.key)
+        let point = CGPoint(x: deadLamp.x, y: deadLamp.y)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        renderer.roadCondition = overgrown
+        XCTAssertTrue(overgrown.permitsLamp(at: point), "Keep the dead fixture standing")
+        XCTAssertEqual(renderer.streetLampLevel(at: point), 0)
         XCTAssertTrue(overgrown.closures.isEmpty)
         let derelict = try XCTUnwrap(condition(at: 15))
-        XCTAssertTrue(derelict.paint.contains { $0.stage == .derelict && !$0.paint.tracks.isEmpty && $0.paint.zebra.isEmpty })
+        XCTAssertTrue(derelict.paint.contains { $0.stage == .derelict && !$0.paint.tracks.isEmpty && !$0.paint.cracks.isEmpty && $0.paint.zebra.isEmpty })
         XCTAssertTrue(derelict.lamps.values.contains(.derelict))
         XCTAssertTrue(derelict.closures.isEmpty)
         let reclaimed = try XCTUnwrap(condition(at: 20))
@@ -272,27 +277,69 @@ final class SiteLifecycleTests: XCTestCase {
         }
     }
 
-    func testReclaimedMeadowHasNoCasterOrLightAndCivicFootingsStayMossy() throws {
-        let obs = observation(0)
-        let scape = CityScape.build(snapshot: obs.snapshot)
+    func testFreshVacancyImmediatelyChoosesClearPadInsteadOfPavilionsOrLights() throws {
+        let initial = observation(0, used: 1, cores: 8)
+        let scape = CityScape.build(snapshot: initial.snapshot), paths = CitySceneStaticPaths(scape: scape)
+        let world = CityWorldSimulation(durations: durations), night = CityPalette.sample(t: 0)
+        let vacant = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .vacant })
+        let active = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .lit })
+        let pavilion = try XCTUnwrap(vacant.buildings.first)
+        world.reconcile(scape: scape, date: origin, reduceMotion: true, observation: initial)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: origin, band: .street, reduceMotion: true, sample: night)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
+        XCTAssertEqual(frame.directives.sites[vacant.id]?.verifiedIdle, 0)
+        XCTAssertFalse(renderer.power.brownout(vacant.id), "The clear pad must not depend on a decay or outage threshold")
+        XCTAssertEqual(renderer.vacantLot(for: vacant), .maintained)
+        XCTAssertTrue(renderer.visiblePavilions(for: vacant).isEmpty)
+        XCTAssertNil(renderer.completedChimneyHost(for: vacant))
+        XCTAssertTrue(renderer.voxelBuildingLights(for: vacant, building: pavilion, sample: night, date: origin).isEmpty)
+        XCTAssertFalse(frame.buildingPlans.keys.contains { $0.plotID == vacant.id })
+        XCTAssertNil(frame.festivalLights[vacant.id])
+        XCTAssertNil(frame.activeCrewByPlot[vacant.id])
+        XCTAssertFalse(frame.agents.contains { $0.plotID == vacant.id && $0.opacity > 0 &&
+            vacant.footprint.contains(CGPoint(x: $0.x, y: $0.y)) })
+        XCTAssertNil(renderer.vacantLot(for: active))
+        XCTAssertFalse(renderer.visiblePavilions(for: active).isEmpty)
+        XCTAssertTrue(frame.buildingPlans.keys.contains { $0.plotID == active.id })
+        for tier in [RuinTier.quarantined, .collapsed] {
+            renderer.ruinTiers = [vacant.id: tier]
+            XCTAssertNil(renderer.vacantLot(for: vacant))
+            XCTAssertFalse(renderer.visiblePavilions(for: vacant).isEmpty)
+        }
+        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .maintained, variant: 1).rasterize()
+        XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.color == 0x716C60 }, "Foundation fissure survives rasterization")
+        XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .wood && $0.z > 6 }, "Surveyor stake survives rasterization")
+        XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .metal }, "Bare utility hookup survives rasterization")
+        XCTAssertFalse(fresh.pixels.contains { $0.emission > 0 || $0.z >= 12 }, "A clear pad has no active lights or building-height forms")
+    }
+
+    func testVacantTerrainReturnsToAWeedyMeadowAndCivicFootingsStayMossy() throws {
+        let obs = observation(0), world = CityWorldSimulation(durations: durations)
+        let scape = CityScape.build(snapshot: obs.snapshot), paths = CitySceneStaticPaths(scape: scape)
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
-        var renderer = CityRenderer(scape: scape, staticPaths: CitySceneStaticPaths(scape: scape), reduceMotion: true)
-        XCTAssertFalse(renderer.visiblePavilions(for: plot).isEmpty)
-        let ledger = SiteLifecycleLedger(durations: durations)
-        _ = apply(ledger, obs, scape: scape)
-        let derelict = apply(ledger, observation(15), scape: scape)
-        renderer.power = CityBlockPower(circuits: .init(), ruinTiers: [:], events: [], date: origin,
-                                        notice: nil, reduceMotion: true, sites: derelict, repairPlots: [])
-        XCTAssertFalse(renderer.visiblePavilions(for: plot).isEmpty, "Derelict walls are still standing")
-        XCTAssertNil(renderer.completedChimneyHost(for: plot), "A half-shell cannot emit chimney exhaust")
-        let sites = apply(ledger, observation(20), scape: scape)
-        renderer.power = CityBlockPower(circuits: .init(), ruinTiers: [:], events: [], date: origin,
-                                        notice: nil, reduceMotion: true, sites: sites, repairPlots: [])
-        XCTAssertTrue(renderer.visiblePavilions(for: plot).isEmpty)
-        XCTAssertNil(renderer.eraHost(for: plot))
-        XCTAssertNil(renderer.completedChimneyHost(for: plot))
-        XCTAssertTrue(renderer.power.brownout(plot.id))
-        XCTAssertFalse(renderer.power.lampFallen(CGPoint(x: plot.x, y: plot.y)))
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        for stage in AbandonmentStage.allCases {
+            let sample = observation(Double(stage.rawValue * 5)), date = sample.snapshot.generatedAt
+            world.reconcile(scape: scape, date: date, reduceMotion: true, observation: sample)
+            let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
+            (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
+            XCTAssertEqual(renderer.vacantLot(for: plot), stage)
+            XCTAssertTrue(renderer.visiblePavilions(for: plot).isEmpty)
+            XCTAssertNil(frame.fantasy.outbreaks[plot.id])
+        }
+        func vacantPixels(_ stage: AbandonmentStage) -> [CityVoxelPixel] {
+            CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, variant: 1).rasterize(stride: 2).pixels
+        }
+        let weatheredPad = vacantPixels(.weathered), overgrownPad = vacantPixels(.overgrown)
+        XCTAssertTrue(weatheredPad.contains { $0.alpha > 0 && ($0.color == 0xDABA66 || $0.color == 0xC4A0AF) })
+        XCTAssertGreaterThan(overgrownPad.count { $0.alpha > 0 && $0.material == .foliage },
+                             weatheredPad.count { $0.alpha > 0 && $0.material == .foliage })
+        XCTAssertTrue(vacantPixels(.derelict).contains { $0.alpha > 0 && $0.material == .stone && $0.z > 2 })
+        let reclaimedPad = vacantPixels(.reclaimed)
+        XCTAssertTrue(reclaimedPad.contains { $0.alpha > 0 && $0.material == .stone && $0.z <= 2 })
+        XCTAssertGreaterThan(reclaimedPad.count { $0.alpha > 0 && $0.material == .foliage },
+                             reclaimedPad.count { $0.alpha > 0 && $0.material == .stone })
         func ground(_ stage: AbandonmentStage, civic: Bool = false) -> CityVoxelBuffer {
             CitySiteSuccession.ground(width: 144, depth: 108, civic: civic, stage: stage, variant: 1,
                                       foundations: [CGRect(x: 29, y: 25, width: 34, height: 41)])

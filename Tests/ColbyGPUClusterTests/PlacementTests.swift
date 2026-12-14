@@ -50,8 +50,9 @@ final class CityUnifiedPlacementTests: XCTestCase {
             director.reconcile(scape: world.scape, date: world.snapshot.generatedAt, reduceMotion: true,
                                observation: .init(snapshot: world.snapshot))
             let fantasy = director.fantasyLayout(scape: world.scape, staticPaths: world.paths)
+            let frame = director.frame(scape: world.scape, staticPaths: world.paths, date: world.snapshot.generatedAt, band: .city, reduceMotion: true)
             XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths,
-                                                              vehicles: settledVehicles(in: world), fantasy: fantasy), 0, world.name)
+                vehicles: frame.vehicles, fantasy: fantasy, carcosa: frame.fantasy.yellowKing, ruinTiers: frame.directives.ruinTiers), 0, world.name)
         }
     }
 
@@ -357,8 +358,8 @@ final class CanyonTerrainTests: XCTestCase {
             let pose = try XCTUnwrap(frame.sitePoses[plot.id])
             var queue = CityLiveQueue()
             renderer.enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: renderer.shadowPainter(field.lighting),
-                                          lighting: field.lighting, band: .street, wind: .init(date: date, speed: 1),
-                                          cpuLoad: plot.cpuFraction ?? 0, visible: .infinite, hitSink: CitySceneHitSink())
+                                          band: .street, wind: .init(date: date, speed: 1),
+                                          cpuLoad: plot.cpuFraction ?? 0, visible: .infinite, clearCourt: false, hitSink: CitySceneHitSink())
             let islandID = "island.\(plot.id)"
             let pieces = queue.entities
             let base = try XCTUnwrap(pieces.first { $0.id == islandID })
@@ -370,6 +371,10 @@ final class CanyonTerrainTests: XCTestCase {
             XCTAssertFalse(halls.isEmpty, plot.id)
             for hall in halls {
                 XCTAssertEqual(hall.box.minZ, pose.deckZ, accuracy: 0.0001)
+                if !pose.powered { XCTAssertLessThan(hall.box.maxZ - pose.deckZ, plot.civicArchetype.maxHeight) }
+            }
+            if !pose.powered {
+                XCTAssertFalse(pieces.contains { $0.id.hasPrefix("\(islandID).tree.") || $0.id == "\(islandID).rack" })
             }
             let anchor = pose.site.powerAnchor
             let point = IsoProjection.project(anchor.x, anchor.y, anchor.z)

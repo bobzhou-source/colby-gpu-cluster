@@ -766,7 +766,7 @@ extension CityRenderer {
             let phase = CityVoxelAerial.ufoFrame(at: date, reduceMotion: reduceMotion)
             if let beacon = CityVoxelAerial.ufoBeaconLight(for: ufo, frame: phase) { field.add(beacon) }
         }
-        gatherLeisureLights(into: field, visible: visible)
+        gatherLeisureLights(into: field, visible: visible, plan: plan)
         gatherShoreLights(into: field, visible: visible)
         gatherFantasyLights(into: field, frame: frame.fantasy, visible: visible)
     }
@@ -795,7 +795,7 @@ extension CityRenderer {
         }
         if field.sample.night > 0.02 || field.policy.scaffoldWorkLampsOn {
             let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)
-            for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) {
+            for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) && vacantLot(for: plot) == nil {
                 gatherRisingScaffoldLights(into: field, plot: plot, date: date)
                 guard power.stage(for: plot.id) != .reclaimed else { continue }
                 let stage = densityStage(for: plot)
@@ -836,8 +836,10 @@ extension CityRenderer {
         return renderer
     }
     func receiver(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> String? {
+        receivingPlot(x: x, y: y, z: z, plan: plan)?.id }
+    func receivingPlot(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> CityPlot? {
         guard z >= CityScale.plotSlabHeight else { return nil }
-        return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d }?.id
+        return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d }
     }
     static func surfacePath(x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat, z: CGFloat) -> Path {
         Path { path in

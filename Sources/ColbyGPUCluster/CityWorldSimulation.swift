@@ -77,6 +77,7 @@ import SwiftUI
     @ObservationIgnored private var roadStages: ByPlot<AbandonmentStage> = [:]
     @ObservationIgnored private var roadRevision = 0
     @ObservationIgnored private var reclaimed = Set<String>()
+    @ObservationIgnored private var vacancies = Set<String>()
     @ObservationIgnored private var queueLedger = QueueLedger.empty
     @ObservationIgnored private var roadCache: (layout: UUID, revision: Int, stages: [AbandonmentStage], reclaimed: Set<String>, quarantine: Set<String>, condition: CityRoadCondition?)?
     @ObservationIgnored private var plans: ByPlot<[BuildingPlan]> = [:]
@@ -98,7 +99,7 @@ import SwiftUI
     @ObservationIgnored private var activityPlots: [ActivitySite] = []
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?, observatory, clocktower: Bool
-        let state: CalmCityStyle.BuildingState, worksite: Bool, stage: Int, ruin: RuinTier?, reclaimed: Bool }
+        let state: CalmCityStyle.BuildingState, worksite: Bool, stage: Int, ruin: RuinTier?, cleared: Bool }
     init(defaults: UserDefaults? = nil, durations: SiteLifecycle.Durations = .standard) { siteLedger = .init(defaults: defaults, durations: durations) }
     func interruptObservations() {
         siteLedger.interrupt()
@@ -197,7 +198,8 @@ import SwiftUI
             if site.abandonment.removesBuildings { removed.insert(id) }
         }
         health = health || sites.contains { $0.value.health != nil && live[$0.key] == nil }
-        let inventory = removed != reclaimed, owner = ingress?.identity != identity, moodChanged = owner || ingress?.fresh != (fresh == .fresh)
+        let empty = Set(scape.plots.lazy.filter { $0.isClearedGPU(ruin: live[$0.id]?.health, site: live[$0.id]) }.map(\.id))
+        let inventory = removed != reclaimed || empty != vacancies, owner = ingress?.identity != identity, moodChanged = owner || ingress?.fresh != (fresh == .fresh)
         if health {
             var hosts: [String: Date] = [:]
             var start = max(date, recoveries.values.map { $0.at + Director.recoveryDuration }.max() ?? date)
@@ -209,8 +211,8 @@ import SwiftUI
                 recoveries[p.id] = .init(plotID: p.id, tier: dead, at: hosts[p.node.name] ?? date)
             }
         }
-        if stages != roadStages || inventory { roadRevision &+= 1 }
-        (sites, roadStages, reclaimed) = (live, stages, removed)
+        if stages != roadStages || removed != reclaimed { roadRevision &+= 1 }
+        (sites, roadStages, reclaimed, vacancies) = (live, stages, removed, empty)
         if same, queue == priorQueue, !moodChanged, !boundary, !inventory, !health {
             if snap.generatedAt != old?.generatedAt { ingress?.observation = next }
             return
@@ -275,7 +277,8 @@ import SwiftUI
         for cue in cues.queue.values where cue.kind == .dependency { dependencies.formUnion(cue.targetPlotIDs) }
         activityPlots = scape.plots.compactMap { plot in let id = plot.id, courier = dependencies.contains(id), starting = plot.hasStartingJob
             return courier || starting || cues[id]?.isStalled == true || densityTransitions[id] != nil || settledEras[id] == .kickoff ? (plot, courier, starting) : nil }
-        if nodes || inventory { festivalPlots = settledEras.reduce(into: [:]) { if $1.value == .citadel && !removed.contains($1.key) { $0[$1.key] = 1 } } }
+        if nodes || inventory { festivalPlots = settledEras.reduce(into: [:]) {
+            if $1.value == .citadel && !removed.contains($1.key) && !empty.contains($1.key) { $0[$1.key] = 1 } } }
         if rebuild || queues || owner || sensor || crewFreshness != fresh {
             let ruins = recoveries.isEmpty ? observedSignals.ruinTiers : retainingRecoveryRuins(observedSignals.ruinTiers, at: date)
             rooms(scape, effectiveStages(at: date), rebuild, cues, fresh, ruins, blockedPlots(at: date, ruins: ruins), commuteAt: still ? nil : date)
@@ -292,9 +295,9 @@ import SwiftUI
             for p in scape.plots where rebuild || stages[p.id] != planStages[p.id] || ruins[p.id] != planRuins[p.id] {
             let id = p.id, input = PlanInput(bounds: p.footprint, buildings: p.buildings, district: CityAtlasLayout.kind(for: p.node),
                 civic: p.isCivic ? p.civicArchetype : nil, observatory: p.isOODCivic, clocktower: p.isDebugCivic, state: CalmCityStyle.buildingState(for: p),
-                worksite: p.hasStartingJob, stage: stages[id] ?? 0, ruin: ruins[id], reclaimed: reclaimed.contains(id))
+                worksite: p.hasStartingJob, stage: stages[id] ?? 0, ruin: ruins[id], cleared: reclaimed.contains(id) || p.isClearedGPU(ruin: ruins[id], site: sites[id]))
             guard planInputs[id] != input else { continue }
-            let old = remove(id), next = input.reclaimed ? [] : BuildingPlan.plans(for: p, stage: input.stage, ruin: input.ruin, reusing: old)
+            let old = remove(id), next = input.cleared ? [] : BuildingPlan.plans(for: p, stage: input.stage, ruin: input.ruin, reusing: old)
             (planInputs[id], plans[id]) = (input, next)
             for plan in next { buildingPlans[plan.id] = plan }
         } }
@@ -439,7 +442,7 @@ import SwiftUI
     func effectiveEras(at date: Date) -> ByPlot<CityRuntimeEra> { windDownByPlot.reduce(into: settledEras) { $0[$1.key] = $1.value.era(at: date, target: settledEras[$1.key] ?? .idle) } }
     func festivalLights(at date: Date) -> ByPlot<Double> {
         var lights = festivalPlots
-        for (id, fade) in windDownByPlot where fade.fromEra == .citadel && lights[id] == nil && !reclaimed.contains(id) { let strength = 1 - fade.progress(at: date)
+        for (id, fade) in windDownByPlot where fade.fromEra == .citadel && lights[id] == nil && !reclaimed.contains(id) && !vacancies.contains(id) { let strength = 1 - fade.progress(at: date)
             if strength > 0 { lights[id] = strength } }
         return lights }
     func activeDensityTransitions(at date: Date) -> ByPlot<DensityTransition> { densityTransitions.filter { $0.value.start <= date && $0.value.active(at: date) } }
@@ -464,7 +467,8 @@ import SwiftUI
             shaken += 1
         }
         for tree in paths.forest where shaken < 5 { shake(tree, paths.forestSurfaceZ(tree)) }
-        for plot in scape.plots where !plot.isCivic && shaken < 5 { for tree in plot.trees where tree.revealStage == 0 { shake(tree, Director.plotSlabHeight) } }
+        for plot in scape.plots where !plot.isCivic && shaken < 5 && !vacancies.contains(plot.id) {
+            for tree in plot.trees where tree.revealStage == 0 { shake(tree, Director.plotSlabHeight) } }
     }
     private func activities(_ scape: CityScape, _ plan: CityPlacementPlan, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, canyon: CanyonTerrain?,
         _ construction: ByPlot<DensityTransition>, _ stages: ByPlot<Int>, _ eras: ByPlot<CityRuntimeEra>, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
@@ -489,7 +493,7 @@ import SwiftUI
             if let p = scape.plots.first(where: { $0.id == id }) { candidates.append((p, false, p.hasStartingJob)) } }
         for (p, courier, starting) in candidates where !reclaimed.contains(p.id) {
             let id = p.id
-            guard d.power.handoffPhase(for: id) == nil else { continue }
+            guard !vacancies.contains(id), d.power.handoffPhase(for: id) == nil else { continue }
             let stalled = d.telemetry[id]?.isStalled == true, transition = construction[id], kickoff = eras[id] == .kickoff
             if stalled || courier, let s = plan.telemetryFrontages[id], d.ruinTiers[id]?.dark != true {
                 let seed = cityStableByteHash(id), v = s.tangent, heading = CityVehicleHeading(direction: v).angle, run = s.workerRun
@@ -578,8 +582,8 @@ import SwiftUI
         if stages != planStages || crewFreshness != fresh || d.ruinTiers != planRuins || blocked != planBlocked {
             rooms(scape, stages, false, d.telemetry, fresh, d.ruinTiers, blocked)
         }
-        let population = CityPopulationConditions(evacuating: f.doomsday, ward: f.golem, outbreaks: f.outbreaks)
-        let builds = reclaimed.isEmpty ? construction : construction.filter { !reclaimed.contains($0.key) }
+        let population = CityPopulationConditions(evacuating: f.doomsday, ward: f.golem, outbreaks: f.outbreaks, vacantPlots: vacancies)
+        let builds = reclaimed.isEmpty && vacancies.isEmpty ? construction : construction.filter { !reclaimed.contains($0.key) && !vacancies.contains($0.key) }
         let activity = activities(scape, world.placement, d, policy, canyon: p.canyon, builds, stages, eras, date, still)
         var citizens = crewLedger.advance(vehicles: cars, activities: activity, openCafes: cafePlots, policy: policy, population: population, agents: agents, at: date,
             reduceMotion: still, queueLedger: d.telemetry.ledger)
@@ -629,7 +633,11 @@ import SwiftUI
         .init(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind), signals: mythicSignals(scape: scape, date: date, mood: m),
               date: date, showcase: showcase, reduceMotion: reduceMotion) }
 }
-extension CityPlot { var hasStartingJob: Bool { node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } } }
+extension CityPlot {
+    var hasStartingJob: Bool { node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } }
+    func isClearedGPU(ruin: RuinTier?, site: SiteLifecycle?) -> Bool {
+        !isCivic && mode == .vacant && ruin == nil && site?.occupancy != .reserved }
+}
 enum CityLiveLayer: Int, Comparable { case world, aerial, overlayUI
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue } }
 struct CityWorldAnchor: Equatable, Sendable { let x, y, z: CGFloat }
@@ -707,6 +715,65 @@ struct CityLiveQueue {
 }
 enum CitySiteSuccession {
     static let scale: CGFloat = 3
+    static let vacantHeight: CGFloat = 2
+    // A single non-emissive stamp per size, age and seed. Keep the street-level outline ragged at every age.
+    static func vacant(width w: Int, depth d: Int, stage: AbandonmentStage, variant: Int) -> CityVoxelStack {
+        var s = CityVoxelStack(silhouetteInk: false)
+        guard w >= 30, d >= 30 else { return s }
+        let seed = UInt32(variant) &+ 7103, age = stage.rawValue, slab = stage < .derelict
+        var rng = CityRandom.Mulberry32(seed: seed)
+        func roll(_ n: Int) -> Int { Int(rng.next() * Double(max(1, n))) }
+        func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32, _ material: CityVoxelMaterial = .stone) {
+            s.box(x, y, z, w, d, h, color, material: material) }
+        let x = w / 6, y = d / 6, a = w - 2 * x, b = d - 2 * y
+        let gravel: [UInt32] = [0xAC9472, 0xBDA482, 0xA18A6D, 0xCEB38D]
+        let grass: [UInt32] = [0x657A42, 0x788F4A, 0x91A254, 0xA6AA65]
+        let reclaimed = stage == .reclaimed
+        if !reclaimed { box(2, 1, 0, w - 4, d - 2, 1, age < 2 ? 0xB49B79 : 0x99916B)
+            box(1, 5, 0, w - 2, d - 11, 1, age < 2 ? 0xB49B79 : 0x99916B) }
+        for i in 0..<w * d / (reclaimed ? 90 : 145) {
+            let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
+            box(px, py, 1, 2 + roll(5), 1 + roll(4), 1, green ? grass[roll(4)] : gravel[roll(4)], green ? .foliage : .stone)
+        }
+        if slab {
+            box(x, y + 2, 1, a, b - 4, 3, 0x9E9785); box(x + 2, y, 1, a - 4, b, 3, 0xAAA18E)
+            for i in 0..<a * b / 190 {
+                box(x + 4 + roll(a - 10), y + 4 + roll(b - 10), 4, 1 + roll(5), 1 + roll(3), 1, i % 4 == 0 ? 0xBBB3A0 : 0xA49B87) }
+            // Broken transverse joints, stepped fissures and separable slab panels.
+            for i in 0..<(2 + age) { var px = x + a * (i + 1) / (3 + age)
+                let end = min(b - 2, d / (age == 0 ? 3 : 2) + roll(d / 5))
+                for py in stride(from: y + (i % 2 == 0 ? 1 : b - end), to: y + (i % 2 == 0 ? end : b - 1), by: 3) {
+                    px = min(x + a - 5, max(x + 4, px + roll(5) - 2))
+                    box(px, py, 4, 2 + age, 4, 1, 0x716C60)
+                    if age > 0, py % 5 == 0 { box(px + 2, py, 4, 5, 1, 1, 0x827B69) } }
+            }
+            for side in 0..<2 { for run in 0..<max(1, y / 5 - 1) {
+                let px = w / 2 + side * max(8, w / 10) - 4 + run / 2, py = d - 5 - 5 * run
+                box(px, py, 2, 4, 5, 1, 0x867052); box(px + 4, py, 2, 2, 5, 1, 0xCEB087) } }
+            for (px, py) in [(x - 4, y - 4), (x + a + 3, y - 4), (x - 4, y + b + 3), (x + a + 3, y + b + 3)] where age < 2 || (px + py) % 3 == 0 {
+                box(px, py, 1, 2, 2, age == 2 ? 4 : 10, 0x846145, .wood)
+                if age < 2 { box(px, py, 8, 2, 2, 2, age == 0 ? 0xD28D59 : 0xAF865D, .wood) } }
+            let hookup = max(2, x - 9)
+            box(hookup, y + b - 4, 1, 6, 7, 6, 0x70766E, .metal)
+            box(hookup - 1, y + b - 5, 7, 8, 9, 1, 0x989889, .metal)
+        } else {
+            CityVoxelRuins.footings(&s, x: x, y: y, w: a, d: b, z: 0, unit: 1, seed: seed)
+            if !reclaimed { for i in 0..<max(8, a * b / 480) {
+                let px = x + roll(a - 12), py = y + roll(b - 10), h = 2 + roll(7)
+                box(px, py, 1, 6 + roll(9), 5 + roll(8), h, i % 2 == 0 ? 0x938B75 : 0x776D5C)
+                box(px + 1, py + 1, h + 1, 4 + roll(3), 4, 1, grass[roll(3)], .foliage) } }
+        }
+        for i in 0..<max(4, w * d / [1700, 590, 290, 210, 125][age]) {
+            let px = 6 + roll(w - 13), py = 6 + roll(d - 13), inside = px >= x && px < x + a && py >= y && py < y + b
+            if inside && age == 0 { continue }
+            let z = inside && slab ? 5 : 1, green = grass[roll(4)]
+            box(px - 2, py - 1, z, 4 + roll(3), 3 + roll(4), 1, green, .foliage)
+            CityVoxelRuins.tuft(&s, x: px, y: py, z: z + 1, size: 2 + roll(2 + age))
+            if age >= 2, i % 11 == 3 { CityVoxelRuins.sapling(&s, x: px, y: py, z: z, size: 10 + roll(7)) }
+            if age > 0, i % 4 == 1 { box(px, py, z + 4, 2, 2, 1, i % 3 == 1 ? 0xDABA66 : 0xC4A0AF, .foliage) }
+        }
+        return s
+    }
     static func ground(width w: Int, depth d: Int, civic: Bool, stage s: AbandonmentStage, variant: Int, foundations: [CGRect] = [], silo: CGRect? = nil) -> CityVoxelStack {
         typealias Ruins = CityVoxelRuins
         var stack = CityVoxelStack(silhouetteInk: false)

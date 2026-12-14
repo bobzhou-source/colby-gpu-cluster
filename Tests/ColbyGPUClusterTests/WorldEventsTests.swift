@@ -165,7 +165,6 @@ final class CityWorldDirectorTests: XCTestCase {
             XCTAssertNotNil(sites.fairyRing, f.name)
             XCTAssertNotNil(sites.crater, f.name)
             XCTAssertNotNil(sites.landing, f.name)
-            XCTAssertNotNil(sites.omen, f.name)
             let bounds = f.paths.groundWorldBounds
             var violations: [String] = []
             for site in sites.footprints {
@@ -199,9 +198,22 @@ final class CityWorldDirectorTests: XCTestCase {
         }
     }
 
-    func testEveryShowcaseProducesItsVignette() {
+    func testCarcosaShowcaseDoesNotSubstituteAnUndrainedSite() {
+        XCTAssertNil(frame(colby, at: 0, t: 0, night: 1, showcase: .yellowKing).yellowKing)
+        var s = healthy()
+        s.faults = [.init(kind: .down, plotID: nil, label: "Unmapped host down")]
+        XCTAssertNil(frame(colby, at: 0, t: 0, night: 1, signals: s, showcase: .yellowKing).yellowKing)
+    }
+
+    func testEveryShowcaseProducesItsVignette() throws {
+        let broken = try CityRenderHarness.drainedSnapshot(CityRenderHarness.colbySnapshot(date: now), node: colby.gpuPlot.node.name)
+        let drained = fixture("Drained showcase", broken)
+        let host = drained.gpuPlot
+        var signals = healthy()
+        signals.faults = [.init(kind: .drained, plotID: host.id, label: "\(host.node.name) drained")]
+        signals.ruinTiers[host.id] = .abandoned
         for showcase in CityFantasyShowcase.allCases {
-            let out = frame(colby, at: 0, t: 0.02, night: 1, showcase: showcase)
+            let out = frame(drained, at: 0, t: 0.02, night: 1, signals: signals, showcase: showcase)
             switch showcase {
             case .alien:
                 XCTAssertNotNil(out.alien)
@@ -215,11 +227,11 @@ final class CityWorldDirectorTests: XCTestCase {
                 XCTAssertEqual(out.cthulhu?.stage, .risen)
                 XCTAssertNil(out.yellowKing)
             case .yellowKing:
-                XCTAssertNotNil(out.yellowKing)
+                XCTAssertEqual(out.yellowKing?.plotID, host.id)
                 XCTAssertNil(out.cthulhu)
             case .eldritch:
                 XCTAssertEqual(out.cthulhu?.stage, .risen)
-                XCTAssertNotNil(out.yellowKing)
+                XCTAssertEqual(out.yellowKing?.plotID, host.id)
                 XCTAssertEqual(out.golem.ward, 1)
                 XCTAssertGreaterThan(out.kaiju.skyBeam, 0)
             }

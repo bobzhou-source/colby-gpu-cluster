@@ -307,7 +307,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         let roadPaint = batches.lazy.filter { $0.visible(above: valley) }
         for b in roadPaint { fill(b.paint.sidewalk, b.stage == .overgrown ? chippedConcrete : sidewalk) }
         for batch in roadPaint { stroke(batch.paint.sidewalkJoints, joint, 0.55) }
-        for b in roadPaint { fill((b.paint.curb, b.stage == .overgrown ? chalkStone : curb), (b.paint.curbLip, curbLip)) }
+        for b in roadPaint { fill((b.paint.curb, b.stage >= .weathered ? chalkStone : curb), (b.paint.curbLip, curbLip)) }
         let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(Style.leafDeep)
         for batch in roadPaint { let roadColor: Color = switch batch.stage {
             case .maintained, .reclaimed: asphalt
@@ -720,7 +720,7 @@ enum CityBridgeArtwork {
 final class CityProvincePlate {
     struct Key: Equatable { let layout, observation: UUID, camera: CityCamera, size: CGSize, scale: CGFloat, sample: CityPalette.Sample, weather: WeatherTier, flash, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
-        let abyssLampEdge: CGPoint? }
+        let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt? }
     private static var last: CityProvincePlate?
     private let key: Key, image, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {

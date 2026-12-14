@@ -97,16 +97,9 @@ enum CityVoxelProps {
   static func campHearth() -> Voxels { .sculpt { s in
     for (x, y) in [(5, -1), (2, 4), (-5, 4), (-8, -1), (-5, -7), (2, -7)] { s.place((0, 0, 0, 3, 3, 2, .stone(0xA39C8D)), (1, 0, 2, 2, 2, 1, .stone(0xC1B4A1)), x: x, y: y) }
     s.place((-5, -1, 0, 10, 2, 2, .timber(0x58483E)), (-1, -5, 2, 2, 10, 2, .timber(0x6B5141))) } }
-  private static let flamePoses = [(-1, 0, 11, 8), (0, -1, 12, 7), (1, 0, Model.campfire.heightTexels, 9), (0, 1, 10, 8)]
-  static let campfireFlameFrameCount = flamePoses.count, campfireCoalsThreshold = 0.35
+  static let campfireCoalsThreshold = 0.35, campfireCoalHeight = Scale.world(5), campfireSocket = XYZ(23, 8, 5)
   static func campfireCoals() -> Voxels { .sculpt(campHearth()) { s in
     s.place((-3, -2, 2, 6, 5, 2, 0x4C302B), (-2, -2, 4, 5, 4, 1, Ink(0x8F3525, .matte, 126)), (-2, 1, 5, 2, 1, 1, Ink(0xE05B26, .matte, 206)), (1, -2, 5, 2, 1, 1, Ink(0xFFAD41, .matte, 230))) } }
-  static func campfire(frame: Int) -> Voxels { .sculpt(campfireCoals()) { s in let (x, y, h, side) = flamePoses[frame & (campfireFlameFrameCount - 1)]
-    func fire(_ c: UInt32, _ e: UInt8) -> Ink { Ink(c, .matte, e) }
-    let red: UInt32 = 0xD83C23, orange: UInt32 = 0xF66323, gold: UInt32 = 0xFFB528
-    s.place((-3, -2, 5, 6, 5, 2, fire(red, 224)), (-2, -2, 6, 4, 4, 2, fire(orange, 246)), (-3, 0, 6, 2, 2, side - 6, fire(red, 227)),
-        (-3, 0, side, 1, 1, 1, fire(orange, 240)), (2, -2, 6, 1, 2, 3, fire(orange, 231)), (x - 1, y - 1, 7, 3, 3, h - 8, fire(orange, 247)), (x, y, h - 2, 2, 2, 2, fire(red, 239)),
-        (-1, 2, 6, 3, 1, 2, fire(gold, 252)), (2, -1, 6, 1, 3, 2, fire(gold, 252)), (x, 1 + y, 8, 2, 1, h - 9, fire(gold, 255)), (0, 2, 6, 2, 1, 1, fire(0xFFF1AA, 255))) } }
   static func campTent(index: Int, occupied: Bool = false) -> Voxels { .prop(Model.campTent) { s, x, y, w, d, h in
     let canvas = tentColors[index], lifts = (h - 2) / 2, cloth = Ink(canvas, .matte, occupied ? 32 : 0), flap = Ink(occupied ? 0xFFB861 : 0x424A49, .matte, occupied ? 210 : 0)
     s.place((x, y, 0, w, d, 1, 0xA69C77), (x + 2, y + 2, 1, w - 4, d - 4, 1, Ink(canvas)))
@@ -249,25 +242,122 @@ enum CityVoxelProps {
         visit(.init(x: x, y: y, z: -c.height, blue: (i + variant).isMultiple(of: 2), rank: rank, clearance: rockHeight - c.height - 3)) } } }
   static func forEachIslandCrystal(width: Int, depth: Int, variant: Int, waterfall: Bool, rockHeight: Int, count: Int, _ visit: (IslandCrystal) -> Void) {
     IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight).forEachCrystal(count: count, visit) }
-  static func settledIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
-    let x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = islandTexelsPerUnit, cols = max(1, width / 8), rows = max(1, depth / 8)
-    let supports = CityVoxelCivic.massFootprints(archetype).map { CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density).cityInset(-2) }
-    scanTiles(cols, rows) { col, row in let x = x0 + width * col / cols, w = x0 + width * (col + 1) / cols - x, u = CGFloat(2 * col + 1) / CGFloat(cols) - 1
-      let y = y0 + depth * row / rows, d = y0 + depth * (row + 1) / rows - y, v = CGFloat(2 * row + 1) / CGFloat(rows) - 1
-      let hash = ((col * 1777 + row * 113 + variant * 293) ^ (row * col * 157)) & 2047, chip = CGFloat(hash % 11 - 5) * 0.012
-      let lobe = 0.073 * sin(v * 14 + CGFloat(variant)) + 0.061 * sin(u * 12.6 - v * 6.8), edge = max(abs(u), abs(v)) + 0.20 * min(u * u, v * v) + lobe + chip
-      let bound = CGRect(x: x, y: y, width: w, height: d), foundation = supports.contains { $0.intersects(bound) }
-      guard edge < 1.09 || foundation else { return }
-      let cap = foundation || edge < 0.74 ? 0 : edge < 0.87 ? -5 : edge < 0.98 ? -11 : -16, soil = Ink.stone(hash % 5 == 0 ? 0x93937A : 0x7C8069)
-      let dusty = hash % 16 < 4 || (edge > 0.90 && hash % 3 == 0), green = sin(u * 8.6 + v * 2.1) + sin(v * 10.4 - u)
-      let tint = dusty ? Ink.stone(hash % 2 == 0 ? 0xA9A38A : 0x9A9C87) : .leaf(green > 0.2 ? 0x889752 : green > -0.74 ? 0x7A8851 : 0x707E4A)
-      s.facets((x, y, bottom, w, d, cap - bottom, soil, nil), (x, y, cap - 2, w, d, 2, tint, nil))
-      guard !foundation else { return }
-      if hash % 10 < 3 { s.paint(x + 1, y + 1, cap, max(2, w / 2), max(2, d / 2), 1, dusty ? .stone(0xBDB39A) : .leaf(0x9CA861)) }
-      let cx = x + w / 2, cy = y + d / 2
-      if edge > 0.62, hash % 13 < 4 { Relief.rubbleChip(&s, x: cx, y: cy, z: cap, seed: UInt32(hash))
-        if hash % 2 == 0 { Relief.tuft(&s, x: cx + 2, y: cy, z: cap, size: 7 + hash % 7) } }
-      if (edge > 0.69 || green < -0.2) && !dusty && hash % 31 == 0 { Relief.sapling(&s, x: cx, y: cy, z: cap, size: 12 + hash % 11) } } } }
+  static let crashedIslandCourtRadius: CGFloat = 3.5
+  static func crashedIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype,
+                            stage: AbandonmentStage, waterZ: Int) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+    let age = stage.rawValue, x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = islandTexelsPerUnit
+    let cols = max(1, width / 10), rows = max(1, depth / 7), court = CGPoint.zero.citySquare(crashedIslandCourtRadius * density)
+    let courtMargin = court.cityInset(-10)
+    let supports = CityVoxelCivic.massFootprints(archetype).map {
+      CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density) }
+    let basalt = Ink(0x363B47, .slate), pitch = max(1, width / 19)
+    scanTiles(cols, rows) { col, row in
+      let x = x0 + width * col / cols, w = x0 + width * (col + 1) / cols - x, px = x + w / 2
+      let y = y0 + depth * row / rows, d = y0 + depth * (row + 1) / rows - y, py = y + d / 2
+      let u = 200 * px / width, v = 200 * py / depth, hash = ((col * 1777 + row * 113 + variant * 293) ^ (row * col * 157)) & 2047
+      let tile = CGRect(x: x, y: y, width: w, height: d), dryCourt = tile.intersects(court)
+      let shoulder = supports.contains { $0.intersects(tile) }
+      let edge = max(abs(u), abs(v)) + abs(u * v) / 450 + (hash / 31 % 9) - 4
+      let flood = !dryCourt && !shoulder && u > -8 && v > 16 && u + v > 91 - 12 * age + hash % 19
+      guard edge < 109 - age * 2 || dryCourt || shoulder || flood && edge < 114 else { return }
+      let cap = dryCourt || shoulder ? 0 : flood ? max(bottom + 1, waterZ - 3 - hash % 6 - age) : min(0, (74 - edge) / 3 - max(0, age - 1))
+      let flooded = cap < waterZ
+      let moss = !dryCourt && !flooded && (hash % 17 < 3 + age || edge > 80 && hash % 9 < 5 + age)
+      let face: UInt32 = moss ? (hash % 2 == 0 ? 0x737B4D : 0x586344) : hash % 5 == 0 ? 0x807C6B : hash % 3 == 0 ? 0x65665C : 0x717168
+      func rock(_ left: Int, _ right: Int) { let span = right - left
+        guard span > 0 else { return }
+        let cladding = min(2, cap - bottom)
+        s.place((left, y, bottom, span, d, cap - bottom, basalt), (left, y, cap - cladding, span, d, cladding, moss ? .leaf(face) : .stone(face)))
+        if !dryCourt && !flooded && edge > 85 && hash % 4 == 0 {
+          s.paint(left, y + d - 1, cap - 6, span, 1, 4, Ink(0x555867, .slate)) } }
+      let split = x0 + width * 12 / 100 + (py - y0) * (width * 74 / 100) / depth + ((row + variant) % 7 - 3) * 2
+      let fork = x0 + width * 84 / 100 - (py - y0) * width / (2 * depth) + ((row + 2 * variant) % 5 - 2) * 2
+      let fissure = py < -depth / 7 && abs(fork - px) < abs(split - px) ? fork : split
+      let gap = 4 + 2 * age + (hash % 3), a = fissure - gap / 2, b = a + gap
+      if dryCourt || b <= x || a >= x + w { rock(x, x + w) }
+      else { rock(x, min(x + w, a)); rock(max(x, b), x + w) }
+      if flooded {
+        let water = Ink.glass(hash % 9 < 2 ? 0x537573 : hash % 3 == 0 ? 0x496C69 : 0x426561)
+        s.paint(x, y, waterZ - 1, w, d, 1, water)
+        if hash % 9 == 0 { s.paint(x + 1, y + 1, waterZ, w - 3, 1, 1, .glass(0x75958A)) }
+      } else if !tile.intersects(courtMargin) && !shoulder && (b <= x || a >= x + w) {
+        if moss && hash % 5 < 2 { Relief.tuft(&s, x: px, y: py, z: cap, size: 4 + hash % 5 + age) }
+        if edge > 57 && hash % 37 < 3 + age { wreckBoulder(&s, x: px, y: py, z: cap, size: 4 + hash % 6, seed: hash) }
+      }
+      if col == cols / 5 && row == rows * 9 / 10 {
+        fallenIslandTree(&s, x: px, y: py, z: cap, age: age) }
+    }
+    // Offset fault seams meet a level, dry inlay where the central blocks are still supported.
+    for ray in 0..<6 {
+      let angle = Double(ray) * 2.39996 + Double(variant), dx = cos(angle), dy = sin(angle)
+      for i in 0..<Int(crashedIslandCourtRadius * density / 2) {
+        let r = Double(i * 2), shift = 3 * sin(Double(i + ray) * 0.78) + 2 * cos(Double(i / 3 + ray))
+        let x = Int(r * dx - shift * dy), y = Int(r * dy + shift * dx)
+        guard court.contains(CGRect(x: x - 3, y: y, width: 8, height: 3)) else { continue }
+        s.paint(x, y, -1, 3 + i % 3, 3, 1, .stone(0x302F32))
+        if i % 5 == 2 { s.paint(x - 3, y, -1, 3, 2, 1, .stone(0x998879)) }
+      }
+    }
+    for i in 0..<19 { let h = ((i * 93 + variant * 11) ^ (i * i * 61)) & 1023, side = i.isMultiple(of: 2)
+      let x = side ? -width / 2 + (i + 1) * pitch * 4 / 5 + h % 11 : width / 2 + 3 + h % 23
+      let y = side ? depth / 2 + 1 + h % 22 : -depth / 2 + (i + 2) * depth / 23 + h % 9
+      wreckBoulder(&s, x: x, y: y, z: waterZ - 3, size: 4 + h % 17, seed: h)
+      if i % 3 != 0 {
+        s.place((x - 6, y + 4, waterZ, 5 + h % 6, 1, 1, .glass(0x79938C)),
+                (x - 3, y + 7, waterZ, 2 + h % 4, 1, 1, .glass(0x638482))) }
+    }
+    for i in 0..<5 {
+      let x = x0 + width * (68 + i * 5) / 100, y = y0 + depth * (78 + i * 3) / 100, z = waterZ - 3, h = 3 + (i * 7 + variant) % 10
+      s.place((x, y, z, 7, 5, h, .glass(0x4A475A)), (x + 2, y, z + h, 4, 4, 4, .glass(0x645F73)),
+              (x + 6, y + 2, z, 5, 3, 3, .glass(0x3F4757))) }
+    for upper in [true, false] {
+      let x = x0 + width * (upper ? 64 : 57) / 100, y = y0 + depth + (upper ? -4 : 14), z = upper ? -6 : bottom + 1
+      s.paint(x - 3, y - 2, z - 1, 7, 6, 4, .metal(0x41414A))
+      for i in 0..<(upper ? 3 : 2) { let u = x + i, v = y + 3 * i, t = z + (upper ? -2 : 2) * i
+        s.lay(.metal(i == 0 ? 0x615957 : 0x50494A), (u - 2, v, t, 1, 4, 4), (u + 2, v, t, 1, 4, 4), (u - 1, v, t, 3, 4, 1), (u - 1, v, t + 3, 3, 4, 1)) } }
+  } }
+  private static func wreckBoulder(_ s: inout Voxels, x: Int, y: Int, z: Int, size r: Int, seed: Int) {
+    let h = max(3, r * 2 / 3), stone = Ink(seed % 2 == 0 ? 0x575B66 : 0x454B58, .slate)
+    s.place((x - r / 2, y - r / 3, z, r, r * 2 / 3, h, stone),
+            (x - r / 3, y - r / 2, z + 1, r * 2 / 3, r, h - 2, stone),
+            (x - r / 3 + seed % 3, y - r / 4, z + h, r / 2, r / 2, 2, seed % 3 == 0 ? .leaf(0x67744F) : Ink(0x6B6E79, .slate)))
+  }
+  private static func fallenIslandTree(_ s: inout Voxels, x: Int, y: Int, z: Int, age: Int) {
+    let bark = Ink.timber(0x504438), sapwood = Ink.timber(0xAE8A5D)
+    s.place((x - 6, y - 5, z - 2, 12, 10, 9, .stone(0x615644)), (x - 5, y - 2, z + 3, 9, 5, 9, bark),
+            (x - 4, y - 3, z + 11, 7, 6, 2, sapwood), (x - 9, y - 2, z + 1, 19, 3, 3, bark))
+    for i in 0..<9 { let u = x + i * 5, v = y - i, t = z + max(0, 8 + i - age * 2)
+      s.paint(u - 5, v - 4, t, 11, 8, 7 - i / 3, bark)
+      if i > 1 {
+        s.paint(u - 2, v - 7, t + 1, 3, 12, 2, sapwood)
+        if i % 2 == 0 || age > 1 {
+          let leaf = Ink.leaf(i % 3 == 0 ? 0x7C8953 : 0x546545)
+          let reach = 7 + i - age
+          s.place((u - 7, v - reach, t, 16, reach * 2, 8, leaf), (u - 5, v - reach + 3, t + 8, 11, reach + 2, 5, .leaf(0x788753)))
+          s.paint(u + 1, v + 1, t + 6, 8, reach, 5, .leaf(0x414F38)) } }
+    }
+  }
+  static func brokenIslandFountain(stage: AbandonmentStage) -> Voxels { .sculpt { s in
+    let age = stage.rawValue, radius = 42, dust = Ink.stone(0x7B7061), rim = Ink.stone(0xAEA089), cut = Ink.stone(0x4D443E)
+    Voxels.roundRows(38, step: 2) { y, half in
+      let cleft = y * 3 / 5 + (y + 38) % 7, left = max(-half, cleft - 2), right = min(half, cleft + 2)
+      s.paint(-half, y, 0, min(half, left) + half, 3, 2, dust)
+      s.paint(max(-half, right), y, 0, half - max(-half, right), 3, 2, dust) }
+    for i in 0..<32 {
+      let angle = Double(i) * .pi / 16, x = Int((cos(angle) * Double(radius - 5)).rounded()), y = Int((sin(angle) * Double(radius - 5)).rounded())
+      let missing = (3...8).contains(i) || (18...20).contains(i) || i % 7 < age && i < 17
+      if missing {
+        let u = x + x / 5, v = y + y / 5
+        if i % 2 == 0 { s.place((u - 4, v - 2, 0, 9, 6, 4, cut), (u - 2, v - 1, 4, 6, 4, 2, rim)) }
+      } else {
+        let h = max(3, 11 + i * 7 % 5 - age * 2)
+        s.place((x - 6, y - 6, 0, 12, 12, h, dust), (x - 5, y - 5, h, 10, 10, 2, rim)) }
+    }
+    let crown = max(3, 10 - age)
+    s.place((-9, -8, 1, 16, 16, 4, cut), (-6, -5, 5, 9, 10, crown, dust), (-6, -4, crown + 5, 5, 8, 2, rim),
+            (10, 6, 2, 8, 5, 4, cut), (15, 10, 2, 5, 5, 2, rim))
+    Relief.tuft(&s, x: 25, y: 27, z: 1, size: 5 + age)
+  } }
   static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int) -> Voxels { .sculpt { s in
     let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width, y1 = y0 + depth
     let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall, rockHeight: rockHeight)

@@ -31,9 +31,13 @@ struct CityFantasyFrame: Sendable, Equatable {
         let site: CGPoint, stage: Stage, rise, clock: Double, reasonText: String
         var monoliths: [CityAbyssMonolith] = [], edge, water: CGPoint? }
     struct YellowKing: Sendable, Equatable {
-        let x, y, z: CGFloat, intensity, clock: Double, reasonText: String
-        var plotID: String?
-        var elapsed = 8.0
+        let court: CityCarcosaCourt, intensity, clock: Double, reasonText: String
+        var plotID: String { court.plotID }
+        var x: CGFloat { court.center.x }
+        var y: CGFloat { court.center.y }
+        var z: CGFloat { court.paving + 0.28 + 0.10 * sin(clock * 1.3) }
+        var floor: CGFloat { court.floor }
+        var footprint: CGRect { court.footprint }
     }
     struct Dragon: Sendable, Equatable { let x, y, z, heading: CGFloat, wing, opacity: Double
         var elapsed = 0.0, reasonText = "" }
@@ -143,12 +147,12 @@ struct CitySkyOmens: Equatable, Sendable {
     let abyss: CityFantasyFrame.Cthulhu.Stage?, carcosa, doomsday: Bool
     init(frame: CityFantasyFrame) { (abyss, carcosa, doomsday) = (frame.cthulhu?.stage, frame.yellowKing != nil, frame.doomsday) }
     init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) {
+        let dead = s.faults.count { $0.kind == .down || $0.kind == .drained }
         if let showcase {
             abyss = showcase == .cthulhu || showcase == .eldritch ? .risen : nil
-            carcosa = showcase == .yellowKing || showcase == .eldritch
+            carcosa = dead > 0 && (showcase == .yellowKing || showcase == .eldritch)
             doomsday = showcase == .eldritch && s.tier == .storm
         } else {
-            let dead = s.faults.count { $0.kind == .down || $0.kind == .drained }
             carcosa = dead > 0
             doomsday = dead >= 2
             abyss = s.totalGPUs > 0 && s.freeFraction <= 0.10 && s.pendingGPU >= 4 ? .risen : nil
@@ -205,7 +209,7 @@ enum CityWorldDirector {
         let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still, visitor) ?? patrol, notice = CityUFOGroundNotice(ufo: ufo)
         var transition = river, kaiju = pose, panic: [CGPoint] = [], elapsed: Double?, burst: (point: CGPoint, age: Double)?
         let bend = transition.sample(f.cthulhu, at: date, reduceMotion: still), risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
-        let hazards = CityPedestrianHazards(river: f.cthulhu?.water, king: f.yellowKing.map { .init(center: .init(x: $0.x, y: $0.y), radius: 6 + 2 * $0.intensity, plotID: $0.plotID) },
+        let hazards = CityPedestrianHazards(river: f.cthulhu?.water, king: f.yellowKing.map { .init(court: $0.court, radius: 6 + 2 * $0.intensity) },
             blight: s.ruinAprons, abyssEdge: f.cthulhu?.edge, thermal: f.kaiju.target,
             impacts: f.meteors.compactMap { $0.impact != nil ? $0.site : nil })
         func startle(_ point: CGPoint, _ age: Double) {
@@ -294,7 +298,7 @@ enum CityWorldDirector {
             } else if tier == nil, plot.mode == .vacant, site?.occupancy != .reserved {
                 let stage = site?.abandonment ?? .maintained
                 let landed = s.finishes[id].map { !$0.handoff && age($0.job.at) >= meteorFallDuration } == true
-                if landed || site?.occupancy == .free && stage > .maintained { f.outbreaks[id] = 0.22 + Double(stage.rawValue) * 0.19 }
+                if landed || plot.isCivic && site?.occupancy == .free && stage > .maintained { f.outbreaks[id] = 0.22 + Double(stage.rawValue) * 0.19 }
             }
         } }
         if show == .zombies, let plot = plots.first(where: { !$0.isCivic }) { f.outbreaks[plot.id] = 1 }
@@ -317,15 +321,15 @@ enum CityWorldDirector {
         }
         if omens.carcosa {
             let dead = s.faults.filter { $0.kind == .down || $0.kind == .drained }
-            let host = dead.lazy.compactMap { fault in plots.first { $0.id == fault.plotID } }.first
-            let frontage = host.map { CGPoint(x: $0.footprint.midX, y: $0.footprint.maxY - 0.7) }
-            if let site = frontage ?? sites.omen {
-                let label = dead.prefix(2).map(\.label).joined(separator: " · ")
-                let onset = host.flatMap { plot in dead.first { $0.plotID == plot.id }?.at }
-                f.yellowKing = .init(x: site.x, y: site.y, z: plotSlabHeight + 0.34 + 0.08 * sin(now * 1.1),
-                    intensity: dead.count >= 2 ? 1 : 0.8, clock: now,
-                    reasonText: "The Yellow King · " + (label.isEmpty ? "Act II" : label), plotID: host?.id,
-                    elapsed: still || !live ? 8 : onset.map(age) ?? 8)
+            var chosen: (CityMythicSignals.Fault, CityCarcosaCourt)?
+            for fault in dead {
+                guard let id = fault.plotID, let court = l.carcosaCourts[id] else { continue }
+                if chosen == nil || (!court.civic && chosen?.1.civic == true) { chosen = (fault, court) }
+                if !court.civic { break }
+            }
+            if let (fault, court) = chosen {
+                f.yellowKing = .init(court: court, intensity: dead.count >= 2 ? 1 : 0.8, clock: now,
+                    reasonText: "The Yellow King · \(fault.label)")
             }
         }
 
@@ -429,7 +433,8 @@ struct CityPedestrianHazards: Equatable {
         case lagoon = "Hurrying inland from the abyss", king = "Keeping clear of the Yellow King", blight = "Avoiding the blighted sidewalk"
         case thermal = "Fleeing the thermal beast", impact = "Fleeing the meteor strike"
         var reason: String { rawValue } }
-    struct King: Equatable { let center: CGPoint, radius: CGFloat; var plotID: String? }
+    struct King: Equatable { let court: CityCarcosaCourt, radius: CGFloat
+        var center: CGPoint { court.center } }
     var river: CGPoint?, king: King?, blight: [CGRect] = [], abyssEdge, thermal: CGPoint?, impacts: [CGPoint] = []
     var isEmpty: Bool { river == nil && king == nil && blight.isEmpty && abyssEdge == nil && thermal == nil && impacts.isEmpty }
     func threat(at p: CGPoint) -> Threat? {
@@ -573,20 +578,20 @@ struct CityBlockPower {
 struct CityFantasySites: Sendable, Equatable {
     enum InspectKind: String, Sendable, Equatable { case lease, crater, freeGPU, queue }
     struct Landing: Sendable, Equatable { let center, target: CGPoint, kind: InspectKind, inspect: CGPoint }
-    static let fairyHalf: CGFloat = 1.25, craterHalf: CGFloat = 1.7, landingHalf: CGFloat = 1.6, omenHalf = CityFantasyLayout.kingHalf, siteGap: CGFloat = 0.5
-    var fairyRing, crater: CGPoint?, landing: Landing?, omen: CGPoint?
+    static let fairyHalf: CGFloat = 1.25, craterHalf: CGFloat = 1.7, landingHalf: CGFloat = 1.6, siteGap: CGFloat = 0.5
+    var fairyRing, crater: CGPoint?, landing: Landing?
     var footprints: [(name: String, rect: CGRect)] {
-        [("fairy-ring", fairyRing, Self.fairyHalf), ("meteor-crater", crater, Self.craterHalf), ("alien-landing", landing?.center, Self.landingHalf), ("yellow-king-omen", omen, Self.omenHalf)]
+        [("fairy-ring", fairyRing, Self.fairyHalf), ("meteor-crater", crater, Self.craterHalf), ("alien-landing", landing?.center, Self.landingHalf)]
             .compactMap { name, center, half in center.map { (name, $0.citySquare(half)) } } }
-    fileprivate static func ring(_ p: CGPoint, _ radius: CGFloat, _ steps: Int, _ front: Bool = false) -> [CGPoint] {
-        let points = (0..<steps).map { i in let a = CGFloat(i) / CGFloat(steps) * 2 * .pi
+    private static func ring(_ p: CGPoint, _ radius: CGFloat, _ steps: Int) -> [CGPoint] {
+        (0..<steps).map { i in let a = CGFloat(i) / CGFloat(steps) * 2 * .pi
             return CGPoint(x: p.x + cos(a) * radius, y: p.y + sin(a) * radius) }
-        return front ? points.sorted { ($0.x + $0.y, $0.x) > ($1.x + $1.y, $1.x) } : points }
+    }
     static func resolve(scape: CityScape, occupancy o: inout CityOccupancy, groundBounds b: CGRect, intactMeadow: (CGRect) -> Bool = { _ in true }) -> Self {
         let safe = b.cityInset(4), plots = scape.plots, n = CGFloat(plots.count)
         let hub = plots.isEmpty ? b.cityCenter : CGPoint(x: plots.reduce(0) { $0 + $1.footprint.midX } / n, y: plots.reduce(0) { $0 + $1.footprint.midY } / n)
-        func reserve(_ center: CGPoint, _ radii: some Sequence<CGFloat>, _ steps: Int, _ half: CGFloat, _ pad: CGFloat = 0, _ front: Bool = false) -> CGPoint? {
-            for r in radii { for p in ring(center, r, steps, front) {
+        func reserve(_ center: CGPoint, _ radii: some Sequence<CGFloat>, _ steps: Int, _ half: CGFloat, _ pad: CGFloat = 0) -> CGPoint? {
+            for r in radii { for p in ring(center, r, steps) {
                 let rect = p.citySquare(half + pad)
                 guard safe.contains(rect), intactMeadow(rect), o.isClear(rect: rect.cityInset(-siteGap), blockedBy: CityWorldDirector.meadowActivityBlockers) else { continue }
                 o.register(rect: p.citySquare(half), tag: .activity)
@@ -604,8 +609,26 @@ struct CityFantasySites: Sendable, Equatable {
         }
         sites.landing = reserve(hub, stride(from: 12, through: 90, by: 3), 16, landingHalf).map { .init(center: $0, target: CityVehicleSystem.queueHead, kind: .queue, inspect: $0) }
         sites.crater = reserve(hub, stride(from: 10, through: 110, by: 2.5), 20, craterHalf, 0.6)
-        sites.omen = reserve(hub, stride(from: 6, through: 90, by: 1.5), 24, omenHalf, 0.4, true)
         return sites
+    }
+}
+struct CityCarcosaCourt: Sendable, Equatable {
+    let plotID: String, center: CGPoint, floor: CGFloat, civic: Bool
+    var footprint: CGRect { CityVoxelEldritch.theaterFootprint.offsetBy(dx: center.x, dy: center.y) }
+    var paving: CGFloat { floor + CityVoxelEldritch.theaterDeckHeight }
+    var throne: CGPoint { point(CityVoxelEldritch.kingOffset, 0) }
+    func point(_ x: Int, _ y: Int) -> CGPoint { CityVoxelEldritch.theaterPoint(center, x, y) }
+    init?(plot: CityPlot, world: CityWorldLayout, occupancy: CityOccupancy) {
+        (plotID, center, civic) = (plot.id, plot.footprint.cityCenter, plot.isCivic)
+        floor = civic ? LandingSite(plot: plot).restingDeckZ : CityScale.plotSlabHeight
+        let bounds = footprint.cityInset(-0.04)
+        guard plot.footprint.contains(bounds),
+              occupancy.isClear(rect: bounds, blockedBy: [.road, .avenue, .intersection, .bridge, .river]) else { return nil }
+        if civic {
+            guard floor > CanyonTerrain.waterZ, center.citySquare(CityVoxelProps.crashedIslandCourtRadius).contains(bounds) else { return nil }
+        } else {
+            guard world.podiumContains(bounds), world.valley?.intersects(bounds) != true else { return nil }
+        }
     }
 }
 struct CityFantasyLayout: Sendable {
@@ -614,7 +637,8 @@ struct CityFantasyLayout: Sendable {
     var fairyStudySpots: [StudySpot] = [], cropStudySpots: [StudySpot] = []
     let dragonPath: CityWorldDirector.RouteMetrics, wardCenter: CGPoint, wardRadius: CGFloat, abyss: CGPoint?
     var abyssMonoliths: [CityAbyssMonolith] = [], abyssEdge, abyssWater: CGPoint?
-    static let lampKeepAway: CGFloat = 1.7, shambleSpeed: CGFloat = 0.42, kingHalf: CGFloat = 4.7
+    var carcosaCourts: [String: CityCarcosaCourt] = [:]
+    static let lampKeepAway: CGFloat = 1.7, shambleSpeed: CGFloat = 0.42
     @MainActor static func make(scape: CityScape, staticPaths paths: CitySceneStaticPaths, graph: CityNavGraph,
         occupancy o: CityOccupancy, roadCondition roads: CityRoadCondition?) -> Self {
         let world = paths.worldLayout, bounds = paths.groundWorldBounds, civic = scape.plots.filter(\.isCivic)
@@ -623,7 +647,6 @@ struct CityFantasyLayout: Sendable {
         if let p = sites.fairyRing, !meadow(p, CityFantasySites.fairyHalf) { sites.fairyRing = nil }
         if let p = sites.crater, !meadow(p, CityFantasySites.craterHalf) { sites.crater = nil }
         if let p = sites.landing, !meadow(p.center, CityFantasySites.landingHalf) { sites.landing = nil }
-        if let p = sites.omen, !meadow(p, CityFantasySites.omenHalf) { sites.omen = nil }
         func study(_ center: CGPoint?) -> [StudySpot] {
             guard let center else { return [] }
             var spots: [StudySpot] = []
@@ -650,7 +673,8 @@ struct CityFantasyLayout: Sendable {
         return .init(sites: sites, studySpots: study(sites.crater), fairyStudySpots: study(sites.fairyRing), cropStudySpots: study(sites.landing?.center),
             dragonPath: .init([(town.x - 46, town.y + 26), town.cityPair, (town.x + (field.x - town.x) * 0.52 + 10, town.y + (field.y - town.y) * 0.52 - 10),
                 field.cityPair, (field.x + 38, field.y - 12)]), wardCenter: titan.cityCenter, wardRadius: hypot(titan.width, titan.height) * 0.31 + 1.5,
-            abyss: abyss, abyssMonoliths: rocks, abyssEdge: edge, abyssWater: water)
+            abyss: abyss, abyssMonoliths: rocks, abyssEdge: edge, abyssWater: water, carcosaCourts: Dictionary(uniqueKeysWithValues:
+                scape.plots.compactMap { plot in CityCarcosaCourt(plot: plot, world: world, occupancy: o).map { (plot.id, $0) } }))
     }
     static func riverCoordinates(_ p: CGPoint) -> (s: CGFloat, lateral: CGFloat) { let s = (p.y - 28) / 112
         return (s, p.x - CityScape.riverCenter(s).x) }

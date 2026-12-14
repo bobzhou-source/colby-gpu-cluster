@@ -564,15 +564,59 @@ final class CityReactivityHitTests: XCTestCase {
         }
     }
 
+    func testCrashedCPUIslandHasColdFracturedGeometryAndDryCourt() {
+        let props = CityVoxelProps.self, scale = CityScale.islandScale
+        let fresh = props.crashedIsland(width: 288, depth: 216, variant: 2, archetype: .courtyard, stage: .maintained, waterZ: -9)
+        let reclaimed = props.crashedIsland(width: 288, depth: 216, variant: 2, archetype: .courtyard, stage: .reclaimed, waterZ: -9)
+        let hull = fresh.rasterize(stride: 2, modelScale: Float(scale)), sunken = reclaimed.rasterize(stride: 2, modelScale: Float(scale))
+        let waterTones: Set<UInt32> = [0x426561, 0x496C69, 0x537573]
+        func floodArea(_ b: CityVoxelBuffer) -> Int {
+            b.pixels.count { $0.alpha > 0 && $0.normal.z == 1 && $0.z == -4.5 && waterTones.contains($0.color) } }
+        XCTAssertGreaterThan(floodArea(hull), 30, "The corner is flooded at the actual canyon waterline")
+        XCTAssertGreaterThan(floodArea(sunken), floodArea(hull), "Idle decay floods more of the outer deck")
+        XCTAssertTrue(hull.pixels.contains { $0.alpha > 0 && $0.material == .slate && $0.normal.z == 0 && $0.z < -1 })
+        XCTAssertTrue(hull.pixels.contains { $0.alpha > 0 && $0.material == .wood }, "Fallen trunks survive the impact")
+        XCTAssertTrue(hull.pixels.contains { $0.color == 0x645F73 && $0.emission == 0 }, "Dead crystal facets remain visible")
+        XCTAssertFalse(hull.pixels.contains { $0.emission > 0 })
+        let extents = fresh.worldBox(at: .zero, scale: scale)
+        XCTAssertGreaterThan(extents.maxX, 12.5, "Detached boulders sit outside the hull")
+        XCTAssertGreaterThan(extents.maxY, 9.5)
+
+        for slab in [hull, sunken] {
+            let r = Int(props.crashedIslandCourtRadius * props.islandTexelsPerUnit)
+            for y in stride(from: -r + 2, to: r, by: 4) { for x in stride(from: -r + 2, to: r, by: 4) {
+                let u = Int(slab.anchor.x + CGFloat(x - y) / 2)
+                let v = Int(slab.anchor.y + CGFloat(x + y) * IsoProjection.fy / (2 * IsoProjection.s))
+                let top = slab.pixels[v * slab.width + u]
+                XCTAssertEqual(top.material, .stone)
+                XCTAssertEqual(top.z, 0, "The central stage has level solid support") } }
+        }
+        let powered = CityVoxelCivic.Look(state: .allocated, entrance: .open)
+        let wreck = CityVoxelCivic.Look(state: .free, crashed: true)
+        for type in [CivicArchetype.courtyard, .workshop, .assembly] {
+            let hall = CityVoxelCivic.hall(type, look: wreck)
+            XCTAssertLessThan(hall.heightRange.upperBound, CityVoxelCivic.hall(type, look: powered).heightRange.upperBound)
+            let exposed = hall.rasterize(stride: 3).pixels
+            XCTAssertTrue(exposed.contains { $0.color == 0x33343C && $0.alpha > 0 }, "Missing roof reveals the dark interior")
+            XCTAssertTrue(exposed.contains { $0.material == .wood && $0.alpha > 0 }, "Timber debris is inside and outside the hall")
+            XCTAssertFalse(exposed.contains { $0.emission > 0 })
+        }
+        let basin = props.brokenIslandFountain(stage: .maintained).rasterize()
+        XCTAssertTrue(basin.pixels.contains { $0.alpha > 0 && $0.material == .stone })
+        XCTAssertFalse(basin.pixels.contains { $0.alpha > 0 && ($0.material == .glass || $0.emission > 0) })
+    }
+
     func testCPUHitMovesFromFloatingDeckToCrashedSite() throws {
         let size = CGSize(width: 420, height: 320)
         let sample = CityPalette.sample(t: 0.5)
         let band = ZoomBand.city
         var activeBubble: CGPoint?
         var activeCamera: CityCamera?
-        for crashed in [false, true] {
-            let cpu = ClusterNode(name: "c1", gres: [], state: crashed ? "DOWN" : "MIXED",
-                                  status: crashed ? .drain : .partial, stateLabel: crashed ? "Down" : "Mixed",
+        for status in [NodeStatus.partial, .idle, .drain] {
+            let crashed = status != .partial
+            let state = status == .idle ? "IDLE" : crashed ? "DOWN" : "MIXED"
+            let cpu = ClusterNode(name: "c1", gres: [], state: state,
+                                  status: status, stateLabel: state.capitalized,
                                   jobs: [], cpu: .init(total: 64, allocated: crashed ? 0 : 32),
                                   memoryMB: .init(total: 65_536, allocated: crashed ? 0 : 65_536), kind: .cpu)
             let snapshot = ClusterSnapshot(generatedAt: now, nodes: [], pending: [], cpuNodes: [cpu])

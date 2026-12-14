@@ -178,6 +178,9 @@ enum CityWeatherFX {
         CityBayer.rank(x, y) < CityBayer.castCoverage ? 0xFF261110 : 0
     }
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
+        Image(decorative: pixelTile(w, h, texel: texel), scale: 1).interpolation(.none)
+    }
+    static func pixelTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> CGImage {
         var bytes = Data(count: w * h * 4)
         bytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
             let pixels = raw.bindMemory(to: UInt32.self)
@@ -185,10 +188,9 @@ enum CityWeatherFX {
         }
         let provider = CGDataProvider(data: bytes as CFData)!
         let bitmap = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
-        let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap, provider: provider,
-                            decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-        return Image(decorative: image, scale: 1).interpolation(.none)
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap, provider: provider,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
     }
     static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sample: CityPalette.Sample, time: TimeInterval) {
         var mist = context
@@ -441,23 +443,19 @@ enum CityWeatherFX {
     static func hazardBeaconOn(at p: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
         reduceMotion || sin(time * 6.2 + noise(hash(Int(p.x * 4), Int(p.y * 4)), 9) * 2 * .pi) > 0
     }
-    static func drawCampfireSparks(context: inout GraphicsContext, at p: CGPoint, time: TimeInterval,
-                                   intensity: Double, wind: Double, stoke: Double?, reduceMotion: Bool) {
-        let drift = unit(wind), smoke = RGB.mix(Ink.lavender, Ink.ink, 0.43)
-        vapor(&context, p, time, drift, smoke, rise: 9, alpha: intensity * 0.55, still: reduceMotion)
-        guard !reduceMotion else { return }
-        for i in 0..<7 {
-            let t = wrap(time * 0.84 + Double(i) / 7, period: 1), curl = sin(t * 5 - Double(i) * 1.7)
-            let size = i.isMultiple(of: 3) ? block : fxTexel
-            rect(&context, p.x + 1.35 * curl + drift * t * t * 5, p.y - t * (4 + Double(i % 3) * 1.4),
-                 size, size, i.isMultiple(of: 2) ? Ink.marigold : Ink.coral, intensity * sin(t * .pi))
+    static func drawCampfire(context: inout GraphicsContext, at p: CGPoint, time: TimeInterval,
+                             intensity: Double, wind: Double, stoke: Double?, reduceMotion: Bool) {
+        let flash = stoke.map { sin($0 * .pi) } ?? 0
+        let intensity = unit(intensity * 1.35 + flash * 0.18)
+        CityFantasyFX.drawCombustion(&context, at: p, time: reduceMotion ? 0 : time, strength: intensity,
+                                     size: 0.39 + flash * 0.13, wind: wind)
+        guard !reduceMotion, let t = stoke else { return }
+        var sparks = Path()
+        for i in 0..<9 {
+            let dx = Double(i - 4) * (0.24 + 1.1 * t), lift = (6 + Double((i * 7) % 9)) * t - 5 * t * t
+            sparks.addRect(grid.rect(p.x + dx, p.y - lift, fxTexel, i % 3 == 0 ? block : fxTexel))
         }
-        if let t = stoke {
-            for i in 0..<9 {
-                let dx = Double(i - 4) * (0.35 + 1.3 * t), lift = (7 + Double((i * 7) % 9)) * t - 6 * t * t
-                rect(&context, p.x + dx, p.y - lift, block, block, Ink.sun, intensity * (1 - t))
-            }
-        }
+        fill(&context, sparks, Ink.sun, intensity * (1 - t))
     }
     private static func vapor(_ context: inout GraphicsContext, _ p: CGPoint, _ time: Double, _ wind: Double,
                               _ pigment: RGB, rise: CGFloat, alpha: Double, still: Bool) {

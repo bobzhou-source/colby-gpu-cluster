@@ -146,7 +146,7 @@ struct CityRoadCondition: @unchecked Sendable { let id = UUID(), paint: [CitySce
   func permitsProp(_ rect: CGRect, attachedTo road: CGPoint? = nil) -> Bool {
     !inactivePropSurfaces.contains { patch in patch.intersects(rect) || road.map { patch.contains($0) } == true } }
   func lampStage(at point: CGPoint) -> AbandonmentStage? { lamps[CityFootKey(point)] }
-  func permitsLamp(at point: CGPoint) -> Bool { lampStage(at: point) != .reclaimed && permitsProp(CityWorldLayout.lampFootprint(point)) } }
+  func permitsLamp(at point: CGPoint) -> Bool { lampStage(at: point) != .reclaimed && !closures.blocks(point, point) } }
 struct CityRoad: Sendable { enum Kind: Sendable, Equatable { case boulevard, crossStreet, connector }
   let points: CityLine, halfWidth: CGFloat, kind: Kind
   static let boulevardHalfWidth: CGFloat = 3, civicSouthHalfWidth: CGFloat = 1.8, crossStreetHalfWidth: CGFloat = 2 }
@@ -1026,6 +1026,9 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
           tile(center, min(end, center + 0.14), clump - 0.22, clump - 0.10, &paint.weeds)
           } else { if stage == .derelict { let r = edge * (0.76 + grain * 0.21)
             tile(start, end, -r, r, &paint.asphalt)
+            for j in 0..<6 where seed & 3 == 0 { let across = sign * r * (0.93 - CGFloat(j) * 0.26)
+              let shift = min(end - 0.04, center + CGFloat((seed >> j) & 3) * 0.04)
+              tile(shift, min(end, shift + 0.10), across - 0.15, across + 0.15, &paint.cracks) }
             for side: CGFloat in [-1, 1] { let track = side * edge * (0.40 + grain * 0.09)
               tile(start, end, track - 0.11, track + 0.11, &paint.tracks) }
             if seed & 3 == 1 { let chip = sign * edge * grain * 0.83

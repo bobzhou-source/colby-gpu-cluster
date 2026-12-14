@@ -1146,6 +1146,43 @@ final class ClusterMoodTests: XCTestCase {
         }
     }
 
+    func testCombustionHasAnimatedSilhouettesAndOpaqueCharcoalBillows() throws {
+        func bytes(_ image: CGImage) throws -> [UInt8] {
+            Array(try XCTUnwrap(image.dataProvider?.data) as Data)
+        }
+        var silhouettes = Set<Data>()
+        for image in CityFantasyFX.combustionFrames {
+            let rgba = try bytes(image)
+            silhouettes.insert(Data(stride(from: 3, to: rgba.count, by: 4).map { rgba[$0] }))
+            let filled = stride(from: 0, to: rgba.count, by: 4).filter { rgba[$0 + 3] == 255 }
+            XCTAssertTrue(filled.contains { rgba[$0] == 255 && rgba[$0 + 1] >= 245 && $0 / image.bytesPerRow > image.height * 2 / 3 })
+            XCTAssertTrue(filled.contains { rgba[$0] > 225 && (90...180).contains(rgba[$0 + 1]) })
+            XCTAssertTrue(filled.contains { (72...180).contains(rgba[$0]) && rgba[$0 + 1] < 40 })
+        }
+        XCTAssertGreaterThanOrEqual(silhouettes.count, 8)
+        for image in CityFantasyFX.combustionSoot.suffix(3) {
+            let rgba = try bytes(image), cells = stride(from: 0, to: rgba.count, by: 4)
+            let filled = cells.filter { rgba[$0 + 3] == 255 }
+            XCTAssertGreaterThan(filled.count, image.width * image.height / 2)
+            XCTAssertTrue(filled.allSatisfy { max(rgba[$0], rgba[$0 + 1], rgba[$0 + 2]) < 80 })
+            XCTAssertGreaterThan(Set(filled.map { rgba[$0] }).count, 3)
+            XCTAssertEqual(rgba[3], 0)
+        }
+    }
+
+    func testMeteorCraterCoolsToOpaqueDarkStoneWithoutGlowingShards() {
+        let cold = CityVoxelFantasy.crater(heat: 0).rasterize()
+        let hot = CityVoxelFantasy.crater(heat: 3).rasterize()
+        XCTAssertEqual(cold.pixels.map(\.alpha), hot.pixels.map(\.alpha))
+        let rocks = hot.pixels.filter { $0.alpha == 255 && $0.emission == 0 }
+        let fissures = hot.pixels.filter { $0.alpha == 255 && $0.emission > 128 }
+        XCTAssertGreaterThan(rocks.count, 10 * fissures.count)
+        XCTAssertFalse(fissures.isEmpty)
+        XCTAssertTrue(fissures.allSatisfy { $0.color >> 16 >= 0xB0 && $0.color & 255 < 0x35 })
+        XCTAssertFalse(cold.pixels.contains { $0.emission != 0 })
+        XCTAssertTrue(rocks.allSatisfy { $0.material != .glass && $0.color >> 16 < 0x60 })
+    }
+
     func testRipplesAreSmallAndStayInPhaseWhenOtherPavementLeavesTheViewport() {
         let first = CityRoadNetwork.Puddle(center: CGPoint(x: 6, y: 1), radius: 0.7, z: 0)
         let second = CityRoadNetwork.Puddle(center: CGPoint(x: 12, y: 5), radius: 0.8, z: CityScale.plotSlabHeight)

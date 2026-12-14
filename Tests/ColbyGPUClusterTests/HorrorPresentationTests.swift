@@ -4,20 +4,60 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class HorrorPresentationTests: XCTestCase {
-    func testCarcosaAudienceTransformsInStaggeredBurstsAfterFault() {
-        var signals = CityMythicSignals()
-        signals.faults = [.init(kind: .down, plotID: "frontage", label: "n7 down")]
-        let began = Date(timeIntervalSinceReferenceDate: 47)
-        let event = StampedWorldEvent(event: .nodeStateChanged(plotID: "frontage", from: .idle, to: .drain, stateLabel: "down"), date: began)
-        let sampled = began.addingTimeInterval(1.15)
-        let onset = signals.applying(events: [event], date: sampled).faults.first?.at
-        XCTAssertEqual(onset, began)
-        let elapsed = sampled.timeIntervalSince(onset ?? sampled)
-        let near = CityRenderer.carcosaAudiencePose(elapsed: elapsed, index: 0)
-        XCTAssertEqual(near.state, .mutateBurst)
-        XCTAssertGreaterThan(near.burst ?? 0, 0)
-        XCTAssertEqual(CityRenderer.carcosaAudiencePose(elapsed: elapsed, index: 1).state, .carcosaTrance)
-        XCTAssertEqual(CityRenderer.carcosaAudiencePose(elapsed: elapsed + 5, index: 3).state, .shamblePallid)
+    @MainActor func testCarcosaStaysOnDryGpuAndCrashedCpuCourtyards() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 47), sample = CityPalette.sample(t: 0.5)
+        let base = CityRenderHarness.colbySnapshot(date: date)
+        for (name, civic) in [("n7", false), ("n17", true)] {
+            let broken = try CityRenderHarness.drainedSnapshot(base, node: name)
+            let scape = CityScape.build(snapshot: broken), paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
+            world.reconcile(scape: scape, date: date, reduceMotion: false, observation: .init(snapshot: broken))
+            let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: false, sample: sample)
+            let king = try XCTUnwrap(frame.fantasy.yellowKing)
+            let plot = try XCTUnwrap(scape.plots.first { $0.id == king.plotID })
+            XCTAssertEqual(plot.node.name, name)
+            XCTAssertEqual(plot.isCivic, civic)
+            XCTAssertTrue(plot.footprint.contains(king.footprint))
+            XCTAssertTrue(paths.occupancy.isClear(rect: king.footprint, blockedBy: [.river, .road, .avenue, .intersection, .bridge]))
+            let dry = civic ? plot.footprint.cityCenter.citySquare(CityVoxelProps.crashedIslandCourtRadius) : plot.footprint
+            let floor = if civic { try XCTUnwrap(frame.sitePoses[plot.id]).deckZ } else { CityScale.plotSlabHeight }
+            XCTAssertEqual(king.floor, floor)
+            XCTAssertGreaterThan(floor, CanyonTerrain.waterZ)
+            for beat in 0..<4 {
+                let box = CityVoxelEldritch.theaterModel(beat).worldBox(at: king.court.center, z: floor)
+                XCTAssertTrue(dry.contains(box.footprint), "\(name) pose \(beat)")
+                XCTAssertEqual(box.minZ, floor)
+                let body = CityVoxelEldritch.yellowKingModel(beat).worldBox(at: king.court.throne, z: king.z)
+                XCTAssertTrue(dry.contains(body.footprint))
+                XCTAssertGreaterThan(body.minZ, king.court.paving)
+            }
+
+            let agents = world.agentSystem(scape: scape, staticPaths: paths)
+            func cast() -> [CityAgentFrame] { agents.frames.filter { $0.plotID == king.plotID && $0.id.hasPrefix("carcosa-") } }
+            let initial = Dictionary(uniqueKeysWithValues: cast().map { ($0.id, CGPoint(x: $0.x, y: $0.y)) })
+            XCTAssertEqual(initial.count, 4)
+            var bursts = Set<String>(), bows: [String: CGPoint] = [:], roamed = Set<String>()
+            for i in 1...45 {
+                agents.advance(to: date + Double(i) * 0.2, drivers: .init(), hazards: frame.directives.hazards)
+                for actor in cast() {
+                    let p = CGPoint(x: actor.x, y: actor.y)
+                    XCTAssertTrue(dry.contains(p))
+                    XCTAssertTrue((floor...king.court.paving).contains(actor.z))
+                    if actor.state == .mutateBurst { bursts.insert(actor.id) }
+                    if actor.state == .carcosaTrance {
+                        XCTAssertEqual(actor.z, king.court.paving)
+                        if let start = initial[actor.id] { XCTAssertGreaterThan(start.cityDistance(p), 1) }
+                        bows[actor.id] = p
+                    }
+                    if let bow = bows[actor.id], actor.state == .shamblePallid, actor.speed > 0, p.cityDistance(bow) > 0.5 { roamed.insert(actor.id) }
+                }
+                if i == 2 { XCTAssertEqual(bursts.count, 1) }
+            }
+            XCTAssertEqual(bursts, Set(initial.keys))
+            XCTAssertEqual(Set(bows.keys), bursts)
+            XCTAssertEqual(roamed, bursts)
+            agents.advance(to: date + 10, drivers: .init())
+            XCTAssertTrue(cast().isEmpty)
+        }
     }
 
     func testRimTentaclesRootBelowSlabAndCreepPastLip() {
@@ -60,6 +100,7 @@ final class HorrorPresentationTests: XCTestCase {
             return actor.build().rasterize().pixels.contains { $0.alpha != 0 && $0.color == pigment && $0.emission > 0 }
         }
         XCTAssertTrue(shows(0xE7DAB4, state: .shamblePallid, strain: .pallid))
+        XCTAssertTrue(shows(0xE7DAB4, state: .carcosaTrance, strain: .pallid))
         XCTAssertTrue(shows(0xB5FFD5, state: .shambleZombie, strain: .abyssal))
         XCTAssertFalse(shows(0xB5FFD5, state: .shambleZombie, strain: .outbreak))
     }

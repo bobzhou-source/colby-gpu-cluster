@@ -38,7 +38,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   @MainActor init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
      chair: Bool = false, oarGripX: Int? = nil, mutationProgress: Double? = nil, strain: CityMutationStrain? = nil) { let dog = role == .corgi, seated = !dog && state == .sit
     (self.role, self.angle, variant) = (role, angle, seed & (dog ? 1 : 15))
-    self.strain = state == .shamblePallid ? .pallid : strain
+    self.strain = state == .shamblePallid || state == .carcosaTrance ? .pallid : strain
     (self.oarGripX, seatTop) = seated ? (oarGripX, oarGripX != nil ? CityVoxelWatercraft.rowerSeatHeightTexels : chair ? Scale.benchSeatHeightTexels : nil) : (nil, nil)
     let walking = state == .walk || state == .hurry || state == .umbrellaWalk, rain = !dog && state == .walk && field.policy.pedestrianUmbrellas && role != .worker && role != .courier
     if dog { self.state = walking || state == .sprintPanic ? .walk : state == .barkCorgi || state == .cheer ? state : .sit } else { self.state = rain ? .umbrellaWalk : state == .repair ? .workRepair : state }
@@ -66,7 +66,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var shambling: Bool { state == .shambleZombie || state == .shamblePallid }
   private var walking: Bool { state == .walk || state == .hurry || state == .umbrellaWalk || state == .sprintPanic || shambling }
   private var repairing: Bool { state == .workRepair || state == .work }
-  private var infected: Bool { shambling || (state == .mutateBurst && beat >= 2) }
+  private var infected: Bool { shambling || state == .carcosaTrance || (state == .mutateBurst && beat >= 2) }
   private var pallid: Bool { infected && strain == .pallid }
   private var abyssal: Bool { infected && strain == .abyssal }
   private var jump: Int { state == .cheer ? [0, 3, 5, 3][beat] : 0 }
@@ -79,7 +79,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .shambleZombie: (4 + stride, 2, 5 + (beat == 1 ? 1 : 0))
     case .shamblePallid: (3 - stride, 3, 9 - 2 * (beat & 1))
     case .studyInspect: (2 + stride, 2, 7)
-    case .carcosaTrance: (0, 2, 7 - (beat & 1))
+    case .carcosaTrance: ([3, 5, 6, 4][beat], 2, [7, 5, 4, 6][beat])
     case .hurry: (2, 0, 8)
     case .work, .workRepair: (1 - stride, 0, 8)
     case .sit where seatTop != nil: (0, 0, 7)
@@ -122,7 +122,6 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     default: Self.coats[variant & 7] } }
   private static func shade(_ c: UInt32) -> UInt32 { ((c >> 1) & 0x7F7F7F) + ((c >> 2) & 0x3F3F3F) }
   private static func tint(_ c: UInt32) -> UInt32 { c + ((~c >> 2) & 0x3F3F3F) }
-  private static let circlet: VoxelKit = [.init(-3, -3, 5, 6, 6, 2, 0xC59745, glow: 115), .init(-3, -3, 0, 2, 6, 6, 0x996229, glow: 72), .init(2, -2, 2, 1, 1, 1, 0xFFF0A2), .init(2, 1, 2, 1, 1, 1, 0xFFF0A2)]
   private static let hardHat: VoxelKit = [.init(-3, -4, 5, 7, 8, 1, 0xE5A01E), .init(-2, -3, 6, 5, 6, 1, 0xFFC93A)]
   private static let cap: VoxelKit = [.init(-3, -3, 5, 6, 6, 2, 0xD9483B), .init(3, -3, 5, 2, 6, 1, shade(0xD9483B))]
   private static let folio: VoxelKit = [.init(5, -4, 5, 2, 8, 1, 0x5B4234, .wood), .init(5, -3, 6, 2, 6, 1, cream)]
@@ -173,7 +172,6 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     if abyssal { for side in [-1, 1] { let gill = side == -1 ? y - 4 : y + 2
         s.box(x - 1, gill, z + 1, 4, 2, 2, 0x438F7B)
         s.box(x + 1, gill, z - 1 + (beat & 1), 3, 1, 2, 0x67C3A0, emission: 95) } }
-    if state == .carcosaTrance { return s.stamp(Self.circlet, x: x, y: y, z: z) }
     let helmet = !infected && (role == .worker || repairing), cap = !helmet && !infected && role == .courier, beanie = !helmet && role == .visitor && variant & 3 == 0, back = variant & 4 == 0 ? 2 : 0
     s.joint(.init(x - 3, y - 3, z + 5, 6, 6, 2, hair), .init(x - 3, y - 3, z + back, 2, 6, 6 - back, hair))
     if !helmet && !cap && !beanie { s.box(x + 2, y + (variant & 1 == 0 ? -3 : 0), z + 4, 1, 3, 1, hair) }
@@ -194,7 +192,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .shambleZombie: let reach = side * stride > 0 ? 7 : 5, forearm = z + 4 + side + (beat == 1 ? 1 : 0), lane = y + sway
       return ((x - 1, lane, z + 3, 3, 3), (x + 1, lane, forearm, reach - 1, 2), (x + reach, lane, forearm, 2, 2), false)
     case .carcosaTrance: let lane = y + sway, hand = (side < 0 ? -2 : 0) + sway
-      return ((x, lane, z + 3, 2, 4), (x + 1, lane, z + 2, 3, 2), (x + 4, hand, z + 3, 2, 1), false)
+      return ((x - 1, lane, z + 3, 3, 3), (x + 1, lane, z + 1, 3, 2), (x + 3, hand, z + 2, 2, 1), false)
     case .studyInspect: return ((x, y, z + 4, 2, 3), (x + 1, y, z + 4, 4, 2), (x + 5, y, z + 5, 1, 2), false)
     case .cheer: let reach = y + 2 * side
       return ((x - 1, y + side, z + 7, 2, 3), (x - 1, reach, z + 10, 2, 2), (x - 1, reach, z + 12 + ((side + beat) & 1), 2, 1), false)
@@ -827,80 +825,142 @@ enum CityVoxelEldritch {
     if blot < 3 { return teal }
     if blot == 31 && v < 0.4 { return ridge }
     return v > 0.5 && blot > 26 ? high : sea }
-  static let yellowKingScale: CGFloat = 4
-  static var yellowKingHeight: CGFloat { yellowKingModel(0).worldBox(at: .zero).maxZ }
-  static let theaterScale: CGFloat = 3, theaterAngle = 1
-  static var theaterDeckHeight: CGFloat { Scale.world(4) * theaterScale }
-  private static let saffron: UInt32 = 0xDDA52E, shade: UInt32 = 0x88571D, ochre: UInt32 = 0xB87B27
-  private static let umber: UInt32 = 0x542F17, void: UInt32 = 0x100C15, paleGold: UInt32 = 0xF7DA88, ribbonGold: UInt32 = 0xD5B05A, robeGlow: UInt8 = 50
+  static let yellowKingScale: CGFloat = 4, theaterScale: CGFloat = 2.65
+  static let theaterAngle = 1, kingOffset = -9, brazierX = 21, brazierY = 25
+  static let yellowKingHeight = yellowKingModel(0).worldBox(at: .zero).maxZ
+  static let theaterDeckHeight = theaterRise(at: 27)
+  static func theaterRise(at x: Int) -> CGFloat { Scale.world(x < 29 ? 3 : x < 32 ? 2 : x < 34 ? 1 : 0) * theaterScale }
+  static let theaterFootprint = Voxels.sculpt(.init(), theaterStonework).worldBox(at: .zero, angle: theaterAngle, scale: theaterScale).footprint
+  static func theaterPoint(_ center: CGPoint, _ x: Int, _ y: Int) -> CGPoint {
+    let p = Voxels.rotated(.init(Float(x), Float(y), 0), angle: theaterAngle), pitch = theaterScale / Scale.groundTexelsPerWorldUnit
+    return .init(x: center.x + CGFloat(p.x) * pitch, y: center.y + CGFloat(p.y) * pitch) }
+  private static let saffron: UInt32 = 0xBA8230, shade: UInt32 = 0x67431F, ochre: UInt32 = 0x956025
+  private static let umber: UInt32 = 0x3B2220, void: UInt32 = 0x100C15, paleGold: UInt32 = 0xFFE5A1, ribbonGold: UInt32 = 0xCFAB5F, robeGlow: UInt8 = 35
   static func yellowKingKey(beat: Int) -> String { "fantasy.yellowking.\(beat & 3)" }
   static func theaterKey(_ beat: Int) -> String { "fantasy.carcosa.theater.\(beat & 3)" }
-  static func theaterModel(_ beat: Int) -> ActorModel { library.posed(theaterKey(beat), angle: theaterAngle, scale: theaterScale) { theater(beat) } }
-  static func yellowKing(beat: Int) -> Voxels { yellowKingModel(beat).stack }
-  static func yellowKingModel(_ beat: Int) -> ActorModel { library.posed(yellowKingKey(beat: beat), angle: 0, scale: yellowKingScale) { sculptKing(beat: beat) } }
-  private static func sculptKing(beat: Int) -> Voxels { .sculpt { s in let b = beat & 3, phase = Float(b) * .pi / 2
-    let ribbons: [(y: Float, z: Int, length: Int, gold: UInt32)] = [(-5, 36, 23, paleGold), (5, 35, 20, saffron), (-6, 27, 18, saffron), (6, 29, 17, ribbonGold), (-5, 20, 14, ochre)]
-    for (r, ribbon) in ribbons.enumerated() { let side: Float = ribbon.y < 0 ? -1 : 1
-      for i in 0..<ribbon.length { let t = Float(i) / Float(ribbon.length - 1), wave = sin(t * 8 - phase + Float(r) * 1.7) * t, x = -2 - Int((3.4 * t - 1.1 * wave).rounded())
-        let y = Int((ribbon.y + side * (3.2 * t + wave)).rounded()), z = ribbon.z - i, width = t < 0.65 ? 3 : 1, ink = i % 6 == 5 ? ochre : ribbon.gold, n = XYZ(0.55, side * 0.72, wave * 0.24)
-        s.box(x, y - width / 2, z, 2, width, 2, ink, emission: robeGlow, normal: n)
-        if width == 1 && i < ribbon.length - 2 { s.box(x - 1, y + Int(side), z - 1, 1, 1, 2, ribbon.gold, emission: robeGlow, normal: n) } } }
-    let tears = [2, 0, 6, 3, 7, 1, 4, 2]
-    for hem in [0, 13, 28] { for z in hem...38 { let t = Float(38 - z) / Float(38 - hem), flutter = (z < 9 ? sin(phase + Float(z) * 0.43) : 0) * 0.8
-      let (rx, ry) = hem == 0 ? (3.1 + 3.5 * t * t, 4.3 + 4.6 * t) : hem == 13 ? (4.3 + 2.3 * t, 5.7 + 2.4 * t) : (4.7 + 1.8 * t, 5.8 + 2.7 * t)
-      clothRow(&s, z: z, rx: rx, ry: ry, shift: hem == 0 ? -Int(max(0, 2 * t + flutter)) : 0) { lane, front in let seam = abs(lane * 2 + 1), fold = (lane + 20) & 3
-        if hem == 0 { guard z >= tears[(lane + 24) & 7] + ((b + lane) & 1) else { return nil }
-          guard front else { return lane % 3 == 0 ? umber : shade }
-          return seam == 1 ? umber : [ochre, shade, saffron, ochre][fold] }
-        let end = hem + (hem == 13 ? tears[(lane + 21) & 7] + (lane > 0 ? 4 : 0) : tears[(lane + 25) & 7] / 2)
-        guard z >= end, !front || seam >= 3 else { return nil }
-        guard front else { return hem == 13 && z <= end + 1 ? ochre : shade }
-        if seam == 3 || z <= end + (hem == 13 ? 1 : 0) { return paleGold }
-        return hem == 13 ? [saffron, ochre, shade, saffron][fold] : seam % 4 == 1 ? ochre : saffron } } }
-    for side in [-1, 1] { for z in 19...34 { let t = Float(34 - z) / 15, y = side * (5 + Int(t * 2)), x = 2 + Int(t * 2), w = t > 0.45 ? 4 : 3, n = XYZ(0.65, Float(side) * 0.7, 0.1)
-        s.facets((x, y - 2, z, w, 4, 1, .init(z <= 20 ? shade : saffron, .matte, robeGlow), n), (x + w - 1, y - 1, z, 1, 2, 1, .init(z <= 21 ? paleGold : ochre, .matte, robeGlow), .init(1, 0, 0.2))) }
-      s.facets((5, side * 7 - 1, 17, 2, 2, 2, .init(void, .matte), .init(1, 0, -0.2)), (6, side * 7 - 1, 16, 1, 1, 2, .init(paleGold, .matte, 52), .init(1, 0, 0))) }
-    s.facets((6, -1, 34, 1, 2, 3, .init(paleGold, .metal, 94), .init(1, 0, 0.4)), (7, -1, 35, 1, 2, 1, .init(umber, .metal), .init(1, 0, 0)))
-    for z in 36..<52 { let t = Float(max(0, z - 44)) / 8, shift = Int((3 * t).rounded()), ry = 4.8 - 3.5 * t, rx = 5.1 - 3.6 * t
-      ellipseChords(rx: rx, ry: ry) { y, extent, u, v in let aperture = (39...47).contains(z) && abs(y * 2 + 1) < (z >= 46 || z == 39 ? 5 : 7)
-        s.box(-shift - extent, y, z, extent * 2 - (aperture ? extent - 1 : 1), 1, 1, shade, emission: robeGlow, normal: .init(-0.4, u, t))
-        if aperture { s.box(-shift + 1, y, z, 1, 1, 1, void, normal: .init(1, 0, 0)) } else { let edge = ((38...48).contains(z) && (abs(y * 2 + 1) == 7 || z == 48 || z == 38))
-          s.box(-shift + extent - 1, y, z, 1, 1, 1, edge ? ribbonGold : saffron, emission: robeGlow, normal: .init(v, u, t)) } } }
-    for y in -5...4 { let tilt = (y + 5) / 4, x = 2 - abs(y + 1) / 2
-      s.facets((x - 2, y, 48 + tilt, 3, 1, 2, .init(ochre, .metal, 68), .init(0.9, Float(y) * 0.12, 0.3)), (x, y, 49 + tilt, 1, 1, 1, .init(paleGold, .metal, 121), .init(0.8, Float(y) * 0.09, 0.6))) }
-    for (x, y, base, tip) in [(1, -5, 48, 52), (2, -2, 49, 53), (1, 0, 49, 51), (0, 3, 50, 55), (-3, 2, 50, 53), (-4, -1, 49, 52)] { for z in base...tip { let n = z - base
-      s.box(x - n / 3, y + (y > 0 ? n / 4 : -n / 4), z, 2, n < 2 ? 2 : 1, 1, z == tip ? paleGold : ribbonGold, material: .metal, emission: z == tip ? 141 : 91, normal: .init(0.72, 0.16, 0.7)) } } } }
+  static func theaterModel(_ beat: Int) -> ActorModel { library.posed(theaterKey(beat), angle: theaterAngle, scale: theaterScale) { theater(beat & 3) } }
+  static func yellowKingModel(_ beat: Int) -> ActorModel {
+    library.posed(yellowKingKey(beat: beat), angle: theaterAngle, scale: yellowKingScale) { sculptKing(beat: beat & 3) } }
+  private static func sculptKing(beat: Int) -> Voxels { .sculpt { s in
+    let phase = Float(beat) * .pi / 2, tears = [4, 0, 8, 3, 6, 1, 5, 2]
+    for z in 0...46 {
+      let t = Float(46 - z) / 46, tail = sin(phase + Float(z) * 0.37) * t * t
+      clothRow(&s, z: z, rx: 3 + 2.6 * t * t, ry: 3.6 + 4 * t * t + 2 * max(0, 1 - Float(46 - z) / 10),
+        shift: -Int((2.5 * t + 1.5 * tail).rounded())) { lane, front in
+        guard z >= tears[(lane + 16) & 7] + (z < 8 ? (beat + lane) & 1 : 0) else { return nil }
+        let fold = (lane + 16) & 3, slit = abs(lane * 2 + 1)
+        if !front { return fold == 0 ? ochre : shade }
+        if slit == 1 { return umber }
+        return fold == 2 ? saffron : fold == 1 ? ochre : shade }
+    }
+    // Two shoulder capes hang at different lengths, with torn cords behind the silhouette.
+    for side in [-1, 1] { for i in 0..<7 {
+      let y = side > 0 ? i : -i - 1, tip = 22 + (i * 7 + side * 3 + 10) % 22, top = 49 - max(0, i - 3)
+      for z in tip...top {
+        let t = Float(top - z) / Float(top - tip + 1), wave = sin(t * 7 + phase + Float(i) * 0.8) * t
+        let x = 4 - i / 2 - Int(t * 4 - wave), lane = y + side * Int(t * 2 + wave * 1.3)
+        let pigment = i == 2 || z == tip ? ribbonGold : i & 1 == 0 ? saffron : ochre
+        s.box(x, lane, z, 2, 1, 1, pigment, emission: robeGlow, normal: .init(0.76, Float(side) * 0.44, 0.42))
+        if i == 6 && z > tip + 3 { s.box(x - 4, lane, z, 5, 1, 1, shade, emission: robeGlow) }
+      }
+    }
+      for i in 0..<18 { let t = Float(i) / 17, x = -3 - Int(4 * t), y = side * Int(5 + 3 * t + t * sin(7 * t - phase))
+        s.box(x, y, 42 - i * 2, 1, 1, i > 14 ? 1 : 2, i.isMultiple(of: 3) ? ribbonGold : ochre, emission: robeGlow) }
+      let y = side * 5
+      s.box(2, y - 1, 34, 3, 2, 10, shade, emission: robeGlow)
+      s.box(4, y - 1, 30 + side, 2, 2, 5, void, emission: 20)
+      s.box(6, y - 1, 30 + side, 1, 2, 3, 0xACA398, emission: 54)
+    }
+    s.box(7, -1, 45, 1, 2, 3, paleGold, material: .metal, emission: 100, normal: .init(1, 0, 0.4))
+    for z in 48...64 {
+      let t = Float(max(0, z - 57)) / 8, shift = Int((3 * t).rounded())
+      ellipseChords(rx: 5.4 - 3.5 * t, ry: 5.3 - 3.1 * t) { y, extent, u, v in
+        let aperture = (50...58).contains(z) && abs(y * 2 + 1) < (z == 50 || z == 58 ? 6 : 9)
+        s.box(-shift - extent, y, z, aperture ? extent : extent * 2 - 1, 1, 1, abs(u) > 0.55 ? shade : void, normal: .init(-v, u, t))
+        let edge = (49...59).contains(z) && (abs(u) > 0.65 || z >= 58)
+        s.box(aperture ? 0 : -shift + extent - 1, y, z, 1, 1, 1, aperture ? void : edge ? saffron : ochre,
+          emission: aperture ? 0 : robeGlow, normal: .init(v, u, t))
+      }
+    }
+    // Tapered porcelain cheeks, hollow sockets, a long chiseled nose and split mouth.
+    for z in 50...58 {
+      let width = [2, 4, 6, 6, 8, 8, 8, 6, 4][z - 50]
+      for y in -width / 2..<width / 2 {
+        let edge = y == -width / 2 || y == width / 2 - 1, eye = (55...56).contains(z) && (y == -3 || y == -2 || y == 1 || y == 2)
+        let cut = (z == 51 && y == 0) || (z == 52 && (-2...1).contains(y))
+        let nose = (53...55).contains(z) && (-1...0).contains(y), ink: UInt32 = eye || cut ? void : edge ? 0x9C8F86 : 0xF1E7D9
+        s.box(edge ? 3 : nose ? 6 : 4, y, z, nose ? 2 : 1, 1, 1, ink, emission: eye || cut ? 0 : 80, normal: .init(0.93, Float(y) * 0.12, 0.11))
+      }
+    }
+    for y in -5...4 { let x = 4 - abs(y + 1) / 2
+      s.box(x - 2, y, 59, 3, 1, 2, y & 1 == 0 ? ribbonGold : shade, material: .metal, emission: 45) }
+    for (x, y, tip) in [(3, -5, 66), (4, -2, 64), (4, 0, 62), (3, 3, 69), (0, 4, 65), (-2, -3, 63)] {
+      for z in 60...tip {
+        s.box(x - (z - 60) / 3, y + (y < 0 ? -1 : 1) * ((z - 60) / 4), z, 2, z < 63 ? 2 : 1, 1,
+          z >= tip - 1 ? ribbonGold : shade, material: .metal, emission: z == tip ? 91 : 38, normal: .init(0.81, 0.17, 0.45))
+      }
+    }
+  } }
+  private static let theaterStone: [UInt32] = [0x332B32, 0x483C43, 0x40363D, 0x302933, 0x504345]
+  private static let obsidian: UInt32 = 0x221F27
+  private static func theaterStonework(_ s: inout Voxels) {
+    s.box(-32, -35, 0, 61, 70, 2, obsidian, material: .slate)
+    s.box(29, -23, 0, 3, 46, 2, theaterStone[0], material: .stone)
+    s.box(32, -22, 0, 2, 44, 1, theaterStone[3], material: .stone)
+  }
   private static func theater(_ beat: Int) -> Voxels { var s = EldritchSculpt()
-    let char: UInt32 = 0x382F34, frame: UInt32 = 0x4E3C39, split: UInt32 = 0x9F7A56
-    for lane in -9...8 { let y = 5 * lane, tear = abs(lane * 37 % 13), front = 39 - tear - (abs(lane) > 7 ? 8 : 0)
-      let wood = [UInt32(0x57423C), 0x6E5245, 0x775B4A][abs(lane * 7) % 3]
-      s.stack.box(-39, y, 1, front + 39, 4, 3, wood, material: .wood)
-      s.stack.box(front - 2, y + 1, 2, 6 + tear % 4, 1, 1, split, material: .wood)
-      if lane % 2 == 0 { s.stack.box(-34, y, 0, 8, 5, 2, char, material: .stone) }
-      if abs(lane) <= 6 && lane % 2 == 0 { let glow: UInt8 = (lane / 2 + beat) & 3 == 0 ? 98 : 220
-        let lamp = min(31, front - 5)
-        s.stack.box(lamp, y, 4, 5, 4, 3, frame, material: .metal)
-        s.stack.box(lamp + 2, y + 1, 7, 2, 2, 2, paleGold, material: .glass, emission: glow) } }
-    for side in [-1, 1] { let y = side * 38
-      s.stack.box(-34, y - 4, 2, 9, 8, 46 - side * 4, char, material: .stone)
-      s.stack.box(-25, y - 3, 5, 3, 6, 40 - side * 4, frame, material: .wood)
-      for lane in 0..<10 { let y = side * (22 + lane * 2) - 1, fold = (lane + 2) % 4
-        let tail = 9 + (lane * 13 + side * 3 + 4) % 17
-        for z in stride(from: tail, through: 43, by: 3) { let sway = Int(sin(Float(z) * 0.18 + Float(beat) * 1.57) * Float(44 - z) / 14)
-          let x = -27 + fold + sway
-          s.stack.box(x, y, z, 3, 2, 3, [shade, ochre, saffron, ribbonGold][fold], emission: 35) } } }
-    for lane in -10...9 { let y = 4 * lane, sag = abs(lane) / 4, tear = abs(lane * 7 % 11)
-      if lane != -3 && lane != -2 { s.stack.box(-32, y, 45 - sag, 8, 4, 5 - tear % 2, char, material: .wood) }
-      s.stack.box(-25 - tear % 3, y, 37 - tear / 2, 3, 4, 10 + tear / 2 - sag, lane % 3 == 0 ? shade : ochre, emission: 46) }
-    s.stack.box(-26, -13, 43, 3, 26, 8, char, material: .wood)
-    let lettering: [[Int]] = [[2, 5, 7, 5, 5], [7, 4, 4, 4, 7], [7, 2, 2, 2, 2], [0, 0, 0, 0, 0], [7, 2, 2, 2, 7], [7, 2, 2, 2, 7]]
-    for (glyph, rows) in lettering.enumerated() { for (row, bits) in rows.enumerated() { for column in 0..<3 where bits & (4 >> column) != 0 {
-      s.stack.box(-23, 10 - glyph * 4 - column, 49 - row, 1, 1, 1, paleGold, material: .metal, emission: 135) } } }
-    let strokes: [[XYZ]] = [[.init(26, -14, 4), .init(26, -8, 4), .init(22, 0, 4), .init(14, 4, 4), .init(9, -1, 4), .init(10, -11, 4), .init(15, -12, 4), .init(16, -7, 4)],
-      [.init(22, 0, 4), .init(25, 7, 4), .init(24, 13, 4), .init(16, 15, 4), .init(14, 10, 4)], [.init(22, 0, 4), .init(14, 1, 4), .init(8, 9, 4)]]
+    let mortar: UInt32 = 0x181721, fracture: UInt32 = 0x625257
+    let slate = theaterStone
+    theaterStonework(&s.stack)
+    for row in 0..<8 { for lane in 0..<9 {
+      let x = -32 + row * 8, y = -35 + lane * 8, mark = (row * 11 + lane * 3 + row * lane) % 5
+      let w = min(29 - x, 8), d = min(35 - y, 8)
+      s.stack.box(x, y, 2, w - 1, d - 1, 1, slate[mark], material: .stone)
+      if mark == 1 { s.stack.box(x + 1, y + 1, 2, min(4, w - 2), 1, 1, fracture, material: .slate) }
+    } }
+    for side in [-1, 1] { let pillar = side * 28, limit = side < 0 ? 44 : 39
+      s.stack.box(-32, pillar - 6, 3, 12, 12, 5, slate[1], material: .slate)
+      for z in stride(from: 8, to: limit, by: 5) {
+        let chip = (z * side + 48) % 4, x = -31 + chip / 2
+        s.stack.box(x, pillar - 4, z, 9 - chip / 2, 8, 5, slate[(z + 7) % 5], material: .slate)
+        s.stack.box(-22, pillar - 3 + chip, z + 1, 1, 2, 3, chip == 0 ? fracture : mortar, material: .slate)
+      }
+      for lane in 0..<5 {
+        let i = lane * 5, z = limit + i - lane * lane / 2, y = pillar - side * i
+        if side < 0 || lane != 4 {
+          s.stack.box(-31, y - 3, z - 3, 8, 7, 8 - lane % 3, obsidian, material: .slate)
+          s.stack.box(-23, y - 2, z + 1, 2, 5, 3, slate[lane], material: .slate)
+          s.stack.box(-22, y + side, z + 3, 1, 2, 2, fracture, material: .slate)
+        }
+      }
+      for lane in 0..<(side < 0 ? 11 : 9) {
+        let y = side * (29 - lane * 2), top = limit + min(9, lane * 2), tail = 10 + (lane * 13 + side * 3 + 4) % 19
+        for z in stride(from: top - 2, through: tail, by: -2) {
+          let flow = Float(top - z) / 41, wave = sin(Float(z) * 0.17 + Float(beat) * .pi / 2 + Float(side) * 0.9) * flow
+          let x = -20 + (lane & 3) + Int((3.1 * wave).rounded()), drift = Int((1.8 * wave).rounded())
+          let dye = [shade, ochre, saffron, ribbonGold][lane & 3]
+          s.stack.box(x, y + drift, z, 2, 2, 2, z < tail + 3 && lane & 1 == 0 ? umber : dye, emission: 32,
+            normal: .init(0.84, lane & 1 == 0 ? -0.5 : 0.5, 0.12))
+        }
+      }
+      for i in 0..<5 { let x = -20 + i * 3, y = side * (30 + (i & 1)) - 2
+        s.stack.box(x, y, 3, 3 + i % 3, 4, 2 + (i * 3) % 5, slate[i], material: .slate) }
+      let y = side * brazierY, flicker = (beat + (side < 0 ? 0 : 2)) & 3
+      s.stack.box(brazierX - 4, y - 4, 3, 8, 8, 2, obsidian, material: .stone)
+      s.stack.box(brazierX - 2, y - 2, 5, 4, 4, 4, slate[2], material: .stone)
+      s.stack.box(brazierX - 4, y - 4, 9, 8, 8, 2, fracture, material: .slate)
+      s.stack.box(brazierX - 3, y - 3, 11, 6, 6, 1, mortar, material: .slate)
+      s.stack.box(brazierX - 2, y - 1, 11, 4, 3, 3, saffron, emission: 173)
+      s.stack.box(brazierX - 1 + flicker % 2, y - 1, 12, 2, 2, 4 + flicker, paleGold, emission: 236)
+      s.stack.box(brazierX - 2 + flicker, y + 1, 18 + (flicker & 1), 1, 1, 1, ribbonGold, emission: 221)
+    }
+    let strokes: [[XYZ]] = [[.init(21, -13, 3), .init(21, -8, 3), .init(15, 0, 3), .init(7, 4, 3), .init(2, -2, 3), .init(4, -11, 3), .init(9, -11, 3), .init(10, -6, 3)],
+      [.init(15, 0, 3), .init(20, 7, 3), .init(18, 13, 3), .init(10, 15, 3), .init(8, 9, 3)], [.init(15, 0, 3), .init(7, 1, 3), .init(1, 10, 3)]]
     for stroke in strokes { for i in 1..<stroke.count {
-      s.raisedLine(stroke[i - 1], stroke[i], size: 2, depth: 2, color: i % 3 == 0 ? saffron : paleGold, material: .metal, emission: 182, normal: .init(0, 0, 1)) } }
-    return s.stack }
+      s.raisedLine(stroke[i - 1], stroke[i], size: 2, depth: 2, color: i % 3 == 0 ? saffron : paleGold, material: .metal, emission: 186, normal: .init(0, 0, 1))
+    } }
+    return s.stack
+  }
   private static func ellipseChords(rx: Float, ry: Float, _ visit: (Int, Int, Float, Float) -> Void) { let half = Int(ry.rounded(.up))
     for y in -half..<half { let u = (Float(y) + 0.5) / ry
       guard abs(u) < 1 else { continue }
@@ -1015,42 +1075,73 @@ enum CityVoxelFantasy {
     s.stamp(scanning ? scannerRaised : scannerLowered)
     s.stamp(scoutHead) } }
   static let meteorKey = "fantasy.meteor"
-  private static let meteorCore: VoxelKit = [.init(-4, -4, 0, 8, 8, 8, 0x3C2C48, .stone), .init(-3, -5, 1, 6, 10, 6, 0x4A3858, .stone),
-    .init(-5, -3, 1, 10, 6, 6, 0x4A3858, .stone), .init(1, -2, 5, 4, 4, 4, 0xFFC566, glow: 255), .init(2, -1, 6, 3, 2, 2, 0xFFF4D2, glow: 255), .init(-2, 3, 2, 3, 2, 3, 0xFF8A4C, glow: 230)]
-  static func meteor() -> Voxels { .sculpt { $0.stamp(meteorCore) } }
+  static func meteor() -> Voxels { .sculpt { s in
+    basalt(&s, 0, 0, 0, 12, 7, 4, 3)
+    basalt(&s, 5, -3, 0, 8, 4, 1, 3)
+    basalt(&s, -4, 3, 0, 7, 4, 3, 2)
+  } }
   static let scorchKey = "fantasy.meteor.scorch"
   private static let cell = 4
-  private static func impactGrid(_ radius: Int, _ draw: (Int, Int, Int, Int, Int) -> Void) { let lane = pitches(-radius, radius, cell)
-    for x in lane { for y in lane { let u = x + cell / 2, v = y + cell / 2
-      draw(x, y, u, v, u * u + v * v) } } }
-  static func scorch() -> Voxels { .sculpt(.init(baseZ: 1)) { s in impactGrid(80) { x, y, cx, _, r2 in let grain = ((x / cell * 27) ^ (y / cell * 19)) & 15, edge = 70 + grain / 2 + (cx < -15 ? 2 : 0)
-      guard r2 >= 48 * 48, r2 < edge * edge else { return }
-      let color: UInt32 = r2 < 61 * 61 ? (grain < 5 ? 0x413B30 : 0x353429) : r2 < 69 * 69 ? (grain < 6 ? 0x494938 : 0x3B3D2E) : grain < 5 ? 0x535841 : 0x484D38
-      s.box(x, y, 0, cell, cell, 1, color, material: .foliage)
-      if grain % 5 == 0 { s.box(x + 1, y + 1, 0, 2, 1, 1, 0x504738, material: .foliage) } } } }
+  private static func impactGrid(_ radius: Int, _ draw: (Int, Int, Int, Int, Int) -> Void) {
+    for x in pitches(-radius, radius, cell) { for y in pitches(-radius, radius, cell) {
+      let u = x + cell / 2, v = y + cell / 2
+      draw(x, y, u, v, u * u + v * v)
+    } }
+  }
+  static func scorch() -> Voxels { .sculpt(.init(baseZ: 1)) { s in
+    impactGrid(80) { x, y, cx, cy, r2 in
+      let grain = ((x / cell * 27) ^ (y / cell * 19)) & 15
+      let reach = 67 + (cx - cy) / 13 + grain / 2
+      guard r2 < reach * reach, r2 < 57 * 57 || grain > (r2 < 65 * 65 ? 2 : 8) else { return }
+      let color: UInt32 = r2 < 56 * 56 ? (grain < 5 ? 0x2E2221 : 0x251C1E)
+        : r2 < 64 * 64 ? (grain < 6 ? 0x494039 : 0x352A27) : (grain < 12 ? 0x53463A : 0x413632)
+      s.box(x, y, 0, cell, cell, 1, color, material: .stone)
+    }
+  } }
+  static let craterHeight = 34
   static func craterKey(heat: Int) -> String { "fantasy.crater.\(heat)" }
-  static func crater(heat: Int) -> Voxels { .sculpt { s in let rim = 54, slope = 40, pit = 28
-    impactGrid(rim) { gx, gy, cx, cy, r2 in guard r2 < rim * rim else { return }
-      let n = abs(cx * 31 + cy * 17) % 7
-      if r2 >= slope * slope { let h = (r2 < (rim - 6) * (rim - 6) ? 3 : 1) + n % 2, soil: UInt32 = n % 3 == 0 ? 0x5B4636 : n % 3 == 1 ? 0x4C3B31 : 0x66503B
-        s.box(gx, gy, 0, cell, cell, h, soil, material: .stone)
-        if n == 0 { s.box(gx + 1, gy + 1, h, 2, 2, 1, 0x524839, material: .foliage) } } else if r2 >= pit * pit { s.box(gx, gy, 0, cell, cell, 2, n % 2 == 0 ? 0x2B2236 : 0x342842, material: .stone) }
-      else { s.box(gx, gy, 0, cell, cell, 1, n % 3 == 0 ? 0x1C1626 : 0x241C30, material: .glass) } }
-    let crack: UInt32 = heat >= 2 ? 0xFFB15C : 0xB27BFF, glow = UInt8(min(255, 60 + heat * 65))
-    for (dx, dy, length) in [(1, 0, 22), (-1, 0, 18), (0, 1, 20), (0, -1, 24), (1, 1, 14), (-1, -1, 12), (1, -1, 15), (-1, 1, 13)] { for step in pitches(6, length, 1) { let jog = (step / 5) % 2
-      s.box(dx * step + (dy != 0 && dx == 0 ? jog : 0), dy * step + (dx != 0 && dy == 0 ? jog : 0), 1, 1, 1, 1, crack, emission: glow) } }
-    let shards: [(Int, Int, Int, Int, UInt32)] = [(0, 0, 30, 4, 0x9A6BE0), (6, -6, 22, 3, 0xB98CFF), (-7, 5, 19, 3, 0x8458CF),
-      (8, 7, 15, 3, 0x6FE9F4), (-9, -8, 14, 3, 0xB98CFF), (2, 13, 11, 2, 0x9A6BE0), (14, -1, 10, 2, 0x6FE9F4), (-14, 1, 9, 2, 0x8458CF), (-3, -14, 12, 2, 0x6FE9F4)]
-    let shine = UInt8(min(255, 90 + heat * 55))
-    for (x, y, h, half, color) in shards { s.box(x - half, y - half, 1, half * 2, half * 2, h * 2 / 3, color, material: .glass, emission: shine / 2)
-      s.box(x - half / 2 - 1, y - half / 2 - 1, 1 + h * 2 / 3, half + 2 - half % 2, half + 2 - half % 2, h / 3 - 1, color, material: .glass, emission: shine)
-      s.box(x - half / 2, y - half / 2, h, max(1, half - 1), max(1, half - 1), 1, 0xF1E6FF, material: .glass, emission: shine)
-      s.box(x - half, y - half, 2, 1, 1, h / 2, 0xE9D9FF, material: .glass, emission: shine) }
-    for i in 0..<16 { let angle = Double(i) * (.pi / 8) + Double(i % 3 - 1) * 0.095, radius = Double(49 + i * 11 % 26)
-      let x = Int((cos(angle) * radius).rounded()), y = Int((sin(angle) * radius).rounded()), width = 6 + i * 3 % 5, depth = 5 + i * 7 % 4, height = 4 + i * 5 % 7
-      let (base, cap): (UInt32, UInt32) = i % 3 == 0 ? (0x38313E, 0x655B6B) : (0x443D41, 0x6A5C56)
-      s.joint(.init(x - width / 2, y - depth / 2, 0, width, depth, height - 2, base, .stone), .init(x - width / 2 + 1, y - depth / 2 + 1, height - 2, width - 2, depth - 2, 2, cap, .stone))
-      if height > 6 { s.box(x - 1, y, height, 2, 2, 1, cap, material: .stone) } } } }
+  private static let magma: [(UInt32, UInt8)] = [(0x382120, 0), (0xC5351A, 132), (0xF94A12, 229), (0xFF7C1F, 255)]
+  private static func basalt(_ s: inout Voxels, _ x: Int, _ y: Int, _ floor: Int, _ h: Int, _ radius: Int, _ phase: Int, _ heat: Int) {
+    let lean = phase % 2 == 0 ? 1 : -1, (lava, glow) = magma[heat]
+    for z in stride(from: 0, to: h, by: 2) {
+      let r = 1 + radius * (h - z) / h, d = max(1, r - ((z + phase) / 3) % 2)
+      let cx = x + lean * z / 4, cy = y + (phase % 3 - 1) * z / 5, step = min(2, h - z)
+      let cut = max(1, r / 3 + (phase + z) % 3 / 2), rock: UInt32 = (phase + z / 2) % 4 == 0 ? 0x39313A : 0x241F27
+      s.box(cx - r, cy - d + cut, floor + z, 2 * r, 2 * (d - cut), step, rock, material: .stone)
+      s.box(cx - r + cut, cy - d, floor + z, 2 * (r - cut), 2 * d, step, rock, material: .stone)
+      s.box(cx + r - 2, cy - d + cut, floor + z, 2, max(1, d - cut), step, 0x151419, material: .stone)
+      if d > cut + 1, (z + phase) % 7 != 0 {
+        // Coplanar cuts in the faces follow each narrowing shelf, rather than protruding.
+        let fx = cx - r + cut + (z / 2 + phase) % (2 * (r - cut)), fy = cy + (z / 2 + phase) % (d - cut)
+        s.box(fx, cy + d - 1, floor + z, 1, 1, step, lava, emission: glow)
+        s.box(cx + r - 1, fy, floor + z + step - 1, 1, 1, 1, lava, emission: glow)
+      }
+    }
+  }
+  static func crater(heat: Int) -> Voxels { .sculpt { s in
+    impactGrid(58) { gx, gy, cx, cy, r2 in
+      let n = (cx * 21 ^ cy * 37) & 15, pitch = 51 + (cy - cx) / 14 + n % 7
+      guard r2 < pitch * pitch else { return }
+      let wall = r2 > 31 * 31, rim = r2 > (41 + n % 4) * (41 + n % 4)
+      let color: UInt32 = rim ? (n < 7 ? 0x382C2C : 0x4D3C36) : wall ? (n < 7 ? 0x282229 : 0x32272A) : (n < 5 ? 0x1A151A : 0x20191B)
+      s.box(gx, gy, 0, cell, cell, rim ? 2 + n % 4 : wall ? 2 : 1, color, material: .stone)
+    }
+    let (lava, glow) = magma[heat]
+    for (i, v) in [(2, 1), (1, 2), (-2, -1), (1, -2), (-1, 3), (-3, 1)].enumerated() {
+      let (dx, dy) = v
+      for t in 2..<(12 + i % 4) {
+        let x = dx * t / 2 + (i + t / 4) % 3 - 1, y = dy * t / 2 + (t / 6) % 2
+        s.box(x, y, 0, 1 + (i + t) % 2, 2, 1, heat < 2 || t % 5 == 0 ? lava : 0xB6381D, emission: glow)
+      }
+    }
+    let shards = [(-6, -11, craterHeight - 1, 11), (8, -13, 24, 8), (-14, 4, 25, 10), (5, 3, 20, 9), (-2, 13, 12, 7), (18, 2, 13, 7)]
+    for (i, v) in shards.enumerated() { basalt(&s, v.0, v.1, 1, v.2, v.3, i, heat) }
+    for i in 0..<23 {
+      let angle = Double(i) * 2.39996, r = Double(24 + i * 17 % 47)
+      let x = Int(cos(angle) * r), y = Int(sin(angle) * r), h = 3 + i * 5 % 11
+      basalt(&s, x, y, r > 56 ? 0 : 2, h, 2 + i % 5, i, r < 38 ? heat / 2 : 0)
+    }
+  } }
   static func fairyKey(lush: Bool) -> String { "fantasy.fairy.\(lush ? "scarlet" : "dormant")" }
   static func fairyRing(lush: Bool) -> Voxels { .sculpt { s in for (i, tuft) in fairyTufts.enumerated() { let (x, y, cap, stem) = tuft, moss: UInt32 = lush ? (i % 3 == 0 ? 0x76A447 : 0x4D793F) : 0x6F7546
       s.joint(.init(x - 6, y - 5, 0, 12, 10, 2, moss, .foliage), .init(x - 4, y - 7, 0, 8, 14, 1, moss, .foliage))

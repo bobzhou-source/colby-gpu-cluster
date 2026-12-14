@@ -262,9 +262,9 @@ Operational state is part of the architecture:
   sets their pace, not their number. A stall dims the occupied rooms without
   evicting their workers. The wall-clock limit distinguishes short workshops
   from long-running towers. Skybridges connect distributed jobs.
-- **Free** — quiet buildings with dark rooms. Idle CPU workshops settle onto
-  the riverbed. Prolonged disuse opens roofs and walls, then leaves foundations
-  in the grass. Streets and lamps decay with their neighbors. Traffic avoids
+- **Free** — survey stakes mark cleared GPU foundations. Idle CPU workshops
+  crash onto the riverbed, leaving broken roofs and flooded decks. Weeds
+  gradually reclaim both sites. Streets and lamps decay with their neighbors. Traffic avoids
   reclaimed local spurs but can still cross the district on through-roads.
 - **Unavailable** — broken roofs, exposed timbers, shuttered windows and rubble
   mark drained or down GPU blocks. The inspector keeps the scheduler's own label.
@@ -273,7 +273,7 @@ Operational state is part of the architecture:
 A confirmed finish brings a meteor. A waiting successor gets a cleared
 worksite and a Sky-Dragon flyover. Without a handoff, watch for shamblers
 as the block sits idle. Maintenance and active reservations cordon off the
-street; a dead node opens the Yellow King's theater. Two dead nodes bring
+street; a dead node opens the Yellow King's theater on its ruined plaza. Two dead nodes bring
 twin moons and black stars. The Moss Golem walks in to restore recovering
 blocks and shelters residents from nearby threats.
 
@@ -314,7 +314,7 @@ swift build
 ```
 
 The `allocated`, `free`, `drained`, and `unknown` scenarios hold the featured
-`n1` plot's massing and the surrounding atlas constant. Use `--city-t 0.95` for
+`n1` plot's footprint and the surrounding atlas constant. Use `--city-t 0.95` for
 night. Character close-ups use `--city-focus-kaiju`, `--city-focus-titan`,
 `--city-focus-ufo`, or `--city-focus-balloon` instead of `--city-focus n1`.
 Use `--city-focus-agent corgi-0` (or `courier-0`, `worker-0`, `scholar-0`)

@@ -137,7 +137,8 @@ import SwiftUI
         }
     }
     @discardableResult static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths,
-        vehicles: CityVehicleFrame? = nil, fantasy: CityFantasyLayout? = nil) -> Int {
+        vehicles: CityVehicleFrame? = nil, fantasy: CityFantasyLayout? = nil, carcosa: CityFantasyFrame.YellowKing? = nil,
+        ruinTiers: [String: RuinTier]? = nil) -> Int {
         let occupancy = staticPaths.occupancy, plan = staticPaths.placement
         var errors = 0
         func violation(_ message: String) {
@@ -194,6 +195,20 @@ import SwiftUI
         })
         for site in plan.fantasy.footprints { check(site.rect, .activity, gaps) }
         fantasy?.eldritchViolations(bounds: staticPaths.groundWorldBounds).forEach(violation)
+        if let king = carcosa {
+            if let plot = scape.plots.first(where: { $0.id == king.plotID }),
+               (ruinTiers?[plot.id] ?? RuinTier.tier(for: plot))?.dark == true,
+               CityCarcosaCourt(plot: plot, world: staticPaths.worldLayout, occupancy: occupancy) == king.court {
+                for beat in 0..<4 {
+                    let stage = CityVoxelEldritch.theaterModel(beat).worldBox(at: king.court.center, z: king.floor)
+                    let body = CityVoxelEldritch.yellowKingModel(beat).worldBox(at: king.court.throne, z: king.z)
+                    if stage.minZ != king.floor || !king.footprint.cityInset(-0.001).contains(stage.footprint)
+                        || !king.footprint.contains(body.footprint) || body.minZ <= king.court.paving {
+                        violation("Carcosa pose \(beat) leaves its grounded courtyard on \(plot.id)")
+                    }
+                }
+            } else { violation("Carcosa has no dry drained courtyard on \(king.plotID)") }
+        }
         errors += CityVoxelCivic.auditPlacement(scape: scape) + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
         errors += CanyonTerrain.auditPlacement(plots: scape.plots, terrain: staticPaths.canyon)
         print("placement-audit: \(plan.props.count) props, total violations=\(errors)")
@@ -209,27 +224,23 @@ import SwiftUI
         switch showcase {
         case .alien:
             return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
-        case .meteor:
-            return fantasy.meteor.map {
-                let trail = CityWorldDirector.meteorPosition(site: $0.site, fall: 0.88)
-                return IsoProjection.project(trail.x, trail.y, trail.z)
-            }
+        case .meteor: return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 3) }
         case .zombies: return shamblerFocus(agents)
         case .kaijuBeam: return IsoProjection.project(kaiju.x, kaiju.y, 16)
         case .golemWard: return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
         case .dragon: return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
         case .cthulhu: return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
-        case .yellowKing: return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, 3) }
+        case .yellowKing: return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + CityVoxelEldritch.yellowKingHeight / 2) }
         case .eldritch: let points = [
                 fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) },
-                fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, 1.2) },
+                fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z) },
                 IsoProjection.project(kaiju.x, kaiju.y, 10),
                 IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 3),
             ].compactMap { $0 }
             let xs = points.map(\.x), ys = points.map(\.y)
             return CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
         case nil:
-            if let king = fantasy.yellowKing { return IsoProjection.project(king.x, king.y, 3) }
+            if let king = fantasy.yellowKing { return IsoProjection.project(king.x, king.y, king.z + CityVoxelEldritch.yellowKingHeight / 2) }
             if let beast = fantasy.cthulhu { return IsoProjection.project(beast.site.x, beast.site.y, 10) }
             if let meteor = fantasy.meteor { return IsoProjection.project(meteor.site.x, meteor.site.y, 4) }
             return nil
@@ -472,7 +483,8 @@ import SwiftUI
             guard let plot = scape.plots.first(where: { $0.id == focusNode || $0.node.name == focusNode }) else {
                 throw ArgumentError("No plot matches --city-focus \(focusNode)")
             }
-            centerCamera(on: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2))
+            let deck = plot.isCivic ? tick(options.date, ZoomBand(scale: camera.scale)).sitePoses[plot.id]?.deckZ : nil
+            centerCamera(on: IsoProjection.project(plot.footprint.midX, plot.footprint.midY, deck ?? 0))
         }
         if options.flags.contains("--city-focus-port") {
             let pier = CityVoxelWaterfront.pivot
@@ -550,7 +562,8 @@ import SwiftUI
                                    sample: sample, fantasyShowcase: options.fantasy)
         if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
             auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles,
-                           fantasy: director.fantasyLayout(scape: scape, staticPaths: staticPaths))
+                           fantasy: director.fantasyLayout(scape: scape, staticPaths: staticPaths),
+                           carcosa: frame.fantasy.yellowKing, ruinTiers: frame.directives.ruinTiers)
         }
         if let id = options.values["--city-focus-agent"] {
             let parts = id.split(separator: "#", maxSplits: 1)
