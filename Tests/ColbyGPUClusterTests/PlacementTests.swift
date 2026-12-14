@@ -49,8 +49,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let director = CityWorldSimulation()
             director.reconcile(scape: world.scape, date: world.snapshot.generatedAt, reduceMotion: true,
                                observation: .init(snapshot: world.snapshot))
-            let haunted = director.mythicSignals(scape: world.scape, date: world.snapshot.generatedAt, mood: nil).hauntedPlotIDs
-            let fantasy = director.fantasyLayout(scape: world.scape, staticPaths: world.paths, haunted: haunted)
+            let fantasy = director.fantasyLayout(scape: world.scape, staticPaths: world.paths)
             XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths,
                                                               vehicles: settledVehicles(in: world), fantasy: fantasy), 0, world.name)
         }
@@ -225,6 +224,20 @@ final class CityUnifiedPlacementTests: XCTestCase {
 final class CanyonTerrainTests: XCTestCase {
     private let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
 
+    func testRAMResizesAltitudeButNotFootprintOrTetherCapacity() throws {
+        func snapshot(_ allocated: Int) -> ClusterSnapshot {
+            let node = ClusterNode(name: "c1", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: [],
+                                   cpu: .init(total: 64, allocated: 32), memoryMB: .init(total: 524_288, allocated: allocated), kind: .cpu)
+            return .init(generatedAt: date, nodes: [], pending: [], cpuNodes: [node])
+        }
+        let idle = CityScape.build(snapshot: snapshot(0)), half = idle.updatingActivity(from: snapshot(262_144))
+        let p = try XCTUnwrap(idle.plots.first), q = try XCTUnwrap(half.plots.first), site = LandingSite(plot: p)
+        XCTAssertEqual(p.footprint, q.footprint)
+        XCTAssertEqual(p.civicCrystalCount, q.civicCrystalCount)
+        XCTAssertEqual(site.pose(for: p, ruin: nil), site.pose(powered: false))
+        XCTAssertEqual(site.pose(for: q, ruin: nil).deckZ, (site.restingDeckZ + site.activeDeckZ) / 2, accuracy: 0.0001)
+    }
+
     func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
         let paths = CitySceneStaticPaths(scape: scape)
@@ -241,8 +254,10 @@ final class CanyonTerrainTests: XCTestCase {
         for plot in sites {
             let pose = try XCTUnwrap(poses[plot.id])
             let site = try XCTUnwrap(terrain.landingSites[plot.id])
-            XCTAssertEqual(pose.powered, (plot.node.cpu?.allocated ?? 0) > 0 && plot.node.acceptsAllocations, plot.id)
+            let fill = plot.node.acceptsAllocations ? CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1) : 0
+            XCTAssertEqual(pose.powered, fill > 0, plot.id)
             let idle = site.pose(powered: false), active = site.pose(powered: true)
+            XCTAssertEqual(pose.deckZ, idle.deckZ + fill * (active.deckZ - idle.deckZ), accuracy: 0.0001)
             let contact = try XCTUnwrap(terrain.bedrockZ(at: site.contactPoint))
             XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), CanyonTerrain.waterZ, accuracy: 0.0001)
             XCTAssertEqual(idle.undersideZ, contact, accuracy: 0.0001)
@@ -287,7 +302,7 @@ final class CanyonTerrainTests: XCTestCase {
         let span = CityVoxelProps.islandSpillHalfWidth(depth: Int((plot.d * density).rounded()))
         for phase in 0..<4 {
             let water = CityVoxelProps.islandWaterfall(halfWidth: span, drop: fall.dropTexels, phase: phase)
-            XCTAssertEqual(pose.deckZ + water.worldBottom * CityScale.islandScale, CanyonTerrain.waterZ, accuracy: 0.0001)
+            XCTAssertEqual(pose.deckZ + water.worldBottom * CityScale.islandScale, CanyonTerrain.waterZ, accuracy: 0.5 / density + 0.0001)
         }
         for tier in [RuinTier.quarantined, .abandoned, .collapsed] {
             let failed = try XCTUnwrap(CanyonTerrain.sitePoses(plots: [plot], ruinTiers: [plot.id: tier])[plot.id])

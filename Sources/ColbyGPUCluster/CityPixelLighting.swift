@@ -3,6 +3,14 @@ import Foundation
 import simd
 import SwiftUI
 
+enum CityBayer {
+    static let castCoverage = 10
+    static let castGain = 16.0 / Double(castCoverage)
+    static func rank(_ x: Int, _ y: Int) -> Int {
+        Int((UInt64(0x5D7F_91B3_6E4C_A280) >> (((y & 3) * 4 + (x & 3)) * 4)) & 15)
+    }
+}
+
 /// Both bodies follow this world-space orbit; the moon retraces it after dusk.
 enum CityLighting {
     private static let maximumReach = 16.0
@@ -11,6 +19,7 @@ enum CityLighting {
         let orbit: SIMD3<Float>, ambientIntensity, directionalIntensity, localLightIntensity: Double
         let altitude, screenSide: Double, shadowOffset: CGSize
         let shadowOpacity, contactOpacity: Double
+        var castInkOpacity: Double { shadowOpacity * CityBayer.castGain }
         var geometryKey: GeometryKey {
             GeometryKey(shadowXQuarterUnits: Int((shadowOffset.width * 4).rounded()), shadowYQuarterUnits: Int((shadowOffset.height * 4).rounded()),
                         castAlpha: Int((shadowOpacity * 255).rounded()), contactAlpha: Int((contactOpacity * 255).rounded()))
@@ -130,7 +139,8 @@ enum CityPixelLighting {
     private typealias Emitter = (point: SIMD3<Float>, spectrum: SIMD3<Float>, radius: Float,
                                  radius2: Float, inverseRadius2: Float, strength: Float, beam: SIMD2<Float>?)
     fileprivate static func shade(_ b: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], storm: Bool,
-                                  flash: Bool, scale: Float, emission: RoomEmissionMask) -> (CGImage, UnsafeRawPointer) {
+                                  flash: Bool, scale: Float, emission: RoomEmissionMask,
+                                  fog: (elevation: Float, pitch: Float, tint: SIMD3<Float>)?) -> (CGImage, UnsafeRawPointer) {
         let pitch = Float(b.stride) * scale, width = b.width, height = b.height
         let ox = Float(b.anchor.x), oy = Float(b.anchor.y), invFloor = 1 / floorY
         let phaseX = Int(b.anchor.x.rounded(.down)) & 1, phaseY = Int(b.anchor.y.rounded(.down)) & 1
@@ -177,6 +187,10 @@ enum CityPixelLighting {
                     if p.emission != 0 {
                         let pulse = group == 0 ? Float(p.emission) * (1 / 255) * legacy : Float(emission.emission(group, maximum: p.emission)) * (1 / 255)
                         if pulse > 0 { color += simd_max(.zero, base * 1.04 + SIMD3(51, 46, 37) - color) * pulse }
+                    }
+                    if let fog {
+                        let height = fog.elevation.addingProduct(p.z, fog.pitch)
+                        color = mix(color, fog.tint, CityWeatherFX.shroudDensity(at: height, rank: CityBayer.rank(x, y)))
                     }
                     pixels[x] = pack(color, p.alpha)
                 }
@@ -315,7 +329,7 @@ enum CityPixelLighting {
     private struct GeometryKey: Hashable { let name: String, angle, stride: Int, scale: Float }
     private struct ImageKey: Hashable {
         let geometry: GeometryKey, time: Int, lights: [CityPixelLight], scale: Float
-        let storm, flash: Bool, emission: RoomEmissionMask
+        let storm, flash: Bool, emission: RoomEmissionMask, fogDatum: Int?, fogScale: Float
     }
     private var geometry = CostCache<GeometryKey, CityVoxelBuffer>(byteLimit: 112 << 20, countLimit: 768)
     private var shaded = CostCache<ImageKey, Stamp>(byteLimit: 64 << 20, countLimit: 6144, pinnedByteLimit: 320 << 20)
@@ -326,11 +340,13 @@ enum CityPixelLighting {
     func keepAlive(_ stamp: Stamp) -> Bool { stamp.slot.map { shaded.touch(at: $0) { $0 === stamp } } ?? false }
     static func illuminationEpoch(_ sample: CityPalette.Sample) -> Int { Int((sample.t * Double(ticks)).rounded()) % ticks }
     func sprite(key: String, angle: Int, sample: CityPalette.Sample, lights: [CityPixelLight], storm: Bool,
-                flash: Bool, modelScale: Float = 1, stride: Int = 1, emission: RoomEmissionMask = .empty, build: () -> CityVoxelBuffer) -> Stamp {
+                flash: Bool, modelScale: Float = 1, stride: Int = 1, emission: RoomEmissionMask = .empty,
+                fogDatum: Int? = nil, build: () -> CityVoxelBuffer) -> Stamp {
         let crease = max(1, modelScale), time = Self.illuminationEpoch(sample), lights = Self.snapped(lights)
         let model = GeometryKey(name: key, angle: angle & 15, stride: stride, scale: crease)
         let scale = lights.isEmpty ? crease : modelScale
-        let key = ImageKey(geometry: model, time: time, lights: lights, scale: scale, storm: storm, flash: flash, emission: emission)
+        let key = ImageKey(geometry: model, time: time, lights: lights, scale: scale, storm: storm, flash: flash,
+                           emission: emission, fogDatum: fogDatum, fogScale: fogDatum == nil ? 0 : modelScale)
         if let hit = shaded.value(for: key) { return hit }
         let buffer: CityVoxelBuffer
         if let hit = geometry.value(for: model) { buffer = hit } else {
@@ -343,8 +359,13 @@ enum CityPixelLighting {
         if lastSky?.time != time || lastSky?.storm != storm {
             lastSky = (time, storm, .init(CityPalette.sample(t: Double(time) / Double(Self.ticks)), storm: storm))
         }
+        let fog = fogDatum.map { datum in
+            let tint = CityWeatherFX.shroudPigment(night: CityPalette.sample(t: Double(time) / Double(Self.ticks)).night)
+            return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
+                    SIMD3(Float(tint.r), Float(tint.g), Float(tint.b)))
+        }
         let (image, bytes) = CityPixelLighting.shade(buffer, sky: lastSky!.value, lights: lights, storm: storm, flash: flash,
-                                                     scale: scale, emission: emission)
+                                                     scale: scale, emission: emission, fog: fog)
         CityFrameProfiler.stop(.voxelShade, start)
         let stamp = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride, rgba: bytes)
         stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + lights.count * MemoryLayout<CityPixelLight>.stride)
@@ -715,8 +736,11 @@ extension CityRenderer {
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
             CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion) { field.emit($0, $1, $2, $3) }
         }
-        for (i, car) in frame.vehicles.queue.enumerated() {
-            carLights(car, hazard: CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: i))
+        for car in frame.vehicles.queue where visible.contains(IsoProjection.project(car.x, car.y)) {
+            let lights = car.queueLights(night: headlights, at: date, still: reduceMotion)
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: lights.headlights, hazardOn: lights.hazards) { p, color, radius, power, beam in
+                field.emit(p, color, radius, power, beam: beam)
+            }
         }
         for cars in frame.vehicles.commuteByPlotID.values {
             for car in cars where chasm?.contains(car.worldPosition) != true { carLights(car) }
@@ -752,7 +776,11 @@ extension CityRenderer {
             let lamp = scape.lamps[i], p = CGPoint(x: lamp.0, y: lamp.1)
             guard !isCivicRoadPoint(lamp, chasm: chasm), roadCondition?.permitsLamp(at: p) != false else { continue }
             let level = streetLampLevel(at: p)
-            if level > 0 { field.emit(SIMD3(Float(p.x), Float(p.y), CityVoxelProps.lanternLightHeight), 0xffad51, 6.6, Float(1.72 * level)) }
+            if level > 0 {
+                let abyssal = abyssalStreetLamp(at: p)
+                field.emit(SIMD3(Float(p.x), Float(p.y), CityVoxelProps.lanternLightHeight),
+                           abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level))
+            }
         }
         if field.policy.vehicleHeadlightsOn, band != .province {
             let control = scape.trafficControl

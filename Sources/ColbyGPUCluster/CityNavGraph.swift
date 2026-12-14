@@ -376,6 +376,14 @@ struct CityNavGraph: Sendable {
                 connect(id, radius: 16, to: largest)
                 if neighbors[id].contains(where: largest.contains) { largest = component(hub) }
             }
+            for plot in scape.plots where !plot.isCivic {
+                guard let door = doors[plot.id], !largest.contains(door) else { continue }
+                let local = plot.footprint.insetBy(dx: -plot.w, dy: -plot.d)
+                let approaches = component(door).filter { local.contains(nodes[$0].point) }.sorted()
+                if footpath(approaches, to: largest, around: nodes[door].point, within: local) {
+                    largest = component(hub)
+                }
+            }
         }
         for camp in campgrounds { layCamp(camp.center) }
         layWaterfront()
@@ -397,7 +405,8 @@ struct CityNavGraph: Sendable {
                     let sidewalk = CGPoint(x: q.x + dx * s, y: q.y + dy * s)
                     let inset = slab.insetBy(dx: 0.7, dy: 0.7)
                     let apron = CGPoint(x: min(inset.maxX, max(inset.minX, q.x)), y: min(inset.maxY, max(inset.minY, q.y)))
-                    if chain([sidewalk, apron]).count == 2 { break }
+                    let approach = chain([sidewalk, apron])
+                    if approach.count == 2, neighbors[approach[0]].contains(approach[1]) { break }
                 }
             }
         }
@@ -512,8 +521,10 @@ struct CityNavGraph: Sendable {
         return seen
     }
 
-    private mutating func footpath(_ origins: [Int], to roots: Set<Int>, around center: CGPoint) {
-        let pitch: CGFloat = 0.75
+    @discardableResult
+    private mutating func footpath(_ origins: [Int], to roots: Set<Int>, around center: CGPoint,
+                                   within bounds: CGRect? = nil) -> Bool {
+        let pitch: CGFloat = bounds == nil ? 0.75 : 0.45
         func point(_ c: WalkGrid.Cell) -> CGPoint {
             CGPoint(x: center.x + CGFloat(c.x) * pitch, y: center.y + CGFloat(c.y) * pitch)
         }
@@ -537,24 +548,26 @@ struct CityNavGraph: Sendable {
                     trail.append(parent)
                     current = parent
                 }
-                guard var id = starts[current] else { return }
+                guard var id = starts[current] else { return false }
                 for step in trail.reversed() {
                     let q = point(step)
                     if length(nodes[id].point, q) < 0.001 { continue }
-                    guard let next = add(q) else { return }
+                    guard let next = add(q) else { return false }
                     link(id, next)
                     id = next
                 }
                 link(id, target)
-                return
+                return neighbors[id].contains(target)
             }
             for (dx, dy) in steps {
                 let next = WalkGrid.Cell(x: cell.x + dx, y: cell.y + dy), q = point(next)
-                guard parents[next] == nil, starts[next] == nil, surface.bounds.contains(q), surface.hit(p, q).isEmpty else { continue }
+                guard parents[next] == nil, starts[next] == nil, surface.bounds.contains(q),
+                      bounds?.contains(q) != false, surface.hit(p, q).isEmpty else { continue }
                 parents[next] = cell
                 queue.append(next)
             }
         }
+        return false
     }
 }
 

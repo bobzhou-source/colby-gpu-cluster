@@ -400,7 +400,7 @@ final class CityTrafficControlTests: XCTestCase {
         let start = Self.colbySnapshot.generatedAt
         // Keep Colby's scheduler load and pedestrian roster, but isolate
         // ordinary right-of-way from the high-queue evacuation vignette.
-        let policy = CityWorldPolicy(night: 0, weatherTier: .active, storm: false, wind: 0.2, dayFraction: 0.55)
+        let policy = CityWorldPolicy(night: 0, weatherTier: .active, storm: false, wind: 0.2)
         let sky = CityWorldDirector.Sky(policy: policy, signals: CityMythicSignals(tier: .active),
                                         date: start, showcase: nil, reduceMotion: false)
         director.reconcile(scape: scape, date: start, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))

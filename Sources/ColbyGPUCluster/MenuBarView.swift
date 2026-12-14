@@ -601,7 +601,7 @@ struct CityHUDModel {
             self.kind = kind
             if let allocated, let total, total > 0 {
                 fraction = allocated / total
-                value = kind == .vram || kind == .hostRAM ? "\(InspectorText.gibibytes(allocated)) / \(InspectorText.gibibytes(total)) G"
+                value = kind == .vram || kind == .hostRAM ? "\(InspectorText.gibibytes(allocated)) / \(InspectorText.gibibytes(total)) GB"
                     : String(format: "%.0f / %.0f", allocated, total)
             } else { (fraction, value) = (nil, "—") }
         }
@@ -761,6 +761,7 @@ struct CityHUDView: View {
     var lastSuccessfulAt: Date?
     let sshHost: String, palette: AppPalette, identity: ClusterIdentity, availableHeight: CGFloat
     var gpuTelemetry: GPUTelemetrySnapshot = .empty, showsSSHCommand = true, showsTelemetry = true, now = Date()
+    var activity: String?
     let onDismiss: () -> Void
     @State private var expanded = false
     private var p: AppPalette { palette }
@@ -775,6 +776,7 @@ struct CityHUDView: View {
                     p.badge(.partial, spacing: 5) { p.caption("Scheduler stale · \(age ?? "last update unknown")").lineLimit(1) }
                 }
                 p.rule.above(VStack(spacing: 5) { ForEach(model.meters, content: meter) }, alignment: .leading, spacing: 7)
+                if let activity { p.caption(activity, tint: p.primary).monospacedDigit().fixedSize(horizontal: false, vertical: true) }
                 if telemetry { GPUTelemetrySummaryView(snapshot: gpuTelemetry, plot: plot, palette: p, now: now) }
                 p.rule
             }
@@ -806,7 +808,7 @@ struct CityHUDView: View {
         HStack(spacing: 8) {
             p.caption(item.kind == .hostRAM ? "RAM" : item.label).atlasCell(38).accessibilityLabel(item.label)
             p.meter(item.fraction, item.kind == .gpu || item.kind == .vram ? p.gpu : p.cpu)
-            Text(item.value).lineLimit(1).atlasCell(83, .trailing)
+            Text(item.value).lineLimit(1).minimumScaleFactor(0.85).atlasCell(91, .trailing)
         }.font(p.text(11)).accessibilityElement(children: .combine)
     }
     private func jobList(_ model: CityHUDModel) -> some View {

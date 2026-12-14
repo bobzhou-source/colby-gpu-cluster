@@ -119,7 +119,10 @@ final class CityMobilityGraphTests: XCTestCase {
         let queue = ["first", "second", job.id, "fourth"].map {
             PendingJob(id: $0, user: job.user, name: job.name, reason: "Resources", limitSeconds: 10)
         }
-        system.setQueue(queue, at: start, reduceMotion: false)
+        func entries(_ jobs: [PendingJob]) -> [QueueLedger.Entry] {
+            QueueLedger(snapshot: .init(generatedAt: start, nodes: [], pending: jobs), scape: scape, date: start).gpu
+        }
+        system.setQueue(entries(queue), at: start, reduceMotion: false)
         func frame(_ time: Double) -> CityVehicleFrame {
             system.frame(scape: scape, placement: parking, date: start + time, reduceMotion: false, riverTempo: 1)
         }
@@ -129,7 +132,7 @@ final class CityMobilityGraphTests: XCTestCase {
         let waitingCar = try XCTUnwrap(waiting.first { $0.pendingJobID == job.id })
         let origins = system.promoteQueuedCars(for: [.jobStarted(job: job, plotIDs: [plot.id], fromQueue: true, isOwn: false)],
                                                scape: scape, at: start, reduceMotion: false)
-        system.setQueue(queue.filter { $0.id != job.id }, at: start, reduceMotion: false)
+        system.setQueue(entries(queue.filter { $0.id != job.id }), at: start, reduceMotion: false)
         system.reconcile(plot: plot, previous: [], current: [job.id], queuedOrigins: origins[plot.id] ?? [:],
                          endedJobs: [], date: start, animate: true)
         let finish = CityVoxelVehicles.appearance(for: waitingCar).cacheKey
@@ -159,7 +162,8 @@ final class CityMobilityGraphTests: XCTestCase {
                                         queueAnchors: Array(geometry.queueAnchors.prefix(1)))
         var system = CityVehicleSystem()
         let pending = (0..<3).map { PendingJob(id: "waiting-\($0)", user: "bob", name: "test", reason: "Resources", limitSeconds: 90) }
-        system.setQueue(pending, at: start, reduceMotion: false)
+        system.setQueue(QueueLedger(snapshot: .init(generatedAt: start, nodes: [], pending: pending), scape: scape, date: start).gpu,
+                        at: start, reduceMotion: false)
         for plot in scape.plots.reversed() {
             system.reconcile(plot: plot, previous: [], current: Set(plot.node.jobs.map(\.id)), queuedOrigins: [:],
                              endedJobs: [], date: start, animate: true)

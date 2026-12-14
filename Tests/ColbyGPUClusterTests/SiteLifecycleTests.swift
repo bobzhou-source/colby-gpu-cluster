@@ -188,6 +188,33 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertTrue(hidden.values.allSatisfy(\.uncertain))
     }
 
+    func testTimedReservationChangesTheInspectorAndQuarantineOnlyDuringItsWindow() throws {
+        let city = CityScape.build(snapshot: observation(0).snapshot)
+        let paths = CitySceneStaticPaths(scape: city), world = CityWorldSimulation()
+        let id = try XCTUnwrap(city.plots.first { !$0.isCivic }?.id)
+        func sample(_ seconds: Double) -> CityFrameState {
+            var input = observation(seconds)
+            input.snapshot.reservationNodes = ["class": ["n1"]]
+            input.snapshot.reservations = [.init(name: "class", nodes: ["n1"], start: origin + 10, end: origin + 3610)]
+            let date = input.snapshot.generatedAt
+            world.reconcile(scape: city, date: date, reduceMotion: true, observation: input)
+            return world.frame(scape: city, staticPaths: paths, date: date, band: .city, reduceMotion: true)
+        }
+        let early = sample(0)
+        XCTAssertEqual(early.directives.sites[id]?.occupancy, .free)
+        XCTAssertTrue(early.activityText(for: id).contains("Reservation: class"))
+        let active = sample(10)
+        XCTAssertEqual(active.directives.ruinTiers[id], .quarantined)
+        XCTAssertTrue(active.activityText(for: id).contains("Quarantine: class"))
+        XCTAssertFalse(active.fantasy.outbreaks.isEmpty)
+        XCTAssertNil(active.fantasy.yellowKing)
+        let after = sample(3610)
+        XCTAssertEqual(after.directives.sites[id]?.occupancy, .free)
+        XCTAssertNil(after.directives.ruinTiers[id])
+        XCTAssertFalse(after.activityText(for: id).contains("class"))
+        XCTAssertNil(after.fantasy.golem.recoverySite)
+    }
+
     func testFreshSchedulerLastBusyTrimsIntervalsButDoesNotBackfillUnseenHours() throws {
         let ledger = SiteLifecycleLedger(durations: durations)
         var obs = observation(0)
@@ -311,7 +338,12 @@ final class CityVoxelRuinsTests: XCTestCase {
         XCTAssertEqual(RuinTier.tier(for: plot(.unknown, state: "invalid", label: " Not responding ")), .collapsed)
         XCTAssertNil(RuinTier.tier(for: plot(.unknown, state: "unknown", label: "Unknown")))
         XCTAssertNil(RuinTier.tier(for: plot(.unknown, state: "idle", label: "Usage unknown")))
-        XCTAssertNil(RuinTier.tier(for: plot(.drain, state: "reserved", label: "Reserved")))
+        for state in ["reserved", "RESV", "IDLE+RESV"] {
+            XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: state, label: "Reserved")), .quarantined)
+        }
+        for state in ["DRAINED+RESV", "RESV+DRAINED"] {
+            XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: state, label: "Drained")), .abandoned)
+        }
         XCTAssertNil(RuinTier.tier(for: plot(.idle, state: "idle", label: "Idle", mode: .vacant)))
     }
 

@@ -137,21 +137,69 @@ enum CityWeatherFX {
                     radius, radius * (0.52 + noise(i, 5) * 0.22), alpha * (0.8 + 0.2 * noise(i, 6)), dark)
         }
     }
-    static func drawCloudShadows(_ shadows: [CloudShadow], in context: inout GraphicsContext, sample: CityPalette.Sample, tier: WeatherTier) {
+    static func drawCloudShadows(_ shadows: [CloudShadow], in context: inout GraphicsContext, sample: CityPalette.Sample, visible: CGRect) {
         let visibility = smooth(unit(1 - sample.night / 0.30))
-        guard tier < .surge, visibility > 0 else { return }
         for s in shadows where s.alpha * visibility > 0.02 && min(s.radiusX, s.radiusY) > 0.2 {
             let p = IsoProjection.project(s.x, s.y), span = hypot(s.radiusX, s.radiusY)
             let ry = IsoProjection.fy * span, rx = 2 * IsoProjection.s * s.radiusX * s.radiusY / span
             let slant = IsoProjection.s * (s.radiusX * s.radiusX - s.radiusY * s.radiusY) / span
-            let rows = Int(ry / block), tint = RGB.mix(Ink.tile, Ink.ink, 0.4 + unit(s.darkness) * 0.55)
+            let halfWidth = rx + abs(slant) + block
+            guard visible.intersects(CGRect(x: p.x - halfWidth, y: p.y - ry, width: 2 * halfWidth, height: 2 * ry + block)) else { continue }
+            let rows = Int(ry / block)
             var path = Path()
             for row in -rows...rows {
                 let y = CGFloat(row) * block, t = y / ry, half = rx * sqrt(max(0, 1 - t * t)), middle = p.x + t * slant
                 let left = grid.snap(middle - half), right = grid.snap(middle + half)
                 if right > left { path.addRect(grid.rect(left, p.y + y, right - left, block)) }
             }
-            fill(&context, path, tint, s.alpha * visibility * 0.48)
+            var shade = context
+            shade.opacity *= s.alpha * visibility * (0.42 + 0.23 * s.darkness) * CityBayer.castGain
+            shade.fill(path, with: .tiledImage(cloudDither, scale: block))
+        }
+    }
+    static func shroudPigment(night: Double) -> RGB {
+        RGB.mix(.init(r: 185, g: 201, b: 198), .init(r: 55, g: 73, b: 99), night)
+    }
+    // This is absolute world height, not the vertical position on screen:
+    // a distant road is still buried; a lifted island is not.
+    static func shroudDensity(at height: Float, rank: Int) -> Float {
+        let depth = min(1, max(0, (7.2 - height) / 5.4))
+        let step = (depth * 8 + Float(rank) / 16).rounded(.down) / 8
+        return step * (0.87 + Float(rank & 3) * 0.025)
+    }
+    // Tile seams are periodic along both axes. The Bayer pattern is authored
+    // into the moving banks once, rather than redrawn as thousands of paths.
+    private static let shroudBank = atmosphereTile(96, 56) { x, y in
+        let u = Double(x) / 96 * 2 * .pi, v = Double(y) / 56 * 2 * .pi
+        let swell = 0.5 + 0.5 * cos(v + 0.7 * sin(u) + 0.54 * cos(2 * u))
+        return Double(CityBayer.rank(x, y)) < 16 * swell * swell ? 0x5C5C5C5C : 0
+    }
+    private static let cloudDither = atmosphereTile(4, 4) { x, y in
+        CityBayer.rank(x, y) < CityBayer.castCoverage ? 0xFF261110 : 0
+    }
+    private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
+        var bytes = Data(count: w * h * 4)
+        bytes.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            let pixels = raw.bindMemory(to: UInt32.self)
+            for y in 0..<h { for x in 0..<w { pixels[y * w + x] = texel(x, y).littleEndian } }
+        }
+        let provider = CGDataProvider(data: bytes as CFData)!
+        let bitmap = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue).union(.byteOrder32Big)
+        let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap, provider: provider,
+                            decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        return Image(decorative: image, scale: 1).interpolation(.none)
+    }
+    static func drawShroud(in context: GraphicsContext, ground: Path, visible: CGRect, sample: CityPalette.Sample, time: TimeInterval) {
+        var mist = context
+        mist.clip(to: ground)
+        let area = Path(visible)
+        mist.fill(area, with: .color(shroudPigment(night: sample.night).color.opacity(0.90)))
+        for (pace, height, scale) in [(3.4, -24.0, 3.0), (7.1, 30.0, 2.0)] {
+            let travel = (time * pace / scale).rounded(.down) * scale
+            let origin = CGPoint(x: wrap(travel, period: 96 * scale), y: height + wrap((travel / 6).rounded(.down) * scale, period: 56 * scale))
+            mist.opacity = (scale == 3 ? 0.63 : 0.47) * (1 - 0.48 * sample.night)
+            mist.fill(area, with: .tiledImage(shroudBank, origin: origin, scale: scale))
         }
     }
     static func drawRainScreen(context: inout GraphicsContext, size: CGSize, time: TimeInterval, intensity: Double, reduceMotion: Bool) {
@@ -352,10 +400,29 @@ enum CityWeatherFX {
             }
         }
     }
+    enum ExhaustHeat: Equatable { case cool, warm, ember
+        init(temperature: Double?) { let t = temperature ?? 0
+            self = t >= 78 ? .ember : t >= 65 ? .warm : .cool }
+    }
     static func drawChimneyExhaust(context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
-                                  wind: Double, heat: Int, sample: CityPalette.Sample, reduceMotion: Bool) {
-        let n = sample.night, pigment = RGB(r: 224 - 97 * n, g: 219 - 82 * n, b: 207 - 46 * n)
-        vapor(&context, point, time, unit(wind), pigment, rise: 7, alpha: 0.36 + Double(heat) * 0.10, still: reduceMotion)
+                                  wind: Double, utilization: Double, temperature: Double?, watts: Double?,
+                                  sample: CityPalette.Sample, reduceMotion: Bool) {
+        let heat = ExhaustHeat(temperature: temperature), power = unit((watts ?? 0) / 500), drift = unit(wind)
+        let cool = RGB(r: 189, g: 218, b: 228), warm = RGB(r: 242, g: 194, b: 146), ember = RGB(r: 228, g: 144, b: 104)
+        let daylight = RGB.mix(heat == .cool ? cool : heat == .warm ? warm : ember, warm, power * 0.23)
+        let pigment = RGB.mix(daylight, Ink.lavender, sample.night * 0.42)
+        let cadence = 0.62 + 2.2 * unit(utilization)
+        vapor(&context, point, time * cadence, drift, pigment, rise: 9 + 7 * power,
+              alpha: 0.54 + 0.22 * power, still: reduceMotion)
+        guard heat == .ember else { return }
+        var sparks = Path()
+        for i in 0..<4 {
+            let t = reduceMotion ? (Double(i) + 1) / 6 : wrap(time * cadence + Double(i) / 4, period: 1)
+            let x = point.x + sin(Double(i) + t * 8) * (2 + t) + drift * t * t * 8
+            let y = point.y - (3 + t * (9 + 10 * power))
+            sparks.addRect(grid.rect(x, y, fxTexel, i == 0 ? block : fxTexel))
+        }
+        fill(&context, sparks, Ink.marigold, 0.88)
     }
     static func drawLoadPulse(context: inout GraphicsContext, footprintCorners: [CGPoint], progress: Double) {
         let alpha = 1 - unit(progress), points = footprintCorners
@@ -476,25 +543,6 @@ enum CityWeatherFX {
             rect(&context, x, y, block, block, tint, alpha)
             rect(&context, x - dx * block, y - dy * block, fxTexel, fxTexel, tint, alpha * 0.75)
         }
-    }
-    static func drawAtomicBeam(context: inout GraphicsContext, mouth: CGPoint, direction: CGVector, length: CGFloat, time: TimeInterval, intensity: Double) {
-        guard intensity > 0.01, intensity.isFinite, length > 0.5, length.isFinite else { return }
-        let m = hypot(direction.dx, direction.dy), ux = m > 0.001 ? direction.dx / m : 1, uy = m > 0.001 ? direction.dy / m : 0
-        let charge = min(1, intensity), core = RGB.mix(Ink.paper, Ink.water, 0.22)
-        let steps = max(1, Int(ceil(length / 8 / block)))
-        for section in 0..<8 {
-            let t0 = Double(section) / 8, size = CGFloat(6 + section / 2) * fxTexel
-            let alpha = charge * (1 - 0.55 * t0) * (0.9 + 0.1 * sin(time * 7 + Double(section) * 1.2))
-            var aura = Path(), ray = Path()
-            for step in 0...steps {
-                let t = t0 + Double(step) / Double(steps * 8), x = mouth.x + ux * length * t, y = mouth.y + uy * length * t
-                aura.addRect(grid.rect(x - size / 2, y - size / 2, size, size))
-                ray.addRect(grid.rect(x - fxTexel, y - fxTexel, block, block))
-            }
-            fill(&context, aura, Ink.water, alpha * 0.42)
-            fill(&context, ray, core, alpha)
-        }
-        rect(&context, mouth.x - block, mouth.y - block, 2 * block, 2 * block, core, charge)
     }
     private static func fill(_ context: inout GraphicsContext, _ path: Path, _ color: RGB, _ alpha: Double) {
         context.fill(path, with: .color(color.color.opacity(alpha)))

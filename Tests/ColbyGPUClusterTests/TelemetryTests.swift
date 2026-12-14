@@ -731,7 +731,9 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(readings.map(\.isStalled), [false, false, false, false])
         XCTAssertEqual(readings.map(\.powerWattsPerDevice), [80, 120, 160, 40])
         let tooltip = try XCTUnwrap(CityWhyText.text(for: .plot(slots[2].id), frame: fresh, scape: scape, band: .city))
-        for part in ["90% VRAM", "OOM risk", "160 W/GPU", "Host only"] { XCTAssertTrue(tooltip.contains(part), tooltip) }
+        for part in ["90% VRAM", "VRAM 90 / 100 GB", "OOM risk", "160 W/GPU", "Host only", "active crew", "occupied rooms", "0 queued here"] {
+            XCTAssertTrue(tooltip.contains(part), tooltip)
+        }
         XCTAssertFalse(tooltip.contains("Stalled"))
         let vacant = try XCTUnwrap(CityWhyText.text(for: .plot(slots[3].id), frame: fresh, scape: scape, band: .province))
         XCTAssertTrue(vacant.contains("Vacant"), vacant)
@@ -749,6 +751,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let staleText = try XCTUnwrap(CityWhyText.text(for: .plot(slots[2].id), frame: stale, scape: scape, band: .city))
         XCTAssertTrue(staleText.contains("GPU telemetry stale"), staleText)
         XCTAssertFalse(staleText.contains("OOM risk"), staleText)
+        XCTAssertFalse(staleText.contains("90 / 100 GB"), staleText)
     }
 
     func testPowerFallbackUsesPhysicalDeviceCountRatherThanTotalOrLogicalSlots() throws {
@@ -762,9 +765,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
                                                   observation: WorldObservation(snapshot: snapshot), identity: identity)
         XCTAssertEqual(Set(signals.plots.values.compactMap(\.powerWattsPerDevice)), [300])
         XCTAssertTrue(signals.plots.values.allSatisfy(\.isHostReading))
-        let lure = try XCTUnwrap(CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood,
-            vitals: ClusterVitals.build(scape: scape, pendingCount: 0)))
-        XCTAssertEqual(lure.dorsalCharge, 0.65 * 0.80 + 0.35 * 0.75, accuracy: 0.0001)
+        XCTAssertNil(CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood), "An unattributed host mean cannot trigger a device-local thermal blast")
     }
 
     func testDistributedQueueAndTierSignalsFollowTheirOwnSchedulerTargets() throws {
@@ -817,7 +818,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(signals.queue["clock"]?.startEstimate, date.addingTimeInterval(600))
         XCTAssertEqual(signals[first]?.freeingSoonSeconds, 1_799)
         XCTAssertEqual(signals[first]?.isOwn, true)
-        XCTAssertNil(signals[reserved]?.freeingSoonSeconds)
+        XCTAssertEqual(signals[reserved]?.freeingSoonSeconds, 1_800)
         XCTAssertNil(signals[open]?.freeingSoonSeconds)
         XCTAssertEqual(signals[open]?.tierSoonestFreeSeconds, 1_799)
         XCTAssertEqual(signals[open]?.routerQuotaReason, "Test quota")
@@ -859,7 +860,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(expired.directives.telemetry[first.id]?.isOwn, false)
     }
 
-    func testRainGroundsPacketArcsWithoutLosingDistributedJobData() {
+    func testRainKeepsThePhysicalDistributedJobBridge() {
         let job = running("42", user: "qzhou29", hosts: "n[1-2]", remaining: 1_799)
         let snapshot = ClusterSnapshot(generatedAt: date, nodes: [
             node("n1", used: 1, jobs: [job]), node("n2", used: 1, jobs: [job])
@@ -885,8 +886,9 @@ final class CityTelemetryDirectivesTests: XCTestCase {
                                                  cameraScale: camera.scale, interacting: false)
             var queue = CityLiveQueue()
             renderer.enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: .city, date: date)
-            let arcCount = queue.entities.count { $0.id.hasPrefix("telemetry-link-") }
-            XCTAssertEqual(arcCount, tier == .active ? 1 : 0, "\(tier)")
+            let spans = queue.entities.filter { $0.hitTarget == .telemetryLink("42") }
+            XCTAssertFalse(spans.isEmpty, "\(tier)")
+            XCTAssertTrue(spans.allSatisfy { $0.layer == .world && $0.box.minZ > CityScale.plotSlabHeight })
         }
     }
 
@@ -904,8 +906,8 @@ final class CityTelemetryDirectivesTests: XCTestCase {
     }
 
     private func device(_ index: Int?, util: Double?, memory: Double, watts: Double) -> GPUDeviceTelemetry {
-        GPUDeviceTelemetry(index: index, name: "GPU", utilizationPercent: util, memoryUsedMiB: memory,
-                           memoryTotalMiB: 100, powerDrawWatts: watts, temperatureCelsius: 65)
+        GPUDeviceTelemetry(index: index, name: "GPU", utilizationPercent: util, memoryUsedMiB: memory * 1024,
+                           memoryTotalMiB: 102_400, powerDrawWatts: watts, temperatureCelsius: 65)
     }
 }
 

@@ -247,7 +247,7 @@ enum CityVoxelBuildings {
     let peak = design.roofPeak(on: design.top(building: building))
     return .init(x: base.x + CGFloat(peak.x) / texels, y: base.y + CGFloat(peak.y) / texels, z: CGFloat(peak.z) / texels) }
   struct RoofLayout {
-    enum Kind: Equatable { case monitor, tower, crown, chimney, cooler, cistern, smokestack, radar, ownerLamp, tank, pennant, beacon
+    enum Kind: Equatable { case monitor, tower, crown, chimney, cooler, smokestack, radar, ownerLamp, pennant, beacon
       case mast(Int), dormer(RoofSpan, Int), crossGable(RoofSpan) }
     struct Mount { let kind: Kind, footprint: CGRect, point: Texel }
     fileprivate(set) var mounts: [Mount] = []
@@ -309,7 +309,6 @@ enum CityVoxelBuildings {
     mount(.chimney, .init(vent.x, vent.y), footprint(10, 10), absoluteZ: vent.z)
     // Reserve even idle sockets: telemetry changes cannot move already baked roof equipment.
     if telemetry { func shoulder(_ x: Int, _ y: Int) -> SIMD2<Int> { .init(roof.x + (design.crossWing ? roof.frontWidth : roof.w) * x / 100, roof.y + roof.d * y / 100) }
-      mount(.tank, shoulder(28, 77), footprint(21, 15))
       mount(.pennant, shoulder(67, 84), CGRect(x: -6, y: -10, width: 48, height: 24), support: CGRect(x: -6, y: -5, width: 33, height: 10))
       mount(.beacon, shoulder(76, 23), footprint(9, 9)) }
     let lamp = design.ownerLamp(on: roof)
@@ -319,7 +318,6 @@ enum CityVoxelBuildings {
     var mastHeight: Int?
     for fixture in building.fixtures { switch fixture {
       case let .antennaMast(height): mastHeight = min(82, max(38, units(height)))
-      case let .waterTower(x, y): fixtureMount(.cistern, x, y, 10, 9)
       case let .acUnit(x, y): fixtureMount(.cooler, x, y, 11, 10)
       case let .smokestack(x, y): fixtureMount(.smokestack, x, y, 10, 10)
       case let .radarDish(x, y): fixtureMount(.radar, x, y, 17, 17) } }
@@ -330,7 +328,66 @@ enum CityVoxelBuildings {
     for index in 0..<(count + (campusCooler ? 1 : 0)) { let p = design.cooler(on: roof, index: index)
       mount(.cooler, .init(p.x, p.y), footprint(11, 10), zBias: -3) }
     return layout }
+  // Traverse the same stepped deck used by the sculpt; feet never interpolate through a riser.
+  struct Skybridge {
+    static let halfWidth = 15, railHeight = 13
+    let start: CityWorldAnchor, delta: Texel, alongX: Bool
+    init(from a: CityWorldAnchor, to b: CityWorldAnchor, axis: Bool? = nil) {
+      let dx = b.x - a.x, dy = b.y - a.y, alongX = axis ?? (abs(dx) >= abs(dy))
+      let forward = alongX ? dx >= 0 : dy >= 0
+      let start = forward ? a : b, end = forward ? b : a
+      self.start = start; self.alongX = alongX
+      delta = .init(Scale.texels(end.x - start.x), Scale.texels(end.y - start.y), Scale.texels(end.z - start.z)) }
+    private var run: Int { alongX ? delta.x : delta.y }
+    private var cross: Int { alongX ? delta.y : delta.x }
+    private var steps: Int { max(1, (run + 7) / 8) }
+    private func u(_ i: Int) -> Int { run * i / steps }
+    private func v(_ i: Int) -> Int { cross * i / steps }
+    private func z(_ i: Int) -> Int { delta.z * i / steps }
+    private func offset(_ u: Int, _ v: Int, _ z: Int) -> Texel { alongX ? .init(u, v, z) : .init(v, u, z) }
+    var end: CityWorldAnchor { start.offset(texels: delta) }
+    var length: CGFloat { hypot(Scale.world(delta.x), Scale.world(delta.y)) }
+    var bounds: CityWorldBox { let last = end, half = Scale.world(Self.halfWidth + 4)
+      return CGRect.citySpan(start.cityFoot, last.cityFoot).cityInset(-half)
+        .cityBox(min(start.z, last.z) - Scale.world(10), max(start.z, last.z) + Scale.world(max(Self.railHeight, Scale.humanHeightTexels))) }
+    func foot(_ t: CGFloat, lane: Int = 0, height: Int = 0) -> CityWorldAnchor {
+      let position = max(0, min(run, Int((CGFloat(run) * t).rounded())))
+      let step = min(steps - 1, ((position + 1) * steps - 1) / max(1, run))
+      return start.offset(texels: offset(position, v(step) + lane, z(step) + height)) }
+    func stack(frontRail: Bool) -> Voxels { .sculpt { s in
+      func box(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ tone: UInt32, _ glow: UInt8 = 0) {
+        let p = offset(u, v, z), size = offset(w, d, h)
+        s.box(p.x, p.y, p.z, size.x, size.y, size.z, tone, material: .metal, emission: glow) }
+      let half = Self.halfWidth, rail = Self.railHeight
+      for step in 0..<steps {
+        let x = u(step), run = max(1, u(step + 1) - x), a = v(step), b = v(step + 1), y = min(a, b), spread = abs(a - b)
+        let top = z(step), floor = min(top, z(step + 1)), rise = abs(top - z(step + 1))
+        let side = frontRail ? half - 2 : -half, edge = y + side
+        if !frontRail {
+          box(x, y - half, floor - 6, run, 2 * half + spread, 4 + rise, 0x454654)
+          box(x, y - half + 2, top - 2, run, 2 * half + spread - 4, 2, step & 1 == 0 ? 0x9fada8 : 0x879791)
+          if step.isMultiple(of: 4) { box(x, y - half, floor - 10, min(run, 4), 2 * half + spread, 6, 0x766759) }
+        }
+        box(x, edge, floor + rail - 3, run, 2 + spread, 3 + rise, 0xb19463)
+        if step.isMultiple(of: 3) || step == steps - 1 { box(x, a + side, top, min(3, run), 2, rail, 0x676170) }
+        if frontRail { box(x, edge + spread + 2, floor - 4, run, 2, 3 + rise, 0x51aca9, 140) }
+      } } }
+  }
+  static func repairBarrier(beacon: Bool) -> Voxels { .sculpt { s in
+    for x in [-11, 9] { s.joint(.init(x - 3, -4, 0, 7, 8, 3, iron, .metal), .init(x, -2, 3, 3, 4, 15, timber, .wood)) }
+    s.box(-14, -2, 9, 28, 4, 7, 0xe6a645, material: .wood)
+    for x in [-11, -2, 7] { for row in 0..<3 { s.box(x + row, 2, 10 + 2 * row, 3, 1, 2, ink) } }
+    s.box(7, -3, 16, 7, 6, 5, 0xffbf63, material: .glass, emission: beacon ? 245 : 15) } }
   static let radarPedestalHeight = 16
+  static func fanPhase(time: Double, utilization: Double, running: Bool) -> Int {
+    guard running, utilization > 0 else { return 0 }
+    return Int(floor(time * (2 + utilization * 12))) & 3 }
+  static func coolerRotors(phase: Int) -> Voxels { .sculpt { s in
+    for x in [-5, 5] {
+      for spoke in 0..<4 { let a = Double(spoke * 4 + (x > 0 ? phase : -phase)) * .pi / 8
+        for r in 1...4 { let u = Int((cos(a) * Double(r)).rounded()), v = Int((sin(a) * Double(r)).rounded())
+          s.box(x + u, v, 0, 1, 1, 1, r == 4 ? 0x63808a : 0xb4d5d6, material: .metal) } }
+      s.box(x - 1, -1, 1, 3, 3, 1, iron, material: .metal) } } }
   static func radarHead() -> Voxels { var stack = Voxels()
     stack.box(-4, -3, -2, 7, 6, 5, iron, material: .metal)
     for y in pitches(-12, 12, 3) { let lip = abs(y + 1), x = -5 + lip * lip / 22, taper = lip / 4
@@ -697,7 +754,6 @@ enum CityVoxelBuildings {
           chimney(p.x, p.y, from: foot, to: p.z)
         case .cooler: cooler(p.x, p.y, p.z)
         case let .mast(height): mast(p.x, p.y, p.z, height)
-        case .cistern: cistern(p.x, p.y, p.z)
         case .smokestack: chimney(p.x, p.y, from: p.z - 5, to: p.z + 24)
         case .radar: box(p.x - 3, p.y - 3, p.z, 6, 6, radarPedestalHeight, iron, .metal)
         case .ownerLamp: let foot = design.surface(roof, p) - 3
@@ -705,18 +761,15 @@ enum CityVoxelBuildings {
           stack.courses(Self.ownerLantern, x: p.x, y: p.y, z: p.z, lit: lit)
           stack.posts(x: p.x, y: p.y, z: p.z - 6, rx: 9, ry: 9, size: 3, height: 15, brass, .metal)
           stack.courses(Self.ownerCap, x: p.x, y: p.y, z: p.z)
-        case .monitor, .tower, .crown, .tank, .pennant, .beacon: break } } }
+        case .monitor, .tower, .crown, .pennant, .beacon: break } } }
     private mutating func chimney(_ x: Int, _ y: Int, from: Int, to: Int) { box(x - 8, y - 8, from, 16, 16, to - from - 4, 0x9c6252)
       for z in pitches(from + 3, to - 5, 6) { mortar(x - 8, y - 8, z, 16, 16, 0xbd8b73)
         box(x - 5 + z % 7, y + 8, z - 3, 1, 1, 3, 0x754f4c) }
       box(x - 10, y - 10, to - 5, 20, 20, 2, slate, .slate)
       for off in [-10, 7] { stack.joint(.init(x + off, y - 10, to - 3, 3, 20, 3, 0xa0a09b, .stone), .init(x - 7, y + off, to - 3, 14, 3, 3, 0xa0a09b, .stone)) } }
-    private static let fan: VoxelKit = [.init(-4, -1, 15, 8, 2, 1, 0x75969b, .metal, group: Mask.fins),
-      .init(-1, -4, 15, 2, 8, 1, 0x75969b, .metal, group: Mask.fins), .init(-1, -1, 16, 3, 3, 1, iron, .metal)]
     private static let housing: VoxelKit = [.init(-10, -7, -4, 20, 14, 17, iron, .metal), .init(-11, -8, 11, 22, 16, 3, 0x9aaab0, .metal)]
     private mutating func cooler(_ x: Int, _ y: Int, _ z: Int) { fit(Self.housing, x: x, y: y, z: z)
-      for u in [x - 5, x + 5] { octagon(u, y, z + 14, 5, 1, ink, .metal)
-        fit(Self.fan, x: u, y: y, z: z) }
+      for u in [x - 5, x + 5] { octagon(u, y, z + 14, 5, 1, ink, .metal) }
       for level in [z + 3, z + 6, z + 9] { box(x - 7, y + 7, level, 12, 1, 1, ink, .metal)
         box(x + 10, y - 5, level, 1, 10, 1, 0x75969b, .metal, group: Mask.fins) }
       box(x + 6, y + 8, z + 4, 3, 2, 2, 0x75827b, .metal, emission: 70, group: Mask.indicator) }
@@ -772,10 +825,6 @@ enum CityVoxelBuildings {
       stack.posts(x: x, y: y, z: lantern + 2, rx: 5, ry: 5, size: 2, height: 8, brass, .metal)
       stack.courses(Self.spireCap, x: x, y: y, z: lantern) }
     private static let spireCap: [Voxels.Course] = [.init(10, 12, 12, 2, 0x805133, .metal), .init(12, 8, 8, 2, 0xe3a241, .metal), .init(14, 3, 3, 1, brass, .metal)]
-    private static let tank: [Voxels.Course] = [.init(8, 18, 16, 17, 0xa98459, .wood), .init(12, 20, 18, 2, iron, .metal), .init(21, 20, 18, 2, iron, .metal)]
-    private mutating func cistern(_ x: Int, _ y: Int, _ z: Int) { stack.posts(x: x, y: y, z: z - 5, rx: 7, ry: 7, size: 3, height: 15, timber, .wood)
-      stack.courses(Self.tank, x: x, y: y, z: z)
-      stack.joint(.init(x - 10, y - 9, z + 25, 20, 18, 2, slate, .slate), .init(x - 7, y - 6, z + 27, 14, 12, 3, mix(slate, paper, 23), .slate)) }
     mutating func temporaryRoof(_ roof: RoofSpan) { if design.pitched { gable(roof, alongX: design.ridgeAlongX, rise: min(12, design.rise(of: roof)), overhang: 6, textured: false) } else {
         ledge(roof, depth: 5)
         box(roof.x, roof.y, roof.z + 2, roof.w, roof.d, 3, slate, .slate) } }
@@ -869,6 +918,10 @@ struct BuildingPlan: Sendable {
       if index == rooms.count { rooms.append(.init(id: room, floor: opening.floor, mass: opening.mass, bay: opening.bay, windows: .init(firstIndex: i))) } else { rooms[index].windows.secondIndex = i }
       return WindowSocket(room: room, side: opening.side, position: opening.position, width: opening.width, height: opening.height, anchor: origin.offset(texels: opening.position)) }
     (self.rooms, self.apertures) = (rooms, apertures) }
+  static func staffingCapacity(for plot: CityPlot, installed: Int) -> Int {
+    if plot.isCivic { return min(installed, 1 + plot.civicCrystalCount * 2) }
+    guard let vram = plot.gres?.vramGB, vram.isFinite, vram > 0 else { return installed }
+    return min(installed, max(1, Int(min(vram, 256) / 6))) }
   static func completedRoomCount(for plot: CityPlot, visible: [BuildingPlan]) -> Int { if plot.isCivic { return CityVoxelCivic.inventory(plot.civicArchetype).count }
     var next = 0
     return plot.buildings.enumerated().reduce(0) { count, pair in let (slot, building) = pair, current = next < visible.count && visible[next].id.slot == slot ? visible[next] : nil
@@ -893,11 +946,10 @@ struct BuildingPlan: Sendable {
 extension CityWorldAnchor { func offset(texels p: Texel) -> Self { .init(x: x + Scale.world(p.x), y: y + Scale.world(p.y), z: z + Scale.world(p.z)) } }
 // Group zero passes through. Rooms are one-based and hardware counts down from UInt16.max.
 struct RoomEmissionMask: Hashable, Sendable {
-  struct Material: Hashable, Sendable { var heat = 0, stalled = false, owner = false, running = false, warning = 0, memory = 0
+  struct Material: Hashable, Sendable { var heat = 0, stalled = false, owner = false, running = false, warning = 0
     fileprivate var heatLight: CityWindowLight { .init(darkness: Double(heat) / 4) }
     var warm: UInt32 { stalled ? 0xa3bac4 : heatLight.color(reflective: 0xffcf8a, warm: 0xffa851) } }
-  static let lantern = UInt16.max, ownerLamp = lantern - 1, indicator = lantern - 2, fins = lantern - 3, door = lantern - 4, beacon = lantern - 5, transom = lantern - 6, gauge = lantern - 10
-  private static let gaugeColors: [UInt32] = [0x5fe3e0, 0x7ee3b0, 0xffc65a, 0xff9e3d]
+  static let lantern = UInt16.max, ownerLamp = lantern - 1, indicator = lantern - 2, fins = lantern - 3, door = lantern - 4, beacon = lantern - 5, transom = lantern - 6
   static let empty = Self(plan: nil, occupied: [], powered: false, light: .init(darkness: 0))
   let light: CityWindowLight
   private(set) var material: Material
@@ -921,7 +973,6 @@ struct RoomEmissionMask: Hashable, Sendable {
     return i >= 0 && i >> 6 < words.count && words[i >> 6] & (1 << (i & 63)) != 0 }
   func color(_ group: Int, reflective: UInt32) -> UInt32 { func tint(_ pigment: UInt32) -> UInt32 { light.color(reflective: reflective, warm: pigment) }
     switch UInt16(group) {
-    case Self.gauge..<Self.transom: return group - Int(Self.gauge) < material.memory ? Self.gaugeColors[material.memory - 1] : reflective
     case Self.fins: return material.heatLight.color(reflective: reflective, warm: 0xdd864b)
     case Self.indicator: return material.running && !material.stalled ? 0x7bc7a7 : reflective
     case Self.door: return material.running ? 0x944f3c : reflective
@@ -932,7 +983,6 @@ struct RoomEmissionMask: Hashable, Sendable {
   func emission(_ group: Int, maximum: UInt8) -> UInt8 { let intensity: Int
     switch UInt16(group) {
     case 0: return maximum
-    case Self.gauge..<Self.transom: intensity = group - Int(Self.gauge) < material.memory ? Int(maximum) : 0
     case Self.fins, Self.door: return 0
     case Self.indicator: return material.running && !material.stalled ? maximum : 0
     case Self.ownerLamp: intensity = material.owner ? Int(maximum) : 0

@@ -309,6 +309,8 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertEqual(SlurmParser.expandNodeList("n[2,7-8,10]"), Set(["n2", "n7", "n8", "n10"]))
         XCTAssertEqual(SlurmParser.expandNodeList("n[01-03]"), Set(["n01", "n02", "n03"]))
         XCTAssertEqual(SlurmParser.expandNodeList("n2,n10"), Set(["n2", "n10"]))
+        XCTAssertEqual(SlurmParser.expandNodeList("n[8-10],rack[1-2]n[01,03]"),
+                       ["n8", "n9", "n10", "rack1n01", "rack1n03", "rack2n01", "rack2n03"])
         XCTAssertEqual(SlurmParser.expandNodeList("(null)"), Set<String>())
     }
 
@@ -330,6 +332,13 @@ final class SlurmParserTests: XCTestCase {
 
     func testRejectsUnmarkedOutput() {
         XCTAssertThrowsError(try SlurmParser.parseSnapshot("ssh: host not found"))
+    }
+
+    func testOptionalReservationObservationDistinguishesEmptyFromUnavailable() throws {
+        XCTAssertNil(try SlurmParser.parseSnapshot(liveResponse).reservations)
+        let observed = liveResponse + "\n===RESERVATIONS===\n"
+        XCTAssertEqual(try SlurmParser.parseSnapshot(observed).reservations, [])
+        XCTAssertNil(try SlurmParser.parseSnapshot(observed, readReservations: false).reservations)
     }
 
     func testGPUProfileCoverage() {
@@ -418,22 +427,25 @@ final class ClusterClientTests: XCTestCase {
             let scheduler = """
             printf x >> "$2"
             sinfo() {
-                [ "$#" -eq 3 ] && [ "$1" = -N ] && [ "$2" = -h ] &&
-                [ "$3" = '--Format=NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' ] || return 2
+                [ "$#" -eq 4 ] && [ "$1" = --all ] && [ "$2" = -N ] && [ "$3" = -h ] &&
+                [ "$4" = '--Format=NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' ] || return 2
                 printf '%s\\n' 'n1|mix|gpu:H200:1|gpu:H200:1|16/48/0/64|515000|128000|gpu|none' \\
                     'n3|mix|(null)|(null)|32/96/0/128|262144|65536|normal*|none'
             }
             squeue() {
-                [ "$#" -eq 3 ] && [ "$1" = -h ] && [ "$2" = -o ] &&
-                [ "$3" = '%i|%u|%j|%T|%M|%l|%b|%N|%R|%P|%C|%m|%E|%v' ] || return 2
-                printf '%s\\n' '1|alice|train|RUNNING|1:00|2:00|gres/gpu:h200:1|n1|n1|gpu|16|125G' \\
-                    '2|bob|preprocess|RUNNING|1:00|2:00|(null)|n3|n3|normal|32|64G' \\
-                    '3|alice|train-next|PENDING|0:00|2:00|gres/gpu:h200:1||Dependency|gpu|16|125G|afterok:1|' \\
-                    '4|alice|reserved|PENDING|0:00|2:00|gres/gpu:h200:1||Reservation|gpu|16|125G||workshop'
+                [ "$#" -eq 4 ] && [ "$1" = --all ] && [ "$2" = -h ] && [ "$3" = -o ] &&
+                [ "$TZ" = UTC ] && [ "$SLURM_TIME_FORMAT" = '%Y-%m-%dT%H:%M:%SZ' ] &&
+                [ "$4" = '%i|%u|%j|%T|%M|%l|%b|%N|%r|%P|%C|%m|%E|%v|%D|%n|%Y|%V|%S' ] || return 2
+                printf '%s\\n' '1|alice|train|RUNNING|1:00|31:00|gres/gpu:h200:1|n1|None|gpu|16|125G|||1|||2026-12-05T14:00:00Z|2026-12-05T14:05:00Z' \\
+                    '2|bob|preprocess|RUNNING|1:00|2:00|(null)|n3|None|normal|32|64G' \\
+                    '3|alice|train-next|PENDING|0:00|2:00|gres/gpu:H200:4||Dependency|gpu|16|125G|afterok:1||2|n[8-10]|n[15-16]|2026-12-05T14:00:00Z|Unknown' \\
+                    '4|alice|reserved|PD|0:00|2:00|gres/gpu:RTX_PRO_6000:2||BeginTime|gpu|16|125G||workshop|1|(null)|N/A|2026-12-05T14:00:00Z|2026-12-05T15:00:00Z'
             }
             scontrol() {
                 [ "$*" = '-o show reservation' ] || return 2
-                printf '%s\\n' 'ReservationName=workshop Nodes=n1 Users=alice'
+                printf '%s\\n' 'ReservationName=workshop StartTime=2026-12-05T15:00:00Z EndTime=2026-12-05T17:00:00Z Nodes=n[1,3] Users=alice' \\
+                    'ReservationName=maintenance StartTime=2026-12-05T16:00:00 EndTime=2026-12-05T20:00:00' \\
+                    '  Nodes=n[8-10] Flags=MAINT' '  Comment=Visible without a queued job Nodes=n99'
             }
             """
             return ["-c", scheduler + "\n" + isolatedScript, "fake-ssh", cache.path, invocations.path]
@@ -443,10 +455,34 @@ final class ClusterClientTests: XCTestCase {
         XCTAssertNil(missing.telemetry)
         XCTAssertEqual(missing.nodes.first?.cpu, SchedulerAllocation(total: 64, allocated: 16, idle: 48))
         XCTAssertEqual(missing.nodes.first?.memoryMB, SchedulerAllocation(total: 515_000, allocated: 128_000))
-        XCTAssertEqual(missing.nodes.first?.jobs.first?.requestedGPUCount, 1)
-        XCTAssertEqual(missing.pending.first { $0.id == "3" }?.dependency, "afterok:1")
-        XCTAssertEqual(missing.pending.first { $0.id == "4" }?.reservation, "workshop")
-        XCTAssertEqual(missing.reservationNodes?["workshop"], ["n1"])
+        let running = try XCTUnwrap(missing.nodes.first?.jobs.first)
+        XCTAssertEqual(running.requestedGPUCount, 1)
+        XCTAssertTrue(running.isFreeingSoon, "A running job with exactly 30 minutes left can hand off")
+        let clock = ISO8601DateFormatter()
+        let submit = try XCTUnwrap(clock.date(from: "2026-12-05T14:00:00Z"))
+        XCTAssertEqual(running.startTime, submit.addingTimeInterval(300))
+        let targeted = try XCTUnwrap(missing.pending.first { $0.id == "3" })
+        XCTAssertEqual(targeted.dependency, "afterok:1")
+        XCTAssertEqual(targeted.reqNodes, ["n8", "n9", "n10"])
+        XCTAssertEqual(targeted.schedNodes, ["n15", "n16"])
+        XCTAssertEqual(targeted.requestedNodes, 2)
+        XCTAssertEqual(targeted.requestedGPUCount, 4)
+        XCTAssertNil(targeted.startEstimate)
+        let reserved = try XCTUnwrap(missing.pending.first { $0.id == "4" })
+        XCTAssertEqual(reserved.reservation, "workshop")
+        XCTAssertEqual(reserved.reason, "BeginTime")
+        XCTAssertEqual(reserved.submittedAt, submit)
+        XCTAssertEqual(reserved.startEstimate, submit.addingTimeInterval(3_600))
+        XCTAssertEqual(reserved.gpuRequests, [JobGPURequest(type: "RTX_PRO_6000", count: 2)])
+        XCTAssertNil(reserved.reqNodes)
+        XCTAssertNil(reserved.schedNodes)
+        XCTAssertEqual(missing.reservationNodes?["workshop"], ["n1", "n3"])
+        XCTAssertEqual(missing.reservations, [
+            ClusterReservation(name: "workshop", nodes: ["n1", "n3"],
+                               start: submit.addingTimeInterval(3_600), end: submit.addingTimeInterval(10_800)),
+            ClusterReservation(name: "maintenance", nodes: ["n8", "n9", "n10"],
+                               start: submit.addingTimeInterval(7_200), end: submit.addingTimeInterval(21_600)),
+        ])
         XCTAssertEqual(missing.cpuNodes.first?.partitions, ["normal"])
         XCTAssertEqual(missing.cpuNodes.first?.cpu, SchedulerAllocation(total: 128, allocated: 32, idle: 96))
         XCTAssertEqual(missing.cpuNodes.first?.jobs.first?.memoryMB, 65_536)

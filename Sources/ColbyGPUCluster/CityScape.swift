@@ -21,7 +21,7 @@ struct Tree: Sendable, Equatable { static let plotSizes: ClosedRange<CGFloat> = 
         if tier >= 2 { return heights.upperBound }
         return (heights.lowerBound + heights.upperBound) / 2 }
 }
-enum RoofFixture: Sendable, Equatable { case waterTower(dx: CGFloat, dy: CGFloat), acUnit(dx: CGFloat, dy: CGFloat), antennaMast(height: CGFloat)
+enum RoofFixture: Sendable, Equatable { case acUnit(dx: CGFloat, dy: CGFloat), antennaMast(height: CGFloat)
     case smokestack(dx: CGFloat, dy: CGFloat), radarDish(dx: CGFloat, dy: CGFloat) }
 struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd, h: CGFloat, crackSeed: Bool, facade: RGB, tiers: [Tier], revealStage: Int
     fileprivate(set) var fixtures: [RoofFixture]
@@ -31,6 +31,9 @@ struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd, h: CGFloat, crack
         (self.crackSeed, self.facade, self.tiers) = (crackSeed, facade, tiers)
         (self.fixtures, self.revealStage) = (fixtures, revealStage) }
     func footprint(at origin: CGPoint) -> CGRect { CGRect(x: origin.x + ox, y: origin.y + oy, width: bw, height: bd) }
+    func withHeight(_ scale: CGFloat) -> Self {
+        .init(ox: ox, oy: oy, bw: bw, bd: bd, h: h * scale, crackSeed: crackSeed, facade: facade,
+            tiers: tiers, fixtures: fixtures, revealStage: revealStage) }
 }
 enum CityMode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
 enum CivicActivity {
@@ -39,9 +42,10 @@ enum CivicActivity {
         return Double(allocated) / Double(total) }
     static func bucket(_ fraction: Double?) -> Int? { fraction.map { $0 <= 0 ? 0 : $0 < 0.34 ? 1 : $0 < 0.67 ? 2 : $0 < 0.95 ? 3 : 4 } }
     static func mode(for node: ClusterNode) -> CityMode { if node.status == .drain { return .closed }
-        guard node.status != .unknown, let cores = bucket(fraction(for: node.cpu)) else { return .unknown }
-        if cores == 0 && !node.jobs.contains(where: { $0.state == "RUNNING" }) { return .vacant }
-        if cores == 4 || bucket(fraction(for: node.memoryMB)) == 4 { return .lit }
+        let cores = bucket(fraction(for: node.cpu)), ram = bucket(fraction(for: node.memoryMB))
+        guard node.status != .unknown, cores != nil || ram != nil else { return .unknown }
+        if (cores ?? 0) == 0 && (ram ?? 0) == 0 && !node.jobs.contains(where: { $0.state == "RUNNING" }) { return .vacant }
+        if cores == 4 || ram == 4 { return .lit }
         return .half }
 }
 enum ShopKind: CaseIterable, Sendable, Equatable { case cafe, market, bakery, records, arcade }
@@ -73,11 +77,30 @@ struct CityPlot: Identifiable, Sendable {
     var id: String { plotID }
     var isCivic: Bool { node.kind == .cpu }
     var footprint: CGRect { CGRect(x: x, y: y, width: w, height: d) }
-    var civicArchetype: CivicArchetype { CivicArchetype(cores: node.cpu?.total) }
+    var civicArchetype: CivicArchetype { CivicArchetype(cores: node.cpu?.total, memoryMB: node.memoryMB?.total) }
+    var civicCrystalCount: Int { Self.civicCrystalCount(node) }
+    static func civicCrystalCount(_ node: ClusterNode) -> Int {
+        let cores = (node.cpu?.total ?? 0) / 32, ram = (node.memoryMB?.total ?? 0) / 131_072
+        return min(7, max(2, 2 + max(cores, ram))) }
     var cpuFraction: Double? { CivicActivity.fraction(for: node.cpu) }
+    var ramFraction: Double? { CivicActivity.fraction(for: node.memoryMB).map { min(1, max(0, $0)) } }
+    var wallLimitHeight: CGFloat { Self.wallLimitHeight(node.jobs) }
+    fileprivate static func wallLimitHeight(_ jobs: [ClusterJob]) -> CGFloat {
+        guard let limit = jobs.lazy.filter(\.holdsAllocation).compactMap(\.limitSeconds).filter({ $0 > 0 }).max() else { return 1 }
+        if limit <= 3600 { return 0.56 }
+        if limit >= 21_600 { return 1.16 + 0.29 * min(1, CGFloat(limit - 21_600) / 21_600) }
+        return 1 }
     var cpuBucket: Int? { CivicActivity.bucket(cpuFraction) }
     var memoryBucket: Int? { CivicActivity.bucket(CivicActivity.fraction(for: node.memoryMB)) }
     var lotCorner: (x: CGFloat, y: CGFloat) { (x + w - 1.2, y + d - 2.8) }
+    var leaseCourt: CGPoint {
+        for u: CGFloat in [0.68, 0.5, 0.82, 0.32, 0.18] {
+            let p = CGPoint(x: x + w * u, y: y + d - min(4.8, d * 0.26))
+            let pad = p.citySquare(2.5)
+            if !buildings.contains(where: { $0.footprint(at: footprint.origin).intersects(pad) }) { return p }
+        }
+        return CGPoint(x: x + w * 0.53, y: y + d - 1.6)
+    }
     func screenBounds() -> CGRect {
         buildings.reduce(footprint.cityBox(0, CityScale.plotSlabHeight).projectedBounds) { $0.union(CityVoxelBuildings.worldBounds(plot: self, building: $1).projectedBounds) }
     }
@@ -113,16 +136,19 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             var x = firstBlockX, depth: CGFloat = 0
             for node in groups[district]! {
                 let units = gpuUnits(for: node), count = units.count, columns = count <= 1 ? 1 : count <= 4 ? 2 : 4
-                let grid = Grid(columns: columns, rows: max(1, (count + columns - 1) / columns), w: style.width, d: style.depth, gap: streetWidth), ids = units.map { $0.0 }
+                let styles = units.map { DistrictStyle.style(for: kind(for: $0.1.profile)).scaled(memoryGB: $0.1.vramGB) }
+                let grid = Grid(columns: columns, rows: max(1, (count + columns - 1) / columns),
+                    w: styles.lazy.map(\.width).max() ?? style.width, d: styles.lazy.map(\.depth).max() ?? style.depth, gap: streetWidth), ids = units.map { $0.0 }
                 let block = CityBlock(node: node, district: district, plotIDs: ids, bounds: (x, y, grid.width, grid.depth))
                 for (i, unit) in units.enumerated() {
-                    let id = ids[i], site = ledger.sites[id]!, p = grid.origin(i, x: x, y: y)
+                    let id = ids[i], site = ledger.sites[id]!, p = grid.origin(i, x: x, y: y), style = styles[i]
                     var scoped = node
                     scoped.jobs = site.jobs
-                    let masses = buildings(style, id, node.name)
+                    let scale = CityPlot.wallLimitHeight(site.jobs), base = buildings(style, id, node.name)
+                    let masses = scale == 1 ? base : base.map { $0.withHeight(scale) }
                     plots.append(.init(node: scoped, bindingConfidence: site.binding, gres: unit.1,
-                        gpuIndex: i + 1, gpuCount: count, plotID: id, x: p.x, y: p.y, w: grid.w, d: grid.d, mode: site.mode, buildings: masses, hasCrane: style.hasCrane,
-                        trees: trees(style, id, p, masses), shops: shops(style, id, p, masses)))
+                        gpuIndex: i + 1, gpuCount: count, plotID: id, x: p.x, y: p.y, w: style.width, d: style.depth, mode: site.mode, buildings: masses, hasCrane: style.hasCrane,
+                        trees: trees(style, id, p, masses), shops: shops(style, id, p, base)))
                 }
                 blocks.append(block)
                 if count > 1 { lanes[block.id] = grid.lanes(in: block) }
@@ -190,13 +216,15 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                                           plots: inout [CityPlot], blocks: inout [CityBlock]) -> CGPoint? {
         guard !nodes.isEmpty else { return nil }
         let style = DistrictStyle.style(for: .civic), width = (blocks.lazy.map { $0.footprint.maxX }.max() ?? firstBlockX) - firstBlockX
-        func grid(_ cols: Int) -> Grid { Grid(columns: cols, rows: 1, w: style.width, d: style.depth, gap: streetWidth * 2) }
+        let span = CGFloat((nodes.lazy.map(CityPlot.civicCrystalCount).max() ?? 2) - 2)
+        func grid(_ cols: Int) -> Grid { Grid(columns: cols, rows: 1, w: style.width + span, d: style.depth + span * 0.8, gap: streetWidth * 2) }
         var cols = min(6, (nodes.count + 1) / 2)
         while cols > 2 && grid(cols).width > max(width, 70) { cols -= 1 }
         let lot = grid(cols), originY = gpuRowsEndY.map { $0 + style.rowGap } ?? firstRowY, originX = firstBlockX + max(0, width - lot.width).rounded() / 2
         for (index, node) in nodes.sorted(by: byName).enumerated() {
             let (x, y) = lot.origin(index, x: originX, y: originY).cityPair
-            let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = CivicArchetype(cores: node.cpu?.total)
+            let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = CivicArchetype(cores: node.cpu?.total, memoryMB: node.memoryMB?.total)
+            let span = CGFloat(CityPlot.civicCrystalCount(node) - 2), w = style.width + span, d = style.depth + span * 0.8
             let treeX: CGFloat = archetype.silo.footprint.contains(CGPoint(x: 20, y: 14.5)) ? 12 : 20
             var trees = [CGFloat(2), treeX].map { Tree(x: x + $0, y: y + 14.5, size: 0.4) }
             if archetype == .courtyard { trees.append(.init(x: x + 11, y: y + 8.5, size: Tree.plotSizes.upperBound)) }
@@ -204,9 +232,9 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 BuildingSpec(ox: $0.x, oy: $0.y, bw: $0.w, bd: $0.d, h: $0.h + CivicArchetype.slabHeight, crackSeed: false, facade: $0.facade) }
             var scoped = node
             scoped.jobs = site.jobs
-            plots.append(.init(node: scoped, gpuIndex: 1, gpuCount: 1, plotID: id, x: x, y: y, w: lot.w, d: lot.d,
+            plots.append(.init(node: scoped, gpuIndex: 1, gpuCount: 1, plotID: id, x: x, y: y, w: w, d: d,
                                   mode: site.mode, buildings: buildings, hasCrane: false, trees: trees))
-            blocks.append(.init(node: node, district: .civic, plotIDs: [id], bounds: (x, y, lot.w, lot.d)))
+            blocks.append(.init(node: node, district: .civic, plotIDs: [id], bounds: (x, y, w, d)))
         }
         return CGPoint(x: CityBridge.centerX, y: originY - 4) }
     fileprivate static func blockEntry(for block: CityBlock, worksGate: CGPoint?) -> (CGFloat, CGFloat) {
@@ -257,7 +285,10 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         return lamps.map(\.cityPair) }
     static func kind(for node: ClusterNode) -> CityDistrict {
         if node.kind == .cpu { return .civic }
-        return switch GPUTier(rawValue: node.profile) {
+        return kind(for: node.profile)
+    }
+    private static func kind(for profile: String) -> CityDistrict {
+        switch GPUTier(rawValue: profile) {
         case .h200: .metropolis
         case .rtxpro6000: .large
         case .a100, .l40s: .mid
@@ -321,7 +352,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                 result[i].fixtures.append(make(x, y)) }
             if b.h >= 8, draw("antenna") < 0.60 {
                 result[i].fixtures.append(.antennaMast(height: 1.2 + CGFloat(draw("antenna-height")) * 1.2))
-            } else if b.h >= 4, draw("water") < 0.35 { mount("\(prefix)-water", 0.65, RoofFixture.waterTower) }
+            }
             if draw("ac") < 0.55 { for n in 0..<(draw("ac-count") < 0.5 ? 1 : 2) { mount("\(prefix)-ac-\(n)", 0.45, RoofFixture.acUnit) } }
             let stack = "\(id)-smokestack"
             if i == shortest, fixtureSeed(stack) < 0.40 { mount(stack, 0.4, RoofFixture.smokestack) }
@@ -421,8 +452,8 @@ struct CityScape: Sendable { let layoutID = UUID()
     // Activity updates reuse all of the atlas geometry.
     static func geometrySignature(of snapshot: ClusterSnapshot) -> String {
         (snapshot.nodes + snapshot.cpuNodes).sorted(by: CityAtlasLayout.byName).map { node in if node.kind == .cpu { let cores = node.cpu?.total
-                return "\(node.name)|cpu|c\(cores ?? -1)|\(CivicArchetype(cores: cores).rawValue)" }
-            let resources = node.gres.map { "\($0.gpuType):\($0.count)" }.joined(separator: ",")
+                return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)" }
+            let resources = node.gres.map { "\($0.gpuType):\($0.vramGB):\($0.count)" }.joined(separator: ",")
             return "\(node.name)|\(node.profile)|\(resources)"
         }.joined(separator: "\n")
     }
@@ -440,6 +471,10 @@ struct CityScape: Sendable { let layoutID = UUID()
             city.plots[i].mode = site.mode
             city.plots[i].bindingConfidence = site.binding
             city.plots[i].gres = devices[plot.id]
+            if !plot.isCivic {
+                let scale = city.plots[i].wallLimitHeight / plot.wallLimitHeight
+                if scale != 1 { city.plots[i].buildings = plot.buildings.map { $0.withHeight(scale) } }
+            }
         }
         city.sortedPlots = drawOrder.map { city.plots[$0] }
         for i in blocks.indices { city.blocks[i].node = nodes[blocks[i].node.id]! }
@@ -496,12 +531,21 @@ struct DistrictStyle: Sendable { let accent: RGB, facadeFamilies: [RGB], treeTar
                 [Civic.limestone, Civic.clayBrick, Civic.duskStone], accent: Civic.clayBrick)]
     }()
     static func style(for district: CityDistrict) -> DistrictStyle { styles[district]! }
+    private static let memoryLots: [(gb: Double, w: CGFloat, d: CGFloat)] = [(0, 12, 9), (24, 19, 14), (48, 21, 16), (80, 25, 18), (96, 30, 20), (141, 38, 26)]
+    fileprivate func scaled(memoryGB: Double) -> Self {
+        guard memoryGB.isFinite, memoryGB > 0 else { return self }
+        let lots = Self.memoryLots, gb = min(memoryGB, lots[lots.count - 1].gb)
+        let i = lots.firstIndex { $0.gb >= gb }!, lowLot = lots[i - 1], highLot = lots[i]
+        let t = CGFloat((gb - lowLot.gb) / (highLot.gb - lowLot.gb))
+        let w = (lowLot.w + t * (highLot.w - lowLot.w)).rounded(), d = (lowLot.d + t * (highLot.d - lowLot.d)).rounded()
+        return .init(accent: accent, facadeFamilies: facadeFamilies, treeTarget: treeTarget, shopChance: shopChance, rowGap: rowGap,
+            hasCrane: hasCrane, width: w, depth: d, columns: columns, rows: rows, count: count, low: low, high: high) }
 }
 struct CivicMass: Sendable { let x, y, w, d: CGFloat, h, roofH: CGFloat, facade: RGB
     var footprint: CGRect { CGRect(x: x, y: y, width: w, height: d) } }
 enum CivicArchetype: String, Sendable { case assembly, workshop, courtyard
     static let slabHeight: CGFloat = 0.7
-    init(cores: Int?) { let n = cores ?? 0
+    init(cores: Int?, memoryMB: Int? = nil) { let n = max(cores ?? 0, (memoryMB ?? 0) / 4096)
         self = n >= 96 ? .assembly : n >= 48 ? .workshop : .courtyard }
     var halls: [CivicMass] { geometry.halls }
     var silo: CivicMass { geometry.silo }
@@ -646,13 +690,14 @@ struct LandingSite: Equatable, Sendable { let footprint: CGRect, bedrockContactZ
     var sweptFootprint: CGRect { CGRect(x: footprint.minX, y: footprint.minY, width: footprint.width + 2.5, height: footprint.height + 2.1) }
     var sweptBounds: CityWorldBox { sweptFootprint.cityBox(bedrockContactZ, activeDeckZ + 14) }
     func pose(for plot: CityPlot, ruin: RuinTier?, reclaimed: Bool = false) -> SitePose {
-        let productive = (plot.mode == .half || plot.mode == .lit) && (plot.cpuFraction ?? 0) > 0
-        return pose(powered: productive && ruin == nil && !reclaimed) }
-    func pose(powered: Bool) -> SitePose { SitePose(site: self, powered: powered) }
+        let online = plot.mode != .closed && plot.mode != .unknown
+        return .init(site: self, load: online && ruin == nil && !reclaimed ? CGFloat(plot.ramFraction ?? plot.cpuFraction ?? 0).clamped(to: 0...1) : 0) }
+    func pose(powered: Bool) -> SitePose { SitePose(site: self, load: powered ? 1 : 0) }
 }
-struct SitePose: Equatable, Sendable { let site: LandingSite, powered: Bool
-    var deckZ: CGFloat { powered ? site.activeDeckZ : site.restingDeckZ }
-    var undersideZ: CGFloat { powered ? deckZ - site.floatingDepth : site.bedrockContactZ }
+struct SitePose: Equatable, Sendable { let site: LandingSite, load: CGFloat
+    var powered: Bool { load > 0 }
+    var deckZ: CGFloat { site.restingDeckZ + (site.activeDeckZ - site.restingDeckZ) * load }
+    var undersideZ: CGFloat { site.bedrockContactZ + (site.activeDeckZ - site.floatingDepth - site.bedrockContactZ) * load }
     var lift: CGFloat { deckZ - CivicArchetype.slabHeight }
     var islandBox: CityWorldBox { site.footprint.cityBox(undersideZ, deckZ) }
     var tetherSocket: CityWorldAnchor { let r = site.footprint

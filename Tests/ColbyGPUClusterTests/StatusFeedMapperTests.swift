@@ -212,14 +212,38 @@ final class StatusFeedMapperTests: XCTestCase {
     func testPendingRouteMetadataSurvivesPublishedStatusMapping() throws {
         let document = """
         {"schema":"colby-gpu-status/1","nodes":[],"jobs":[
-          {"id":"2","state":"PENDING","reason":"Dependency","dependency":"afterok:1","partition":"gpu"},
-          {"id":"3","state":"PENDING","reason":"Reservation","reservation":"workshop","partition":"gpu"}
-        ],"reservations":[{"name":"workshop","nodes":["n[15-16]"]}]}
+          {"id":"2","state":"PD","reason":"(Dependency)","dependency":"afterok:1","partition":"gpu",
+           "gres":"cpu=16,gres/gpu=4,gres/gpu:A100=4","req_nodes":["n[15-16]"],"sched_nodes":"n[8-10]",
+           "requested_nodes":2,"submit_time":"2026-12-06T14:00:00-05:00",
+           "start_time":"2026-12-06T20:00:00Z","begin_time":"2026-12-06T19:15:00Z"},
+          {"id":"3","state":"PENDING","reason":"(BeginTime)","reservation":"workshop","partition":"gpu",
+           "gres":"gpu:1","req_nodes":"(null)","begin_time":"2026-12-06T20:30:00Z"}
+        ],"reservations":[{"name":"workshop","nodes":["n[15-16]"],
+                           "start":"2026-12-06T20:00:00Z","end":"2026-12-06T22:00:00Z"},
+                          {"name":"legacy","nodes":"n14"}]}
         """
         let snapshot = try StatusFeedMapper.snapshot(from: Data(document.utf8))
-        XCTAssertEqual(snapshot.pending.first { $0.id == "2" }?.dependency, "afterok:1")
-        XCTAssertEqual(snapshot.pending.first { $0.id == "3" }?.reservation, "workshop")
-        XCTAssertEqual(snapshot.reservationNodes?["workshop"], ["n15", "n16"])
+        let targeted = try XCTUnwrap(snapshot.pending.first { $0.id == "2" })
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-06T20:00:00Z"))
+        XCTAssertEqual(targeted.dependency, "afterok:1")
+        XCTAssertEqual(targeted.reason, "Dependency")
+        XCTAssertEqual(targeted.reqNodes, ["n15", "n16"])
+        XCTAssertEqual(targeted.schedNodes, ["n8", "n9", "n10"])
+        XCTAssertEqual(targeted.requestedNodes, 2)
+        XCTAssertEqual(targeted.submittedAt, start.addingTimeInterval(-3_600))
+        XCTAssertEqual(targeted.startEstimate, start)
+        XCTAssertEqual(targeted.gpuRequests, [JobGPURequest(type: "A100", count: 4)])
+        let wildcard = try XCTUnwrap(snapshot.pending.first { $0.id == "3" })
+        XCTAssertEqual(wildcard.reservation, "workshop")
+        XCTAssertEqual(wildcard.startEstimate, start.addingTimeInterval(1_800))
+        XCTAssertNil(wildcard.reqNodes)
+        XCTAssertNil(wildcard.schedNodes)
+        XCTAssertEqual(snapshot.reservationNodes?["legacy"], ["n14"])
+        XCTAssertEqual(snapshot.reservations, [
+            ClusterReservation(name: "workshop", nodes: ["n15", "n16"], start: start, end: start.addingTimeInterval(7_200)),
+        ])
+        let encoded = try JSONEncoder().encode(snapshot)
+        XCTAssertEqual(try JSONDecoder().decode(ClusterSnapshot.self, from: encoded), snapshot)
     }
 
     func testGeneratedAtUsesTheDocumentTimestamp() throws {
@@ -433,6 +457,7 @@ final class StatusFeedMapperTests: XCTestCase {
         XCTAssertFalse(snapshot.hasMissingHubSchedulerData)
         XCTAssertTrue(snapshot.queuePublished)
         XCTAssertNil(snapshot.reservationNodes)
+        XCTAssertNil(snapshot.reservations)
         XCTAssertEqual(snapshot.coverage?["nodes"]?.observedAt, snapshot.generatedAt.addingTimeInterval(-4))
         let gpu = try XCTUnwrap(snapshot.nodes.first { $0.name == "g1" })
         XCTAssertEqual(gpu.schedulerState, "mixed+maint")

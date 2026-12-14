@@ -123,6 +123,12 @@ class TestGresParsing(unittest.TestCase):
         # node published `gpus_used: 0` on 2026-10-08.
         self.assertEqual(ps.parse_gres("gres/gpu:H200:2"), {"h200": ("H200", 2)})
 
+    def test_tres_gpu_total_is_not_counted_again_as_a_typed_gpu(self):
+        raw = "cpu=16,gres/gpu=4,gres/gpu:RTX_PRO_6000=3,gres/gpu:L40S=1"
+        self.assertEqual(ps.parse_gres(raw), {
+            "rtx_pro_6000": ("RTX_PRO_6000", 3), "l40s": ("L40S", 1),
+        })
+
 
 class TestStateMapping(unittest.TestCase):
     def test_known_states(self):
@@ -297,6 +303,10 @@ class TestNodelistExpansion(unittest.TestCase):
     def test_zero_padding(self):
         self.assertEqual(ps.expand_nodelist("gpu[01-03]"), ["gpu01", "gpu02", "gpu03"])
 
+    def test_unpadded_range_across_a_digit_boundary_and_compound_hostlist(self):
+        self.assertEqual(ps.expand_nodelist("n[8-10],rack[1-2]n[01,03]"),
+                         ["n8", "n9", "n10", "rack1n01", "rack1n03", "rack2n01", "rack2n03"])
+
     def test_simple_and_multiple_names(self):
         self.assertEqual(ps.expand_nodelist("n1"), ["n1"])
         self.assertEqual(ps.expand_nodelist("n1,n2"), ["n1", "n2"])
@@ -323,8 +333,25 @@ class TestSqueueParsing(unittest.TestCase):
         self.assertEqual(by_id["1004"]["nodes"], [])
         self.assertEqual(by_id["1004"]["reason"], "Resources")
         self.assertEqual(by_id["1004"]["start_estimate"], ps.to_iso8601("2026-10-06T09:00:00"))
+        self.assertEqual(by_id["1004"]["requested_nodes"], 2)
+        self.assertEqual(by_id["1004"]["req_nodes"], ["n15", "n16"])
+        self.assertEqual(by_id["1004"]["sched_nodes"], ["n16", "n22"])
+        self.assertEqual(by_id["1004"]["submit_time"], "2026-10-05T14:15:00-04:00")
         self.assertNotIn("start_time", by_id["1004"])
         self.assertIsNone(by_id["1005"]["time_limit_s"])
+        self.assertNotIn("req_nodes", by_id["1005"])
+        self.assertNotIn("sched_nodes", by_id["1005"])
+
+    def test_compact_state_keeps_begin_time_and_reason_without_allocating_nodes(self):
+        line = ("9|me|bench|PD|0:00|30:00|1|n99|(BeginTime)|2026-12-10T20:00:00Z|gpu|"
+                "gres/gpu:RTX_PRO_6000:3|||16|None|n15|2026-12-10T14:25:00-05:00")
+        job, = ps.parse_squeue(line)
+        self.assertEqual(job["nodes"], [])
+        self.assertEqual(job["gpus"], 3)
+        self.assertEqual(job["reason"], "BeginTime")
+        self.assertEqual(job["start_estimate"], "2026-12-10T20:00:00+00:00")
+        self.assertEqual(job["sched_nodes"], ["n15"])
+        self.assertNotIn("req_nodes", job)
 
     def test_retains_scheduler_dependency_and_reservation(self):
         line = "42|alice|eval|PENDING|0:00|1:00:00|1||Dependency|N/A|gpu|gpu:1|afterok:41|workshop"
@@ -361,6 +388,17 @@ class TestReservationParsing(unittest.TestCase):
 
     def test_blank_input(self):
         self.assertEqual(ps.parse_reservations(""), [])
+
+    def test_multiline_reservation_uses_timed_window_not_comment_tokens(self):
+        raw = """ReservationName=night StartTime=2026-11-01T01:30:00-04:00
+   EndTime=2026-11-01T01:15:00-05:00 Duration=00:45:00
+   Nodes=n[8-10] Users=ALL
+   Comment=Watch Nodes=n99
+ReservationName=invalid StartTime=Unknown EndTime=Unknown Nodes=n99"""
+        record, = ps.parse_reservations(raw)
+        self.assertEqual(record["nodes"], ["n8", "n9", "n10"])
+        self.assertEqual(dt.datetime.fromisoformat(record["end"]) - dt.datetime.fromisoformat(record["start"]),
+                         dt.timedelta(minutes=45))
 
 
 class TestAtomicWrite(unittest.TestCase):
@@ -703,7 +741,8 @@ class TestMainInProcess(unittest.TestCase):
             if command[0] == "squeue":
                 self.assertIn("%S", command[-1])
                 self.assertIn("%P", command[-1])
-                self.assertNotIn("%V", command[-1])
+                self.assertTrue({"%D", "%n", "%Y", "%V"} <= set(command[-1].split("|")))
+                self.assertEqual(kwargs["env"]["SLURM_TIME_FORMAT"], "%Y-%m-%dT%H:%M:%S%z")
             key = tuple(command if command[0] == "scontrol" else command[:1])
             fixture = captures[key]
             output = read_fixture(fixture)

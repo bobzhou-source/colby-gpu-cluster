@@ -11,9 +11,9 @@ final class CrewLedgerTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
 
-    private func job(_ id: String, on hosts: String, gpus: Int = 1, cores: Int? = nil, elapsed: Int = 7_200) -> ClusterJob {
+    private func job(_ id: String, on hosts: String, gpus: Int = 1, cores: Int? = nil, elapsed: Int = 7_200, limit: Int = 14_400) -> ClusterJob {
         ClusterJob(id: id, user: "researcher", name: "run", state: "RUNNING", elapsedSeconds: elapsed,
-                   limitSeconds: 14_400, remainingSeconds: 7_200, nodeList: hosts, reason: "",
+                   limitSeconds: limit, remainingSeconds: max(0, limit - elapsed), nodeList: hosts, reason: "",
                    gpuRequests: gpus > 0 ? [.init(type: nil, count: gpus)] : nil,
                    partition: gpus > 0 ? "gpu" : "cpu", cpus: cores)
     }
@@ -69,7 +69,9 @@ final class CrewLedgerTests: XCTestCase {
             XCTAssertEqual(crew.members.count, occupied.count)
             for plot in plots {
                 let supply = (rooms[plot] ?? []).reduce(0) { $0 + $1.roomCapacity }
-                XCTAssertEqual(Double(occupied.count { $0.building.plotID == plot }), Double(supply) * 0.615, accuracy: 0.5)
+                let site = try XCTUnwrap(city.plots.first { $0.id == plot })
+                let capacity = BuildingPlan.staffingCapacity(for: site, installed: supply)
+                XCTAssertEqual(occupied.count { $0.building.plotID == plot }, Int((Double(capacity) * 0.6).rounded()))
             }
         }
         let original = ledger.locations
@@ -82,38 +84,99 @@ final class CrewLedgerTests: XCTestCase {
         assertConserved(ledger)
     }
 
-    func testBusyGPUFillsItsEraShareOfFinishedRoomsAndLightLoadCutsItBack() throws {
-        let ledger = CrewLedger()
-        var previous = 0
-        for (elapsed, peak) in [(300, 0.35), (1_800, 0.60), (7_200, 0.67), (20_000, 0.80), (48_000, 0.90)] {
-            let city = CityScape.build(snapshot: .init(generatedAt: now, nodes: [node("n1", [job("33", on: "n1", elapsed: elapsed)])],
-                                                     pending: []))
-            let plot = try XCTUnwrap(city.plots.first)
-            let supply = plans(city)
-            let buildings = try XCTUnwrap(supply[plot.id])
-            let capacity = buildings.reduce(0) { $0 + $1.roomCapacity }
-            ledger.reconcile(scape: city, plans: supply, pending: [], telemetry: telemetry(plot, compute: 100, vram: 1))
-            let occupied = ledger.occupiedRooms
-            XCTAssertEqual(occupied.count, Int((Double(capacity) * peak).rounded()))
-            XCTAssertGreaterThan(occupied.count, previous)
-            previous = occupied.count
-
-            let night = CityWindowLight(darkness: 1)
-            for building in buildings {
-                let lit = RoomEmissionMask(plan: building, occupied: occupied, powered: true, light: night)
-                XCTAssertTrue(building.rooms.allSatisfy { !lit.contains($0.id.index + 1) || occupied.contains($0.id) })
-                XCTAssertEqual(lit.roomCount, occupied.count { $0.building == building.id })
-                XCTAssertEqual(RoomEmissionMask(plan: building, occupied: occupied, powered: false, light: night).roomCount, 0)
-            }
-
-            ledger.reconcile(scape: city, plans: supply, pending: [], telemetry: telemetry(plot, compute: 4, vram: 1))
-            let pinned = ledger.occupiedRooms.count
-            XCTAssertLessThan(Double(pinned), Double(occupied.count) * 0.60, "Pinned memory is not busy compute")
-            ledger.reconcile(scape: city, plans: supply, pending: [], telemetry: telemetry(plot, compute: 4, vram: 0.05))
-            XCTAssertLessThan(ledger.occupiedRooms.count, pinned)
-            XCTAssertGreaterThan(ledger.occupiedRooms.count, 0)
-            assertConserved(ledger)
+    func testMemoryFillsRoomsWhileUtilizationChangesOnlyWorkerPace() throws {
+        let city = CityScape.build(snapshot: .init(generatedAt: now, nodes: [node("n1", [job("33", on: "n1")])], pending: []))
+        let plot = try XCTUnwrap(city.plots.first), supply = plans(city), ledger = CrewLedger()
+        let buildings = try XCTUnwrap(supply[plot.id])
+        let capacity = BuildingPlan.staffingCapacity(for: plot, installed: buildings.reduce(0) { $0 + $1.roomCapacity })
+        func observe(_ util: Double, _ fill: Double) {
+            ledger.reconcile(scape: city, plans: supply, pending: [], telemetry: telemetry(plot, compute: util, vram: fill))
         }
+        observe(100, 1)
+        let occupied = ledger.occupiedRooms, fast = try XCTUnwrap(ledger.workerPace[plot.id])
+        XCTAssertEqual(occupied.count, capacity)
+        observe(4, 1)
+        XCTAssertEqual(ledger.occupiedRooms, occupied, "Pinned memory keeps the same rooms in use")
+        XCTAssertLessThan(try XCTUnwrap(ledger.workerPace[plot.id]), fast)
+        observe(4, 0.20)
+        let night = CityWindowLight(darkness: 1)
+        for building in buildings {
+            let lit = RoomEmissionMask(plan: building, occupied: ledger.occupiedRooms, powered: true, light: night)
+            XCTAssertEqual(lit.roomCount, ledger.occupiedRooms.count { $0.building == building.id })
+            XCTAssertTrue(building.rooms.allSatisfy { !lit.contains($0.id.index + 1) || ledger.occupiedRooms.contains($0.id) })
+        }
+        XCTAssertEqual(ledger.occupiedRooms.count, Int((Double(capacity) * 0.2).rounded()))
+        assertConserved(ledger)
+    }
+
+    func testDeviceMemoryOrdersFixedLotSizes() {
+        let devices: [(String, Double)] = [("h200", 141), ("rtxpro6000", 96), ("a100", 80), ("l40s", 48), ("l4", 24)]
+        let nodes = devices.enumerated().map { i, d in
+            ClusterNode(name: "n\(i)", gres: [.init(gpuType: d.0, profile: d.0, vramGB: d.1, count: 1, used: 0)],
+                        state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
+        }
+        let city = CityScape.build(snapshot: .init(generatedAt: now, nodes: nodes, pending: []))
+        let areas = city.plots.map { $0.w * $0.d }
+        XCTAssertEqual(areas.count, devices.count)
+        XCTAssertTrue(zip(areas, areas.dropFirst()).allSatisfy { $0 > $1 })
+    }
+
+    func testWallLimitChangesHeightWithoutMovingOrResizingTheLot() throws {
+        func snapshot(_ limit: Int) -> ClusterSnapshot {
+            .init(generatedAt: now, nodes: [node("n1", [job("33", on: "n1", elapsed: 60, limit: limit)])], pending: [])
+        }
+        let short = CityScape.build(snapshot: snapshot(3600)), long = short.updatingActivity(from: snapshot(43_200))
+        let lab = try XCTUnwrap(short.plots.first), citadel = try XCTUnwrap(long.plots.first)
+        XCTAssertEqual(short.layoutID, long.layoutID)
+        XCTAssertEqual(lab.footprint, citadel.footprint)
+        XCTAssertEqual(lab.buildings.map { $0.footprint(at: .zero) }, citadel.buildings.map { $0.footprint(at: .zero) })
+        XCTAssertGreaterThan(citadel.buildings.map(\.h).max() ?? 0, (lab.buildings.map(\.h).max() ?? 0) * 2)
+    }
+
+    func testMemoryRiseParksBeforeOccupyingAndFallWalksBackToTheSameCar() throws {
+        let city = CityScape.build(snapshot: .init(generatedAt: now, nodes: [node("n1", [job("33", on: "n1")])], pending: []))
+        let plot = try XCTUnwrap(city.plots.first), paths = CitySceneStaticPaths(scape: city), supply = plans(city)
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths), ledger = CrewLedger()
+        var cars = CityVehicleSystem()
+        func observe(_ fill: Double, _ second: Int) {
+            ledger.reconcile(scape: city, plans: supply, pending: [],
+                             telemetry: telemetry(plot, compute: 50, vram: fill), commuteAt: now + Double(second))
+        }
+        let rain = CityWorldPolicy(night: 0, weatherTier: .surge, storm: false, wind: 0)
+        func sample(_ second: Int) -> CityVehicleFrame {
+            let date = now + Double(second)
+            cars.reconcileCommutes(ledger.commuteOrders)
+            let frame = cars.frame(scape: city, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1)
+            let street = ledger.advance(vehicles: frame, activities: [], openCafes: [], policy: rain,
+                                        population: .init(), agents: agents, at: date)
+            agents.advance(to: date, drivers: .init(), policy: rain, activityCitizens: street)
+            return frame
+        }
+        observe(0.10, 0)
+        let occupied = ledger.occupiedRooms
+        observe(0.30, 1)
+        let car = try XCTUnwrap(ledger.commuteOrders.keys.first)
+        XCTAssertEqual(ledger.occupiedRooms, occupied)
+        XCTAssertNotEqual(sample(1).assets[car]?.phase, .parked)
+        var walkingIn = false
+        for t in stride(from: 3, through: 135, by: 2) {
+            _ = sample(t)
+            walkingIn = walkingIn || ledger.locations.values.contains(.walking(plot.id))
+            if ledger.occupiedRooms.count == ledger.crews["33"]?.members.count { break }
+        }
+        XCTAssertTrue(walkingIn)
+        XCTAssertGreaterThan(ledger.occupiedRooms.count, occupied.count)
+        observe(0.10, 136)
+        XCTAssertEqual(ledger.occupiedRooms, occupied)
+        let pickup = sample(136)
+        XCTAssertEqual(pickup.assets[car]?.phase, .parked)
+        XCTAssertTrue(ledger.locations.values.contains(.walking(plot.id)))
+        var droveAway = false
+        for t in stride(from: 138, through: 260, by: 2) {
+            droveAway = droveAway || sample(t).assets[car]?.phase == .departing
+            if droveAway { break }
+        }
+        XCTAssertTrue(droveAway)
     }
 
     func testConfirmedStallKeepsAnOperatorButFreeAndIdlePlotsStayDark() throws {
@@ -125,7 +188,8 @@ final class CrewLedgerTests: XCTestCase {
         let stalled = telemetry(plot, compute: 1, vram: 0.9, stalled: true)
         ledger.reconcile(scape: city, plans: full, pending: [], telemetry: stalled)
         let capacity = try XCTUnwrap(full[plot.id]).reduce(0) { $0 + $1.roomCapacity }
-        XCTAssertEqual(ledger.occupiedRooms.count, max(1, Int((Double(capacity) * 0.18).rounded())))
+        let staffed = BuildingPlan.staffingCapacity(for: plot, installed: capacity)
+        XCTAssertEqual(ledger.occupiedRooms.count, max(1, Int((Double(staffed) * 0.9).rounded())))
         let pavilion = try XCTUnwrap(full[plot.id]?.first { $0.roomCapacity > 0 })
         var glazing = MasonryInventory()
         glazing.add(mass: 0, floor: 0, side: false, distanceFromCorner: 0, position: .zero, width: 2, height: 2)
@@ -214,6 +278,11 @@ final class CrewLedgerTests: XCTestCase {
         let plot = try XCTUnwrap(city.plots.first {
             $0.mode == .lit && !$0.node.jobs.isEmpty && agents.cafeSeats[$0.id]?.isEmpty == false
         })
+        var citadelSnapshot = CityDioramaFixture.snapshot
+        let host = try XCTUnwrap(citadelSnapshot.nodes.firstIndex { $0.id == plot.node.id })
+        citadelSnapshot.nodes[host].jobs = [job("60", on: plot.node.name, gpus: plot.gpuCount, limit: 43_200)]
+        let citadel = try XCTUnwrap(CityScape.build(snapshot: citadelSnapshot).plots.first { $0.id == plot.id })
+        XCTAssertEqual(citadel.shops, plot.shops, "Job height must not change street-level café placement")
         let ledger = CrewLedger()
         let buildings = BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
         ledger.reconcile(scape: city, plans: [plot.id: buildings], pending: [], telemetry: telemetry(plot, compute: 100, vram: 1))
@@ -367,6 +436,8 @@ final class CitySceneTests: XCTestCase {
         let worker = try XCTUnwrap(plan.operationalRooms.last)
         let occupied = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night)
         let vacant = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night)
+        let stalled = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
+                                       material: .init(stalled: true, running: true))
         XCTAssertEqual(occupied.roomCount, 1)
         XCTAssertEqual(vacant.roomCount, 0)
         let beacon = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
@@ -375,8 +446,14 @@ final class CitySceneTests: XCTestCase {
         XCTAssertNotEqual(occupied.hardwareOnly, beacon.hardwareOnly)
         XCTAssertEqual(vacant.glazingOnly, .empty)
         for pane in plan.apertures {
-            XCTAssertEqual(occupied.contains(pane.room.index + 1), pane.room == worker.id)
-            XCTAssertFalse(vacant.contains(pane.room.index + 1))
+            let group = pane.room.index + 1
+            XCTAssertEqual(occupied.contains(group), pane.room == worker.id)
+            XCTAssertFalse(vacant.contains(group))
+            let active = occupied.emission(group, maximum: 180), repairing = stalled.emission(group, maximum: 180)
+            if pane.room == worker.id {
+                XCTAssertGreaterThan(repairing, 0)
+                XCTAssertLessThan(repairing, active)
+            } else { XCTAssertEqual(repairing, 0) }
         }
     }
 

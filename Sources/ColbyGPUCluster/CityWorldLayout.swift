@@ -142,7 +142,7 @@ struct CityRoadFrontages: Sendable { struct Span: Sendable { let road: Int, segm
 }
 struct CityRoadCondition: @unchecked Sendable { let id = UUID(), paint: [CitySceneStaticPaths.RoadPaintBatch], lamps: [CityFootKey: AbandonmentStage], asphalt: Path
   let puddles: [CityRoadNetwork.Puddle], puddleInk: [CityWeatherFX.PuddleInk], puddleIndex: CitySceneStaticPaths.ProjectedCullIndex, closures: CityRoadClosures
-  var inactivePropSurfaces: [CGRect] = []
+  var inactivePropSurfaces: [CGRect] = [], quarantine: [CGRect] = []
   func permitsProp(_ rect: CGRect, attachedTo road: CGPoint? = nil) -> Bool {
     !inactivePropSurfaces.contains { patch in patch.intersects(rect) || road.map { patch.contains($0) } == true } }
   func lampStage(at point: CGPoint) -> AbandonmentStage? { lamps[CityFootKey(point)] }
@@ -491,7 +491,7 @@ struct CityPlacementPlan: Sendable, Equatable { private typealias Model = CityVo
       return CGRect(origin: bounds.origin, size: .init(width: max(bounds.width, d), height: max(bounds.height, d))).cityBox(0, CityScale.world(Model.stopSignTopTexels)) } }
   var activities: [String: CityWorldDirector.ActivityScene] = [:], props: [Prop]
   fileprivate(set) var commuteSpots: [String: [CityParkingSpot]], fleetSpots: [String: CityParkingSpot], occupiedBays: [CityParkingSpot]
-  var cpuQueueSlots: [CGPoint] = [], queueAnchors: [CGPoint] = [], telemetryFrontages: [String: CityTelemetryFrontage] = [:], trafficSignals: [TrafficSignalPost] = []
+  var queueAnchors: [CGPoint] = [], telemetryFrontages: [String: CityTelemetryFrontage] = [:], trafficSignals: [TrafficSignalPost] = []
   var stopSigns: [StopSignPost] = [], fantasy = CityFantasySites()
   func keepingIntactProps(_ condition: CityRoadCondition?, scape: CityScape) -> Self { guard let condition, !condition.inactivePropSurfaces.isEmpty else { return self }
     var plan = self
@@ -499,7 +499,6 @@ struct CityPlacementPlan: Sendable, Equatable { private typealias Model = CityVo
     func intact(_ r: CGRect, _ i: Int) -> Bool { condition.permitsProp(r, attachedTo: scape.trafficControl.approaches[i].stopLine) }
     plan.trafficSignals = trafficSignals.filter { intact($0.footprint, $0.approach) }
     plan.stopSigns = stopSigns.filter { intact($0.footprint, $0.approach) }
-    plan.cpuQueueSlots = cpuQueueSlots.filter { condition.permitsProp($0.citySquare(0.2)) }
     plan.queueAnchors = queueAnchors.filter { !condition.closures.blocks($0, $0) }
     plan.telemetryFrontages = telemetryFrontages.filter { condition.permitsProp($0.value.staging.cityFoot.citySquare(0.49)) }
     return plan } }
@@ -573,10 +572,9 @@ enum CityPlacementResolver { static let slabZ: CGFloat = CityWorldDirector.plotS
     let clearance = CityOccupancy.parkedCarBlockers, parking = Mask(clearance), gapToCar = clearance[.parkedCar]!
     var free = [scape.parkingLotSpots, scape.parkingBays].joined().compactMap { spot -> (spot: CityParkingSpot, rect: CGRect)? in let rect = spot.footprint
       return occupancy.isClear(rect, against: parking) ? (spot, rect) : nil }
-    func takeSpot(_ plot: CityPlot, preferLot: Bool) -> CityParkingSpot? { let p = plot.footprint.cityCenter
+    func takeSpot(_ plot: CityPlot) -> CityParkingSpot? { let p = plot.footprint.cityCenter
       var best: Int?, score = CGFloat.infinity
       for i in free.indices { let spot = free[i].spot
-        if preferLot, spot.target == .bay, let best, free[best].spot.target != .bay { break }
         let dx = spot.center.x - p.x, dy = spot.center.y - p.y, distance = dx * dx + dy * dy
         if distance < score { (best, score) = (i, distance) } }
       guard let best else { return nil }
@@ -585,13 +583,13 @@ enum CityPlacementResolver { static let slabZ: CGFloat = CityWorldDirector.plotS
       occupancy.register(rect: rect, tag: .parkedCar)
       if spot.target == .bay { plan.occupiedBays.append(spot) }
       return spot }
-    for plot in scape.plots where plan.fleetSpots[plot.node.name] == nil { guard let spot = takeSpot(plot, preferLot: false) else { break }
+    for plot in scape.plots where plan.fleetSpots[plot.node.name] == nil { guard let spot = takeSpot(plot) else { break }
       plan.fleetSpots[plot.node.name] = spot }
-    let destinations = scape.plots.sorted { $0.id < $1.id }
-    allocation: while !destinations.isEmpty && !free.isEmpty { for plot in destinations { guard let spot = takeSpot(plot, preferLot: true) else { break allocation }
+    let destinations = scape.plots.sorted { ($0.x, $0.y, $0.id) < ($1.x, $1.y, $1.id) }
+    allocation: while !destinations.isEmpty && !free.isEmpty { for plot in destinations {
+        guard let spot = takeSpot(plot) else { break allocation }
         plan.commuteSpots[plot.id, default: []].append(spot) } }
     for plot in scape.plots { plan.telemetryFrontages[plot.id] = telemetryFrontage(for: plot, scape: scape, occupancy: occupancy) }
-    if let gate = scape.worksGate { plan.cpuQueueSlots = cpuQueueSlots(gate: gate, occupancy: occupancy) }
     plan.queueAnchors = CityVehicleSystem.validatedQueueAnchors(occupancy: occupancy)
     return plan }
   static let trafficPostWalkGap: CGFloat = (CityNavGraph.blockers[.lamp] ?? 0) + 0.06, trafficPostBlockers: [CityOccupancy.Tag: CGFloat] = CityOccupancy.propBlockers
@@ -897,16 +895,21 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     func encloses(_ point: CGPoint) -> Bool { extent.contains(point) && buckets[y.cell(point.y) * x.count + x.cell(point.x)].contains { bounds[$0].contains(point) } }
   }
   func roadCondition(scape: CityScape, stages: [AbandonmentStage], lamps: [CityFootKey: AbandonmentStage],
-             reusing previous: CityRoadClosures?, reclaimedPlots: Set<String> = []) -> CityRoadCondition? {
-    guard !lamps.isEmpty || !reclaimedPlots.isEmpty || stages.contains(where: { $0 != .maintained }) else { return nil }
+             reusing previous: CityRoadClosures?, reclaimedPlots: Set<String> = [], quarantine: Set<String> = []) -> CityRoadCondition? {
+    guard !lamps.isEmpty || !reclaimedPlots.isEmpty || !quarantine.isEmpty || stages.contains(where: { $0 != .maintained }) else { return nil }
     let paint = Self.makeRoadPaint(scape: scape, frontages: roadFrontages, stages: stages), asphalt = Self.pavedPath(paint, valley: canyon?.rim)
     var puddles: [CityRoadNetwork.Puddle] = [], ink: [CityWeatherFX.PuddleInk] = []
     for i in puddleAnchors.indices where asphalt.contains(puddleAnchors[i].projected) { puddles.append(puddleAnchors[i])
       ink.append(puddleInk[i]) }
-    let detected = roadFrontages.closures(stages: stages), matching = previous.flatMap { $0.footprints == detected.footprints ? $0 : nil }
+    let barricades = quarantine.isEmpty ? [] : roadFrontages.spans.compactMap { span -> CGRect? in
+      let localFrontage = !span.protected || span.segment.isArterial && span.segment.marking == .street
+      guard localFrontage, !span.plots.isEmpty, span.plots.allSatisfy(quarantine.contains) else { return nil }
+      return span.segment.strip(half: span.segment.verge) }
+    let detected = CityRoadClosures(footprints: roadFrontages.closures(stages: stages).footprints + barricades)
+    let matching = previous.flatMap { $0.footprints == detected.footprints ? $0 : nil }
     let closures = detected.isEmpty ? CityRoadClosures.empty : matching ?? detected, inactive = roadFrontages.inactivePropSurfaces(stages: stages, reclaimedPlots: reclaimedPlots)
     return CityRoadCondition(paint: paint, lamps: lamps, asphalt: asphalt, puddles: puddles, puddleInk: ink,
-      puddleIndex: .init(bounds: puddles.map(\.projectedBounds)), closures: closures, inactivePropSurfaces: inactive) }
+      puddleIndex: .init(bounds: puddles.map(\.projectedBounds)), closures: closures, inactivePropSurfaces: inactive, quarantine: barricades) }
   private static func pavedPath(_ paint: [RoadPaintBatch], valley: CGRect?) -> Path { var path = Path()
     for batch in paint where batch.stage < .derelict && batch.visible(above: valley) { path.addPath(batch.paint.asphalt) }
     return path }

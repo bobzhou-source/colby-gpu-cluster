@@ -491,8 +491,8 @@ struct CitySceneView: View {
                 if next <= clock.now { next = clock.now + step }
             }
         }
-        .task(id: live ? director.nextLeaseBoundary : nil) {
-            guard live, let boundary = director.nextLeaseBoundary else { return }
+        .task(id: live ? director.nextWorldBoundary : nil) {
+            guard live, let boundary = director.nextWorldBoundary else { return }
             if await waitUntil(boundary) { reconcileSimulation(at: .now) }
         }
         .task(id: scrollZoomHoldUntil) {
@@ -568,7 +568,7 @@ struct CitySceneView: View {
             interactionSurface(scape, viewport: viewport, date: date)
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
-                    now: date, viewportHeight: viewport.height).cityChrome(at: .topTrailing)
+                    now: date, viewportHeight: viewport.height, frame: world.frame).cityChrome(at: .topTrailing)
             } else if live, selectedPlotID == nil {
                 sceneStateChip(refreshState: refreshState, empty: scape.plots.isEmpty).cityChrome(at: .topLeading)
             }
@@ -711,7 +711,7 @@ struct CitySceneView: View {
         guard nextBand != band else { return }
         band = nextBand
     }
-    func hud(for plot: CityPlot, isStale: Bool = false, now: Date = Date(), viewportHeight: CGFloat = 600) -> CityHUDView {
+    func hud(for plot: CityPlot, isStale: Bool = false, now: Date = Date(), viewportHeight: CGFloat = 600, frame: CityFrameState) -> CityHUDView {
         CityHUDView(
             plot: plot,
             isStale: isStale,
@@ -724,6 +724,7 @@ struct CitySceneView: View {
             showsSSHCommand: store.activeSource?.usesSSH == true && !store.isStatusPageFallback,
             showsTelemetry: !store.gpuTelemetry.isEmpty,
             now: now,
+            activity: frame.activityText(for: plot.id),
             onDismiss: { selectedPlotID = nil }
         )
     }

@@ -124,18 +124,18 @@ final class AllocationLedgerTests: XCTestCase {
         let base = snapshot([node([job("10", index: 2), job("20")], used: 2)])
         let scape = CityScape.build(snapshot: base)
         let world = CityWorldSimulation()
-        func reading(_ value: Double, after seconds: TimeInterval, in replacement: CityScape? = nil) -> CityTelemetryDirectives {
+        func reading(_ value: Double, after seconds: TimeInterval, in replacement: CityScape? = nil, fill: Double = 0.9) -> CityTelemetryDirectives {
             let city = replacement ?? scape
             let date = now.addingTimeInterval(seconds)
             let sample = GPUTelemetrySnapshot(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [
-                .init(index: 2, name: "H200", utilizationPercent: value, memoryUsedMiB: 1024, memoryTotalMiB: 8192),
+                .init(index: 2, name: "H200", utilizationPercent: value, memoryUsedMiB: 8192 * fill, memoryTotalMiB: 8192),
                 .init(index: 0, name: "H200", utilizationPercent: 0, memoryUsedMiB: 2048, memoryTotalMiB: 8192),
             ])])
             world.reconcile(scape: city, date: date, reduceMotion: true, identity: identity, telemetry: sample)
             return world.telemetryDirectives(scape: city, telemetry: sample, date: date)
         }
         let first = reading(2, after: 0)
-        XCTAssertEqual(first["n1-gpu3"]?.vramFraction, 0.125)
+        XCTAssertEqual(first["n1-gpu3"]?.vramFraction, 0.9)
         XCTAssertEqual(first["n1-gpu1"]?.vramFraction, 0.25)
         XCTAssertNil(first["n1-gpu2"]?.vramFraction)
         XCTAssertEqual(first["n1-gpu3"]?.isStalled, false)
@@ -153,6 +153,9 @@ final class AllocationLedgerTests: XCTestCase {
         XCTAssertEqual(reading(1, after: 105, in: replacement)["n1-gpu3"]?.isStalled, false)
         XCTAssertEqual(reading(1, after: 190, in: replacement)["n1-gpu3"]?.isStalled, false,
                        "A telemetry gap must restart the evidence window")
+        XCTAssertEqual(reading(0, after: 200, in: replacement, fill: 0.89)["n1-gpu3"]?.isStalled, false)
+        XCTAssertEqual(reading(0, after: 210, in: replacement)["n1-gpu3"]?.isStalled, true)
+        XCTAssertEqual(reading(0, after: 220, in: replacement, fill: 0.1)["n1-gpu3"]?.isStalled, false)
     }
 }
 
@@ -204,22 +207,22 @@ final class CityEconomyIntegrationTests: XCTestCase {
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let world = CityWorldSimulation()
-        func report(_ utilization: Double, at seconds: TimeInterval) {
+        func report(_ utilization: Double, memory: Double, at seconds: TimeInterval) {
             let date = now.addingTimeInterval(seconds)
             let telemetry = GPUTelemetrySnapshot(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [
-                .init(index: 0, name: "H200", utilizationPercent: utilization, memoryUsedMiB: 32, memoryTotalMiB: 1_024),
+                .init(index: 0, name: "H200", utilizationPercent: utilization, memoryUsedMiB: memory, memoryTotalMiB: 1_024),
             ])])
             world.reconcile(scape: scape, date: date, reduceMotion: true, observation: .init(snapshot: snapshot, telemetry: telemetry))
         }
-        report(97, at: 0)
+        report(97, memory: 800, at: 0)
         let full = world.crewLedger.occupiedRooms
-        report(4, at: 5)
+        report(4, memory: 160, at: 5)
         let quiet = world.crewLedger.occupiedRooms
         XCTAssertFalse(quiet.isEmpty)
         XCTAssertTrue(quiet.isStrictSubset(of: full))
         let expired = world.frame(scape: scape, staticPaths: paths, date: now.addingTimeInterval(66),
                                   band: .street, reduceMotion: true)
-        XCTAssertGreaterThan(expired.occupiedRooms.count, quiet.count)
+        XCTAssertEqual(expired.occupiedRooms, quiet, "Stale memory does not cause another commute")
         XCTAssertEqual(expired.directives.telemetry[try XCTUnwrap(scape.plots.first).id]?.isStale, true)
     }
 

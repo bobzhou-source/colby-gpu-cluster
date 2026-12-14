@@ -1,0 +1,36 @@
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+final class MythicArtTests: XCTestCase {
+    func testThermalChargeRunsFromTailToHeadAndTorrentLandsOnSelectedPlot() {
+        var pose = KaijuPose(x: 12, y: 18, heading: 1, bob: 0)
+        pose.target = CGPoint(x: 12, y: 78)
+        pose.dorsalCharge = 0.41
+        var rig = KaijuRig(pose, still: true)
+        var charge: [Float] = []
+        rig.forEachSpine { _, strength, _ in charge.append(strength) }
+        XCTAssertGreaterThan(charge[0], 0.6)
+        XCTAssertEqual(charge.last, 0)
+
+        pose.dorsalCharge = 1
+        pose.skyBeam = 0.85
+        rig = KaijuRig(pose, still: true)
+        XCTAssertGreaterThan(rig.spinePower(charge.count - 1), 0.15)
+        XCTAssertGreaterThan(rig.mouth.y, Float(pose.y), "Muzzle must face the selected district")
+        XCTAssertEqual(rig.beamTip.x, 12, accuracy: 0.001)
+        XCTAssertEqual(rig.beamTip.y, 78, accuracy: 0.001)
+        XCTAssertLessThan(rig.beamTip.z, rig.mouth.z, "Targeted plasma descends to the impact instead of firing into the sky")
+    }
+
+    func testUFOOnlyDrawsTheGolemsGazeWhenItIsPresent() {
+        let kaiju = KaijuPose(x: 5, y: 9, heading: 1, bob: 0)
+        let saucer = CityWorldDirector.UFOEvent(x: 32, y: 54, altitude: 20, beam: 1)
+        let lookingAt = CityTitanGaze.target(hover: nil, busyCPU: nil, ufo: saucer, kaiju: kaiju, seconds: 1)
+        XCTAssertEqual(lookingAt, saucer.projectedCenter)
+        var hidden = saucer
+        hidden.visible = false
+        let fallback = CityTitanGaze.target(hover: nil, busyCPU: nil, ufo: hidden, kaiju: kaiju, seconds: 1)
+        XCTAssertEqual(fallback, IsoProjection.project(kaiju.x, kaiju.y, 12))
+    }
+}

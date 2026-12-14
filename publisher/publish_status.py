@@ -68,7 +68,8 @@ STATE_MAP = {
 }
 
 SINFO_FORMAT = "NodeList:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,Reason:|,Partition:"
-SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%R|%S|%P|%b|%E|%v|%C"
+# %b is per-node GRES; %D is the pending minimum. %n is explicit and %Y estimated.
+SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%r|%S|%P|%b|%E|%v|%C|%n|%Y|%V"
 COMMAND_TIMEOUT_SECONDS = 10
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
 NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
@@ -142,17 +143,26 @@ def parse_gres(value: Optional[str]) -> _GpuCounts:
     if is_null(value):
         return counts
 
+    aggregate = 0
     for item in _split_top_level(value or "", "(", ")"):
         base = item.strip().split("(", 1)[0].strip()
         if base.lower().startswith("gres/"):
             base = base[len("gres/"):]
-        fields = base.split(":")
-        if fields[0].lower() != "gpu" or len(fields) < 2 or not fields[-1].isdigit():
+        fields = base.replace("=", ":").split(":")
+        if fields[0].lower() != "gpu" or not 2 <= len(fields) <= 3 or not fields[-1].isdigit():
             continue
-        gpu_type = (fields[-2].strip() or None) if len(fields) > 2 else None
+        gpu_type = (fields[1].strip() or None) if len(fields) == 3 else None
+        if gpu_type is None and "=" in base:
+            aggregate = max(aggregate, int(fields[-1]))
+            continue
         key = _gpu_type_key(gpu_type)
         spelling, count = counts.get(key, (gpu_type, 0))
         counts[key] = spelling, count + int(fields[-1])
+    # ReqTRES can include both the total and the model-specific GPU counts.
+    if aggregate:
+        untyped = aggregate - sum(count for key, (_, count) in counts.items() if key is not None)
+        if untyped > 0:
+            counts[None] = (None, counts.get(None, (None, 0))[1] + untyped)
     return counts
 
 
@@ -237,7 +247,7 @@ def expand_nodelist(value: Optional[str]) -> list[str]:
     for selection in body.split(","):
         first, dash, last = selection.partition("-")
         if dash and first.isdigit() and last.isdigit():
-            width = max(len(first), len(last))
+            width = len(first)
             for number in range(int(first), int(last) + 1):
                 for remainder in remainders:
                     results.append(f"{prefix}{number:0{width}d}{remainder}")
@@ -247,18 +257,20 @@ def expand_nodelist(value: Optional[str]) -> list[str]:
     return results
 
 
-def to_iso8601(value: Optional[str]) -> Optional[str]:
-    """Convert a Slurm timestamp to ISO8601; naive timestamps get local tz."""
+def _slurm_datetime(value: Optional[str]) -> Optional[dt.datetime]:
     if is_null(value):
         return None
-    text = (value or "").strip()
     try:
-        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat((value or "").strip().replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return parsed.isoformat(timespec="seconds")
+    return parsed if parsed.tzinfo is not None else parsed.astimezone()
+
+
+def to_iso8601(value: Optional[str]) -> Optional[str]:
+    """Convert a Slurm timestamp to ISO8601; naive timestamps get local tz."""
+    parsed = _slurm_datetime(value)
+    return parsed.isoformat(timespec="seconds") if parsed is not None else None
 
 
 def parse_sinfo(raw: str) -> list[dict]:
@@ -364,7 +376,7 @@ def _clean_reason(value: Optional[str]) -> Optional[str]:
     text = (value or "").strip()
     if text.startswith("(") and text.endswith(")"):
         text = text[1:-1].strip()
-    return text or None
+    return None if is_null(text) else text
 
 
 def parse_squeue(raw: str) -> list[dict]:
@@ -376,7 +388,7 @@ def parse_squeue(raw: str) -> list[dict]:
         fields = line.rstrip("\n").split("|")
         if len(fields) < 11:
             continue
-        job_id, user, name, state, elapsed, limit, _node_count, node_list, reason, start, partition = fields[:11]
+        job_id, user, name, state, elapsed, limit, node_count, node_list, reason, start, partition = fields[:11]
         job_id = job_id.strip()
         normalized = _normalize_job_state(state)
         if not job_id or normalized is None:
@@ -401,8 +413,16 @@ def parse_squeue(raw: str) -> list[dict]:
         }
         if normalized == "PENDING":
             job["start_estimate"] = to_iso8601(start)
+            text = node_count.strip()
+            if text.isdecimal() and int(text) > 0:
+                job["requested_nodes"] = int(text)
+            for key, value in zip(("req_nodes", "sched_nodes"), fields[15:17]):
+                if nodes := expand_nodelist(value):
+                    job[key] = list(dict.fromkeys(nodes))
         else:
             job["start_time"] = to_iso8601(start)
+        if len(fields) > 17 and (submitted := to_iso8601(fields[17])) is not None:
+            job["submit_time"] = submitted
         for key, value in zip(("dependency", "reservation"), fields[12:14]):
             if not is_null(value):
                 job[key] = value.strip()
@@ -415,6 +435,9 @@ def parse_squeue(raw: str) -> list[dict]:
                 parse_partitions(existing["partition"]) + parse_partitions(job["partition"])
             )) or None
             existing["nodes"] = list(dict.fromkeys(existing["nodes"] + job["nodes"]))
+            for key in ("req_nodes", "sched_nodes", "requested_nodes", "submit_time", "start_estimate"):
+                if existing.get(key) is None and job.get(key) is not None:
+                    existing[key] = job[key]
         else:
             jobs[job_id] = job
     return list(jobs.values())
@@ -445,21 +468,24 @@ def parse_reservations(raw: str) -> list[dict]:
     """Parse ``scontrol show res`` records (blank-line separated Key=Value)."""
     records: list[dict[str, str]] = []
     current: dict[str, str] = {}
-    for match in re.finditer(r"(?:^|\s)([A-Za-z][A-Za-z0-9_]*)=(\S+)", raw):
-        key, value = match.group(1), match.group(2)
-        if key == "ReservationName" and current:
-            records.append(current)
-            current = {}
-        current[key] = value
+    for line in raw.splitlines():
+        for match in re.finditer(r"(?:^|\s)([A-Za-z][A-Za-z0-9_]*)=(\S*)", line):
+            key, value = match.group(1), match.group(2)
+            if key == "Comment":
+                break  # Slurm prints free text last; it can contain field-like strings.
+            if key == "ReservationName" and current:
+                records.append(current)
+                current = {}
+            current[key] = value
     if current:
         records.append(current)
 
     reservations: list[dict] = []
     for record in records:
         name = record.get("ReservationName", "").strip()
-        start = to_iso8601(record.get("StartTime"))
-        end = to_iso8601(record.get("EndTime"))
-        if not name or start is None or end is None:
+        start = _slurm_datetime(record.get("StartTime"))
+        end = _slurm_datetime(record.get("EndTime"))
+        if is_null(name) or start is None or end is None or end <= start:
             continue
         users_value = record.get("Users", "")
         if is_null(users_value) or users_value.upper() == "ALL":
@@ -469,8 +495,8 @@ def parse_reservations(raw: str) -> list[dict]:
         reservations.append({
             "name": name,
             "nodes": expand_nodelist(record.get("Nodes")),
-            "start": start,
-            "end": end,
+            "start": start.isoformat(timespec="seconds"),
+            "end": end.isoformat(timespec="seconds"),
             "users": users,
         })
     return reservations
@@ -575,7 +601,8 @@ def _timestamp(now: dt.datetime | None = None) -> str:
 def _run_slurm(command: list[str], *, required: bool = True) -> str | None:
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, check=False, timeout=COMMAND_TIMEOUT_SECONDS
+            command, capture_output=True, text=True, check=False, timeout=COMMAND_TIMEOUT_SECONDS,
+            env={**os.environ, "SLURM_TIME_FORMAT": "%Y-%m-%dT%H:%M:%S%z"},
         )
     except subprocess.TimeoutExpired as error:
         detail = f"timed out after {error.timeout:g}s"

@@ -374,7 +374,7 @@ final class CityReactivityHitTests: XCTestCase {
         let queueText = try reason(.queuedCar("commuter-q1"))
         XCTAssertTrue(queueText.contains("q1") && queueText.contains("Resources"), queueText)
         let campText = try reason(.campground(0))
-        XCTAssertTrue(campText.contains("1 GPU + 1 CPU") && campText.contains("Resources"), campText)
+        XCTAssertTrue(campText.contains("1 GPU") && campText.contains("Resources"), campText)
         XCTAssertEqual(try reason(.worksGate), "1 CPU job queued · Priority")
         XCTAssertEqual(try reason(.duck(0)), "Duck · drifting downriver")
         XCTAssertEqual(try reason(.activity(.kite)), "Kite · catching the breeze")
@@ -392,9 +392,8 @@ final class CityReactivityHitTests: XCTestCase {
             CityWhyText.text(for: target, frame: frame, scape: scape, band: .province)
         }
         XCTAssertEqual(reason(.kaiju), "Saluting a visitor")
-        // A fully booked cluster storms, so risen Cthulhu draws the golem's ward.
-        XCTAssertEqual(reason(.titan), "Moss Golem · warding against risen Cthulhu, the storm")
-        XCTAssertEqual(reason(.ufo), "Investigating a visitor signal")
+        XCTAssertEqual(reason(.titan), "Moss Golem · warding the town", "Local thermal hazard activates the sanctuary")
+        XCTAssertFalse(frame.ufo.visible, "Visitor clicks cannot summon a saucer without a lease")
         XCTAssertEqual(reason(.balloon), "Balloon · firing the burner")
         XCTAssertTrue(["Moored at the dock", "Crossing the river"].contains(try XCTUnwrap(reason(.ferry))))
     }
@@ -444,6 +443,7 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertEqual(frame.directives.telemetry.queue["44"]?.targetPlotIDs, [reserved.id])
         let stage = reservation.stanchions ?? reservation.staging
         XCTAssertGreaterThan(hypot(worker.x - courier.x, worker.y - courier.y), 0.40)
+        XCTAssertEqual(worker.state, .repair)
 
         // Frame the roof as well as the sidewalk; a fixed offset above the
         // frontage can cut the tall H200 roof entirely out of the canvas.
@@ -464,7 +464,6 @@ final class CityReactivityHitTests: XCTestCase {
                                   size: size, date: date, sample: sample, band: band)
         let expected: [(CityHitTarget, [String])] = [
             (.telemetryProp(.dispatchCrates, plotID: source.id), ["Dispatch crates", "n1", "10m"]),
-            (.telemetryProp(.vramTank, plotID: source.id), ["VRAM tank", "95% VRAM", "OOM risk"]),
             (.telemetryProp(.releaseBeacon, plotID: source.id), ["Release beacon", "10m"]),
             (.telemetryProp(.ownPennant, plotID: source.id), ["Own job pennant", "n1"]),
             (.agent(worker.id), ["Stalled worker", "n1", "Sustained low GPU utilization"]),
@@ -475,13 +474,27 @@ final class CityReactivityHitTests: XCTestCase {
                                                  size: size, band: band), "\(target)")
         }
 
-        XCTAssertTrue(truck.parked, "This dispatch berth lies behind a pavilion")
-        try assertPaintedHit(.commuteCar(truck.id), id: "locator-car-\(truck.id)",
+        XCTAssertTrue(truck.parked)
+        let pickupBody = try XCTUnwrap(hits.entities.first { $0.id == "car-\(truck.id)" })
+        let pickupLocator = "locator-\(pickupBody.id)"
+        // Short-job laboratories leave the truck exposed where taller halls may hide it.
+        // Either way, the dispatch tooltip must come from a real painted hit.
+        let center = CGPoint(x: pickupBody.visualBounds.midX, y: pickupBody.visualBounds.midY)
+        let bodyIsExposed = (0..<5).contains { row in
+            (0..<5).contains { column in
+                let bounds = pickupBody.visualBounds
+                let p = CGPoint(x: bounds.minX + bounds.width * (CGFloat(column) + 0.5) / 5,
+                                y: bounds.minY + bounds.height * (CGFloat(row) + 0.5) / 5)
+                return hits.entity(at: p)?.id == pickupBody.id
+            }
+        }
+        if !bodyIsExposed {
+            XCTAssertEqual(hits.target(at: center), .plot(source.id), "A hidden pickup leaves the facade pickable")
+        }
+        XCTAssertEqual(hits.entities.contains { $0.id == pickupLocator }, !bodyIsExposed)
+        try assertPaintedHit(.commuteCar(truck.id), id: bodyIsExposed ? pickupBody.id : pickupLocator,
                              containing: ["Dispatch pickup", "n1", "10m"], hits: hits,
                              scape: scape, frame: frame, size: size, band: band)
-        let pickupBody = try XCTUnwrap(hits.entities.first { $0.id == "car-\(truck.id)" })
-        XCTAssertEqual(hits.target(at: CGPoint(x: pickupBody.visualBounds.midX, y: pickupBody.visualBounds.midY)), .plot(source.id),
-                       "The facade retains the click; the locator is separate from the hidden truck")
 
         let reservedFocus = IsoProjection.project(stage.x, stage.y, stage.z)
         let reservedSize = CGSize(width: 180, height: 140)
@@ -496,11 +509,13 @@ final class CityReactivityHitTests: XCTestCase {
                              scape: scape, frame: frame, size: reservedSize, band: band)
         XCTAssertFalse(reservedHits.entities.contains { $0.id == "locator-\(bodyID)" })
         let viewport = CGRect(origin: .zero, size: size)
-        let arc = try XCTUnwrap(hits.entities.first { $0.hitTarget == .telemetryLink("42") })
-        let midpoint = try XCTUnwrap(hits.bubbleAnchor(for: .telemetryLink("42"), entityID: arc.id, viewport: viewport))
+        let bridge = try XCTUnwrap(hits.entities.first { $0.hitTarget == .telemetryLink("42") })
+        let midpoint = try XCTUnwrap(hits.bubbleAnchor(for: .telemetryLink("42"), entityID: bridge.id, viewport: viewport))
         XCTAssertEqual(hits.target(at: midpoint), .telemetryLink("42"))
-        XCTAssertNotEqual(hits.target(at: CGPoint(x: midpoint.x, y: arc.visualBounds.minY + 1)), .telemetryLink("42"),
-                          "Open air above the arc is not part of its hit target")
+        XCTAssertNotEqual(hits.target(at: CGPoint(x: midpoint.x, y: bridge.visualBounds.minY + 1)), .telemetryLink("42"),
+                          "Open air above the bridge is not part of its hit target")
+        XCTAssertEqual(CityWhyText.text(for: .telemetryLink("42"), frame: frame, scape: scape, band: band),
+                       "Skybridge · Distributed job 42")
     }
 
     func testPierTicketBoothAndEveryExposedAbyssMonolithHaveDistinctHits() throws {
@@ -524,6 +539,7 @@ final class CityReactivityHitTests: XCTestCase {
         case .docked: "boarding"
         case .crossing: "crossing"
         case .diverted: "diverted"
+        case .halted: "halted"
         }
         try assertPaintedHit(.ferryPier, id: "ferry-port", containing: ["Ferry pier", status], hits: portHits,
                              scape: scape, frame: frame, size: size, band: .city)
@@ -532,8 +548,9 @@ final class CityReactivityHitTests: XCTestCase {
 
         let rockBounds = cthulhu.monoliths.reduce(CGRect.null) { union, rock in
             let rect = rock.footprint
+            let base = CityVoxelEldritch.abyssBaseZ
             return union.union(CityWorldBox(x: rect.minX, y: rect.minY, w: rect.width, d: rect.height,
-                                           z0: CityWaterline.surfaceZ, z1: CityWaterline.surfaceZ + rock.height).projectedBounds)
+                                           z0: base, z1: base + rock.height).projectedBounds)
         }.insetBy(dx: -16, dy: -16)
         let focus = CGPoint(x: rockBounds.midX, y: rockBounds.midY)
         let scale = min(1.5, size.width / rockBounds.width, size.height / rockBounds.height)
@@ -556,7 +573,8 @@ final class CityReactivityHitTests: XCTestCase {
         for crashed in [false, true] {
             let cpu = ClusterNode(name: "c1", gres: [], state: crashed ? "DOWN" : "MIXED",
                                   status: crashed ? .drain : .partial, stateLabel: crashed ? "Down" : "Mixed",
-                                  jobs: [], cpu: .init(total: 64, allocated: crashed ? 0 : 32), kind: .cpu)
+                                  jobs: [], cpu: .init(total: 64, allocated: crashed ? 0 : 32),
+                                  memoryMB: .init(total: 65_536, allocated: crashed ? 0 : 65_536), kind: .cpu)
             let snapshot = ClusterSnapshot(generatedAt: now, nodes: [], pending: [], cpuNodes: [cpu])
             let scape = CityScape.build(snapshot: snapshot)
             let paths = CitySceneStaticPaths(scape: scape)
@@ -567,6 +585,7 @@ final class CityReactivityHitTests: XCTestCase {
                                     sample: sample, fantasyShowcase: .golemWard)
             let pose = try XCTUnwrap(frame.sitePoses[plot.id])
             XCTAssertEqual(pose.powered, !crashed)
+            XCTAssertEqual(pose.deckZ, crashed ? pose.site.restingDeckZ : pose.site.activeDeckZ, accuracy: 0.0001)
             let footprint = pose.site.footprint
             let deck = IsoProjection.project(footprint.midX, footprint.midY, pose.deckZ)
             let camera = activeCamera ?? centeredCamera(at: deck, size: size, scale: 1.5)
@@ -619,8 +638,8 @@ final class CityReactivityHitTests: XCTestCase {
         search: for entity in candidates {
             let bounds = entity.visualBounds.intersection(viewport)
             guard !bounds.isEmpty else { continue }
-            for y in [0.5, 0.3, 0.7, 0.15, 0.85] {
-                for x in [0.5, 0.3, 0.7, 0.15, 0.85] {
+            for y in [0.5, 0.3, 0.7, 0.1, 0.9, 0.15, 0.85] {
+                for x in [0.5, 0.3, 0.7, 0.1, 0.9, 0.15, 0.85] {
                     let point = CGPoint(x: bounds.minX + bounds.width * x, y: bounds.minY + bounds.height * y)
                     if let hit = hits.entity(at: point) {
                         if hit.hitTarget == target, id == nil || hit.id == id {

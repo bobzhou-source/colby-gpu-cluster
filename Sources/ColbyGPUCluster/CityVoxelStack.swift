@@ -322,7 +322,7 @@ struct CityVoxelStack: Sendable {
         // first visitor. Offsets are quarter units for a ten-unit height.
         let key = lighting.geometryKey
         guard layer != .opaqueCast || key.castAlpha > 0 else { return nil }
-        let cast = layer == .opaqueCast ? 1 : layer == .contact ? 0 : Double(key.castAlpha) / 255
+        let cast = layer == .opaqueCast ? 1 : layer == .contact ? 0 : Double(key.castAlpha) * CityBayer.castGain / 255
         let dx = Float(key.shadowXQuarterUnits) / 40, dy = Float(key.shadowYQuarterUnits) / 40
         let ray = SIMD2(dx - dy, (dx + dy) * Float(IsoProjection.fy / IsoProjection.s))
         let projection = Projection(angle: angle, z: ray)
@@ -374,7 +374,9 @@ struct CityVoxelStack: Sendable {
                     projection.faces(low: low * scale, high: high * scale) { quad, _ in
                         quad.spans(in: bounds) { y, startX, endX in
                             let row = (y - bounds.top) * bounds.width - bounds.left
-                            for x in startX..<endX { pixels[row + x] = castInk }
+                            for x in startX..<endX where CityBayer.rank(x, y) < CityBayer.castCoverage {
+                                pixels[row + x] = castInk
+                            }
                         }
                     }
                 }

@@ -254,6 +254,42 @@ final class CityUnifiedShadowsTests: XCTestCase {
         return stride(from: 3, to: data.count, by: 4).compactMap { data[$0] == 0 ? nil : data[$0] }
     }
 
+    func testSunCastUsesOrderedInkAndGapsAcrossInteriorTiles() throws {
+        let day = CityPalette.sample(t: 0.5), clear = CityLighting.sample(palette: day)
+        var slab = CityVoxelStack()
+        slab.box(-60, -60, 0, 120, 120, 10, 0xFFFFFF)
+        let cast = try XCTUnwrap(slab.shadow(lighting: clear, layer: .opaqueCast))
+        let image = cast.image, data = try XCTUnwrap(image.dataProvider?.data) as Data
+        let ax = Int(cast.anchor.x), ay = Int(cast.anchor.y)
+        func tile(_ ox: Int, _ oy: Int) -> [UInt8] {
+            (0..<16).map { i in data[(ay + oy + i / 4) * image.bytesPerRow + (ax + ox + i % 4) * 4 + 3] }
+        }
+        let print = tile(0, 0)
+        XCTAssertEqual(print, [255, 255, 255, 0, 0, 255, 0, 255, 255, 0, 255, 255, 0, 255, 0, 255])
+        XCTAssertEqual(print, tile(4, 4))
+        XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: day, rain: true), layer: .opaqueCast))
+        XCTAssertNil(slab.shadow(lighting: CityLighting.sample(palette: CityPalette.sample(t: 0)), layer: .opaqueCast))
+    }
+
+    func testShroudBuriesLowMasonryWithoutTintingACapAboveTheFog() throws {
+        let sample = CityPalette.sample(t: 0.5)
+        var stack = CityVoxelStack()
+        stack.box(-12, -12, 0, 24, 24, 16, 0x8D4231)
+        stack.box(-12, -12, 320, 24, 24, 16, 0x8D4231)
+        func render(_ fog: Int?) throws -> (CGImage, Data) {
+            let image = CityVoxelCache.shared.sprite(key: "shroud-test-masonry", angle: 0, sample: sample,
+                lights: [], storm: false, flash: false, fogDatum: fog) { stack.rasterize() }.image
+            return (image, try XCTUnwrap(image.dataProvider?.data) as Data)
+        }
+        let (clear, original) = try render(nil), (_, mist) = try render(0)
+        let split = clear.height / 2 * clear.bytesPerRow
+        XCTAssertEqual(original.prefix(split), mist.prefix(split), "roof above the fog stays clear")
+        for i in stride(from: split + 3, to: mist.count, by: 4) { XCTAssertEqual(original[i], mist[i]) }
+        let buried = stride(from: split, to: mist.count, by: 4).filter { original[$0 + 3] != 0 }
+        XCTAssertFalse(buried.isEmpty)
+        XCTAssertGreaterThan(buried.filter { Int(mist[$0 + 2]) - Int(original[$0 + 2]) > 20 }.count, buried.count * 3 / 4)
+    }
+
     func testContactAloneShrinksAndFadesAsFeetLift() throws {
         let light = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
         var stack = CityVoxelStack(baseZ: 25)

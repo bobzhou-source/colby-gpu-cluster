@@ -69,6 +69,8 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var dependency: String?, reservation: String?
     var allocatedGPUs: [String: [AllocatedGPU]]? = nil
     var startTime: Date?, startEstimate: Date?
+    var reqNodes: Set<String>?, schedNodes: Set<String>?
+    var requestedNodes: Int?, submittedAt: Date?
     var holdsAllocation: Bool {
         switch state {
         case "RUNNING", "STARTING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "RESIZING": true
@@ -84,7 +86,8 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
             limitSeconds: limitSeconds, gpuRequests: gpuRequests,
             partition: partition, cpus: cpus, memoryMB: memoryMB,
             nodeList: nodeList.isEmpty ? nil : nodeList, dependency: dependency, reservation: reservation,
-            startEstimate: startEstimate
+            startEstimate: startEstimate, reqNodes: reqNodes, schedNodes: schedNodes,
+            requestedNodes: requestedNodes, submittedAt: submittedAt
         )
     }
     static func remaining(elapsed: Int?, limit: Int?) -> Int? {
@@ -92,7 +95,7 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
         return max(0, limit - elapsed)
     }
     var isFreeingSoon: Bool {
-        state == "RUNNING" && remainingSeconds.map { (0..<1_800).contains($0) } == true
+        state == "RUNNING" && remainingSeconds.map { (0...1_800).contains($0) } == true
     }
     var progress: Double? {
         guard let elapsedSeconds, let limitSeconds, limitSeconds > 0 else { return nil }
@@ -219,6 +222,8 @@ struct PendingJob: Identifiable, Hashable, Codable, Sendable {
     var nodeList: String?
     var dependency: String?, reservation: String?
     var startEstimate: Date?
+    var reqNodes: Set<String>?, schedNodes: Set<String>?
+    var requestedNodes: Int?, submittedAt: Date?
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
     var queueKind: NodeComputeKind {
         .forJob(partition: partition, requestsGPU: gpuRequests?.contains { $0.count > 0 } == true)
@@ -266,6 +271,11 @@ struct SnapshotSectionCoverage: Codable, Equatable, Sendable {
     let observedAt: Date?
     var partitions: [String]? = nil
 }
+struct ClusterReservation: Codable, Equatable, Sendable {
+    let name: String
+    let nodes: Set<String>
+    let start: Date, end: Date
+}
 struct ClusterSnapshot: Codable, Equatable, Sendable {
     var generatedAt: Date
     var nodes: [ClusterNode]
@@ -279,6 +289,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var cpuNodes: [ClusterNode] = []
     var cpuPending: [PendingJob] = []
     var reservationNodes: [String: Set<String>]? = nil
+    var reservations: [ClusterReservation]? = nil
     var coverage: [String: SnapshotSectionCoverage]? = nil
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
     static let optionalHubFields: Set<String> = ["capacity.topology", "capacity.telemetry", "leases.leases"]
@@ -419,6 +430,7 @@ extension ClusterSnapshot {
             cpuNodes: try values.decodeIfPresent([ClusterNode].self, forKey: .cpuNodes) ?? [],
             cpuPending: try values.decodeIfPresent([PendingJob].self, forKey: .cpuPending) ?? [],
             reservationNodes: try values.decodeIfPresent([String: Set<String>].self, forKey: .reservationNodes),
+            reservations: try values.decodeIfPresent([ClusterReservation].self, forKey: .reservations),
             coverage: try values.decodeIfPresent([String: SnapshotSectionCoverage].self, forKey: .coverage)
         )
     }

@@ -399,11 +399,12 @@ struct SSHCommandRunner: Sendable {
 struct ClusterClient: Sendable {
     static let remoteScript = """
     set -u
+    export TZ=UTC SLURM_TIME_FORMAT='%Y-%m-%dT%H:%M:%SZ'
     echo '\(SlurmParser.allNodesMarker)'
-    sinfo -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' 2>&1
+    sinfo --all -N -h --Format='NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' 2>&1
     sinfo_rc=$?
     echo '\(SlurmParser.allJobsMarker)'
-    squeue_data=$(squeue -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%R|%P|%C|%m|%E|%v' 2>&1)
+    squeue_data=$(squeue --all -h -o '%i|%u|%j|%T|%M|%l|%b|%N|%r|%P|%C|%m|%E|%v|%D|%n|%Y|%V|%S' 2>&1)
     squeue_rc=$?
     printf '%s\\n' "$squeue_data"
     echo "\(SlurmParser.rcMarker) ${sinfo_rc} ${squeue_rc}"
@@ -438,13 +439,9 @@ struct ClusterClient: Sendable {
     PY
         fi
     fi
-    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ]; then
-        case "$squeue_data" in
-            *'|Reservation|'*|*'|(Reservation)|'*)
-                echo '\(SlurmParser.reservationsMarker)'
-                scontrol -o show reservation 2>/dev/null || :
-                ;;
-        esac
+    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] &&
+        reservation_data=$(scontrol -o show reservation 2>/dev/null); then
+        printf '%s\\n' '\(SlurmParser.reservationsMarker)' "$reservation_data"
     fi
     """
     private let runner: SSHCommandRunner
@@ -458,7 +455,7 @@ struct ClusterClient: Sendable {
         if result.exitStatus != 0 && !result.raw.contains(SlurmParser.rcMarker) {
             throw ClusterClientError.sshFailed(code: result.exitStatus, message: result.diagnostic)
         }
-        return try SlurmParser.parseSnapshot(result.raw, readTelemetry: !result.truncated)
+        return try SlurmParser.parseSnapshot(result.raw, readTelemetry: !result.truncated, readReservations: !result.truncated)
     }
 }
 

@@ -668,7 +668,7 @@ final class CityHUDModelTests: XCTestCase {
         )
 
         XCTAssertEqual(model.meters.map(\.kind), [.cpu, .hostRAM])
-        XCTAssertEqual(model.meters.map(\.value), ["32 / 64", "180 / 256 G"])
+        XCTAssertEqual(model.meters.map(\.value), ["32 / 64", "180 / 256 GB"])
         XCTAssertEqual(model.hardwareText, "64c · 256G")
         XCTAssertEqual(model.statusText, "32 of 64 cores free")
         XCTAssertEqual(model.partitionText, "Partition normal")

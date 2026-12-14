@@ -211,13 +211,17 @@ The map moves between **province**, **city**, and **street** zoom bands. Drag to
 pan; scroll, pinch, or use the bottom-left controls to zoom. At city or street
 zoom, click a plot to open its inspector and double-click to focus it. **Nodes**
 lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
-shows separate GPU and CPU waiting lists, also available in the entrance lane.
+shows separate GPU and CPU waiting lists. Look along the requested host or
+GPU tier for targeted traffic, at the Works Gate for unrestricted GPUs and
+at the pier for CPU work. A sedan needs one GPU; a larger rig needs multiple
+bays. A four-GPU truck can be blocked even with two devices free. Your own
+slot carries a gold pennant when your cluster username is set.
 
-At street level, a rooftop tank shows GPU memory use: blue below 60%,
-amber from 60%, and pulsing red from 90%. A question mark calls attention
-to low utilization on an allocated GPU. Mist means the readings are old,
-not that the node failed. Packing crates mark work due to end within
-30 minutes; a time limit is not a guarantee of availability.
+Hover or select a plot to compare memory used and available, active crew,
+occupied rooms and jobs waiting here. Packing crates mark work due to end
+within 30 minutes; a time limit is not a guarantee of availability. Amber
+beacons announce upcoming reservations. A rolling fog bank means the feed
+has gone stale, not that the valley lost power.
 
 Barricades mark a quarantine or work finishing under drain. Boarded
 windows mark a drained block. A broken roof signals a more serious
@@ -247,16 +251,17 @@ Both need the **Local hub** source (or SSH with **Prefer local hub**), and read
 the socket only while the answer is on screen.
 
 Low brick and slate buildings in the **Works Quarter** represent CPU-only
-nodes from the hub or SSH. Skylights show allocated cores, silo gauges show
-allocated memory, and the inspector lists exact scheduler counts. Older feeds
+nodes from the hub or SSH. The island's size reflects capacity; its height
+reflects memory in use. The inspector lists scheduler counts. Older feeds
 and the public GPU page omit the quarter. Neither CPU capacity nor CPU jobs
 change the GPU figures in the menu bar.
 
 Operational state is part of the architecture:
 
-- **Allocated** — the shift grows with job age, GPU activity and memory use.
-  Occupied rooms glow at night; a sustained stall leaves a small watch crew.
-  Active CPU workshops rise above the river on crystal moorings.
+- **Allocated** — memory fills rooms as commuters arrive. Compute activity
+  sets their pace, not their number. A stall dims the occupied rooms without
+  evicting their workers. The wall-clock limit distinguishes short workshops
+  from long-running towers. Skybridges connect distributed jobs.
 - **Free** — quiet buildings with dark rooms. Idle CPU workshops settle onto
   the riverbed. Prolonged disuse opens roofs and walls, then leaves foundations
   in the grass. Streets and lamps decay with their neighbors. Traffic avoids
@@ -265,17 +270,16 @@ Operational state is part of the architecture:
   mark drained or down GPU blocks. The inspector keeps the scheduler's own label.
 - **Unknown** — desaturated, veiled buildings.
 
-At 72°C or 85% GPU activity, rooftop coolers vent steam through orange fins.
-A failed or cancelled job briefly cuts the building lights and leaves dark
-smoke. Hover over a visitor to see what brought it here: look for Cthulhu in
-rough water, the Yellow King near damaged blocks, or the Sky-Dragon after a
-clean completion. At night, twin moons and black stars accompany the King.
+A confirmed finish brings a meteor. A waiting successor gets a cleared
+worksite and a Sky-Dragon flyover. Without a handoff, watch for shamblers
+as the block sits idle. Maintenance and active reservations cordon off the
+street; a dead node opens the Yellow King's theater. Two dead nodes bring
+twin moons and black stars. The Moss Golem walks in to restore recovering
+blocks and shelters residents from nearby threats.
 
-Drained and collapsed blocks can turn nearby residents into shamblers after
-dark. Lit streets and the Moss Golem's sanctuary offer shelter. Watch for
-residents transfixed by the Yellow Sign, repair crews arriving by truck and
-evacuations when Cthulhu rises. A collapse during a storm or several collapsed
-nodes bring an ember-filled sky, with both moons visible even by day.
+At 78°C or sustained peak power the thermal beast turns toward the affected
+district. At 90% GPU occupancy with at least four jobs waiting, look beyond
+the rocky rim for Cthulhu. The saucer visits mapped, live harness leases.
 
 Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay
@@ -340,7 +344,14 @@ node finishing work (`n7`), an empty drained node (`n8`), and a down node
 (`n2`). The same fixture has a distributed job on `n1` and `n10` with
 15 minutes left. `--city-arrivals n16` replays a shift change mid-commute;
 `--city-focus-port` centers the camera between the quay and the berth.
-The render log reports whether the ferry is docked at the selected time.
+
+Try `--city-scenario avenue --city-identity qzhou29 --city-focus n15` for
+targeted traffic and a change in memory use. Compare `handoff` and `outbreak`
+at `--city-focus n7 --city-preroll 0.1 --city-speed 5` to replay a finish.
+`stage` and `rebirth` show the same site before and after recovery; add
+`--city-focus-titan` to follow the walk. `lease`, `backlog` and `shroud`
+replay an active lease, a saturated cluster and a disconnected feed.
+`--city-speed` advances simulation time without changing the video frame rate.
 
 Record the same view as H.264 with the simulation advancing exactly one
 frame interval at a time. `--city-t-end` animates the day fraction, and
@@ -404,7 +415,12 @@ Any status page must return `colby-gpu-status/1`:
     {"id": "17251", "user": "alice", "name": "protein-fold-sweep",
      "state": "RUNNING", "partition": "gpu", "nodes": ["n1"], "gpus": 1,
      "elapsed_s": 52400, "time_limit_s": 86400,
-     "start_time": "2026-10-04T23:57:00-04:00", "reason": null}
+     "start_time": "2026-10-04T23:57:00-04:00", "reason": null},
+    {"id": "17252", "user": "alice", "name": "forecast",
+     "state": "PENDING", "partition": "gpu", "nodes": [], "gpus": 4,
+     "gres": "gpu:H200:4", "requested_nodes": 1, "req_nodes": ["n15"],
+     "sched_nodes": ["n15"], "submit_time": "2026-10-05T14:10:00-04:00",
+     "start_estimate": "2026-10-15T14:00:00-04:00", "reason": "Resources"}
   ],
   "reservations": [
     {"name": "maint", "nodes": ["n15"], "start": "2026-10-05T13:10:00-04:00",

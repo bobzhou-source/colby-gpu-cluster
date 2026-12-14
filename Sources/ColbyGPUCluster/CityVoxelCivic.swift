@@ -160,7 +160,7 @@ private enum Palette {
     static let plinthCap: UInt32 = 0x988E84, slate: UInt32 = 0x46546C, slateLight: UInt32 = 0x53637B, zinc: UInt32 = 0x98A2A6, zincDark: UInt32 = 0x6E787E, coolGlass: UInt32 = 0x557587
     static let skyGlass: UInt32 = 0x6F8C99, glint: UInt32 = 0x93AEB5, leaf: UInt32 = 0x7B4E35, leafDark: UInt32 = 0x64402C, slat: UInt32 = 0x868D93, slatDark: UInt32 = 0x737A80
     static let shutterGreen: UInt32 = 0x557A68, board: UInt32 = 0xA27A52, interior: UInt32 = 0x302E3A
-    static let soot: UInt32 = 0x1F2028, hoop: UInt32 = 0x5C5F69, fog: UInt32 = 0x8D9BA6, gaugeEmpty: UInt32 = 0x24303A
+    static let soot: UInt32 = 0x1F2028, hoop: UInt32 = 0x5C5F69, fog: UInt32 = 0x8D9BA6
 }
 private typealias Span = CityVoxelBuildings.RoofSpan
 private extension Span {
@@ -393,16 +393,6 @@ private struct Mason: CityVoxelMason {
             let x = body * u / 100 - (side ? 0 : 1), y = body * v / 100 - (side ? 1 : 0), z = eave * height / 100
             box(x - 1, y - 1, z - 1, side ? 3 : 5, side ? 5 : 3, 13, Palette.trim)
             box(x, y, z, 3, 3, 11, slitGlass, .glass) }
-        let g = Int(Float(body) * 0.7071) - 1, z0 = 14, span = eave - 34
-        for quarter in 0..<4 {
-            let z = z0 + span * quarter / 4, h = z0 + span * (quarter + 1) / 4 - z, group = Mask.gauge + UInt16(quarter)
-            box(g - 2, g - 2, z, 5, 5, h, Palette.gaugeEmpty, .glass, emission: 225, group: group)
-            for (x, y) in [(g - 1, g + 2), (g + 2, g - 1)] { box(x, y, z, 1, 1, h, Palette.gaugeEmpty, .glass, emission: 255, group: group) } }
-        for z in [z0 - 3, z0 + span] { box(g - 3, g - 3, z, 7, 7, 3, Prop.brass, .metal) }
-        box(g - 1, g - 1, z0 + span + 3, 3, 3, 2, Prop.brass, .metal)
-        for q in 1..<4 {
-            let z = z0 + span * q / 4
-            for (x, y, w, d) in [(g + 3, g - 2, 1, 2), (g - 2, g + 3, 2, 1)] { box(x, y, z, w, d, 1, Prop.brass, .metal) } }
         let dw = Civic.siloDoor.width, dh = Civic.siloDoor.height, portal = Civic.chord(body, dw / 2 + 4) - 2
         box(-dw / 2 - 4, portal, 5, dw + 8, body + 2 - portal, dh + 10, Palette.trim)
         panel(0, y: body + 1, z: 5, width: dw, height: dh)
@@ -451,8 +441,8 @@ extension CityRenderer {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
             return (.init(plan: nil, occupied: [], powered: warning > 0, light: light, material: .init(warning: warning)), lamps * Float(warning) / 8) }
         let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state == .free || state == .allocated
-        let plan = silo ? nil : buildingPlans[BuildingID(plotID: plot.id, slot: 0)], memory = silo ? min(4, max(0, plot.memoryBucket ?? 0)) : 0
-        return (.init(plan: plan, occupied: occupiedRooms, powered: active, light: light, material: .init(running: state == .allocated, memory: memory)), active ? lamps : 0) }
+        let plan = silo ? nil : buildingPlans[BuildingID(plotID: plot.id, slot: 0)]
+        return (.init(plan: plan, occupied: occupiedRooms, powered: active, light: light, material: .init(running: state == .allocated)), active ? lamps : 0) }
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan) {
         let light = CityWindowLight(darkness: field.sample.night)
         guard light.isOn else { return }
@@ -484,8 +474,8 @@ enum RuinTier: Int, Comparable, Sendable {
         for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {
             switch token.drop(while: \.isWhitespace).prefix(while: { $0.isLetter || $0 == "_" }) {
             case "down", "not_responding", "no_resp", "fail", "failed", "failing": return .collapsed
-            case "maint", "draining", "drng": tier = .quarantined
-            case "drained", "drned", "power_down", "powered_down", "offline": if tier == nil { tier = .abandoned }
+            case "maint", "resv", "reserved", "draining", "drng": if tier == nil { tier = .quarantined }
+            case "drained", "drned", "power_down", "powered_down", "offline": tier = .abandoned
             case "drain": drain = true
             default: break
             } }
@@ -579,7 +569,7 @@ enum CityVoxelRuins {
     struct Collapse {
         let span: CityVoxelBuildings.RoofSpan, bottom: Int, seed: UInt32
         var entrance: Int? = nil, entranceWidth: Int? = nil
-        private static let masonry: [UInt32] = [0x776252, 0x65544A, 0x65544A, 0x4B403A, 0x574846, 0x574846, 0x574846], backing: [UInt32] = [0x8A7060, 0x7E6556, 0x785D51, 0x927664]
+        private static let masonry: [UInt32] = [0x665248, 0x56463F, 0x56463F, 0x463835, 0x51403D, 0x51403D, 0x51403D], backing: [UInt32] = [0x725A50, 0x68544C, 0x654E47, 0x7C6357]
         private var height: Int { max(16, span.z - bottom) }
         private var thickness: Int { min(16, max(4, min(span.w, span.d) / 13)) }
         private var floor: Int { bottom + 3 }
@@ -642,8 +632,15 @@ enum CityVoxelRuins {
                     let inner = plane + (street ? 0 : thickness - 2)
                     strip(inner, low, 2, finish - low, Self.backing[(roll / 3) % Self.backing.count], ao: 12)
                     let edge = street ? plane + thickness - inset - 3 : plane + inset, cap = min(3, finish - low)
-                    strip(edge, finish - cap, 4, cap, 0x8D7460)
-                    for z in stride(from: low + 5 + (street ? index % 2 * 2 : 0), to: finish - 3, by: max(7, thickness)) { strip(street ? edge + 1 : inner + 1, z, 2, 1, street ? 0x99816a : 0xA18772, ao: 15) }
+                    strip(edge, finish - cap, 4, cap, 0x816A59)
+                    // Soot streaks and occasional missing spalls, never raised horizontal courses.
+                    let faceDepth = street ? plane + thickness - inset - 1 : inner + 1
+                    for chip in 0..<3 where finish - low > 9 {
+                        let hash = Int(scatter(UInt32(roll), chip) >> 12), u = a + hash % max(1, b - a - 2)
+                        let z = low + 3 + (hash / 31) % (finish - low - 8)
+                        let rect = span.course(alongX, u, faceDepth, min(b - u, 1 + hash % 3), 1)
+                        stack.box(rect.x, rect.y, z, rect.w, rect.d, 3 + hash % 4, chip == 0 ? 0x7B6357 : 0x4C3D39, material: .stone, ao: 28)
+                    }
                 }
                 guard stage >= .overgrown, street, index % 3 == 1 else { continue }
                 let vines = span.course(alongX, a, plane + thickness - 3, 8, 5)

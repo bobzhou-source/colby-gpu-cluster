@@ -258,20 +258,22 @@ enum StatusFeedMapper {
         let staleLeases = stale?.compactMap(lease(from:))
             ?? (inferStaleLeases && !incomplete.contains("leases.leases") ? leases?.compactMap(staleLease(from:)) : nil)
         let reservations = coverage == nil || coverage?["reservations"]?.status == .complete
-            ? (document["reservations"] as? [[String: Any]]).map(reservationNodes) : nil
+            ? (document["reservations"] as? [Any]).map(parseReservations) : nil
         return ClusterSnapshot(generatedAt: timestamp ?? now, nodes: nodes, pending: pending.gpu,
             queuePublished: published, jobsScope: scope, leases: leases?.compactMap(lease(from:)), staleLeases: staleLeases,
             telemetry: telemetry, incomplete: incomplete, topologyFingerprint: string(document["topology_fingerprint"]),
-            cpuNodes: cpuNodes, cpuPending: cpuPending, reservationNodes: reservations, coverage: coverage)
+            cpuNodes: cpuNodes, cpuPending: cpuPending, reservationNodes: reservations?.nodesByName,
+            reservations: reservations?.windows, coverage: coverage)
     }
 
-    private static func reservationNodes(_ rows: [[String: Any]]) -> [String: Set<String>] {
-        var nodes: [String: Set<String>] = [:]
-        for row in rows {
-            guard let name = string(row["name"]) else { continue }
-            nodes[name, default: []].formUnion(SlurmParser.expandNodeList(nodeList(row["nodes"])))
+    private static func parseReservations(_ rows: [Any]) -> ReservationFeed {
+        var reservations = ReservationFeed()
+        for raw in rows {
+            guard let row = raw as? [String: Any], let name = string(row["name"]) else { continue }
+            reservations.append(name, nodes: SlurmParser.expandNodeList(nodeList(row["nodes"])),
+                                start: ISO8601Parsing.date(row["start"]), end: ISO8601Parsing.date(row["end"]))
         }
-        return nodes
+        return reservations
     }
 
     private static func nodeList(_ raw: Any?) -> String {
@@ -392,7 +394,7 @@ enum StatusFeedMapper {
     private static func job(from raw: Any) -> ClusterJob? {
         guard let entry = raw as? [String: Any],
               let id = identifier(entry["id"]) else { return nil }
-        let state = (string(entry["state"]) ?? "").uppercased()
+        let state = SlurmParser.jobState(string(entry["state"]) ?? "")
         let elapsed = integer(entry["elapsed_s"])
         let limit = integer(entry["time_limit_s"])
         let parsedGres = string(entry["gres"]).map(SlurmParser.parseJobGPURequests)
@@ -401,7 +403,7 @@ enum StatusFeedMapper {
         return ClusterJob(
             id: id, user: string(entry["user"]) ?? "", name: string(entry["name"]) ?? "", state: state,
             elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: ClusterJob.remaining(elapsed: elapsed, limit: limit),
-            nodeList: nodeList(entry["nodes"]), reason: string(entry["reason"]) ?? "", gpuRequests: gpuRequests,
+            nodeList: nodeList(entry["nodes"]), reason: SlurmParser.jobReason(string(entry["reason"]) ?? ""), gpuRequests: gpuRequests,
             partition: string(entry["partition"]).flatMap {
                 let partitions = SlurmParser.partitionNames($0[...])
                 return partitions.isEmpty ? nil : partitions.joined(separator: ",")
@@ -411,8 +413,13 @@ enum StatusFeedMapper {
             dependency: string(entry["dependency"]),
             reservation: string(entry["reservation"]),
             allocatedGPUs: allocatedGPUs(from: entry["allocated_gpus"]),
-            startTime: ISO8601Parsing.date(entry["start_time"]),
-            startEstimate: ISO8601Parsing.date(entry["start_estimate"])
+            startTime: state == "PENDING" ? nil : ISO8601Parsing.date(entry["start_time"]),
+            startEstimate: ISO8601Parsing.date(entry["start_estimate"]) ?? (state == "PENDING"
+                ? ISO8601Parsing.date(entry["start_time"]) ?? ISO8601Parsing.date(entry["begin_time"]) : nil),
+            reqNodes: SlurmParser.placement(nodeList(entry["req_nodes"])),
+            schedNodes: SlurmParser.placement(nodeList(entry["sched_nodes"])),
+            requestedNodes: integer(entry["requested_nodes"]).flatMap { $0 > 0 ? $0 : nil },
+            submittedAt: ISO8601Parsing.date(entry["submit_time"])
         )
     }
     private static func allocatedGPUs(from raw: Any?) -> [String: [AllocatedGPU]]? {
@@ -750,6 +757,17 @@ enum HTMLStatusPageMapper {
     }
 }
 
+private struct ReservationFeed {
+    var nodesByName: [String: Set<String>] = [:]
+    var windows: [ClusterReservation] = []
+
+    mutating func append(_ name: String, nodes: Set<String>, start: Date?, end: Date?) {
+        nodesByName[name, default: []].formUnion(nodes)
+        if let start, let end, start < end {
+            windows.append(ClusterReservation(name: name, nodes: nodes, start: start, end: end))
+        }
+    }
+}
 enum SlurmParser {
     static let sinfoMarker = "===SINFO==="
     static let squeueMarker = "===SQUEUE==="
@@ -798,7 +816,7 @@ enum SlurmParser {
     }
 
     static func parseSnapshot(
-        _ raw: String, now: Date = .now, readTelemetry: Bool = true
+        _ raw: String, now: Date = .now, readTelemetry: Bool = true, readReservations: Bool = true
     ) throws -> ClusterSnapshot {
         let sections = try splitSections(raw), all = sections.allPartitions
         var inventory: [String: ClusterNode] = [:]
@@ -830,10 +848,13 @@ enum SlurmParser {
         let reservationStart = sections.trailer.firstIndex(of: Substring(reservationsMarker))
         let telemetryLines = sections.trailer.prefix(upTo: reservationStart ?? sections.trailer.endIndex)
         let telemetry = readTelemetry ? decodeTelemetry(telemetryLines, nodes: nodes) : nil
+        let reservations = readReservations ? reservationStart.map {
+            parseReservations(sections.trailer.suffix(from: $0 + 1))
+        } : nil
         return ClusterSnapshot(
             generatedAt: now, nodes: nodes, pending: pending.gpu,
             telemetry: telemetry, cpuNodes: cpuNodes, cpuPending: pending.cpu,
-            reservationNodes: reservationStart.map { parseReservationNodes(sections.trailer.suffix(from: $0 + 1)) }
+            reservationNodes: reservations?.nodesByName, reservations: reservations?.windows
         )
     }
     static func splitPendingJobs(
@@ -848,18 +869,33 @@ enum SlurmParser {
         cpu.sort(by: ordered)
         return (gpu, cpu)
     }
-    private static func parseReservationNodes(_ lines: ArraySlice<Substring>) -> [String: Set<String>] {
-        var reservations: [String: Set<String>] = [:]
-        for line in lines where line.hasPrefix("ReservationName=") {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard let name = fields.first?.dropFirst("ReservationName=".count), !name.isEmpty,
-                  let nodes = fields.first(where: { $0.hasPrefix("Nodes=") }) else { continue }
-            reservations[String(name), default: []].formUnion(expandNodeList(String(nodes.dropFirst("Nodes=".count))))
+    private static func parseReservations(_ lines: ArraySlice<Substring>) -> ReservationFeed {
+        var reservations = ReservationFeed()
+        var name: String?, start: Date?, end: Date?, nodes: Set<String> = []
+        for line in lines {
+            for field in line.split(whereSeparator: \.isWhitespace) {
+                let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard pair.count == 2 else { continue }
+                if pair[0] == "Comment" { break }
+                guard !pair[1].isEmpty else { continue }
+                switch pair[0] {
+                case "ReservationName":
+                    if let name { reservations.append(name, nodes: nodes, start: start, end: end) }
+                    (name, start, end, nodes) = (String(pair[1]), nil, nil, [])
+                case "Nodes": nodes = expandNodeList(String(pair[1]))
+                case "StartTime": start = schedulerDate(String(pair[1]))
+                case "EndTime": end = schedulerDate(String(pair[1]))
+                default: continue
+                }
+            }
         }
+        if let name { reservations.append(name, nodes: nodes, start: start, end: end) }
         return reservations
     }
     static func queueKind(for job: ClusterJob, isCPUNode: (String) -> Bool) -> NodeComputeKind {
-        if job.gpuRequests?.isEmpty == true, expandNodeList(job.nodeList).contains(where: isCPUNode) { return .cpu }
+        if !job.requestsGPU, (job.reqNodes ?? job.schedNodes ?? expandNodeList(job.nodeList)).contains(where: isCPUNode) {
+            return .cpu
+        }
         return job.queueKind
     }
     static func runningJobsByNode(
@@ -950,24 +986,66 @@ enum SlurmParser {
     static let stateFlagCharacters = CharacterSet(charactersIn: "*~#%!@^-$+")
     private static func parseGRES(_ text: Substring) -> [String?: JobGPURequest] {
         var resources: [String?: JobGPURequest] = [:]
+        var aggregate = 0
         for entry in commaFields(text, open: "(", close: ")") {
-            let fields = entry.prefix { $0 != "(" }.split(separator: ":", omittingEmptySubsequences: false)
+            let base = entry.prefix { $0 != "(" }
+            let fields = base.split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "=" }
             guard (2...3).contains(fields.count), let last = fields.last,
                   let count = Int(last.trimmingCharacters(in: .whitespaces)), count >= 0 else { continue }
             let resource = fields[0].trimmingCharacters(in: .whitespaces).lowercased()
             guard resource == "gpu" || resource == "gres/gpu" else { continue }
             let name = fields.count == 3 ? fields[1].trimmingCharacters(in: .whitespaces) : ""
             let type = name.isEmpty ? nil : name
+            if type == nil, base.contains("=") {
+                aggregate = max(aggregate, count)
+                continue
+            }
             let key = type?.lowercased()
             let previous = resources[key]
             let (total, overflow) = (previous?.count ?? 0).addingReportingOverflow(count)
             guard !overflow else { continue }
             resources[key] = JobGPURequest(type: previous?.type ?? type, count: total)
         }
+        if aggregate > 0 {
+            let untyped = resources.values.reduce(aggregate) { $1.type == nil ? $0 : max(0, $0 - $1.count) }
+            let (total, overflow) = (resources[nil]?.count ?? 0).addingReportingOverflow(untyped)
+            if untyped > 0, !overflow { resources[nil] = JobGPURequest(type: nil, count: total) }
+        }
         return resources
     }
     static func parseJobGPURequests(_ text: String) -> [JobGPURequest] {
         parseGRES(text[...]).values.filter { $0.count > 0 }.sorted { ($0.type ?? "") < ($1.type ?? "") }
+    }
+    static func jobState(_ text: String) -> String {
+        let state = text.uppercased()
+        return switch state {
+        case "PD": "PENDING"
+        case "R": "RUNNING"
+        case "CF": "CONFIGURING"
+        case "CG": "COMPLETING"
+        case "S": "SUSPENDED"
+        case "ST": "STOPPED"
+        case "RS": "RESIZING"
+        default: state
+        }
+    }
+    private static func schedulerValue(_ value: String) -> String? {
+        switch value.lowercased() {
+        case "", "(null)", "null", "n/a", "none", "unknown", "invalid": nil
+        default: value
+        }
+    }
+    static func jobReason(_ raw: String) -> String {
+        let value = raw.hasPrefix("(") && raw.hasSuffix(")") ? String(raw.dropFirst().dropLast()) : raw
+        return schedulerValue(ClusterIdentity.trimmed(value)) ?? ""
+    }
+    fileprivate static func placement(_ value: String) -> Set<String>? {
+        let nodes = expandNodeList(value)
+        return nodes.isEmpty ? nil : nodes
+    }
+    private static func schedulerDate(_ value: String) -> Date? {
+        // The SSH command pins UTC; old Slurm time output may omit the zone.
+        ISO8601Parsing.date(value) ?? (value.count == 19 ? ISO8601Parsing.date(value + "Z") : nil)
     }
     static func parseJobs(_ text: String, allPartitions: Bool = false) -> [ClusterJob] {
         parseJobs(text.split(whereSeparator: \.isNewline)[...], allPartitions: allPartitions)
@@ -986,15 +1064,21 @@ enum SlurmParser {
             let cpus = all ? Int(field(10)).flatMap { $0 >= 0 ? $0 : nil } : nil
             func optional(_ i: Int) -> String? {
                 guard all, fields.indices.contains(i) else { return nil }
-                let value = field(i)
-                return value.isEmpty || value == "(null)" || value == "N/A" ? nil : value
+                return schedulerValue(field(i))
             }
-            return ClusterJob(id: id, user: field(1), name: field(2), state: field(3), elapsedSeconds: elapsed,
+            let state = jobState(field(3)), pending = state == "PENDING"
+            let start = optional(18).flatMap(schedulerDate)
+            let requested = pending ? (optional(14) ?? gres) : ""
+            return ClusterJob(id: id, user: field(1), name: field(2), state: state, elapsedSeconds: elapsed,
                 limitSeconds: limit, remainingSeconds: ClusterJob.remaining(elapsed: elapsed, limit: limit),
-                nodeList: field(7), reason: fields[8].trimmingCharacters(in: CharacterSet(charactersIn: " ()")),
+                nodeList: field(7), reason: jobReason(field(8)),
                 gpuRequests: Int(gres) == nil ? parseJobGPURequests(gres) : nil,
                 partition: partitions.isEmpty ? nil : partitions.joined(separator: ","), cpus: cpus,
-                memoryMB: all ? memoryRequestMB(fields[11], cpus: cpus) : nil, dependency: optional(12), reservation: optional(13))
+                memoryMB: all ? memoryRequestMB(fields[11], cpus: cpus) : nil, dependency: optional(12), reservation: optional(13),
+                startTime: pending ? nil : start, startEstimate: pending ? start : nil,
+                reqNodes: optional(15).flatMap(placement), schedNodes: optional(16).flatMap(placement),
+                requestedNodes: Int(requested).flatMap { $0 > 0 ? $0 : nil },
+                submittedAt: optional(17).flatMap(schedulerDate))
         }
     }
 
@@ -1015,37 +1099,41 @@ enum SlurmParser {
     }
     static func expandNodeList(_ raw: String) -> Set<String> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "(null)", trimmed.uppercased() != "N/A" else { return [] }
+        guard schedulerValue(trimmed) != nil else { return [] }
         // A compact hostlist can expand far beyond the transport's byte budget.
         var budget = 16_384, bytesLeft = 4 * 1_024 * 1_024
         var names = Set<String>()
-        func spend(_ count: Int, width: Int) -> Bool {
-            guard count <= budget, width <= bytesLeft / count else { return false }
-            (budget, bytesLeft) = (budget - count, bytesLeft - count * width)
+        func expand(_ group: Substring, prefix: String, depth: Int) -> Bool {
+            guard depth < 16 else { return false }
+            guard let open = group.firstIndex(of: "["),
+                  let close = group[open...].firstIndex(of: "]") else {
+                let width = prefix.utf8.count + group.utf8.count
+                guard budget > 0, width <= bytesLeft else { return false }
+                (budget, bytesLeft) = (budget - 1, bytesLeft - width)
+                names.insert(prefix + group)
+                return true
+            }
+            let stem = prefix + group[..<open], suffix = group[group.index(after: close)...]
+            for component in group[group.index(after: open)..<close].split(separator: ",") {
+                let bounds = component.split(separator: "-", maxSplits: 1)
+                guard bounds.count == 2, let low = Int(bounds[0]), let high = Int(bounds[1]), low >= 0, low <= high else {
+                    guard expand(suffix, prefix: stem + component, depth: depth + 1) else { return false }
+                    continue
+                }
+                let width = bounds[0].count
+                guard high - low < budget else { return false }
+                for index in low...high {
+                    let digits = String(index)
+                    let value = stem + String(repeating: "0", count: max(0, width - digits.count)) + digits
+                    guard expand(suffix, prefix: value, depth: depth + 1) else { return false }
+                }
+            }
             return true
         }
         for rawGroup in commaFields(trimmed[...], open: "[", close: "]") {
             let group = rawGroup.trimmingCharacters(in: .whitespaces)
-            guard let open = group.firstIndex(of: "["), let close = group.lastIndex(of: "]"), open < close else {
-                guard spend(1, width: group.utf8.count) else { return [] }
-                names.insert(group)
-                continue
-            }
-            let prefix = String(group[..<open]), prefixBytes = prefix.utf8.count
-            for component in group[group.index(after: open)..<close].split(separator: ",") {
-                let bounds = component.split(separator: "-", maxSplits: 1)
-                guard bounds.count == 2, let start = Int(bounds[0]), let end = Int(bounds[1]), start >= 0, end >= 0 else {
-                    guard spend(1, width: prefixBytes + component.utf8.count) else { return [] }
-                    names.insert(prefix + component)
-                    continue
-                }
-                let (low, high) = (min(start, end), max(start, end)), width = max(bounds[0].count, bounds[1].count)
-                guard high - low < budget, spend(high - low + 1, width: prefixBytes + width) else { return [] }
-                for index in low...high {
-                    let digits = String(index)
-                    names.insert(prefix + String(repeating: "0", count: max(0, width - digits.count)) + digits)
-                }
-            }
+            guard schedulerValue(group) != nil else { continue }
+            guard expand(group[...], prefix: "", depth: 0) else { return [] }
         }
         return names
     }
