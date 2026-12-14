@@ -180,7 +180,7 @@ final class CityLightingTests: XCTestCase {
     }
 
     func testStormAttenuationIsSharedBySampleAndPixelSky() {
-        for t in [0.3, 0.5, 0.7, 0.9] {
+        for t in [0.0, 0.25, 0.3, 0.5, 0.7, 0.75, 0.9] {
             let palette = CityPalette.sample(t: t)
             let clear = CityLighting.sample(palette: palette)
             let storm = CityLighting.sample(palette: palette, storm: true)
@@ -190,8 +190,48 @@ final class CityLightingTests: XCTestCase {
             XCTAssertEqual(sky.orbit, clear.orbit, "A storm dims the source, not its direction at t=\(t)")
             XCTAssertEqual(storm.ambientIntensity, clear.ambientIntensity * CityLighting.stormAmbient, accuracy: 1e-9)
             XCTAssertLessThan(storm.topIntensity, clear.topIntensity, "t=\(t)")
-            XCTAssertLessThan(storm.shadowOpacity, clear.shadowOpacity, "t=\(t)")
+            XCTAssertGreaterThanOrEqual(storm.shadowOpacity, 0, "t=\(t)")
+            XCTAssertLessThanOrEqual(storm.shadowOpacity, 0.03, "t=\(t)")
+            XCTAssertEqual(storm.contactOpacity, 0.18, accuracy: 1e-9, "t=\(t)")
+            XCTAssertEqual(storm.directionalIntensity, clear.directionalIntensity * 0.22, accuracy: 1e-9, "t=\(t)")
         }
+        let noon = CityLighting.sample(palette: CityPalette.sample(t: 0.5), storm: true)
+        XCTAssertGreaterThan(noon.contactOpacity, noon.shadowOpacity * 6)
+    }
+
+    func testPodiumBlocksLowRoadBeamsAndLetsHighLampsClearTheLip() {
+        let slab = Float(CityScale.plotSlabHeightTexels)
+        func transmission(at height: Float, beam: Bool = true) -> Float {
+            CityPixelLighting.podiumTransmission(sourceZ: height, slabZ: slab, beam: beam)
+        }
+
+        let beamAtLip = transmission(at: slab)
+        XCTAssertLessThan(beamAtLip, 0.1)
+        XCTAssertLessThan(beamAtLip, transmission(at: slab, beam: false))
+        XCTAssertEqual(transmission(at: slab - 0.01), transmission(at: slab + 0.01), accuracy: 0.001)
+        XCTAssertGreaterThan(transmission(at: slab * 2), beamAtLip)
+        XCTAssertLessThan(transmission(at: slab * 2), 0.5)
+        XCTAssertEqual(transmission(at: slab * 4), 1, accuracy: 0.001)
+    }
+
+    func testPoolFalloffDithersGentlyAndRollsOffBrightCores() {
+        let strength: Float = 0.29
+        let tile = (0..<4).map { CityPixelLighting.poolAlpha(strength, x: $0 % 2, y: $0 / 2) }
+        XCTAssertGreaterThan(Set(tile).count, 1)
+        XCTAssertLessThanOrEqual(Int(tile.max()!) - Int(tile.min()!), 5)
+        let average = tile.reduce(0) { $0 + Double($1) } / 4
+        XCTAssertEqual(average, Double(strength) * 255, accuracy: 1.5)
+        for x in 0..<2 {
+            for y in 0..<2 {
+                XCTAssertEqual(CityPixelLighting.poolAlpha(0, x: x, y: y), 0)
+                XCTAssertLessThanOrEqual(CityPixelLighting.poolAlpha(0.01, x: x, y: y), 4)
+            }
+        }
+        let medium = CityPixelLighting.poolOpacity(0.7)
+        let bright = CityPixelLighting.poolOpacity(1.5)
+        XCTAssertGreaterThan(bright, medium)
+        XCTAssertLessThan(bright, 0.88)
+        XCTAssertLessThan(bright - medium, 0.2)
     }
 
     func testProvinceNightKeepsStreetLampsLit() throws {

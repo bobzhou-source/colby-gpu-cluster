@@ -14,7 +14,7 @@ import SwiftUI
 ///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
 ///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening[#n]]
 ///                   [--city-focus-traffic signal|stop[#n]]
-///                   [--city-focus-agent <id>] [--city-job-elapsed-seconds <sec>]
+///                   [--city-focus-agent <id|state[#n]>] [--city-job-elapsed-seconds <sec>]
 ///                   [--city-fantasy alien|meteor|zombies|kaiju-beam|golem-ward|dragon|cthulhu|yellow-king|eldritch]
 ///                   [--city-focus-fantasy] [--city-healthy] [--city-drain <node>]
 ///                   [--city-hover x,y] [--city-hover-fantasy cthulhu|yellowKing|meteor|dragon|alien|zombie|fairyRing]
@@ -362,6 +362,14 @@ enum CityRenderHarness {
             print("placement-audit SURFACE: \(pole.label) is not on open ground at \(pole.rect)")
         }
         let missingPoles = signalApproaches - plan.trafficSignals.count + control.stopApproachCount - plan.stopSigns.count
+        if missingPoles > 0 {
+            let placed = Set(plan.trafficSignals.map(\.approach))
+            for junction in control.controls where junction.kind == .signal {
+                for index in junction.approaches where !placed.contains(index) {
+                    print("placement-audit: missing signal \(index) at \(junction.intersection.point) \(control.approaches[index])")
+                }
+            }
+        }
         if missingPoles != 0 { print("placement-audit MISSING: \(missingPoles) traffic poles found no sidewalk spot") }
         let cars = plan.parkedCars.map { (rect: $0.groundFootprint, label: $0.id, z: $0.surfaceZ) }
         let seats = plan.commuteSpots.keys.sorted().flatMap { plotID in
@@ -482,8 +490,13 @@ enum CityRenderHarness {
     }
 
     /// Projected point framing a fantasy vignette for `--city-focus-fantasy`.
+    private static func shamblerFocus(_ agents: [CityAgentFrame]) -> CGPoint? {
+        agents.first { $0.state == .shambleZombie || $0.state == .mutateBurst }
+            .map { IsoProjection.project($0.x, $0.y, $0.z + 0.5) }
+    }
+
     private static func fantasyFocus(_ fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose,
-                                     showcase: CityFantasyShowcase?) -> CGPoint? {
+                                     agents: [CityAgentFrame], showcase: CityFantasyShowcase?) -> CGPoint? {
         switch showcase {
         case .alien:
             if let landing = fantasy.alien?.landing {
@@ -496,9 +509,7 @@ enum CityRenderHarness {
                 return IsoProjection.project(trail.x, trail.y, trail.z)
             }
         case .zombies:
-            guard !fantasy.zombies.isEmpty else { return nil }
-            let xs = fantasy.zombies.map(\.actor.x), ys = fantasy.zombies.map(\.actor.y)
-            return IsoProjection.project(xs.reduce(0, +) / CGFloat(xs.count), ys.reduce(0, +) / CGFloat(ys.count), 0.5)
+            return shamblerFocus(agents)
         case .kaijuBeam:
             return IsoProjection.project(kaiju.x, kaiju.y, 16)
         case .golemWard:
@@ -525,7 +536,7 @@ enum CityRenderHarness {
     }
 
     /// Projected point over a mythic entity for `--city-hover-fantasy`.
-    private static func fantasyHoverPoint(_ fantasy: CityFantasyFrame, kind: CityFantasyKind) -> CGPoint? {
+    private static func fantasyHoverPoint(_ fantasy: CityFantasyFrame, agents: [CityAgentFrame], kind: CityFantasyKind) -> CGPoint? {
         switch kind {
         case .cthulhu:
             return fantasy.cthulhu.map {
@@ -541,7 +552,7 @@ enum CityRenderHarness {
         case .alien:
             return fantasy.alien?.scouts.first.map { IsoProjection.project($0.x, $0.y, $0.z + 0.3) }
         case .zombie:
-            return fantasy.zombies.first.map { IsoProjection.project($0.actor.x, $0.actor.y, 0.8) }
+            return shamblerFocus(agents)
         case .fairyRing:
             return fantasy.fairy.map { IsoProjection.project($0.center.x, $0.center.y, 0.15) }
         }
@@ -671,7 +682,9 @@ enum CityRenderHarness {
             )
         }
         if options.healthy { snapshot = healthySnapshot(snapshot) }
-        if let node = options.drainNode { snapshot = try drainedSnapshot(snapshot, node: node) }
+        if let node = options.drainNode ?? (options.fantasy == .zombies ? snapshot.nodes.first?.name : nil) {
+            snapshot = try drainedSnapshot(snapshot, node: node)
+        }
         if let seconds = options.jobElapsedSeconds {
             snapshot = withRunningElapsed(snapshot, seconds: seconds)
         }
@@ -696,7 +709,15 @@ enum CityRenderHarness {
                            identity: options.identity,
                            observation: WorldObservation(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
         let moodOverride = options.weather.tier.map { director.mood.withWeatherTier($0) }
-        if options.fantasy != nil {
+        if options.scenario == "incidents" && options.fantasy == nil {
+            // Sample the same simulation clock as the live view, including
+            // the transition from the first alarm to the evacuation.
+            for tick in 0..<16 {
+                _ = director.frame(scape: scape, staticPaths: staticPaths,
+                                   date: options.date.addingTimeInterval(Double(tick - 16) / 8),
+                                   band: .city, reduceMotion: false, moodOverride: moodOverride, sample: sample)
+            }
+        } else if options.fantasy != nil {
             // Pre-roll the pinned vignette so walkers it startles or summons
             // are already hurrying away or gathered at the render moment.
             for lead in [-110.0, -75.0, -40.0, -20.0, -8.0] {
@@ -771,7 +792,8 @@ enum CityRenderHarness {
                 let event = frame.ufo
                 centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
             }
-            if options.focusFantasy, let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, showcase: options.fantasy) {
+            if options.focusFantasy, let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents,
+                                                              showcase: options.fantasy) {
                 centerCamera(on: point)
             }
         }
@@ -846,16 +868,37 @@ enum CityRenderHarness {
             if let text = frame.fantasy.reasonText(for: kind) { print("render-city: fantasy \(kind.rawValue) · \(text)") }
         }
         if let id = options.focusAgent {
-            guard let agent = frame.agents.first(where: { $0.id == id }) else {
-                throw ArgumentError("No agent \(id). Available: \(frame.agents.map(\.id).joined(separator: ", "))")
+            let parts = id.split(separator: "#", maxSplits: 1)
+            let ordinal = parts.count > 1 ? Int(parts[1]) ?? 0 : 1
+            let pose = parts.first.map(String.init) ?? id
+            let matches = frame.agents.filter { $0.state.rawValue == pose && $0.opacity > 0.5 }
+            guard let agent = frame.agents.first(where: { $0.id == id })
+                ?? (ordinal > 0 && ordinal <= matches.count ? matches[ordinal - 1] : nil) else {
+                let choices = frame.agents.map { "\($0.id):\($0.state.rawValue)" }
+                throw ArgumentError("No agent \(id). Available: \(choices.joined(separator: ", "))")
             }
             centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75))
-            print("render-city: \(id) \(agent.state) at world(\(agent.x), \(agent.y), \(agent.z))")
+            print("render-city: \(agent.id) \(agent.state) at world(\(agent.x), \(agent.y), \(agent.z))")
         }
         if options.focusPort {
             print("render-city: port \(CityVoxelWaterfront.pivot) docked=\(frame.vehicles.ferry.isDocked) tempo=\(frame.riverTempo)")
+            print("render-city: ferry \(frame.vehicles.ferry.worldPosition) rowboat anchor \(CityRenderer.rowboatWorldAnchor)")
+            let seconds = options.date.timeIntervalSinceReferenceDate * frame.riverTempo
+            for i in 0..<CityRenderer.riverDuckCount {
+                let station = CityRenderer.duckStation(i, seconds: seconds, avoidance: frame.riverAvoidance)
+                let p = CityRenderer.duckPosition(i, station: station, avoidance: frame.riverAvoidance)
+                if !CityRiverLife.isNearBridge(x: p.x, y: p.y) { print("render-city: duck \(i) \(p)") }
+            }
+            if let leader = CityWorldDirector.birds(date: options.date, reduceMotion: false, active: frame.policy.birdsActive).first {
+                print("render-city: flock \(leader.origin(in: staticPaths.groundWorldBounds)) z=\(leader.z)")
+            }
         }
         if options.scenario == "incidents" {
+            let residents = Dictionary(grouping: frame.agents, by: \.state)
+            for state in AgentState.allCases {
+                guard let agents = residents[state], let first = agents.first else { continue }
+                print("render-city: \(state.rawValue) × \(agents.count), \(first.id) at \(first.x),\(first.y),\(first.z)")
+            }
             for plot in scape.plots {
                 if let tier = frame.directives.ruinTiers[plot.id] {
                     print("render-city: \(plot.id) \(tier) at (\(plot.x),\(plot.y)) size \(plot.w)x\(plot.d)")
@@ -879,7 +922,7 @@ enum CityRenderHarness {
         let cameraSnapshot = camera
         var hoverPoint = options.hover
         if let kind = options.hoverFantasy {
-            guard let point = fantasyHoverPoint(frame.fantasy, kind: kind) else {
+            guard let point = fantasyHoverPoint(frame.fantasy, agents: frame.agents, kind: kind) else {
                 throw ArgumentError("No \(kind.rawValue) in this frame to hover over")
             }
             hoverPoint = cameraSnapshot.apply(point)

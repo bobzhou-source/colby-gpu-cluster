@@ -125,6 +125,11 @@ extension CityWorldDirector {
         let y: CGFloat
         let z: CGFloat
         let flapPhase: Double
+
+        func origin(in bounds: CGRect) -> CGPoint {
+            CGPoint(x: bounds.minX + (x + 20) / 200 * bounds.width,
+                    y: bounds.minY + (y - 6) / 48 * bounds.height)
+        }
     }
 
     struct Balloon: Equatable, Sendable {

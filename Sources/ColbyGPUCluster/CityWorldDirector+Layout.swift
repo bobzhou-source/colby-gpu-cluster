@@ -129,8 +129,7 @@ struct CityFantasySites: Sendable, Equatable {
     }
 }
 
-/// Per-layout precomputation: shambler beats along lamp-free sidewalk
-/// runs, scholar study spots on the crater rim, and the dragon's glide.
+/// Per-layout precomputation for study spots, sanctuaries and legends.
 struct CityFantasyLayout: Sendable {
     struct StudySpot: Sendable, Equatable {
         let node: Int
@@ -138,7 +137,6 @@ struct CityFantasyLayout: Sendable {
     }
 
     let sites: CityFantasySites
-    let zombieRoutes: [[CGPoint]]
     let studySpots: [StudySpot]
     var fairyStudySpots: [StudySpot] = []
     var cropStudySpots: [StudySpot] = []
@@ -175,28 +173,6 @@ struct CityFantasyLayout: Sendable {
         let titan = golem.worldFootprintBounds.offsetBy(dx: offset.width, dy: offset.height)
         let ward = CGPoint(x: titan.midX, y: titan.midY)
         let wardRadius = hypot(titan.width, titan.height) * 0.31 + 1.5
-        let lamps = scape.lamps.map { CGPoint(x: $0.0, y: $0.1) }
-
-        // Shambler beats: from haunted plots, else the town's outskirts.
-        var seeds: [CGPoint] = hauntedPlotIDs.compactMap { id in
-            scape.plots.first { $0.id == id }.map { CGPoint(x: $0.x + $0.w / 2, y: $0.y + $0.d / 2) }
-        }
-        if seeds.isEmpty, !scape.plots.isEmpty {
-            let gpu = scape.plots.filter { !$0.isCivic }
-            let pool = gpu.isEmpty ? scape.plots : gpu
-            let far = pool.max { ($0.x + $0.y, $0.id) < ($1.x + $1.y, $1.id) }!
-            let near = pool.min { ($0.x - $0.y, $0.id) < ($1.x - $1.y, $1.id) }!
-            seeds = [CGPoint(x: far.x + far.w / 2, y: far.y + far.d / 2),
-                     CGPoint(x: near.x + near.w / 2, y: near.y + near.d / 2)]
-        }
-        var routes: [[CGPoint]] = []
-        for seed in seeds.prefix(2) {
-            if let route = shamblerRun(near: seed, graph: graph, occupancy: staticPaths.occupancy, lamps: lamps,
-                                       ward: ward, wardRadius: wardRadius),
-               !route.isEmpty {
-                routes.append(route)
-            }
-        }
 
         func studySpots(around center: CGPoint?) -> [StudySpot] {
             guard let center else { return [] }
@@ -252,7 +228,7 @@ struct CityFantasyLayout: Sendable {
                 kings[id] = site
             }
         }
-        return CityFantasyLayout(sites: sites, zombieRoutes: routes, studySpots: studySpots(around: sites.crater),
+        return CityFantasyLayout(sites: sites, studySpots: studySpots(around: sites.crater),
                                  fairyStudySpots: studySpots(around: sites.fairyRing),
                                  cropStudySpots: studySpots(around: sites.landing?.center),
                                  dragonPath: dragon, wardCenter: ward, wardRadius: wardRadius,
@@ -550,62 +526,4 @@ struct CityFantasyLayout: Sendable {
         return out
     }
 
-    /// The longest sidewalk run near `seed` that stays out of every warm
-    /// lamp pool and the golem's ward: lamps keep shamblers at bay.
-    private static func shamblerRun(near seed: CGPoint, graph: CityNavGraph, occupancy: CityOccupancy,
-                                    lamps: [CGPoint], ward: CGPoint, wardRadius: CGFloat) -> [CGPoint]? {
-        // Crosswalk legs leave the kerb; a shambler beat stays on it.
-        let asphalt: [CityOccupancy.Tag: CGFloat] = [
-            .road: 0, .avenue: 0, .intersection: 0, .parkingLot: 0, .parkingDriveway: 0, .parkingStall: 0,
-        ]
-        guard let start = graph.nearestNode(to: seed, kinds: [.sidewalk]) else { return nil }
-        let a = graph.nodes[start]
-        let candidates = graph.nodes.filter { node in
-            guard node.kind == .sidewalk else { return false }
-            let d = hypot(node.x - a.x, node.y - a.y)
-            return d >= 9 && d <= 20
-        }.sorted { lhs, rhs in
-            let l = hypot(lhs.x - seed.x, lhs.y - seed.y), r = hypot(rhs.x - seed.x, rhs.y - seed.y)
-            return l != r ? l < r : lhs.id < rhs.id
-        }
-        var best: [CGPoint] = []
-        for goal in candidates.prefix(10) {
-            guard let path = graph.path(from: start, to: goal.id) else { continue }
-            let points = resample(graph.polyline(path), step: 0.25)
-            var run: [CGPoint] = []
-            func dark(_ p: CGPoint) -> Bool {
-                hypot(p.x - ward.x, p.y - ward.y) > wardRadius + 1
-                    && !lamps.contains { hypot($0.x - p.x, $0.y - p.y) < lampKeepAway }
-                    && occupancy.isClear(point: (p.x, p.y), clearances: asphalt)
-            }
-            for point in points {
-                if dark(point) {
-                    run.append(point)
-                    if run.count > best.count { best = run }
-                } else {
-                    run.removeAll(keepingCapacity: true)
-                }
-            }
-            if CGFloat(best.count) * 0.25 >= 8 { break }
-        }
-        return CGFloat(best.count) * 0.25 >= 3 ? best : nil
-    }
-
-    static func resample(_ points: [CGPoint], step: CGFloat) -> [CGPoint] {
-        guard var previous = points.first else { return [] }
-        var out = [previous]
-        var carry: CGFloat = 0
-        for next in points.dropFirst() {
-            let dx = next.x - previous.x, dy = next.y - previous.y
-            let length = hypot(dx, dy)
-            var along = step - carry
-            while along <= length {
-                out.append(CGPoint(x: previous.x + dx * along / length, y: previous.y + dy * along / length))
-                along += step
-            }
-            carry = length - (along - step)
-            previous = next
-        }
-        return out
-    }
 }

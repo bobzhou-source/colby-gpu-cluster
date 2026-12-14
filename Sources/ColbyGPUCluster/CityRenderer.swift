@@ -133,7 +133,7 @@ struct CityRenderer {
                          panicSources: frame.directives.panicSources, panicElapsed: frame.directives.panicElapsed)
         let chasm = worksChasmBounds()
         if let chasm {
-            // The drop shadow lands on the far sky first; mist drifts over it.
+            // The drop shadow lands on the recessed floor; mist drifts over it.
             drawIslandShadows(context: &context, chasm: chasm, plan: plan, time: smokePhase, lighting: lighting)
             drawChasmMist(context: &context, chasm: chasm, visibleRect: plan.visibleRect,
                           sample: sample, travel: frame.cloudTravel)
@@ -143,6 +143,7 @@ struct CityRenderer {
         // parked cars, golem masses) joins the live actors here, so nothing
         // is clipped, skipped or punched: nearer objects paint later.
         var queue = CityLiveQueue()
+        let boatCrew = CityWatercraftCrew(agents: renderStyle == .voxel ? frame.agents : [])
         if let chasm, renderStyle == .voxel {
             enqueueVoxelChasmRail(queue: &queue, chasm: chasm, visibleRect: plan.visibleRect)
         }
@@ -152,7 +153,11 @@ struct CityRenderer {
         let bounds = staticPaths.groundWorldBounds
         drawCampgroundClearings(context: &context, plan: plan, chasm: chasm, sample: sample,
                                 tentCount: frame.campground.tentCount)
-        drawMoodGround(context: &context, mood: mood, policy: frame.policy, plan: plan, sample: sample, time: fxTime)
+        var pavement = groundReceiver(context, chasm: chasm)
+        drawMoodGround(context: &pavement, mood: mood, policy: frame.policy, plan: plan,
+                       receivers: queue.shadows, sample: sample, time: fxTime)
+        drawPlotStreetShadows(context: pavement, plan: plan, sample: sample, lighting: lighting,
+                              band: band, construction: construction, date: date)
         if let voxelFrame {
             let lightsStart = CityFrameProfiler.start()
             gatherLights(into: voxelFrame, plan: plan, band: band, chasm: chasm, frame: frame, date: date)
@@ -160,17 +165,21 @@ struct CityRenderer {
             drawVoxelBridgeSpan(context: &context, visibleRect: plan.visibleRect)
             enqueueVoxelBridge(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
             enqueueShoreline(queue: &queue, visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
+            if let pose = frame.rowboat, let rower = boatCrew.rower {
+                enqueueVoxelRowboat(queue: &queue, pose: pose, rower: rower,
+                                    visibleRect: plan.visibleRect, lighting: voxelFrame.lighting)
+            }
             let poolsStart = CityFrameProfiler.start()
-            voxelFrame.drawPools(context: &context)
+            voxelFrame.drawPools(context: &pavement)
             CityFrameProfiler.stop(.lights, poolsStart)
         } else {
-            drawStreetLampPools(context: &context, visibleRect: plan.visibleRect, lighting: lighting,
+            drawStreetLampPools(context: &pavement, visibleRect: plan.visibleRect, lighting: lighting,
                                 multiplier: band == .street ? 1 : band == .city ? 0.7 : 0.55,
                                 stride: band == .province ? 2 : 1, chasm: chasm)
         }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
         enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: band, date: date)
-        enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date, policy: frame.policy)
+        enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date, policy: frame.policy, lod: lod)
         let staticWorldStart = CityFrameProfiler.start()
         enqueueStaticWorld(
             queue: &queue,
@@ -186,7 +195,7 @@ struct CityRenderer {
             hitSink: hitSink
         )
         CityFrameProfiler.stop(.staticWorld, staticWorldStart)
-        enqueueVoxelTerrain(queue: &queue, plan: plan, lighting: lighting)
+        enqueueVoxelTerrain(queue: &queue, plan: plan)
         enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
         enqueueFestivalLights(queue: &queue, plan: plan, frame: frame, sample: sample, band: band)
         enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample,
@@ -221,7 +230,16 @@ struct CityRenderer {
 
         let hasWaterfallAnim = renderStyle == .sprites && spriteAtlas.hasSprite(key: "fx.waterfall.anim")
         let hasVentAnim = renderStyle == .sprites && band != .province && spriteAtlas.hasSprite(key: "fx.vent.anim")
-        let leisure = frame.policy.lawnLeisureOpacity
+        let actorOpacity = Self.dynamicActorOpacity(lod: lod)
+        let leisure = actorOpacity * frame.policy.lawnLeisureOpacity
+        var activityParticipants: [String: [CityAgentFrame]] = [:]
+        if leisure > 0 {
+            for actor in frame.agents where !actor.shelteredIndoors && actor.opacity > 0 {
+                if let id = actor.plotID, actor.activity == .kite || actor.activity == .dogWalk || actor.activity == .ballGame {
+                    activityParticipants[id, default: []].append(actor)
+                }
+            }
+        }
 
         for plot in plan.visiblePlots {
             // Row 1: Construction
@@ -452,59 +470,13 @@ struct CityRenderer {
                              period: 1 / (0.22 * 3), phase: smokePhase, sample: sample)
             }
             
-            // Row 5: Activities
-            if !plot.isCivic, plot.mode != .closed, ruinTier(for: plot)?.dark != true,
+            // Row 5: Lawn props; people are rendered from the core crowd.
+            if leisure > 0, !plot.isCivic, plot.mode != .closed, ruinTier(for: plot)?.dark != true,
                let scene = staticPaths.placement.activities[plot.id],
-               !ruinClearsLeisure(at: CGPoint(x: scene.x, y: scene.y)),
-               Self.dynamicActorOpacity(lod: lod) * leisure > 0 {
-                let activityID = "activity-\(plot.id)"
-                let hasCorgi = scene.kind == .picnic || scene.kind == .dogWalk
-                let target: CityHitTarget = hasCorgi ? .picnic(plot.id) : .activity(scene.kind)
-                let corgiJoyful = frame.directives.celebrationPulse > 0.18 || frame.corgiLeapingPlotIDs.contains(plot.id)
-                let clicked = !hasCorgi && bubble?.entityID == activityID && bubble.map {
-                    CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) > 0
-                } == true
-                queue.shadows.add(on: scene.z >= CityWorldDirector.plotSlabHeight ? plot.id : nil) { ctx in
-                    caster.drawActivities(context: &ctx, plot: plot, scene: scene, date: date, sample: sample,
-                                          band: band, lod: lod, windAllocation: vitals.allocationFraction,
-                                          corgiJoyful: corgiJoyful, clicked: clicked, hoverPoint: hoverPoint,
-                                          camera: camera, leisure: leisure)
-                }
-                let hitBounds = hitSink != nil
-                    ? activityHitBounds(scene: scene, plotID: plot.id, time: fxTime, corgiJoyful: corgiJoyful,
-                                        windAllocation: vitals.allocationFraction)
-                    : nil
-                let extent = scene.kind.extent
-                queue.enqueue(
-                    CitySceneEntity(
-                        id: activityID,
-                        layer: .world,
-                        anchor: CityWorldAnchor(x: scene.x, y: scene.y, z: scene.z + 0.05),
-                        sortKey: IsoProjection.sortKey(x: scene.x, y: scene.y),
-                        box: CityWorldBox(x: scene.x + extent.minX, y: scene.y + extent.minY,
-                                          w: extent.width, d: extent.height, z0: scene.z, z1: scene.z + 1.6),
-                        projectedVisualBounds: hitBounds,
-                        hitTarget: hitBounds.map { _ in target },
-                        minimumHitRadius: 4
-                    )
-                ) { [self] ctx in
-                    var context = ctx
-                    drawActivities(
-                        context: &context,
-                        plot: plot,
-                        scene: scene,
-                        date: date,
-                        sample: sample,
-                        band: band,
-                        lod: lod,
-                        windAllocation: vitals.allocationFraction,
-                        corgiJoyful: corgiJoyful,
-                        clicked: clicked,
-                        hoverPoint: hoverPoint,
-                        camera: camera,
-                        leisure: leisure
-                    )
-                }
+               !ruinClearsLeisure(at: CGPoint(x: scene.x, y: scene.y)) {
+                enqueueLeisureActivity(queue: &queue, plotID: plot.id, scene: scene,
+                                       participants: activityParticipants[plot.id] ?? [], time: fxTime, sample: sample,
+                                       caster: caster, opacity: leisure, windAllocation: vitals.allocationFraction)
             }
             if !frame.policy.wet, !plot.isCivic, sample.night > 0.3, plot.node.jobs.isEmpty,
                plot.node.totalGPUCount > 0,
@@ -662,8 +634,7 @@ struct CityRenderer {
             }
         }
         
-        // Row 11: Shopper Bustle - per-actor/table/cart extraction
-        let actorOpacity = Self.dynamicActorOpacity(lod: lod)
+        // Row 11: Bistro furniture and plaza props.
         if actorOpacity > 0 {
             let shops = scape.plots
                 .lazy.filter { ($0.mode == .lit || $0.mode == .half) && ruinTier(for: $0)?.dark != true }
@@ -716,109 +687,47 @@ struct CityRenderer {
                     }
                     context.fill(Path(ellipseIn: CGRect(x: tableProjected.x - 1.5, y: tableProjected.y - 1.0, width: 3, height: 1.5)), with: .color(nightified(RGB(r: 89, g: 56, b: 33), sample: sample)))
                 }
-                // Chairs stay in place while their patrons fade or go indoors.
-                let patronOpacity = clearOut ? 0 : actorOpacity * frame.policy.cafePatronOpacity
-                let patronCount = patronOpacity > 0 ? Self.dynamicActorCount(fullCount: 2, lod: lod) : 0
-                let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-                for (seat, patronPoint) in seating.patrons.enumerated() {
-                    let seated = seat < patronCount
-                    guard seated || voxelCafe else { continue }
-                    let side: CGFloat = seat == 0 ? -1 : 1
-                    let patronWorld = (x: patronPoint.x, y: patronPoint.y)
-                    let patronFoot = IsoProjection.project(patronWorld.x, patronWorld.y, baseZ)
-                    let patronDepth = blobDepth(x: patronWorld.x, y: patronWorld.y, z: baseZ, foot: patronFoot)
-                    let screenP = camera.apply(patronFoot)
-                    let nearPointer = seated && (hoverPoint.map { hypot($0.x - screenP.x, $0.y - screenP.y) <= 24.0 } ?? false)
-                    let toTable = CGSize(width: tableProjected.x - patronFoot.x, height: tableProjected.y - patronFoot.y)
-                    let heading = nearPointer
-                        ? CGSize(width: (hoverPoint?.x ?? screenP.x) - screenP.x, height: 0)
-                        : toTable
-                    let key = "cafe-patron-\(shopIndex)-\(side)"
-                    let chairAngle = CityVoxelActors.angle(projected: toTable)
-                    // A chair back behind a patron facing the camera is farther than them.
-                    let backFirst = (tableWorld.x - patronWorld.x) + (tableWorld.y - patronWorld.y) > 0
-                    if voxelCafe {
-                        queue.shadows.add(on: receiverID) { ctx in
-                            var shadow = ctx
-                            shadow.opacity *= actorOpacity
-                            caster.drawVoxel(context: &shadow, key: "prop.bistro.chair.seat", at: patronFoot,
-                                             angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairSeat() }
-                            caster.drawVoxel(context: &shadow, key: "prop.bistro.chair.back", at: patronFoot,
-                                             angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairBack() }
-                        }
-                    }
-                    if !seated {
-                        let chairBox = CityWorldBox.around(x: patronWorld.x, y: patronWorld.y,
-                                                           radius: CityPlacementResolver.cafePatronHalf,
-                                                           z0: baseZ, z1: baseZ + CityScale.Prop.bistroChair.height)
-                        queue.enqueue(
-                            CitySceneEntity(
-                                id: "cafe-chair-\(shopIndex)-\(side)",
-                                layer: .world,
-                                anchor: CityWorldAnchor(x: patronWorld.x, y: patronWorld.y, z: baseZ),
-                                sortKey: IsoProjection.sortKey(x: patronWorld.x, y: patronWorld.y),
-                                box: chairBox,
-                                screenBounds: chairBox.projectedBounds
-                            )
-                        ) { [self] ctx in
-                            var context = ctx
-                            context.opacity *= actorOpacity
-                            drawVoxel(context: &context, key: "prop.bistro.chair.seat", at: patronFoot,
-                                      angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairSeat() }
-                            drawVoxel(context: &context, key: "prop.bistro.chair.back", at: patronFoot,
-                                      angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairBack() }
-                        }
-                        continue
-                    }
+                // The seat and back sort separately around the seated crowd pose.
+                guard voxelCafe else { continue }
+                let size = CityScale.Prop.bistroChair
+                for (seat, point) in seating.patrons.enumerated() {
+                    let foot = IsoProjection.project(point.x, point.y, baseZ)
+                    let facing = CGVector(dx: tableWorld.x - point.x, dy: tableWorld.y - point.y)
+                    let heading = CityVehicleHeading(direction: facing)
+                    let angle = heading.angle
+                    let dx = heading.direction.dx, dy = heading.direction.dy
                     queue.shadows.add(on: receiverID) { ctx in
-                        caster.drawBlob(context: &ctx, at: patronFoot, key: key, heading: heading, date: date,
-                                        sample: sample, surfaceZ: baseZ, opacity: patronOpacity, role: .shopper,
-                                        action: nearPointer ? .cheer : .sit)
+                        var shadow = ctx
+                        shadow.opacity *= actorOpacity
+                        caster.drawVoxel(context: &shadow, key: "prop.bistro.chair.seat", at: foot, angle: angle,
+                                         surfaceZ: baseZ, build: CityVoxelProps.bistroChairSeat)
+                        caster.drawVoxel(context: &shadow, key: "prop.bistro.chair.back", at: foot, angle: angle,
+                                         surfaceZ: baseZ, build: CityVoxelProps.bistroChairBack)
                     }
-                    queue.enqueue(
-                        CitySceneEntity(
-                            id: "cafe-patron-\(shopIndex)-\(side)",
-                            layer: .world,
-                            anchor: CityWorldAnchor(x: patronWorld.x, y: patronWorld.y, z: baseZ),
-                            sortKey: IsoProjection.sortKey(x: patronWorld.x, y: patronWorld.y),
-                            box: patronDepth.box,
-                            screenBounds: patronDepth.bounds
-                        )
-                    ) { [self] ctx in
-                        var context = ctx
-                        let periodicSlot = !reduceMotion && ((Int(floor(tNow / 4.5)) + shopIndex + (side > 0 ? 1 : 0)) % 6 == 0)
-                        let emote: String? = nearPointer ? "emote.heart" : (periodicSlot ? "emote.coffee" : nil)
-                        var chair = context
-                        chair.opacity *= actorOpacity
-                        if voxelCafe {
-                            drawVoxel(context: &chair, key: "prop.bistro.chair.seat", at: patronFoot,
-                                      angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairSeat() }
-                            if backFirst {
-                                drawVoxel(context: &chair, key: "prop.bistro.chair.back", at: patronFoot,
-                                          angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairBack() }
-                            }
-                        }
-                        drawBlob(
-                            context: &context,
-                            at: patronFoot,
-                            key: key,
-                            heading: heading,
-                            date: date,
-                            sample: sample,
-                            surfaceZ: baseZ,
-                            opacity: patronOpacity,
-                            role: .shopper,
-                            action: nearPointer ? .cheer : .sit,
-                            emoteKey: emote
-                        )
-                        if voxelCafe, !backFirst {
-                            drawVoxel(context: &chair, key: "prop.bistro.chair.back", at: patronFoot,
-                                      angle: chairAngle, surfaceZ: baseZ) { CityVoxelProps.bistroChairBack() }
-                        }
+                    let seatBox = CityWorldBox.around(x: point.x, y: point.y, radius: size.width / 2,
+                                                     z0: baseZ, z1: baseZ + CityScale.world(CityScale.bistroChairSeatHeightTexels))
+                    queue.enqueue(.init(id: "cafe-seat-\(shopIndex)-\(seat)", anchor: .init(x: point.x, y: point.y, z: baseZ),
+                                        sortKey: seatBox.centroidKey - 0.001, box: seatBox)) { ctx in
+                        var canvas = ctx
+                        canvas.opacity *= actorOpacity
+                        drawVoxel(context: &canvas, key: "prop.bistro.chair.seat", at: foot, angle: angle,
+                                  surfaceZ: baseZ, build: CityVoxelProps.bistroChairSeat)
+                    }
+                    let backOffset = (size.length - CityScale.world(1)) / 2
+                    let x = point.x - backOffset * dx, y = point.y - backOffset * dy
+                    let w = abs(dy) * size.width + abs(dx) * CityScale.world(1)
+                    let d = abs(dx) * size.width + abs(dy) * CityScale.world(1)
+                    let backBox = CityWorldBox(x: x - w / 2, y: y - d / 2, w: w, d: d, z0: baseZ, z1: baseZ + size.height)
+                    queue.enqueue(.init(id: "cafe-back-\(shopIndex)-\(seat)", anchor: .init(x: x, y: y, z: baseZ),
+                                        sortKey: backBox.centroidKey, box: backBox)) { ctx in
+                        var canvas = ctx
+                        canvas.opacity *= actorOpacity
+                        drawVoxel(context: &canvas, key: "prop.bistro.chair.back", at: foot, angle: angle,
+                                  surfaceZ: baseZ, build: CityVoxelProps.bistroChairBack)
                     }
                 }
             }
-            
+
             enqueuePlazas(queue: &queue, plan: plan, band: band, vitals: vitals, sample: sample, date: date,
                           opacity: actorOpacity, celebration: frame.directives.celebrationPulse)
         }
@@ -829,7 +738,7 @@ struct CityRenderer {
         if band != .province {
             let queueCull = plan.visibleRect.insetBy(dx: -32, dy: -32)
             for (index, car) in frame.vehicles.queue.enumerated() {
-                guard case .queued = car.kind, queueCull.contains(IsoProjection.project(car.x, car.y)) else { continue }
+                guard case .queued = car.kind, queueCull.contains(IsoProjection.project(car.x, car.y, car.surfaceZ)) else { continue }
                 let anchor = (car.x, car.y)
                 let hazard = CityVoxelVehicles.hazardIsOn(at: date, reduceMotion: reduceMotion, index: index)
                 caster.drawVehicle(context: &context, car: car, sample: sample, hazardOn: hazard)
@@ -837,7 +746,7 @@ struct CityRenderer {
                     CitySceneEntity(
                         id: car.id,
                         layer: .world,
-                        anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: 0.5),
+                        anchor: CityWorldAnchor(x: anchor.0, y: anchor.1, z: car.surfaceZ + 0.5),
                         sortKey: IsoProjection.sortKey(x: anchor.0, y: anchor.1),
                         box: vehicleDepthBox(car),
                         projectedVisualBounds: hitSink == nil ? nil : vehicleVisualBounds(car),
@@ -849,30 +758,32 @@ struct CityRenderer {
                     let headlightsOn = frame.policy.vehicleHeadlightsOn
                     drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn, hazardOn: hazard)
                     if let key = telemetryQueueEmote(jobID: car.pendingJobID) {
-                        drawEmoteBubble(key: key, context: &context, at: IsoProjection.project(car.x, car.y),
+                        drawEmoteBubble(key: key, context: &context, at: IsoProjection.project(car.x, car.y, car.surfaceZ),
                                         aboveWorldHeight: car.roadStyle.height, date: date, sample: sample)
                     }
                     guard renderStyle == .sprites else { return }
                     if headlightsOn, let cone = CityRenderPolicies.headlightCone(band: band) {
-                        drawHeadlightCone(context: &context, at: anchor, heading: car.voxelHeading.direction, cone: cone)
+                        drawHeadlightCone(context: &context, at: anchor, heading: car.voxelHeading.direction, cone: cone,
+                                          surfaceZ: car.surfaceZ)
                     }
                     // Queued cars idle with hazard blinkers on.
                     CityWeatherFX.drawHazardBlinker(
                         context: &context,
-                        at: IsoProjection.project(anchor.0, anchor.1, 0.95),
+                        at: IsoProjection.project(anchor.0, anchor.1, car.surfaceZ + 0.95),
                         time: reduceMotion ? 0.1 : date.timeIntervalSinceReferenceDate + Double(index) * 0.17
                     )
                 }
                 if let start = frame.carHonks[car.id],
                    let progress = CityWorldSimulation.eventProgress(since: start, duration: CityWorldSimulation.carHonkDuration, at: date) {
-                    enqueueHonk(queue: &queue, id: car.id, x: car.x, y: car.y, alongX: car.alongX, progress: progress)
+                    enqueueHonk(queue: &queue, id: car.id, x: car.x, y: car.y, alongX: car.alongX,
+                                progress: progress, surfaceZ: car.surfaceZ)
                 }
             }
         }
 
         if let gate = scape.worksGate {
-            enqueueWorksEntrance(queue: &queue, gate: gate, pending: frame.cpuPending, identity: frame.identity, camera: camera, band: band,
-                                 date: date, sample: sample, lighting: lighting, visibleRect: plan.visibleRect)
+            enqueueWorksEntrance(queue: &queue, gate: gate, camera: camera, band: band,
+                                 sample: sample, lighting: lighting, visibleRect: plan.visibleRect)
         }
 
         let ferry = frame.vehicles.ferry
@@ -883,7 +794,7 @@ struct CityRenderer {
         let ferryBounds = ferryVisualBounds(for: ferry)
         let ferryVisible = plan.visibleRect.intersects(ferryBounds.insetBy(dx: -24, dy: -22))
         if renderStyle == .voxel, ferryVisible {
-            enqueueVoxelFerry(queue: &queue, ferry: ferry, bounds: ferryBounds, load: CGFloat(vitals.allocationFraction),
+            enqueueVoxelFerry(queue: &queue, ferry: ferry, crew: boatCrew, bounds: ferryBounds, load: CGFloat(vitals.allocationFraction),
                               horn: frame.ferryHorn, celebration: frame.directives.celebrationPulse,
                               celebrationElapsed: frame.directives.celebrationElapsed, date: date, sample: sample, lighting: lighting)
         } else if renderStyle == .sprites, ferryVisible, case let .ferry(ahead, behind, _) = ferry.kind {
@@ -993,7 +904,7 @@ struct CityRenderer {
                     layer: .world,
                     anchor: CityWorldAnchor(x: kaiju.x, y: kaiju.y, z: 0),
                     sortKey: IsoProjection.sortKey(x: kaiju.x, y: kaiju.y),
-                    box: .around(x: kaiju.x, y: kaiju.y, radius: 3.0, z0: 0, z1: 10),
+                    box: CityVoxelKaiju.worldBox(kaiju),
                     screenBounds: kaijuBounds,
                     projectedVisualBounds: kaijuBounds,
                     hitTarget: .kaiju
@@ -1087,9 +998,8 @@ struct CityRenderer {
             }
         }
         
-        // Row 22: Golem. Every posed mass is a static depth item (see
-        // `enqueueStaticWorld`); the neck and head assembly draw here as
-        // one item so the neck never paints over the face.
+        // The voxel guardian shares its pose between its deck shadow, body,
+        // hit volume and live shoulder effects.
         let winkProgress = frame.titanWinkUntil.flatMap {
             CityWorldSimulation.eventProgress(since: $0.addingTimeInterval(-3.5), duration: 3.5, at: date)
         }
@@ -1101,37 +1011,46 @@ struct CityRenderer {
             effectiveTitanWake >= 0.5 ? "landmark.titan.awake" : "landmark.titan.sleeping",
             "landmark.titan",
         ]) : nil
-        let golemOffset = voxelFrame != nil || titanKey != nil ? titanSpriteWorldOffset(for: golemPose) : .zero
-        let titanBounds = golemPose.renderBounds.offsetBy(
-            dx: (golemOffset.width - golemOffset.height) * IsoProjection.s,
-            dy: (golemOffset.width + golemOffset.height) * IsoProjection.fy
-        )
+        let voxelTitan = voxelFrame != nil
+        let golemOffset = voxelTitan || titanKey != nil ? titanSpriteWorldOffset(for: golemPose) : .zero
+        let titanZ = voxelTitan ? CityVoxelGolemTerrace.deckZ : 0
+        let titanFootprint = golemPose.worldFootprintBounds.offsetBy(dx: golemOffset.width, dy: golemOffset.height)
+        let titanAnchor = IsoProjection.project(titanFootprint.midX, titanFootprint.midY, titanZ)
+        let titanBounds = voxelTitan ? CityVoxelTitan.bounds(at: titanAnchor, wake: effectiveTitanWake, winking: titanWinking)
+            : golemPose.renderBounds.offsetBy(dx: (golemOffset.width - golemOffset.height) * IsoProjection.s,
+                                              dy: (golemOffset.width + golemOffset.height) * IsoProjection.fy)
+        if voxelTitan {
+            enqueueGolemDeck(queue: &queue, caster: caster, center: frame.fantasy.golem.center, visible: plan.visibleRect)
+        }
         // Include the offscreen guardian whenever the shadow of its raised
         // canopy (up to 24 world units high) can reach the viewport.
         let reach = 2.4 * CityLighting.maximumShadowLength * sqrt(2) * IsoProjection.s
         let titanVisible = plan.visibleRect.intersects(titanBounds.insetBy(dx: -reach, dy: -reach))
         var leafCanopy: CGPoint?
-        if titanVisible && (voxelFrame != nil || titanKey != nil) {
-            let offsetX = golemOffset.width
-            let offsetY = golemOffset.height
-            let anchor = IsoProjection.project(
-                golemPose.worldFootprintBounds.midX + offsetX,
-                golemPose.worldFootprintBounds.midY + offsetY,
-                0
-            )
+        if titanVisible && (voxelTitan || titanKey != nil) {
+            let anchor = titanAnchor
             let atlasTitanBounds = titanKey.flatMap { spriteAtlas.projectedSpriteBounds(key: $0, at: anchor) }
-            if voxelFrame != nil {
-                let terrace = frame.fantasy.golem.center
-                drawGolemTerrace(context: &context, caster: caster, at: IsoProjection.project(terrace.x, terrace.y),
-                                 visible: plan.visibleRect)
-                caster.drawVoxelTitan(context: &context, at: anchor, wake: effectiveTitanWake, load: frame.titanLoad,
-                                      winking: titanWinking, gazeTarget: gazeTarget, date: date)
+            let titan = voxelTitan ? CityVoxelTitan(wake: effectiveTitanWake, load: frame.titanLoad, winking: titanWinking,
+                                                   date: date, reduceMotion: reduceMotion) : nil
+            if let titan {
+                queue.shadows.add(on: CityVoxelGolemTerrace.receiverID) { ctx in
+                    caster.drawVoxelShadow(context: &ctx, key: titan.key, at: anchor, angle: CityVoxelTitan.angle,
+                                           scale: CityVoxelTitan.scale) { titan.stack() }
+                }
+                let ground = IsoProjection.project(titanFootprint.midX, titanFootprint.midY)
+                let elevation = Int((titanZ * CityScale.groundTexelsPerWorldUnit / CityVoxelTitan.scale).rounded())
+                let chasm = worksChasmBounds()
+                queue.shadows.add { [self] ctx in
+                    var cast = groundReceiver(ctx, chasm: chasm)
+                    cast.opacity *= lighting.shadowOpacity
+                    caster.drawVoxelShadow(context: &cast, key: titan.key, at: ground, angle: CityVoxelTitan.angle,
+                                           scale: CityVoxelTitan.scale, elevation: elevation, layer: .opaqueCast) { titan.stack() }
+                }
             } else {
-                Self.boxShadow(in: &context, footprint: golemPose.worldFootprintBounds.offsetBy(dx: offsetX, dy: offsetY),
-                               height: 5, lighting: lighting)
+                Self.boxShadow(in: &context, footprint: titanFootprint, height: 5, lighting: lighting)
             }
             if titanWinking {
-                if voxelFrame != nil {
+                if voxelTitan {
                     leafCanopy = CityVoxelTitan.shoulderCanopy(at: anchor, wake: effectiveTitanWake, winking: true)
                 } else if let rect = atlasTitanBounds, titanKey == "landmark.titan.awake" {
                     leafCanopy = CGPoint(x: rect.minX + rect.width * 0.78, y: rect.minY + rect.height * 0.24)
@@ -1142,26 +1061,21 @@ struct CityRenderer {
                     id: "titan-sprite",
                     layer: .world,
                     anchor: CityWorldAnchor(
-                        x: golemPose.worldFootprintBounds.maxX + offsetX,
-                        y: golemPose.worldFootprintBounds.maxY + offsetY,
-                        z: 0
+                        x: titanFootprint.maxX, y: titanFootprint.maxY, z: titanZ
                     ),
-                    sortKey: golemPose.nearSortKey + offsetX + offsetY,
-                    box: {
-                        let footprint = golemPose.worldFootprintBounds.offsetBy(dx: offsetX, dy: offsetY)
-                        return CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height, z0: 0, z1: 5)
-                    }(),
+                    sortKey: golemPose.nearSortKey + golemOffset.width + golemOffset.height,
+                    box: voxelTitan ? CityVoxelTitan.depthBox(footprint: titanFootprint)
+                        : CityWorldBox(x: titanFootprint.minX, y: titanFootprint.minY,
+                                       w: titanFootprint.width, d: titanFootprint.height, z1: 5),
                     screenBounds: titanBounds,
-                    projectedVisualBounds: voxelFrame != nil
-                        ? CityVoxelTitan.bounds(at: anchor, wake: effectiveTitanWake, winking: titanWinking)
-                        : atlasTitanBounds,
+                    projectedVisualBounds: voxelTitan ? titanBounds : atlasTitanBounds,
                     hitTarget: .titan
                 )
             ) { [self] ctx in
                 var context = ctx
-                if voxelFrame != nil {
-                    drawVoxelTitan(context: &context, at: anchor, wake: effectiveTitanWake, load: frame.titanLoad,
-                                   winking: titanWinking, gazeTarget: gazeTarget, date: date)
+                if let titan {
+                    drawVoxelTitan(context: &context, titan: titan, at: anchor, surfaceZ: titanZ,
+                                   wake: effectiveTitanWake, gazeTarget: gazeTarget)
                 } else if let titanKey {
                     _ = spriteAtlas.drawAnySprite(
                         key: titanKey,
@@ -1287,8 +1201,7 @@ struct CityRenderer {
         for (birdIndex, bird) in CityWorldDirector.birds(
             date: date, reduceMotion: reduceMotion, active: frame.policy.birdsActive
         ).enumerated() {
-            let origin = CGPoint(x: bounds.minX + (bird.x + 20) / 200 * bounds.width,
-                                 y: bounds.minY + (bird.y - 6) / 48 * bounds.height)
+            let origin = bird.origin(in: bounds)
             let panic = birdStartle > 0 ? Self.wildlifePanic(at: origin, sources: frame.directives.panicSources, radius: 115) : nil
             let kick = birdStartle * (panic?.strength ?? 0)
             let heading = panic.map { $0.heading + (CGFloat(birdIndex) - 2) * 0.21 } ?? 0
@@ -1312,7 +1225,7 @@ struct CityRenderer {
                     let beat = Int((flapPhase * (2 / Double.pi)).rounded(.down)) & 3
                     let angle = CityVoxelStack.angleStep(heading: heading)
                     drawVoxel(context: &context, key: CityVoxelFantasy.dragonSwiftKey(beat: beat),
-                              at: point, angle: angle, surfaceZ: z, scale: 1.5, nearbyLights: false) {
+                              at: point, angle: angle, surfaceZ: z, scale: CityVoxelFantasy.dragonSwiftScale, nearbyLights: false) {
                         CityVoxelFantasy.dragonSwift(beat: beat)
                     }
                     return
@@ -1351,6 +1264,9 @@ struct CityRenderer {
                                    titan: titanBounds, time: fxTime)
                 : (nil, nil)
         )
+        if frame.fantasy.doomsday {
+            CityFantasyFX.drawEmberFall(context: &overlayContext, size: size, time: fxTime)
+        }
         CityFrameProfiler.stop(.skyFX, skyStart)
         let labelsStart = CityFrameProfiler.start()
         defer { CityFrameProfiler.stop(.labels, labelsStart) }

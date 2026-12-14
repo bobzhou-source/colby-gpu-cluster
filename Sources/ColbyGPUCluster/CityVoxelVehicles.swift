@@ -54,8 +54,9 @@ enum CityVoxelVehicles {
         fileprivate let style: CityScale.Vehicle
         fileprivate let paint: UInt32
         fileprivate let lamps: LampState
+        fileprivate let packing: Bool
 
-        var cacheKey: String { "road-vehicle.\(style.rawValue).\(paint).\(lamps.rawValue)" }
+        var cacheKey: String { "road-vehicle.\(style.rawValue).\(paint).\(lamps.rawValue)\(packing ? ".cargo" : "")" }
 
         func build() -> CityVoxelStack {
             let profile = Profile(style: style)
@@ -67,7 +68,7 @@ enum CityVoxelVehicles {
             case .van:
                 CityVoxelVehicles.van(&stack, paint: paint, profile: profile)
             case .serviceTruck:
-                CityVoxelVehicles.serviceTruck(&stack, paint: paint, profile: profile, lamps: lamps)
+                CityVoxelVehicles.serviceTruck(&stack, paint: paint, profile: profile, lamps: lamps, packing: packing)
             }
             CityVoxelVehicles.lampsAndBumpers(&stack, profile: profile, lamps: lamps)
             return stack
@@ -81,10 +82,14 @@ enum CityVoxelVehicles {
         let hash = car.roadStyleHash
         let style = CityVehicle.roadStyle(forHash: hash)
         let paint: UInt32
+        var packing = false
         switch car.kind {
         case .curb: paint = mix(townCoats[(hash / 10) % townCoats.count], 0xc0b6a1, 0.27)
         case let .commute(color), let .queued(color):
             paint = coat(CityParkingGeometry.commuterPaint(color, seed: hash))
+        case let .service(loading):
+            packing = loading
+            paint = loading ? 0xc8aa63 : 0x829b6b
         case .ambient: paint = townCoats[(hash / 10) % townCoats.count]
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
@@ -95,7 +100,7 @@ enum CityVoxelVehicles {
             if braking { lamps.insert(.brake) }
         }
         let body = style == .taxi ? mix(0xdca746, paint, 0.16) : paint
-        return Appearance(style: style, paint: body, lamps: lamps)
+        return Appearance(style: style, paint: body, lamps: lamps, packing: packing)
     }
 
     static func hazardIsOn(at date: Date, reduceMotion: Bool, index: Int) -> Bool {
@@ -347,19 +352,8 @@ enum CityVoxelVehicles {
         stack.box(rear - 2, -5, 22, 1, 3, 1, brass, material: .metal)
     }
 
-    static func dispatchPickup(lit: Bool) -> CityVoxelStack {
-        let profile = Profile(style: .serviceTruck)
-        let paint: UInt32 = 0xC8AA63
-        let lamps: LampState = lit ? .running : []
-        var stack = CityVoxelStack()
-        wheelsAndChassis(&stack, profile: profile, paint: paint)
-        serviceTruck(&stack, paint: paint, profile: profile, lamps: lamps, packing: true)
-        lampsAndBumpers(&stack, profile: profile, lamps: lamps)
-        return stack
-    }
-
     private static func serviceTruck(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile,
-                                     lamps: LampState, packing: Bool = false) {
+                                     lamps: LampState, packing: Bool) {
         let roofZ = profile.style.heightTexels - 2
         let sage = mix(paint, 0x62715b, 0.45)
         let wood: UInt32 = 0x9f7652
@@ -454,9 +448,8 @@ extension CityRenderer {
                 )) { [self] context in
                     drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn)
                     if !voxel, car.canRunLights, let cone {
-                        var light = context
-                        light.translateBy(x: 0, y: -car.surfaceZ * IsoProjection.fz)
-                        drawHeadlightCone(context: &light, at: (car.x, car.y), heading: car.voxelHeading.direction, cone: cone)
+                        drawHeadlightCone(context: &context, at: (car.x, car.y), heading: car.voxelHeading.direction,
+                                          cone: cone, surfaceZ: car.surfaceZ)
                     }
                 }
                 if let progress = CityWorldSimulation.eventProgress(since: frame.carHonks[car.id],

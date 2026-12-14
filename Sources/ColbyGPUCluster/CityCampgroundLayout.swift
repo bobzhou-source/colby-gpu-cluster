@@ -43,8 +43,7 @@ extension CitySceneStaticPaths.Campground {
     }
 }
 
-/// Camp-local layout in world units. Voxel parts are authored at 18 texels
-/// per unit (the city ruler divided by the camp stamp scale).
+/// Camp-local layout in world units, sharing the voxel models' footprints.
 enum CityCampgroundLayout {
     struct Part: Sendable {
         let center: CGPoint
@@ -53,9 +52,9 @@ enum CityCampgroundLayout {
 
         /// The pack leaning against a tent's +x/+y corner.
         var backpack: Part {
-            Part(center: CGPoint(x: center.x + 22 / CityCampgroundLayout.texelsPerUnit, y: center.y + 15.5 / CityCampgroundLayout.texelsPerUnit),
-                 half: CGSize(width: 3 / CityCampgroundLayout.texelsPerUnit, height: 2.5 / CityCampgroundLayout.texelsPerUnit),
-                 height: 8 / CityCampgroundLayout.texelsPerUnit)
+            let pack = CityCampgroundLayout.part(CityVoxelProps.campBackpackPivot, extent: CityScale.Prop.campBackpack)
+            return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y),
+                        half: pack.half, height: pack.height)
         }
     }
 
@@ -70,14 +69,13 @@ enum CityCampgroundLayout {
 
     static let hearth = part((0, 0), extent: CityScale.Prop.campfire)
     static let tents = CityVoxelProps.campTentSites.map { part($0, extent: CityScale.Prop.campTent) }
-    /// Two log benches; the near one carries a three-model-texel mug.
+    /// Two log benches; the near one carries a mug.
     static let benches = CityVoxelProps.campBenchPivots.enumerated().map {
-        part($0.element, extent: CityScale.Prop.campLogBench, raisedBy: $0.offset == 1 ? 3 / texelsPerUnit : 0)
+        part($0.element, extent: CityScale.Prop.campLogBench, raisedBy: $0.offset == 1 ? CityScale.Prop.campMug.height : 0)
     }
     static let thermos = part(CityVoxelProps.campThermosPivot, extent: CityScale.Prop.campThermos)
     /// Shown instead of tents when nobody is camping.
-    static let bedroll = Part(center: CGPoint(x: 22 / texelsPerUnit, y: 10.5 / texelsPerUnit),
-                              half: CGSize(width: 7 / texelsPerUnit, height: 5.5 / texelsPerUnit), height: 0.25)
+    static let bedroll = part(CityVoxelProps.campBedrollPivot, extent: CityScale.Prop.campBedroll)
 }
 
 // MARK: - Queue and campfire activity
@@ -137,7 +135,8 @@ struct CityCampgroundState: Equatable, Sendable {
             : 1 + 0.14 * sin(seconds * 8.4 + phase) + 0.075 * sin(seconds * 17.9 + phase * 2)
         let stoke = stokeProgress.map { 0.56 * sin($0 * .pi) } ?? 0
         let units = Float(CityScale.groundTexelsPerWorldUnit)
-        light = CityPixelLight(position: SIMD3(Float(center.x), Float(center.y), coals ? 0.22 : 0.48) * units,
+        let lightZ = coals ? CityScale.world(4) : CityScale.Prop.campfire.height * 0.7
+        light = CityPixelLight(position: SIMD3(Float(center.x), Float(center.y), Float(lightZ)) * units,
                                color: 0xFF983F, radius: 4.8 * units,
                                intensity: Float((1.65 * flicker + stoke) * fireIntensity))
     }

@@ -11,6 +11,7 @@ struct CityFrameState {
     let telemetry: GPUTelemetrySnapshot
     let agents: [CityAgentFrame]
     let vehicles: CityVehicleFrame
+    let rowboat: CityWatercraftCrew.RowboatPose?
     let campground: CityCampgroundQueue
     let campfireStokes: [Int: Date]
     let ferryHorn: Date?

@@ -53,6 +53,31 @@ enum CityFantasyFX {
         context.fill(path, with: .color(color(hex).opacity(min(1, alpha))))
     }
 
+    /// Three wind speeds give the airborne coals parallax without a particle store.
+    static func drawEmberFall(context: inout GraphicsContext, size: CGSize, time: TimeInterval) {
+        let pixel = max(1, (size.height / 780).rounded())
+        var glow = Path(), fire = Path(), ash = Path()
+        let count = min(320, Int(size.width * size.height / 6_000))
+        for i in 0..<count {
+            let t = CGFloat(time) * (0.022 + CGFloat(i % 3) * 0.014)
+            let u = CGFloat(i * 137 % 223) / 223 + t
+            let v = CGFloat(i * 83 % 227) / 227 + t * 0.39
+            let x = (u - floor(u)) * size.width
+            let y = (v - floor(v)) * size.height + sin(t * 23 + CGFloat(i)) * 8
+            let box = CGRect(x: (x / pixel).rounded() * pixel, y: (y / pixel).rounded() * pixel,
+                             width: pixel * (i % 5 == 0 ? 2 : 1), height: pixel)
+            if i % 3 == 0 {
+                ash.addRect(box)
+            } else {
+                glow.addRect(box.insetBy(dx: -pixel, dy: -pixel))
+                fire.addRect(box)
+            }
+        }
+        fill(&context, ash, 0x211D2B, 0.62)
+        fill(&context, glow, 0xFF5929, 0.25)
+        fill(&context, fire, 0xFFB04A, 0.95)
+    }
+
     // MARK: Emotes
 
     enum Glyph {
@@ -558,38 +583,6 @@ extension CityRenderer {
             }
         }
 
-        // Shamblers.
-        for (index, zombie) in f.zombies.enumerated() where seen(zombie.actor.x, zombie.actor.y) {
-            let actor = zombie.actor
-            let beat = Int((actor.phase * 4).rounded(.down)) & 3
-            let key = CityVoxelFantasy.zombieKey(beat: beat, variant: index)
-            let angle = CityVoxelStack.angleStep(heading: actor.heading)
-            let build = { CityVoxelFantasy.zombie(beat: beat, variant: index) }
-            let fade = actor.opacity * (zombie.poof.map { max(0, 1 - $0 * 1.8) } ?? 1)
-            let foot = IsoProjection.project(actor.x, actor.y, 0)
-            if fade > 0.02 {
-                var shade = context
-                shade.opacity *= fade
-                caster.drawVoxelShadow(context: &shade, key: key, at: foot, angle: angle, build: build)
-            }
-            queue.enqueue(CitySceneEntity(
-                id: "fantasy-zombie-\(index)", layer: .world, anchor: CityWorldAnchor(x: actor.x, y: actor.y, z: 0),
-                sortKey: IsoProjection.sortKey(x: actor.x, y: actor.y),
-                box: .around(x: actor.x, y: actor.y, radius: 0.22, z0: 0, z1: CityScale.humanHeight),
-                hitTarget: fade > 0.3 ? .fantasy(.zombie) : nil, minimumHitRadius: 6
-            )) { [self] ctx in
-                var context = ctx
-                if fade > 0.02 {
-                    var body = context
-                    body.opacity *= fade
-                    drawVoxel(context: &body, key: key, at: foot, angle: angle, build: build)
-                }
-                if let poof = zombie.poof {
-                    CityFantasyFX.drawPoof(context: &context, at: foot, progress: poof, seed: index)
-                }
-            }
-        }
-
         let panicSources = state.directives.panicSources
         let panicElapsed = state.directives.panicElapsed
         enqueueEldritch(queue: &queue, context: &context, caster: caster, frame: f, seen: seen)
@@ -600,7 +593,7 @@ extension CityRenderer {
             enqueueAbyssGulls(queue: &queue, site: site, sources: panicSources, elapsed: panicElapsed, seen: seen)
         }
 
-        enqueueGolemTerrace(queue: &queue, context: &context, caster: caster, frame: f.golem,
+        enqueueGolemTerrace(queue: &queue, caster: caster, frame: f.golem,
                             visible: plan.visibleRect, date: date, pose: golemPose, offset: golemOffset,
                             wake: titanWake, winking: titanWinking, titanVisible: titanVisible, history: creatureHistory,
                             birdsActive: state.policy.golemBirds, panicSources: panicSources, panicElapsed: panicElapsed)
@@ -679,7 +672,7 @@ extension CityRenderer {
             caster.drawVoxelShadow(context: &wash, key: bodyKey, at: origin, angle: facing, scale: scale,
                                    build: bodyBuild)
             let height = risen ? CityVoxelEldritch.cthulhuHeight : 1.6
-            let bodyBox = CityWorldBox.around(x: site.x, y: site.y, radius: CityVoxelEldritch.cthulhuRadius * 0.8,
+            let bodyBox = CityWorldBox.around(x: site.x, y: site.y, radius: risen ? 7.7 : CityVoxelEldritch.cthulhuRadius,
                                               z0: surface, z1: surface + height)
             queue.enqueue(CitySceneEntity(
                 id: "fantasy-cthulhu", layer: .world, anchor: CityWorldAnchor(x: site.x, y: site.y, z: surface),
@@ -1129,7 +1122,7 @@ private struct CityAbyssWaterGeometry {
 }
 
 private enum CityAbyssGulls {
-    static let scale: CGFloat = 3.25
+    static let scale: CGFloat = 0.62
     static let flightTime = 7.5
     static let count = 7
     static let keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }

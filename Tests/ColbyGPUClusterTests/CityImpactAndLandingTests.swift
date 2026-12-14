@@ -9,7 +9,7 @@ final class CityImpactAndLandingTests: XCTestCase {
     private let crater = CGPoint(x: 3, y: 9)
 
     private func frame(_ seconds: TimeInterval, signals: CityMythicSignals) -> CityFantasyFrame {
-        let layout = CityFantasyLayout(sites: .init(crater: crater, landing: landing), zombieRoutes: [], studySpots: [],
+        let layout = CityFantasyLayout(sites: .init(crater: crater, landing: landing), studySpots: [],
                                        dragonPath: [], wardCenter: .zero, wardRadius: 0, hauntedPlotIDs: [],
                                        abyss: nil, abyssMonoliths: [], kingSites: [:], civicKeepOut: nil)
         let date = start.addingTimeInterval(seconds)

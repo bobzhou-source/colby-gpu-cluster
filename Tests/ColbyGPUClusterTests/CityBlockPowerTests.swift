@@ -55,6 +55,10 @@ final class CityBlockPowerTests: XCTestCase {
             states.insert(grid.lampOut(landing))
         }
         XCTAssertEqual(states, [false, true])
+        let collapse = CityBlockPower(plots: plots, ruinTiers: [ruin.id: .collapsed], events: [],
+                                      date: now, notice: nil, reduceMotion: false)
+        XCTAssertTrue(collapse.lampFallen(curb))
+        XCTAssertFalse(collapse.lampFallen(landing))
     }
 
     func testCassildasNightSkyFollowsFaultEvenUnderStormClouds() {
@@ -64,7 +68,10 @@ final class CityBlockPowerTests: XCTestCase {
         signals.ruinTiers["n8"] = .collapsed
         let sky = CitySkyOmens(signals: signals, showcase: nil)
         XCTAssertEqual(sky.abyss, .risen)
-        XCTAssertEqual(sky.blackStarVisibility(night: 0), 0)
+        XCTAssertTrue(sky.doomsday)
+        XCTAssertEqual(sky.blackStarVisibility(night: 0), 1)
+        signals.tier = .calm
+        XCTAssertEqual(CitySkyOmens(signals: signals, showcase: nil).blackStarVisibility(night: 0), 0)
         XCTAssertEqual(sky.blackStarVisibility(night: 1), 1)
         XCTAssertEqual(CitySkyOmens.moons.count, 2)
         for star in CitySkyOmens.blackStars {

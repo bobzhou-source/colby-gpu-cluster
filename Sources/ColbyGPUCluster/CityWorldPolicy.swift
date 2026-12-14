@@ -29,9 +29,8 @@ struct CityWorldPolicy: Equatable, Sendable {
     /// Clear starry night: shooting stars and the occasional meteor.
     let shootingStars: Bool
     let meteorsAllowed: Bool
-    /// Deep night only (around midnight). Never in daytime.
-    let zombieHour: Bool
-    let dawnPoof: Double?
+    /// The population and the director agree on first light.
+    var zombieHour: Bool { night >= 0.6 }
     /// 0...1 glide envelope over golden hour, dusk and dawn.
     let dragonGlide: Double
     /// 0...1 firefly/bioluminescent glow on the woodland fairy ring.
@@ -81,16 +80,10 @@ struct CityWorldPolicy: Equatable, Sendable {
         shootingStars = clear && n >= 0.75
         meteorsAllowed = clear && n >= 0.85
         if let t = dayFraction.map({ $0 - $0.rounded(.down) }) {
-            // Deep night only; the window runs to first light (t 0.21) so the
-            // director's dawn poof always plays instead of a hard cut.
-            zombieHour = (n >= 0.9 && t >= 0.92) || (t < 0.21 && n >= 0.6)
-            dawnPoof = zombieHour && (0.18..<0.21).contains(t) ? Self.smoothstep(0.18, 0.21, t) : nil
             let dusk = Self.smoothstep(0.70, 0.74, t) * (1 - Self.smoothstep(0.84, 0.87, t))
             let dawn = Self.smoothstep(0.21, 0.24, t) * (1 - Self.smoothstep(0.30, 0.33, t))
             dragonGlide = (wet || wind > Self.highWind) ? 0 : max(dusk, dawn)
         } else {
-            zombieHour = n >= 0.97
-            dawnPoof = nil
             dragonGlide = 0
         }
         fairyGlow = Self.smoothstep(0.4, 0.75, n) * (wet ? 0.45 : 1)

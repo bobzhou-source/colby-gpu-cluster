@@ -415,7 +415,7 @@ struct CityTrafficMemory: Sendable, Equatable {
 }
 
 extension CityTrafficControl {
-    enum HoldReason: Sendable, Equatable { case signal, stopSign, pedestrian, leader, ufo }
+    enum HoldReason: Sendable, Equatable { case signal, stopSign, pedestrian, leader, rubble, ufo }
 
     struct Decision: Sendable, Equatable {
         var target: CGFloat

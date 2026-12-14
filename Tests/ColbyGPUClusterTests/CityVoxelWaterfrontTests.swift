@@ -17,7 +17,14 @@ final class CityVoxelWaterfrontTests: XCTestCase {
         check(Craft.ferry(lit: false), CityScale.Watercraft.ferry, height: true)
         check(Craft.ferry(lit: true), CityScale.Watercraft.ferry, height: true)
         check(Craft.rowboatHull(), CityScale.Watercraft.rowboat, height: true)
-        for frame in 0..<Craft.rowerFrameCount { XCTAssertFalse(Craft.rower(frame: frame).isEmpty) }
+        for drake in [false, true] {
+            let duck = Craft.duck(drake: drake)
+            let extent = duck.worldExtent
+            let length = CityScale.texels(2 * extent.halfX)
+            XCTAssertTrue((8...10).contains(length))
+            XCTAssertEqual(extent.height, CityScale.Watercraft.duck.height, accuracy: 1e-6)
+            XCTAssertEqual(duck.worldBottom, 0)
+        }
         XCTAssertFalse(Port.quay().isEmpty)
         XCTAssertFalse(Port.booth(lit: false).isEmpty)
     }
@@ -39,8 +46,10 @@ final class CityVoxelWaterfrontTests: XCTestCase {
         XCTAssertEqual(strokes[4].sweep, -1, accuracy: 0.001)
         XCTAssertTrue(strokes[1...3].allSatisfy { $0.bladeZ == 0 })
         XCTAssertTrue(strokes[5...7].allSatisfy { $0.bladeZ > 1 })
+        XCTAssertEqual(Craft.rowerGripX(frame: 0), 4)
+        XCTAssertEqual(Craft.rowerGripX(frame: 4), -4)
         let silhouettes = Set((0..<Craft.rowerFrameCount).map { frame -> [Int] in
-            let buffer = Craft.rower(frame: frame).rasterize()
+            let buffer = Craft.rowboat(frame: frame).rasterize()
             return buffer.pixels.indices.filter { buffer.pixels[$0].alpha > 0 }
         })
         XCTAssertGreaterThan(silhouettes.count, 4)
@@ -108,9 +117,9 @@ final class CityVoxelWaterfrontTests: XCTestCase {
     func testRowboatRowsInFairWeatherAndStaysAshoreWhenWet() throws {
         let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0.2)
         let storm = CityWorldPolicy(night: 0, weatherTier: .storm, storm: true, wind: 0.9)
-        XCTAssertNil(CityRenderer.rowboatPose(time: 100, policy: storm))
-        let a = try XCTUnwrap(CityRenderer.rowboatPose(time: 100, policy: clear))
-        let b = try XCTUnwrap(CityRenderer.rowboatPose(time: 112, policy: clear))
+        XCTAssertNil(CityWatercraftCrew.rowboatPose(time: 100, policy: storm))
+        let a = try XCTUnwrap(CityWatercraftCrew.rowboatPose(time: 100, policy: clear))
+        let b = try XCTUnwrap(CityWatercraftCrew.rowboatPose(time: 112, policy: clear))
         XCTAssertNotEqual(a.position, b.position)
         XCTAssertNotEqual(a.angle, b.angle)
         let anchor = CityRenderer.rowboatWorldAnchor
@@ -119,6 +128,86 @@ final class CityVoxelWaterfrontTests: XCTestCase {
                                      CityRenderer.rowboatLoopRadius + 0.001)
             XCTAssertLessThan(pose.position.x, Port.eastBankX(atWorldY: pose.position.y) - CityShoreline.bevelRun)
         }
+    }
+
+    @MainActor
+    func testCoreBoatCrewFollowTheirHullAndCowerThenResume() throws {
+        let fixture = CityDioramaFixture.self
+        let crowd = CityAgentSystem(scape: fixture.scape, graph: fixture.graph, placement: fixture.paths.placement)
+        let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0.2)
+        func advance(_ time: TimeInterval, danger: Bool, waterPolicy: CityWorldPolicy? = nil) {
+            let date = Date(timeIntervalSinceReferenceDate: time)
+            let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false)
+            let pose = CityWatercraftCrew.rowboatPose(time: time, policy: waterPolicy ?? clear)
+            let stations = CityAgentSystem.watercraftCitizens(ferry: ferry, rowboat: pose, hazards: .init(), evacuating: danger)
+            crowd.advance(to: date, drivers: CityAgentDrivers(), population: .init(evacuating: danger),
+                          policy: clear, activityCitizens: stations)
+            for station in stations {
+                guard let frame = crowd.frames.first(where: { $0.id == station.id }) else {
+                    XCTFail("Missing aboard citizen \(station.id)")
+                    continue
+                }
+                XCTAssertTrue(frame.afloat)
+                XCTAssertEqual(frame.x, station.pose.foot.x, accuracy: 1e-6)
+                XCTAssertEqual(frame.y, station.pose.foot.y, accuracy: 1e-6)
+                XCTAssertEqual(frame.z, station.pose.foot.z, accuracy: 1e-6)
+                XCTAssertEqual(frame.angle, station.pose.angle)
+                XCTAssertEqual(frame.state, danger ? .cower : station.id == CityWatercraftCrew.rowing.id ? .sit : .wait)
+            }
+        }
+
+        advance(100, danger: false)
+        let fair = CityWatercraftCrew(agents: crowd.frames)
+        let before = try XCTUnwrap(fair.portPassenger)
+        let rower = try XCTUnwrap(fair.rower)
+        advance(112, danger: true)
+        let startled = CityWatercraftCrew(agents: crowd.frames)
+        let after = try XCTUnwrap(startled.portPassenger)
+        XCTAssertNotEqual(CGPoint(x: before.x, y: before.y), CGPoint(x: after.x, y: after.y))
+        XCTAssertEqual(before.appearanceSeed, after.appearanceSeed)
+        XCTAssertEqual(startled.rower?.appearanceSeed, rower.appearanceSeed)
+        advance(114, danger: false)
+        let storm = CityWorldPolicy(night: 0, weatherTier: .storm, storm: true, wind: 0.9)
+        advance(115, danger: true, waterPolicy: storm)
+        XCTAssertNil(CityWatercraftCrew(agents: crowd.frames).rower)
+    }
+
+    @MainActor
+    func testNativeRowerFitsInsideLiveQueueBoundsWithOarsUnfurled() throws {
+        let fixture = CityDioramaFixture.self
+        let date = Date(timeIntervalSinceReferenceDate: 100)
+        let sample = CityPalette.sample(t: 0.55)
+        let world = CityWorldSimulation()
+        let frame = world.frame(scape: fixture.scape, staticPaths: fixture.paths, date: date,
+                                band: .street, reduceMotion: false, sample: sample)
+        let field = CityVoxelFrame(sample: sample, frame: frame, time: 100, flash: 0,
+                                   cameraScale: 3, interacting: false)
+        let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false)
+        let calm = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0.2)
+        let pose = try XCTUnwrap(CityWatercraftCrew.rowboatPose(time: 100, policy: calm))
+        let extras = CityAgentSystem.watercraftCitizens(ferry: ferry, rowboat: pose, hazards: .init(), evacuating: false)
+        let crowd = CityAgentSystem(scape: fixture.scape, graph: fixture.graph, placement: fixture.paths.placement)
+        crowd.advance(to: date, drivers: CityAgentDrivers(), policy: calm, activityCitizens: extras)
+        let crew = CityWatercraftCrew(agents: crowd.frames)
+        let rower = try XCTUnwrap(crew.rower)
+        let passenger = try XCTUnwrap(crew.portPassenger)
+        let passengerPose = CityVoxelActors(agent: passenger, field: field, reduceMotion: true)
+        XCTAssertEqual(passengerPose.build().worldExtent.height, CityScale.humanHeight, accuracy: 1e-6)
+        let rowingPose = CityVoxelActors(agent: rower, field: field, reduceMotion: true, oarGripX: Craft.rowerGripX(frame: pose.frame))
+        XCTAssertLessThan(rowingPose.height, passengerPose.height)
+        let model = Craft.rowboat(frame: pose.frame, rower: rowingPose)
+        let expected = Craft.rowboatBox(center: pose.position, angle: 0, rowerHeight: rowingPose.height, rowing: true)
+        XCTAssertEqual(expected.maxZ - CityWaterline.surfaceZ, model.worldExtent.height, accuracy: 1e-6)
+        XCTAssertEqual(expected.maxY - pose.position.y, model.worldExtent.halfY, accuracy: 1e-6)
+
+        var renderer = CityRenderer(scape: fixture.scape, staticPaths: fixture.paths, reduceMotion: true, renderStyle: .voxel)
+        renderer.voxelFrame = field
+        var queue = CityLiveQueue()
+        renderer.enqueueVoxelRowboat(queue: &queue, pose: pose, rower: rower,
+                                     visibleRect: expected.projectedBounds.insetBy(dx: -16, dy: -16), lighting: field.lighting)
+        let vessel = try XCTUnwrap(queue.sortedItems().first { $0.id == "river-rowboat" })
+        XCTAssertEqual(vessel.anchor.z, CityWaterline.surfaceZ)
+        XCTAssertGreaterThan(vessel.box.maxZ, CityWaterline.surfaceZ + CityScale.Watercraft.rowboat.height)
     }
 
     @MainActor

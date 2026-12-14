@@ -39,6 +39,32 @@ enum CityPixelLighting {
         return storm ? 0.47 + 0.53 * local : min(1, local * (1.36 - 0.36 * local))
     }
 
+    /// Oblique road light must clear the raised coping to reach the plaza.
+    /// Use a soft horizon around the lip, not a step at the source's height.
+    static func podiumTransmission(sourceZ: Float, slabZ: Float, beam: Bool) -> Float {
+        let height = (sourceZ - slabZ) / slabZ
+        let clearance = unit(height / (beam ? 2.5 : 1.5))
+        let leak: Float = beam ? 0.06 : 0.16
+        return leak + (1 - leak) * clearance * clearance * (3 - 2 * clearance)
+    }
+
+    static func poolOpacity(_ strength: Double) -> Double {
+        let knee = 0.58
+        let excess = strength - knee
+        return excess > 0 ? knee + 0.30 * excess / (0.30 + excess) : strength
+    }
+
+    /// A small ordered perturbation at six-bit coverage, fading out before
+    /// the edge so there is no checkerboard fringe around a lamp.
+    static func poolAlpha(_ strength: Float, x: Int, y: Int) -> UInt8 {
+        let toe = min(1, strength * 8)
+        let coverage = strength * toe * (2 - toe)
+        // 2×2 Bayer thresholds: 0, 2 / 3, 1.
+        let threshold = ((x ^ y) & 1) * 2 + (y & 1)
+        let level = min(63, Int(coverage * 63 + (Float(threshold) + 0.5) * 0.25))
+        return UInt8((level * 255 + 31) / 63)
+    }
+
     fileprivate struct Pigment {
         let scale: SIMD3<Float>
         let lift: SIMD3<Float>
@@ -361,7 +387,9 @@ enum CityPixelLighting {
     // holds (about 63 MB for a 1600x1000 point window at 2x). Entries the
     // current frame already drew may overflow it, so the next frame hits
     // instead of re-rasterizing every building and tree.
-    private var shaded = CostCache<ImageKey, Stamp>(byteLimit: 64 * 1024 * 1024, countLimit: 1536,
+    // A province can show thousands of small terrain stamps. Bound their
+    // memory by the same byte budget without cycling the entire visible set.
+    private var shaded = CostCache<ImageKey, Stamp>(byteLimit: 64 * 1024 * 1024, countLimit: 6144,
                                                      pinnedByteLimit: 320 * 1024 * 1024)
     private var lastSky: (time: Int, storm: Bool, value: CityPixelLighting.Sky)?
 

@@ -162,7 +162,7 @@ extension CityVoxelProps {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.bistroTable
         let r = size.lengthTexels / 2, h = size.heightTexels
-        let top = h - 2
+        let top = h - 1
         stack.box(-4, -1, 0, 8, 2, 1, iron, material: .metal)
         stack.box(-1, -4, 0, 2, 8, 1, iron, material: .metal)
         stack.box(-1, -1, 1, 2, 2, top - 2, ironEdge, material: .metal)
@@ -174,11 +174,11 @@ extension CityVoxelProps {
             stack.box(-reach, row, top - 1, 2 * reach, 1, 1, row & 1 == 0 ? wood : woodEdge, material: .wood)
         }
         for (cx, cy) in [(-4, 1), (3, -3)] {
-            stack.box(cx, cy, top, 2, 2, 2, 0xF3EEE4, material: .stone)
-            stack.box(cx, cy, top + 1, 2, 2, 1, 0x6B4630, material: .matte)
+            stack.box(cx, cy, top, 2, 2, 1, 0xF3EEE4, material: .stone)
+            stack.box(cx, cy, top, 1, 1, 1, 0x6B4630, material: .matte)
         }
         if candle > 0 {
-            stack.box(0, 2, top, 1, 1, 2, 0xFFD27A, material: .glass, emission: candle)
+            stack.box(0, 2, top, 1, 1, 1, 0xFFD27A, material: .glass, emission: candle)
         }
         return stack
     }
@@ -188,10 +188,11 @@ extension CityVoxelProps {
     static func bistroChairSeat() -> CityVoxelStack {
         var stack = CityVoxelStack()
         let half = CityScale.Prop.bistroChair.widthTexels / 2
+        let seat = CityScale.bistroChairSeatHeightTexels
         for (lx, ly) in [(-3, -half), (1, -half), (-3, half - 1), (1, half - 1)] {
-            stack.box(lx, ly, 0, 1, 1, bistroSeatTopTexels - 1, iron, material: .metal)
+            stack.box(lx, ly, 0, 1, 1, seat - 1, iron, material: .metal)
         }
-        stack.box(-3, -half, bistroSeatTopTexels - 1, 5, 2 * half, 1, 0xB65B4B, material: .wood)
+        stack.box(-3, -half, seat - 1, 5, 2 * half, 1, 0xB65B4B, material: .wood)
         return stack
     }
 
@@ -207,6 +208,4 @@ extension CityVoxelProps {
         stack.box(back, -half, h - 1, 1, 2 * half, 1, 0xCF7A63, material: .wood)
         return stack
     }
-
-    static let bistroSeatTopTexels = 3
 }

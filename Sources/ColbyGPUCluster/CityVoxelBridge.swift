@@ -3,8 +3,8 @@ import Foundation
 
 /// Twin-arch stone bridge built to `CityBridge.deck`, in model texels at
 /// `CityBridge.modelScale` (18 per world unit). The span (cobbled deck and
-/// the camera-facing spandrel face with its arches) is one ground-level
-/// stamp centred on the deck; the two parapets are separate stamps so they
+/// the camera-facing spandrel face with its arches) is one stamp with
+/// its deck surface at the pivot; the two parapets are separate stamps so they
 /// depth-sort against the traffic and the ferry.
 extension CityVoxelProps {
     struct BridgeLayout: Sendable {
@@ -62,11 +62,12 @@ extension CityVoxelProps {
 
     /// Cobbled deck plus the near spandrel face, two arches and the pier.
     static func bridgeSpan() -> CityVoxelStack {
-        var stack = CityVoxelStack()
         let b = BridgeLayout.current
+        let bottom = -b.drop
+        var stack = CityVoxelStack(baseZ: bottom)
         let hl = b.halfLength, hw = b.halfWidth, p = b.parapet
         // Mortar bed under the cobbles and the parapet footings.
-        stack.box(-hw - p, -hl, 0, 2 * (hw + p), 2 * hl, 1, 0x6A645E, material: .stone)
+        stack.box(-hw - p, -hl, -1, 2 * (hw + p), 2 * hl, 1, 0x6A645E, material: .stone)
         // Running-bond cobble courses across the carriageway; granite
         // thresholds where the asphalt approaches meet the deck.
         var row = 0
@@ -79,7 +80,7 @@ extension CityVoxelProps {
                 var slab = 0
                 while x < hw {
                     let length = min(12, hw - x)
-                    stack.box(x, y, 0, length - 1, depth, 1, slab & 1 == 0 ? 0xB3AA9C : 0xA9A092, material: .stone)
+                    stack.box(x, y, -1, length - 1, depth, 1, slab & 1 == 0 ? 0xB3AA9C : 0xA9A092, material: .stone)
                     x += length
                     slab += 1
                 }
@@ -89,7 +90,7 @@ extension CityVoxelProps {
                 while x < hw {
                     let start = max(-hw, x), end = min(hw, x + 4)
                     if end > start {
-                        stack.box(start, y, 0, end - start, depth - 1, 1, cobbles[hash(row, stone) % cobbles.count],
+                        stack.box(start, y, -1, end - start, depth - 1, 1, cobbles[hash(row, stone) % cobbles.count],
                                   material: .stone)
                     }
                     x += 5
@@ -100,12 +101,11 @@ extension CityVoxelProps {
             row += 1
         }
         // Granite kerbs along both edges of the carriageway.
-        stack.box(-hw, -hl, 0, 3, 2 * hl, 1, 0xA8A196, material: .stone)
-        stack.box(hw - 3, -hl, 0, 3, 2 * hl, 1, 0xA8A196, material: .stone)
+        stack.box(-hw, -hl, -1, 3, 2 * hl, 1, 0xA8A196, material: .stone)
+        stack.box(hw - 3, -hl, -1, 3, 2 * hl, 1, 0xA8A196, material: .stone)
 
         // Near spandrel face: ashlar courses with the arch openings cut out.
         let face = hw + p
-        let bottom = -b.drop
         let course = 3
         let courses = (b.drop + course - 1) / course
         for c in 0..<courses {
@@ -134,13 +134,11 @@ extension CityVoxelProps {
                 }
             }
         }
-        // Voussoir rings and dark recesses under each arch.
+        // Voussoir rings around the open river beneath each arch.
         for yi in -hl..<hl {
             guard let soffit = b.soffit(atColumn: yi) else { continue }
             let ring: UInt32 = ((yi + hl) / 3) & 1 == 0 ? 0xCFC3AC : 0xB9AC95
             stack.box(face - 3, yi, bottom + soffit, 3, 1, 3, ring, material: .stone)
-            stack.box(face - 12, yi, bottom, 2, 1, soffit, 0x283348, material: .matte)
-            stack.box(face - 10, yi, bottom, 7, 1, 1, 0x34506A, material: .glass)
         }
         // Pier cutwater pointing downstream toward the camera.
         let cutwaterTop = bottom + 1 + min(b.drop - 6, b.pierHalf + 4)

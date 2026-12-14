@@ -125,8 +125,8 @@ enum CityLighting {
 
     /// Storm attenuation of the light; every shading path reads it from here.
     static let stormAmbient = 0.76
-    static let stormDirectional = 0.68
-    static let stormShadow = 0.4
+    static let stormDirectional = 0.22
+    static let stormShadow = 0.075
 
     static func sample(palette: CityPalette.Sample, storm: Bool = false) -> Sample {
         let daylight = max(0, min(1, palette.dayAmount))

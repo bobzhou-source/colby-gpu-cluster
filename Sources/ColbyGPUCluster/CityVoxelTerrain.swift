@@ -1,334 +1,479 @@
 import CoreGraphics
 import SwiftUI
 
-/// One voxel relief model: a finite variant whose key, footprint and
-/// height are known before it is built, so culling and depth boxes never
-/// rasterize anything.
-protocol CityTerrainStamp {
-    /// Stamp texel size multiplier passed to `drawVoxel`.
-    static var scale: CGFloat { get }
-    var key: String { get }
-    /// Largest ground half extent of the model, in world units.
-    var halfExtent: CGFloat { get }
-    /// Top of the model, in world units.
-    var height: CGFloat { get }
-    func bricks() -> [CityVoxelTerrain.Brick]
-}
+/// One world-space grid feeds the relief voxels, the woodland feet, and the
+/// province frame. There are no model-local noise fields or peak footprints at
+/// chunk seams. Only positive relief needs geometry; the retained painter owns
+/// the grade-zero ground and the continuous, recessed water opening.
+struct CityTerrainField {
+    static let scale: CGFloat = 2
+    static let pitch: CGFloat = 0.5
+    static let chunkSide: CGFloat = 12
+    private static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / scale
+    private static let cellTexels = Int(pitch * texelsPerUnit)
+    private static let chunkCells = Int(chunkSide / pitch)
 
-extension CityTerrainStamp {
-    func build() -> CityVoxelStack { CityVoxelTerrain.stack(bricks()) }
-}
-
-/// Voxel relief for the `.voxel` style. The far-rim massifs replace the
-/// rock PNGs of the ground plate, and the interior knolls (hidden in the
-/// plate under the meadow texture) stand as low terraced mounds. Both are
-/// heightfields of 2-texel columns, depth-sorted in the live queue and lit
-/// per frame by `CityPixelLighting`.
-enum CityVoxelTerrain {
-    /// One authored box in model texels, kept so tests can scan colours.
-    struct Brick: Equatable, Sendable {
-        let x: Int, y: Int, z: Int
-        let w: Int, d: Int, h: Int
-        let color: UInt32
-        let material: CityVoxelMaterial
+    struct Chunk {
+        let key: String
+        let origin: CGPoint
+        let box: CityWorldBox
+        let screenBounds: CGRect
+        let stack: CityVoxelStack
     }
 
-    static func stack(_ bricks: [Brick]) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        for b in bricks {
-            stack.box(b.x, b.y, b.z, b.w, b.d, b.h, b.color, material: b.material)
-        }
-        return stack
-    }
+    let bounds: CGRect
+    let chunks: [Chunk]
+    let projectedBounds: CGRect
+    private let index: CitySceneStaticPaths.ProjectedCullIndex
+    private let columns: Int
+    private let rows: Int
+    private let heights: [Int16]
+    private let mask: [UInt8]
+    private let river: CityOccupancy.Polygon?
+    private let island: CityOccupancy.Polygon?
 
-    static let snowTop: UInt32 = 0xF3F2EC
-    static let snowRiser: UInt32 = 0xDDE2E8
-    static let snowColors: Set<UInt32> = [snowTop, snowRiser]
-
-    // MARK: Massifs
-
-    /// A rim peak at stamp scale 4 (9 texels per world unit). The footprint
-    /// is floored to half world units within the `.terrain` square
-    /// (radius + 1) occupancy reserves; `tall` picks the steeper of two
-    /// height-to-footprint profiles.
-    struct Massif: CityTerrainStamp, Hashable, Sendable {
-        static let scale: CGFloat = 4
-        static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / scale
-        static let radiusClasses = 3...16
-        static let seeds = 3
-        static let tallRatio: CGFloat = 2.0
-
-        let radiusClass: Int
-        let tall: Bool
-        let seed: Int
-
-        init(radius: CGFloat, height: CGFloat, seed: Int) {
-            radiusClass = min(Self.radiusClasses.upperBound,
-                              max(Self.radiusClasses.lowerBound, Int(((radius + 1) * 2).rounded(.down))))
-            tall = height >= (radius + 1) * Self.tallRatio
-            self.seed = abs(seed) % Self.seeds
-        }
-
-        init(radiusClass: Int, tall: Bool, seed: Int) {
-            self.radiusClass = radiusClass
-            self.tall = tall
-            self.seed = seed
-        }
-
-        static var all: [Massif] {
-            radiusClasses.flatMap { rc in
-                [false, true].flatMap { tall in (0..<seeds).map { Massif(radiusClass: rc, tall: tall, seed: $0) } }
+    init(bounds: CGRect, roads: CityRoadNetwork, occupancy: CityOccupancy,
+         reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)]) {
+        self.bounds = bounds
+        let columns = Int(bounds.width / Self.pitch)
+        let rows = Int(bounds.height / Self.pitch)
+        self.columns = columns
+        self.rows = rows
+        var grid = Grid(bounds: bounds, columns: columns, rows: rows)
+        // RoadNetwork knows the painted road faces including sidewalks. A
+        // capsule also protects the outer bend on a diagonal country leg.
+        for road in roads.segments {
+            let sidewalk = road.hasSidewalks ? CityRoadNetwork.sidewalkWidth(forHalf: road.half) : 0
+            if road.isHorizontal || road.isVertical {
+                grid.flatten(roads.asphaltRect(for: road).insetBy(dx: -sidewalk, dy: -sidewalk),
+                             skirt: road.layer == .country ? 2.1 : 1.5)
+            } else {
+                grid.flatten(from: road.a, to: road.b, reach: road.half + sidewalk, skirt: 2.1)
             }
         }
-
-        var key: String { "terrain.massif.\(radiusClass).\(tall ? 1 : 0).\(seed)" }
-        var halfExtent: CGFloat { CGFloat(radiusTexels) / Self.texelsPerUnit }
-        var height: CGFloat { CGFloat(heightTexels) / Self.texelsPerUnit }
-        var radiusTexels: Int { radiusClass * Int(Self.texelsPerUnit) / 2 }
-        var heightTexels: Int { radiusTexels * (tall ? 45 : 36) / 20 }
-        /// Snow lies only on ledges at or above this texel height; low
-        /// foothill peaks stay bare.
-        var snowLine: Int? { heightTexels >= 40 ? heightTexels * 16 / 25 : nil }
-        var grassLine: Int { heightTexels * 6 / 25 }
-
-        func bricks() -> [Brick] { CityVoxelTerrain.massifBricks(self) }
+        for footprint in occupancy.footprints {
+            let skirt: CGFloat
+            switch footprint.tag {
+            case .plot, .parkingLot, .parkingDriveway, .campClearing, .bridge: skirt = 2.2
+            case .activity, .fixture, .prop, .lamp, .intersection, .parkedCar: skirt = 1.5
+            default: continue // Trees use the terrain. Other tags are nested in the grades above.
+            }
+            grid.flatten(footprint.rect, skirt: skirt)
+        }
+        for reserve in reserves { grid.flatten(reserve, skirt: 2.5) }
+        let river = occupancy.polygons.first { $0.tag == .river }
+        if let river { grid.flatten(river, skirt: 2.5) }
+        self.river = river
+        self.island = island.isEmpty ? nil : CityOccupancy.Polygon(
+            points: island.map { CGPoint(x: $0.0, y: $0.1) }, tag: .terrain
+        )
+        grid.shape(hills: hills)
+        self.heights = grid.heights
+        self.mask = grid.mask
+        let chunks = grid.makeChunks()
+        self.chunks = chunks
+        self.projectedBounds = chunks.reduce(CGRect.null) { $0.union($1.screenBounds) }
+        self.index = CitySceneStaticPaths.ProjectedCullIndex(bounds: chunks.map(\.screenBounds), cellSize: 85)
     }
 
-    struct Peak {
-        let massif: Massif
-        let x: CGFloat
-        let y: CGFloat
-        let angle: Int
+    /// Water is queried at the true polygon boundary (including the dry
+    /// braided island), not approximated by the coarser relief cells.
+    func elevation(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+        let point = CGPoint(x: x, y: y)
+        if river?.contains(point) == true, island?.contains(point) != true { return CityWaterline.surfaceZ }
+        guard let i = cellIndex(x, y) else { return 0 }
+        return CGFloat(heights[i]) / Self.texelsPerUnit
     }
 
-    /// The companion summit first: it paints behind its main peak.
-    static func peaks(of mountain: CitySceneStaticPaths.Mountain) -> [Peak] {
-        let h = hash(Int((mountain.x * 64).rounded()), Int((mountain.y * 64).rounded()), 7)
-        return [
-            Peak(massif: Massif(radius: mountain.companionRadius, height: mountain.companionHeight, seed: h >> 3),
-                 x: mountain.companionX, y: mountain.companionY, angle: ((h >> 7) & 3) * 4),
-            Peak(massif: Massif(radius: mountain.radius, height: mountain.height, seed: h),
-                 x: mountain.x, y: mountain.y, angle: ((h >> 5) & 3) * 4),
+    func flatMask(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+        cellIndex(x, y).map { CGFloat(mask[$0]) / 255 } ?? 0
+    }
+
+    private func cellIndex(_ x: CGFloat, _ y: CGFloat) -> Int? {
+        let u = (x - bounds.minX) / Self.pitch, v = (y - bounds.minY) / Self.pitch
+        guard u >= 0, v >= 0, u < CGFloat(columns), v < CGFloat(rows) else { return nil }
+        return Int(v) * columns + Int(u)
+    }
+
+    func visibleChunks(intersecting rect: CGRect) -> [Int] { index.indices(intersecting: rect) }
+
+    /// Seed a few shared terraces per grove. The bole stays inside its
+    /// supporting cell even where a neighboring step descends.
+    func foothillPines(avoiding forest: [Tree], occupancy: CityOccupancy) -> [Tree] {
+        var pines: [Tree] = []
+        let site = 7
+        let blocked: Set<CityOccupancy.Tag> = [
+            .road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot,
+            .lamp, .campground, .campClearing, .woodland, .prop, .parkedCar, .activity, .fixture, .tree,
         ]
-    }
-
-    private static let grassTops: [UInt32] = [0x8E9C62, 0x86955A, 0x95A169]
-    private static let mossRisers: [UInt32] = [0x6B7346, 0x5E663F]
-    private static let strata: [(UInt32, CityVoxelMaterial)] = [
-        (0x8E877C, .stone), (0x837D73, .stone), (0x6E6D70, .slate), (0x978F83, .stone), (0x7A746C, .slate),
-    ]
-    private static let rockTops: [UInt32] = [0xA7A296, 0x9C978B, 0xB0AA9D]
-
-    static func massifBricks(_ m: Massif) -> [Brick] {
-        let r = m.radiusTexels, top = m.heightTexels, cell = 2
-        let n = r * 2 / cell
-        let s = m.seed
-        let lobes = Double([3, 4, 5][s])
-        let phase = Double(s) * 2.1 + 0.4
-        // Summit, two shoulders along a crooked ridge: (u, v, height, reach).
-        let summits: [(Double, Double, Double, Double)] = [
-            [(-0.12, 0.02, 1, 0.92), (0.30, -0.28, 0.70, 0.58), (-0.40, 0.42, 0.52, 0.48)],
-            [(0.04, -0.10, 1, 0.94), (-0.38, -0.26, 0.66, 0.56), (0.36, 0.30, 0.56, 0.50)],
-            [(-0.04, -0.14, 1, 0.90), (-0.30, 0.34, 0.74, 0.58), (0.40, -0.06, 0.48, 0.46)],
-        ][s]
-        let step = max(4, top / 8)
-        var heights = [Int](repeating: 0, count: n * n)
-        for j in 0..<n {
-            for i in 0..<n {
-                let u = (Double(i) + 0.5) / Double(n) * 2 - 1
-                let v = (Double(j) + 0.5) / Double(n) * 2 - 1
-                var mass = 0.0
-                for (index, summit) in summits.enumerated() {
-                    let du = u - summit.0, dv = v - summit.1
-                    var reach = summit.3
-                    if index == 0 {
-                        let theta = atan2(dv, du)
-                        reach *= 1 + 0.09 * cos(lobes * theta + phase) + 0.04 * cos((2 * lobes + 1) * theta - phase)
+        for row in stride(from: 1, to: rows - 1, by: site) {
+            for col in stride(from: 1, to: columns - 1, by: site) {
+                // Leave gaps between the denser stands to expose the stone.
+                let grove = Self.noise(CGFloat(col) / 19, CGFloat(row) / 19, 53)
+                if grove < -0.34 || (grove < 0.12 && Self.hash(col, row, 43) % 3 == 0) { continue }
+                var best: (i: Int, j: Int, roll: Int)?
+                var bestRank = Int.min
+                for j in row..<min(row + site, rows - 1) {
+                    for i in col..<min(col + site, columns - 1) {
+                        let k = j * columns + i
+                        let h = heights[k]
+                        guard h >= 36, h <= 108, mask[k] == 255 else { continue }
+                        let west = heights[k - 1], east = heights[k + 1]
+                        let north = heights[k - columns], south = heights[k + columns]
+                        let lo = min(h, min(min(west, east), min(north, south)))
+                        let hi = max(h, max(max(west, east), max(north, south)))
+                        let step = Int(hi - lo)
+                        guard step <= 12 else { continue }
+                        let roll = Self.hash(i, j, 47)
+                        let rank = roll % 64 - step * 5
+                        if rank > bestRank { bestRank = rank; best = (i, j, roll) }
                     }
-                    // A squircle keeps ledges running along the voxel axes,
-                    // so risers read as faces instead of 2-texel stairs.
-                    let distance = pow(pow(abs(du), 2.8) + pow(abs(dv), 2.8), 1 / 2.8)
-                    mass = max(mass, summit.2 * pow(max(0, 1 - distance / reach), 0.95))
                 }
-                let rim = hypot(u, v)
-                let apron = rim < 0.97 ? min(0.12, (0.97 - rim) * 0.8) : 0
-                // Two noise octaves wander the ledges into crags while
-                // neighbouring columns stay on one coherent terrace.
-                let craggy = mass > apron
-                    ? 0.10 * valueNoise(u * 3.2, v * 3.2, s) + 0.03 * valueNoise(u * 7.5, v * 7.5, s + 3)
-                    : 0
-                let raw = max(mass + craggy, apron) * Double(top)
-                heights[j * n + i] = max(0, min(top, Int(raw / Double(step)) * step))
+                guard let (i, j, roll) = best else { continue }
+                let x = bounds.minX + (CGFloat(i) + 0.5) * Self.pitch + CGFloat(roll % 13 - 6) * 0.004
+                let y = bounds.minY + (CGFloat(j) + 0.5) * Self.pitch + CGFloat(roll / 13 % 13 - 6) * 0.004
+                guard !forest.contains(where: { abs($0.x - x) < 2.4 && abs($0.y - y) < 2.4 }),
+                      !pines.contains(where: { abs($0.x - x) < 2.0 && abs($0.y - y) < 2.0 }),
+                      occupancy.isClear(rect: CGRect(x: x - 0.7, y: y - 0.7, width: 1.4, height: 1.4),
+                                        blockedBy: blocked) else { continue }
+                pines.append(Tree(x: x, y: y, size: 2.7 + CGFloat(roll % 8) * 0.1, prefersPine: true))
             }
         }
-        let relief = Relief(n: n, cell: cell, origin: -r, heights: heights)
-        let snowLine = m.snowLine ?? Int.max
-        let grassLine = m.grassLine
-        var bricks = relief.bricks(
-            cap: { i, j, h in
-                let tone = hash(i / 3, j / 3, s + 11)
-                if let line = m.snowLine, h - 2 >= line + tone % step {
-                    return Relief.Cap(color: snowTop, material: .matte, thickness: 2)
-                }
-                if h <= grassLine { return Relief.Cap(color: grassTops[tone % 3], material: .foliage, thickness: 1) }
-                if tone % 7 == 0 { return Relief.Cap(color: 0x8C9A5C, material: .foliage, thickness: 1) }
-                return Relief.Cap(color: rockTops[tone % 3], material: .stone, thickness: 1)
-            },
-            riser: { z in
-                if z >= snowLine {
-                    let band = (z - snowLine) / 5
-                    return Relief.Band(color: band % 4 == 3 ? 0x9EA3AE : snowRiser,
-                                       material: band % 4 == 3 ? .slate : .matte,
-                                       top: snowLine + (band + 1) * 5)
-                }
-                if z < grassLine {
-                    return Relief.Band(color: mossRisers[(z / 3) % 2], material: .foliage,
-                                       top: min(grassLine, (z / 3 + 1) * 3))
-                }
-                let band = (z - grassLine) / 6
-                let layer = strata[hash(band, s, 3) % strata.count]
-                return Relief.Band(color: layer.0, material: layer.1, top: min(snowLine, grassLine + (band + 1) * 6))
-            }
-        )
-        // Scree and grass tufts on the foothill ledges, inside the footprint.
-        for j in 0..<n {
-            for i in 0..<n {
-                let h = heights[j * n + i]
-                guard h > 0, h <= grassLine + step else { continue }
-                let roll = hash(i, j, s + 5)
-                let x = -r + i * cell, y = -r + j * cell
-                if roll % 9 == 0 {
-                    let color: UInt32 = roll % 2 == 0 ? 0x9C978C : 0x878278
-                    bricks.append(Brick(x: x, y: y, z: h, w: 1 + roll / 9 % 2, d: 1, h: 1 + roll / 18 % 2,
-                                        color: color, material: .stone))
-                } else if roll % 13 == 0 {
-                    bricks.append(Brick(x: x + 1, y: y, z: h, w: 1, d: 1, h: 1, color: 0x6F8240, material: .foliage))
-                }
-            }
-        }
-        return bricks
+        return pines
     }
 
-    // MARK: Knolls
-
-    /// A low meadow mound at stamp scale 2 (18 texels per world unit):
-    /// three nested grass terraces, about a world unit tall.
-    struct Knoll: CityTerrainStamp, Hashable, Sendable {
-        static let scale: CGFloat = 2
-        static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / scale
-        static let radiusClasses = 4...13
-        static let seeds = 3
-        static let tiers = 3
-
-        let radiusClass: Int
-        let seed: Int
-
-        init(radius: CGFloat, seed: Int) {
-            radiusClass = min(Self.radiusClasses.upperBound,
-                              max(Self.radiusClasses.lowerBound, Int((radius * 2).rounded(.down))))
-            self.seed = abs(seed) % Self.seeds
+    /// Piecewise-constant receiver for a short tree contact shadow. Trimming
+    /// the sole print at a terrace lip keeps the shadow off empty space and
+    /// the vertical riser below the bole.
+    func contactSurface(x: CGFloat, y: CGFloat, radius: CGFloat, z: CGFloat) -> Path {
+        var path = Path()
+        guard let center = cellIndex(x, y) else { return path }
+        let r = Int(ceil(radius / Self.pitch))
+        let i = center % columns, j = center / columns
+        let h = Int16((z * Self.texelsPerUnit).rounded())
+        for row in max(0, j - r)...min(rows - 1, j + r) {
+            for col in max(0, i - r)...min(columns - 1, i + r) where heights[row * columns + col] == h {
+                let rect = CGRect(x: bounds.minX + CGFloat(col) * Self.pitch,
+                                  y: bounds.minY + CGFloat(row) * Self.pitch, width: Self.pitch, height: Self.pitch)
+                path.move(to: IsoProjection.project(rect.minX, rect.minY, z))
+                path.addLine(to: IsoProjection.project(rect.maxX, rect.minY, z))
+                path.addLine(to: IsoProjection.project(rect.maxX, rect.maxY, z))
+                path.addLine(to: IsoProjection.project(rect.minX, rect.maxY, z))
+                path.closeSubpath()
+            }
         }
-
-        init(radiusClass: Int, seed: Int) {
-            self.radiusClass = radiusClass
-            self.seed = seed
-        }
-
-        init(hill: CitySceneStaticPaths.Hill) {
-            self.init(radius: hill.radius,
-                      seed: CityVoxelTerrain.hash(Int((hill.x * 64).rounded()), Int((hill.y * 64).rounded()), 13))
-        }
-
-        static var all: [Knoll] {
-            radiusClasses.flatMap { rc in (0..<seeds).map { Knoll(radiusClass: rc, seed: $0) } }
-        }
-
-        var key: String { "terrain.knoll.\(radiusClass).\(seed)" }
-        var halfExtent: CGFloat { CGFloat(radiusTexels) / Self.texelsPerUnit }
-        var height: CGFloat { CGFloat(heightTexels) / Self.texelsPerUnit }
-        var radiusTexels: Int { radiusClass * Int(Self.texelsPerUnit) / 2 }
-        var tierTexels: Int { [6, 7, 6][seed] }
-        var heightTexels: Int { tierTexels * Self.tiers }
-
-        func bricks() -> [Brick] { CityVoxelTerrain.knollBricks(self) }
+        return path
     }
 
-    private static let knollTops: [UInt32] = [0x97A57B, 0x8D9E70, 0x849766]
-    private static let flowers: [UInt32] = [0xF4EEDC, 0xE9A2B5, 0xF2CF5B]
+    private struct Grid {
+        let bounds: CGRect
+        let columns: Int
+        let rows: Int
+        var heights: [Int16]
+        var mask: [UInt8]
 
-    static func knollBricks(_ k: Knoll) -> [Brick] {
-        let r = k.radiusTexels, tier = k.tierTexels, cell = 2
-        let n = r * 2 / cell
-        let s = k.seed
-        let phase = Double(s) * 1.7 + 0.3
-        // Upper terraces drift toward the far corner so the camera-facing
-        // risers stay broad.
-        let reach = [0.95, 0.64, 0.34]
-        let drift = [(0.0, 0.0), (-0.07 - 0.02 * Double(s), -0.04), (-0.12, -0.10 + 0.03 * Double(s))]
-        var heights = [Int](repeating: 0, count: n * n)
-        for j in 0..<n {
-            for i in 0..<n {
-                let u = (Double(i) + 0.5) / Double(n) * 2 - 1
-                let v = (Double(j) + 0.5) / Double(n) * 2 - 1
-                let jitter = Double(hash(i / 2, j / 2, s + 21) % 100) / 100 * 0.04
-                var level = 0
-                for t in 0..<Knoll.tiers {
-                    let du = u - drift[t].0, dv = v - drift[t].1
-                    let theta = atan2(dv, du)
-                    let wobble = 1 + 0.08 * cos(3 * theta + phase + Double(t)) + 0.05 * cos(5 * theta - phase)
-                    if hypot(du, dv) + jitter < reach[t] * wobble { level = t + 1 } else { break }
-                }
-                heights[j * n + i] = level * tier
-            }
+        init(bounds: CGRect, columns: Int, rows: Int) {
+            self.bounds = bounds
+            self.columns = columns
+            self.rows = rows
+            heights = .init(repeating: 0, count: columns * rows)
+            mask = .init(repeating: 255, count: columns * rows)
         }
-        let relief = Relief(n: n, cell: cell, origin: -r, heights: heights)
-        var bricks = relief.bricks(
-            cap: { _, _, h in Relief.Cap(color: knollTops[max(0, h / tier - 1)], material: .foliage, thickness: 1) },
-            riser: { z in
-                let base = z / tier * tier
-                return z - base < 2
-                    ? Relief.Band(color: 0x6B6248, material: .matte, top: base + 2)
-                    : Relief.Band(color: 0x74814C, material: .foliage, top: base + tier)
+
+        private func indexRange(_ rect: CGRect) -> (Range<Int>, Range<Int>) {
+            func range(_ low: CGFloat, _ high: CGFloat, _ origin: CGFloat, _ limit: Int) -> Range<Int> {
+                let start = min(limit, max(0, Int(((low - origin) / pitch).rounded(.down))))
+                let end = max(start, min(limit, Int(((high - origin) / pitch).rounded(.up))))
+                return start..<end
             }
-        )
-        for j in 0..<n {
-            for i in 0..<n {
-                let h = heights[j * n + i]
-                guard h > 0 else { continue }
-                let roll = hash(i, j, s + 31)
-                let x = -r + i * cell, y = -r + j * cell
-                if roll % 97 == 0 {
-                    bricks.append(Brick(x: x, y: y + 1, z: h, w: 1, d: 1, h: 1,
-                                        color: flowers[roll / 97 % 3], material: .matte))
-                } else if roll % 151 == 0 {
-                    bricks.append(Brick(x: x, y: y, z: h, w: 2, d: 1, h: 1, color: 0xA49E92, material: .stone))
+            return (range(rect.minX, rect.maxX, bounds.minX, columns), range(rect.minY, rect.maxY, bounds.minY, rows))
+        }
+
+        private func center(_ i: Int, _ j: Int) -> CGPoint {
+            CGPoint(x: bounds.minX + (CGFloat(i) + 0.5) * pitch, y: bounds.minY + (CGFloat(j) + 0.5) * pitch)
+        }
+
+        private static let cellMargin = pitch * 2.squareRoot() / 2
+
+        private mutating func grade(_ rect: CGRect, skirt: CGFloat, distance: (CGPoint) -> CGFloat) {
+            let reach = skirt + Self.cellMargin
+            let (isRange, js) = indexRange(rect.insetBy(dx: -reach, dy: -reach))
+            for j in js {
+                for i in isRange {
+                    let index = j * columns + i
+                    guard mask[index] > 0 else { continue }
+                    let d = max(0, distance(center(i, j)) - Self.cellMargin)
+                    guard d < skirt else { continue }
+                    mask[index] = min(mask[index], UInt8((CityTerrainField.ease(d / skirt) * 255).rounded()))
                 }
             }
         }
-        return bricks
+
+        mutating func flatten(_ rect: CGRect, skirt: CGFloat) {
+            grade(rect, skirt: skirt) { p in
+                hypot(max(0, rect.minX - p.x, p.x - rect.maxX), max(0, rect.minY - p.y, p.y - rect.maxY))
+            }
+        }
+
+        mutating func flatten(from a: CGPoint, to b: CGPoint, reach: CGFloat, skirt: CGFloat) {
+            let bounds = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            grade(bounds.insetBy(dx: -reach, dy: -reach), skirt: skirt) { cityPointSegmentDistance($0, a, b) - reach }
+        }
+
+        mutating func flatten(_ polygon: CityOccupancy.Polygon, skirt: CGFloat) {
+            let (isRange, js) = indexRange(polygon.bounds)
+            for j in js {
+                for i in isRange where polygon.contains(center(i, j)) { mask[j * columns + i] = 0 }
+            }
+            for i in polygon.points.indices {
+                flatten(from: polygon.points[i], to: polygon.points[(i + 1) % polygon.points.count], reach: 0, skirt: skirt)
+            }
+        }
+
+        mutating func shape(hills: [CitySceneStaticPaths.Hill]) {
+            let north = (0..<columns).map {
+                CityTerrainField.Ridge(along: (CGFloat($0) + 0.5) * pitch, length: bounds.width, phase: 0.7)
+            }
+            let west = (0..<rows).map {
+                CityTerrainField.Ridge(along: (CGFloat($0) + 0.5) * pitch, length: bounds.height, phase: 1.5)
+            }
+            for j in 0..<rows {
+                let v = (CGFloat(j) + 0.5) * pitch
+                for i in 0..<columns {
+                    let k = j * columns + i
+                    guard mask[k] > 0 else { continue }
+                    let u = (CGFloat(i) + 0.5) * pitch
+                    let raw = CityTerrainField.highland(u, v, width: bounds.width, depth: bounds.height,
+                                                         north: north[i], west: west[j])
+                    heights[k] = Self.quantize(raw, mask: mask[k])
+                }
+            }
+            for hill in hills {
+                let (isRange, js) = indexRange(CityVoxelTerrain.hillFootprint(hill))
+                for j in js {
+                    for i in isRange {
+                        let k = j * columns + i
+                        guard mask[k] > 0 else { continue }
+                        let p = center(i, j)
+                        let x = (p.x - hill.x) / hill.radius, y = (p.y - hill.y) / hill.radius
+                        let radius = hypot(x, y)
+                        guard radius < 1 else { continue }
+                        let lobes = 0.91 + 0.09 * CityTerrainField.noise(x * 2.8, y * 2.8, 18)
+                        let t = max(0, min(1, (radius - 0.12) / (lobes - 0.12)))
+                        let h = hill.height * (1 - CityTerrainField.ease(t))
+                        heights[k] = max(heights[k], Self.quantize(h, mask: mask[k]))
+                    }
+                }
+            }
+        }
+
+        private static func quantize(_ height: CGFloat, mask: UInt8) -> Int16 {
+            // Narrow wedges between two overlapping skirts should settle
+            // to the same grade as the sidewalk, not form isolated slivers.
+            let grade = CGFloat(mask) / 255
+            let z = height * grade * (height < 1 ? grade : 1)
+            let pitch = z < 2 ? 3 : z < 6 ? 6 : 12
+            return Int16(Int((z * texelsPerUnit / CGFloat(pitch)).rounded(.down)) * pitch)
+        }
+
+        private func height(_ i: Int, _ j: Int) -> Int {
+            i >= 0 && i < columns && j >= 0 && j < rows ? Int(heights[j * columns + i]) : 0
+        }
+
+        private func floor(_ i: Int, _ j: Int, top: Int) -> Int {
+            // Only +x and +y faces can see the camera at this orientation.
+            // Sample the WHOLE field, not the local chunk, on both axes.
+            min(top, height(i + 1, j), height(i, j + 1))
+        }
+
+        private func cap(_ i: Int, _ j: Int, top: Int) -> Cap {
+            let tone = CityTerrainField.hash(i / 3, j / 3, 31)
+            let z = CGFloat(top) / texelsPerUnit
+            if z > 10.8 && z > 12 + 1.2 * CityTerrainField.noise(CGFloat(i) / 11, CGFloat(j) / 11, 39) {
+                return Self.snow[tone % Self.snow.count]
+            }
+            if z > 6.2 + CGFloat(tone % 4) * 0.24 {
+                return Self.granite[tone % Self.granite.count]
+            }
+            if z > 3.3 + CGFloat(tone % 4) * 0.38 || (z > 1.0 && tone % 7 == 0) {
+                return Self.alpine[tone % Self.alpine.count]
+            }
+            if mask[j * columns + i] < 170 && z > 0.75 {
+                return Self.alpine[tone % Self.alpine.count]
+            }
+            return (z < 1.35 ? Self.meadow : Self.grass)[tone % 3]
+        }
+
+        private static let meadow: [Cap] = [
+            .init(0x9BA499, .foliage), .init(0x97A095, .foliage), .init(0x9EA79B, .foliage),
+        ]
+        private static let grass: [Cap] = [
+            .init(0x87977A, .foliage), .init(0x8B987B, .foliage), .init(0x929C7E, .foliage),
+        ]
+        private static let alpine: [Cap] = [
+            .init(0x7D8673, .slate), .init(0x8C9381, .slate), .init(0x81906B, .foliage),
+        ]
+        private static let granite: [Cap] = [
+            .init(0x9DA7AB, .stone), .init(0xA5AFAB, .stone), .init(0x949DA5, .slate),
+        ]
+        private static let snow: [Cap] = [
+            .init(0xD8E5E6, .matte), .init(0xEDF1E9, .matte), .init(0xDEE6E7, .matte),
+        ]
+        private static let sediment: [Cap] = [
+            .init(0x7C7357, .matte), .init(0x778557, .foliage), .init(0x737C58, .stone),
+        ]
+        private static let rock: [Cap] = [
+            .init(0x727B80, .slate), .init(0x83898A, .stone), .init(0x84847D, .stone),
+        ]
+
+        private struct Cap: Equatable {
+            let color: UInt32
+            let material: CityVoxelMaterial
+            init(_ color: UInt32, _ material: CityVoxelMaterial) { self.color = color; self.material = material }
+        }
+
+        func makeChunks() -> [Chunk] {
+            var result: [Chunk] = []
+            for row in stride(from: 0, to: rows, by: chunkCells) {
+                for col in stride(from: 0, to: columns, by: chunkCells) {
+                    if let chunk = makeChunk(col, row) { result.append(chunk) }
+                }
+            }
+            return result
+        }
+
+        private func makeChunk(_ col: Int, _ row: Int) -> Chunk? {
+            let endX = min(col + chunkCells, columns), endY = min(row + chunkCells, rows)
+            let origin = CGPoint(x: bounds.minX + CGFloat(col) * pitch, y: bounds.minY + CGFloat(row) * pitch)
+            // Matching rasters sample the same projected pixel grid. A
+            // chunk border is a cache seam, not an inked silhouette.
+            var stack = CityVoxelStack(silhouetteInk: false)
+            var lowX = endX, highX = col, lowY = endY, highY = row, lowZ = Int.max, highZ = 0
+            // Content-addressed, so a new build of the same scape reuses the
+            // shaded stamps without cross-contaminating Colby and Demo.
+            var digest: UInt64 = 14_695_981_039_346_656_037
+            func emit(_ x: Int, _ y: Int, _ z: Int, _ width: Int, _ height: Int, _ color: Cap) {
+                stack.box(x, y, z, width, cellTexels, height, color.color, material: color.material)
+                digest = (digest ^ (UInt64(x) << 40 | UInt64(y) << 16 | UInt64(z))) &* 1_099_511_628_211
+                digest = (digest ^ (UInt64(width) << 48 | UInt64(height) << 32
+                    | UInt64(color.material.rawValue) << 24 | UInt64(color.color))) &* 1_099_511_628_211
+            }
+            for j in row..<endY {
+                var i = col
+                while i < endX {
+                    let top = height(i, j)
+                    guard top > 0 else { i += 1; continue }
+                    let surface = cap(i, j, top: top)
+                    var bottom = floor(i, j, top: top), end = i + 1
+                    while end < endX, height(end, j) == top, cap(end, j, top: top) == surface {
+                        bottom = min(bottom, floor(end, j, top: top)); end += 1
+                    }
+                    let x = i * cellTexels, y = j * cellTexels, width = (end - i) * cellTexels
+                    let capDepth = top - (top > 192 ? 3 : 2)
+                    let capBase = top <= 15 ? min(bottom, capDepth) : capDepth
+                    var z = min(bottom, capBase)
+                    lowX = min(lowX, i); highX = max(highX, end)
+                    lowY = min(lowY, j); highY = max(highY, j + 1)
+                    lowZ = min(lowZ, z); highZ = max(highZ, top)
+                    while z < capBase {
+                        let band = z / 6
+                        let upper = min(capBase, (band + 1) * 6)
+                        let strata = z < 48 ? Self.sediment : Self.rock
+                        emit(x, y, z, width, upper - z, strata[band % strata.count])
+                        z = upper
+                    }
+                    emit(x, y, capBase, width, top - capBase, surface)
+                    i = end
+                }
+            }
+            guard highZ > 0 else { return nil }
+            let box = CityWorldBox(x: bounds.minX + CGFloat(lowX) * pitch, y: bounds.minY + CGFloat(lowY) * pitch,
+                                   w: CGFloat(highX - lowX) * pitch, d: CGFloat(highY - lowY) * pitch,
+                                   z0: CGFloat(lowZ) / texelsPerUnit, z1: CGFloat(highZ) / texelsPerUnit)
+            return Chunk(key: "terrain.chunk.\(digest)", origin: origin, box: box,
+                         screenBounds: box.projectedBounds.insetBy(dx: -2, dy: -2), stack: stack)
+        }
     }
 
-    // MARK: Hill placement
+    /// Two bent spines join at the northwest shoulder. Their coarse octave
+    /// sets the saddles and summit heights; shorter octaves erode the valleys
+    /// and push individual buttresses outward without fragmenting the chain.
+    private struct Ridge {
+        let spine: CGFloat
+        let rise: CGFloat
+        let shoulderRise: CGFloat
+        let shoulderRun: CGFloat
+        let fade: CGFloat
 
-    /// Every registered feature a knoll must not touch: infrastructure,
-    /// plots, nature, camps, activities, props, parked cars and terrain
-    /// already claimed (mountains, the titan, earlier knolls).
-    static let hillBlockers = Set(CityOccupancy.Tag.allCases)
-    static let hillMargin: CGFloat = 0.5
-    static let hillShoreMargin: CGFloat = 1.5
+        init(along: CGFloat, length: CGFloat, phase: CGFloat) {
+            let bend = noise(along / 14, phase * 5, 57)
+            let folds = noise(along / 8.5, phase * 5, 61)
+            let mass = noise(along / 25, phase * 5, 67)
+            spine = 8.6 + 2.3 * sin(along * 0.12 + phase) + 1.6 * bend
+            rise = 10.5 + 2.1 * sin(along * 0.23 + phase + 1.3 * mass) + 1.7 * folds + 0.9 * mass
+            shoulderRise = 2.5 + 1.1 * bend + 0.55 * folds
+            shoulderRun = 13.4 + 2.3 * mass - 1.1 * bend
+            fade = 1 - ease((along / length - 0.74) / 0.23)
+        }
 
+        func height(cross: CGFloat, broad: CGFloat, cut: CGFloat, scree: CGFloat) -> CGFloat {
+            let inner = cross - spine
+            let crest = 1 - ease(abs(inner) / (inner > 0 ? shoulderRun + 4.6 + 1.4 * broad : 9.8))
+            let buttress = 1 - ease(abs(inner - 10.6 - 2.2 * cut) / shoulderRun)
+            let shoulder = buttress * (shoulderRise + 1.05 * broad)
+            return max(0, crest * (rise + broad * 1.9 + cut * 0.8 + scree * 0.35) + shoulder) * fade
+        }
+    }
+
+    private static func highland(_ u: CGFloat, _ v: CGFloat, width: CGFloat, depth: CGFloat,
+                                 north: Ridge, west: Ridge) -> CGFloat {
+        let broad = noise(u / 12, v / 12, 7)
+        let cut = noise(u / 5.2, v / 5.2, 13)
+        let inRim = (north.fade > 0 && v < 39) || (west.fade > 0 && u < 39)
+        let scree = inRim ? noise(u / 2.1, v / 2.1, 19) : 0
+        let north = north.height(cross: v, broad: broad, cut: cut, scree: scree)
+        let west = west.height(cross: u, broad: broad, cut: cut, scree: scree)
+        let rim = max(north, west) + 0.12 * min(north, west)
+        let meadow = max(0, 0.25 + 0.49 * broad + 0.18 * cut)
+        let plateLip = ease(min(u, v, width - u, depth - v) / 4.7)
+        return max(meadow, rim) * plateLip
+    }
+
+    private static func ease(_ t: CGFloat) -> CGFloat {
+        let t = max(0, min(1, t))
+        return t * t * (3 - 2 * t)
+    }
+
+    private static func noise(_ u: CGFloat, _ v: CGFloat, _ seed: Int) -> CGFloat {
+        let x = Int(floor(u)), y = Int(floor(v))
+        let s = ease(u - CGFloat(x)), t = ease(v - CGFloat(y))
+        func at(_ i: Int, _ j: Int) -> CGFloat { CGFloat(hash(i, j, seed)) / 32_767.5 - 1 }
+        let a = at(x, y), b = at(x, y + 1)
+        let top = a + (at(x + 1, y) - a) * s
+        let bottom = b + (at(x + 1, y + 1) - b) * s
+        return top + (bottom - top) * t
+    }
+
+    private static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int {
+        var h = UInt32(truncatingIfNeeded: a &* 73_856_093 ^ b &* 19_349_663 ^ c &* 83_492_791)
+        h ^= h >> 13
+        h = h &* 0x5BD1E995
+        h ^= h >> 15
+        return Int(h & 0xFFFF)
+    }
+}
+
+/// Authored outcrops still reserve open meadow for both render styles.
+enum CityVoxelTerrain {
     static func hillFootprint(_ hill: CitySceneStaticPaths.Hill) -> CGRect {
         CGRect(x: hill.x - hill.radius, y: hill.y - hill.radius, width: hill.radius * 2, height: hill.radius * 2)
     }
 
     static func hillIsClear(_ hill: CitySceneStaticPaths.Hill, occupancy: CityOccupancy) -> Bool {
-        let rect = hillFootprint(hill)
-        return occupancy.isClear(rect: rect.insetBy(dx: -hillMargin, dy: -hillMargin), blockedBy: hillBlockers)
-            && !occupancy.touchesWater(rect, margin: hillShoreMargin)
+        occupancy.isClear(rect: hillFootprint(hill).insetBy(dx: -0.5, dy: -0.5), blockedBy: Set(CityOccupancy.Tag.allCases))
+            && !occupancy.touchesWater(hillFootprint(hill), margin: 1.5)
     }
 
-    /// Placement audit: knolls overlapping roads, plots, lots, the river,
-    /// the bridge, campgrounds or activities.
     static func auditHills(staticPaths: CitySceneStaticPaths) -> Int {
         let tags: Set<CityOccupancy.Tag> = [
             .road, .avenue, .intersection, .plot, .plotCore, .parkingLot, .parkingDriveway, .parkingStall,
@@ -349,134 +494,25 @@ enum CityVoxelTerrain {
         print("placement-audit: \(staticPaths.hills.count) hills, violations=\(violations)")
         return violations
     }
-
-    /// Smooth lattice noise in -1...1, one cell per unit of `u`/`v`.
-    private static func valueNoise(_ u: Double, _ v: Double, _ seed: Int) -> Double {
-        let iu = Int(u.rounded(.down)), iv = Int(v.rounded(.down))
-        let fu = u - Double(iu), fv = v - Double(iv)
-        let su = fu * fu * (3 - 2 * fu), sv = fv * fv * (3 - 2 * fv)
-        func corner(_ a: Int, _ b: Int) -> Double { Double(hash(a, b, seed + 41)) / 32_767.5 - 1 }
-        let top = corner(iu, iv) + (corner(iu + 1, iv) - corner(iu, iv)) * su
-        let bottom = corner(iu, iv + 1) + (corner(iu + 1, iv + 1) - corner(iu, iv + 1)) * su
-        return top + (bottom - top) * sv
-    }
-
-    static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int {
-        var h = UInt32(truncatingIfNeeded: a &* 73_856_093 ^ b &* 19_349_663 ^ c &* 83_492_791)
-        h ^= h >> 13
-        h = h &* 0x5BD1E995
-        h ^= h >> 15
-        return Int(h & 0xFFFF)
-    }
-}
-
-/// Square grid of `cell`-texel columns centred on the stamp pivot.
-private struct Relief {
-    struct Cap: Equatable {
-        let color: UInt32
-        let material: CityVoxelMaterial
-        let thickness: Int
-    }
-
-    struct Band {
-        let color: UInt32
-        let material: CityVoxelMaterial
-        /// Exclusive top of the band; always above the queried height.
-        let top: Int
-    }
-
-    let n: Int
-    let cell: Int
-    let origin: Int
-    let heights: [Int]
-
-    func height(_ i: Int, _ j: Int) -> Int {
-        i >= 0 && i < n && j >= 0 && j < n ? heights[j * n + i] : 0
-    }
-
-    /// A column below its lowest neighbour is buried on every side and
-    /// casts no shadow onto open ground, so it starts there.
-    private func floor(_ i: Int, _ j: Int) -> Int {
-        min(height(i + 1, j), height(i - 1, j), height(i, j + 1), height(i, j - 1))
-    }
-
-    /// Runs of equal height and cap merge along x; risers split into the
-    /// banded strata `riser` names, then the cap closes the column.
-    func bricks(cap: (Int, Int, Int) -> Cap, riser: (Int) -> Band) -> [CityVoxelTerrain.Brick] {
-        var out: [CityVoxelTerrain.Brick] = []
-        for j in 0..<n {
-            var i = 0
-            while i < n {
-                let h = height(i, j)
-                guard h > 0 else {
-                    i += 1
-                    continue
-                }
-                let top = cap(i, j, h)
-                var end = i + 1
-                var low = floor(i, j)
-                while end < n, height(end, j) == h, cap(end, j, h) == top {
-                    low = min(low, floor(end, j))
-                    end += 1
-                }
-                let x = origin + i * cell, y = origin + j * cell, w = (end - i) * cell
-                let capBase = max(0, h - top.thickness)
-                var z = min(low, capBase)
-                while z < capBase {
-                    let band = riser(z)
-                    let bandTop = min(band.top, capBase)
-                    out.append(.init(x: x, y: y, z: z, w: w, d: cell, h: bandTop - z, color: band.color, material: band.material))
-                    z = bandTop
-                }
-                out.append(.init(x: x, y: y, z: capBase, w: w, d: cell, h: h - capBase, color: top.color, material: top.material))
-                i = end
-            }
-        }
-        return out
-    }
 }
 
 extension CityRenderer {
-    /// Rim massifs and meadow knolls as depth-sorted voxel stamps with
-    /// grounded shadows (voxel style only; sprites paint them in the plate).
-    func enqueueVoxelTerrain(queue: inout CityLiveQueue, plan: CityRenderPlan, lighting: CityLighting.Sample) {
+    func enqueueVoxelTerrain(queue: inout CityLiveQueue, plan: CityRenderPlan) {
         guard voxelFrame != nil else { return }
-        let caster = shadowPainter(lighting)
-        let visible = plan.visibleRect
-        let ground = staticPaths.ground
-        func enqueue<Stamp: CityTerrainStamp>(_ stamp: Stamp, id: String, x: CGFloat, y: CGFloat, angle: Int,
-                                              sortBias: CGFloat) {
-            let box = CityWorldBox.around(x: x, y: y, radius: stamp.halfExtent, z1: stamp.height)
-            let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
-            let reach = stamp.height * IsoProjection.fz * 2
-            guard visible.intersects(bounds.insetBy(dx: -reach, dy: -reach)) else { return }
-            let foot = IsoProjection.project(x, y, 0)
-            queue.shadows.add { ctx in
-                // Rim massifs stand close to the plate edge: keep their long
-                // shadows on the ground, never on the sky past it.
-                var grounded = ctx
-                grounded.clip(to: ground)
-                caster.drawVoxel(context: &grounded, key: stamp.key, at: foot, angle: angle, scale: Stamp.scale,
-                                 build: stamp.build)
-            }
-            guard visible.intersects(bounds) else { return }
+        let field = staticPaths.terrain
+        let foot = IsoProjection.project(field.bounds.minX, field.bounds.minY)
+        for index in field.visibleChunks(intersecting: plan.visibleRect) {
+            let chunk = field.chunks[index]
+            let point = chunk.origin
             queue.enqueue(CitySceneEntity(
-                id: id, layer: .world, anchor: CityWorldAnchor(x: x, y: y, z: 0),
-                sortKey: box.centroidKey + sortBias, box: box, screenBounds: bounds, projectedVisualBounds: bounds
+                id: chunk.key, anchor: CityWorldAnchor(x: point.x, y: point.y, z: 0),
+                // Interpenetrating boxes use the rear corner as a tie break
+                // so trees on the chunk are painted over their own footing.
+                sortKey: chunk.box.minX + chunk.box.minY - 0.01, box: chunk.box,
+                screenBounds: chunk.screenBounds, projectedVisualBounds: chunk.screenBounds
             )) { [self] ctx in
-                drawVoxel(context: &ctx, key: stamp.key, at: foot, angle: angle, scale: Stamp.scale,
-                          nearbyLights: false, build: stamp.build)
+                drawVoxel(context: &ctx, key: chunk.key, at: foot, scale: CityTerrainField.scale, nearbyLights: false) { chunk.stack }
             }
-        }
-        for (index, mountain) in staticPaths.mountains.enumerated() {
-            for (rank, peak) in CityVoxelTerrain.peaks(of: mountain).enumerated() {
-                enqueue(peak.massif, id: "terrain-massif-\(index)-\(rank)", x: peak.x, y: peak.y, angle: peak.angle,
-                        sortBias: CGFloat(rank) * 0.01)
-            }
-        }
-        for (index, hill) in staticPaths.hills.enumerated() {
-            let knoll = CityVoxelTerrain.Knoll(hill: hill)
-            enqueue(knoll, id: "terrain-knoll-\(index)", x: hill.x, y: hill.y, angle: (knoll.seed & 1) * 4, sortBias: 0)
         }
     }
 }

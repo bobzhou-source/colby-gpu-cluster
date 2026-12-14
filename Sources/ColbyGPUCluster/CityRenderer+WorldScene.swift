@@ -20,7 +20,7 @@ extension CityRenderer {
     /// box in the per-frame `CityDepthScene`, interleaved with the live
     /// actors, vehicles and landmarks.
     enum WorldDepthItem {
-        case forestTree(Tree)
+        case forestTree(Tree, z: CGFloat)
         case plotSlab(CityPlot)
         case building(CityPlot, BuildingSpec)
         case plotTree(CityPlot, Tree, lollipop: Bool, z: CGFloat)
@@ -68,9 +68,9 @@ extension CityRenderer {
         return CitySceneEntity(
             id: car.id,
             layer: .world,
-            anchor: CityWorldAnchor(x: x, y: y, z: 0.15),
+            anchor: CityWorldAnchor(x: x, y: y, z: car.surfaceZ + 0.15),
             sortKey: IsoProjection.sortKey(x: x, y: y),
-            box: .around(x: x, y: y, radius: 0.3, z0: 0.15, z1: 0.6),
+            box: .around(x: x, y: y, radius: 0.3, z0: car.surfaceZ + 0.15, z1: car.surfaceZ + 0.6),
             screenBounds: nil
         )
     }
@@ -78,7 +78,7 @@ extension CityRenderer {
     func voxelTrafficDescriptor(_ car: CityVehicle) -> CitySceneEntity {
         let center = car.voxelCenter
         return CitySceneEntity(
-            id: car.id, anchor: CityWorldAnchor(x: center.x, y: center.y, z: 0),
+            id: car.id, anchor: CityWorldAnchor(x: center.x, y: center.y, z: car.surfaceZ),
             sortKey: center.x + center.y, box: vehicleDepthBox(car),
             screenBounds: vehicleVisualBounds(car)
         )
@@ -123,6 +123,7 @@ extension CityRenderer {
         titanSolids: [CityTitanSolid] = [],
         pavilions: (CityPlot) -> [BuildingSpec] = { $0.buildings },
         plotTrees: (CityPlot) -> [Tree] = { $0.trees },
+        forestSurfaceZ: (Tree) -> CGFloat = { _ in 0 },
         civicFloatZ: (CityPlot) -> CGFloat? = { _ in nil }
     ) -> [WorldDepthEntry] {
         var entries: [WorldDepthEntry] = []
@@ -180,12 +181,13 @@ extension CityRenderer {
             }
         }
         for tree in forest {
-            let geometry = treeDepthBox(tree, baseZ: 0)
+            let z = forestSurfaceZ(tree)
+            let geometry = treeDepthBox(tree, baseZ: z)
             entries.append(WorldDepthEntry(
                 box: geometry.box,
                 screenBounds: geometry.screen,
                 priority: geometry.box.centroidKey,
-                item: .forestTree(tree)
+                item: .forestTree(tree, z: z)
             ))
         }
         for lamp in lamps {
@@ -306,11 +308,13 @@ extension CityRenderer {
             if let keepout { forest.removeAll { keepout.contains(CGPoint(x: $0.x, y: $0.y)) } }
             return forest
         }
-        let forest = cullForest(plan.visibleForest, CitySceneStaticPaths.forestTreeProjectedBounds)
-        let shadowForest = cullForest(plan.shadowForest, CitySceneStaticPaths.forestTreeShadowBounds)
+        let forest = cullForest(plan.visibleForest) { CitySceneStaticPaths.forestTreeProjectedBounds($0) }
+        let shadowForest = cullForest(plan.shadowForest) { CitySceneStaticPaths.forestTreeShadowBounds($0) }
         let caster = shadowPainter(lighting)
         if voxelFrame != nil {
-            for tree in shadowForest { drawVoxelTreeShadow(context: &ground, tree: tree, lollipop: false, z: 0) }
+            for tree in shadowForest where staticPaths.forestSurfaceZ(tree) == 0 {
+                drawVoxelTreeShadow(context: &ground, tree: tree, lollipop: false, z: 0)
+            }
         } else if !shadowForest.isEmpty {
             var grove = RoundedShadows()
             for tree in shadowForest { grove.addTree(tree, lighting: lighting) }
@@ -417,6 +421,7 @@ extension CityRenderer {
                 let stage = densityStage(for: plot)
                 return plot.trees.filter { CityDensity.isRevealed($0.revealStage, at: stage) }
             },
+            forestSurfaceZ: { voxelFrame == nil ? 0 : staticPaths.forestSurfaceZ($0) },
             civicFloatZ: { plot in
                 civicIslandKey(for: plot) != nil ? liveCivicIslandFloatZ(for: plot, time: time) : nil
             }
@@ -424,7 +429,17 @@ extension CityRenderer {
         for entry in entries {
             let item = entry.item
             let cpuLoad: Double
-            if case let .civicPlot(plot) = item { cpuLoad = cpuLoadByPlotID[plot.id] ?? 0 } else { cpuLoad = 0 }
+            if case let .civicPlot(plot) = item {
+                cpuLoad = cpuLoadByPlotID[plot.id] ?? 0
+                if renderStyle == .voxel {
+                    enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: caster,
+                                          lighting: lighting, band: band, wind: wind, cpuLoad: cpuLoad,
+                                          visible: plan.visibleRect, interactive: hitSink != nil)
+                    continue
+                }
+            } else {
+                cpuLoad = 0
+            }
             let entity = hitSink == nil
                 ? CitySceneEntity(sortKey: entry.priority, box: entry.box, screenBounds: entry.screenBounds)
                 : worldEntity(entry, band: band)
@@ -446,8 +461,8 @@ extension CityRenderer {
         case let .building(plot, building):
             bounds = buildingVisualBounds(plot: plot, building: building)
             target = bounds.map { _ in .plot(plot.id) }
-        case let .forestTree(tree):
-            let body = treeVisualBounds(tree, band: band)
+        case let .forestTree(tree, z):
+            let body = treeVisualBounds(tree, band: band).offsetBy(dx: 0, dy: -z * IsoProjection.fz)
             bounds = body
             target = treeHitTarget(tree, bounds: body)
         case let .plotTree(_, tree, lollipop, z):
@@ -460,7 +475,7 @@ extension CityRenderer {
         case .titan:
             target = .titan
         default:
-            break // The civic composite records its subparts as they paint.
+            break // Illustrated civic islands record their subparts as they paint.
         }
         return CitySceneEntity(
             sortKey: entry.priority, box: entry.box, screenBounds: entry.screenBounds,
@@ -526,9 +541,13 @@ extension CityRenderer {
         hitSink: CitySceneHitSink?
     ) {
         switch item {
-        case let .forestTree(tree):
-            // The ground pass has already painted the shadow.
-            drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band, wind: wind)
+        case let .forestTree(tree, z):
+            if z > 0, let surface = staticPaths.forestShadowReceiver(tree) {
+                var shelf = context
+                shelf.clip(to: surface)
+                drawVoxelTreeShadow(context: &shelf, tree: tree, lollipop: false, z: z, layer: .contact)
+            }
+            drawTree(context: &context, tree: tree, sample: sample, nightAttenuation: 1, band: band, wind: wind, surfaceZ: z)
         case let .plotSlab(plot):
             drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, shadows: shadows)
         case let .building(plot, building):

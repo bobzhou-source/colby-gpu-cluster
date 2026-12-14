@@ -5,7 +5,8 @@ enum CityBridge {
     static let centerX: CGFloat = 78
     static let halfWidth = CityRoad.boulevardHalfWidth
     static let join = CGPoint(x: centerX, y: 90)
-    static let deckZ: CGFloat = 0.05
+    static let deckZ: CGFloat = 1 / modelTexelsPerWorldUnit
+    static let rampLength: CGFloat = 0.8
 
     /// The eased constriction is flat across the abutments and the first
     /// paved city corner, and rejoins the unmodified channel at each end.
@@ -40,6 +41,12 @@ enum CityBridge {
 
     static let natureClearance = deck.insetBy(dx: -1.5, dy: -1.5)
 
+    /// Granite wedges join both road grades without narrowing the bridge.
+    static let approachRamps = [
+        CGRect(x: deck.minX, y: deck.minY - rampLength, width: deck.width, height: rampLength),
+        CGRect(x: deck.minX, y: deck.maxY, width: deck.width, height: rampLength),
+    ]
+
     // MARK: Voxel masonry
 
     /// Voxel bridge models are built at twice the ground scale: one model
@@ -51,20 +58,19 @@ enum CityBridge {
     static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
     /// The camera-facing (+x) spandrel face, flush with the near parapet.
     static var faceX: CGFloat { deck.maxX + parapetDepth }
-    /// Depth of the masonry below the bank line, where the arches meet the
-    /// recessed water surface.
-    static let waterDrop: CGFloat = -CityWaterline.surfaceZ
+    /// Distance from the deck surface to the river where the arches spring.
+    static let waterDrop: CGFloat = deckZ - CityWaterline.surfaceZ
     /// Lamps stand on the pilasters over the central pier.
     static let lampLightColor: UInt32 = 0xFFAD51
     static let lampLightRadius: CGFloat = 6.6
     static let lampLightPower: CGFloat = 1.72
 
     /// y range along the near face whose waterline is drawn over the channel.
-    /// A point (faceX, y, -waterDrop) projects onto the ground point shifted
+    /// A point at the waterline projects onto the ground point shifted
     /// by `k` along both axes, so the face is only visible where that
     /// shifted point lies inside the river.
     static let wetSpan: ClosedRange<CGFloat> = {
-        let k = waterDrop * IsoProjection.fz / (2 * IsoProjection.fy)
+        let k = -CityWaterline.surfaceZ * IsoProjection.fz / (2 * IsoProjection.fy)
         let polygon = CityScape.riverPolygon()
         let x = faceX + k
         var low: CGFloat?, high: CGFloat = deck.minY

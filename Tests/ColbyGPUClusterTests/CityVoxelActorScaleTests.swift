@@ -58,17 +58,68 @@ final class CityVoxelActorScaleTests: XCTestCase {
                 XCTAssertLessThanOrEqual(texels(actor.build()), 32, actor.key)
             }
         }
-        for state in [AgentState.walk, .sit, .cheer] {
+        for state in [AgentState.walk, .sit, .cheer, .barkCorgi] {
             for actor in poses(.corgi, state) {
                 let stack = actor.build()
                 let length = 2 * stack.worldExtent.halfX * CitySpriteAtlas.groundTexelsPerWorldUnit
                 XCTAssertLessThan(texels(stack), sedan, actor.key)
                 if state != .cheer {
-                    XCTAssertTrue((10...12).contains(texels(stack)), "\(actor.key) is \(texels(stack)) texels tall")
+                    XCTAssertEqual(texels(stack), 7, "\(actor.key) should be a seven-texel corgi")
                 }
                 XCTAssertLessThanOrEqual(length, 20, actor.key)
             }
         }
+    }
+
+    func testEmergencyPosesAnimateWithDistinctSilhouettesAndColors() {
+        func sampled(_ state: AgentState, role: AgentArchetype = .visitor) -> [CityVoxelActors] {
+            poses(role, state).filter { $0.variant == 0 }
+        }
+        func raster(_ actor: CityVoxelActors) -> CityVoxelBuffer { actor.build().rasterize(angle: 0) }
+        let states: [AgentState] = [.sprintPanic, .cower, .mutateBurst, .shambleZombie, .carcosaTrance, .studyInspect, .workRepair]
+        for state in states + [.barkCorgi] {
+            let role: AgentArchetype = state == .barkCorgi ? .corgi : .visitor
+            let actors = sampled(state, role: role)
+            let silhouettes = Set(actors.map { actor in
+                let image = raster(actor)
+                return image.pixels.map { $0.alpha == 0 ? UInt32.max : $0.color }
+            })
+            XCTAssertGreaterThan(silhouettes.count, 1, "\(state) needs actual changes, not just frame keys")
+            for actor in actors {
+                let stack = actor.build()
+                XCTAssertEqual(stack.worldExtent.height, actor.height, accuracy: 1e-9, actor.key)
+                let pitch = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+                for angle in [0, 4, 8, 12] {
+                    let image = stack.rasterize(angle: angle)
+                    let visual = actor.bounds(at: .zero).insetBy(dx: -pitch, dy: -pitch)
+                    XCTAssertGreaterThanOrEqual(-image.anchor.x * pitch, visual.minX, actor.key)
+                    XCTAssertLessThanOrEqual((CGFloat(image.width) - image.anchor.x) * pitch, visual.maxX, actor.key)
+                    XCTAssertGreaterThanOrEqual(-image.anchor.y * pitch, visual.minY, actor.key)
+                }
+            }
+        }
+        let standing = sampled(.idle).first!
+        XCTAssertGreaterThan(sampled(.sprintPanic).map(\.height).min()!, standing.height, "Upraised hands clear the crown")
+        XCTAssertLessThan(sampled(.cower).map(\.height).max()!, standing.height, "Cowering lowers the entire silhouette")
+        XCTAssertTrue(sampled(.shambleZombie).allSatisfy { actor in
+            raster(actor).pixels.contains { $0.alpha > 0 && $0.color == 0xA0B878 }
+        }, "Shamblers have exposed sage-green skin")
+        XCTAssertTrue(sampled(.carcosaTrance).allSatisfy { actor in
+            raster(actor).pixels.contains { $0.alpha > 0 && $0.color == 0xC59745 }
+        }, "The trance is readable from the saffron hood")
+        XCTAssertLessThanOrEqual(sampled(.sit, role: .corgi).map(\.height).max()!,
+                                 sampled(.walk, role: .corgi).map(\.height).min()!)
+    }
+
+    func testSeatedCafePatronDoesNotFloatAboveChairOrTowerOverStandingCitizen() {
+        let chair = CityVoxelProps.bistroChairSeat()
+        let seated = CityVoxelActors(role: .visitor, state: .sit, angle: 0, seed: 0, phase: 0,
+                                    field: Self.field, reduceMotion: true, chair: true).build()
+        XCTAssertEqual(chair.worldExtent.height, CityScale.world(7), accuracy: 1e-9)
+        XCTAssertEqual(seated.worldBottom, 0, accuracy: 1e-9, "Shoes remain on the ground")
+        XCTAssertLessThan(seated.worldExtent.height, CityScale.humanHeight)
+        XCTAssertGreaterThan(seated.groundFootHalfExtent, chair.groundFootHalfExtent,
+                             "Shoes land beyond the chair's front legs rather than intersecting them")
     }
 
     /// `height` anchors emote bubbles and depth boxes, and `bounds` is the

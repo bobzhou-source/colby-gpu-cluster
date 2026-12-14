@@ -288,10 +288,11 @@ struct CityMythicSignals: Equatable, Sendable {
                                     load: mood.load, tier: mood.tier)
         var utilSum = 0.0, utilCount = 0
         var ownJobs = Set<String>()
-        var faultedNodes = Set<String>()
+        var faultedNodes: [String: (tier: RuinTier, index: Int)] = [:]
+        let recent = RuinTier.recentTiers(events: events, at: date)
         for plot in scape.plots {
             let node = plot.node
-            let tier = RuinTier.tier(for: plot, events: events, at: date)
+            let tier = RuinTier.tier(for: plot, recent: recent[plot.id])
             if let tier { out.ruinTiers[plot.id] = tier }
             if !plot.isCivic, plot.mode == .vacant, tier == nil, out.firstFreeGPU == nil {
                 out.firstFreeGPU = CGPoint(x: plot.x + plot.w / 2, y: plot.y + plot.d / 2)
@@ -307,14 +308,20 @@ struct CityMythicSignals: Equatable, Sendable {
                 }
                 for job in node.jobs where job.state == "RUNNING" && identity.isOwn(job.user) { ownJobs.insert(job.id) }
             }
-            guard let tier, faultedNodes.insert(node.name).inserted else { continue }
-            switch tier {
-            case .collapsed:
-                out.faults.append(Fault(kind: .down, plotID: plot.id, label: "\(node.name) down"))
-            case .abandoned:
-                out.faults.append(Fault(kind: .drained, plotID: plot.id, label: "\(node.name) drained"))
-            case .quarantined:
-                out.faults.append(Fault(kind: .maint, plotID: plot.id, label: "\(node.name) quarantined"))
+            guard let tier else { continue }
+            let prior = faultedNodes[node.name]
+            if let prior, prior.tier >= tier { continue }
+            let fault = switch tier {
+            case .collapsed: Fault(kind: .down, plotID: plot.id, label: "\(node.name) down")
+            case .abandoned: Fault(kind: .drained, plotID: plot.id, label: "\(node.name) drained")
+            case .quarantined: Fault(kind: .maint, plotID: plot.id, label: "\(node.name) quarantined")
+            }
+            if let prior {
+                out.faults[prior.index] = fault
+                faultedNodes[node.name] = (tier, prior.index)
+            } else {
+                faultedNodes[node.name] = (tier, out.faults.count)
+                out.faults.append(fault)
             }
         }
         if utilCount > 0 { out.utilization = utilSum / Double(utilCount) }
@@ -365,20 +372,26 @@ struct CityMythicSignals: Equatable, Sendable {
 struct CitySkyOmens: Equatable, Sendable {
     let abyss: CityFantasyFrame.Cthulhu.Stage?
     let carcosa: Bool
+    let doomsday: Bool
 
     init(frame: CityFantasyFrame) {
         abyss = frame.cthulhu?.stage
         carcosa = frame.yellowKing != nil
+        doomsday = frame.doomsday
     }
 
     init(signals: CityMythicSignals, showcase: CityFantasyShowcase?) {
         if let showcase {
             abyss = showcase == .cthulhu || showcase == .eldritch ? .risen : nil
             carcosa = showcase == .yellowKing || showcase == .eldritch
+            doomsday = showcase == .eldritch && signals.tier == .storm
             return
         }
+        // A node may have several GPU profiles, each with its own plot.
+        // Only the director's node-deduplicated faults count as separate losses.
         carcosa = signals.ruinTiers.values.contains(.collapsed)
-        if signals.tier == .storm || signals.load >= 0.90 || signals.pendingGPU >= 6 || signals.hot.count >= 2 {
+        doomsday = carcosa && (signals.tier == .storm || signals.faults.count { $0.kind == .down } >= 2)
+        if doomsday || signals.tier == .storm || signals.load >= 0.90 || signals.pendingGPU >= 6 || signals.hot.count >= 2 {
             abyss = .risen
         } else if signals.tier == .surge || signals.pendingGPU >= 3 || !signals.hot.isEmpty {
             abyss = .stirring
@@ -394,7 +407,7 @@ struct CitySkyOmens: Equatable, Sendable {
                              CGPoint(x: 0.868, y: 0.099), CGPoint(x: 0.942, y: 0.182)]
 
     func blackStarVisibility(night: Double) -> Double {
-        carcosa ? min(1, max(0, (night - 0.3) / 0.55)) : 0
+        doomsday ? 1 : (carcosa ? min(1, max(0, (night - 0.3) / 0.55)) : 0)
     }
 
     static func lightning(_ time: TimeInterval) -> Double {
@@ -465,12 +478,6 @@ struct CityFantasyFrame: Sendable, Equatable {
         let progress: Double
     }
 
-    struct Zombie: Sendable, Equatable {
-        var actor: Actor
-        /// 0...1 dawn poof; nil while shambling.
-        var poof: Double?
-    }
-
     struct Kaiju: Sendable, Equatable {
         var skyBeam: CGFloat = 0
         var charge: Double = 0
@@ -532,7 +539,7 @@ struct CityFantasyFrame: Sendable, Equatable {
     var cropCircle: CropCircle?
     var meteor: Meteor?
     var stars: [ShootingStar] = []
-    var zombies: [Zombie] = []
+    var doomsday = false
     var kaiju = Kaiju()
     var golem = Golem()
     var dragon: Dragon?
@@ -550,7 +557,7 @@ struct CityFantasyFrame: Sendable, Equatable {
     static let empty = CityFantasyFrame()
 
     /// Cthulhu, the Yellow King or shamblers: the cluster is in trouble.
-    var hasEldritch: Bool { cthulhu != nil || yellowKing != nil || !zombies.isEmpty }
+    var hasEldritch: Bool { cthulhu != nil || yellowKing != nil || !zombieReasonText.isEmpty }
 
     /// True when nothing but the always-on quiet details (golem runes and
     /// birds, the fairy grove's insects) is showing.
@@ -567,7 +574,7 @@ struct CityFantasyFrame: Sendable, Equatable {
         case .meteor: meteor?.reasonText
         case .dragon: dragon?.reasonText
         case .alien: alien?.reasonText
-        case .zombie: zombies.isEmpty ? nil : zombieReasonText
+        case .zombie: zombieReasonText.isEmpty ? nil : zombieReasonText
         case .fairyRing: fairy?.reasonText
         }
         return text?.isEmpty == false ? text : nil
@@ -596,9 +603,8 @@ enum CityWorldDirector {
     static let meteorLife: TimeInterval = 190
     static let kaijuBeamPeriod: TimeInterval = 26
     static let dragonFlight: TimeInterval = 56
-    /// Alien scouts are 22 texels; shamblers are exact human height.
+    /// Alien scouts are slightly shorter than the townspeople.
     static let scoutTexels = 22
-    static let zombieTexels = CityScale.humanHeightTexels
 
     private static func hash(_ tag: String, _ cycle: Int) -> Double {
         CityWorldDirector.unitSeed("\(tag)#\(cycle)")
@@ -743,25 +749,15 @@ enum CityWorldDirector {
             }
         }
 
-        // Only an abandoned block has a night shift of shamblers.
-        let haunting = signals.faults.filter { fault in
-            fault.plotID.flatMap { signals.ruinTiers[$0] } == .abandoned && fault.kind == .drained
-        }
-        if (showcase == .zombies || (live && policy.zombieHour && !haunting.isEmpty)), !layout.zombieRoutes.isEmpty {
-            let poof = live && !reduceMotion ? policy.dawnPoof : nil
-            let count = min(4, max(2, 1 + haunting.count))
-            let clock = live ? now : 31.0
-            for index in 0..<count {
-                let route = layout.zombieRoutes[index % layout.zombieRoutes.count]
-                let offset = CGFloat(index / layout.zombieRoutes.count) * 3.1 + CGFloat(index) * 1.3
-                let actor = shamble(route: route, distance: CGFloat(clock) * CityFantasyLayout.shambleSpeed + offset,
-                                    phase: clock * 0.9 + Double(index) * 0.37)
-                out.zombies.append(.init(actor: actor, poof: poof))
-                if poof == nil { out.startle.append(CGPoint(x: actor.x, y: actor.y)) }
-            }
-            if let fault = haunting.first {
-                out.zombieReasonText = "Drained shamblers · \(fault.label)"
-            } else {
+        // The director supplies the cause. Only the population owns bodies,
+        // contacts and recovery, including during a showcase.
+        if live && policy.zombieHour || showcase == .zombies {
+            if let fault = signals.faults.first(where: { fault in
+                guard let id = fault.plotID, let tier = signals.ruinTiers[id] else { return false }
+                return (tier == .abandoned && fault.kind == .drained) || (tier == .collapsed && fault.kind == .down)
+            }) {
+                out.zombieReasonText = "Shamblers · \(fault.label)"
+            } else if showcase == .zombies {
                 out.zombieReasonText = "Shamblers · a drained node"
             }
         }
@@ -794,6 +790,7 @@ enum CityWorldDirector {
 
         // Cthulhu: rises from the lagoon as load, queue and heat climb.
         let omens = sky.omens
+        out.doomsday = omens.doomsday
         if let stage = omens.abyss, let site = layout.abyss {
             out.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? 1 : 0.3, clock: now,
                                 reasonText: cthulhuText(stage, signals), monoliths: layout.abyssMonoliths)
@@ -824,7 +821,7 @@ enum CityWorldDirector {
         var threats: [String] = []
         if let cthulhu = out.cthulhu { threats.append(cthulhu.stage == .risen ? "risen Cthulhu" : "stirring Cthulhu") }
         if out.yellowKing != nil { threats.append("the Yellow King") }
-        if !out.zombies.isEmpty { threats.append("shamblers") }
+        if !out.zombieReasonText.isEmpty { threats.append("shamblers") }
         if policy.golemStormWard { threats.append("the storm") }
         let ward = !threats.isEmpty || showcase == .golemWard
         let healthy = signals.faults.isEmpty && signals.tier <= .active && !policy.wet
@@ -873,9 +870,7 @@ enum CityWorldDirector {
                                   : "Fairy Ring · dormant · every GPU busy")
         }
 
-        if !out.zombies.isEmpty {
-            out.startleReason = "Hurrying away from a shambler"
-        } else if out.yellowKing != nil {
+        if out.yellowKing != nil {
             out.startleReason = "Keeping clear of the Yellow King"
         } else if out.alien != nil {
             out.startleReason = "Spotted an alien scout"
@@ -983,22 +978,6 @@ enum CityWorldDirector {
                                 opacity: down * (1 - up), emote: emote, walking: walking))
         }
         return .init(landing: landing, ufo: ufo, beam: beam, scouts: scouts, elapsed: e, reasonText: reason)
-    }
-
-    /// Ping-pong along a lamp-free run: a shambler reaching the light turns
-    /// back into the dark.
-    static func shamble(route: [CGPoint], distance: CGFloat, phase: Double) -> CityFantasyFrame.Actor {
-        let length = CGFloat(max(1, route.count - 1)) * 0.25
-        let lap = distance.truncatingRemainder(dividingBy: 2 * length)
-        let forward = lap <= length
-        let along = forward ? lap : 2 * length - lap
-        let index = min(route.count - 1, max(0, Int(along / 0.25)))
-        let next = min(route.count - 1, index + 1)
-        let p = route[index], q = route[next]
-        let u = min(1, max(0, along / 0.25 - CGFloat(index)))
-        let dx = (q.x - p.x) * (forward ? 1 : -1), dy = (q.y - p.y) * (forward ? 1 : -1)
-        return .init(x: p.x + (q.x - p.x) * u, y: p.y + (q.y - p.y) * u, z: 0, heading: atan2(dy, dx),
-                     phase: phase.truncatingRemainder(dividingBy: 1), walking: true)
     }
 
     static func along(_ path: [CGPoint], fraction: Double) -> (CGPoint, CGVector) {
@@ -1287,6 +1266,7 @@ struct CityBlockPower {
 
     private var failures: [String: Failure] = [:]
     private var deadBlocks: [CGRect] = []
+    private var collapsedBlocks: [CGRect] = []
     private var interference: CityUFOGroundNotice?
     private var tick = 0
 
@@ -1295,7 +1275,9 @@ struct CityBlockPower {
     init(plots: [CityPlot], ruinTiers: [String: RuinTier], events: [StampedWorldEvent], date: Date,
          notice: CityUFOGroundNotice?, reduceMotion: Bool) {
         for plot in plots where !plot.isCivic && ruinTiers[plot.id]?.dark == true {
-            deadBlocks.append(CityVoxelRuins.apron(of: plot))
+            let apron = CityVoxelRuins.apron(of: plot)
+            deadBlocks.append(apron)
+            if ruinTiers[plot.id] == .collapsed { collapsedBlocks.append(apron) }
         }
         for event in events.reversed() {
             guard case let .jobFailedOrCancelled(_, ids, _) = event.event else { continue }
@@ -1310,6 +1292,10 @@ struct CityBlockPower {
     var blackout: Bool { failures.values.contains(where: \.brownout) }
     func brownout(_ id: String) -> Bool { failures[id]?.brownout == true }
     func failure(_ id: String) -> Failure? { failures[id] }
+
+    func lampFallen(_ point: CGPoint) -> Bool {
+        collapsedBlocks.contains { $0.contains(point) }
+    }
 
     func lampOut(_ point: CGPoint) -> Bool {
         if deadBlocks.contains(where: { $0.contains(point) }) { return true }

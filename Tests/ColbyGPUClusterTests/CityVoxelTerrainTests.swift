@@ -4,106 +4,155 @@ import XCTest
 
 @MainActor
 final class CityVoxelTerrainTests: XCTestCase {
-    private static let scenarios: [(String, CitySceneStaticPaths)] = [
-        ("colby", CitySceneStaticPaths(scape: CityScape.build(snapshot: CityRenderHarness.colbySnapshot()))),
-        ("demo", CitySceneStaticPaths(scape: CityScape.build(snapshot: CityRenderHarness.demoSnapshot()))),
-    ]
+    private static let scenarios: [(String, CityScape, CitySceneStaticPaths)] = [
+        CityRenderHarness.colbySnapshot(), CityRenderHarness.demoSnapshot(),
+    ].enumerated().map { index, snapshot in
+        let scape = CityScape.build(snapshot: snapshot)
+        return (index == 0 ? "colby" : "demo", scape, CitySceneStaticPaths(scape: scape))
+    }
 
-    private struct Bounds {
-        var minX = Int.max, maxX = Int.min, minY = Int.max, maxY = Int.min, maxZ = Int.min
+    private func field(occupancy: CityOccupancy = .init(), hills: [CitySceneStaticPaths.Hill] = [],
+                       island: [(CGFloat, CGFloat)] = []) -> CityTerrainField {
+        CityTerrainField(bounds: CGRect(x: 0, y: 0, width: 100, height: 92), roads: .empty,
+                         occupancy: occupancy, reserves: [], hills: hills, island: island)
+    }
 
-        init(_ bricks: [CityVoxelTerrain.Brick]) {
-            for b in bricks {
-                minX = min(minX, b.x); maxX = max(maxX, b.x + b.w)
-                minY = min(minY, b.y); maxY = max(maxY, b.y + b.d)
-                maxZ = max(maxZ, b.z + b.h)
-            }
+    func testHighlandsHaveContinuousNorthWestCrestsAndSaddles() throws {
+        let terrain = field()
+        let north = stride(from: 6.25, through: 70.25, by: 0.5).map { x in
+            (5...14).map { terrain.elevation(x, CGFloat($0) + 0.25) }.max() ?? 0
+        }
+        let west = stride(from: 6.25, through: 65.25, by: 0.5).map { y in
+            (5...14).map { terrain.elevation(CGFloat($0) + 0.25, y) }.max() ?? 0
+        }
+        for arm in [north, west] {
+            let low = try XCTUnwrap(arm.min()), high = try XCTUnwrap(arm.max())
+            XCTAssertGreaterThan(low, 5, "a valley must not sever the highland ridge into isolated blocks")
+            XCTAssertGreaterThan(high - low, 3, "the continuous ridge still needs saddles below its summits")
+            XCTAssertTrue(zip(arm, arm.dropFirst()).allSatisfy { abs($0.0 - $0.1) <= 2 }, "no jump at an 8-wu chunk edge")
+        }
+        XCTAssertLessThan(terrain.elevation(50, 24), terrain.elevation(50, 10))
+        XCTAssertLessThanOrEqual(terrain.elevation(48, 57), 1, "meadow shelves stay low")
+    }
+
+    func testAuthoredOutcropHeightControlsTerracedTop() {
+        let hills = (1...4).map { height in
+            CitySceneStaticPaths.Hill(x: 39.25 + CGFloat(height) * 11, y: 56.25, radius: 4.5, height: CGFloat(height))
+        }
+        let terrain = field(hills: hills)
+        for hill in hills {
+            XCTAssertEqual(terrain.elevation(hill.x, hill.y), hill.height, accuracy: 0.0001)
+            let slope = terrain.elevation(hill.x + 2.5, hill.y)
+            XCTAssertGreaterThan(slope, 0)
+            XCTAssertLessThan(slope, hill.height)
         }
     }
 
-    /// Every stamp stays inside the footprint and height it reports, since
-    /// the live queue sorts and culls it by exactly that box.
-    private func assertFits<Stamp: CityTerrainStamp>(_ stamp: Stamp, file: StaticString = #filePath, line: UInt = #line) {
-        let bricks = stamp.bricks()
-        XCTAssertFalse(bricks.isEmpty, stamp.key, file: file, line: line)
-        XCTAssertFalse(stamp.build().isEmpty, stamp.key, file: file, line: line)
-        let bounds = Bounds(bricks)
-        let texels = CityScale.groundTexelsPerWorldUnit / Stamp.scale
-        let half = Int((stamp.halfExtent * texels).rounded())
-        XCTAssertGreaterThanOrEqual(bounds.minX, -half, stamp.key, file: file, line: line)
-        XCTAssertLessThanOrEqual(bounds.maxX, half, stamp.key, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(bounds.minY, -half, stamp.key, file: file, line: line)
-        XCTAssertLessThanOrEqual(bounds.maxY, half, stamp.key, file: file, line: line)
-        XCTAssertLessThanOrEqual(CGFloat(bounds.maxZ), stamp.height * texels + 1, stamp.key, file: file, line: line)
-        XCTAssertGreaterThanOrEqual(CGFloat(bounds.maxZ), stamp.height * texels * 0.75, "\(stamp.key) is too flat",
-                                    file: file, line: line)
+    func testInfrastructureHasARealGradedSkirtAndRiverIsRecessed() {
+        var occupancy = CityOccupancy()
+        occupancy.register(rect: CGRect(x: 27, y: 6, width: 4, height: 6), tag: .plot)
+        occupancy.register(polygon: [(69, 0), (74, 0), (74, 92), (69, 92)], tag: .river)
+        let terrain = field(occupancy: occupancy, island: [(71, 30), (72, 30), (72, 34), (71, 34)])
+        XCTAssertEqual(terrain.elevation(30.75, 8.25), 0)
+        let inner = terrain.flatMask(31.75, 8.25), outer = terrain.flatMask(32.75, 8.25)
+        XCTAssertGreaterThan(inner, 0)
+        XCTAssertLessThan(inner, outer)
+        XCTAssertLessThan(outer, 1)
+        XCTAssertEqual(terrain.flatMask(33.75, 8.25), 1)
+        XCTAssertEqual(terrain.elevation(70.5, 8.5), CityWaterline.surfaceZ)
+        XCTAssertEqual(terrain.elevation(71.5, 32.5), 0)
+        XCTAssertEqual(terrain.elevation(68.95, 8.5), 0, "the exact river polygon keeps dry banks at grade")
+        XCTAssertLessThan(terrain.flatMask(67.75, 8.5), terrain.flatMask(66.75, 8.5))
     }
 
-    func test_everyMassifFitsItsBoxAndKeepsSnowAboveTheSnowLine() {
-        let massifs = CityVoxelTerrain.Massif.all
-        XCTAssertEqual(Set(massifs.map(\.key)).count, massifs.count)
-        for massif in massifs {
-            assertFits(massif)
-            let snow = massif.bricks().filter { CityVoxelTerrain.snowColors.contains($0.color) }
-            if let line = massif.snowLine {
-                XCTAssertFalse(snow.isEmpty, "\(massif.key) should carry snow")
-                XCTAssertTrue(snow.allSatisfy { $0.z >= line }, "\(massif.key) has snow below its snow line")
-            } else {
-                XCTAssertTrue(snow.isEmpty, "\(massif.key) is a bare foothill")
-            }
-        }
-    }
-
-    func test_everyKnollIsALowMeadowMound() {
-        let knolls = CityVoxelTerrain.Knoll.all
-        XCTAssertEqual(Set(knolls.map(\.key)).count, knolls.count)
-        for knoll in knolls {
-            assertFits(knoll)
-            XCTAssertLessThanOrEqual(knoll.height, 1.2, knoll.key)
-        }
-    }
-
-    func test_peaksStayInsideTheirReservedTerrainSquares() {
-        for (name, paths) in Self.scenarios {
-            XCTAssertFalse(paths.mountains.isEmpty, name)
-            for mountain in paths.mountains {
-                let peaks = CityVoxelTerrain.peaks(of: mountain)
-                XCTAssertEqual(peaks.count, 2)
-                let reserved = [(mountain.companionX, mountain.companionY, mountain.companionRadius),
-                                (mountain.x, mountain.y, mountain.radius)]
-                for (peak, square) in zip(peaks, reserved) {
-                    XCTAssertEqual(peak.x, square.0)
-                    XCTAssertEqual(peak.y, square.1)
-                    XCTAssertLessThanOrEqual(peak.massif.halfExtent, square.2 + 1, "\(name) peak @\(peak.x),\(peak.y)")
-                    XCTAssertTrue(CityVoxelTerrain.Massif.all.contains(peak.massif))
-                    XCTAssertEqual(peak.angle % 4, 0)
+    func testChunkBoundsCoverTheTerrainAndStayLocal() {
+        let terrain = field()
+        for chunk in terrain.chunks {
+            let box = chunk.box
+            XCTAssertLessThanOrEqual(box.maxX - box.minX, CityTerrainField.chunkSide)
+            XCTAssertLessThanOrEqual(box.maxY - box.minY, CityTerrainField.chunkSide)
+            XCTAssertTrue(terrain.projectedBounds.contains(chunk.screenBounds))
+            var tallest: CGFloat = 0
+            for y in stride(from: box.minY + 0.25, to: box.maxY, by: CityTerrainField.pitch) {
+                for x in stride(from: box.minX + 0.25, to: box.maxX, by: CityTerrainField.pitch) {
+                    tallest = max(tallest, terrain.elevation(x, y))
                 }
             }
+            XCTAssertEqual(box.maxZ, tallest, accuracy: 0.0001)
         }
+        let corner = IsoProjection.project(10, 10, terrain.elevation(10, 10))
+        let crop = CGRect(x: corner.x - 2, y: corner.y - 2, width: 4, height: 4)
+        let visible = terrain.visibleChunks(intersecting: crop)
+        XCTAssertFalse(visible.isEmpty)
+        XCTAssertLessThan(visible.count, terrain.chunks.count / 4)
     }
 
-    func test_keptHillsAvoidRoadsPlotsLotsAndWater() {
-        let infrastructure: Set<CityOccupancy.Tag> = [
-            .road, .avenue, .intersection, .plot, .plotCore, .parkingLot, .parkingDriveway, .parkingStall,
-            .bridge, .campground, .campClearing, .activity, .river,
-        ]
-        for (name, paths) in Self.scenarios {
+    func testLiveShoreAndInfrastructureRemainAtTheirAuthoredGrade() {
+        for (name, scape, paths) in Self.scenarios {
             XCTAssertEqual(CityVoxelTerrain.auditHills(staticPaths: paths), 0, name)
-            for hill in paths.hills {
-                let rect = CityVoxelTerrain.hillFootprint(hill)
-                XCTAssertTrue(CityVoxelTerrain.Knoll.all.contains(CityVoxelTerrain.Knoll(hill: hill)))
-                XCTAssertLessThanOrEqual(CityVoxelTerrain.Knoll(hill: hill).halfExtent, hill.radius)
-                XCTAssertFalse(paths.occupancy.touchesWater(rect, margin: CityVoxelTerrain.hillShoreMargin),
-                               "\(name) hill @\(hill.x),\(hill.y) touches water")
-                for footprint in paths.occupancy.footprints where infrastructure.contains(footprint.tag) {
-                    XCTAssertFalse(footprint.rect.intersects(rect),
-                                   "\(name) hill @\(hill.x),\(hill.y) overlaps \(footprint.tag.rawValue)")
-                }
-                for other in paths.hills where other != hill {
-                    XCTAssertFalse(CityVoxelTerrain.hillFootprint(other).intersects(rect), "\(name) hills overlap")
+            let terrain = paths.terrain
+            let tags: Set<CityOccupancy.Tag> = [.plot, .parkingLot, .parkingDriveway, .campClearing, .activity]
+            let water = paths.occupancy.polygons.filter { $0.tag == .river }
+            for feature in paths.occupancy.footprints where tags.contains(feature.tag) {
+                let center = CGPoint(x: feature.rect.midX, y: feature.rect.midY)
+                guard !water.contains(where: { $0.contains(center) }) else { continue }
+                XCTAssertEqual(terrain.elevation(center.x, center.y), 0, "\(name): \(feature.tag) at \(center)")
+            }
+            for segment in scape.roadNetwork.segments where segment.hasSidewalks {
+                let mid = CGPoint(x: (segment.a.x + segment.b.x) / 2, y: (segment.a.y + segment.b.y) / 2)
+                let offset = segment.half + CityRoadNetwork.sidewalkWidth(forHalf: segment.half) * 0.9
+                let p = segment.isHorizontal ? CGPoint(x: mid.x, y: mid.y + offset) : CGPoint(x: mid.x + offset, y: mid.y)
+                guard !water.contains(where: { $0.contains(p) }) else { continue }
+                XCTAssertEqual(terrain.elevation(p.x, p.y), 0, "\(name): sidewalk")
+            }
+            let corridor = paths.kaijuHabitat.corridor
+            XCTAssertGreaterThan(corridor.length, 0, name)
+            for leg in corridor.segments {
+                let point = CGPoint(x: (leg.startX + leg.endX) / 2, y: (leg.startY + leg.endY) / 2)
+                XCTAssertEqual(terrain.elevation(point.x, point.y), 0, "\(name): kaiju's route must not clip a shelf")
+            }
+            let titan = CityRenderer.sleepingTitanGeometry(worldBounds: terrain.bounds)
+            let offset = CityRenderer.titanSpriteWorldOffset(for: titan, scape: scape, staticPaths: paths)
+            let pin = CGPoint(x: titan.worldFootprintBounds.midX + offset.width, y: titan.worldFootprintBounds.midY + offset.height)
+            for dx: CGFloat in [-14.5, 0, 14.5] {
+                for dy: CGFloat in [-13, 0, 13] {
+                    let p = CGPoint(x: pin.x + dx, y: pin.y + dy)
+                    guard terrain.bounds.contains(p), !water.contains(where: { $0.contains(p) }) else { continue }
+                    XCTAssertEqual(terrain.elevation(p.x, p.y), 0, "\(name): golem terrace")
                 }
             }
         }
-        XCTAssertFalse(Self.scenarios[0].1.hills.isEmpty, "the Colby meadow keeps some knolls")
+    }
+
+    func testFoothillPinesOccupyBothRimsWithoutTreesOnTheInfrastructureSkirt() {
+        var occupancy = CityOccupancy()
+        let clearing = CGRect(x: 30, y: 15, width: 12, height: 12)
+        occupancy.register(rect: clearing, tag: .campClearing)
+        let terrain = field(occupancy: occupancy)
+        let pines = terrain.foothillPines(avoiding: [], occupancy: occupancy)
+        let north = pines.filter { $0.x > 30 && $0.y < 35 }
+        let west = pines.filter { $0.y > 30 && $0.x < 35 }
+        XCTAssertGreaterThan(north.count, 8)
+        XCTAssertGreaterThan(west.count, 8)
+        for tree in pines {
+            let point = CGPoint(x: tree.x, y: tree.y)
+            XCTAssertFalse(clearing.insetBy(dx: -1.9, dy: -1.9).contains(point))
+            XCTAssertEqual(CityVoxelTree.model(for: tree), .pine)
+            XCTAssertGreaterThanOrEqual(terrain.elevation(tree.x, tree.y), 2)
+        }
+    }
+
+    func testAnElevatedPineUsesTheSameSupportForCullingDepthAndContact() throws {
+        let (_, _, paths) = Self.scenarios[0]
+        let tree = try XCTUnwrap(paths.forest.first { paths.forestSurfaceZ($0) >= 2 && CityVoxelTree.model(for: $0) == .pine })
+        let base = paths.terrain.elevation(tree.x, tree.y)
+        let entry = try XCTUnwrap(CityRenderer.worldDepthEntries(plots: [], forest: [tree], lamps: [],
+                                                                voxel: true, forestSurfaceZ: paths.forestSurfaceZ).first)
+        XCTAssertEqual(entry.box.minZ, base)
+        let crown = CityVoxelTree.pine.visualBounds(tree, baseZ: base, includeWind: true)
+        XCTAssertEqual(entry.screenBounds, crown)
+        let foot = IsoProjection.project(tree.x, tree.y, base)
+        XCTAssertTrue(try XCTUnwrap(paths.forestShadowReceiver(tree)).contains(foot))
+        XCTAssertTrue(paths.forestIndices(intersecting: crown).contains { paths.forest[$0] == tree })
     }
 }

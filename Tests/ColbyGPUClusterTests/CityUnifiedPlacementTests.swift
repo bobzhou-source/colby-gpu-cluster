@@ -261,6 +261,36 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
+    func testParkingPaintFlaresRoadMouthWithoutWideningThroatAndShowsWheelStopFaces() throws {
+        for world in worlds {
+            let paint = world.paths.parkingPaint
+            for lot in world.scape.parkingLots {
+                let drive = lot.drivewayRect
+                let alongX = abs(lot.roadAccess.y - drive.midY) < 0.000_001
+                let roadIsBefore = alongX ? lot.roadAccess.x < drive.midX : lot.roadAccess.y < drive.midY
+                let roadEdge = alongX
+                    ? (roadIsBefore ? drive.minX : drive.maxX) : (roadIsBefore ? drive.minY : drive.maxY)
+                let insideRoadEdge = roadEdge + (roadIsBefore ? 0.02 : -0.02)
+                let outsideShoulder = alongX ? drive.maxY + 0.22 : drive.maxX + 0.22
+                let flaredMouth = alongX ? IsoProjection.project(insideRoadEdge, outsideShoulder)
+                                         : IsoProjection.project(outsideShoulder, insideRoadEdge)
+                let midThroat = alongX ? IsoProjection.project(drive.midX, outsideShoulder)
+                                       : IsoProjection.project(outsideShoulder, drive.midY)
+                XCTAssertTrue(paint.aprons.contains(flaredMouth), lot.id)
+                XCTAssertFalse(paint.aprons.contains(midThroat), lot.id)
+
+                let stall = try XCTUnwrap(lot.stalls.first)
+                let head = stall.heading.dy < 0 ? stall.rect.minY : stall.rect.maxY
+                let stopY = head - stall.heading.dy * 0.16
+                let top = IsoProjection.project(stall.rect.midX, stopY, CityScale.world(3))
+                let face = IsoProjection.project(stall.rect.midX, stopY + 0.054, CityScale.world(3) / 2)
+                XCTAssertTrue(paint.stopTops.contains(top), lot.id)
+                XCTAssertTrue(paint.stopFronts.contains(face), lot.id)
+                XCTAssertFalse(paint.stopTops.contains(face), lot.id)
+            }
+        }
+    }
+
     func testParallelBaysHugWideStreetCurbsClearOfJunctionsAndDriveways() {
         for world in worlds {
             let network = world.scape.roadNetwork
@@ -297,9 +327,10 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let stalls = lots.flatMap(\.stalls)
             let bays = world.scape.parkingBays
             let commute = plan.commuteSpots.values.flatMap { $0 }
+            let reserved = commute + Array(plan.fleetSpots.values)
             XCTAssertFalse(plan.parkedCars.isEmpty, world.name)
             XCTAssertFalse(commute.isEmpty, world.name)
-            let footprints = plan.parkedCars.map(\.groundFootprint) + commute.map(\.footprint)
+            let footprints = plan.parkedCars.map(\.groundFootprint) + reserved.map(\.footprint)
             for (index, footprint) in footprints.enumerated() {
                 XCTAssertTrue(registered.contains(footprint), "\(world.name) unregistered \(footprint)")
                 XCTAssertFalse(slabs.contains { $0.intersects(footprint) }, "\(world.name) \(footprint) clips a slab")
@@ -313,7 +344,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
                 XCTAssertTrue(inStall || inBay, "\(world.name) \(car.id) is not in a stall or bay")
                 XCTAssertEqual(car.surfaceZ, 0, car.id)
             }
-            for spot in commute {
+            for spot in reserved {
                 XCTAssertEqual(spot.surfaceZ, 0, world.name)
                 switch spot.target {
                 case let .lot(id, index):
@@ -338,9 +369,17 @@ final class CityUnifiedPlacementTests: XCTestCase {
                     XCTAssertTrue(car.parked, car.id)
                     XCTAssertEqual(car.surfaceZ, 0, car.id)
                     XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, 0, car.id)
-                    XCTAssertTrue(plan.commuteSpots[plotID]?.contains {
+                    let assigned: [CityParkingSpot]
+                    if case .service = car.kind,
+                       let plot = world.scape.plots.first(where: { $0.id == plotID }),
+                       let spot = plan.fleetSpots[plot.node.name] {
+                        assigned = [spot]
+                    } else {
+                        assigned = plan.commuteSpots[plotID] ?? []
+                    }
+                    XCTAssertTrue(assigned.contains {
                         $0.center == car.worldPosition && $0.heading == car.voxelHeading.direction && $0.footprint.contains(car.groundFootprint)
-                    } ?? false, "\(car.id) rendered away from its assigned parking geometry")
+                    }, "\(car.id) rendered away from its assigned parking geometry")
                 }
             }
         }

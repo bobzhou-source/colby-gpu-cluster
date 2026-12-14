@@ -147,4 +147,60 @@ final class CityNPCClearanceTests: XCTestCase {
         XCTAssertEqual(entity.depthBounds, actor.bounds(at: foot))
         XCTAssertEqual(entity.box.maxZ, agent.z + actor.height, accuracy: 1e-9)
     }
+
+    func testLawnPropsSortSeparatelyFromTheirParticipants() throws {
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths, date: start,
+                                                band: .street, reduceMotion: true, sample: sample)
+        let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
+                                   cameraScale: 2, interacting: false)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, renderStyle: .voxel)
+        renderer.voxelFrame = field
+        let caster = renderer.shadowPainter(field.lighting)
+        let plan = CityRenderPlan(scape: scape, staticPaths: paths,
+                                  camera: CityCamera(scale: 2, translation: CGSize(width: -380, height: 0)),
+                                  size: CGSize(width: 600, height: 600), band: .street)
+        func actor(_ id: String, _ x: CGFloat, _ y: CGFloat, _ activity: CityAgentActivity) -> CityAgentFrame {
+            CityAgentFrame(id: id, archetype: .visitor, state: .idle, heading: .se, x: x, y: y, z: 0,
+                           accentHue: 0, appearanceSeed: 0, reasonText: id, carriesLantern: false, emote: nil,
+                           plotID: nil, animationPhase: 0, speed: 0, partnerID: nil,
+                           seatedCamper: false, pendingJobID: nil, activity: activity)
+        }
+
+        let players = [actor("west", 3 - CityRenderer.ballGameReach, 3, .ballGame),
+                       actor("east", 3 + CityRenderer.ballGameReach, 3, .ballGame)]
+        let flyer = actor("flyer", 8, 3, .kite)
+        var queue = CityLiveQueue()
+        renderer.enqueueAgents(queue: &queue, frames: players + [flyer], plan: plan,
+                               sample: sample, date: start, policy: frame.policy)
+        renderer.enqueueLeisureActivity(queue: &queue, plotID: "ball", scene: .init(kind: .ballGame, x: 3, y: 3),
+                                        participants: players, time: 0, sample: sample, caster: caster,
+                                        opacity: 1, windAllocation: 0.5)
+        renderer.enqueueLeisureActivity(queue: &queue, plotID: "kite", scene: .init(kind: .kite, x: 8, y: 3),
+                                        participants: [flyer], time: 0, sample: sample, caster: caster,
+                                        opacity: 1, windAllocation: 0.5)
+        renderer.enqueueLeisureActivity(queue: &queue, plotID: "picnic", scene: .init(kind: .picnic, x: 12, y: 3),
+                                        participants: [], time: 0, sample: sample, caster: caster,
+                                        opacity: 1, windAllocation: 0.5)
+        let items = queue.sortedItems()
+        let ball = try XCTUnwrap(items.first { $0.id == "activity-ball" })
+        XCTAssertEqual(ball.layer, .world)
+        let order = items.map(\.id)
+        let westIndex = try XCTUnwrap(order.firstIndex(of: "agent-west"))
+        let ballIndex = try XCTUnwrap(order.firstIndex(of: ball.id))
+        let eastIndex = try XCTUnwrap(order.firstIndex(of: "agent-east"))
+        XCTAssertLessThan(westIndex, ballIndex)
+        XCTAssertLessThan(ballIndex, eastIndex)
+        XCTAssertEqual(items[westIndex].box.minZ, 0, "Player soles meet the lawn")
+
+        let kite = try XCTUnwrap(items.first { $0.id == "activity-kite" })
+        XCTAssertEqual(kite.layer, .aerial)
+        XCTAssertTrue((4.2...5.0).contains(kite.anchor.z))
+        XCTAssertEqual(kite.box.maxZ - kite.box.minZ,
+                       CityScale.world(CityVoxelProps.kiteTailTexels) + CityScale.Prop.kite.height, accuracy: 1e-9)
+
+        let blanket = try XCTUnwrap(items.first { $0.id == "activity-picnic" })
+        let basket = try XCTUnwrap(items.first { $0.id == "activity-picnic-basket" })
+        XCTAssertEqual(basket.box.minZ, blanket.box.maxZ, accuracy: 1e-9)
+    }
 }

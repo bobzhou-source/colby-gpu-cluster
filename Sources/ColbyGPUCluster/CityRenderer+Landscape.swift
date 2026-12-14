@@ -50,6 +50,16 @@ extension CityRenderer {
                 endPoint: CGPoint(x: 0, y: size.height)
             )
         )
+        if omens.doomsday {
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
+                Gradient(stops: [
+                    .init(color: CityFantasyFX.color(0x26182D), location: 0),
+                    .init(color: CityFantasyFX.color(0x833743), location: 0.15),
+                    .init(color: CityFantasyFX.color(0xBE703D), location: 0.31),
+                    .init(color: CityFantasyFX.color(0x4A293D), location: 0.56),
+                    .init(color: CityFantasyFX.color(0x211A2C), location: 1)
+                ]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+        }
         let unit = min(size.width, size.height)
         let pixelArtActive = renderStyle == .voxel || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
@@ -127,7 +137,7 @@ extension CityRenderer {
             context.fill(fog, with: .color(mist.color.opacity(0.74 - 0.5 * sample.night + 0.1 * (1 - celestialVisibility))))
         }
         drawSheetKey(context: &context, size: size, sample: sample)
-        if sample.t > 0.25 && sample.t < 0.75 {
+        if !omens.doomsday && sample.t > 0.25 && sample.t < 0.75 {
             drawCelestialBody(context: &context, size: size, sample: sample, pixelStepped: pixelArtActive)
             return
         }
@@ -262,16 +272,22 @@ extension CityRenderer {
     /// All floating pieces (including their hit boxes and emitters) use the
     /// same lift, including the projection on the basin under the mist.
     func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval) -> CGFloat {
-        let base = civicIslandFloatZ(for: plot)
+        Self.liveCivicIslandFloatZ(for: plot, time: time, reduceMotion: reduceMotion)
+    }
+
+    nonisolated static func liveCivicIslandFloatZ(for plot: CityPlot, time: TimeInterval, reduceMotion: Bool) -> CGFloat {
+        let base = 1.9 - 0.14 * CGFloat(plot.cpuBucket ?? 0)
         guard !reduceMotion else { return base }
         let load = Double(plot.cpuBucket ?? 0) / 4
         let phase = Double(plot.x * 0.13 + plot.y * 0.21)
         return base + CGFloat(0.23 * (1 - 0.80 * load) * sin(time * 0.85 + phase))
     }
 
+    nonisolated static let worksChasmFloorZ: CGFloat = -5.4
+
     func islandShadow(for plot: CityPlot, time: TimeInterval, lighting: CityLighting.Sample) -> CGRect {
         let lift = liveCivicIslandFloatZ(for: plot, time: time) + CivicArchetype.slabHeight
-        let floorZ: CGFloat = -5.4 // bottom of the chasm's stepped limestone walls
+        let floorZ = Self.worksChasmFloorZ
         let delta = lighting.displacement(height: lift - floorZ)
         let center = IsoProjection.project(plot.x + plot.w / 2 + delta.width,
                                            plot.y + plot.d / 2 + delta.height, floorZ)
@@ -288,7 +304,10 @@ extension CityRenderer {
             let rect = islandShadow(for: plot, time: time, lighting: lighting)
             guard plan.visibleRect.intersects(rect) else { continue }
             if !clipped {
+                // The pit rim conceals the near edge of its recessed floor.
                 canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0))
+                canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height,
+                                                z: Self.worksChasmFloorZ))
                 clipped = true
             }
             fillSoftRadialEllipse(context: &canvas, center: CGPoint(x: rect.midX, y: rect.midY),
@@ -605,16 +624,16 @@ extension CityRenderer {
         drawing.apply(to: &context)
     }
 
-    /// Render the island in the same depth item as its halls, with the rock
-    /// crown at the plinth height so trees and equipment stand on the soil.
+    /// Paint the island's rock and water below the independently sorted occupants.
     func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, floatZ: CGFloat,
-                              waterfall: Bool, time: TimeInterval) {
+                              waterfall: Bool, time: TimeInterval, load: Double, ruined: Bool) {
         let texels = CityVoxelProps.islandTexelsPerUnit
         let width = max(1, Int((plot.w * texels).rounded()))
         let depth = max(1, Int((plot.d * texels).rounded()))
         let variant = Self.byteHash(plot.id) & 7
         let surfaceZ = floatZ + CivicArchetype.slabHeight
-        let anchor = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, surfaceZ)
+        let x = plot.x + plot.w / 2, y = plot.y + plot.d / 2
+        let anchor = IsoProjection.project(x, y, surfaceZ)
         let night = ((voxelFrame?.sample.night ?? 0) * 16).rounded() / 16
         let spill = CityVoxelProps.chasmBounce(width: width, depth: depth, night: night)
         let era = runtimeEra(for: plot)
@@ -624,18 +643,30 @@ extension CityRenderer {
         ) {
             CityVoxelProps.island(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
         }
+        if !ruined {
+            CityVoxelProps.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era) { crystal in
+                let p = crystal.glint
+                let facet = IsoProjection.project(x + CGFloat(p.x) / texels, y + CGFloat(p.y) / texels,
+                                                  surfaceZ + CGFloat(p.z) / texels)
+                CityWeatherFX.drawIslandCrystalGlow(context: &context, at: facet, load: load,
+                                                   time: reduceMotion ? 0 : time, era: era, crystalBlue: crystal.blue)
+            }
+        }
         guard waterfall else { return }
-        let lip = IsoProjection.project(
-            plot.x + plot.w / 2 + CGFloat(width - width / 2) / texels,
-            plot.y + plot.d / 2 + CGFloat(CityVoxelProps.islandSpillY(depth: depth)) / texels,
-            surfaceZ
-        )
+        let spillY = CityVoxelProps.islandSpillY(depth: depth)
+        let lipX = width - width / 2
+        let lip = IsoProjection.project(x + CGFloat(lipX) / texels, y + CGFloat(spillY) / texels, surfaceZ)
         let speed = 1 + 0.35 * Double(plot.cpuBucket ?? 0)
         let phase = reduceMotion ? 0 : Int((time * speed * 4).rounded(.down)) & 3
         let span = CityVoxelProps.islandSpillHalfWidth(depth: depth)
         let drop = min(88, max(44, depth / 3))
+        let shift = SIMD3(Float(lipX), Float(spillY), 0)
+        let spillLights = spill.map { light in
+            CityPixelLight(position: light.position - shift, color: light.color,
+                           radius: light.radius, intensity: light.intensity)
+        }
         drawVoxel(context: &context, key: "island.waterfall.\(span).\(drop).\(phase)", at: lip,
-                  surfaceZ: surfaceZ, scale: CityScale.islandScale, nearbyLights: false) {
+                  surfaceZ: surfaceZ, scale: CityScale.islandScale, extraLights: spillLights, nearbyLights: false) {
             CityVoxelProps.islandWaterfall(halfWidth: span, drop: drop, phase: phase)
         }
     }

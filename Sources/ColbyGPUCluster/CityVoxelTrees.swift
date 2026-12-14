@@ -28,10 +28,11 @@ extension CityRenderer {
         drawVoxel(context: &context, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build)
     }
 
-    func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat) {
+    func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat,
+                             layer: CityVoxelStack.ShadowLayer = .combined) {
         let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
         drawVoxelShadow(context: &context, key: model.rawValue, at: IsoProjection.project(tree.x, tree.y, z),
-                        scale: model.scale(tree), build: model.build)
+                        scale: model.scale(tree), layer: layer, build: model.build)
     }
 }
 

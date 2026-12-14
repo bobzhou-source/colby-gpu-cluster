@@ -40,7 +40,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
                 .plot, .building, .shop, .bridge, .campground, .terrain, .tree, .woodland,
                 .road, .avenue, .parkingLot, .parkingDriveway, .prop, .fixture, .activity, .campClearing, .river,
             ]
-            let habitat = CityWorldDirector.KaijuHabitat(bounds: bounds, occupancy: paths.occupancy)
+            let habitat = paths.kaijuHabitat
             XCTAssertGreaterThan(habitat.corridor.length, 25, "The monster needs a genuine route, not one safe point")
             let home = habitat.corridor.sample(distance: 0)
             let station = max(0, min(1, (home.y - 28) / 112))

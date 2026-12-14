@@ -49,6 +49,24 @@ final class CityUnifiedShadowsTests: XCTestCase {
         XCTAssertNil(stack.shadow(lighting: light, elevation: 26))
     }
 
+    func testStreetCastMatchesAnIndependentProjectionToTheLowerReceiver() throws {
+        let light = CityLighting.sample(palette: CityPalette.sample(t: 0.38))
+        let raised = CityScale.plotSlabHeightTexels
+        var stack = CityVoxelStack(baseZ: raised)
+        stack.box(7, 13, raised, 35, 22, 92, 0xFFFFFF)
+        let podium = try XCTUnwrap(stack.shadow(lighting: light, layer: .opaqueCast))
+        let street = try XCTUnwrap(stack.shadow(lighting: light, elevation: raised, layer: .opaqueCast))
+        let point = IsoProjection.project(20, 25)
+        let translated = CityRenderer.pavementCastAnchor(point, height: CityScale.plotSlabHeight,
+                                                         geometry: light.geometryKey)
+        let pitch = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+        // The live painter reuses the podium cast stamp. An independently
+        // rasterized street cast must agree within a single rounding texel.
+        XCTAssertEqual(translated.x - podium.anchor.x * pitch, point.x - street.anchor.x * pitch, accuracy: pitch)
+        XCTAssertEqual(translated.y - podium.anchor.y * pitch, point.y - street.anchor.y * pitch, accuracy: pitch)
+        XCTAssertGreaterThan(hypot(translated.x - point.x, translated.y - point.y), pitch)
+    }
+
     func testCreasesUseNativeTexelsAndPlinthHasItsOwnDatum() {
         var model = CityVoxelStack(baseZ: 25)
         model.box(-48, -48, 25, 96, 96, 24, 0xFFFFFF)
@@ -66,19 +84,45 @@ final class CityUnifiedShadowsTests: XCTestCase {
 
     func testCampAndServicePropsCastAndGroundAtNight() throws {
         let moon = CityLighting.sample(palette: CityPalette.sample(t: 0.9))
-        let models = [CityVoxelProps.campHearth(), CityVoxelProps.campTent(index: 0),
-                      CityVoxelProps.campBench(index: 0), CityVoxelProps.campBedroll(),
-                      CityVoxelProps.loadingPallet(), CityVoxelProps.serverRack()]
-        for (index, model) in models.enumerated() {
-            let shadow = try XCTUnwrap(model.shadow(lighting: moon, angle: 3))
-            let alpha = coverage(shadow.image)
-            XCTAssertTrue(alpha.contains(UInt8((moon.shadowOpacity * 255).rounded())), "cast \(index)")
-            XCTAssertGreaterThan(try XCTUnwrap(alpha.max()), UInt8((moon.shadowOpacity * 255).rounded()), "sole \(index)")
+        let castAlpha = UInt8((moon.shadowOpacity * 255).rounded())
+        let models = [("hearth", CityVoxelProps.campHearth()), ("tent", CityVoxelProps.campTent(index: 0)),
+                      ("bench", CityVoxelProps.campBench(index: 0)), ("bedroll", CityVoxelProps.campBedroll()),
+                      ("thermos", CityVoxelProps.campThermos()), ("pallet", CityVoxelProps.loadingPallet()),
+                      ("rack", CityVoxelProps.serverRack())]
+        for (name, model) in models {
+            func mask(_ layer: CityVoxelStack.ShadowLayer) throws -> [SIMD2<Int>: UInt8] {
+                let (image, anchor) = try XCTUnwrap(model.shadow(lighting: moon, angle: 3, layer: layer), name)
+                let data = image.dataProvider!.data! as Data
+                var alphas: [SIMD2<Int>: UInt8] = [:]
+                for y in 0..<image.height {
+                    for x in 0..<image.width {
+                        let alpha = data[y * image.bytesPerRow + x * 4 + 3]
+                        if alpha > 0 { alphas[SIMD2(x - Int(anchor.x), y - Int(anchor.y))] = alpha }
+                    }
+                }
+                return alphas
+            }
+            let cast = try mask(.opaqueCast)
+            let sole = try mask(.contact)
+            let combined = try mask(.combined)
+            XCTAssertFalse(cast.isEmpty, "\(name) casts a shadow")
+            XCTAssertFalse(sole.isEmpty, "\(name) has ground contact")
+            XCTAssertEqual(Set(combined.keys), Set(cast.keys).union(sole.keys), name)
+            // A compact hearth or thermos can cast entirely inside its
+            // sole. Require cast-only alpha wherever that region exists,
+            // and that both components contribute wherever they overlap.
+            for point in cast.keys {
+                let alpha = combined[point] ?? 0
+                if let contact = sole[point] {
+                    XCTAssertGreaterThan(alpha, max(castAlpha, contact), name)
+                } else {
+                    XCTAssertEqual(alpha, castAlpha, name)
+                }
+            }
+            for (point, alpha) in sole where cast[point] == nil {
+                XCTAssertEqual(combined[point], alpha, name)
+            }
         }
-
-        // The two-texel thermos' cast can sit entirely inside its sole.
-        let thermos = try XCTUnwrap(CityVoxelProps.campThermos().shadow(lighting: moon, angle: 3))
-        XCTAssertGreaterThan(try XCTUnwrap(coverage(thermos.image).max()), UInt8((moon.shadowOpacity * 255).rounded()))
     }
 
     func testIslandDropTracksBobbingAndLightButFreezesWithReducedMotion() throws {
@@ -91,6 +135,11 @@ final class CityUnifiedShadowsTests: XCTestCase {
         let sun = CityLighting.sample(palette: CityPalette.sample(t: 0.37))
         let start = renderer.islandShadow(for: plot, time: 0, lighting: moon)
         let end = renderer.islandShadow(for: plot, time: 2, lighting: moon)
+        let floor = CityRenderer.worksChasmFloorZ
+        let casterHeight = renderer.liveCivicIslandFloatZ(for: plot, time: 0) + CivicArchetype.slabHeight - floor
+        let atFloor = moon.displacement(height: casterHeight)
+        let center = IsoProjection.project(plot.x + plot.w / 2 + atFloor.width, plot.y + plot.d / 2 + atFloor.height, floor)
+        XCTAssertEqual(start.midY, center.y, accuracy: 0.00001)
         let lift = renderer.liveCivicIslandFloatZ(for: plot, time: 2) - renderer.liveCivicIslandFloatZ(for: plot, time: 0)
         let delta = moon.displacement(height: lift)
         XCTAssertNotEqual(start.midX, end.midX)

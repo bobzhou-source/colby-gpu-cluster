@@ -11,7 +11,12 @@ enum CityVoxelWatercraft {
     /// Bow lantern glass center, in model texels about the hull pivot.
     static let ferryLanternSocket = SIMD3<Float>(25.5, 0.5, 11.5)
     static let ferryLanternColor: UInt32 = 0xFFC171
+    static let ferryDeckTexels = 6
     static let rowerFrameCount = 8
+    private static let rowerSeatTexels = 4
+    static let rowerFloorTexels = 2
+    static var rowerSeatHeightTexels: Int { Int(scale) * (rowerSeatTexels - rowerFloorTexels) }
+    private static let rowingHalfSpanTexels = 18
 
     private static let ink: UInt32 = 0x26262B
     private static let iron: UInt32 = 0x3A3A40
@@ -19,8 +24,6 @@ enum CityVoxelWatercraft {
     private static let hemp: UInt32 = 0xC9B48A
     private static let glass: UInt32 = 0x3E5F6E
     private static let litGlass: UInt32 = 0xFFC66E
-    private static let skin: UInt32 = 0xE0B08A
-    private static let hair: UInt32 = 0x4A3428
 
     // MARK: Ferry poses
 
@@ -58,11 +61,28 @@ enum CityVoxelWatercraft {
     /// Depth box of the floating hull: the turned footprint's bounds from the
     /// waterline to the funnel top.
     static func ferryBox(center: CGPoint, angle: Int) -> CityWorldBox {
-        let corners = ferryFootprint(center: center, angle: angle)
-        let z0 = CityWaterline.surfaceZ
-        return CityWorldBox(minX: corners.map(\.x).min() ?? center.x, maxX: corners.map(\.x).max() ?? center.x,
-                            minY: corners.map(\.y).min() ?? center.y, maxY: corners.map(\.y).max() ?? center.y,
-                            minZ: z0, maxZ: z0 + CityScale.Watercraft.ferry.height)
+        let ferry = CityScale.Watercraft.ferry
+        return hullBox(center: center, angle: angle, halfLength: ferry.length / 2, halfBeam: ferry.width / 2,
+                       height: ferry.height)
+    }
+
+    static func rowboatBox(center: CGPoint, angle: Int, rowerHeight: CGFloat, rowing: Bool) -> CityWorldBox {
+        let hull = CityScale.Watercraft.rowboat
+        let crewHeight = CGFloat(CityWatercraftCrew.rowing.z) / texelsPerWorldUnit + rowerHeight
+        let halfBeam = rowing ? CGFloat(rowingHalfSpanTexels) / texelsPerWorldUnit : hull.width / 2
+        return hullBox(center: center, angle: angle, halfLength: hull.length / 2,
+                       halfBeam: halfBeam, height: max(hull.height, crewHeight))
+    }
+
+    private static func hullBox(center: CGPoint, angle: Int, halfLength: CGFloat, halfBeam: CGFloat,
+                                height: CGFloat) -> CityWorldBox {
+        let heading = CityVoxelStack.heading(angleStep: angle)
+        let c = abs(cos(heading)), s = abs(sin(heading))
+        let dx = c * halfLength + s * halfBeam, dy = s * halfLength + c * halfBeam
+        let waterZ = CityWaterline.surfaceZ
+        return CityWorldBox(minX: center.x - dx, maxX: center.x + dx,
+                            minY: center.y - dy, maxY: center.y + dy,
+                            minZ: waterZ, maxZ: waterZ + height)
     }
 
     // MARK: Ferry
@@ -80,6 +100,10 @@ enum CityVoxelWatercraft {
     static func ferry(lit: Bool) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let half = CityScale.Watercraft.ferry.lengthTexels / 4
+        let deckZ = ferryDeckTexels
+        let cabinRoof = deckZ + CityScale.humanHeightTexels / 2 + 1
+        let wheelhouseRoof = CityScale.Watercraft.ferry.heightTexels / 2 - 1
+        let cabinHeight = cabinRoof - deckZ
         let bootTop: UInt32 = 0x7E3426, hull: UInt32 = 0xE6D8BA, sheer: UInt32 = 0x3B7C83
         let strake: UInt32 = 0x8A5A36, rail: UInt32 = 0xF3EBD8
         let decks: [UInt32] = [0xC99A63, 0xBA8A56]
@@ -96,75 +120,83 @@ enum CityVoxelWatercraft {
             stack.box(x, -beam, 4, run, 2 * beam, 1, sheer, material: .wood)
             for side in [-beam, beam - 1] {
                 stack.box(x, side, 5, run, 1, 1, gate ? decks[0] : strake, material: .wood)
-                if !gate { stack.box(x, side, 6, run, 1, 1, rail, material: .wood) }
+                if !gate {
+                    if (x + half).isMultiple(of: 2) {
+                        stack.box(x, side, deckZ, 1, 1, 5, strake, material: .wood)
+                    }
+                    stack.box(x, side, deckZ + 4, run, 1, 1, rail, material: .wood)
+                }
             }
-            stack.box(x, 1 - beam, 5, run, 2 * beam - 2, 1, decks[((x + half) / 3) & 1], material: .wood)
+            stack.box(x, 1 - beam, deckZ - 1, run, 2 * beam - 2, 1, decks[((x + half) / 3) & 1], material: .wood)
             x += run
         }
-        stack.box(-half, -7, 6, 1, 14, 1, rail, material: .wood)
+        stack.box(-half, -7, deckZ + 4, 1, 14, 1, rail, material: .wood)
+        for y in [-7, 6] { stack.box(-half, y, deckZ, 1, 1, 4, strake, material: .wood) }
 
-        // Aft benches with two passengers taking the air.
-        for y in [-8, 6] { stack.box(-27, y, 6, 7, 2, 2, 0x8A5C3B, material: .wood) }
-        for (px, py, coat) in [(-24, -5, UInt32(0x6A8262)), (-21, 3, UInt32(0xB85E51))] {
-            stack.box(px, py, 6, 2, 2, 5, coat)
-            stack.box(px, py, 11, 2, 2, 2, skin)
-            stack.box(px, py, 13, 2, 2, 1, hair)
-        }
+        // Aft benches flank the standing spaces reserved for real passengers.
+        for y in [-9, 7] { stack.box(-26, y, deckZ, 6, 2, 3, 0x8A5C3B, material: .wood) }
 
         // Saloon: pillared side walls with a window bay between each pair.
         let cream: UInt32 = 0xEFE3C8
         let pane = lit ? litGlass : glass, paneGlow: UInt8 = lit ? 220 : 0
-        stack.box(-15, -6, 6, 24, 12, 8, cream)
+        stack.box(-15, -6, deckZ, 24, 12, cabinHeight, cream)
         for wall in [-7, 6] {
             for bay in stride(from: -16, to: 8, by: 4) {
-                stack.box(bay, wall, 6, 1, 1, 8, cream)
-                stack.box(bay + 1, wall, 6, 3, 1, 3, cream)
-                stack.box(bay + 1, wall, 9, 3, 1, 3, pane, material: .glass, emission: paneGlow)
-                stack.box(bay + 1, wall, 12, 3, 1, 2, cream)
+                stack.box(bay, wall, deckZ, 1, 1, cabinHeight, cream)
+                stack.box(bay + 1, wall, deckZ, 3, 1, 5, cream)
+                stack.box(bay + 1, wall, deckZ + 5, 3, 1, 5, pane, material: .glass, emission: paneGlow)
+                stack.box(bay + 1, wall, deckZ + 10, 3, 1, cabinHeight - 10, cream)
             }
-            stack.box(8, wall, 6, 2, 1, 8, cream)
+            stack.box(8, wall, deckZ, 2, 1, cabinHeight, cream)
         }
         // Stern door and the forward bay windows.
-        stack.box(-16, -6, 6, 1, 4, 8, cream)
-        stack.box(-16, -2, 6, 1, 4, 6, 0x6B4A33, material: .wood)
-        stack.box(-16, -2, 12, 1, 4, 2, cream)
-        stack.box(-16, 2, 6, 1, 4, 8, cream)
-        stack.box(9, -6, 6, 1, 12, 3, cream)
-        stack.box(9, -6, 9, 1, 12, 3, pane, material: .glass, emission: paneGlow)
-        stack.box(9, -6, 12, 1, 12, 2, cream)
-        for y in [-8, 7] { stack.box(-13, y, 9, 2, 1, 2, 0xE8743B) }
-        stack.box(-17, -8, 14, 28, 16, 1, 0xB04A3A, material: .slate)
+        stack.box(-16, -6, deckZ, 1, 4, cabinHeight, cream)
+        stack.box(-16, -2, deckZ, 1, 4, cabinHeight - 1, 0x6B4A33, material: .wood)
+        stack.box(-16, -2, cabinRoof - 1, 1, 4, 1, cream)
+        stack.box(-16, 2, deckZ, 1, 4, cabinHeight, cream)
+        stack.box(9, -6, deckZ, 1, 12, 5, cream)
+        stack.box(9, -6, deckZ + 5, 1, 12, 5, pane, material: .glass, emission: paneGlow)
+        stack.box(9, -6, deckZ + 10, 1, 12, cabinHeight - 10, cream)
+        for y in [-8, 7] { stack.box(-13, y, deckZ + 5, 2, 1, 2, 0xE8743B) }
+        stack.box(-17, -8, cabinRoof, 28, 16, 1, 0xB04A3A, material: .slate)
 
-        // Wheelhouse: brass corner posts, glazed on three sides.
-        stack.box(2, -3, 15, 6, 6, 3, 0x2A3B40)
-        for (cx, cy) in [(1, -4), (8, -4), (1, 3), (8, 3)] {
-            stack.box(cx, cy, 15, 1, 1, 4, brass, material: .metal)
-        }
+        // Raised wheelhouse with brass corner posts and a wraparound windscreen.
+        let wheelhouseZ = cabinRoof + 1
         let wheelhouseTeal: UInt32 = 0x2F6B70
-        for wall in [-4, 3] {
-            stack.box(2, wall, 15, 6, 1, 1, wheelhouseTeal, material: .wood)
-            stack.box(2, wall, 16, 6, 1, 2, pane, material: .glass, emission: paneGlow / 2)
-            stack.box(2, wall, 18, 6, 1, 1, wheelhouseTeal, material: .wood)
+        stack.box(-2, -4, wheelhouseZ, 11, 8, 4, wheelhouseTeal, material: .wood)
+        for y in [-4, 3] {
+            stack.box(-1, y, wheelhouseZ + 4, 9, 1, 4, pane, material: .glass, emission: paneGlow / 2)
+            for x in [-2, 8] {
+                stack.box(x, y, wheelhouseZ + 4, 1, 1, wheelhouseRoof - wheelhouseZ - 4, brass, material: .metal)
+            }
         }
-        stack.box(8, -3, 15, 1, 6, 1, wheelhouseTeal, material: .wood)
-        stack.box(8, -3, 16, 1, 6, 2, pane, material: .glass, emission: paneGlow / 2)
-        stack.box(8, -3, 18, 1, 6, 1, wheelhouseTeal, material: .wood)
-        stack.box(0, -5, 19, 10, 10, 1, 0x2E5B54, material: .slate)
+        stack.box(-2, -3, wheelhouseZ + 4, 1, 6, 4, pane, material: .glass, emission: paneGlow / 2)
+        stack.box(8, -3, wheelhouseZ + 4, 1, 6, 4, pane, material: .glass, emission: paneGlow / 2)
+        stack.box(-3, -5, wheelhouseRoof - 1, 13, 10, 1, wheelhouseTeal, material: .wood)
+        stack.box(-3, -5, wheelhouseRoof, 13, 10, 1, 0x2E5B54, material: .slate)
 
         // Funnel with a sooty band.
-        stack.box(-11, -2, 15, 4, 4, 4, 0xC0503C, material: .metal)
-        stack.box(-11, -2, 19, 4, 4, 1, ink, material: .metal)
+        stack.box(-11, -2, wheelhouseZ, 4, 4, wheelhouseRoof - wheelhouseZ, 0xC0503C, material: .metal)
+        stack.box(-11, -2, wheelhouseRoof, 4, 4, 1, ink, material: .metal)
 
         // Bow bollard, lantern post and glass.
-        stack.box(14, -1, 6, 2, 2, 2, iron, material: .metal)
-        stack.box(25, 0, 6, 1, 1, 4, brass, material: .metal)
+        stack.box(14, -1, deckZ, 2, 2, 2, iron, material: .metal)
+        stack.box(25, 0, deckZ, 1, 1, 4, brass, material: .metal)
         stack.box(24, -1, 10, 3, 3, 3, lit ? 0xFFC779 : 0xD8A35A, material: .glass, emission: lit ? 255 : 0)
         stack.box(24, -1, 13, 3, 3, 1, brass, material: .metal)
 
         // Stern ensign.
-        stack.box(-29, 0, 7, 1, 1, 9, iron, material: .metal)
-        stack.box(-29, 1, 13, 1, 4, 3, 0x2F6FA0)
+        stack.box(-29, 0, deckZ, 1, 1, 14, iron, material: .metal)
+        stack.box(-29, 1, deckZ + 11, 1, 4, 3, 0x2F6FA0)
         return stack
+    }
+
+    static func boardedFerry(lit: Bool, port: CityVoxelActors?, starboard: CityVoxelActors?) -> CityVoxelStack {
+        var hull = ferry(lit: lit)
+        hull.magnify(by: Float(scale))
+        port?.addAboard(CityWatercraftCrew.port, to: &hull)
+        starboard?.addAboard(CityWatercraftCrew.starboard, to: &hull)
+        return hull
     }
 
     /// Waterline pivot, bow +X. Mallard plumage and silhouette stay visible
@@ -174,20 +206,16 @@ enum CityVoxelWatercraft {
         let brown: UInt32 = drake ? 0x736F67 : 0x8B694C
         let wing: UInt32 = drake ? 0xA6A299 : 0xBF9868
         let head: UInt32 = drake ? 0x286857 : 0xA78159
-        stack.box(-8, -3, 0, 14, 6, 4, brown)
-        stack.box(-6, -2, 4, 10, 4, 2, wing)
-        stack.box(-11, -2, 2, 4, 4, 2, brown)
-        stack.box(-11, -1, 4, 3, 2, 1, wing)
-        for y in [-4, 3] {
-            stack.box(-4, y, 2, 5, 1, 3, wing)
-            stack.box(-4, y, 2, 3, 1, 1, drake ? 0x516B95 : 0x765238)
+        stack.box(-4, -2, 0, 7, 4, 2, brown)
+        stack.box(-5, -1, 1, 2, 2, 1, wing)
+        stack.box(-3, -2, 2, 4, 4, 1, wing)
+        for y in [-2, 1] {
+            stack.box(-3, y, 1, 2, 1, 1, drake ? 0x516B95 : 0x765238)
         }
-        stack.box(3, -2, 4, 4, 4, 3, drake ? 0xE9DDC4 : brown)
-        stack.box(4, -2, 7, 5, 4, 4, head)
-        stack.box(5, -1, 11, 3, 2, 1, head)
-        stack.box(9, -1, 7, 4, 2, 2, 0xE0AB53)
-        stack.box(7, -2, 9, 1, 1, 1, ink)
-        stack.box(7, 1, 9, 1, 1, 1, ink)
+        stack.box(1, -1, 2, 2, 2, 1, drake ? 0xE9DDC4 : brown)
+        stack.box(2, -1, 3, 2, 2, 2, head)
+        stack.box(3, -1, 4, 1, 1, 1, ink)
+        stack.box(4, -1, 3, 1, 2, 1, 0xE0AB53)
         return stack
     }
 
@@ -200,8 +228,7 @@ enum CityVoxelWatercraft {
     }
 
     /// Open clinker dinghy: painted strakes, wooden gunwale, floorboards,
-    /// three thwarts and brass oarlocks. The rower is a separate stack so the
-    /// hull keeps its extent.
+    /// three thwarts and brass oarlocks.
     static func rowboatHull() -> CityVoxelStack {
         var stack = CityVoxelStack()
         let half = CityScale.Watercraft.rowboat.lengthTexels / 4
@@ -215,15 +242,15 @@ enum CityVoxelWatercraft {
                 stack.box(x, side, 3, 1, 1, 1, stripe, material: .wood)
                 stack.box(x, side, 4, 1, 1, 1, gunwale, material: .wood)
             }
-            if beam > 1 { stack.box(x, 1 - beam, 1, 1, 2 * beam - 2, 1, floor, material: .wood) }
+            if beam > 1 { stack.box(x, 1 - beam, 1, 1, 2 * beam - 2, rowerFloorTexels - 1, floor, material: .wood) }
         }
         // Transom and stem close the shell.
         let transom = rowboatBeam(-half)
         stack.box(-half, 1 - transom, 2, 1, 2 * transom - 2, 2, paint, material: .wood)
         stack.box(-half, 1 - transom, 4, 1, 2 * transom - 2, 1, gunwale, material: .wood)
-        for (tx, length) in [(-9, 2), (0, 2), (8, 2)] {
+        for (tx, length) in [(-9, 2), (-1, 2), (8, 2)] {
             let beam = rowboatBeam(tx)
-            stack.box(tx, 1 - beam, 3, length, 2 * beam - 2, 1, CityVoxelProps.wood, material: .wood)
+            stack.box(tx, 1 - beam, rowerSeatTexels - 1, length, 2 * beam - 2, 1, CityVoxelProps.wood, material: .wood)
         }
         for side in [-7, 6] { stack.box(1, side, 5, 1, 1, 2, brass, material: .metal) }
         return stack
@@ -238,36 +265,52 @@ enum CityVoxelWatercraft {
         return (sweep, bladeZ)
     }
 
-    /// Rower in a striped jersey and boater, facing the stern, with both
-    /// oars at the given stroke frame.
-    static func rower(frame: Int) -> CityVoxelStack {
-        var stack = CityVoxelStack()
+    /// The actor faces astern, so the world-model oar grip points opposite
+    /// local X and is converted from two-texel pitch to the native ruler.
+    static func rowerGripX(frame: Int) -> Int {
+        -2 * oarHandleX(sweep: rowerStroke(frame: frame).sweep)
+    }
+
+    private static func oarHandleX(sweep: CGFloat) -> Int { Int((-2 * sweep).rounded()) }
+
+    /// One native stamp resolves the shared actor, gunwales and oars
+    /// without overpainting either the open hull or the rower's legs.
+    static func rowboat(frame: Int?, rower: CityVoxelActors? = nil) -> CityVoxelStack {
+        var hull = rowboatHull()
+        if let frame {
+            addOars(to: &hull, frame: frame)
+        } else {
+            // Oars laid inboard when the rower ducks below the gunwale.
+            for y in [-5, 4] {
+                hull.box(-10, y, rowerSeatTexels, 16, 1, 1, CityVoxelProps.woodEdge, material: .wood)
+                hull.box(5, y - 1, rowerSeatTexels, 4, 2, 1, CityVoxelProps.wood, material: .wood)
+            }
+        }
+        hull.magnify(by: Float(scale))
+        rower?.addAboard(CityWatercraftCrew.rowing, to: &hull)
+        return hull
+    }
+
+    private static func addOars(to stack: inout CityVoxelStack, frame: Int) {
         let stroke = rowerStroke(frame: frame)
-        let lean = -Int(stroke.sweep.rounded())
-        let handleX = Int((-2 * stroke.sweep).rounded())
+        let handleX = oarHandleX(sweep: stroke.sweep)
         let bladeX = Int((5 * stroke.sweep).rounded())
-        let navy: UInt32 = 0x2F4A78, jersey: UInt32 = 0xEDE6D6
-        for z in 5..<10 { stack.box(lean - 1, -2, z, 2, 4, 1, z.isMultiple(of: 2) ? jersey : navy) }
-        stack.box(lean - 1, -1, 10, 2, 2, 1, skin)
-        stack.box(lean - 1, -1, 11, 1, 2, 1, skin)
-        stack.box(lean, -1, 11, 1, 2, 1, hair)
-        stack.box(lean - 2, -2, 12, 4, 4, 1, 0xD9B65E)
-        stack.box(lean - 1, -1, 13, 2, 2, 1, 0xB04A3A)
-        stack.box(handleX, -2, 7, 1, 4, 1, skin)
+        let gripZ = rowerSeatTexels + 3
         let oar: UInt32 = CityVoxelProps.woodEdge
         for sign in [-1, 1] {
-            // Shaft from the hand grip through the oarlock to the blade root.
+            // Each shaft pivots at its oarlock, not at the gunwale's edge.
             for step in 0...11 {
-                let t = CGFloat(step) / 11
-                let x = Int((CGFloat(handleX) + CGFloat(bladeX - handleX) * t).rounded())
-                let z = Int((7 + CGFloat(stroke.bladeZ + 1 - 7) * t).rounded())
+                let t = step < 5 ? CGFloat(step) / 4 : CGFloat(step - 4) / 7
+                let (fromX, fromZ, toX, toZ) = step < 5
+                    ? (handleX, gripZ, 1, 6) : (1, 6, bladeX, stroke.bladeZ + 1)
+                let x = fromX + Int((CGFloat(toX - fromX) * t).rounded())
+                let z = fromZ + Int((CGFloat(toZ - fromZ) * t).rounded())
                 let y = sign > 0 ? 2 + step : -3 - step
                 stack.box(x, y, z, 1, 1, 1, oar, material: .wood)
             }
-            let bladeY = sign > 0 ? 14 : -18
+            let bladeY = sign > 0 ? rowingHalfSpanTexels - 4 : -rowingHalfSpanTexels
             stack.box(bladeX - 1, bladeY, stroke.bladeZ, 3, 4, 1, CityVoxelProps.wood, material: .wood)
         }
-        return stack
     }
 
     // MARK: Mooring lines
@@ -298,9 +341,13 @@ enum CityVoxelWatercraft {
 extension CityRenderer {
     /// Ferry entity and its cast shadow on the water. The bank lip and the
     /// near arch face of the bridge hide whatever floats behind them.
-    func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, bounds: CGRect, load: CGFloat, horn: Date?,
+    func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, crew: CityWatercraftCrew,
+                           bounds: CGRect, load: CGFloat, horn: Date?,
                            celebration: Double, celebrationElapsed: TimeInterval?,
                            date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) {
+        guard let voxelFrame else { return }
+        let port = crew.portPassenger.map { CityVoxelActors(agent: $0, field: voxelFrame, reduceMotion: reduceMotion) }
+        let starboard = crew.starboardPassenger.map { CityVoxelActors(agent: $0, field: voxelFrame, reduceMotion: reduceMotion) }
         let angle = CityVoxelWatercraft.ferryAngle(ferry)
         let pos = ferry.worldPosition
         let box = CityVoxelWatercraft.ferryBox(center: pos, angle: angle)
@@ -308,13 +355,16 @@ extension CityRenderer {
         let wakeCount = 3 + Int((load * 4).rounded())
         let underBridge = pos.x < CityBridge.faceX + CityScale.Watercraft.ferry.length / 2
         let visibleWater = waterlineVisibleRegion(height: box.maxZ)
+        let opening = staticPaths.river
+        let surface = opening.offsetBy(dx: 0, dy: CityWaterline.screenDrop)
         let caster = shadowPainter(lighting)
         queue.shadows.add { ctx in
             var water = ctx
-            water.clip(to: visibleWater)
+            water.clip(to: opening)
+            water.clip(to: surface)
             if underBridge { water.clip(to: Self.bridgeHull, options: .inverse) }
             caster.drawVoxelFerry(context: &water, ferry: ferry, angle: angle, wakeCount: wakeCount, load: load,
-                                  date: date, sample: sample)
+                                  port: port, starboard: starboard, date: date, sample: sample)
         }
         let lantern = CityVoxelWatercraft.ferryLanternPoint(ferry)
         queue.enqueue(
@@ -330,7 +380,7 @@ extension CityRenderer {
             context.clip(to: visibleWater)
             if underBridge { context.clip(to: Self.bridgeHull, options: .inverse) }
             drawVoxelFerry(context: &context, ferry: ferry, angle: angle, wakeCount: wakeCount, load: load,
-                           date: date, sample: sample)
+                           port: port, starboard: starboard, date: date, sample: sample)
             // Clip the hull against the shore, not the rising whistle
             // puffs above its cabin. The bridge can still cover both.
             let lanternPoint = IsoProjection.project(lantern.x, lantern.y, lantern.z)
@@ -345,8 +395,9 @@ extension CityRenderer {
 
     /// The voxel ferry on the recessed water: wake or berth ripples, then the
     /// hull. Shadow passes stamp only the hull's cast shadow.
-    func drawVoxelFerry(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, wakeCount: Int,
-                        load: CGFloat, date: Date, sample: CityPalette.Sample) {
+    private func drawVoxelFerry(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, wakeCount: Int,
+                                load: CGFloat, port: CityVoxelActors?, starboard: CityVoxelActors?,
+                                date: Date, sample: CityPalette.Sample) {
         let surfaceZ = CityWaterline.surfaceZ
         let origin = IsoProjection.project(ferry.x, ferry.y, surfaceZ)
         let lit = sample.night > 0.25
@@ -354,10 +405,10 @@ extension CityRenderer {
             drawVoxelFerryWater(context: &context, ferry: ferry, angle: angle, wakeCount: wakeCount, load: load,
                                 date: date, sample: sample)
         }
-        drawVoxel(context: &context, key: "vehicle.ferry.voxel.\(lit ? 1 : 0)", at: origin, angle: angle,
-                  surfaceZ: surfaceZ, lightCenter: IsoProjection.project(ferry.x, ferry.y),
-                  scale: CityVoxelWatercraft.scale) {
-            CityVoxelWatercraft.ferry(lit: lit)
+        let key = "vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-")"
+        drawVoxel(context: &context, key: key, at: origin, angle: angle,
+                  surfaceZ: surfaceZ, lightCenter: IsoProjection.project(ferry.x, ferry.y)) {
+            CityVoxelWatercraft.boardedFerry(lit: lit, port: port, starboard: starboard)
         }
     }
 
@@ -397,15 +448,46 @@ extension CityRenderer {
         }
     }
 
-    /// The moored or rowing dinghy: hull, then rower and oars.
-    func drawVoxelRowboat(context: inout GraphicsContext, at world: CGPoint, angle: Int, frame: Int) {
+    /// The hull, rower, and oars share one box in the world depth queue.
+    func enqueueVoxelRowboat(queue: inout CityLiveQueue, pose: CityWatercraftCrew.RowboatPose, rower: CityAgentFrame,
+                             visibleRect: CGRect, lighting: CityLighting.Sample) {
+        guard let voxelFrame else { return }
+        let world = pose.position
         let surfaceZ = CityWaterline.surfaceZ
-        let origin = IsoProjection.project(world.x, world.y, surfaceZ)
-        drawVoxel(context: &context, key: "vehicle.rowboat.voxel", at: origin, angle: angle, surfaceZ: surfaceZ,
-                  scale: CityVoxelWatercraft.scale, build: CityVoxelWatercraft.rowboatHull)
-        drawVoxel(context: &context, key: "vehicle.rowboat.rower.\(frame)", at: origin, angle: angle,
-                  surfaceZ: surfaceZ, scale: CityVoxelWatercraft.scale) {
-            CityVoxelWatercraft.rower(frame: frame)
+        let rowing = rower.state == .sit
+        let frame = rowing ? pose.frame : nil
+        let grip = frame.map(CityVoxelWatercraft.rowerGripX(frame:))
+        let actor = CityVoxelActors(agent: rower, field: voxelFrame, reduceMotion: reduceMotion, oarGripX: grip)
+        let box = CityVoxelWatercraft.rowboatBox(center: world, angle: pose.angle, rowerHeight: actor.height, rowing: rowing)
+        let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
+        guard visibleRect.intersects(bounds) else { return }
+        let opening = staticPaths.river
+        let surface = opening.offsetBy(dx: 0, dy: CityWaterline.screenDrop)
+        let visibleWater = waterlineVisibleRegion(height: box.maxZ)
+        let caster = shadowPainter(lighting)
+        queue.shadows.add { ctx in
+            var water = ctx
+            water.clip(to: opening)
+            water.clip(to: surface)
+            caster.drawVoxelRowboat(context: &water, pose: pose, actor: actor, frame: frame)
+        }
+        queue.enqueue(CitySceneEntity(
+            id: "river-rowboat", layer: .world, anchor: .init(x: world.x, y: world.y, z: surfaceZ),
+            sortKey: box.centroidKey, box: box, screenBounds: bounds, projectedVisualBounds: bounds
+        )) { [self] ctx in
+            var water = ctx
+            water.clip(to: visibleWater)
+            drawVoxelRowboat(context: &water, pose: pose, actor: actor, frame: frame)
+        }
+    }
+
+    private func drawVoxelRowboat(context: inout GraphicsContext, pose: CityWatercraftCrew.RowboatPose,
+                                  actor: CityVoxelActors, frame: Int?) {
+        let surfaceZ = CityWaterline.surfaceZ
+        let origin = IsoProjection.project(pose.position.x, pose.position.y, surfaceZ)
+        let key = "vehicle.rowboat.voxel.\(frame ?? -1).\(actor.key)"
+        drawVoxel(context: &context, key: key, at: origin, angle: pose.angle, surfaceZ: surfaceZ) {
+            CityVoxelWatercraft.rowboat(frame: frame, rower: actor)
         }
     }
 }

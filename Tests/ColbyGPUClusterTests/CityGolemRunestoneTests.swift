@@ -44,6 +44,35 @@ final class CityGolemRunestoneTests: XCTestCase {
     }
 
     @MainActor
+    func testDeckReceivesHumanScaleFlowersAndSortsBeforeTheRaisedTitan() throws {
+        let terrace = CityVoxelGolemTerrace.self
+        let bloom = terrace.flowers(variant: 1, stage: 2)
+        let height = bloom.worldExtent.height * terrace.flowerScale
+        let metresPerUnit = 1.75 / CityScale.humanHeight
+        XCTAssertTrue((0.6...0.9).contains(height * metresPerUnit))
+        XCTAssertGreaterThanOrEqual(terrace.flowerHeight, height)
+        XCTAssertEqual(bloom.worldBottom, 0)
+
+        let center = CGPoint(x: 40, y: 80)
+        let scape = CityDioramaFixture.scape
+        let renderer = CityRenderer(scape: scape, staticPaths: CityDioramaFixture.paths, reduceMotion: true)
+        let caster = renderer.shadowPainter(CityLighting.sample(palette: CityPalette.sample(t: 0.5)))
+        var queue = CityLiveQueue()
+        let titan = CityVoxelTitan.depthBox(footprint: terrace.deckFootprint(center: center).insetBy(dx: 5, dy: 4))
+        queue.enqueue(CitySceneEntity(id: "titan", sortKey: 0, box: titan)) { _ in }
+        renderer.enqueueGolemDeck(queue: &queue, caster: caster, center: center, visible: titan.projectedBounds)
+        let order = queue.sortedItems()
+        let deck = try XCTUnwrap(order.first)
+        XCTAssertEqual(deck.id, terrace.receiverID)
+        XCTAssertEqual(order.last?.id, "titan")
+        XCTAssertEqual(deck.box.maxZ, titan.minZ)
+        XCTAssertGreaterThanOrEqual(titan.maxZ, 27)
+        let mask = terrace.deckSurface(center: center)
+        XCTAssertTrue(mask.contains(IsoProjection.project(center.x, center.y, titan.minZ)))
+        XCTAssertFalse(mask.contains(IsoProjection.project(deck.box.maxX - 0.1, deck.box.maxY - 0.1, titan.minZ)))
+    }
+
+    @MainActor
     func testDefenseAnimationDoesNotRestartOnEveryFrameOrAnimateReducedMotion() {
         let history = CityCreaturePresentation()
         XCTAssertEqual(history.golem(ward: false, healthy: true, now: 100, still: false).rise, 0)

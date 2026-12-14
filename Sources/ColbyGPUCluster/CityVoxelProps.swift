@@ -129,26 +129,24 @@ enum CityVoxelProps {
     static let lanternLightHeight = Float(CityScale.world(lanternGlassZ + lanternGlassHeight / 2))
     static let lanternLightColor: UInt32 = 0xFFC779
 
-    static let campTentSites = [(-39, -14), (39, -7), (14, 35)]
+    /// Native texel pivots in the camp frame. Keep the clearing and its
+    /// circulation space at the same scale as the rest of the city.
+    static let campTentSites = [(-78, -28), (78, -14), (28, 70)]
     private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
-    /// Model-texel pivots of the separately depth-sorted camp parts.
-    static let campBenchPivots = [(25, -25), (-8, 26)]
-    static let campThermosPivot = (20, -14)
-    static let campBedrollPivot = (22, 10)
-
-    private static func campModelTexels(_ texels: Int) -> Int {
-        Int((CGFloat(texels) / CityScale.campgroundScale).rounded())
-    }
+    static let campBackpackPivot = (20, 12)
+    static let campBenchPivots = [(25, -23), (-16, 25)]
+    static let campThermosPivot = (19, -14)
+    static let campBedrollPivot = (44, 21)
 
     /// Stone fire ring and crossed logs; used on their own for the shadow pass.
     static func campHearth() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        for (x, y) in [(9, 0), (4, 8), (-5, 8), (-9, 0), (-4, -8), (5, -8)] {
-            stack.box(x - 2, y - 2, 0, 4, 4, 3, 0xA39C8D, material: .stone)
-            stack.box(x - 1, y - 2, 3, 3, 3, 1, 0xC1B4A1, material: .stone)
+        for (x, y) in [(5, -1), (2, 4), (-5, 4), (-8, -1), (-5, -7), (2, -7)] {
+            stack.box(x, y, 0, 3, 3, 2, 0xA39C8D, material: .stone)
+            stack.box(x + 1, y, 2, 2, 2, 1, 0xC1B4A1, material: .stone)
         }
-        stack.box(-6, -1, 0, 12, 3, 2, 0x58483E, material: .wood)
-        stack.box(-1, -6, 2, 3, 12, 2, 0x6B5141, material: .wood)
+        stack.box(-5, -1, 0, 10, 2, 2, 0x58483E, material: .wood)
+        stack.box(-1, -5, 2, 2, 10, 2, 0x6B5141, material: .wood)
         return stack
     }
 
@@ -157,21 +155,20 @@ enum CityVoxelProps {
 
     static func campfireCoals() -> CityVoxelStack {
         var stack = campHearth()
-        stack.box(-4, -3, 2, 8, 7, 2, 0x4C302B)
-        stack.box(-3, -2, 4, 6, 5, 1, 0x8F3525, emission: 126)
+        stack.box(-3, -2, 2, 6, 5, 2, 0x4C302B)
+        stack.box(-2, -2, 4, 5, 4, 1, 0x8F3525, emission: 126)
         stack.box(-2, 1, 5, 2, 1, 1, 0xE05B26, emission: 206)
-        stack.box(1, -2, 5, 2, 2, 1, 0xEE792C, emission: 212)
-        stack.box(2, 2, 5, 1, 1, 1, 0xFFAD41, emission: 230)
+        stack.box(1, -2, 5, 2, 1, 1, 0xFFAD41, emission: 230)
         return stack
     }
 
     static func campfire(frame: Int) -> CityVoxelStack {
         var stack = campfireCoals()
         let (dx, dy, height, side) = switch frame & (campfireFlameFrameCount - 1) {
-        case 0: (-2, 0, 14, 10)
-        case 1: (0, -2, 15, 9)
-        case 2: (2, 0, 16, 12)
-        default: (1, 2, 13, 11)
+        case 0: (-1, 0, 11, 8)
+        case 1: (0, -1, 12, 7)
+        case 2: (1, 0, CityScale.Prop.campfire.heightTexels, 9)
+        default: (0, 1, 10, 8)
         }
         let garnet: UInt32 = 0xD83C23
         let orange: UInt32 = 0xF66323
@@ -179,19 +176,17 @@ enum CityVoxelProps {
         let cream: UInt32 = 0xFFF1AA
         // An uneven base and three narrowing tongues. Hot veins reach the
         // visible faces instead of sitting occluded inside a solid shell.
-        stack.box(-4, -3, 5, 8, 7, 2, garnet, emission: 224)
-        stack.box(-3, -2, 6, 6, 6, 3, orange, emission: 246)
-        stack.box(-5, -1, 6, 3, 3, side - 6, garnet, emission: 227)
-        stack.box(-5, -1, side, 2, 2, 2, orange, emission: 240)
-        stack.box(2, -4, 6, 3, 3, 5, orange, emission: 231)
-        stack.box(3, -4, 11, 2, 2, 1 + frame % 2, garnet, emission: 235)
-        stack.box(dx - 2, dy - 2, 8, 4, 4, height - 10, orange, emission: 247)
-        stack.box(dx - 1, dy - 1, height - 2, 2, 2, 2, garnet, emission: 239)
-        stack.box(-2, 3, 6, 5, 2, 3, gold, emission: 252)
-        stack.box(2, -2, 6, 2, 5, 3, gold, emission: 252)
-        stack.box(-1 + dx, 1 + dy, 9, 3, 1, height - 11, gold, emission: 255)
-        stack.box(-1, 4, 6, 3, 1, 2, cream, emission: 255)
-        stack.box(3, 0, 6, 1, 3, 2, cream, emission: 255)
+        stack.box(-3, -2, 5, 6, 5, 2, garnet, emission: 224)
+        stack.box(-2, -2, 6, 4, 4, 2, orange, emission: 246)
+        stack.box(-3, 0, 6, 2, 2, side - 6, garnet, emission: 227)
+        stack.box(-3, 0, side, 1, 1, 1, orange, emission: 240)
+        stack.box(2, -2, 6, 1, 2, 3, orange, emission: 231)
+        stack.box(dx - 1, dy - 1, 7, 3, 3, height - 8, orange, emission: 247)
+        stack.box(dx, dy, height - 2, 2, 2, 2, garnet, emission: 239)
+        stack.box(-1, 2, 6, 3, 1, 2, gold, emission: 252)
+        stack.box(2, -1, 6, 1, 3, 2, gold, emission: 252)
+        stack.box(dx, 1 + dy, 8, 2, 1, height - 9, gold, emission: 255)
+        stack.box(0, 2, 6, 2, 1, 1, cream, emission: 255)
         return stack
     }
 
@@ -199,8 +194,7 @@ enum CityVoxelProps {
     static func campTent(index: Int, occupied: Bool = false) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.campTent
-        let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
-        let h = campModelTexels(size.heightTexels)
+        let w = size.lengthTexels, d = size.widthTexels, h = size.heightTexels
         let x = -w / 2, y = -d / 2
         let canvas = tentColors[index]
         stack.box(x, y, 0, w, d, 1, 0xA69C77)
@@ -218,8 +212,11 @@ enum CityVoxelProps {
         }
         stack.box(x, -1, h - 2, w, 2, 2, endGrain, material: .wood)
         // The pack sits outside the groundsheet and has its own layout footprint.
-        stack.box(19, 13, 0, 5, 5, 7, 0x9B5C53)
-        stack.box(19, 13, 6, 6, 5, 2, 0xBC7564)
+        let pack = CityScale.Prop.campBackpack
+        let (px, py) = campBackpackPivot
+        let left = px - pack.lengthTexels / 2, back = py - pack.widthTexels / 2
+        stack.box(left, back, 0, pack.lengthTexels, pack.widthTexels, pack.heightTexels - 1, 0x9B5C53)
+        stack.box(left + 1, back, pack.heightTexels - 1, pack.lengthTexels - 2, pack.widthTexels, 1, 0xBC7564)
         return stack
     }
 
@@ -227,15 +224,15 @@ enum CityVoxelProps {
     static func campBench(index: Int) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.campLogBench
-        let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
+        let w = size.lengthTexels, d = size.widthTexels, seat = size.heightTexels
         let x = -w / 2, y = -d / 2
-        let seat = campModelTexels(CityScale.campLogBenchSeatHeightTexels)
-        if index == 0 {
-            stack.box(x, y + 1, 0, w, d - 1, seat - 1, endGrain, material: .wood)
-            stack.box(x + 1, y, seat - 1, w - 1, d, 1, wood, material: .wood)
-        } else {
-            stack.box(x, y, 0, w, d, seat, wood, material: .wood)
-            stack.box(x + w - 4, y + 2, seat, 3, 3, 3, 0xDED2B6)
+        stack.box(x + 1, y + 1, 0, w - 2, d - 2, seat - 1, woodEdge, material: .wood)
+        stack.box(x, y, 1, w, d, seat - 2, endGrain, material: .wood)
+        stack.box(x, y + 1, seat - 1, w, d - 2, 1, wood, material: .wood)
+        if index == 1 {
+            let mug = CityScale.Prop.campMug
+            stack.box(x + w - 4, -1, seat, mug.lengthTexels - 1, mug.widthTexels, mug.heightTexels, 0xDED2B6)
+            stack.box(x + w - 2, 0, seat + 1, 1, 1, 1, 0xDED2B6)
         }
         return stack
     }
@@ -243,8 +240,7 @@ enum CityVoxelProps {
     static func campThermos() -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.campThermos
-        let w = campModelTexels(size.lengthTexels), d = campModelTexels(size.widthTexels)
-        let h = campModelTexels(size.heightTexels)
+        let w = size.lengthTexels, d = size.widthTexels, h = size.heightTexels
         stack.box(-w / 2, -d / 2, 0, w, d, h - 1, 0x698F83, material: .metal)
         stack.box(-w / 2, -d / 2, h - 1, w, d, 1, 0x94B6A2, material: .metal)
         return stack
@@ -253,11 +249,28 @@ enum CityVoxelProps {
     /// The rolled sleeping mat left out when nobody is camping.
     static func campBedroll() -> CityVoxelStack {
         var stack = CityVoxelStack()
-        let (px, py) = campBedrollPivot
-        stack.box(15 - px, 6 - py, 0, 14, 9, 2, 0x719A8D)
-        stack.box(17 - px, 6 - py, 2, 10, 9, 1, 0x94B6A2)
-        stack.box(22 - px, 5 - py, 1, 2, 11, 3, 0x5C7469)
+        let size = CityScale.Prop.campBedroll
+        let w = size.lengthTexels, d = size.widthTexels
+        stack.box(-w / 2, 1 - d / 2, 0, w, d - 2, 2, 0x719A8D)
+        stack.box(2 - w / 2, 1 - d / 2, 2, w - 4, d - 2, 1, 0x94B6A2)
+        stack.box(-1, -d / 2, 1, 2, d, 2, 0x5C7469)
         return stack
+    }
+
+    /// The footing stays bolted down; a fractured shaft kinks along the curb.
+    static func brokenLantern() -> CityVoxelStack {
+        var s = CityVoxelStack()
+        s.box(-6, -6, 0, 12, 12, 2, 0x777079, material: .stone)
+        s.box(-3, -3, 2, 6, 6, 9, iron, material: .metal)
+        for i in 0..<7 {
+            s.box(i * 4, -2, 9 - i, 5, 4, 4, iron, material: .metal)
+            s.box(i * 4, -1, 13 - i, 4, 1, 1, ironEdge, material: .metal)
+        }
+        s.box(26, -6, 0, 2, 12, 12, brass, material: .metal)
+        s.box(28, -5, 1, 9, 10, 9, 0x483B40, material: .glass)
+        s.box(30, 4, 3, 4, 2, 4, 0xFF7030, emission: 206)
+        s.box(37, -6, 0, 3, 12, 12, iron, material: .metal)
+        return s
     }
 
     static func lantern(emission: UInt8) -> CityVoxelStack {
@@ -629,7 +642,69 @@ enum CityVoxelProps {
     nonisolated static func islandDepth(for plot: CityPlot) -> CGFloat {
         let w = Int((plot.w * islandTexelsPerUnit).rounded())
         let d = Int((plot.d * islandTexelsPerUnit).rounded())
-        return CGFloat(keel(w, d) + 17) / islandTexelsPerUnit
+        return CGFloat(keel(w, d) + 30) / islandTexelsPerUnit
+    }
+
+    struct IslandCrystal {
+        let x: Int
+        let y: Int
+        let z: Int
+        let blue: Bool
+        let rank: Int
+
+        func shardHeight(_ base: Int) -> Int { base * (100 + 16 * rank) / 100 }
+
+        /// The lower part of the main shaft's visible +y facet.
+        var glint: SIMD3<Int> { SIMD3(x + 1, y + 3, z - shardHeight(14) + 3) }
+    }
+
+    private struct IslandGrid {
+        let width: Int
+        let depth: Int
+        let variant: Int
+        let waterfall: Bool
+
+        var cols: Int { max(1, width / 27) }
+        var rows: Int { max(1, depth / 27) }
+
+        func cell(col: Int, row: Int) -> (x: Int, y: Int, w: Int, d: Int, seed: Int, height: Int, inSpill: Bool) {
+            let x0 = -width / 2, y0 = -depth / 2
+            let x = x0 + width * col / cols, y = y0 + depth * row / rows
+            let w = x0 + width * (col + 1) / cols - x, d = y0 + depth * (row + 1) / rows - y
+            let seed = ((col * 47 + row * 137 + variant * 59 + 17) * 7919) % 1009
+            let dx = abs(100 * (2 * col + 1) / (2 * cols) - 78)
+            let dy = abs(100 * (2 * row + 1) / (2 * rows) - 77)
+            let retreat = max(dx, dy) + (dx + dy) / 3
+            let height = min(100, max(24, 112 - retreat - seed % 22)) * CityVoxelProps.keel(width, depth) / 100
+            let spillY = CityVoxelProps.islandSpillY(depth: depth)
+            let channel = CityVoxelProps.islandSpillHalfWidth(depth: depth)
+            let inSpill = waterfall && col == cols - 1 && y + d > spillY - channel && y < spillY + channel
+            return (x, y, w, d, seed, height, inSpill)
+        }
+
+        func forEachCrystal(rank: Int, _ visit: (IslandCrystal) -> Void) {
+            func cluster(_ col: Int, _ row: Int) {
+                let c = cell(col: col, row: row)
+                let nearX = col == cols - 1, nearY = row == rows - 1
+                if (nearY && col == cols / 3) || (nearX && row == rows * 2 / 3 && !c.inSpill) {
+                    visit(IslandCrystal(x: c.x + c.w / 2, y: c.y + c.d / 2, z: -c.height, blue: nearX, rank: rank))
+                } else if rank >= 2, (nearY && col == cols * 2 / 3) || (nearX && row == rows / 3 && !c.inSpill) {
+                    visit(IslandCrystal(x: c.x + c.w / 2, y: c.y + c.d / 2, z: -c.height, blue: !nearX, rank: rank - 1))
+                }
+            }
+            cluster(cols / 3, rows - 1)
+            if rank >= 2, cols / 3 != cols * 2 / 3 { cluster(cols * 2 / 3, rows - 1) }
+            // Avoid visiting a corner cluster twice on a very small stack.
+            let lastColWasVisited = cols / 3 == cols - 1 || (rank >= 2 && cols * 2 / 3 == cols - 1)
+            let near = rows * 2 / 3, far = rows / 3
+            if near != rows - 1 || !lastColWasVisited { cluster(cols - 1, near) }
+            if rank >= 2, far != near, far != rows - 1 || !lastColWasVisited { cluster(cols - 1, far) }
+        }
+    }
+
+    static func forEachIslandCrystal(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra,
+                                     _ visit: (IslandCrystal) -> Void) {
+        IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall).forEachCrystal(rank: era.rawValue, visit)
     }
 
     /// `era` is the CPU node's runtime era: longer runs grow bigger, brighter
@@ -640,26 +715,16 @@ enum CityVoxelProps {
         let rank = era.rawValue
         let x0 = -width / 2, y0 = -depth / 2
         let x1 = x0 + width, y1 = y0 + depth
-        let length = keel(width, depth)
-        let cols = max(1, width / 27), rows = max(1, depth / 27)
+        let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall)
         let spillY = islandSpillY(depth: depth)
         let channel = islandSpillHalfWidth(depth: depth)
 
         // Deep shadow in the joints, then a field of uneven basalt teeth.
         stack.box(x0 + 2, y0 + 2, -23, width - 4, depth - 4, 16, 0x393B4E, material: .slate)
-        for row in 0..<rows {
-            let y = y0 + depth * row / rows
-            let d = y0 + depth * (row + 1) / rows - y
-            for col in 0..<cols {
-                let x = x0 + width * col / cols
-                let w = x0 + width * (col + 1) / cols - x
-                let seed = ((col * 47 + row * 137 + variant * 59 + 17) * 7919) % 1009
-                let dx = abs(100 * (2 * col + 1) / (2 * cols) - 78)
-                let dy = abs(100 * (2 * row + 1) / (2 * rows) - 77)
-                let retreat = max(dx, dy) + (dx + dy) / 3
-                let height = min(100, max(24, 112 - retreat - seed % 22)) * length / 100
-                let nearX = col == cols - 1, nearY = row == rows - 1
-                let inSpill = waterfall && nearX && y + d > spillY - channel && y < spillY + channel
+        for row in 0..<grid.rows {
+            for col in 0..<grid.cols {
+                let (x, y, w, d, seed, height, inSpill) = grid.cell(col: col, row: row)
+                let nearX = col == grid.cols - 1, nearY = row == grid.rows - 1
                 let insetX = nearX ? (inSpill ? 5 : seed % 4) : 0
                 let insetY = nearY ? seed / 5 % 4 : 0
                 crag(&stack, x: x, y: y, w: w - insetX, d: d - insetY, height: height, seed: seed)
@@ -669,13 +734,9 @@ enum CityVoxelProps {
                 if nearY && (col + variant) % 3 != 2 {
                     moss(&stack, x: x + w / 2, y: y1 - insetY, acrossX: true, seed: seed)
                 }
-                if (nearY && col == cols / 3) || (nearX && row == rows * 2 / 3 && !inSpill) {
-                    crystal(&stack, x: x + w / 2, y: y + d / 2, z: -height, blue: nearX, rank: rank)
-                } else if rank >= 2, (nearY && col == cols * 2 / 3) || (nearX && row == rows / 3 && !inSpill) {
-                    crystal(&stack, x: x + w / 2, y: y + d / 2, z: -height, blue: !nearX, rank: rank - 1)
-                }
             }
         }
+        grid.forEachCrystal(rank: rank) { crystal(&stack, cluster: $0) }
 
         // Individually jointed coping above a recessed dark drip moulding.
         stack.box(x0, y0, -9, width, depth, 3, 0x474A55, material: .stone)
@@ -819,15 +880,15 @@ enum CityVoxelProps {
 
     /// A hanging crystal cluster; `rank` (the runtime era) lengthens the
     /// shards, adds two more from Campus on, and brightens them.
-    private static func crystal(_ stack: inout CityVoxelStack, x: Int, y: Int, z: Int, blue: Bool, rank: Int = 0) {
-        let body: UInt32 = blue ? 0x67A7BE : 0x968ACD
-        let glint: UInt32 = blue ? 0xACDFE3 : 0xD4C5F7
-        let grow = 100 + 16 * rank
+    private static func crystal(_ stack: inout CityVoxelStack, cluster: IslandCrystal) {
+        let x = cluster.x, y = cluster.y, z = cluster.z, rank = cluster.rank
+        let body: UInt32 = cluster.blue ? 0x67A7BE : 0x968ACD
+        let glint: UInt32 = cluster.blue ? 0xACDFE3 : 0xD4C5F7
         let glow = UInt8(min(160, 64 + rank * 18)), shine = UInt8(min(220, 98 + rank * 24))
         var shards = [(0, 0, 14), (-4, 3, 7), (3, -3, 9)]
         if rank >= 3 { shards += [(5, 3, 6), (-3, -4, 8)] }
         for (dx, dy, base) in shards {
-            let h = base * grow / 100
+            let h = cluster.shardHeight(base)
             stack.box(x + dx - 2, y + dy - 2, z - h, 5, 5, h + 4, body, material: .glass, emission: glow)
             stack.box(x + dx, y + dy + 2, z - h, 2, 1, h, glint, material: .glass, emission: shine)
             stack.box(x + dx - 1, y + dy - 1, z - h - 3, 3, 3, 3, body, material: .glass, emission: glow &+ 10)

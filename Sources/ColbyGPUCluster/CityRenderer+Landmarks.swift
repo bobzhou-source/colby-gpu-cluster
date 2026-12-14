@@ -26,12 +26,15 @@ extension CityRenderer {
         let islandPlots = scape.plots.filter {
             $0.isCivic && (renderStyle == .voxel || civicIslandSpriteKey(for: $0, spriteAtlas: spriteAtlas) != nil)
         }
-        guard !islandPlots.isEmpty else { return .zero }
-        let footprint = golemPose.worldFootprintBounds
-        let maxShiftX = max(0, staticPaths.groundWorldBounds.maxX - 3.0 - footprint.maxX)
-        let maxShiftY = max(0, staticPaths.groundWorldBounds.maxY - 3.0 - footprint.maxY)
+        return titanWorldOffset(for: golemPose.worldFootprintBounds, in: staticPaths.groundWorldBounds, civicPlots: islandPlots)
+    }
+
+    nonisolated static func titanWorldOffset(for footprint: CGRect, in bounds: CGRect, civicPlots: [CityPlot]) -> CGSize {
+        guard !civicPlots.isEmpty else { return .zero }
+        let maxShiftX = max(0, bounds.maxX - 3.0 - footprint.maxX)
+        let maxShiftY = max(0, bounds.maxY - 3.0 - footprint.maxY)
         var neededY: CGFloat = 10.0
-        for plot in islandPlots {
+        for plot in civicPlots {
             let plotRect = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
             if footprint.maxX + 10.0 > plotRect.minX - 4.0 && footprint.minX < plotRect.maxX + 4.0 {
                 neededY = max(neededY, (plotRect.maxY + 10.0) - footprint.minY)
@@ -65,7 +68,8 @@ extension CityRenderer {
         let head = golemPose.head.worldBounds.offsetBy(dx: spriteOffset.width, dy: spriteOffset.height)
         let torso = golemPose.torso.worldBounds.offsetBy(dx: spriteOffset.width, dy: spriteOffset.height)
         let eye = golemPose.eyeOpen.worldBounds.offsetBy(dx: spriteOffset.width, dy: spriteOffset.height)
-        let headTop = golemPose.head.baseZ + golemPose.head.height + golemPose.head.domePeak
+        let supportZ = paintedRunes ? 0 : CityVoxelGolemTerrace.deckZ
+        let headTop = supportZ + golemPose.head.baseZ + golemPose.head.height + golemPose.head.domePeak
         let torsoTop = golemPose.torso.baseZ + golemPose.torso.height
         let eyeZ = golemPose.eyeOpen.baseZ + golemPose.eyeOpen.height
         let glow = 0.16 + 0.84 * load
@@ -95,7 +99,7 @@ extension CityRenderer {
                 let canopy = leafCanopy ?? IsoProjection.project(
                     shoulder.worldBounds.midX + spriteOffset.width,
                     shoulder.worldBounds.midY + spriteOffset.height,
-                    shoulder.baseZ + shoulder.height + 3
+                    supportZ + shoulder.baseZ + shoulder.height + 3
                 )
                 drawTitanFallingLeaves(context: &ctx, from: canopy, progress: winkProgress, sample: sample)
                 CityWeatherFX.drawHeartBurst(
@@ -415,10 +419,6 @@ extension CityRenderer {
 
     // MARK: - Works quarter and civic islands
 
-    func civicIslandFloatZ(for plot: CityPlot) -> CGFloat {
-        1.9 - 0.14 * CGFloat(plot.cpuBucket ?? 0)
-    }
-
     func worksChasmBounds() -> CGRect? {
         Self.worksChasmBounds(scape: scape, groundWorldBounds: staticPaths.groundWorldBounds,
                              spriteAtlas: spriteAtlas, renderStyle: renderStyle)
@@ -575,14 +575,12 @@ extension CityRenderer {
         }
     }
 
-    func enqueueWorksEntrance(queue: inout CityLiveQueue, gate: CGPoint, pending: [PendingJob], identity: ClusterIdentity,
-                                      camera: CityCamera, band: ZoomBand, date: Date, sample: CityPalette.Sample,
-                                      lighting: CityLighting.Sample, visibleRect: CGRect) {
+    func enqueueWorksEntrance(queue: inout CityLiveQueue, gate: CGPoint, camera: CityCamera, band: ZoomBand,
+                              sample: CityPalette.Sample, lighting: CityLighting.Sample, visibleRect: CGRect) {
         let x = gate.x, y = gate.y
         let p = IsoProjection.project(x, y)
         let bounds = CGRect(x: p.x - 32, y: p.y - 40, width: 75, height: 50)
         guard visibleRect.intersects(bounds) else { return }
-        let caster = shadowPainter(lighting)
         queue.shadows.add { ctx in
             for pier in CityPlacementResolver.worksGatePiers(gate: gate) {
                 Self.boxShadow(in: &ctx, footprint: pier, height: 2.6, lighting: lighting)
@@ -617,47 +615,6 @@ extension CityRenderer {
                 let plate = CGRect(x: -size.width / 2 - 2, y: -size.height / 2, width: size.width + 4, height: size.height)
                 sign.fill(Path(roundedRect: plate, cornerRadius: 2), with: .color(nightified(CalmCityStyle.paper, sample: sample, attenuation: 0.7)))
                 sign.draw(label, at: .zero, anchor: .center)
-            }
-        }
-        // Waiters stand only on the occupancy-cleared slots resolved once
-        // per layout, nearest the gate first, and face the gate.
-        let slots = staticPaths.placement.cpuQueueSlots
-        let visibleCPUWaiters = min(pending.count, slots.count)
-        let queueSpeed = 1.0 + min(1.2, Double(pending.count) * 0.03)
-        let tNow = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        for i in 0..<visibleCPUWaiters {
-            let job = pending[i]
-            let qx = slots[i].x
-            let qy = slots[i].y
-            let point = IsoProjection.project(qx, qy, 0.05)
-            let gatePoint = IsoProjection.project(x, y, 0.05)
-            queue.shadows.add { ctx in
-                caster.drawBlob(context: &ctx, at: point, key: job.user,
-                                heading: CGSize(width: gatePoint.x - point.x, height: gatePoint.y - point.y),
-                                date: date, sample: sample, lift: 0.05,
-                                role: identity.isOwn(job.user) ? .own : .researcher,
-                                action: .wait, speedMultiplier: queueSpeed)
-            }
-            let showClock = !reduceMotion && ((Int(floor(tNow / 3.0)) + i) % 4 == 0)
-            let emote = telemetryQueueEmote(jobID: job.id)
-                ?? (showClock ? (identity.isOwn(job.user) ? "emote.spark" : "emote.clock") : nil)
-            queue.enqueue(.init(id: "works-queue-\(job.id)", layer: .world, 
-                                anchor: .init(x: qx, y: qy, z: 0.05), sortKey: IsoProjection.sortKey(x: qx, y: qy),
-                                screenBounds: Self.humanSpriteBounds(at: point, spriteAtlas: spriteAtlas))) { ctx in
-                drawBlob(
-                    context: &ctx,
-                    at: point,
-                    key: job.user,
-                    heading: CGSize(width: gatePoint.x - point.x, height: gatePoint.y - point.y),
-                    date: date,
-                    sample: sample,
-                    lift: 0.05,
-                    shirtColor: carColorRGB(for: job.user).color,
-                    role: identity.isOwn(job.user) ? .own : .researcher,
-                    action: .wait,
-                    speedMultiplier: queueSpeed,
-                    emoteKey: emote
-                )
             }
         }
     }
@@ -1532,17 +1489,29 @@ extension CityRenderPolicies {
 
 
 extension CityRenderer {
-    func drawGolemTerrace(context: inout GraphicsContext, caster: CityRenderer, at anchor: CGPoint, visible: CGRect) {
-        guard voxelFrame != nil,
-              visible.intersects(CGRect(x: anchor.x - 160, y: anchor.y - 98, width: 320, height: 196)) else { return }
-        let key = "golem.terrace"
+    func enqueueGolemDeck(queue: inout CityLiveQueue, caster: CityRenderer, center: CGPoint, visible: CGRect) {
+        let footprint = CityVoxelGolemTerrace.deckFootprint(center: center)
+        let deckZ = CityVoxelGolemTerrace.deckZ
+        let deck = CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width,
+                                d: footprint.height, z1: deckZ)
+        guard visible.intersects(deck.projectedBounds.insetBy(dx: -4, dy: -4)) else { return }
+        let anchor = IsoProjection.project(center.x, center.y)
+        let key = CityVoxelGolemTerrace.receiverID
         let scale = CityVoxelGolemTerrace.deckScale
-        caster.drawVoxelShadow(context: &context, key: key, at: anchor, scale: scale, build: CityVoxelGolemTerrace.deck)
-        drawVoxel(context: &context, key: key, at: anchor, scale: scale, nearbyLights: false,
-                  build: CityVoxelGolemTerrace.deck)
+        let shadows = queue.shadows
+        shadows.add { ctx in
+            caster.drawVoxelShadow(context: &ctx, key: key, at: anchor, scale: scale, build: CityVoxelGolemTerrace.deck)
+        }
+        queue.enqueue(CitySceneEntity(id: key, sortKey: deck.centroidKey, box: deck)) { [self] ctx in
+            drawVoxel(context: &ctx, key: key, at: anchor, scale: scale, nearbyLights: false,
+                      build: CityVoxelGolemTerrace.deck)
+            var receiver = ctx
+            receiver.clip(to: CityVoxelGolemTerrace.deckSurface(center: center))
+            shadows.drawSurface(key, in: &receiver)
+        }
     }
 
-    func enqueueGolemTerrace(queue: inout CityLiveQueue, context: inout GraphicsContext, caster: CityRenderer,
+    func enqueueGolemTerrace(queue: inout CityLiveQueue, caster: CityRenderer,
                              frame f: CityFantasyFrame.Golem, visible: CGRect, date: Date,
                              pose: CityIsometricTitanGeometry, offset: CGSize, wake: Double, winking: Bool,
                              titanVisible: Bool, history: CityCreaturePresentation, birdsActive: Bool,
@@ -1557,6 +1526,7 @@ extension CityRenderer {
         // shoulder and head articulate. Only the birds follow the posed pivot.
         let x = f.center.x, y = f.center.y
         let groundZ = CityVoxelGolemTerrace.deckZ
+        let shadowReceiver = CityVoxelGolemTerrace.receiverID
 
         if defending {
             for (index, offset) in CityVoxelGolemTerrace.stones.enumerated() {
@@ -1566,12 +1536,14 @@ extension CityRenderer {
                 let point = IsoProjection.project(px, py, groundZ)
                 guard visible.insetBy(dx: -13, dy: -35).contains(point) else { continue }
                 let angle = index == 0 || index == 3 ? 15 : index == 2 ? 1 : 0
-                let scale = CityVoxelGolemTerrace.runestoneScale
+                let scale = CityVoxelGolemTerrace.detailScale
                 let height = CityScale.world(CityVoxelGolemTerrace.exposedHeight(stone: index, stage: stage)) * scale
                 let key = "golem.stone.\(index).\(stage)"
                 let build = { CityVoxelGolemTerrace.runestone(stone: index, stage: stage) }
-                caster.drawVoxelShadow(context: &context, key: key, at: point, angle: angle, scale: scale, build: build)
-                queue.add(box: .around(x: px, y: py, radius: 1.5, z0: groundZ, z1: groundZ + height),
+                queue.shadows.add(on: shadowReceiver) { ctx in
+                    caster.drawVoxelShadow(context: &ctx, key: key, at: point, angle: angle, scale: scale, build: build)
+                }
+                queue.add(box: .around(x: px, y: py, radius: CityScale.world(20) * scale, z0: groundZ, z1: groundZ + height),
                           screenBounds: nil, priority: IsoProjection.sortKey(x: px, y: py)) { [self] ctx in
                     drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: groundZ, scale: scale,
                               nearbyLights: false, build: build)
@@ -1588,12 +1560,14 @@ extension CityRenderer {
                     guard visible.insetBy(dx: -8, dy: -8).contains(point) else { continue }
                     let variant = index % 3
                     let angle = index * 5 & 15
-                    let scale = CityVoxelGolemTerrace.shardScale
+                    let scale = CityVoxelGolemTerrace.detailScale
                     let key = "golem.shard.\(variant)"
                     let build = { CityVoxelGolemTerrace.shard(variant: variant) }
                     let elevation = Int(((z - groundZ) * CityScale.groundTexelsPerWorldUnit / scale / 8).rounded()) * 8
-                    caster.drawVoxelShadow(context: &context, key: key, at: IsoProjection.project(px, py, groundZ),
-                                           angle: angle, scale: scale, elevation: elevation, build: build)
+                    queue.shadows.add(on: shadowReceiver) { ctx in
+                        caster.drawVoxelShadow(context: &ctx, key: key, at: IsoProjection.project(px, py, groundZ),
+                                               angle: angle, scale: scale, elevation: elevation, build: build)
+                    }
                     queue.add(box: .around(x: px, y: py, radius: 0.6, z0: z, z1: z + 1),
                               screenBounds: nil, priority: IsoProjection.sortKey(x: px, y: py)) { [self] ctx in
                         drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: z, scale: scale,
@@ -1614,8 +1588,11 @@ extension CityRenderer {
                 let key = "golem.wildflowers.\(variant).\(stage)"
                 let scale = CityVoxelGolemTerrace.flowerScale
                 let build = { CityVoxelGolemTerrace.flowers(variant: variant, stage: stage) }
-                caster.drawVoxelShadow(context: &context, key: key, at: point, angle: angle, scale: scale, build: build)
-                queue.add(box: .around(x: px, y: py, radius: 1.1, z0: groundZ, z1: groundZ + 1.6),
+                queue.shadows.add(on: shadowReceiver) { ctx in
+                    caster.drawVoxelShadow(context: &ctx, key: key, at: point, angle: angle, scale: scale, build: build)
+                }
+                queue.add(box: .around(x: px, y: py, radius: CityScale.world(19) * scale, z0: groundZ,
+                                       z1: groundZ + CityVoxelGolemTerrace.flowerHeight),
                           screenBounds: nil, priority: IsoProjection.sortKey(x: px, y: py)) { [self] ctx in
                     drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: groundZ, scale: scale, build: build)
                 }
@@ -1623,7 +1600,7 @@ extension CityRenderer {
         }
         let posedBounds = pose.worldFootprintBounds
         let perchWorld = CGPoint(x: posedBounds.midX + offset.width, y: posedBounds.midY + offset.height)
-        let perchPivot = IsoProjection.project(perchWorld.x, perchWorld.y)
+        let perchPivot = IsoProjection.project(perchWorld.x, perchWorld.y, groundZ)
         guard visible.insetBy(dx: -95, dy: -120).contains(perchPivot) else { return }
         let startle = reduceMotion ? 0 : Self.panicWave(elapsed: panicElapsed, duration: 5)
         let panic = startle > 0 ? Self.wildlifePanic(at: perchWorld, sources: panicSources, radius: 100) : nil
@@ -1641,17 +1618,17 @@ extension CityRenderer {
                         let heading = panic.heading + (index == 0 ? -0.36 : 0.36)
                         let distance = flight * (10 + 2 * CGFloat(index))
                         let point = IsoProjection.project(perchWorld.x + cos(heading) * distance,
-                                                          perchWorld.y + sin(heading) * distance, flight * 7)
+                                                          perchWorld.y + sin(heading) * distance, groundZ + flight * 7)
                         let anchor = CGPoint(x: perch.x + point.x - perchPivot.x, y: perch.y + point.y - perchPivot.y)
                         let beat = (Int(time * 11) + index) & 3
                         drawVoxel(context: &ctx, key: "kaiju.wood-bird.\(beat)", at: anchor,
-                                  angle: CityVoxelStack.angleStep(heading: heading), scale: 2.1, nearbyLights: false) {
+                                  angle: CityVoxelStack.angleStep(heading: heading), scale: 0.8, nearbyLights: false) {
                             CityKaijuVignetteFX.bird(beat: beat)
                         }
                     } else {
                         let peck = !reduceMotion && (Int(time * 1.3 + Double(index) * 1.7) % 5 == 0) ? 1 : 0
                         drawVoxel(context: &ctx, key: CityVoxelFantasy.birdKey(beat: peck), at: perch,
-                                  angle: index == 0 ? 3 : 13, scale: 2.1, nearbyLights: false) {
+                                  angle: index == 0 ? 3 : 13, scale: 0.8, nearbyLights: false) {
                             CityVoxelFantasy.bird(beat: peck)
                         }
                     }
@@ -1664,8 +1641,9 @@ extension CityRenderer {
                 let u = (cycle + CGFloat(index) * 0.617).truncatingRemainder(dividingBy: 1)
                 guard u > 0.10, u < 0.90 else { continue }
                 let phase = u * 2 * .pi + CGFloat(index)
-                let point = IsoProjection.project(x + bed.x + sin(phase) * 0.8, y + bed.y + u * 0.9,
-                                                  groundZ + 1.1 + u * 2.5)
+                let height = CityVoxelGolemTerrace.flowerHeight
+                let point = IsoProjection.project(x + bed.x + sin(phase) * 0.48, y + bed.y + u * 0.54,
+                                                  groundZ + height * (0.72 + 2.6 * u))
                 if night > 0.45 && (index % 2 == 0 || sin(phase) > 0) {
                     CityFantasyFX.addTexel(&fireflies, point, 10)
                 } else {
@@ -1710,7 +1688,7 @@ extension CityRenderer {
         for (treeIndex, tree) in trees.enumerated() {
             let dx = tree.x - source.x, dy = tree.y - source.y
             let heading = atan2(dy, dx)
-            let canopy = CityScale.world(tree.standardHeightTexels) * 0.89
+            let canopy = staticPaths.forestSurfaceZ(tree) + CityVoxelTree.model(for: tree).height(tree) * 0.89
             for bird in 0..<2 {
                 let elapsed = seconds - Double(treeIndex) * 0.15 - Double(bird) * 0.18
                 guard elapsed >= 0, elapsed < 2.05 else { continue }
@@ -1730,7 +1708,7 @@ extension CityRenderer {
                     var draw = ctx
                     draw.opacity *= alpha
                     drawVoxel(context: &draw, key: "kaiju.wood-bird.\(beat)", at: point, angle: facing,
-                              surfaceZ: z, scale: 2.4, nearbyLights: false) { CityKaijuVignetteFX.bird(beat: beat) }
+                              surfaceZ: z, scale: 0.8, nearbyLights: false) { CityKaijuVignetteFX.bird(beat: beat) }
                 }
             }
         }

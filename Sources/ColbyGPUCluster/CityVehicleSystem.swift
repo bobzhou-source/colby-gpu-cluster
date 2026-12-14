@@ -34,6 +34,7 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
     enum Kind: Equatable, Sendable {
         case curb(plotID: String, hash: Int)
         case commute(RGB)
+        case service(packing: Bool)
         case queued(RGB)
         case ambient(direction: CGVector, forward: Bool, brightness: Double)
         case ferry(ahead: CGPoint, behind: CGPoint, station: CGFloat)
@@ -70,6 +71,7 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
         switch kind {
         case let .curb(_, hash): return hash & Int.max
         case .queued, .commute: return commuteStyleSeed ?? 0
+        case .service: return 9
         case .ambient: return cityStableByteHash(id) & Int.max
         case .ferry: preconditionFailure("The ferry is not a road vehicle")
         }
@@ -112,14 +114,17 @@ struct CityVehicle: Equatable, Identifiable, Sendable {
 
     var voxelCenter: CGPoint { worldPosition }
 
-    /// Road traffic and parking stay at street grade.
-    var surfaceZ: CGFloat = 0
+    /// The roadway climbs onto the deck; the ferry passes underneath it.
+    var surfaceZ: CGFloat {
+        if case .ferry = kind { return 0 }
+        return CityBridge.deck.contains(worldPosition) ? CityBridge.deckZ : 0
+    }
 
     /// Parking state, independent of the frame's light policy.
     var canRunLights: Bool {
         switch kind {
         case .curb, .ferry: return false
-        case .commute: return !parked
+        case .commute, .service: return !parked
         case .queued, .ambient: return true
         }
     }
@@ -131,6 +136,7 @@ struct CityVehicleFrame: Sendable {
     let ambient: [CityVehicle]
     let ferry: CityVehicle
     let recentDropoffs: [CityVehicleSystem.Dropoff]
+    let repairDeployments: [String: CGPoint]
 }
 
 /// Trip lifecycles follow scheduler observations, never the camera. Frame
@@ -238,6 +244,124 @@ struct CityVehicleSystem {
     private var ferryClock: (date: Date, phase: TimeInterval, travel: TimeInterval)?
     private(set) var recentDropoffs: [Dropoff] = []
     private var traffic = TrafficState()
+    private var fleet: [FleetTrip] = []
+    private var fleetLayoutID: UUID?
+    private var fleetRuins: [String: RuinTier] = [:]
+    private var fleetFreeing: Set<String> = []
+    private var rubble: [StreetCell: [CGRect]] = [:]
+
+    private struct FleetRequest {
+        let plotID: String
+        let ruin: RuinTier?
+
+        var packing: Bool { ruin == nil }
+        var priority: Int { ruin.map { $0.rawValue + 1 } ?? 0 }
+    }
+
+    private struct FleetTrip {
+        enum Phase { case waiting, arriving, parked, leaving }
+
+        let node: String
+        let id: String
+        let spot: CityParkingSpot
+        var request: FleetRequest
+        var phase: Phase = .waiting
+        var requested = true
+        var readyAt: Date
+        var station: CGFloat = 0
+        var speed: CGFloat = 0
+
+        var lane: CityWorldDirector.RouteMetrics { phase == .leaving ? spot.route.outbound : spot.route.inbound }
+
+        func participant() -> CityTrafficParticipant {
+            let lane = lane
+            let style = CityScale.Vehicle.serviceTruck
+            let seat = CityVehicleSystem.roadSeat(lane, distance: station)
+            let ahead = CityVehicleSystem.roadSeat(lane, distance: station + max(1, speed) * CityTrafficControl.conflictHorizon)
+            // Ease through the turnout and stop well inside the parking lines.
+            let cruise = min(4.8, max(0.6, (lane.length - station) * 1.5))
+            return CityTrafficParticipant(id: id, position: CGPoint(x: seat.x, y: seat.y), heading: seat.direction,
+                                          length: style.length, speed: speed, cruise: cruise, width: style.width,
+                                          ahead: (CGPoint(x: ahead.x, y: ahead.y), ahead.direction))
+        }
+
+        func renderSeat() -> Seat {
+            if phase == .parked {
+                return Seat(x: spot.center.x, y: spot.center.y, alongX: spot.heading.dx != 0, direction: spot.heading)
+            }
+            let seat = CityVehicleSystem.roadSeat(lane, distance: station)
+            // Nose-in stalls back into the aisle without flipping in place.
+            // The right-of-way model still uses the direction of travel.
+            if phase == .leaving, station < (lane.segments.first?.length ?? 0),
+               seat.direction.dx * spot.heading.dx + seat.direction.dy * spot.heading.dy < -0.5 {
+                return Seat(x: seat.x, y: seat.y, alongX: spot.heading.dx != 0, direction: spot.heading)
+            }
+            return seat
+        }
+
+        func vehicle(braking: Bool) -> CityVehicle {
+            let parked = phase == .parked
+            let seat = renderSeat()
+            let task = request.packing
+                ? (parked ? "Loading at the reserved berth" : "Dispatch pickup")
+                : (parked ? "Repair crew deployed" : "Repair crew en route")
+            return CityVehicle(id: id, x: seat.x, y: seat.y, alongX: seat.alongX,
+                               kind: .service(packing: request.packing), voxelDirection: seat.direction,
+                               parked: parked, reasonText: "\(phase == .leaving ? "Returning to depot" : task) · \(node)",
+                               braking: braking)
+        }
+    }
+
+    /// Sparse 8-wu tiles: town traffic only inspects rubble and fleeing
+    /// people within the few cells it can reach before braking.
+    private struct StreetCell: Hashable {
+        static let size: CGFloat = 8
+        let x: Int
+        let y: Int
+
+        init(x: Int, y: Int) { self.x = x; self.y = y }
+
+        init(_ point: CGPoint) {
+            self.init(x: Int(floor(point.x / Self.size)), y: Int(floor(point.y / Self.size)))
+        }
+    }
+
+    private struct StreetCautions {
+        let rubble: [StreetCell: [CGRect]]
+        let fleeing: [StreetCell: [CGPoint]]
+
+        init(rubble: [StreetCell: [CGRect]], fleeing: [CGPoint]) {
+            self.rubble = rubble
+            self.fleeing = Dictionary(grouping: fleeing, by: StreetCell.init)
+        }
+
+        func limit(_ decision: inout CityTrafficControl.Decision, for car: CityTrafficParticipant) {
+            guard !rubble.isEmpty || !fleeing.isEmpty else { return }
+            let cell = StreetCell(car.position)
+            if decision.target > 1.4, rubble[cell]?.contains(where: { $0.contains(car.position) }) == true {
+                decision = .init(target: 1.4, reason: .rubble)
+            }
+            guard !fleeing.isEmpty, decision.target > 0 else { return }
+            let lookahead = CityTrafficControl.lookahead
+            let halfLength = car.length / 2
+            let halfWidth = car.width / 2
+            for y in (cell.y - 1)...(cell.y + 1) {
+                for x in (cell.x - 1)...(cell.x + 1) {
+                    guard let people = fleeing[StreetCell(x: x, y: y)] else { continue }
+                    for person in people {
+                        let dx = person.x - car.position.x, dy = person.y - car.position.y
+                        let along = dx * car.heading.dx + dy * car.heading.dy
+                        let lateral = abs(dx * car.heading.dy - dy * car.heading.dx)
+                        guard along >= 0, along <= lookahead, lateral < halfWidth + 1.2 else { continue }
+                        let safe = lateral < halfWidth + 0.40
+                            ? CityTrafficControl.safeSpeed(distance: along - halfLength - 0.6)
+                            : CGFloat(1.65)
+                        if safe < decision.target { decision = .init(target: safe, reason: .pedestrian) }
+                    }
+                }
+            }
+        }
+    }
 
     /// Stateful right-of-way simulation shared by ambient and commute cars.
     /// Ambient drivers carry their own route distance and speed. Commute cars
@@ -522,6 +646,15 @@ struct CityVehicleSystem {
         // Reserve the rendered body with a little clearance, not a full
         // following gap on both axes: an adjacent lane remains independent.
         let clearance: CGFloat = 0.015
+        let truckStyle = CityScale.Vehicle.serviceTruck
+        let movingTrucks = fleet.compactMap { truck -> (center: CGPoint, heading: CGVector, bounds: CGRect)? in
+            guard truck.phase == .arriving || truck.phase == .leaving else { return nil }
+            let seat = truck.renderSeat()
+            let center = CGPoint(x: seat.x, y: seat.y)
+            let heading = CityVehicleHeading(direction: seat.direction).direction
+            let bounds = CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: truckStyle)
+            return (center, heading, bounds)
+        }
         for (trip, desired) in trips {
             var station = desired
             while true {
@@ -530,18 +663,25 @@ struct CityVehicleSystem {
                 let heading = CityVehicleHeading(direction: seat.direction).direction
                 let bounds = CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: trip.style)
                     .insetBy(dx: -clearance, dy: -clearance)
-                if let blocker = placed.first(where: { other in
-                    bounds.intersects(other.footprint) && CityTrafficControl.bodiesOverlap(
+                func overlaps(_ point: CGPoint, direction: CGVector, style: CityScale.Vehicle, rect: CGRect) -> Bool {
+                    bounds.intersects(rect) && CityTrafficControl.bodiesOverlap(
                         center, heading, trip.style.length, trip.style.width,
-                        CGPoint(x: other.seat.x, y: other.seat.y), other.heading,
-                        other.trip.style.length, other.trip.style.width, margin: clearance)
-                }) {
+                        point, direction, style.length, style.width, margin: clearance)
+                }
+                let otherCar = placed.first {
+                    overlaps(CGPoint(x: $0.seat.x, y: $0.seat.y), direction: $0.heading,
+                             style: $0.trip.style, rect: $0.footprint)
+                }.map { (center: CGPoint(x: $0.seat.x, y: $0.seat.y), style: $0.trip.style) }
+                let blocker = otherCar ?? movingTrucks.first {
+                    overlaps($0.center, direction: $0.heading, style: truckStyle, rect: $0.bounds)
+                }.map { (center: $0.center, style: truckStyle) }
+                if let blocker {
                     guard station > trip.firstStation else {
                         waiting.append(trip)
                         break
                     }
-                    let separation = hypot(seat.x - blocker.seat.x, seat.y - blocker.seat.y)
-                    let gap = Self.followingGap(leader: blocker.trip.style, follower: trip.style)
+                    let separation = hypot(seat.x - blocker.center.x, seat.y - blocker.center.y)
+                    let gap = Self.followingGap(leader: blocker.style, follower: trip.style)
                     station = max(trip.firstStation, station - max(0.08, (gap - separation) / 2))
                 } else {
                     let elapsed = station == desired ? trip.elapsed : trip.elapsed(at: station)
@@ -621,17 +761,81 @@ struct CityVehicleSystem {
         dropoffTickets.removeAll { $0.date <= date }
     }
 
-    /// `walkers` are pedestrian positions; any walker on a crosswalk ahead
-    /// holds traffic behind the stop bar.
+    private mutating func reconcileFleet(scape: CityScape, placement: CityPlacementPlan, layoutID: UUID?,
+                                         ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives,
+                                         date: Date, reduceMotion: Bool) {
+        let freeing = Set(telemetry.plots.lazy.filter { $0.value.freeingSoonSeconds != nil }.map(\.key))
+        let newLayout = fleetLayoutID != layoutID
+        if newLayout {
+            fleet.removeAll()
+            fleetLayoutID = layoutID
+        }
+        if newLayout || fleetRuins != ruinTiers || fleetFreeing != freeing {
+            fleetRuins = ruinTiers
+            fleetFreeing = freeing
+            rubble.removeAll(keepingCapacity: true)
+            var requests: [String: FleetRequest] = [:]
+            for plot in scape.plots {
+                let ruin = ruinTiers[plot.id]
+                if ruin == .collapsed, !plot.isCivic {
+                    let caution = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).insetBy(dx: -4.2, dy: -4.2)
+                    let lo = StreetCell(CGPoint(x: caution.minX, y: caution.minY))
+                    let hi = StreetCell(CGPoint(x: caution.maxX, y: caution.maxY))
+                    for y in lo.y...hi.y {
+                        for x in lo.x...hi.x { rubble[StreetCell(x: x, y: y), default: []].append(caution) }
+                    }
+                }
+                let node = plot.node.name
+                guard ruin != nil || freeing.contains(plot.id), placement.fleetSpots[node] != nil else { continue }
+                let candidate = FleetRequest(plotID: plot.id, ruin: ruin)
+                if let known = requests[node], known.priority > candidate.priority
+                    || (known.priority == candidate.priority && known.plotID < plot.id) { continue }
+                requests[node] = candidate
+            }
+            for index in fleet.indices {
+                let request = requests.removeValue(forKey: fleet[index].node)
+                fleet[index].requested = request != nil
+                if let request { fleet[index].request = request }
+            }
+            for (node, request) in requests {
+                guard let spot = placement.fleetSpots[node] else { continue }
+                fleet.append(FleetTrip(node: node, id: "fleet-\(node)", spot: spot, request: request, readyAt: date))
+            }
+            // Repairs get the shared bridge entry before loading pickups.
+            fleet.sort {
+                $0.request.priority == $1.request.priority
+                    ? $0.node < $1.node : $0.request.priority > $1.request.priority
+            }
+        }
+        fleet.removeAll { !$0.requested && ($0.phase == .waiting || reduceMotion) }
+        for index in fleet.indices {
+            if reduceMotion {
+                fleet[index].phase = .parked
+                fleet[index].speed = 0
+            } else if fleet[index].phase == .parked && !fleet[index].requested {
+                fleet[index].phase = .leaving
+                fleet[index].station = 0
+                fleet[index].readyAt = date
+            }
+        }
+    }
+
+    /// Walkers occupying a marked crossing hold traffic at the bar; fleeing
+    /// people also get right-of-way wherever they spill into a lane.
     mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool,
                         drawsQueue: Bool, drawsCommute: Bool, riverTempo: Double,
                         walkers: [CGPoint] = [], ufoNotice: CityUFOGroundNotice? = nil,
-                        ferry: CityVehicle? = nil, ruinTiers: [String: RuinTier] = [:]) -> CityVehicleFrame {
+                        ferry: CityVehicle? = nil, ruinTiers: [String: RuinTier] = [:],
+                        telemetry: CityTelemetryDirectives = .empty, fleeing: [CGPoint] = [],
+                        layoutID: UUID? = nil) -> CityVehicleFrame {
         placeQueue(anchors: placement.queueAnchors, date: date)
         commuteSpots = placement.commuteSpots
+        reconcileFleet(scape: scape, placement: placement, layoutID: layoutID, ruinTiers: ruinTiers,
+                       telemetry: telemetry, date: date, reduceMotion: reduceMotion)
         let activeAmbient = min(scape.ambientTraffic.driverCount, ambientTrafficCount(runningJobs: scape.runningJobs))
         if !reduceMotion {
-            advanceTraffic(to: date, scape: scape, walkers: walkers, active: activeAmbient, ufoNotice: ufoNotice)
+            advanceTraffic(to: date, scape: scape, walkers: walkers, active: activeAmbient, ufoNotice: ufoNotice,
+                           cautions: StreetCautions(rubble: rubble, fleeing: fleeing))
         }
         publishDropoffs(at: date, placement: placement)
         var commute: [String: [CityVehicle]] = [:]
@@ -642,34 +846,25 @@ struct CityVehicleSystem {
                                                 date: date, reduceMotion: reduceMotion, spaced: spaced)
             }
         }
-        // Service dispatch uses the same occupancy-validated berth geometry
-        // as commuters. Never park over a job's assigned or departing car.
-        for (id, tier) in ruinTiers where tier == .quarantined {
-            guard let spots = placement.commuteSpots[id],
-                  let index = spots.indices.first(where: { index in
-                      !commuters(in: id).contains { $0.parkingSlot == index }
-                  }) else { continue }
-            let spot = spots[index]
-            let hash = (cityStableByteHash(id) & Int.max) % 1_000_000 * 10 + 9
-            commute[id, default: []].append(CityVehicle(
-                id: "repair-\(id)", x: spot.center.x, y: spot.center.y, alongX: spot.heading.dx != 0,
-                kind: .curb(plotID: id, hash: hash), voxelDirection: spot.heading, parked: true,
-                reasonText: "Repair crew dispatched", surfaceZ: spot.surfaceZ
-            ))
+        var repairDeployments: [String: CGPoint] = [:]
+        for trip in fleet where trip.phase != .waiting {
+            let plotID = trip.request.plotID
+            commute[plotID, default: []].append(trip.vehicle(braking: traffic.memory[trip.id]?.braking == true))
+            if trip.phase == .parked, !trip.request.packing { repairDeployments[plotID] = trip.spot.walkAccess }
         }
         return CityVehicleFrame(
             commuteByPlotID: commute, queue: drawsQueue ? queue.map { $0.pose(at: date, reduceMotion: reduceMotion) } : [],
             ambient: reduceMotion ? scape.ambientTraffic.sample(at: date, reduceMotion: true, count: activeAmbient)
                 : ambientVehicles(scape.ambientTraffic, active: activeAmbient, at: date),
             ferry: ferry ?? sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo),
-            recentDropoffs: recentDropoffs
+            recentDropoffs: recentDropoffs, repairDeployments: repairDeployments
         )
     }
 
     // MARK: - Right-of-way stepping
 
     private mutating func advanceTraffic(to date: Date, scape: CityScape, walkers: [CGPoint], active: Int,
-                                         ufoNotice: CityUFOGroundNotice?) {
+                                         ufoNotice: CityUFOGroundNotice?, cautions: StreetCautions) {
         let ambient = scape.ambientTraffic
         let signature = ambient.signature
         if traffic.signature != signature || traffic.clock.map({ date < $0 || date.timeIntervalSince($0) > Self.trafficResetGap }) ?? true {
@@ -684,7 +879,7 @@ struct CityVehicleSystem {
                 memory: [:], commuteSpeeds: traffic.commuteSpeeds
             )
         }
-        guard var clock = traffic.clock else { return }
+        guard var clock = traffic.clock, clock.addingTimeInterval(Self.trafficStep) <= date else { return }
         let occupied = scape.trafficControl.crosswalkOccupancy(walkers)
         // Walkers and commuters are only known for "now"; replayed warm-up
         // seconds drive the ambient fleet alone.
@@ -694,11 +889,13 @@ struct CityVehicleSystem {
             let live = clock > liveFrom
             let current = clock > date.addingTimeInterval(-1)
             stepTraffic(at: clock, dt: Self.trafficStep, scape: scape, active: active,
-                        occupied: current ? occupied : [], includeCommute: live, ufoNotice: current ? ufoNotice : nil)
+                        occupied: current ? occupied : [], includeCommute: live,
+                        ufoNotice: current ? ufoNotice : nil, cautions: current ? cautions : nil)
         }
         traffic.clock = clock
-        let present = Set((0..<active).map(ambient.driverID)).union(movingPlots.flatMap { commuters(in: $0).map(\.id) })
-        if traffic.memory.count > present.count + 24 {
+        if traffic.memory.count > active + movingPlots.count + fleet.count + 24 {
+            let present = Set((0..<active).map(ambient.driverID))
+                .union(movingPlots.flatMap { commuters(in: $0).map(\.id) }).union(fleet.map(\.id))
             traffic.memory = traffic.memory.filter { present.contains($0.key) }
             traffic.commuteSpeeds = traffic.commuteSpeeds.filter { present.contains($0.key) }
         }
@@ -706,7 +903,7 @@ struct CityVehicleSystem {
 
     private mutating func stepTraffic(at time: Date, dt: TimeInterval, scape: CityScape, active: Int,
                                       occupied: [(crosswalk: Int, walker: CGPoint)], includeCommute: Bool,
-                                      ufoNotice: CityUFOGroundNotice?) {
+                                      ufoNotice: CityUFOGroundNotice?, cautions: StreetCautions?) {
         let ambient = scape.ambientTraffic
         let control = scape.trafficControl
         var participants: [CityTrafficParticipant] = []
@@ -752,6 +949,28 @@ struct CityVehicleSystem {
                 commuting.append((position, free))
             }
         }
+        let fleetStart = participants.count
+        var driving: [Int] = []
+        if includeCommute, !fleet.isEmpty {
+            for index in fleet.indices where fleet[index].readyAt <= time
+                && (fleet[index].phase == .arriving || fleet[index].phase == .leaving) {
+                driving.append(index)
+                participants.append(fleet[index].participant())
+            }
+            if let index = fleet.firstIndex(where: { $0.phase == .waiting && $0.readyAt <= time }) {
+                let truck = fleet[index].participant()
+                let clear = !participants.contains {
+                    let reach = Self.followingGap(leader: .serviceTruck, follower: .serviceTruck) + $0.speed * 0.2
+                    return abs($0.position.x - truck.position.x) < 1.2 && abs($0.position.y - truck.position.y) < reach
+                }
+                if clear {
+                    fleet[index].phase = .arriving
+                    traffic.memory[truck.id] = nil
+                    driving.append(index)
+                    participants.append(truck)
+                }
+            }
+        }
         let clock = time.timeIntervalSinceReferenceDate
         var decisions: [CityTrafficControl.Decision] = []
         decisions.reserveCapacity(participants.count)
@@ -760,6 +979,7 @@ struct CityVehicleSystem {
             var memory = traffic.memory[car.id] ?? CityTrafficMemory()
             var decision = control.decide(index, among: participants, memory: &memory,
                                           occupiedCrosswalks: occupied, date: time, clock: clock, dt: dt)
+            cautions?.limit(&decision, for: car)
             if let ufoNotice, ufoNotice.contains(car.position), control.canPauseForUFO(car) {
                 decision = .init(target: 0, reason: .ufo)
             }
@@ -787,6 +1007,29 @@ struct CityVehicleSystem {
             let delay = min(trip.elapsed, (trip.elapsed - car.position.elapsed) + dt * Double(1 - throttle))
             if delay > 0 { delayCommute(trip.id, in: trip.plotID, by: delay) }
         }
+        var completed = false
+        for (offset, index) in driving.enumerated() {
+            let id = fleet[index].id
+            var memory = traffic.memory[id] ?? CityTrafficMemory()
+            let speed = CityTrafficControl.apply(decisions[fleetStart + offset], speed: fleet[index].speed,
+                                                 memory: &memory, dt: dt)
+            traffic.memory[id] = memory
+            fleet[index].speed = speed
+            fleet[index].station += speed * CGFloat(dt)
+            guard fleet[index].station >= fleet[index].lane.length else { continue }
+            fleet[index].speed = 0
+            fleet[index].station = 0
+            traffic.memory[id] = nil
+            if fleet[index].phase == .arriving, fleet[index].requested {
+                fleet[index].phase = .parked
+            } else if fleet[index].phase == .arriving {
+                fleet[index].phase = .leaving
+            } else {
+                fleet[index].phase = .waiting
+                completed = true
+            }
+        }
+        if completed { fleet.removeAll { $0.phase == .waiting && !$0.requested } }
     }
 
     /// Holds one commuter's eased trip in place by pushing its clock back.

@@ -121,7 +121,9 @@ enum CityVoxelWaterfront {
     /// It only exists while the ferry is moored, not in the static graph.
     static let gangwayX: CGFloat = 4.5
     static let boardingPoint = world(gangwayX, CGFloat(hullSideY) + 1.5)
-    static var boardingZ: CGFloat { CityWaterline.surfaceZ + 6 / texelsPerWorldUnit }
+    static var boardingZ: CGFloat {
+        CityWaterline.surfaceZ + CGFloat(CityVoxelWatercraft.ferryDeckTexels) / CityVoxelWatercraft.texelsPerWorldUnit
+    }
 
     static func deckEdge(atX x: Int) -> Int {
         deckSpans.first { $0.x.contains(x) }?.edge ?? deckSpans[deckSpans.count - 1].edge

@@ -62,8 +62,8 @@ extension CityRenderer {
                     guard !ruinClearsLeisure(at: table) else { continue }
                     let baseZ = scape.groundZ(x: table.x, y: table.y)
                     guard visible.contains(IsoProjection.project(table.x, table.y, baseZ)) else { continue }
-                    field.emit(SIMD3(Float(table.x), Float(table.y),
-                                     Float(baseZ + CityScale.Prop.bistroTable.height + 0.12)),
+                    field.emit(SIMD3(Float(table.x), Float(table.y + CityScale.world(2)),
+                                     Float(baseZ + CityScale.Prop.bistroTable.height - CityScale.world(1) / 2)),
                                0xFFB45E, 2.6, 1.05)
                 }
             }
@@ -83,9 +83,9 @@ extension CityRenderer {
     /// it passes behind or under the span.
     static let bridgeHull: Path = {
         let deck = CityBridge.deck
-        let x0 = deck.minX - CityBridge.parapetDepth, x1 = CityBridge.faceX + CityScale.world(5)
+        let x0 = deck.minX - CityBridge.parapetDepth, x1 = CityBridge.faceX + 5 / CityBridge.modelTexelsPerWorldUnit
         let y0 = deck.minY, y1 = deck.maxY
-        let z0 = -CityBridge.waterDrop, z1 = CityBridge.deckZ + CityBridge.parapetHeight
+        let z0 = CityWaterline.surfaceZ, z1 = CityBridge.deckZ + CityBridge.parapetHeight
         var path = Path()
         path.addLines([
             IsoProjection.project(x0, y0, z1), IsoProjection.project(x1, y0, z1), IsoProjection.project(x1, y0, z0),
@@ -105,28 +105,80 @@ extension CityRenderer {
         }
     }
 
+    /// Two shallow granite wedges, divided into alternating pavers. The
+    /// short lip joins the deck exactly and the opposite edge is road grade.
+    private static let bridgeThresholds: (light: Path, dark: Path, riser: Path) = {
+        var light = Path(), dark = Path(), riser = Path()
+        let z = CityBridge.deckZ
+        for (index, ramp) in CityBridge.approachRamps.enumerated() {
+            let (roadY, deckY) = index == 0 ? (ramp.minY, ramp.maxY) : (ramp.maxY, ramp.minY)
+            let blockCount = max(1, Int((ramp.width / 0.65).rounded()))
+            let blockWidth = ramp.width / CGFloat(blockCount)
+            for i in 0..<blockCount {
+                let x0 = ramp.minX + CGFloat(i) * blockWidth
+                let x1 = x0 + blockWidth
+                let points = [IsoProjection.project(x0, roadY), IsoProjection.project(x1, roadY),
+                              IsoProjection.project(x1, deckY, z), IsoProjection.project(x0, deckY, z)]
+                if (i + index).isMultiple(of: 2) {
+                    light.addLines(points)
+                    light.closeSubpath()
+                } else {
+                    dark.addLines(points)
+                    dark.closeSubpath()
+                }
+            }
+            riser.addLines([IsoProjection.project(ramp.maxX, roadY), IsoProjection.project(ramp.maxX, deckY),
+                            IsoProjection.project(ramp.maxX, deckY, z)])
+            riser.closeSubpath()
+        }
+        return (light, dark, riser)
+    }()
+
+    private static let bridgeSpanTop: Path = {
+        let footprint = CityBridge.deck.insetBy(dx: -CityBridge.parapetDepth, dy: 0)
+        var top = Path()
+        top.addLines(CitySceneStaticPaths.projectedCorners(footprint, z: CityBridge.deckZ))
+        top.closeSubpath()
+        return top
+    }()
+
     /// Cobbled deck, near spandrel face and arches. Painted on the ground
     /// layer: the deck top within the paved deck (plus parapet footings),
     /// the face only where it hangs over the river. Like the roads, the deck
     /// takes its lamp light from the ground pools drawn over it, so the
     /// stamp itself is unlit and never re-rasterizes for passing headlights.
     func drawVoxelBridgeSpan(context: inout GraphicsContext, visibleRect: CGRect) {
-        guard voxelFrame != nil, visibleRect.intersects(Self.bridgeHull.boundingRect) else { return }
+        guard let voxelFrame, visibleRect.insetBy(dx: -16, dy: -16).intersects(Self.bridgeHull.boundingRect) else { return }
         let deck = CityBridge.deck
-        let origin = IsoProjection.project(deck.midX, deck.midY, 0)
-        var top = Path()
-        top.addLines(CitySceneStaticPaths.projectedCorners(deck.insetBy(dx: -CityBridge.parapetDepth, dy: 0),
-                                                           z: CityBridge.deckZ))
-        top.closeSubpath()
+        let deckZ = CityBridge.deckZ
+        let origin = IsoProjection.project(deck.midX, deck.midY, deckZ)
+        let opening = staticPaths.river
+        var water = context
+        water.clip(to: opening)
+        water.clip(to: opening.offsetBy(dx: 0, dy: CityWaterline.screenDrop))
+        drawVoxelShadow(context: &water, key: "prop.bridge.span",
+                        at: IsoProjection.project(deck.midX, deck.midY, CityWaterline.surfaceZ),
+                        scale: CityBridge.modelScale, build: CityVoxelProps.bridgeSpan)
+
+        func granite(_ color: RGB) -> Color {
+            let stone = voxelFrame.storm ? Self.mixed(color, CalmCityStyle.ink, 0.32) : color
+            return nightified(stone, sample: voxelFrame.sample)
+        }
+        let thresholds = Self.bridgeThresholds
+        context.fill(thresholds.riser, with: .color(granite(RGB(r: 115, g: 106, b: 96))))
+        context.fill(thresholds.light, with: .color(granite(RGB(r: 174, g: 165, b: 151))))
+        context.fill(thresholds.dark, with: .color(granite(RGB(r: 151, g: 144, b: 135))))
+
+        let top = Self.bridgeSpanTop
         for pass in 0..<2 {
             var ctx = context
             if pass == 0 {
                 ctx.clip(to: top)
             } else {
-                ctx.clip(to: staticPaths.river)
+                ctx.clip(to: opening)
                 ctx.clip(to: top, options: .inverse)
             }
-            drawVoxel(context: &ctx, key: "prop.bridge.span", at: origin, scale: CityBridge.modelScale,
+            drawVoxel(context: &ctx, key: "prop.bridge.span", at: origin, surfaceZ: deckZ, scale: CityBridge.modelScale,
                       nearbyLights: false, build: CityVoxelProps.bridgeSpan)
         }
     }

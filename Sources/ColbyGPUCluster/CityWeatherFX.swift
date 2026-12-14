@@ -232,6 +232,27 @@ enum CityWeatherFX {
         return ripples
     }
 
+    static func drawPuddles(_ anchors: [CityRoadNetwork.Puddle], in context: inout GraphicsContext,
+                            sample: CityPalette.Sample, intensity: Double) {
+        guard !anchors.isEmpty else { return }
+        var fringe = Path(), surface = Path(), glints = Path()
+        for anchor in anchors {
+            let center = anchor.projected
+            let rx = anchor.radius * IsoProjection.s * 1.41421356
+            let ry = anchor.radius * IsoProjection.fy * 1.41421356
+            let bowl = CGRect(x: center.x - rx, y: center.y - ry, width: 2 * rx, height: 2 * ry)
+            fringe.addEllipse(in: bowl)
+            surface.addEllipse(in: bowl.insetBy(dx: rx * 0.07, dy: ry * 0.12))
+            glints.addEllipse(in: CGRect(x: center.x - rx * 0.57, y: center.y - ry * 0.54,
+                                        width: rx * 1.01, height: ry * 0.17))
+        }
+        let basin = Color(red: 0.04, green: 0.075, blue: 0.12)
+        let sheen = mix(sample.skyHorizon, CalmCityStyle.water, 0.25).color
+        context.fill(fringe, with: .color(basin.opacity(0.16 + 0.12 * intensity)))
+        context.fill(surface, with: .color(basin.opacity(0.23 + 0.17 * intensity)))
+        context.fill(glints, with: .color(sheen.opacity((0.15 + 0.10 * intensity) * (1 - 0.45 * sample.night))))
+    }
+
     static func drawPuddleRipples(
         _ ripples: [(center: CGPoint, radius: CGFloat, z: CGFloat, alpha: Double)],
         in context: inout GraphicsContext,
@@ -580,13 +601,19 @@ enum CityWeatherFX {
         at point: CGPoint,
         load: Double,
         time: TimeInterval,
-        era: CityRuntimeEra = .idle
+        era: CityRuntimeEra = .idle,
+        crystalBlue: Bool? = nil
     ) {
         guard point.x.isFinite, point.y.isFinite else { return }
         let charge = unitClamp(load)
         let maturity = Double(era.rawValue) / 5
         let pulse = 0.85 + 0.15 * sin(finite(time) * 2.2)
         let glow = min(1, (0.16 + 0.62 * charge + 0.24 * maturity) * pulse)
+        if let crystalBlue {
+            let hue = crystalBlue ? RGB(r: 172, g: 223, b: 227) : RGB(r: 212, g: 197, b: 247)
+            fillGlow(&context, point, 5 + 2 * maturity, 7 + 4 * maturity, hue, 0.42 * glow)
+            return // The voxel facet, rather than an overlay sprite, supplies the bright core.
+        }
         fillGlow(&context, point, 7 + 4 * maturity, 5 + 3 * maturity, CalmCityStyle.water, glow * 0.55)
         let b = fxBlock
         fillTexels(&context, point.x - b, point.y - 4 * b, 2 * b, 2 * b,

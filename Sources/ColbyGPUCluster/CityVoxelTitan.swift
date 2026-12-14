@@ -5,6 +5,10 @@ import SwiftUI
 struct CityVoxelTitan {
     static let angle = 15
     static let scale = CityScale.titanScale
+    static func depthBox(footprint: CGRect) -> CityWorldBox {
+        CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width, d: footprint.height,
+                     z0: CityVoxelGolemTerrace.deckZ, z1: 27.1)
+    }
 
     private let rise: Int
     private let wave: Int
@@ -365,12 +369,10 @@ struct CityVoxelTitan {
 }
 
 extension CityRenderer {
-    func drawVoxelTitan(context: inout GraphicsContext, at anchor: CGPoint, wake: Double,
-                        load: Double, winking: Bool, gazeTarget: CGPoint?, date: Date) {
-        let titan = CityVoxelTitan(wake: wake, load: load, winking: winking, date: date, reduceMotion: reduceMotion)
+    func drawVoxelTitan(context: inout GraphicsContext, titan: CityVoxelTitan, at anchor: CGPoint,
+                        surfaceZ: CGFloat, wake: Double, gazeTarget: CGPoint?) {
         drawVoxel(context: &context, key: titan.key, at: anchor, angle: CityVoxelTitan.angle,
-                  scale: CityVoxelTitan.scale, extraLights: titan.lights) { titan.stack() }
-        guard shadowLighting == nil else { return }
+                  surfaceZ: surfaceZ, scale: CityVoxelTitan.scale, extraLights: titan.lights) { titan.stack() }
         titan.drawPupils(context: &context, at: anchor, target: gazeTarget, wake: wake, reduceMotion: reduceMotion)
     }
 }
@@ -383,10 +385,34 @@ extension CityRenderer {
 enum CityVoxelGolemTerrace {
     static let deckScale: CGFloat = 4
     static let deckZ = CityScale.world(4) * deckScale
-    static let runestoneScale: CGFloat = 3.4
-    static let flowerScale: CGFloat = 2.7
-    static let shardScale: CGFloat = 2.6
+    // Cut stone and vegetation use nested subdivisions of the paving grid.
+    static let detailScale = deckScale / 2
+    static let flowerScale = deckScale / 6
+    static let flowerHeight = CityScale.world(18) * flowerScale
     static let riseStages = 6
+    static let receiverID = "golem.terrace"
+    private static let deckCuts = [32, 13, 5, 0, 0, 5, 13, 32]
+    private static let deckHalfWidth = 135
+    private static let courseDepth = 30
+
+    static func deckFootprint(center: CGPoint) -> CGRect {
+        let x = CityScale.world(deckHalfWidth) * deckScale
+        let y = CityScale.world(deckCuts.count * courseDepth / 2) * deckScale
+        return CGRect(x: center.x - x, y: center.y - y, width: x * 2, height: y * 2)
+    }
+
+    @MainActor
+    static func deckSurface(center: CGPoint) -> Path {
+        var surface = Path()
+        let pitch = deckScale / CityScale.groundTexelsPerWorldUnit
+        let startY = deckFootprint(center: center).minY
+        for (row, cut) in deckCuts.enumerated() {
+            let x = CGFloat(deckHalfWidth - cut) * pitch
+            surface.addPath(CityRenderer.surfacePath(x: center.x - x, y: startY + CGFloat(row * courseDepth) * pitch,
+                                                    w: 2 * x, d: CGFloat(courseDepth) * pitch, z: deckZ))
+        }
+        return surface
+    }
 
     static let stones = [
         CGPoint(x: -13.0, y: 3.0), CGPoint(x: -9.8, y: 10.0),
@@ -466,17 +492,16 @@ enum CityVoxelGolemTerrace {
 
     static func deck() -> CityVoxelStack {
         var s = CityVoxelStack()
-        let cuts = [32, 13, 5, 0, 0, 5, 13, 32]
-        for (row, cut) in cuts.enumerated() {
-            let edge = 135 - cut, y = -120 + row * 30
-            s.box(-edge, y, 0, edge * 2, 30, 2, 0x555865, material: .stone)
+        for (row, cut) in deckCuts.enumerated() {
+            let edge = deckHalfWidth - cut, y = (row - deckCuts.count / 2) * courseDepth
+            s.box(-edge, y, 0, edge * 2, courseDepth, 2, 0x555865, material: .stone)
             let first = -edge + 1
             var x = first
             while x < edge - 2 {
                 let w = min(edge - x - 1, 16 + abs(x * 7 + row * 19) % 19)
                 let hash = abs(x * 31 + row * 17)
                 let tone = UInt32(0x797E80 + 0x030303 * (hash % 7))
-                let exposed = row == 0 || row == 7 || x == first || x + w + 2 >= edge
+                let exposed = row == 0 || row == deckCuts.count - 1 || x == first || x + w + 2 >= edge
                 s.box(x, y + 1, 2, w, 28, 2, tone, material: .stone)
                 if exposed, hash % 4 < 2 {
                     s.box(x + w / 4, y + 4 + hash % 12, 3, max(3, w / 2), 9, 1,

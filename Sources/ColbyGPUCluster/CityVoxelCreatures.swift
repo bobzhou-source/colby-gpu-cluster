@@ -1,6 +1,15 @@
 import SwiftUI
 
 enum CityVoxelKaiju {
+    static func worldBox(_ pose: CityWorldDirector.KaijuPose) -> CityWorldBox {
+        // Rig coordinates run from the curled tail at -63 through the
+        // open snout. The reverse patrol swaps the two world axes.
+        let unit = CityScale.kaijuScale / CityScale.groundTexelsPerWorldUnit
+        let along = pose.heading >= 0
+        return CityWorldBox(x: pose.x - (along ? 63 : 26) * unit, y: pose.y - (along ? 26 : 63) * unit,
+                            w: (along ? 106 : 52) * unit, d: (along ? 52 : 106) * unit, z1: 17.2)
+    }
+
     /// Swept body bounds include the raised crest, wagging tip and lifted toes.
     /// The transient breath effect is culled separately from the hit target.
     static func bounds(at point: CGPoint) -> CGRect {

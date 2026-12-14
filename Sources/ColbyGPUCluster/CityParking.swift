@@ -32,7 +32,7 @@ struct CityParkingSpot: Equatable, Sendable {
     let roadAccess: CGPoint
     let walkAccess: CGPoint
     let route: CityRoadNetwork.DrivingPath
-    var surfaceZ: CGFloat { 0 }
+    var surfaceZ: CGFloat { CityBridge.deck.contains(center) ? CityBridge.deckZ : 0 }
 
     var footprint: CGRect {
         CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: .serviceTruck)

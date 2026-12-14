@@ -395,6 +395,113 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertEqual(vehicles.commuters(in: second.id).map(\.id), [secondCar.id])
     }
 
+    func testRepairTruckYieldsToFleeingPedestrianThenParksAndDeparts() throws {
+        let original = CityDioramaFixture.snapshot
+        var quiet = original
+        func withoutJobs(_ node: ClusterNode) -> ClusterNode {
+            var node = node
+            node.jobs = []
+            return node
+        }
+        quiet.nodes = quiet.nodes.map(withoutJobs)
+        quiet.cpuNodes = quiet.cpuNodes.map(withoutJobs)
+        let scape = CityScape.build(snapshot: quiet)
+        let placement = CityDioramaFixture.paths.placement
+        let berth = try XCTUnwrap(placement.fleetSpots.min { ($0.value.route.length, $0.key) < ($1.value.route.length, $1.key) })
+        let plot = try XCTUnwrap(scape.plots.first { $0.node.name == berth.key })
+        let spot = berth.value
+        let lane = spot.route.inbound
+        let entry = lane.sample(distance: 0)
+        let ahead = lane.sample(distance: 0.85)
+        let fleeing = [CGPoint(x: ahead.x, y: ahead.y)]
+        let start = original.generatedAt
+        var vehicles = CityVehicleSystem()
+        func sample(_ seconds: Double, damaged: Bool = true, fleeing: [CGPoint] = []) -> CityVehicleFrame {
+            vehicles.frame(scape: scape, placement: placement, date: start + seconds, reduceMotion: false,
+                           drawsQueue: false, drawsCommute: false, riverTempo: 1,
+                           ruinTiers: damaged ? [plot.id: .collapsed] : [:], fleeing: fleeing)
+        }
+        _ = sample(0, fleeing: fleeing)
+        let held = sample(0.6, fleeing: fleeing)
+        let truck = try XCTUnwrap(held.commuteByPlotID[plot.id]?.first)
+        XCTAssertEqual(truck.worldPosition, CGPoint(x: entry.x, y: entry.y))
+        XCTAssertTrue(truck.braking)
+        XCTAssertTrue(held.repairDeployments.isEmpty)
+
+        let rolling = sample(1.6)
+        let moving = try XCTUnwrap(rolling.commuteByPlotID[plot.id]?.first)
+        XCTAssertEqual(moving.id, truck.id)
+        XCTAssertGreaterThan(hypot(moving.x - truck.x, moving.y - truck.y), 0.1)
+        XCTAssertFalse(moving.parked)
+        XCTAssertTrue(rolling.repairDeployments.isEmpty)
+
+        var parkedAt = 1.6
+        var parked = rolling
+        while parked.repairDeployments.isEmpty && parkedAt < 150 {
+            parkedAt += 0.5
+            parked = sample(parkedAt)
+        }
+        let arrived = try XCTUnwrap(parked.commuteByPlotID[plot.id]?.first)
+        XCTAssertEqual(arrived.id, truck.id)
+        XCTAssertTrue(arrived.parked)
+        XCTAssertEqual(arrived.worldPosition, spot.center)
+        XCTAssertEqual(parked.repairDeployments[plot.id], spot.walkAccess)
+
+        let leaving = sample(parkedAt + 0.1, damaged: false)
+        let returning = try XCTUnwrap(leaving.commuteByPlotID[plot.id]?.first)
+        XCTAssertEqual(returning.id, truck.id)
+        XCTAssertFalse(returning.parked)
+        XCTAssertTrue(leaving.repairDeployments.isEmpty)
+        XCTAssertLessThan(hypot(returning.x - spot.center.x, returning.y - spot.center.y), 0.2)
+    }
+
+    func testFreeingSoonDispatchUsesPhysicalParkingWithoutDeployingCrew() throws {
+        let scape = CityDioramaFixture.scape
+        let placement = CityDioramaFixture.paths.placement
+        let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic && placement.fleetSpots[$0.node.name] != nil })
+        let spot = try XCTUnwrap(placement.fleetSpots[plot.node.name])
+        let telemetry = CityTelemetryDirectives(plots: [plot.id: .init(freeingSoonSeconds: 75)],
+                                                links: [], queue: [:], nextLeaseExpiry: nil)
+        var vehicles = CityVehicleSystem()
+        let date = CityDioramaFixture.snapshot.generatedAt
+        let staged = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
+                                    drawsQueue: false, drawsCommute: true, riverTempo: 1, telemetry: telemetry)
+        let pickup = try XCTUnwrap(staged.commuteByPlotID[plot.id]?.first)
+        XCTAssertEqual(pickup.kind, .service(packing: true))
+        XCTAssertTrue(pickup.parked)
+        XCTAssertEqual(pickup.worldPosition, spot.center)
+        XCTAssertTrue(staged.repairDeployments.isEmpty)
+        let cleared = vehicles.frame(scape: scape, placement: placement, date: date + 1, reduceMotion: true,
+                                      drawsQueue: false, drawsCommute: true, riverTempo: 1)
+        XCTAssertNil(cleared.commuteByPlotID[plot.id])
+    }
+
+    func testLocalLaneClearanceAndBridgeGrounding() {
+        let halfVehicle = CityScale.Vehicle.van.width / 2
+        for (role, minimum) in [(CityLocalStreetRole.block, CGFloat(0.90)), (.civic, 0.85)] {
+            let half = role.halfWidth
+            let lane = CityRoadNetwork.rightLaneOffset(half: half, marking: .street)
+            XCTAssertGreaterThanOrEqual(half, minimum)
+            XCTAssertGreaterThan(lane - halfVehicle, 0, "opposing van bodies must clear at the centreline")
+            XCTAssertLessThan(lane + halfVehicle, half, "van must not ride the outer curb")
+        }
+        let deck = CGPoint(x: CityBridge.deck.midX, y: CityBridge.deck.midY)
+        let heading = CGVector(dx: 0, dy: 1)
+        let coat = RGB(r: 90, g: 100, b: 115)
+        let kinds: [CityVehicle.Kind] = [.queued(coat), .commute(coat), .service(packing: false),
+                                         .ambient(direction: heading, forward: true, brightness: 1)]
+        for kind in kinds {
+            let car = CityVehicle(id: "crossing", x: deck.x, y: deck.y, kind: kind)
+            XCTAssertEqual(car.surfaceZ, CityBridge.deckZ)
+            XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, CityBridge.deckZ)
+            let streetCar = CityVehicle(id: "street", x: deck.x, y: CityBridge.deck.maxY + 0.1, kind: kind)
+            XCTAssertEqual(streetCar.surfaceZ, 0)
+        }
+        let passingFerry = CityVehicle(id: "ferry", x: deck.x, y: deck.y,
+                                       kind: .ferry(ahead: deck, behind: deck, station: 0.5))
+        XCTAssertEqual(passingFerry.surfaceZ, 0)
+    }
+
     /// The live world: walkers never step onto a zebra against the signal,
     /// some wait at the curb, and moving road vehicles never overlap.
     func testLiveWorldHonorsWalkSignalsAndKeepsCarsApart() {
@@ -402,6 +509,11 @@ final class CityTrafficControlTests: XCTestCase {
         let paths = Self.colbyPaths
         let director = CityWorldSimulation()
         let start = Self.colbySnapshot.generatedAt
+        // Keep Colby's scheduler load and pedestrian roster, but isolate
+        // ordinary right-of-way from the high-queue evacuation vignette.
+        let policy = CityWorldPolicy(night: 0, weatherTier: .active, storm: false, wind: 0.2, dayFraction: 0.55)
+        let sky = CityWorldDirector.Sky(policy: policy, signals: CityMythicSignals(tier: .active),
+                                        date: start, showcase: nil, reduceMotion: false)
         director.reconcile(scape: scape, date: start, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
         let bands = control.crosswalks.indices.filter { control.crosswalkSignals[$0] != nil }
         var previous: [String: CGPoint] = [:]
@@ -409,7 +521,8 @@ final class CityTrafficControlTests: XCTestCase {
         var waits = 0, braking = 0, overlaps = 0, stoppedOnZebra = 0
         for tick in 0..<400 {
             let date = start.addingTimeInterval(Double(tick) * 0.1)
-            let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: false)
+            let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city,
+                                       reduceMotion: false, sky: sky)
             for agent in frame.agents {
                 let now = CGPoint(x: agent.x, y: agent.y)
                 if agent.reasonText == "Waiting for the walk signal" { waits += 1 }

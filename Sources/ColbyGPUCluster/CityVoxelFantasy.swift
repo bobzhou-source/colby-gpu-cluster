@@ -59,63 +59,6 @@ enum CityVoxelFantasy {
         return s
     }
 
-    // MARK: Shambler (24 texels, exact human parity)
-
-    static let zombieSkin: UInt32 = 0xA9D277
-    static let zombieShade: UInt32 = 0x7EA85E
-    static let zombieShirt: UInt32 = 0x3F9A98
-    static let zombiePants: UInt32 = 0x3B5684
-
-    static func zombieKey(beat: Int, variant: Int) -> String { "fantasy.zombie.\(beat & 3).\(variant & 1)" }
-
-    /// Same 9 leg + 8 torso + 6 head + 1 hair budget as the human rig. A
-    /// bob sinks the knees rather than lifting the head, so the silhouette
-    /// never exceeds human height.
-    static func zombie(beat: Int, variant: Int) -> CityVoxelStack {
-        var s = CityVoxelStack()
-        let sink = beat & 1
-        let waist = 9 - sink
-        let shirt: UInt32 = variant & 1 == 0 ? zombieShirt : 0x356F95
-        for y in [-3, 1] {
-            let side = y < 0 ? -1 : 1
-            let swing = beat & 2 == 0 ? side : -side
-            let knee = waist / 2 + 1
-            s.box(swing - 1, y, knee, 2, 2, waist - knee, zombiePants)
-            s.box(swing * 2 - 1, y, 1, 2, 2, knee - 1, zombiePants)
-            // A ragged, lighter hem and one bare ankle.
-            s.box(swing * 2 - 1, y, knee - 1, 2, 2, 1, 0x5770A0)
-            s.box(swing * 2 - 1, y, 1, 2, 2, 1, zombieShade)
-            s.box(swing * 2 - 1, y, 0, 3, 2, 1, 0x3A3346)
-        }
-        s.box(-2, -3, waist - 1, 4, 6, 2, zombiePants)
-        s.box(-2, -3, waist, 4, 6, 8, shirt)
-        s.box(-2, -3, waist, 4, 6, 1, 0x2C5F64)
-        // Tattered shirt: torn hem notches and a skin patch.
-        s.box(2, -2, waist, 1, 1, 1, zombieSkin)
-        s.box(2, 1, waist + 1, 1, 2, 1, zombieShade)
-        s.box(-2, 2, waist + 3, 1, 1, 2, zombieShade)
-        // Outstretched arms reach forward along +X at shoulder height.
-        let reach = beat & 2 == 0 ? 0 : 1
-        for y in [-5, 3] {
-            let lead = y < 0 ? reach : 1 - reach
-            s.box(-1, y, waist + 5, 3, 2, 2, shirt)
-            s.box(2, y, waist + 5, 3 + lead, 2, 2, zombieSkin, emission: 30)
-            s.box(5 + lead, y, waist + 5, 1, 2, 1, zombieShade)
-        }
-        // Head tilts a texel to one side on alternate beats.
-        let tilt = beat == 1 ? 1 : beat == 3 ? -1 : 0
-        let head = waist + 8
-        // A faint moonlit sheen keeps the sage skin green after dark.
-        s.box(-2, -3 + tilt, head, 5, 6, 6, zombieSkin, emission: 30)
-        s.box(-2, -3 + tilt, head, 5, 6, 1, zombieShade)
-        for y in [-2, 1] { s.box(3, y + tilt, head + 3, 1, 1, 1, 0x2A2B3A) }
-        s.box(3, -1 + tilt, head + 1, 1, 2, 1, 0x4E5A48)
-        s.box(-3, -3 + tilt, head + 5, 5, 6, 1, 0x4B4A3B)
-        s.box(-3, -3 + tilt, head + 2, 1, 6, 3, 0x4B4A3B)
-        s.box(1, 1 + tilt, head + 6, 2, 2, 1, 0x4B4A3B)
-        return s
-    }
-
     // MARK: Meteor and crystal crater
 
     static let meteorKey = "fantasy.meteor"
@@ -300,7 +243,7 @@ enum CityVoxelFantasy {
     // sample each horn, rib and wingtip as a fractional pixel.
     static let skySculptDensity = 2
     static let dragonScale: CGFloat = 10 / CGFloat(skySculptDensity)
-    static let dragonSwiftScale: CGFloat = 5 / CGFloat(skySculptDensity)
+    static let dragonSwiftScale: CGFloat = 0.55
     private static let dragonStroke = [1, 11, 16, 10, 0, -8, -12, -6]
 
     private struct SkySculpt {
@@ -422,7 +365,7 @@ enum CityVoxelFantasy {
     static func dragonSwiftKey(beat: Int) -> String { "fantasy.dragon.swift.\(beat)" }
 
     static func dragonSwift(beat: Int) -> CityVoxelStack {
-        var s = SkySculpt()
+        var s = CityVoxelStack()
         let white: UInt32 = 0xFFFAE8, feather: UInt32 = 0xD5E3DB
         s.box(-4, -1, 2, 7, 3, 3, white)
         s.box(2, -1, 4, 3, 3, 2, white)
@@ -436,7 +379,7 @@ enum CityVoxelFantasy {
                 s.box(-i - 2, y, 3 + lift * i / 3, 5 - i, 2, 2, i == 3 ? 0x81939A : feather)
             }
         }
-        return s.stack
+        return s
     }
 
     // MARK: Perched songbird

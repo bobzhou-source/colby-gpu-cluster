@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 final class CitySurfaceShadows {
     private var ground: [CityLiveDraw] = []
-    private var podiums: [String: [CityLiveDraw]] = [:]
+    private var receivers: [String: [CityLiveDraw]] = [:]
     var rising: [String: [BuildingSpec]] = [:]
 
     func isRising(_ building: BuildingSpec, on plot: CityPlot) -> Bool {
@@ -15,8 +15,8 @@ final class CitySurfaceShadows {
 
     nonisolated init() {}
 
-    func add(on plotID: String? = nil, _ draw: @escaping CityLiveDraw) {
-        if let plotID { podiums[plotID, default: []].append(draw) }
+    func add(on id: String? = nil, _ draw: @escaping CityLiveDraw) {
+        if let id { receivers[id, default: []].append(draw) }
         else { ground.append(draw) }
     }
 
@@ -25,7 +25,11 @@ final class CitySurfaceShadows {
     }
 
     func drawPodium(_ plot: CityPlot, in context: inout GraphicsContext) {
-        guard let commands = podiums[plot.id] else { return }
+        drawSurface(plot.id, in: &context)
+    }
+
+    func drawSurface(_ id: String, in context: inout GraphicsContext) {
+        guard let commands = receivers[id] else { return }
         for draw in commands { draw(&context) }
     }
 }
@@ -54,6 +58,26 @@ extension CityRenderer {
         path.addLine(to: IsoProjection.project(x, y + d, z))
         path.closeSubpath()
         return path
+    }
+
+    func groundReceiver(_ context: GraphicsContext, chasm: CGRect?) -> GraphicsContext {
+        var canvas = context
+        canvas.clip(to: staticPaths.ground)
+        if let chasm {
+            canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0),
+                        options: .inverse)
+        }
+        return canvas
+    }
+
+    /// A lower receiver sees the same parallel cast translated along the
+    /// ray. Use the voxel raster's quantized direction so both stamps align.
+    nonisolated static func pavementCastAnchor(_ origin: CGPoint, height: CGFloat,
+                                               geometry: CityLighting.GeometryKey) -> CGPoint {
+        let dx = CGFloat(geometry.shadowXQuarterUnits) * height / 40
+        let dy = CGFloat(geometry.shadowYQuarterUnits) * height / 40
+        return CGPoint(x: origin.x + (dx - dy) * IsoProjection.s,
+                       y: origin.y + (dx + dy) * IsoProjection.fy)
     }
 
     static let shadowInk = Color(red: 16 / 255, green: 17 / 255, blue: 38 / 255)
@@ -108,15 +132,19 @@ extension CityRenderer {
 
     static func boxShadow(in context: inout GraphicsContext, footprint: CGRect, height: CGFloat,
                           z: CGFloat = 0, lighting: CityLighting.Sample) {
-        if let hull = realtimeShadowQuad(x: footprint.minX, y: footprint.minY, bw: footprint.width,
-                                         bd: footprint.height, h: height, lighting: lighting, z: z) {
-            var path = Path()
-            path.addLines(hull)
-            path.closeSubpath()
-            context.fill(path, with: .color(shadowInk.opacity(lighting.shadowOpacity)))
-        }
+        boxCast(in: &context, footprint: footprint, height: height, z: z, lighting: lighting)
         let base = footprint.insetBy(dx: -0.09, dy: -0.09)
         context.fill(surfacePath(x: base.minX, y: base.minY, w: base.width, d: base.height, z: z),
                      with: .color(shadowInk.opacity(lighting.contactOpacity)))
+    }
+
+    static func boxCast(in context: inout GraphicsContext, footprint: CGRect, height: CGFloat, z: CGFloat,
+                        lighting: CityLighting.Sample) {
+        guard let hull = realtimeShadowQuad(x: footprint.minX, y: footprint.minY, bw: footprint.width,
+                                           bd: footprint.height, h: height, lighting: lighting, z: z) else { return }
+        var path = Path()
+        path.addLines(hull)
+        path.closeSubpath()
+        context.fill(path, with: .color(shadowInk.opacity(lighting.shadowOpacity)))
     }
 }

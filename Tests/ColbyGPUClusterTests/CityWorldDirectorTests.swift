@@ -72,7 +72,7 @@ final class CityWorldDirectorTests: XCTestCase {
                     XCTAssertFalse(out.hasEldritch, "\(f.name) t \(t) +\(offset)s: eldritch on a healthy cluster")
                     XCTAssertNil(out.cthulhu)
                     XCTAssertNil(out.yellowKing)
-                    XCTAssertTrue(out.zombies.isEmpty)
+                    XCTAssertNil(out.reasonText(for: .zombie))
                     XCTAssertEqual(out.golem.ward, 0)
                     XCTAssertEqual(out.golem.runes, 1, "Healthy clusters keep the golem's runes calm")
                     XCTAssertEqual(out.golem.reasonText, "Moss Golem · calm runes · cluster healthy (0 faults)")
@@ -122,7 +122,7 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertEqual(out.cthulhu?.reasonText, "Cthulhu stirring · 1 hot GPU (76°C)")
     }
 
-    func testOnlyCollapseSummonsTheKingAndOnlyAbandonmentRaisesNightShamblers() throws {
+    func testOnlyCollapseSummonsTheKingAndDarkBlocksExposeNightInfection() throws {
         let f = colbyHaunted
         let plot = f.gpuPlot
         let node = plot.node.name
@@ -137,10 +137,7 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertFalse(frame(f, at: 0, t: 0.55, night: 0, signals: signals).hasEldritch)
         let night = frame(f, at: 0, t: 0, night: 1, signals: signals)
         XCTAssertNil(night.yellowKing)
-        XCTAssertTrue((2...4).contains(night.zombies.count))
-        XCTAssertEqual(night.reasonText(for: .zombie), "Drained shamblers · \(node) drained")
-        let nearest = night.zombies.map { hypot($0.actor.x - center.x, $0.actor.y - center.y) }.min() ?? .infinity
-        XCTAssertLessThan(nearest, 26)
+        XCTAssertEqual(night.reasonText(for: .zombie), "Shamblers · \(node) drained")
         signals.faults.append(.init(kind: .down, plotID: plot.id, label: "\(node) down"))
         signals.ruinTiers[plot.id] = .collapsed
         let collapse = frame(f, at: 0, t: 0, night: 1, signals: signals)
@@ -148,7 +145,8 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertEqual(CGPoint(x: king.x, y: king.y), f.layout.kingSites[plot.id])
         XCTAssertLessThan(hypot(king.x - center.x, king.y - center.y), 17)
         XCTAssertEqual(collapse.reasonText(for: .yellowKing), "The Yellow King · \(node) down")
-        XCTAssertTrue(collapse.zombies.isEmpty)
+        XCTAssertEqual(collapse.reasonText(for: .zombie), "Shamblers · \(node) down")
+        XCTAssertFalse(collapse.doomsday)
         XCTAssertEqual(collapse.golem.ward, 1)
         XCTAssertEqual(collapse.golem.runes, 0)
     }
@@ -199,7 +197,7 @@ final class CityWorldDirectorTests: XCTestCase {
                 XCTAssertEqual(visit.reasonText, "Alien scouts · scanning 8 free GPUs")
             }
             XCTAssertNil(out.meteor)
-            XCTAssertTrue(out.zombies.isEmpty)
+            XCTAssertNil(out.reasonText(for: .zombie))
         }
         XCTAssertTrue(stars && alien, "stars \(stars) alien \(alien)")
         // Queued work brings the scouts out even by day.
@@ -317,20 +315,25 @@ final class CityWorldDirectorTests: XCTestCase {
         }
     }
 
-    func testShamblersKeepToWalkwaysAndOutsideLampsAndWards() {
-        let f = colbyHaunted
-        let asphalt: Set<CityOccupancy.Tag> = [.road, .avenue, .parkingLot, .parkingDriveway]
-        let lamps = f.scape.lamps.map { CGPoint(x: $0.0, y: $0.1) }
-        XCTAssertFalse(f.layout.zombieRoutes.isEmpty)
-        for route in f.layout.zombieRoutes {
-            for p in route {
-                XCTAssertFalse(f.paths.occupancy.footprints.contains { asphalt.contains($0.tag) && $0.rect.contains(p) },
-                               "Shambler route crosses asphalt at \(p)")
-                for lamp in lamps {
-                    XCTAssertGreaterThanOrEqual(hypot(lamp.x - p.x, lamp.y - p.y), CityFantasyLayout.lampKeepAway)
-                }
-                XCTAssertGreaterThan(hypot(p.x - f.layout.wardCenter.x, p.y - f.layout.wardCenter.y), f.layout.wardRadius)
-            }
+    func testCascadeRaisesBothLegendsWithoutWaitingForTheWeather() {
+        var signals = healthy()
+        signals.ruinTiers[colbyHaunted.gpuPlot.id] = .collapsed
+        signals.ruinTiers["second"] = .collapsed
+        signals.faults = [.init(kind: .down, plotID: colbyHaunted.gpuPlot.id, label: "first down")]
+        XCTAssertFalse(CitySkyOmens(signals: signals, showcase: nil).doomsday)
+        signals.faults.append(.init(kind: .down, plotID: "second", label: "second down"))
+        let out = frame(colbyHaunted, at: 0, t: 0.5, night: 0, signals: signals)
+        XCTAssertTrue(out.doomsday)
+        XCTAssertEqual(out.cthulhu?.stage, .risen)
+        XCTAssertNotNil(out.yellowKing)
+        XCTAssertEqual(CitySkyOmens(frame: out).blackStarVisibility(night: 0), 1)
+    }
+
+    func testSwiftWingspanUsesTheHumanTexelPitch() {
+        for beat in 0..<4 {
+            let span = CityVoxelFantasy.dragonSwift(beat: beat).worldExtent.halfY * 2
+            let texels = span * CityScale.groundTexelsPerWorldUnit * CityVoxelFantasy.dragonSwiftScale
+            XCTAssertTrue((5...11).contains(texels))
         }
     }
 
@@ -340,7 +343,6 @@ final class CityWorldDirectorTests: XCTestCase {
         let a = fixture("A", CityRenderHarness.colbySnapshot(date: now), hauntFirstPlot: true)
         let b = fixture("B", CityRenderHarness.colbySnapshot(date: now), hauntFirstPlot: true)
         XCTAssertEqual(a.layout.sites, b.layout.sites)
-        XCTAssertEqual(a.layout.zombieRoutes, b.layout.zombieRoutes)
         XCTAssertEqual(a.layout.abyss, b.layout.abyss)
         XCTAssertEqual(a.layout.kingSites, b.layout.kingSites)
         var signals = healthy()
@@ -366,7 +368,7 @@ final class CityWorldDirectorTests: XCTestCase {
                 XCTAssertNotNil(out.alien)
                 XCTAssertTrue((1...2).contains(out.alien?.scouts.count ?? 0))
             case .meteor: XCTAssertNotNil(out.meteor)
-            case .zombies: XCTAssertTrue((2...4).contains(out.zombies.count), "\(out.zombies.count)")
+            case .zombies: XCTAssertNotNil(out.reasonText(for: .zombie))
             case .kaijuBeam: XCTAssertGreaterThan(out.kaiju.skyBeam, 0)
             case .golemWard: XCTAssertGreaterThan(out.golem.ward, 0)
             case .dragon: XCTAssertNotNil(out.dragon)
@@ -393,13 +395,6 @@ final class CityWorldDirectorTests: XCTestCase {
                     let scout = CityVoxelFantasy.scout(beat: beat, walking: walking, scanning: scanning)
                     XCTAssertEqual(scout.worldExtent.height * unit, CGFloat(CityWorldDirector.scoutTexels), accuracy: 0.01)
                 }
-            }
-            for variant in 0..<2 {
-                // Standing beats are exact human height; the bob sinks the knees one texel.
-                let zombie = CityVoxelFantasy.zombie(beat: beat, variant: variant)
-                let expected = CityScale.humanHeightTexels - (beat & 1)
-                XCTAssertEqual(zombie.worldExtent.height * unit, CGFloat(expected), accuracy: 0.01,
-                               "Shamblers stand at exact human height")
             }
         }
         XCTAssertEqual(CityWorldDirector.scoutTexels, 22)

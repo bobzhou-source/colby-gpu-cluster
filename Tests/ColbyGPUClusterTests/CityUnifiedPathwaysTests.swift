@@ -257,9 +257,10 @@ final class CityUnifiedPathwaysTests: XCTestCase {
             let crates = frontage.staging
             XCTAssertGreaterThan(crates.y, plot.y + plot.d - 2.1)
             XCTAssertLessThan(crates.y, plot.y + plot.d)
-            let pickup = try XCTUnwrap(frontage.pickup)
-            XCTAssertGreaterThan(pickup.stop.y, plot.y + plot.d)
-            XCTAssertEqual(pickup.stop.x, crates.x, accuracy: 0.001)
+            let berth = try XCTUnwrap(Self.colbyPaths.placement.fleetSpots[node])
+            let stop = berth.route.inbound.sample(distance: berth.route.inbound.length)
+            XCTAssertEqual(stop.x, berth.center.x, accuracy: 1e-8)
+            XCTAssertEqual(stop.y, berth.center.y, accuracy: 1e-8)
         }
     }
 
@@ -365,7 +366,7 @@ final class CityUnifiedPathwaysTests: XCTestCase {
             }
         }
 
-        for half: CGFloat in [3, 2, 0.72] {
+        for half in [CityRoad.boulevardHalfWidth, CityRoad.crossStreetHalfWidth, CityLocalStreetRole.block.halfWidth] {
             let segment = try XCTUnwrap(network.segments.first {
                 $0.layer == .city && $0.hasSidewalks && $0.half == half
                     && ($0.isHorizontal ? $0.b.x - $0.a.x : $0.b.y - $0.a.y) > 8

@@ -266,6 +266,12 @@ smoke. Hover over a visitor to see what brought it here: look for Cthulhu in
 rough water, the Yellow King near damaged blocks, or the Sky-Dragon after a
 clean completion. At night, twin moons and black stars accompany the King.
 
+Drained and collapsed blocks can turn nearby residents into shamblers after
+dark. Lit streets and the Moss Golem's sanctuary offer shelter. Watch for
+residents transfixed by the Yellow Sign, repair crews arriving by truck and
+evacuations when Cthulhu rises. A collapse during a storm or several collapsed
+nodes bring an ember-filled sky, with both moons visible even by day.
+
 Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay
 unknown rather than becoming zero.
@@ -301,6 +307,9 @@ night. Character close-ups use `--city-focus-kaiju`, `--city-focus-titan`,
 `--city-focus-ufo`, or `--city-focus-balloon` instead of `--city-focus n1`.
 Use `--city-focus-agent corgi-0` (or `courier-0`, `worker-0`, `scholar-0`)
 with `--city-camera-scale 8` for a street-level portrait.
+You can also follow the first visible resident in a particular state, for
+example `--city-scenario incidents --city-weather storm --city-t 0.98
+--city-focus-agent carcosaTrance`.
 
 Use `--city-scenario colby` for Colby's topology or `--city-scenario civic`
 for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use

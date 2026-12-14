@@ -185,32 +185,32 @@ struct CitySceneStaticPaths {
         var zebra = Path()
     }
 
-    /// Retained ground paint for parking; no slab or raised road surface.
+    /// Retained asphalt and curb paint with low raised curbs and wheel stops.
     struct ParkingPaint {
         private(set) var curb = Path()
         private(set) var asphalt = Path()
         private(set) var planting = Path()
         private(set) var aprons = Path()
+        private(set) var curbReturns = Path()
+        private(set) var curbReturnFeet = Path()
         private(set) var lines = Path()
         private(set) var stalls = Path()
         private(set) var stopBases = Path()
-        private(set) var stops = Path()
+        private(set) var stopEnds = Path()
+        private(set) var stopFronts = Path()
+        private(set) var stopTops = Path()
 
         init(lots: [CityParkingLot]) {
-            func add(_ rect: CGRect, z: CGFloat = 0, to path: inout Path) {
+            func add(_ rect: CGRect, to path: inout Path) {
                 guard rect.width > 0, rect.height > 0 else { return }
-                path.addPath(CitySceneStaticPaths.closedPath(CitySceneStaticPaths.projectedCorners(rect, z: z)))
+                path.addPath(CitySceneStaticPaths.closedPath(CitySceneStaticPaths.projectedCorners(rect)))
             }
             let edge = CityRoadNetwork.curbWidth
             for lot in lots {
                 add(lot.rect, to: &curb)
                 let inside = lot.rect.insetBy(dx: edge, dy: edge)
                 add(inside, to: &asphalt)
-                let drive = lot.drivewayRect
-                // Overlap the road seam and cut through the inner edge of the
-                // lot's curb. Keep the apron exactly its authored width.
-                let alongX = drive.maxX <= lot.rect.minX || drive.minX >= lot.rect.maxX
-                add(drive.insetBy(dx: alongX ? -(edge + 0.03) : 0, dy: alongX ? 0 : -(edge + 0.03)), to: &aprons)
+                addDriveway(lot, edge: edge)
                 for rowHeading: CGFloat in [-1, 1] {
                     let row = lot.stalls.reduce(CGRect.null) { bounds, stall in
                         stall.heading.dy * rowHeading > 0 ? bounds.union(stall.rect) : bounds
@@ -244,10 +244,64 @@ struct CitySceneStaticPaths {
                     let stopWidth = rect.width * 0.58
                     let stopY = head - stall.heading.dy * 0.16
                     let stop = CGRect(x: rect.midX - stopWidth / 2, y: stopY - 0.065, width: stopWidth, height: 0.13)
-                    add(stop.insetBy(dx: -0.04, dy: -0.04), to: &stopBases)
-                    add(stop, z: 0.06, to: &stops)
+                    add(stop.insetBy(dx: -0.035, dy: -0.025), to: &stopBases)
+                    let base = CitySceneStaticPaths.projectedCorners(stop)
+                    let top = CitySceneStaticPaths.projectedCorners(
+                        stop.insetBy(dx: 0.035, dy: 0.022), z: CityScale.world(3)
+                    )
+                    stopEnds.addPath(CitySceneStaticPaths.closedPath([top[1], base[1], base[2], top[2]]))
+                    stopFronts.addPath(CitySceneStaticPaths.closedPath([top[3], top[2], base[2], base[3]]))
+                    stopTops.addPath(CitySceneStaticPaths.closedPath(top))
                 }
             }
+        }
+
+        private mutating func addDriveway(_ lot: CityParkingLot, edge: CGFloat) {
+            let drive = lot.drivewayRect
+            let alongX = drive.maxX <= lot.rect.minX || drive.minX >= lot.rect.maxX
+            let road = alongX ? lot.roadAccess.x : lot.roadAccess.y
+            let entrance = alongX ? lot.aisleEntrance.x : lot.aisleEntrance.y
+            let direction: CGFloat = road < entrance ? 1 : -1
+            let start = alongX
+                ? (direction > 0 ? drive.minX : drive.maxX)
+                : (direction > 0 ? drive.minY : drive.maxY)
+            let length = alongX ? drive.width : drive.height
+            let half = (alongX ? drive.height : drive.width) / 2
+            let radius = min(0.52, length * 0.30)
+            func p(_ u: CGFloat, _ v: CGFloat, _ z: CGFloat = 0) -> CGPoint {
+                alongX ? IsoProjection.project(start + direction * u, drive.midY + v, z)
+                       : IsoProjection.project(drive.midX + v, start + direction * u, z)
+            }
+
+            // Keep the authored lane width through the throat; round out both
+            // mouths to turn the roadside and lot curbs back into the apron.
+            let beyondLot = length + edge + 0.03
+            aprons.move(to: p(-0.03, -half - radius))
+            aprons.addLine(to: p(0, -half - radius))
+            aprons.addQuadCurve(to: p(radius, -half), control: p(0, -half))
+            aprons.addLine(to: p(length - radius, -half))
+            aprons.addQuadCurve(to: p(length, -half - radius), control: p(length, -half))
+            aprons.addLine(to: p(beyondLot, -half - radius))
+            aprons.addLine(to: p(beyondLot, half + radius))
+            aprons.addLine(to: p(length, half + radius))
+            aprons.addQuadCurve(to: p(length - radius, half), control: p(length, half))
+            aprons.addLine(to: p(radius, half))
+            aprons.addQuadCurve(to: p(0, half + radius), control: p(0, half))
+            aprons.addLine(to: p(-0.03, half + radius))
+            aprons.closeSubpath()
+
+            func addReturns(z: CGFloat, to path: inout Path) {
+                for side: CGFloat in [-1, 1] {
+                    let v = side * (half + edge / 2)
+                    let mouth = v + side * radius
+                    path.move(to: p(0, mouth, z))
+                    path.addQuadCurve(to: p(radius, v, z), control: p(0, v, z))
+                    path.addLine(to: p(length - radius, v, z))
+                    path.addQuadCurve(to: p(length, mouth, z), control: p(length, v, z))
+                }
+            }
+            addReturns(z: 0, to: &curbReturnFeet)
+            addReturns(z: CityScale.world(3), to: &curbReturns)
         }
     }
 
@@ -368,9 +422,12 @@ struct CitySceneStaticPaths {
     let giantTree: Tree
     /// Small woodland destinations cut into successful forest clusters.
     let campgrounds: [Campground]
-    /// Stylized mountain massifs hugging the far terrain rims (screen-top
-    /// edges), far-to-near painter order. Pure scape geometry.
+    /// The illustrated sprite style keeps its authored horizon artwork.
     let mountains: [Mountain]
+    let terrain: CityTerrainField
+    let kaijuHabitat: CityWorldDirector.KaijuHabitat
+    private struct TreeFoot: Hashable { let x: CGFloat; let y: CGFloat }
+    private let raisedForest: [TreeFoot: (z: CGFloat, receiver: Path)]
     /// Rolling interior mounds between town and mountain ring, far-to-near
     /// painter order. Pure scape geometry.
     let hills: [Hill]
@@ -401,8 +458,12 @@ struct CitySceneStaticPaths {
             IsoProjection.project(terrainBounds.maxX, terrainBounds.maxY),
             IsoProjection.project(terrainBounds.minX, terrainBounds.maxY),
         ])
-        let titanKeepout = CityRenderer.sleepingTitanGeometry(worldBounds: terrainBounds)
-            .worldFootprintBounds.insetBy(dx: -2, dy: -2)
+        let golem = CityRenderer.sleepingTitanGeometry(worldBounds: terrainBounds).worldFootprintBounds
+        let titanKeepout = golem.insetBy(dx: -2, dy: -2)
+        let civicPlots = scape.plots.filter(\.isCivic)
+        let titanShift = CityRenderer.titanWorldOffset(for: golem, in: terrainBounds, civicPlots: civicPlots)
+        let terrace = CGRect(x: golem.midX + titanShift.width - 15, y: golem.midY + titanShift.height - 13.4,
+                             width: 30, height: 26.8)
         // Woodland: three broad, dense hashed destinations rather than a
         // uniform tree blanket. Every tree and campground center is rejected
         // near terrain edges, plots, streets, the avenue, river, bridge,
@@ -412,7 +473,7 @@ struct CitySceneStaticPaths {
         }
         let lotKeepouts = scape.parkingLots.flatMap { [$0.rect, $0.drivewayRect] }
         let chasm = CityRenderer.worksChasmBounds(
-            plots: scape.plots.filter(\.isCivic), groundWorldBounds: terrainBounds, gate: scape.worksGate
+            plots: civicPlots, groundWorldBounds: terrainBounds, gate: scape.worksGate
         )
         let deckKeepout = CityBridge.natureClearance
         func clearsReservedGround(_ rect: CGRect) -> Bool {
@@ -433,9 +494,8 @@ struct CitySceneStaticPaths {
         func arterialClearance(_ point: CGPoint) -> CGFloat {
             arterials.map { Self.polylineDistance(from: point, to: $0.points) - $0.halfWidth }.min() ?? .greatestFiniteMagnitude
         }
-        // A visually continuous but gapped horizon range belongs only on the
-        // far north/west terrain bands. Every full footprint stays inset from
-        // the painted terrain boundary.
+        // Horizon art and its placement reservations for the sprite style.
+        // Voxel ground has an independent, continuous heightfield.
         var mountains: [Mountain] = []
         enum Rim: String, CaseIterable { case north, west }
         for rim in Rim.allCases {
@@ -528,8 +588,7 @@ struct CitySceneStaticPaths {
                 * (terrainBounds.height - 10)
             let point = CGPoint(x: px, y: py)
             let radius = 3.5 + CGFloat((slotHash >> 24) % 5) * 0.7
-            let height = radius
-                * (0.32 + CGFloat((slotHash >> 28) % 3) * 0.05)
+            let height = 1 + CGFloat((slotHash >> 28) % 4)
             guard !plotKeepouts.contains(where: {
                 $0.insetBy(dx: -2, dy: -2).contains(point)
             }),
@@ -574,6 +633,7 @@ struct CitySceneStaticPaths {
                 && clearsReservedGround(CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4))
                 && !riverKeepout.contains(point)
                 && !titanKeepout.contains(point)
+                && !terrace.insetBy(dx: -1, dy: -1).contains(point)
                 && Self.polylineDistance(from: point, to: scape.river) > 3
                 && !scape.plazas.contains(where: {
                     abs($0.x - point.x) < 4 && abs($0.y - point.y) < 4
@@ -705,11 +765,9 @@ struct CitySceneStaticPaths {
         }
         self.campgrounds = campgrounds
         self.giantTree = landmark
-        self.forest = forest.sorted {
-            ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
-        }
+        let islandPolygon = CityScape.riverIslandPolygon()
         self.river = Self.closedPath(scape.river.map { IsoProjection.project($0.0, $0.1) })
-        self.riverIsland = Self.closedPath(CityScape.riverIslandPolygon().map { IsoProjection.project($0.0, $0.1) })
+        self.riverIsland = Self.closedPath(islandPolygon.map { IsoProjection.project($0.0, $0.1) })
 
         let roadPaint = Self.roadPaint(scape: scape)
         self.roadPaint = roadPaint
@@ -811,6 +869,54 @@ struct CitySceneStaticPaths {
         self.hills = keptHills.sorted {
             ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
         }
+        let habitat = CityWorldDirector.KaijuHabitat(bounds: terrainBounds, occupancy: occupancy)
+        self.kaijuHabitat = habitat
+        let quay = CityVoxelWaterfront.quayBox, booth = CityVoxelWaterfront.boothBox
+        let landing = CGRect(x: min(quay.minX, booth.minX), y: min(quay.minY, booth.minY),
+                             width: max(quay.maxX, booth.maxX) - min(quay.minX, booth.minX),
+                             height: max(quay.maxY, booth.maxY) - min(quay.minY, booth.minY))
+        var reserves = [titanKeepout, terrace, deckKeepout, landing]
+        if let chasm { reserves.append(chasm) }
+        // A route's legs are orthogonal. The union of the translated endpoint
+        // boxes is the swept footprint, so no frame has to regrade terrain.
+        let kaijuFootprint = CityCreatureGeometry.kaijuFootprint(for: .init(x: 0, y: 0, heading: -1, bob: 0))
+        if habitat.corridor.segments.isEmpty {
+            let point = habitat.corridor.sample(distance: 0)
+            reserves.append(kaijuFootprint.offsetBy(dx: point.x, dy: point.y))
+        } else {
+            for leg in habitat.corridor.segments {
+                reserves.append(kaijuFootprint.offsetBy(dx: leg.startX, dy: leg.startY)
+                    .union(kaijuFootprint.offsetBy(dx: leg.endX, dy: leg.endY)))
+            }
+        }
+        let terrain = CityTerrainField(bounds: terrainBounds, roads: scape.roadNetwork, occupancy: occupancy,
+                                       reserves: reserves, hills: keptHills, island: islandPolygon)
+        self.terrain = terrain
+        for tree in terrain.foothillPines(avoiding: forest, occupancy: occupancy) {
+            occupancy.register(center: (tree.x, tree.y), half: CityVoxelTree.pine.trunkRadius(tree), tag: .tree)
+            forest.append(tree)
+        }
+        let sortedForest = forest.sorted {
+            ($0.x + $0.y) != ($1.x + $1.y) ? ($0.x + $0.y) < ($1.x + $1.y) : $0.x < $1.x
+        }
+        self.forest = sortedForest
+        var raised: [TreeFoot: (z: CGFloat, receiver: Path)] = [:]
+        var forestProjected: [CGRect] = [], forestShadows: [CGRect] = []
+        forestProjected.reserveCapacity(sortedForest.count)
+        forestShadows.reserveCapacity(sortedForest.count)
+        for tree in sortedForest {
+            let z = max(0, terrain.elevation(tree.x, tree.y))
+            if z > 0 {
+                let radius = CityVoxelTree.model(for: tree).trunkRadius(tree) * 2.5
+                raised[TreeFoot(x: tree.x, y: tree.y)] = (z, terrain.contactSurface(x: tree.x, y: tree.y, radius: radius, z: z))
+            }
+            forestProjected.append(Self.forestTreeProjectedBounds(tree, baseZ: z))
+            forestShadows.append(Self.forestTreeShadowBounds(tree, baseZ: z))
+        }
+        self.raisedForest = raised
+        self.forestProjectedBounds = forestProjected
+        self.forestIndex = ProjectedCullIndex(bounds: forestProjected)
+        self.forestShadowIndex = ProjectedCullIndex(bounds: forestShadows)
         self.occupancy = occupancy
         self.puddleAnchors = scape.roadNetwork.puddles(avoiding: chasm) + occupancy.plazaPuddles(scape: scape)
 
@@ -819,12 +925,9 @@ struct CitySceneStaticPaths {
         self.framedWorldBounds = Self.computeFramedWorldBounds(
             plotScreenBounds: plotBounds,
             ground: self.ground,
-            mountains: self.mountains
+            mountains: self.mountains,
+            relief: terrain.projectedBounds
         )
-        let forestProjected = self.forest.map(Self.forestTreeProjectedBounds)
-        self.forestProjectedBounds = forestProjected
-        self.forestIndex = ProjectedCullIndex(bounds: forestProjected)
-        self.forestShadowIndex = ProjectedCullIndex(bounds: self.forest.map(Self.forestTreeShadowBounds))
         let propBounds = self.placement.props.map(Self.propProjectedBounds)
         self.propProjectedBounds = propBounds
         self.propIndex = ProjectedCullIndex(bounds: propBounds)
@@ -867,6 +970,14 @@ struct CitySceneStaticPaths {
         forestIndex.indices(intersecting: rect)
     }
 
+    func forestSurfaceZ(_ tree: Tree) -> CGFloat {
+        raisedForest[TreeFoot(x: tree.x, y: tree.y)]?.z ?? 0
+    }
+
+    func forestShadowReceiver(_ tree: Tree) -> Path? {
+        raisedForest[TreeFoot(x: tree.x, y: tree.y)]?.receiver
+    }
+
     func forestShadowIndices(intersecting rect: CGRect) -> [Int] {
         forestShadowIndex.indices(intersecting: rect)
     }
@@ -890,7 +1001,8 @@ struct CitySceneStaticPaths {
     static func computeFramedWorldBounds(
         plotScreenBounds: [CGRect],
         ground: Path,
-        mountains: [Mountain]
+        mountains: [Mountain],
+        relief: CGRect
     ) -> CGRect {
         let plotBounds = plotScreenBounds.reduce(CGRect.null) { $0.union($1) }
         let groundRect = ground.boundingRect
@@ -900,7 +1012,7 @@ struct CitySceneStaticPaths {
             width: groundRect.width,
             height: groundRect.height + 64
         )
-        let terrainAndPlots = plotBounds.union(groundedSlab)
+        let terrainAndPlots = plotBounds.union(groundedSlab).union(relief)
         return mountains.reduce(terrainAndPlots) { rect, mountain in
             rect.union(mountain.projectedBounds)
         }
@@ -908,22 +1020,22 @@ struct CitySceneStaticPaths {
 
     /// Shared index for both render styles. Use the crown silhouette rather
     /// than the trunk, and retain room for illustration assets and shadows.
-    static func forestTreeProjectedBounds(_ tree: Tree) -> CGRect {
+    static func forestTreeProjectedBounds(_ tree: Tree, baseZ: CGFloat = 0) -> CGRect {
         let foot = IsoProjection.project(tree.x, tree.y, 0)
         let halfW: CGFloat = tree.isGiant ? 72 : 32
         let up: CGFloat = tree.isGiant ? 128 : 52
         let down: CGFloat = tree.isGiant ? 20 : 12
         let sprite = CGRect(x: foot.x - halfW, y: foot.y - up, width: halfW * 2, height: up + down)
-        let voxel = CityVoxelTree.model(for: tree).visualBounds(tree, includeWind: true)
+        let voxel = CityVoxelTree.model(for: tree).visualBounds(tree, baseZ: baseZ, includeWind: true)
         return sprite.union(voxel).insetBy(dx: -8, dy: -8)
     }
 
     /// The crown plus the longest sun shadow it lays on the ground.
-    static func forestTreeShadowBounds(_ tree: Tree) -> CGRect {
+    static func forestTreeShadowBounds(_ tree: Tree, baseZ: CGFloat = 0) -> CGRect {
         let foot = IsoProjection.project(tree.x, tree.y, 0)
         let voxel = CityVoxelTree.model(for: tree).visualBounds(tree, includeWind: true)
         let shadow = CityLighting.castShadowMargin(height: voxel.height / IsoProjection.fz)
-        return forestTreeProjectedBounds(tree)
+        return forestTreeProjectedBounds(tree, baseZ: baseZ)
             .union(CGRect(origin: foot, size: .zero).insetBy(dx: -shadow.width - 8, dy: -shadow.height - 8))
     }
 
@@ -2345,7 +2457,8 @@ struct CitySceneView: View {
         return CitySceneStaticPaths.computeFramedWorldBounds(
             plotScreenBounds: scape.plots.map { $0.screenBounds() },
             ground: staticPaths.ground,
-            mountains: staticPaths.mountains
+            mountains: staticPaths.mountains,
+            relief: staticPaths.terrain.projectedBounds
         )
     }
 

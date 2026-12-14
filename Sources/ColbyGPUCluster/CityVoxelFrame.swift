@@ -31,6 +31,7 @@ final class CityVoxelFrame {
     let directives: CityWorldDirectives
     let construction: [String: CityWorldSimulation.DensityTransition]
     var pavilions: [CityRenderer.PavilionSlot: CityRenderer.VoxelPavilion] = [:]
+    var pavilionRoofs: [CityRenderer.PavilionSlot: CityVoxelBuildings.RoofLayout] = [:]
     var storm: Bool { mood.tier == .storm }
     private static let density = Float(CityScale.groundTexelsPerWorldUnit)
     private static let cellSize = density * 8
@@ -153,19 +154,29 @@ final class CityVoxelFrame {
         guard !pools.isEmpty else { return }
         var canvas = context
         canvas.blendMode = .screen
+        let receiverOpacity = canvas.opacity
         let z = plot == nil ? 0 : CityScale.plotSlabHeight
+        let slabTexels = Float(z) * Self.density
         let pad = plot.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
         func draw(_ pool: Pool) {
             let light = pool.light, bounds = pool.bounds
-            let vertical = (light.position.z - Float(z) * Self.density) / light.radius
+            let vertical = (light.position.z - slabTexels) / light.radius
             let section = 1 - vertical * vertical
             guard section > 0 else { return }
-            let opacity = Double(section * section * light.intensity) * localIntensity * 0.66
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let transmission: Float
+            if let pad, !pad.contains(center) {
+                transmission = CityPixelLighting.podiumTransmission(sourceZ: light.position.z, slabZ: slabTexels,
+                                                                   beam: light.beamHeading != nil)
+            } else {
+                transmission = 1
+            }
+            let opacity = Double(section * section * light.intensity * transmission) * localIntensity * 0.66
             guard opacity > 0.012 else { return }
             let radius = bounds.width * 0.5 * CGFloat(sqrt(2 * section))
-            let cx = IsoProjection.project(bounds.midX, bounds.midY, z)
+            let cx = IsoProjection.project(center.x, center.y, z)
             let rx = radius * IsoProjection.s, ry = radius * IsoProjection.fy
-            canvas.opacity = min(0.88, opacity)
+            canvas.opacity = receiverOpacity * CityPixelLighting.poolOpacity(opacity)
             canvas.draw(Self.stamp(light.color, heading: light.beamHeading),
                         in: CGRect(x: cx.x - rx, y: cx.y - ry, width: 2 * rx, height: 2 * ry))
         }
@@ -211,7 +222,7 @@ final class CityVoxelFrame {
                     let aperture = max(0, 1 - lateral * lateral)
                     strength = f * aperture * aperture * min(1, forward * 14)
                 }
-                let alpha = UInt32((strength * 15).rounded()) * 17
+                let alpha = UInt32(CityPixelLighting.poolAlpha(strength, x: x, y: y))
                 let i = (y * n + x) * 4
                 for channel in 0..<3 {
                     bytes[i + channel] = UInt8(((color >> (16 - 8 * channel)) & 255) * alpha / 255)

@@ -14,14 +14,18 @@ final class CityScaleTests: XCTestCase {
     func testHumanScaleOrdering() {
         let sedan = CityScale.Vehicle.sedan
         let van = CityScale.Vehicle.van
-        XCTAssertLessThan(CityScale.corgiHeight, CityScale.humanHeight)
+        XCTAssertEqual(CityScale.corgiHeightTexels, 7)
+        XCTAssertLessThanOrEqual(CityScale.corgiSittingHeight, CityScale.corgiHeight)
         XCTAssertLessThan(CityScale.humanHeight, sedan.length)
         XCTAssertLessThanOrEqual(CityScale.Prop.hydrant.height, 0.30)
         XCTAssertLessThanOrEqual(CityScale.Prop.hydrant.height, sedan.wheelDiameter * 1.2)
         XCTAssertLessThan(sedan.wheelDiameter * 1.2, sedan.height)
         XCTAssertLessThan(CityScale.Prop.mailbox.height, van.height)
         XCTAssertLessThan(CityScale.humanHeight, CityScale.Prop.serverRack.height)
-        XCTAssertGreaterThan(CityScale.Prop.campTent.height, CityScale.humanHeight * 1.5)
+        XCTAssertLessThan(CityScale.Prop.campTent.height, CityScale.humanHeight)
+        XCTAssertGreaterThan(CityScale.Prop.campTent.length, CityScale.humanHeight)
+        XCTAssertLessThan(CityScale.Prop.campfire.height, CityScale.humanHeight * 0.6)
+        XCTAssertLessThan(CityScale.Prop.campMug.height, CityScale.Prop.campThermos.height)
         XCTAssertLessThan(CityScale.humanHeight, CityScale.minBuildingDoorHeight)
         XCTAssertGreaterThanOrEqual(CityScale.minBuildingDoorWidth, 0.45)
         XCTAssertLessThan(CityScale.Prop.streetLamp.height, CityScale.minPlotTreeHeight)
@@ -45,12 +49,29 @@ final class CityScaleTests: XCTestCase {
         check(CityVoxelProps.loadingPallet(), CityScale.Prop.loadingPallet)
         check(CityVoxelProps.campThermos(), CityScale.Prop.campThermos, stampScale: CityScale.campgroundScale)
         check(CityVoxelProps.campBench(index: 0), CityScale.Prop.campLogBench, stampScale: CityScale.campgroundScale)
+        check(CityVoxelProps.campBedroll(), CityScale.Prop.campBedroll, stampScale: CityScale.campgroundScale)
+        check(CityVoxelProps.campfire(frame: 2), CityScale.Prop.campfire, stampScale: CityScale.campgroundScale)
+        XCTAssertEqual(CityVoxelProps.campTent(index: 0).worldExtent.height * CityScale.campgroundScale,
+                       CityScale.Prop.campTent.height, accuracy: 1e-6)
+        XCTAssertEqual(CityVoxelProps.campBench(index: 1).worldExtent.height * CityScale.campgroundScale,
+                       CityCampgroundLayout.benches[1].height, accuracy: 1e-6)
         for (hash, style) in [(0, CityScale.Vehicle.sedan), (5, .taxi), (7, .van), (9, .serviceTruck)] {
             let car = CityVehicleSystem.parked(plotID: "ruler", x: 0, y: 0, hash: hash)
             check(CityVoxelVehicles.appearance(for: car).build(), CityScale.Extent(style.lengthTexels, style.widthTexels, style.heightTexels))
             XCTAssertEqual(car.groundFootprint.width, style.length, accuracy: 1e-6)
             XCTAssertEqual(car.groundFootprint.height, style.width, accuracy: 1e-6)
         }
+    }
+
+    func testBedrollLayoutIsCenteredOnItsStampPivot() {
+        let bedroll = CityCampgroundLayout.bedroll
+        let (px, py) = CityVoxelProps.campBedrollPivot
+        XCTAssertEqual(bedroll.center.x, CGFloat(px) / CityCampgroundLayout.texelsPerUnit, accuracy: 1e-6)
+        XCTAssertEqual(bedroll.center.y, CGFloat(py) / CityCampgroundLayout.texelsPerUnit, accuracy: 1e-6)
+        let model = CityVoxelProps.campBedroll().worldExtent
+        XCTAssertEqual(bedroll.half.width, model.halfX * CityScale.campgroundScale, accuracy: 1e-6)
+        XCTAssertEqual(bedroll.half.height, model.halfY * CityScale.campgroundScale, accuracy: 1e-6)
+        XCTAssertEqual(bedroll.height, model.height * CityScale.campgroundScale, accuracy: 1e-6)
     }
 
     func testPicnicBasketStaysBelowASeatedPicnicker() {
@@ -73,6 +94,10 @@ final class CityScaleTests: XCTestCase {
         check(CityVoxelProps.picnicBasket(), CityScale.Prop.picnicBasket, name: "picnic basket")
         check(CityVoxelProps.gardenBed(), CityScale.Prop.gardenBed, name: "garden bed")
         check(CityVoxelProps.bistroTable(candle: 0), CityScale.Prop.bistroTable, name: "bistro table")
+        let seatTop = CityVoxelProps.bistroChairSeat().worldExtent.height
+        XCTAssertEqual(seatTop, CityScale.world(7), accuracy: 1e-6)
+        XCTAssertTrue((10...11).contains(CityScale.texels(CityVoxelProps.bistroTable(candle: 0).worldExtent.height)))
+        XCTAssertLessThan(seatTop, CityScale.Prop.bistroTable.height)
         for frame in 0..<CityVoxelProps.fountainFrames {
             check(CityVoxelProps.fountain(frame: frame, glow: 0), CityScale.Prop.fountain, name: "fountain \(frame)")
             check(CityVoxelProps.vendorCart(frame: frame, lantern: 0), CityScale.Prop.cart, name: "cart \(frame)")
@@ -91,9 +116,15 @@ final class CityScaleTests: XCTestCase {
         XCTAssertEqual(spanExtent.halfY * 2 * scale, deck.height, accuracy: texel)
         XCTAssertGreaterThanOrEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth - texel)
         XCTAssertLessThanOrEqual(spanExtent.halfX * scale, deck.width / 2 + CityBridge.parapetDepth + 6 * texel)
-        // Top of the cobbles sits at deck grade.
-        XCTAssertEqual(spanExtent.height * scale, CityBridge.deckZ, accuracy: texel)
-        XCTAssertEqual(-span.worldBottom * scale, CityBridge.waterDrop, accuracy: texel)
+        // The deck surface is the stamp's pivot; its receiver is the river.
+        XCTAssertEqual(spanExtent.height, 0, accuracy: 1e-6)
+        XCTAssertEqual(CityBridge.deckZ + span.worldBottom * scale, CityWaterline.surfaceZ, accuracy: texel / 2)
+        XCTAssertEqual(CityBridge.approachRamps[0].maxY, deck.minY, accuracy: 1e-6)
+        XCTAssertEqual(CityBridge.approachRamps[1].minY, deck.maxY, accuracy: 1e-6)
+        for ramp in CityBridge.approachRamps {
+            XCTAssertEqual(ramp.width, deck.width, accuracy: 1e-6)
+            XCTAssertTrue(ramp.intersection(deck).isEmpty)
+        }
 
         let parapet = CityVoxelProps.bridgeParapet()
         XCTAssertFalse(parapet.isEmpty)

@@ -22,7 +22,8 @@ final class CityVoxelRuinsTests: XCTestCase {
         XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "powered_down", label: "Powered down")), .abandoned)
         XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "down+not_responding+maint", label: "Maintenance")), .collapsed)
         XCTAssertEqual(RuinTier.tier(for: plot(.unknown, state: "IDLE*", label: "Unknown")), .collapsed)
-        XCTAssertEqual(RuinTier.tier(for: plot(.unknown, state: "invalid", label: "Not responding")), .collapsed)
+        XCTAssertEqual(RuinTier.tier(for: plot(.unknown, state: "IDLE, NO_RESP", label: "Unknown")), .collapsed)
+        XCTAssertEqual(RuinTier.tier(for: plot(.unknown, state: "invalid", label: " Not responding ")), .collapsed)
         XCTAssertNil(RuinTier.tier(for: plot(.unknown, state: "unknown", label: "Unknown")))
         XCTAssertNil(RuinTier.tier(for: plot(.unknown, state: "idle", label: "Usage unknown")))
         XCTAssertNil(RuinTier.tier(for: plot(.drain, state: "reserved", label: "Reserved")))
@@ -38,17 +39,20 @@ final class CityVoxelRuinsTests: XCTestCase {
             return StampedWorldEvent(event: .jobFailedOrCancelled(job: job, plotIDs: [plotID ?? site.id], state: reason),
                                      date: date.addingTimeInterval(-age))
         }
+        func tier(_ events: StampedWorldEvent...) -> RuinTier? {
+            RuinTier.tier(for: site, recent: RuinTier.recentTiers(events: events, at: date)[site.id])
+        }
         let recent = failure("one", 2)
-        XCTAssertEqual(RuinTier.tier(for: site, events: [recent], at: date), .quarantined)
-        XCTAssertEqual(RuinTier.tier(for: site, events: [recent, recent, failure("two", 4, reason: "CANCELLED"),
-                                                        failure("three", 5, reason: "TIMEOUT")], at: date), .quarantined)
-        XCTAssertEqual(RuinTier.tier(for: site, events: [recent, failure("two", 12), failure("three", 27)], at: date), .collapsed)
-        XCTAssertNil(RuinTier.tier(for: site, events: [failure("one", 18), failure("two", -1),
-                                                      failure("three", 1, plotID: "different")], at: date))
-        XCTAssertNil(RuinTier.tier(for: site, events: [failure("one", 30), failure("two", 30), failure("three", 30)], at: date))
+        XCTAssertEqual(tier(recent), .quarantined)
+        XCTAssertEqual(tier(recent, recent, failure("two", 4, reason: "cancelled by 1102"),
+                            failure("three", 5, reason: "TIMEOUT 10:00"), failure("four", 3, reason: "PREEMPTED")),
+                       .quarantined)
+        XCTAssertEqual(tier(recent, failure("two", 12), failure("three", 27)), .collapsed)
+        XCTAssertNil(tier(failure("one", 18), failure("two", -1), failure("three", 1, plotID: "different")))
+        XCTAssertNil(tier(failure("one", 30), failure("two", 30), failure("three", 30)))
     }
 
-    func testEachRoofVariantLosesRealDepthAndKeepsUnlitDamageAtOverviewStride() {
+    func testEachRoofVariantLosesItsUpperMassAndOnlyCoalsEmitAtOverviewStride() {
         // Ten slots exercise all ten roof designs, including the monitor roof,
         // crossed gables, gambrel, mansard, verge orientations and towers.
         let building = BuildingSpec(ox: 2, oy: 2, bw: 4.9, bd: 3.9, h: 5.4, crackSeed: true,
@@ -64,8 +68,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         let stride = 2
         for slot in 0..<10 {
             let design = CityVoxelBuildings.Design(plot: site, building: building, slot: slot)
-            let roof = design.top(building: building)
-            let breach = CityVoxelBuildings.ruinBreach(design: design, building: building, height: design.height, complete: true)
+            let collapse = CityVoxelBuildings.collapse(design: design, height: design.height)
             let healthy = CityVoxelBuildings.stack(design: design, building: building, activity: occupied,
                                                    height: design.height, complete: true).rasterize(stride: stride)
             let ruin = CityVoxelBuildings.stack(design: design, building: building, activity: collapsed,
@@ -74,28 +77,15 @@ final class CityVoxelRuinsTests: XCTestCase {
                                                   height: design.height, complete: true).rasterize(stride: stride)
             let warning = CityVoxelBuildings.stack(design: design, building: building, activity: quarantine,
                                                     height: design.height, complete: true).rasterize(stride: stride)
-            let x = breach.corner.x - breach.width / 4
-            let y = breach.corner.y - breach.depth / 5
-            let centerX = (x - y) / stride
-            let centerY = Int(CGFloat(x + y) * IsoProjection.fy / IsoProjection.s - CGFloat(roof.z)) / stride
-            let radius = max(breach.width, breach.depth) / stride
-            var recessedPixels = 0, intactInBoth = 0
-            for v in (centerY - radius)...(centerY + radius) {
-                for u in (centerX - radius)...(centerX + radius) {
-                    guard let original = texel(healthy, x: u, y: v), original.alpha != 0,
-                          original.z * Float(stride) >= Float(roof.z - 1) else { continue }
-                    let changed = texel(ruin, x: u, y: v)
-                    if changed == nil || changed?.alpha == 0 || (changed?.z ?? 0) + 3 < original.z {
-                        recessedPixels += 1
-                        if let tier2 = texel(blight, x: u, y: v), let tier1 = texel(warning, x: u, y: v),
-                           tier2.alpha > 0, tier1.alpha > 0, min(tier1.z, tier2.z) + 3 >= original.z {
-                            intactInBoth += 1
-                        }
-                    }
-                }
+            let upper = Float(collapse.bottom + (collapse.span.z - collapse.bottom) * 3 / 4) / Float(stride)
+            func upperPixels(_ buffer: CityVoxelBuffer) -> Int {
+                buffer.pixels.count { $0.alpha > 0 && $0.z >= upper }
             }
-            XCTAssertGreaterThan(recessedPixels, 8, "Variant \(design.variants) kept its intact near roof")
-            XCTAssertGreaterThan(intactInBoth, 8, "Variant \(design.variants) damaged an intact-tier roof")
+            let intact = upperPixels(healthy)
+            XCTAssertGreaterThan(intact, 500)
+            XCTAssertLessThan(upperPixels(ruin), intact / 3, "Variant \(design.variants) kept its upper mass")
+            XCTAssertGreaterThan(upperPixels(blight), intact * 3 / 4)
+            XCTAssertGreaterThan(upperPixels(warning), intact * 3 / 4)
             XCTAssertTrue(blight.pixels.contains { $0.color == CityVoxelRuins.cavity && $0.material == .matte })
             XCTAssertFalse(blight.pixels.contains { $0.emission > 0 }, "Abandoned hall kept stale lights")
             XCTAssertFalse(warning.pixels.contains { $0.color == CityVoxelRuins.cavity && $0.material == .matte },
@@ -103,10 +93,42 @@ final class CityVoxelRuinsTests: XCTestCase {
             let maxWarning = warning.pixels.map(\.emission).max() ?? 0
             XCTAssertGreaterThan(maxWarning, 0)
             XCTAssertLessThan(maxWarning, 70)
-            XCTAssertTrue(ruin.pixels.contains { $0.color == CityVoxelRuins.amberCloth }, "Variant \(design.variants) lost its fabric")
-            XCTAssertTrue(ruin.pixels.contains { $0.color == CityVoxelRuins.cavity && $0.material == .matte })
-            XCTAssertTrue(ruin.pixels.contains { $0.material == .foliage })
-            XCTAssertFalse(ruin.pixels.contains { $0.emission > 0 }, "A drained hall painted operational lights")
+            XCTAssertTrue(ruin.pixels.contains { $0.material == .wood })
+            XCTAssertTrue(ruin.pixels.contains { $0.material == .metal })
+            XCTAssertFalse(ruin.pixels.contains { $0.material == .glass || $0.material == .foliage })
+            assertOnlyCoalsEmit(ruin)
+        }
+    }
+
+    func testBlowoutsRevealDepthBehindBothStreetWalls() {
+        let w = 216, d = 176, bottom = 25, h = 180
+        let ruin = CityVoxelRuins.Collapse(span: .init(x: 0, y: 0, w: w, d: d, z: bottom + h),
+                                          bottom: bottom, seed: 310)
+        var shell = CityVoxelStack()
+        ruin.dress(&shell, details: false)
+        let raster = shell.rasterize(stride: 2)
+        let z = bottom + h * 28 / 100
+        func depth(x: Int, y: Int) -> Float {
+            let u = Int(floor(Double(x - y) / 2))
+            let v = Int(floor((Double(x + y) * Double(IsoProjection.fy / IsoProjection.s) - Double(z)) / 2))
+            guard let pixel = texel(raster, x: u, y: v), pixel.alpha != 0 else { return -.infinity }
+            return pixel.z * 2
+        }
+        XCTAssertEqual(depth(x: w * 8 / 100, y: d - 3), Float(z), accuracy: 7, "Intact front shoulder")
+        XCTAssertEqual(depth(x: w - 3, y: d * 8 / 100), Float(z), accuracy: 7, "Intact side shoulder")
+        XCTAssertLessThan(depth(x: w * 35 / 100, y: d - 3), Float(z - 15), "Front opening remained a surface decal")
+        XCTAssertLessThan(depth(x: w - 3, y: d * 59 / 100), Float(z - 15), "Side opening remained a surface decal")
+    }
+
+    func testCurbFalloutFallsBelowThePodiumAndStillSmolders() {
+        for side in [false, true] {
+            let podium = CityVoxelRuins.fallout(seed: 29, side: side, drop: 0, scale: 45).rasterize(stride: 2)
+            let curb = CityVoxelRuins.fallout(seed: 29, side: side, drop: 18, scale: 45).rasterize(stride: 2)
+            XCTAssertFalse(podium.pixels.contains { $0.alpha > 0 && $0.z < -1 })
+            XCTAssertGreaterThan(curb.pixels.count { $0.alpha > 0 && $0.z < -1 }, 20)
+            XCTAssertTrue(curb.pixels.contains { $0.alpha > 0 && $0.z > 9 })
+            assertOnlyCoalsEmit(podium)
+            assertOnlyCoalsEmit(curb)
         }
     }
 
@@ -136,31 +158,37 @@ final class CityVoxelRuinsTests: XCTestCase {
                 }
             }
             XCTAssertGreaterThan(drops, 12, "\(type) did not lose structural depth above the opening")
-            XCTAssertTrue(damaged.pixels.contains { $0.material == .foliage })
-            XCTAssertFalse(damaged.pixels.contains { $0.emission > 0 }, "\(type) hall still emits with a stale CPU reading")
+            XCTAssertTrue(damaged.pixels.contains { $0.material == .metal })
+            XCTAssertFalse(damaged.pixels.contains { $0.material == .glass })
+            assertOnlyCoalsEmit(damaged)
             XCTAssertFalse(silo.pixels.contains { $0.emission > 0 }, "\(type) silo still emits with a stale memory reading")
         }
     }
 
-    func testRepairTruckUsesAValidatedBerthOnlyDuringQuarantine() throws {
+    func testAllRuinTiersUseTheSameValidatedBerthAndDeployARepairCrew() throws {
         let scape = CityDioramaFixture.scape
         let placement = CityDioramaFixture.paths.placement
-        let id = try XCTUnwrap(placement.commuteSpots.keys.sorted().first)
-        let spot = try XCTUnwrap(placement.commuteSpots[id]?.first)
+        let plot = try XCTUnwrap(scape.plots.first { placement.fleetSpots[$0.node.name] != nil })
+        let spot = try XCTUnwrap(placement.fleetSpots[plot.node.name])
         let date = Date(timeIntervalSinceReferenceDate: 100)
         var vehicles = CityVehicleSystem()
-        let quarantined = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
-                                         drawsQueue: false, drawsCommute: false, riverTempo: 1,
-                                         ruinTiers: [id: .quarantined])
-        let truck = try XCTUnwrap(quarantined.commuteByPlotID[id]?.first)
-        XCTAssertEqual(truck.roadStyle, .serviceTruck)
-        XCTAssertTrue(truck.parked)
-        XCTAssertEqual(truck.worldPosition, spot.center)
-        XCTAssertEqual(truck.groundFootprint, spot.footprint)
-        let abandoned = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
-                                       drawsQueue: false, drawsCommute: false, riverTempo: 1,
-                                       ruinTiers: [id: .abandoned])
-        XCTAssertNil(abandoned.commuteByPlotID[id])
+        var truckID: String?
+        for tier: RuinTier in [.quarantined, .abandoned, .collapsed] {
+            let damaged = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
+                                         drawsQueue: false, drawsCommute: false, riverTempo: 1, ruinTiers: [plot.id: tier])
+            let truck = try XCTUnwrap(damaged.commuteByPlotID[plot.id]?.first)
+            if let truckID { XCTAssertEqual(truck.id, truckID) }
+            truckID = truck.id
+            XCTAssertEqual(truck.roadStyle, .serviceTruck)
+            XCTAssertTrue(truck.parked)
+            XCTAssertEqual(truck.worldPosition, spot.center)
+            XCTAssertEqual(truck.groundFootprint, spot.footprint)
+            XCTAssertEqual(damaged.repairDeployments, [plot.id: spot.walkAccess])
+        }
+        let restored = vehicles.frame(scape: scape, placement: placement, date: date, reduceMotion: true,
+                                      drawsQueue: false, drawsCommute: false, riverTempo: 1)
+        XCTAssertNil(restored.commuteByPlotID[plot.id])
+        XCTAssertTrue(restored.repairDeployments.isEmpty)
     }
 
     func testBarricadeSlidesAlongTheCurbToClearReservedBerths() throws {
@@ -179,20 +207,46 @@ final class CityVoxelRuinsTests: XCTestCase {
 
     func testAshRespectsReduceMotionWithoutDisappearing() throws {
         let sample = CityPalette.sample(t: 0.5)
-        func pixels(time: TimeInterval, reduceMotion: Bool) throws -> Data {
+        func footprint(time: TimeInterval, reduceMotion: Bool, tier: RuinTier = .collapsed) throws -> [Bool] {
             let renderer = CityRenderer(scape: CityDioramaFixture.scape, staticPaths: CityDioramaFixture.paths,
                                         reduceMotion: reduceMotion)
             let view = Canvas { context, _ in
-                renderer.drawRuinAsh(context: &context, at: CGPoint(x: 14, y: 18), seed: 27,
-                                     sample: sample, time: time, wind: 0.2, tier: .collapsed)
-            }.frame(width: 32, height: 24)
-            let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
-            return try XCTUnwrap(image.dataProvider?.data) as Data
+                renderer.drawRuinAsh(context: &context, at: CGPoint(x: 25, y: 75), seed: 27,
+                                     sample: sample, time: time, wind: 0.2, tier: tier)
+            }.frame(width: 80, height: 80)
+            let imageRenderer = ImageRenderer(content: view)
+            imageRenderer.scale = 1
+            let image = try XCTUnwrap(imageRenderer.cgImage)
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            var rgba = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            try rgba.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(
+                    data: bytes.baseAddress, width: image.width, height: image.height,
+                    bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                    bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            // SwiftUI can dither RGB between renders. Alpha coverage measures
+            // where the smoke actually went, independent of color quantization.
+            return stride(from: 3, to: rgba.count, by: 4).map { rgba[$0] > 12 }
         }
-        let pinned = try pixels(time: 0, reduceMotion: true)
-        XCTAssertTrue(pinned.contains { $0 != 0 })
-        XCTAssertEqual(pinned, try pixels(time: 1.4, reduceMotion: true))
-        XCTAssertNotEqual(pinned, try pixels(time: 1.4, reduceMotion: false))
+        func changed(_ a: [Bool], _ b: [Bool]) -> Int {
+            XCTAssertEqual(a.count, b.count)
+            return zip(a, b).count { $0.0 != $0.1 }
+        }
+        let pinned = try footprint(time: 0, reduceMotion: true)
+        let warning = try footprint(time: 0, reduceMotion: true, tier: .quarantined)
+        XCTAssertGreaterThan(pinned.count { $0 }, warning.count { $0 } * 3)
+        XCTAssertLessThanOrEqual(changed(pinned, try footprint(time: 1.14, reduceMotion: true)), 5)
+        XCTAssertGreaterThan(changed(pinned, try footprint(time: 1.14, reduceMotion: false)), 20)
+    }
+
+    private func assertOnlyCoalsEmit(_ raster: CityVoxelBuffer, file: StaticString = #filePath, line: UInt = #line) {
+        let glowing = raster.pixels.filter { $0.alpha > 0 && $0.emission > 0 }
+        XCTAssertFalse(glowing.isEmpty, "Coals are missing at overview stride", file: file, line: line)
+        XCTAssertTrue(glowing.allSatisfy { $0.color == CityVoxelRuins.ember || $0.color == CityVoxelRuins.emberCore },
+                      "Stale operational lights lit the ruin", file: file, line: line)
     }
 
     private func texel(_ buffer: CityVoxelBuffer, x: Int, y: Int) -> CityVoxelPixel? {

@@ -8,24 +8,20 @@ import XCTest
 final class CityTerrainVisibilityTests: XCTestCase {
     private let size = CGSize(width: 920, height: 720)
 
-    func testProvinceFramingShowsAtLeastOneMountainMassif() {
+    func testProvinceFramingShowsNorthAndWestVoxelHighlands() {
         let scape = makeScape()
-        let camera = provinceCamera(for: scape)
-        let viewport = CGRect(origin: .zero, size: size)
         let paths = CitySceneStaticPaths(scape: scape)
-
-        let visibleMountains = paths.mountains.filter { mountain in
-            let apex = camera.apply(IsoProjection.project(
-                mountain.x,
-                mountain.y,
-                mountain.height
-            ))
-            let anchor = camera.apply(IsoProjection.project(mountain.x, mountain.y))
-            return viewport.insetBy(dx: 24, dy: 24).contains(apex)
-                && viewport.insetBy(dx: 24, dy: 24).contains(anchor)
+        let camera = CityCamera.fitting(worldScreenBounds: paths.framedWorldBounds, in: size, margin: 24, labelInset: 30)
+        let viewport = CGRect(origin: .zero, size: size).insetBy(dx: 20, dy: 20)
+        let ground = paths.groundWorldBounds
+        let peaks = paths.terrain.chunks.filter { $0.box.maxZ >= 7 }
+        XCTAssertTrue(peaks.contains { $0.box.maxX > ground.minX + 26 && $0.box.minY < ground.minY + 16 })
+        XCTAssertTrue(peaks.contains { $0.box.maxY > ground.minY + 26 && $0.box.minX < ground.minX + 16 })
+        for chunk in peaks {
+            let b = chunk.screenBounds
+            XCTAssertTrue(viewport.contains(camera.apply(b.origin)))
+            XCTAssertTrue(viewport.contains(camera.apply(CGPoint(x: b.maxX, y: b.maxY))))
         }
-
-        XCTAssertFalse(visibleMountains.isEmpty)
     }
 
     func testMountainFootprintUsesTheSameIsometricAxesAsCityLots() {
@@ -58,7 +54,7 @@ final class CityTerrainVisibilityTests: XCTestCase {
         XCTAssertLessThanOrEqual(paths.mountains.map(\.height).max() ?? 0, maximumMountainHeight)
     }
 
-    func testMountainFootprintsRemainVisuallySeparated() {
+    func testIllustrationAssetFootprintsRemainVisuallySeparated() {
         let mountains = CitySceneStaticPaths(scape: makeScape()).mountains
 
         for leftIndex in mountains.indices {

@@ -30,10 +30,10 @@ enum CityScale {
     static let humanShoulderTexels = 10
     static let umbrellaHeightTexels = 30
     static let humanSittingHeightTexels = 21
-    static let corgiHeightTexels = 11
+    static let corgiHeightTexels = 7
     static let corgiLengthTexels = 17
     static let corgiWidthTexels = 6
-    static let corgiSittingHeightTexels = 12
+    static let corgiSittingHeightTexels = 7
     static var humanHeight: CGFloat { world(humanHeightTexels) }
     static var humanShoulder: CGFloat { world(humanShoulderTexels) }
     static var umbrellaHeight: CGFloat { world(umbrellaHeightTexels) }
@@ -66,8 +66,9 @@ enum CityScale {
     }
 
     enum Watercraft {
-        static let ferry = Extent(120, 40, 40)
-        static let rowboat = Extent(60, 27, 14)
+        static let ferry = Extent(120, 40, 60)
+        static let rowboat = Extent(60, 28, 14)
+        static let duck = Extent(10, 4, 5)
     }
 
     enum Prop {
@@ -78,10 +79,13 @@ enum CityScale {
         static let streetLamp = Extent(16, 16, 94)
         static let serverRack = Extent(20, 20, 32)
         static let loadingPallet = Extent(28, 24, 20)
-        static let campTent = Extent(68, 56, 40)
-        static let campThermos = Extent(4, 4, 4)
-        static let campLogBench = Extent(36, 12, 8)
-        static let campfire = Extent(44, 40, 29)
+        static let campTent = Extent(34, 28, 20)
+        static let campBackpack = Extent(6, 4, 7)
+        static let campThermos = Extent(2, 2, 4)
+        static let campLogBench = Extent(22, 8, CityScale.campLogBenchSeatHeightTexels)
+        static let campMug = Extent(3, 2, 2)
+        static let campBedroll = Extent(14, 10, 3)
+        static let campfire = Extent(16, 14, 13)
         static let fountain = Extent(96, 96, 30)
         static let cart = Extent(46, 46, 56)
         static let picnicBlanket = Extent(50, 40, 2)
@@ -90,12 +94,13 @@ enum CityScale {
         static let playBall = Extent(6, 6, 6)
         static let gardenBed = Extent(28, 16, 8)
         static let wateringCan = Extent(8, 6, 6)
-        static let bistroTable = Extent(16, 16, 14)
+        static let bistroTable = Extent(16, 16, 11)
         static let bistroChair = Extent(8, 8, 12)
     }
 
     static let benchSeatHeightTexels = 7
-    static let campLogBenchSeatHeightTexels = 8
+    static let campLogBenchSeatHeightTexels = benchSeatHeightTexels
+    static let bistroChairSeatHeightTexels = benchSeatHeightTexels
     static var benchSeatHeight: CGFloat { world(benchSeatHeightTexels) }
     static var campLogBenchSeatHeight: CGFloat { world(campLogBenchSeatHeightTexels) }
     static let sidewalkWidth: CGFloat = 1
@@ -113,7 +118,7 @@ enum CityScale {
     static let giantTreeScale: CGFloat = 4
     static var giantTreeHeight: CGFloat { world(giantTreeHeightTexels) * giantTreeScale }
     static var giantTreeTrunkRadius: CGFloat { world(giantTreeTrunkRadiusTexels) * giantTreeScale }
-    static let campgroundScale: CGFloat = 2
+    static let campgroundScale: CGFloat = 1
     static let islandScale: CGFloat = 3
     static let titanScale = 34 * groundTexelsPerWorldUnit / 216
     static let kaijuScale: CGFloat = 6

@@ -6,8 +6,8 @@ struct CityRenderPlan {
     let viewport: CGRect
     /// The culling rect: `viewport`, or everything when culling is off.
     let visibleRect: CGRect
-    /// Plots drawn this frame: their bodies reach the culling rect. A lot's
-    /// cast shadows stay on its own podium, inside the same bounds.
+    /// Plots drawn this frame: their bodies reach the culling rect. The
+    /// separate pavement shadow pass includes offscreen casters as needed.
     let visiblePlots: [CityPlot]
     /// Plots whose building lights may reach a receiver in the culling rect;
     /// a superset of `visiblePlots`, used only to gather lights.

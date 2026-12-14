@@ -75,8 +75,8 @@ extension CityRenderer {
         if renderStyle == .voxel {
             switch part {
             case .whole:
-                drawVoxel(context: &context, key: "prop.signal.\(arm)", at: ground, angle: post.angleStep) {
-                    CityVoxelProps.signalSilhouette(armTexels: arm)
+                drawVoxel(context: &context, key: "prop.signal.\(arm).\(post.leftMounted)", at: ground, angle: post.angleStep) {
+                    CityVoxelProps.signalSilhouette(armTexels: arm).reflectingY(post.leftMounted)
                 }
             case .mast:
                 drawVoxel(context: &context, key: "prop.signal.mast", at: ground, angle: post.angleStep) {
@@ -84,9 +84,9 @@ extension CityRenderer {
                 }
             case let .arm(aspect):
                 let middle = post.world(CGFloat(arm) / 2, 0)
-                drawVoxel(context: &context, key: "prop.signal.arm.\(arm).\(aspect)", at: ground, angle: post.angleStep,
+                drawVoxel(context: &context, key: "prop.signal.arm.\(arm).\(aspect).\(post.leftMounted)", at: ground, angle: post.angleStep,
                           lightCenter: IsoProjection.project(middle.x, middle.y, 0)) {
-                    CityVoxelProps.signalArm(armTexels: arm, aspect: aspect)
+                    CityVoxelProps.signalArm(armTexels: arm, aspect: aspect).reflectingY(post.leftMounted)
                 }
             }
             return
@@ -405,7 +405,7 @@ extension CityRenderer {
                                                 sample: sample, band: band, occupied: campersSheltering)
                         if band != .province {
                             drawCampgroundBackpack(context: &context, center: camp.world(tent.backpack.center),
-                                                   sample: sample)
+                                                   angle: heading, sample: sample)
                         }
                     }
                 }
@@ -441,14 +441,15 @@ extension CityRenderer {
         let bedroll = CityCampgroundLayout.bedroll
         let heading = campground.quantizedHeading
         let tarp = campground.world(bedroll.center)
-        drawCampgroundRotatedBox(context: &context, cx: tarp.x, cy: tarp.y, z0: 0.03,
-                                 w: bedroll.half.width * 2, d: bedroll.half.height * 2, h: 0.13, angle: heading,
+        let texel = CityScale.world(1)
+        drawCampgroundRotatedBox(context: &context, cx: tarp.x, cy: tarp.y, z0: 0,
+                                 w: bedroll.half.width * 2, d: (bedroll.half.height - texel) * 2,
+                                 h: bedroll.height - texel, angle: heading,
                                  top: nightColor(148, 185, 160, sample: sample),
                                  se: nightColor(105, 145, 126, sample: sample),
                                  sw: nightColor(80, 115, 101, sample: sample))
-        let seam = campground.world(CGPoint(x: bedroll.center.x + 0.09, y: bedroll.center.y))
-        drawCampgroundRotatedBox(context: &context, cx: seam.x, cy: seam.y, z0: 0.14,
-                                 w: 0.08, d: bedroll.half.height * 2 + 0.06, h: 0.04, angle: heading,
+        drawCampgroundRotatedBox(context: &context, cx: tarp.x, cy: tarp.y, z0: texel,
+                                 w: 2 * texel, d: bedroll.half.height * 2, h: bedroll.height - texel, angle: heading,
                                  top: nightColor(86, 109, 99, sample: sample),
                                  se: nightColor(68, 94, 80, sample: sample),
                                  sw: nightColor(65, 87, 77, sample: sample))
@@ -599,18 +600,21 @@ extension CityRenderer {
         let stoneSE = nightColor(150, 148, 160, sample: sample)
         let stoneSW = nightColor(128, 126, 140, sample: sample)
         let ringOffset = CGFloat(seed % 60) * .pi / 180
+        let stoneWidth = CityScale.world(3)
+        let hearth = CityCampgroundLayout.hearth
+        let radius = min(hearth.half.width, hearth.half.height) - stoneWidth / 2
         for index in 0..<6 {
             let angle = ringOffset + CGFloat(index) * .pi / 3
-            let sx = center.x + cos(angle) * 0.5
-            let sy = center.y + sin(angle) * 0.5
+            let sx = center.x + cos(angle) * radius
+            let sy = center.y + sin(angle) * radius
             box(
                 context: &context,
-                x: sx - 0.08,
-                y: sy - 0.08,
-                w: 0.16,
-                d: 0.16,
-                h: 0.18,
-                z0: 0.02,
+                x: sx - stoneWidth / 2,
+                y: sy - stoneWidth / 2,
+                w: stoneWidth,
+                d: stoneWidth,
+                h: CityScale.world(3),
+                z0: 0,
                 top: stoneTop,
                 se: stoneSE,
                 sw: stoneSW
@@ -627,10 +631,10 @@ extension CityRenderer {
                 context: &context,
                 cx: center.x,
                 cy: center.y,
-                z0: 0.04 + CGFloat(index) * 0.05,
-                w: 0.7,
-                d: 0.14,
-                h: 0.14,
+                z0: CityScale.world(index * 2),
+                w: CityScale.world(10),
+                d: CityScale.world(2),
+                h: CityScale.world(2),
                 angle: logAngle + CGFloat(index) * .pi / 3,
                 top: logTop,
                 se: logSE,
@@ -673,16 +677,13 @@ extension CityRenderer {
     private func drawCampgroundBackpack(
         context: inout GraphicsContext,
         center: CGPoint,
+        angle: CGFloat,
         sample: CityPalette.Sample
     ) {
-        box(
-            context: &context,
-            x: center.x - 0.15,
-            y: center.y - 0.11,
-            w: 0.3,
-            d: 0.22,
-            h: 0.4,
-            z0: 0.02,
+        let pack = CityScale.Prop.campBackpack
+        drawCampgroundRotatedBox(
+            context: &context, cx: center.x, cy: center.y, z0: 0,
+            w: pack.length, d: pack.width, h: pack.height, angle: angle,
             top: nightified(Self.mixed(CalmCityStyle.coral, CalmCityStyle.ink, 0.3), sample: sample, attenuation: 0.9),
             se: nightified(CalmCityStyle.coral, sample: sample, attenuation: 0.85),
             sw: nightified(CalmCityStyle.coral, sample: sample)
@@ -803,6 +804,23 @@ extension CityRenderer {
         let lamp = CityScale.Prop.streetLamp
         let glowZ = CGFloat(CityVoxelProps.lanternLightHeight)
         let off = power.lampOut(point)
+        if off && renderStyle == .voxel && power.lampFallen(point) {
+            drawVoxel(context: &context, key: "prop.lantern.broken", at: ground) { CityVoxelProps.brokenLantern() }
+            if shadowLighting == nil && !reduceMotion {
+                let tick = Int(ruinTime * 12) &+ Int(point.x * 13 + point.y * 7)
+                if tick & 15 < 5 {
+                    var sparks = Path()
+                    for i in 0..<6 {
+                        let t = CGFloat((tick + i * 3) & 7) / 8
+                        let x = point.x + 0.88 + t * CGFloat(i - 3) * 0.13
+                        let z = 0.15 + t * (1 - t) * CGFloat(i + 2) * 0.39
+                        CityFantasyFX.addTexel(&sparks, IsoProjection.project(x, point.y + t * 0.15, z), 2)
+                    }
+                    CityFantasyFX.fill(&context, sparks, 0xFFE889, 0.98)
+                }
+            }
+            return
+        }
         if shadowLighting == nil && !off {
             let headGlow = IsoProjection.project(point.x, point.y, glowZ)
             let haloRadius = 3.2 * multiplier
@@ -1226,6 +1244,10 @@ extension CityRenderer {
             drawCar(context: &context, at: world, heading: car.voxelHeading.direction,
                     colorToken: CityParkingGeometry.commuterPaint(color, seed: car.roadStyleHash), sample: sample,
                     kind: car.roadStyle, lampsOn: headlightsOn && car.canRunLights, braking: car.braking && car.canRunLights)
+        case let .service(packing):
+            let paint = packing ? RGB(r: 200, g: 170, b: 99) : RGB(r: 130, g: 155, b: 107)
+            drawCar(context: &context, at: world, heading: car.voxelHeading.direction, colorToken: paint, sample: sample,
+                    kind: .serviceTruck, lampsOn: headlightsOn && car.canRunLights, braking: car.braking && car.canRunLights)
         case .ambient, .ferry:
             break // The atlas paths for distant traffic and the ferry are separate.
         }
@@ -1244,7 +1266,7 @@ extension CityRenderer {
             drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn)
             return
         }
-        let point = IsoProjection.project(car.x, car.y, 0.15)
+        let point = IsoProjection.project(car.x, car.y, car.surfaceZ + 0.15)
         let rect = CGRect(
             x: point.x - radius * 0.75,
             y: point.y - radius * 0.75,
@@ -1282,8 +1304,10 @@ extension CityRenderer {
     }
 
     func drawHeadlightCone(
-        context: inout GraphicsContext, at world: (CGFloat, CGFloat), heading: CGVector, cone: CityRenderPolicies.HeadlightCone
+        context: inout GraphicsContext, at world: (CGFloat, CGFloat), heading: CGVector,
+        cone: CityRenderPolicies.HeadlightCone, surfaceZ: CGFloat
     ) {
+        let z = surfaceZ + 0.08
         let forward = (heading.dx * cone.length, heading.dy * cone.length)
         let lateral = (-heading.dy * cone.length * 0.36, heading.dx * cone.length * 0.36)
         let coneColor = Color(red: 1, green: 0.86, blue: 0.48)
@@ -1295,19 +1319,19 @@ extension CityRenderer {
             ]
             for band in bands {
                 let pts = [
-                    IsoProjection.project(world.0 + forward.0 * band.f0 + lateral.0 * band.w0, world.1 + forward.1 * band.f0 + lateral.1 * band.w0, 0.08),
-                    IsoProjection.project(world.0 + forward.0 * band.f1 + lateral.0 * band.w1, world.1 + forward.1 * band.f1 + lateral.1 * band.w1, 0.08),
-                    IsoProjection.project(world.0 + forward.0 * band.f1 - lateral.0 * band.w1, world.1 + forward.1 * band.f1 - lateral.1 * band.w1, 0.08),
-                    IsoProjection.project(world.0 + forward.0 * band.f0 - lateral.0 * band.w0, world.1 + forward.1 * band.f0 - lateral.1 * band.w0, 0.08),
+                    IsoProjection.project(world.0 + forward.0 * band.f0 + lateral.0 * band.w0, world.1 + forward.1 * band.f0 + lateral.1 * band.w0, z),
+                    IsoProjection.project(world.0 + forward.0 * band.f1 + lateral.0 * band.w1, world.1 + forward.1 * band.f1 + lateral.1 * band.w1, z),
+                    IsoProjection.project(world.0 + forward.0 * band.f1 - lateral.0 * band.w1, world.1 + forward.1 * band.f1 - lateral.1 * band.w1, z),
+                    IsoProjection.project(world.0 + forward.0 * band.f0 - lateral.0 * band.w0, world.1 + forward.1 * band.f0 - lateral.1 * band.w0, z),
                 ]
                 fill(context: &context, pts, color: coneColor.opacity(cone.alpha * band.alphaScale))
             }
             return
         }
         let points = [
-            IsoProjection.project(world.0, world.1, 0.08),
-            IsoProjection.project(world.0 + forward.0 + lateral.0, world.1 + forward.1 + lateral.1, 0.08),
-            IsoProjection.project(world.0 + forward.0 - lateral.0, world.1 + forward.1 - lateral.1, 0.08),
+            IsoProjection.project(world.0, world.1, z),
+            IsoProjection.project(world.0 + forward.0 + lateral.0, world.1 + forward.1 + lateral.1, z),
+            IsoProjection.project(world.0 + forward.0 - lateral.0, world.1 + forward.1 - lateral.1, z),
         ]
         fill(context: &context, points, color: coneColor.opacity(cone.alpha))
     }

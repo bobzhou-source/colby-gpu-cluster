@@ -342,6 +342,51 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertEqual(outside, 0, "content bounds must enclose every painted plate pixel")
     }
 
+    func testStormGradesExposedBedrockAndChasmStone() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
+        let paths = CitySceneStaticPaths(scape: scape)
+        let bounds = paths.groundWorldBounds
+        let chasm = try XCTUnwrap(CityRenderer.worksChasmBounds(
+            plots: scape.plots.filter(\.isCivic), groundWorldBounds: bounds, gate: scape.worksGate
+        ))
+        let sample = CityPalette.sample(t: 0.5)
+
+        func reds(at points: [CGPoint], storm: Bool) throws -> [UInt8] {
+            let tile = points.reduce(CGRect.null) { $0.union(CGRect(x: $1.x - 1, y: $1.y - 1, width: 2, height: 2)) }
+            let key = CityBaseRenderKey(
+                geometrySignature: "fixture", paletteBucket: 48, displayScale: 1, scaleBucket: 2,
+                tile: tile, content: .infinite, band: .city, storm: storm
+            )
+            let plate = try XCTUnwrap(CityGroundPlate.render(CityGroundPlateRequest(
+                scape: scape, staticPaths: paths, sample: sample, key: key, cameraScale: 2
+            )))
+            let data = try XCTUnwrap(plate.image.dataProvider?.data) as Data
+            return points.map { point in
+                let x = Int((point.x - tile.minX) * plate.pixelScale)
+                let y = Int((point.y - tile.minY) * plate.pixelScale)
+                return data[y * plate.image.bytesPerRow + 4 * x]
+            }
+        }
+
+        let cutTop = IsoProjection.project(bounds.midX + 0.75, bounds.maxY)
+        let northRim = IsoProjection.project(chasm.midX, chasm.minY)
+        let gate = try XCTUnwrap(scape.worksGate)
+        let landingTop = gate.y - 2
+        let landing = IsoProjection.project(chasm.minX + 2, landingTop + 0.5 * max(1.8, chasm.minY - landingTop), 0.04)
+        let samples = [
+            [CGFloat(3), 11, 23, 36, 47].map { CGPoint(x: cutTop.x, y: cutTop.y + $0) },
+            [CGFloat(0), 6, 17, 24].map { CGPoint(x: northRim.x, y: northRim.y + $0) },
+            [landing],
+        ]
+        for points in samples {
+            let dry = try reds(at: points, storm: false)
+            let wet = try reds(at: points, storm: true)
+            for (clear, overcast) in zip(dry, wet) {
+                XCTAssertGreaterThan(Int(clear) - Int(overcast), 10, "Exposed stone should cool in daytime storms")
+            }
+        }
+    }
+
     func testCancellationBeforeDelayDoesNotRender() async {
         let coordinator = CityBaseRenderCoordinator()
         let probe = RenderProbe()

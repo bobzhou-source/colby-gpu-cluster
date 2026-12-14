@@ -31,13 +31,13 @@ struct Tree: Sendable, Equatable {
     private let naturalSpeciesKey: Int
     private let canBloom: Bool
 
-    init(x: CGFloat, y: CGFloat, size: CGFloat, revealStage: Int = 0) {
+    init(x: CGFloat, y: CGFloat, size: CGFloat, revealStage: Int = 0, prefersPine: Bool = false) {
         self.x = x
         self.y = y
         self.size = size
         self.revealStage = revealStage
-        naturalSpeciesKey = Int(UInt(bitPattern: CityRenderer.byteHash("\(x)-\(y)-species")) % 20)
-        canBloom = size < 4 && UInt(bitPattern: CityRenderer.byteHash("\(x)-\(y)-blossom")) % 4 == 0
+        naturalSpeciesKey = prefersPine ? 0 : Int(UInt(bitPattern: CityRenderer.byteHash("\(x)-\(y)-species")) % 20)
+        canBloom = !prefersPine && size < 4 && UInt(bitPattern: CityRenderer.byteHash("\(x)-\(y)-blossom")) % 4 == 0
     }
 
     var isGiant: Bool { size >= 10 }
@@ -1332,7 +1332,7 @@ struct CityScape: Sendable {
 
     /// Painted asphalt half-width of local street `index`.
     func localStreetHalfWidth(_ index: Int) -> CGFloat {
-        localStreetRoles.indices.contains(index) ? localStreetRoles[index].halfWidth : 0.5
+        localStreetRoles.indices.contains(index) ? localStreetRoles[index].halfWidth : CityLocalStreetRole.civic.halfWidth
     }
 
     func entryRouteMetrics(for plotID: String) -> CityRoadNetwork.DrivingPath? {

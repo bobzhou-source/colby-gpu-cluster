@@ -60,8 +60,8 @@ struct CityVoxelBuffer: Sendable {
 /// into screen rows; no work or storage is proportional to the enclosed voxel volume.
 struct CityVoxelStack {
     private struct Box {
-        let low: SIMD3<Float>
-        let high: SIMD3<Float>
+        var low: SIMD3<Float>
+        var high: SIMD3<Float>
         let normal: SIMD3<Float>?
         let color: UInt32
         let material: CityVoxelMaterial
@@ -73,8 +73,12 @@ struct CityVoxelStack {
 
     /// Native texel height of the supporting plane in model coordinates.
     private let baseZ: Float
+    private let silhouetteInk: Bool
 
-    init(baseZ: Int = 0) { self.baseZ = Float(baseZ) }
+    init(baseZ: Int = 0, silhouetteInk: Bool = true) {
+        self.baseZ = Float(baseZ)
+        self.silhouetteInk = silhouetteInk
+    }
 
     mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32,
                       material: CityVoxelMaterial = .matte, emission: UInt8 = 0,
@@ -88,6 +92,47 @@ struct CityVoxelStack {
         }
         boxes.append(Box(low: low, high: high, normal: unitNormal, color: color,
                          material: material, emission: emission, ao: ao))
+    }
+
+    func reflectingY(_ reflect: Bool) -> Self {
+        guard reflect else { return self }
+        var result = Self(baseZ: Int(baseZ), silhouetteInk: silhouetteInk)
+        result.boxes.reserveCapacity(boxes.count)
+        for box in boxes {
+            let low = SIMD3(box.low.x, -box.high.y, box.low.z)
+            let high = SIMD3(box.high.x, -box.low.y, box.high.z)
+            result.boxes.append(Box(low: low, high: high, normal: box.normal.map { SIMD3($0.x, -$0.y, $0.z) },
+                                    color: box.color, material: box.material, emission: box.emission, ao: box.ao))
+        }
+        return result
+    }
+
+    /// Rebase coarse-authored geometry onto the native texel grid before
+    /// composing it with an actor. Bounds can be rescaled in place.
+    mutating func magnify(by factor: Float) {
+        precondition(baseZ == 0 && factor > 0)
+        for i in boxes.indices {
+            boxes[i].low *= factor
+            boxes[i].high *= factor
+        }
+    }
+
+    /// Compose a native stamp in the same grid. A half-turn around Z keeps
+    /// its boxes axis-aligned and lets interior objects correctly occlude it.
+    mutating func add(_ other: Self, at offset: SIMD3<Float>, reversed: Bool) {
+        for box in other.boxes {
+            if reversed {
+                let low = SIMD3(-box.high.x, -box.high.y, box.low.z) + offset
+                let high = SIMD3(-box.low.x, -box.low.y, box.high.z) + offset
+                boxes.append(Box(low: low, high: high, normal: box.normal.map { SIMD3(-$0.x, -$0.y, $0.z) },
+                                 color: box.color, material: box.material, emission: box.emission, ao: box.ao))
+            } else {
+                var placed = box
+                placed.low += offset
+                placed.high += offset
+                boxes.append(placed)
+            }
+        }
     }
 
     /// Texel-to-screen-pixel map matches IsoProjection after canceling the 36 texels per
@@ -125,7 +170,7 @@ struct CityVoxelStack {
                 }
             }
             Self.finish(pixels, width: bounds.width, height: bounds.height,
-                        pitch: Float(stride), baseZ: baseZ, modelScale: modelScale)
+                        pitch: Float(stride), baseZ: baseZ, modelScale: modelScale, silhouetteInk: silhouetteInk)
         }
         return CityVoxelBuffer(width: bounds.width, height: bounds.height, anchor: bounds.anchor, pixels: pixels,
                                stride: stride, modelScale: modelScale)
@@ -249,7 +294,7 @@ struct CityVoxelStack {
     }
 
     private static func finish(_ pixels: UnsafeMutableBufferPointer<CityVoxelPixel>, width: Int, height: Int,
-                               pitch: Float, baseZ: Float, modelScale: Float = 1) {
+                               pitch: Float, baseZ: Float, modelScale: Float, silhouetteInk: Bool) {
         // Each crease sample covers a wider world-space strip on enlarged stamps.
         // Reduce its ink, not the authored occlusion or ground contact.
         let creaseCoverage = 1 / max(1, modelScale)
@@ -262,10 +307,12 @@ struct CityVoxelStack {
                 let right = x < width - 1 && pixels[i + 1].alpha != 0
                 let above = y > 0 && pixels[i - width].alpha != 0
                 let below = y < height - 1 && pixels[i + width].alpha != 0
-                let neighbors = (left ? 1 : 0) + (right ? 1 : 0) + (above ? 1 : 0) + (below ? 1 : 0)
-                // One-texel inward ink. Silhouette tips have stronger coverage than a
-                // straight edge; the light pass applies the dark, cool ink color.
-                if neighbors < 4 { pixels[i].rim = UInt8(252 - neighbors * 16) }
+                if silhouetteInk {
+                    let neighbors = (left ? 1 : 0) + (right ? 1 : 0) + (above ? 1 : 0) + (below ? 1 : 0)
+                    // One-texel inward ink; opaque silhouette tips have
+                    // stronger coverage than a straight edge.
+                    if neighbors < 4 { pixels[i].rim = UInt8(252 - neighbors * 16) }
+                }
 
                 // A positive change of depth gradient marks a concave crease or an
                 // overlap. Opposite samples cancel the gradient of a flat visible face

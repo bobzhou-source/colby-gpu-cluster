@@ -23,7 +23,7 @@ final class CityFantasyReactionsTests: XCTestCase {
         let hazard = CityPedestrianHazards(king: .init(center: center, radius: 1.25))
         system.advance(to: start, drivers: drivers, hazards: hazard)
         let startled = try operatorFrame()
-        XCTAssertEqual(startled.state, .hurry)
+        XCTAssertEqual(startled.state, .sprintPanic)
         XCTAssertEqual(startled.emote, "emote.alarm")
         XCTAssertEqual(startled.x, initial.x, accuracy: 0.000_01)
         XCTAssertEqual(startled.y, initial.y, accuracy: 0.000_01)
@@ -35,13 +35,200 @@ final class CityFantasyReactionsTests: XCTestCase {
         }
         let refuge = try operatorFrame()
         XCTAssertGreaterThan(hypot(refuge.x - center.x, refuge.y - center.y), 1.25)
-        XCTAssertEqual(refuge.reasonText, "Keeping clear of the Yellow King")
+        XCTAssertTrue(refuge.shelteredIndoors || refuge.reasonText == "Keeping clear of the Yellow King")
 
         system.advance(to: start.addingTimeInterval(4.05), drivers: drivers)
         let resumed = try operatorFrame()
         XCTAssertEqual(resumed.plotID, jobPlot.id)
         XCTAssertNotEqual(resumed.reasonText, refuge.reasonText)
         XCTAssertNotEqual(resumed.emote, "emote.alarm")
+    }
+
+    private let day = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
+    private let night = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0)
+
+    private func citizen(_ id: String, at node: CityNavGraph.Node, role: AgentArchetype = .visitor,
+                         kind: CityAgentActivity = .gardening, owner: String? = nil) -> CityActivityCitizen {
+        .init(id: id, role: role, slot: 0,
+              pose: .init(kind: kind, foot: .init(x: node.x, y: node.y, z: node.z),
+                          state: role == .corgi ? .sit : .work, partnerID: owner, reason: "Taking a break"))
+    }
+
+    private func unlitSidewalk() throws -> (CityPlot, CityNavGraph.Node) {
+        let scape = CityDioramaFixture.scape
+        let graph = CityDioramaFixture.graph
+        for plot in scape.plots where !plot.isCivic {
+            let local = CGRect(x: plot.x - 3, y: plot.y - 3, width: plot.w + 6, height: plot.d + 6)
+            if let node = graph.nodes.first(where: { node in
+                node.kind == .sidewalk && node.z < 1
+                    && local.contains(CGPoint(x: node.x, y: node.y))
+                    && scape.lamps.allSatisfy { hypot(node.x - $0.0, node.y - $0.1) > CityFantasyLayout.lampKeepAway }
+            }) {
+                return (plot, node)
+            }
+        }
+        return try XCTUnwrap(nil as (CityPlot, CityNavGraph.Node)?, "Missing unlit sidewalk by a GPU block")
+    }
+
+    func testDrainedBlockTurnsAnExistingCitizenThenSpreadsByContactAndDawnCuresBoth() throws {
+        let system = crowd()
+        let (plot, street) = try unlitSidewalk()
+        let drivers = CityAgentDrivers(drainedPlotIDs: [plot.id], reduceMotion: true)
+        let nearby = citizen("0-nearby", at: street)
+        func frame(_ id: String) throws -> CityAgentFrame { try XCTUnwrap(system.frames.first { $0.id == id }) }
+
+        system.advance(to: start, drivers: drivers, policy: day, activityCitizens: [nearby])
+        XCTAssertFalse(system.frames.contains { $0.state == .mutateBurst || $0.state == .shambleZombie })
+        let healthy = Dictionary(uniqueKeysWithValues: system.frames.map { ($0.id, $0.appearanceSeed) })
+        system.advance(to: start, drivers: drivers, population: .init(dark: true), policy: night, activityCitizens: [nearby])
+        let turning = try XCTUnwrap(system.frames.first { $0.state == .mutateBurst })
+        guard case .mutation? = turning.effect else { return XCTFail("The fault did not leave mutation smoke") }
+        XCTAssertEqual(healthy[turning.id], turning.appearanceSeed)
+
+        let neighbor = CityActivityCitizen(id: "00-neighbor", role: .visitor, slot: 0,
+                                           pose: .init(kind: .gardening, foot: .init(x: turning.x, y: turning.y, z: turning.z),
+                                                       state: .work, reason: "Tending the garden"))
+        system.advance(to: start, drivers: drivers, population: .init(dark: true), policy: night, activityCitizens: [nearby, neighbor])
+        XCTAssertEqual(try frame(neighbor.id).state, .work)
+        system.advance(to: start.addingTimeInterval(0.8), drivers: drivers,
+                       population: .init(dark: true), policy: night, activityCitizens: [nearby, neighbor])
+        XCTAssertEqual(try frame(turning.id).state, .shambleZombie)
+        XCTAssertEqual(try frame(turning.id).partnerID, neighbor.id)
+        XCTAssertEqual(try frame(neighbor.id).state, .mutateBurst)
+
+        system.advance(to: start.addingTimeInterval(1.05), drivers: drivers, policy: day, activityCitizens: [nearby, neighbor])
+        let restored = try frame(turning.id)
+        XCTAssertEqual(restored.appearanceSeed, turning.appearanceSeed)
+        guard case .restoration? = restored.effect else { return XCTFail("Dawn did not leave restoration smoke") }
+        guard case .restoration? = try frame(neighbor.id).effect else { return XCTFail("The contacted neighbor did not recover") }
+        XCTAssertFalse(system.frames.contains { $0.state == .shambleZombie || $0.state == .mutateBurst })
+    }
+
+    func testRecoveryEventRestoresThePopulationWhileItIsStillDark() throws {
+        let system = crowd()
+        let (plot, street) = try unlitSidewalk()
+        let extras = [citizen("0-near-fault", at: street)]
+        let drained = ClusterWorldEvent.nodeStateChanged(plotID: plot.id, from: .busy, to: .drain, stateLabel: "drain")
+        let recovered = ClusterWorldEvent.nodeStateChanged(plotID: plot.id, from: .drain, to: .idle, stateLabel: "idle")
+        var drivers = CityAgentDrivers(reduceMotion: true)
+        drivers.events = [.init(event: drained, date: start)]
+        drivers.eventSerial = 1
+        system.advance(to: start, drivers: drivers, population: .init(dark: true), policy: night, activityCitizens: extras)
+        let turned = try XCTUnwrap(system.frames.first { $0.state == .mutateBurst })
+        let recovery = start.addingTimeInterval(1)
+        drivers.events.append(.init(event: recovered, date: recovery))
+        drivers.eventSerial = 2
+        system.advance(to: recovery, drivers: drivers, population: .init(dark: true), policy: night, activityCitizens: extras)
+        let restored = try XCTUnwrap(system.frames.first { $0.id == turned.id })
+        guard case .restoration? = restored.effect else { return XCTFail("Recovery did not restore the affected citizen") }
+        XCTAssertEqual(restored.appearanceSeed, turned.appearanceSeed)
+    }
+
+    func testWarmStreetlampProtectsNearbyCitizenEvenWithAnActiveOutbreak() throws {
+        let system = crowd()
+        let scape = CityDioramaFixture.scape
+        let (plot, street) = try unlitSidewalk()
+        let lamp = try XCTUnwrap(scape.lamps.first)
+        let sheltered = CityActivityCitizen(id: "0-under-lamp", role: .visitor, slot: 0,
+                                            pose: .init(kind: .gardening, foot: .init(x: lamp.0 + 0.4, y: lamp.1, z: 0),
+                                                        state: .work, reason: "Tending a lit garden"))
+        let extras = [citizen("0-near-fault", at: street), sheltered]
+        let drivers = CityAgentDrivers(reduceMotion: true, ruinTiers: [plot.id: .collapsed])
+        system.advance(to: start, drivers: drivers, population: .init(dark: true), policy: night, activityCitizens: extras)
+        XCTAssertTrue(system.frames.contains { $0.state == .mutateBurst })
+        system.advance(to: start.addingTimeInterval(1), drivers: drivers,
+                       population: .init(dark: true), policy: night, activityCitizens: extras)
+        let underLamp = try XCTUnwrap(system.frames.first { $0.id == "0-under-lamp" })
+        XCTAssertEqual(underLamp.state, .work)
+        XCTAssertNil(underLamp.effect)
+    }
+
+    func testFleetRepairCrewStartsAtTheRealPedestrianDropoffAndReachesTheBlock() throws {
+        let system = crowd()
+        let (plot, street) = try unlitSidewalk()
+        let id = "repair-crew-\(plot.id)"
+        var drivers = CityAgentDrivers(ruinTiers: [plot.id: .quarantined], repairDeployments: [:])
+        system.advance(to: start, drivers: drivers)
+        XCTAssertFalse(system.frames.contains { $0.id == id })
+        drivers.repairDeployments = [plot.id: CGPoint(x: street.x, y: street.y)]
+        system.advance(to: start, drivers: drivers)
+        let dropped = try XCTUnwrap(system.frames.first { $0.id == id })
+        XCTAssertEqual(dropped.x, street.x, accuracy: 0.000_01)
+        XCTAssertEqual(dropped.y, street.y, accuracy: 0.000_01)
+        XCTAssertEqual(dropped.archetype, .worker)
+        system.advance(to: start.addingTimeInterval(120), drivers: drivers)
+        let arrived = try XCTUnwrap(system.frames.first { $0.id == id })
+        XCTAssertEqual(arrived.state, .workRepair)
+        XCTAssertEqual(arrived.plotID, plot.id)
+    }
+
+    func testGolemPulseRestoresAnInfectedIdentityAndPreventsAnotherTurnInsideItsWard() throws {
+        let system = crowd()
+        let (plot, street) = try unlitSidewalk()
+        let drivers = CityAgentDrivers(ruinTiers: [plot.id: .collapsed])
+        let extras = [citizen("0-citizen", at: street)]
+        system.advance(to: start, drivers: drivers, population: .init(dark: true), policy: night, activityCitizens: extras)
+        let infected = try XCTUnwrap(system.frames.first { $0.state == .mutateBurst })
+        let ward = CityFantasyFrame.Golem(ward: 1, center: CGPoint(x: infected.x, y: infected.y), radius: 3)
+        system.advance(to: start, drivers: drivers, population: .init(dark: true, ward: ward), policy: night, activityCitizens: extras)
+        let restored = try XCTUnwrap(system.frames.first { $0.id == infected.id })
+        guard case .restoration? = restored.effect else { return XCTFail("Golem did not leave restoration smoke") }
+        XCTAssertEqual(restored.appearanceSeed, infected.appearanceSeed)
+        XCTAssertNotEqual(restored.state, .mutateBurst)
+        XCTAssertNotEqual(restored.state, .shambleZombie)
+    }
+
+    func testYellowSignFacesItsEdgeCaptivesAndReleasesTheSameCitizens() throws {
+        let system = crowd()
+        let (_, street) = try unlitSidewalk()
+        let drivers = CityAgentDrivers()
+        let extra = citizen("0-edge-gardener", at: street)
+        let center = CGPoint(x: street.x - 2, y: street.y)
+        let king = CityPedestrianHazards(king: .init(center: center, radius: 2))
+        system.advance(to: start, drivers: drivers, hazards: king, policy: day, activityCitizens: [extra])
+        let entranced = system.frames.filter { $0.state == .carcosaTrance }
+        XCTAssertTrue((1...2).contains(entranced.count))
+        let gardener = try XCTUnwrap(entranced.first { $0.id == extra.id })
+        XCTAssertEqual(gardener.heading, .nw)
+        XCTAssertNil(gardener.activity)
+
+        system.advance(to: start, drivers: drivers, policy: day, activityCitizens: [extra])
+        let returned = try XCTUnwrap(system.frames.first { $0.id == extra.id })
+        XCTAssertEqual(returned.state, .work)
+        XCTAssertEqual(returned.activity, .gardening)
+        XCTAssertEqual(returned.appearanceSeed, gardener.appearanceSeed)
+    }
+
+    func testEvacuationInterruptsRealVenueActorsAndCorgisRetreatToTheirOwner() throws {
+        let system = crowd()
+        let (_, street) = try unlitSidewalk()
+        let owner = citizen("0-owner", at: street, kind: .dogWalk)
+        let corgi = citizen("0-dog", at: street, role: .corgi, kind: .dogWalk, owner: owner.id)
+        let extras = [owner, corgi, citizen("works-waiter", at: street, kind: .worksQueue),
+                      citizen("scaffold-worker", at: street, role: .worker, kind: .scaffold),
+                      citizen("extra-café", at: street, kind: .cafe)]
+        let drivers = CityAgentDrivers()
+        system.advance(to: start, drivers: drivers, policy: day, activityCitizens: extras)
+        let venues = try XCTUnwrap(system.frames.first { $0.id == owner.id })
+        XCTAssertEqual(venues.activity, .dogWalk)
+        system.advance(to: start, drivers: drivers, population: .init(evacuating: true), policy: day, activityCitizens: extras)
+        for citizen in extras where citizen.role != .corgi {
+            let frame = try XCTUnwrap(system.frames.first { $0.id == citizen.id })
+            XCTAssertNil(frame.activity)
+            XCTAssertTrue(frame.state == .sprintPanic || frame.state == .cower || frame.shelteredIndoors, "\(frame.id)")
+        }
+        let dog = try XCTUnwrap(system.frames.first { $0.id == corgi.id })
+        XCTAssertEqual(dog.state, .barkCorgi)
+        XCTAssertEqual(dog.emote, "emote.alarm")
+        XCTAssertEqual(dog.partnerID, owner.id)
+
+        system.advance(to: start.addingTimeInterval(180), drivers: drivers,
+                       population: .init(evacuating: true), policy: day, activityCitizens: extras)
+        let indoors = try XCTUnwrap(system.frames.first { $0.id == owner.id })
+        XCTAssertTrue(indoors.shelteredIndoors)
+        let door = try XCTUnwrap(system.navGraph.nearestNode(to: CGPoint(x: indoors.x, y: indoors.y), kinds: [.doorway]))
+        XCTAssertEqual(indoors.x, system.navGraph.nodes[door].x, accuracy: 0.000_01)
+        XCTAssertEqual(indoors.y, system.navGraph.nodes[door].y, accuracy: 0.000_01)
     }
 
     func testBankEvacuationOnlyAllowsAnInlandRefugeAndBlightBlocksThroughRoutes() {
@@ -64,6 +251,23 @@ final class CityFantasyReactionsTests: XCTestCase {
         XCTAssertFalse(blight.canTraverse(from: CGPoint(x: -2, y: 2), to: CGPoint(x: 6, y: 2)))
         XCTAssertTrue(blight.canTraverse(from: CGPoint(x: -2, y: 5), to: CGPoint(x: 6, y: 5)))
         XCTAssertTrue(blight.canTraverse(from: CGPoint(x: 1, y: 2), to: CGPoint(x: -1, y: 2)))
+    }
+
+    func testIsolatedShoreVisitorCowersInsteadOfCrossingWater() throws {
+        let system = crowd()
+        let foot = CityVoxelWaterfront.boardingPoint
+        let visitor = CityActivityCitizen(id: "stranded-shore", role: .visitor, slot: 0,
+                                          pose: .init(kind: .telemetry,
+                                                      foot: .init(x: foot.x, y: foot.y, z: CityVoxelWaterfront.boardingZ),
+                                                      state: .wait, reason: "Waiting on the outer gangway"))
+        let surge = CityPedestrianHazards(river: CityVoxelWaterfront.pivot,
+                                         blight: [CGRect(x: foot.x - 10, y: foot.y - 10, width: 20, height: 20)])
+        system.advance(to: start, drivers: .init(), hazards: surge,
+                       population: .init(evacuating: true), policy: day, activityCitizens: [visitor])
+        let stranded = try XCTUnwrap(system.frames.first { $0.id == visitor.id })
+        XCTAssertEqual(stranded.state, .cower)
+        XCTAssertFalse(stranded.shelteredIndoors)
+        XCTAssertEqual(CGPoint(x: stranded.x, y: stranded.y), foot)
     }
 
     func testEntireFlockStaysUpstreamEvenOnFirstRisenFrame() {

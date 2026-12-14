@@ -54,8 +54,17 @@ private final class CityStackLibrary {
 
     func shadow(key: String, angle: Int, lighting: CityLighting.Sample, stride: Int, elevation: Int,
                 layer: CityVoxelStack.ShadowLayer, build: () -> CityVoxelStack) -> Stamp? {
+        let geometry = lighting.geometryKey
+        let keyLighting = switch layer {
+        case .combined: geometry
+        case .opaqueCast: CityLighting.GeometryKey(shadowXQuarterUnits: geometry.shadowXQuarterUnits,
+                                                  shadowYQuarterUnits: geometry.shadowYQuarterUnits,
+                                                  castAlpha: 0, contactAlpha: 0)
+        case .contact: CityLighting.GeometryKey(shadowXQuarterUnits: 0, shadowYQuarterUnits: 0,
+                                                castAlpha: 0, contactAlpha: geometry.contactAlpha)
+        }
         let id = ShadowKey(model: key, angle: angle & 15, stride: stride, elevation: elevation,
-                           layer: layer, lighting: lighting.geometryKey)
+                           layer: layer, lighting: keyLighting)
         if let hit = shadows.value(for: id) { return hit }
         guard let projection = model(key, build: build).shadow(lighting: lighting, angle: angle, stride: stride,
                                                                elevation: elevation, layer: layer) else { return nil }
@@ -126,10 +135,11 @@ extension CityRenderer {
 
     func drawVoxelShadow(context: inout GraphicsContext, key: String, at origin: CGPoint, angle: Int = 0,
                          scale: CGFloat = 1, elevation: Int = 0, layer: CityVoxelStack.ShadowLayer = .combined,
-                         build: () -> CityVoxelStack) {
+                         minimumStride: Int = 1, build: () -> CityVoxelStack) {
         guard let lighting = shadowLighting ?? voxelFrame?.lighting,
               let shadow = CityStackLibrary.shared.shadow(key: key, angle: angle, lighting: lighting,
-                                                         stride: voxelFrame?.stride(for: scale) ?? 1, elevation: elevation,
+                                                         stride: max(minimumStride, voxelFrame?.stride(for: scale) ?? 1),
+                                                         elevation: elevation,
                                                          layer: layer, build: build)
         else { return }
         shadow.draw(in: context, at: origin, scale: scale, frame: voxelFrame)

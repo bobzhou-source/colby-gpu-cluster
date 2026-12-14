@@ -26,7 +26,7 @@ enum CityLocalStreetRole: Sendable, Equatable {
     /// Civic quarter street off the works gate.
     case civic
 
-    var halfWidth: CGFloat { self == .block ? 0.72 : 0.5 }
+    var halfWidth: CGFloat { self == .block ? 0.90 : 0.85 }
 }
 
 /// Shared road-network geometry: the painter, nav graph and occupancy read
@@ -383,7 +383,7 @@ struct CityRoadNetwork: Sendable {
                     && cityPointSegmentDistance(mid, road.a, road.b) < 0.0001
             }.max { $0.half < $1.half }
             let bridge = CityBridge.deck.contains(mid)
-            let half = road?.half ?? (bridge ? CityBridge.halfWidth : 0.72)
+            let half = road?.half ?? (bridge ? CityBridge.halfWidth : CityLocalStreetRole.block.halfWidth)
             let marking = road?.marking ?? (bridge ? .boulevard : .street)
             return Leg(a: a, b: b, direction: direction, offset: Self.rightLaneOffset(half: half, marking: marking))
         }
