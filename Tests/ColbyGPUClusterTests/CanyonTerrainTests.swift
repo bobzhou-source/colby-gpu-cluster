@@ -24,13 +24,15 @@ final class CanyonTerrainTests: XCTestCase {
             XCTAssertEqual(pose.powered, (plot.node.cpu?.allocated ?? 0) > 0 && plot.node.acceptsAllocations, plot.id)
             let idle = site.pose(powered: false), active = site.pose(powered: true)
             let contact = try XCTUnwrap(terrain.bedrockZ(at: site.contactPoint))
-            XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), contact, accuracy: 0.0001)
+            XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), CanyonTerrain.waterZ, accuracy: 0.0001)
             XCTAssertEqual(idle.undersideZ, contact, accuracy: 0.0001)
+            XCTAssertLessThan(contact, CanyonTerrain.waterZ)
+            XCTAssertGreaterThan(idle.deckZ, CanyonTerrain.waterZ)
             XCTAssertTrue((CGFloat(1)...2).contains(idle.deckZ - contact), "settled sites crush to a shallow talus skirt")
             XCTAssertLessThan(idle.deckZ, 0)
             XCTAssertGreaterThan(active.deckZ, 0)
             XCTAssertGreaterThan(active.undersideZ, contact)
-            XCTAssertNil(terrain.waterSurface(at: site.contactPoint))
+            XCTAssertEqual(terrain.waterSurface(at: site.contactPoint), CanyonTerrain.waterZ)
             let anchor = site.powerAnchor
             XCTAssertEqual(terrain.bedrockZ(at: CGPoint(x: anchor.x, y: anchor.y)), anchor.z)
             XCTAssertEqual(active.tetherSocket.z - idle.tetherSocket.z, active.deckZ - idle.deckZ, accuracy: 0.0001)
@@ -79,36 +81,26 @@ final class CanyonTerrainTests: XCTestCase {
         XCTAssertNil(reclaimed.waterfall)
     }
 
-    func testBendsAndTerracesAreSharedByTheRenderedOpeningAndTerrainField() throws {
+    func testCanyonWaterIsContinuousBelowTheRimTerraces() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
         let paths = CitySceneStaticPaths(scape: scape)
         let canyon = try XCTUnwrap(paths.canyon)
-        let rim = canyon.rim
-        var beds = Set<CGFloat>()
-        var wetRuns = Set<Int>()
-        var firstWetXs = Set<Int>()
-        for y in stride(from: rim.minY + 2, to: rim.maxY - 2, by: 1.5) {
-            var runs = 0
-            var wasWet = false
-            var first = true
-            for x in stride(from: rim.minX + 2, to: rim.maxX - 2, by: 0.5) {
-                let p = CGPoint(x: x, y: y)
-                guard let bed = canyon.bedrockZ(at: p) else { continue }
-                beds.insert(bed)
-                let wet = canyon.waterSurface(at: p) != nil
-                if wet && !wasWet { runs += 1 }
-                if wet && first {
-                    firstWetXs.insert(Int((x * 2).rounded()))
-                    first = false
+        let interior = canyon.rim.insetBy(dx: 9, dy: 9)
+        XCTAssertFalse(interior.isEmpty)
+        var terraces = Set<CGFloat>()
+        for y in stride(from: canyon.rim.minY + 2, to: canyon.rim.maxY - 2, by: 1.5) {
+            for x in stride(from: canyon.rim.minX + 2, to: canyon.rim.maxX - 2, by: 0.5) {
+                let point = CGPoint(x: x, y: y)
+                if interior.contains(point) {
+                    XCTAssertEqual(canyon.waterSurface(at: point), CanyonTerrain.waterZ, "\(point)")
+                    XCTAssertEqual(paths.terrain.elevation(x, y), CanyonTerrain.waterZ, "\(point)")
+                } else if let bed = canyon.bedrockZ(at: point) {
+                    if bed > CanyonTerrain.waterZ { terraces.insert(bed) }
+                    XCTAssertEqual(paths.terrain.elevation(x, y), max(bed, CanyonTerrain.waterZ), "\(point)")
                 }
-                wasWet = wet
-                XCTAssertEqual(paths.terrain.elevation(x, y), max(bed, CanyonTerrain.waterZ))
             }
-            wetRuns.insert(runs)
         }
-        XCTAssertGreaterThan(beds.filter { $0 > CanyonTerrain.waterZ }.count, 8)
-        XCTAssertGreaterThan(firstWetXs.count, 5, "the channel must meander, not track a single straight slot")
-        XCTAssertGreaterThan(wetRuns.count, 2, "side channels should join and part around alluvial shelves")
+        XCTAssertGreaterThan(terraces.count, 8)
         XCTAssertFalse(canyon.paint.water.isEmpty)
     }
 

@@ -49,7 +49,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
             for segment in habitat.corridor.segments {
                 let start = CityWorldDirector.KaijuPose(x: segment.startX, y: segment.startY, heading: -1, bob: 0)
                 let end = CityWorldDirector.KaijuPose(x: segment.endX, y: segment.endY, heading: -1, bob: 0)
-                let swept = CityCreatureGeometry.kaijuFootprint(for: start).union(CityCreatureGeometry.kaijuFootprint(for: end))
+                let swept = CityVoxelKaiju.worldBox(start).footprint.union(CityVoxelKaiju.worldBox(end).footprint)
                 XCTAssertTrue(bounds.contains(swept))
                 XCTAssertTrue(paths.occupancy.isClear(rect: swept, blockedBy: blocked), "A corridor segment enters an occupied surface")
             }
@@ -70,7 +70,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
                 ]
                 XCTAssertEqual(poses.map(\.state), [.meadowLounge, .heatPatrol, .roarSalute, .stormFlinch])
                 for pose in poses {
-                    let footprint = CityCreatureGeometry.kaijuFootprint(for: pose)
+                    let footprint = CityVoxelKaiju.worldBox(pose).footprint
                     XCTAssertTrue(bounds.contains(footprint))
                     XCTAssertTrue(paths.occupancy.isClear(rect: footprint, blockedBy: blocked))
                 }

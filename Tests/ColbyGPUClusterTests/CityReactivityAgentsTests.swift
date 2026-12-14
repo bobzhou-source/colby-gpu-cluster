@@ -24,98 +24,93 @@ final class CityReactivityAgentsTests: XCTestCase {
                    limitSeconds: 300, remainingSeconds: 299, nodeList: plot.node.name, reason: "")
     }
 
-    func testExistingWorkerWalksToDrainAndReturnsThroughStorm() throws {
+    func testDeployedRepairWorkerWalksToTheDoorAndReturnsThroughStorm() throws {
         let system = system()
         let plot = plots[0]
-        let door = graph.nodes[try XCTUnwrap(graph.doorway(forPlot: plot.id))]
-        var drivers = CityAgentDrivers()
+        let doorID = try XCTUnwrap(graph.doorway(forPlot: plot.id))
+        let door = graph.nodes[doorID]
+        let curb = try XCTUnwrap(graph.nodes.first {
+            $0.kind == .sidewalk && hypot($0.x - door.x, $0.y - door.y) > 8
+                && graph.path(from: $0.id, to: doorID) != nil
+        })
+        let access = CGPoint(x: curb.x, y: curb.y)
+        let id = "repair-crew-\(plot.id)"
+        var drivers = CityAgentDrivers(pedestrianUmbrellas: true, pedestrianHurryFactor: 1.6,
+                                       drainedPlotIDs: [plot.id])
         system.advance(to: start, drivers: drivers)
-        let idle = try agent("worker-0", in: system)
-        XCTAssertEqual(idle.state, .idle)
-        drivers.pedestrianUmbrellas = true
-        drivers.pedestrianHurryFactor = 1.6
-        drivers.drainedPlotIDs = [plot.id]
-        system.advance(to: start.addingTimeInterval(1), drivers: drivers)
-        let leaving = try agent(idle.id, in: system)
+        XCTAssertFalse(system.frames.contains { $0.id == id })
+        drivers.repairDeployments[plot.id] = access
+        system.advance(to: start, drivers: drivers)
+        let leaving = try agent(id, in: system)
         XCTAssertEqual(leaving.state, .hurry)
-        XCTAssertEqual(leaving.reasonText, "Repairing drained \(plot.node.name)")
-        XCTAssertEqual(leaving.appearanceSeed, idle.appearanceSeed)
-        XCTAssertEqual(hypot(leaving.x - idle.x, leaving.y - idle.y), 0, accuracy: 0.001)
-        system.advance(to: start.addingTimeInterval(2), drivers: drivers)
-        let walking = try agent(idle.id, in: system)
-        XCTAssertGreaterThan(hypot(walking.x - idle.x, walking.y - idle.y), 1)
+        XCTAssertEqual(leaving.reasonText, "Repairing \(plot.node.name)")
+        XCTAssertEqual(CGPoint(x: leaving.x, y: leaving.y), access)
+        system.advance(to: start.addingTimeInterval(1), drivers: drivers)
+        let walking = try agent(id, in: system)
+        XCTAssertGreaterThan(hypot(walking.x - curb.x, walking.y - curb.y), 1)
+        XCTAssertEqual(walking.appearanceSeed, leaving.appearanceSeed)
         XCTAssertTrue(graph.isClear(point: CGPoint(x: walking.x, y: walking.y)))
         system.advance(to: start.addingTimeInterval(200), drivers: drivers)
-        let repair = try agent(idle.id, in: system)
-        XCTAssertEqual(repair.state, .repair)
+        let repair = try agent(id, in: system)
+        XCTAssertEqual(repair.state, .workRepair)
         XCTAssertEqual(repair.emote, "emote.spark")
         XCTAssertEqual(hypot(repair.x - door.x, repair.y - door.y), 0, accuracy: 0.001)
         drivers.drainedPlotIDs = []
-        system.advance(to: start.addingTimeInterval(201), drivers: drivers)
-        XCTAssertEqual(try agent(idle.id, in: system).reasonText, "Returning to Works Quarter")
+        drivers.repairDeployments = [:]
+        system.advance(to: start.addingTimeInterval(200), drivers: drivers)
+        let returning = try agent(id, in: system)
+        XCTAssertEqual(returning.reasonText, "Returning to Works Quarter")
+        XCTAssertEqual(returning.appearanceSeed, leaving.appearanceSeed)
+        XCTAssertEqual(CGPoint(x: returning.x, y: returning.y), CGPoint(x: repair.x, y: repair.y))
         system.advance(to: start.addingTimeInterval(400), drivers: drivers)
-        let back = try agent(idle.id, in: system)
-        XCTAssertEqual(back.state, .idle)
-        XCTAssertEqual(hypot(back.x - idle.x, back.y - idle.y), 0, accuracy: 0.001)
+        XCTAssertFalse(system.frames.contains { $0.id == id }, "The crew retires after returning to Works Quarter")
     }
 
-    func testOwnOperatorAndCorgiRespondToStartAndCompletion() throws {
+    func testOwnCrewCarriesALanternAndJobCompletionCheerExpires() throws {
         let plot = plots[0]
-        let door = graph.nodes[try XCTUnwrap(graph.doorway(forPlot: plot.id))]
+        let door = try XCTUnwrap(graph.doorway(forPlot: plot.id))
+        let curb = try XCTUnwrap(graph.nodes.first {
+            $0.kind == .sidewalk && $0.id != door && (graph.path(from: $0.id, to: door)?.count ?? 0) > 2
+        })
         let system = system()
-        var drivers = CityAgentDrivers()
+        var drivers = CityAgentDrivers(ownJobPlotIDs: [plot.id])
         system.advance(to: start, drivers: drivers)
-        let idle = try agent("own-0", in: system)
-        XCTAssertEqual(idle.reasonText, "Relaxing by the river")
-        let live = job("94883", on: plot)
-        let began = start.addingTimeInterval(1)
-        drivers.events = [.init(event: .jobStarted(job: live, plotIDs: [plot.id], fromQueue: false, isOwn: true), date: began)]
-        drivers.eventSerial = 1
-        drivers.ownJobPlotIDs = [plot.id]
-        system.advance(to: began, drivers: drivers)
-        let departing = try agent(idle.id, in: system)
-        let pet = try agent("corgi-0", in: system)
-        XCTAssertEqual(departing.appearanceSeed, idle.appearanceSeed)
-        XCTAssertEqual(departing.state, .walk)
-        XCTAssertEqual(departing.reasonText, "Walking to \(plot.node.name) · 94883")
-        XCTAssertEqual(pet.plotID, plot.id)
-        XCTAssertTrue(pet.reasonText.hasPrefix("Following operator"))
+        let id = "crew:94883:0"
+        XCTAssertEqual(system.guideParty(id: id, job: "94883", plot: plot.id, own: true,
+                                        from: CGPoint(x: curb.x, y: curb.y), since: start), .walking)
+        system.retainParties([id])
+        system.advance(to: start, drivers: drivers)
+        let walker = try agent(id, in: system)
+        XCTAssertEqual(walker.archetype, .own)
+        XCTAssertEqual(walker.accentHue, 0.11, accuracy: 0.0001)
+        XCTAssertEqual(walker.state, .hurry)
+        XCTAssertEqual(walker.reasonText, "Walking to \(plot.node.name) · 94883")
 
         let world = CityWorldSimulation()
-        let frame = world.frame(scape: scape, staticPaths: paths, date: began, band: .street, reduceMotion: false)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: start, band: .street, reduceMotion: false)
         let night = CityVoxelFrame(sample: CityPalette.sample(t: 0), frame: frame, time: 2, flash: 0,
                                    cameraScale: 1, interacting: false)
         let day = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: frame, time: 2, flash: 0,
                                  cameraScale: 1, interacting: false)
-        XCTAssertTrue(CityVoxelActors(agent: departing, field: night, reduceMotion: false).lantern)
-        XCTAssertFalse(CityVoxelActors(agent: departing, field: day, reduceMotion: false).lantern)
+        XCTAssertTrue(CityVoxelActors(agent: walker, field: night, reduceMotion: false).lantern)
+        XCTAssertFalse(CityVoxelActors(agent: walker, field: day, reduceMotion: false).lantern)
         var lanterns: [UInt32] = []
-        CityVoxelActors.forEachLight(for: departing, field: night, reduceMotion: false) { _, color, _, _ in lanterns.append(color) }
+        CityVoxelActors.forEachLight(for: walker, field: night, reduceMotion: false) { _, color, _, _ in lanterns.append(color) }
         XCTAssertEqual(lanterns, [0xFFB94E])
 
-        system.advance(to: start.addingTimeInterval(2), drivers: drivers)
-        let walking = try agent(idle.id, in: system)
-        XCTAssertGreaterThan(hypot(walking.x - departing.x, walking.y - departing.y), 1)
-        system.advance(to: start.addingTimeInterval(110), drivers: drivers)
-        let waiting = try agent(pet.id, in: system)
-        XCTAssertEqual(waiting.state, .sit)
-        XCTAssertEqual(waiting.reasonText, "Waiting outside \(plot.node.name)")
-        XCTAssertLessThan(hypot(waiting.x - door.x, waiting.y - door.y), 5)
-
-        let finished = start.addingTimeInterval(111)
+        let finished = start.addingTimeInterval(1)
         drivers.ownJobPlotIDs = []
-        drivers.events.append(.init(event: .jobCompleted(job: live, plotIDs: [plot.id], confirmed: true, isOwn: true, celebrate: true), date: finished))
+        drivers.events = [.init(event: .jobCompleted(job: job("94883", on: plot), plotIDs: [plot.id],
+                                                   confirmed: true, isOwn: true, celebrate: true), date: finished)]
         drivers.celebrationPulse = 1
-        drivers.eventSerial = 2
+        drivers.eventSerial = 1
+        system.retainParties([])
         system.advance(to: finished, drivers: drivers)
-        let cheerful = try agent(idle.id, in: system)
-        XCTAssertEqual(cheerful.state, .cheer)
-        XCTAssertEqual(try agent(pet.id, in: system).state, .cheer)
+        XCTAssertFalse(system.frames.contains { $0.id == id })
+        let pet = try XCTUnwrap(system.frames.first { $0.archetype == .corgi && $0.state == .cheer })
+        XCTAssertEqual(pet.emote, "emote.heart")
         system.advance(to: finished.addingTimeInterval(4), drivers: drivers)
-        let relaxed = try agent(idle.id, in: system)
-        XCTAssertEqual(relaxed.reasonText, "Relaxing by the river")
-        XCTAssertGreaterThan(hypot(relaxed.x - cheerful.x, relaxed.y - cheerful.y), 1)
-        XCTAssertNil(try agent(pet.id, in: system).plotID)
+        XCTAssertNotEqual(try agent(pet.id, in: system).state, .cheer)
     }
 
     func testCourierRetargetsInPlaceAndPausesAtLiveDoorway() throws {
@@ -172,10 +167,30 @@ final class CityReactivityAgentsTests: XCTestCase {
         let pending = PendingJob(id: "44", user: "peer", name: "batch", reason: "Resources", limitSeconds: 300,
                                  gpuRequests: [.init(type: "h200", count: 1)])
         let ownPending = PendingJob(id: "45", user: "operator", name: "own batch", reason: "Priority", limitSeconds: 300)
-        var drivers = CityAgentDrivers(pendingGPU: 2, pendingJobs: [pending], ownQueuedJob: ownPending)
-        system.advance(to: start, drivers: drivers)
-        let camper = try agent("pend-0", in: system)
-        let owner = try agent("own-0", in: system)
+        let identity = ClusterIdentity(clusterUsername: ownPending.user)
+        let ledger = CrewLedger()
+        let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
+        var drivers = CityAgentDrivers(pendingGPU: 2)
+        let host = try XCTUnwrap(plots.first { $0.node.profile == "h200" }?.node.name)
+        let ferry = CityVehicleSystem.ferry(date: start, reduceMotion: true)
+        let plans = Dictionary(uniqueKeysWithValues: scape.plots.map {
+            ($0.id, BuildingPlan.plans(for: $0, stage: CityDensity.stageCount, ruin: nil))
+        })
+        func sample(_ date: Date, car: CityVehicleAsset? = nil,
+                    dropoff: CityVehicleSystem.Dropoff? = nil, policy override: CityWorldPolicy? = nil) {
+            let policy = override ?? clear
+            let fleet = CityVehicleFrame(assets: car.map { [$0.id: $0] } ?? [:], commuteByPlotID: [:],
+                                         queue: [], ambient: [], ferry: ferry,
+                                         recentDropoffs: dropoff.map { [$0] } ?? [], repairDeployments: [:])
+            let citizens = ledger.advance(vehicles: fleet, activities: [], openCafes: [], policy: policy,
+                                          population: .init(), agents: system, at: date)
+            system.advance(to: date, drivers: drivers, policy: policy, activityCitizens: citizens)
+        }
+        ledger.reconcile(scape: scape, plans: plans, pending: [pending, ownPending], identity: identity)
+        sample(start)
+        let camper = try agent(XCTUnwrap(ledger.crews[pending.id]?.members.first), in: system)
+        let owner = try agent(XCTUnwrap(ledger.crews[ownPending.id]?.members.first), in: system)
+        XCTAssertEqual(owner.archetype, .own)
         XCTAssertEqual(owner.state, .sit)
         XCTAssertEqual(owner.reasonText, "Waiting for GPU · Priority")
         XCTAssertGreaterThan(hypot(owner.x - camper.x, owner.y - camper.y), 0.3)
@@ -184,37 +199,59 @@ final class CityReactivityAgentsTests: XCTestCase {
         XCTAssertEqual(camper.reasonText, "Waiting for H200 · Resources")
         XCTAssertTrue(paths.campgrounds.contains { hypot(camper.x - $0.center.x, camper.y - $0.center.y) < 3 })
         XCTAssertTrue(graph.isClear(point: CGPoint(x: camper.x, y: camper.y)))
-        let plot = plots[0]
+
+        let live = ClusterJob(id: pending.id, user: pending.user, name: pending.name, state: "RUNNING",
+                              elapsedSeconds: 20, limitSeconds: 300, remainingSeconds: 280,
+                              nodeList: host, reason: "", gpuRequests: pending.gpuRequests)
+        var snapshot = CityDioramaFixture.snapshot
+        let node = try XCTUnwrap(snapshot.nodes.firstIndex { $0.name == host })
+        snapshot.nodes[node].jobs = [live]
+        let running = scape.updatingActivity(from: snapshot)
+        let binding = try XCTUnwrap(running.allocations.primaryPlotID(for: live.id))
+        let plot = try XCTUnwrap(plots.first { $0.id == binding })
+        ledger.reconcile(scape: running, plans: plans, pending: [ownPending], identity: identity)
+        XCTAssertEqual(ledger.crews[pending.id]?.members.first, camper.id)
+
+        let door = try XCTUnwrap(graph.doorway(forPlot: plot.id))
+        let doorway = graph.nodes[door]
+        let curb = try XCTUnwrap(graph.nodes.first {
+            let distance = hypot($0.x - doorway.x, $0.y - doorway.y)
+            return $0.kind == .sidewalk && distance > 3 && distance < 25
+                && (graph.path(from: $0.id, to: door)?.count ?? 0) > 2
+        })
+        let access = CGPoint(x: curb.x, y: curb.y)
         let dispatch = start.addingTimeInterval(1)
         drivers.pendingGPU = 1
-        drivers.pendingJobs = []
         drivers.activePlotIDs = [plot.id]
-        drivers.events = [.init(event: .jobStarted(job: job(pending.id, on: plot), plotIDs: [plot.id], fromQueue: true, isOwn: false), date: dispatch)]
-        drivers.eventSerial = 1
-        system.advance(to: dispatch, drivers: drivers)
+        let car = CityVehicleAsset(id: "car", jobID: live.id, plotID: plot.id, phase: .driving, position: access, spot: nil)
+        sample(dispatch, car: car)
+        XCTAssertEqual(ledger.locations[camper.id], .travelling(car.id))
+        XCTAssertFalse(system.frames.contains { $0.id == camper.id })
+
+        let arrival = dispatch.addingTimeInterval(1)
+        let dropoff = CityVehicleSystem.Dropoff(jobID: live.id, plotID: plot.id, position: access, walkAccess: access, date: arrival)
+        sample(arrival, dropoff: dropoff)
         let leaving = try agent(camper.id, in: system)
         XCTAssertEqual(leaving.state, .hurry)
         XCTAssertEqual(leaving.appearanceSeed, camper.appearanceSeed)
         XCTAssertEqual(leaving.plotID, plot.id)
         XCTAssertEqual(leaving.reasonText, "Walking to \(plot.node.name) · 44")
-        XCTAssertEqual(hypot(leaving.x - camper.x, leaving.y - camper.y), 0, accuracy: 0.001)
-        system.advance(to: dispatch.addingTimeInterval(1), drivers: drivers)
+        XCTAssertEqual(CGPoint(x: leaving.x, y: leaving.y), access)
+        sample(arrival.addingTimeInterval(1), dropoff: dropoff)
         let walking = try agent(camper.id, in: system)
-        XCTAssertGreaterThan(hypot(walking.x - camper.x, walking.y - camper.y), 1)
+        XCTAssertGreaterThan(hypot(walking.x - curb.x, walking.y - curb.y), 1)
         XCTAssertTrue(graph.isClear(point: CGPoint(x: walking.x, y: walking.y)))
 
-        system.advance(to: dispatch.addingTimeInterval(250), drivers: drivers)
-        drivers.pendingGPU = 2 // Same serial + recent history must not dispatch the new waiter.
-        system.advance(to: dispatch.addingTimeInterval(251), drivers: drivers)
-        XCTAssertNotEqual(try agent(camper.id, in: system).plotID, plot.id)
-        // Footpaths cross streets only at intersections, so the walk back
-        // from the far plot to the second camp takes a few minutes.
-        system.advance(to: dispatch.addingTimeInterval(600), drivers: drivers)
-        XCTAssertEqual(try agent(camper.id, in: system).state, .sit)
+        sample(arrival.addingTimeInterval(250), dropoff: dropoff)
         drivers.pedestrianUmbrellas = true
         drivers.pedestrianHurryFactor = 1.6
-        system.advance(to: dispatch.addingTimeInterval(601), drivers: drivers)
-        XCTAssertEqual(try agent(camper.id, in: system).state, .sit)
-        XCTAssertNil(try agent(camper.id, in: system).plotID)
+        let rain = CityWorldPolicy(night: 0, weatherTier: .surge, storm: false, wind: 0)
+        sample(arrival.addingTimeInterval(251), dropoff: dropoff, policy: rain)
+        guard case .working? = ledger.locations[camper.id] else { return XCTFail("The dispatched villager did not go indoors") }
+        XCTAssertFalse(system.frames.contains { $0.id == camper.id })
+        let waiting = try agent(owner.id, in: system)
+        XCTAssertEqual(waiting.state, .sit)
+        XCTAssertNil(waiting.plotID)
+        XCTAssertEqual(waiting.pendingJobID, ownPending.id)
     }
 }

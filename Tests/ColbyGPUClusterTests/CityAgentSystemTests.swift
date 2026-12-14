@@ -63,7 +63,7 @@ final class CityAgentSystemTests: XCTestCase {
         XCTAssertTrue(usedNorthRamp && crested && usedSouthRamp && betweenNodes)
     }
 
-    func testHeadingAndSprites() {
+    func testHeadingUsesTheDominantWorldAxis() {
         XCTAssertEqual(AgentHeading.from(dx: 2, dy: 0.4), .se)
         XCTAssertEqual(AgentHeading.from(dx: 0.2, dy: 3), .sw)
         XCTAssertEqual(AgentHeading.from(dx: -2, dy: 0.1), .nw)
@@ -72,65 +72,18 @@ final class CityAgentSystemTests: XCTestCase {
         XCTAssertEqual(AgentHeading.from(dx: -1, dy: 1), .nw)
         XCTAssertEqual(AgentHeading.from(dx: 1, dy: -1), .se)
         XCTAssertEqual(AgentHeading.from(dx: -1, dy: -1), .nw)
-        XCTAssertFalse(AgentHeading.se.isBack)
-        XCTAssertFalse(AgentHeading.sw.isBack)
-        XCTAssertTrue(AgentHeading.ne.isBack)
-        XCTAssertTrue(AgentHeading.nw.isBack)
-        XCTAssertFalse(AgentHeading.se.flipX)
-        XCTAssertTrue(AgentHeading.sw.flipX)
-        XCTAssertFalse(AgentHeading.ne.flipX)
-        XCTAssertTrue(AgentHeading.nw.flipX)
-
-        let keys = spriteManifestKeys()
-        XCTAssertFalse(keys.isEmpty)
-        for archetype in AgentArchetype.allCases {
-            for state in AgentState.allCases {
-                for heading in AgentHeading.allCases {
-                    let sprite = CityAgentSystem.spriteCandidates(archetype: archetype, state: state, heading: heading)
-                    XCTAssertFalse(sprite.candidates.isEmpty, "\(archetype) \(state) \(heading)")
-                    XCTAssertEqual(sprite.flipX, heading.flipX)
-                    XCTAssertEqual(sprite.wantsUmbrellaOverlay, state == .umbrellaWalk)
-                    guard let last = sprite.candidates.last else { continue }
-                    XCTAssertTrue(keys.contains(last), "\(archetype) \(state) \(heading) ends at missing \(last)")
-                }
-            }
-        }
-        let back = CityAgentSystem.spriteCandidates(archetype: .courier, state: .hurry, heading: .nw)
-        XCTAssertEqual(back.candidates.first, "actor.courier.walkBack")
-        let front = CityAgentSystem.spriteCandidates(archetype: .visitor, state: .walk, heading: .sw)
-        XCTAssertEqual(front.candidates.first, "actor.shopper.walk")
-        let repair = CityAgentSystem.spriteCandidates(archetype: .worker, state: .repair, heading: .se)
-        XCTAssertEqual(repair.candidates.first, "actor.worker.work")
-        let umbrella = CityAgentSystem.spriteCandidates(archetype: .researcher, state: .umbrellaWalk, heading: .ne)
-        XCTAssertEqual(umbrella.candidates.first, "actor.researcher.umbrella")
-        XCTAssertTrue(umbrella.wantsUmbrellaOverlay)
     }
 
-    func testRosterCoversEveryArchetypeAndOwnAgentWorks() {
-        let plot = gpuPlots[0]
-        var drivers = CityAgentDrivers()
-        drivers.ownJobPlotIDs = [plot.id]
+    func testAmbientRosterKeepsStableDistinctIdentities() {
+        let drivers = CityAgentDrivers()
         let system = makeSystem()
         system.advance(to: start, drivers: drivers)
         let frames = system.frames
         XCTAssertLessThanOrEqual(frames.count, 60)
         XCTAssertGreaterThan(frames.count, 10)
         XCTAssertEqual(frames.map(\.id), frames.map(\.id).sorted())
-        XCTAssertEqual(Set(frames.map(\.archetype)), Set(AgentArchetype.allCases))
-        let own = frames.filter { $0.archetype == .own }
-        XCTAssertEqual(own.count, 1)
-        XCTAssertEqual(own[0].state, .work)
-        XCTAssertEqual(own[0].emote, "emote.spark")
-        XCTAssertEqual(own[0].plotID, plot.id)
-        XCTAssertEqual(own[0].accentHue, 0.11, accuracy: 0.000_1)
-        XCTAssertEqual(own[0].speed, 0)
-        guard let door = CityDioramaFixture.graph.doorway(forPlot: plot.id) else {
-            XCTFail("door")
-            return
-        }
-        let node = CityDioramaFixture.graph.nodes[door]
-        XCTAssertLessThan(hypot(own[0].x - node.x, own[0].y - node.y), 0.6)
-        let hues = frames.filter { $0.archetype != .own }.map(\.accentHue)
+        XCTAssertEqual(Set(frames.map(\.archetype)), Set(AgentArchetype.allCases).subtracting([.own]))
+        let hues = frames.map(\.accentHue)
         XCTAssertEqual(Set(hues.map { ($0 * 10_000).rounded() / 10_000 }).count, hues.count)
         for hue in hues {
             XCTAssertGreaterThanOrEqual(hue, 0)
@@ -167,29 +120,30 @@ final class CityAgentSystemTests: XCTestCase {
         XCTAssertTrue(system.frames.contains { $0.archetype == .corgi && $0.state == .cheer })
     }
 
-    func testDrainedPlotDrawsARepairWorker() {
+    func testDrainedPlotDrawsARepairWorkerOnlyAfterFleetDeployment() throws {
         let plot = gpuPlots[min(1, gpuPlots.count - 1)]
-        var drivers = CityAgentDrivers()
-        drivers.drainedPlotIDs = [plot.id]
+        let graph = CityDioramaFixture.graph
+        let door = graph.nodes[try XCTUnwrap(graph.doorway(forPlot: plot.id))]
+        let access = CGPoint(x: door.x, y: door.y)
+        var drivers = CityAgentDrivers(drainedPlotIDs: [plot.id])
         let system = makeSystem()
         system.advance(to: start, drivers: drivers)
-        guard let door = CityDioramaFixture.graph.doorway(forPlot: plot.id) else {
-            XCTFail("missing doorway")
-            return
-        }
-        let node = CityDioramaFixture.graph.nodes[door]
-        let worker = system.frames.first { $0.archetype == .worker && $0.state == .repair }
-        XCTAssertNotNil(worker)
-        XCTAssertEqual(worker?.emote, "emote.spark")
-        XCTAssertEqual(worker?.plotID, plot.id)
-        XCTAssertEqual(worker?.speed, 0)
-        if let worker {
-            XCTAssertLessThan(hypot(worker.x - node.x, worker.y - node.y), 0.6)
-            XCTAssertTrue(CityDioramaFixture.graph.isClear(point: CGPoint(x: worker.x, y: worker.y)))
-        }
+        let id = "repair-crew-\(plot.id)"
+        XCTAssertFalse(system.frames.contains { $0.id == id })
+        drivers.repairDeployments[plot.id] = access
+        system.advance(to: start, drivers: drivers)
+        system.advance(to: start.addingTimeInterval(60), drivers: drivers)
+        system.advance(to: start.addingTimeInterval(61), drivers: drivers)
+        let worker = try XCTUnwrap(system.frames.first { $0.id == id })
+        XCTAssertEqual(worker.state, .workRepair)
+        XCTAssertEqual(worker.emote, "emote.spark")
+        XCTAssertEqual(worker.plotID, plot.id)
+        XCTAssertEqual(worker.speed, 0)
+        XCTAssertLessThan(hypot(worker.x - door.x, worker.y - door.y), 0.6)
+        XCTAssertTrue(graph.isClear(point: CGPoint(x: worker.x, y: worker.y)))
     }
 
-    func testStormChangesWalkersAndPendingWaitsWithoutACampground() {
+    func testStormChangesWalkersAndPendingWaitsWithoutACampground() throws {
         var storm = CityAgentDrivers()
         storm.pedestrianUmbrellas = true
         storm.pedestrianHurryFactor = 1.6
@@ -219,44 +173,53 @@ final class CityAgentSystemTests: XCTestCase {
         let calmCorgi = stormSystem.frames.first { $0.archetype == .corgi && $0.state == .walk }
         XCTAssertNotNil(calmCorgi)
 
-        var queued = CityAgentDrivers()
-        queued.pendingGPU = 3
+        let jobs = (0..<3).map {
+            PendingJob(id: "queue-\($0)", user: "researcher", name: "batch", reason: "Resources", limitSeconds: 300)
+        }
         let queueSystem = makeSystem()
-        queueSystem.advance(to: start, drivers: queued)
-        let waiting = queueSystem.frames.filter { $0.state == .wait }.sorted { $0.id < $1.id }
-        XCTAssertEqual(waiting.map(\.id), ["pend-0", "pend-1", "pend-2"])
-        guard let hub = CityDioramaFixture.graph.transitHub else {
-            XCTFail("hub")
-            return
-        }
-        let hubNode = CityDioramaFixture.graph.nodes[hub]
-        for (index, agent) in waiting.enumerated() {
-            XCTAssertEqual(agent.emote, index % 2 == 0 ? "emote.clock" : "emote.coffee")
-            XCTAssertLessThan(hypot(agent.x - hubNode.x, agent.y - hubNode.y), 8)
-            XCTAssertEqual(agent.speed, 0)
-        }
+        let ledger = CrewLedger()
+        ledger.reconcile(scape: CityDioramaFixture.scape, plans: [:], pending: jobs)
+        let clear = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
+        let fleet = CityVehicleFrame(assets: [:], commuteByPlotID: [:], queue: [], ambient: [],
+                                     ferry: CityVehicleSystem.ferry(date: start, reduceMotion: true),
+                                     recentDropoffs: [], repairDeployments: [:])
+        let waiting = ledger.advance(vehicles: fleet, activities: [], openCafes: [], policy: clear,
+                                     population: .init(), agents: queueSystem, at: start)
+        queueSystem.advance(to: start, drivers: .init(pendingGPU: jobs.count), policy: clear, activityCitizens: waiting)
+        let queueIDs = Set(jobs.flatMap { ledger.crews[$0.id]?.members ?? [] })
+        XCTAssertEqual(queueIDs.count, jobs.count)
+        let shown = queueSystem.frames.filter { queueIDs.contains($0.id) }
+        let citizen = try XCTUnwrap(shown.first)
+        XCTAssertEqual(shown.count, 1, "Without camp seats the hub has one visible waiter")
+        XCTAssertEqual(citizen.state, .wait)
+        XCTAssertEqual(citizen.emote, "emote.clock")
+        let hub = try XCTUnwrap(queueSystem.navGraph.transitHub)
+        let hubNode = queueSystem.navGraph.nodes[hub]
+        XCTAssertLessThan(hypot(citizen.x - hubNode.x, citizen.y - hubNode.y), 0.6)
+        XCTAssertEqual(citizen.speed, 0)
         XCTAssertTrue(queueSystem.frames.contains { $0.archetype == .courier && $0.state == .hurry })
     }
 
-    func testCelebrationCheerAndClickReactions() {
+    func testCelebrationCheerAndClickReactions() throws {
         let plot = gpuPlots[0]
-        var drivers = CityAgentDrivers()
-        drivers.ownJobPlotIDs = [plot.id]
-        drivers.celebrations = [plot.id: start]
+        let graph = CityDioramaFixture.graph
+        let door = graph.nodes[try XCTUnwrap(graph.doorway(forPlot: plot.id))]
+        var drivers = CityAgentDrivers(repairDeployments: [plot.id: CGPoint(x: door.x, y: door.y)])
         let system = makeSystem()
         system.advance(to: start, drivers: drivers)
-        let own = system.frames.first { $0.id == "own-0" }
-        XCTAssertEqual(own?.state, .cheer)
-        XCTAssertTrue(own?.emote == "emote.heart" || own?.emote == "emote.spark")
-        XCTAssertFalse(system.frames.filter { $0.state == .cheer }.isEmpty)
-        let cheeredAt = own.map { CGPoint(x: $0.x, y: $0.y) }
-        system.advance(to: start.addingTimeInterval(4), drivers: drivers)
-        let after = system.frames.first { $0.id == "own-0" }
-        XCTAssertEqual(after?.state, .work)
-        XCTAssertEqual(after?.emote, "emote.spark")
-        if let cheeredAt, let after {
-            XCTAssertLessThan(hypot(after.x - cheeredAt.x, after.y - cheeredAt.y), 0.05)
-        }
+        let celebration = start.addingTimeInterval(60)
+        system.advance(to: celebration, drivers: drivers)
+        drivers.celebrations[plot.id] = celebration
+        system.advance(to: celebration, drivers: drivers)
+        let id = "repair-crew-\(plot.id)"
+        let cheering = try XCTUnwrap(system.frames.first { $0.id == id })
+        XCTAssertEqual(cheering.state, .cheer)
+        XCTAssertTrue(cheering.emote == "emote.heart" || cheering.emote == "emote.spark")
+        system.advance(to: celebration.addingTimeInterval(4), drivers: drivers)
+        let after = try XCTUnwrap(system.frames.first { $0.id == id })
+        XCTAssertEqual(after.state, .workRepair)
+        XCTAssertEqual(after.emote, "emote.spark")
+        XCTAssertLessThan(hypot(after.x - cheering.x, after.y - cheering.y), 0.05)
 
         let calm = makeSystem()
         calm.advance(to: start, drivers: CityAgentDrivers())
@@ -345,22 +308,4 @@ final class CityAgentSystemTests: XCTestCase {
         }
     }
 
-    private func spriteManifestKeys() -> Set<String> {
-        let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/ColbyGPUCluster/Resources/Sprites/manifest.json")
-        guard let data = try? Data(contentsOf: url),
-              let manifest = try? JSONDecoder().decode(SpriteManifest.self, from: data) else {
-            XCTFail("manifest missing at \(url.path)")
-            return []
-        }
-        return Set(manifest.sprites.keys)
-    }
-}
-
-private struct SpriteManifest: Decodable {
-    var sprites: [String: SpriteEntry]
-    struct SpriteEntry: Decodable {}
 }

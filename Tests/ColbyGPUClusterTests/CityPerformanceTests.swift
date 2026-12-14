@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 import SwiftUI
 import XCTest
 @testable import ColbyGPUCluster
@@ -60,54 +59,6 @@ final class CityPerformanceTests: XCTestCase {
             XCTAssertEqual(try differingPixels(culled, culledAgain), 0, "Warm frames must repeat at scale \(scale)")
             let differing = try differingPixels(culledAgain, unculled)
             XCTAssertEqual(differing, 0, "Culling changed \(differing) visible pixels at scale \(scale)")
-        }
-    }
-
-    /// Ground textures issue only the tiles inside the clip. Each window
-    /// onto a textured lot must match the same window with every tile
-    /// issued, under a zoomed transform with a fractional tile size.
-    func testTiledTextureCullingMatchesTheUnculledFill() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CityPerformanceTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        // Every texel differs, so a misplaced tile cannot match by accident.
-        try writePNG(pixelImage(width: 12, height: 7) { x, y in
-            (UInt8(40 + x * 17), UInt8(30 + y * 29), UInt8((x * 7 + y * 13) % 255), 255)
-        }, to: dir.appendingPathComponent("ground.png"))
-        let manifest: [String: Any] = [
-            "schemaVersion": 1,
-            "sprites": ["ground.test": ["kind": "static", "file": "ground.png", "pixelWidth": 12, "pixelHeight": 7]],
-        ]
-        try JSONSerialization.data(withJSONObject: manifest).write(to: dir.appendingPathComponent("manifest.json"))
-        let atlas = CitySpriteAtlas(directoryURL: dir)
-        let sample = CityPalette.sample(t: 0.5)
-        var lot = Path()
-        lot.move(to: CGPoint(x: 80, y: 4))
-        lot.addLine(to: CGPoint(x: 156, y: 60))
-        lot.addLine(to: CGPoint(x: 80, y: 116))
-        lot.addLine(to: CGPoint(x: 4, y: 60))
-        lot.closeSubpath()
-
-        func render(window: CGRect) throws -> CGImage {
-            let content = Canvas { context, _ in
-                context.translateBy(x: -window.minX, y: -window.minY)
-                context.scaleBy(x: 2.5, y: 2.5)
-                XCTAssertTrue(atlas.drawTiledTexture(key: "ground.test", context: &context, in: lot,
-                                                     sample: sample, tileWorldSize: 1.3))
-            }
-            .frame(width: window.width, height: window.height)
-            let renderer = ImageRenderer(content: content)
-            renderer.scale = 1
-            return try XCTUnwrap(renderer.cgImage)
-        }
-
-        for window in [CGRect(x: 130, y: 90, width: 140, height: 100), CGRect(x: 0, y: 110, width: 90, height: 70),
-                       CGRect(x: 310, y: 120, width: 90, height: 60), CGRect(x: 157, y: 3, width: 33, height: 41)] {
-            let culled = try render(window: window)
-            let unculled = try withoutCulling { try render(window: window) }
-            XCTAssertGreaterThan(try opaquePixels(culled), 0, "Window \(window) must show the lot")
-            XCTAssertEqual(try differingPixels(culled, unculled), 0, "Tile culling changed pixels in \(window)")
         }
     }
 
@@ -295,7 +246,7 @@ final class CityPerformanceTests: XCTestCase {
             staticPaths = CitySceneStaticPaths(scape: scape)
             director = CityWorldSimulation()
             director.reconcile(scape: scape, date: date, reduceMotion: false)
-            renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .voxel)
+            renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             sample = CityPalette.sample(t: dayFraction)
         }
 
@@ -364,25 +315,4 @@ final class CityPerformanceTests: XCTestCase {
         try rgba(image).enumerated().filter { $0.offset % 4 == 3 && $0.element > 200 }.count
     }
 
-    private func pixelImage(width: Int, height: Int, pixel: (Int, Int) -> (UInt8, UInt8, UInt8, UInt8)) -> CGImage {
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        for y in 0..<height {
-            for x in 0..<width {
-                let (r, g, b, a) = pixel(x, y)
-                let index = (y * width + x) * 4
-                bytes[index] = r; bytes[index + 1] = g; bytes[index + 2] = b; bytes[index + 3] = a
-            }
-        }
-        let provider = CGDataProvider(data: Data(bytes) as CFData)!
-        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-    }
-
-    private func writePNG(_ image: CGImage, to url: URL) throws {
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
-    }
 }

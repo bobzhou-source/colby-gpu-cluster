@@ -1,30 +1,9 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
-/// Offline, deterministic city renderer for art-direction iteration.
-///
-/// Usage:
-/// ```
-/// Colby GPU Cluster --render-city <png> [--city-t 0.55] [--city-zoom 1.0]
-///                   [--city-size 1600x1000] [--city-scale 2] [--city-date <unix>]
-///                   [--city-scenario default|idle|full|allocated|free|drained|unknown|civic|colby|incidents|canyon|decay|shift]
-///                   [--city-focus-port] [--city-arrivals <node>]
-///                   [--city-camera-scale 1.8] [--city-center x,y[,z]]
-///                   [--render-style voxel|sprites] [--city-weather auto|clear|active|rain|storm|lightning]
-///                   [--theme system|graphite|blueprint|terminal] [--bench-frames N]
-///                   [--city-focus-activity picnic|kite|dogWalk|ballGame|gardening[#n]]
-///                   [--city-focus-traffic signal|stop[#n]]
-///                   [--city-focus-agent <id|state[#n]>] [--city-job-elapsed-seconds <sec>]
-///                   [--city-fantasy alien|meteor|zombies|kaiju-beam|golem-ward|dragon|cthulhu|yellow-king|eldritch]
-///                   [--city-focus-fantasy] [--city-healthy] [--city-drain <node>]
-///                   [--city-hover x,y] [--city-hover-fantasy cthulhu|yellowKing|meteor|dragon|alien|zombie|fairyRing]
-///
-/// Drives the production `CityRenderer` three-layer pipeline (backdrop,
-/// retained base world, live overlay) against a synthetic snapshot, so the
-/// output matches the live app's drawing code pixel-for-pixel at the pinned
-/// day fraction without needing SSH, a window, or timers.
-@MainActor
-enum CityRenderHarness {
+/// Deterministic PNG, video and benchmark captures of the live simulation.
+@MainActor enum CityRenderHarness {
     private enum Weather: String {
         case auto, clear, active, rain, storm, lightning
 
@@ -62,96 +41,44 @@ enum CityRenderHarness {
         /// Projected point corresponding to an explicit world-space center.
         var cameraCenter: CGPoint?
         var theme: AppTheme = .graphite
-        var renderStyle: CityRenderStyle = .voxel
-        var weather: Weather = .auto
+        var video = false
+        var fps: Int32 = 30
+        var duration = 4.0
+        var endFraction: Double?
+        var weather: Weather = .auto, nightWeather: Weather?
         var size = CGSize(width: 1600, height: 1000)
         var renderScale: CGFloat = 2
         var date = Date(timeIntervalSince1970: 1_788_998_400)
         var focusNode: String?
-        /// Centers the camera on the corner titan rather than a plot.
-        var focusTitan = false
-        /// Centers the camera on the first campground.
-        var focusCamp = false
-        /// Centers the camera on the hot-air balloon's position at the
-        /// render date instead of a plot.
-        var focusBalloon = false
-        /// Centers the camera on the kaiju's pose at the render date.
-        var focusKaiju = false
-        /// Centers the camera on the patrolling UFO at the render date.
-        var focusUFO = false
-        /// Centers the camera on the first plot whose leisure vignette is
-        /// this `CityWorldDirector.ActivityKind` (`picnic`, `kite`, `dogWalk`, ...).
-        var focusActivity: String?
-        var focusTraffic: String?
-        var focusPort = false
-        var arrivals: String?
+        var focusTitan = false, focusCamp = false, focusBalloon = false, focusKaiju = false, focusUFO = false
+        var focusActivity: String?, focusTraffic: String?, focusAgent: String?, arrivals: String?
+        var focusPort = false, focusFantasy = false, healthy = false
         var preRoll: TimeInterval = 0
-        var focusAgent: String?
-        /// `full` marks every non-drain GPU used: titan wakes, balloon
-        /// celebrates, fireflies vanish, UFO scans the busiest plot.
-        /// `allocated`/`free`/`drained`/`unknown` render one compact plot
-        /// (A100 node `n1`, one GPU) in exactly that building state, with
-        /// identical geometry across all four so the production renderer
-        /// can be compared state-to-state at the same framing.
-        var scenario: String = "default"
-        /// Plot id that receives a synthetic mid-rise construction
-        /// transition, so the site vignette (tape, crew, props) renders
-        /// offline without a live density reconciliation.
-        var constructPlot: String?
-        /// When > 0, after writing the PNG, times this many consecutive
-        /// 60 Hz frames (live overlay, and a panned base world) and prints
-        /// median / p95 frame cost in milliseconds.
+        var scenario = "default"
+        var constructPlot: String?, drainNode: String?
         var benchFrames = 0
-        /// Cluster username whose jobs render as "own" (lanterns, motes).
         var identity = ClusterIdentity(localUsername: "")
-        /// Rewrites every RUNNING job's elapsed time (GPU and CPU nodes), so
-        /// one runtime era renders deterministically across the city.
         var jobElapsedSeconds: Int?
-        /// Pins one Wave 8 fantasy vignette at a deterministic mid-event
-        /// moment, regardless of the clock windows that normally gate it.
         var fantasy: CityFantasyShowcase?
-        /// Centers the camera on the pinned fantasy vignette.
-        var focusFantasy = false
-        /// Every node accepting work, about half the GPUs free, no GPU queue.
-        var healthy = false
-        /// Drains this node (status `.drain`, label "Draining").
-        var drainNode: String?
-        /// Pointer position (view points) for the hover card.
         var hover: CGPoint?
-        /// Hovers the pointer over this mythic entity.
         var hoverFantasy: CityFantasyKind?
     }
 
-    /// Exports flat-shaded transparent clay PNGs and `clay-manifest.json`
-    /// for offline art-direction / Nano Banana 3 silhouette conditioning.
-    @discardableResult
-    static func exportClayReferences(to directoryURL: URL) throws -> CityClayExporter.ClayManifest {
-        try CityClayExporter.exportAll(to: directoryURL)
-    }
-
-    /// Returns an exit status if the process was launched for an offline render.
     static func runIfRequested() -> Int32? {
         let args = ProcessInfo.processInfo.arguments
-        guard let flag = args.firstIndex(of: "--export-clay") ?? args.firstIndex(of: "--render-city") else {
-            return nil
-        }
+        guard let flag = args.firstIndex(of: "--record-video") ?? args.firstIndex(of: "--render-city") else { return nil }
         let command = args[flag]
         do {
             guard flag + 1 < args.count, !args[flag + 1].hasPrefix("--") else {
                 throw ArgumentError("\(command) requires an output path")
             }
             let path = args[flag + 1]
-            if command == "--export-clay" {
-                let outputDir = URL(fileURLWithPath: path, isDirectory: true)
-                let manifest = try exportClayReferences(to: outputDir)
-                print("export-clay: wrote \(manifest.assets.count) clay references to \(outputDir.path)")
-            } else {
-                var arguments = args.dropFirst()
-                arguments.removeSubrange(flag...flag + 1)
-                let options = try renderOptions(outputPath: path, arguments: arguments)
-                try render(options: options)
-                print("render-city: wrote \(path)")
-            }
+            var arguments = args.dropFirst()
+            arguments.removeSubrange(flag...flag + 1)
+            var options = try renderOptions(outputPath: path, arguments: arguments)
+            options.video = command == "--record-video"
+            try render(options: options)
+            print("\(command.dropFirst(2)): wrote \(path)")
             return 0
         } catch {
             FileHandle.standardError.write(Data("\(command.dropFirst(2)): failed — \(error.localizedDescription)\n".utf8))
@@ -164,9 +91,7 @@ enum CityRenderHarness {
         var args = arguments.makeIterator()
 
         func readValue(_ key: String) throws -> String {
-            guard let value = args.next(), !value.hasPrefix("--") else {
-                throw ArgumentError("\(key) requires a value")
-            }
+            guard let value = args.next(), !value.hasPrefix("--") else { throw ArgumentError("\(key) requires a value") }
             return value
         }
 
@@ -180,17 +105,12 @@ enum CityRenderHarness {
 
         while let key = args.next() {
             switch key {
-            case "--city-preroll":
-                options.preRoll = try number(key, positive: true)
+            case "--city-preroll": options.preRoll = try number(key, positive: true)
                 guard options.preRoll <= 120 else { throw ArgumentError("Pre-roll is limited to 120 seconds") }
-            case "--city-t":
-                options.dayFraction = try number(key)
-            case "--city-zoom":
-                options.zoom = CGFloat(try number(key, positive: true))
-            case "--city-camera-scale":
-                options.cameraScale = CGFloat(try number(key, positive: true))
-            case "--city-center":
-                let value = try readValue(key)
+            case "--city-t": options.dayFraction = try number(key)
+            case "--city-zoom": options.zoom = CGFloat(try number(key, positive: true))
+            case "--city-camera-scale": options.cameraScale = CGFloat(try number(key, positive: true))
+            case "--city-center": let value = try readValue(key)
                 let parts = value.split(separator: ",", omittingEmptySubsequences: false)
                 let coordinates = parts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
                 guard (2...3).contains(parts.count), coordinates.count == parts.count,
@@ -198,101 +118,72 @@ enum CityRenderHarness {
                     throw ArgumentError("\(key) expects x,y or x,y,z in world coordinates")
                 }
                 options.cameraCenter = IsoProjection.project(
-                    CGFloat(coordinates[0]), CGFloat(coordinates[1]), CGFloat(coordinates.count == 3 ? coordinates[2] : 0)
-                )
-            case "--theme":
-                let value = try readValue(key)
+                    CGFloat(coordinates[0]), CGFloat(coordinates[1]), CGFloat(coordinates.count == 3 ? coordinates[2] : 0))
+            case "--theme": let value = try readValue(key)
                 guard let theme = AppTheme(rawValue: value) else { throw ArgumentError("Unknown theme: \(value)") }
                 options.theme = theme
-            case "--render-style":
-                let value = try readValue(key)
-                guard let style = CityRenderStyle(rawValue: value) else {
-                    throw ArgumentError("\(key) expects voxel or sprites, got \(value)")
-                }
-                options.renderStyle = style
-            case "--city-weather":
-                let value = try readValue(key)
+            case "--duration": options.duration = try number(key, positive: true)
+            case "--fps":
+                guard let fps = Int32(try readValue(key)), fps > 0 else { throw ArgumentError("Expected positive integer fps") }
+                options.fps = fps
+            case "--city-t-end": options.endFraction = try number(key)
+            case "--city-weather", "--city-night-weather": let value = try readValue(key)
                 guard let weather = Weather(rawValue: value) else {
                     throw ArgumentError("\(key) expects auto, clear, active, rain, storm, or lightning, got \(value)")
                 }
-                options.weather = weather
-            case "--city-scale":
-                options.renderScale = CGFloat(try number(key, positive: true))
-            case "--city-size":
-                let value = try readValue(key)
+                if key == "--city-night-weather" { options.nightWeather = weather }
+                else { options.weather = weather }
+            case "--city-scale": options.renderScale = CGFloat(try number(key, positive: true))
+            case "--city-size": let value = try readValue(key)
                 let parts = value.lowercased().split(separator: "x", omittingEmptySubsequences: false)
                 guard parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]),
                       w.isFinite, h.isFinite, w > 0, h > 0 else {
                     throw ArgumentError("\(key) expects positive width x height, got \(value)")
                 }
                 options.size = CGSize(width: w, height: h)
-            case "--city-date":
-                options.date = Date(timeIntervalSince1970: try number(key))
-            case "--city-focus":
-                options.focusNode = try readValue(key)
-            case "--city-focus-titan":
-                options.focusTitan = true
-            case "--city-focus-camp":
-                options.focusCamp = true
-            case "--city-focus-balloon":
-                options.focusBalloon = true
-            case "--city-focus-kaiju":
-                options.focusKaiju = true
-            case "--city-focus-ufo":
-                options.focusUFO = true
-            case "--city-focus-activity":
-                options.focusActivity = try readValue(key)
-            case "--city-focus-port":
-                options.focusPort = true
-            case "--city-arrivals":
-                options.arrivals = try readValue(key)
-            case "--city-focus-traffic":
-                options.focusTraffic = try readValue(key)
-            case "--city-focus-agent":
-                options.focusAgent = try readValue(key)
-            case "--city-scenario":
-                options.scenario = try readValue(key)
-            case "--city-construct":
-                options.constructPlot = try readValue(key)
-            case "--city-job-elapsed-seconds":
-                let value = try readValue(key)
+            case "--city-date": options.date = Date(timeIntervalSince1970: try number(key))
+            case "--city-focus": options.focusNode = try readValue(key)
+            case "--city-focus-titan": options.focusTitan = true
+            case "--city-focus-camp": options.focusCamp = true
+            case "--city-focus-balloon": options.focusBalloon = true
+            case "--city-focus-kaiju": options.focusKaiju = true
+            case "--city-focus-ufo": options.focusUFO = true
+            case "--city-focus-activity": options.focusActivity = try readValue(key)
+            case "--city-focus-port": options.focusPort = true
+            case "--city-arrivals": options.arrivals = try readValue(key)
+            case "--city-focus-traffic": options.focusTraffic = try readValue(key)
+            case "--city-focus-agent": options.focusAgent = try readValue(key)
+            case "--city-scenario": options.scenario = try readValue(key)
+            case "--city-construct": options.constructPlot = try readValue(key)
+            case "--city-job-elapsed-seconds": let value = try readValue(key)
                 guard let seconds = Int(value), seconds >= 0 else {
                     throw ArgumentError("\(key) expects a nonnegative integer, got \(value)")
                 }
                 options.jobElapsedSeconds = seconds
-            case "--bench-frames":
-                let value = try readValue(key)
+            case "--bench-frames": let value = try readValue(key)
                 guard let count = Int(value), count >= 0 else {
                     throw ArgumentError("\(key) expects a nonnegative integer, got \(value)")
                 }
                 options.benchFrames = count
-            case "--city-fantasy":
-                let value = try readValue(key)
+            case "--city-fantasy": let value = try readValue(key)
                 guard let showcase = CityFantasyShowcase(rawValue: value) else {
                     throw ArgumentError("\(key) expects one of \(CityFantasyShowcase.allCases.map(\.rawValue)), got \(value)")
                 }
                 options.fantasy = showcase
-            case "--city-focus-fantasy":
-                options.focusFantasy = true
-            case "--city-healthy":
-                options.healthy = true
-            case "--city-drain":
-                options.drainNode = try readValue(key)
-            case "--city-hover":
-                let value = try readValue(key)
+            case "--city-focus-fantasy": options.focusFantasy = true
+            case "--city-healthy": options.healthy = true
+            case "--city-drain": options.drainNode = try readValue(key)
+            case "--city-hover": let value = try readValue(key)
                 let parts = value.split(separator: ",").compactMap { Double($0) }
                 guard parts.count == 2 else { throw ArgumentError("\(key) expects x,y, got \(value)") }
                 options.hover = CGPoint(x: parts[0], y: parts[1])
-            case "--city-hover-fantasy":
-                let value = try readValue(key)
+            case "--city-hover-fantasy": let value = try readValue(key)
                 guard let kind = CityFantasyKind(rawValue: value) else {
                     throw ArgumentError("\(key) expects one of \(CityFantasyKind.allCases.map(\.rawValue)), got \(value)")
                 }
                 options.hoverFantasy = kind
-            case "--city-identity":
-                options.identity = ClusterIdentity(clusterUsername: try readValue(key), localUsername: "")
-            default:
-                break
+            case "--city-identity": options.identity = ClusterIdentity(clusterUsername: try readValue(key), localUsername: "")
+            default: break
             }
         }
         return options
@@ -301,13 +192,8 @@ enum CityRenderHarness {
     /// Deterministic placement audit (CITY_PLACEMENT_AUDIT=1): verifies every
     /// prop and parking footprint clears its registered obstacles, and that
     /// props and cars stand on their intended surfaces.
-    @discardableResult
-    static func auditPlacement(
-        scape: CityScape,
-        staticPaths: CitySceneStaticPaths,
-        vehicles: CityVehicleFrame? = nil,
-        fantasy: CityFantasyLayout? = nil
-    ) -> Int {
+    @discardableResult static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths,
+        vehicles: CityVehicleFrame? = nil, fantasy: CityFantasyLayout? = nil) -> Int {
         let plan = staticPaths.placement
         let footprints = staticPaths.occupancy.footprints
         func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
@@ -340,17 +226,12 @@ enum CityRenderHarness {
             print("placement-audit: \(items.count) \(name ?? "\(ownTag.rawValue)s"), violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
             return violations
         }
-        let propViolations = audit(
-            plan.props.map { (rect: $0.rotatedFootprintRect, label: "prop@\($0.x),\($0.y),\($0.z)") },
-            clearances: CityOccupancy.propBlockers,
-            ownTag: .prop
-        )
+        let propViolations = audit(plan.props.map { (rect: $0.rotatedFootprintRect, label: "prop@\($0.x),\($0.y),\($0.z)") },
+            clearances: CityOccupancy.propBlockers, ownTag: .prop)
         let offSurface = plan.props.filter {
             CityPlacementResolver.surfaceZ(of: $0.rotatedFootprintRect, scape: scape, occupancy: staticPaths.occupancy) != $0.z
         }
-        for prop in offSurface {
-            print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)")
-        }
+        for prop in offSurface { print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)") }
         print("placement-audit: \(offSurface.count) props off their surface")
         let control = scape.trafficControl
         let signalApproaches = control.controls.filter { $0.kind == .signal }.reduce(0) { $0 + $1.approaches.count }
@@ -358,8 +239,7 @@ enum CityRenderHarness {
               + "\(plan.stopSigns.count) stopSigns / \(control.stopApproachCount) stop approaches")
         let poles = plan.trafficSignals.map { (rect: $0.footprint, label: "signal@approach\($0.approach)") }
             + plan.stopSigns.map { (rect: $0.footprint, label: "stop@approach\($0.approach)") }
-        let poleViolations = audit(poles, clearances: CityPlacementResolver.trafficPostBlockers, ownTag: .lamp,
-                                   name: "traffic poles")
+        let poleViolations = audit(poles, clearances: CityPlacementResolver.trafficPostBlockers, ownTag: .lamp, name: "traffic poles")
         var poleSurface = 0
         for pole in poles where CityPlacementResolver.surfaceZ(of: pole.rect, scape: scape, occupancy: staticPaths.occupancy) != 0 {
             poleSurface += 1
@@ -392,9 +272,7 @@ enum CityRenderHarness {
                 print("placement-audit SURFACE: \(label) is off street level at \(rect), z=\(z)")
             }
         }
-        for vehicle in parking {
-            checkStreetSurface(rect: vehicle.rect, z: vehicle.z, label: vehicle.label)
-        }
+        for vehicle in parking { checkStreetSurface(rect: vehicle.rect, z: vehicle.z, label: vehicle.label) }
         if let vehicles {
             for plotID in vehicles.commuteByPlotID.keys.sorted() {
                 for car in vehicles.commuteByPlotID[plotID] ?? [] {
@@ -415,9 +293,7 @@ enum CityRenderHarness {
         var fantasyViolations = audit(fantasySites.map { (rect: $0.rect, label: "fantasy:\($0.name)") },
                                       clearances: fantasyClearances, ownTag: .activity, name: "fantasy sites")
         if let fantasy {
-            if let abyss = fantasy.abyss {
-                print(String(format: "placement-audit: cthulhu abyss at %.1f,%.1f", abyss.x, abyss.y))
-            }
+            if let abyss = fantasy.abyss { print(String(format: "placement-audit: cthulhu abyss at %.1f,%.1f", abyss.x, abyss.y)) }
             for rock in fantasy.abyssMonoliths {
                 print(String(format: "placement-audit: R'lyeh basalt at %.1f,%.1f", rock.footprint.midX, rock.footprint.midY))
             }
@@ -437,65 +313,6 @@ enum CityRenderHarness {
         return total
     }
 
-    /// Depth-order audit (CITY_LAMP_DEBUG=1): for every lamp, finds the
-    /// depth-sorted items that draw AFTER it while their screen bounds
-    /// intersect the lamp's pole/head rect — i.e. the surfaces that can bury
-    /// it. Diagnoses painter-order bugs analytically instead of eyeballing.
-    private static func auditLampBurial(scape: CityScape, staticPaths: CitySceneStaticPaths, camera: CityCamera, size: CGSize) {
-        let lampPoints = scape.lamps.map { CGPoint(x: $0.0, y: $0.1) }
-        let entries = CityRenderer.worldDepthEntries(
-            plots: scape.plots,
-            forest: [],
-            lamps: lampPoints
-        )
-        let items = CityRenderer.worldDepthPaintOrder(entries)
-        func poleRect(for lamp: CGPoint) -> CGRect {
-            let base = IsoProjection.project(lamp.x, lamp.y, 0)
-            let top = IsoProjection.project(lamp.x, lamp.y, CityScale.Prop.streetLamp.height)
-            return CGRect(x: base.x - 3.5, y: top.y - 3.5, width: 7, height: base.y - top.y + 7)
-        }
-        var buried = 0
-        for (index, item) in items.enumerated() {
-            guard case let .lamp(lamp) = item else { continue }
-            let rect = poleRect(for: lamp)
-            let lampKey = IsoProjection.sortKey(x: lamp.x, y: lamp.y)
-            for later in items.dropFirst(index + 1) {
-                let plot: CityPlot
-                switch later {
-                case let .plotSlab(p), let .civicPlot(p), let .building(p, _): plot = p
-                default: continue
-                }
-                guard let bounds = staticPaths.renderBoundsByPlotID[plot.id], bounds.intersects(rect) else { continue }
-                let plotKey = IsoProjection.sortKey(x: plot.x + plot.w, y: plot.y + plot.d)
-                let backKey = IsoProjection.sortKey(x: plot.x, y: plot.y)
-                buried += 1
-                print(String(
-                    format: "lamp-burial: lamp(%.1f,%.1f) key=%.1f <- %@ %@ frontKey=%.1f backKey=%.1f plotRect=(%.1f,%.1f %.1fx%.1f)",
-                    lamp.x, lamp.y, lampKey, "\(later.kind)", plot.id, plotKey, backKey, plot.x, plot.y, plot.w, plot.d
-                ))
-            }
-        }
-        print("lamp-burial: \(buried) lamp/plot overlaps out of \(lampPoints.count) lamps")
-        // Screen dump: PNG pixel coordinates (renderScale 2) for lamps whose
-        // base lands inside the rendered frame, so crops can target exact
-        // fixtures instead of guessing.
-        let renderScale: CGFloat = 2
-        func png(_ p: CGPoint) -> (Int, Int) {
-            (
-                Int((p.x * camera.scale + camera.translation.width) * renderScale),
-                Int((p.y * camera.scale + camera.translation.height) * renderScale)
-            )
-        }
-        let pixelW = Int(size.width * renderScale), pixelH = Int(size.height * renderScale)
-        for lamp in lampPoints {
-            let base = png(IsoProjection.project(lamp.x, lamp.y, 0))
-            guard base.0 >= 0, base.0 < pixelW, base.1 >= 0, base.1 < pixelH else { continue }
-            let head = png(IsoProjection.project(lamp.x, lamp.y, 3.2))
-            print(String(format: "lamp-pos: world(%.1f,%.1f) base-px=(%d,%d) head-px=(%d,%d)", lamp.x, lamp.y, base.0, base.1, head.0, head.1))
-        }
-    }
-
-    /// Projected point framing a fantasy vignette for `--city-focus-fantasy`.
     private static func shamblerFocus(_ agents: [CityAgentFrame]) -> CGPoint? {
         agents.first { $0.state == .shambleZombie || $0.state == .mutateBurst }
             .map { IsoProjection.project($0.x, $0.y, $0.z + 0.5) }
@@ -514,20 +331,13 @@ enum CityRenderHarness {
                 let trail = CityWorldDirector.meteorPosition(site: $0.site, fall: 0.88)
                 return IsoProjection.project(trail.x, trail.y, trail.z)
             }
-        case .zombies:
-            return shamblerFocus(agents)
-        case .kaijuBeam:
-            return IsoProjection.project(kaiju.x, kaiju.y, 16)
-        case .golemWard:
-            return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
-        case .dragon:
-            return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
-        case .cthulhu:
-            return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) }
-        case .yellowKing:
-            return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, CityVoxelEldritch.yellowSignLift * 0.6) }
-        case .eldritch:
-            let points = [
+        case .zombies: return shamblerFocus(agents)
+        case .kaijuBeam: return IsoProjection.project(kaiju.x, kaiju.y, 16)
+        case .golemWard: return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
+        case .dragon: return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
+        case .cthulhu: return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) }
+        case .yellowKing: return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, CityVoxelEldritch.yellowSignLift * 0.6) }
+        case .eldritch: let points = [
                 fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 5) },
                 fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, 1.2) },
                 IsoProjection.project(kaiju.x, kaiju.y, 10),
@@ -536,8 +346,7 @@ enum CityRenderHarness {
             print("render-city: eldritch cast at \(points.map { "\(Int($0.x)),\(Int($0.y))" }.joined(separator: " "))")
             let xs = points.map(\.x), ys = points.map(\.y)
             return CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
-        case nil:
-            return nil
+        case nil: return nil
         }
     }
 
@@ -551,16 +360,11 @@ enum CityRenderHarness {
             }
         case .yellowKing:
             return fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + CityVoxelEldritch.yellowKingHeight * 0.5) }
-        case .meteor:
-            return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 0.3) }
-        case .dragon:
-            return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z) }
-        case .alien:
-            return fantasy.alien?.scouts.first.map { IsoProjection.project($0.x, $0.y, $0.z + 0.3) }
-        case .zombie:
-            return shamblerFocus(agents)
-        case .fairyRing:
-            return fantasy.fairy.map { IsoProjection.project($0.center.x, $0.center.y, 0.15) }
+        case .meteor: return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 0.3) }
+        case .dragon: return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z) }
+        case .alien: return fantasy.alien?.scouts.first.map { IsoProjection.project($0.x, $0.y, $0.z + 0.3) }
+        case .zombie: return shamblerFocus(agents)
+        case .fairyRing: return fantasy.fairy.map { IsoProjection.project($0.center.x, $0.center.y, 0.15) }
         }
     }
 
@@ -578,9 +382,7 @@ enum CityRenderHarness {
             var status = node.status
             if count > 0 {
                 status = used == 0 ? .idle : used == count ? .busy : .partial
-            } else if status == .drain || status == .unknown {
-                status = .idle
-            }
+            } else if status == .drain || status == .unknown { status = .idle }
             let (state, label) = switch status {
             case .idle: ("IDLE", "Idle")
             case .busy: ("ALLOCATED", "Allocated")
@@ -649,53 +451,27 @@ enum CityRenderHarness {
         case "decay": snapshot = decaySnapshot(date: options.date, used: 1, count: 8)
         case "incidents": snapshot = try incidentSnapshot(date: options.date)
         default: snapshot = demoSnapshot(date: options.date)
-        }
-        if let fixture = singleStateSnapshot(scenario: options.scenario, date: options.date) {
-            snapshot = fixture
-        } else if options.scenario == "idle" {
-            // Every GPU free and no queued work: titan sleeps, city drowses.
-            snapshot = ClusterSnapshot(
-                generatedAt: snapshot.generatedAt,
-                nodes: snapshot.nodes.map { node in
-                    ClusterNode(
-                        name: node.name,
-                        gres: node.gres.map {
-                            GPUResource(gpuType: $0.gpuType, profile: $0.profile, vramGB: $0.vramGB, count: $0.count, used: 0)
-                        },
-                        state: node.state,
-                        status: node.status,
-                        stateLabel: node.stateLabel,
-                        jobs: []
-                    )
-                },
-                pending: []
-            )
-        } else if options.scenario == "full" {
-            snapshot = ClusterSnapshot(
-                generatedAt: snapshot.generatedAt,
-                nodes: snapshot.nodes.map { node in
-                    guard node.status != .drain else { return node }
-                    return ClusterNode(
-                        name: node.name,
-                        gres: node.gres.map {
-                            GPUResource(gpuType: $0.gpuType, profile: $0.profile, vramGB: $0.vramGB, count: $0.count, used: $0.count)
-                        },
-                        state: node.state,
-                        status: node.status,
-                        stateLabel: node.stateLabel,
-                        jobs: node.jobs
-                    )
-                },
-                pending: snapshot.pending
-            )
+            switch options.scenario {
+            case "idle", "full": let idle = options.scenario == "idle"
+                for i in snapshot.nodes.indices where idle || snapshot.nodes[i].status != .drain {
+                    snapshot.nodes[i].gres = snapshot.nodes[i].gres.map {
+                        GPUResource(gpuType: $0.gpuType, profile: $0.profile, vramGB: $0.vramGB, count: $0.count, used: idle ? 0 : $0.count)
+                    }
+                    if idle { snapshot.nodes[i].jobs = [] }
+                }
+                if idle { snapshot.pending = [] }
+            default:
+                if let node = comparisonNode(options.scenario) {
+                    snapshot.nodes[0] = node
+                    snapshot.pending = []
+                }
+            }
         }
         if options.healthy { snapshot = healthySnapshot(snapshot) }
         if let node = options.drainNode ?? (options.fantasy == .zombies ? snapshot.nodes.first?.name : nil) {
             snapshot = try drainedSnapshot(snapshot, node: node)
         }
-        if let seconds = options.jobElapsedSeconds {
-            snapshot = withRunningElapsed(snapshot, seconds: seconds)
-        }
+        if let seconds = options.jobElapsedSeconds { snapshot = withRunningElapsed(snapshot, seconds: seconds) }
         let scape = CityScape.build(snapshot: snapshot)
         let staticPaths = CitySceneStaticPaths(scape: scape)
 
@@ -704,6 +480,10 @@ enum CityRenderHarness {
             ? .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4) : .standard)
         let leadTime = options.preRoll > 0 ? options.preRoll : (options.arrivals == nil ? 10 : 3.5)
         let observedAt = options.date.addingTimeInterval(-leadTime)
+        // The first poll precedes the capture. Future-dated samples are
+        // correctly rejected by the live lifecycle ledger, even in a replay.
+        snapshot.generatedAt = observedAt
+        snapshot.telemetry?.sampledAt = observedAt
         if options.scenario == "shift" {
             // Stall detection requires three distinct, fresh device readings.
             for delay in [32.0, 16.0] {
@@ -712,8 +492,6 @@ enum CityRenderHarness {
                 director.reconcile(scape: scape, date: instant, reduceMotion: true, identity: options.identity,
                                    observation: .init(snapshot: earlier, telemetry: earlier.telemetry ?? .empty))
             }
-            snapshot.generatedAt = observedAt
-            snapshot.telemetry?.sampledAt = observedAt
         }
         if accelerated {
             for seconds in stride(from: 4, through: 1, by: -1) {
@@ -724,31 +502,28 @@ enum CityRenderHarness {
                                    identity: options.identity,
                                    observation: .init(snapshot: earlier, telemetry: earlier.telemetry ?? .empty))
             }
-            snapshot.generatedAt = observedAt
-            snapshot.telemetry?.sampledAt = observedAt
         }
         if let name = options.arrivals {
             var before = snapshot
+            before.generatedAt = observedAt.addingTimeInterval(-6.5)
+            before.telemetry?.sampledAt = before.generatedAt
             guard let index = before.nodes.firstIndex(where: { $0.name == name && !$0.jobs.isEmpty }) else {
                 throw ArgumentError("No jobs to replay on \(name)")
             }
             before.nodes[index].jobs = []
-            director.reconcile(scape: CityScape.build(snapshot: before), date: observedAt.addingTimeInterval(-6.5),
+            director.reconcile(scape: CityScape.build(snapshot: before), date: before.generatedAt,
                                reduceMotion: false, identity: options.identity,
                                observation: WorldObservation(snapshot: before, telemetry: before.telemetry ?? .empty))
         }
-        director.reconcile(scape: scape, date: observedAt, reduceMotion: false,
-                           identity: options.identity,
+        director.reconcile(scape: scape, date: observedAt, reduceMotion: false, identity: options.identity,
                            observation: WorldObservation(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
-        let moodOverride = options.weather.tier.map { director.mood.withWeatherTier($0) }
-        if options.fantasy == .eldritch {
-            director.triggerUFOInvestigate(at: options.date.addingTimeInterval(-6))
-        }
+        let initialWeather = sample.night >= 0.3 ? options.nightWeather ?? options.weather : options.weather
+        let moodOverride = initialWeather.tier.map { director.mood.withWeatherTier($0) }
+        if options.fantasy == .eldritch { director.triggerUFOInvestigate(at: options.date.addingTimeInterval(-6)) }
         if options.preRoll > 0 || options.arrivals != nil {
             // Sample actual traffic ticks offline. Live wake never replays this interval.
             for tick in 0..<Int(ceil(leadTime * 12)) {
-                _ = director.frame(scape: scape, staticPaths: staticPaths,
-                                   date: observedAt.addingTimeInterval(Double(tick) / 12),
+                _ = director.frame(scape: scape, staticPaths: staticPaths, date: observedAt.addingTimeInterval(Double(tick) / 12),
                                    band: .city, reduceMotion: false, moodOverride: moodOverride,
                                    sample: sample, fantasyShowcase: options.fantasy)
             }
@@ -756,8 +531,7 @@ enum CityRenderHarness {
             // Sample the same simulation clock as the live view, including
             // the transition from the first alarm to the evacuation.
             for tick in 0..<16 {
-                _ = director.frame(scape: scape, staticPaths: staticPaths,
-                                   date: options.date.addingTimeInterval(Double(tick - 16) / 8),
+                _ = director.frame(scape: scape, staticPaths: staticPaths, date: options.date.addingTimeInterval(Double(tick - 16) / 8),
                                    band: .city, reduceMotion: false, moodOverride: moodOverride, sample: sample)
             }
         } else if options.fantasy != nil {
@@ -769,26 +543,18 @@ enum CityRenderHarness {
                                    fantasyShowcase: options.fantasy)
             }
         }
-        var camera = CityCamera.fitting(
-            worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
-            in: options.size,
-            margin: 24,
-            labelInset: 30
-        )
+        var camera = CityCamera.fitting(worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: options.size, margin: 24, labelInset: 30)
         let viewportCenter = CGPoint(x: options.size.width / 2, y: options.size.height / 2)
         func centerCamera(on projected: CGPoint) {
-            camera.translation = CGSize(
-                width: viewportCenter.x - projected.x * camera.scale,
-                height: viewportCenter.y - projected.y * camera.scale
-            )
+            camera.translation = CGSize(width: viewportCenter.x - projected.x * camera.scale,
+                height: viewportCenter.y - projected.y * camera.scale)
         }
         if let fixedScale = options.cameraScale {
             let fittedCenter = camera.invert(viewportCenter)
             camera.scale = fixedScale.clamped(to: CityCamera.minimumScale...CityCamera.scaleRange.upperBound)
             centerCamera(on: fittedCenter)
-        } else if options.zoom != 1 {
-            camera.zoom(by: options.zoom, anchor: viewportCenter)
-        }
+        } else if options.zoom != 1 { camera.zoom(by: options.zoom, anchor: viewportCenter) }
         if let focusNode = options.focusNode {
             guard let plot = scape.plots.first(where: { $0.id == focusNode || $0.node.name == focusNode }) else {
                 throw ArgumentError("No plot matches --city-focus \(focusNode)")
@@ -804,20 +570,8 @@ enum CityRenderHarness {
             centerCamera(on: IsoProjection.project(camp.center.x, camp.center.y, 0))
         }
         if options.focusTitan {
-            let titan = CityRenderer.sleepingTitanGeometry(
-                worldBounds: staticPaths.groundWorldBounds,
-                wake: 0,
-                breath: 0
-            )
-            // Center the whole reclining figure, not its model origin: the
-            // body sprawls screen-left/down of (baseX, baseY), so anchoring
-            // there clipped head and feet out of frame.
-            let offset = CityRenderer.titanSpriteWorldOffset(for: titan, scape: scape, staticPaths: staticPaths)
-            let anchor = IsoProjection.project(titan.worldFootprintBounds.midX + offset.width,
-                                               titan.worldFootprintBounds.midY + offset.height)
-            let awake = director.titanWake(at: options.date) > 0.35
-            let key = awake ? "landmark.titan.awake" : "landmark.titan.sleeping"
-            let bounds = CitySpriteAtlas.shared.projectedSpriteBounds(key: key, at: anchor) ?? titan.renderBounds
+            let center = CityVoxelTitan.center(in: staticPaths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
+            let bounds = CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(center.x, center.y, CityVoxelGolemTerrace.deckZ))
             centerCamera(on: CGPoint(x: bounds.midX, y: bounds.midY))
         }
         if options.focusBalloon || options.focusKaiju || options.focusUFO || options.focusFantasy {
@@ -825,12 +579,10 @@ enum CityRenderHarness {
                                        band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample,
                                        fantasyShowcase: options.fantasy)
             if options.focusBalloon {
-                let geometry = CityRenderer.balloonGeometry(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
+                let geometry = CityRenderer.balloonAnchor(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
                 centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
             }
-            if options.focusKaiju {
-                centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8))
-            }
+            if options.focusKaiju { centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8)) }
             if options.focusUFO {
                 let event = frame.ufo
                 centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
@@ -888,20 +640,14 @@ enum CityRenderHarness {
         let construction = constructionTransitions(options: options, stages: stages, scape: scape)
         // The settled base renders the FROM stage while a transition runs;
         // the overlay owns the rising shells until it expires.
-        for (plotID, transition) in construction {
-            stages[plotID] = transition.fromStage
-        }
+        for (plotID, transition) in construction { stages[plotID] = transition.fromStage }
         print(String(format: "render-city: titanWakeTarget=%.3f wakeAtRender=%.3f", director.titanWakeTarget, director.titanWake(at: options.date)))
 
-        if ProcessInfo.processInfo.environment["CITY_LAMP_DEBUG"] != nil {
-            auditLampBurial(scape: scape, staticPaths: staticPaths, camera: camera, size: options.size)
-        }
-        let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
-                                    densityStages: stages, renderStyle: options.renderStyle)
+        let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, densityStages: stages)
 
         let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
                                    band: band, reduceMotion: false, construction: construction,
-                                   moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
+                                   moodOverride: moodOverride, lightningFlashOverride: initialWeather.lightningFlash,
                                    sample: sample, fantasyShowcase: options.fantasy)
         if ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] != nil {
             let haunted = director.mythicSignals(scape: scape, date: options.date, mood: moodOverride).hauntedPlotIDs
@@ -973,14 +719,10 @@ enum CityRenderHarness {
         }
         if let name = options.arrivals {
             for plot in scape.plots where plot.node.name == name {
-                for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] {
-                    print("render-city: \(car.id) at \(car.worldPosition)")
-                }
+                for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] { print("render-city: \(car.id) at \(car.worldPosition)") }
             }
         }
-        if let center = options.cameraCenter {
-            centerCamera(on: center)
-        }
+        if let center = options.cameraCenter { centerCamera(on: center) }
         let cameraSnapshot = camera
         var hoverPoint = options.hover
         if let kind = options.hoverFantasy {
@@ -993,126 +735,154 @@ enum CityRenderHarness {
         let hitSink = hoverPoint == nil ? nil : CitySceneHitSink()
         let geometrySignature = CityScape.geometrySignature(of: snapshot)
         let plateBounds = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
-        let content = ZStack {
-            Canvas { context, size in
-                renderer.drawBackdrop(
-                    context: &context,
-                    size: size,
-                    sample: sample,
-                    date: options.date,
-                    tier: frame.mood.tier,
-                    wind: frame.mood.wind,
-                    cloudTravel: frame.cloudTravel,
-                    shootingStars: frame.fantasy.stars,
-                    omens: CitySkyOmens(frame: frame.fantasy)
-                )
+        var plate: CityBaseFrame?
+        func image(_ index: Int, _ count: Int) throws -> CGImage {
+            let date = options.date.addingTimeInterval(Double(index) / Double(options.fps))
+            if let end = options.endFraction {
+                CityPalette.pinnedDayFraction = options.dayFraction + (end - options.dayFraction) * Double(index) / Double(max(1, count - 1))
             }
-            Canvas { context, size in
-                let plateKey = CityBaseRenderKey.make(
-                    scape: scape,
-                    geometrySignature: geometrySignature,
-                    stages: stages,
-                    viewport: size,
-                    displayScale: options.renderScale,
-                    paletteBucket: paletteFrame.key,
-                    camera: cameraSnapshot,
-                    band: band,
-                    storm: frame.mood.tier == .storm,
-                    content: plateBounds,
-                    renderStyle: options.renderStyle,
-                    roadConditionID: frame.roadCondition?.id
-                )
-                if let plate = CityGroundPlate.render(
-                    CityGroundPlateRequest(
-                        scape: scape,
-                        staticPaths: staticPaths,
-                        sample: sample,
-                        key: plateKey,
-                        cameraScale: cameraSnapshot.scale,
-                        roadCondition: frame.roadCondition
-                    )
-                ) {
-                    let exact = CityBaseLayerPolicy.samplesOneToOne(
-                        pixelScale: plate.pixelScale,
-                        cameraScale: cameraSnapshot.scale,
-                        displayScale: options.renderScale
-                    )
-                    let image = context.resolve(
-                        Image(decorative: plate.image, scale: 1).interpolation(exact ? .none : .medium)
-                    )
-                    context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: cameraSnapshot))
-                } else {
-                    renderer.drawBaseWorld(context: &context, size: size, sample: sample, camera: cameraSnapshot, band: band,
-                                           storm: frame.mood.tier == .storm, roadCondition: frame.roadCondition)
-                }
+            let palette = CityPalette.frame(date: date, demo: false)
+            let weather = palette.sample.night >= 0.3 ? options.nightWeather ?? options.weather : options.weather
+            let state = index == 0 ? frame : director.frame(scape: scape, staticPaths: staticPaths, date: date,
+                band: band, reduceMotion: false, construction: construction,
+                moodOverride: weather.tier.map { director.mood.withWeatherTier($0) },
+                lightningFlashOverride: weather.lightningFlash, sample: palette.sample, fantasyShowcase: options.fantasy)
+            let key = CityBaseRenderKey.make(geometrySignature: geometrySignature, viewport: options.size,
+                displayScale: options.renderScale, paletteBucket: palette.key, camera: cameraSnapshot, band: band,
+                storm: state.mood.tier == .storm, content: plateBounds, roadConditionID: state.roadCondition?.id)
+            if plate?.key != key {
+                plate = CityGroundPlate.render(.init(scape: scape, staticPaths: staticPaths, sample: palette.sample,
+                    key: key, cameraScale: cameraSnapshot.scale, roadCondition: state.roadCondition))
             }
-            Canvas { context, size in
-                renderer.drawLiveOverlay(
-                    context: &context,
-                    size: size,
-                    date: options.date,
-                    sample: sample,
-                    palette: options.theme.palette,
-                    camera: cameraSnapshot,
-                    band: band,
-                    frame: frame,
-                    refreshState: .fresh,
-                    hoverPoint: hoverPoint,
-                    selectedPlotID: nil,
-                    bubble: nil,
-                    hitSink: hitSink
-                )
+            guard let plate, let output = composite(renderer, date: date, frame: state, sample: palette.sample,
+                camera: cameraSnapshot, band: band, plate: plate, size: options.size, scale: options.renderScale,
+                theme: options.theme, hover: hoverPoint, hitSink: hitSink) else {
+                throw ArgumentError("Could not render frame \(index)")
             }
+            return output
         }
-        .frame(width: options.size.width, height: options.size.height)
-        .environment(\.displayScale, options.renderScale)
-
-        let imageRenderer = ImageRenderer(content: content)
-        imageRenderer.scale = options.renderScale
-        guard let cgImage = imageRenderer.cgImage else {
-            throw NSError(domain: "CityRenderHarness", code: 1, userInfo: [NSLocalizedDescriptionKey: "ImageRenderer produced no CGImage"])
+        if options.video {
+            try record(options, image: image)
+            return
         }
-        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        let bitmap = NSBitmapImageRep(cgImage: try image(0, 1))
         guard let data = bitmap.representation(using: .png, properties: [:]) else {
             throw NSError(domain: "CityRenderHarness", code: 2, userInfo: [NSLocalizedDescriptionKey: "PNG encoding failed"])
         }
         try data.write(to: URL(fileURLWithPath: options.outputPath), options: Data.WritingOptions.atomic)
-        print("render-city: style=\(options.renderStyle.rawValue) weather=\(options.weather.rawValue) date=\(options.date.timeIntervalSince1970) t=\(options.dayFraction) phase=\(CityPalette.phaseName(t: options.dayFraction)) scale=\(cameraSnapshot.scale) band=\(band)")
+        print("render-city: weather=\(options.weather.rawValue) scale=\(cameraSnapshot.scale) band=\(band)")
         if options.benchFrames > 0 {
-            benchmarkFrames(
-                options: options,
-                renderer: CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
-                                       densityStages: stages, renderStyle: options.renderStyle, isInteracting: true),
-                camera: cameraSnapshot,
-                band: band,
-                paletteFrame: paletteFrame,
-                director: director,
-                construction: construction,
-                moodOverride: moodOverride,
-                geometrySignature: geometrySignature,
-                plateBounds: plateBounds
-            )
+            benchmarkFrames(options: options, renderer: CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
+                                       densityStages: stages, isInteracting: true),
+                camera: cameraSnapshot, band: band, paletteFrame: paletteFrame, director: director, construction: construction,
+                moodOverride: moodOverride, geometrySignature: geometrySignature, plateBounds: plateBounds)
         }
-        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: staticPaths.groundWorldBounds)
-        let titanScreen = camera.apply(titan.renderBounds.origin)
-        print("render-city: ground=\(staticPaths.groundWorldBounds) titanScreenOrigin=\(titanScreen) titanSize=\(titan.renderBounds.width * cameraSnapshot.scale)x\(titan.renderBounds.height * cameraSnapshot.scale)")
+    }
+
+    static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
+                          camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
+                          theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil) -> CGImage? {
+        let content = ZStack {
+            Canvas { context, size in
+                let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
+                guard !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: renderer.staticPaths) else { return }
+                let start = CityFrameProfiler.start()
+                renderer.drawBackdrop(context: &context, size: size, sample: sample, date: date,
+                    tier: frame.mood.tier, wind: frame.mood.wind, cloudTravel: frame.cloudTravel,
+                    shootingStars: frame.fantasy.stars, omens: CitySkyOmens(frame: frame.fantasy))
+                CityFrameProfiler.stop(.backdrop, start)
+            }
+            Canvas { context, _ in
+                guard let plate else { return }
+                let exact = CityBaseLayerPolicy.samplesOneToOne(pixelScale: plate.pixelScale, cameraScale: camera.scale, displayScale: scale)
+                let image = context.resolve(Image(decorative: plate.image, scale: 1).interpolation(exact ? .none : .medium))
+                context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: camera))
+            }
+            Canvas { context, size in
+                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
+                    palette: theme.palette, camera: camera, band: band, frame: frame, refreshState: .fresh,
+                    hoverPoint: hover, selectedPlotID: nil, bubble: nil, hitSink: hitSink)
+            }
+        }
+        .frame(width: size.width, height: size.height).environment(\.displayScale, scale)
+        let output = ImageRenderer(content: content)
+        output.scale = scale
+        return output.cgImage
+    }
+
+    private static func record(_ options: Options, image: (Int, Int) throws -> CGImage) throws {
+        guard let count = Int(exactly: (options.duration * Double(options.fps)).rounded()), count > 0,
+              let w = Int(exactly: options.size.width * options.renderScale),
+              let h = Int(exactly: options.size.height * options.renderScale), w.isMultiple(of: 2), h.isMultiple(of: 2) else {
+            throw ArgumentError("Video requires at least one frame and even pixel dimensions")
+        }
+        let destination = URL(fileURLWithPath: options.outputPath)
+        let temp = destination.deletingLastPathComponent().appendingPathComponent("\(UUID()).mp4")
+        let writer = try AVAssetWriter(outputURL: temp, fileType: .mp4)
+        defer {
+            if writer.status == .writing { writer.cancelWriting() }
+            try? FileManager.default.removeItem(at: temp)
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: [AVVideoExpectedSourceFrameRateKey: options.fps,
+                                              AVVideoAverageBitRateKey: max(2_000_000, w * h * 6)] as [String: Any]
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true
+        ])
+        guard writer.canAdd(input) else { throw ArgumentError("Unsupported H.264 output settings") }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? ArgumentError("Cannot start video") }
+        func time(_ i: Int) -> CMTime { CMTime(value: Int64(i), timescale: options.fps) }
+        writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else { throw ArgumentError("No video buffer pool") }
+        let space = CGColorSpaceCreateDeviceRGB()
+        for index in 0..<count {
+            try autoreleasepool {
+                let frame = try image(index, count)
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? ArgumentError("Video encoder stopped") }
+                    Thread.sleep(forTimeInterval: 0.001)
+                }
+                var pixelBuffer: CVPixelBuffer?
+                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess,
+                      let pixelBuffer, CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess else {
+                    throw ArgumentError("Cannot allocate video frame")
+                }
+                do {
+                    defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+                    guard let context = CGContext(data: CVPixelBufferGetBaseAddress(pixelBuffer), width: w, height: h,
+                        bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer), space: space,
+                        bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)
+                    else { throw ArgumentError("Cannot draw video frame") }
+                    context.draw(frame, in: CGRect(x: 0, y: 0, width: w, height: h))
+                }
+                guard adaptor.append(pixelBuffer, withPresentationTime: time(index)) else {
+                    throw writer.error ?? ArgumentError("Failed to encode video frame \(index)")
+                }
+            }
+        }
+        writer.endSession(atSourceTime: time(count))
+        input.markAsFinished()
+        let done = DispatchSemaphore(value: 0)
+        writer.finishWriting { done.signal() }
+        done.wait()
+        guard writer.status == .completed else { throw writer.error ?? ArgumentError("Incomplete video") }
+        let files = FileManager.default
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: temp)
+        } else { try files.moveItem(at: temp, to: destination) }
     }
 
     /// Frame-cost benchmark (`--bench-frames N`): rasterizes N consecutive
     /// 60 Hz live-overlay frames while the camera pans like a drag, then N
     /// panned base-world frames, and prints median / p95 / max milliseconds.
-    private static func benchmarkFrames(
-        options: Options,
-        renderer: CityRenderer,
-        camera: CityCamera,
-        band: ZoomBand,
-        paletteFrame: CityPaletteFrame,
-        director: CityWorldSimulation,
-        construction: [String: CityWorldSimulation.DensityTransition],
-        moodOverride: ClusterMood?,
-        geometrySignature: String,
-        plateBounds: CGRect
-    ) {
+    private static func benchmarkFrames(options: Options, renderer: CityRenderer, camera: CityCamera, band: ZoomBand,
+        paletteFrame: CityPaletteFrame, director: CityWorldSimulation, construction: [String: CityWorldSimulation.DensityTransition],
+        moodOverride: ClusterMood?, geometrySignature: String, plateBounds: CGRect) {
         func stats(_ label: String, _ samples: [Double]) {
             let sorted = samples.sorted()
             let count = sorted.count
@@ -1144,20 +914,9 @@ enum CityRenderHarness {
                                        moodOverride: moodOverride, lightningFlashOverride: options.weather.lightningFlash,
                                        sample: paletteFrame.sample)
             let overlayContent = Canvas { context, size in
-                renderer.drawLiveOverlay(
-                    context: &context,
-                    size: size,
-                    date: date,
-                    sample: paletteFrame.sample,
-                    palette: options.theme.palette,
-                    camera: panned,
-                    band: band,
-                    frame: state,
-                    refreshState: .fresh,
-                    hoverPoint: nil,
-                    selectedPlotID: nil,
-                    bubble: nil
-                )
+                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: paletteFrame.sample,
+                    palette: options.theme.palette, camera: panned, band: band, frame: state, refreshState: .fresh, hoverPoint: nil,
+                    selectedPlotID: nil, bubble: nil)
             }
             .frame(width: options.size.width, height: options.size.height)
             let overlayRenderer = ImageRenderer(content: overlayContent.environment(\.displayScale, options.renderScale))
@@ -1165,37 +924,18 @@ enum CityRenderHarness {
             overlay.append(time { _ = overlayRenderer.cgImage })
 
             base.append(time {
-                let plateKey = CityBaseRenderKey.make(
-                    scape: renderer.scape,
-                    geometrySignature: geometrySignature,
-                    stages: [:],
-                    viewport: options.size,
-                    displayScale: options.renderScale,
-                    paletteBucket: paletteFrame.key,
-                    camera: panned,
-                    band: band,
-                    storm: (moodOverride ?? director.mood).tier == .storm,
-                    content: plateBounds,
-                    renderStyle: options.renderStyle,
-                    roadConditionID: state.roadCondition?.id
-                )
-                plate = CityGroundPlate.render(
-                    CityGroundPlateRequest(
-                        scape: renderer.scape,
-                        staticPaths: renderer.staticPaths,
-                        sample: paletteFrame.sample,
-                        key: plateKey,
-                        cameraScale: panned.scale,
-                        roadCondition: state.roadCondition
-                    )
-                )
+                let plateKey = CityBaseRenderKey.make(geometrySignature: geometrySignature, viewport: options.size,
+                    displayScale: options.renderScale, paletteBucket: paletteFrame.key, camera: panned, band: band,
+                    storm: (moodOverride ?? director.mood).tier == .storm, content: plateBounds,
+                    roadConditionID: state.roadCondition?.id)
+                plate = CityGroundPlate.render(CityGroundPlateRequest(scape: renderer.scape, staticPaths: renderer.staticPaths,
+                        sample: paletteFrame.sample, key: plateKey, cameraScale: panned.scale, roadCondition: state.roadCondition))
             })
         }
         stats("liveOverlay", overlay)
         stats("baseWorld", base)
         if let plate {
-            print(String(
-                format: "bench-plate: %dx%d pixelScale=%.4f %.1fMB",
+            print(String(format: "bench-plate: %dx%d pixelScale=%.4f %.1fMB",
                 plate.image.width, plate.image.height, plate.pixelScale,
                 Double(plate.image.bytesPerRow * plate.image.height) / 1_048_576
             ))
@@ -1209,8 +949,7 @@ enum CityRenderHarness {
     private static func constructionTransitions(options: Options, stages: [String: Int], scape: CityScape) -> [String: CityWorldSimulation.DensityTransition] {
         guard let spec = options.constructPlot else { return [:] }
         var query = spec
-        var fromOverride: Int?
-        var toOverride: Int?
+        var fromOverride, toOverride: Int?
         var progress = 0.55
         if let atIndex = spec.lastIndex(of: "@"), let parsed = Double(spec[spec.index(after: atIndex)...]) {
             progress = min(max(parsed, 0), 1)
@@ -1229,11 +968,8 @@ enum CityRenderHarness {
         guard toStage > fromStage else { return [:] }
         print("render-city: construct plot=\(plotID) from=\(fromStage) to=\(toStage) progress=\(progress)")
         return [
-            plotID: CityWorldSimulation.DensityTransition(
-                fromStage: fromStage,
-                toStage: toStage,
-                start: options.date.addingTimeInterval(-CityWorldSimulation.densityTransitionDuration * progress)
-            )
+            plotID: CityWorldSimulation.DensityTransition(fromStage: fromStage, toStage: toStage,
+                start: options.date.addingTimeInterval(-CityWorldSimulation.densityTransitionDuration * progress))
         ]
     }
 
@@ -1245,8 +981,7 @@ enum CityRenderHarness {
                              elapsedSeconds: 4_000, limitSeconds: 7_200, remainingSeconds: 3_200,
                              nodeList: "n1", reason: "", gpuRequests: [.init(type: "h200", count: used)],
                              allocatedGPUs: ["n1": (0..<used).map { AllocatedGPU(index: $0, type: "h200") }])
-        let host = ClusterNode(name: "n1", gres: [resource], state: "MIXED", status: .partial,
-                               stateLabel: "Mixed", jobs: [job])
+        let host = ClusterNode(name: "n1", gres: [resource], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: [job])
         let drained = ClusterNode(name: "n2", gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: 0)],
                                   state: "DRAINED", status: .drain, stateLabel: "Drained", jobs: [])
         let devices = (0..<count).map { index in
@@ -1266,27 +1001,13 @@ enum CityRenderHarness {
         }
 
         func job(_ id: String, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int) -> ClusterJob {
-            ClusterJob(
-                id: id,
-                user: user,
-                name: name,
-                state: "RUNNING",
-                elapsedSeconds: elapsed,
-                limitSeconds: limit,
-                remainingSeconds: limit - elapsed,
-                nodeList: gpuName(node),
-                reason: ""
-            )
+            ClusterJob(id: id, user: user, name: name, state: "RUNNING", elapsedSeconds: elapsed, limitSeconds: limit,
+                remainingSeconds: limit - elapsed, nodeList: gpuName(node), reason: "")
         }
         func node(_ name: String, _ profile: String, _ gpuType: String, _ vram: Double, _ count: Int, _ used: Int, _ status: NodeStatus, _ state: String, _ label: String, _ jobs: [ClusterJob] = []) -> ClusterNode {
-            ClusterNode(
-                name: gpuName(name),
-                gres: [GPUResource(gpuType: gpuType, profile: profile, vramGB: vram, count: count, used: used)],
-                state: state,
-                status: status,
-                stateLabel: label,
-                jobs: jobs
-            )
+            ClusterNode(name: gpuName(name),
+                gres: [GPUResource(gpuType: gpuType, profile: profile, vramGB: vram, count: count, used: used)], state: state,
+                status: status, stateLabel: label, jobs: jobs)
         }
 
         let nodes: [ClusterNode] = [
@@ -1351,31 +1072,21 @@ enum CityRenderHarness {
     /// this so composition is judged against the real cluster's proportions,
     /// not the 16-node demo city.
     static func colbySnapshot(date: Date = .now) -> ClusterSnapshot {
-        func job(
-            _ id: Int, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int,
-            gpus: Int? = nil, cpus: Int, memGB: Int, partition: String? = nil
-        ) -> ClusterJob {
-            ClusterJob(
-                id: String(id), user: user, name: name, state: "RUNNING",
-                elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: limit - elapsed,
-                nodeList: node, reason: "",
+        func job(_ id: Int, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int,
+            gpus: Int? = nil, cpus: Int, memGB: Int, partition: String? = nil) -> ClusterJob {
+            ClusterJob(id: String(id), user: user, name: name, state: "RUNNING",
+                elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: limit - elapsed, nodeList: node, reason: "",
                 gpuRequests: gpus.map { [JobGPURequest(type: nil, count: $0)] },
-                partition: partition, cpus: cpus, memoryMB: memGB * 1_024
-            )
+                partition: partition, cpus: cpus, memoryMB: memGB * 1_024)
         }
-        func gpu(
-            _ name: String, _ tier: GPUTier, _ vram: Double, _ count: Int, _ used: Int,
-            cores: (Int, Int), memMB: (Int, Int), _ jobs: [ClusterJob] = []
-        ) -> ClusterNode {
+        func gpu(_ name: String, _ tier: GPUTier, _ vram: Double, _ count: Int, _ used: Int,
+            cores: (Int, Int), memMB: (Int, Int), _ jobs: [ClusterJob] = []) -> ClusterNode {
             let status: NodeStatus = used == 0 ? .idle : (used == count && cores.0 == cores.1 ? .busy : .partial)
-            return ClusterNode(
-                name: name,
+            return ClusterNode(name: name,
                 gres: [GPUResource(gpuType: tier.shortLabel, profile: tier.rawValue, vramGB: vram, count: count, used: used)],
-                state: used == 0 ? "IDLE" : "MIXED", status: status, stateLabel: used == 0 ? "Idle" : "Mixed",
-                jobs: jobs,
+                state: used == 0 ? "IDLE" : "MIXED", status: status, stateLabel: used == 0 ? "Idle" : "Mixed", jobs: jobs,
                 cpu: SchedulerAllocation(total: cores.1, allocated: cores.0),
-                memoryMB: SchedulerAllocation(total: memMB.1, allocated: memMB.0)
-            )
+                memoryMB: SchedulerAllocation(total: memMB.1, allocated: memMB.0))
         }
         let nodes = [
             gpu("n1", .a100, 80, 2, 2, cores: (20, 64), memMB: (237_568, 1_000_000), [
@@ -1429,8 +1140,7 @@ enum CityRenderHarness {
                     jobID += 1
                     let pick = (index * 3 + part * 5) % cpuUsers.count
                     let limit = [14_400, 43_200, 86_400, 172_800][(index + part) % 4]
-                    jobs.append(job(
-                        jobID, cpuUsers[pick], cpuNames[(index + part * 2) % cpuNames.count], name,
+                    jobs.append(job(jobID, cpuUsers[pick], cpuNames[(index + part * 2) % cpuNames.count], name,
                         elapsed: limit * (2 + (index + part) % 7) / 10, limit: limit,
                         cpus: max(1, usedCores / parts), memGB: max(1, usedRAM / parts), partition: "normal"
                     ))
@@ -1445,23 +1155,17 @@ enum CityRenderHarness {
             case .drain: label = "Draining"
             case .unknown: label = "Unknown"
             }
-            return ClusterNode(
-                name: name, gres: [], state: label.uppercased(), status: status, stateLabel: label, jobs: jobs,
+            return ClusterNode(name: name, gres: [], state: label.uppercased(), status: status, stateLabel: label, jobs: jobs,
                 cpu: known ? SchedulerAllocation(total: cores, allocated: usedCores) : nil,
                 memoryMB: known ? SchedulerAllocation(total: ram * 1_024, allocated: usedRAM * 1_024) : nil,
-                kind: .cpu, partitions: ["normal"]
-            )
+                kind: .cpu, partitions: ["normal"])
         }
 
-        func waiting(
-            _ id: Int, _ user: String, _ name: String, _ reason: String, _ limit: Int,
-            gpus: Int? = nil, cpus: Int? = nil, memGB: Int? = nil
-        ) -> PendingJob {
-            PendingJob(
-                id: String(id), user: user, name: name, reason: reason, limitSeconds: limit,
+        func waiting(_ id: Int, _ user: String, _ name: String, _ reason: String, _ limit: Int,
+            gpus: Int? = nil, cpus: Int? = nil, memGB: Int? = nil) -> PendingJob {
+            PendingJob(id: String(id), user: user, name: name, reason: reason, limitSeconds: limit,
                 gpuRequests: gpus.map { [JobGPURequest(type: nil, count: $0)] },
-                partition: gpus == nil ? "normal" : "gpu", cpus: cpus, memoryMB: memGB.map { $0 * 1_024 }
-            )
+                partition: gpus == nil ? "normal" : "gpu", cpus: cpus, memoryMB: memGB.map { $0 * 1_024 })
         }
         let pending = [
             waiting(84_976, "qzhou29", "p3_i3_intra", "Dependency", 100_800, gpus: 2, cpus: 16),
@@ -1482,11 +1186,8 @@ enum CityRenderHarness {
 
         func devices(_ name: String, _ count: Int, util: [Double], memory: Double, total: Double, watts: Double, temp: Double) -> GPUNodeTelemetry {
             GPUNodeTelemetry(name: name, devices: (0..<count).map { index in
-                GPUDeviceTelemetry(
-                    index: index, name: name, utilizationPercent: util[index % util.count],
-                    memoryUsedMiB: memory, memoryTotalMiB: total,
-                    powerDrawWatts: watts, temperatureCelsius: temp + Double(index)
-                )
+                GPUDeviceTelemetry(index: index, name: name, utilizationPercent: util[index % util.count],
+                    memoryUsedMiB: memory, memoryTotalMiB: total, powerDrawWatts: watts, temperatureCelsius: temp + Double(index))
             })
         }
         var snapshot = ClusterSnapshot(generatedAt: date, nodes: nodes, pending: pending)
@@ -1530,13 +1231,10 @@ enum CityRenderHarness {
         for i in snapshot.nodes.indices {
             let node = snapshot.nodes[i]
             switch node.name {
-            case "n1", "n10":
-                snapshot.nodes[i].jobs[0] = lease
-            case "n7", "n2":
-                let state = node.name == "n7" ? "DRAINING" : "DOWN"
+            case "n1", "n10": snapshot.nodes[i].jobs[0] = lease
+            case "n7", "n2": let state = node.name == "n7" ? "DRAINING" : "DOWN"
                 snapshot.nodes[i] = ClusterNode(name: node.name, gres: node.gres, state: state, status: .drain,
-                                                stateLabel: state.capitalized, jobs: node.jobs,
-                                                cpu: node.cpu, memoryMB: node.memoryMB)
+                                                stateLabel: state.capitalized, jobs: node.jobs, cpu: node.cpu, memoryMB: node.memoryMB)
             default: break
             }
         }
@@ -1596,61 +1294,359 @@ enum CityRenderHarness {
         return snapshot
     }
 
-    /// State fixtures feature the same one-GPU A100 node (`n1`) within the
-    /// full atlas. Keeping the surrounding terrain avoids the corner titan
-    /// obscuring the plot in tiny single-node worlds. Only n1's state changes.
-    private static func singleStateSnapshot(scenario: String, date: Date) -> ClusterSnapshot? {
-        let used: Int
-        let status: NodeStatus
-        let state: String
-        let label: String
-        var jobs: [ClusterJob] = []
+    /// Hold the same one-GPU A100 plot in the surrounding demo city.
+    private static func comparisonNode(_ scenario: String) -> ClusterNode? {
+        let status: NodeStatus, state: String, label: String
         switch scenario {
-        case "allocated":
-            used = 1
-            status = .busy
-            state = "ALLOCATED"
-            label = "Allocated"
-            jobs = [ClusterJob(
-                id: "4821900",
-                user: "avery",
-                name: "forecast-rl",
-                state: "RUNNING",
-                elapsedSeconds: 3_600,
-                limitSeconds: 7_200,
-                remainingSeconds: 3_600,
-                nodeList: "n1",
-                reason: ""
-            )]
-        case "free":
-            used = 0
-            status = .idle
-            state = "IDLE"
-            label = "Idle"
-        case "drained":
-            used = 0
-            status = .drain
-            state = "DRAIN"
-            label = "Draining"
-        case "unknown":
-            used = 0
-            status = .unknown
-            state = "UNKNOWN"
-            label = "Unknown"
-        default:
-            return nil
+        case "allocated": (status, state, label) = (.busy, "ALLOCATED", "Allocated")
+        case "free": (status, state, label) = (.idle, "IDLE", "Idle")
+        case "drained": (status, state, label) = (.drain, "DRAIN", "Draining")
+        case "unknown": (status, state, label) = (.unknown, "UNKNOWN", "Unknown")
+        default: return nil
         }
-        return ClusterSnapshot(
-            generatedAt: date,
-            nodes: [ClusterNode(
-                name: "n1",
-                gres: [GPUResource(gpuType: "A100", profile: "a100", vramGB: 80, count: 1, used: used)],
-                state: state,
-                status: status,
-                stateLabel: label,
-                jobs: jobs
-            )] + demoSnapshot(date: date).nodes.filter { $0.name != "n1" },
-            pending: []
-        )
+        let gpu = GPUResource(gpuType: "A100", profile: "a100", vramGB: 80, count: 1, used: status == .busy ? 1 : 0)
+        let jobs = status == .busy ? [ClusterJob(id: "4821900", user: "avery", name: "forecast-rl", state: "RUNNING",
+            elapsedSeconds: 3_600, limitSeconds: 7_200, remainingSeconds: 3_600, nodeList: "n1", reason: "")] : []
+        return ClusterNode(name: "n1", gres: [gpu], state: state, status: status, stateLabel: label, jobs: jobs)
+    }
+}
+
+/// Release frame-cost benchmark for one named scenario.
+///
+/// ```
+/// Colby GPU Cluster --bench-city <scenario> --bench-out <dir> [--bench-frames 30] [--bench-warmup 5]
+/// ```
+///
+/// Each scenario runs in its own process so the first frame is genuinely
+/// cold (empty voxel and shade caches). A frame is the live app's
+/// main-thread work: simulation tick, backdrop, retained plate blit and the
+/// live overlay, rasterized through `ImageRenderer` like the scene's
+/// canvases. The ground plate renders off-main in the app, so its cost is
+/// reported separately. Writes `<dir>/<scenario>.png` (cold frame),
+/// `<dir>/<scenario>-last.png` and `<dir>/<scenario>.json`.
+@MainActor enum CityRenderBenchmark {
+    enum Map { case colby, demo }
+
+    struct Scenario {
+        let name: String
+        let map: Map
+        var dayFraction: Double = 0.55
+        var weather: WeatherTier = .calm
+        var fantasy: CityFantasyShowcase?
+        /// Street close-up on the first signalled junction at this camera scale.
+        var streetScale: CGFloat?
+        /// Screen points the camera drags per frame.
+        var pan: CGSize = .zero
+        var interacting = false
+    }
+
+    static let scenarios: [Scenario] = [
+        Scenario(name: "colby-full-day", map: .colby),
+        Scenario(name: "colby-full-night", map: .colby, dayFraction: 0.95, fantasy: .dragon),
+        Scenario(name: "demo-full-day", map: .demo),
+        Scenario(name: "street-day", map: .colby, streetScale: 3.2),
+        Scenario(name: "street-night", map: .colby, dayFraction: 0.95, streetScale: 3.2),
+        Scenario(name: "street-storm", map: .colby, weather: .storm, streetScale: 3.2),
+        Scenario(name: "pan-sweep-night", map: .colby, dayFraction: 0.95, streetScale: 1.8,
+                 pan: CGSize(width: -14, height: -7), interacting: true),
+    ]
+
+    static let size = CGSize(width: 1600, height: 1000)
+    static let displayScale: CGFloat = 2
+    static let date = Date(timeIntervalSince1970: 1_788_998_400)
+
+    private struct ArgumentError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Returns an exit status if the process was launched for a benchmark.
+    static func runIfRequested() -> Int32? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let flag = args.firstIndex(of: "--bench-city") else { return nil }
+        func value(_ key: String) -> String? { args.firstIndex(of: key).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+        do {
+            guard flag + 1 < args.count else { throw ArgumentError(message: "--bench-city requires a scenario") }
+            let name = args[flag + 1]
+            guard let outDir = value("--bench-out") else { throw ArgumentError(message: "--bench-out <dir> is required") }
+            let frames = value("--bench-frames").flatMap(Int.init) ?? 30
+            let warmup = value("--bench-warmup").flatMap(Int.init) ?? 5
+            let directory = URL(fileURLWithPath: outDir, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            CityFrameProfiler.isEnabled = true
+            let report: [String: Any]
+            if name == "sim-tick" {
+                report = simTick(ticks: max(frames, 120))
+            } else if let scenario = scenarios.first(where: { $0.name == name }) {
+                report = try run(scenario, frames: max(1, frames), warmup: max(0, warmup), directory: directory)
+            } else {
+                throw ArgumentError(message: "Unknown scenario \(name); expected sim-tick or \(scenarios.map(\.name))")
+            }
+            let json = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+            try json.write(to: directory.appendingPathComponent("\(name).json"), options: .atomic)
+            print(String(decoding: json, as: UTF8.self))
+            return 0
+        } catch {
+            FileHandle.standardError.write(Data("bench-city: failed — \(error.localizedDescription)\n".utf8))
+            return 1
+        }
+    }
+
+    private static func snapshot(for map: Map) -> ClusterSnapshot {
+        switch map {
+        case .colby: CityRenderHarness.colbySnapshot(date: date)
+        case .demo: CityRenderHarness.demoSnapshot(date: date)
+        }
+    }
+
+    private static func stats(_ samples: [Double]) -> [String: Double] {
+        let sorted = samples.sorted()
+        let count = sorted.count
+        guard count > 0 else { return [:] }
+        func percentile(_ p: Double) -> Double { sorted[min(count - 1, max(0, Int(ceil(Double(count) * p)) - 1))] }
+        return [
+            "mean": sorted.reduce(0, +) / Double(count),
+            "p50": (sorted[(count - 1) / 2] + sorted[count / 2]) / 2,
+            "p95": percentile(0.95),
+            "max": sorted[count - 1],
+            "n": Double(count),
+        ]
+    }
+
+    private static func phaseDictionary(_ phases: [CityFrameProfiler.Phase: Double], frames: Int) -> [String: Double] {
+        var result: [String: Double] = [:]
+        for (phase, ms) in phases where ms > 0 { result[phase.label] = ms / Double(max(1, frames)) }
+        return result
+    }
+
+    private static func run(_ scenario: Scenario, frames: Int, warmup: Int, directory: URL) throws -> [String: Any] {
+        let previousPin = CityPalette.pinnedDayFraction
+        CityPalette.pinnedDayFraction = scenario.dayFraction
+        defer { CityPalette.pinnedDayFraction = previousPin }
+        let paletteFrame = CityPalette.frame(date: date, demo: false)
+        let sample = paletteFrame.sample
+
+        let snapshot = snapshot(for: scenario.map)
+        let scape = CityScape.build(snapshot: snapshot)
+        let staticPaths = CitySceneStaticPaths(scape: scape)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false,
+                           identity: ClusterIdentity(localUsername: ""), telemetry: snapshot.telemetry ?? .empty,
+                           pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
+        let moodOverride = director.mood.withWeatherTier(scenario.weather)
+        if scenario.fantasy != nil {
+            for lead in [-110.0, -75.0, -40.0, -20.0, -8.0] {
+                _ = director.frame(scape: scape, staticPaths: staticPaths, date: date.addingTimeInterval(lead),
+                                   band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample,
+                                   fantasyShowcase: scenario.fantasy)
+            }
+        }
+
+        var camera = CityCamera.fitting(worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
+            in: size, margin: 24, labelInset: 30)
+        if let scale = scenario.streetScale {
+            guard let junction = scape.trafficControl.controls.first(where: { $0.kind == .signal }) else {
+                throw ArgumentError(message: "\(scenario.name): no signalled junction")
+            }
+            let point = IsoProjection.project(junction.intersection.point.x, junction.intersection.point.y, 0.6)
+            camera.scale = scale
+            camera.translation = CGSize(width: size.width / 2 - point.x * scale, height: size.height / 2 - point.y * scale)
+        }
+        let band = ZoomBand(scale: camera.scale)
+        let stages = director.effectiveStages(at: date)
+        let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
+                                    densityStages: stages, isInteracting: scenario.interacting)
+        let geometrySignature = CityScape.geometrySignature(of: snapshot)
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
+        let storm = scenario.weather == .storm
+        let roadCondition = director.roadCondition(scape: scape, staticPaths: staticPaths)
+
+        func plateKey(_ camera: CityCamera) -> CityBaseRenderKey {
+            CityBaseRenderKey.make(geometrySignature: geometrySignature, viewport: size,
+                                   displayScale: displayScale, paletteBucket: paletteFrame.key, camera: camera,
+                                   band: band, storm: storm, content: content, roadConditionID: roadCondition?.id)
+        }
+        func renderPlate(_ camera: CityCamera) -> (CityBaseFrame?, Double) {
+            let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let plate = CityGroundPlate.render(CityGroundPlateRequest(
+                scape: scape, staticPaths: staticPaths, sample: sample, key: plateKey(camera), cameraScale: camera.scale,
+                roadCondition: roadCondition
+            ))
+            return (plate, Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000)
+        }
+
+        // Live-app frame: backdrop, plate blit and overlay canvases composited
+        // by one ImageRenderer pass. Returns wall milliseconds and the image.
+        func frame(at frameDate: Date, camera: CityCamera, plate: CityBaseFrame?) -> (ms: Double, image: CGImage?) {
+            let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let simStart = CityFrameProfiler.start()
+            let sky = director.worldSky(scape: scape, date: frameDate, mood: moodOverride, sample: sample,
+                                        showcase: scenario.fantasy, reduceMotion: false)
+            let state = director.frame(scape: scape, staticPaths: staticPaths, date: frameDate, band: band,
+                                       reduceMotion: false, construction: director.activeDensityTransitions(at: frameDate),
+                                       moodOverride: moodOverride, sample: sample, fantasyShowcase: scenario.fantasy, sky: sky)
+            CityFrameProfiler.stop(.sim, simStart)
+            let image = CityRenderHarness.composite(renderer, date: frameDate, frame: state, sample: sample,
+                camera: camera, band: band, plate: plate, size: size, scale: displayScale)
+            return (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1_000_000, image)
+        }
+
+        func writePNG(_ image: CGImage?, _ name: String) throws {
+            guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                throw ArgumentError(message: "\(name): no image")
+            }
+            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+        }
+
+        // Cold: the plate raster (off-main in the app), then the first frame.
+        _ = CityFrameProfiler.drain()
+        var (plate, plateColdMs) = renderPlate(camera)
+        let cold = frame(at: date, camera: camera, plate: plate)
+        let coldPhases = CityFrameProfiler.drain()
+        try writePNG(cold.image, "\(scenario.name).png")
+
+        var displayedKey = plate?.key
+        var plateRenders = 0
+        var plateMs: [Double] = []
+        var frameMs: [Double] = []
+        var lastImage: CGImage?
+        var panned = camera
+        var missesAtStart = CityRenderer.voxelCacheMisses
+        for index in 1...(warmup + frames) {
+            let measuring = index > warmup
+            if index == warmup + 1 {
+                _ = CityFrameProfiler.drain()
+                missesAtStart = CityRenderer.voxelCacheMisses
+            }
+            if scenario.pan != .zero {
+                panned.translation.width += scenario.pan.width
+                panned.translation.height += scenario.pan.height
+                // The scene re-requests a plate only once the drag leaves the
+                // cached tile's keep margin; it rasterizes off-main.
+                let desired = plateKey(panned)
+                let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: panned, viewport: size)
+                if CityBaseLayerPolicy.needsRequest(displayed: displayedKey, desired: desired, visible: visible, scale: panned.scale) {
+                    let rendered = renderPlate(panned)
+                    plate = rendered.0
+                    displayedKey = plate?.key
+                    if measuring {
+                        plateRenders += 1
+                        plateMs.append(rendered.1)
+                    }
+                }
+            }
+            let result = frame(at: date.addingTimeInterval(Double(index) / 60), camera: panned, plate: plate)
+            if measuring {
+                frameMs.append(result.ms)
+                lastImage = result.image
+            }
+        }
+        let steadyPhases = CityFrameProfiler.drain()
+        let steadyMisses = CityRenderer.voxelCacheMisses.mapValues(Double.init).merging(
+            missesAtStart.mapValues { -Double($0) }, uniquingKeysWith: +
+        ).mapValues { $0 / Double(frames) }
+        try writePNG(lastImage, "\(scenario.name)-last.png")
+
+        let coldProfiled = (coldPhases[.sim] ?? 0) + (coldPhases[.backdrop] ?? 0) + (coldPhases[.overlay] ?? 0)
+        let steadyProfiled = (steadyPhases[.sim] ?? 0) + (steadyPhases[.backdrop] ?? 0) + (steadyPhases[.overlay] ?? 0)
+        var steady = phaseDictionary(steadyPhases, frames: frames)
+        steady["raster+compose"] = max(0, frameMs.reduce(0, +) - steadyProfiled) / Double(frames)
+        var coldBreakdown = phaseDictionary(coldPhases, frames: 1)
+        coldBreakdown["raster+compose"] = max(0, cold.ms - coldProfiled)
+        return [
+            "scenario": scenario.name,
+            "cameraScale": Double(camera.scale),
+            "band": "\(band)",
+            "coldFrameMs": cold.ms,
+            "coldPlateMs": plateColdMs,
+            "frames": stats(frameMs),
+            "framesMs": frameMs,
+            "phasesPerFrameMs": steady,
+            "coldPhasesMs": coldBreakdown,
+            "cacheMissesPerFrame": steadyMisses,
+            "panPlateRenders": plateRenders,
+            "panPlateMs": stats(plateMs),
+        ]
+    }
+
+    /// `CityWorldSimulation.frame` alone, 120 consecutive 60 Hz ticks per map.
+    private static func simTick(ticks: Int) -> [String: Any] {
+        var report: [String: Any] = ["scenario": "sim-tick"]
+        for map in [Map.colby, .demo] {
+            let snapshot = snapshot(for: map)
+            let scape = CityScape.build(snapshot: snapshot)
+            let staticPaths = CitySceneStaticPaths(scape: scape)
+            let director = CityWorldSimulation()
+            director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false,
+                               identity: ClusterIdentity(localUsername: ""), telemetry: snapshot.telemetry ?? .empty,
+                               pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
+            let sample = CityPalette.frame(date: date, demo: false).sample
+            var samples: [Double] = []
+            var cold = 0.0
+            for tick in 0...ticks {
+                let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                _ = director.frame(scape: scape, staticPaths: staticPaths, date: date.addingTimeInterval(Double(tick) / 60),
+                                   band: .province, reduceMotion: false, sample: sample)
+                let ms = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000
+                if tick == 0 { cold = ms } else { samples.append(ms) }
+            }
+            let name = map == .colby ? "colby" : "demo"
+            let resumeStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            _ = director.frame(scape: scape, staticPaths: staticPaths, date: date.addingTimeInterval(1_800),
+                               band: .province, reduceMotion: false, sample: sample)
+            let resume = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - resumeStart) / 1_000_000
+            report[name] = ["coldTickMs": cold, "ticks": stats(samples), "resumeTickMs": resume]
+        }
+        return report
+    }
+}
+
+// MARK: - Phase timing
+
+/// Opt-in per-phase wall-clock accounting for the offline frame benchmark
+/// (`--bench-city`). Disabled in the app, where every probe is one branch.
+/// Phases may nest (voxel shading runs inside the depth draw); each one is
+/// reported inclusively.
+@MainActor enum CityFrameProfiler {
+    enum Phase: Int, CaseIterable {
+        case sim, backdrop, overlay, lights, staticWorld, depthSort, depthDraw, groundShadows, skyFX, labels
+        case voxelBuild, voxelShade, traffic, population
+
+        var label: String {
+            switch self {
+            case .sim: "sim.frame"
+            case .traffic: "sim.traffic"
+            case .population: "sim.population"
+            case .backdrop: "backdrop"
+            case .overlay: "overlay (total)"
+            case .lights: "overlay.lights"
+            case .staticWorld: "overlay.staticWorld"
+            case .depthSort: "overlay.depthSort"
+            case .depthDraw: "overlay.depthDraw"
+            case .groundShadows: "overlay.groundShadows"
+            case .skyFX: "overlay.weatherSkyFX"
+            case .labels: "overlay.labels+ui"
+            case .voxelBuild: "voxel.build (miss)"
+            case .voxelShade: "voxel.shade (miss)"
+            }
+        }
+    }
+
+    static var isEnabled = false
+    private static var nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
+
+    @inline(__always) static func start() -> UInt64 { isEnabled ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0 }
+
+    @inline(__always) static func stop(_ phase: Phase, _ start: UInt64) {
+        guard isEnabled else { return }
+        nanos[phase.rawValue] &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start
+    }
+
+    /// Milliseconds accumulated per phase since the last drain; resets them.
+    static func drain() -> [Phase: Double] {
+        var result: [Phase: Double] = [:]
+        for phase in Phase.allCases { result[phase] = Double(nanos[phase.rawValue]) / 1_000_000 }
+        nanos = [UInt64](repeating: 0, count: Phase.allCases.count)
+        return result
     }
 }

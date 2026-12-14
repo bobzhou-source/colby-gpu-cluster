@@ -388,7 +388,7 @@ final class CityWorldDirectorTests: XCTestCase {
     }
 
     func testActorsMatchCityScale() {
-        let unit = CitySpriteAtlas.groundTexelsPerWorldUnit
+        let unit = CityVoxelStack.groundTexelsPerWorldUnit
         for beat in 0..<4 {
             for walking in [false, true] {
                 for scanning in [false, true] {
@@ -434,7 +434,7 @@ final class CityWorldDirectorTests: XCTestCase {
 
     func testYellowKingLoomsWithoutExtendingTheSiteAndCarriesADetachedSign() {
         let scale = CityVoxelEldritch.yellowKingScale
-        let unit = CitySpriteAtlas.groundTexelsPerWorldUnit
+        let unit = CityVoxelStack.groundTexelsPerWorldUnit
         for beat in 0..<4 {
             let king = CityVoxelEldritch.yellowKing(beat: beat)
             let height = king.worldExtent.height * scale

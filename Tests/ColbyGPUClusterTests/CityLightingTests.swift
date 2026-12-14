@@ -7,7 +7,8 @@ final class CityLightingTests: XCTestCase {
         let lighting = CityLighting.sample(palette: CityPalette.sample(t: 0))
 
         XCTAssertGreaterThan(lighting.directionalIntensity, 0)
-        XCTAssertGreaterThan(lighting.shadowOpacity, 0)
+        XCTAssertEqual(lighting.shadowOpacity, 0)
+        XCTAssertGreaterThan(lighting.contactOpacity, 0)
         XCTAssertGreaterThan(lighting.ambientIntensity, 0)
         XCTAssertGreaterThan(lighting.localLightIntensity, 0.9)
     }
@@ -60,33 +61,6 @@ final class CityLightingTests: XCTestCase {
         XCTAssertEqual(first.geometryKey, second.geometryKey)
     }
 
-    func testLampPoolsStayVisibleAtNightAndRestrainedByDay() {
-        let night = CityLighting.sample(palette: CityPalette.sample(t: 0))
-        let midday = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
-
-        XCTAssertGreaterThanOrEqual(CityLighting.streetLampPoolOpacity(for: night, detailScale: 0.7, flicker: 1), 0.38)
-        XCTAssertLessThan(CityLighting.streetLampPoolOpacity(for: midday, detailScale: 0.7, flicker: 1), 0.10)
-    }
-
-    func testLampHeadHaloIsBrightAtNightAndSubtleByDay() {
-        let night = CityLighting.sample(palette: CityPalette.sample(t: 0))
-        let midday = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
-
-        XCTAssertGreaterThanOrEqual(CityLighting.streetLampHeadOpacity(for: night, detailScale: 1), 0.45)
-        XCTAssertLessThan(CityLighting.streetLampHeadOpacity(for: midday, detailScale: 1), 0.15)
-    }
-
-    func testActiveWindowPoolsIlluminateNearbyGroundOnlyAtNight() {
-        let night = CityLighting.sample(palette: CityPalette.sample(t: 0))
-        let midday = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
-
-        XCTAssertEqual(CityLighting.windowPoolOpacity(for: night, utilization: 0, detailScale: 1), 0)
-        let streetNight = CityLighting.windowPoolOpacity(for: night, utilization: 1, detailScale: 1)
-        let cityNight = CityLighting.windowPoolOpacity(for: night, utilization: 1, detailScale: 0.65)
-        XCTAssertGreaterThan(streetNight, 0.30)
-        XCTAssertLessThan(cityNight, streetNight)
-        XCTAssertLessThan(CityLighting.windowPoolOpacity(for: midday, utilization: 1, detailScale: 1), 0.02)
-    }
     func testFacadeShadingTracksTheMovingSunWithoutReplacingMaterialHue() {
         let base = RGB(r: 190, g: 124, b: 112)
         let morningPalette = CityPalette.sample(t: 0.34)
@@ -106,37 +80,6 @@ final class CityLightingTests: XCTestCase {
         XCTAssertGreaterThan(afternoon.left.r, morning.left.r)
         XCTAssertGreaterThan(morning.top.r, morning.left.r)
         XCTAssertGreaterThan(afternoon.top.r, afternoon.right.r)
-    }
-
-    func testCastShadowGeometryMovesWithSunAndMoon() throws {
-        let morning = CityLighting.sample(palette: CityPalette.sample(t: 0.34))
-        let afternoon = CityLighting.sample(palette: CityPalette.sample(t: 0.66))
-        let night = CityLighting.sample(palette: CityPalette.sample(t: 0))
-        let morningQuad = try XCTUnwrap(CityRenderer.realtimeShadowQuad(
-            x: 0, y: 0, bw: 4, bd: 3, h: 10, lighting: morning
-        ))
-        let afternoonQuad = try XCTUnwrap(CityRenderer.realtimeShadowQuad(
-            x: 0, y: 0, bw: 4, bd: 3, h: 10, lighting: afternoon
-        ))
-
-        XCTAssertEqual(morningQuad.count, 6)
-        XCTAssertEqual(afternoonQuad.count, 6)
-        XCTAssertNotEqual(morningQuad, afternoonQuad)
-        XCTAssertNotNil(CityRenderer.realtimeShadowQuad(
-            x: 0, y: 0, bw: 4, bd: 3, h: 10, lighting: night
-        ))
-    }
-
-    func testLocalFacadeLiftOnlyWarmsActiveNightBuildings() {
-        let base = RGB(r: 38, g: 46, b: 62)
-        let night = CityLighting.sample(palette: CityPalette.sample(t: 0))
-        let day = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
-
-        XCTAssertEqual(CityPalette.localLightLift(base, lighting: night, utilization: 0), base)
-        XCTAssertEqual(CityPalette.localLightLift(base, lighting: day, utilization: 1), base)
-        let lifted = CityPalette.localLightLift(base, lighting: night, utilization: 1)
-        XCTAssertGreaterThan(lifted.r, base.r)
-        XCTAssertGreaterThan(lifted.g, base.g)
     }
 
     func testFullDayPrintedSkyAndLightingHaveContinuousValuesAndTangents() {
@@ -294,9 +237,9 @@ final class CityLightingTests: XCTestCase {
         let date = Date(timeIntervalSince1970: 1_765_400_000)
         let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths, date: date, band: .province, reduceMotion: true)
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: size, band: .province)
+        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         let field = CityVoxelFrame(sample: CityPalette.sample(t: 0), frame: frame,
                                    time: 0, flash: 0, cameraScale: scale, interacting: false)
-        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         renderer.gatherLights(into: field, plan: plan, band: .province, chasm: renderer.worksChasmBounds(), frame: frame, date: date)
         let litLamps = scape.lamps.filter { lamp in
             field.lights(at: IsoProjection.project(lamp.0, lamp.1)).contains { $0.color == 0xffad51 }

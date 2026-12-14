@@ -835,57 +835,17 @@ final class CitySceneTests: XCTestCase {
         }
     }
 
-    func testNeonPhaseOffsetUsesStableUTF8Hash() {
-        XCTAssertEqual(neonPhaseOffset(for: "h200-01"), 3)
-        XCTAssertEqual(neonPhaseOffset(for: "h200-02"), 4)
-    }
-    func testRenderBoundsIncludeConstructionEnvelopeWhenOnlyOvershootRoofIsVisible() throws {
+    func testRenderBoundsKeepPlotVisibleWhenOnlyVoxelRoofCrownShows() throws {
         let scape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
         let plot = try XCTUnwrap(scape.plots.only)
-        let renderer = CityRenderer(
-            scape: scape,
-            staticPaths: CitySceneStaticPaths(scape: scape),
-            reduceMotion: false
-        )
-        let rawHeight = max(CGFloat(10), try XCTUnwrap(plot.buildings.map(\.h).max()))
-        let rawBounds = projectedBounds(for: plot, height: rawHeight)
-        let envelopeHeight = max(CGFloat(10), rawHeight * constructionGrowScaleMaximum)
-        let constructionEnvelopeBounds = projectedBounds(for: plot, height: envelopeHeight)
-        let overshootOnlyViewport = CGRect(
-            x: constructionEnvelopeBounds.minX,
-            y: constructionEnvelopeBounds.minY,
-            width: constructionEnvelopeBounds.width,
-            height: (rawBounds.minY - constructionEnvelopeBounds.minY) / 2
-        )
+        let building = try XCTUnwrap(plot.buildings.max { $0.h < $1.h })
+        let envelope = CityVoxelBuildings.worldBounds(plot: plot, building: building)
+        let corner = IsoProjection.project(envelope.minX, envelope.minY, envelope.maxZ)
+        let bareCorner = IsoProjection.project(envelope.minX, envelope.minY, envelope.minZ + building.h)
+        let viewport = CGRect(x: corner.x - 1, y: corner.y - 1, width: 2, height: 2)
 
-        XCTAssertGreaterThan(rawHeight, 10, "Fixture must be a high-rise.")
-        XCTAssertFalse(rawBounds.intersects(overshootOnlyViewport), "The recorded roof is outside the viewport.")
-        XCTAssertTrue(constructionEnvelopeBounds.intersects(overshootOnlyViewport))
-        XCTAssertTrue(
-            renderer.renderBounds(for: plot).intersects(overshootOnlyViewport),
-            "The construction-envelope roof must keep the plot renderable."
-        )
-    }
-
-    func testGrowScaleUsesBackOutConstructionCurveAndRespectsReducedMotion() {
-        XCTAssertEqual(growScale(sinceStart: 0, delay: 0, reduceMotion: false), 0, accuracy: 1e-9)
-        XCTAssertGreaterThan(growScale(sinceStart: 0.21, delay: 0, reduceMotion: false), 1.08)
-        XCTAssertLessThan(growScale(sinceStart: 0.21, delay: 0, reduceMotion: false), 1.10)
-        XCTAssertEqual(growScale(sinceStart: 0.42, delay: 0, reduceMotion: false), 1, accuracy: 1e-9)
-        XCTAssertEqual(growScale(sinceStart: 0, delay: 0.3, reduceMotion: true), 1, accuracy: 1e-9)
-    }
-
-    func testQuantizedLocalDayFractionUsesStaticCadence() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let midnight = calendar.date(from: DateComponents(year: 2024, month: 1, day: 1))!
-        let date = midnight.addingTimeInterval(43_201.19)
-
-        XCTAssertEqual(
-            quantizedLocalDayFraction(date: date, cadence: 0.35, calendar: calendar),
-            43_200.85 / 86_400,
-            accuracy: 1e-9
-        )
+        XCTAssertLessThan(viewport.maxY, bareCorner.y, "The bare shell must be outside the viewport.")
+        XCTAssertTrue(CitySceneStaticPaths.renderBounds(for: plot).intersects(viewport), "The voxel crown must keep the plot renderable.")
     }
 
     func testPaletteDayFractionDemoWrapsEveryNinetySeconds() {
@@ -1039,17 +999,13 @@ final class CitySceneTests: XCTestCase {
 
 
 
-    func testFacadeCellsAreShearedIntoIsometricFacePlanes() {
-        let shear = 1.0 * IsoProjection.fy / IsoProjection.s
-        var front = Path()
-        CityRenderer.addFacadeCell(&front, center: CGPoint(x: 10, y: 10), halfW: 1, halfH: 1, sideFace: false)
-        XCTAssertEqual(front.boundingRect.width, 2, accuracy: 0.001)
-        XCTAssertEqual(front.boundingRect.height, 2 + 2 * shear, accuracy: 0.001, "front-face cell must shear with the +x facade slope, not stay an axis-aligned square")
-        var side = Path()
-        CityRenderer.addFacadeCell(&side, center: CGPoint(x: 10, y: 10), halfW: 1, halfH: 1, sideFace: true)
-        XCTAssertEqual(side.boundingRect.height, 2 + 2 * shear, accuracy: 0.001)
-        // Opposite shear directions: the shared left corner sits high on the front face, low on the side face.
-        XCTAssertEqual((side.currentPoint?.y ?? 0) - (front.currentPoint?.y ?? 0), 2 * shear, accuracy: 0.001)
+    func testVoxelFacadeAxesFollowOppositeIsometricSlopes() {
+        let front = CityVoxelStack.screenDirection(local: .init(dx: 1, dy: 0), angleStep: 0)
+        let side = CityVoxelStack.screenDirection(local: .init(dx: 0, dy: 1), angleStep: 0)
+        XCTAssertGreaterThan(front.dx, 0)
+        XCTAssertEqual(front.dx, -side.dx)
+        XCTAssertEqual(front.dy / front.dx, IsoProjection.fy / IsoProjection.s, accuracy: 0.001)
+        XCTAssertEqual(side.dy / side.dx, -IsoProjection.fy / IsoProjection.s, accuracy: 0.001)
     }
 
     func testRendererLabelPlacementRejectsOverlapAndPartialEdgeClipping() {
@@ -1132,38 +1088,31 @@ final class CitySceneTests: XCTestCase {
         }
     }
 
-    func testSleepingTitanMassesInterleaveWithForestDepth() {
-        let titan = CityIsometricTitanGeometry(x: 10, y: 10)
-        let solids = titan.groundedSolids + titan.dynamicSolids
-        // A ring of trees all around the body: each must land in front of
-        // or behind the masses it overlaps on screen by world geometry.
-        var forest: [Tree] = []
-        let footprint = titan.worldFootprintBounds.insetBy(dx: -2, dy: -2)
-        for step in stride(from: footprint.minX, through: footprint.maxX, by: 2) {
-            forest.append(Tree(x: step, y: footprint.minY, size: 1))
-            forest.append(Tree(x: step, y: footprint.maxY, size: 1))
+    func testVoxelTitanSharesDepthOrderingWithOverlappingForest() {
+        let titan = CityVoxelTitan.resting
+        let center = CGPoint(x: 10, y: 10)
+        let z = CityVoxelGolemTerrace.deckZ
+        let box = titan.worldBox(at: center, surfaceZ: z)
+        let bounds = titan.projectedBounds(at: IsoProjection.project(center.x, center.y, z))
+        let forest = [
+            Tree(x: box.footprint.midX, y: box.minY - 2, size: 12),
+            Tree(x: box.footprint.midX, y: box.maxY + 2, size: 12),
+            Tree(x: box.minX - 2, y: box.footprint.midY, size: 12),
+            Tree(x: box.maxX + 2, y: box.footprint.midY, size: 12),
+        ]
+        var seen = Set<Bool>()
+        for tree in forest {
+            let trunk = CityRenderer.treeDepthBox(tree, baseZ: z)
+            guard bounds.intersects(trunk.screen),
+                  let treeBehind = CityWorldBox.isBehind(trunk.box, box) else { continue }
+            seen.insert(treeBehind)
+            var scene = CityDepthScene<String>()
+            scene.add(box: trunk.box, screenBounds: trunk.screen, priority: treeBehind ? 1 : -1, payload: "tree")
+            scene.add(box: box, screenBounds: bounds, priority: 0, payload: "golem")
+            XCTAssertEqual(scene.paintOrder().map { scene.items[$0].payload },
+                           treeBehind ? ["tree", "golem"] : ["golem", "tree"])
         }
-        for step in stride(from: footprint.minY, through: footprint.maxY, by: 2) {
-            forest.append(Tree(x: footprint.minX, y: step, size: 1))
-            forest.append(Tree(x: footprint.maxX, y: step, size: 1))
-        }
-        let entries = CityRenderer.worldDepthEntries(
-            plots: [],
-            forest: forest,
-            lamps: [],
-            titan: titan,
-            titanSolids: solids
-        )
-        let items = CityRenderer.worldDepthPaintOrder(entries)
-        XCTAssertEqual(items.filter { $0.kind == .titan }.count, solids.count, "Every titan mass is its own depth item.")
-        XCTAssertEqual(items.filter { $0.kind == .forestTree }.count, forest.count)
-        let titanIndices = items.indices.filter { items[$0].kind == .titan }
-        let treeIndices = items.indices.filter { items[$0].kind == .forestTree }
-        XCTAssertTrue(
-            treeIndices.contains { $0 > titanIndices.first! && $0 < titanIndices.last! },
-            "World geometry interleaves with the titan's masses instead of one aggregate draw."
-        )
-        assertPaintOrderRespectsSeparatingAxes(entries)
+        XCTAssertEqual(seen, [true, false], "The forest must overlap on both sides of the golem")
     }
 
     func testCityWorldDepthOrderRespectsSeparatingAxes() throws {
@@ -1394,18 +1343,32 @@ final class CitySceneTests: XCTestCase {
         }
     }
 
-    func testHeadlightConesAreStreetOnlyAndSubordinate() throws {
-        XCTAssertNil(
-            CityRenderPolicies.headlightCone(band: .province),
-            "Province cars are pixel-scale; a cone per car outshines the searchlight and tells false stories."
-        )
-        XCTAssertNil(
-            CityRenderPolicies.headlightCone(band: .city),
-            "City-band headlight cones must not compete with the flagship searchlight."
-        )
-        let street = try XCTUnwrap(CityRenderPolicies.headlightCone(band: .street))
-        XCTAssertLessThanOrEqual(street.length, 1.4, "Street cones stay half their former reach.")
-        XCTAssertLessThanOrEqual(street.alpha, 0.10, "Headlights rank below windows in the light hierarchy.")
+    func testRoadLampsProjectOppositeBeamsAndBrakingIntensifiesOnlyTheRear() throws {
+        var car = CityVehicle(id: "car", x: 0, y: 0, kind: .commute(RGB(r: 120, g: 150, b: 160)),
+                              voxelDirection: CGVector(dx: 1, dy: 1))
+        let front = car.voxelHeading.angle
+        let rear = (front + 8) & 15
+        func beams(_ car: CityVehicle, headlightsOn: Bool) -> [Int: SIMD2<Float>] {
+            var result: [Int: SIMD2<Float>] = [:]
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: headlightsOn) { _, _, radius, power, heading in
+                if let heading { result[heading] = SIMD2(radius, power) }
+            }
+            return result
+        }
+        let cruising = beams(car, headlightsOn: true)
+        XCTAssertEqual(Set(cruising.keys), [front, rear])
+        let tail = try XCTUnwrap(cruising[rear])
+        let head = try XCTUnwrap(cruising[front])
+        XCTAssertLessThan(tail.x, head.x)
+        XCTAssertLessThan(tail.y, head.y)
+
+        car.braking = true
+        let braking = beams(car, headlightsOn: true)
+        let brake = try XCTUnwrap(braking[rear])
+        XCTAssertEqual(braking[front], head)
+        XCTAssertGreaterThan(brake.x, tail.x)
+        XCTAssertGreaterThan(brake.y, tail.y)
+        XCTAssertEqual(beams(car, headlightsOn: false), [rear: brake])
     }
 
 
@@ -1420,37 +1383,10 @@ final class CitySceneTests: XCTestCase {
         )
     }
 
-    func testNegativeHorizontalHeadingMirrorsVoxelCitizen() {
-        XCTAssertTrue(CityRenderPolicies.shouldMirrorBlob(heading: CGSize(width: -0.1, height: 3)))
-        XCTAssertFalse(CityRenderPolicies.shouldMirrorBlob(heading: CGSize(width: 0, height: 3)))
-    }
-
-
     func testTooltipStyleUsesPaperTextOnDarkPlate() {
         XCTAssertEqual(CityTooltipStyle.foreground, .paper)
     }
 
-
-    private func projectedBounds(for plot: CityPlot, height: CGFloat) -> CGRect {
-        let corners = [
-            IsoProjection.project(plot.x, plot.y),
-            IsoProjection.project(plot.x + plot.w, plot.y),
-            IsoProjection.project(plot.x, plot.y + plot.d),
-            IsoProjection.project(plot.x + plot.w, plot.y + plot.d),
-            IsoProjection.project(plot.x, plot.y, height),
-            IsoProjection.project(plot.x + plot.w, plot.y, height),
-            IsoProjection.project(plot.x, plot.y + plot.d, height),
-            IsoProjection.project(plot.x + plot.w, plot.y + plot.d, height),
-        ]
-        let xs = corners.map(\.x)
-        let ys = corners.map(\.y)
-        return CGRect(
-            x: xs.min() ?? 0,
-            y: ys.min() ?? 0,
-            width: (xs.max() ?? 0) - (xs.min() ?? 0),
-            height: (ys.max() ?? 0) - (ys.min() ?? 0)
-        )
-    }
 
     private func snapshot(sinfo: String, squeue: String = "") throws -> ClusterSnapshot {
         try SlurmParser.parseSnapshot(
@@ -1462,48 +1398,6 @@ final class CitySceneTests: XCTestCase {
             ===RC=== 0 0
             """,
             now: Date(timeIntervalSince1970: 1_000)
-        )
-    }
-
-    func testSheetFrameIndexClampsNonFiniteAndExtremeInputs() {
-        let cases: [(Double, Double?, Double, Double)] = [
-            (1.5, .infinity, 1.0, 0.0),
-            (1.5, -.infinity, 1.0, 0.0),
-            (1.5, .nan, 1.0, 0.0),
-            (1.5, 8.0, .infinity, 0.0),
-            (1.5, 8.0, -.infinity, 0.0),
-            (1.5, 8.0, .nan, 0.0),
-            (.infinity, 8.0, 1.0, 0.0),
-            (-.infinity, 8.0, 1.0, 0.0),
-            (.nan, 8.0, 1.0, 0.0),
-            (1e300, 8.0, 1.0, 0.0),
-            (1.5, 8.0, 1.0, .infinity),
-            (1.5, 8.0, 1.0, .nan),
-            (-12.3, 8.0, -3.0, -7.5),
-        ]
-        for (time, fpsOverride, speed, phase) in cases {
-            let idx = CitySpriteAtlas.sheetFrameIndex(
-                time: time,
-                defaultFPS: 8.0,
-                fpsOverride: fpsOverride,
-                speedMultiplier: speed,
-                phaseOffset: phase,
-                totalFrames: 4,
-                reduceMotion: false
-            )
-            XCTAssertTrue((0..<4).contains(idx), "Expected valid frame index, got \(idx)")
-        }
-        XCTAssertEqual(
-            CitySpriteAtlas.sheetFrameIndex(
-                time: 42.0,
-                defaultFPS: 8.0,
-                fpsOverride: .infinity,
-                speedMultiplier: .infinity,
-                phaseOffset: 2.0,
-                totalFrames: 4,
-                reduceMotion: true
-            ),
-            0
         )
     }
 

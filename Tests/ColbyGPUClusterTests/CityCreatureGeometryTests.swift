@@ -1,124 +1,53 @@
 import CoreGraphics
 import Foundation
 import XCTest
-
 @testable import ColbyGPUCluster
 
-final class CityCreatureGeometryTests: XCTestCase {
-    func testKaijuCullBoundsContainEveryRigSolid() {
-        for seconds in stride(from: 0.0, through: 40.0, by: 0.5) {
-            let pose = CityWorldDirector.KaijuPose(
-                x: 40,
-                y: 50,
-                heading: seconds < 20 ? 1 : -1,
-                bob: 0.3,
-                step: CGFloat(seconds.truncatingRemainder(dividingBy: 1)),
-                tailPhase: CGFloat(seconds),
-                roar: 1
-            )
-            let rig = CityActorFootprints.kaiju(
-                center: CGPoint(x: pose.x, y: pose.y),
-                heading: 1,
-                bob: pose.bob,
-                step: pose.step,
-                tailPhase: pose.tailPhase,
-                jawDrop: pose.jawDrop,
-                headRear: pose.headRear,
-                liveliness: pose.liveliness
-            )
-            let footprint = CityCreatureGeometry.kaijuFootprint(for: pose)
-            let solids = rig.feet + rig.legs + rig.joints + rig.arms + rig.tail + [
-                rig.torso, rig.belly, rig.chest, rig.neck,
-                rig.head, rig.brow, rig.snout, rig.jaw,
-            ]
-            for solid in solids {
-                // Lofted limbs and tail segments carry a second ring, so
-                // the cull has to contain both rings, not just the base.
-                for vertex in solid.allVertices {
-                    let world = pose.heading > 0 ? vertex
-                        : CGPoint(x: pose.x + vertex.y - pose.y, y: pose.y + vertex.x - pose.x)
-                    XCTAssertTrue(
-                        footprint.insetBy(dx: -0.0001, dy: -0.0001).contains(world),
-                        "Rig vertex \(world) escapes the culled footprint \(footprint)"
-                    )
-                }
-                XCTAssertLessThanOrEqual(
-                    solid.upperZ,
-                    CityCreatureGeometry.Kaiju.height,
-                    "Rig solid rises above the culled kaiju height"
+final class CityVoxelCreaturePlacementTests: XCTestCase {
+    func testKaijuCullBoundsContainEveryPlacedModelThroughWalkAndRoar() {
+        for heading: CGFloat in [-1, 1] {
+            for phase in 0..<12 {
+                let step = CGFloat(phase) / 12
+                let pose = CityWorldDirector.KaijuPose(
+                    x: 40, y: 50, heading: heading, bob: 0.3 * sin(step * 2 * .pi),
+                    step: step, tailPhase: step * 2 * .pi,
+                    roar: phase.isMultiple(of: 3) ? 1 : 0, state: .roarSalute,
+                    skyBeam: phase.isMultiple(of: 5) ? 0.8 : 0, glance: phase % 3 - 1
                 )
-                XCTAssertGreaterThanOrEqual(solid.lowerZ, 0)
+                let world = CityVoxelKaiju.worldBox(pose)
+                let projected = CityVoxelKaiju.bounds(pose, still: false)
+                XCTAssertGreaterThan(world.footprint.width, 0)
+                XCTAssertGreaterThan(world.footprint.height, 0)
+                XCTAssertGreaterThan(world.maxZ, 0)
+                var pieces = 0
+                KaijuRig(pose, still: false).forEachPart { key, model, offset in
+                    pieces += 1
+                    let center = CGPoint(x: CGFloat(offset.x), y: CGFloat(offset.y))
+                    let volume = model.stack.worldBox(at: center, z: CGFloat(offset.z), angle: model.angle, scale: model.scale)
+                    let silhouette = model.stack.projectedBounds(at: KaijuRig.screen(offset), angle: model.angle, scale: model.scale)
+                    XCTAssertTrue(world.footprint.insetBy(dx: -1e-5, dy: -1e-5).contains(volume.footprint), key)
+                    XCTAssertGreaterThanOrEqual(volume.minZ, world.minZ - 1e-5, key)
+                    XCTAssertLessThanOrEqual(volume.maxZ, world.maxZ + 1e-5, key)
+                    XCTAssertTrue(projected.insetBy(dx: -1e-5, dy: -1e-5).contains(silhouette), key)
+                }
+                XCTAssertEqual(pieces, 8)
             }
         }
     }
 
-    func testActorRenderPolicyUsesWorldScale() {
-        XCTAssertEqual(CityCreatureRenderPolicy.scaleMode, .world)
-    }
-
     func testActorScreenBoundsGrowInDirectProportionToCameraScale() {
-        let pose = CityWorldDirector.KaijuPose(
-            x: 40,
-            y: 50,
-            heading: 1,
-            bob: 0
-        )
-        let event = CityWorldDirector.UFOEvent(
-            x: 70,
-            y: 45,
-            altitude: 26,
-            beam: 0.5
-        )
+        let pose = CityWorldDirector.KaijuPose(x: 40, y: 50, heading: 1, bob: 0)
+        let event = CityWorldDirector.UFOEvent(x: 70, y: 45, altitude: 26, beam: 0.5)
         let small = CityCamera(scale: 1, translation: .zero)
-        let large = CityCamera(scale: 3, translation: .zero)
-
-        for projectedBounds in [
-            CityCreatureGeometry.kaijuProjectedBounds(for: pose),
-            CityCreatureGeometry.ufoProjectedBounds(for: event),
-        ] {
-            let smallBounds = CityCreatureGeometry.screenBounds(
-                projectedBounds: projectedBounds,
-                camera: small
-            )
-            let largeBounds = CityCreatureGeometry.screenBounds(
-                projectedBounds: projectedBounds,
-                camera: large
-            )
-
-            XCTAssertEqual(
-                largeBounds.width / smallBounds.width,
-                3,
-                accuracy: 0.001
-            )
-            XCTAssertEqual(
-                largeBounds.height / smallBounds.height,
-                3,
-                accuracy: 0.001
-            )
+        let large = CityCamera(scale: 3, translation: CGSize(width: 24, height: -12))
+        for bounds in [CityVoxelKaiju.bounds(pose, still: false), CityVoxelAerial.ufoProjectedBounds(event)] {
+            let first = size(of: bounds, through: small)
+            let second = size(of: bounds, through: large)
+            XCTAssertGreaterThan(first.width, 0)
+            XCTAssertGreaterThan(first.height, 0)
+            XCTAssertEqual(second.width / first.width, 3, accuracy: 0.001)
+            XCTAssertEqual(second.height / first.height, 3, accuracy: 0.001)
         }
-    }
-
-    func testZoomBandsSelectIncreasingCreatureDetail() {
-        XCTAssertEqual(CityCreatureDetail(band: .province), .silhouette)
-        XCTAssertEqual(CityCreatureDetail(band: .city), .identity)
-        XCTAssertEqual(CityCreatureDetail(band: .street), .full)
-    }
-
-    func testProvinceUFOUsesStaticIdentificationBeamWithoutFineDetail() {
-        let policy = CityCreatureRenderPolicy.ufo(detail: .silhouette, night: 0.8)
-        XCTAssertTrue(policy.drawBeam)
-        XCTAssertFalse(policy.drawBeamCore)
-        XCTAssertFalse(policy.drawLights)
-        XCTAssertFalse(policy.drawAlien)
-        XCTAssertEqual(policy.particleCount, 0)
-    }
-
-    func testStreetUFOEnablesBoundedFineDetail() {
-        let policy = CityCreatureRenderPolicy.ufo(detail: .full, night: 0.8)
-        XCTAssertTrue(policy.drawBeamCore)
-        XCTAssertTrue(policy.drawLights)
-        XCTAssertTrue(policy.drawAlien)
-        XCTAssertEqual(policy.particleCount, 2)
     }
 
     func testPoseFootprintsRemainInsideTerrainBounds() {
@@ -127,19 +56,17 @@ final class CityCreatureGeometryTests: XCTestCase {
         for seconds in stride(from: 0.0, through: 72.0, by: 1.0) {
             let date = Date(timeIntervalSinceReferenceDate: seconds)
             let kaiju = CityWorldDirector.kaijuRoamer(date: date, reduceMotion: false, habitat: habitat,
-                                              patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
-                                              salute: nil, flash: 0)
-            let ufo = CityWorldDirector.ufoEvent(
-                date: date,
-                reduceMotion: false,
-                bounds: bounds
-            )
-            XCTAssertTrue(bounds.contains(
-                CityCreatureGeometry.kaijuFootprint(for: kaiju)
-            ))
-            XCTAssertTrue(bounds.contains(
-                CityCreatureGeometry.ufoFootprint(for: ufo)
-            ))
+                                                     patrolAnchor: nil, load: 0, charge: 0, patrolReason: nil,
+                                                     salute: nil, flash: 0)
+            let ufo = CityWorldDirector.ufoEvent(date: date, reduceMotion: false, bounds: bounds)
+            XCTAssertTrue(bounds.contains(CityVoxelKaiju.worldBox(kaiju).footprint), "Kaiju at t=\(seconds)")
+            XCTAssertTrue(bounds.contains(CityVoxelAerial.ufoBox(ufo).footprint), "UFO at t=\(seconds)")
         }
+    }
+
+    private func size(of bounds: CGRect, through camera: CityCamera) -> CGSize {
+        let a = camera.apply(CGPoint(x: bounds.minX, y: bounds.minY))
+        let b = camera.apply(CGPoint(x: bounds.maxX, y: bounds.maxY))
+        return CGSize(width: b.x - a.x, height: b.y - a.y)
     }
 }

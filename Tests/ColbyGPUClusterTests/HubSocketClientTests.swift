@@ -1,6 +1,7 @@
 import Darwin
 import Dispatch
 import Foundation
+import Observation
 import XCTest
 @testable import ColbyGPUCluster
 
@@ -467,62 +468,34 @@ final class HubSocketClientTests: XCTestCase {
     }
 }
 
-final class HubMenuBarSourceRegressionTests: XCTestCase {
-    func testMenuBarLabelRemainsStaticAndStoreOwnsItsClock() throws {
-        let app = try source("ColbyGPUClusterApp.swift")
-        XCTAssertTrue(app.contains("""
-                MenuBarExtra {
-                    MenuBarPanel(store: store)
-                } label: {
-                    MenuBarStatusLabel(store: store)
-                }
-                .menuBarExtraStyle(.window)
-        """), "Keep the complete MenuBarExtra label limited to the status helper")
-        XCTAssertTrue(app.contains("ClusterStore.shared.shutdown()"))
+@MainActor
+final class HubMenuBarClockTests: XCTestCase {
+    func testSingleStoreClockAgesBadgeWithoutAViewAndStopsAtShutdown() async {
+        let observed = Date(timeIntervalSince1970: 1_000)
+        let snapshot = CityRenderHarness.demoSnapshot(date: observed)
+        let store = ClusterStore(fetchSnapshot: { _ in snapshot })
+        await store.refresh(host: "colby")
+        store.updateMenuBarStatus(at: observed)
+        XCTAssertNotEqual(store.menuBarStatus.symbolName, "clock.arrow.circlepath")
 
-        let menu = try source("MenuBarView.swift")
-        XCTAssertTrue(menu.contains("""
-        struct MenuBarStatusLabel: View {
-            let store: ClusterStore
-
-            var body: some View {
-                let presentation = store.menuBarStatus
-                HStack(spacing: 4) {
-                    Image(systemName: presentation.symbolName)
-                    Text(presentation.text).monospacedDigit()
-                }
-                .accessibilityLabel(presentation.accessibilityLabel)
-            }
+        let changed = expectation(description: "Clock advanced to next interval")
+        let cancelled = expectation(description: "Shutdown interrupted clock")
+        withObservationTracking { _ = store.menuBarStatus } onChange: { changed.fulfill() }
+        let ticks = AsyncStream<Void>.makeStream()
+        ticks.continuation.yield(())
+        defer { ticks.continuation.finish() }
+        store.startMenuBarClock {
+            var iterator = ticks.stream.makeAsyncIterator()
+            if await iterator.next() == nil { cancelled.fulfill(); throw CancellationError() }
         }
-        """), "Keep timelines and dynamic builders out of the complete status label helper")
-
-        let store = try source("AppModel.swift")
-        XCTAssertTrue(store.contains("private(set) var menuBarStatus = MenuBarStatusPresentation.checking"))
-        XCTAssertTrue(store.contains("@ObservationIgnored private var menuBarClock: Task<Void, Never>?"))
-        XCTAssertTrue(store.contains("""
-            func startMenuBarClock() {
-                guard menuBarClock == nil else { return }
-                menuBarClock = Task { [weak self] in
-                    while !Task.isCancelled {
-                        do { try await Task.sleep(for: .seconds(15)) } catch { return }
-                        guard !Task.isCancelled, let self else { return }
-                        self.updateMenuBarStatus()
-                    }
-                }
-            }
-        """), "The store's single task owns the badge clock")
-        XCTAssertTrue(store.contains("if next != menuBarStatus { menuBarStatus = next }"))
-        XCTAssertTrue(store.contains("""
-            func shutdown() {
-                menuBarClock?.cancel()
-                menuBarClock = nil
-        """))
-    }
-
-    private func source(_ filename: String) throws -> String {
-        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        return try String(contentsOf: package.appendingPathComponent("Sources/ColbyGPUCluster/\(filename)"), encoding: .utf8)
+        store.startMenuBarClock {
+            XCTFail("Starting twice must not schedule another clock")
+            throw CancellationError()
+        }
+        await fulfillment(of: [changed], timeout: 2)
+        XCTAssertEqual(store.menuBarStatus.symbolName, "clock.arrow.circlepath")
+        store.shutdown()
+        await fulfillment(of: [cancelled], timeout: 2)
     }
 }
 

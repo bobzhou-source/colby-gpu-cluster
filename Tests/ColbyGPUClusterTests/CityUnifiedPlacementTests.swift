@@ -177,11 +177,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
-    func testCornerPlantersArePodiumPropsNotFlatPlotPaint() {
-        for band in [ZoomBand.province, .city, .street] {
-            XCTAssertEqual(CityRenderPolicies.plotSlabDecorations(style: .voxel, band: band), [], "\(band)")
-        }
-        XCTAssertEqual(CityRenderPolicies.plotSlabDecorations(style: .sprites, band: .street), [.flowerDots])
+    func testCornerPlantersArePlacedOnPodiums() {
         for world in worlds {
             let planters = world.paths.placement.props.filter {
                 if case .planter = $0.kind { $0.z == CityPlacementResolver.slabZ } else { false }
@@ -219,8 +215,8 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let cityPaint = world.paths.roadPaint[.city]?.asphalt
             let reserved: Set<CityOccupancy.Tag> = [.plot, .bridge, .campClearing, .campground]
             let obstacles = occupancy.footprints.filter { reserved.contains($0.tag) }.map(\.rect)
-            let chasm = CityRenderer.worksChasmBounds(
-                plots: world.scape.plots.filter(\.isCivic), groundWorldBounds: bounds, gate: world.scape.worksGate
+            let chasm = CityWorldLayout.valleyBounds(
+                plots: world.scape.plots.filter(\.isCivic), ground: bounds, gate: world.scape.worksGate
             )
             let registeredLots = occupancy.footprints.filter { $0.tag == .parkingLot }.map(\.rect)
             let registeredAprons = occupancy.footprints.filter { $0.tag == .parkingDriveway }.map(\.rect)
@@ -242,7 +238,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
                  for stall in lot.stalls {
                      XCTAssertTrue(lot.rect.contains(stall.rect))
                      XCTAssertTrue(registeredStalls.contains(stall.rect))
-                     let truck = CityActorFootprints.roadVehicleBounds(center: stall.center, heading: stall.heading, style: .serviceTruck)
+                     let truck = CityVoxelVehicles.footprint(center: stall.center, heading: stall.heading, style: .serviceTruck)
                      XCTAssertTrue(stall.rect.insetBy(dx: 0.24, dy: 0.27).contains(truck), "\(lot.id) needs clearance at the bumper, sides and wheel stop")
                  }
 
@@ -335,9 +331,9 @@ final class CityUnifiedPlacementTests: XCTestCase {
                     let h = CityVehicleHeading(direction: CGVector(dx: segment.endX - segment.startX,
                                                                    dy: segment.endY - segment.startY)).direction
                     // With fixed yaw, the swept AABB is the union of the endpoint boxes.
-                    let start = CityActorFootprints.roadVehicleBounds(center: CGPoint(x: segment.startX, y: segment.startY),
+                    let start = CityVoxelVehicles.footprint(center: CGPoint(x: segment.startX, y: segment.startY),
                                                                      heading: h, style: truck)
-                    let end = CityActorFootprints.roadVehicleBounds(center: CGPoint(x: segment.endX, y: segment.endY),
+                    let end = CityVoxelVehicles.footprint(center: CGPoint(x: segment.endX, y: segment.endY),
                                                                    heading: h, style: truck)
                     let sweep = start.union(end)
                     let innerEdge: CGFloat

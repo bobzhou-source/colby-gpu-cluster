@@ -16,11 +16,13 @@ struct CityNavGraph: Sendable {
         let z: CGFloat
         let kind: Kind
         let plotID: String?
+
+        var point: CGPoint { CGPoint(x: x, y: y) }
     }
 
-    let nodes: [Node]
+    var nodes: [Node] { built.nodes }
     /// Undirected adjacency. `neighbors[i]` is sorted ascending and contains no duplicates.
-    let neighbors: [[Int]]
+    var neighbors: [[Int]] { built.neighbors }
 
     /// Clearance past each footprint used for node and segment rejection.
     /// `.plot` slabs are not listed: GPU aprons stand on them. Civic chasm rects
@@ -61,20 +63,13 @@ struct CityNavGraph: Sendable {
                width: rect.width * 0.24 + 0.5, height: rect.height * 0.6 + 0.75)
     }
 
-    private let index: OccupancyIndex
-    private let chasms: [CGRect]
-    private let crosswalkSegments: [(CGPoint, CGPoint)]
-    private let bridgeSegments: [(CGPoint, CGPoint)]
-    private let nodeHash: NodeHash
-    private let doorwayIDs: [String: Int]
-    private let landingIDs: [String: Int]
-    private let hubID: Int?
-    let campSeats: [Int]
-    let waterfront: [CityVoxelWaterfront.Stop: Int]
+    private let built: NavBuilt
+    var campSeats: [Int] { built.campSeats }
+    var waterfront: [CityVoxelWaterfront.Stop: Int] { built.waterfront }
     /// Per campground, an ordered jogging loop around the clearing (node
     /// ids on the hub component). Consecutive entries, and last to first,
     /// are joined by `path(from:to:)`.
-    let campLoops: [[Int]]
+    var campLoops: [[Int]] { built.campLoops }
 
     init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect,
          campgrounds: [CitySceneStaticPaths.Campground] = [], roadClosures: CityRoadClosures = .empty) {
@@ -82,25 +77,25 @@ struct CityNavGraph: Sendable {
         for footprint in roadClosures.footprints {
             occupancy.register(rect: footprint, tag: .activity)
         }
-        let built = NavGraphBuilder(scape: scape, occupancy: occupancy, groundBounds: groundBounds,
-                                    campgrounds: campgrounds).build()
-        nodes = built.nodes
-        neighbors = built.neighbors
-        index = built.index
-        chasms = built.chasms
-        crosswalkSegments = built.crosswalkSegments
-        bridgeSegments = built.bridgeSegments
-        nodeHash = built.nodeHash
-        doorwayIDs = built.doorwayIDs
-        landingIDs = built.landingIDs
-        hubID = built.hubID
-        campSeats = built.campSeats
-        campLoops = built.campLoops
-        waterfront = built.waterfront
+        built = NavGraphBuilder(scape: scape, occupancy: occupancy, groundBounds: groundBounds,
+                                campgrounds: campgrounds).build()
     }
 
     func nearestNode(to point: CGPoint, kinds: Set<Kind>? = nil) -> Int? {
-        nodeHash.nearest(to: point, nodes: nodes, kinds: kinds)
+        built.nodeHash.nearest(to: point, nodes: nodes, kinds: kinds)
+    }
+
+    func nearestNode(to point: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> Int? {
+        var best: (CGFloat, Int)?
+        built.nodeHash.visit(NavGrid.bounds(point, point, padding: radius)) { id in
+            let node = nodes[id]
+            let distance = NavGrid.distance2(node.point, point)
+            if distance <= radius * radius, best.map({ (distance, id) < $0 }) != false, allows(node) {
+                best = (distance, id)
+            }
+            return true
+        }
+        return best?.1
     }
 
     /// Deterministic A*. Equal f is broken by the smaller node id.
@@ -109,107 +104,59 @@ struct CityNavGraph: Sendable {
     }
 
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)?) -> [Int]? {
-        guard nodes.indices.contains(goal) else { return nil }
-        return search(from: start, goal: goal, reaching: { _ in false }, allowingEdge: allowingEdge ?? { _, _ in true })
+        guard nodes.indices.contains(start), nodes.indices.contains(goal) else { return nil }
+        if start == goal { return [start] }
+        if neighbors[start].contains(goal), allowingEdge?(nodes[start], nodes[goal]) != false {
+            return [start, goal]
+        }
+        let point = nodes[goal].point
+        return search(from: start, reaching: { $0.id == goal },
+                      estimate: { hypot($0.x - point.x, $0.y - point.y) },
+                      allowingEdge: allowingEdge ?? { _, _ in true })
     }
 
     /// One Dijkstra search instead of attempting separate routes to every
     /// nearby refuge. Stops at the least walking distance, not air distance.
     func pathToRefuge(from start: Int, allowingEdge: (Node, Node) -> Bool,
                       reaching: (Node) -> Bool) -> [Int]? {
-        search(from: start, goal: nil, reaching: reaching, allowingEdge: allowingEdge)
+        search(from: start, reaching: reaching, estimate: { _ in 0 }, allowingEdge: allowingEdge)
     }
 
-    private func search(from start: Int, goal: Int?, reaching: (Node) -> Bool,
+    private func search(from start: Int, reaching: (Node) -> Bool, estimate: (Node) -> CGFloat,
                         allowingEdge: (Node, Node) -> Bool) -> [Int]? {
         guard nodes.indices.contains(start) else { return nil }
-        if start == goal { return [start] }
-        var reached: Int?
-        let count = nodes.count
-        var gScore = [CGFloat](repeating: .greatestFiniteMagnitude, count: count)
-        var parent = [Int](repeating: -1, count: count)
-        var finalized = [Bool](repeating: false, count: count)
-        gScore[start] = 0
-        var heap = NavHeap()
-        heap.push(f: goal.map { heuristic(start, $0) } ?? 0, id: start, g: 0)
-        while let item = heap.pop() {
-            if finalized[item.id] { continue }
-            if item.g > gScore[item.id] + 0.000_1 { continue }
-            if item.id == goal || (goal == nil && reaching(nodes[item.id])) {
-                reached = item.id
-                break
-            }
-            finalized[item.id] = true
-            let from = nodes[item.id]
-            for next in neighbors[item.id] {
-                if !allowingEdge(from, nodes[next]) { continue }
-                let step = hypot(nodes[next].x - from.x, nodes[next].y - from.y)
-                let tentative = item.g + step
-                if tentative + 0.000_1 < gScore[next] {
-                    gScore[next] = tentative
-                    parent[next] = item.id
-                    heap.push(f: tentative + (goal.map { heuristic(next, $0) } ?? 0), id: next, g: tentative)
-                }
-            }
-        }
-        guard let reached else { return nil }
-        var out: [Int] = [reached]
-        var cursor = reached
-        while cursor != start {
-            let previous = parent[cursor]
-            if previous < 0 { return nil }
-            out.append(previous)
-            cursor = previous
-            if out.count > count { return nil }
-        }
-        return out.reversed()
+        let search = CityMobilityGraph.search(count: nodes.count, from: start,
+                                              neighbors: { neighbors[$0] }, cost: { from, to in
+            let a = nodes[from], b = nodes[to]
+            return allowingEdge(a, b) ? (to, hypot(b.x - a.x, b.y - a.y)) : nil
+        }, estimate: { estimate(nodes[$0]) }, goal: { reaching(nodes[$0]) })
+        guard let goal = search.destination else { return nil }
+        var path = [goal]
+        while let parent = search.parents[path[path.count - 1]] { path.append(parent) }
+        path.reverse()
+        return path
     }
 
     func polyline(_ path: [Int]) -> [CGPoint] {
-        path.map { CGPoint(x: nodes[$0].x, y: nodes[$0].y) }
+        path.map { nodes[$0].point }
     }
 
-    func doorway(forPlot plotID: String) -> Int? {
-        doorwayIDs[plotID]
-    }
-
-    var transitHub: Int? { hubID }
-
-    func islandLanding(forPlot plotID: String) -> Int? {
-        landingIDs[plotID]
-    }
+    func doorway(forPlot plotID: String) -> Int? { built.doorwayIDs[plotID] }
+    var transitHub: Int? { built.hubID }
+    func islandLanding(forPlot plotID: String) -> Int? { built.landingIDs[plotID] }
 
     func isClear(point: CGPoint) -> Bool {
-        let hit = index.hit(point)
-        if hit.hard || containsChasm(point) { return false }
-        // Crosswalks and the dry bridge landings may touch asphalt.
-        let onBridge = near(point, segments: bridgeSegments, radius: 0.5)
-        if hit.road || hit.avenue || hit.intersection {
-            if !onBridge && !near(point, segments: crosswalkSegments, radius: 0.42) { return false }
-        }
-        if hit.river, !onBridge, CityVoxelWaterfront.walkingSurface(at: point) == nil { return false }
-        return true
+        let hit = built.index.hit(point)
+        if hit.hard || built.chasms.contains(where: { $0.contains(point) }) { return false }
+        let asphalt = hit.road || hit.avenue || hit.intersection
+        guard asphalt || hit.river else { return true }
+        if near(point, segments: built.bridgeSegments, radius: 0.5) { return true }
+        return (!asphalt || near(point, segments: built.crosswalkSegments, radius: 0.42))
+            && (!hit.river || CityVoxelWaterfront.walkingSurface(at: point) != nil)
     }
 
     func isClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let length = hypot(dx, dy)
-        if length < 0.000_001 { return isClear(point: a) }
-        let steps = max(1, Int(ceil(Double(length / 0.15))))
-        for step in 0...steps {
-            let t = CGFloat(step) / CGFloat(steps)
-            if !isClear(point: CGPoint(x: a.x + dx * t, y: a.y + dy * t)) { return false }
-        }
-        return true
-    }
-
-    private func heuristic(_ a: Int, _ b: Int) -> CGFloat {
-        hypot(nodes[a].x - nodes[b].x, nodes[a].y - nodes[b].y)
-    }
-
-    private func containsChasm(_ point: CGPoint) -> Bool {
-        chasms.contains { $0.contains(point) }
+        checkedSegment(a, b, allows: isClear(point:))
     }
 
     private func near(_ point: CGPoint, segments: [(CGPoint, CGPoint)], radius: CGFloat) -> Bool {
@@ -219,6 +166,16 @@ struct CityNavGraph: Sendable {
         }
         return false
     }
+}
+
+private func checkedSegment(_ a: CGPoint, _ b: CGPoint, allows: (CGPoint) -> Bool) -> Bool {
+    let dx = b.x - a.x, dy = b.y - a.y
+    let steps = max(1, Int(ceil(hypot(dx, dy) / 0.15)))
+    for i in 0...steps {
+        let t = CGFloat(i) / CGFloat(steps)
+        if !allows(CGPoint(x: a.x + t * dx, y: a.y + t * dy)) { return false }
+    }
+    return true
 }
 
 private func distanceSquared(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
@@ -236,7 +193,43 @@ private func distanceSquared(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CG
     return px * px + py * py
 }
 
-private struct NavHeap {
+extension CityMobilityGraph {
+    struct SearchResult {
+        let distances: [CGFloat]
+        let parents: [Int?]
+        let destination: Int?
+    }
+
+    /// The same ordered frontier drives sidewalk A*, refuge Dijkstra, and
+    /// road routing. Each surface supplies adjacency and its own edge rules.
+    static func search<Edge>(count: Int, from start: Int, neighbors: (Int) -> [Edge],
+                             cost: (Int, Edge) -> (Int, CGFloat)?,
+                             estimate: (Int) -> CGFloat = { _ in 0 },
+                             goal: (Int) -> Bool = { _ in false }) -> SearchResult {
+        var distances = [CGFloat](repeating: .infinity, count: count)
+        var parents = [Int?](repeating: nil, count: count)
+        var heap = MobilityFrontier()
+        distances[start] = 0
+        heap.push(f: estimate(start), id: start, g: 0)
+        while let item = heap.pop() {
+            guard item.g == distances[item.id] else { continue }
+            if goal(item.id) {
+                return SearchResult(distances: distances, parents: parents, destination: item.id)
+            }
+            for edge in neighbors(item.id) {
+                guard let (next, length) = cost(item.id, edge) else { continue }
+                let distance = item.g + length
+                guard distance < distances[next] else { continue }
+                distances[next] = distance
+                parents[next] = item.id
+                heap.push(f: distance + estimate(next), id: next, g: distance)
+            }
+        }
+        return SearchResult(distances: distances, parents: parents, destination: nil)
+    }
+}
+
+private struct MobilityFrontier {
     struct Item {
         var f: CGFloat
         var id: Int
@@ -288,261 +281,180 @@ private struct HitMask {
     var intersection = false
     var river = false
 
-    var blocked: Bool { hard || road || avenue || river }
+    mutating func record(_ tag: CityOccupancy.Tag) {
+        switch tag {
+        case .road: road = true
+        case .avenue: avenue = true
+        case .intersection: intersection = true
+        case .river: river = true
+        default: hard = hard || CityNavGraph.hardTags.contains(tag)
+        }
+    }
 }
 
-/// Flat grid of blocker footprints. A query touches only the cell under the
-/// point, so long roads and driveways are not re-tested for every sample.
+/// The same expanded footprint boxes are used for point and segment tests.
 private struct OccupancyIndex: Sendable {
     struct Footprint: Sendable {
-        var rect: CGRect
-        var tag: CityOccupancy.Tag
+        let rect: CGRect
+        let expanded: CGRect
+        let tag: CityOccupancy.Tag
+
+        init(_ rect: CGRect, _ tag: CityOccupancy.Tag, clearance: CGFloat) {
+            self.rect = rect
+            self.expanded = rect.insetBy(dx: -clearance, dy: -clearance)
+            self.tag = tag
+        }
     }
 
-    private struct Span {
-        var index: Int
-        var x0: Int
-        var x1: Int
-        var y0: Int
-        var y1: Int
-    }
-
-    let cell: CGFloat
-    let originX: Int
-    let originY: Int
-    let width: Int
-    let height: Int
     let footprints: [Footprint]
-    /// Polygon blockers (the river banks), tested exactly.
     let polygons: [CityOccupancy.Polygon]
-    let offsets: [Int]
-    let indices: [Int]
+    let grid: NavGrid
     let large: [Int]
+
+    static func make(occupancy: CityOccupancy) -> OccupancyIndex {
+        var footprints: [Footprint] = []
+        var large: [Int] = []
+        var grid = NavGrid(cell: 4)
+        func append(_ rect: CGRect, tag: CityOccupancy.Tag, clearance: CGFloat) {
+            let footprint = Footprint(rect, tag, clearance: clearance)
+            let box = footprint.expanded
+            guard box.width > 0, box.height > 0 else { return }
+            if box.width > 960 || box.height > 960 {
+                large.append(footprints.count)
+            } else {
+                grid.append(footprints.count, in: box)
+            }
+            footprints.append(footprint)
+        }
+        for footprint in occupancy.footprints {
+            guard let clearance = CityNavGraph.blockers[footprint.tag] else { continue }
+            var rect = footprint.rect
+            if footprint.tag == .building { rect.size.height += CityNavGraph.buildingFrontDepth }
+            append(rect, tag: footprint.tag, clearance: clearance)
+            if footprint.tag == .building {
+                append(CityNavGraph.buildingYard(footprint.rect), tag: .building, clearance: clearance)
+            }
+        }
+        return OccupancyIndex(footprints: footprints, polygons: occupancy.polygons.filter {
+            CityNavGraph.blockers[$0.tag] != nil
+        }, grid: grid, large: large)
+    }
 
     func hit(_ point: CGPoint) -> HitMask {
         var mask = HitMask()
-        for index in large {
-            absorb(footprints[index], point: point, into: &mask)
-            if mask.hard { return mask }
+        func record(_ id: Int) -> Bool {
+            let footprint = footprints[id]
+            if footprint.expanded.contains(point) { mask.record(footprint.tag) }
+            return !mask.hard
         }
-        if let range = slot(at: point) {
-            for position in range {
-                absorb(footprints[indices[position]], point: point, into: &mask)
-                if mask.hard { return mask }
-            }
-        }
-        for polygon in polygons {
-            let clearance = CityNavGraph.blockers[polygon.tag] ?? -1
-            guard clearance >= 0, polygon.isWithin(clearance, of: point) else { continue }
-            if polygon.tag == .river { mask.river = true }
-            if polygon.tag == .avenue { mask.avenue = true }
+        for id in large where !record(id) { return mask }
+        for id in grid[point] where !record(id) { return mask }
+        for polygon in polygons where polygon.isWithin(CityNavGraph.blockers[polygon.tag] ?? 0, of: point) {
+            mask.record(polygon.tag)
         }
         return mask
     }
 
-    /// Body returns false to stop. Footprints that overlap several cells of
-    /// `box` may be visited once per cell; flags are idempotent.
-    func visit(overlapping box: CGRect, _ body: (Footprint) -> Bool) {
-        for index in large {
-            if !body(footprints[index]) { return }
+    func hit(from a: CGPoint, to b: CGPoint) -> HitMask {
+        var mask = HitMask()
+        func record(_ id: Int) -> Bool {
+            let footprint = footprints[id]
+            if citySegmentIntersects(a, b, footprint.expanded) { mask.record(footprint.tag) }
+            return !mask.hard
         }
-        guard width > 0, height > 0 else { return }
-        let x0 = max(0, Int(floor(box.minX / cell)) - originX)
-        let x1 = min(width - 1, Int(floor(box.maxX / cell)) - originX)
-        let y0 = max(0, Int(floor(box.minY / cell)) - originY)
-        let y1 = min(height - 1, Int(floor(box.maxY / cell)) - originY)
-        guard x0 <= x1, y0 <= y1 else { return }
-        for y in y0...y1 {
-            let row = y * width
-            for x in x0...x1 {
-                let slot = row + x
-                var position = offsets[slot]
-                let end = offsets[slot + 1]
-                while position < end {
-                    if !body(footprints[indices[position]]) { return }
-                    position += 1
-                }
-            }
-        }
-    }
-
-    private func slot(at point: CGPoint) -> Range<Int>? {
-        guard width > 0, height > 0 else { return nil }
-        let x = Int(floor(point.x / cell)) - originX
-        let y = Int(floor(point.y / cell)) - originY
-        guard x >= 0, y >= 0, x < width, y < height else { return nil }
-        let slot = y * width + x
-        return offsets[slot]..<offsets[slot + 1]
-    }
-
-    private func absorb(_ footprint: Footprint, point: CGPoint, into mask: inout HitMask) {
-        let clearance = CityNavGraph.blockers[footprint.tag] ?? -1
-        guard clearance >= 0 else { return }
-        let expanded = footprint.rect.insetBy(dx: -clearance, dy: -clearance)
-        guard expanded.contains(point) else { return }
-        switch footprint.tag {
-        case _ where CityNavGraph.hardTags.contains(footprint.tag):
-            mask.hard = true
-        case .road: mask.road = true
-        case .avenue: mask.avenue = true
-        case .intersection: mask.intersection = true
-        case .river: mask.river = true
-        default: break
-        }
-    }
-
-    static func make(occupancy: CityOccupancy) -> OccupancyIndex {
-        let cell: CGFloat = 4
-        // Occupancy already separates reservations (camp clearing, forest
-        // canopy) from the physical obstacles feet avoid; only buildings
-        // grow by the dressing their voxel stamps paint past the walls.
-        let polygons = occupancy.polygons.filter { CityNavGraph.blockers[$0.tag] != nil }
-        var footprints = occupancy.footprints.map { footprint -> Footprint in
-            let rect = footprint.rect
-            if footprint.tag == .building {
-                var front = rect
-                front.size.height += CityNavGraph.buildingFrontDepth
-                return Footprint(rect: front, tag: .building)
-            }
-            return Footprint(rect: rect, tag: footprint.tag)
-        }
-        for footprint in occupancy.footprints where footprint.tag == .building {
-            footprints.append(Footprint(rect: CityNavGraph.buildingYard(footprint.rect), tag: .building))
-        }
-        var spans: [Span] = []
-        spans.reserveCapacity(footprints.count)
-        var large: [Int] = []
-        var minX = Int.max
-        var minY = Int.max
-        var maxX = Int.min
-        var maxY = Int.min
-        for (index, footprint) in footprints.enumerated() {
-            guard let clearance = CityNavGraph.blockers[footprint.tag] else { continue }
-            let rect = footprint.rect.insetBy(dx: -clearance, dy: -clearance)
-            guard rect.width > 0, rect.height > 0 else { continue }
-            let x0 = Int(floor(rect.minX / cell))
-            let x1 = Int(floor(rect.maxX / cell))
-            let y0 = Int(floor(rect.minY / cell))
-            let y1 = Int(floor(rect.maxY / cell))
-            guard x1 >= x0, y1 >= y0 else { continue }
-            if x1 - x0 > 240 || y1 - y0 > 240 {
-                large.append(index)
-                continue
-            }
-            spans.append(Span(index: index, x0: x0, x1: x1, y0: y0, y1: y1))
-            minX = min(minX, x0)
-            minY = min(minY, y0)
-            maxX = max(maxX, x1)
-            maxY = max(maxY, y1)
-        }
-        guard !spans.isEmpty, minX <= maxX, minY <= maxY else {
-            return OccupancyIndex(
-                cell: cell, originX: 0, originY: 0, width: 0, height: 0,
-                footprints: footprints, polygons: polygons, offsets: [0], indices: [], large: large
-            )
-        }
-        let originX = minX
-        let originY = minY
-        let width = maxX - minX + 1
-        let height = maxY - minY + 1
-        var counts = [Int](repeating: 0, count: width * height)
-        for span in spans {
-            for y in span.y0...span.y1 {
-                let row = (y - originY) * width
-                for x in span.x0...span.x1 {
-                    counts[row + (x - originX)] += 1
-                }
-            }
-        }
-        var offsets = [Int](repeating: 0, count: width * height + 1)
-        var running = 0
-        for slot in 0..<counts.count {
-            offsets[slot] = running
-            running += counts[slot]
-        }
-        offsets[counts.count] = running
-        var indices = [Int](repeating: 0, count: running)
-        var cursor = offsets
-        for span in spans {
-            for y in span.y0...span.y1 {
-                let row = (y - originY) * width
-                for x in span.x0...span.x1 {
-                    let slot = row + (x - originX)
-                    indices[cursor[slot]] = span.index
-                    cursor[slot] += 1
-                }
-            }
-        }
-        return OccupancyIndex(
-            cell: cell, originX: originX, originY: originY, width: width, height: height,
-            footprints: footprints, polygons: polygons, offsets: offsets, indices: indices, large: large
-        )
+        for id in large where !record(id) { return mask }
+        guard grid.visit(NavGrid.bounds(a, b, padding: 0.35), record) else { return mask }
+        for polygon in polygons where polygon.intersects(
+            segmentFrom: a, to: b, clearance: CityNavGraph.blockers[polygon.tag] ?? 0
+        ) { mask.record(polygon.tag) }
+        return mask
     }
 }
 
-private struct NodeHash: Sendable {
+private struct NavGrid: Sendable {
+    struct Cell: Hashable, Sendable {
+        let x: Int
+        let y: Int
+    }
+
     let cell: CGFloat
-    let buckets: [Int: [Int]]
+    private var buckets: [Cell: [Int]] = [:]
+
+    init(cell: CGFloat) { self.cell = cell }
+
+    init(cell: CGFloat, rects: some Sequence<CGRect>) {
+        self.init(cell: cell)
+        for (id, rect) in rects.enumerated() { append(id, in: rect) }
+    }
+
+    private func key(_ p: CGPoint) -> Cell {
+        Cell(x: Int(floor(p.x / cell)), y: Int(floor(p.y / cell)))
+    }
+
+    subscript(_ p: CGPoint) -> [Int] { buckets[key(p)] ?? [] }
+
+    mutating func append(_ id: Int, in rect: CGRect) {
+        let low = key(rect.origin), high = key(CGPoint(x: rect.maxX, y: rect.maxY))
+        for y in low.y...high.y {
+            for x in low.x...high.x { buckets[Cell(x: x, y: y), default: []].append(id) }
+        }
+    }
+
+    @discardableResult
+    func visit(_ rect: CGRect, _ body: (Int) -> Bool) -> Bool {
+        let low = key(rect.origin), high = key(CGPoint(x: rect.maxX, y: rect.maxY))
+        for y in low.y...high.y {
+            for x in low.x...high.x {
+                for id in buckets[Cell(x: x, y: y)] ?? [] where !body(id) { return false }
+            }
+        }
+        return true
+    }
 
     func nearest(to point: CGPoint, nodes: [CityNavGraph.Node], kinds: Set<CityNavGraph.Kind>?) -> Int? {
         guard !nodes.isEmpty else { return nil }
-        let originX = Int(floor(point.x / cell))
-        let originY = Int(floor(point.y / cell))
-        var best: Int?
-        var bestDistance = CGFloat.greatestFiniteMagnitude
-        var ring = 0
-        while ring < 80 {
-            if ring >= 2, bestDistance < CGFloat(ring - 1) * cell { break }
-            let minDX = ring == 0 ? 0 : -ring
-            for dx in minDX...ring {
-                for dy in -ring...ring {
-                    if ring > 0, max(abs(dx), abs(dy)) != ring { continue }
-                    let key = (originX + dx) &* 73856093 ^ (originY + dy) &* 19349663
-                    guard let bucket = buckets[key] else { continue }
-                    for id in bucket {
-                        if let kinds, !kinds.contains(nodes[id].kind) { continue }
-                        let distance = hypot(nodes[id].x - point.x, nodes[id].y - point.y)
-                        if distance < bestDistance - 0.000_01
-                            || (abs(distance - bestDistance) <= 0.000_01 && (best == nil || id < best!)) {
-                            bestDistance = distance
-                            best = id
-                        }
-                    }
-                }
-            }
-            ring += 1
+        let origin = key(point)
+        var best: (CGFloat, Int)?
+        func consider(_ id: Int) {
+            let node = nodes[id]
+            guard kinds?.contains(node.kind) != false else { return }
+            let candidate = (Self.distance2(node.point, point), id)
+            if let best, !(candidate < best) { return }
+            best = candidate
         }
-        if best != nil { return best }
-        for node in nodes {
-            if let kinds, !kinds.contains(node.kind) { continue }
-            let distance = hypot(node.x - point.x, node.y - point.y)
-            if distance < bestDistance - 0.000_01 || (best == nil || (abs(distance - bestDistance) <= 0.000_01 && node.id < best!)) {
-                bestDistance = distance
-                best = node.id
-            }
+        func visit(_ dx: Int, _ dy: Int) {
+            for id in buckets[Cell(x: origin.x + dx, y: origin.y + dy)] ?? [] { consider(id) }
         }
-        return best
+        visit(0, 0)
+        for ring in 1..<80 {
+            let lowerBound = CGFloat(ring - 1) * cell
+            if let best, best.0 < lowerBound * lowerBound { break }
+            for dx in -ring...ring { visit(dx, -ring); visit(dx, ring) }
+            for dy in (-ring + 1)..<ring { visit(-ring, dy); visit(ring, dy) }
+        }
+        if best == nil { for index in nodes.indices { consider(index) } }
+        return best?.1
     }
 
-    static func make(nodes: [CityNavGraph.Node]) -> NodeHash {
-        let cell: CGFloat = 8
-        var buckets: [Int: [Int]] = [:]
-        for node in nodes {
-            let key = Int(floor(node.x / cell)) &* 73856093 ^ Int(floor(node.y / cell)) &* 19349663
-            buckets[key, default: []].append(node.id)
-        }
-        return NodeHash(cell: cell, buckets: buckets)
+    static func bounds(_ a: CGPoint, _ b: CGPoint, padding: CGFloat) -> CGRect {
+        CGRect(x: min(a.x, b.x) - padding, y: min(a.y, b.y) - padding,
+               width: abs(a.x - b.x) + 2 * padding, height: abs(a.y - b.y) + 2 * padding)
+    }
+
+    static func distance2(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = a.x - b.x, dy = a.y - b.y
+        return dx * dx + dy * dy
     }
 }
 
-private struct NavBuilt {
+private struct NavBuilt: Sendable {
     var nodes: [CityNavGraph.Node]
     var neighbors: [[Int]]
     var index: OccupancyIndex
     var chasms: [CGRect]
     var crosswalkSegments: [(CGPoint, CGPoint)]
     var bridgeSegments: [(CGPoint, CGPoint)]
-    var nodeHash: NodeHash
+    var nodeHash: NavGrid
     var doorwayIDs: [String: Int]
     var landingIDs: [String: Int]
     var hubID: Int?
@@ -555,6 +467,7 @@ private final class NavGraphBuilder {
     struct Draft {
         var x: CGFloat
         var y: CGFloat
+        var point: CGPoint { CGPoint(x: x, y: y) }
         var z: CGFloat
         var kind: CityNavGraph.Kind
         var plotID: String?
@@ -581,16 +494,15 @@ private final class NavGraphBuilder {
     let index: OccupancyIndex
     let campgrounds: [CitySceneStaticPaths.Campground]
     let plots: [PlotBox]
-    let plotBuckets: [Int: [Int]]
+    let plotBuckets: NavGrid
     let chasms: [CGRect]
     let deck: CGRect
     let deckLanding: CGRect
     let intersections: [CGPoint]
-    let intersectionBuckets: [Int: [Int]]
+    let intersectionBuckets: NavGrid
     /// Paint centre lines, bucketed for crossing tests.
-    let roadSegments: [TaggedSegment]
-    let roadBuckets: [Int: [Int]]
-    let roadCell: CGFloat = 6
+    let roadSegments: [CityRoadNetwork.Segment]
+    let roadBuckets: NavGrid
 
     var nodes: [Draft] = []
     var links: [Link] = []
@@ -598,11 +510,9 @@ private final class NavGraphBuilder {
     var campLoops: [[Int]] = []
     var waterfront: [CityVoxelWaterfront.Stop: Int] = [:]
     var linkKeys = Set<UInt64>()
-    var buckets: [Int: [Int]] = [:]
+    var buckets = NavGrid(cell: 4)
     var adjacency: [[Int]] = []
-    var adjacencyNodeCount = -1
     var adjacencyLinkCount = -1
-    let hashCell: CGFloat = 4
     let maxLink: CGFloat = 16
 
     init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect,
@@ -615,58 +525,19 @@ private final class NavGraphBuilder {
             PlotBox(id: $0.id, rect: CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d), civic: $0.isCivic)
         }
         self.plots = plots
-        let plotCell: CGFloat = 8
-        var plotBuckets: [Int: [Int]] = [:]
-        for (index, plot) in plots.enumerated() {
-            let x0 = Int(floor(plot.rect.minX / plotCell))
-            let x1 = Int(floor(plot.rect.maxX / plotCell))
-            let y0 = Int(floor(plot.rect.minY / plotCell))
-            let y1 = Int(floor(plot.rect.maxY / plotCell))
-            guard x1 >= x0, y1 >= y0, x1 - x0 < 80, y1 - y0 < 80 else { continue }
-            for y in y0...y1 {
-                for x in x0...x1 {
-                    plotBuckets[Self.cellKey(x, y), default: []].append(index)
-                }
-            }
-        }
-        self.plotBuckets = plotBuckets
+        self.plotBuckets = NavGrid(cell: 8, rects: plots.lazy.map(\.rect))
         self.chasms = scape.plots.filter(\.isCivic).map {
             CGRect(x: $0.x - 4.5, y: $0.y - 4.5, width: $0.w + 9, height: $0.d + 9).insetBy(dx: -0.25, dy: -0.25)
         }
         self.deck = scape.bridgeDeck
         self.deckLanding = CityBridge.gradeBounds.insetBy(dx: -0.7, dy: -0.7)
-        let intersections = Self.intersectionPoints(scape: scape)
+        let roadSegments = scape.roadNetwork.segments
+        let intersections = scape.roadNetwork.intersections.map(\.point)
+            + roadSegments.flatMap { [$0.a, $0.b] } + [CityBridge.join]
         self.intersections = intersections
-        let intersectionCell: CGFloat = 4
-        var intersectionBuckets: [Int: [Int]] = [:]
-        for (index, point) in intersections.enumerated() {
-            let key = Self.cellKey(
-                Int(floor(point.x / intersectionCell)),
-                Int(floor(point.y / intersectionCell))
-            )
-            intersectionBuckets[key, default: []].append(index)
-        }
-        self.intersectionBuckets = intersectionBuckets
-        let roadSegments = Self.taggedSegments(scape: scape)
+        self.intersectionBuckets = NavGrid(cell: 4, rects: intersections.lazy.map { CGRect(origin: $0, size: .zero) })
         self.roadSegments = roadSegments
-        var roadBuckets: [Int: [Int]] = [:]
-        for (index, segment) in roadSegments.enumerated() {
-            let x0 = Int(floor((min(segment.a.x, segment.b.x) - segment.half) / roadCell))
-            let x1 = Int(floor((max(segment.a.x, segment.b.x) + segment.half) / roadCell))
-            let y0 = Int(floor((min(segment.a.y, segment.b.y) - segment.half) / roadCell))
-            let y1 = Int(floor((max(segment.a.y, segment.b.y) + segment.half) / roadCell))
-            guard x1 >= x0, y1 >= y0, x1 - x0 < 200, y1 - y0 < 200 else { continue }
-            for y in y0...y1 {
-                for x in x0...x1 {
-                    roadBuckets[Self.cellKey(x, y), default: []].append(index)
-                }
-            }
-        }
-        self.roadBuckets = roadBuckets
-    }
-
-    static func cellKey(_ x: Int, _ y: Int) -> Int {
-        x &* 73856093 ^ y &* 19349663
+        self.roadBuckets = NavGrid(cell: 6, rects: roadSegments.lazy.map { NavGrid.bounds($0.a, $0.b, padding: $0.half) })
     }
 
     func build() -> NavBuilt {
@@ -892,73 +763,39 @@ private final class NavGraphBuilder {
     // MARK: - Streets
 
     func layStreets() {
-        var tagged: [(points: [(CGFloat, CGFloat)], half: CGFloat)] = []
-        for (index, street) in scape.localStreets.enumerated() {
-            tagged.append((street, scape.localStreetHalfWidth(index)))
-        }
-        // Country walkers follow the verge; there is no painted sidewalk.
-        tagged.append((CityBridge.approach, CityBridge.halfWidth))
-        for road in scape.arterials {
-            tagged.append((road.points, road.halfWidth))
-        }
-        for street in tagged where street.points.count > 1 {
+        for road in roadSegments {
+            let dx = road.b.x - road.a.x, dy = road.b.y - road.a.y
+            let length = hypot(dx, dy)
+            guard length > 0.05, road.hasSidewalks || road.layer == .country || road.layer == .civic else { continue }
+            let tangent = CGPoint(x: dx / length, y: dy / length)
+            let verge = road.half >= 1.5 ? CityRoadNetwork.sidewalkWidth(forHalf: road.half) - 0.16
+                : CityRoadNetwork.landingOffset
+            let offset = road.half + verge
+            let spacing: CGFloat = road.half > 1 ? 4.2 : 4.8
             for side: CGFloat in [-1, 1] {
-                laySide(street.points, half: street.half, side: side)
+                let normal = CGPoint(x: -tangent.y * side, y: tangent.x * side)
+                var previous: Int?
+                var station: CGFloat = 0
+                while true {
+                    let point = CGPoint(x: road.a.x + tangent.x * station + normal.x * offset,
+                                        y: road.a.y + tangent.y * station + normal.y * offset)
+                    if let id = place(point, tangent: tangent, normal: normal) {
+                        if let previous { connect(previous, id) }
+                        previous = id
+                    }
+                    if station == length { break }
+                    station = min(length, station + spacing)
+                }
             }
-        }
-    }
-
-    func laySide(_ points: [(CGFloat, CGFloat)], half: CGFloat, side: CGFloat) {
-        // Lamps sit near the curb. Walk along the outer part of a full
-        // sidewalk, then turn in toward a zebra's curb landing as needed.
-        let verge = half >= 1.5 ? CityRoadNetwork.sidewalkWidth(forHalf: half) - 0.16
-                               : CityRoadNetwork.landingOffset
-        let offset = half + verge
-        var samples: [(CGPoint, CGPoint, CGPoint)] = []
-        for (start, end) in zip(points, points.dropFirst()) {
-            let startPoint = CGPoint(x: start.0, y: start.1)
-            let endPoint = CGPoint(x: end.0, y: end.1)
-            let delta = CGPoint(x: endPoint.x - startPoint.x, y: endPoint.y - startPoint.y)
-            let length = hypot(delta.x, delta.y)
-            guard length > 0.05 else { continue }
-            let tangent = CGPoint(x: delta.x / length, y: delta.y / length)
-            let normal = CGPoint(x: -tangent.y * side, y: tangent.x * side)
-            let spacing: CGFloat = half > 1 ? 4.2 : 4.8
-            var distance: CGFloat = 0
-            while distance <= length {
-                let base = CGPoint(
-                    x: startPoint.x + tangent.x * distance + normal.x * offset,
-                    y: startPoint.y + tangent.y * distance + normal.y * offset
-                )
-                samples.append((base, tangent, normal))
-                if distance == length { break }
-                distance = min(length, distance + spacing)
-            }
-        }
-        var previous: Int?
-        for sample in samples {
-            guard let id = place(sample.0, tangent: sample.1, normal: sample.2) else { continue }
-            if let previous {
-                connect(previous, id)
-            }
-            previous = id
         }
     }
 
     func place(_ point: CGPoint, tangent: CGPoint, normal: CGPoint) -> Int? {
-        let shifts: [CGPoint] = [
-            .zero,
-            CGPoint(x: tangent.x * 0.55, y: tangent.y * 0.55),
-            CGPoint(x: -tangent.x * 0.55, y: -tangent.y * 0.55),
-            CGPoint(x: tangent.x * 1.05, y: tangent.y * 1.05),
-            CGPoint(x: -tangent.x * 1.05, y: -tangent.y * 1.05),
-            CGPoint(x: normal.x * 0.4, y: normal.y * 0.4),
-            CGPoint(x: normal.x * 0.75, y: normal.y * 0.75),
-            CGPoint(x: tangent.x * 0.6 + normal.x * 0.45, y: tangent.y * 0.6 + normal.y * 0.45),
-            CGPoint(x: -tangent.x * 0.6 + normal.x * 0.45, y: -tangent.y * 0.6 + normal.y * 0.45),
-        ]
-        for shift in shifts {
-            let candidate = CGPoint(x: point.x + shift.x, y: point.y + shift.y)
+        let shifts: [(CGFloat, CGFloat)] = [(0, 0), (0.55, 0), (-0.55, 0), (1.05, 0), (-1.05, 0),
+                                            (0, 0.4), (0, 0.75), (0.6, 0.45), (-0.6, 0.45)]
+        for (along, away) in shifts {
+            let candidate = CGPoint(x: point.x + along * tangent.x + away * normal.x,
+                                    y: point.y + along * tangent.y + away * normal.y)
             if let placed = accept(candidate) {
                 return addNode(candidate, kind: placed.kind, z: placed.z, plotID: placed.plotID)
             }
@@ -969,62 +806,19 @@ private final class NavGraphBuilder {
     func layCrosswalks() {
         layPaintedCrosswalks()
         layConnectorCrossings()
-        let segments = Self.taggedSegments(scape: scape, includeArterials: false)
-        guard !segments.isEmpty else { return }
-        let cell: CGFloat = 6
-        func hash(_ x: Int, _ y: Int) -> Int { x &* 73856093 ^ y &* 19349663 }
-        var buckets: [Int: [Int]] = [:]
-        for (index, segment) in segments.enumerated() {
-            let minX = min(segment.a.x, segment.b.x) - 0.5
-            let maxX = max(segment.a.x, segment.b.x) + 0.5
-            let minY = min(segment.a.y, segment.b.y) - 0.5
-            let maxY = max(segment.a.y, segment.b.y) + 0.5
-            let x0 = Int(floor(minX / cell))
-            let x1 = Int(floor(maxX / cell))
-            let y0 = Int(floor(minY / cell))
-            let y1 = Int(floor(maxY / cell))
-            guard x1 >= x0, y1 >= y0, x1 - x0 < 200, y1 - y0 < 200 else { continue }
-            for x in x0...x1 {
-                for y in y0...y1 {
-                    buckets[hash(x, y), default: []].append(index)
-                }
-            }
-        }
-        var seen = Set<Int>()
-        for raw in intersections {
-            let qx = Int((raw.x * 5).rounded())
-            let qy = Int((raw.y * 5).rounded())
-            guard seen.insert(qx &* 73856093 ^ qy &* 19349663).inserted else { continue }
-            let ix = Int(floor(raw.x / cell))
-            let iy = Int(floor(raw.y / cell))
-            var matched: [Int] = []
-            var used = Set<Int>()
-            for dx in -1...1 {
-                for dy in -1...1 {
-                    guard let bucket = buckets[hash(ix + dx, iy + dy)] else { continue }
-                    for index in bucket where used.insert(index).inserted {
-                        if distanceSquared(raw, segments[index].a, segments[index].b) < 0.35 * 0.35 {
-                            matched.append(index)
-                        }
-                    }
-                }
-            }
-            // A single segment endpoint is a bend or a dead end, not a crossing.
-            guard matched.count >= 2 else { continue }
-            for index in matched {
-                let segment = segments[index]
-                let delta = CGPoint(x: segment.b.x - segment.a.x, y: segment.b.y - segment.a.y)
-                let length = hypot(delta.x, delta.y)
-                guard length > 0.05 else { continue }
-                let tangent = CGPoint(x: delta.x / length, y: delta.y / length)
-                let normal = CGPoint(x: -tangent.y, y: tangent.x)
-                let offset = segment.half + 0.33
-                let left = CGPoint(x: raw.x + normal.x * offset, y: raw.y + normal.y * offset)
-                let right = CGPoint(x: raw.x - normal.x * offset, y: raw.y - normal.y * offset)
-                guard let leftID = place(left, tangent: tangent, normal: normal),
-                      let rightID = place(right, tangent: tangent, normal: CGPoint(x: -normal.x, y: -normal.y))
+        for junction in scape.roadNetwork.intersections {
+            let p = junction.point
+            for (half, tangent, normal) in [
+                (junction.horizontalHalf, CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 1)),
+                (junction.verticalHalf, CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 0)),
+            ] where half < CityRoadNetwork.crosswalkMinimumHalfWidth {
+                let reach = half + CityRoadNetwork.landingOffset
+                let a = CGPoint(x: p.x + normal.x * reach, y: p.y + normal.y * reach)
+                let b = CGPoint(x: p.x - normal.x * reach, y: p.y - normal.y * reach)
+                guard let first = place(a, tangent: tangent, normal: normal),
+                      let second = place(b, tangent: tangent, normal: CGPoint(x: -normal.x, y: -normal.y))
                 else { continue }
-                _ = tryConnect(leftID, rightID)
+                _ = tryConnect(first, second)
             }
         }
     }
@@ -1238,7 +1032,6 @@ private final class NavGraphBuilder {
     func doorwayPoint(for plot: CityPlot) -> CGPoint? {
         let slab = CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d)
         let inner = slab.insetBy(dx: 0.4, dy: 0.4)
-        var candidates: [CGPoint] = []
         if let building = plot.buildings.max(by: { lhs, rhs in
             let left = lhs.bw * lhs.bd
             let right = rhs.bw * rhs.bd
@@ -1262,22 +1055,16 @@ private final class NavGraphBuilder {
                 let tangent = CGPoint(x: -direction.y, y: direction.x)
                 for along in [CGFloat(0), -0.9, 0.9, -1.8, 1.8] {
                     for distance in [CGFloat(0.48), 0.85, 1.2] {
-                        candidates.append(CGPoint(
-                            x: origin.x + direction.x * distance + tangent.x * along,
-                            y: origin.y + direction.y * distance + tangent.y * along
-                        ))
+                        let candidate = CGPoint(x: origin.x + direction.x * distance + tangent.x * along,
+                                                y: origin.y + direction.y * distance + tangent.y * along)
+                        if inner.contains(candidate), accept(candidate) != nil { return candidate }
                     }
                 }
             }
         }
-        candidates.append(CGPoint(x: slab.midX, y: slab.maxY - 0.85))
-        candidates.append(CGPoint(x: slab.maxX - 0.85, y: slab.midY))
-        candidates.append(CGPoint(x: slab.minX + 0.85, y: slab.midY))
-        candidates.append(CGPoint(x: slab.midX, y: slab.minY + 0.85))
-        for candidate in candidates where inner.contains(candidate) && accept(candidate) != nil {
-            return candidate
-        }
-        return nil
+        return [CGPoint(x: slab.midX, y: slab.maxY - 0.85), CGPoint(x: slab.maxX - 0.85, y: slab.midY),
+                CGPoint(x: slab.minX + 0.85, y: slab.midY), CGPoint(x: slab.midX, y: slab.minY + 0.85)]
+            .first { inner.contains($0) && accept($0) != nil }
     }
 
     func layLandings() {
@@ -1430,47 +1217,21 @@ private final class NavGraphBuilder {
         }
     }
 
-    func linkCandidates(_ id: Int, candidates: [Int], limit: Int) -> Bool {
-        var best: [(CGFloat, Int)] = []
-        best.reserveCapacity(candidates.count)
-        for other in candidates where other != id {
-            best.append((dist2(id, other), other))
-        }
-        best.sort { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
-        var tried = 0
-        for candidate in best {
-            if tried >= limit { break }
-            if linkKeys.contains(pairKey(id, candidate.1)) { continue }
-            let gap = hypot(nodes[id].x - nodes[candidate.1].x, nodes[id].y - nodes[candidate.1].y)
-            if gap > maxLink { continue }
-            tried += 1
-            if tryConnect(id, candidate.1) || bend(id, candidate.1) { return true }
-        }
+    func linkCandidates<S: Sequence>(_ id: Int, candidates: S, limit: Int) -> Bool where S.Element == Int {
+        let maximum = maxLink * maxLink
+        let ranked = candidates.lazy.filter { $0 != id && !self.linkKeys.contains(self.pairKey(id, $0)) }
+            .map { (self.dist2(id, $0), $0) }.filter { $0.0 <= maximum }.sorted { $0 < $1 }
+        for (_, other) in ranked.prefix(limit) where tryConnect(id, other) || bend(id, other) { return true }
         return false
     }
 
-    func linkNearby(
-        _ id: Int,
-        radius: CGFloat,
-        kinds: Set<CityNavGraph.Kind>?,
-        limit: Int,
-        required: [Bool]? = nil
-    ) -> Bool {
-        var best: [(CGFloat, Int)] = []
-        for other in nearbyIDs(id, radius: radius) where other != id {
-            if let kinds, !kinds.contains(nodes[other].kind) { continue }
-            if let required, other >= required.count || !required[other] { continue }
-            best.append((dist2(id, other), other))
-        }
-        best.sort { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 < $1.0 }
-        var tried = 0
-        for candidate in best {
-            if tried >= limit { break }
-            if linkKeys.contains(pairKey(id, candidate.1)) { continue }
-            tried += 1
-            if tryConnect(id, candidate.1) || bend(id, candidate.1) { return true }
-        }
-        return false
+    func linkNearby(_ id: Int, radius: CGFloat, kinds: Set<CityNavGraph.Kind>?, limit: Int,
+                    required: [Bool]? = nil) -> Bool {
+        linkCandidates(id, candidates: nearbyIDs(id, radius: radius).lazy.filter { other in
+            (kinds?.contains(self.nodes[other].kind) ?? true) && (required.map { mask in
+                mask.indices.contains(other) && mask[other]
+            } ?? true)
+        }, limit: limit)
     }
 
     func spur(from origin: Int) {
@@ -1504,27 +1265,19 @@ private final class NavGraphBuilder {
         }
     }
 
-    func dist2(_ a: Int, _ b: Int) -> CGFloat {
-        let dx = nodes[a].x - nodes[b].x
-        let dy = nodes[a].y - nodes[b].y
-        return dx * dx + dy * dy
-    }
+    func dist2(_ a: Int, _ b: Int) -> CGFloat { NavGrid.distance2(nodes[a].point, nodes[b].point) }
 
     func compact(hub: Int?) -> NavBuilt {
         guard let hub, nodes.indices.contains(hub) else {
             return emptyBuilt()
         }
-        let keep = Set(self.component(of: hub))
-        let orderedKeep = keep.sorted()
+        let orderedKeep = component(of: hub).sorted()
         // A doorway that failed to join is dropped with its fragment. Re-home it
         // onto the nearest kept sidewalk/apron node inside the same plot so every
         // GPU plot still has a doorway on the hub component.
+        let existingDoors = Set(orderedKeep.compactMap { nodes[$0].kind == .doorway ? nodes[$0].plotID : nil })
         var claimed = Set<Int>()
-        for plot in plots where !plot.civic {
-            let existing = nodes.enumerated().contains { id, node in
-                keep.contains(id) && node.kind == .doorway && node.plotID == plot.id
-            }
-            if existing { continue }
+        for plot in plots where !plot.civic && !existingDoors.contains(plot.id) {
             // Hosts come from inside the slab only, so they already stand at
             // podium height; no street-level node is lifted onto the slab.
             if let host = nearestKeptNode(in: plot, orderedKeep: orderedKeep), !claimed.contains(host) {
@@ -1534,13 +1287,12 @@ private final class NavGraphBuilder {
             }
         }
         var remap = [Int](repeating: -1, count: nodes.count)
-        var kept: [Draft] = []
-        kept.reserveCapacity(keep.count)
-        for id in nodes.indices where keep.contains(id) {
-            remap[id] = kept.count
-            kept.append(nodes[id])
+        let finalNodes = orderedKeep.enumerated().map { index, id in
+            remap[id] = index
+            let draft = nodes[id]
+            return CityNavGraph.Node(id: index, x: draft.x, y: draft.y, z: draft.z, kind: draft.kind, plotID: draft.plotID)
         }
-        var neighbors = Array(repeating: [Int](), count: kept.count)
+        var neighbors = Array(repeating: [Int](), count: finalNodes.count)
         var crosswalks: [(CGPoint, CGPoint)] = []
         var bridges: [(CGPoint, CGPoint)] = []
         for link in links {
@@ -1550,22 +1302,16 @@ private final class NavGraphBuilder {
             guard a >= 0, b >= 0, a != b else { continue }
             neighbors[a].append(b)
             neighbors[b].append(a)
-            let pa = CGPoint(x: kept[a].x, y: kept[a].y)
-            let pb = CGPoint(x: kept[b].x, y: kept[b].y)
+            let pa = finalNodes[a].point, pb = finalNodes[b].point
             if link.kind == .crosswalk {
                 crosswalks.append((pa, pb))
             }
-            if link.kind == .bridge || kept[a].kind == .bridge || kept[b].kind == .bridge
-                || kept[a].kind == .transit || kept[b].kind == .transit {
+            if link.kind == .bridge || finalNodes[a].kind == .bridge || finalNodes[b].kind == .bridge
+                || finalNodes[a].kind == .transit || finalNodes[b].kind == .transit {
                 bridges.append((pa, pb))
             }
         }
-        for index in neighbors.indices {
-            neighbors[index] = Array(Set(neighbors[index])).sorted()
-        }
-        let finalNodes: [CityNavGraph.Node] = kept.enumerated().map { index, draft in
-            CityNavGraph.Node(id: index, x: draft.x, y: draft.y, z: draft.z, kind: draft.kind, plotID: draft.plotID)
-        }
+        for index in neighbors.indices { neighbors[index].sort() }
         var doors: [String: Int] = [:]
         var landings: [String: Int] = [:]
         var hubID: Int?
@@ -1588,7 +1334,7 @@ private final class NavGraphBuilder {
             chasms: chasms,
             crosswalkSegments: crosswalks,
             bridgeSegments: bridges,
-            nodeHash: NodeHash.make(nodes: finalNodes),
+            nodeHash: NavGrid(cell: 8, rects: finalNodes.lazy.map { CGRect(origin: $0.point, size: .zero) }),
             doorwayIDs: doors,
             landingIDs: landings,
             hubID: hubID,
@@ -1628,7 +1374,7 @@ private final class NavGraphBuilder {
             chasms: chasms,
             crosswalkSegments: [],
             bridgeSegments: [],
-            nodeHash: NodeHash(cell: 8, buckets: [:]),
+            nodeHash: NavGrid(cell: 8),
             doorwayIDs: [:],
             landingIDs: [:],
             hubID: nil
@@ -1655,8 +1401,7 @@ private final class NavGraphBuilder {
         }
         let id = nodes.count
         nodes.append(Draft(x: point.x, y: point.y, z: z, kind: kind, plotID: plotID))
-        let key = hashKey(point)
-        buckets[key, default: []].append(id)
+        buckets.append(id, in: CGRect(origin: point, size: .zero))
         return id
     }
 
@@ -1755,25 +1500,14 @@ private final class NavGraphBuilder {
     /// Point samples matching `CityNavGraph.isClear`. Never changes the
     /// link kind: a strict link that touches asphalt is refused.
     func confirm(_ a: CGPoint, _ b: CGPoint, kind: LinkKind) -> Bool {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let length = hypot(dx, dy)
-        if length < 0.000_001 { return true }
-        let steps = max(1, Int(ceil(Double(length / 0.15))))
-        for step in 0...steps {
-            let t = CGFloat(step) / CGFloat(steps)
-            let point = CGPoint(x: a.x + dx * t, y: a.y + dy * t)
-            if containsChasm(point) { return false }
+        checkedSegment(a, b) { point in
+            guard !containsChasm(point) else { return false }
             let hit = index.hit(point)
-            if hit.hard { return false }
-            if hit.river, kind != .bridge,
-               kind != .waterfront || CityVoxelWaterfront.walkingSurface(at: point) == nil { return false }
-            if hit.road || hit.avenue || hit.intersection {
-                if kind == .bridge { continue }
-                if kind != .crosswalk { return false }
-            }
+            guard !hit.hard else { return false }
+            if kind == .bridge { return true }
+            if hit.river, kind != .waterfront || CityVoxelWaterfront.walkingSurface(at: point) == nil { return false }
+            return !(hit.road || hit.avenue || hit.intersection) || kind == .crosswalk
         }
-        return true
     }
 
     func classify(_ a: CGPoint, _ b: CGPoint) -> LinkKind? {
@@ -1842,19 +1576,12 @@ private final class NavGraphBuilder {
     }
 
     func roadSegments(near a: CGPoint, _ b: CGPoint) -> [Int] {
-        let cell = roadCell
-        let x0 = Int(floor((min(a.x, b.x) - 3.5) / cell)), x1 = Int(floor((max(a.x, b.x) + 3.5) / cell))
-        let y0 = Int(floor((min(a.y, b.y) - 3.5) / cell)), y1 = Int(floor((max(a.y, b.y) + 3.5) / cell))
-        var seen = Set<Int>()
-        var out: [Int] = []
-        for y in y0...y1 {
-            for x in x0...x1 {
-                for index in roadBuckets[Self.cellKey(x, y)] ?? [] where seen.insert(index).inserted {
-                    out.append(index)
-                }
-            }
+        var hits = Set<Int>()
+        roadBuckets.visit(NavGrid.bounds(a, b, padding: 3.5)) {
+            hits.insert($0)
+            return true
         }
-        return out.sorted()
+        return hits.sorted()
     }
 
     func accept(_ point: CGPoint) -> (kind: CityNavGraph.Kind, z: CGFloat, plotID: String?)? {
@@ -1878,40 +1605,7 @@ private final class NavGraphBuilder {
 
     // MARK: - Queries
 
-    func segmentHit(_ a: CGPoint, _ b: CGPoint) -> HitMask {
-        var mask = HitMask()
-        let box = CGRect(
-            x: min(a.x, b.x) - 0.35,
-            y: min(a.y, b.y) - 0.35,
-            width: abs(a.x - b.x) + 0.7,
-            height: abs(a.y - b.y) + 0.7
-        )
-        index.visit(overlapping: box) { footprint in
-            let clearance = CityNavGraph.blockers[footprint.tag] ?? -1
-            guard clearance >= 0 else { return true }
-            let expanded = footprint.rect.insetBy(dx: -clearance, dy: -clearance)
-            guard citySegmentIntersects(a, b, expanded) else { return true }
-            switch footprint.tag {
-            case _ where CityNavGraph.hardTags.contains(footprint.tag):
-                mask.hard = true
-            case .road: mask.road = true
-            case .avenue: mask.avenue = true
-            case .intersection: mask.intersection = true
-            case .river: mask.river = true
-            default: break
-            }
-            return !mask.hard
-        }
-        if !mask.hard {
-            for polygon in index.polygons {
-                let clearance = CityNavGraph.blockers[polygon.tag] ?? -1
-                guard clearance >= 0, polygon.intersects(segmentFrom: a, to: b, clearance: clearance) else { continue }
-                if polygon.tag == .river { mask.river = true }
-                if polygon.tag == .avenue { mask.avenue = true }
-            }
-        }
-        return mask
-    }
+    func segmentHit(_ a: CGPoint, _ b: CGPoint) -> HitMask { index.hit(from: a, to: b) }
 
     func containsChasm(_ point: CGPoint) -> Bool {
         chasms.contains { $0.contains(point) }
@@ -1955,136 +1649,68 @@ private final class NavGraphBuilder {
     }
 
     func plot(at point: CGPoint) -> PlotBox? {
-        let cell: CGFloat = 8
-        let key = Self.cellKey(Int(floor(point.x / cell)), Int(floor(point.y / cell)))
-        guard let bucket = plotBuckets[key] else { return nil }
-        for index in bucket where plots[index].rect.contains(point) {
-            return plots[index]
-        }
-        return nil
+        plotBuckets[point].first(where: { plots[$0].rect.contains(point) }).map { plots[$0] }
     }
 
-    func plazaPlot(near point: CGPoint) -> String? {
-        plot(at: point)?.id
-    }
+    func plazaPlot(near point: CGPoint) -> String? { plot(at: point)?.id }
 
     func nearIntersection(_ point: CGPoint, radius: CGFloat) -> Bool {
-        let radiusSquared = radius * radius
-        let cell: CGFloat = 4
-        let reach = Int(ceil(radius / cell))
-        let ix = Int(floor(point.x / cell))
-        let iy = Int(floor(point.y / cell))
-        for y in (iy - reach)...(iy + reach) {
-            for x in (ix - reach)...(ix + reach) {
-                guard let bucket = intersectionBuckets[Self.cellKey(x, y)] else { continue }
-                for index in bucket {
-                    let hit = intersections[index]
-                    let dx = hit.x - point.x
-                    let dy = hit.y - point.y
-                    if dx * dx + dy * dy <= radiusSquared { return true }
-                }
-            }
+        !intersectionBuckets.visit(NavGrid.bounds(point, point, padding: radius)) {
+            NavGrid.distance2(intersections[$0], point) > radius * radius
         }
-        return false
     }
 
     func nearestExisting(_ point: CGPoint, radius: CGFloat) -> Int? {
-        let ix = Int(floor(point.x / hashCell))
-        let iy = Int(floor(point.y / hashCell))
-        let reach = Int(ceil(radius / hashCell)) + 1
-        var best: Int?
-        var bestDistance = radius
-        for x in (ix - reach)...(ix + reach) {
-            for y in (iy - reach)...(iy + reach) {
-                guard let bucket = buckets[x &* 73856093 ^ y &* 19349663] else { continue }
-                for id in bucket {
-                    let distance = hypot(nodes[id].x - point.x, nodes[id].y - point.y)
-                    if distance <= bestDistance + 0.000_01 && (best == nil || distance < bestDistance || id < best!) {
-                        bestDistance = distance
-                        best = id
-                    }
-                }
-            }
+        nearestExistingList(point, radius: radius).min {
+            (NavGrid.distance2(nodes[$0].point, point), $0) < (NavGrid.distance2(nodes[$1].point, point), $1)
         }
-        return best
     }
 
     func nearbyIDs(_ id: Int, radius: CGFloat) -> [Int] {
-        nearestExistingList(CGPoint(x: nodes[id].x, y: nodes[id].y), radius: radius)
+        nearestExistingList(nodes[id].point, radius: radius)
     }
 
     func nearestExistingList(_ point: CGPoint, radius: CGFloat) -> [Int] {
-        let ix = Int(floor(point.x / hashCell))
-        let iy = Int(floor(point.y / hashCell))
-        let reach = Int(ceil(radius / hashCell)) + 1
         var result: [Int] = []
-        let radiusSquared = radius * radius
-        for x in (ix - reach)...(ix + reach) {
-            for y in (iy - reach)...(iy + reach) {
-                guard let bucket = buckets[x &* 73856093 ^ y &* 19349663] else { continue }
-                for id in bucket {
-                    let dx = nodes[id].x - point.x
-                    let dy = nodes[id].y - point.y
-                    if dx * dx + dy * dy <= radiusSquared { result.append(id) }
-                }
-            }
+        buckets.visit(NavGrid.bounds(point, point, padding: radius)) {
+            if NavGrid.distance2(nodes[$0].point, point) <= radius * radius { result.append($0) }
+            return true
         }
         return result
     }
 
-    func hashKey(_ point: CGPoint) -> Int {
-        Int(floor(point.x / hashCell)) &* 73856093 ^ Int(floor(point.y / hashCell)) &* 19349663
-    }
-
-    func degrees() -> [Int] {
-        var degree = [Int](repeating: 0, count: nodes.count)
-        for link in links {
-            degree[link.a] += 1
-            degree[link.b] += 1
-        }
-        return degree
-    }
+    func degrees() -> [Int] { cachedAdjacency().map(\.count) }
 
     func cachedAdjacency() -> [[Int]] {
-        if adjacencyNodeCount == nodes.count, adjacencyLinkCount == links.count, adjacency.count == nodes.count {
-            return adjacency
+        if adjacencyLinkCount != links.count || adjacency.count != nodes.count {
+            adjacency = Array(repeating: [], count: nodes.count)
+            for link in links {
+                adjacency[link.a].append(link.b)
+                adjacency[link.b].append(link.a)
+            }
+            adjacencyLinkCount = links.count
         }
-        var next = Array(repeating: [Int](), count: nodes.count)
-        for link in links {
-            next[link.a].append(link.b)
-            next[link.b].append(link.a)
-        }
-        adjacency = next
-        adjacencyNodeCount = nodes.count
-        adjacencyLinkCount = links.count
-        return next
+        return adjacency
     }
 
     func componentLists() -> [[Int]] {
         let adjacency = cachedAdjacency()
-        var seen = [Bool](repeating: false, count: nodes.count)
+        var seen = [Bool](repeating: false, count: adjacency.count)
         var components: [[Int]] = []
-        for start in nodes.indices where !seen[start] {
-            var component: [Int] = []
-            var stack = [start]
-            seen[start] = true
-            while let id = stack.popLast() {
-                component.append(id)
-                for next in adjacency[id] where !seen[next] {
-                    seen[next] = true
-                    stack.append(next)
-                }
-            }
-            components.append(component)
+        for start in adjacency.indices where !seen[start] {
+            components.append(Self.component(from: start, adjacency: adjacency, seen: &seen))
         }
         return components
     }
 
     func component(of start: Int) -> [Int] {
         let adjacency = cachedAdjacency()
-        var seen = [Bool](repeating: false, count: nodes.count)
-        var stack = [start]
-        var component: [Int] = []
+        var seen = [Bool](repeating: false, count: adjacency.count)
+        return Self.component(from: start, adjacency: adjacency, seen: &seen)
+    }
+
+    private static func component(from start: Int, adjacency: [[Int]], seen: inout [Bool]) -> [Int] {
+        var stack = [start], component: [Int] = []
         seen[start] = true
         while let id = stack.popLast() {
             component.append(id)
@@ -2131,76 +1757,4 @@ private final class NavGraphBuilder {
         return CGPoint(x: rect.minX, y: rect.maxY - remaining)
     }
 
-    static func intersectionPoints(scape: CityScape) -> [CGPoint] {
-        var points = cityStreetIntersectionPoints(scape: scape).map { CGPoint(x: $0.0, y: $0.1) }
-        points.append(CityBridge.join)
-        points.append(contentsOf: scape.localStreets.flatMap { $0.map { CGPoint(x: $0.0, y: $0.1) } })
-        let segments = taggedSegments(scape: scape)
-        let cell: CGFloat = 12
-        func hash(_ x: Int, _ y: Int) -> Int { x &* 73856093 ^ y &* 19349663 }
-        var buckets: [Int: [Int]] = [:]
-        for (index, segment) in segments.enumerated() {
-            let x0 = Int(floor(min(segment.a.x, segment.b.x) / cell))
-            let x1 = Int(floor(max(segment.a.x, segment.b.x) / cell))
-            let y0 = Int(floor(min(segment.a.y, segment.b.y) / cell))
-            let y1 = Int(floor(max(segment.a.y, segment.b.y) / cell))
-            guard x1 >= x0, y1 >= y0, x1 - x0 < 100, y1 - y0 < 100 else { continue }
-            for x in x0...x1 {
-                for y in y0...y1 {
-                    buckets[hash(x, y), default: []].append(index)
-                }
-            }
-        }
-        var seenPairs = Set<UInt64>()
-        for (index, segment) in segments.enumerated() {
-            let x0 = Int(floor(min(segment.a.x, segment.b.x) / cell))
-            let x1 = Int(floor(max(segment.a.x, segment.b.x) / cell))
-            let y0 = Int(floor(min(segment.a.y, segment.b.y) / cell))
-            let y1 = Int(floor(max(segment.a.y, segment.b.y) / cell))
-            guard x1 >= x0, y1 >= y0, x1 - x0 < 100, y1 - y0 < 100 else { continue }
-            for x in x0...x1 {
-                for y in y0...y1 {
-                    for other in buckets[hash(x, y), default: []] where other > index {
-                        let key = (UInt64(index) << 32) | UInt64(other)
-                        guard seenPairs.insert(key).inserted else { continue }
-                        if let hit = citySegmentCrossing(segment.a, segment.b, segments[other].a, segments[other].b) {
-                            points.append(hit)
-                        }
-                    }
-                }
-            }
-        }
-        return points
-    }
-
-    struct TaggedSegment {
-        var a: CGPoint
-        var b: CGPoint
-        var half: CGFloat
-    }
-
-    static func taggedSegments(scape: CityScape, includeArterials: Bool = true) -> [TaggedSegment] {
-        var segments: [TaggedSegment] = []
-        func append(_ lines: [[(CGFloat, CGFloat)]], half: CGFloat) {
-            for line in lines {
-                for (start, end) in zip(line, line.dropFirst()) {
-                    let a = CGPoint(x: start.0, y: start.1)
-                    let b = CGPoint(x: end.0, y: end.1)
-                    if hypot(a.x - b.x, a.y - b.y) > 0.05 {
-                        segments.append(TaggedSegment(a: a, b: b, half: half))
-                    }
-                }
-            }
-        }
-        for (index, street) in scape.localStreets.enumerated() {
-            append([street], half: scape.localStreetHalfWidth(index))
-        }
-        if includeArterials {
-            append([CityBridge.approach, CityBridge.stub], half: CityBridge.halfWidth)
-            for road in scape.arterials {
-                append([road.points], half: road.halfWidth)
-            }
-        }
-        return segments
-    }
 }

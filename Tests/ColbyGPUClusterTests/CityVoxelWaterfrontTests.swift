@@ -196,17 +196,26 @@ final class CityVoxelWaterfrontTests: XCTestCase {
         let rowingPose = CityVoxelActors(agent: rower, field: field, reduceMotion: true, oarGripX: Craft.rowerGripX(frame: pose.frame))
         XCTAssertLessThan(rowingPose.height, passengerPose.height)
         let model = Craft.rowboat(frame: pose.frame, rower: rowingPose)
-        let expected = Craft.rowboatBox(center: pose.position, angle: 0, rowerHeight: rowingPose.height, rowing: true)
+        let expected = model.worldBox(at: pose.position, z: CityWaterline.surfaceZ)
         XCTAssertEqual(expected.maxZ - CityWaterline.surfaceZ, model.worldExtent.height, accuracy: 1e-6)
         XCTAssertEqual(expected.maxY - pose.position.y, model.worldExtent.halfY, accuracy: 1e-6)
 
-        var renderer = CityRenderer(scape: fixture.scape, staticPaths: fixture.paths, reduceMotion: true, renderStyle: .voxel)
+        var renderer = CityRenderer(scape: fixture.scape, staticPaths: fixture.paths, reduceMotion: true)
         renderer.voxelFrame = field
         var queue = CityLiveQueue()
         renderer.enqueueVoxelRowboat(queue: &queue, pose: pose, rower: rower,
                                      visibleRect: expected.projectedBounds.insetBy(dx: -16, dy: -16), lighting: field.lighting)
         let vessel = try XCTUnwrap(queue.sortedItems().first { $0.id == "river-rowboat" })
         XCTAssertEqual(vessel.anchor.z, CityWaterline.surfaceZ)
+        let rotated = model.worldBox(at: pose.position, z: CityWaterline.surfaceZ, angle: pose.angle)
+        // The queue translates the cached local box after rotation. Rounding
+        // can differ by an ulp from rotating directly at the world anchor.
+        XCTAssertEqual(vessel.box.minX, rotated.minX, accuracy: 1e-12)
+        XCTAssertEqual(vessel.box.maxX, rotated.maxX, accuracy: 1e-12)
+        XCTAssertEqual(vessel.box.minY, rotated.minY, accuracy: 1e-12)
+        XCTAssertEqual(vessel.box.maxY, rotated.maxY, accuracy: 1e-12)
+        XCTAssertEqual(vessel.box.minZ, rotated.minZ, accuracy: 1e-12)
+        XCTAssertEqual(vessel.box.maxZ, rotated.maxZ, accuracy: 1e-12)
         XCTAssertGreaterThan(vessel.box.maxZ, CityWaterline.surfaceZ + CityScale.Watercraft.rowboat.height)
     }
 

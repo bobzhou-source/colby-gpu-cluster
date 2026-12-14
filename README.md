@@ -281,8 +281,8 @@ Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay
 unknown rather than becoming zero.
 
-Settings also manages theme, **Diorama style** (Voxel or Classic sprites), a
-day/night preview, start-at-login, and refresh cadence. Set **Cluster username**
+Settings also manages theme, day/night preview, start-at-login, and refresh
+cadence. Set **Cluster username**
 in Advanced to highlight your running and pending jobs. Leave it blank to use
 the username from your SSH config.
 
@@ -339,8 +339,17 @@ node finishing work (`n7`), an empty drained node (`n8`), and a down node
 `--city-focus-port` centers the camera between the quay and the berth.
 The render log reports whether the ferry is docked at the selected time.
 
-Use `--render-style voxel` (default) or `--render-style sprites` to compare
-the two renderers. Voxel mode sculpts the campus buildings, island crags,
+Record the same view as H.264 with the simulation advancing exactly one
+frame interval at a time. `--city-t-end` animates the day fraction, and
+`--city-night-weather` switches weather as the sun's shadows fade out:
+
+```bash
+.build/release/ColbyGPUCluster --record-video /tmp/dusk.mp4 --duration 4 --fps 15 \
+  --city-size 1280x720 --city-scale 1 --city-scenario incidents --city-focus n2 \
+  --city-camera-scale 4 --city-t 0.65 --city-t-end 0.9 --city-weather clear --city-night-weather rain
+```
+
+The voxel renderer sculpts the campus buildings, island crags,
 trees, walkers, corgis and both guardians. Try `--city-scenario full` to
 wake the stone guardian, or `--city-identity avery --city-t 0.95` to see
 the demo's own-job lights. `--city-weather auto` derives weather from the fixture;

@@ -25,7 +25,7 @@ final class CityBaseLayerTests: XCTestCase {
         )
     }
 
-    func testKeyExcludesCameraOccupancyAndDensity() {
+    func testKeyIgnoresOccupancyAndCameraNudgesWithinTheSameRasterBucket() {
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
         let node = ClusterNode(
             name: "n4", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed",
@@ -33,7 +33,6 @@ final class CityBaseLayerTests: XCTestCase {
             memoryMB: SchedulerAllocation(total: 100, allocated: 20), kind: .cpu
         )
         let snapshot = ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [node])
-        let scape = CityScape.build(snapshot: snapshot)
         let busyNode = ClusterNode(
             name: "n4", gres: [], state: "MIXED", status: .busy, stateLabel: "Busy",
             jobs: [],
@@ -41,25 +40,24 @@ final class CityBaseLayerTests: XCTestCase {
             memoryMB: SchedulerAllocation(total: 100, allocated: 90), kind: .cpu
         )
         let busy = ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [busyNode])
-        let busyScape = CityScape.build(snapshot: busy)
         let viewport = CGSize(width: 800, height: 600)
         let camera = CityCamera(scale: 1.1, translation: CGSize(width: 12, height: -4))
         let moved = CityCamera(scale: 1.15, translation: CGSize(width: 40, height: 18))
 
         let idleKey = CityBaseRenderKey.make(
-            scape: scape, geometrySignature: CityScape.geometrySignature(of: snapshot),
-            stages: ["n4": 1], viewport: viewport, displayScale: 2, paletteBucket: 40,
+            geometrySignature: CityScape.geometrySignature(of: snapshot),
+            viewport: viewport, displayScale: 2, paletteBucket: 40,
             camera: camera, band: .province, storm: false
         )
         let jobKey = CityBaseRenderKey.make(
-            scape: busyScape, geometrySignature: CityScape.geometrySignature(of: busy),
-            stages: ["n4": 9], viewport: viewport, displayScale: 2, paletteBucket: 40,
+            geometrySignature: CityScape.geometrySignature(of: busy),
+            viewport: viewport, displayScale: 2, paletteBucket: 40,
             camera: moved, band: .province, storm: false
         )
         XCTAssertEqual(idleKey.geometrySignature, jobKey.geometrySignature)
         XCTAssertFalse(idleKey.geometrySignature.contains("occupancy"))
         // A small camera nudge that stays inside the same scale bucket and
-        // snapped tile must not change the plate key. Job/density changes never do.
+        // snapped tile must not change the plate key. Occupancy changes never do.
         if idleKey.scaleBucket == jobKey.scaleBucket, idleKey.tile == jobKey.tile {
             XCTAssertEqual(idleKey, jobKey)
         } else {
@@ -68,11 +66,11 @@ final class CityBaseLayerTests: XCTestCase {
         }
 
         let jobOnly = CityBaseRenderKey.make(
-            scape: busyScape, geometrySignature: CityScape.geometrySignature(of: snapshot),
-            stages: ["n4": 9], viewport: viewport, displayScale: 2, paletteBucket: 40,
+            geometrySignature: CityScape.geometrySignature(of: busy),
+            viewport: viewport, displayScale: 2, paletteBucket: 40,
             camera: camera, band: .province, storm: false
         )
-        XCTAssertEqual(idleKey, jobOnly, "job-only snapshot change must keep the plate key")
+        XCTAssertEqual(idleKey, jobOnly, "occupancy-only snapshot change must keep the plate key")
     }
 
     func testKeyTracksBandAndStormAtTheSameScaleBucket() {
@@ -82,7 +80,7 @@ final class CityBaseLayerTests: XCTestCase {
         let camera = CityCamera(scale: 1.15, translation: .zero)
         func key(_ band: ZoomBand, storm: Bool) -> CityBaseRenderKey {
             CityBaseRenderKey.make(
-                scape: CityDioramaFixture.scape, geometrySignature: "fixture", stages: [:], viewport: viewport,
+                geometrySignature: "fixture", viewport: viewport,
                 displayScale: 2, paletteBucket: 40, camera: camera, band: band, storm: storm
             )
         }
@@ -141,9 +139,6 @@ final class CityBaseLayerTests: XCTestCase {
         let visible = CGRect(x: 100, y: 20, width: 300, height: 260)
         XCTAssertTrue(CityBaseLayerPolicy.canDisplay(landed, for: landed, visible: visible))
         XCTAssertFalse(CityBaseLayerPolicy.canDisplay(landed, for: landed, visible: visible.offsetBy(dx: 0.1, dy: 0)))
-        var changed = landed
-        changed.renderStyle = .sprites
-        XCTAssertFalse(CityBaseLayerPolicy.canDisplay(landed, for: changed, visible: visible))
         for (topology, content) in [("different", CGRect.infinite), ("campus", landed.tile)] {
             let incompatible = CityBaseRenderKey(geometrySignature: topology, paletteBucket: 42, displayScale: 2,
                                                  scaleBucket: 1, tile: landed.tile, content: content, band: .city, storm: false)
@@ -151,7 +146,7 @@ final class CityBaseLayerTests: XCTestCase {
         }
     }
 
-    func testSameRungZoomRefinesToDeviceScaleAndBandStyleAndCoverageBypassSettleDelay() {
+    func testSameRungZoomRefinesToDeviceScaleAndBandAndCoverageBypassSettleDelay() {
         let original = key(scale: 1.4)
         let landed = CityBaseFrame(key: original, image: Self.image(color: 1), pixelScale: 2.2)
         let visible = CGRect(x: 80, y: 80, width: 160, height: 140)
@@ -163,9 +158,6 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertEqual(delay(original, 1.16), .milliseconds(100))
         XCTAssertEqual(delay(original, 1.16, false), .zero)
         XCTAssertEqual(delay(original, 1.1, dx: 161), .zero)
-        var style = original
-        style.renderStyle = .sprites
-        XCTAssertEqual(delay(style, 1.1), .zero)
         let band = CityBaseRenderKey(geometrySignature: "campus", paletteBucket: 42, displayScale: 2,
                                      scaleBucket: 1.4, tile: original.tile, content: .infinite, band: .province, storm: false)
         XCTAssertEqual(delay(band, 1.1), .zero)
@@ -295,7 +287,9 @@ final class CityBaseLayerTests: XCTestCase {
                 center = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
             }
             if titan {
-                let bounds = CityRenderer.sleepingTitanGeometry(worldBounds: paths.groundWorldBounds, wake: 0, breath: 0).renderBounds
+                let pivot = CityVoxelTitan.center(in: paths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
+                let anchor = IsoProjection.project(pivot.x, pivot.y, CityVoxelGolemTerrace.deckZ)
+                let bounds = CityVoxelTitan.resting.projectedBounds(at: anchor)
                 center = CGPoint(x: bounds.midX, y: bounds.midY)
             }
             if let center {
@@ -315,7 +309,7 @@ final class CityBaseLayerTests: XCTestCase {
         ]
         for (name, size, camera) in cases {
             let key = CityBaseRenderKey.make(
-                scape: scape, geometrySignature: "fixture", stages: [:], viewport: size,
+                geometrySignature: "fixture", viewport: size,
                 displayScale: 2, paletteBucket: 0, camera: camera, band: ZoomBand(scale: camera.scale), storm: false,
                 content: content
             )
@@ -337,7 +331,7 @@ final class CityBaseLayerTests: XCTestCase {
         let viewport = CGSize(width: 1920, height: 1080)
         let camera = CityCamera(scale: 4, translation: CGSize(width: -431, height: -135))
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
-        let key = CityBaseRenderKey.make(scape: CityDioramaFixture.scape, geometrySignature: "large", stages: [:],
+        let key = CityBaseRenderKey.make(geometrySignature: "large",
                                          viewport: viewport, displayScale: 2, paletteBucket: 48, camera: camera,
                                          band: .street, storm: false)
         XCTAssertTrue(key.tile.contains(visible))

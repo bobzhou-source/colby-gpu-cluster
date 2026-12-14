@@ -79,7 +79,7 @@ final class CityWorldPolicyTests: XCTestCase {
             return beams
         }
         XCTAssertEqual(beams(night: 0.249, tier: .calm), [nil, nil])
-        XCTAssertEqual(beams(night: 0.25, tier: .calm), [0, nil, nil, nil])
-        XCTAssertEqual(beams(night: 0, tier: .surge), [0, nil, nil, nil])
+        XCTAssertEqual(beams(night: 0.25, tier: .calm), [0, 8, nil, nil])
+        XCTAssertEqual(beams(night: 0, tier: .surge), [0, 8, nil, nil])
     }
 }

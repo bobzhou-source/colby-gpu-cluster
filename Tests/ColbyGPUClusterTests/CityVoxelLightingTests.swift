@@ -235,23 +235,20 @@ final class CityVoxelLightingTests: XCTestCase {
         }
     }
 
-    func testHeroReliefKeepsSilhouetteAndMirrorsNormals() throws {
-        let shape = block().rasterize()
-        let source = CityPixelLighting.shade(shape, sample: CityPalette.sample(t: 0.5),
-                                             lights: [], storm: false, flash: false)
-        let relief = try XCTUnwrap(CityHeroRelief(source: source, emissive: nil, anchor: shape.anchor, profile: .actor))
-        let a = relief.buffer(mirrored: false, accentImage: nil, emissionStep: 0)
-        let b = relief.buffer(mirrored: true, accentImage: nil, emissionStep: 0)
-        XCTAssertEqual(a.pixels.map(\.alpha), shape.pixels.map(\.alpha))
-        XCTAssertTrue(a.pixels.contains { $0.rim > 0 && $0.z > 0 })
-        let edge = try XCTUnwrap(a.pixels.indices.first {
-            let pixel = a.pixels[$0]
-            return pixel.alpha > 0 && abs(pixel.normal.x - pixel.normal.y) > 0.1
-        })
-        let opposite = edge / a.width * a.width + a.width - 1 - edge % a.width
-        let n = a.pixels[edge].normal
-        XCTAssertEqual(b.pixels[opposite].normal, SIMD3(n.y, n.x, n.z))
-        XCTAssertEqual(b.pixels[opposite].z, a.pixels[edge].z)
+    func testRelightingVoxelFacesPreservesSilhouetteAcrossHeadings() {
+        var model = block()
+        model.box(3, -9, 42, 6, 18, 7, 0x5E7493, material: .slate)
+        let lamp = CityPixelLight(position: SIMD3(20, 14, 46), color: 0x459FFF, radius: 32, intensity: 1)
+        for heading in [0, 4, 8, 12] {
+            let buffer = model.rasterize(angle: heading)
+            let day = pixels(buffer, at: 0.5)
+            let night = pixels(buffer, at: 0, lights: [lamp])
+            XCTAssertNotEqual(day, night)
+            XCTAssertTrue(buffer.pixels.contains { $0.alpha > 0 && $0.rim > 0 && $0.z > 0 })
+            let alpha = buffer.pixels.map(\.alpha)
+            XCTAssertEqual(stride(from: 3, to: day.count, by: 4).map { day[$0] }, alpha)
+            XCTAssertEqual(stride(from: 3, to: night.count, by: 4).map { night[$0] }, alpha)
+        }
     }
 
     func testRunningWindowsAndOwnerBeaconRespondToState() throws {

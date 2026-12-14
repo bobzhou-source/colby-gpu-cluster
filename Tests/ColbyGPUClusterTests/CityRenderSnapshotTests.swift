@@ -21,8 +21,7 @@ final class CityRenderSnapshotTests: XCTestCase {
             let snapshot = ClusterSnapshot(generatedAt: date, nodes: [], pending: [], cpuNodes: [node])
             let scape = CityScape.build(snapshot: snapshot)
             let key = CityBaseRenderKey.make(
-                scape: scape, geometrySignature: CityScape.geometrySignature(of: snapshot),
-                stages: CityDensity.targetStages(scape: scape), viewport: size,
+                geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size,
                 displayScale: 2, paletteBucket: 48,
                 camera: CityCamera(scale: 0.9, translation: .zero), band: .province, storm: false
             )
@@ -89,32 +88,29 @@ final class CityRenderSnapshotTests: XCTestCase {
             )
         }
 
-        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: worldBounds)
-        XCTAssertTrue(viewport.contains(screenBounds(titan.renderBounds)))
-        XCTAssertTrue(worldBounds.contains(titan.worldFootprintBounds))
-        XCTAssertTrue(titan.groundedSolids.flatMap(\.worldFootprint).allSatisfy {
-            worldBounds.contains(CGPoint(x: $0.x, y: $0.y))
-        })
+        let center = CityVoxelTitan.center(in: worldBounds, civicPlots: scape.plots.filter(\.isCivic))
+        let anchor = IsoProjection.project(center.x, center.y, CityVoxelGolemTerrace.deckZ)
+        let titan = CityVoxelTitan.resting
+        XCTAssertTrue(viewport.contains(screenBounds(titan.projectedBounds(at: anchor))))
+        XCTAssertTrue(worldBounds.contains(titan.worldBox(at: center).footprint))
 
         for hill in staticPaths.hills {
-            let mound = CityIsometricMoundGeometry(
-                x: hill.x,
-                y: hill.y,
-                height: hill.height * 1.55,
-                radius: hill.radius * 1.05
-            )
-            XCTAssertTrue(viewport.contains(screenBounds(mound.projectedBounds)))
+            let footprint = CityVoxelTerrain.hillFootprint(hill)
+            let bounds = CityWorldBox(x: footprint.minX, y: footprint.minY, w: footprint.width,
+                                      d: footprint.height, z1: hill.height).projectedBounds
+            XCTAssertTrue(viewport.contains(screenBounds(bounds)))
         }
 
         for reduceMotion in [false, true] {
             for offset in [0.0, 2.5, 5.0, 35.0, 70.0] {
-                let model = CityWorldDirector.balloon(
-                    date: date.addingTimeInterval(offset),
-                    reduceMotion: reduceMotion
-                )
-                let balloon = CityRenderer.balloonGeometry(model: model, bounds: worldBounds)
+                let at = date.addingTimeInterval(offset)
+                let model = CityWorldDirector.balloon(date: at, reduceMotion: reduceMotion)
+                let anchor = CityRenderer.balloonAnchor(model: model, bounds: worldBounds)
+                let phase = CityVoxelAerial.balloonFrame(at: at, burner: model.burner, reduceMotion: reduceMotion)
+                let balloon = CityVoxelAerial.balloonProjectedBounds(at: IsoProjection.project(anchor.x, anchor.y, anchor.z),
+                                                                    frame: phase)
                 XCTAssertTrue(
-                    viewport.contains(screenBounds(balloon.projectedBounds)),
+                    viewport.contains(screenBounds(balloon)),
                     "Province frame must contain the balloon at offset \(offset), reduceMotion=\(reduceMotion)"
                 )
             }
@@ -264,17 +260,16 @@ final class CityRenderSnapshotTests: XCTestCase {
 
 
 
-    /// The street badge must retain a light paper field and dark lettering
+    /// The site badge must retain a light paper field and dark lettering
     /// against both the night ground and the bright daytime apron.
-    func testHardwareSignTextStaysLegibleAtNightAndMidday() throws {
+    func testSiteBadgeTextStaysLegibleAtNightAndMidday() throws {
         let testSize = CGSize(width: 460, height: 360)
-        let focusedSnapshot = ClusterSnapshot(
-            generatedAt: date,
-            nodes: [node(name: "n15", tier: .h200, gpuCount: 1, status: .idle)],
-            pending: []
-        )
+        // In a one-plot layout the southern guardian crowds the n15
+        // corner, where labels are deliberately suppressed. Use the city
+        // layout while keeping the crop tight on that badge.
+        let focusedSnapshot = snapshot
         let focusedScape = CityScape.build(snapshot: focusedSnapshot)
-        let plot = try XCTUnwrap(focusedScape.plots.first)
+        let plot = try XCTUnwrap(focusedScape.plots.first { $0.node.name == "n15" })
         let sign = IsoProjection.project(plot.x + plot.w, plot.y + plot.d, CityScale.plotSlabHeight)
         let camera = CityCamera(
             scale: 4,
@@ -352,8 +347,13 @@ final class CityRenderSnapshotTests: XCTestCase {
         let idle = ClusterSnapshot(generatedAt: busy.generatedAt, nodes: idleNodes, pending: busy.pending)
         let (_, camera, band) = cameras(size: size).first { $0.0 == "city" }!
 
-        let busyFrame = try renderPNG(snapshot: busy, camera: camera, t: 0.5, band: band, size: size)
-        let idleFrame = try renderPNG(snapshot: idle, camera: camera, t: 0.5, band: band, size: size)
+        let busyGround = try renderGroundPlate(snapshot: busy, camera: camera, band: band)
+        let idleGround = try renderGroundPlate(snapshot: idle, camera: camera, band: band)
+        let busyPixels = try XCTUnwrap(busyGround.dataProvider?.data as Data?)
+        let idlePixels = try XCTUnwrap(idleGround.dataProvider?.data as Data?)
+        XCTAssertEqual(busyPixels, idlePixels, "Job activity must not alter the retained ground.")
+        let busyFrame = try renderPNG(snapshot: busy, camera: camera, t: 0, band: band, size: size)
+        let idleFrame = try renderPNG(snapshot: idle, camera: camera, t: 0, band: band, size: size)
 
         XCTAssertNotEqual(
             busyFrame.dataProvider?.data as Data?,
@@ -402,8 +402,7 @@ final class CityRenderSnapshotTests: XCTestCase {
         let scene = CityRenderer(
             scape: scape,
             staticPaths: CitySceneStaticPaths(scape: scape),
-            reduceMotion: false,
-            renderStyle: .sprites
+            reduceMotion: false
         )
         let sample = CityPalette.sample(t: t)
         let content = Canvas { context, canvasSize in
@@ -420,7 +419,7 @@ final class CityRenderSnapshotTests: XCTestCase {
         let staticPaths = CitySceneStaticPaths(scape: scape)
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: date, reduceMotion: false)
-        let scene = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: .sprites)
+        let scene = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
         let sample = CityPalette.sample(t: t)
         let content = ZStack {
             Canvas { context, canvasSize in
@@ -454,26 +453,18 @@ final class CityRenderSnapshotTests: XCTestCase {
         return try XCTUnwrap(renderer.cgImage)
     }
 
-    private func renderBasePNG(snapshot: ClusterSnapshot, camera: CityCamera, t: Double, band: ZoomBand, size: CGSize) throws -> CGImage {
+    private func renderGroundPlate(snapshot: ClusterSnapshot, camera: CityCamera, band: ZoomBand) throws -> CGImage {
         let scape = CityScape.build(snapshot: snapshot)
-        let scene = CityRenderer(
-            scape: scape,
-            staticPaths: CitySceneStaticPaths(scape: scape),
-            reduceMotion: false,
-            renderStyle: .sprites
+        let paths = CitySceneStaticPaths(scape: scape)
+        let key = CityBaseRenderKey.make(
+            geometrySignature: CityScape.geometrySignature(of: snapshot), viewport: size,
+            displayScale: 1, paletteBucket: 0, camera: camera, band: band, storm: false,
+            content: CityBaseLayerPolicy.contentBounds(staticPaths: paths)
         )
-        let content = Canvas { context, canvasSize in
-            scene.drawBaseWorld(
-                context: &context,
-                size: canvasSize,
-                sample: CityPalette.sample(t: t),
-                camera: camera,
-                band: band
-            )
-        }
-        let renderer = ImageRenderer(content: content.frame(width: size.width, height: size.height))
-        renderer.scale = 1
-        return try XCTUnwrap(renderer.cgImage)
+        let plate = CityGroundPlate.render(.init(
+            scape: scape, staticPaths: paths, sample: CityPalette.sample(t: 0), key: key, cameraScale: camera.scale
+        ))
+        return try XCTUnwrap(plate).image
     }
 
     private func cameras(size: CGSize) -> [(String, CityCamera, ZoomBand)] {

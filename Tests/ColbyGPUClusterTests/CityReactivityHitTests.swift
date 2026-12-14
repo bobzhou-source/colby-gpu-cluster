@@ -35,7 +35,7 @@ final class CityReactivityHitTests: XCTestCase {
         let focus = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, 1)
         let scale: CGFloat = 0.52
         let camera = CityCamera(scale: scale, translation: CGSize(width: 120 - scale * focus.x, height: 78 - scale * focus.y))
-        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, renderStyle: .sprites)
+        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         let hits = CitySceneHitSink()
         func render(hover: CGPoint?, avoiding hud: [CGRect] = []) throws -> Data {
             let picture = Canvas { context, size in
@@ -200,12 +200,13 @@ final class CityReactivityHitTests: XCTestCase {
         let reservedCamera = centeredCamera(at: reservedFocus, size: reservedSize, scale: 1.5)
         let reservedHits = try renderHits(scape: scape, paths: paths, frame: frame, camera: reservedCamera,
                                           size: reservedSize, date: date, sample: sample, band: band)
-        try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: "locator-telemetry-\(reserved.id)-reserved",
+        // The sculpt leaves this berth exposed. The old rectangular golem
+        // proxy obscured the stanchions and forced an unnecessary locator.
+        let bodyID = "telemetry-\(reserved.id)-reserved"
+        try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: bodyID,
                              containing: ["Reservation stanchions", "n3", "Job 44"], hits: reservedHits,
                              scape: scape, frame: frame, size: reservedSize, band: band)
-        let reservationBody = try XCTUnwrap(reservedHits.entities.first { $0.id == "telemetry-\(reserved.id)-reserved" })
-        XCTAssertEqual(reservedHits.target(at: CGPoint(x: reservationBody.visualBounds.midX, y: reservationBody.visualBounds.midY)),
-                       .titan, "The golem crosses the center of this berth; the locator must not steal its painted pixels")
+        XCTAssertFalse(reservedHits.entities.contains { $0.id == "locator-\(bodyID)" })
         let viewport = CGRect(origin: .zero, size: size)
         let arc = try XCTUnwrap(hits.entities.first { $0.hitTarget == .telemetryLink("42") })
         let midpoint = try XCTUnwrap(hits.bubbleAnchor(for: .telemetryLink("42"), entityID: arc.id, viewport: viewport))

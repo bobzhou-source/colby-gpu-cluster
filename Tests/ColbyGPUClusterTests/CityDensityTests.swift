@@ -86,28 +86,6 @@ final class CityDensityTests: XCTestCase {
         XCTAssertEqual(CityDensity.visibleTierCount(revealStage: 9, tierCount: 3, stage: 10), 3)
     }
 
-    func testActivityFractionTrailsStructureAndReachesFullAtMaximum() {
-        XCTAssertEqual(CityDensity.activityFraction(stage: 0), 0.35, accuracy: 1e-9)
-        XCTAssertEqual(
-            CityDensity.activityFraction(stage: 1),
-            CityDensity.activityFraction(stage: 0),
-            accuracy: 1e-9,
-            "activity trails structure by one stage"
-        )
-        let fractions = (0...10).map { CityDensity.activityFraction(stage: $0) }
-        XCTAssertEqual(fractions, fractions.sorted())
-        XCTAssertEqual(CityDensity.activityFraction(stage: 10), 1, accuracy: 1e-9)
-    }
-
-    func testSignatureIsStableSortedAndOmitsBaselinePlots() {
-        XCTAssertEqual(CityDensity.signature(stages: [:]), "")
-        XCTAssertEqual(CityDensity.signature(stages: ["b": 0, "a": 0]), "")
-        XCTAssertEqual(
-            CityDensity.signature(stages: ["b": 3, "a": 10, "c": 0]),
-            "a:10,b:3"
-        )
-    }
-
     // MARK: - Director transitions
 
     @MainActor

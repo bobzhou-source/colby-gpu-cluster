@@ -5,18 +5,6 @@ import XCTest
 @testable import ColbyGPUCluster
 
 @MainActor final class CityLiveDetailTests: XCTestCase {
-    func testWindowFillFractionUsesTheMostCompleteKnownJobAndDefaultsToZero() {
-        let runningNode = node(jobs: [
-            job(id: "running-low", elapsed: 15, limit: 100),
-            job(id: "running-high", elapsed: 90, limit: 100),
-            job(id: "unbounded", elapsed: nil, limit: nil),
-        ])
-
-        XCTAssertEqual(windowFillFraction(for: runningNode), 0.9, accuracy: 1e-12)
-        XCTAssertEqual(windowFillFraction(for: node(jobs: [])), 0)
-        XCTAssertEqual(windowFillFraction(for: node(jobs: [job(id: "unbounded", elapsed: nil, limit: nil)])), 0)
-    }
-
     func testQueueCarCountHasOneCarForEveryPendingJob() {
         let snapshot = CityRenderHarness.colbySnapshot()
         let scape = CityScape.build(snapshot: snapshot)

@@ -123,31 +123,12 @@ final class CityCameraTests: XCTestCase {
         )
         let building = try XCTUnwrap(plot.buildings.only)
         XCTAssertGreaterThan(building.h, 10, "fixture must model a metropolis high-rise roof")
-        let roofTier = try XCTUnwrap(building.tiers.last)
-        let maximumAnimatedGrowth = growScale(sinceStart: 0.21, delay: 0, reduceMotion: false)
-        XCTAssertGreaterThan(maximumAnimatedGrowth, 1.08, "fixture must exercise the construction overshoot")
-        let animatedRoofHeight = building.h * roofTier.f1 * maximumAnimatedGrowth
+        let roof = CityVoxelBuildings.worldBounds(plot: plot, building: building)
         let roofCorners = [
-            IsoProjection.project(
-                plot.x + building.ox + roofTier.inset,
-                plot.y + building.oy + roofTier.inset,
-                animatedRoofHeight
-            ),
-            IsoProjection.project(
-                plot.x + building.ox + building.bw - roofTier.inset,
-                plot.y + building.oy + roofTier.inset,
-                animatedRoofHeight
-            ),
-            IsoProjection.project(
-                plot.x + building.ox + roofTier.inset,
-                plot.y + building.oy + building.bd - roofTier.inset,
-                animatedRoofHeight
-            ),
-            IsoProjection.project(
-                plot.x + building.ox + building.bw - roofTier.inset,
-                plot.y + building.oy + building.bd - roofTier.inset,
-                animatedRoofHeight
-            ),
+            IsoProjection.project(roof.minX, roof.minY, roof.maxZ),
+            IsoProjection.project(roof.maxX, roof.minY, roof.maxZ),
+            IsoProjection.project(roof.minX, roof.maxY, roof.maxZ),
+            IsoProjection.project(roof.maxX, roof.maxY, roof.maxZ),
         ]
         let worldBounds = plot.screenBounds()
         XCTAssertTrue(

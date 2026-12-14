@@ -28,23 +28,29 @@ struct CityWorldBox: Equatable, Sendable {
         Self(minX: x - radius, maxX: x + radius, minY: y - radius, maxY: y + radius, minZ: z0, maxZ: z1)
     }
 
-    /// Ground-plane depth of the centroid; larger = nearer the camera.
-    var centroidKey: CGFloat { (minX + maxX) / 2 + (minY + maxY) / 2 }
+    var footprint: CGRect {
+        CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
 
-    /// Projected (pre-camera) bounds of the eight corners.
+    var centroidKey: CGFloat { (minX + maxX + minY + maxY) / 2 }
+
+    func offsetBy(dx: CGFloat, dy: CGFloat, dz: CGFloat = 0) -> Self {
+        Self(minX: minX + dx, maxX: maxX + dx, minY: minY + dy, maxY: maxY + dy,
+             minZ: minZ + dz, maxZ: maxZ + dz)
+    }
+
+    func union(_ other: Self) -> Self {
+        Self(minX: min(minX, other.minX), maxX: max(maxX, other.maxX),
+             minY: min(minY, other.minY), maxY: max(maxY, other.maxY),
+             minZ: min(minZ, other.minZ), maxZ: max(maxZ, other.maxZ))
+    }
+
     var projectedBounds: CGRect {
-        var minPX = CGFloat.infinity, minPY = CGFloat.infinity
-        var maxPX = -CGFloat.infinity, maxPY = -CGFloat.infinity
-        for x in [minX, maxX] {
-            for y in [minY, maxY] {
-                for z in [minZ, maxZ] {
-                    let p = IsoProjection.project(x, y, z)
-                    minPX = min(minPX, p.x); maxPX = max(maxPX, p.x)
-                    minPY = min(minPY, p.y); maxPY = max(maxPY, p.y)
-                }
-            }
-        }
-        return CGRect(x: minPX, y: minPY, width: maxPX - minPX, height: maxPY - minPY)
+        let top = IsoProjection.project(minX, minY, maxZ).y
+        let bottom = IsoProjection.project(maxX, maxY, minZ).y
+        let left = IsoProjection.project(minX, maxY).x
+        let right = IsoProjection.project(maxX, minY).x
+        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
     }
 
     /// Painter relation from separating axes. The camera looks down from
@@ -58,66 +64,6 @@ struct CityWorldBox: Equatable, Sendable {
         if aBehind && !bBehind { return true }
         if bBehind && !aBehind { return false }
         return nil
-    }
-}
-
-/// Persistent scratch for `CityDepthScene.paintOrder`. The scene itself is a
-/// value rebuilt every frame; this pool keeps the 256×256 bucket grid,
-/// successor lists, and Kahn buffers alive across frames.
-final class CityDepthScratch: @unchecked Sendable {
-    static let shared = CityDepthScratch()
-
-    let lock = NSLock()
-    var buckets: [[Int32]] = []
-    var successors: [[Int32]] = []
-    var indegree: [Int] = []
-    var lastSeen: [Int] = []
-    var emitted: [Bool] = []
-    var extents: [CGFloat] = []
-    var order: [Int] = []
-    var heapStorage: [Int] = []
-    var fallback: [Int] = []
-
-    func prepareBuckets(count: Int) {
-        if buckets.count < count {
-            buckets.reserveCapacity(count)
-            while buckets.count < count {
-                buckets.append([])
-            }
-        }
-        for index in 0..<count {
-            buckets[index].removeAll(keepingCapacity: true)
-        }
-    }
-
-    func prepareNodes(count: Int) {
-        if successors.count < count {
-            successors.reserveCapacity(count)
-            while successors.count < count {
-                successors.append([])
-            }
-        }
-        for index in 0..<count {
-            successors[index].removeAll(keepingCapacity: true)
-        }
-        if indegree.count < count {
-            indegree.append(contentsOf: repeatElement(0, count: count - indegree.count))
-        }
-        if lastSeen.count < count {
-            lastSeen.append(contentsOf: repeatElement(-1, count: count - lastSeen.count))
-        }
-        if emitted.count < count {
-            emitted.append(contentsOf: repeatElement(false, count: count - emitted.count))
-        }
-        for index in 0..<count {
-            indegree[index] = 0
-            lastSeen[index] = -1
-            emitted[index] = false
-        }
-        extents.removeAll(keepingCapacity: true)
-        order.removeAll(keepingCapacity: true)
-        heapStorage.removeAll(keepingCapacity: true)
-        fallback.removeAll(keepingCapacity: true)
     }
 }
 
@@ -170,7 +116,7 @@ final class CitySceneHitSink {
     private var camera = CityCamera(scale: 1, translation: .zero)
     private var canyonRim: CGRect?
     private var hitCurves: [String: CityHitCurve] = [:]
-    private var hitStamps: [String: CityVoxelCache.Stamp] = [:]
+    private var hitStamps: [Int: CityVoxelCache.Stamp] = [:]
     private var locatorCandidates: [(CitySceneEntity, CityTelemetryLocator)] = []
     private var locatorRevision: UUID?
     private var locatorVisibility: [String: (position: CGPoint, exposed: Bool)] = [:]
@@ -190,9 +136,9 @@ final class CitySceneHitSink {
                 locator: CityTelemetryLocator? = nil) {
         guard entity.hitTarget != nil, !entity.projectedVisualBounds.isEmpty else { return }
         let projected = entity.onScreen(camera: camera)
+        if let stamp { hitStamps[entities.count] = stamp }
         entities.append(projected)
         if let curve { hitCurves[entity.id] = curve }
-        if let stamp { hitStamps[entity.id] = stamp }
         if let locator { locatorCandidates.append((projected, locator)) }
     }
 
@@ -243,21 +189,23 @@ final class CitySceneHitSink {
                      box: entity.box, projectedVisualBounds: projectedRect, hitTarget: entity.hitTarget))
     }
 
-    /// Roof markers are painted inside their host's depth item. Record them
-    /// at the same moment rather than giving them an independent depth order.
-    func recordRoofProp(_ prop: CityTelemetryProp, plotID: String, at anchor: CityWorldAnchor) {
-        let extents: (x: Int, y: Int, width: Int, depth: Int, bottom: Int, top: Int)
-        switch prop {
-        case .releaseBeacon: extents = (-9, -9, 18, 18, 0, 37)
-        case .vramTank: extents = (-21, -15, 42, 30, 0, 42)
-        case .ownPennant: extents = (-6, -10, 48, 24, 0, 55)
-        case .dispatchCrates, .reservationStanchions: preconditionFailure("Not a roof prop")
+    private static let roofBoxes: [CityTelemetryProp: CityWorldBox] = {
+        func bounds(_ stack: CityVoxelStack) -> CityWorldBox { stack.worldBox(at: .zero) }
+        let pennant = (1..<8).reduce(bounds(CityVoxelProps.ownJobPennant(phase: 0))) { box, phase in
+            box.union(bounds(CityVoxelProps.ownJobPennant(phase: phase)))
         }
-        let box = CityWorldBox(x: anchor.x + CityScale.world(extents.x), y: anchor.y + CityScale.world(extents.y),
-                               w: CityScale.world(extents.width), d: CityScale.world(extents.depth),
-                               z0: anchor.z + CityScale.world(extents.bottom), z1: anchor.z + CityScale.world(extents.top))
-        record(.init(id: "telemetry-\(plotID)-\(prop.rawValue)", anchor: anchor, sortKey: box.centroidKey, box: box,
-                     hitTarget: .telemetryProp(prop, plotID: plotID), hitsProjectedBox: true))
+        return [
+            .releaseBeacon: bounds(CityVoxelProps.releaseBeacon(emission: 235)),
+            .vramTank: bounds(CityVoxelProps.vramTank(level: 12, pigment: 0x399ED5, emission: 154)),
+            .ownPennant: pennant,
+        ]
+    }()
+
+    // Record rooftop props within their host's depth item, after the roof.
+    func recordRoofProp(_ prop: CityTelemetryProp, plotID: String, at anchor: CityWorldAnchor) {
+        let box = Self.roofBoxes[prop]!.offsetBy(dx: anchor.x, dy: anchor.y, dz: anchor.z)
+        record(.init(id: "telemetry-\(plotID)-\(prop.rawValue)", anchor: anchor, sortKey: box.centroidKey,
+                     box: box, hitTarget: .telemetryProp(prop, plotID: plotID), hitsProjectedBox: true))
     }
 
     func target(at point: CGPoint) -> CityHitTarget? {
@@ -266,18 +214,21 @@ final class CitySceneHitSink {
 
     func entity(at point: CGPoint) -> CitySceneEntity? {
         var padded: CitySceneEntity?
-        for entity in entities.reversed() where entity.hitBounds.contains(point) {
+        let projected = camera.invert(point)
+        for index in entities.indices.reversed() {
+            let entity = entities[index]
+            guard entity.hitBounds.contains(point) else { continue }
             if case .telemetryLink = entity.hitTarget, let curve = hitCurves[entity.id],
-               !curve.contains(camera.invert(point), scale: camera.scale) {
+               !curve.contains(projected, scale: camera.scale) {
                 continue
             }
-            if let stamp = hitStamps[entity.id], entity.visualBounds.contains(point),
+            if let stamp = hitStamps[index], entity.visualBounds.contains(point),
                !stamp.paints(point, in: entity.visualBounds) { continue }
             if entity.hitsProjectedBox {
                 // Along the isometric sightline, increasing z increases
                 // x and y equally. One shared offset must intersect all three
                 // world-axis intervals, not just the screen bounding rect.
-                let p = IsoProjection.unproject(camera.invert(point))
+                let p = IsoProjection.unproject(projected)
                 // At z=0 the sightline has already crossed the near wall.
                 // The island's hidden underside cannot win a hit on the rim.
                 if case .civicIsland = entity.hitTarget, let rim = canyonRim,
@@ -355,73 +306,39 @@ struct CityDepthScene<Payload> {
         items.append(Item(entity: entity, payload: payload))
     }
 
-    /// Item indices in paint order.
     func paintOrder() -> [Int] {
+        guard items.count > 1 else { return Array(items.indices) }
+        return DepthScratch.withBuffers { buffers in
+            paintOrder(using: &buffers)
+        }
+    }
+
+    private func paintOrder(using buffers: inout DepthScratch) -> [Int] {
+        func precedes(_ a: Int, _ b: Int) -> Bool {
+            let lhs = items[a], rhs = items[b]
+            if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
+            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
+            return a < b
+        }
+        guard items.contains(where: { $0.layer == .world }) else { return items.indices.sorted(by: precedes) }
         let n = items.count
-        guard n > 1 else { return Array(0..<n) }
-        guard items.contains(where: { $0.layer == .world }) else {
-            return (0..<n).sorted {
-                let lhs = items[$0], rhs = items[$1]
-                if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
-                if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
-                return $0 < $1
-            }
-        }
-
-        let scratch = CityDepthScratch.shared
-        scratch.lock.lock()
-        defer { scratch.lock.unlock() }
-        scratch.prepareNodes(count: n)
-
-        // Move the persistent buffers into locals for the hot loops (no
-        // class-property exclusivity checks, unique buffers, no COW), and
-        // hand them back at the end so their capacity survives the frame.
-        var buckets: [[Int32]] = []
-        var successors: [[Int32]] = []
-        var indegree: [Int] = []
-        var lastSeen: [Int] = []
-        var emitted: [Bool] = []
-        var extents: [CGFloat] = []
-        var order: [Int] = []
-        var heapStorage: [Int] = []
-        var fallback: [Int] = []
-        swap(&successors, &scratch.successors)
-        swap(&indegree, &scratch.indegree)
-        swap(&lastSeen, &scratch.lastSeen)
-        swap(&emitted, &scratch.emitted)
-        swap(&extents, &scratch.extents)
-        swap(&order, &scratch.order)
-        swap(&heapStorage, &scratch.heapStorage)
-        swap(&fallback, &scratch.fallback)
-        defer {
-            swap(&buckets, &scratch.buckets)
-            swap(&successors, &scratch.successors)
-            swap(&indegree, &scratch.indegree)
-            swap(&lastSeen, &scratch.lastSeen)
-            swap(&emitted, &scratch.emitted)
-            swap(&extents, &scratch.extents)
-            swap(&order, &scratch.order)
-            swap(&heapStorage, &scratch.heapStorage)
-            swap(&fallback, &scratch.fallback)
-        }
+        buffers.prepare(n)
 
         // Bucket screen bounds into a coarse grid sized from the median
         // item extent, so overlap candidates stay local.
         var union = CGRect.null
-        extents.reserveCapacity(n)
         for item in items where item.layer == .world {
-            union = union.union(item.screenBounds)
-            extents.append(max(item.screenBounds.width, item.screenBounds.height))
+            let bounds = item.screenBounds
+            union = union.union(bounds)
+            buffers.extents.append(max(bounds.width, bounds.height))
         }
-        extents.sort()
-        let cell = max(4, extents[extents.count / 2] * 2)
+        buffers.extents.sort()
+        let cell = max(4, buffers.extents[buffers.extents.count / 2] * 2)
         let cols = max(1, min(256, Int(ceil(union.width / cell)) + 1))
         let rows = max(1, min(256, Int(ceil(union.height / cell)) + 1))
         let cellW = max(cell, union.width / CGFloat(cols))
         let cellH = max(cell, union.height / CGFloat(rows))
-        let bucketCount = cols * rows
-        scratch.prepareBuckets(count: bucketCount)
-        swap(&buckets, &scratch.buckets)
+        DepthScratch.clear(&buffers.buckets, count: cols * rows)
         func span(_ rect: CGRect) -> (c0: Int, c1: Int, r0: Int, r1: Int) {
             let c0 = max(0, min(cols - 1, Int((rect.minX - union.minX) / cellW)))
             let c1 = max(0, min(cols - 1, Int((rect.maxX - union.minX) / cellW)))
@@ -438,90 +355,100 @@ struct CityDepthScene<Payload> {
             for r in s.r0...s.r1 {
                 for c in s.c0...s.c1 {
                     let bucket = r * cols + c
-                    for j32 in buckets[bucket] {
+                    for j32 in buffers.buckets[bucket] {
                         let j = Int(j32)
-                        guard lastSeen[j] != i else { continue }
-                        lastSeen[j] = i
+                        guard buffers.nodes[j].seen != i else { continue }
+                        buffers.nodes[j].seen = i
                         let other = items[j]
                         guard item.screenBounds.intersects(other.screenBounds),
                               let behind = CityWorldBox.isBehind(item.box, other.box)
                         else { continue }
-                        if behind {
-                            successors[i].append(Int32(j)); indegree[j] += 1
-                        } else {
-                            successors[j].append(Int32(i)); indegree[i] += 1
-                        }
+                        let (from, to) = behind ? (i, j) : (j, i)
+                        buffers.successors[from].append(Int32(to))
+                        buffers.nodes[to].indegree += 1
                     }
-                    buckets[bucket].append(Int32(i))
+                    buffers.buckets[bucket].append(Int32(i))
                 }
             }
         }
 
-        func precedes(_ a: Int, _ b: Int) -> Bool {
-            let lhs = items[a], rhs = items[b]
-            if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
-            if lhs.priority != rhs.priority { return lhs.priority < rhs.priority }
-            return a < b
-        }
-
-        var heap = MinHeap(storage: heapStorage, precedes: precedes)
-        heapStorage = []
         var worldCount = 0
-        for index in 0..<n {
-            if items[index].layer == .world {
-                worldCount += 1
-                if indegree[index] == 0 { heap.push(index) }
-            } else {
-                emitted[index] = true
-            }
+        for i in items.indices where items[i].layer == .world {
+            worldCount += 1
+            if buffers.nodes[i].indegree == 0 { buffers.heap.push(i, by: precedes) }
         }
+        var order: [Int] = []
         order.reserveCapacity(n)
-        // Cycle breaking: remaining items by priority, consumed lazily.
-        var fallbackReady = false
         var fallbackCursor = 0
         while order.count < worldCount {
             let next: Int
-            if let popped = heap.pop() {
-                guard !emitted[popped] else { continue }
-                next = popped
+            if let ready = buffers.heap.pop(by: precedes) {
+                next = ready
             } else {
-                if !fallbackReady {
-                    for index in 0..<n where items[index].layer == .world {
-                        fallback.append(index)
-                    }
-                    fallback.sort(by: precedes)
-                    fallbackReady = true
+                // Break the cycle deterministically, then resume normal ordering.
+                if buffers.fallback.isEmpty {
+                    buffers.fallback = items.indices.filter { items[$0].layer == .world }.sorted(by: precedes)
                 }
-                while emitted[fallback[fallbackCursor]] { fallbackCursor += 1 }
-                next = fallback[fallbackCursor]
+                while buffers.nodes[buffers.fallback[fallbackCursor]].emitted { fallbackCursor += 1 }
+                next = buffers.fallback[fallbackCursor]
             }
-            emitted[next] = true
+            buffers.nodes[next].emitted = true
             order.append(next)
-            for s32 in successors[next] {
+            for s32 in buffers.successors[next] {
                 let s = Int(s32)
-                indegree[s] -= 1
-                if indegree[s] == 0, !emitted[s] { heap.push(s) }
+                buffers.nodes[s].indegree -= 1
+                if buffers.nodes[s].indegree == 0, !buffers.nodes[s].emitted { buffers.heap.push(s, by: precedes) }
             }
         }
-        heapStorage = heap.storage
-        // Aerial and UI layers paint above the whole world, by priority.
         if worldCount < n {
-            order += (0..<n).filter { items[$0].layer != .world }.sorted(by: precedes)
+            order += items.indices.filter { items[$0].layer != .world }.sorted(by: precedes)
         }
         return order
     }
 }
 
-private struct MinHeap {
-    var storage: [Int]
-    let precedes: (Int, Int) -> Bool
+/// Spatial buckets and Kahn scratch survive frame boundaries without COW.
+private struct DepthScratch {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var shared = Self()
 
-    init(storage: [Int] = [], precedes: @escaping (Int, Int) -> Bool) {
-        self.storage = storage
-        self.precedes = precedes
+    struct Node {
+        var indegree = 0
+        var seen = -1
+        var emitted = false
     }
 
-    mutating func push(_ value: Int) {
+    var buckets: [[Int32]] = []
+    var successors: [[Int32]] = []
+    var nodes: [Node] = []
+    var extents: [CGFloat] = []
+    var fallback: [Int] = []
+    var heap = MinHeap()
+
+    static func withBuffers<T>(_ work: (inout Self) -> T) -> T {
+        lock.withLock { work(&shared) }
+    }
+
+    static func clear(_ lists: inout [[Int32]], count: Int) {
+        lists.reserveCapacity(count)
+        while lists.count < count { lists.append([]) }
+        for i in 0..<count { lists[i].removeAll(keepingCapacity: true) }
+    }
+
+    mutating func prepare(_ n: Int) {
+        Self.clear(&successors, count: n)
+        if nodes.count < n { nodes.append(contentsOf: repeatElement(Node(), count: n - nodes.count)) }
+        for i in 0..<n { nodes[i] = Node() }
+        extents.removeAll(keepingCapacity: true)
+        fallback.removeAll(keepingCapacity: true)
+        heap.storage.removeAll(keepingCapacity: true)
+    }
+}
+
+private struct MinHeap {
+    var storage: [Int] = []
+
+    mutating func push(_ value: Int, by precedes: (Int, Int) -> Bool) {
         storage.append(value)
         var child = storage.count - 1
         while child > 0 {
@@ -532,7 +459,7 @@ private struct MinHeap {
         }
     }
 
-    mutating func pop() -> Int? {
+    mutating func pop(by precedes: (Int, Int) -> Bool) -> Int? {
         guard let first = storage.first else { return nil }
         let last = storage.removeLast()
         if !storage.isEmpty {

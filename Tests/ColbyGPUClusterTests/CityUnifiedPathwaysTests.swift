@@ -32,7 +32,6 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         let system = CityAgentSystem(scape: scape, graph: graph, placement: paths.placement,
                                      campgrounds: paths.campgrounds.map(\.center))
         var drivers = CityAgentDrivers()
-        drivers.runningJobs = 8
         drivers.pendingGPU = 3
         let obstacles = paths.occupancy.footprints.filter { Self.physicalTags.contains($0.tag) }
         let rivers = riverPolygons
@@ -43,8 +42,7 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         for second in stride(from: 0.0, through: 240.0, by: 0.5) {
             system.advance(to: start.addingTimeInterval(second), drivers: drivers, ferry: .crossing)
             if second == 0 {
-                XCTAssertEqual(system.frames.filter { $0.id.hasPrefix("stroller-") }.count,
-                               CityAgentSystem.strollerCount(runningJobs: 8))
+                XCTAssertEqual(system.frames.filter { $0.id.hasPrefix("stroller-") }.count, 4)
             }
             for frame in system.frames {
                 sawRunner = sawRunner || frame.id.hasPrefix("runner-")

@@ -1,5 +1,10 @@
 import Foundation
 import Observation
+import ServiceManagement
+import SwiftUI
+import AppKit
+import Darwin
+import Network
 
 @MainActor
 @Observable
@@ -60,9 +65,27 @@ final class ClusterStore {
     @ObservationIgnored private var cacheLoadTask: Task<Void, Never>?
     @ObservationIgnored private let cacheWriter: SnapshotCacheWriter
     @ObservationIgnored private var cacheEpoch = 0
-    @ObservationIgnored private var lastCachedContent: ClusterSnapshot?
-    @ObservationIgnored private var lastCachedSource: String?
-    @ObservationIgnored private var lastCachedFromHub: Bool?
+    @ObservationIgnored private var cachedContent: CacheContent?
+
+    private struct CacheContent: Equatable {
+        let snapshot: ClusterSnapshot
+        let source: String
+        let fromHub: Bool
+
+        init(_ snapshot: ClusterSnapshot, source: ClusterSource, fromHub: Bool) {
+            // Timestamps alone don't change the cached scheduler content.
+            var content = snapshot
+            let epoch = Date(timeIntervalSinceReferenceDate: 0)
+            content.generatedAt = epoch
+            content.coverage = snapshot.coverage?.mapValues {
+                SnapshotSectionCoverage(status: $0.status, observedAt: $0.observedAt.map { _ in epoch },
+                                        partitions: $0.partitions)
+            }
+            self.snapshot = content
+            self.source = source.identity
+            self.fromHub = fromHub
+        }
+    }
 
     init(
         fetchSnapshot: (@Sendable (ClusterSource) async throws -> ClusterSnapshot)? = nil,
@@ -175,8 +198,7 @@ final class ClusterStore {
         cancelHubStream()
         activeSource = source
         resetHubWatchHistory()
-        scheduledRefresh?.cancel()
-        scheduledRefresh = nil
+        cancelScheduledRefresh()
         invalidateRefresh()
 
         if snapshot != .empty { snapshot = .empty }
@@ -190,9 +212,7 @@ final class ClusterStore {
         if gpuTelemetry != .empty { gpuTelemetry = .empty }
         if consecutiveSnapshotFailures != 0 { consecutiveSnapshotFailures = 0 }
         if isCachedSnapshot { isCachedSnapshot = false }
-        lastCachedContent = nil
-        lastCachedSource = nil
-        lastCachedFromHub = nil
+        cachedContent = nil
         cacheEpoch &+= 1
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
@@ -225,9 +245,7 @@ final class ClusterStore {
             self.lastCompleteGeneration = record.snapshot.generatedAt
             self.isCachedSnapshot = true
             self.snapshotTransport = .cached
-            self.lastCachedContent = Self.cacheContent(record.snapshot)
-            self.lastCachedSource = source.identity
-            self.lastCachedFromHub = record.fromHub
+            self.cachedContent = CacheContent(record.snapshot, source: source, fromHub: record.fromHub)
             self.updateMenuBarStatus()
         }
     }
@@ -246,8 +264,7 @@ final class ClusterStore {
     @discardableResult
     private func requestRefresh(afterHubFailure: Error? = nil, queueIfRefreshing: Bool = false) -> Task<Void, Never>? {
         guard !isSleeping, !isSettlingWake, let source = activeSource, source.isConfigured else { return nil }
-        scheduledRefresh?.cancel()
-        scheduledRefresh = nil
+        cancelScheduledRefresh()
         if let refreshTask {
             if refreshTask.isCancelled || queueIfRefreshing { refreshQueued = true }
             if afterHubFailure != nil, refreshTask.isCancelled || !isPollingFallback {
@@ -437,26 +454,11 @@ final class ClusterStore {
         return true
     }
 
-    private static func cacheContent(_ snapshot: ClusterSnapshot) -> ClusterSnapshot {
-        var copy = snapshot
-        let zero = Date(timeIntervalSinceReferenceDate: 0)
-        copy.generatedAt = zero
-        copy.coverage = snapshot.coverage?.mapValues {
-            SnapshotSectionCoverage(status: $0.status, observedAt: $0.observedAt.map { _ in zero },
-                                    partitions: $0.partitions)
-        }
-        return copy
-    }
-
     private func enqueueCacheSaveIfNeeded(_ snapshot: ClusterSnapshot, source: ClusterSource, fromHub: Bool) {
         guard let cacheURL else { return }
-        let content = Self.cacheContent(snapshot)
-        if lastCachedSource == source.identity, lastCachedFromHub == fromHub, lastCachedContent == content {
-            return
-        }
-        lastCachedContent = content
-        lastCachedSource = source.identity
-        lastCachedFromHub = fromHub
+        let content = CacheContent(snapshot, source: source, fromHub: fromHub)
+        guard cachedContent != content else { return }
+        cachedContent = content
         cacheWriter.enqueue {
             ClusterSnapshotCache.save(snapshot, to: cacheURL, source: source, fromHub: fromHub)
         }
@@ -610,9 +612,13 @@ final class ClusterStore {
         if snapshot != enriched { snapshot = enriched }
     }
 
-    private func scheduleNextRefresh() {
+    private func cancelScheduledRefresh() {
         scheduledRefresh?.cancel()
         scheduledRefresh = nil
+    }
+
+    private func scheduleNextRefresh() {
+        cancelScheduledRefresh()
         guard !isSleeping, refreshTask == nil, wakeRefresh == nil, let configuration,
               configuration.source == activeSource,
               RefreshLoopPolicy(configuration: configuration) == .refreshAndSchedule else { return }
@@ -712,8 +718,7 @@ final class ClusterStore {
 
     func systemWillSleep() {
         isSleeping = true
-        scheduledRefresh?.cancel()
-        scheduledRefresh = nil
+        cancelScheduledRefresh()
         cancelWakeRefresh()
         cancelHubStream()
         invalidateRefresh()
@@ -725,8 +730,7 @@ final class ClusterStore {
         isSleeping = false
         guard configuration?.enabled == true, activeSource?.isConfigured == true else { return nil }
         if let wakeRefresh { return wakeRefresh }
-        scheduledRefresh?.cancel()
-        scheduledRefresh = nil
+        cancelScheduledRefresh()
         cancelHubStream()
         invalidateRefresh()
         isSettlingWake = true
@@ -779,11 +783,11 @@ final class ClusterStore {
         return requestRefresh()
     }
 
-    func startMenuBarClock() {
+    func startMenuBarClock(wait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(15)) }) {
         guard menuBarClock == nil else { return }
         menuBarClock = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                do { try await wait() } catch { return }
                 guard !Task.isCancelled, let self else { return }
                 self.updateMenuBarStatus()
             }
@@ -800,8 +804,7 @@ final class ClusterStore {
         menuBarClock = nil
         if configuration != nil { configuration = nil }
         gpuTelemetryGeneration &+= 1
-        scheduledRefresh?.cancel()
-        scheduledRefresh = nil
+        cancelScheduledRefresh()
         cancelWakeRefresh()
         cancelHubStream()
         invalidateRefresh()
@@ -1021,5 +1024,434 @@ struct RefreshConfiguration: Hashable {
     /// Convenience for the SSH source, which callers identify by host.
     init(host: String, enabled: Bool, interval: Int) {
         self.init(source: .ssh(host: host), enabled: enabled, interval: interval)
+    }
+}
+
+// MARK: - Preferences and settings
+
+/// The app's live settings. Only connection and scheduling settings reconfigure
+/// the refresh loop; appearance, telemetry and Router controls have their own consumers.
+@MainActor
+@Observable
+final class AppPreferences {
+    static let shared = AppPreferences()
+
+    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored var onRefreshConfigurationChanged: ((RefreshConfiguration) -> Void)?
+
+    var sshHost: String { didSet { save(sshHost, oldValue, "sshHost", refresh: true) } }
+    var statusPageURL: String { didSet { save(statusPageURL, oldValue, "statusPageURL", refresh: true) } }
+    var dataSourceKind: ClusterSourceKind {
+        didSet { save(dataSourceKind.rawValue, oldValue.rawValue, "dataSourceKind", refresh: true) }
+    }
+    var localSnapshotPath: String { didSet { save(localSnapshotPath, oldValue, "localSnapshotPath", refresh: true) } }
+    var hubSocketPath: String { didSet { save(hubSocketPath, oldValue, "hubSocketPath", refresh: true) } }
+    var preferHubSocket: Bool { didSet { save(preferHubSocket, oldValue, "preferHubSocket", refresh: true) } }
+    var privateSSHMux: Bool { didSet { save(privateSSHMux, oldValue, "privateSSHMux", refresh: true) } }
+    var fallbackToStatusPage: Bool {
+        didSet { save(fallbackToStatusPage, oldValue, "fallbackToStatusPage", refresh: true) }
+    }
+    var autoRefresh: Bool { didSet { save(autoRefresh, oldValue, "autoRefresh", refresh: true) } }
+    var refreshInterval: Int { didSet { save(refreshInterval, oldValue, "refreshInterval", refresh: true) } }
+
+    var clusterUsername: String { didSet { save(clusterUsername, oldValue, ClusterIdentity.preferenceKey) } }
+    var appTheme: AppTheme { didSet { save(appTheme.rawValue, oldValue.rawValue, "appTheme") } }
+    var cityCycleDemo: Bool { didSet { save(cityCycleDemo, oldValue, "cityCycleDemo") } }
+    var mode: PanelViewMode { didSet { save(mode.rawValue, oldValue.rawValue, "panelViewMode") } }
+    var queueScope: QueueLaneScope { didSet { save(queueScope.rawValue, oldValue.rawValue, "queueLaneScope") } }
+    var dioramaShowsRoute: Bool { didSet { save(dioramaShowsRoute, oldValue, "dioramaShowsRoute") } }
+
+    var gpuTelemetryPath: String { didSet { save(gpuTelemetryPath, oldValue, GPUTelemetrySettings.pathKey) } }
+    var gpuTelemetryHost: String { didSet { save(gpuTelemetryHost, oldValue, GPUTelemetrySettings.hostKey) } }
+
+    var routerMinVRAMGB: Int { didSet { save(routerMinVRAMGB, oldValue, "routerMinVRAMGB") } }
+    var routerDurationMinutes: Int { didSet { save(routerDurationMinutes, oldValue, "routerDurationMinutes") } }
+    var routerRole: RouterQuery.Role { didSet { save(routerRole.rawValue, oldValue.rawValue, "routerRole") } }
+    var routerGPUs: Int { didSet { save(routerGPUs, oldValue, "routerGPUs") } }
+    /// 0 stores "Auto".
+    var routerHostMemoryGB: Int { didSet { save(routerHostMemoryGB, oldValue, "routerHostMemoryGB") } }
+    var routerCheckpointable: Bool { didSet { save(routerCheckpointable, oldValue, "routerCheckpointable") } }
+    var routerShowsLedger: Bool { didSet { save(routerShowsLedger, oldValue, "routerShowsLedger") } }
+
+    /// A nil defaults store is in-memory only (for fixtures and previews).
+    init(defaults: UserDefaults? = .standard) {
+        self.defaults = defaults
+        func value<T>(_ key: String, _ fallback: T) -> T { defaults?.object(forKey: key) as? T ?? fallback }
+        func choice<T: RawRepresentable>(_ key: String, _ fallback: T) -> T where T.RawValue == String {
+            guard let raw = defaults?.string(forKey: key) else { return fallback }
+            return T(rawValue: raw) ?? fallback
+        }
+
+        sshHost = value("sshHost", "")
+        statusPageURL = value("statusPageURL", ClusterSourceDefaults.statusPageURL)
+        dataSourceKind = choice("dataSourceKind", .statusPage)
+        localSnapshotPath = value("localSnapshotPath", ClusterSourceDefaults.localSnapshotPath)
+        hubSocketPath = value("hubSocketPath", ClusterSourceDefaults.hubSocketPath)
+        preferHubSocket = value("preferHubSocket", true)
+        privateSSHMux = value("privateSSHMux", false)
+        fallbackToStatusPage = value("fallbackToStatusPage", false)
+        autoRefresh = value("autoRefresh", true)
+        refreshInterval = value("refreshInterval", 60)
+        clusterUsername = value(ClusterIdentity.preferenceKey, "")
+        appTheme = choice("appTheme", .graphite)
+        cityCycleDemo = value("cityCycleDemo", false)
+        mode = choice("panelViewMode", .diorama)
+        queueScope = choice("queueLaneScope", .gpu)
+        dioramaShowsRoute = value("dioramaShowsRoute", true)
+        gpuTelemetryPath = value(GPUTelemetrySettings.pathKey, "")
+        gpuTelemetryHost = value(GPUTelemetrySettings.hostKey, GPUTelemetrySettings.defaultHost)
+        routerMinVRAMGB = value("routerMinVRAMGB", 40)
+        routerDurationMinutes = value("routerDurationMinutes", 30)
+        routerRole = choice("routerRole", .train)
+        routerGPUs = value("routerGPUs", 1)
+        routerHostMemoryGB = value("routerHostMemoryGB", 0)
+        routerCheckpointable = value("routerCheckpointable", false)
+        routerShowsLedger = value("routerShowsLedger", false)
+    }
+
+    var source: ClusterSource {
+        ClusterSourceResolution.source(
+            kind: dataSourceKind.rawValue, url: statusPageURL, host: sshHost,
+            localPath: localSnapshotPath, privateMux: privateSSHMux, hubPath: hubSocketPath
+        )
+    }
+
+    var refreshConfiguration: RefreshConfiguration {
+        RefreshConfiguration(
+            source: source, enabled: autoRefresh, interval: refreshInterval,
+            fallbackToStatusPage: fallbackToStatusPage, hubSocketPath: hubSocketPath,
+            preferHubSocket: preferHubSocket, sshHost: sshHost, privateSSHMux: privateSSHMux
+        )
+    }
+
+    var routerQuery: RouterQuery {
+        RouterQuery(
+            minVRAMGB: routerMinVRAMGB, durationMinutes: routerDurationMinutes,
+            role: routerRole, gpus: routerGPUs, hostMemoryGB: routerHostMemoryGB,
+            checkpointable: routerCheckpointable
+        )
+    }
+
+    private func save<T: Equatable>(_ value: T, _ previous: T, _ key: String, refresh: Bool = false) {
+        guard value != previous else { return }
+        defaults?.set(value, forKey: key)
+        if refresh { onRefreshConfigurationChanged?(refreshConfiguration) }
+    }
+}
+
+enum LaunchAtLoginServiceStatus {
+    case enabled, requiresApproval, disabled
+}
+
+enum LaunchAtLoginToggleState: Equatable {
+    case enabled, approvalPending, disabled
+
+    init(serviceStatus: LaunchAtLoginServiceStatus) {
+        self = switch serviceStatus {
+        case .enabled: .enabled
+        case .requiresApproval: .approvalPending
+        case .disabled: .disabled
+        }
+    }
+
+    var isOn: Bool { self != .disabled }
+
+    static var current: Self {
+        switch SMAppService.mainApp.status {
+        case .enabled: .enabled
+        case .requiresApproval: .approvalPending
+        default: .disabled
+        }
+    }
+}
+
+struct AppSettingsView: View {
+    private let store: ClusterStore
+    @Bindable private var preferences: AppPreferences
+    @State private var launchAtLogin = LaunchAtLoginToggleState.current
+    @State private var loginError: String?
+    @State private var reloadRevision = 0
+
+    private struct TelemetryReload: Equatable {
+        let source: ClusterSource
+        let path: String
+        let host: String
+        let boundHost: String
+        let revision: Int
+    }
+
+    init(store: ClusterStore = .shared) {
+        self.store = store
+        preferences = store.preferences
+    }
+
+    private var configuration: RefreshConfiguration { preferences.refreshConfiguration }
+    private var source: ClusterSource { configuration.source }
+    private var usesHub: Bool { configuration.hubSource != nil }
+    private var isLocal: Bool { source.localSnapshotPath != nil }
+    private var connectionHost: String? { source.sshHost ?? configuration.sshFallback?.sshHost }
+    private var reload: TelemetryReload? {
+        guard !isLocal else { return nil }
+        return .init(source: source, path: preferences.gpuTelemetryPath,
+                     host: connectionHost ?? preferences.gpuTelemetryHost,
+                     boundHost: preferences.gpuTelemetryHost, revision: reloadRevision)
+    }
+
+    var body: some View {
+        let reload = reload
+        TabView {
+            Form { connection; refresh; startup; advanced }
+                .formStyle(.grouped).tabItem { Label("Connection", systemImage: "network") }
+            Form { appearance }
+                .formStyle(.grouped).tabItem { Label("Appearance", systemImage: "paintpalette") }
+            Form { telemetry }
+                .formStyle(.grouped).tabItem { Label("Telemetry", systemImage: "waveform.path.ecg") }
+        }
+        .task(id: reload) {
+            guard let reload else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            await store.refreshGPUTelemetry(host: reload.host)
+        }
+        .scenePadding().frame(width: 470, height: 392)
+    }
+
+    private var connection: some View {
+        Section("Data source") {
+            Picker("Source", selection: $preferences.dataSourceKind) {
+                ForEach(ClusterSourceKind.allCases, id: \.rawValue) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            if source.usesSSH { Toggle("Prefer local hub", isOn: $preferences.preferHubSocket) }
+            if usesHub {
+                field("Hub socket path", $preferences.hubSocketPath, ClusterSourceDefaults.hubSocketPath)
+                    .help("Clear the field to use the default socket path.")
+            }
+            if source.usesSSH || usesHub {
+                field(source.usesSSH ? "SSH host" : "Fallback SSH host", $preferences.sshHost, "login-node.example.edu")
+                Toggle("Use an app-private SSH connection", isOn: $preferences.privateSSHMux)
+                    .help("Otherwise, the app reuses the shared SSH connection.")
+                Toggle("Fall back to Colby’s public status page", isOn: $preferences.fallbackToStatusPage)
+                    .help("Public status has GPU counts but no jobs or queue.")
+                note(connectionDescription)
+            } else if isLocal {
+                field("Snapshot file", $preferences.localSnapshotPath, ClusterSourceDefaults.localSnapshotPath)
+                note("Reads an existing harness snapshot without SSH or HTTP. Clear the field to use the default path.")
+            } else {
+                field("Status page URL", $preferences.statusPageURL, ClusterSourceDefaults.statusPageURL)
+                note("Recommended. Colby HPC's public GPU page or a colby-gpu-status/1 JSON feed. No SSH login needed.")
+            }
+            LabeledContent("Active") {
+                note(activeSourceDescription, color: source.isConfigured ? .secondary : .orange)
+                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            }
+        }
+    }
+
+    private var activeSourceDescription: String {
+        if source == store.activeSource, let badge = store.activeTransportBadge ?? store.statusPageFallbackMessage {
+            return badge
+        }
+        guard source.isConfigured else { return "Not configured" }
+        if source.usesSSH { return "SSH · \(source.displayName)" }
+        if let path = source.localSnapshotPath { return path }
+        if let path = source.hubSocketPath { return "Local hub · \(path)" }
+        return "Status page · \(source.displayName)"
+    }
+
+    private var connectionDescription: String {
+        if !source.usesSSH {
+            return "Streams from the local hub. Leave the fallback SSH host blank to skip SSH if the hub is unavailable."
+        }
+        let path = usesHub ? "Streams from the local hub when available; otherwise uses SSH."
+            : "Reads GPU and queue status and cached GPU readings."
+        return "\(path) Ask the HPC admin before polling the login node."
+    }
+
+    private var refresh: some View {
+        let minimum = RefreshLoopPolicy.minimumInterval(forSource: source)
+        let interval = Binding(get: { RefreshLoopPolicy.effectiveInterval(preferences.refreshInterval, minimum: minimum) },
+                               set: { preferences.refreshInterval = $0 })
+        return Section("Refresh") {
+            Toggle("Refresh automatically", isOn: $preferences.autoRefresh)
+            Stepper("Every \(interval.wrappedValue) seconds", value: interval,
+                    in: minimum...RefreshLoopPolicy.maximumInterval, step: 30).disabled(!preferences.autoRefresh)
+            note("With automatic refresh on, the hub streams updates while connected. SSH polls at least 60 seconds apart; pages and files at least 30 seconds apart. Failures back off up to 15 minutes.")
+        }
+    }
+
+    private var startup: some View {
+        Section("Startup") {
+            Toggle("Start at login", isOn: Binding(get: { launchAtLogin.isOn }, set: setLaunchAtLogin))
+            if let loginError { note(loginError, color: .red) }
+        }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        defer { launchAtLogin = .current }
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            loginError = nil
+        } catch { loginError = error.localizedDescription }
+    }
+
+    private var advanced: some View {
+        Section("Advanced") {
+            field("Cluster username", $preferences.clusterUsername, NSUserName())
+            note("Highlights your jobs. Leave blank to detect your SSH username automatically.")
+        }
+    }
+
+    private var appearance: some View {
+        Section("Display") {
+            Picker("Theme", selection: $preferences.appTheme) {
+                ForEach(AppTheme.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Toggle(isOn: $preferences.cityCycleDemo) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Preview day and night")
+                    note("Shows a full day in 90 seconds")
+                }
+            }
+        }
+    }
+
+    private var telemetry: some View {
+        Group {
+            Section("Measured GPU telemetry") {
+                if isLocal {
+                    note("Telemetry is shown only when the harness includes a measurement in the local snapshot.")
+                } else {
+                    field("Telemetry file", $preferences.gpuTelemetryPath, "~/path/to/gpu-telemetry.json")
+                    note(usesHub || source.usesSSH
+                         ? "A local JSON file can supply a newer reading than the cached remote sample."
+                         : "Optional local JSON file for measured GPU telemetry.")
+                    field("Feed's cluster", $preferences.gpuTelemetryHost)
+                    note("Readings only appear when the connection's host matches this one. For a status page, set it to the host the feed describes.")
+                }
+                note("The app never starts collection.")
+            }
+            Section("Current source") {
+                TimelineView(.periodic(from: .now, by: 5)) { time in telemetryStatus(at: time.date) }
+            }
+        }
+    }
+
+    private func telemetryStatus(at now: Date) -> some View {
+        let reading = store.gpuTelemetry
+        let freshness = reading.freshness(at: now)
+        let file = GPUTelemetryReader.resolvedPath(preferences.gpuTelemetryPath)
+        let feed = ClusterIdentity.trimmed(preferences.gpuTelemetryHost)
+        let mismatch = !isLocal && !file.isEmpty && (feed.isEmpty || connectionHost.map {
+            $0.caseInsensitiveCompare(feed) != .orderedSame
+        } == true)
+        let count = reading.nodes.count
+        let cpuOnly = store.activeSource == source && store.snapshot.nodes.isEmpty && !store.snapshot.cpuNodes.isEmpty
+        return VStack(alignment: .leading, spacing: 5) {
+            LabeledContent("File") {
+                note(reading.sourcePath ?? source.localSnapshotPath ?? file)
+                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            }
+            note(GPUTelemetrySummaryView.sampleStatusText(freshness: freshness, sampledAt: reading.sampledAt, now: now),
+                 color: GPUTelemetrySummaryView.tint(freshness, palette: preferences.appTheme.palette,
+                                                     hasReadError: reading.readError != nil)).monospacedDigit()
+            note(count > 0 ? "\(count) node\(count == 1 ? "" : "s") measured" : cpuOnly
+                 ? "This snapshot contains only CPU nodes. GPU telemetry does not apply." : "No GPU measurements in this reading")
+            if let error = reading.readError { note("Last read failed: \(error)", color: .red).lineLimit(3).textSelection(.enabled) }
+            if mismatch { note("Local file is ignored: its cluster must match the connection’s host.", color: .orange) }
+            Button("Read source again") {
+                if isLocal { Task { await store.refresh(source: source) } } else { reloadRevision &+= 1 }
+            }
+            .buttonStyle(.borderless).font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func field(_ title: String, _ value: Binding<String>, _ placeholder: String = "") -> some View {
+        TextField(title, text: value, prompt: Text(placeholder)).textFieldStyle(.roundedBorder)
+    }
+
+    private func note(_ text: String, color: Color = .secondary) -> some View {
+        Text(text).font(.caption).foregroundStyle(color)
+    }
+}
+
+// MARK: - App lifecycle
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var previewWindow: NSWindow?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var networkMonitor: NWPathMonitor?
+
+    func applicationWillTerminate(_ notification: Notification) {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach { center.removeObserver($0) }
+        ClusterStore.shared.preferences.onRefreshConfigurationChanged = nil
+        networkMonitor?.cancel()
+        ClusterStore.shared.shutdown()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let status = CityRenderHarness.runIfRequested() ?? CityRenderBenchmark.runIfRequested() {
+            exit(status)
+        }
+        observeWorkspace(NSWorkspace.willSleepNotification) { ClusterStore.shared.systemWillSleep() }
+        observeWorkspace(NSWorkspace.didWakeNotification) { _ = ClusterStore.shared.systemDidWake() }
+
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let satisfied = path.status == .satisfied
+            MainActor.assumeIsolated { _ = ClusterStore.shared.networkPathChanged(isSatisfied: satisfied) }
+        }
+        monitor.start(queue: .main)
+        networkMonitor = monitor
+
+        let store = ClusterStore.shared
+        store.preferences.onRefreshConfigurationChanged = { [weak store] configuration in
+            store?.configureRefresh(configuration)
+        }
+        store.configureRefresh(store.preferences.refreshConfiguration)
+        store.startMenuBarClock()
+
+        guard ProcessInfo.processInfo.arguments.contains("--preview") else { return }
+
+        let controller = NSHostingController(
+            rootView: MenuBarPanel(store: .shared)
+                .frame(width: 460, height: 600)
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.title = "Colby GPU Cluster Preview"
+        window.styleMask = [.titled, .closable]
+        window.setContentSize(NSSize(width: 460, height: 600))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        previewWindow = window
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func observeWorkspace(_ name: Notification.Name, action: @escaping @MainActor @Sendable () -> Void) {
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { action() }
+        })
+    }
+}
+
+@main
+struct ColbyGPUClusterApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var store = ClusterStore.shared
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuBarPanel(store: store)
+        } label: {
+            MenuBarStatusLabel(store: store)
+        }
+        .menuBarExtraStyle(.window)
+
+        Settings {
+            AppSettingsView()
+        }
     }
 }

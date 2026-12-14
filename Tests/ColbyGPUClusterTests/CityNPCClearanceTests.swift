@@ -93,7 +93,7 @@ final class CityNPCClearanceTests: XCTestCase {
         let camera = CityCamera(scale: 1, translation: CGSize(width: 200 - at.x, height: 200 - at.y))
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera,
                                   size: CGSize(width: 400, height: 400), band: .street)
-        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, renderStyle: .voxel)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false)
         renderer.voxelFrame = CityVoxelFrame(sample: CityPalette.sample(t: 0), frame: frame, time: 0, flash: 0,
                                              cameraScale: 1, interacting: false)
         var queue = CityLiveQueue()
@@ -136,7 +136,7 @@ final class CityNPCClearanceTests: XCTestCase {
         let camera = CityCamera(scale: 1, translation: CGSize(width: 100 - foot.x, height: 100 - foot.y))
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera,
                                   size: CGSize(width: 200, height: 200), band: .street)
-        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false, renderStyle: .voxel)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: false)
         let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
                                    cameraScale: 1, interacting: false)
         renderer.voxelFrame = field
@@ -154,7 +154,7 @@ final class CityNPCClearanceTests: XCTestCase {
                                                 band: .street, reduceMotion: true, sample: sample)
         let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0,
                                    cameraScale: 2, interacting: false)
-        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, renderStyle: .voxel)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         renderer.voxelFrame = field
         let caster = renderer.shadowPainter(field.lighting)
         let plan = CityRenderPlan(scape: scape, staticPaths: paths,

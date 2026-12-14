@@ -52,7 +52,8 @@ final class CityAtlasLayoutTests: XCTestCase {
         let civicLots = civic.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
         let quarter = civicLots.reduce(CGRect.null) { $0.union($1) }
         let terrain = CitySceneStaticPaths(scape: scape).groundWorldBounds
-        let titan = CityRenderer.sleepingTitanGeometry(worldBounds: terrain).worldFootprintBounds
+        let center = CityVoxelTitan.center(in: terrain, civicPlots: civic)
+        let titan = CityVoxelTitan.resting.worldBox(at: center).footprint
         let deck = scape.bridgeDeck
         let riverBounds = scape.river.reduce(CGRect.null) {
             $0.union(CGRect(x: $1.0, y: $1.1, width: 0, height: 0))

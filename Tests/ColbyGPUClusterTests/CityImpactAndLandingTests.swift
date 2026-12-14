@@ -10,7 +10,7 @@ final class CityImpactAndLandingTests: XCTestCase {
 
     private func frame(_ seconds: TimeInterval, signals: CityMythicSignals) -> CityFantasyFrame {
         let layout = CityFantasyLayout(sites: .init(crater: crater, landing: landing), studySpots: [],
-                                       dragonPath: [], wardCenter: .zero, wardRadius: 0, hauntedPlotIDs: [],
+                                       dragonPath: .init([]), wardCenter: .zero, wardRadius: 0, hauntedPlotIDs: [],
                                        abyss: nil, abyssMonoliths: [], kingSites: [:], civicKeepOut: nil)
         let date = start.addingTimeInterval(seconds)
         let policy = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0, dayFraction: 0)

@@ -118,9 +118,7 @@ final class CityVoxelTerrainTests: XCTestCase {
                 let point = CGPoint(x: (leg.startX + leg.endX) / 2, y: (leg.startY + leg.endY) / 2)
                 XCTAssertEqual(terrain.elevation(point.x, point.y), 0, "\(name): kaiju's route must not clip a shelf")
             }
-            let titan = CityRenderer.sleepingTitanGeometry(worldBounds: terrain.bounds)
-            let offset = CityRenderer.titanSpriteWorldOffset(for: titan, scape: scape, staticPaths: paths)
-            let pin = CGPoint(x: titan.worldFootprintBounds.midX + offset.width, y: titan.worldFootprintBounds.midY + offset.height)
+            let pin = CityVoxelTitan.center(in: terrain.bounds, civicPlots: scape.plots.filter(\.isCivic))
             for dx: CGFloat in [-14.5, 0, 14.5] {
                 for dy: CGFloat in [-13, 0, 13] {
                     let p = CGPoint(x: pin.x + dx, y: pin.y + dy)
@@ -154,7 +152,7 @@ final class CityVoxelTerrainTests: XCTestCase {
         let tree = try XCTUnwrap(paths.forest.first { paths.forestSurfaceZ($0) >= 2 && CityVoxelTree.model(for: $0) == .pine })
         let base = paths.terrain.elevation(tree.x, tree.y)
         let entry = try XCTUnwrap(CityRenderer.worldDepthEntries(plots: [], forest: [tree], lamps: [],
-                                                                voxel: true, forestSurfaceZ: paths.forestSurfaceZ).first)
+                                                                forestSurfaceZ: paths.forestSurfaceZ).first)
         XCTAssertEqual(entry.box.minZ, base)
         let crown = CityVoxelTree.pine.visualBounds(tree, baseZ: base, includeWind: true)
         XCTAssertEqual(entry.screenBounds, crown)

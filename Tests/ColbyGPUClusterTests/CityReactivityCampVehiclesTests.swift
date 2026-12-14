@@ -96,7 +96,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let atCar = IsoProjection.project(car.x, car.y)
         let camera = CityCamera(scale: 1, translation: CGSize(width: 40 - atCar.x, height: 40 - atCar.y))
         let plan = CityRenderPlan(scape: running, staticPaths: paths, camera: camera, size: CGSize(width: 80, height: 80), band: .city)
-        let renderer = CityRenderer(scape: running, staticPaths: paths, reduceMotion: false, renderStyle: .voxel)
+        let renderer = CityRenderer(scape: running, staticPaths: paths, reduceMotion: false)
         var depth = CityLiveQueue()
         renderer.enqueueCommuteCars(queue: &depth, plan: plan, chasm: nil, frame: initial,
                                      sample: CityPalette.sample(t: 0.5), band: .city, date: dispatch, hitSink: CitySceneHitSink())

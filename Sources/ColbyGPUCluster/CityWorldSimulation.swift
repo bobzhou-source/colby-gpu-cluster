@@ -1,6 +1,7 @@
-import CoreGraphics
 import Foundation
 import Observation
+import SwiftUI
+
 
 /// The city ingests scheduler and telemetry changes here; a renderer sees
 /// only an immutable snapshot sampled at its animation clock.
@@ -80,16 +81,22 @@ final class CityWorldSimulation {
     /// Mature plots stepping down after a completed job, keyed by plot id.
     private(set) var windDownByPlot: [String: EraWindDown] = [:]
 
-    @ObservationIgnored private var seenJobIDsByPlot: [String: Set<String>] = [:]
-    @ObservationIgnored private(set) var previousObservation: WorldObservation?
-    @ObservationIgnored private var previousAllocations: AllocationLedger?
+    private struct Ingress {
+        var observation: WorldObservation
+        let date: Date
+        let allocations: AllocationLedger
+        let leases: CityLeaseLedger
+    }
+
+    @ObservationIgnored private var ingress: Ingress?
+    var previousObservation: WorldObservation? { ingress?.observation }
     @ObservationIgnored private var stallEvidence = CityStallEvidence()
-    @ObservationIgnored private var siteLedger: SiteLifecycleLedger
+    private let siteLedger: SiteLifecycleLedger
     @ObservationIgnored private(set) var sites: [String: SiteLifecycle] = [:]
     @ObservationIgnored private var roadStages: [String: AbandonmentStage] = [:]
     @ObservationIgnored private var roadStageRevision = 0
     @ObservationIgnored private var roadCache: (layout: UUID, revision: Int,
-                                                stages: [AbandonmentStage], condition: CityRoadCondition?)?
+                                                stages: [AbandonmentStage], reclaimed: Set<String>, condition: CityRoadCondition?)?
     @ObservationIgnored private(set) var crewLedger = CrewLedger()
     @ObservationIgnored private var plansByPlot: [String: [BuildingPlan]] = [:]
     @ObservationIgnored private var buildingPlans: [BuildingID: BuildingPlan] = [:]
@@ -127,6 +134,7 @@ final class CityWorldSimulation {
     @ObservationIgnored private var festivalPlots: [String: Double] = [:]
     @ObservationIgnored private var dependencies = Set<String>()
     @ObservationIgnored private var sitePoses: [String: SitePose] = [:]
+    @ObservationIgnored private var sitePoseLayoutID: UUID?
     @ObservationIgnored private var observedSignals = CityMythicSignals()
     @ObservationIgnored private var cafePlots = Set<String>()
     @ObservationIgnored private var activityPlots: [CityPlot] = []
@@ -143,14 +151,10 @@ final class CityWorldSimulation {
         telemetryCache = nil
     }
     @ObservationIgnored private var telemetryCache: (freshness: GPUTelemetryFreshness, directives: CityTelemetryDirectives)?
-    @ObservationIgnored private var observationDate: Date?
     @ObservationIgnored private var moodInputs: MoodInputs?
     @ObservationIgnored private var civicPlotIDs: [String] = []
     @ObservationIgnored private var agentHotPlotIDs: [String] = []
-    @ObservationIgnored private var agentOwnJobIDs: [String: String] = [:]
     @ObservationIgnored private var agentOwnRunningPlots: [String] = []
-    @ObservationIgnored private var agentPendingJobs: [PendingJob] = []
-    @ObservationIgnored private var agentOwnQueuedJob: PendingJob?
     @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
     @ObservationIgnored private var riverAvoidance = CityRiverAvoidance.Transition()
 
@@ -170,9 +174,26 @@ final class CityWorldSimulation {
         let fresh: Bool
     }
 
-    /// The walking crowd, rebuilt only when the scape's layout changes.
-    /// Advancing it per frame must not invalidate observers.
-    @ObservationIgnored private var agentCache: (key: UUID, closures: UUID, system: CityAgentSystem)?
+    private struct WalkKey: Equatable {
+        let layout: UUID
+        let closures: UUID
+        let inactive: [CGRect]
+
+        init(_ paths: CitySceneStaticPaths, _ condition: CityRoadCondition?) {
+            layout = paths.agentLayoutID
+            closures = (condition?.closures ?? .empty).id
+            inactive = condition?.inactivePropSurfaces ?? []
+        }
+    }
+
+    private struct WalkableWorld {
+        let key: WalkKey
+        let occupancy: CityOccupancy
+        let placement: CityPlacementPlan
+        let system: CityAgentSystem
+    }
+
+    @ObservationIgnored private var agentCache: WalkableWorld?
 
     func roadCondition(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityRoadCondition? {
         let layout = staticPaths.agentLayoutID
@@ -182,58 +203,56 @@ final class CityWorldSimulation {
         let lamps = roadStages.isEmpty ? [:] : frontages.lampStages(roadStages, roads: stages)
         let previous = roadCache.flatMap { $0.layout == layout ? $0 : nil }
         let sameLamps = (previous?.condition?.lamps ?? [:]) == lamps
-        let condition = previous?.stages == stages && sameLamps ? previous?.condition
-            : staticPaths.roadCondition(scape: scape, stages: stages, lamps: lamps, reusing: previous?.condition?.closures)
-        roadCache = (layout, roadStageRevision, stages, condition)
+        let condition = previous?.stages == stages && sameLamps && previous?.reclaimed == reclaimedPlots ? previous?.condition
+            : staticPaths.roadCondition(scape: scape, stages: stages, lamps: lamps,
+                                        reusing: previous?.condition?.closures, reclaimedPlots: reclaimedPlots)
+        roadCache = (layout, roadStageRevision, stages, reclaimedPlots, condition)
         return condition
     }
-    /// Fantasy routes, study spots and eldritch sites, rebuilt with the
-    /// crowd's layout or when the haunted set changes.
-    @ObservationIgnored private var fantasyCache: (key: UUID, haunted: [String], layout: CityFantasyLayout)?
+    @ObservationIgnored private var fantasyCache: (key: WalkKey, haunted: [String], layout: CityFantasyLayout)?
 
     func fantasyLayout(scape: CityScape, staticPaths: CitySceneStaticPaths, haunted: [String]) -> CityFantasyLayout {
-        let key = staticPaths.agentLayoutID
-        if let fantasyCache, fantasyCache.key == key, fantasyCache.haunted == haunted {
+        let condition = roadCondition(scape: scape, staticPaths: staticPaths)
+        let walking = walkableWorld(scape: scape, paths: staticPaths, condition: condition)
+        if let fantasyCache, fantasyCache.key == walking.key, fantasyCache.haunted == haunted {
             return fantasyCache.layout
         }
-        let graph = agentSystem(scape: scape, staticPaths: staticPaths).navGraph
-        let layout = CityFantasyLayout.make(scape: scape, staticPaths: staticPaths, graph: graph, hauntedPlotIDs: haunted)
-        fantasyCache = (key, haunted, layout)
+        let layout = CityFantasyLayout.make(scape: scape, staticPaths: staticPaths, graph: walking.system.navGraph,
+                                            hauntedPlotIDs: haunted, occupancy: walking.occupancy, roadCondition: condition)
+        fantasyCache = (walking.key, haunted, layout)
         return layout
     }
 
-    /// Builds the nav graph and crowd without touching the director cache.
-    /// Safe to call from a detached task; the live path installs the result.
-    nonisolated static func makeAgentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths,
-                                           closures: CityRoadClosures = .empty) -> CityAgentSystem {
-        let graph = CityNavGraph(
-            scape: scape,
-            occupancy: staticPaths.occupancy,
-            groundBounds: staticPaths.groundWorldBounds,
-            campgrounds: staticPaths.campgrounds, roadClosures: closures
-        )
-        return CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement,
-                               campgrounds: staticPaths.campgrounds.map(\.center))
+    nonisolated private static func buildWalkableWorld(scape: CityScape, paths: CitySceneStaticPaths,
+                                                       condition: CityRoadCondition?) -> WalkableWorld {
+        let occupancy = paths.occupancy.keepingIntactProps(condition)
+        let placement = paths.placement.keepingIntactProps(condition, scape: scape)
+        let graph = CityNavGraph(scape: scape, occupancy: occupancy, groundBounds: paths.groundWorldBounds,
+                                 campgrounds: paths.campgrounds, roadClosures: condition?.closures ?? .empty)
+        let system = CityAgentSystem(scape: scape, graph: graph, placement: placement,
+                                     campgrounds: paths.campgrounds.map(\.center), roadCondition: condition)
+        return WalkableWorld(key: WalkKey(paths, condition), occupancy: occupancy, placement: placement, system: system)
     }
 
-    /// Installs a crowd built off the main actor so the next `agentSystem`
-    /// lookup is a cache hit.
-    func installAgentSystem(_ system: CityAgentSystem, for staticPaths: CitySceneStaticPaths) {
-        agentCache = (staticPaths.agentLayoutID, CityRoadClosures.empty.id, system)
+    /// The intact layout can be prebuilt off the main actor.
+    nonisolated static func makeAgentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
+        buildWalkableWorld(scape: scape, paths: staticPaths, condition: nil).system
     }
 
-    /// The crowd is retained until the plot arrangement or the set of
-    /// dissolved streets changes. The live scene prebuilds new layouts.
-    func agentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
-        let key = staticPaths.agentLayoutID
-        let closures = roadCondition(scape: scape, staticPaths: staticPaths)?.closures ?? .empty
-        if let agentCache, agentCache.key == key, agentCache.closures == closures.id {
-            return agentCache.system
-        }
-        let system = Self.makeAgentSystem(scape: scape, staticPaths: staticPaths, closures: closures)
-        agentCache = (key, closures.id, system)
+    func installAgentSystem(_ system: CityAgentSystem, for paths: CitySceneStaticPaths) {
+        agentCache = WalkableWorld(key: WalkKey(paths, nil), occupancy: paths.occupancy, placement: paths.placement, system: system)
+    }
+
+    private func walkableWorld(scape: CityScape, paths: CitySceneStaticPaths, condition: CityRoadCondition?) -> WalkableWorld {
+        if let agentCache, agentCache.key == WalkKey(paths, condition) { return agentCache }
+        let walking = Self.buildWalkableWorld(scape: scape, paths: paths, condition: condition)
+        agentCache = walking
         fantasyCache = nil
-        return system
+        return walking
+    }
+
+    func agentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
+        walkableWorld(scape: scape, paths: staticPaths, condition: roadCondition(scape: scape, staticPaths: staticPaths)).system
     }
 
     // MARK: - Director events (live overlay only; never in CityBaseRenderKey)
@@ -341,7 +360,8 @@ final class CityWorldSimulation {
         }
         let directives = CityTelemetryDirectives.make(
             scape: scape, mood: mood, telemetry: telemetry, date: date, observation: previousObservation,
-            identity: moodInputs?.identity ?? ClusterIdentity(), stalledPlotIDs: stallEvidence.stalledPlotIDs
+            identity: moodInputs?.identity ?? ClusterIdentity(), stalledPlotIDs: stallEvidence.stalledPlotIDs,
+            leases: ingress?.leases ?? .empty
         )
         telemetryCache = (freshness, directives)
         return directives
@@ -365,9 +385,7 @@ final class CityWorldSimulation {
                    clusterID: String = "fixture") {
         if let current = self.clusterID, current != clusterID {
             interruptObservations()
-            previousObservation = nil
-            previousAllocations = nil
-            seenJobIDsByPlot.removeAll()
+            ingress = nil
             vehicles = CityVehicleSystem()
             crewLedger = CrewLedger()
             recentEvents.removeAll()
@@ -383,22 +401,26 @@ final class CityWorldSimulation {
         self.clusterID = clusterID
         pruneRecentEvents(at: date)
         let previous = previousObservation
-        sites = siteLedger.reconcile(scape: scape, observation: next, clusterID: clusterID, date: date)
+        let inputs = MoodInputs(identity: identity, fresh: next.telemetry.freshness(at: date) == .fresh)
+        let unchanged = previous.map { next.hasSameContent(as: $0) } ?? false
+        let leaseBoundaryReached = nextLeaseBoundary.map { $0 <= date } ?? false
+        let leases = if unchanged, !leaseBoundaryReached, let ingress { ingress.leases }
+            else { CityLeaseLedger(observation: next, allocations: scape.allocations, at: date) }
+        let liveSites = siteLedger.reconcile(scape: scape, observation: next, clusterID: clusterID, date: date, leases: leases)
+        let healthChanged = liveSites.contains { sites[$0.key]?.health != $0.value.health }
+            || sites.contains { $0.value.health != nil && liveSites[$0.key] == nil }
+        sites = liveSites
         let stages = sites.compactMapValues { site -> AbandonmentStage? in
             let stage = CityRoadFrontages.stage(site)
             return stage == .maintained ? nil : stage
         }
-        if stages != roadStages {
-            roadStages = stages
-            roadStageRevision &+= 1
-        }
         let reclaimed = Set(sites.compactMap { $0.value.abandonment.removesBuildings ? $0.key : nil })
         let inventoryChanged = reclaimed != reclaimedPlots
+        if stages != roadStages || inventoryChanged { roadStageRevision &+= 1 }
+        roadStages = stages
         reclaimedPlots = reclaimed
-        let inputs = MoodInputs(identity: identity, fresh: next.telemetry.freshness(at: date) == .fresh)
-        let leaseBoundaryReached = nextLeaseBoundary.map { $0 <= date } ?? false
-        if let previous, moodInputs == inputs, !leaseBoundaryReached, !inventoryChanged, next.hasSameContent(as: previous) {
-            if next.snapshot.generatedAt != previous.snapshot.generatedAt { previousObservation = next }
+        if let previous, unchanged, moodInputs == inputs, !leaseBoundaryReached, !inventoryChanged, !healthChanged {
+            if next.snapshot.generatedAt != previous.snapshot.generatedAt { ingress?.observation = next }
             return
         }
 
@@ -406,20 +428,13 @@ final class CityWorldSimulation {
         let snapshot = next.snapshot
         let nodesChanged = previous?.snapshot.nodes != snapshot.nodes || previous?.snapshot.cpuNodes != snapshot.cpuNodes
         let queuesChanged = previous?.snapshot.pending != snapshot.pending || previous?.snapshot.cpuPending != snapshot.cpuPending
-        if nodesChanged || moodInputs?.identity != identity {
-            agentOwnJobIDs.removeAll(keepingCapacity: true)
-            for plot in scape.plots where !plot.isCivic {
-                agentOwnJobIDs[plot.id] = plot.node.jobs.first { $0.state == "RUNNING" && identity.isOwn($0.user) }?.id
-            }
-            agentOwnRunningPlots = agentOwnJobIDs.keys.sorted()
+        let identityChanged = moodInputs?.identity != identity
+        if nodesChanged || identityChanged {
+            agentOwnRunningPlots = scape.plots.compactMap { plot in
+                !plot.isCivic && plot.node.jobs.contains { $0.state == "RUNNING" && identity.isOwn($0.user) } ? plot.id : nil
+            }.sorted()
         }
-        if queuesChanged || moodInputs?.identity != identity {
-            let pending = snapshot.gpuPending + snapshot.allCPUPending
-            crewPending = pending
-            let ownQueued = pending.first { identity.isOwn($0.user) }
-            agentOwnQueuedJob = ownQueued
-            agentPendingJobs = Array(pending.lazy.filter { $0.id != ownQueued?.id }.prefix(8))
-        }
+        if queuesChanged { crewPending = snapshot.gpuPending + snapshot.allCPUPending }
         if nodesChanged || queuesChanged {
             let gpuPending = snapshot.gpuPending
             let nextVitals = ClusterVitals.build(scape: scape, pendingCount: gpuPending.count)
@@ -450,9 +465,9 @@ final class CityWorldSimulation {
         }
         stallEvidence.observe(scape: scape, mood: mood, telemetry: next.telemetry, date: date)
         let events = ClusterWorldEvent.diff(previous: previous, current: next, previousTier: previousTier,
-                                            currentTier: mood.tier, identity: identity, at: date, previousAt: observationDate,
-                                            previousAllocations: previousAllocations, currentAllocations: scape.allocations)
-        previousAllocations = scape.allocations
+                                            currentTier: mood.tier, identity: identity, at: date, previousAt: ingress?.date,
+                                            previousAllocations: ingress?.allocations, currentAllocations: scape.allocations,
+                                            previousLeases: ingress?.leases, currentLeases: leases)
         let queuedOrigins = vehicles.promoteQueuedCars(for: events, scape: scape, at: date, reduceMotion: reduceMotion)
         if queuesChanged, previous?.snapshot.gpuPending != snapshot.gpuPending {
             vehicles.setQueue(snapshot.gpuPending, at: date, reduceMotion: reduceMotion)
@@ -471,22 +486,18 @@ final class CityWorldSimulation {
             }
         }
         if nodesChanged || !queuedOrigins.isEmpty || !endedJobs.isEmpty {
-            reconcilePlots(scape: scape, at: date, reduceMotion: reduceMotion, hasReconciled: previous != nil,
+            reconcilePlots(scape: scape, at: date, reduceMotion: reduceMotion, previous: ingress?.allocations,
                            queuedOrigins: queuedOrigins, endedJobs: endedJobs, completedPlots: completedPlots)
         }
         if !events.isEmpty || nodesChanged { apply(events, scape: scape, date: date) }
         consumeCreatureEvents(scape: scape, at: date)
-        let boundary = ClusterWorldEvent.nextLeaseBoundary(in: next, after: date)
+        let boundary = leases.nextBoundary(after: date)
         if nextLeaseBoundary != boundary { nextLeaseBoundary = boundary }
-        previousObservation = next
-        observationDate = date
-        let identityChanged = moodInputs?.identity != identity
+        ingress = Ingress(observation: next, date: date, allocations: scape.allocations, leases: leases)
         moodInputs = inputs
         observedSignals = CityMythicSignals.make(scape: scape, mood: mood, vitals: vitals, identity: identity,
-                                                 events: [], date: date)
-        if nodesChanged || inventoryChanged {
-            sitePoses = CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: observedSignals.ruinTiers, reclaimed: reclaimed)
-        }
+                                                 events: [], date: date, sites: sites)
+        if nodesChanged || inventoryChanged || healthChanged { sitePoseLayoutID = nil }
         if nodesChanged {
             cafePlots = Set(scape.plots.lazy.filter {
                 ($0.mode == .lit || $0.mode == .half) && $0.shops.contains { $0.kind == .cafe }
@@ -505,9 +516,9 @@ final class CityWorldSimulation {
             }
         }
         let freshness = next.telemetry.freshness(at: date)
-        if nodesChanged || queuesChanged || identityChanged || inventoryChanged
+        if nodesChanged || queuesChanged || identityChanged || inventoryChanged || healthChanged
             || previous?.telemetry != next.telemetry || crewTelemetryFreshness != freshness {
-            reconcileRooms(scape: scape, stages: effectiveStages(at: date), rebuild: nodesChanged || inventoryChanged,
+            reconcileRooms(scape: scape, stages: effectiveStages(at: date), rebuild: nodesChanged || inventoryChanged || healthChanged,
                            telemetry: cues)
             crewTelemetryFreshness = freshness
         }
@@ -542,27 +553,21 @@ final class CityWorldSimulation {
                              identity: moodInputs?.identity ?? ClusterIdentity(), telemetry: telemetry)
     }
 
-    private func reconcilePlots(scape: CityScape, at date: Date, reduceMotion: Bool, hasReconciled: Bool,
+    private func reconcilePlots(scape: CityScape, at date: Date, reduceMotion: Bool, previous: AllocationLedger?,
                                 queuedOrigins: [String: [String: CityVehicle]], endedJobs: [String: Set<String>],
                                 completedPlots: Set<String>) {
         vehicles.settle(at: date, reduceMotion: reduceMotion)
         let slots = Set(scape.plots.map(\.id))
-        for id in Set(seenJobIDsByPlot.keys).subtracting(slots) {
-            seenJobIDsByPlot[id] = nil
-            vehicles.removePlot(id)
+        if let previous {
+            for id in previous.sites.keys where !slots.contains(id) { vehicles.removePlot(id) }
         }
-        reconcileDensity(scape: scape, slots: slots, date: date, hasReconciled: hasReconciled,
+        reconcileDensity(scape: scape, slots: slots, date: date, hasReconciled: previous != nil,
                          completedPlots: reduceMotion ? [] : completedPlots)
         for plot in scape.plots {
             let id = plot.id
-            let current = Set(plot.node.jobs.lazy.filter {
-                CityVehicleSystem.occupiesCurb($0) && scape.allocations.primaryPlotID(for: $0.id) == id
-            }.map(\.id))
-            let previous = seenJobIDsByPlot[id] ?? []
-            seenJobIDsByPlot[id] = current
-            vehicles.reconcile(plot: plot, previous: previous, current: current,
+            vehicles.reconcile(plot: plot, previous: previous?.curbJobs(at: id) ?? [], current: scape.allocations.curbJobs(at: id),
                                queuedOrigins: queuedOrigins[id] ?? [:], endedJobs: endedJobs[id] ?? [],
-                               date: date, animate: hasReconciled && !reduceMotion)
+                               date: date, animate: previous != nil && !reduceMotion)
         }
     }
 
@@ -1029,11 +1034,12 @@ final class CityWorldSimulation {
         )
         let lure = moodOverride == nil ? kaijuLure : CityWorldDirector.KaijuLure.hottest(in: scape, mood: mood, vitals: vitals)
         let pose = kaijuPose(staticPaths: staticPaths, mood: mood, lure: lure,
-                              changedAt: moodOverride == nil ? observationDate ?? date : date,
+                              changedAt: moodOverride == nil ? ingress?.date ?? date : date,
                               at: date, reduceMotion: reduceMotion, flash: flash)
         let wake = reduceMotion ? titanWakeTarget : titanWake(at: date)
         let roadCondition = roadCondition(scape: scape, staticPaths: staticPaths)
-        let agents = agentSystem(scape: scape, staticPaths: staticPaths)
+        let walking = walkableWorld(scape: scape, paths: staticPaths, condition: roadCondition)
+        let agents = walking.system
         let riverTempo = 1 + 1.2 * vitals.allocationFraction
         let ferry = vehicles.sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo)
         let telemetry = previousObservation?.telemetry ?? .empty
@@ -1043,11 +1049,16 @@ final class CityWorldSimulation {
             reduceMotion: reduceMotion, showcase: fantasyShowcase, vitals: vitals, wind: mood.wind,
             events: recentEvents, celebrations: celebrationsByPlot, kaiju: pose, roarAt: kaijuSalute?.start,
             visitor: ufoInvestigationRequestedAt, burner: balloonBurnerStartedAt, river: riverAvoidance,
-            telemetry: telemetryDirectives(scape: scape, telemetry: telemetry, date: date), sites: sites
+            telemetry: telemetryDirectives(scape: scape, telemetry: telemetry, date: date), sites: sites, leases: ingress?.leases
         )
         riverAvoidance = result.river
         let directives = result.directives
         let fantasy = directives.fantasy
+        if sitePoseLayoutID != staticPaths.agentLayoutID {
+            sitePoses = CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: directives.ruinTiers,
+                                               terrain: staticPaths.canyon, reclaimed: reclaimedPlots)
+            sitePoseLayoutID = staticPaths.agentLayoutID
+        }
         let pedestrians = agents.frames
         var walkers: [CGPoint] = []
         walkers.reserveCapacity(pedestrians.count)
@@ -1084,7 +1095,7 @@ final class CityWorldSimulation {
                                                    evacuating: fantasy.doomsday || fantasy.cthulhu?.stage == .risen,
                                                    ward: fantasy.golem)
         let construction = construction.filter { sites[$0.key]?.abandonment.removesBuildings != true }
-        var activity = activityCitizens(scape: scape, placement: staticPaths.placement, directives: directives, policy: policy,
+        var activity = activityCitizens(scape: scape, placement: walking.placement, directives: directives, policy: policy,
                                         construction: construction, stages: stages, eras: eras,
                                         date: date, reduceMotion: reduceMotion)
         activity.citizens = crewLedger.advance(vehicles: vehicleFrame, activities: activity.citizens,
@@ -1100,14 +1111,11 @@ final class CityWorldSimulation {
             ownJobPlotIDs: moodOverride?.ownJobPlotIDs ?? agentOwnRunningPlots, activePlotIDs: mood.activePlotIDs,
             drainedPlotIDs: mood.drainedPlotIDs,
             civicPlotIDs: civicPlotIDs, celebrations: celebrations, arrivals: arrivalsByPlot,
-            hotPlotIDs: moodOverride?.hotPlotIDs ?? agentHotPlotIDs, ownJobIDsByPlot: agentOwnJobIDs,
-            pendingJobs: agentPendingJobs, ownQueuedJob: agentOwnQueuedJob,
-            events: recentEvents, eventSerial: eventSerial,
-            reduceMotion: reduceMotion,
-            runningJobs: scape.runningJobs.count,
+            hotPlotIDs: moodOverride?.hotPlotIDs ?? agentHotPlotIDs,
+            events: recentEvents, eventSerial: eventSerial, reduceMotion: reduceMotion,
             campJoggersActive: policy.campersOutside,
             celebrationPulse: directives.celebrationPulse, ruinTiers: directives.ruinTiers,
-            repairDeployments: vehicleFrame.repairDeployments, coupledCrew: true
+            repairDeployments: vehicleFrame.repairDeployments
         ), hazards: directives.hazards, ufoNotice: directives.ufoNotice, ferry: vehicleFrame.ferry.portCall,
                        population: population, power: directives.power, policy: policy, activityCitizens: activity.citizens)
         rippleKaijuRoar(directives.kaiju, agents: agents, scape: scape, staticPaths: staticPaths, at: date)
@@ -1161,7 +1169,7 @@ final class CityWorldSimulation {
             signals.load = override.load
             signals.pendingGPU = override.pendingGPU
         }
-        return mythicEvents.isEmpty ? signals : signals.applying(events: mythicEvents, date: date)
+        return mythicEvents.isEmpty ? signals : signals.applying(events: mythicEvents, date: date, leases: ingress?.leases)
     }
 
     func worldSky(scape: CityScape, date: Date, mood: ClusterMood, sample: CityPalette.Sample,
@@ -1171,3 +1179,314 @@ final class CityWorldSimulation {
                      date: date, showcase: showcase, reduceMotion: reduceMotion)
     }
 }
+
+
+private extension AllocationLedger {
+    func curbJobs(at plotID: String) -> Set<String> {
+        guard let jobs = sites[plotID]?.jobs else { return [] }
+        return Set(jobs.lazy.filter { CityVehicleSystem.occupiesCurb($0) && primaryPlotID(for: $0.id) == plotID }.map(\.id))
+    }
+}
+
+// MARK: - Live depth pass
+
+enum CityLiveLayer: Int, Comparable {
+    case world = 0
+    case aerial = 1
+    case overlayUI = 2
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+struct CityWorldAnchor: Equatable, Sendable {
+    let x: CGFloat
+    let y: CGFloat
+    let z: CGFloat
+}
+
+/// The packet arc's stroke, not the empty rectangle between its rooftops.
+struct CityHitCurve: Equatable {
+    let start: CGPoint
+    let control: CGPoint
+    let end: CGPoint
+
+    func point(at t: CGFloat) -> CGPoint {
+        let s = 1 - t
+        return CGPoint(x: s * s * start.x + 2 * s * t * control.x + t * t * end.x,
+                       y: s * s * start.y + 2 * s * t * control.y + t * t * end.y)
+    }
+
+    func contains(_ point: CGPoint, scale: CGFloat) -> Bool {
+        let tolerance = max(4 / scale, 1.5)
+        var a = start
+        for step in 1...16 {
+            let b = self.point(at: CGFloat(step) / 16)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let lengthSquared = dx * dx + dy * dy
+            let t = lengthSquared > 0
+                ? min(1, max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared)) : 0
+            let x = point.x - a.x - t * dx, y = point.y - a.y - t * dy
+            if x * x + y * y <= tolerance * tolerance { return true }
+            a = b
+        }
+        return false
+    }
+}
+
+struct CitySceneEntity: Equatable {
+    let id: String
+    let layer: CityLiveLayer
+    let anchor: CityWorldAnchor
+    let sortKey: CGFloat
+    let box: CityWorldBox
+    /// Conservative pre-camera rectangle for depth overlap (including overhangs).
+    let depthBounds: CGRect
+    /// Pre-camera rectangle of the interactive artwork, excluding effects like shadows.
+    let projectedVisualBounds: CGRect
+    let hitTarget: CityHitTarget?
+    let hitsProjectedBox: Bool
+    let minimumHitRadius: CGFloat
+    /// View-local rectangles under the camera of the recorded paint pass.
+    private(set) var visualBounds: CGRect = .null
+    private(set) var hitBounds: CGRect = .null
+
+    init(
+        id: String = "",
+        layer: CityLiveLayer = .world,
+        anchor: CityWorldAnchor = CityWorldAnchor(x: 0, y: 0, z: 0),
+        sortKey: CGFloat,
+        box: CityWorldBox? = nil,
+        screenBounds: CGRect? = nil,
+        projectedVisualBounds: CGRect? = nil,
+        hitTarget: CityHitTarget? = nil,
+        hitsProjectedBox: Bool = false,
+        minimumHitRadius: CGFloat = 0
+    ) {
+        self.id = id
+        self.layer = layer
+        self.anchor = anchor
+        self.sortKey = sortKey
+        self.box = box ?? .around(x: anchor.x, y: anchor.y, radius: 0.22, z0: anchor.z, z1: anchor.z + 1.3)
+        self.depthBounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
+        self.projectedVisualBounds = projectedVisualBounds ?? depthBounds
+        self.hitTarget = hitTarget
+        self.hitsProjectedBox = hitsProjectedBox
+        self.minimumHitRadius = minimumHitRadius
+    }
+
+    func onScreen(camera: CityCamera) -> Self {
+        var entity = self
+        entity.visualBounds = CGRect(
+            origin: camera.apply(projectedVisualBounds.origin),
+            size: CGSize(width: projectedVisualBounds.width * camera.scale, height: projectedVisualBounds.height * camera.scale)
+        )
+        entity.hitBounds = entity.visualBounds.insetBy(
+            dx: -max(0, minimumHitRadius - entity.visualBounds.width / 2),
+            dy: -max(0, minimumHitRadius - entity.visualBounds.height / 2)
+        )
+        return entity
+    }
+}
+
+typealias CityLiveDraw = @MainActor (inout GraphicsContext) -> Void
+
+/// Recycled `CityDepthScene` buffers for the per-frame live queue.
+private enum CityLiveQueuePool {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var spare: [CityDepthScene<CityLiveDraw>] = []
+
+    static func take() -> CityDepthScene<CityLiveDraw> {
+        lock.withLock { spare.popLast() } ?? CityDepthScene(reservingCapacity: 512)
+    }
+
+    static func giveBack(_ scene: inout CityDepthScene<CityLiveDraw>) {
+        scene.reset(keepingCapacity: true)
+        lock.withLock {
+            if spare.count < 4 { spare.append(scene) }
+        }
+    }
+}
+
+/// One frame's depth pass. Static world objects and live actors are added
+/// with their world boxes; `CityDepthScene` orders them topologically
+/// (layer first, then separating-axis relations among overlapping items,
+/// then sort key, then enqueue order). Nothing is clipped or skipped:
+/// nearer objects simply paint later.
+struct CityLiveQueue {
+    private final class Box {
+        var scene: CityDepthScene<CityLiveDraw>
+
+        init() {
+            scene = CityLiveQueuePool.take()
+        }
+
+        init(copying scene: CityDepthScene<CityLiveDraw>) {
+            self.scene = scene
+        }
+
+        deinit {
+            // Move the scene out so the pooled buffers stay uniquely owned.
+            var recycled = CityDepthScene<CityLiveDraw>()
+            swap(&recycled, &scene)
+            CityLiveQueuePool.giveBack(&recycled)
+        }
+    }
+
+    private var box = Box()
+    var provinceDepth: CityProvinceDepth?
+    let shadows = CitySurfaceShadows()
+
+    private mutating func ensureUnique() {
+        if !isKnownUniquelyReferenced(&box) {
+            box = Box(copying: box.scene)
+        }
+    }
+
+    mutating func enqueue(_ entity: CitySceneEntity, draw: @escaping CityLiveDraw) {
+        ensureUnique()
+        box.scene.add(entity, payload: draw)
+    }
+
+    /// Adds a stationary world object (building, tree, lamp, ...).
+    mutating func add(
+        box: CityWorldBox,
+        screenBounds: CGRect?,
+        priority: CGFloat,
+        draw: @escaping CityLiveDraw
+    ) {
+        enqueue(CitySceneEntity(sortKey: priority, box: box, screenBounds: screenBounds), draw: draw)
+    }
+
+    func sortedItems() -> [CitySceneEntity] {
+        let scene = box.scene
+        return scene.paintOrder().map { scene.items[$0].entity }
+    }
+
+    /// Appends to the current hit frame, after ground-layer targets such as ducks.
+    @MainActor
+    func draw(context: inout GraphicsContext, hitSink: CitySceneHitSink?, recording: CityProvinceDepth? = nil,
+              drawGroundShadows: Bool = true) {
+        if drawGroundShadows {
+            let start = CityFrameProfiler.start()
+            shadows.drawGround(in: &context)
+            CityFrameProfiler.stop(.groundShadows, start)
+        }
+        let scene = box.scene
+        let items = scene.items
+        let sortStart = CityFrameProfiler.start()
+        let order = scene.paintOrder()
+        CityFrameProfiler.stop(.depthSort, sortStart)
+        let drawStart = CityFrameProfiler.start()
+        for index in order {
+            let item = items[index]
+            if let provinceDepth {
+                provinceDepth.draw(item.entity, in: context, sink: hitSink, paint: item.payload)
+            } else {
+                recording?.record(item.entity.box)
+                hitSink?.record(item.entity)
+                item.payload(&context)
+            }
+        }
+        CityFrameProfiler.stop(.depthDraw, drawStart)
+    }
+}
+
+
+/// A finite set of ground stamps, independent of the observation time and
+/// palette. All heights are measured from the site's real walking surface.
+enum CitySiteSuccession {
+    static let scale: CGFloat = 3
+
+    static func ground(width w: Int, depth d: Int, civic: Bool, stage: AbandonmentStage,
+                       variant: Int, foundations: [CGRect] = [], silo: CGRect? = nil) -> CityVoxelStack {
+        var stack = CityVoxelStack(silhouetteInk: false)
+        guard stage != .maintained, w >= 12, d >= 12 else { return stack }
+        let seed = UInt32(variant) &+ 371
+        var rng = CityRandom.Mulberry32(seed: seed)
+        func roll(_ n: Int) -> Int { Int(rng.next() * Double(max(1, n))) }
+        let moss: [UInt32] = civic ? [0x647A54, 0x738659, 0x859264, 0x9BA48B]
+                                     : [0x778D56, 0x879766, 0x929D72, 0x9BA499]
+        let area = w * d
+        let count = switch stage {
+        case .maintained: 0
+        case .weathered: area / 1100
+        case .overgrown: area / 360
+        case .derelict: area / 240
+        case .reclaimed: area / 155
+        }
+        for index in 0..<count {
+            let a = 5 + roll(min(w / 6, 14)), b = 5 + roll(min(d / 6, 13))
+            var x = 1 + roll(w - a - 1), y = 1 + roll(d - b - 1)
+            if stage < .derelict && index.isMultiple(of: 3) {
+                if index.isMultiple(of: 2) { x = w - a - 1 } else { y = d - b - 1 }
+            }
+            let edge = min(x, y, w - x - a, d - y - b)
+            // The eroded civic talus stamps its own low skirts; keep the
+            // legacy stage overlays on the level interior.
+            if civic && edge < min(w, d) / 7 { continue }
+            // At grade, fade into the existing terrain with gaps and
+            // meadow-coloured flecks, never a rectangular sheet of turf.
+            if stage == .reclaimed && !civic && edge < min(w, d) / 7 && roll(4) < 3 { continue }
+            let tint = stage == .reclaimed && edge < min(w, d) / 5 ? moss[3] : moss[roll(3)]
+            stack.box(x + a / 5, y, 0, a * 3 / 5, b, 1, tint, material: .foliage)
+            stack.box(x, y + b / 4, 0, a, b / 2, 1, tint, material: .foliage)
+            if stage >= .overgrown && index.isMultiple(of: 2) {
+                CityVoxelRuins.tuft(&stack, x: x + a / 2, y: y + b / 2, z: 1, size: 3 + roll(4))
+            }
+            if stage >= .derelict && index.isMultiple(of: 11) && edge > 7 {
+                CityVoxelRuins.sapling(&stack, x: x + a / 2, y: y + b / 2, z: 0, size: 9 + roll(8))
+            }
+            if (stage == .overgrown || stage == .derelict) && index.isMultiple(of: 5) && edge > 3 {
+                CityVoxelRuins.rubbleChip(&stack, x: x + 1, y: y + 1, z: 0, seed: seed &+ UInt32(index))
+            }
+        }
+        if stage == .reclaimed {
+            for (index, foot) in foundations.enumerated() {
+                CityVoxelRuins.footings(&stack, x: Int(foot.minX), y: Int(foot.minY), w: Int(foot.width), d: Int(foot.height),
+                                      z: 0, unit: 1, seed: seed &+ UInt32(index) &* 829)
+            }
+            if let silo {
+                CityVoxelRuins.siloFootings(&stack, radius: Int(silo.width / 2), x: Int(silo.midX), y: Int(silo.midY),
+                                           unit: 1, seed: seed)
+            }
+        }
+        return stack
+    }
+}
+
+extension CityRenderer {
+    func drawSuccession(context: inout GraphicsContext, plot: CityPlot, z: CGFloat,
+                        stage: AbandonmentStage, sample _: CityPalette.Sample) {
+        guard stage != .maintained else { return }
+        let variant = Self.byteHash(plot.id) & 3
+        let scale = CitySiteSuccession.scale
+        let w = CityScale.texels(plot.w / scale), d = CityScale.texels(plot.d / scale)
+        let density = densityStage(for: plot)
+        let layout = stage == .reclaimed ? (plot.isCivic ? plot.civicArchetype.rawValue : "\(plot.id).\(density)") : ""
+        let key = "site.ground.\(w).\(d).\(stage.rawValue).\(plot.isCivic).\(variant).\(layout)"
+        drawVoxel(context: &context, key: key, at: IsoProjection.project(plot.x, plot.y, z),
+                  surfaceZ: z, scale: scale, nearbyLights: false) {
+            let factor = CityScale.groundTexelsPerWorldUnit / scale
+            func texels(_ rect: CGRect) -> CGRect {
+                CGRect(x: rect.minX * factor, y: rect.minY * factor, width: rect.width * factor, height: rect.height * factor)
+            }
+            var foundations: [CGRect] = []
+            var silo: CGRect?
+            if stage == .reclaimed {
+                if plot.isCivic {
+                    foundations = plot.civicArchetype.halls.map { texels($0.footprint) }
+                    silo = texels(plot.civicArchetype.silo.footprint)
+                } else {
+                    for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: density) {
+                        foundations.append(texels(CGRect(x: building.ox, y: building.oy, width: building.bw, height: building.bd)))
+                    }
+                }
+            }
+            return CitySiteSuccession.ground(width: w, depth: d, civic: plot.isCivic, stage: stage, variant: variant,
+                                            foundations: foundations, silo: silo)
+        }
+    }
+}
+

@@ -58,7 +58,9 @@ final class CityGolemRunestoneTests: XCTestCase {
         let renderer = CityRenderer(scape: scape, staticPaths: CityDioramaFixture.paths, reduceMotion: true)
         let caster = renderer.shadowPainter(CityLighting.sample(palette: CityPalette.sample(t: 0.5)))
         var queue = CityLiveQueue()
-        let titan = CityVoxelTitan.depthBox(footprint: terrace.deckFootprint(center: center).insetBy(dx: 5, dy: 4))
+        let awake = CityVoxelTitan(wake: 1, load: 0, winking: false, date: .distantPast, reduceMotion: true)
+        let titan = awake.worldBox(at: center, surfaceZ: terrace.deckZ)
+        let resting = CityVoxelTitan.resting.worldBox(at: center, surfaceZ: terrace.deckZ)
         queue.enqueue(CitySceneEntity(id: "titan", sortKey: 0, box: titan)) { _ in }
         renderer.enqueueGolemDeck(queue: &queue, caster: caster, center: center, visible: titan.projectedBounds)
         let order = queue.sortedItems()
@@ -66,7 +68,9 @@ final class CityGolemRunestoneTests: XCTestCase {
         XCTAssertEqual(deck.id, terrace.receiverID)
         XCTAssertEqual(order.last?.id, "titan")
         XCTAssertEqual(deck.box.maxZ, titan.minZ)
-        XCTAssertGreaterThanOrEqual(titan.maxZ, 27)
+        let apex = CGFloat(awake.stack().heightRange.upperBound) * CityVoxelTitan.scale / CityVoxelStack.groundTexelsPerWorldUnit
+        XCTAssertEqual(titan.maxZ, terrace.deckZ + apex, accuracy: 1e-9, "Depth must include the raised canopy")
+        XCTAssertGreaterThan(titan.maxZ, resting.maxZ, "Waking lifts the canopy above the resting silhouette")
         let mask = terrace.deckSurface(center: center)
         XCTAssertTrue(mask.contains(IsoProjection.project(center.x, center.y, titan.minZ)))
         XCTAssertFalse(mask.contains(IsoProjection.project(deck.box.maxX - 0.1, deck.box.maxY - 0.1, titan.minZ)))

@@ -248,7 +248,7 @@ final class CrewLedgerTests: XCTestCase {
         hoist.pose.scaffoldLift = lift
         hoist.pose.foot = lift.foot
         let riding = sample(clear, evacuate: true, activities: [hoist])
-        agents.advance(to: now, drivers: .init(coupledCrew: true), population: .init(evacuating: true),
+        agents.advance(to: now, drivers: .init(), population: .init(evacuating: true),
                        policy: clear, activityCitizens: riding)
         let rider = try XCTUnwrap(agents.frames.first { $0.scaffoldLift == lift })
         XCTAssertEqual(ledger.locations[rider.id], .repairing(hoist.id))
@@ -276,7 +276,7 @@ final class CrewLedgerTests: XCTestCase {
             let date = now.addingTimeInterval(Double(second))
             let street = ledger.advance(vehicles: vehicles, activities: [], openCafes: [], policy: clear,
                                         population: .init(), agents: agents, at: date)
-            agents.advance(to: date, drivers: .init(coupledCrew: true), policy: clear, activityCitizens: street)
+            agents.advance(to: date, drivers: .init(), policy: clear, activityCitizens: street)
         }
         var walking: (id: String, second: Int)?
         for second in stride(from: 0, through: 90, by: 2) {
@@ -323,7 +323,7 @@ final class CrewLedgerTests: XCTestCase {
             let date = now.addingTimeInterval(seconds)
             let street = ledger.advance(vehicles: fleet(car, dropoff: unload ? dropoff : nil), activities: [], openCafes: [],
                                         policy: clear, population: .init(), agents: agents, at: date)
-            agents.advance(to: date, drivers: .init(coupledCrew: true), policy: clear, activityCitizens: street)
+            agents.advance(to: date, drivers: .init(), policy: clear, activityCitizens: street)
             assertConserved(ledger)
         }
         sample(.queued, at: 0)

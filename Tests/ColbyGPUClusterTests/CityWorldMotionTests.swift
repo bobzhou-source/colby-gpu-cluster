@@ -278,7 +278,7 @@ import XCTest
         let kaiju = pose(at: date)
         XCTAssertEqual(kaiju, pose(at: date))
         XCTAssertNotEqual(kaiju, pose(at: later))
-        XCTAssertTrue(bounds.contains(CityCreatureGeometry.kaijuFootprint(for: kaiju)))
+        XCTAssertTrue(bounds.contains(CityVoxelKaiju.worldBox(kaiju).footprint))
         XCTAssertEqual(pose(at: date, still: true), pose(at: later, still: true))
 
         let ufo = CityWorldDirector.ufoEvent(date: date, reduceMotion: false, bounds: bounds)

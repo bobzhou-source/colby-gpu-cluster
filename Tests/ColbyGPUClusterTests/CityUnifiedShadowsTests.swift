@@ -3,21 +3,27 @@ import XCTest
 
 @MainActor
 final class CityUnifiedShadowsTests: XCTestCase {
-    func testMoonAndSunCastOppositeThePixelLightAcrossBothHorizons() {
+    func testDaylightCastsOppositeThePixelLightAndWetWeatherLeavesContact() {
         for t in [0.76, 0.90, 0.05, 0.23, 0.25, 0.32, 0.5, 0.69, 0.75] {
             let sample = CityPalette.sample(t: t)
             let sky = CityPixelLighting.Sky(sample: sample, storm: false).orbit
             let light = CityLighting.sample(palette: sample)
             let ray = light.displacement(height: 20)
-            XCTAssertGreaterThan(light.shadowOpacity, 0)
+            if sample.night < 0.3 && sample.dayAmount > 0 {
+                XCTAssertGreaterThan(light.shadowOpacity, 0)
+            } else {
+                XCTAssertEqual(light.shadowOpacity, 0)
+            }
             XCTAssertGreaterThan(light.directionalIntensity, 0)
             XCTAssertLessThanOrEqual(hypot(ray.width, ray.height), 32.00001)
             XCTAssertLessThan(ray.width * CGFloat(sky.x) + ray.height * CGFloat(sky.y), 0)
             XCTAssertEqual(ray.width * CGFloat(sky.y), ray.height * CGFloat(sky.x), accuracy: 0.00001)
             let storm = CityLighting.sample(palette: sample, storm: true)
-            XCTAssertLessThan(storm.shadowOpacity, light.shadowOpacity)
+            let rain = CityLighting.sample(palette: sample, rain: true)
+            XCTAssertEqual(storm.shadowOpacity, 0)
+            XCTAssertEqual(rain.shadowOpacity, 0)
             XCTAssertGreaterThanOrEqual(storm.contactOpacity, 0.16)
-            XCTAssertNotEqual(storm.geometryKey, light.geometryKey)
+            XCTAssertGreaterThanOrEqual(rain.contactOpacity, 0.16)
         }
         for t in [0.25, 0.75] {
             let a = CityLighting.sample(palette: CityPalette.sample(t: t - 0.00001))
@@ -70,8 +76,10 @@ final class CityUnifiedShadowsTests: XCTestCase {
     func testRaisedBridgeCastsOntoTheWaterDatumNotTheRoadGrade() throws {
         let bridge = CityVoxelProps.bridgeWaterCaster()
         let litFromEast = CityLighting.sample(palette: CityPalette.sample(t: 0.29))
-        let litFromWest = CityLighting.sample(palette: CityPalette.sample(t: 0.742))
+        let litFromWest = CityLighting.sample(palette: CityPalette.sample(t: 0.68))
         let stride = 3
+        let twilight = CityLighting.sample(palette: CityPalette.sample(t: 0.742))
+        XCTAssertNil(bridge.shadow(lighting: twilight, stride: stride, layer: .opaqueCast))
         let east = try XCTUnwrap(bridge.shadow(lighting: litFromEast, stride: stride, layer: .opaqueCast))
         let west = try XCTUnwrap(bridge.shadow(lighting: litFromWest, stride: stride, layer: .opaqueCast))
         XCTAssertGreaterThan(east.anchor.x, west.anchor.x, "morning and evening cast toward opposite banks")
@@ -109,16 +117,17 @@ final class CityUnifiedShadowsTests: XCTestCase {
         }
     }
 
-    func testCampAndServicePropsCastAndGroundAtNight() throws {
+    func testCampAndServicePropsCombineDaylightCastAndKeepOnlyContactAtNight() throws {
+        let sun = CityLighting.sample(palette: CityPalette.sample(t: 0.38))
         let moon = CityLighting.sample(palette: CityPalette.sample(t: 0.9))
-        let castAlpha = UInt8((moon.shadowOpacity * 255).rounded())
+        let castAlpha = UInt8((sun.shadowOpacity * 255).rounded())
         let models = [("hearth", CityVoxelProps.campHearth()), ("tent", CityVoxelProps.campTent(index: 0)),
                       ("bench", CityVoxelProps.campBench(index: 0)), ("bedroll", CityVoxelProps.campBedroll()),
                       ("thermos", CityVoxelProps.campThermos()), ("pallet", CityVoxelProps.loadingPallet()),
                       ("rack", CityVoxelProps.serverRack())]
         for (name, model) in models {
-            func mask(_ layer: CityVoxelStack.ShadowLayer) throws -> [SIMD2<Int>: UInt8] {
-                let (image, anchor) = try XCTUnwrap(model.shadow(lighting: moon, angle: 3, layer: layer), name)
+            func mask(_ layer: CityVoxelStack.ShadowLayer, light: CityLighting.Sample) throws -> [SIMD2<Int>: UInt8] {
+                let (image, anchor) = try XCTUnwrap(model.shadow(lighting: light, angle: 3, layer: layer), name)
                 let data = image.dataProvider!.data! as Data
                 var alphas: [SIMD2<Int>: UInt8] = [:]
                 for y in 0..<image.height {
@@ -129,9 +138,9 @@ final class CityUnifiedShadowsTests: XCTestCase {
                 }
                 return alphas
             }
-            let cast = try mask(.opaqueCast)
-            let sole = try mask(.contact)
-            let combined = try mask(.combined)
+            let cast = try mask(.opaqueCast, light: sun)
+            let sole = try mask(.contact, light: sun)
+            let combined = try mask(.combined, light: sun)
             XCTAssertFalse(cast.isEmpty, "\(name) casts a shadow")
             XCTAssertFalse(sole.isEmpty, "\(name) has ground contact")
             XCTAssertEqual(Set(combined.keys), Set(cast.keys).union(sole.keys), name)
@@ -149,6 +158,10 @@ final class CityUnifiedShadowsTests: XCTestCase {
             for (point, alpha) in sole where cast[point] == nil {
                 XCTAssertEqual(combined[point], alpha, name)
             }
+            XCTAssertNil(model.shadow(lighting: moon, angle: 3, layer: .opaqueCast), name)
+            let nightSole = try mask(.contact, light: moon)
+            XCTAssertFalse(nightSole.isEmpty, name)
+            XCTAssertEqual(try mask(.combined, light: moon), nightSole, name)
         }
     }
 

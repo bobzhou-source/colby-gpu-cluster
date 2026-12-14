@@ -1,69 +1,52 @@
 import CoreGraphics
-import Testing
+import XCTest
 @testable import ColbyGPUCluster
 
-@Suite("CityIsometricMound Tests")
-struct CityIsometricMoundTests {
-    @Test("Three broad planes match native terrain grammar")
-    func nativeFacetBudget() {
-        let mound = CityIsometricMoundGeometry(x: 100, y: 100, height: 50, radius: 30)
+final class CityVoxelOutcropGeometryTests: XCTestCase {
+    func testRadiusAndHeightControlIndependentTerrainDimensions() {
+        let terrain = field()
+        let y: CGFloat = 56.25
+        let small: CGFloat = 40.25, wide: CGFloat = 60.25, tall: CGFloat = 80.25
 
-        #expect(mound.facets.count == 3)
-        #expect(mound.facets.map(\.panel).sorted() == [0, 1, 2])
-        #expect(Set(mound.facets.map(\.light)) == [.top, .left, .right])
-        #expect(mound.facets.allSatisfy { $0.worldPoints.count == 4 })
+        XCTAssertEqual(terrain.elevation(small, y), 4)
+        XCTAssertEqual(terrain.elevation(wide, y), 4)
+        XCTAssertEqual(terrain.elevation(tall, y), 5)
+        XCTAssertGreaterThan(terrain.elevation(wide + 4.5, y), terrain.elevation(small + 4.5, y))
+        XCTAssertLessThan(terrain.elevation(wide + 4.5, y), terrain.elevation(wide, y))
     }
 
-    @Test("Projected bounds contain every terrain vertex")
-    func completeBounds() {
-        let mound = CityIsometricMoundGeometry(x: 100, y: 100, height: 50, radius: 30)
+    func testTranslatingTerrainMovesItsCellsAndCullingBoundsTogether() {
+        let first = field()
+        let second = field(dx: 7, dy: 11)
+        let y: CGFloat = 56.25
+        let peak: CGFloat = 40.25
+        let origin = IsoProjection.project(0, 0, 0)
+        let shifted = IsoProjection.project(7, 11, 0)
+        let shift = CGPoint(x: shifted.x - origin.x, y: shifted.y - origin.y)
 
-        #expect(!mound.projectedBounds.isEmpty)
-        #expect(mound.facets.flatMap(\.worldPoints).allSatisfy {
-            mound.projectedBounds.contains($0.projected)
+        for d in stride(from: CGFloat(-4), through: 4, by: CityTerrainField.pitch) {
+            XCTAssertEqual(second.elevation(peak + d + 7, y + 11), first.elevation(peak + d, y))
+        }
+        let crest = IsoProjection.project(peak + 7, y + 11, second.elevation(peak + 7, y + 11))
+        let local = CGRect(x: crest.x - 1, y: crest.y - 1, width: 2, height: 2)
+        XCTAssertTrue(second.visibleChunks(intersecting: local).contains { index in
+            let chunk = second.chunks[index]
+            return chunk.box.footprint.contains(CGPoint(x: peak + 7, y: y + 11))
+                && chunk.screenBounds.contains(crest)
+                && chunk.box.maxZ >= 4
         })
-        #expect(!mound.contactShadowPath.isEmpty)
+        XCTAssertEqual(second.projectedBounds.minX, first.projectedBounds.minX + shift.x, accuracy: 1e-5)
+        XCTAssertEqual(second.projectedBounds.minY, first.projectedBounds.minY + shift.y, accuracy: 1e-5)
+        XCTAssertFalse(second.contactSurface(x: peak + 7, y: y + 11, radius: 1, z: 4).isEmpty)
     }
 
-    @Test("World origin translates every point")
-    func worldTranslation() {
-        let first = CityIsometricMoundGeometry(x: 0, y: 0, height: 20, radius: 10)
-        let second = CityIsometricMoundGeometry(x: 7, y: 11, height: 20, radius: 10)
-
-        for (left, right) in zip(first.facets, second.facets) {
-            for (leftPoint, rightPoint) in zip(left.worldPoints, right.worldPoints) {
-                #expect(abs(rightPoint.x - leftPoint.x - 7) < 0.000_001)
-                #expect(abs(rightPoint.y - leftPoint.y - 11) < 0.000_001)
-                #expect(abs(rightPoint.z - leftPoint.z) < 0.000_001)
-            }
-        }
-    }
-
-    @Test("Radius and height control independent dimensions")
-    func dimensions() {
-        let base = CityIsometricMoundGeometry(x: 0, y: 0, height: 20, radius: 10)
-        let wider = CityIsometricMoundGeometry(x: 0, y: 0, height: 20, radius: 20)
-        let taller = CityIsometricMoundGeometry(x: 0, y: 0, height: 40, radius: 10)
-        let basePoints = base.facets.flatMap(\.worldPoints)
-        let widerPoints = wider.facets.flatMap(\.worldPoints)
-        let tallerPoints = taller.facets.flatMap(\.worldPoints)
-
-        let baseWidth = (basePoints.map(\.x).max() ?? 0) - (basePoints.map(\.x).min() ?? 0)
-        let widerWidth = (widerPoints.map(\.x).max() ?? 0) - (widerPoints.map(\.x).min() ?? 0)
-        let baseHeight = basePoints.map(\.z).max() ?? 0
-        let tallerHeight = tallerPoints.map(\.z).max() ?? 0
-        #expect(widerWidth > baseWidth)
-        #expect(tallerHeight > baseHeight)
-    }
-
-    @Test("Geometry and painter order are deterministic")
-    func deterministicAndSorted() {
-        let first = CityIsometricMoundGeometry(x: 42, y: 19, height: 17, radius: 8)
-        let second = CityIsometricMoundGeometry(x: 42, y: 19, height: 17, radius: 8)
-
-        #expect(first == second)
-        for index in 1..<first.facets.count {
-            #expect(first.facets[index].depth >= first.facets[index - 1].depth)
-        }
+    private func field(dx: CGFloat = 0, dy: CGFloat = 0) -> CityTerrainField {
+        let hills = [
+            CitySceneStaticPaths.Hill(x: 40.25 + dx, y: 56.25 + dy, radius: 4, height: 4),
+            CitySceneStaticPaths.Hill(x: 60.25 + dx, y: 56.25 + dy, radius: 8, height: 4),
+            CitySceneStaticPaths.Hill(x: 80.25 + dx, y: 56.25 + dy, radius: 4, height: 5),
+        ]
+        return CityTerrainField(bounds: CGRect(x: dx, y: dy, width: 100, height: 92), roads: .empty,
+                                occupancy: CityOccupancy(), reserves: [], hills: hills, island: [])
     }
 }

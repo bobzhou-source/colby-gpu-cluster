@@ -175,7 +175,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let sample = CityPalette.sample(t: 0.5)
         let stages = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, CityDensity.stageCount) })
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true,
-                                    densityStages: stages, renderStyle: .voxel)
+                                    densityStages: stages)
         for tier in [WeatherTier.active, .surge, .storm] {
             let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true,
                                     moodOverride: world.mood.withWeatherTier(tier), sample: sample)

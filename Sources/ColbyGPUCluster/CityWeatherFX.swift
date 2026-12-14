@@ -48,7 +48,7 @@ enum StatusRing: Equatable, Sendable {
 enum CityWeatherFX {
     // Pre-camera projected world pitch; the screen-space rain/backdrop keeps its own UI points.
     static let fxTexel = CityPixelGrid.texel
-    static let fxBlock: CGFloat = fxTexel * 2
+    static let fxBlock = fxTexel * 2
 
     struct RainStreak: Equatable, Sendable {
         var x: CGFloat
@@ -124,27 +124,17 @@ enum CityWeatherFX {
         return shadows
     }
 
-    static func drawCloudShadows(
-        _ shadows: [CloudShadow],
-        in context: inout GraphicsContext,
-        sample: CityPalette.Sample
-    ) {
-        let night = unitClamp(sample.night)
-        let visibility = 0.15 + 0.85 * (1 - night)
+    static func drawCloudShadows(_ shadows: [CloudShadow], in context: inout GraphicsContext,
+                                 sample: CityPalette.Sample, tier: WeatherTier) {
+        let daylight = unitClamp(1 - sample.night / 0.30)
+        guard tier < .surge, daylight > 0 else { return }
+        let visibility = daylight * daylight * (3 - 2 * daylight)
         for shadow in shadows {
             let pigment = mix(CalmCityStyle.tile, CalmCityStyle.ink, 0.4 + unitClamp(shadow.darkness) * 0.55)
-            drawSteppedGroundDisc(
-                &context,
-                worldX: shadow.x,
-                worldY: shadow.y,
-                radiusX: shadow.radiusX,
-                radiusY: shadow.radiusY,
-                color: pigment,
-                alpha: shadow.alpha * visibility
-            )
+            drawSteppedGroundDisc(&context, worldX: shadow.x, worldY: shadow.y, radiusX: shadow.radiusX,
+                                  radiusY: shadow.radiusY, color: pigment, alpha: shadow.alpha * visibility)
         }
     }
-
     // MARK: Rain
 
     static func rainStreaks(
@@ -187,25 +177,22 @@ enum CityWeatherFX {
     ) {
         let streaks = rainStreaks(size: size, time: time, intensity: intensity, reduceMotion: reduceMotion)
         guard !streaks.isEmpty else { return }
-        let pigment = clamped(mix(CalmCityStyle.water, CalmCityStyle.paper, 0.42)).color
-        // Head pixels are brightest, tails fade; three alpha bands batch the
-        // hundreds of storm pixels into three fills.
-        var bands = [Path](repeating: Path(), count: 3)
-        var weight = [Double](repeating: 0, count: 3)
-        var samples = [Int](repeating: 0, count: 3)
+        let pigment = mix(CalmCityStyle.water, CalmCityStyle.paper, 0.42).color
+        // Batch three alpha bands, brightest at each streak's head.
+        var bands = Array(repeating: (path: Path(), weight: 0.0, count: 0), count: 3)
         for streak in streaks {
             let length = max(1, streak.length)
             let x = streak.x.rounded(), y = streak.y.rounded()
             for step in 0..<length {
                 let fade = 1 - Double(step) / Double(length + 1)
                 let band = min(2, Int((1 - fade) * 3))
-                bands[band].addRect(CGRect(x: x + CGFloat(step), y: y + CGFloat(step) * 2, width: 1, height: 2))
-                weight[band] += streak.alpha * fade
-                samples[band] += 1
+                bands[band].path.addRect(CGRect(x: x + CGFloat(step), y: y + CGFloat(step) * 2, width: 1, height: 2))
+                bands[band].weight += streak.alpha * fade
+                bands[band].count += 1
             }
         }
-        for band in 0..<3 where samples[band] > 0 {
-            context.fill(bands[band], with: .color(pigment.opacity(weight[band] / Double(samples[band]))))
+        for band in bands where band.count > 0 {
+            context.fill(band.path, with: .color(pigment.opacity(band.weight / Double(band.count))))
         }
     }
 
@@ -476,42 +463,6 @@ enum CityWeatherFX {
 
     // MARK: Node FX
 
-    static func drawOwnBeacon(
-        context: inout GraphicsContext,
-        roofTop: CGPoint,
-        time: TimeInterval,
-        sample: CityPalette.Sample,
-        reduceMotion: Bool
-    ) {
-        guard roofTop.x.isFinite, roofTop.y.isFinite else { return }
-        let clock = reduceMotion ? 0 : finite(time)
-        let pulse = reduceMotion ? 0.88 : 0.62 + 0.38 * (0.5 + 0.5 * sin(clock * 3.4))
-        let duskBand = sample.night > 0.05 && sample.night < 0.82
-        let dusk = duskBand ? unitClamp(sample.tintAmount) * (0.55 + (1 - unitClamp(sample.dayAmount))) : 0
-        let b = fxBlock
-        let neck = CGPoint(x: roofTop.x, y: roofTop.y - 7 * b)
-        if dusk > 0.04 {
-            fillGlow(&context, neck, 8 * b, 6 * b, CalmCityStyle.marigold, dusk * 0.45)
-        }
-        fillTexels(&context, neck.x - b, neck.y, 2 * b, 7 * b, CalmCityStyle.tile, 0.95)
-        fillTexels(&context, neck.x - 3 * b, neck.y - 4 * b, 6 * b, 4 * b, CalmCityStyle.marigold, 0.95)
-        fillTexels(&context, neck.x - b, neck.y - 3 * b, 3 * b, 2 * b,
-                   mix(CalmCityStyle.sun, CalmCityStyle.paper, 0.35), pulse)
-        let orbit = reduceMotion ? 0.4 : clock * 1.6
-        for spark in 0..<3 {
-            let angle = orbit + Double(spark) / 3 * Double.pi * 2
-            let radius = (5 + CGFloat(spark)) * b
-            fillTexels(
-                &context,
-                neck.x + CGFloat(cos(angle)) * radius,
-                neck.y - 3 * b + CGFloat(sin(angle)) * radius * 0.62,
-                b, b,
-                CalmCityStyle.sun,
-                0.45 + 0.4 * pulse
-            )
-        }
-    }
-
     static func drawDomeArcs(
         context: inout GraphicsContext,
         center: CGPoint,
@@ -540,11 +491,6 @@ enum CityWeatherFX {
             }
         }
     }
-
-    static func hazardBeaconOn(at anchor: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
-        reduceMotion || sin(finite(time) * 6.2 + phase(at: anchor, salt: 9) * 2 * .pi) > 0
-    }
-
     static func drawChimneyExhaust(
         context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
         wind: Double, heat: Int, sample: CityPalette.Sample, reduceMotion: Bool
@@ -553,6 +499,31 @@ enum CityWeatherFX {
         let pigment = RGB(r: 224 - 97 * n, g: 219 - 82 * n, b: 207 - 46 * n)
         drawVapor(&context, at: point, time: time, wind: unitClamp(wind), color: pigment,
                   rise: 7, alpha: 0.36 + Double(heat) * 0.10, reduceMotion: reduceMotion)
+    }
+
+    static func drawLoadPulse(
+        context: inout GraphicsContext,
+        footprintCorners: [CGPoint],
+        progress: Double
+    ) {
+        let alpha = fade(progress)
+        guard alpha > 0.02, footprintCorners.count >= 3,
+              footprintCorners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
+        var path = Path()
+        for index in footprintCorners.indices {
+            let start = footprintCorners[index]
+            let end = footprintCorners[(index + 1) % footprintCorners.count]
+            let dx = end.x - start.x, dy = end.y - start.y
+            let steps = max(1, Int((max(abs(dx), abs(dy)) / fxBlock).rounded(.up)))
+            for step in 0..<steps {
+                let t = CGFloat(step) / CGFloat(steps)
+                path.addRect(texelRect(start.x + t * dx, start.y + t * dy, fxBlock, fxBlock))
+            }
+        }
+        context.fill(path, with: .color(CalmCityStyle.coral.color.opacity(alpha * 0.9)))
+    }
+    static func hazardBeaconOn(at anchor: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
+        reduceMotion || sin(finite(time) * 6.2 + phase(at: anchor, salt: 9) * 2 * .pi) > 0
     }
 
     static func drawCampfireSparks(
@@ -607,92 +578,15 @@ enum CityWeatherFX {
         }
     }
 
-    static func drawDataPacketStream(
-        context: inout GraphicsContext,
-        from: CGPoint,
-        roofPeak to: CGPoint,
-        time: TimeInterval,
-        intensity: Double,
-        hue: RGB
-    ) {
-        guard intensity > 0.001, intensity.isFinite, from.x.isFinite, from.y.isFinite, to.x.isFinite, to.y.isFinite else { return }
-        let count = min(6, max(1, Int((min(1, intensity) * 5).rounded(.up))))
-        let span = hypot(to.x - from.x, to.y - from.y)
-        let lift = max(12, span * 0.28)
-        let control = CGPoint(x: (from.x + to.x) / 2, y: min(from.y, to.y) - lift)
-        let pigment = clamped(hue)
-        let glow = mix(pigment, CalmCityStyle.paper, 0.45)
-        let clock = finite(time)
-        // A faint dotted uplink so the stream reads as a link, not stray dust.
-        let dots = min(256, max(6, Int(span / (fxBlock * 5))))
-        var trace = Path()
-        for index in 0...dots {
-            let point = quadratic(from, control, to, CGFloat(index) / CGFloat(dots))
-            trace.addRect(texelRect(point.x, point.y, fxTexel, fxTexel))
-        }
-        context.fill(trace, with: .color(pigment.color.opacity(0.53 * min(1, intensity + 0.3))))
-        for index in 0..<count {
-            let t = CGFloat(wrap(clock * (0.32 + min(1, intensity) * 0.35) + Double(index) / Double(count), 1))
-            let point = quadratic(from, control, to, t)
-            let tail = quadratic(from, control, to, max(0, t - 0.012))
-            fillTexels(&context, tail.x, tail.y, fxTexel, fxTexel, pigment, 0.65)
-            fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock, pigment, 0.96)
-            fillTexels(&context, point.x, point.y, fxTexel, fxTexel, glow, 0.92)
-        }
-    }
-
-    static func drawIslandCrystalGlow(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        load: Double,
-        time: TimeInterval,
-        era: CityRuntimeEra = .idle,
-        crystalBlue: Bool? = nil
-    ) {
-        guard point.x.isFinite, point.y.isFinite else { return }
-        let charge = unitClamp(load)
+    static func drawIslandCrystalGlow(context: inout GraphicsContext, at point: CGPoint, load: Double,
+                                      time: TimeInterval, era: CityRuntimeEra, crystalBlue: Bool) {
         let maturity = Double(era.rawValue) / 5
         let pulse = 0.85 + 0.15 * sin(finite(time) * 2.2)
-        let glow = min(1, (0.16 + 0.62 * charge + 0.24 * maturity) * pulse)
-        if let crystalBlue {
-            let hue = crystalBlue ? RGB(r: 172, g: 223, b: 227) : RGB(r: 212, g: 197, b: 247)
-            fillGlow(&context, point, 5 + 2 * maturity, 7 + 4 * maturity, hue, 0.42 * glow)
-            return // The voxel facet, rather than an overlay sprite, supplies the bright core.
-        }
-        fillGlow(&context, point, 7 + 4 * maturity, 5 + 3 * maturity, CalmCityStyle.water, glow * 0.55)
-        let b = fxBlock
-        fillTexels(&context, point.x - b, point.y - 4 * b, 2 * b, 2 * b,
-                   mix(CalmCityStyle.paper, CalmCityStyle.water, 0.3), glow)
-        fillTexels(&context, point.x - 3 * b, point.y - b, 6 * b, 3 * b, CalmCityStyle.water, min(1, glow + 0.2))
-        fillTexels(&context, point.x - b, point.y + 2 * b, 2 * b, 3 * b,
-                   mix(CalmCityStyle.water, CalmCityStyle.ink, 0.25), glow)
+        let glow = min(1, (0.16 + 0.62 * unitClamp(load) + 0.24 * maturity) * pulse)
+        let hue = crystalBlue ? RGB(r: 172, g: 223, b: 227) : RGB(r: 212, g: 197, b: 247)
+        fillGlow(&context, point, 5 + 2 * maturity, 7 + 4 * maturity, hue, 0.42 * glow)
     }
 
-    static func drawPixelUmbrella(
-        context: inout GraphicsContext,
-        headTop: CGPoint,
-        hue: RGB
-    ) {
-        guard headTop.x.isFinite, headTop.y.isFinite else { return }
-        let pigment = clamped(hue)
-        let b = fxBlock
-        fillTexels(&context, headTop.x - b, headTop.y + 4 * b, b, 9 * b, CalmCityStyle.ink, 0.9)
-        fillTexels(&context, headTop.x - 5 * b, headTop.y, 10 * b, b, pigment, 0.95)
-        fillTexels(&context, headTop.x - 6 * b, headTop.y + b, 12 * b, 2 * b, pigment, 0.95)
-        fillTexels(&context, headTop.x - 7 * b, headTop.y + 3 * b, 14 * b, b,
-                   mix(pigment, CalmCityStyle.ink, 0.2), 0.95)
-    }
-
-    static func drawHazardBlinker(context: inout GraphicsContext, at point: CGPoint, time: TimeInterval) {
-        guard point.x.isFinite, point.y.isFinite else { return }
-        let phase = wrap(finite(time), 0.7)
-        let left = phase < 0.28 ? 1.0 : 0.18
-        let right = phase >= 0.35 && phase < 0.63 ? 1.0 : 0.18
-        fillTexels(&context, point.x - 3 * fxBlock, point.y, fxBlock, fxBlock, CalmCityStyle.marigold, left)
-        fillTexels(&context, point.x + 2 * fxBlock, point.y, fxBlock, fxBlock, CalmCityStyle.marigold, right)
-    }
-
-    // MARK: Events
 
     static func drawArrivalDust(context: inout GraphicsContext, at point: CGPoint, progress: Double) {
         let alpha = fade(progress)
@@ -798,28 +692,6 @@ enum CityWeatherFX {
         }
     }
 
-    static func drawLoadPulse(
-        context: inout GraphicsContext,
-        footprintCorners: [CGPoint],
-        progress: Double
-    ) {
-        let alpha = fade(progress)
-        guard alpha > 0.02, footprintCorners.count >= 3,
-              footprintCorners.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return }
-        var path = Path()
-        for index in footprintCorners.indices {
-            let start = footprintCorners[index]
-            let end = footprintCorners[(index + 1) % footprintCorners.count]
-            let dx = end.x - start.x, dy = end.y - start.y
-            let steps = max(1, Int((max(abs(dx), abs(dy)) / fxBlock).rounded(.up)))
-            for step in 0..<steps {
-                let t = CGFloat(step) / CGFloat(steps)
-                path.addRect(texelRect(start.x + t * dx, start.y + t * dy, fxBlock, fxBlock))
-            }
-        }
-        context.fill(path, with: .color(CalmCityStyle.coral.color.opacity(alpha * 0.9)))
-    }
-
     // MARK: Landmarks
 
     static func drawAtomicBeam(
@@ -859,43 +731,6 @@ enum CityWeatherFX {
                    fxBlock * 2, fxBlock * 2, core, charge)
     }
 
-    static func drawDorsalGlow(
-        context: inout GraphicsContext,
-        points: [CGPoint],
-        intensity: Double,
-        time: TimeInterval
-    ) {
-        guard intensity > 0.01, intensity.isFinite else { return }
-        let charge = min(1, intensity)
-        let clock = finite(time)
-        let pigment = mix(CalmCityStyle.paper, CalmCityStyle.water, 0.28)
-        var drawn = 0
-        for (index, point) in points.enumerated() {
-            if drawn >= 24 { break }
-            guard point.x.isFinite, point.y.isFinite else { continue }
-            let twinkle = 0.75 + 0.25 * sin(clock * 2 + Double(index))
-            fillGlow(&context, point, 7, 6, CalmCityStyle.water, charge * 0.55 * twinkle)
-            fillTexels(&context, point.x - fxBlock, point.y - fxBlock, 2 * fxBlock, 2 * fxBlock,
-                       CalmCityStyle.water, charge * 0.85 * twinkle)
-            fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock, pigment, charge * twinkle)
-            drawn += 1
-        }
-    }
-
-    static func drawRuneGlow(
-        context: inout GraphicsContext,
-        at point: CGPoint,
-        radius: CGFloat,
-        intensity: Double
-    ) {
-        guard intensity > 0.01, intensity.isFinite, radius > 0, radius.isFinite, point.x.isFinite, point.y.isFinite else { return }
-        let charge = min(1, intensity)
-        let reach = min(radius, 28)
-        fillGlow(&context, point, reach, reach * 0.72, CalmCityStyle.marigold, charge * 0.4)
-        fillTexels(&context, point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock,
-                   mix(CalmCityStyle.coral, CalmCityStyle.paper, 0.25), charge)
-    }
-
     // MARK: Drawing
 
     private static let groundSquash = IsoProjection.fy / IsoProjection.s
@@ -932,13 +767,10 @@ enum CityWeatherFX {
     }
 
     private static func drawPixelHeart(_ context: inout GraphicsContext, _ origin: CGPoint, _ alpha: Double) {
-        let b = fxBlock
         var heart = Path()
-        heart.addRect(texelRect(origin.x, origin.y, 2 * b, b))
-        heart.addRect(texelRect(origin.x + 3 * b, origin.y, 2 * b, b))
-        heart.addRect(texelRect(origin.x, origin.y + b, 5 * b, b))
-        heart.addRect(texelRect(origin.x + b, origin.y + 2 * b, 3 * b, b))
-        heart.addRect(texelRect(origin.x + 2 * b, origin.y + 3 * b, b, b))
+        for (x, y, width) in [(0, 0, 2), (3, 0, 2), (0, 1, 5), (1, 2, 3), (2, 3, 1)] as [(CGFloat, CGFloat, CGFloat)] {
+            heart.addRect(texelRect(origin.x + x * fxBlock, origin.y + y * fxBlock, width * fxBlock, fxBlock))
+        }
         context.fill(heart, with: .color(CalmCityStyle.coral.color.opacity(alpha)))
     }
 
@@ -956,14 +788,8 @@ enum CityWeatherFX {
         context.fill(Path(texelRect(x, y, w, h)), with: .color(color.color.opacity(min(1, alpha))))
     }
 
-    private static func fillGlow(
-        _ context: inout GraphicsContext,
-        _ center: CGPoint,
-        _ rx: CGFloat,
-        _ ry: CGFloat,
-        _ color: RGB,
-        _ alpha: Double
-    ) {
+    private static func fillGlow(_ context: inout GraphicsContext, _ center: CGPoint, _ rx: CGFloat, _ ry: CGFloat,
+                                 _ color: RGB, _ alpha: Double) {
         guard alpha > 0.02, rx > 0, ry > 0, rx < 40, ry < 40, center.x.isFinite, center.y.isFinite else { return }
         CityPixelGrid.wash(&context, at: center, rx: rx, ry: ry, color: color.color.opacity(min(1, alpha)))
     }
@@ -1046,14 +872,6 @@ enum CityWeatherFX {
 
     // MARK: Math
 
-    private static func quadratic(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ t: CGFloat) -> CGPoint {
-        let u = 1 - t
-        return CGPoint(
-            x: u * u * a.x + 2 * u * t * b.x + t * t * c.x,
-            y: u * u * a.y + 2 * u * t * b.y + t * t * c.y
-        )
-    }
-
     private static func fade(_ progress: Double) -> Double {
         1 - unitClamp(progress)
     }
@@ -1081,9 +899,7 @@ enum CityWeatherFX {
     }
 
     private static func mixHash(_ a: Int, _ b: Int) -> Int {
-        var hash = (2_166_136_261 ^ a) &* 16_777_619
-        hash = (hash ^ b) &* 16_777_619
-        return hash
+        (((2_166_136_261 ^ a) &* 16_777_619) ^ b) &* 16_777_619
     }
 
     private static func unit(_ hash: Int) -> Double {
@@ -1091,22 +907,8 @@ enum CityWeatherFX {
         return Double(magnitude % 10_000) / 9_999
     }
 
-    private static func mix(_ lower: RGB, _ upper: RGB, _ amount: Double) -> RGB {
-        let t = unitClamp(amount)
-        return RGB(
-            r: min(255, max(0, lower.r + (upper.r - lower.r) * t)),
-            g: min(255, max(0, lower.g + (upper.g - lower.g) * t)),
-            b: min(255, max(0, lower.b + (upper.b - lower.b) * t))
-        )
-    }
+    private static func mix(_ a: RGB, _ b: RGB, _ t: Double) -> RGB { RGB.mix(a, b, unitClamp(t)) }
 
-    private static func clamped(_ color: RGB) -> RGB {
-        RGB(
-            r: min(255, max(0, color.r)),
-            g: min(255, max(0, color.g)),
-            b: min(255, max(0, color.b))
-        )
-    }
 }
 
 extension CityRenderer {
@@ -1135,15 +937,560 @@ extension CityRenderer {
             }
         }
         queue.add(box: bounds, screenBounds: bounds.projectedBounds, priority: x + y) { [self] ctx in
-            if renderStyle == .voxel {
-                drawVoxel(context: &ctx, key: key, at: at, surfaceZ: z) {
-                    CityVoxelProps.hazardBarricade(beaconOn: beaconOn)
-                }
+            drawVoxel(context: &ctx, key: key, at: at, surfaceZ: z) {
+                CityVoxelProps.hazardBarricade(beaconOn: beaconOn)
+            }
+        }
+    }
+}
+
+// MARK: - City pigments
+
+/// An RGB color in the reference city's 0...255 channel domain.
+struct RGB: Equatable, Sendable {
+    let r: Double
+    let g: Double
+    let b: Double
+
+    static func mix(_ lower: RGB, _ upper: RGB, _ amount: Double) -> RGB {
+        RGB(r: lower.r + (upper.r - lower.r) * amount,
+            g: lower.g + (upper.g - lower.g) * amount,
+            b: lower.b + (upper.b - lower.b) * amount)
+    }
+
+    /// The equivalent SwiftUI color normalized to the 0...1 channel domain.
+    /// Clamped: palette math (daylight shading of bright candy bases) can
+    /// overshoot 255, and an extended-range component would silently promote
+    /// the whole rendered canvas to a 16-bit wide-gamut format.
+    var color: Color {
+        Color(
+            red: min(max(r / 255, 0), 1),
+            green: min(max(g / 255, 0), 1),
+            blue: min(max(b / 255, 0), 1)
+        )
+    }
+}
+
+struct CityPaletteFrame: Equatable, Sendable {
+    let key: Int
+    let sample: CityPalette.Sample
+}
+
+/// Deterministic 24-hour sky and building-lighting palette for the city atlas.
+enum CityPalette {
+    /// A fully sampled palette for one wrapped fraction of a day.
+    struct Sample: Equatable, Sendable {
+        let t: Double
+        let skyTop: RGB
+        let skyHorizon: RGB
+        let tint: RGB
+        let tintAmount: Double
+        let night: Double
+        let dayAmount: Double
+        let diffuseLeft: Double
+        let diffuseRight: Double
+
+        let sunProgress: Double
+        let sunOpacity: Double
+        var moonOpacity: Double { 1 - sunOpacity }
+    }
+
+    /// Dev-render pin, sampled from the same quantized key as the retained base.
+    nonisolated(unsafe) static var pinnedDayFraction: Double?
+
+    /// Selects one deterministic palette sample for a normal 15-minute or demo one-second bucket.
+    static func frame(date: Date, demo: Bool, calendar: Calendar = .current) -> CityPaletteFrame {
+        if let pinnedDayFraction {
+            let key = 2_000 + Int((wrappedTime(pinnedDayFraction) * 10_000).rounded(.down))
+            return CityPaletteFrame(key: key, sample: sample(for: key))
+        }
+        if demo {
+            let elapsed = date.timeIntervalSinceReferenceDate
+            let second = Int(elapsed.truncatingRemainder(dividingBy: 90) + 90).quotientAndRemainder(dividingBy: 90).remainder
+            let key = 1_000 + second
+            return CityPaletteFrame(key: key, sample: sample(for: key))
+        }
+
+        let components = calendar.dateComponents([.hour, .minute], from: date)
+        let hour = min(max(components.hour ?? 0, 0), 23)
+        let minute = min(max(components.minute ?? 0, 0), 59)
+        let step = hour * 4 + minute / 15
+        return CityPaletteFrame(key: step, sample: sample(for: step))
+    }
+
+    /// Only the retained terrain needs a cache bucket. The moving backdrop
+    /// follows the fractional clock even between base-layer refreshes.
+    static func skySample(date: Date, demo: Bool, calendar: Calendar = .current) -> Sample {
+        sample(t: pinnedDayFraction ?? paletteDayFraction(date: date, demo: demo, calendar: calendar))
+    }
+
+    static func sample(for key: Int) -> Sample {
+        if key >= 2_000 { return sample(t: Double(key - 2_000) / 10_000) }
+        if key >= 1_000 { return sample(t: Double(key - 1_000) / 90) }
+        return sample(t: Double(key) / 96)
+    }
+
+    /// Samples the calm palette after wrapping `t` into 0..<1.
+    static func sample(t: Double) -> Sample {
+        let wrapped = wrappedTime(t)
+        var index = 0
+        while index < keyframes.count - 2 && keyframes[index + 1].time < wrapped {
+            index += 1
+        }
+
+        let lower = keyframes[index]
+        let upper = keyframes[index + 1]
+        let fraction = smooth((wrapped - lower.time) / (upper.time - lower.time))
+        // Fold the clock at the horizons, easing the turnaround without
+        // changing the middle of the track (including the diagonal crossing).
+        let phase = 0.5 - abs(wrapped - 0.5)
+        let p = 1 - abs(1 - abs(2 * wrapped - 0.5))
+        let edge = min(p, 1 - p)
+        let u = min(1, edge / 0.04)
+        let eased = edge * u * (2 - u)
+        let sunProgress = p < 0.5 ? eased : 1 - eased
+        let dayAmount = phase > 0.25 ? sin(.pi * sunProgress) : 0
+
+        return Sample(
+            t: wrapped,
+            skyTop: RGB.mix(lower.skyTop, upper.skyTop, fraction),
+            skyHorizon: RGB.mix(lower.skyHorizon, upper.skyHorizon, fraction),
+            tint: RGB.mix(lower.tint, upper.tint, fraction),
+            tintAmount: lerp(lower.tintAmount, upper.tintAmount, fraction),
+            night: lerp(lower.night, upper.night, fraction),
+            dayAmount: dayAmount,
+            diffuseLeft: sin(sunProgress * .pi / 2),
+            diffuseRight: cos(sunProgress * .pi / 2),
+            sunProgress: sunProgress,
+            sunOpacity: smooth(clamp((phase - 0.23) / 0.04, 0, 1))
+        )
+    }
+
+    /// Moonlight, not blackout: night keeps about a fifth of each surface's
+    /// value and shifts it toward indigo, so land, roofs and water stay
+    /// legible as cool silhouettes while lamps and windows carry the warmth.
+    static func nightify(_ c: RGB, night: Double) -> RGB {
+        let dark = RGB(r: c.r * 0.17 + 10, g: c.g * 0.20 + 16, b: c.b * 0.25 + 38)
+        let curved = pow(clamp(night, 0, 1), 1.35)
+        return RGB.mix(c, dark, curved * 0.98)
+    }
+
+    /// Produces the reference top, left, and right prism colors for a building base color.
+    /// Side faces dim by mixing toward the plum ink rather than multiplying
+    /// toward black, so candy facades keep their hue at close zoom instead of
+    /// collapsing into tan/slate. Directional separation matches the old
+    /// multiplicative factors one-for-one.
+    static func faceColors(
+        base: RGB,
+        sample: Sample,
+        lighting: CityLighting.Sample? = nil,
+        nightAttenuation: Double = 1.0
+    ) -> (top: RGB, left: RGB, right: RGB) {
+        var factors: (top: Double, left: Double, right: Double)
+        if let lighting {
+            factors = (
+                top: 0.90 + 0.28 * lighting.topIntensity,
+                left: 0.36 + 0.30 * lighting.southwestIntensity,
+                right: 0.52 + 0.30 * lighting.southeastIntensity
+            )
+        } else {
+            factors = (
+                top: 1.02 + 0.10 * sample.dayAmount,
+                left: 0.40 + 0.30 * sample.diffuseLeft,
+                right: 0.60 + 0.30 * sample.diffuseRight
+            )
+        }
+        // Crafted-atlas stylization: keyed through one CalmCityStyle hook so
+        // tops lift toward paper while side faces deepen toward ink, making
+        // the isometric prism read as a solid miniature block.
+        factors = CalmCityStyle.faceShading(factors: factors)
+        var top = shade(base, factors.top)
+        var right = RGB.mix(base, CalmCityStyle.ink, 1 - factors.right)
+        var left = RGB.mix(base, CalmCityStyle.ink, 1 - factors.left)
+        top = RGB.mix(top, sample.tint, sample.tintAmount * 0.40)
+
+        let amber = CalmCityStyle.goldenHorizon
+        let rightRim = sample.tintAmount * clamp(1 - sample.sunProgress * 2, 0, 1)
+        let leftRim = sample.tintAmount * clamp(sample.sunProgress * 2 - 1, 0, 1)
+        right = RGB.mix(right, amber, rightRim * 0.72)
+        left = RGB.mix(left, amber, leftRim * 0.72)
+
+        return (
+            top: nightify(top, night: sample.night * nightAttenuation * 0.96),
+            left: nightify(left, night: sample.night * nightAttenuation),
+            right: nightify(right, night: sample.night * nightAttenuation)
+        )
+    }
+
+    static let terrainDay = CalmCityStyle.ground
+    static let surfaceDaylightLift = 0.82
+
+    /// Blends world surfaces through the calm paper-and-sage daylight palette.
+    static func surface(day: RGB, night nightBase: RGB, sample: Sample, nightAttenuation: Double = 1, daylightLift: Double = surfaceDaylightLift) -> RGB {
+        let daylight = RGB.mix(nightBase, day, daylightLift)
+        let base = RGB.mix(daylight, nightBase, sample.night)
+        let tinted = RGB.mix(base, sample.tint, sample.tintAmount * 0.25 * (1 - sample.night))
+        // Quadratic after-darkening: dusk keeps its pastel-plum charm while
+        // midnight pulls hand-set night bases (asphalt, terrain) down to true
+        // dark. Scaled by nightAttenuation so base-layer callers keep control.
+        return nightify(tinted, night: sample.night * sample.night * 0.65 * nightAttenuation)
+    }
+
+    /// Returns the exact reference clock phase for a wrapped fraction of a day.
+    static func phaseName(t: Double) -> String {
+        let wrapped = wrappedTime(t)
+        if wrapped < 0.21 { return "NIGHT" }
+        if wrapped < 0.31 { return "DAWN" }
+        if wrapped < 0.45 { return "MORNING" }
+        if wrapped < 0.62 { return "MIDDAY" }
+        if wrapped < 0.70 { return "AFTERNOON" }
+        if wrapped < 0.775 { return "GOLDEN HOUR" }
+        if wrapped < 0.85 { return "DUSK" }
+        return "NIGHT"
+    }
+
+    private struct Keyframe: Sendable {
+        let time: Double
+        let skyTop: RGB
+        let skyHorizon: RGB
+        let tint: RGB
+        let tintAmount: Double
+        let night: Double
+    }
+
+    private static let keyframes: [Keyframe] = [
+        Keyframe(time: 0.00, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.18, night: 1.00),
+        Keyframe(time: 0.18, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.15, night: 0.82),
+        Keyframe(time: 0.24, skyTop: CalmCityStyle.dawnTop, skyHorizon: CalmCityStyle.dawnHorizon, tint: CalmCityStyle.dawnHorizon, tintAmount: 0.22, night: 0.50),
+        Keyframe(time: 0.285, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.16, night: 0.18),
+        Keyframe(time: 0.34, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.06, night: 0.03),
+        Keyframe(time: 0.50, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.00, night: 0.00),
+        Keyframe(time: 0.66, skyTop: CalmCityStyle.skyTop, skyHorizon: CalmCityStyle.skyHorizon, tint: CalmCityStyle.paper, tintAmount: 0.04, night: 0.02),
+        Keyframe(time: 0.735, skyTop: CalmCityStyle.goldenTop, skyHorizon: CalmCityStyle.goldenHorizon, tint: CalmCityStyle.goldenHorizon, tintAmount: 0.20, night: 0.10),
+        Keyframe(time: 0.775, skyTop: CalmCityStyle.duskTop, skyHorizon: CalmCityStyle.duskHorizon, tint: CalmCityStyle.duskHorizon, tintAmount: 0.20, night: 0.42),
+        Keyframe(time: 0.82, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.16, night: 0.78),
+        Keyframe(time: 0.88, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.18, night: 1.00),
+        Keyframe(time: 1.00, skyTop: CalmCityStyle.midnightSky, skyHorizon: CalmCityStyle.midnightHorizon, tint: CalmCityStyle.midnightHorizon, tintAmount: 0.18, night: 1.00),
+    ]
+
+    private static func wrappedTime(_ time: Double) -> Double {
+        let remainder = time.truncatingRemainder(dividingBy: 1)
+        return remainder < 0 ? remainder + 1 : remainder
+    }
+
+    private static func clamp(_ value: Double, _ lower: Double, _ upper: Double) -> Double {
+        min(max(value, lower), upper)
+    }
+
+    private static func lerp(_ lower: Double, _ upper: Double, _ amount: Double) -> Double {
+        lower + (upper - lower) * amount
+    }
+
+    private static func smooth(_ value: Double) -> Double {
+        value * value * (3 - 2 * value)
+    }
+
+    private static func shade(_ color: RGB, _ factor: Double) -> RGB {
+        RGB(r: color.r * factor, g: color.g * factor, b: color.b * factor)
+    }
+}
+
+/// Atlas-plate design tokens. The city is drawn like a woodblock print on
+/// washi: a short list of mineral pigments (indigo, vermilion, ochre, pine)
+/// over warm paper, keyed by a blue-black sumi ink. Hue is rationed — walls
+/// and land stay earthen so that status color and lamplight carry meaning.
+enum CalmCityStyle {
+    static let skyTop = RGB(r: 147, g: 184, b: 204)
+    static let skyHorizon = RGB(r: 244, g: 236, b: 219)
+    static let ground = RGB(r: 180, g: 187, b: 149)
+    static let water = RGB(r: 70, g: 121, b: 152)
+    static let ink = RGB(r: 40, g: 44, b: 62)
+    static let road = RGB(r: 211, g: 200, b: 177)
+    static let paper = RGB(r: 244, g: 236, b: 219)
+    static let soilTop = RGB(r: 201, g: 185, b: 154)
+    static let coral = RGB(r: 208, g: 86, b: 62)
+    static let marigold = RGB(r: 228, g: 170, b: 70)
+    static let spruce = RGB(r: 84, g: 140, b: 116)
+    static let lavender = RGB(r: 150, g: 144, b: 176)
+    static let midnightSky = RGB(r: 19, g: 25, b: 52)
+    static let midnightHorizon = RGB(r: 40, g: 54, b: 92)
+    static let sun = RGB(r: 240, g: 196, b: 104)
+    static let moon = RGB(r: 240, g: 234, b: 210)
+    static let leaf = RGB(r: 116, g: 152, b: 98)
+    static let leafDeep = RGB(r: 70, g: 112, b: 92)
+    static let blossom = RGB(r: 226, g: 156, b: 152)
+    /// Kawara roof tile. Every tower wears it, so the skyline reads as one
+    static let tile = RGB(r: 70, g: 84, b: 108)
+    static let dawnTop = RGB(r: 112, g: 132, b: 168)
+    static let dawnHorizon = RGB(r: 238, g: 178, b: 140)
+    static let goldenTop = RGB(r: 132, g: 150, b: 176)
+    static let goldenHorizon = RGB(r: 238, g: 192, b: 134)
+    static let duskTop = RGB(r: 70, g: 80, b: 124)
+    static let duskHorizon = RGB(r: 214, g: 128, b: 102)
+
+    static func status(_ mode: CityMode) -> RGB {
+        switch mode {
+        case .lit: coral
+        case .half: marigold
+        case .vacant: spruce
+        case .closed: lavender
+        case .unknown: RGB(r: 138, g: 136, b: 128)
+        }
+    }
+
+    /// Print-like value structure: roofs sit near their pigment, the shaded
+    /// wall drops a clear step, the lit wall half a step. Kept gentler than a
+    /// 3D render so faces read as flat inked planes.
+    static func faceShading(factors: (top: Double, left: Double, right: Double)) -> (top: Double, left: Double, right: Double) {
+        (
+            top: min(1.12, factors.top * 1.02),
+            left: factors.left * 0.92,
+            right: factors.right * 0.98
+        )
+    }
+
+    enum BuildingState: String {
+        case allocated, free, drained, unknown
+    }
+
+    /// Scheduler uncertainty and maintenance override inferred per-plot use.
+    static func buildingState(for plot: CityPlot) -> BuildingState {
+        if plot.node.status == .drain { return .drained }
+        if plot.node.status == .unknown { return .unknown }
+        switch plot.mode {
+        case .closed: return .drained
+        case .unknown: return .unknown
+        case .vacant: return .free
+        case .lit, .half: return .allocated
+        }
+    }
+
+    /// Facade-dominant mix: a paper wash sits every wall on the same sheet
+    /// while the district pigment stays in charge.
+    static func pavilionBase(facade: RGB) -> RGB { RGB.mix(paper, facade, 0.7) }
+
+    /// Roof pigment for a wall color: mostly tile, with enough wall left in
+    /// it that neighbouring districts' roofs are siblings, not clones.
+    static func roofBase(wall: RGB) -> RGB {
+        RGB(
+            r: tile.r * 0.78 + wall.r * 0.22,
+            g: tile.g * 0.78 + wall.g * 0.22,
+            b: tile.b * 0.78 + wall.b * 0.22
+        )
+    }
+}
+
+// MARK: - Projected texel lattice
+
+/// Projected voxels and effects share a lattice. Screen overlays can choose
+/// their own point pitch without changing the projected world's grid.
+struct CityPixelGrid {
+    static let texel = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+    static let native = Self(pitch: texel)
+    static let detail = Self(pitch: 4 * texel)
+    static let effect = Self(pitch: 8 * texel)
+    static let screen = Self(pitch: 1)
+
+    let pitch: CGFloat
+
+    func snap(_ value: CGFloat) -> CGFloat { (value / pitch).rounded() * pitch }
+
+    func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+        CGRect(x: snap(x), y: snap(y), width: width, height: height)
+    }
+
+    func addCell(_ path: inout Path, at point: CGPoint, cells: Int = 1) {
+        let side = CGFloat(cells) * pitch
+        path.addRect(rect(point.x - side / 2, point.y - side / 2, side, side))
+    }
+
+    /// Integer, major-axis traversal. Coalesce adjacent cells on a straight
+    /// row/column into a single rectangle, including long beams and cables.
+    @discardableResult
+    func addLine(_ path: inout Path, from a: CGPoint, to b: CGPoint, cells: Int = 1,
+                 dash: Int = 0, gap: Int = 0, phase: Int = 0) -> Int {
+        let half = CGFloat(cells) * 0.5
+        let ax = Int((a.x / pitch - half).rounded()), ay = Int((a.y / pitch - half).rounded())
+        let bx = Int((b.x / pitch - half).rounded()), by = Int((b.y / pitch - half).rounded())
+        let steep = abs(by - ay) > abs(bx - ax)
+        let start = steep ? ay : ax, end = steep ? by : bx
+        let other = steep ? ax : ay, finish = steep ? bx : by
+        let length = abs(end - start), rise = finish - other
+        let step = start <= end ? 1 : -1
+        let period = dash + gap
+        var first = 0, last = -1, lane = other
+        func emit(_ path: inout Path) {
+            guard last >= first else { return }
+            let begin = min(start + first * step, start + last * step)
+            let span = CGFloat(last - first + cells) * pitch, width = CGFloat(cells) * pitch
+            path.addRect(CGRect(x: CGFloat(steep ? lane : begin) * pitch,
+                                y: CGFloat(steep ? begin : lane) * pitch,
+                                width: steep ? width : span, height: steep ? span : width))
+        }
+        for i in 0...length {
+            let current = length == 0 ? other : other + (rise * i + (rise < 0 ? -length / 2 : length / 2)) / length
+            if dash > 0 && (i + phase) % period >= dash {
+                emit(&path)
+                last = -1
+            } else if last < 0 || current != lane {
+                emit(&path)
+                first = i; last = i; lane = current
             } else {
-                drawRuinStamp(context: &ctx, key: key, at: at, sample: sample) {
-                    CityVoxelProps.hazardBarricade(beaconOn: beaconOn)
+                last = i
+            }
+        }
+        emit(&path)
+        return length
+    }
+
+    func addPolyline(_ path: inout Path, _ points: [CGPoint], closed: Bool = false,
+                     cells: Int = 1, dash: Int = 0, gap: Int = 0) {
+        guard points.count > 1 else { return }
+        var phase = 0
+        let segments = points.count - (closed ? 0 : 1)
+        for i in 0..<segments {
+            let a = points[i], b = points[(i + 1) % points.count]
+            let length = addLine(&path, from: a, to: b, cells: cells, dash: dash, gap: gap, phase: phase)
+            phase += length
+        }
+    }
+
+    /// Short curves need only a handful of chords; each chord stays connected
+    /// even when its length is much larger than the pitch.
+    func addQuadratic(_ path: inout Path, from a: CGPoint, control c: CGPoint, to b: CGPoint,
+                      cells: Int = 1, chords: Int = 3) {
+        var previous = a
+        for i in 1...chords {
+            let t = CGFloat(i) / CGFloat(chords), u = 1 - t
+            let next = CGPoint(x: u * u * a.x + 2 * u * t * c.x + t * t * b.x,
+                               y: u * u * a.y + 2 * u * t * c.y + t * t * b.y)
+            addLine(&path, from: previous, to: next, cells: cells)
+            previous = next
+        }
+    }
+
+    /// Rasterize just the run boundaries, not every cell of a filled wedge.
+    /// The convex input is in perimeter order; equal neighboring rows merge.
+    func addWedge(_ path: inout Path, _ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) {
+        let low = Int(floor(min(a.y, b.y, c.y, d.y) / pitch))
+        let high = Int(ceil(max(a.y, b.y, c.y, d.y) / pitch))
+        var start = low, left: CGFloat = 0, right: CGFloat = 0
+        func emit(_ path: inout Path, ending: Int) {
+            if right > left && ending > start {
+                path.addRect(CGRect(x: left, y: CGFloat(start) * pitch,
+                                    width: right - left, height: CGFloat(ending - start) * pitch))
+            }
+        }
+        for row in low..<high {
+            let y = (CGFloat(row) + 0.5) * pitch
+            var lo = CGFloat.infinity, hi = -CGFloat.infinity
+            func cross(_ p: CGPoint, _ q: CGPoint) {
+                if (p.y > y) != (q.y > y) {
+                    let x = p.x + (y - p.y) * (q.x - p.x) / (q.y - p.y)
+                    lo = min(lo, x); hi = max(hi, x)
                 }
             }
+            cross(a, b); cross(b, c); cross(c, d); cross(d, a)
+            let l = hi > lo ? snap(lo) : 0, r = hi > lo ? snap(hi) : 0
+            if l != left || r != right {
+                emit(&path, ending: row)
+                start = row; left = l; right = r
+            }
+        }
+        emit(&path, ending: high)
+    }
+
+    /// Odd-even scan conversion for non-convex marks. Only one crossing
+    /// buffer is reused for the entire shape; never sample its interior.
+    func addPolygon(_ path: inout Path, _ points: [CGPoint]) {
+        guard points.count >= 3 else { return }
+        var low = points[0].y, high = low
+        for point in points.dropFirst() { low = min(low, point.y); high = max(high, point.y) }
+        var crossings: [CGFloat] = []
+        crossings.reserveCapacity(points.count)
+        for row in Int(floor(low / pitch))..<Int(ceil(high / pitch)) {
+            let top = CGFloat(row) * pitch, y = top + pitch / 2
+            crossings.removeAll(keepingCapacity: true)
+            var previous = points[points.count - 1]
+            for point in points {
+                if (previous.y > y) != (point.y > y) {
+                    let t = (y - previous.y) / (point.y - previous.y)
+                    crossings.append(previous.x + (point.x - previous.x) * t)
+                }
+                previous = point
+            }
+            crossings.sort()
+            for i in stride(from: 0, to: crossings.count - crossings.count % 2, by: 2) {
+                let left = snap(crossings[i]), right = snap(crossings[i + 1])
+                if right > left { path.addRect(CGRect(x: left, y: top, width: right - left, height: pitch)) }
+            }
+        }
+    }
+
+    private static let circle = (0...16).map { index in
+        let angle = CGFloat(index % 16) * .pi / 8
+        return CGPoint(x: cos(angle), y: sin(angle))
+    }
+
+    /// Short, broken wave crests rather than a smooth selection oval.
+    func addRing(_ path: inout Path, at center: CGPoint, rx: CGFloat, ry: CGFloat, phase: Int = 0) {
+        func point(_ i: Int) -> CGPoint {
+            let unit = Self.circle[i]
+            return CGPoint(x: center.x + rx * unit.x, y: center.y + ry * unit.y)
+        }
+        for segment in 0..<16 where ((segment + phase) & 3) != 3 {
+            addLine(&path, from: point(segment), to: point(segment + 1))
+        }
+    }
+
+    /// Baked by row, with sparse alternating edge cells instead of a blur.
+    /// Work is proportional to diameter, regardless of the disc's area.
+    func addDisc(_ path: inout Path, at center: CGPoint, rx: CGFloat, ry: CGFloat, fringe: Bool = false) {
+        let x = snap(center.x), y = snap(center.y)
+        let vertical = max(pitch * 0.5, ry)
+        let rows = Int((vertical / pitch).rounded(.up))
+        for row in -rows..<rows {
+            let t = (CGFloat(row) + 0.5) * pitch / vertical
+            guard abs(t) <= 1 else { continue }
+            let half = max(pitch * 0.5, snap(rx * sqrt(1 - t * t)))
+            let left = snap(x - half), right = max(left + pitch, snap(x + half))
+            let py = y + CGFloat(row) * pitch
+            path.addRect(CGRect(x: left, y: py, width: right - left, height: pitch))
+            if fringe {
+                let edge = row.isMultiple(of: 2) ? left - pitch : right
+                path.addRect(CGRect(x: edge, y: py, width: pitch, height: pitch))
+            }
+        }
+    }
+
+    static func wash(_ context: inout GraphicsContext, at point: CGPoint, rx: CGFloat, ry: CGFloat, color: Color) {
+        guard rx > 0, ry > 0 else { return }
+        // Use coarser detail for broad casts to cap rows; both pitches are
+        // multiples of the same ground texel lattice.
+        let grid = rx > 55 || ry > 29 ? Self(pitch: 16 * texel) : rx > 8 ? effect : detail
+        var edge = Path(), falloff = Path(), core = Path()
+        grid.addDisc(&edge, at: point, rx: rx, ry: ry, fringe: true)
+        grid.addDisc(&falloff, at: point, rx: rx * 0.73, ry: ry * 0.71)
+        grid.addDisc(&core, at: point, rx: rx * 0.45, ry: ry * 0.45)
+        context.fill(edge, with: .color(color.opacity(0.18)))
+        context.fill(falloff, with: .color(color.opacity(0.31)))
+        context.fill(core, with: .color(color.opacity(0.43)))
+    }
+
+    /// A taper painted in nonoverlapping rows. Bands use disjoint paths so
+    /// translucent light does not accumulate where neighboring cells touch.
+    func fillShaft(_ context: inout GraphicsContext, from start: CGPoint, to end: CGPoint,
+                   near: CGVector, far: CGVector, color: Color, bands: [Double]) {
+        func corner(_ t: CGFloat, _ sign: CGFloat) -> CGPoint {
+            let x = start.x + (end.x - start.x) * t, y = start.y + (end.y - start.y) * t
+            return CGPoint(x: x + (near.dx + (far.dx - near.dx) * t) * sign,
+                           y: y + (near.dy + (far.dy - near.dy) * t) * sign)
+        }
+        for (i, alpha) in bands.enumerated() where alpha > 0 {
+            let lo = CGFloat(i) / CGFloat(bands.count), hi = CGFloat(i + 1) / CGFloat(bands.count)
+            var band = Path()
+            addWedge(&band, corner(lo, -1), corner(lo, 1), corner(hi, 1), corner(hi, -1))
+            context.fill(band, with: .color(color.opacity(alpha)))
         }
     }
 }

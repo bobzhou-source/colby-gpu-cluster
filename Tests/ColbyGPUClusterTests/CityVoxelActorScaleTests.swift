@@ -18,7 +18,7 @@ final class CityVoxelActorScaleTests: XCTestCase {
     }()
 
     private func texels(_ stack: CityVoxelStack) -> CGFloat {
-        stack.worldExtent.height * CitySpriteAtlas.groundTexelsPerWorldUnit
+        stack.worldExtent.height * CityVoxelStack.groundTexelsPerWorldUnit
     }
 
     private func vehicleHeight(hash: Int) -> CGFloat {
@@ -49,7 +49,7 @@ final class CityVoxelActorScaleTests: XCTestCase {
                 let stack = actor.build()
                 XCTAssertTrue((23...25).contains(texels(stack)), "\(actor.key) stands \(texels(stack)) texels")
                 XCTAssertLessThan(texels(stack), van)
-                let width = 2 * stack.worldExtent.halfY * CitySpriteAtlas.groundTexelsPerWorldUnit
+                let width = 2 * stack.worldExtent.halfY * CityVoxelStack.groundTexelsPerWorldUnit
                 XCTAssertTrue((9...11).contains(width), "\(actor.key) is \(width) texels wide")
             }
             for actor in poses(role, .sit) {
@@ -62,7 +62,7 @@ final class CityVoxelActorScaleTests: XCTestCase {
         for state in [AgentState.walk, .sit, .cheer, .barkCorgi] {
             for actor in poses(.corgi, state) {
                 let stack = actor.build()
-                let length = 2 * stack.worldExtent.halfX * CitySpriteAtlas.groundTexelsPerWorldUnit
+                let length = 2 * stack.worldExtent.halfX * CityVoxelStack.groundTexelsPerWorldUnit
                 XCTAssertLessThan(texels(stack), sedan, actor.key)
                 if state != .cheer {
                     XCTAssertEqual(texels(stack), 7, "\(actor.key) should be a seven-texel corgi")
@@ -92,7 +92,8 @@ final class CityVoxelActorScaleTests: XCTestCase {
                 let pitch = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
                 for angle in [0, 4, 8, 12] {
                     let image = stack.rasterize(angle: angle)
-                    let visual = actor.bounds(at: .zero).insetBy(dx: -pitch, dy: -pitch)
+                    let pose = CityVoxelActorModel(stack, angle: angle)
+                    let visual = pose.projectedBounds(at: .zero).insetBy(dx: -pitch, dy: -pitch)
                     XCTAssertGreaterThanOrEqual(-image.anchor.x * pitch, visual.minX, actor.key)
                     XCTAssertLessThanOrEqual((CGFloat(image.width) - image.anchor.x) * pitch, visual.maxX, actor.key)
                     XCTAssertGreaterThanOrEqual(-image.anchor.y * pitch, visual.minY, actor.key)
@@ -126,7 +127,7 @@ final class CityVoxelActorScaleTests: XCTestCase {
     /// `height` anchors emote bubbles and depth boxes, and `bounds` is the
     /// screen box the sorter and hit tester use: both must hug each pose.
     func testHeightAndBoundsCoverEveryRasterizedPose() {
-        let pitch = IsoProjection.s / CitySpriteAtlas.groundTexelsPerWorldUnit
+        let pitch = IsoProjection.s / CityVoxelStack.groundTexelsPerWorldUnit
         let states: [AgentState] = [.walk, .hurry, .umbrellaWalk, .idle, .chat, .sit, .wait, .work, .cheer]
         var actors: [CityVoxelActors] = poses(.own, .walk, nightWalk: true) + poses(.courier, .hurry, nightWalk: true)
         for role in [AgentArchetype.own, .worker, .courier, .scholar, .visitor, .researcher] {
@@ -136,8 +137,9 @@ final class CityVoxelActorScaleTests: XCTestCase {
         for actor in actors {
             let stack = actor.build()
             XCTAssertEqual(stack.worldExtent.height, actor.height, accuracy: 1e-9, actor.key)
-            let box = actor.bounds(at: .zero)
             for angle in 0..<16 {
+                let box = CityVoxelActorModel(stack, angle: angle).projectedBounds(at: .zero)
+                if angle == actor.angle { XCTAssertEqual(actor.bounds(at: .zero), box) }
                 let raster = stack.rasterize(angle: angle)
                 let left = -raster.anchor.x * pitch, right = (CGFloat(raster.width) - raster.anchor.x) * pitch
                 let top = -raster.anchor.y * pitch

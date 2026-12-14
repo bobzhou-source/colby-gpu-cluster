@@ -16,8 +16,17 @@ final class CityFantasyReactionsTests: XCTestCase {
         let system = crowd()
         let jobPlot = try XCTUnwrap(CityDioramaFixture.scape.plots.first { !$0.isCivic })
         let drivers = CityAgentDrivers(ownJobPlotIDs: [jobPlot.id])
+        let graph = system.navGraph
+        let door = try XCTUnwrap(graph.doorway(forPlot: jobPlot.id))
+        let curb = try XCTUnwrap(graph.nodes.first {
+            $0.kind == .sidewalk && (graph.path(from: $0.id, to: door)?.count ?? 0) > 2
+        })
+        let id = "crew:running:0"
+        XCTAssertEqual(system.guideParty(id: id, job: "running", plot: jobPlot.id, own: true,
+                                        from: CGPoint(x: curb.x, y: curb.y), since: start), .walking)
+        system.retainParties([id])
         system.advance(to: start, drivers: drivers)
-        func operatorFrame() throws -> CityAgentFrame { try XCTUnwrap(system.frames.first { $0.id == "own-0" }) }
+        func operatorFrame() throws -> CityAgentFrame { try XCTUnwrap(system.frames.first { $0.id == id }) }
         let initial = try operatorFrame()
         let center = CGPoint(x: initial.x, y: initial.y)
         let hazard = CityPedestrianHazards(king: .init(center: center, radius: 1.25))

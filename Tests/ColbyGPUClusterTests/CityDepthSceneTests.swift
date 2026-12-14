@@ -80,7 +80,7 @@ final class CityDepthSceneTests: XCTestCase {
     }
 
     @MainActor
-    func testFloatingIslandUsesItsLiftedSpriteRect() {
+    func testFloatingIslandUsesItsLiftedVisualBounds() {
         let camera = CityCamera(scale: 1.6, translation: CGSize(width: 28, height: -40))
         let lift: CGFloat = 7
         let box = CityWorldBox(x: 7, y: 10, w: 6, d: 6, z0: lift - 1, z1: lift + 1)

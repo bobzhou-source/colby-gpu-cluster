@@ -5,14 +5,11 @@ import XCTest
 
 /// Art-direction gallery: renders the production diorama and the real
 /// `MenuBarPanel` against Colby's 7 GPU + 21 CPU topology. Skipped unless
-/// `CGC_GALLERY_DIR` names an output directory. Set
-/// `CGC_GALLERY_RENDER_STYLE=sprites` for classic-sprite comparisons.
+/// `CGC_GALLERY_DIR` names an output directory.
 @MainActor
 final class ArtDirectionGalleryTests: XCTestCase {
     private let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private let dayparts: [(Double, String)] = [(0.50, "noon"), (0.75, "golden"), (0.0, "night")]
-    private let renderStyle = ProcessInfo.processInfo.environment["CGC_GALLERY_RENDER_STYLE"]
-        .flatMap(CityRenderStyle.init(rawValue:)) ?? .voxel
 
     private var galleryStart: Date {
         // Midnight UTC, independent of the machine's calendar and time zone.
@@ -56,7 +53,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
             let band = ZoomBand(scale: camera.scale)
             let director = CityWorldSimulation()
             director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
-            var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
+            var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             renderer.densityStages = director.effectiveStages(at: date)
             let mood = director.mood
             for (time, label) in dayparts {
@@ -102,7 +99,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
         func renderCloseup(name: String, camera: CityCamera, director: CityWorldSimulation) throws {
             let band = ZoomBand(scale: camera.scale)
             let mood = director.mood
-            var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
+            var closeRenderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
             closeRenderer.densityStages = director.effectiveStages(at: baseNoon)
             for (dt, tag) in [(0.0, "t000"), (0.35, "t035")] {
                 let frameDate = baseNoon.addingTimeInterval(dt)
@@ -153,7 +150,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
             try renderCloseup(name: "plaza", camera: cam, director: closeDir)
         }
         if let assemblyIsland = scape.plots.first(where: {
-            CityRenderer.civicIslandSpriteKey(for: $0, spriteAtlas: .shared) == "island.assembly"
+            $0.isCivic && $0.civicArchetype == .assembly && !$0.isOODCivic && !$0.isDebugCivic
         }) {
             let center = IsoProjection.project(assemblyIsland.x + assemblyIsland.w * 0.55, assemblyIsland.y + assemblyIsland.d * 0.55, 0.8)
             let cam = CityCamera(scale: 3.6, translation: CGSize(width: size.width / 2 - center.x * 3.6, height: size.height / 2 - center.y * 3.6))
@@ -166,7 +163,6 @@ final class ArtDirectionGalleryTests: XCTestCase {
     func test_panelGallery() async throws {
         let directory = try galleryDirectory()
         let preferences = AppPreferences(defaults: nil)
-        preferences.cityRenderStyle = renderStyle
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
         defer {
@@ -259,7 +255,6 @@ final class ArtDirectionGalleryTests: XCTestCase {
     func test_routerGallery() async throws {
         let directory = try galleryDirectory()
         let preferences = AppPreferences(defaults: nil)
-        preferences.cityRenderStyle = renderStyle
         let previousPin = CityPalette.pinnedDayFraction
         WindowVisibilityState.captureOverride = true
         defer {
@@ -339,7 +334,7 @@ final class ArtDirectionGalleryTests: XCTestCase {
         let band = ZoomBand(scale: camera.scale)
         let director = CityWorldSimulation()
         director.reconcile(scape: scape, date: date.addingTimeInterval(-10), reduceMotion: false, telemetry: snapshot.telemetry ?? .empty, pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
-        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, renderStyle: renderStyle)
+        var renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false)
         renderer.densityStages = director.effectiveStages(at: date)
         let sample = CityPalette.sample(t: 0.5)
         let frameDate = galleryStart.addingTimeInterval(0.5 * 86_400)
