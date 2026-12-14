@@ -325,7 +325,15 @@ enum StatusFeedMapper {
             cpu: allocation(total: entry["cpus_total"], allocated: entry["cpus_alloc"], idle: entry["cpus_idle"]),
             memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"]),
             kind: resources.isEmpty ? .cpu : .gpu, partitions: partitions,
-            lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]))
+            lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
+            schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]))
+    }
+
+    private static func jobEnd(_ raw: Any?) -> Date? {
+        if let epoch = jsonNumber(raw) ?? string(raw).flatMap(Double.init), epoch.isFinite {
+            return Date(timeIntervalSince1970: epoch)
+        }
+        return ISO8601Parsing.date(raw)
     }
 
     private static func measuredVRAM(

@@ -10,7 +10,8 @@ final class QueueLedgerWaveTests: XCTestCase {
     private func node(_ name: String, _ type: String, used: Int = 0, jobs: [ClusterJob] = []) -> ClusterNode {
         let hardware = GPUHardwareProfile.lookup(type)
         return .init(name: name, gres: [.init(gpuType: type, profile: hardware.profile, vramGB: hardware.vramGB, count: 4, used: used)],
-                     state: used == 0 ? "IDLE" : "MIXED", status: used == 0 ? .idle : .partial, stateLabel: "fixture", jobs: jobs)
+                     state: used == 0 ? "IDLE" : used == 4 ? "ALLOCATED" : "MIXED",
+                     status: used == 0 ? .idle : used == 4 ? .busy : .partial, stateLabel: "fixture", jobs: jobs)
     }
 
     private func pending(_ id: String, count: Int = 1, type: String? = nil, hosts: Set<String>? = nil,
@@ -55,6 +56,46 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(mine.staging?.position, 3)
         XCTAssertNotEqual(mine.x, CityVehicleSystem.queueHead.x)
         XCTAssertFalse(convoy.groundFootprint.intersects(tandem.groundFootprint))
+    }
+
+    func testExactTargetReadoutInNodeHoverAndQueueHUDOnlyWhenPartiallyFree() throws {
+        let expected = "1 queued (4g) · waiting for full node (2/4 free)"
+        for used in [2, 4, 0] {
+            let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200", used: used), node("n16", "H200")],
+                                           pending: [pending("head", count: 4, hosts: ["n15"])])
+            let city = CityScape.build(snapshot: snapshot), world = CityWorldSimulation()
+            let target = try XCTUnwrap(city.plots.first { $0.node.name == "n15" })
+            let other = try XCTUnwrap(city.plots.first { $0.node.name == "n16" })
+            world.reconcile(scape: city, date: now, reduceMotion: true, observation: .init(snapshot: snapshot, telemetry: .empty))
+            let frame = world.frame(scape: city, staticPaths: .init(scape: city), date: now, band: .city, reduceMotion: true)
+            let ledger = frame.directives.telemetry.ledger
+            let tooltip = try XCTUnwrap(CityWhyText.text(for: .plot(target.id), frame: frame, scape: city, band: .city))
+            let queueHUD = QueueLedger.fullNodeBlockers(snapshot: snapshot, gpu: snapshot.gpuPending)
+            XCTAssertEqual(ledger.depth(target.id), 1)
+            XCTAssertNil(ledger.fullNodeBlocker(for: other))
+            if used == 2 {
+                XCTAssertEqual(ledger.fullNodeBlocker(for: target)?.text, expected)
+                XCTAssertEqual(queueHUD.map(\.text), [expected])
+                XCTAssertTrue(tooltip.contains(expected), tooltip)
+            } else {
+                XCTAssertNil(ledger.fullNodeBlocker(for: target))
+                XCTAssertTrue(queueHUD.isEmpty)
+                XCTAssertFalse(tooltip.contains("waiting for full node"), tooltip)
+                XCTAssertTrue(tooltip.contains("1 queued here"), tooltip)
+            }
+        }
+    }
+
+    func testTierBlockerUsesItsHeadAndDoesNotClaimOtherEligibleCapacity() {
+        let jobs = [pending("other-tier", type: "A100"), pending("large", count: 4, type: "H200"), pending("small", type: "H200")]
+        var snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200", used: 2), node("n17", "A100")], pending: jobs)
+        func labels() -> [String] { QueueLedger.fullNodeBlockers(snapshot: snapshot, gpu: snapshot.gpuPending).map(\.text) }
+        XCTAssertEqual(labels(), ["2 queued (4g) · waiting for full node (2/4 free)"])
+        snapshot.nodes.append(node("n18", "H200"))
+        XCTAssertTrue(labels().isEmpty, "Another H200 node can already fit the tier request")
+        snapshot.nodes.removeLast()
+        snapshot.pending = [jobs[0], jobs[2], jobs[1]]
+        XCTAssertTrue(labels().isEmpty, "A large request behind a fitting head is not a head-of-line blocker")
     }
 
     func testExplicitHostBeatsForecastAndForecastBeatsTierInference() throws {

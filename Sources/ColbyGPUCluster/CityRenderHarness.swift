@@ -355,12 +355,13 @@ import SwiftUI
         let sample = paletteFrame.sample
 
         var snapshot: ClusterSnapshot, prior: ClusterSnapshot?
-        let scenario = options.scenario, finish = scenario == "handoff" || scenario == "outbreak"
+        let scenario = options.scenario, finish = ["handoff", "outbreak", "meteor"].contains(scenario)
         switch scenario {
-        case "lease", "backlog", "avenue", "stage", "rebirth", "handoff", "outbreak", "shroud":
+        case "lease", "backlog", "avenue", "stage", "rebirth", "handoff", "outbreak", "meteor", "shroud":
             snapshot = try replay(scenario, at: options.date, prior: &prior)
         case "civic": snapshot = civicSnapshot(date: options.date)
         case "colby", "canyon": snapshot = colbySnapshot(date: options.date)
+        case "vacant": snapshot = vacantSnapshot(date: options.date)
         case "shift": snapshot = shiftSnapshot(date: options.date)
         case "decay": snapshot = decaySnapshot(date: options.date, used: 1, count: 8)
         case "incidents": snapshot = try incidentSnapshot(date: options.date)
@@ -392,7 +393,7 @@ import SwiftUI
         let accelerated = options.scenario == "decay" || options.scenario == "canyon"
         let director = CityWorldSimulation(durations: accelerated
             ? .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4)
-            : scenario == "outbreak" ? .init(weathered: 4, overgrown: 9, derelict: 14, reclaimed: 20) : .standard)
+            : finish && scenario != "handoff" ? .init(weathered: 4, overgrown: 9, derelict: 14, reclaimed: 20) : .standard)
         let leadTime = options.preRoll > 0 ? options.preRoll : (options.arrivals == nil ? 10 : 3.5)
         let observedAt = options.date.addingTimeInterval(scenario == "shroud" ? -190 : -leadTime)
         // The first poll precedes the capture. Future-dated samples are
@@ -441,14 +442,7 @@ import SwiftUI
             let elapsed = date.timeIntervalSince(observedAt)
             guard finish, elapsed >= nextPoll else { return }
             nextPoll = floor(elapsed) + 1
-            if scenario == "handoff", elapsed >= 12, let next = snapshot.pending.first, let prior,
-               let host = snapshot.nodes.firstIndex(where: { $0.name == "n7" }) {
-                snapshot.nodes[host] = prior.nodes[host]
-                snapshot.telemetry?.nodes["n7"] = prior.telemetry?.nodes["n7"]
-                snapshot.nodes[host].jobs = [ClusterJob(id: next.id, user: next.user, name: next.name, state: "RUNNING",
-                    elapsedSeconds: 1, limitSeconds: next.limitSeconds, remainingSeconds: next.limitSeconds,
-                    nodeList: "n7", reason: "", gpuRequests: next.gpuRequests)]
-                snapshot.pending.removeFirst()
+            if elapsed >= CityWorldDirector.handoffDelay, let prior, promoteHandoff(&snapshot, prior: prior) {
                 scape = scape.updatingActivity(from: snapshot)
             }
             snapshot.generatedAt = date
@@ -495,8 +489,8 @@ import SwiftUI
             centerCamera(on: IsoProjection.project(camp.center.x, camp.center.y, 0))
         }
         if options.flags.contains("--city-focus-titan") {
-            let center = CityVoxelTitan.center(in: staticPaths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
-            let bounds = CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(center.x, center.y, CityVoxelGolemTerrace.deckZ))
+            let center = tick(options.date, .province).fantasy.golem.center
+            let bounds = CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(center.x, center.y, CityVoxelGolemMeadow.floorZ))
             centerCamera(on: CGPoint(x: bounds.midX, y: bounds.midY))
         }
         let moving = ["--city-focus-balloon", "--city-focus-kaiju", "--city-focus-ufo", "--city-focus-fantasy"]
@@ -589,6 +583,7 @@ import SwiftUI
             hoverPoint = cameraSnapshot.apply(point)
         }
         let hitSink = hoverPoint == nil ? nil : CitySceneHitSink()
+        let queuePlot = options.values["--city-queue-hud"].flatMap { name in scape.plots.first { $0.node.name == name } }
         let surface = Surface(renderer, snapshot: snapshot, size: options.size, scale: options.renderScale)
         var plate: CityBaseFrame?
         func image(_ index: Int, _ count: Int) throws -> CGImage {
@@ -614,7 +609,7 @@ import SwiftUI
             if plate?.key != request.key { plate = CityGroundPlate.render(request) }
             guard let plate, let output = composite(renderer, date: date, frame: state, sample: palette.sample,
                 camera: camera, band: band, plate: plate, size: options.size, scale: options.renderScale,
-                theme: options.theme, hover: hoverPoint, hitSink: hitSink) else {
+                theme: options.theme, hover: hoverPoint, hitSink: hitSink, queuePlot: queuePlot) else {
                 throw ArgumentError("Could not render frame \(index)")
             }
             return output
@@ -675,7 +670,8 @@ import SwiftUI
 
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
-                          theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil) -> CGImage? {
+                          theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
+                          queuePlot: CityPlot? = nil) -> CGImage? {
         let content = ZStack {
             Canvas { context, size in
                 let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
@@ -696,6 +692,11 @@ import SwiftUI
                 renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
                     palette: theme.palette, camera: camera, band: band, frame: frame, refreshState: .fresh,
                     hoverPoint: hover, selectedPlotID: nil, bubble: nil, hitSink: hitSink)
+            }
+            if let queuePlot, let blocker = frame.directives.telemetry.ledger.fullNodeBlocker(for: queuePlot) {
+                QueueBlockerReadout(blocker: blocker, palette: theme.palette)
+                    .padding(10).background(theme.palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
         .frame(width: size.width, height: size.height).environment(\.displayScale, scale)
@@ -873,8 +874,38 @@ import SwiftUI
         return snapshot
     }
 
+    /// A first poll with accounting history, without accelerated aging or prior observations.
+    static func vacantSnapshot(date: Date) -> ClusterSnapshot {
+        var s = colbySnapshot(date: date)
+        let hours = ["n8": 1.0, "n2": 2.5, "n10": 7, "n16": 26]
+        for i in s.nodes.indices {
+            let host = s.nodes[i]
+            guard let age = hours[host.name] else { continue }
+            let resources = host.gres.map { GPUResource(gpuType: $0.gpuType, profile: $0.profile, vramGB: $0.vramGB, count: $0.count, used: 0) }
+            var idle = ClusterNode(name: host.name, gres: resources, state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [],
+                cpu: host.cpu.map { .init(total: $0.total, allocated: 0) }, partitions: host.partitions)
+            idle.lastJobEnd = date.addingTimeInterval(-age * 3600)
+            s.nodes[i] = idle
+            s.telemetry?.nodes.removeValue(forKey: host.name)
+        }
+        s.pending = []
+        return s
+    }
+
+    @discardableResult
+    static func promoteHandoff(_ snapshot: inout ClusterSnapshot, prior: ClusterSnapshot) -> Bool {
+        guard let next = snapshot.pending.first, let host = snapshot.nodes.firstIndex(where: { $0.name == "n7" }) else { return false }
+        snapshot.nodes[host] = prior.nodes[host]
+        snapshot.telemetry?.nodes["n7"] = prior.telemetry?.nodes["n7"]
+        snapshot.nodes[host].jobs = [ClusterJob(id: next.id, user: next.user, name: next.name, state: "RUNNING",
+            elapsedSeconds: 1, limitSeconds: next.limitSeconds, remainingSeconds: next.limitSeconds,
+            nodeList: "n7", reason: "", gpuRequests: next.gpuRequests)]
+        snapshot.pending.removeFirst()
+        return true
+    }
+
     // Offline replays only change scheduler observations, never renderer flags or actor poses.
-    private static func replay(_ scenario: String, at date: Date, prior: inout ClusterSnapshot?) throws -> ClusterSnapshot {
+    static func replay(_ scenario: String, at date: Date, prior: inout ClusterSnapshot?) throws -> ClusterSnapshot {
         var s = healthySnapshot(colbySnapshot(date: date))
         func index(_ host: String) -> Int { s.nodes.firstIndex { $0.name == host }! }
         func ticket(_ host: String, _ slot: Int, _ count: Int) -> PendingJob {
@@ -885,23 +916,26 @@ import SwiftUI
             job.submittedAt = date.addingTimeInterval(-Double(5 - slot) * 570)
             return job
         }
-        let single = index("n7"), h = index("n15")
+        let h = index("n15")
         switch scenario {
         case "stage", "rebirth":
             let dead = try drainedSnapshot(s, node: "n7")
             if scenario == "stage" { return dead }
             prior = dead
-        case "outbreak", "handoff":
-            if scenario == "handoff" { s.pending = [ticket("n7", 1, 1)] }
+        case "outbreak", "handoff", "meteor":
+            if scenario != "outbreak" { s.pending = [ticket("n7", 1, 1)] }
             prior = s
-            let node = s.nodes[single], gpu = node.gres[0], job = node.jobs[0]
-            s.staleLeases = [.init(id: "complete", profile: gpu.profile, state: "closed", jobID: job.id,
-                                   jobState: "COMPLETED", node: node.name, expiresAt: date)]
-            s.nodes[single] = .init(name: node.name, gres: [.init(gpuType: gpu.gpuType, profile: gpu.profile,
-                vramGB: gpu.vramGB, count: 1, used: 0)], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
-            s.telemetry?.nodes[node.name] = .init(name: node.name, devices: [
-                .init(index: 0, name: gpu.gpuType, utilizationPercent: 0, memoryUsedMiB: 0, memoryTotalMiB: gpu.vramGB * 1024)
-            ])
+            s.staleLeases = []
+            for host in scenario == "meteor" ? ["n7", "n10"] : ["n7"] {
+                let i = index(host), node = s.nodes[i], gpu = node.gres[0], job = node.jobs[0]
+                s.staleLeases?.append(.init(id: "complete-\(host)", profile: gpu.profile, state: "closed", jobID: job.id,
+                    jobState: "COMPLETED", node: host, expiresAt: date))
+                s.nodes[i] = .init(name: host, gres: [.init(gpuType: gpu.gpuType, profile: gpu.profile,
+                    vramGB: gpu.vramGB, count: gpu.count, used: 0)], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
+                s.telemetry?.nodes[host] = .init(name: host, devices: (0..<gpu.count).map {
+                    .init(index: $0, name: gpu.gpuType, utilizationPercent: 0, memoryUsedMiB: 0, memoryTotalMiB: gpu.vramGB * 1024)
+                })
+            }
         case "lease":
             s.leases = [.init(id: "train", profile: nil, state: "active", jobID: s.nodes[h].jobs.first?.id,
                               jobState: "RUNNING", node: "n15", expiresAt: date.addingTimeInterval(7200))]

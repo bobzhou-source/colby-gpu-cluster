@@ -721,7 +721,8 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
   init(scape: CityScape) { let land = scape.groundBounds
     (groundWorldBounds, ground) = (land, cityClosedPath(Self.projectedCorners(land)))
     let civicPlots = scape.plots.filter(\.isCivic), titan = CityVoxelTitan.center(in: land, civicPlots: civicPlots)
-    let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-2), terrace = CityVoxelGolemTerrace.deckFootprint(center: titan)
+    let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-2)
+    let meadow = CityVoxelGolemMeadow.footprint(center: titanZone.cityCenter)
     let plotBuffer = ProjectedCullIndex(bounds: scape.plots.map { $0.footprint.cityInset(-4) }, cellSize: 12), worldLayout = scape.worldLayout, chasm = worldLayout.valley
     let canyon = chasm.map { CanyonTerrain(rim: $0, plots: civicPlots) }, deck = CityBridge.natureClearance
     let reserved = [deck] + [chasm].compactMap { $0 } + scape.parkingLots.flatMap { [$0.rect, $0.drivewayRect] }
@@ -741,10 +742,10 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
           hills.allSatisfy({ hypot($0.x - point.x, $0.y - point.y) > ($0.radius + radius) * 0.8 }) else { continue }
       hills.append(.init(x: point.x, y: point.y, radius: radius, height: height)) }
     let groveRadius = (min(land.width, land.height) * 0.12).clamped(to: 11...15), forestMargin = max(3, groveRadius * 0.45), forestBounds = land.cityInset(forestMargin)
-    let woodland = land.cityInset(1.5), terraceMargin = terrace.cityInset(-1)
-    // Keep all roots outside the reserved valley, bridge, road and terrace margins.
+    let woodland = land.cityInset(1.5), meadowMargin = meadow.cityInset(-1)
+    // Keep all roots outside the reserved valley, bridge, road and meadow margins.
     func canPlant(_ p: CGPoint) -> Bool { woodland.contains(p) && !plotBuffer.encloses(p) && unreserved(p.citySquare(2))
-        && !riverKeepout.contains(p) && !titanZone.contains(p) && !terraceMargin.contains(p)
+        && !riverKeepout.contains(p) && !titanZone.contains(p) && !meadowMargin.contains(p)
         && distance(p, scape.river) > 3 && !scape.plazas.contains { abs($0.x - p.x) < 4 && abs($0.y - p.y) < 4 }
         && streets.allSatisfy { distance(p, $0) > 3.5 } && clearsArterials(p, 3) }
     var forest: [Tree] = [], centers: [CGPoint] = []
@@ -809,7 +810,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
       keptHills.append(hill) }
     self.hills = keptHills.sorted { ($0.x + $0.y, $0.x) < ($1.x + $1.y, $1.x) }
     let habitat = CityWorldDirector.KaijuHabitat(bounds: land, occupancy: occupancy)
-    var reserves = [titanZone, terrace, deck, CityVoxelWaterfront.quayBox.footprint.union(CityVoxelWaterfront.boothBox.footprint)]
+    var reserves = [titanZone, meadow, deck, CityVoxelWaterfront.quayBox.footprint.union(CityVoxelWaterfront.boothBox.footprint)]
     let body = CityVoxelKaiju.worldBox(.init(x: 0, y: 0, heading: -1, bob: 0), still: true).footprint, path = habitat.corridor
     if path.segments.isEmpty { let p = path.sample(distance: 0)
       reserves.append(body.offsetBy(dx: p.x, dy: p.y)) } else { for leg in path.segments {
@@ -1047,8 +1048,9 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     for (x, y) in CityBridge.approach + CityScape.riverPolygon() { bounds = bounds.union(CGRect(x: x, y: y, width: 0, height: 0)) }
     var ground = bounds.cityInset(-16)
     if let rim = CityWorldLayout.valleyBounds(plots: plots.filter(\.isCivic), ground: ground, gate: nil) {
-      let center = CityVoxelTitan.center(in: ground), terrace = CityVoxelGolemTerrace.deckFootprint(center: center)
-      ground.size.height += max(0, ceil(rim.maxY + 2 - terrace.minY)) }
+      let pivot = CityVoxelTitan.center(in: ground), home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
+      let meadow = CityVoxelGolemMeadow.footprint(center: home)
+      ground.size.height += max(0, ceil(rim.maxY + 2 - meadow.minY)) }
     return ground }
   static func projectedCorners(_ r: CGRect, z: CGFloat = 0) -> [CGPoint] { func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, z) }
     return [p(r.minX, r.minY), p(r.maxX, r.minY), p(r.maxX, r.maxY), p(r.minX, r.maxY)] }

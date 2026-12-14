@@ -663,7 +663,7 @@ struct CityFantasyLayout: Sendable {
         }
         let titan = CityVoxelTitan.resting.worldBox(at: CityVoxelTitan.center(in: bounds, civicPlots: civic)).footprint
         let water = CGPoint(city: CityScape.riverPoint(0.92, lateral: 0))
-        let edge = CGPoint(x: min(bounds.maxX - 14, max(bounds.minX + 14, water.x)), y: bounds.maxY)
+        let edge = CGPoint(x: min(bounds.maxX - 27, max(bounds.minX + 27, water.x)), y: bounds.maxY)
         let abyss = CGPoint(x: edge.x, y: edge.y + 7)
         let rocks = [-25.0, -18, 19, 27].enumerated().map { i, dx in
             CityAbyssMonolith(variant: i, center: .init(x: edge.x + dx, y: edge.y + 1.5 + Double(i % 2) * 2))

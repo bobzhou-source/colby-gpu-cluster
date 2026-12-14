@@ -844,7 +844,6 @@ final class AppPreferences {
     var refreshInterval: Int { didSet { save(refreshInterval, oldValue, "refreshInterval", refresh: true) } }
     var clusterUsername: String { didSet { save(clusterUsername, oldValue, ClusterIdentity.preferenceKey) } }
     var appTheme: AppTheme { didSet { save(appTheme.rawValue, oldValue.rawValue, "appTheme") } }
-    var cityCycleDemo: Bool { didSet { save(cityCycleDemo, oldValue, "cityCycleDemo") } }
     var mode: PanelViewMode { didSet { save(mode.rawValue, oldValue.rawValue, "panelViewMode") } }
     var queueScope: QueueLaneScope { didSet { save(queueScope.rawValue, oldValue.rawValue, "queueLaneScope") } }
     var dioramaShowsRoute: Bool { didSet { save(dioramaShowsRoute, oldValue, "dioramaShowsRoute") } }
@@ -876,7 +875,6 @@ final class AppPreferences {
         refreshInterval = value("refreshInterval", 60)
         clusterUsername = value(ClusterIdentity.preferenceKey, "")
         appTheme = choice("appTheme", .graphite)
-        cityCycleDemo = value("cityCycleDemo", false)
         mode = choice("panelViewMode", .diorama)
         queueScope = choice("queueLaneScope", .gpu)
         dioramaShowsRoute = value("dioramaShowsRoute", true)
@@ -1057,12 +1055,6 @@ struct AppSettingsView: View {
         Section("Display") {
             Picker("Theme", selection: $preferences.appTheme) { ForEach(AppTheme.allCases) { Text($0.title).tag($0) } }
             .pickerStyle(.menu)
-            Toggle(isOn: $preferences.cityCycleDemo) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Preview day and night")
-                    note("Shows a full day in 90 seconds")
-                }
-            }
         }
     }
     private var telemetry: some View {

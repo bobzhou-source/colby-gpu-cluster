@@ -305,10 +305,10 @@ struct MenuBarPanel: View {
         VStack(spacing: 0) {
             TimelineView(PanelClock(isRunning: visible)) { header(data, at: $0.date) }
             ZStack(alignment: .bottom) {
+                if city, data.empty { sceneMessage(loading: data.snapshot == nil) }
                 CitySceneView(store: store, palette: p, isObscured: !city, selectedPlotID: $plot.selected, focusPlotID: $plot.focus,
                               identity: identity, route: cityRoute, canRoute: socket != nil, routerStore: routerStore, routerSocketPath: socket)
                     .environment(\.cityWindowVisible, visible).environment(\.openCityRouter, openRouter).id(source).allowsHitTesting(city).accessibilityHidden(!city)
-                if city, data.empty { sceneMessage(loading: data.snapshot == nil) }
                 ZStack {
                     if !city {
                         p.rule.above(drawer(data).frame(maxWidth: .infinity, maxHeight: .infinity))
@@ -408,13 +408,17 @@ struct MenuBarPanel: View {
 @MainActor private struct PanelData {
     let snapshot: ClusterSnapshot?, identity: ClusterIdentity, p: AppPalette, gpu: [PendingJob], cpu: [PendingJob]
     private var shares: [String: Int] = [:], ownGPU = 0, ownCPU = 0
+    private let blockers: [String: QueueLedger.FullNodeBlocker]
     var waiting: Int { gpu.count + cpu.count }
     var published: Bool { snapshot?.queuePublished == true || waiting > 0 }
     var empty: Bool { snapshot?.nodes.isEmpty != false && snapshot?.cpuNodes.isEmpty != false }
     subscript(scope: QueueLaneScope) -> [PendingJob] { scope == .gpu ? gpu : cpu }
     init(snapshot: ClusterSnapshot?, identity: ClusterIdentity, p: AppPalette) {
         (self.snapshot, self.identity, self.p) = (snapshot, identity, p)
-        (gpu, cpu) = (snapshot?.gpuPending ?? [], snapshot?.allCPUPending ?? [])
+        let gpuJobs = snapshot?.gpuPending ?? []
+        (gpu, cpu) = (gpuJobs, snapshot?.allCPUPending ?? [])
+        blockers = Dictionary((snapshot.map { QueueLedger.fullNodeBlockers(snapshot: $0, gpu: gpuJobs) } ?? []).lazy.map { ($0.jobID, $0) },
+                              uniquingKeysWith: { first, _ in first })
         for node in [snapshot?.nodes ?? [], snapshot?.cpuNodes ?? []].joined() {
             let cores = node.kind == .cpu, allocated = cores ? node.cpu?.allocated ?? 0 : node.allocatedGPUCount
             var share: Int?
@@ -571,22 +575,35 @@ struct MenuBarPanel: View {
     }
     private func row(_ job: PendingJob, _ own: Bool, _ scope: QueueLaneScope, entrance: Bool = false) -> some View {
         let reason = Self.reasons[job.reason], stuck = !entrance && scope == .cpu && reason != nil, limit = DurationText.compact(job.limitSeconds)
-        return p.row(entrance ? nil : 28, spacing: entrance ? 5 : 8, inset: entrance ? 0 : panelInset) {
-            if own, entrance { PlotMark(color: p.own, hollow: true) }
-            p.ink(job.user, entrance ? 11 : 13, own ? .semibold : .medium, own ? p.own : p.primary)
-                .frame(width: entrance ? nil : 90, alignment: .leading).accessibilityLabel(own ? "\(job.user), your job" : job.user)
-            if entrance {
-                p.caption(job.name)
-                p.caption(reason ?? job.reason, tint: p.tertiary).accessibilityLabel(job.reason)
-            } else {
-                Text(job.name).truncationMode(.middle).atlasCell()
-                Text(InspectorText.job(gpuRequests: job.gpuRequests, cpus: job.cpus, memoryMB: job.memoryMB) ?? "").atlasCell(75, .trailing)
-                p.caption(reason ?? job.reason).minimumScaleFactor(0.88).atlasCell(96).accessibilityLabel(stuck ? "May be stuck: \(job.reason)" : job.reason)
-                Text(DurationText.spaced(limit)).minimumScaleFactor(0.7).atlasCell(44, .trailing)
-            }
-        }.font(p.text(12)).foregroundStyle(p.secondary).lineLimit(1).overlay(alignment: .leading) {
+        let blocker = scope == .gpu ? blockers[job.id] : nil
+        return VStack(alignment: .leading, spacing: 0) {
+            p.row(entrance ? nil : 28, spacing: entrance ? 5 : 8, inset: entrance ? 0 : panelInset) {
+                if own, entrance { PlotMark(color: p.own, hollow: true) }
+                p.ink(job.user, entrance ? 11 : 13, own ? .semibold : .medium, own ? p.own : p.primary)
+                    .frame(width: entrance ? nil : 90, alignment: .leading).accessibilityLabel(own ? "\(job.user), your job" : job.user)
+                if entrance {
+                    p.caption(job.name).frame(maxWidth: blocker == nil ? nil : 92, alignment: .leading)
+                    if let blocker { QueueBlockerReadout(blocker: blocker, palette: p).fixedSize() }
+                    else { p.caption(reason ?? job.reason, tint: p.tertiary).accessibilityLabel(job.reason) }
+                } else {
+                    Text(job.name).truncationMode(.middle).atlasCell()
+                    Text(InspectorText.job(gpuRequests: job.gpuRequests, cpus: job.cpus, memoryMB: job.memoryMB) ?? "").atlasCell(75, .trailing)
+                    p.caption(reason ?? job.reason).minimumScaleFactor(0.88).atlasCell(96).accessibilityLabel(stuck ? "May be stuck: \(job.reason)" : job.reason)
+                    Text(DurationText.spaced(limit)).minimumScaleFactor(0.7).atlasCell(44, .trailing)
+                }
+            }.font(p.text(12)).foregroundStyle(p.secondary).lineLimit(1)
+            if !entrance, let blocker { QueueBlockerReadout(blocker: blocker, palette: p).padding(.horizontal, panelInset).padding(.bottom, 4) }
+        }.overlay(alignment: .leading) {
             if own, !entrance { Rectangle().fill(p.own).frame(width: 2).accessibilityHidden(true) }
         }.accessibilityElement(children: .combine).help("\(job.name) — \(job.reason) — limit \(limit)" + (stuck ? " · May be stuck" : ""))
+    }
+}
+
+struct QueueBlockerReadout: View {
+    let blocker: QueueLedger.FullNodeBlocker, palette: AppPalette
+    var body: some View {
+        palette.caption(blocker.text, tint: palette.primary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            .help("\(blocker.host) · \(blocker.text)")
     }
 }
 
@@ -762,6 +779,7 @@ struct CityHUDView: View {
     let sshHost: String, palette: AppPalette, identity: ClusterIdentity, availableHeight: CGFloat
     var gpuTelemetry: GPUTelemetrySnapshot = .empty, showsSSHCommand = true, showsTelemetry = true, now = Date()
     var activity: String?
+    var blocker: QueueLedger.FullNodeBlocker?
     let onDismiss: () -> Void
     @State private var expanded = false
     private var p: AppPalette { palette }
@@ -777,6 +795,7 @@ struct CityHUDView: View {
                 }
                 p.rule.above(VStack(spacing: 5) { ForEach(model.meters, content: meter) }, alignment: .leading, spacing: 7)
                 if let activity { p.caption(activity, tint: p.primary).monospacedDigit().fixedSize(horizontal: false, vertical: true) }
+                if let blocker { QueueBlockerReadout(blocker: blocker, palette: p) }
                 if telemetry { GPUTelemetrySummaryView(snapshot: gpuTelemetry, plot: plot, palette: p, now: now) }
                 p.rule
             }

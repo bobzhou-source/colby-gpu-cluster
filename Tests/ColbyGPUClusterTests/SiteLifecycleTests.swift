@@ -235,6 +235,98 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(site.abandonment, .maintained)
     }
 
+    func testPublisherOnlySnapshotSeedsTheFirstIdleObservationAcrossTiers() throws {
+        let stamp = origin.ISO8601Format()
+        let coverage = Dictionary(uniqueKeysWithValues: ["nodes", "jobs", "reservations"].map {
+            ($0, ["status": "complete", "observed_at": stamp])
+        })
+        let cases: [(age: TimeInterval, stage: AbandonmentStage)] = [
+            (1_799, .maintained), (1_800, .weathered), (7_200, .overgrown),
+            (21_600, .derelict), (86_400, .reclaimed),
+        ]
+        func gpu(_ index: Int) -> [String: Any] {
+            ["name": "n\(index)", "state": "idle", "gpus": [["type": "H200", "total": 1, "used": 0]]]
+        }
+        var nodes = cases.enumerated().map { i, sample in
+            var row = gpu(i)
+            let end = origin.addingTimeInterval(-sample.age)
+            if i.isMultiple(of: 2) { row["last_job_end"] = end.timeIntervalSince1970 }
+            else { row["last_job_end"] = end.ISO8601Format() }
+            return row
+        }
+        for (i, invalid) in ([NSNull(), true, "not an end", origin.addingTimeInterval(1).ISO8601Format()] as [Any]).enumerated() {
+            var row = gpu(cases.count + i)
+            row["last_job_end"] = invalid
+            nodes.append(row)
+        }
+        nodes.append(gpu(nodes.count)) // Legacy row with no accounting field.
+        nodes.append(["name": "c1", "state": "idle", "gpus_total": 0, "cpus_total": 32, "cpus_alloc": 0,
+                      "last_job_end": origin.addingTimeInterval(-86_400).ISO8601Format(),
+                      "last_busy_at": origin.addingTimeInterval(-1_800).ISO8601Format()])
+        let document: [String: Any] = [
+            "schema": "colby-gpu-status/1", "generated_at": stamp, "coverage": coverage,
+            "nodes": nodes, "jobs": [], "reservations": [],
+        ]
+        let payload = try JSONSerialization.data(withJSONObject: document)
+        let snapshot = try StatusFeedMapper.snapshot(from: payload, localPath: "/tmp/status.json")
+        let scape = CityScape.build(snapshot: snapshot)
+        let sites = apply(SiteLifecycleLedger(), .init(snapshot: snapshot), scape: scape)
+        for (i, sample) in cases.enumerated() {
+            let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n\(i)" })
+            let site = try XCTUnwrap(sites[plot.id])
+            XCTAssertEqual(site.occupancy, .free)
+            XCTAssertEqual(site.verifiedIdle, sample.age)
+            XCTAssertEqual(site.abandonment, sample.stage)
+            XCTAssertEqual(site.lastConfirmedBusyAt, origin.addingTimeInterval(-sample.age))
+        }
+        for i in cases.count..<(nodes.count - 1) {
+            let plot = try XCTUnwrap(scape.plots.first { $0.node.name == "n\(i)" })
+            XCTAssertEqual(sites[plot.id]?.occupancy, .unknown)
+            XCTAssertEqual(sites[plot.id]?.abandonment, .maintained)
+        }
+        let civic = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+        XCTAssertEqual(sites[civic.id]?.abandonment, .weathered)
+        XCTAssertEqual(sites[civic.id]?.verifiedIdle, 1_800)
+    }
+
+    func testAccountingCannotOverrideAReservationOrAnUnavailableCensus() throws {
+        var obs = observation(0, devices: [])
+        obs.telemetry = .empty
+        obs.snapshot.nodes[0].lastJobEnd = origin.addingTimeInterval(-86_400)
+        let scape = CityScape.build(snapshot: obs.snapshot)
+        let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }).id
+        let ledger = SiteLifecycleLedger(durations: durations)
+        let stale = apply(ledger, obs, scape: scape, at: origin.addingTimeInterval(61))
+        XCTAssertEqual(stale[id]?.abandonment, .maintained)
+        XCTAssertEqual(stale[id]?.uncertain, true)
+        obs.snapshot.coverage = [
+            "nodes": .init(status: .complete, observedAt: origin),
+            "jobs": .init(status: .complete, observedAt: origin),
+            "reservations": .init(status: .unavailable, observedAt: nil),
+        ]
+        XCTAssertEqual(apply(ledger, obs, scape: scape)[id]?.occupancy, .unknown)
+        obs.snapshot.coverage?["reservations"] = .init(status: .complete, observedAt: origin)
+        obs.snapshot.reservationNodes = ["held": ["n1"]]
+        let reserved = apply(ledger, obs, scape: scape)
+        XCTAssertEqual(reserved[id]?.occupancy, .reserved)
+        XCTAssertEqual(reserved[id]?.verifiedIdle, 0)
+    }
+
+    func testLateAccountingDoesNotBackfillAnExistingOrInterruptedInterval() throws {
+        let ledger = SiteLifecycleLedger(durations: durations)
+        let initial = observation(0)
+        let scape = CityScape.build(snapshot: initial.snapshot)
+        let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }).id
+        _ = apply(ledger, initial, scape: scape)
+        var late = observation(5)
+        late.snapshot.nodes[0].lastJobEnd = origin.addingTimeInterval(-86_400)
+        XCTAssertEqual(apply(ledger, late, scape: CityScape.build(snapshot: late.snapshot))[id]?.verifiedIdle, 5)
+        ledger.interrupt()
+        late = observation(3_600)
+        late.snapshot.nodes[0].lastJobEnd = origin.addingTimeInterval(-86_400)
+        XCTAssertEqual(apply(ledger, late, scape: CityScape.build(snapshot: late.snapshot))[id]?.verifiedIdle, 5)
+    }
+
     func testVerifiedCrashesAgeWithoutBecomingFreeOnBothSiteTypes() throws {
         let ledger = SiteLifecycleLedger(durations: durations)
         func crashed(at seconds: TimeInterval, missingCPU: Bool = false) -> WorldObservation {

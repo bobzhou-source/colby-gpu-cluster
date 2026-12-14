@@ -832,15 +832,23 @@ final class SiteLifecycleLedger {
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
     private struct History: Codable, Equatable {
         var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
-        mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date, _ start: Date?, _ gap: Double) -> Date? {
+        mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date, _ start: Date?, _ gap: Double, jobEnd: Date?) -> Date? {
             let crash = tier == .collapsed, changed = crash != (health == RuinTier.collapsed.rawValue)
             health = tier?.rawValue
             if changed { idle = 0 }
             guard state != .unknown else { return nil }
             let dormant = state == .free || crash, reopen = dormant && (start != nil || verified != stamp)
             if dormant {
-                if !crash, node.status == .idle, let last = node.lastBusyAt, last <= stamp, last > (busy ?? .distantPast) {
-                    (busy, idle) = (last, last > (verified ?? .distantPast) ? 0 : idle) }
+                if !crash, node.status == .idle {
+                    let lastBusy = node.lastBusyAt.flatMap { $0 <= stamp ? $0 : nil }
+                    let last = max(lastBusy ?? .distantPast, jobEnd ?? .distantPast)
+                    if last > (busy ?? .distantPast) {
+                        busy = last
+                        // Only accounting evidence can seed history; never backfill a persisted observation gap.
+                        if verified == nil, jobEnd != nil { idle = stamp.timeIntervalSince(last) }
+                        else if last > (verified ?? .distantPast) { idle = 0 }
+                    }
+                }
                 if !changed, let start, (0...gap).contains(stamp.timeIntervalSince(start)) { idle += max(0, stamp.timeIntervalSince(max(start, busy ?? start))) }
             } else { (idle, busy) = (0, state == .allocated ? stamp : busy) }
             (occupancy, verified) = (state, stamp)
@@ -870,6 +878,8 @@ final class SiteLifecycleLedger {
         let fresh = !s.hasMissingHubSchedulerData && current(time) && current(stamp) && (nodes ?? stamp) <= deadline && (jobs ?? stamp) <= deadline
         let gap = s.incomplete.contains("leases.leases") || coverage.map { $0.status != .complete || $0.observedAt.map(current) != true } == true
         let telemetry = o.telemetry.isEmpty ? s.telemetry ?? .empty : o.telemetry, measured = telemetry.freshness(at: date) == .fresh
+        // A partial device feed can cover active hosts but omit idle hosts entirely.
+        let allowsAccounting = telemetry.isEmpty || measured
         let leased = (leases ?? .init(observation: o, allocations: scape.allocations, at: date)).protectedPlotIDs
         let timedReservations = Set((s.reservations ?? []).map(\.name))
         var reserved = Set((s.reservationNodes ?? [:]).lazy.filter { !timedReservations.contains($0.key) }.flatMap(\.value))
@@ -881,7 +891,7 @@ final class SiteLifecycleLedger {
             }
         }
         let gpu = hosts(s.nodes), cpu = hosts(s.cpuNodes)
-        func occupancy(_ p: CityPlot, _ tier: RuinTier?) -> SiteLifecycle.Occupancy {
+        func occupancy(_ p: CityPlot, _ tier: RuinTier?, jobEnd: Date?) -> SiteLifecycle.Occupancy {
             let n = p.node
             if tier?.dark == true { return .unavailable }
             if tier == .quarantined { return .reserved }
@@ -890,15 +900,20 @@ final class SiteLifecycleLedger {
             if tier != nil || p.mode == .closed { return .unavailable }
             guard !gap, p.mode == .vacant else { return .unknown }
             if p.isCivic { return n.cpu?.allocated == 0 && (n.cpu?.total ?? 0) > 0 ? .free : .unknown }
-            guard measured, p.gres?.used != nil, !n.gres.contains(where: { $0.profile == "mig" }), let u = telemetry.nodes[n.name]?.device(at: p.gpuIndex - 1)?.utilizationPercent else { return .unknown }
+            guard p.gres?.used != nil, !n.gres.contains(where: { $0.profile == "mig" }) else { return .unknown }
+            if jobEnd != nil, allowsAccounting, telemetry.nodes[n.name] == nil, n.gres.allSatisfy({ $0.used == 0 }) { return .free }
+            guard measured, let u = telemetry.nodes[n.name]?.device(at: p.gpuIndex - 1)?.utilizationPercent else { return .unknown }
             return (0...100).contains(u) ? .free : .unknown }
         var result = [String: SiteLifecycle](minimumCapacity: scape.plots.count), next: [Resource: Date] = [:], changed = false
         for p in scape.plots {
             let n = p.node, id = Resource(host: n.name, device: p.isCivic ? nil : p.gpuIndex, type: p.gres?.gpuType), old = history[id]
             let tier = RuinTier.tier(for: p) ?? (queue.reserved(p.id) ? .quarantined : nil)
             var row = old ?? History(), uncertain = true
-            if fresh, (p.isCivic ? cpu : gpu).contains(n.name), stamp >= (row.verified ?? .distantPast), n.status != .unknown || tier != nil { let state = occupancy(p, tier)
-                (next[id], uncertain) = (row.observe(state, tier, n, stamp, open[id], self.gap), state == .unknown) }
+            if fresh, (p.isCivic ? cpu : gpu).contains(n.name), stamp >= (row.verified ?? .distantPast), n.status != .unknown || tier != nil {
+                let jobEnd = n.status == .idle && (n.cpu?.allocated ?? 0) == 0 && !n.jobs.contains(where: \.holdsAllocation)
+                    ? n.lastJobEnd.flatMap { $0 <= stamp ? $0 : nil } : nil
+                let state = occupancy(p, tier, jobEnd: jobEnd)
+                (next[id], uncertain) = (row.observe(state, tier, n, stamp, open[id], self.gap, jobEnd: jobEnd), state == .unknown) }
             if row != old { (history[id], changed) = (row, true) }
             result[p.id] = .init(health: row.health.flatMap(RuinTier.init(rawValue:)), occupancy: row.occupancy, lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified,
                 verifiedIdle: row.health == RuinTier.collapsed.rawValue ? 0 : row.idle, abandonment: durations.stage(after: row.idle), uncertain: uncertain)
@@ -1205,6 +1220,73 @@ struct QueueLedger: Equatable, Sendable {
         let name: String, start, end: Date, phase: Phase
     }
     static let empty = Self()
+    struct FullNodeBlocker: Equatable, Sendable {
+        let jobID, host: String, profile: String?, queued, requested, free, total: Int
+        var text: String {
+            let need = requested == total ? "full node" : "\(requested) GPUs on one node"
+            return "\(queued) queued (\(requested)g) · waiting for \(need) (\(free)/\(total) free)"
+        }
+    }
+    private struct Target: Hashable { let host, profile: String? }
+    private var blockers: [FullNodeBlocker] = []
+    func fullNodeBlocker(for plot: CityPlot) -> FullNodeBlocker? {
+        guard !plot.isCivic else { return nil }
+        return blockers.first { $0.host == plot.node.name && ($0.profile == nil || $0.profile == plot.gres?.profile) }
+    }
+    private static func reservationHosts(_ s: ClusterSnapshot) -> [String: Set<String>] {
+        var named = s.reservationNodes ?? [:]
+        for r in s.reservations ?? [] where r.end > r.start { named[r.name, default: []].formUnion(r.nodes) }
+        return named
+    }
+    private static func explicitHosts(_ j: PendingJob, _ named: [String: Set<String>]) -> Set<String> {
+        if let required = j.reqNodes, !required.isEmpty { return required }
+        if let forecast = j.schedNodes, !forecast.isEmpty { return forecast }
+        let reserved = j.reservation?.split(separator: ",").reduce(into: Set<String>()) {
+            $0.formUnion(named[$1.trimmingCharacters(in: .whitespaces)] ?? [])
+        } ?? []
+        return reserved.isEmpty ? j.nodeList.map(SlurmParser.expandNodeList) ?? [] : reserved
+    }
+    static func fullNodeBlockers(snapshot s: ClusterSnapshot, gpu jobs: [PendingJob]) -> [FullNodeBlocker] {
+        fullNodeBlockers(nodes: s.nodes, jobs: jobs, named: reservationHosts(s))
+    }
+    private static func fullNodeBlockers(nodes: [ClusterNode], jobs: [PendingJob], named: [String: Set<String>]) -> [FullNodeBlocker] {
+        guard !jobs.isEmpty, nodes.contains(where: { $0.freeGPUCount > 0 && $0.allocatedGPUCount > 0 }) else { return [] }
+        var queue: [Target: (head: PendingJob, count: Int)] = [:], order: [Target] = [], seen = Set<String>()
+        for job in jobs where seen.insert(job.id).inserted && (job.requestedNodes ?? 1) <= 1 {
+            let hosts = explicitHosts(job, named)
+            let profiles = Set((job.gpuRequests ?? []).lazy.filter { $0.count > 0 }.compactMap { $0.type.map { GPUHardwareProfile.lookup($0).profile } })
+            guard hosts.count <= 1, profiles.count <= 1, !hosts.isEmpty || !profiles.isEmpty else { continue }
+            let target = Target(host: hosts.first, profile: profiles.first)
+            if queue[target] == nil { order.append(target) }
+            queue[target, default: (job, 0)].count += 1
+        }
+        // A named node and its hardware tiers overlap; unrelated tiers have independent heads.
+        var claimed: [String: Set<String?>] = [:], result: [FullNodeBlocker] = []
+        for target in order {
+            guard let (head, queued) = queue[target] else { continue }
+            let requested = head.requestedGPUCount ?? 0, reason = Entry.reasonKey(head)
+            var blocked: [FullNodeBlocker] = [], canFit = false
+            for node in nodes where node.acceptsAllocations && (target.host == nil || target.host == node.name) {
+                var free = 0, total = 0, unknown = 0
+                for gpu in node.gres where target.profile == nil || gpu.profile == target.profile {
+                    total += gpu.count
+                    if let available = gpu.free { free += available } else { unknown += gpu.count }
+                }
+                guard total > 0 else { continue }
+                let earlier = claimed[node.name, default: []].contains(nil) ||
+                    (target.profile == nil ? !claimed[node.name, default: []].isEmpty : claimed[node.name, default: []].contains(target.profile))
+                claimed[node.name, default: []].insert(target.profile)
+                canFit = canFit || free + unknown >= requested
+                if !earlier, unknown == 0, free > 0, free < requested, requested <= total,
+                   !reason.hasPrefix("dependency"), !reason.hasPrefix("jobheld") {
+                    blocked.append(.init(jobID: head.id, host: node.name, profile: target.profile,
+                                         queued: queued, requested: requested, free: free, total: total))
+                }
+            }
+            if !canFit { result.append(contentsOf: blocked) }
+        }
+        return result
+    }
     private(set) var gpu: [Entry] = [], cpu: [Entry] = [], highway: [Entry] = [], entries: [String: Entry] = [:]
     private(set) var reservations: [String: Reservation] = [:], closedPlotIDs = Set<String>()
     private var depths: [String: Int] = [:], candidates = Set<String>(), handoffs = Set<String>()
@@ -1246,10 +1328,10 @@ struct QueueLedger: Equatable, Sendable {
         let allocations = scape.allocations, hosts = allocations.plotIDsByHost
         let gpuBlocks = scape.blocks.filter { $0.district != .civic }, cpuBlocks = scape.blocks.filter { $0.district == .civic }
         var ranks: [String: Int] = [:], wildcardRank = 0, cpuRank = 0
-        var named = s.reservationNodes ?? [:]
+        let named = Self.reservationHosts(s), gpuJobs = s.gpuPending
+        blockers = Self.fullNodeBlockers(nodes: s.nodes, jobs: gpuJobs, named: named)
         func observe(_ boundary: Date) { if boundary > date { nextBoundary = min(nextBoundary ?? boundary, boundary) } }
         for r in s.reservations ?? [] where r.end > r.start {
-            named[r.name, default: []].formUnion(r.nodes)
             guard date < r.end else { continue }
             let lead = r.start.addingTimeInterval(-21_600)
             if date < lead { observe(lead); continue }
@@ -1262,7 +1344,7 @@ struct QueueLedger: Equatable, Sendable {
             } }
         }
         closedPlotIDs = Set(reservations.lazy.filter { $0.value.phase == .fortified }.map(\.key))
-        for (jobs, blocks, civic) in [(s.gpuPending, gpuBlocks, false), (s.allCPUPending, cpuBlocks, true)] {
+        for (jobs, blocks, civic) in [(gpuJobs, gpuBlocks, false), (s.allCPUPending, cpuBlocks, true)] {
             for j in jobs where entries[j.id] == nil {
                 let types = j.gpuRequests?.compactMap { $0.count > 0 ? $0.type : nil } ?? []
                 let profiles = Set(types.map { GPUHardwareProfile.lookup($0).profile })
@@ -1271,9 +1353,7 @@ struct QueueLedger: Equatable, Sendable {
                     if civic { return j.partition.map { p in b.node.partitions.contains { $0.caseInsensitiveCompare(p) == .orderedSame } } ?? true }
                     return profiles.isEmpty || b.node.gres.contains { profiles.contains($0.profile) }
                 }
-                let reserved = j.reservation?.split(separator: ",").reduce(into: Set<String>()) { $0.formUnion(named[$1.trimmingCharacters(in: .whitespaces)] ?? []) } ?? []
-                let legacy = j.nodeList.map(SlurmParser.expandNodeList) ?? []
-                let explicit = [j.reqNodes ?? [], j.schedNodes ?? [], reserved, legacy].first { !$0.isEmpty } ?? []
+                let explicit = Self.explicitHosts(j, named)
                 let directed = !explicit.isEmpty || !profiles.isEmpty || !civic && (count > 1 || nodes > 1)
                 let chosen: [CityBlock]
                 if !explicit.isEmpty { chosen = blocks.filter { explicit.contains($0.node.name) } }

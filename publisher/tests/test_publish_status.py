@@ -57,7 +57,9 @@ JOB_KEYS = {
     "reason",
 }
 RESERVATION_KEYS = {"name", "nodes", "start", "end", "users"}
-OPTIONAL_NODE_KEYS = {"gpu_usage_source", "last_busy_at"}
+OPTIONAL_NODE_KEYS = {"gpu_usage_source", "last_busy_at", "last_job_end"}
+SACCT_CAPTURE = "n[15-16,22]|2026-10-05T12:40:00+00:00|COMPLETED\n"
+CENSUS_TIME = "2026-10-05T13:00:00+00:00"
 
 
 def read_fixture(name: str) -> str:
@@ -518,6 +520,29 @@ class TestContract(unittest.TestCase):
                 self.assertIsNone(by_name[name]["mem_alloc_mb"])
         self.assertEqual(self.status["coverage"]["node_details"]["status"], "partial")
 
+    def test_accounting_keeps_the_most_recent_valid_completed_end_only_on_idle_hosts(self):
+        accounting = (
+            SACCT_CAPTURE
+            + "n15|2026-10-05T13:59:00+01:00|COMPLETED|\n"
+            + "n15|2026-10-05T12:55:00+00:00|COMPLETED\n"
+            + "n15|2026-10-05T15:00:00+02:00|FAILED\n"
+            + "n15|2026-10-05T13:00:01+00:00|COMPLETED\n"
+            + "n15|Unknown|COMPLETED\n"
+            + "n15|garbage|COMPLETED\n"
+            + "n15|2026-10-05T13:00:00+00:00\n"
+        )
+        status = fixture_status(
+            sacct_raw=accounting,
+            observed_at={"nodes": CENSUS_TIME},
+            now=dt.datetime(2026, 10, 5, 13, 1, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(
+            {node["name"]: node["last_job_end"] for node in status["nodes"] if "last_job_end" in node},
+            {"n15": "2026-10-05T13:59:00+01:00"},
+        )
+        n15 = next(node for node in status["nodes"] if node["name"] == "n15")
+        self.assertEqual(n15["last_busy_at"], "2026-10-05T12:30:00+00:00")
+
     def test_jobs_are_contract_valid(self):
         states = {job["state"] for job in self.status["jobs"]}
         self.assertIn("RUNNING", states)
@@ -712,17 +737,22 @@ class TestFixtureModeCli(unittest.TestCase):
 
 
 class TestMainInProcess(unittest.TestCase):
-    def test_fixture_mode_never_runs_subprocess_commands(self):
+    def test_fixture_mode_uses_accounting_capture_without_running_subprocesses(self):
         with tempfile.TemporaryDirectory() as directory:
-            destination = Path(directory) / "status.json"
-            with mock.patch.object(
-                ps.subprocess, "run", side_effect=AssertionError("cluster command must not run")
+            root = Path(directory)
+            destination = root / "status.json"
+            for filename in ("sinfo.txt", "squeue.txt", "scontrol-res.txt"):
+                (root / filename).write_text(read_fixture(filename), encoding="utf-8")
+            (root / "sacct.txt").write_text(SACCT_CAPTURE, encoding="utf-8")
+            with (
+                mock.patch.object(ps.subprocess, "run", side_effect=AssertionError("cluster command must not run")),
+                mock.patch.object(ps, "_timestamp", return_value=CENSUS_TIME),
             ):
-                code = ps.main(
-                    ["--from-fixture-dir", str(FIXTURES_DIR), "--out", str(destination)]
-                )
+                code = ps.main(["--from-fixture-dir", directory, "--out", str(destination)])
             self.assertEqual(code, 0)
-            self.assertTrue(destination.is_file())
+            nodes = {node["name"]: node for node in json.loads(destination.read_text())["nodes"]}
+            self.assertEqual(nodes["n15"]["last_job_end"], "2026-10-05T12:40:00+00:00")
+            self.assertNotIn("last_job_end", nodes["n16"])
 
     def run_live(self, destination, failure_source=None, failure_kind=None):
         captures = {
@@ -730,6 +760,7 @@ class TestMainInProcess(unittest.TestCase):
             ("squeue",): "squeue.txt",
             ("scontrol", "show", "res"): "scontrol-res.txt",
             ("scontrol", "--oneliner", "show", "nodes"): "scontrol-nodes.txt",
+            ("sacct",): "sacct.txt",
         }
 
         def fake_run(command, *, timeout, **kwargs):
@@ -743,10 +774,16 @@ class TestMainInProcess(unittest.TestCase):
                 self.assertIn("%P", command[-1])
                 self.assertTrue({"%D", "%n", "%Y", "%V"} <= set(command[-1].split("|")))
                 self.assertEqual(kwargs["env"]["SLURM_TIME_FORMAT"], "%Y-%m-%dT%H:%M:%S%z")
+            if command[0] == "sacct":
+                self.assertLessEqual(timeout, 3)
+                self.assertIn("--starttime=now-2days", command)
+                self.assertIn("--allocations", command)
             key = tuple(command if command[0] == "scontrol" else command[:1])
             fixture = captures[key]
-            output = read_fixture(fixture)
+            output = SACCT_CAPTURE if fixture == "sacct.txt" else read_fixture(fixture)
             if fixture == failure_source:
+                if failure_kind == "empty":
+                    return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
                 if failure_kind == "timeout":
                     raise subprocess.TimeoutExpired(command, timeout, output=output.encode("utf-8"))
                 if failure_kind == "launch":
@@ -754,9 +791,38 @@ class TestMainInProcess(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 2, stdout=output, stderr="permission denied")
             return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
-        with mock.patch.object(ps.subprocess, "run", side_effect=fake_run), redirect_stderr(io.StringIO()) as stderr:
+        with (
+            mock.patch.object(ps.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(ps, "_timestamp", return_value=CENSUS_TIME),
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
             code = ps.main(["--out", str(destination)])
         return code, stderr.getvalue()
+
+    def test_optional_accounting_failures_leave_live_scheduler_evidence_intact(self):
+        for failure, diagnostic in (
+            (None, ""), ("empty", ""), ("exit", "permission denied"),
+            ("timeout", "timed out"), ("launch", "unavailable"),
+        ):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                destination = Path(directory) / "status.json"
+                code, stderr = self.run_live(destination, "sacct.txt" if failure else None, failure)
+                self.assertEqual(code, 0, stderr)
+                if diagnostic:
+                    self.assertIn("sacct ", stderr)
+                    self.assertIn(diagnostic, stderr)
+                else:
+                    self.assertEqual(stderr, "")
+                status = json.loads(destination.read_text())
+                self.assertTrue(status["jobs"])
+                self.assertTrue(status["reservations"])
+                nodes = {node["name"]: node for node in status["nodes"]}
+                n15 = nodes["n15"]
+                self.assertEqual(n15["last_busy_at"], "2026-10-05T12:30:00+00:00")
+                if failure is None:
+                    self.assertEqual(n15["last_job_end"], "2026-10-05T12:40:00+00:00")
+                else:
+                    self.assertNotIn("last_job_end", n15)
 
     def test_required_failure_or_timeout_keeps_previous_snapshot(self):
         for source, failure, diagnostic in (

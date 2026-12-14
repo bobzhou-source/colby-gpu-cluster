@@ -60,15 +60,36 @@ final class HorrorPresentationTests: XCTestCase {
         }
     }
 
-    func testRimTentaclesRootBelowSlabAndCreepPastLip() {
-        let edge = CGPoint(x: 40, y: 140), root = CGPoint(x: edge.x, y: edge.y + 7)
-        for variant in 0..<3 { for beat in 0..<4 {
-            let limb = CityVoxelEldritch.rimTentacleModel(variant: variant, beat: beat)
-            let box = limb.worldBox(at: root, z: CityVoxelEldritch.abyssBaseZ)
-            XCTAssertGreaterThan(box.maxY, edge.y + 6)
-            XCTAssertLessThan(box.minY, edge.y - 5)
-            XCTAssertLessThan(box.minZ, 0)
-            XCTAssertGreaterThan(box.maxZ, 3)
+    func testEveryRimTentacleCrestsTheLipThenGripsAndCurlsInland() throws {
+        typealias Sculpt = CityVoxelEldritch
+        let edge = CGPoint(x: 40, y: 140)
+        for (i, lane) in Sculpt.rimTentacleLanes.enumerated() { for beat in 0..<4 {
+            let root = Sculpt.rimTentacleRoot(on: edge, lane: lane), variant = i % 3
+            var sections: [CityWorldBox] = []
+            Sculpt.forEachRimSegment(variant: variant, beat: beat) { section in
+                let box = section.worldBox(at: root)
+                if box.maxY >= edge.y {
+                    XCTAssertLessThan(section.progress, 0.48, "Only the rising root may be outside")
+                    if let previous = sections.last { XCTAssertGreaterThanOrEqual(box.minZ, previous.minZ - 0.25) }
+                }
+                if box.minY <= edge.y && box.maxY >= edge.y {
+                    XCTAssertGreaterThan(box.minZ, 1.25, "Even the lowest voxel must clear the rim")
+                }
+                if section.progress >= 0.55 {
+                    XCTAssertLessThan(box.maxY, edge.y - 3)
+                    XCTAssertGreaterThanOrEqual(box.minZ, 0)
+                }
+                sections.append(box)
+            }
+            let first = try XCTUnwrap(sections.first), end = try XCTUnwrap(sections.last)
+            let contact = try XCTUnwrap(sections.first { $0.maxY < edge.y - 5 && $0.minZ <= 0.5 })
+            let deepest = try XCTUnwrap(sections.map(\.minY).min())
+            XCTAssertGreaterThan(first.minY, edge.y)
+            XCTAssertLessThan(first.minZ, 0)
+            XCTAssertGreaterThan(end.minZ, contact.minZ + 2, "The planted hook curls back up")
+            XCTAssertGreaterThan(end.minY, deepest, "Tip curls back toward the grass grip")
+            XCTAssertEqual(sections.reduce(first) { $0.union($1) },
+                Sculpt.rimTentacleModel(variant: variant, beat: beat).worldBox(at: root, z: Sculpt.abyssBaseZ))
         } }
     }
 

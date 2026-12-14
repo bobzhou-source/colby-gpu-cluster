@@ -71,8 +71,11 @@ SINFO_FORMAT = "NodeList:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|
 # %b is per-node GRES; %D is the pending minimum. %n is explicit and %Y estimated.
 SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%r|%S|%P|%b|%E|%v|%C|%n|%Y|%V"
 COMMAND_TIMEOUT_SECONDS = 10
+SACCT_TIMEOUT_SECONDS = 3
+SACCT_FORMAT = "NodeList,End,State"
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
 NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
+SACCT_FIXTURE = "sacct.txt"
 
 
 class PublisherError(RuntimeError):
@@ -262,9 +265,9 @@ def _slurm_datetime(value: Optional[str]) -> Optional[dt.datetime]:
         return None
     try:
         parsed = dt.datetime.fromisoformat((value or "").strip().replace("Z", "+00:00"))
-    except ValueError:
+        return parsed if parsed.tzinfo is not None else parsed.astimezone()
+    except (ValueError, OverflowError):
         return None
-    return parsed if parsed.tzinfo is not None else parsed.astimezone()
 
 
 def to_iso8601(value: Optional[str]) -> Optional[str]:
@@ -464,6 +467,22 @@ def parse_node_details(raw: str) -> dict[str, dict]:
     return details
 
 
+def parse_sacct(raw: str, idle_nodes: set[str], cutoff: dt.datetime) -> dict[str, str]:
+    """Return the latest completed allocation end on each currently idle node."""
+    last_ends: dict[str, dt.datetime] = {}
+    for line in raw.splitlines():
+        fields = line.strip().removesuffix("|").split("|")
+        if len(fields) != 3 or fields[2].strip().upper() != "COMPLETED":
+            continue
+        end = _slurm_datetime(fields[1])
+        if end is None or end > cutoff:
+            continue
+        for name in expand_nodelist(fields[0]):
+            if name in idle_nodes and (name not in last_ends or end > last_ends[name]):
+                last_ends[name] = end
+    return {name: end.isoformat(timespec="seconds") for name, end in last_ends.items()}
+
+
 def parse_reservations(raw: str) -> list[dict]:
     """Parse ``scontrol show res`` records (blank-line separated Key=Value)."""
     records: list[dict[str, str]] = []
@@ -547,6 +566,7 @@ def build_status(
     reservations_raw: str | None,
     *,
     node_details_raw: str | None = None,
+    sacct_raw: str | None = None,
     cluster: str = "Colby HPC",
     partitions: str | None = None,
     anonymize_users: bool = False,
@@ -560,6 +580,17 @@ def build_status(
         for node in nodes:
             node.update(details.get(node["name"], {}))
     timestamp = _timestamp(now)
+    if sacct_raw and (idle_nodes := {node["name"] for node in nodes if node["state"] == "idle"}):
+        # The accounting query runs after the census; it cannot seed an interval beyond that census.
+        cutoff = dt.datetime.fromisoformat(timestamp)
+        if observed_at is not None:
+            for section in ("nodes", "jobs"):
+                if stamp := _slurm_datetime(observed_at.get(section)):
+                    cutoff = min(cutoff, stamp)
+        last_ends = parse_sacct(sacct_raw, idle_nodes, cutoff)
+        for node in nodes:
+            if node["name"] in last_ends:
+                node["last_job_end"] = last_ends[node["name"]]
     coverage = {}
     for section, raw in (
         ("nodes", sinfo_raw), ("jobs", squeue_raw), ("reservations", reservations_raw),
@@ -598,10 +629,10 @@ def _timestamp(now: dt.datetime | None = None) -> str:
     return (now or dt.datetime.now()).astimezone().isoformat(timespec="seconds")
 
 
-def _run_slurm(command: list[str], *, required: bool = True) -> str | None:
+def _run_slurm(command: list[str], *, required: bool = True, timeout: int = COMMAND_TIMEOUT_SECONDS) -> str | None:
     try:
         completed = subprocess.run(
-            command, capture_output=True, text=True, check=False, timeout=COMMAND_TIMEOUT_SECONDS,
+            command, capture_output=True, text=True, check=False, timeout=timeout,
             env={**os.environ, "SLURM_TIME_FORMAT": "%Y-%m-%dT%H:%M:%S%z"},
         )
     except subprocess.TimeoutExpired as error:
@@ -619,8 +650,8 @@ def _run_slurm(command: list[str], *, required: bool = True) -> str | None:
     return None
 
 
-def collect_live(partitions: str | None) -> tuple[str, str, str | None, str | None, dict[str, str]]:
-    """Collect one CPU/GPU census, plus two optional scheduler views."""
+def collect_live(partitions: str | None) -> tuple[str, str, str | None, str | None, str | None, dict[str, str]]:
+    """Collect one CPU/GPU census plus optional reservations, details and accounting."""
     observed_at: dict[str, str] = {}
 
     def capture(section: str, command: list[str], *, required: bool = True) -> str | None:
@@ -634,11 +665,16 @@ def collect_live(partitions: str | None) -> tuple[str, str, str | None, str | No
     squeue = capture("jobs", ["squeue", *scope, "--all", "-h", "-o", SQUEUE_FORMAT])
     reservations = capture("reservations", ["scontrol", "show", "res"], required=False)
     node_details = capture("node_details", ["scontrol", "--oneliner", "show", "nodes"], required=False)
-    return sinfo or "", squeue or "", reservations, node_details, observed_at
+    sacct = _run_slurm(
+        ["sacct", "--local", "--allusers", "--allocations", "--noheader", "--parsable2",
+         "--starttime=now-2days", "--state=COMPLETED", f"--format={SACCT_FORMAT}"],
+        required=False, timeout=SACCT_TIMEOUT_SECONDS,
+    )
+    return sinfo or "", squeue or "", reservations, node_details, sacct, observed_at
 
 
-def collect_fixtures(directory: Path) -> tuple[str, str, str, str | None]:
-    """Read captured output; legacy fixture directories may omit node details."""
+def collect_fixtures(directory: Path) -> tuple[str, str, str, str | None, str | None]:
+    """Read captured output; node details and accounting fixtures are optional."""
     def read(filename: str, *, optional: bool = False) -> str | None:
         path = directory / filename
         try:
@@ -651,7 +687,7 @@ def collect_fixtures(directory: Path) -> tuple[str, str, str, str | None]:
             raise PublisherError(f"could not read fixture file {path}: {error}") from error
 
     nodes, jobs, reservations = (read(filename) or "" for filename in FIXTURE_FILENAMES)
-    return nodes, jobs, reservations, read(NODE_DETAILS_FIXTURE, optional=True)
+    return nodes, jobs, reservations, read(NODE_DETAILS_FIXTURE, optional=True), read(SACCT_FIXTURE, optional=True)
 
 
 def atomic_write_json(path: Path, payload: dict) -> None:
@@ -699,14 +735,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         observed_at = None
         if args.from_fixture_dir is None:
-            sinfo_raw, squeue_raw, reservations_raw, node_details_raw, observed_at = collect_live(args.partition)
+            sinfo_raw, squeue_raw, reservations_raw, node_details_raw, sacct_raw, observed_at = collect_live(args.partition)
         else:
-            sinfo_raw, squeue_raw, reservations_raw, node_details_raw = collect_fixtures(args.from_fixture_dir)
+            sinfo_raw, squeue_raw, reservations_raw, node_details_raw, sacct_raw = collect_fixtures(args.from_fixture_dir)
         status = build_status(
             sinfo_raw,
             squeue_raw,
             reservations_raw,
             node_details_raw=node_details_raw,
+            sacct_raw=sacct_raw,
             cluster=args.cluster,
             partitions=args.partition,
             anonymize_users=args.anonymize_users,

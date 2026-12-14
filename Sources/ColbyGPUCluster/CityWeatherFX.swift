@@ -18,9 +18,9 @@ enum CityPalette {
     }
     nonisolated(unsafe) static var pinnedDayFraction: Double?
     static let surfaceDaylightLift = 0.82
-    static func frame(date: Date, demo: Bool, calendar: Calendar = .current) -> CityPaletteFrame {
+    static func frame(date: Date, demo: Bool, calendar: Calendar = .current, dayFraction: Double? = nil) -> CityPaletteFrame {
         let key: Int
-        if let pin = pinnedDayFraction {
+        if let pin = dayFraction ?? pinnedDayFraction {
             key = 2_000 + Int(wrap(pin, period: 1) * 10_000)
         } else if demo {
             let elapsed = date.timeIntervalSinceReferenceDate

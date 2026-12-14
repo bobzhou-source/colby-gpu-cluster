@@ -294,6 +294,26 @@ private extension Array {
 final class CityReactivityHitTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
 
+    func testCityPickerDefaultsToLiveAndRestoresItsUntouchedObservation() throws {
+        let (_, _, live) = fixture()
+        let original = try XCTUnwrap(live.previousObservation?.snapshot)
+        let selection = CitySceneSelection(liveDirector: live)
+        XCTAssertEqual(selection.choice, .live)
+        XCTAssertNil(selection.preview)
+        selection.select(.demoCycle)
+        XCTAssertEqual(selection.choice, .demoCycle)
+        let preview = try XCTUnwrap(selection.preview)
+        let sample = preview.observation(at: now)
+        selection.director.reconcile(scape: CityScape.build(snapshot: sample), date: now, reduceMotion: true,
+                                     observation: .init(snapshot: sample, telemetry: sample.telemetry ?? .empty))
+        XCTAssertNotEqual(selection.director.previousObservation?.snapshot, original)
+        selection.select(.live)
+        XCTAssertEqual(selection.choice, .live)
+        XCTAssertNil(selection.preview)
+        XCTAssertTrue(selection.director === live)
+        XCTAssertEqual(selection.director.previousObservation?.snapshot, original)
+    }
+
     func testPlotTooltipUsesTheHoveredSlotAndIncludesSchedulerContext() throws {
         let (scape, paths, director) = fixture()
         let frame = director.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: true)

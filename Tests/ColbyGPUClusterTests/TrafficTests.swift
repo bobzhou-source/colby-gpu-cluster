@@ -356,6 +356,49 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertEqual(seenJobPlots, [primary])
     }
 
+    func testJobConvoyPaintVariesAndOnlyOwnerUsesMarigold() throws {
+        let marigold: UInt32 = 0xe1a42b
+        let peers = (100..<148).map { id in
+            CityVehicle(id: "\(id)", x: 0, y: 0, kind: .queued(carColorRGB(for: "\(id)")), commuteStyleSeed: id % 10)
+        }
+        let paints = Set(peers.map { CityVoxelVehicles.appearance(for: $0).paint })
+        XCTAssertEqual(paints.count, 6, "All coat families survive the mix of car bodies")
+        XCTAssertFalse(paints.contains(marigold))
+
+        let start = Self.colbySnapshot.generatedAt
+        let identity = ClusterIdentity(clusterUsername: "qzhou29", localUsername: "test")
+        let jobs = try [("n15", true), ("n16", false)].map { host, own in
+            try XCTUnwrap(Self.colbySnapshot.nodes.first { $0.name == host }?.jobs.first { identity.isOwn($0.user) == own })
+        }
+        let tickets = jobs.map {
+            PendingJob(id: $0.id, user: $0.user, name: $0.name, reason: "Resources", limitSeconds: $0.limitSeconds,
+                       gpuRequests: [.init(type: nil, count: 1)])
+        }
+        let waiting = ClusterSnapshot(generatedAt: start, nodes: Self.colbySnapshot.nodes, pending: tickets)
+        let scape = Self.colby, placement = Self.colbyPaths.placement
+        let ledger = QueueLedger(snapshot: waiting, scape: scape, date: start)
+        var system = CityVehicleSystem()
+        system.setQueue(ledger.gpu, own: identity, at: start, reduceMotion: true)
+        let queued = system.frame(scape: scape, placement: placement, date: start, reduceMotion: true, riverTempo: 1).queue
+
+        system.setQueue([], own: identity, at: start, reduceMotion: true)
+        for job in jobs {
+            let id = try XCTUnwrap(scape.allocations.primaryPlotID(for: job.id))
+            let plot = try XCTUnwrap(scape.plots.first { $0.id == id })
+            system.reconcile(plot: plot, previous: [], current: [job.id], queuedOrigins: [:], endedJobs: [], date: start, animate: false)
+        }
+        let running = system.frame(scape: scape, placement: placement, date: start + 1, reduceMotion: true, riverTempo: 1)
+        for job in jobs {
+            let queuedCar = try XCTUnwrap(queued.first { $0.pendingJobID == job.id })
+            let asset = try XCTUnwrap(running.assets.values.first { $0.jobID == job.id })
+            let car = try XCTUnwrap(running.commuteByPlotID.values.lazy.flatMap { $0 }.first { $0.id == asset.id })
+            let queuedPaint = CityVoxelVehicles.appearance(for: queuedCar).paint
+            XCTAssertEqual(CityVoxelVehicles.appearance(for: car).paint, queuedPaint, "The car keeps its coat when the job starts")
+            if job.user == "qzhou29" { XCTAssertEqual(queuedPaint, marigold) }
+            else { XCTAssertNotEqual(queuedPaint, marigold) }
+        }
+    }
+
     func testLocalLaneClearanceAndBridgeGrounding() {
         let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
         for role in [CityLocalStreetRole.block, .civic] {

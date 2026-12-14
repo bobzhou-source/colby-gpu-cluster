@@ -109,10 +109,10 @@ feed below carries all of them.
 ### Status page
 
 An HPC admin can publish the richer JSON feed with the script in
-[`publisher/`](publisher/README.md). It runs `sinfo`, `squeue`, and
-`scontrol show res` once per invocation and atomically writes `status.json`, so
-a 60-second cron or systemd timer costs the cluster three short commands a
-minute. Point the app at that URL.
+[`publisher/`](publisher/README.md). It reads `sinfo` and `squeue`, adds
+optional `scontrol` and `sacct` details, then atomically writes `status.json`.
+Point the app at that URL. With accounting history, idle sites can open already
+overgrown (2 hours), derelict (6 hours) or reclaimed (24 hours).
 
 The copy-ready `sinfo` command in a node's inspector is SSH-only. Status pages
 and SSH can also show an optional local telemetry file you choose.
@@ -214,8 +214,13 @@ lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
 shows separate GPU and CPU waiting lists. Look along the requested host or
 GPU tier for targeted traffic, at the Works Gate for unrestricted GPUs and
 at the pier for CPU work. A sedan needs one GPU; a larger rig needs multiple
-bays. A four-GPU truck can be blocked even with two devices free. Your own
+bays. When the first request needs more GPUs than are free, the queue and
+node inspector show the request and available capacity together. Your own
 slot carries a gold pennant when your cluster username is set.
+
+The city opens in **Live**. Use the scene menu to preview events, queue
+traffic or vacant sites without changing your data source. Choose **Live**
+to return to the current cluster.
 
 Hover or select a plot to compare memory used and available, active crew,
 occupied rooms and jobs waiting here. Packing crates mark work due to end
@@ -329,6 +334,8 @@ for the GPU atlas plus the Works Quarter fixture. To repeat a shot, use
 on a world coordinate, or `--city-focus n15` to center on a node. The default
 animation date is fixed; `--city-date` takes Unix seconds.
 
+`--city-scenario vacant` opens the Colby map with simulated last-job end
+times on four idle hosts, using the normal decay thresholds.
 `--city-scenario decay` releases a GPU on each successive observation,
 showing the five idle stages beside active and drained sites. `--city-scenario
 canyon` uses the same accelerated idle clock in the Works Quarter. Use
@@ -346,7 +353,8 @@ node finishing work (`n7`), an empty drained node (`n8`), and a down node
 `--city-focus-port` centers the camera between the quay and the berth.
 
 Try `--city-scenario avenue --city-identity qzhou29 --city-focus n15` for
-targeted traffic and a change in memory use. Compare `handoff` and `outbreak`
+targeted traffic and a change in memory use. Add `--city-queue-hud n15` for
+the full-node wait readout. Compare `handoff` and `outbreak` (or `meteor` for both)
 at `--city-focus n7 --city-preroll 0.1 --city-speed 5` to replay a finish.
 `stage` and `rebirth` show the same site before and after recovery; add
 `--city-focus-titan` to follow the walk. `lease`, `backlog` and `shroud`

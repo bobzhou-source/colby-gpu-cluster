@@ -23,6 +23,24 @@ final class MythicArtTests: XCTestCase {
         XCTAssertLessThan(rig.beamTip.z, rig.mouth.z, "Targeted plasma descends to the impact instead of firing into the sky")
     }
 
+    func testKaijuContactHugsFeetAndTailInBothPatrolDirections() {
+        for heading in [-1.0, 1.0] as [CGFloat] {
+            let rig = KaijuRig(.init(x: 12, y: 18, heading: heading, bob: 0), still: true)
+            let contact = rig.groundContact
+            func covered(_ x: CGFloat, _ y: CGFloat) -> Bool { contact.contains(KaijuRig.screen(rig.world(x, y, 0))) }
+            for near in [false, true] {
+                let (x, _, lane, _) = rig.step(near)
+                XCTAssertTrue(covered(x + 5, lane))
+                XCTAssertTrue(covered(x + 5, lane * 0.5), "The sole contact joins the body shadow")
+            }
+            XCTAssertTrue(covered(-67, 18))
+            XCTAssertTrue(covered(-45, 10))
+            XCTAssertTrue(covered(-20, 3))
+            XCTAssertFalse(covered(35, 0), "No detached cast in front of the feet")
+            XCTAssertFalse(covered(-25, -18), "No detached cast beside the tail")
+        }
+    }
+
     func testUFOOnlyDrawsTheGolemsGazeWhenItIsPresent() {
         let kaiju = KaijuPose(x: 5, y: 9, heading: 1, bob: 0)
         let saucer = CityWorldDirector.UFOEvent(x: 32, y: 54, altitude: 20, beam: 1)

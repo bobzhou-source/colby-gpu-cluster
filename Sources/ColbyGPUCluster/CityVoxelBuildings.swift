@@ -330,7 +330,8 @@ enum CityVoxelBuildings {
     return layout }
   // Traverse the same stepped deck used by the sculpt; feet never interpolate through a riser.
   struct Skybridge {
-    static let halfWidth = 15, railHeight = 13
+    static let halfWidth = 28
+    private static let pierDepth = 68, roofHeight = 49
     let start: CityWorldAnchor, delta: Texel, alongX: Bool
     init(from a: CityWorldAnchor, to b: CityWorldAnchor, axis: Bool? = nil) {
       let dx = b.x - a.x, dy = b.y - a.y, alongX = axis ?? (abs(dx) >= abs(dy))
@@ -340,37 +341,79 @@ enum CityVoxelBuildings {
       delta = .init(Scale.texels(end.x - start.x), Scale.texels(end.y - start.y), Scale.texels(end.z - start.z)) }
     private var run: Int { alongX ? delta.x : delta.y }
     private var cross: Int { alongX ? delta.y : delta.x }
-    private var steps: Int { max(1, (run + 7) / 8) }
+    private var steps: Int { max(3, (run + 7) / 8) }
     private func u(_ i: Int) -> Int { run * i / steps }
     private func v(_ i: Int) -> Int { cross * i / steps }
     private func z(_ i: Int) -> Int { delta.z * i / steps }
     private func offset(_ u: Int, _ v: Int, _ z: Int) -> Texel { alongX ? .init(u, v, z) : .init(v, u, z) }
     var end: CityWorldAnchor { start.offset(texels: delta) }
     var length: CGFloat { hypot(Scale.world(delta.x), Scale.world(delta.y)) }
-    var bounds: CityWorldBox { let last = end, half = Scale.world(Self.halfWidth + 4)
+    func section(_ index: Int, of count: Int) -> Self {
+      // Adjacent sections share the exact same texel station, even on a diagonal or an incline.
+      func cut(_ i: Int) -> CityWorldAnchor { start.offset(texels: offset(run * i / count, cross * i / count, delta.z * i / count)) }
+      return Self(from: cut(index), to: cut(index + 1), axis: alongX) }
+    var bounds: CityWorldBox { let last = end, half = Scale.world(Self.halfWidth + 6)
       return CGRect.citySpan(start.cityFoot, last.cityFoot).cityInset(-half)
-        .cityBox(min(start.z, last.z) - Scale.world(10), max(start.z, last.z) + Scale.world(max(Self.railHeight, Scale.humanHeightTexels))) }
+        .cityBox(min(start.z, last.z) - Scale.world(Self.pierDepth + 2), max(start.z, last.z) + Scale.world(Self.roofHeight)) }
     func foot(_ t: CGFloat, lane: Int = 0, height: Int = 0) -> CityWorldAnchor {
       let position = max(0, min(run, Int((CGFloat(run) * t).rounded())))
       let step = min(steps - 1, ((position + 1) * steps - 1) / max(1, run))
       return start.offset(texels: offset(position, v(step) + lane, z(step) + height)) }
-    func stack(frontRail: Bool) -> Voxels { .sculpt { s in
-      func box(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ tone: UInt32, _ glow: UInt8 = 0) {
+    func stack(front: Bool, light: CityWindowLight) -> Voxels { .sculpt { s in
+      func box(_ u: Int, _ v: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ tone: UInt32,
+               _ material: CityVoxelMaterial = .stone, _ glow: UInt8 = 0) {
         let p = offset(u, v, z), size = offset(w, d, h)
-        s.box(p.x, p.y, p.z, size.x, size.y, size.z, tone, material: .metal, emission: glow) }
-      let half = Self.halfWidth, rail = Self.railHeight
+        s.box(p.x, p.y, p.z, size.x, size.y, size.z, tone, material: material, emission: glow) }
+      let half = Self.halfWidth, pierDepth = Self.pierDepth, bays = max(1, (run + 64) / 128)
+      let limestone: UInt32 = 0xb9a58a, coping: UInt32 = 0xdac4a3, truss: UInt32 = 0x374450
+      let pane = light.color(reflective: 0x698fa6, warm: 0xf0ab61)
+      let reflection = light.color(reflective: 0x9cc1cf, warm: 0xffdca0)
+      let skylight = light.color(reflective: 0x637d94, warm: 0x94735f)
+      let glow = light.emission(162), brightEdge = light.emission(199)
       for step in 0..<steps {
-        let x = u(step), run = max(1, u(step + 1) - x), a = v(step), b = v(step + 1), y = min(a, b), spread = abs(a - b)
-        let top = z(step), floor = min(top, z(step + 1)), rise = abs(top - z(step + 1))
-        let side = frontRail ? half - 2 : -half, edge = y + side
-        if !frontRail {
-          box(x, y - half, floor - 6, run, 2 * half + spread, 4 + rise, 0x454654)
-          box(x, y - half + 2, top - 2, run, 2 * half + spread - 4, 2, step & 1 == 0 ? 0x9fada8 : 0x879791)
-          if step.isMultiple(of: 4) { box(x, y - half, floor - 10, min(run, 4), 2 * half + spread, 6, 0x766759) }
+        let x = u(step), width = u(step + 1) - x, a = v(step), b = v(step + 1), y = min(a, b), spread = abs(a - b)
+        let top = z(step), next = z(step + 1), floor = min(top, next), rise = abs(top - next)
+        let bay = ((step + 1) * bays - 1) / steps, first = bay * steps / bays, end = (bay + 1) * steps / bays
+        let course = step - first, pier = course == 0 || step == end - 1, rib = course.isMultiple(of: 4)
+        let edge = y + (front ? half - 4 : -half), outer = edge + (front ? spread + 3 : 0)
+        if !front {
+          // The soffit is a stepped arch; every bay springs from two wide masonry haunches.
+          let spring = u(first), archX = Double(2 * (x - spring) + width) / Double(u(end) - spring) - 1
+          let depth = pier ? pierDepth : 12 + 4 * Int(Double(pierDepth - 12) * min(1, 1.32 * archX * archX) / 4)
+          let stone: UInt32 = rib ? 0xa69179 : limestone
+          box(x, y - half + 2, floor - depth, width, 2 * half + spread - 4, depth - 6 + rise, stone)
+          box(x, y - half, floor - depth - 2, width, 2 * half + spread, 5, pier ? stone : coping)
+          box(x, y - half - 2, floor - 9, width, 2 * half + spread + 4, 5 + rise, 0x82756c)
+          box(x, y - half, top - 4, width, 2 * half + spread, 4, coping)
+          if pier { box(x, y - half - 5, floor - depth - 2, width, 2 * half + spread + 10, 7, 0xa18c77) }
         }
-        box(x, edge, floor + rail - 3, run, 2 + spread, 3 + rise, 0xb19463)
-        if step.isMultiple(of: 3) || step == steps - 1 { box(x, a + side, top, min(3, run), 2, rail, 0x676170) }
-        if frontRail { box(x, edge + spread + 2, floor - 4, run, 2, 3 + rise, 0x51aca9, 140) }
+        box(x, edge, floor + 1, width, 4 + spread, 5 + rise, truss, .metal)
+        box(x, edge, floor + 31, width, 4 + spread, 5 + rise, truss, .metal)
+        if pier {
+          box(x, edge - (front ? 0 : 3), floor - pierDepth + 5, width, 7 + spread, pierDepth + 31 + rise, limestone)
+          box(x, edge - (front ? 0 : 4), floor + 3, width, 8 + spread, 5 + rise, coping)
+          box(x, edge - (front ? 0 : 4), floor + 26, width, 8 + spread, 5 + rise, coping)
+        } else {
+          box(x, edge + 1, floor + 6, width, 2 + spread, 25 + rise, pane, .glass, glow)
+          box(x, edge + 1, floor + 24, width, 2 + spread, 3 + rise, reflection, .glass, brightEdge)
+          if rib { box(x, outer, floor + 5, min(3, width), 2, 27 + rise, truss, .metal) }
+          let brace = course % 4 * 6
+          box(x, outer, floor + 7 + brace, width, 2, 4 + rise, truss, .metal)
+          box(x, outer, floor + 25 - brace, width, 2, 4 + rise, truss, .metal)
+        }
+        if front {
+          // Chamfered glass barrel roof, banded in stone at the pier lines.
+          let roofStone: UInt32 = pier ? coping : limestone
+          box(x, y - half - 4, floor + 35, width, 2 * half + spread + 8, 4 + rise, roofStone)
+          for band in 0..<3 {
+            let inset = 6 * band, z = floor + 39 + 3 * band
+            let tone = pier ? roofStone : rib ? truss : skylight
+            let material: CityVoxelMaterial = pier ? .stone : rib ? .metal : .glass
+            box(x, y - half + inset, z, width, 6 + spread, 4 + rise, tone, material)
+            box(x, y + half - inset - 6, z, width, 6 + spread, 4 + rise, tone, material)
+          }
+          box(x, y - half + 18, floor + 45, width, 2 * (half - 18) + spread, 4 + rise, pier ? roofStone : skylight, pier ? .stone : .glass)
+        }
       } } }
   }
   static func repairBarrier(beacon: Bool) -> Voxels { .sculpt { s in

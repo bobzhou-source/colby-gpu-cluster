@@ -7,8 +7,8 @@ library only — no `pip install`, no third-party imports.
 
 ## What it does
 
-On each invocation it reads these Slurm views, with a 10-second timeout on each
-command:
+On each invocation it reads these Slurm views, with a 10-second timeout on
+each command except the shorter optional accounting query:
 
 | Command | Purpose |
 |---|---|
@@ -16,6 +16,7 @@ command:
 | `squeue --all -h -o '%i\|%u\|%j\|%T\|%M\|%l\|%D\|%N\|%R\|%S\|%P\|%b\|%E\|%v\|%C'` | jobs, actual partitions, start or expected start, requests, dependencies and reservations |
 | `scontrol show res` | reservations |
 | `scontrol --oneliner show nodes` | scheduler-allocated memory (`AllocMem`) and `LastBusyTime` when reported |
+| `sacct` | recent job end times for idle nodes, when accounting is available (3-second timeout) |
 
 Raw stdout is parsed and written as one JSON object:
 
@@ -66,6 +67,9 @@ Parsing notes:
 * `mem_alloc_mb` is Slurm's per-node `AllocMem`, not OS free or used memory;
   `null` is unknown and `0` is measured zero. `last_busy_at` is present when
   the scheduler reports node idle history.
+* Optional `last_job_end` gives the most recent known job end for an idle
+  node. If accounting is unavailable or returns no usable history, the field
+  is omitted and the snapshot still publishes.
 * `coverage` describes each view independently. A failed optional read is
   `unavailable` with no timestamp, not a new observation of zero activity.
   A restricted census is `partial` and names the requested partitions.
@@ -113,6 +117,7 @@ DIR/sinfo.txt         # output of the sinfo command
 DIR/squeue.txt        # output of the squeue command
 DIR/scontrol-res.txt  # output of scontrol show res
 DIR/scontrol-nodes.txt  # optional output of scontrol --oneliner show nodes
+DIR/sacct.txt           # optional accounting history for idle nodes
 ```
 
 ```bash

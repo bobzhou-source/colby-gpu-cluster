@@ -492,10 +492,11 @@ struct CityScape: Sendable { let layoutID = UUID()
         return nil }
 }
 private let vehiclePigments: [RGB] = [
-        RGB(r: 63.75, g: 224.4, b: 234.6), RGB(r: 255, g: 79.05, b: 160.65), RGB(r: 255, g: 209.1, b: 63.75), RGB(r: 234.6, g: 239.7, b: 249.9),
-        RGB(r: 76.5, g: 132.6, b: 242.25),]
-func carColorRGB(for key: String) -> RGB { let value = key.utf8.reduce(0) { ($0 &* 31) &+ Int($1) }
-    return vehiclePigments[Int(value.magnitude % UInt(vehiclePigments.count))] }
+    .init(r: 84, g: 125, b: 155), .init(r: 139, g: 158, b: 132), .init(r: 218, g: 205, b: 179), // steel blue, sage, cream
+    .init(r: 92, g: 102, b: 120), .init(r: 175, g: 103, b: 82), .init(r: 90, g: 109, b: 74), // slate, terracotta, forest olive
+]
+func carColorRGB(for key: String) -> RGB {
+    vehiclePigments[Int(cityStableByteHash(key).magnitude % UInt(vehiclePigments.count))] }
 struct CityWorldBuildGate: Equatable, Sendable {
     private(set) var generation = 0
     mutating func begin() -> Int {

@@ -288,7 +288,8 @@ final class CityBaseLayerTests: XCTestCase {
             }
             if titan {
                 let pivot = CityVoxelTitan.center(in: paths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
-                let anchor = IsoProjection.project(pivot.x, pivot.y, CityVoxelGolemTerrace.deckZ)
+                let home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
+                let anchor = IsoProjection.project(home.x, home.y, CityVoxelGolemMeadow.floorZ)
                 let bounds = CityVoxelTitan.resting.projectedBounds(at: anchor)
                 center = CGPoint(x: bounds.midX, y: bounds.midY)
             }

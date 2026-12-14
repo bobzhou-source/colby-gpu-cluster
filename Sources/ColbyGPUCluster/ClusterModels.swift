@@ -139,7 +139,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var memoryMB: SchedulerAllocation? = nil
     var kind: NodeComputeKind = .gpu
     var partitions: [String] = []
-    var lastBusyAt: Date?
+    var lastBusyAt: Date?, lastJobEnd: Date?
     var schedulerState: String?, gpuUsageSource: String?
     private var primaryGPU: GPUResource? {
         guard let first = gres.first else { return nil }
@@ -205,6 +205,7 @@ extension ClusterNode {
             kind: try values.decodeIfPresent(NodeComputeKind.self, forKey: .kind) ?? .gpu,
             partitions: try values.decodeIfPresent([String].self, forKey: .partitions) ?? [],
             lastBusyAt: try values.decodeIfPresent(Date.self, forKey: .lastBusyAt),
+            lastJobEnd: try values.decodeIfPresent(Date.self, forKey: .lastJobEnd),
             schedulerState: try values.decodeIfPresent(String.self, forKey: .schedulerState),
             gpuUsageSource: try values.decodeIfPresent(String.self, forKey: .gpuUsageSource)
         )

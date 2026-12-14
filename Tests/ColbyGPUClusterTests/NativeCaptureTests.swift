@@ -4,6 +4,37 @@ import XCTest
 
 @MainActor
 final class NativeCaptureTests: XCTestCase {
+    func testVacantPreviewUsesRealIdleAgesOnFirstPoll() throws {
+        let snapshot = CityRenderHarness.vacantSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400))
+        let world = CityWorldSimulation(), scape = CityScape.build(snapshot: snapshot)
+        world.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false, observation: .init(snapshot: snapshot))
+        let expected: [String: AbandonmentStage] = ["n8": .weathered, "n2": .overgrown, "n10": .derelict, "n16": .reclaimed]
+        for (host, stage) in expected {
+            let plot = try XCTUnwrap(scape.plots.first { $0.node.name == host })
+            XCTAssertEqual(world.sites[plot.id]?.abandonment, stage, host)
+        }
+    }
+
+    func testMeteorPreviewHandsOffOneSiteAndLeavesAnotherInOutbreak() throws {
+        let now = Date(timeIntervalSince1970: 1_788_998_400), world = CityWorldSimulation()
+        var previous: ClusterSnapshot?
+        var current = try CityRenderHarness.replay("meteor", at: now, prior: &previous)
+        var prior = try XCTUnwrap(previous)
+        prior.generatedAt = now - 12
+        let map = CityScape.build(snapshot: current), paths = CitySceneStaticPaths(scape: map)
+        world.reconcile(scape: map.updatingActivity(from: prior), date: prior.generatedAt, reduceMotion: true, observation: .init(snapshot: prior))
+        world.reconcile(scape: map, date: now, reduceMotion: false, observation: .init(snapshot: current))
+        let scene = world.frame(scape: map, staticPaths: paths, date: now + 5, band: .city, reduceMotion: false).fantasy
+        let handoff = try XCTUnwrap(scene.meteors.first { $0.handoff }?.plotID)
+        let outbreak = try XCTUnwrap(scene.meteors.first { !$0.handoff }?.plotID)
+        XCTAssertNotNil(scene.outbreaks[outbreak])
+        XCTAssertNil(scene.outbreaks[handoff])
+        let waiting = try XCTUnwrap(current.pending.first)
+        XCTAssertTrue(CityRenderHarness.promoteHandoff(&current, prior: prior))
+        XCTAssertEqual(current.nodes.first { $0.name == "n7" }?.jobs.first?.id, waiting.id)
+        XCTAssertFalse(CityRenderHarness.promoteHandoff(&current, prior: prior))
+    }
+
     func testRecordedClipHasRequestedTimingAndDecodableFrames() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
