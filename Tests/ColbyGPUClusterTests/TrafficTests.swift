@@ -1,0 +1,486 @@
+import CoreGraphics
+import XCTest
+@testable import ColbyGPUCluster
+
+/// Signals, STOP signs, stop bars and the right-of-way rules shared by every
+/// road vehicle and walker, read from the real Colby and demo road networks.
+@MainActor
+final class CityTrafficControlTests: XCTestCase {
+    private static let colbySnapshot = CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    private static let colby: CityScape = CityScape.build(snapshot: colbySnapshot)
+    private static let colbyPaths = CitySceneStaticPaths(scape: colby)
+    private var control: CityTrafficControl { Self.colby.trafficControl }
+    private let step: TimeInterval = 1.0 / 30
+    private var reservations = CityTrafficControl.RoadState()
+
+    // MARK: - Harness
+
+    private struct Car {
+        let id: String
+        var driver: Driver
+        var length: CGFloat { driver.style.length }
+        var braking: Bool { driver.brake > 0 }
+        var speed: CGFloat {
+            get { driver.speed }
+            set { driver.speed = newValue }
+        }
+        var position: CGPoint {
+            get { driver.position }
+            set { driver = Self.onLine(from: newValue, heading: driver.heading, style: driver.style, speed: driver.cruise) }
+        }
+
+        static func onLine(from p: CGPoint, heading h: CGVector, style: CityScale.Vehicle, speed: CGFloat) -> Driver {
+            let route = CityWorldDirector.RouteMetrics([(p.x, p.y), (p.x + h.dx * 500, p.y + h.dy * 500)])
+            return Driver(path: .init(route), style: style, cruise: speed, start: .distantPast, speed: speed)
+        }
+    }
+
+    private func advance(_ cars: inout [Car], walkers: [CGPoint] = [], at date: Date) {
+        advance(&cars, using: control, state: &reservations, walkers: walkers, at: date)
+    }
+
+    private func advance(_ cars: inout [Car], using street: CityTrafficControl,
+                         state: inout CityTrafficControl.RoadState, walkers: [CGPoint] = [], at date: Date) {
+        var drivers = cars.map(\.driver)
+        let nearby = Dictionary(grouping: drivers.indices, by: { CityTrafficControl.Tile(drivers[$0].position) })
+        let limits = street.limits(cars.map(\.id), &drivers, state: &state, nearby: nearby,
+                                   pedestrians: street.occupied(walkers), at: date, dt: step)
+        for i in cars.indices {
+            drivers[i].advance(toward: limits[i], dt: step)
+            cars[i].driver = drivers[i]
+        }
+    }
+
+    private func along(_ point: CGPoint, _ approach: CityTrafficControl.Approach) -> CGFloat {
+        point.x * approach.direction.dx + point.y * approach.direction.dy
+    }
+
+    private func car(_ id: String, on approach: CityTrafficControl.Approach, behindBar distance: CGFloat,
+                     style: CityScale.Vehicle = .sedan, speed: CGFloat = 3) -> Car {
+        let d = approach.direction
+        let back = distance + style.length / 2
+        let p = CGPoint(x: approach.stopLine.x - d.dx * back, y: approach.stopLine.y - d.dy * back)
+        return Car(id: id, driver: Car.onLine(from: p, heading: d, style: style, speed: speed))
+    }
+
+    /// First instant at or after `from` when the approach turns `aspect`.
+    private func onset(of aspect: CityTrafficControl.Aspect, approach: Int, from: Date) -> Date {
+        var t = from
+        while control.aspect(forApproach: approach, at: t) == aspect { t += step }
+        while control.aspect(forApproach: approach, at: t) != aspect { t += step }
+        return t
+    }
+
+    private var signalApproaches: [Int] {
+        control.approaches.indices.filter { !control.approaches[$0].stopSign }
+    }
+
+    private func crosswalkAhead(of approach: CityTrafficControl.Approach) -> Int? {
+        let d = approach.direction
+        let probe = CityTrafficControl.stopBarWidth / 2 + CityTrafficControl.stopBarGap + CityRoadNetwork.crosswalkDepth / 2
+        let point = CGPoint(x: approach.stopLine.x + d.dx * probe, y: approach.stopLine.y + d.dy * probe)
+        return control.crosswalks.indices.first { control.crosswalks[$0].band.contains(point) }
+    }
+
+    func testPhasesNeverGiveBothAxesGreenAndClearThroughAllRed() {
+        XCTAssertEqual(CityTrafficControl.cycle, 18.4, accuracy: 1e-9)
+        let offsets = Set(control.controls.map(\.phaseOffset))
+        XCTAssertGreaterThan(offsets.count, 1)
+        for (index, item) in control.controls.enumerated() where item.kind == .signal {
+            let arcs = Dictionary(grouping: item.approaches, by: { control.approaches[$0].direction.dx != 0 })
+            guard let ns = arcs[false]?.first, let ew = arcs[true]?.first else {
+                XCTFail("signal lacks a controlled axis")
+                continue
+            }
+            for time in stride(from: 0.005, to: 36.8, by: 0.01) {
+                let date = Date(timeIntervalSinceReferenceDate: time - item.phaseOffset)
+                let north = control.aspect(forApproach: ns, at: date)
+                let east = control.aspect(forApproach: ew, at: date)
+                let station = time.truncatingRemainder(dividingBy: 18.4)
+                XCTAssertEqual(north, station < 7 ? .green : station < 8.6 ? .yellow : .red)
+                XCTAssertEqual(east, station < 9.2 ? .red : station < 16.2 ? .green : station < 17.8 ? .yellow : .red)
+                for zebra in control.crosswalks.indices where control.walkSignals[zebra] == index {
+                    let parallel = control.crosswalks[zebra].crossesHorizontal ? north : east
+                    XCTAssertEqual(control.walkAllowed(crosswalk: zebra, at: date), parallel == .green)
+                }
+            }
+        }
+    }
+
+    func testCarHaltsBehindBarOnRedWithBrakeLightsThenGoesOnGreen() throws {
+        let index = try XCTUnwrap(signalApproaches.first)
+        let approach = control.approaches[index]
+        var date = onset(of: .red, approach: index, from: Date(timeIntervalSinceReferenceDate: 5000))
+        var cars = [car("lead", on: approach, behindBar: 7, style: .serviceTruck)]
+        let bar = along(approach.stopLine, approach)
+        while control.aspect(forApproach: index, at: date) == .red {
+            advance(&cars, at: date)
+            date += step
+            let front = along(cars[0].position, approach) + cars[0].length / 2
+            // The front bumper never reaches the white bar, let alone the zebra.
+            XCTAssertLessThanOrEqual(front, bar - CityTrafficControl.stopBarWidth / 2, "nosed onto the stop bar at \(date)")
+        }
+        XCTAssertEqual(cars[0].speed, 0, accuracy: 0.001)
+        XCTAssertTrue(cars[0].braking, "a car held at the bar shows brake lights")
+        let front = along(cars[0].position, approach) + cars[0].length / 2
+        XCTAssertGreaterThan(front, bar - 0.6, "stops at the bar, not far short of it")
+        XCTAssertEqual(control.aspect(forApproach: index, at: date), .green)
+        for _ in 0..<90 { advance(&cars, at: date); date += step }
+        XCTAssertGreaterThan(along(cars[0].position, approach) - cars[0].length / 2, bar, "proceeds through on green")
+        XCTAssertFalse(cars[0].braking)
+    }
+
+    func testTrailingCarQueuesBehindStoppedLeaderAtFollowingGap() throws {
+        let index = try XCTUnwrap(signalApproaches.first)
+        let approach = control.approaches[index]
+        var date = onset(of: .red, approach: index, from: Date(timeIntervalSinceReferenceDate: 7000))
+        let lead = CityScale.Vehicle.van, trail = CityScale.Vehicle.sedan
+        let gap = trafficHeadway(lead, trail)
+        var cars = [car("lead", on: approach, behindBar: 5, style: lead),
+                    car("trail", on: approach, behindBar: 5 + lead.length + 0.55, style: trail, speed: 3.6)]
+        XCTAssertGreaterThan(gap - (lead.length + trail.length) / 2, 0.25, "there is room between the two bumpers")
+        while control.aspect(forApproach: index, at: date) == .red {
+            advance(&cars, at: date)
+            date += step
+            let separation = along(cars[0].position, approach) - along(cars[1].position, approach)
+            XCTAssertGreaterThanOrEqual(separation, gap - 0.02, "trailing car closed inside the following gap")
+        }
+        let separation = along(cars[0].position, approach) - along(cars[1].position, approach)
+        XCTAssertEqual(cars[1].speed, 0, accuracy: 0.001)
+        XCTAssertLessThan(separation, gap + 0.5, "queues snugly behind the leader")
+        XCTAssertTrue(cars[1].braking)
+        // Only one car owns the box at a time. Both must clear the stop
+        // line in the same green, with no loss of headway during handoff.
+        while control.aspect(forApproach: index, at: date) == .green {
+            advance(&cars, at: date)
+            date += step
+            XCTAssertGreaterThanOrEqual(along(cars[0].position, approach) - along(cars[1].position, approach), gap - 0.02)
+        }
+        XCTAssertGreaterThan(along(cars[1].position, approach) - cars[1].length / 2, along(approach.stopLine, approach))
+        XCTAssertGreaterThan(cars[1].speed, 1, "the queue discharges on green")
+    }
+
+    func testCarStopsForPedestrianOnCrosswalkThenResumes() throws {
+        let index = try XCTUnwrap(signalApproaches.first { crosswalkAhead(of: control.approaches[$0]) != nil })
+        let approach = control.approaches[index]
+        let crosswalk = control.crosswalks[try XCTUnwrap(crosswalkAhead(of: approach))]
+        var date = onset(of: .green, approach: index, from: Date(timeIntervalSinceReferenceDate: 9000))
+        let d = approach.direction
+        let probe = CityTrafficControl.stopBarWidth / 2 + CityTrafficControl.stopBarGap + CityRoadNetwork.crosswalkDepth / 2
+        let walker = CGPoint(x: approach.stopLine.x + d.dx * probe, y: approach.stopLine.y + d.dy * probe)
+        XCTAssertTrue(crosswalk.band.contains(walker))
+        var cars = [car("yield", on: approach, behindBar: 6)]
+        let nearEdge = min(along(CGPoint(x: crosswalk.band.minX, y: crosswalk.band.minY), approach),
+                           along(CGPoint(x: crosswalk.band.maxX, y: crosswalk.band.maxY), approach))
+        for _ in 0..<90 {
+            XCTAssertEqual(control.aspect(forApproach: index, at: date), .green)
+            advance(&cars, walkers: [walker], at: date)
+            date += step
+            XCTAssertLessThan(along(cars[0].position, approach) + cars[0].length / 2, nearEdge, "drove onto an occupied zebra")
+        }
+        XCTAssertEqual(cars[0].speed, 0, accuracy: 0.001)
+        XCTAssertTrue(cars[0].braking)
+        for _ in 0..<60 { advance(&cars, at: date); date += step }
+        XCTAssertGreaterThan(along(cars[0].position, approach) - cars[0].length / 2, nearEdge, "resumes once the walker is across")
+    }
+
+    func testStopSignApproachPausesThenGoesOnAClearGap() throws {
+        let index = try XCTUnwrap(control.approaches.indices.first { control.approaches[$0].stopSign })
+        let approach = control.approaches[index]
+        var date = Date(timeIntervalSinceReferenceDate: 11_000)
+        var cars = [car("minor", on: approach, behindBar: 4)]
+        let bar = along(approach.stopLine, approach)
+        var stoppedFor: TimeInterval = 0
+        var departed = false
+        for _ in 0..<240 {
+            advance(&cars, at: date)
+            date += step
+            let front = along(cars[0].position, approach) + cars[0].length / 2
+            if cars[0].speed < 0.01, front > bar - 0.5 { stoppedFor += step }
+            if front > bar + 1 { departed = true; break }
+        }
+        XCTAssertTrue(departed, "a clear STOP is served")
+        XCTAssertGreaterThanOrEqual(stoppedFor, CityTrafficControl.stopSignDwell - step)
+        XCTAssertLessThan(stoppedFor, CityTrafficControl.stopSignDwell + 0.5)
+    }
+
+    func testGreenDoesNotAdmitCarUntilDownstreamQueueClears() throws {
+        let index = try XCTUnwrap(signalApproaches.first)
+        let approach = control.approaches[index]
+        let junction = control.controls[approach.control].intersection
+        let date = onset(of: .green, approach: index, from: Date(timeIntervalSinceReferenceDate: 5000))
+        var lead = car("enter", on: approach, behindBar: 0.14, style: .serviceTruck)
+        lead.speed = 0
+        var blocker = car("blocked", on: approach, behindBar: 0, style: .van, speed: 0)
+        let reach = approach.crossHalf + CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2 + blocker.length / 2 + 0.5
+        let lateral = approach.laneOffset
+        blocker.position = CGPoint(x: junction.point.x + approach.direction.dx * reach + approach.right.dx * lateral,
+                                   y: junction.point.y + approach.direction.dy * reach + approach.right.dy * lateral)
+        var cars = [lead, blocker]
+        for tick in 0..<40 { advance(&cars, at: date + Double(tick) * step) }
+        XCTAssertNil(reservations.owners[approach.control])
+        XCTAssertEqual(cars.first?.position, lead.position)
+        cars.removeLast()
+        advance(&cars, at: date + 1.4)
+        XCTAssertEqual(reservations.owners[approach.control]?.driver, lead.id)
+        XCTAssertGreaterThan(cars[0].speed, 0)
+    }
+
+    func testOpposedSTOPRequestsHaveOneStableWinnerAndBothProgress() throws {
+        let network = CityRoadNetwork(avenue: [], arterials: [
+            CityRoad(points: [(380, 400), (420, 400)], halfWidth: 2, kind: .crossStreet)
+        ], localStreets: [[(400, 380), (400, 420)]], localStreetRoles: [.block])
+        let street = CityTrafficControl(network: network)
+        let junction = try XCTUnwrap(street.controls.firstIndex { $0.kind == .stopSign && $0.approaches.count == 2 })
+        let approaches = street.controls[junction].approaches.map { street.approaches[$0] }
+        var vehicles = [car("z", on: approaches[0], behindBar: 0.14), car("a", on: approaches[1], behindBar: 0.14)]
+        for i in vehicles.indices { vehicles[i].speed = 0 }
+        var tickets = CityTrafficControl.RoadState()
+        var observed: [String] = []
+        for tick in 0..<330 {
+            advance(&vehicles, using: street, state: &tickets,
+                    at: Date(timeIntervalSinceReferenceDate: Double(tick) * step))
+            if let winner = tickets.owners[junction]?.driver, observed.last != winner { observed.append(winner) }
+            if tick < 29 { XCTAssertTrue(observed.isEmpty, "STOP dwell cannot be skipped") }
+            if tick == 20 { vehicles.reverse() }
+        }
+        XCTAssertEqual(observed, ["a", "z"])
+        XCTAssertNil(tickets.owners[junction])
+        XCTAssertTrue(vehicles.allSatisfy { abs($0.position.y - 400) > 5 && $0.speed > 0 })
+    }
+
+    func testPedestrianWaitsAtCurbOnRedAndCrossesOnGreen() throws {
+        let crosswalkIndex = try XCTUnwrap(control.walkSignals.firstIndex { $0 != nil })
+        let crosswalk = control.crosswalks[crosswalkIndex]
+        let reach = crosswalk.roadHalf + CityRoadNetwork.landingOffset
+        let route: [CGPoint] = crosswalk.crossesHorizontal
+            ? [CGPoint(x: crosswalk.center.x, y: crosswalk.center.y - reach), CGPoint(x: crosswalk.center.x, y: crosswalk.center.y + reach)]
+            : [CGPoint(x: crosswalk.center.x - reach, y: crosswalk.center.y), CGPoint(x: crosswalk.center.x + reach, y: crosswalk.center.y)]
+        let crossings = control.walkCrossings(along: route)
+        let crossing = try XCTUnwrap(crossings.first)
+        XCTAssertEqual(crossings.count, 1)
+        XCTAssertEqual(crossing.crosswalk, crosswalkIndex)
+        let length = 2 * reach
+        func walk(from travelled: CGFloat, at start: Date, seconds: Double) -> (travelled: CGFloat, waited: Double, enteredOnRed: Bool) {
+            var t = start, distance = travelled, waited = 0.0, enteredOnRed = false
+            var next = crossings.firstIndex { $0.start >= travelled - 0.001 } ?? crossings.count
+            while t < start + seconds {
+                let before = distance
+                let result = control.walk(crossings, next: &next, travelled: &distance, length: length,
+                                          speed: 0.9, time: step, endingAt: t + step)
+                if result.waiting { waited += step }
+                if before < crossing.start, distance >= crossing.start, !control.walkAllowed(crosswalk: crosswalkIndex, at: t + step) {
+                    enteredOnRed = true
+                }
+                t += step
+            }
+            return (distance, waited, enteredOnRed)
+        }
+        var red = Date(timeIntervalSinceReferenceDate: 13_000)
+        while control.walkAllowed(crosswalk: crosswalkIndex, at: red) { red += step }
+        // Red the whole time: waits on the curb, never steps onto the zebra.
+        let held = walk(from: 0, at: red, seconds: 4)
+        XCTAssertFalse(control.walkAllowed(crosswalk: crosswalkIndex, at: red + 4))
+        XCTAssertEqual(held.travelled, crossing.start - CityTrafficControl.curbWait, accuracy: 0.001)
+        XCTAssertGreaterThan(held.waited, 3)
+        XCTAssertFalse(held.enteredOnRed)
+        // Waiting through red, then across on the parallel green.
+        let full = walk(from: 0, at: red, seconds: CityTrafficControl.cycle + 4)
+        XCTAssertEqual(full.travelled, length, accuracy: 0.001)
+        XCTAssertFalse(full.enteredOnRed)
+        // One long step (a sleeping app catching up) obeys the same signal.
+        var next = 0, distance: CGFloat = 0
+        let jump = control.walk(crossings, next: &next, travelled: &distance, length: length, speed: 0.9,
+                                time: CityTrafficControl.cycle + 4, endingAt: red + CityTrafficControl.cycle + 4)
+        XCTAssertGreaterThan(jump.leftover, 0)
+        XCTAssertEqual(jump.leftover, CityTrafficControl.cycle + 4 - (full.waited + Double(length / 0.9)), accuracy: 0.1)
+        // A walker already on the zebra when the walk ends finishes crossing.
+        let midway = walk(from: crossing.start + 0.4, at: red, seconds: 9)
+        XCTAssertEqual(midway.travelled, length, accuracy: 0.001)
+    }
+
+    func testColbyMultiGPUJobDispatchesOnePhysicalCarToItsPrimaryAllocation() throws {
+        let snapshot = Self.colbySnapshot
+        let start = snapshot.generatedAt
+        var before = snapshot
+        let n16 = try XCTUnwrap(before.nodes.firstIndex { $0.name == "n16" })
+        let job = try XCTUnwrap(before.nodes[n16].jobs.first)
+        before.nodes[n16].jobs = []
+        before.pending.insert(PendingJob(id: job.id, user: job.user, name: job.name, reason: "Resources",
+                                         limitSeconds: job.limitSeconds, gpuRequests: job.gpuRequests), at: 0)
+
+        let scape = Self.colby
+        let paths = Self.colbyPaths
+        let plots = scape.plots.filter { $0.node.name == "n16" }
+        XCTAssertEqual(plots.count, 4)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: CityScape.build(snapshot: before), date: start - 1, reduceMotion: false,
+                           observation: .init(snapshot: before))
+        let staged = director.frame(scape: scape, staticPaths: paths, date: start - 0.1, band: .city, reduceMotion: false)
+        let dispatchedID = try XCTUnwrap(staged.vehicles.queue.first { $0.pendingJobID == job.id }?.id)
+        director.reconcile(scape: scape, date: start, reduceMotion: false, observation: .init(snapshot: snapshot))
+
+        let primary = try XCTUnwrap(scape.allocations.primaryPlotID(for: job.id))
+        var seenJobPlots: Set<String> = []
+        var reachedBridge = false
+        for tick in 0...180 {
+            let date = start + Double(tick) * 0.2
+            let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: false)
+            let cars = plots.flatMap { plot in
+                let cars = frame.vehicles.commuteByPlotID[plot.id] ?? []
+                if cars.contains(where: { !$0.parked && ($0.id == dispatchedID || $0.id == "\(plot.id)|\(job.id)") }) {
+                    seenJobPlots.insert(plot.id)
+                }
+                return cars.filter { !$0.parked }
+            }
+            let allIDs = frame.vehicles.queue.map(\.id) + cars.map(\.id)
+            XCTAssertEqual(Set(allIDs).count, allIDs.count, "unique physical cars at tick \(tick)")
+            let assigned = frame.vehicles.assets.values.filter { $0.jobID == job.id }
+            XCTAssertEqual(assigned.map(\.id), [dispatchedID])
+            XCTAssertEqual(assigned.first?.plotID, primary)
+            if cars.contains(where: { $0.id == dispatchedID && abs($0.x - CityRoadNetwork.commuteLaneEntry.x) < 0.1
+                && $0.y >= CityRoadNetwork.commuteLaneEntry.y && $0.y < CityBridge.join.y }) {
+                reachedBridge = true
+            }
+            for (i, a) in cars.enumerated() {
+                for b in cars[(i + 1)...] {
+                    let sa = a.roadStyle, sb = b.roadStyle
+                    XCTAssertFalse(trafficBodiesOverlap(
+                        a.worldPosition, a.voxelHeading.direction, sa.length, sa.width,
+                        b.worldPosition, b.voxelHeading.direction, sb.length, sb.width, padding: -0.02
+                    ), "\(a.id) and \(b.id) overlap at tick \(tick)")
+                }
+            }
+        }
+        XCTAssertTrue(reachedBridge)
+        XCTAssertEqual(seenJobPlots, [primary])
+    }
+
+    func testLocalLaneClearanceAndBridgeGrounding() {
+        let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
+        for role in [CityLocalStreetRole.block, .civic] {
+            let half = role.halfWidth
+            let lane = CityRoadNetwork.rightLaneOffset(half: half, marking: .street)
+            XCTAssertGreaterThan(lane - halfVehicle, 0.015, "opposing pickups must clear the safe swept-body margin")
+            XCTAssertLessThan(lane + halfVehicle, half, "a pickup must not ride the outer curb")
+        }
+        let deck = CGPoint(x: CityBridge.deck.midX, y: CityBridge.crownY)
+        let heading = CGVector(dx: 0, dy: 1)
+        let coat = RGB(r: 90, g: 100, b: 115)
+        let kinds: [CityVehicle.Kind] = [.queued(coat), .commute(coat), .service(packing: false),
+                                         .ambient(direction: heading, forward: true, brightness: 1)]
+        for kind in kinds {
+            let north = CityBridge.approachRamps[0], south = CityBridge.approachRamps[1]
+            let stations = [north.minY - 0.1, north.midY, north.maxY, deck.y, south.minY, south.midY, south.maxY + 0.1]
+            let heights = stations.map { y -> CGFloat in
+                let car = CityVehicle(id: "crossing", x: deck.x, y: y, kind: kind)
+                let z = CityBridge.shared.surfaceZ(at: car.worldPosition)
+                XCTAssertEqual(car.surfaceZ, z, accuracy: 0.000_01)
+                XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, z, accuracy: 0.000_01)
+                return car.surfaceZ
+            }
+            XCTAssertEqual(heights[0], 0)
+            XCTAssertGreaterThan(heights[1], 0)
+            XCTAssertGreaterThan(heights[2], heights[1])
+            XCTAssertGreaterThan(heights[3], heights[2])
+            XCTAssertGreaterThan(heights[3], heights[4])
+            XCTAssertGreaterThan(heights[4], heights[5])
+            XCTAssertGreaterThan(heights[5], 0)
+            XCTAssertEqual(heights[6], 0)
+        }
+        let passingFerry = CityVehicle(id: "ferry", x: deck.x, y: deck.y,
+                                       kind: .ferry(ahead: deck, behind: deck, station: 0.5))
+        XCTAssertEqual(passingFerry.surfaceZ, 0)
+    }
+
+    func testLiveWorldHonorsWalkSignalsAndKeepsCarsApart() {
+        let scape = Self.colby
+        let paths = Self.colbyPaths
+        let director = CityWorldSimulation()
+        let start = Self.colbySnapshot.generatedAt
+        // Keep Colby's scheduler load and pedestrian roster, but isolate
+        // ordinary right-of-way from the high-queue evacuation vignette.
+        let policy = CityWorldPolicy(night: 0, weatherTier: .active, storm: false, wind: 0.2, dayFraction: 0.55)
+        let sky = CityWorldDirector.Sky(policy: policy, signals: CityMythicSignals(tier: .active),
+                                        date: start, showcase: nil, reduceMotion: false)
+        director.reconcile(scape: scape, date: start, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
+        let bands = control.crosswalks.indices.filter { control.walkSignals[$0] != nil }
+        var previous: [String: CGPoint] = [:]
+        var previousCars: [String: CGPoint] = [:]
+        var waits = 0, braking = 0, overlaps = 0, stoppedOnZebra = 0
+        for tick in 0..<400 {
+            let date = start.addingTimeInterval(Double(tick) * 0.1)
+            let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city,
+                                       reduceMotion: false, sky: sky)
+            for agent in frame.agents {
+                let now = CGPoint(x: agent.x, y: agent.y)
+                if agent.reasonText == "Waiting for the walk signal" { waits += 1 }
+                if let before = previous[agent.id] {
+                    for band in bands where control.crosswalks[band].band.contains(now)
+                        && !control.crosswalks[band].band.insetBy(dx: -0.05, dy: -0.05).contains(before) {
+                        // Stepped on sometime in the last 0.1 s, so the walk showed then.
+                        let showed = stride(from: -0.1, through: 0, by: 0.005).contains {
+                            control.walkAllowed(crosswalk: band, at: date.addingTimeInterval($0))
+                        }
+                        XCTAssertTrue(showed, "\(agent.id) stepped onto zebra \(band) on red")
+                    }
+                }
+                previous[agent.id] = now
+            }
+            let cars = frame.vehicles.ambient + frame.vehicles.commuteByPlotID.values.flatMap { $0.filter { !$0.parked } }
+            braking += cars.filter(\.braking).count
+            for car in cars {
+                defer { previousCars[car.id] = car.worldPosition }
+                guard car.braking, let before = previousCars[car.id],
+                      hypot(car.worldPosition.x - before.x, car.worldPosition.y - before.y) < 0.001 else { continue }
+                let style = car.roadStyle
+                for crosswalk in control.crosswalks {
+                    let band = crosswalk.band
+                    if trafficBodiesOverlap(car.worldPosition, car.voxelHeading.direction, style.length, style.width,
+                                            CGPoint(x: band.midX, y: band.midY), CGVector(dx: 1, dy: 0),
+                                            band.width, band.height, padding: -0.02) {
+                        stoppedOnZebra += 1
+                        XCTFail("\(car.id) stopped on zebra \(band) at \(car.worldPosition) tick \(tick)")
+                    }
+                }
+            }
+            for (i, a) in cars.enumerated() {
+                let sa = a.roadStyle
+                for b in cars[(i + 1)...] {
+                    let sb = b.roadStyle
+                    if trafficBodiesOverlap(a.worldPosition, a.voxelHeading.direction, sa.length, sa.width,
+                                            b.worldPosition, b.voxelHeading.direction, sb.length, sb.width, padding: -0.06) { overlaps += 1 }
+                }
+            }
+        }
+        XCTAssertGreaterThan(waits, 0, "someone waits for a walk signal")
+        XCTAssertGreaterThan(braking, 0, "someone brakes for a light, sign, walker or queue")
+        XCTAssertEqual(overlaps, 0, "road vehicles never overlap")
+        XCTAssertEqual(stoppedOnZebra, 0, "stopped cars wait behind the stop bar, never on the zebra")
+    }
+
+    func testFourSimultaneousApproachesClearTheJunction() throws {
+        let network = CityRoadNetwork(avenue: [], arterials: [
+            CityRoad(points: [(380, 400), (420, 400)], halfWidth: 3, kind: .boulevard),
+            CityRoad(points: [(400, 380), (400, 420)], halfWidth: 2, kind: .crossStreet)
+        ], localStreets: [], localStreetRoles: [])
+        let street = CityTrafficControl(network: network)
+        var tickets = CityTrafficControl.RoadState()
+        let junction = try XCTUnwrap(street.controls.first { $0.kind == .signal && $0.approaches.count == 4 })
+        let arms = junction.approaches.map { street.approaches[$0] }
+        var cars = arms.enumerated().map { car("driver-\($0.offset)", on: $0.element, behindBar: 0.25) }
+        for i in cars.indices { cars[i].speed = 0 }
+        let start = Self.colbySnapshot.generatedAt
+        var cleared = Set<String>()
+        for tick in 0..<1800 {
+            advance(&cars, using: street, state: &tickets, at: start.addingTimeInterval(Double(tick) * step))
+            for (vehicle, arm) in zip(cars, arms) {
+                let progress = along(vehicle.position, arm) - along(junction.intersection.point, arm)
+                if progress > vehicle.length { cleared.insert(vehicle.id) }
+            }
+            if cleared.count == cars.count { break }
+        }
+        XCTAssertEqual(cleared, Set(cars.map(\.id)))
+    }
+
+}

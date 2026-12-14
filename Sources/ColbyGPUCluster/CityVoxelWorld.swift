@@ -1,1950 +1,1150 @@
 import SwiftUI
-
-private func voxelHash(_ x: Int, _ y: Int, _ seed: Int = 0) -> UInt32 {
-    let bits = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663 ^ seed &* 83_492_791)
-    return (bits ^ (bits >> 13)) &* 0x5BD1E995
-}
-
-private func equalRuns<Value: Equatable>(in range: Range<Int>, maximum: Int = .max,
-                                         value: (Int) -> Value, emit: (Int, Int, Value) -> Void) {
-    var start = range.lowerBound
-    while start < range.upperBound {
-        let current = value(start)
-        var end = start + 1
-        while end < range.upperBound, end - start < maximum, value(end) == current { end += 1 }
-        emit(start, end - start, current)
-        start = end
-    }
-}
-
-private func masonryRuns(y: Int, depth: Int, phase: Int, pitch: Int, emit: (Int, Int, Int) -> Void) {
-    var start = y
-    while start < y + depth {
-        let key = start + phase, run = min(pitch - key % pitch, y + depth - start)
-        emit(start, run, key / pitch)
-        start += run
-    }
-}
-
-/// Shared height field for relief, surface receivers and foothill groves.
-struct CityTerrainField {
-    static let scale: CGFloat = 2
-    static let pitch: CGFloat = 0.5
-    static let chunkSide: CGFloat = 12
-    private static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / scale
-    private static let cellTexels = Int(pitch * texelsPerUnit)
-    private static let chunkCells = Int(chunkSide / pitch)
-
-    struct Chunk {
-        let key: String
-        let origin: CGPoint
-        let box: CityWorldBox
-        let screenBounds: CGRect
-        let stack: CityVoxelStack
-    }
-
-    var bounds: CGRect { grid.bounds }
-    let chunks: [Chunk]
-    let projectedBounds: CGRect
-    let canyon: CanyonTerrain?
-    private let index: CitySceneStaticPaths.ProjectedCullIndex
-    private let grid: Grid
-    private let river, island: CityOccupancy.Polygon?
-
-    init(bounds: CGRect, roads: CityRoadNetwork, occupancy: CityOccupancy,
-         reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)], canyon: CanyonTerrain? = nil) {
-        self.canyon = canyon
-        var grid = Grid(bounds: bounds)
-        for road in roads.segments {
-            let sidewalk = road.hasSidewalks ? CityRoadNetwork.sidewalkWidth(forHalf: road.half) : 0
-            if road.isHorizontal || road.isVertical {
-                grid.flatten(roads.asphaltRect(for: road).insetBy(dx: -sidewalk, dy: -sidewalk),
-                             skirt: road.layer == .country ? 2.1 : 1.5)
-            } else { grid.flatten(from: road.a, to: road.b, reach: road.half + sidewalk, skirt: 2.1) }
-        }
-        for footprint in occupancy.footprints {
-            let skirt: CGFloat
-            switch footprint.tag {
-            case .plot, .parkingLot, .parkingDriveway, .campClearing, .bridge: skirt = 2.2
-            case .activity, .fixture, .prop, .lamp, .intersection, .parkedCar: skirt = 1.5
-            default: continue // Trees use the terrain. Other tags are nested in the grades above.
-            }
-            grid.flatten(footprint.rect, skirt: skirt)
-        }
-        for reserve in reserves { grid.flatten(reserve, skirt: 2.5) }
-        // No positive relief may cross the rim and cover a canyon receiver.
-        if let canyon { grid.flatten(canyon.rim, skirt: 2.5) }
-        let river = occupancy.polygons.first { $0.tag == .river }
-        if let river { grid.flatten(river, skirt: 2.5) }
-        self.river = river
-        self.island = island.isEmpty ? nil : CityOccupancy.Polygon(points: island.map { CGPoint(x: $0.0, y: $0.1) }, tag: .terrain)
-        grid.shape(hills: hills)
-        self.grid = grid
-        let chunks = grid.makeChunks()
-        self.chunks = chunks
-        self.projectedBounds = chunks.reduce(CGRect.null) { $0.union($1.screenBounds) }
-        self.index = CitySceneStaticPaths.ProjectedCullIndex(bounds: chunks.map(\.screenBounds), cellSize: 85)
-    }
-
-    /// Water is queried at the true polygon boundary (including the dry
-    /// braided island), not approximated by the coarser relief cells.
-    func elevation(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
-        let point = CGPoint(x: x, y: y)
-        if let bed = canyon?.bedrockZ(at: point) { return max(bed, CanyonTerrain.waterZ) }
-        if river?.contains(point) == true, island?.contains(point) != true { return CityWaterline.surfaceZ }
-        return grid.cellIndex(x, y).map { CGFloat(grid.heights[$0]) / Self.texelsPerUnit } ?? 0
-    }
-
-    func flatMask(_ x: CGFloat, _ y: CGFloat) -> CGFloat { grid.cellIndex(x, y).map { CGFloat(grid.mask[$0]) / 255 } ?? 0 }
-
-    func visibleChunks(intersecting rect: CGRect) -> [Int] { index.indices(intersecting: rect) }
-
-    /// Seed a few shared terraces per grove. The bole stays inside its
-    /// supporting cell even where a neighboring step descends.
-    func foothillPines(avoiding forest: [Tree], occupancy: CityOccupancy) -> [Tree] {
-        var pines: [Tree] = []
-        let (rows, columns) = (grid.rows, grid.columns)
-        let site = 7
-        let blocked: Set<CityOccupancy.Tag> = [
-            .road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot,
-            .lamp, .campground, .campClearing, .woodland, .prop, .parkedCar, .activity, .fixture, .tree,
-        ]
-        for row in stride(from: 1, to: rows - 1, by: site) {
-            for col in stride(from: 1, to: columns - 1, by: site) {
-                let grove = Self.noise(CGFloat(col) / 19, CGFloat(row) / 19, 53)
-                if grove < -0.34 || (grove < 0.12 && Self.hash(col, row, 43) % 3 == 0) { continue }
-                var best: (i: Int, j: Int, roll: Int)?
-                var bestRank = Int.min
-                for j in row..<min(row + site, rows - 1) {
-                    for i in col..<min(col + site, columns - 1) {
-                        let k = j * columns + i
-                        let h = grid.heights[k]
-                        guard h >= 36, h <= 108, grid.mask[k] == 255 else { continue }
-                        let west = grid.heights[k - 1], east = grid.heights[k + 1]
-                        let north = grid.heights[k - columns], south = grid.heights[k + columns]
-                        let lo = min(h, min(min(west, east), min(north, south)))
-                        let hi = max(h, max(max(west, east), max(north, south)))
-                        let step = Int(hi - lo)
-                        guard step <= 12 else { continue }
-                        let roll = Self.hash(i, j, 47)
-                        let rank = roll % 64 - step * 5
-                        if rank > bestRank { bestRank = rank; best = (i, j, roll) }
-                    }
-                }
-                guard let (i, j, roll) = best else { continue }
-                let center = grid.center(i, j)
-                let x = center.x + CGFloat(roll % 13 - 6) * 0.004
-                let y = center.y + CGFloat(roll / 13 % 13 - 6) * 0.004
-                guard !forest.contains(where: { abs($0.x - x) < 2.4 && abs($0.y - y) < 2.4 }),
-                      !pines.contains(where: { abs($0.x - x) < 2.0 && abs($0.y - y) < 2.0 }),
-                      occupancy.isClear(rect: CGRect(x: x - 0.7, y: y - 0.7, width: 1.4, height: 1.4),
-                                        blockedBy: blocked) else { continue }
-                pines.append(Tree(x: x, y: y, size: 2.7 + CGFloat(roll % 8) * 0.1, prefersPine: true))
-            }
-        }
-        return pines
-    }
-
-    /// Piecewise-constant receiver for a short tree contact shadow. Trimming
-    /// the sole print at a terrace lip keeps the shadow off empty space and
-    /// the vertical riser below the bole.
-    func contactSurface(x: CGFloat, y: CGFloat, radius: CGFloat, z: CGFloat) -> Path {
-        var path = Path()
-        guard let center = grid.cellIndex(x, y) else { return path }
-        let r = Int(ceil(radius / Self.pitch))
-        let (rows, columns) = (grid.rows, grid.columns)
-        let i = center % columns, j = center / columns
-        let h = Int16((z * Self.texelsPerUnit).rounded())
-        for row in max(0, j - r)...min(rows - 1, j + r) {
-            for col in max(0, i - r)...min(columns - 1, i + r) where grid.heights[row * columns + col] == h {
-                let rect = CGRect(x: bounds.minX + CGFloat(col) * Self.pitch,
-                                  y: bounds.minY + CGFloat(row) * Self.pitch, width: Self.pitch, height: Self.pitch)
-                path.move(to: IsoProjection.project(rect.minX, rect.minY, z))
-                path.addLine(to: IsoProjection.project(rect.maxX, rect.minY, z))
-                path.addLine(to: IsoProjection.project(rect.maxX, rect.maxY, z))
-                path.addLine(to: IsoProjection.project(rect.minX, rect.maxY, z))
-                path.closeSubpath()
-            }
-        }
-        return path
-    }
-
-    private struct Grid {
-        let bounds: CGRect
-        let columns, rows: Int
-        var heights: [Int16]
-        var mask: [UInt8]
-
-        init(bounds: CGRect) {
-            self.bounds = bounds
-            columns = Int(bounds.width / pitch)
-            rows = Int(bounds.height / pitch)
-            heights = .init(repeating: 0, count: columns * rows)
-            mask = .init(repeating: 255, count: columns * rows)
-        }
-
-        func cellIndex(_ x: CGFloat, _ y: CGFloat) -> Int? {
-            let u = (x - bounds.minX) / pitch, v = (y - bounds.minY) / pitch
-            guard u >= 0, v >= 0, u < CGFloat(columns), v < CGFloat(rows) else { return nil }
-            return Int(v) * columns + Int(u)
-        }
-
-        private func indexRange(_ rect: CGRect) -> (Range<Int>, Range<Int>) {
-            func range(_ low: CGFloat, _ high: CGFloat, _ origin: CGFloat, _ limit: Int) -> Range<Int> {
-                let start = min(limit, max(0, Int(((low - origin) / pitch).rounded(.down))))
-                let end = max(start, min(limit, Int(((high - origin) / pitch).rounded(.up))))
-                return start..<end
-            }
-            return (range(rect.minX, rect.maxX, bounds.minX, columns), range(rect.minY, rect.maxY, bounds.minY, rows))
-        }
-
-        func center(_ i: Int, _ j: Int) -> CGPoint {
-            CGPoint(x: bounds.minX + (CGFloat(i) + 0.5) * pitch, y: bounds.minY + (CGFloat(j) + 0.5) * pitch)
-        }
-
-        private static let cellMargin = pitch * 2.squareRoot() / 2
-
-        private mutating func grade(_ rect: CGRect, skirt: CGFloat, distance: (CGPoint) -> CGFloat) {
-            let reach = skirt + Self.cellMargin
-            let (isRange, js) = indexRange(rect.insetBy(dx: -reach, dy: -reach))
-            for j in js {
-                for i in isRange {
-                    let index = j * columns + i
-                    guard mask[index] > 0 else { continue }
-                    let d = max(0, distance(center(i, j)) - Self.cellMargin)
-                    guard d < skirt else { continue }
-                    mask[index] = min(mask[index], UInt8((CityTerrainField.ease(d / skirt) * 255).rounded()))
-                }
-            }
-        }
-
-        mutating func flatten(_ rect: CGRect, skirt: CGFloat) {
-            grade(rect, skirt: skirt) { p in
-                hypot(max(0, rect.minX - p.x, p.x - rect.maxX), max(0, rect.minY - p.y, p.y - rect.maxY))
-            }
-        }
-
-        mutating func flatten(from a: CGPoint, to b: CGPoint, reach: CGFloat, skirt: CGFloat) {
-            let bounds = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
-            grade(bounds.insetBy(dx: -reach, dy: -reach), skirt: skirt) { cityPointSegmentDistance($0, a, b) - reach }
-        }
-
-        mutating func flatten(_ polygon: CityOccupancy.Polygon, skirt: CGFloat) {
-            let (isRange, js) = indexRange(polygon.bounds)
-            for j in js { for i in isRange where polygon.contains(center(i, j)) { mask[j * columns + i] = 0 } }
-            for i in polygon.points.indices {
-                flatten(from: polygon.points[i], to: polygon.points[(i + 1) % polygon.points.count], reach: 0, skirt: skirt)
-            }
-        }
-
-        mutating func shape(hills: [CitySceneStaticPaths.Hill]) {
-            let north = (0..<columns).map {
-                CityTerrainField.Ridge(along: (CGFloat($0) + 0.5) * pitch, length: bounds.width, phase: 0.7)
-            }
-            let west = (0..<rows).map { CityTerrainField.Ridge(along: (CGFloat($0) + 0.5) * pitch, length: bounds.height, phase: 1.5) }
-            for j in 0..<rows {
-                let v = (CGFloat(j) + 0.5) * pitch
-                for i in 0..<columns {
-                    let k = j * columns + i
-                    guard mask[k] > 0 else { continue }
-                    let u = (CGFloat(i) + 0.5) * pitch
-                    let raw = CityTerrainField.highland(u, v, width: bounds.width, depth: bounds.height, north: north[i], west: west[j])
-                    heights[k] = Self.quantize(raw, mask: mask[k])
-                }
-            }
-            for hill in hills {
-                let (isRange, js) = indexRange(CityVoxelTerrain.hillFootprint(hill))
-                for j in js {
-                    for i in isRange {
-                        let k = j * columns + i
-                        guard mask[k] > 0 else { continue }
-                        let p = center(i, j)
-                        let x = (p.x - hill.x) / hill.radius, y = (p.y - hill.y) / hill.radius
-                        let radius = hypot(x, y)
-                        guard radius < 1 else { continue }
-                        let lobes = 0.91 + 0.09 * CityTerrainField.noise(x * 2.8, y * 2.8, 18)
-                        let t = max(0, min(1, (radius - 0.12) / (lobes - 0.12)))
-                        let h = hill.height * (1 - CityTerrainField.ease(t))
-                        heights[k] = max(heights[k], Self.quantize(h, mask: mask[k]))
-                    }
-                }
-            }
-        }
-
-        private static func quantize(_ height: CGFloat, mask: UInt8) -> Int16 {
-            let grade = CGFloat(mask) / 255
-            let z = height * grade * (height < 1 ? grade : 1)
-            let pitch = z < 2 ? 3 : z < 6 ? 6 : 12
-            return Int16(Int((z * texelsPerUnit / CGFloat(pitch)).rounded(.down)) * pitch)
-        }
-
-        private func height(_ i: Int, _ j: Int) -> Int {
-            i >= 0 && i < columns && j >= 0 && j < rows ? Int(heights[j * columns + i]) : 0
-        }
-
-        private func floor(_ i: Int, _ j: Int, top: Int) -> Int {
-            // Only +x and +y faces can see the camera at this orientation.
-            // Sample the WHOLE field, not the local chunk, on both axes.
-            min(top, height(i + 1, j), height(i, j + 1))
-        }
-
-        private func cap(_ i: Int, _ j: Int, top: Int) -> Cap {
-            let tone = CityTerrainField.hash(i / 3, j / 3, 31)
-            let z = CGFloat(top) / texelsPerUnit
-            if z > 10.8 && z > 12 + 1.2 * CityTerrainField.noise(CGFloat(i) / 11, CGFloat(j) / 11, 39) {
-                return Self.snow[tone % Self.snow.count]
-            }
-            if z > 6.2 + CGFloat(tone % 4) * 0.24 { return Self.granite[tone % Self.granite.count] }
-            if z > 3.3 + CGFloat(tone % 4) * 0.38 || (z > 1.0 && tone % 7 == 0)
-                || (z > 0.75 && mask[j * columns + i] < 170) {
-                return Self.alpine[tone % Self.alpine.count]
-            }
-            return (z < 1.35 ? Self.meadow : Self.grass)[tone % 3]
-        }
-
-        private static let meadow: [Cap] = [
-            .init(0x9BA499, .meadow), .init(0x97A095, .meadow), .init(0x9EA79B, .meadow),
-        ]
-        private static let grass: [Cap] = [
-            .init(0x87977A, .foliage), .init(0x8B987B, .foliage), .init(0x929C7E, .foliage),
-        ]
-        private static let alpine: [Cap] = [
-            .init(0x7D8673, .slate), .init(0x8C9381, .slate), .init(0x81906B, .foliage),
-        ]
-        private static let granite: [Cap] = [
-            .init(0x9DA7AB, .stone), .init(0xA5AFAB, .stone), .init(0x949DA5, .slate),
-        ]
-        private static let snow: [Cap] = [
-            .init(0xD8E5E6, .matte), .init(0xEDF1E9, .matte), .init(0xDEE6E7, .matte),
-        ]
-        private static let sediment: [Cap] = [
-            .init(0x7C7357, .matte), .init(0x778557, .foliage), .init(0x737C58, .stone),
-        ]
-        private static let rock: [Cap] = [
-            .init(0x727B80, .slate), .init(0x83898A, .stone), .init(0x84847D, .stone),
-        ]
-
-        private struct Cap: Equatable {
-            let color: UInt32
-            let material: CityVoxelMaterial
-            init(_ color: UInt32, _ material: CityVoxelMaterial) { self.color = color; self.material = material }
-        }
-
-        func makeChunks() -> [Chunk] {
-            var result: [Chunk] = []
-            for row in stride(from: 0, to: rows, by: chunkCells) {
-                for col in stride(from: 0, to: columns, by: chunkCells) { if let chunk = makeChunk(col, row) { result.append(chunk) } }
-            }
-            return result
-        }
-
-        private func makeChunk(_ col: Int, _ row: Int) -> Chunk? {
-            let endX = min(col + chunkCells, columns), endY = min(row + chunkCells, rows)
-            let origin = CGPoint(x: bounds.minX + CGFloat(col) * pitch, y: bounds.minY + CGFloat(row) * pitch)
-            // Matching rasters sample the same projected pixel grid. A
-            // chunk border is a cache seam, not an inked silhouette.
-            var stack = CityVoxelStack(silhouetteInk: false)
-            var lowX = endX, highX = col, lowY = endY, highY = row, lowZ = Int.max, highZ = 0
-            // Content-addressed, so a new build of the same scape reuses the
-            // shaded stamps without cross-contaminating Colby and Demo.
-            var digest: UInt64 = 14_695_981_039_346_656_037
-            func emit(_ x: Int, _ y: Int, _ z: Int, _ width: Int, _ height: Int, _ color: Cap) {
-                stack.box(x, y, z, width, cellTexels, height, color.color, material: color.material)
-                digest = (digest ^ (UInt64(x) << 40 | UInt64(y) << 16 | UInt64(z))) &* 1_099_511_628_211
-                digest = (digest ^ (UInt64(width) << 48 | UInt64(height) << 32
-                    | UInt64(color.material.rawValue) << 24 | UInt64(color.color))) &* 1_099_511_628_211
-            }
-            for j in row..<endY {
-                var i = col
-                while i < endX {
-                    let top = height(i, j)
-                    guard top > 0 else { i += 1; continue }
-                    let surface = cap(i, j, top: top)
-                    var bottom = floor(i, j, top: top), end = i + 1
-                    while end < endX, height(end, j) == top, cap(end, j, top: top) == surface {
-                        bottom = min(bottom, floor(end, j, top: top)); end += 1
-                    }
-                    let x = (i - col) * cellTexels, y = (j - row) * cellTexels
-                    let width = (end - i) * cellTexels
-                    let capDepth = top - (top > 192 ? 3 : 2)
-                    let capBase = top <= 15 ? min(bottom, capDepth) : capDepth
-                    var z = min(bottom, capBase)
-                    lowX = min(lowX, i); highX = max(highX, end)
-                    lowY = min(lowY, j); highY = max(highY, j + 1)
-                    lowZ = min(lowZ, z); highZ = max(highZ, top)
-                    while z < capBase {
-                        let band = z / 6
-                        let upper = min(capBase, (band + 1) * 6)
-                        let strata = z < 48 ? Self.sediment : Self.rock
-                        emit(x, y, z, width, upper - z, strata[band % strata.count])
-                        z = upper
-                    }
-                    emit(x, y, capBase, width, top - capBase, surface)
-                    i = end
-                }
-            }
-            guard highZ > 0 else { return nil }
-            let box = CityWorldBox(x: bounds.minX + CGFloat(lowX) * pitch, y: bounds.minY + CGFloat(lowY) * pitch,
-                                   w: CGFloat(highX - lowX) * pitch, d: CGFloat(highY - lowY) * pitch,
-                                   z0: CGFloat(lowZ) / texelsPerUnit, z1: CGFloat(highZ) / texelsPerUnit)
-            return Chunk(key: "terrain.chunk.\(digest)", origin: origin, box: box,
-                         screenBounds: box.projectedBounds.insetBy(dx: -2, dy: -2), stack: stack)
-        }
-    }
-
-    /// Two bent spines join at the northwest shoulder. Their coarse octave
-    /// sets the saddles and summit heights; shorter octaves erode the valleys
-    /// and push individual buttresses outward without fragmenting the chain.
-    private struct Ridge {
-        let spine, rise, shoulderRise, shoulderRun, fade: CGFloat
-
-        init(along: CGFloat, length: CGFloat, phase: CGFloat) {
-            let bend = noise(along / 14, phase * 5, 57)
-            let folds = noise(along / 8.5, phase * 5, 61)
-            let mass = noise(along / 25, phase * 5, 67)
-            spine = 8.6 + 2.3 * sin(along * 0.12 + phase) + 1.6 * bend
-            rise = 10.5 + 2.1 * sin(along * 0.23 + phase + 1.3 * mass) + 1.7 * folds + 0.9 * mass
-            shoulderRise = 2.5 + 1.1 * bend + 0.55 * folds
-            shoulderRun = 13.4 + 2.3 * mass - 1.1 * bend
-            fade = 1 - ease((along / length - 0.74) / 0.23)
-        }
-
-        func height(cross: CGFloat, broad: CGFloat, cut: CGFloat, scree: CGFloat) -> CGFloat {
-            let inner = cross - spine
-            let crest = 1 - ease(abs(inner) / (inner > 0 ? shoulderRun + 4.6 + 1.4 * broad : 9.8))
-            let buttress = 1 - ease(abs(inner - 10.6 - 2.2 * cut) / shoulderRun)
-            let shoulder = buttress * (shoulderRise + 1.05 * broad)
-            return max(0, crest * (rise + broad * 1.9 + cut * 0.8 + scree * 0.35) + shoulder) * fade
-        }
-    }
-
-    private static func highland(_ u: CGFloat, _ v: CGFloat, width: CGFloat, depth: CGFloat, north: Ridge, west: Ridge) -> CGFloat {
-        let broad = noise(u / 12, v / 12, 7)
-        let cut = noise(u / 5.2, v / 5.2, 13)
-        let inRim = (north.fade > 0 && v < 39) || (west.fade > 0 && u < 39)
-        let scree = inRim ? noise(u / 2.1, v / 2.1, 19) : 0
-        let north = north.height(cross: v, broad: broad, cut: cut, scree: scree)
-        let west = west.height(cross: u, broad: broad, cut: cut, scree: scree)
-        let rim = max(north, west) + 0.12 * min(north, west)
-        let meadow = max(0, 0.25 + 0.49 * broad + 0.18 * cut)
-        let plateLip = ease(min(u, v, width - u, depth - v) / 4.7)
-        return max(meadow, rim) * plateLip
-    }
-
-    private static func ease(_ t: CGFloat) -> CGFloat {
-        let t = max(0, min(1, t))
-        return t * t * (3 - 2 * t)
-    }
-
-    private static func noise(_ u: CGFloat, _ v: CGFloat, _ seed: Int) -> CGFloat {
-        let x = Int(floor(u)), y = Int(floor(v))
-        let s = ease(u - CGFloat(x)), t = ease(v - CGFloat(y))
-        func at(_ i: Int, _ j: Int) -> CGFloat { CGFloat(hash(i, j, seed)) / 32_767.5 - 1 }
-        func row(_ j: Int) -> CGFloat {
-            let a = at(x, j)
-            return a + (at(x + 1, j) - a) * s
-        }
-        let top = row(y), bottom = row(y + 1)
-        return top + (bottom - top) * t
-    }
-
-    private static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int {
-        let h = voxelHash(a, b, c)
-        return Int((h ^ (h >> 15)) & 0xFFFF)
-    }
-}
-
-enum CityVoxelTerrain {
-    static func hillFootprint(_ hill: CitySceneStaticPaths.Hill) -> CGRect {
-        CGRect(x: hill.x - hill.radius, y: hill.y - hill.radius, width: hill.radius * 2, height: hill.radius * 2)
-    }
-
-    static func hillIsClear(_ hill: CitySceneStaticPaths.Hill, occupancy: CityOccupancy) -> Bool {
-        occupancy.isClear(rect: hillFootprint(hill).insetBy(dx: -0.5, dy: -0.5), blockedBy: Set(CityOccupancy.Tag.allCases))
-            && !occupancy.touchesWater(hillFootprint(hill), margin: 1.5)
-    }
-
-    static func auditHills(staticPaths: CitySceneStaticPaths) -> Int {
-        let tags: Set<CityOccupancy.Tag> = [
-            .road, .avenue, .intersection, .plot, .plotCore, .parkingLot, .parkingDriveway, .parkingStall,
-            .bridge, .campground, .campClearing, .activity, .river,
-        ]
-        var violations = 0
-        for hill in staticPaths.hills {
-            let rect = hillFootprint(hill)
-            for footprint in staticPaths.occupancy.footprints where tags.contains(footprint.tag) && footprint.rect.intersects(rect) {
-                violations += 1
-                print("placement-audit VIOLATION: hill@\(hill.x),\(hill.y) vs \(footprint.tag.rawValue) rect \(footprint.rect)")
-            }
-            for polygon in staticPaths.occupancy.polygons where tags.contains(polygon.tag) && polygon.intersects(rect: rect) {
-                violations += 1
-                print("placement-audit VIOLATION: hill@\(hill.x),\(hill.y) touches the \(polygon.tag.rawValue) polygon")
-            }
-        }
-        print("placement-audit: \(staticPaths.hills.count) hills, violations=\(violations)")
-        return violations
-    }
-}
-
-extension CityRenderer {
-    func enqueueVoxelTerrain(queue: inout CityLiveQueue, plan: CityRenderPlan) {
-        guard voxelFrame != nil else { return }
-        let field = staticPaths.terrain
-        for index in field.visibleChunks(intersecting: plan.visibleRect) {
-            let chunk = field.chunks[index], box = chunk.box
-            let foot = IsoProjection.project(chunk.origin.x, chunk.origin.y)
-            let center = IsoProjection.project((box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2)
-            queue.enqueue(CitySceneEntity(id: "\(chunk.key).\(index)", anchor: .init(x: chunk.origin.x, y: chunk.origin.y, z: 0),
-                sortKey: box.minX + box.minY - 0.01, box: box, screenBounds: chunk.screenBounds
-            )) { [self] context in
-                drawVoxel(context: &context, key: chunk.key, at: foot, lightCenter: center,
-                          scale: CityTerrainField.scale) { chunk.stack }
-            }
-        }
-    }
-
-    func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
-        let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
-        let anchor = IsoProjection.project(tree.x, tree.y, surfaceZ)
-        let scale = model.scale(tree)
-        var crown = context
-        if let wind, !reduceMotion, let field = voxelFrame {
-            let shear = model.windShear(gust: wind.gust)
-            // Skip distant sways below half a Retina pixel.
-            let threshold = field.rasterStride == 6 ? 0.25 / (model.height(tree) * IsoProjection.fz * field.cameraScale) : 0
-            if shear >= threshold {
-                let time = wind.date.timeIntervalSinceReferenceDate
-                let phase = Double(tree.x * 0.17 + tree.y * 0.11)
-                let bend = shear * CGFloat(0.56 + 0.32 * sin(time * 1.24 + phase) + 0.12 * sin(time * 2.74 + phase))
-                if bend >= threshold { crown.concatenate(.init(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0)) }
-            }
-        }
-        drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build)
-    }
-
-    func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat,
-                             layer: CityVoxelStack.ShadowLayer = .combined) {
-        let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
-        drawVoxelShadow(context: &context, key: model.rawValue, at: IsoProjection.project(tree.x, tree.y, z),
-                        scale: model.scale(tree), layer: layer, build: model.build)
-    }
-}
-
-/// The model key describes geometry only. Size is a stamp transform so a whole
-/// grove shares the same six sets of normal maps and projected shadows.
-enum CityVoxelTree: String {
-    case pine = "tree.voxel.pine"
-    case poplar = "tree.voxel.poplar"
-    case birch = "tree.voxel.birch"
-    case oak = "tree.voxel.oak"
-    case cherry = "tree.voxel.cherry"
-    case giant = "tree.voxel.giant"
-
-    static func model(for tree: Tree, lollipop: Bool = false) -> Self {
-        if tree.isGiant { return .giant }
-        let species = tree.speciesKey(lollipop: lollipop)
-        if tree.isBlooming(speciesKey: species) { return .cherry }
-        switch species {
-        case 0...4: return .pine
-        case 5...7: return .poplar
-        case 8...10: return .birch
-        default: return .oak
-        }
-    }
-
-    /// Visual bounds include the native isometric projection of the branches.
-    private var profile: (height: Int, trunk: Int, crown: Int, side: CGFloat, top: CGFloat, bottom: CGFloat) {
-        switch self {
-        case .pine: (178, 7, 48, 62, 186, 12)
-        case .poplar: (183, 4, 22, 28, 187, 7)
-        case .birch: (170, 4, 42, 57, 179, 7)
-        case .cherry: (150, 7, 60, 80, 164, 12)
-        case .oak: (156, 9, 70, 96, 182, 15)
-        case .giant: (CityScale.giantTreeHeightTexels, CityScale.giantTreeTrunkRadiusTexels,
-                      70, 96, 182 + CGFloat(giantCrownLift), 22)
-        }
-    }
-
-    func windShear(gust: Double) -> CGFloat { CGFloat(0.025 + 0.14 * gust) * (self == .giant ? 0.30 : 1) }
-
-    func scale(_ tree: Tree) -> CGFloat {
-        self == .giant ? CityScale.giantTreeScale : CGFloat(tree.standardHeightTexels) / CGFloat(profile.height)
-    }
-
-    func height(_ tree: Tree) -> CGFloat { self == .giant ? CityScale.giantTreeHeight : CityScale.world(tree.standardHeightTexels) }
-
-    func trunkRadius(_ tree: Tree) -> CGFloat { CityScale.world(profile.trunk) * scale(tree) }
-
-    func canopyRadius(_ tree: Tree) -> CGFloat { CityScale.world(profile.crown) * scale(tree) }
-
-    func visualBounds(_ tree: Tree, baseZ: CGFloat = 0, includeWind: Bool = false) -> CGRect {
-        let (_, _, _, side, top, bottom) = profile
-        let foot = IsoProjection.project(tree.x, tree.y, baseZ)
-        let pitch = scale(tree) * IsoProjection.s / CityScale.groundTexelsPerWorldUnit
-        let halfWidth = (side + (includeWind ? top * windShear(gust: 1) : 0)) * pitch
-        return CGRect(x: foot.x - halfWidth, y: foot.y - top * pitch, width: 2 * halfWidth, height: (top + bottom) * pitch)
-    }
-
-    private var giantCrownLift: Int { CityScale.giantTreeHeightTexels - Self.oak.profile.height }
-
-    func build() -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let radius = profile.trunk
-        for i in 0..<6 {
-            let a = Double(i) * .pi / 3 + 0.32
-            let reach = Double(radius * 2 + i % 4)
-            limb(&stack, from: (0, 0, radius + 4), to: (Int(cos(a) * reach), Int(sin(a) * reach), 1), radius: radius / 2 + 1)
-        }
-        let stem = self == .pine ? 148 : self == .poplar ? 149 : 123
-        limb(&stack, from: (0, 0, 0), to: (2, -2, stem), radius: radius)
-        if self == .pine {
-            pine(&stack)
-        } else { crown(&stack) }
-        return stack
-    }
-
-    private typealias Point = (x: Int, y: Int, z: Int)
-
-    private func limb(_ stack: inout CityVoxelStack, from p: Point, to q: Point, radius: Int) {
-        let dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z
-        let lateralSteps = (max(abs(dx), abs(dy)) + 1) / 2
-        let steps = max(1, lateralSteps, (abs(dz) + 2) / 3)
-        let bark: UInt32 = self == .birch ? 0xE5D9BF : self == .cherry ? 0x64404A : 0x79513D
-        let ridge: UInt32 = self == .birch ? 0xFFF0D2 : self == .cherry ? 0x935C54 : 0xAB7950
-        let seam: UInt32 = self == .birch ? 0x54484A : 0x503A39
-        for i in 0...steps {
-            let r = max(1, radius - (radius - 1) * i / steps)
-            let x = p.x + dx * i / steps + (r > 2 ? (i / 4) % 2 : 0)
-            let y = p.y + dy * i / steps
-            let z = p.z + dz * i / steps
-            let cut = r / 3
-            let h = min(8, 3 + r)
-            let base = max(0, z - (dz < 0 ? 1 : 0))
-            stack.box(x - r, y - r + cut, base, 2 * r, 2 * (r - cut), h, bark, material: .wood)
-            stack.box(x - r + cut, y - r, base, 2 * (r - cut), 2 * r, h, bark, material: .wood)
-            if r > 2 {
-                stack.box(x - 1, y + r - 1, base, 2, 1, h, ridge, material: .wood)
-                let knot = self == .birch && i % 3 == 0
-                stack.box(x + r - 1, y - r / 2, base, 1, knot ? r : 1, knot ? 2 : h, seam, material: .wood)
-            }
-        }
-    }
-
-    /// Four whorls. Each spray droops outwards, with a dark skirt and a
-    /// raised spine that catches light independently of its neighbours.
-    private func pine(_ stack: inout CityVoxelStack) {
-        let needles: [UInt32] = [0x294849, 0x365A4D, 0x476B50, 0x597E52, 0x759451, 0x96A95A]
-        for (tier, reach) in [44, 37, 29, 20].enumerated() {
-            let count = 11 - tier
-            let base = 71 + tier * 22
-            for i in 0..<count {
-                let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.83
-                let u = cos(a), v = sin(a)
-                let length = reach - (i * 7 + tier) % 6
-                for offset in stride(from: 0, through: length, by: 4) {
-                    let t = Double(offset) / Double(length)
-                    let r = 3 + Int((1 - t) * 5 + sin(t * .pi) * 4)
-                    let x = Int(u * Double(offset)), y = Int(v * Double(offset))
-                    let z = base + Int((1 - t) * 31) - (i * 3 % 5)
-                    let tone = 2 + (i + tier) % 2 + (tier > 1 ? 1 : 0)
-                    let normal = SIMD3<Float>(Float(u), Float(v), 1.1)
-                    stack.box(x - r, y - r, z - 6, 2 * r, 2 * r, 9, needles[tier / 2], material: .foliage, ao: 24)
-                    stack.box(x - r, y - r, z, 2 * r, 2 * r, 8, needles[tone], material: .foliage, normal: normal)
-                    stack.box(x - r / 2, y - r / 2, z + 7, r, r, 3, needles[tone + 1], material: .foliage, normal: normal)
-                }
-            }
-        }
-    }
-
-    private var leaves: [UInt32] {
-        switch self {
-        case .cherry: [0x79455F, 0xA85E78, 0xCB7888, 0xE5949A, 0xF6B2AD, 0xFFD6BC, 0xFFF0D2]
-        case .birch: [0x36574A, 0x476B50, 0x5C8053, 0x749451, 0x8FAB62, 0xA7B96D, 0xC2CC80]
-        case .poplar: [0x324D45, 0x426748, 0x537B4C, 0x72944C, 0x8AA451, 0xA3B65B, 0xB9C972]
-        default: [0x304C45, 0x3C6049, 0x4C714C, 0x5E844C, 0x78974F, 0x93AB58, 0xB6C36D]
-        }
-    }
-
-    private func crown(_ stack: inout CityVoxelStack) {
-        let whorls: [(Int, Int, Int, Int, Int)]
-        switch self {
-        case .birch: whorls = [(5, 77, 24, 16, 22), (4, 110, 19, 17, 23), (1, 144, 0, 21, 25)]
-        case .poplar: whorls = [(5, 68, 10, 10, 32), (4, 105, 9, 10, 35), (1, 144, 0, 13, 38)]
-        case .cherry: whorls = [(7, 88, 35, 21, 21), (4, 113, 21, 24, 20), (1, 131, 0, 26, 20)]
-        default: whorls = [(8, 88, 43, 23, 21), (5, 113, 28, 27, 24), (1, 132, 0, 31, 24)]
-        }
-        let palette = leaves
-        let crownLift = self == .giant ? giantCrownLift : 0
-        for (tier, whorl) in whorls.enumerated() {
-            let (count, base, reach, radius, height) = whorl
-            let z = base + crownLift
-            for i in 0..<count {
-                let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.55
-                let x = Int(cos(a) * Double(reach)), y = Int(sin(a) * Double(reach))
-                let lift = tier == 0 ? max(0, (x + y) / 3) : 0
-                let center = (x, y, z + lift + (i * 7) % 11 - 4)
-                if reach > 0 {
-                    let fork = (x / 2, y / 2, z - 23)
-                    let r = self == .giant ? 7 : self == .oak ? 5 : 3
-                    limb(&stack, from: (1, -1, z - 41), to: fork, radius: r)
-                    limb(&stack, from: fork, to: center, radius: r - 1)
-                }
-                lobe(&stack, center: center, radius: radius, height: height, palette: palette, seed: tier * 23 + i)
-            }
-        }
-    }
-
-    /// Sample an ellipsoid by vertical columns. Split each at the equator
-    /// so the cool underside is visible even under flat noon illumination.
-    private func lobe(_ stack: inout CityVoxelStack, center: Point, radius: Int, height: Int, palette: [UInt32], seed: Int) {
-        let step = radius < 18 ? 3 : 4
-        for dy in stride(from: -radius, through: radius, by: step) {
-            for dx in stride(from: -radius, through: radius, by: step) {
-                let hash = (dx + 67) * 151 + (dy + 71) * 349 + seed * 281
-                let noise = (hash * hash / 73) % 101
-                let u = Float(dx) / Float(radius), v = Float(dy) / Float(radius)
-                let depth = 1 - u * u - v * v + Float(noise - 50) * 0.002
-                guard depth > 0 else { continue }
-                let t = depth.squareRoot()
-                let h = max(2, Int(t * Float(height)))
-                let x = center.x + dx - step / 2, y = center.y + dy - step / 2
-                let z = center.z + noise % 5 - 2
-                let tone = min(5, 2 + Int(t * 2.5) + (noise > 65 ? 1 : 0))
-                let normal = SIMD3<Float>(u, v, t * Float(radius) / Float(height))
-                stack.box(x, y, z - h, step, step, h, palette[noise % 2], material: .foliage, normal: SIMD3<Float>(u, v, -0.35), ao: 20)
-                stack.box(x, y, z, step, step, h, palette[tone], material: .foliage, normal: normal)
-                if noise > 77 || (self == .cherry && t > 0.76 && noise > 48) {
-                    let tip = self == .cherry ? 6 : min(6, tone + 1)
-                    stack.box(x - 1, y, z + h - 1, step + 1, 2, 3, palette[tip], material: .foliage, normal: normal)
-                    stack.box(x + 1, y - 1, z + h, 2, step + 1, 2, palette[tip], material: .foliage, normal: normal)
-                }
-            }
-        }
-    }
-}
-
-/// Stone bridge built at 18 texels per world unit. The shared stamp pivot
-/// and cast receiver are both the river surface; negative Z is submerged.
+typealias Voxels = CityVoxelStack
+typealias VoxelKit = [Voxels.Block]
+typealias XYZ = SIMD3<Float>
+typealias Texel = SIMD3<Int>
+private typealias Props = CityVoxelProps
+private typealias Scale = CityScale
+private typealias Model = CityScale.Prop
+private typealias Ink = Voxels.Paint
+private typealias Iso = IsoProjection
+private typealias River = CityScape
+private typealias Boat = CityVoxelWatercraft
+private typealias Port = CityVoxelWaterfront
+private typealias Relief = CityVoxelRuins
+private typealias Field = CityTerrainField
+private typealias Bridge = CityBridge
+private typealias Water = CityWaterline
+func pitches(_ start: Int, _ end: Int, _ pitch: Int) -> StrideTo<Int> { stride(from: start, to: end, by: pitch) }
+extension Voxels {
+  struct Paint: Sendable, Equatable, ExpressibleByIntegerLiteral { let color: UInt32, material: CityVoxelMaterial, glow: UInt8, group: UInt16
+    init(_ color: UInt32, _ material: CityVoxelMaterial = .matte, _ glow: UInt8 = 0, _ group: UInt16 = 0) { (self.color, self.material, self.glow, self.group) = (color, material, glow, group) }
+    init(integerLiteral value: UInt32) { self.init(value) }
+    static func metal(_ c: UInt32) -> Self { Self(c, .metal) }
+    static func timber(_ c: UInt32) -> Self { Self(c, .wood) }
+    static func glass(_ c: UInt32, _ e: UInt8 = 0) -> Self { Self(c, .glass, e) }
+    static func stone(_ c: UInt32) -> Self { Self(c, .stone) }
+    static func leaf(_ c: UInt32) -> Self { Self(c, .foliage) } }
+  mutating func paint(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ p: Paint) { box(x, y, z, w, d, h, p.color, material: p.material, emission: p.glow, emissionGroup: p.group) }
+  mutating func lay(_ p: Paint, _ boxes: (Int, Int, Int, Int, Int, Int)...) { for (x, y, z, w, d, h) in boxes { paint(x, y, z, w, d, h, p) } }
+  /// Ordered relative box recipes. A socket translation applies to the entire kit, not its extents.
+  typealias Piece = (Int, Int, Int, Int, Int, Int, Paint)
+  mutating func place(_ parts: Piece..., x: Int = 0, y: Int = 0, z: Int = 0) { for (u, v, t, w, d, h, p) in parts { paint(x + u, y + v, z + t, w, d, h, p) } }
+  typealias Facet = (Int, Int, Int, Int, Int, Int, Paint, XYZ?)
+  mutating func facets(_ first: Facet, _ second: Facet) {
+    func emit(_ face: Facet) { let (x, y, z, w, d, h, p, normal) = face
+      box(x, y, z, w, d, h, p.color, material: p.material, emission: p.glow, emissionGroup: p.group, normal: normal) }
+    emit(first)
+    emit(second) }
+  static func kit(_ parts: Piece...) -> Self { sculpt { s in for (x, y, z, w, d, h, p) in parts { s.paint(x, y, z, w, d, h, p) } } }
+  mutating func layers(_ x: Int, _ y: Int, _ w: Int, _ d: Int, _ bands: (Int, Int, Paint)...) { for (z, h, p) in bands { paint(x, y, z, w, d, h, p) } }
+  struct Block: Sendable { let x, y, z, w, d, h: Int, color: UInt32, material: CityVoxelMaterial, glow: UInt8, group: UInt16
+    init(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32, _ material: CityVoxelMaterial = .matte, glow: UInt8 = 0, group: UInt16 = 0) {
+      (self.x, self.y, self.z, self.w, self.d, self.h, self.color, self.material, self.glow, self.group) = (x, y, z, w, d, h, color, material, glow, group) } }
+  mutating func stamp(_ parts: [Block], x: Int = 0, y: Int = 0, z: Int = 0, mirror: Bool = false) {
+    for p in parts { box(x + p.x, y + (mirror ? -p.y - p.d : p.y), z + p.z, p.w, p.d, p.h, p.color, material: p.material, emission: p.glow, emissionGroup: p.group) } }
+  mutating func posts(x: Int = 0, y: Int = 0, z: Int, rx: Int, ry: Int, size: Int, height: Int, _ color: UInt32, _ material: CityVoxelMaterial = .metal) {
+    Self.corners(x: (-ry, ry - size), y: (-rx, rx - size)) { v, u in box(x + u, y + v, z, size, size, height, color, material: material) } }
+  static func roundRows(_ radius: Int, step: Int, _ visit: (Int, Int) -> Void) { for y in pitches(-radius, radius, step) {
+      let mid = Double(y) + Double(step) * 0.5, half = Int((Double(radius * radius) - mid * mid).squareRoot().rounded())
+      if half > 0 { visit(y, half) } } }
+  static func sculpt(_ s: consuming Self = .init(), _ draw: (inout Self) -> Void) -> Self { draw(&s)
+    return s }
+  fileprivate static func prop(_ size: CityScale.Extent, _ draw: (inout Self, Int, Int, Int, Int, Int) -> Void) -> Self { let w = size.lengthTexels, d = size.widthTexels
+    return sculpt { draw(&$0, -w / 2, -d / 2, w, d, size.heightTexels) } } }
+private func scanTiles(_ columns: Int, _ rows: Int, from start: (x: Int, y: Int) = (0, 0), step: Int = 1, _ visit: (Int, Int) -> Void) {
+  for y in pitches(start.y, rows, step) { for x in pitches(start.x, columns, step) { visit(x, y) } } }
+enum CityVoxelProps {
+  private static let steel = Ink.metal(iron), edge = Ink.metal(ironEdge), bronze = Ink.metal(brass), plank = Ink.timber(wood), oak = Ink.timber(woodEdge), grain = Ink.timber(endGrain)
+  static let iron: UInt32 = 0x34363D, ironEdge: UInt32 = 0x53545C, brass: UInt32 = 0xA47849, wood: UInt32 = 0xB47B4D, woodEdge: UInt32 = 0xC6945D, endGrain: UInt32 = 0x825137
+  static let barricadeLength = Scale.humanShoulderTexels * 4, barricadeDepth = Scale.humanShoulderTexels + 4
+  static let barricadeHeight = Scale.humanHeightTexels, barricadeConeX = barricadeLength / 2 + 5, barricadeConeY = 4
+  static func hazardBarricade(beaconOn: Bool) -> Voxels { .sculpt { s in let r = barricadeLength / 2, top = barricadeHeight - 6
+    for x in [-r + 6, r - 9] { for i in 0..<4 { let d = barricadeDepth / 2 - i
+        s.place((x, -d, 4 * i, 3, 3, 5, grain), (x, d - 3, 4 * i, 3, 3, 5, plank)) }
+      s.paint(x, -4, 8, 3, 8, 2, oak) }
+    s.paint(-r, -2, top - 6, barricadeLength, 4, 6, plank)
+    for row in 0..<6 { for (i, x) in pitches(-r - 8 + row, r, 4).enumerated() { let a = max(-r, x)
+        s.paint(a, 1, top - 6 + row, min(r, x + 4) - a, 2, 1, .timber(i % 2 == 0 ? 0xD86531 : 0xEEE2C4)) } }
+    s.place((-3, -3, 0, 6, 6, 2, steel), (-2, -2, 2, 4, 4, 3, .glass(0xFFAA39, beaconOn ? 245 : 70)), (-1, -1, 5, 2, 2, 1, .glass(0xF9C35C, beaconOn ? 255 : 96)), x: r - 7, z: top)
+    s.place((-6, -6, 0, 12, 12, 2, steel), (-4, -4, 2, 8, 8, 3, 0xE97831), (-3, -3, 5, 6, 6, 3, 0xE97831), (-2, -2, 8, 4, 4, 2, 0xEEE2C4), (-1, -1, 10, 2, 2, 3, 0xE97831), x: barricadeConeX, y: barricadeConeY) } }
+  static let constructionCraneFoot = Scale.humanShoulderTexels * 2, constructionCraneHeight = Scale.humanHeightTexels * 4
+  static func constructionCrane() -> Voxels { let r = constructionCraneFoot / 2, boom = constructionCraneHeight - 12, gold = Ink.metal(0xBC8C44), dark = Ink.metal(0x715E4B)
+    var s = Voxels.kit((-r, -r, 0, r * 2, r * 2, 3, steel), (-7, -7, 3, 14, 14, 3, dark))
+    s.posts(z: 6, rx: 5, ry: 5, size: 2, height: boom - 5, gold.color)
+    for z in pitches(8, boom - 8, 12) { for y in [-5, 3] { s.paint(-5, y, z, 10, 2, 2, dark)
+        for k in [0, 2, 4, 6] { s.paint(k - 5, y, z + k + 2, 3, 2, 3, gold) } } }
+    s.place((-8, -6, -9, 13, 12, 4, steel), (-6, 0, -5, 12, 7, 8, .glass(0x54747D)), (-7, -1, 3, 14, 9, 2, dark), z: boom)
+    for y in [-4, 2] { s.lay(gold, (-17, y, boom + 4, 59, 2, 2), (-17, y, boom + 10, 59, 2, 2))
+      for x in pitches(-16, 42, 8) { s.place((x, y, 5, 2, 2, 5, dark), (x + 2, y, 7, 4, 2, 2, gold), z: boom) } }
+    s.place((-17, -5, -2, 9, 10, 6, .stone(0x676671)), (32, -2, 1, 6, 4, 3, dark), (34, -1, -24, 2, 2, 25, edge), (33, -2, -28, 5, 4, 4, gold), z: boom)
+    return s }
+  static let hoistHeadroom = Scale.humanHeightTexels + 5
+  static func scaffoldCradle(width w: Int, depth d: Int, rider: Voxels? = nil) -> Voxels { let a = -w / 2, b = -d / 2, ends = [a, a + w - 2]
+    var s = Voxels.kit((a, b, -4, w, d, 2, steel))
+    for x in pitches(0, w, 4) { s.paint(a + x, b + 1, -2, min(4, w - x), d - 2, 2, x % 8 == 0 ? plank : oak) }
+    if let rider { s.add(rider, at: .zero, reversed: false) }
+    for y in [b, b + d - 1] { s.lay(edge, (a, y, -2, w, 1, 2), (a, y, 10, w, 1, 2))
+      for x in ends { s.place((x, y, 0, 2, 1, 10, edge), (x, y, 7, 2, 1, 2, .metal(0xB88A4B))) } }
+    for x in ends { s.place((x, -2, 0, 2, 4, 3, steel), (x, b, 10, 2, d, 2, edge), (x, -1, 3, 2, 2, hoistHeadroom - 3, .metal(0x81919B))) }
+    return s }
+  static func scaffoldCables(width w: Int, height h: Int) -> Voxels { .kit((-w / 2, -1, -1, 2, 2, h + 1, .metal(0x81919B)), (w / 2 - 2, -1, -1, 2, 2, h + 1, .metal(0x81919B))) }
+  private static let lanternGlassZ = Model.streetLamp.heightTexels - 20, lanternGlassHeight = 10
+  static let lanternLightHeight = Float(Scale.world(lanternGlassZ + lanternGlassHeight / 2)), lanternLightColor: UInt32 = 0xFFC779, campTentSites = [(-78, -28), (78, -14), (28, 70)]
+  private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
+  static let campBackpackPivot = (20, 12), campBenchPivots = [(25, -23), (-16, 25)], campThermosPivot = (19, -14), campBedrollPivot = (44, 21)
+  static func campHearth() -> Voxels { .sculpt { s in
+    for (x, y) in [(5, -1), (2, 4), (-5, 4), (-8, -1), (-5, -7), (2, -7)] { s.place((0, 0, 0, 3, 3, 2, .stone(0xA39C8D)), (1, 0, 2, 2, 2, 1, .stone(0xC1B4A1)), x: x, y: y) }
+    s.place((-5, -1, 0, 10, 2, 2, .timber(0x58483E)), (-1, -5, 2, 2, 10, 2, .timber(0x6B5141))) } }
+  private static let flamePoses = [(-1, 0, 11, 8), (0, -1, 12, 7), (1, 0, Model.campfire.heightTexels, 9), (0, 1, 10, 8)]
+  static let campfireFlameFrameCount = flamePoses.count, campfireCoalsThreshold = 0.35
+  static func campfireCoals() -> Voxels { .sculpt(campHearth()) { s in
+    s.place((-3, -2, 2, 6, 5, 2, 0x4C302B), (-2, -2, 4, 5, 4, 1, Ink(0x8F3525, .matte, 126)), (-2, 1, 5, 2, 1, 1, Ink(0xE05B26, .matte, 206)), (1, -2, 5, 2, 1, 1, Ink(0xFFAD41, .matte, 230))) } }
+  static func campfire(frame: Int) -> Voxels { .sculpt(campfireCoals()) { s in let (x, y, h, side) = flamePoses[frame & (campfireFlameFrameCount - 1)]
+    func fire(_ c: UInt32, _ e: UInt8) -> Ink { Ink(c, .matte, e) }
+    let red: UInt32 = 0xD83C23, orange: UInt32 = 0xF66323, gold: UInt32 = 0xFFB528
+    s.place((-3, -2, 5, 6, 5, 2, fire(red, 224)), (-2, -2, 6, 4, 4, 2, fire(orange, 246)), (-3, 0, 6, 2, 2, side - 6, fire(red, 227)),
+        (-3, 0, side, 1, 1, 1, fire(orange, 240)), (2, -2, 6, 1, 2, 3, fire(orange, 231)), (x - 1, y - 1, 7, 3, 3, h - 8, fire(orange, 247)), (x, y, h - 2, 2, 2, 2, fire(red, 239)),
+        (-1, 2, 6, 3, 1, 2, fire(gold, 252)), (2, -1, 6, 1, 3, 2, fire(gold, 252)), (x, 1 + y, 8, 2, 1, h - 9, fire(gold, 255)), (0, 2, 6, 2, 1, 1, fire(0xFFF1AA, 255))) } }
+  static func campTent(index: Int, occupied: Bool = false) -> Voxels { .prop(Model.campTent) { s, x, y, w, d, h in
+    let canvas = tentColors[index], lifts = (h - 2) / 2, cloth = Ink(canvas, .matte, occupied ? 32 : 0), flap = Ink(occupied ? 0xFFB861 : 0x424A49, .matte, occupied ? 210 : 0)
+    s.place((x, y, 0, w, d, 1, 0xA69C77), (x + 2, y + 2, 1, w - 4, d - 4, 1, Ink(canvas)))
+    for lift in 0..<lifts { let half = 1 + (d / 2 - 3) * (lifts - 1 - lift) / (lifts - 1), z = 2 + lift * 2, opening = half / 2
+      s.paint(x + 2, -half, z, w - 4, 2 * half, 2, cloth)
+      if half >= 5 { s.paint(x + w - 3, -opening, z, 1, 2 * opening, 2, flap) } }
+    s.paint(x, -1, h - 2, w, 2, 2, grain)
+    let pack = Model.campBackpack, (px, py) = campBackpackPivot, left = px - pack.lengthTexels / 2, back = py - pack.widthTexels / 2
+    s.place((left, back, 0, pack.lengthTexels, pack.widthTexels, pack.heightTexels - 1, 0x9B5C53), (left + 1, back, pack.heightTexels - 1, pack.lengthTexels - 2, pack.widthTexels, 1, 0xBC7564)) } }
+  static func campBench(index: Int) -> Voxels { .prop(Model.campLogBench) { s, x, y, w, d, seat in
+    s.place((x + 1, y + 1, 0, w - 2, d - 2, seat - 1, oak), (x, y, 1, w, d, seat - 2, grain), (x, y + 1, seat - 1, w, d - 2, 1, plank))
+    if index == 1 { let mug = Model.campMug
+      s.lay(0xDED2B6, (x + w - 4, -1, seat, mug.lengthTexels - 1, mug.widthTexels, mug.heightTexels), (x + w - 2, 0, seat + 1, 1, 1, 1)) } } }
+  static func campThermos() -> Voxels { .kit((-1, -1, 0, 2, 2, 3, .metal(0x698F83)), (-1, -1, 3, 2, 2, 1, .metal(0x94B6A2))) }
+  static func campBedroll() -> Voxels { .kit((-7, -4, 0, 14, 8, 2, 0x719A8D), (-5, -4, 2, 10, 8, 1, 0x94B6A2), (-1, -5, 1, 2, 10, 2, 0x5C7469)) }
+  private static let fallenLamp: [Voxels.Block] = [.init(26, -6, 0, 2, 12, 12, brass, .metal), .init(28, -5, 1, 9, 10, 9, 0x483B40, .glass),
+    .init(30, 4, 3, 4, 2, 4, 0xFF7030, glow: 206), .init(37, -6, 0, 3, 12, 12, iron, .metal)]
+  static func brokenLantern() -> Voxels { weatheredLamp(fallen: true) }
+  private static let leaningLamp: [Voxels.Block] = [.init(18, -5, 43, 11, 10, 3, iron, .metal), .init(20, -4, 46, 8, 8, 10, 0x48434A, .glass), .init(21, -5, 55, 11, 11, 3, iron, .metal)]
+  static func derelictLantern() -> Voxels { weatheredLamp(fallen: false) }
+  private static func weatheredLamp(fallen: Bool) -> Voxels { .sculpt { s in let base = fallen ? 2 : 3
+    s.place((-6, -6, 0, 12, 12, base, .stone(0x777079)), (-3, -3, base, 6, 6, fallen ? 9 : 7, steel))
+    for i in 0..<(fallen ? 7 : 12) { let x = fallen ? 4 * i : 2 * i - 2, z = fallen ? 9 - i : 9 + 3 * i
+      s.paint(x, -2, z, 5, 4, fallen ? 4 : 5, steel)
+      if fallen { s.paint(x, -1, z + 4, 4, 1, 1, edge) } else { s.paint(x + 4, -1, z + 1, 1, 2, 3, edge) } }
+    s.stamp(fallen ? fallenLamp : leaningLamp) } }
+  static func lantern(emission e: UInt8, blackedOut off: Bool = false) -> Voxels { let g = lanternGlassZ, h = lanternGlassHeight, pane = Ink.glass(off ? 0x575759 : lanternLightColor, e)
+    var s = Voxels.kit((-6, -6, 0, 12, 12, 2, .stone(0x777079)), (-4, -4, 2, 8, 8, 3, steel), (-3, -3, 5, 6, 6, 7, edge), (-2, -2, 12, 4, 4, g - 21, steel), (1, -1, 16, 1, 2, g - 29, edge))
+    s.place((-3, -3, -10, 6, 6, 3, bronze), (-4, -4, -7, 8, 8, 3, steel), (-5, -5, -4, 10, 10, 2, bronze), (-7, -7, -2, 14, 14, 2, steel), (-6, -6, 0, 12, 12, h, .glass(off ? 0x494950 : 0xD28E50, e / 2)), z: g)
+    s.posts(z: g, rx: 7, ry: 7, size: 2, height: h, iron)
+    s.lay(pane, (-3, 6, g + 2, 6, 1, h - 4), (6, -3, g + 2, 1, 6, h - 4))
+    s.place((-8, -8, 0, 16, 16, 2, edge), (-6, -6, 2, 12, 12, 2, Ink(iron, .slate)), (-4, -4, 4, 8, 8, 2, Ink(iron, .slate)), (-3, -3, 6, 6, 6, 2, edge), (-1, -1, 8, 2, 2, 2, bronze), z: g + h)
+    return s }
+  static func bench() -> Voxels { .prop(Model.bench) { s, x, y, w, d, h in let z = Scale.benchSeatHeightTexels
+    for end in [x + 3, x + w - 6] { s.place((0, 0, 0, 3, 3, 1, edge), (0, d - 3, 0, 3, 3, 1, edge), (0, 1, 1, 3, 2, z - 3, steel),
+          (0, d - 2, 1, 3, 2, h - 2, steel), (0, 1, z - 3, 3, d - 2, 1, steel), (0, 1, z, 2, 2, 4, steel), (0, 1, z + 3, 2, d - 2, 1, edge), x: end, y: y) }
+    for i in 0..<3 { s.paint(x, y + i * 3, z - 2, w, 2, 2, i == 0 ? oak : plank) }
+    s.place((x, y + d - 3, h - 6, w, 2, 2, plank), (x, y + d - 2, h - 2, w, 2, 2, oak)) } }
+  static func planter(variant: Int, wilted: Bool = false) -> Voxels { .prop(Model.planter) { s, x, y, w, d, height in let soil = height - 6
+    s.place((x + 3, y + 3, 0, w - 6, d - 6, 2, .stone(0x774F40)), (x + 2, y + 2, 2, w - 4, d - 4, soil - 4, .stone(0xB37957)),
+          (x, y, soil - 2, w, d, 1, .stone(0x875749)), (x, y, soil - 1, w, d, 1, .stone(0xCF9774)), (x + 2, y + 2, soil, w - 4, d - 4, 1, 0x554537))
+    for (i, (x, y)) in [(-4, -2), (0, 1), (3, -3), (2, 4)].enumerated() { if wilted { s.place((0, 0, 1, 2, 2, 2, .leaf(0x786849)), (i % 2 == 0 ? 1 : -3, 0, 2, 3, 2, 1, .leaf(0x967B50)), x: x, y: y, z: soil) } else {
+        let h = 2 + (variant + i) % 4
+        s.place((-1, -1, 0, 3, 3, h, .leaf(0x577847)), (-2, -2, h / 2, 4, 4, 2, .leaf(0x749456)), (0, 0, h, 2, 2, 1, .leaf(i == variant ? 0xDB9A9E : 0x8EA269)), x: x, y: y, z: soil) } } } }
+  static func hydrant() -> Voxels { let red = Ink.metal(0xB65B4B), cap = Ink.metal(0xD08065)
+    return .kit((-5, -5, 0, 10, 10, 2, .metal(0x79473F)), (-3, -3, 2, 6, 6, 5, red), (-4, -4, 6, 8, 8, 2, cap), (-3, -3, 8, 6, 6, 1, red), (-1, -1, 9, 2, 2, 1, bronze), (2, -2, 4, 2, 4, 3, red),
+          (-2, 2, 4, 4, 2, 3, red), (4, -2, 4, 1, 4, 3, cap), (-2, 4, 4, 4, 1, 3, cap)) }
+  static let signalFootTexels = 6, signalMastTopTexels = 82, signalArmZTexels = 76, signalHousingWidthTexels = 7, signalHousingBottomTexels = 56
+  private static let lenses: [(aspect: CityTrafficControl.Aspect, z: Int, dark: UInt32)] = [ (.red, 70, 0x4A2321), (.yellow, 64, 0x4A3A1D), (.green, 58, 0x1E3A2B)]
+  static var signalLightHeight: Float { Float(Scale.world(lenses[1].z + 2)) }
+  static let stopFootTexels = 4, stopSignTopTexels = 40, stopFaceTexels = 13
+  static func signalColor(_ a: CityTrafficControl.Aspect) -> UInt32 { a == .green ? 0x3EE07A : a == .yellow ? 0xFFB43A : 0xFF3B30 }
+  static func signalMast() -> Voxels { let r = signalFootTexels / 2, z = signalMastTopTexels
+    return .kit((-r, -r, 0, 2 * r, 2 * r, 3, .stone(0x86828B)), (-2, -2, 3, 4, 4, z - 3, steel), (1, -2, 6, 1, 1, z - 9, edge), (-2, -2, z - 9, 4, 4, 1, edge), (-2, -2, z, 4, 4, 1, edge)) }
+  static func signalArm(armTexels n: Int, aspect: CityTrafficControl.Aspect) -> Voxels { signal(.init(), n, aspect) }
+  static func signalSilhouette(armTexels n: Int) -> Voxels { signal(signalMast(), n, .red) }
+  private static func signal(_ base: Voxels, _ armTexels: Int, _ aspect: CityTrafficControl.Aspect) -> Voxels { .sculpt(base) { s in
+    let armZ = signalArmZTexels, w = signalHousingWidthTexels, x0 = armTexels - w, bottom = signalHousingBottomTexels, height = armZ - bottom
+    s.place((2, -1, armZ, armTexels - 2, 2, 2, steel), (2, -1, armZ + 2, armTexels - 4, 1, 1, edge))
+    for step in 0..<6 { s.paint(2 + step * 2, -1, armZ - 6 + step, 2, 2, 1, steel) }
+    let plateX = x0 - 2, plateW = w + 4, plateZ = bottom - 2, plateH = height + 3, rim: Ink = 0xE3C04B
+    s.place((x0 + 3, -1, armZ - 1, 1, 2, 1, edge), (plateX, -1, plateZ, plateW, 1, plateH, .metal(0x1D1F23)))
+    for z in [plateZ, plateZ + plateH - 1] { s.paint(plateX, -2, z, plateW, 1, 1, rim) }
+    for x in [plateX, plateX + plateW - 1] { s.paint(x, -2, plateZ + 1, 1, 1, plateH - 2, rim) }
+    s.paint(x0, -4, bottom, w, 5, height, .metal(0x2A2C31))
+    for lens in lenses { let on = lens.aspect == aspect, z = lens.z
+      s.place((x0 + 1, -5, z, w - 2, 1, 5, .glass(on ? signalColor(aspect) : lens.dark, on ? 255 : 0)), (x0 + 1, -7, z + 5, w - 2, 2, 1, .metal(0x232529))) } } }
+  static func stopSign() -> Voxels { .sculpt { s in let foot = stopFootTexels, top = stopSignTopTexels, size = stopFaceTexels, x0 = -size / 2, z0 = top - size, cut = 4
+    s.place((-foot / 2, -foot / 2, 0, foot, foot, 1, .metal(0x6F7177)), (-1, -1, 1, 2, 2, top - 4, .metal(0x9EA4AA)))
+    let faces: [(Int, Int, Ink)] = [(-2, 0, .metal(0x8E9399)), (-3, 0, 0xF2EEE6), (-4, 1, 0xC41E2A), (-1, 0, 0xF2EEE6), (0, 1, 0xC41E2A)]
+    for (y, inset, color) in faces { let span = size - 2 * inset
+      for row in 0..<span { let corner = max(0, cut - inset - min(row, span - 1 - row))
+        s.paint(x0 + inset + corner, y, z0 + inset + row, span - 2 * corner, 1, 1, color) } }
+    let legend = ["##.##.##.##", "#....#.#.##", "##..#.##.#."], width = legend[0].count
+    for (row, line) in legend.enumerated() {
+      for (column, mark) in line.enumerated() where mark == "#" { s.lay(0xF2EEE6, (x0 + 1 + column, -5, z0 + 7 - row, 1, 1, 1), (x0 + width - column, 1, z0 + 7 - row, 1, 1, 1)) } } } }
+  static func mailbox() -> Voxels { .kit((-1, -1, 0, 3, 3, 10, steel), (-7, -5, 10, 12, 9, 4, .metal(0x537983)), (-7, -4, 14, 12, 7, 1, .metal(0x7298A0)),
+       (-7, -3, 15, 12, 5, 1, .metal(0x7298A0)), (5, -4, 10, 1, 7, 4, .metal(0x41606C)), (6, -2, 12, 1, 4, 1, .metal(0xA4BBC0)), (2, 4, 12, 1, 1, 6, .metal(0xDFA07C)), (2, 4, 17, 4, 1, 1, .metal(0xCE6E5B))) }
+  static func loadingPallet() -> Voxels { .prop(Model.loadingPallet) { s, x, y, w, d, height in for runner in [y + 2, y + d - 5] { s.paint(x, runner, 0, w, 3, 2, grain) }
+    for slat in pitches(x, x + w, 6) { s.paint(slat, y, 2, min(5, x + w - slat), d, 2, plank) }
+    for (x, y, z, w, d, h) in [(-9, -7, 4, 18, 15, height - 11), (-4, -7, height - 7, 10, 9, 5)] { s.paint(x, y, z, w, d, h, plank)
+      for seam in pitches(y + 4, y + d, 4) { s.paint(x + 1, seam, z + h, w - 2, 1, 1, grain) }
+      for edge in [x, x + w - 2] { s.paint(edge, y - 1, z, 2, d + 2, h + 2, oak) }
+      s.place((2, d, 0, w - 4, 1, 2, grain), (2, d, h - 2, w - 4, 1, 2, oak), (w / 2 - 2, d, 3, 4, 1, 3, 0xDECCA2), x: x, y: y, z: z) } } }
+  static func serverRack() -> Voxels { .prop(Model.serverRack) { s, x, y, w, d, h in let front = y + d - 3, housing = h - 5
+    s.place((x + 1, y + 2, 0, w - 2, d - 4, 3, steel), (x + 1, y + 2, 3, w - 2, d - 5, housing, .metal(0x575661)), (x, y, h - 2, w, d - 1, 2, edge), (x + 1, front, 3, w - 2, 1, housing, .metal(0x2E303A)))
+    for side in [x + 1, x + w - 3] { s.paint(side, front + 1, 3, 2, 1, housing, edge) }
+    for z in pitches(5, h - 4, 5) { s.place((x + 4, front + 1, z, w - 8, 1, 3, .metal(0x646570)), (-4, front + 2, z + 1, 5, 1, 1, .metal(0x333640)), (3, front + 2, z + 1, 2, 1, 1, .glass(0x556665))) }
+    for y in [-6, -2] { s.paint(x + w - 1, y, 7, 1, 2, 18, .metal(0x3D3E49)) } } }
+  static func plotPodium(width: Int, depth: Int, height: Int, ruined: Bool, detailed: Bool) -> Voxels { .sculpt { s in let top = height - 1
+    s.place((1, 1, 0, width - 2, depth - 2, top, .stone(ruined ? 0x6E6467 : 0x847E79)), (0, 0, top, width, depth, 1, .stone(ruined ? 0xA39887 : 0xC5B99F)))
+    guard !ruined else { return }
+    let margin = Scale.texels(0.25), joint = Scale.texels(0.10), rim = Ink.stone(0xB0A48D), seam = Ink.stone(0xBDB199)
+    for x in [margin, width - margin - joint] { s.paint(x, margin, top, joint, depth - 2 * margin, 1, rim) }
+    for y in [margin, depth - margin - joint] { s.paint(margin, y, top, width - 2 * margin, joint, 1, rim) }
+    if detailed { let span = Scale.texels(3.2), inset = margin + joint
+      for x in pitches(span, width - inset, span) { s.paint(x, inset, top, joint, depth - 2 * inset, 1, seam) }
+      for y in pitches(span, depth - inset, span) { s.paint(inset, y, top, width - 2 * inset, joint, 1, seam) } } } }
+  static let islandTexelsPerUnit = Scale.groundTexelsPerWorldUnit / Scale.islandScale
+  static func islandSpillY(depth: Int) -> Int { -(depth / 2) + depth * 42 / 100 }
+  static func islandSpillHalfWidth(depth: Int) -> Int { max(4, depth / 23) }
+  static let islandSpillReach: CGFloat = 1.5
+  static func islandWaterfall(halfWidth: Int, drop: Int, phase: Int) -> Voxels { .sculpt { s in let tones: [UInt32] = [0x5298B5, 0x84BFD1, 0xB0E0E7], reach = Int((islandSpillReach * islandTexelsPerUnit).rounded())
+    for y in pitches(-halfWidth, halfWidth, 2) { let stream = (y + halfWidth) / 2
+      for fall in pitches(0, drop, 5) {
+        let height = min(5, drop - fall), x = (reach - 1) * (fall + height) / drop, foam = ((fall / 5 - phase + stream * 3) & 3) == 0, color = foam ? 0xDDF6F5 : tones[stream % tones.count]
+        s.paint(x, y, -fall - height, 2, 2, height, .glass(color, foam ? 42 : 6)) }
+      let spray = (stream + phase) & 3
+      s.paint(reach - 2, y, -drop, 3 + spray, 2, 2 + spray, .glass(0xB7DEEC, 22)) } } }
+  private static func rockDepth(_ width: Int, _ depth: Int) -> Int { max(60, min(width, depth) * 52 / 100) }
+  private static let settledRockTexels = 21
+  static let settledIslandDepth = CGFloat(settledRockTexels) / islandTexelsPerUnit
+  nonisolated static func floatingIslandDepth(for plot: CityPlot) -> CGFloat { let w = Int((plot.w * islandTexelsPerUnit).rounded()), d = Int((plot.d * islandTexelsPerUnit).rounded())
+    return CGFloat(rockDepth(w, d)) / islandTexelsPerUnit }
+  struct IslandCrystal { let x, y, z: Int, blue: Bool, rank: Int
+    func shardHeight(_ base: Int) -> Int { base * (100 + 16 * rank) / 100 }
+    var glint: Texel { SIMD3(x + 1, y + 3, z - shardHeight(14) + 3) } }
+  private struct IslandGrid { let width, depth, variant: Int, waterfall: Bool
+    var cols: Int { max(1, width / 27) }
+    var rows: Int { max(1, depth / 27) }
+    func cell(col: Int, row: Int) -> (x: Int, y: Int, w: Int, d: Int, seed: Int, height: Int, inSpill: Bool) {
+      let x0 = -width / 2, y0 = -depth / 2, x = x0 + width * col / cols, y = y0 + depth * row / rows, w = x0 + width * (col + 1) / cols - x, d = y0 + depth * (row + 1) / rows - y
+      let seed = ((col * 47 + row * 137 + variant * 59 + 17) * 7919) % 1009, dx = abs(100 * (2 * col + 1) / (2 * cols) - 78)
+      let dy = abs(100 * (2 * row + 1) / (2 * rows) - 77), retreat = max(dx, dy) + (dx + dy) / 3, root = Props.rockDepth(width, depth)
+      let height = min(root - 29, min(92, max(39, 112 - retreat - seed % 22)) * root / 100), spillY = Props.islandSpillY(depth: depth), channel = Props.islandSpillHalfWidth(depth: depth)
+      return (x, y, w, d, seed, height, waterfall && col == cols - 1 && y + d > spillY - channel && y < spillY + channel) }
+    func forEachCrystal(rank: Int, _ visit: (IslandCrystal) -> Void) {
+      let x = cols - 1, y = rows - 1, left = cols / 3, right = cols * 2 / 3, near = rows * 2 / 3, far = rows / 3, corner = left == x || (rank >= 2 && right == x)
+      func cluster(_ i: Int, _ j: Int) { let c = cell(col: i, row: j), front = j == y, side = i == x && !c.inSpill, primary = front && i == left || side && j == near
+        guard primary || rank >= 2 && (front && i == right || side && j == far) else { return }
+        visit(.init(x: c.x + c.w / 2, y: c.y + c.d / 2, z: -c.height, blue: (i == x) == primary, rank: primary ? rank : rank - 1)) }
+      cluster(left, y)
+      if rank >= 2, left != right { cluster(right, y) }
+      if near != y || !corner { cluster(x, near) }
+      if rank >= 2, far != near, far != y || !corner { cluster(x, far) } } }
+  static func forEachIslandCrystal(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, _ visit: (IslandCrystal) -> Void) {
+    IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall).forEachCrystal(rank: era.rawValue, visit) }
+  static func settledIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype) -> Voxels { .sculpt(.init(silhouetteInk: false)) { s in
+    let x0 = -width / 2, y0 = -depth / 2, bottom = -settledRockTexels, density = islandTexelsPerUnit, cols = max(1, width / 8), rows = max(1, depth / 8)
+    let supports = CityVoxelCivic.massFootprints(archetype).map { CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density, width: $0.width * density, height: $0.height * density).cityInset(-2) }
+    scanTiles(cols, rows) { col, row in let x = x0 + width * col / cols, w = x0 + width * (col + 1) / cols - x, u = CGFloat(2 * col + 1) / CGFloat(cols) - 1
+      let y = y0 + depth * row / rows, d = y0 + depth * (row + 1) / rows - y, v = CGFloat(2 * row + 1) / CGFloat(rows) - 1
+      let hash = ((col * 1777 + row * 113 + variant * 293) ^ (row * col * 157)) & 2047, chip = CGFloat(hash % 11 - 5) * 0.012
+      let lobe = 0.073 * sin(v * 14 + CGFloat(variant)) + 0.061 * sin(u * 12.6 - v * 6.8), edge = max(abs(u), abs(v)) + 0.20 * min(u * u, v * v) + lobe + chip
+      let bound = CGRect(x: x, y: y, width: w, height: d), foundation = supports.contains { $0.intersects(bound) }
+      guard edge < 1.09 || foundation else { return }
+      let cap = foundation || edge < 0.74 ? 0 : edge < 0.87 ? -5 : edge < 0.98 ? -11 : -16, soil = Ink.stone(hash % 5 == 0 ? 0x93937A : 0x7C8069)
+      let dusty = hash % 16 < 4 || (edge > 0.90 && hash % 3 == 0), green = sin(u * 8.6 + v * 2.1) + sin(v * 10.4 - u)
+      let tint = dusty ? Ink.stone(hash % 2 == 0 ? 0xA9A38A : 0x9A9C87) : .leaf(green > 0.2 ? 0x889752 : green > -0.74 ? 0x7A8851 : 0x707E4A)
+      s.facets((x, y, bottom, w, d, cap - bottom, soil, nil), (x, y, cap - 2, w, d, 2, tint, nil))
+      guard !foundation else { return }
+      if hash % 10 < 3 { s.paint(x + 1, y + 1, cap, max(2, w / 2), max(2, d / 2), 1, dusty ? .stone(0xBDB39A) : .leaf(0x9CA861)) }
+      let cx = x + w / 2, cy = y + d / 2
+      if edge > 0.62, hash % 13 < 4 { Relief.rubbleChip(&s, x: cx, y: cy, z: cap, seed: UInt32(hash))
+        if hash % 2 == 0 { Relief.tuft(&s, x: cx + 2, y: cy, z: cap, size: 7 + hash % 7) } }
+      if (edge > 0.69 || green < -0.2) && !dusty && hash % 31 == 0 { Relief.sapling(&s, x: cx, y: cy, z: cap, size: 12 + hash % 11) } } } }
+  static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra) -> Voxels { .sculpt { s in
+    let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width, y1 = y0 + depth, grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall)
+    let spillY = islandSpillY(depth: depth), channel = islandSpillHalfWidth(depth: depth)
+    s.paint(x0 + 2, y0 + 2, -23, width - 4, depth - 4, 16, Ink(0x393B4E, .slate))
+    scanTiles(grid.cols, grid.rows) { col, row in let (x, y, w, d, seed, height, inSpill) = grid.cell(col: col, row: row)
+      let nearX = col == grid.cols - 1, nearY = row == grid.rows - 1, insetX = nearX ? (inSpill ? 5 : seed % 4) : 0, insetY = nearY ? seed / 5 % 4 : 0
+      crag(&s, x, y, w - insetX, d - insetY, height, seed)
+      if nearX && !inSpill && (row + variant) % 3 != 1 { moss(&s, x1 - insetX, y + d / 2, acrossX: false, seed: seed) }
+      if nearY && (col + variant) % 3 != 2 { moss(&s, x + w / 2, y1 - insetY, acrossX: true, seed: seed) } }
+    let bottom = rockDepth(width, depth), cx = width / 5, cy = depth / 5
+    for (dx, dy, w, d, loss, seed) in [(width / 5, depth / 6, 3, 3, 0, 113 + variant * 23), (width / 9, depth / 10, 4, 4, 6, 179 + variant * 13), (width / 4, 0, 4, 5, 14, 17 + variant * 37)] {
+      crag(&s, cx - dx, cy - dy, width / w, depth / d, bottom - loss, seed) }
+    grid.forEachCrystal(rank: rank) { crystal(&s, $0) }
+    s.layers(x0, y0, width, depth, (-9, 3, .stone(0x474A55)), (-6, 6, .leaf(0xA5AA70)))
+    for side in [false, true] { let span = side ? width : depth, count = max(1, span / 12)
+      for i in 0..<count { let a = span * i / count, b = span * (i + 1) / count, color: UInt32 = (i + variant) % 3 == 0 ? 0x8A909D : 0x797F8D
+        for edge in [0, (side ? depth : width) - 5] { let x = x0 + (side ? a : edge), y = y0 + (side ? edge : a)
+          s.place((x, y, -6, side ? b - a : 5, side ? 5 : b - a, 6, .stone(color)), (x, y, -6, side ? 1 : 5, side ? 5 : 1, 6, .stone(0x525967))) } } }
+    for i in 0..<(width * depth / 180) {
+      let seed = i * 173 + variant * 71, x = x0 + 7 + (seed * 37 % max(1, width - 18)), y = y0 + 7 + (seed * seed % 10007) % max(1, depth - 18), tint: UInt32 = i % 3 == 0 ? 0xB9B979 : 0x959E62
+      s.paint(x, y, -1, 2 + seed % 4, 1 + i % 3, 1, .leaf(tint))
+      if i % 4 == 0 { s.place((x + 1, y, 0, 1, 1, 2, .leaf(0x85934F)), (x + 3, y + 1, 0, 1, 1, 1, .leaf(0xD0C887))) } }
+    let tile = max(1, width / 14)
+    for i in -4...4 { s.paint(i * tile, depth / 3, 0, tile - 2, depth / 12, 1, .stone((i + variant).isMultiple(of: 3) ? 0xA69A86 : 0xB6A992)) }
+    if waterfall { let run = max(10, width / 9)
+      for bank in [-1, 1] { let y = spillY + bank * (channel + 2)
+        s.place((x1 - run, y - 2, 0, run - 1, 4, 2, .leaf(0x717F58)), (x1 - 8, y - 2, 1, 5, 4, 3, .stone(0x8E956D))) }
+      s.paint(x1 - run, spillY - channel, 0, run, 2 * channel, 1, .glass(0x5A93AD))
+      for dy in pitches(-channel, channel, 3) { let reach = 2 + (dy + channel) % 7, color: UInt32 = reach < 5 ? 0xD0EFF0 : 0x91CBD7
+        s.paint(x1 - reach, spillY + dy, -2, reach + 1, 3, 3, .glass(color)) }
+      for puff in 0..<(1 + rank * 2) {
+        let y = spillY - channel + (puff * 7 + variant * 3) % max(1, 2 * channel), fall = 6 + puff * 5, size = 3 + puff % 3 + rank / 2, color: UInt32 = puff % 2 == 0 ? 0xE4F5F6 : 0xC6E6EC
+        s.paint(x1 + 1 + puff % 4, y - size / 2, -fall - size, size, size, size, .glass(color, UInt8(min(90, 18 + rank * 12)))) } }
+    if rank > 0 { machinery(&s, x1 - 20, y0 + 10, rank) } } }
+  private static func machinery(_ s: inout Voxels, _ x: Int, _ y: Int, _ rank: Int) {
+    let w = 10 + rank * 2, d = 8 + rank, housing = 4 + rank * 2, x0 = x - w / 2, y0 = y - d / 2, lamp: UInt32 = rank >= 4 ? 0x9FE7FF : 0xFFB45E
+    s.place((x0 - 1, y0 - 1, 0, w + 2, d + 2, 1, .stone(0x4A4F5E)), (x0, y0, 1, w, d, housing, .metal(0x5D6272)))
+    for louvre in pitches(2, w - 2, 3) { s.paint(x0 + louvre, y0 + d, 2, 1, 1, housing - 3, .metal(0x9AA1AF)) }
+    for led in 0..<rank { s.paint(x0 + w, y0 + 2 + led * 2, housing - 2, 1, 1, 1, .glass(lamp, 170)) }
+    s.paint(x0 - 1, y0 - 1, housing + 1, w + 2, d + 2, 1, .metal(0x7B8191))
+    for i in 0..<max(1, min(3, (rank + 1) / 2)) {
+      s.place((-2, -2, 0, 5, 5, 1, .metal(0x3D4150)), (-1, 0, 1, 3, 1, 1, .metal(0xA9B0BD)), (0, -1, 1, 1, 3, 1, .metal(0xA9B0BD)), x: x0 + 4 + i * 6, y: y0 + d / 2, z: housing + 2) }
+    let mast = 3 + rank * 4, mx = x0 + w - 3, my = y0 + 2
+    s.paint(mx, my, housing + 2, 2, 2, mast, .metal(0x3D4150))
+    if rank >= 3 { s.paint(mx - 3, my, housing + 2 + mast * 2 / 3, 8, 1, 1, .metal(0x8C93A3)) }
+    s.paint(mx - 1, my - 1, housing + 2 + mast, 4, 4, 2, .glass(lamp, UInt8(min(255, 120 + rank * 26)))) }
+  private static func crag(_ s: inout Voxels, _ x: Int, _ y: Int, _ w: Int, _ d: Int, _ height: Int, _ seed: Int) {
+    let upper: UInt32 = seed % 3 == 0 ? 0x747787 : 0x676D80, lower: UInt32 = seed % 2 == 0 ? 0x494F68 : 0x555E76, shoulder = min(height / 2, 22 + seed % 14)
+    let breakZ = shoulder + (height - shoulder) * (4 + seed % 3) / 10
+    var top = 8
+    for (bottom, cut, tone) in [(shoulder, 1, upper), (breakZ, 2, lower), (height - (height - breakZ) / 2, 4, UInt32(0x434C65)), (height, 8, UInt32(0x3C435D))] {
+      let bevel = max(2, min(w, d) / 6), left = x + cut, back = y + cut, span = w - 2 * cut, depth = d - 2 * cut, h = bottom - top
+      s.lay(Ink(tone, .slate), (left + bevel, back, -bottom, span - 2 * bevel, depth, h), (left, back + bevel, -bottom, span, depth - 2 * bevel, h), (left + 2, back + 2, -bottom, span - 4, depth - 4, h))
+      if h > 7 { let facet: UInt32 = cut == 1 ? 0x848897 : 0x626C85, z = -bottom + h / 4
+        s.place((left + bevel + seed % 3, back + depth, z, span / 3, 1, h / 2, Ink(facet, .slate)), (left + span, back + bevel, z + 2, 1, depth / 3, h / 3, Ink(facet, .slate)),
+              (left + bevel, back + depth - 1, -bottom, span - 2 * bevel, 1, 2, Ink(0x373F56, .slate))) }
+      top = bottom } }
+  private static func moss(_ s: inout Voxels, _ x: Int, _ y: Int, acrossX: Bool, seed: Int) {
+    func tuft(_ along: Int, _ out: Int, _ z: Int, _ span: Int, _ depth: Int, _ h: Int, _ color: UInt32) {
+      s.paint(x + (acrossX ? along : out), y + (acrossX ? out : along), z, acrossX ? span : depth, acrossX ? depth : span, h, .leaf(color)) }
+    let base = -13 - seed % 12
+    tuft(-8, -5, base, 16, 7, 3, 0x667748)
+    tuft(-6, -3, base + 3, 9, 5, 2, 0x99A761)
+    for i in 0..<3 { for j in 0..<(3 + (seed / (i + 1)) % 9) { let t = seed + i * 19 + j, along = i * 5 - 6 + (t / 3) % 2, z = base - 4 * j
+        tuft(along, 1, z - 4, j < 3 ? 2 : 1, 1, 5, 0x506346)
+        tuft(along + (t % 2 == 0 ? -2 : 1), 1, z - 3, 2, 2, 2, t % 3 == 0 ? 0x90A159 : 0x71844C) } } }
+  private static func crystal(_ s: inout Voxels, _ cluster: IslandCrystal) {
+    let x = cluster.x, y = cluster.y, z = cluster.z, rank = cluster.rank, body: UInt32 = cluster.blue ? 0x67A7BE : 0x968ACD, glint: UInt32 = cluster.blue ? 0xACDFE3 : 0xD4C5F7
+    let glow = UInt8(min(160, 64 + rank * 18)), shine = UInt8(min(220, 98 + rank * 24))
+    for (dx, dy, base) in [(0, 0, 14), (-4, 3, 7), (3, -3, 9), (5, 3, 6), (-3, -4, 8)].prefix(rank >= 3 ? 5 : 3) { let h = cluster.shardHeight(base)
+      s.place((-2, -2, 0, 5, 5, h + 4, .glass(body, glow)), (0, 2, 0, 2, 1, h, .glass(glint, shine)), (-1, -1, -3, 3, 3, 3, .glass(body, glow &+ 10)), x: x + dx, y: y + dy, z: z - h) } }
+  static func vramTank(level: Int, pigment: UInt32, emission: UInt8) -> Voxels { .sculpt { s in let caseColor = Ink.metal(0x364650), trim = Ink.metal(0xA4B3A6), fill = level * 2
+    s.place((-19, -13, -12, 8, 26, 16, caseColor), (11, -13, -12, 8, 26, 16, caseColor), (-21, -15, 2, 42, 30, 5, caseColor), (-19, -13, 7, 38, 26, 25, .glass(0x294351)))
+    if fill > 0 { s.paint(-19, -13, 7, 38, 26, fill, .glass(pigment, emission)) }
+    if (1...11).contains(level) { s.paint(-19, -13, 7 + fill, 38, 26, 2, .glass(pigment, UInt8(clamping: Int(emission) + 30))) }
+    s.place((-20, -14, 7, 3, 28, 25, trim), (17, -14, 7, 3, 28, 25, trim), (-4, 13, 7, 3, 2, 24, caseColor))
+    for z in stride(from: 10, through: 28, by: 6) { s.paint(-1, 13, z, z == 22 ? 7 : 4, 2, 2, trim) }
+    s.place((-21, -15, 31, 42, 30, 4, trim), (-17, -11, 35, 34, 22, 3, caseColor), (-7, -4, 38, 14, 8, 4, trim)) } }
+  static func ownJobPennant(phase: Int) -> Voxels { .sculpt { s in s.place((-6, -5, -8, 12, 10, 11, .metal(0x454451)), (-2, -2, 2, 4, 4, 50, .metal(0xBD9560)), (-3, -3, 50, 6, 6, 5, .metal(0xF0CA72)))
+    for i in 0..<10 { let wave = sin(Double(phase - i) * .pi / 4), x = 1 + i * 4, y = Int((wave * Double(min(10, i * 2))).rounded()), z = 44 - i / 2 + Int((wave * 2).rounded())
+      let height = 20 - i, fabric = Ink(i % 3 == 0 ? 0xDA7F25 : 0xEBA533), badge = 8 - abs(4 - i) * 3
+      s.place((x, y, z - height, 5, 3, height, fabric), (x, y, z - 3, 5, 4, 3, 0xFFDB7C))
+      if badge > 0 { s.paint(x, y + 3, z - 9 - badge / 2, 5, 1, badge, 0xFFF3C5) } } } }
+  private static let releaseBeaconStand: [Voxels.Course] = [.init(-8, 16, 16, 10, 0x4A4E53, .metal), .init(2, 8, 8, 17, 0x71797B, .metal), .init(18, 18, 18, 5, 0x52433D, .metal)]
+  static func releaseBeacon(emission: UInt8) -> Voxels { .sculpt { s in s.courses(releaseBeaconStand)
+    s.place((-7, -7, 23, 14, 14, 11, .glass(0xFFAA43, emission)), (-5, 7, 26, 10, 1, 4, .glass(0xFFDE83, emission)), (7, -5, 26, 1, 10, 4, .glass(0xFFDE83, emission)))
+    s.posts(z: 22, rx: 8, ry: 8, size: 2, height: 13, 0x725751)
+    s.paint(-9, -9, 34, 18, 18, 3, .metal(0x4A4E53)) } }
+  static func dispatchCrates() -> Voxels { .sculpt { s in for y in [-12, 0, 10] { s.paint(-16, y, 0, 32, 4, 3, .timber(0x6A5140)) }
+    for x in pitches(-16, 16, 5) { s.paint(x, -13, 3, 4, 27, 3, .timber(0xB18559)) }
+    for (x, y, z, size) in [(-14, -11, 6, 17), (4, 0, 6, 11), (-12, -7, 23, 10)] { packedCrate(&s, x: x, y: y, z: z, size: size) } } }
+  static func packedCrate(_ s: inout Voxels, x: Int, y: Int, z: Int, size: Int) { s.paint(x, y, z, size, size, size, .timber(0xAE784A))
+    for n in [1, size - 3] { s.lay(.timber(0x714C39), (x, y + size, z + n, size, 1, 2), (x + size, y, z + n, 1, size, 2)) }
+    s.place((x + size / 2 - 1, y, z + size, 3, size, 1, .metal(0x3B8279)), (x + size / 2 - 1, y + size, z, 3, 1, size, .metal(0x3B8279)), (x + 2, y + size + 1, z + size / 2 - 2, 4, 1, 4, 0xE9DBAE)) }
+  private static let stanchion: [Voxels.Course] = [.init(0, 8, 8, 3, 0x3D3D45, .metal), .init(3, 4, 4, 17, 0xEB8F35, .matte), .init(10, 4, 4, 4, 0xFFF4D4, .matte), .init(20, 6, 6, 2, 0xEB8F35, .matte)]
+  static func reservationStanchions() -> Voxels { .sculpt { s in for x in [-11, 11] { s.courses(stanchion, x: x) }
+    for x in stride(from: -10, through: 10, by: 2) { s.paint(x, -1, 13 + abs(x) / 3, 3, 2, 2, .timber(0xF4C75D)) } } }
+  static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] { let w = Float(width), d = Float(depth), drop = Float(rockDepth(width, depth)), intensity = 0.15 + 0.39 * Float(night)
+    return [.init(position: .init(w * 0.61, d * 0.17, -drop * 0.77), color: 0x8ACDE9, radius: drop * 0.88, intensity: intensity),
+        .init(position: .init(-w * 0.15, d * 0.62, -drop * 0.61), color: 0xB9A6F5, radius: drop * 0.84, intensity: intensity * 0.8)] } }
 extension CityVoxelProps {
-    struct BridgeLayout: Sendable {
-        let halfLength, halfWidth, parapet, ground, foundation, pierCentre, pierHalf, cutwater: Int
-        private let columns: [Column]
-
-        private struct Column: Equatable, Sendable {
-            let deck: Int
-            let soffit: Int?
-            let bed: Int
-        }
-
-        static let current = BridgeLayout()
-
-        private init() {
-            let t = CityBridge.modelTexelsPerWorldUnit
-            let deck = CityBridge.deck
-            let bridge = CityBridge.shared
-            func localY(_ y: CGFloat) -> Int { Int(((y - deck.midY) * t).rounded()) }
-            func localZ(_ z: CGFloat) -> Int { Int(((z - CityWaterline.surfaceZ) * t).rounded()) }
-            let hl = Int((deck.height * t / 2).rounded())
-            let bedrock = localZ(CityBridge.foundationZ)
-            let street = localZ(0)
-            let north = localY(CityBridge.wetSpan.lowerBound), south = localY(CityBridge.wetSpan.upperBound)
-            halfLength = hl
-            halfWidth = Int((deck.width * t / 2).rounded())
-            parapet = Int((CityBridge.parapetDepth * t).rounded())
-            ground = street
-            foundation = bedrock
-            pierCentre = localY(CityBridge.crownY)
-            pierHalf = Int(((CityBridge.arches.pier.upperBound - CityBridge.crownY) * t).rounded())
-            cutwater = Int((CityBridge.cutwaterReach * t).rounded())
-            let spandrel = Int((CityBridge.spandrelDepth * t).rounded(.up))
-            columns = (-hl..<hl).map { y in
-                let worldY = deck.midY + (CGFloat(y) + 0.5) / t
-                let top = localZ(bridge.surfaceZ(alongY: worldY))
-                let soffit = bridge.soffitZ(alongY: worldY).map { min(top - spandrel, localZ($0)) }
-                return Column(deck: top, soffit: soffit, bed: (north..<south).contains(y) ? bedrock : street)
-            }
-        }
-
-        func deck(atColumn y: Int) -> Int { columns[y + halfLength].deck }
-        func soffit(atColumn y: Int) -> Int? { columns[y + halfLength].soffit }
-        func bed(atColumn y: Int) -> Int { columns[y + halfLength].bed }
-
-        fileprivate func deckRuns(from start: Int, to end: Int, _ body: (Int, Int, Int) -> Void) {
-            equalRuns(in: start..<end, value: deck(atColumn:), emit: body)
-        }
-
-        fileprivate func vaultRuns(_ body: (Int, Int, Int, Int, Bool) -> Void) {
-            equalRuns(in: -halfLength..<halfLength, value: { columns[$0 + halfLength] }) { y, depth, column in
-                body(y, depth, column.deck, column.soffit ?? column.bed, column.soffit != nil)
-            }
-        }
-    }
-
-    private static let cobbles: [UInt32] = [0x92908A, 0xA19A92, 0x827E7A, 0xA9A095, 0x8C8580]
-    private static let ashlar: [UInt32] = [0xB2A691, 0xA79A86, 0xBDB19C, 0x9E927F]
-    private static let wetAshlar: UInt32 = 0x748076
-    private static let coping: UInt32 = 0xD2C6AF
-    private static let portalStone: [UInt32] = [0xE2D3BA, 0xBFA98B, 0xD9C6A9, 0xCCB89B]
-
-    private static func hash(_ a: Int, _ b: Int) -> Int { Int(voxelHash(a, b) >> 7) }
-
-    static func bridgeSpan(aboveWaterOnly: Bool = false) -> CityVoxelStack {
-        let b = BridgeLayout.current
-        let hl = b.halfLength, hw = b.halfWidth, face = hw + b.parapet
-        let t = CityBridge.modelTexelsPerWorldUnit
-        let relief = Int((CityBridge.portalRelief * t).rounded())
-        let band = Int((CityBridge.portalBand * t).rounded())
-        var stack = CityVoxelStack()
-
-        // One cavity through the full width for each barrel, not a painted
-        // arch over a solid deck. The pier and both springings reach bedrock.
-        b.vaultRuns { y, depth, top, bed, vaulted in
-            let underside = aboveWaterOnly ? max(0, bed) : bed
-            stack.box(-face, y, underside, 2 * face, depth, top - underside, 0x776F63, material: .stone)
-            for side in [-1, 1] {
-                let x = side == -1 ? -face : face - 3
-                for course in stride(from: b.foundation, to: top, by: 3) {
-                    let low = max(course, underside), high = min(course + 3, top)
-                    guard high > low else { continue }
-                    let offset = ((course - b.foundation) / 3 & 1) * 4
-                    masonryRuns(y: y, depth: depth, phase: hl + offset, pitch: 8) { start, width, key in
-                        let stone = high <= 2 ? wetAshlar : ashlar[hash(course, key) % ashlar.count]
-                        stack.box(x, start, low, 3, width, high - low, stone, material: .stone)
-                    }
-                }
-                if vaulted {
-                    let front = side == -1 ? x - relief : x
-                    let height = min(band, top - underside - 1)
-                    masonryRuns(y: y, depth: depth, phase: hl, pitch: 6) { start, run, key in
-                        let stone = portalStone[hash(key, 19) % portalStone.count]
-                        stack.box(front, start, underside, 3 + relief, run, height, stone, material: .stone)
-                    }
-                }
-                stack.box(x, y, top - 2, 3, depth, 2, coping, material: .stone)
-            }
-        }
-
-        for (row, y) in stride(from: -hl, to: hl, by: 3).enumerated() {
-            let threshold = y < -hl + 6 || y >= hl - 6
-            let pitch = threshold ? 9 : 6
-            b.deckRuns(from: y, to: min(hl, y + (threshold ? 3 : 2))) { startY, depth, top in
-                var x = -hw - (row & 1) * (pitch / 2)
-                var stone = 0
-                while x < hw {
-                    let start = max(-hw, x), end = min(hw, x + pitch - 1)
-                    let tone = threshold ? ashlar[stone % ashlar.count] : cobbles[hash(row, stone) % cobbles.count]
-                    stack.box(start, startY, top - 1, end - start, depth, 1, tone, material: .stone)
-                    x += pitch
-                    stone += 1
-                }
-            }
-        }
-        let walk = Int((CityBridge.walkwayWidth * t).rounded())
-        for y in stride(from: -hl, to: hl, by: 8) {
-            b.deckRuns(from: y, to: min(y + 8, hl)) { start, depth, top in
-                let stone: UInt32 = ((y + hl) / 8).isMultiple(of: 2) ? 0xBBAE9D : 0xADA397
-                for x in [-hw, hw - walk] { stack.box(x, start, top - 1, walk, depth, 1, stone, material: .stone) }
-                for x in [-hw + walk, hw - walk - 2] { stack.box(x, start, top - 1, 2, depth, 1, coping, material: .stone) }
-            }
-        }
-
-        let shoulder = min(b.deck(atColumn: b.pierCentre) - 4, Int((CityBridge.cutwaterRise * t).rounded()))
-        let footing = aboveWaterOnly ? 0 : b.foundation
-        for k in 0..<b.cutwater {
-            let half = max(1, b.pierHalf * (b.cutwater - k) / b.cutwater)
-            let top = shoulder - k * (shoulder - 3) / b.cutwater
-            for side in [-1, 1] {
-                let x = side == 1 ? face + k : -face - k - 1
-                let y = b.pierCentre - half - side * k / 4
-                let stone: UInt32 = side == 1 ? 0xC0AA8D : 0xAA947D
-                stack.box(x, y, footing, 1, 2 * half, top - footing, stone, material: .stone)
-                stack.box(x, y, max(-1, footing), 1, 2 * half, aboveWaterOnly ? 3 : 4, wetAshlar, material: .stone)
-                stack.box(x, y, top - 2, 1, 2 * half, 2, coping, material: .stone)
-            }
-        }
-        return stack
-    }
-
-    /// Side-local X, but the same world-Y profile and vertical pivot as the span.
-    static func bridgeParapet() -> CityVoxelStack {
-        let b = BridgeLayout.current
-        let hl = b.halfLength, p = b.parapet, x = -p / 2
-        var stack = CityVoxelStack()
-        b.deckRuns(from: -hl, to: hl) { y, depth, z in
-            for course in 0..<2 {
-                masonryRuns(y: y, depth: depth, phase: hl + course * 4, pitch: 8) { start, run, key in
-                    stack.box(x, start, z + course * 2, p, run, 2, ashlar[hash(course, key) % ashlar.count], material: .stone)
-                }
-            }
-            stack.box(x - 1, y, z + 4, p + 2, depth, 1, coping, material: .stone)
-            stack.box(-1, y, z + 7, 2, depth, 1, woodEdge, material: .wood)
-        }
-        for post in stride(from: -hl + 9, to: hl - 9, by: 12) where abs(post - b.pierCentre) > 8 {
-            stack.box(-1, post, b.deck(atColumn: post) + 5, 2, 2, 2, endGrain, material: .wood)
-        }
-        let top = parapetTopTexels
-        for centre in [-hl + 6, b.pierCentre, hl - 6] {
-            let z = b.deck(atColumn: centre)
-            b.deckRuns(from: centre - 5, to: centre + 5) { y, depth, deckZ in
-                stack.box(x - 1, y, deckZ, p + 2, depth, z + top - 1 - deckZ, 0xBDB19C, material: .stone)
-            }
-            stack.box(x - 2, centre - 6, z + top - 1, p + 4, 12, 1, 0xD8CCB5, material: .stone)
-        }
-        return stack
-    }
-
-    static func bridgeWaterCaster() -> CityVoxelStack {
-        let deck = CityBridge.deck
-        let water = CityWaterline.surfaceZ
-        let t = Float(CityBridge.modelTexelsPerWorldUnit)
-        let parapet = bridgeParapet()
-        var stack = bridgeSpan()
-        for socket in CityBridge.lampSockets { stack.add(parapet, at: SIMD3((socket.x - Float(deck.midX)) * t, 0, 0), reversed: false) }
-        stack.magnify(by: Float(CityBridge.modelScale))
-        let lantern = lantern(emission: 0)
-        let density = Float(CityScale.groundTexelsPerWorldUnit)
-        for socket in CityBridge.lampSockets {
-            stack.add(lantern, at: SIMD3(socket.x - Float(deck.midX), socket.y - Float(deck.midY),
-                                        Float(CityBridge.lampBaseZ - water)) * density, reversed: false)
-        }
-        return stack
-    }
-
-    static let parapetTopTexels = 10
-}
-
-/// Deterministic shoreline scatter for the recessed river: boulders and reed
-/// tufts at the foot of the banks, plus the river island's boulder, reeds and
-/// picnic lantern. Positions depend only on the authored river, so every
-/// scenario shares them.
+  static func picnicBlanket() -> Voxels { .prop(Model.picnicBlanket) { s, x0, y0, w, d, _ in let check = 5, tones: [UInt32] = [0xC4474A, 0xE59A92, 0xF4E6D2]
+    scanTiles(d / check, w / check) { j, i in s.paint(x0 + i * check, y0 + j * check, 0, check, check, 1, Ink(tones[(i & 1) + (j & 1)])) }
+    s.lay(0xA9393D, (x0, y0 + d - 1, 0, w, 1, 1), (x0 + w - 1, y0, 0, 1, d, 1))
+    for (px, py, snack) in [(-12, 6, UInt32(0xD7A04A)), (8, -10, UInt32(0x7FAF5A))] {
+      s.place((px - 3, py - 3, 1, 6, 6, 1, .stone(0xF7F2E6)), (px - 3, py + 2, 1, 6, 1, 1, .stone(0xD9D2C2)), (px - 1, py - 1, 1, 2, 2, 1, Ink(snack))) } } }
+  static func picnicBasket() -> Voxels { .prop(Model.picnicBasket) { s, x0, y0, w, d, h in let body = h - 3
+    for z in 0..<body { s.paint(x0, y0, z, w, d, 1, .timber(z & 1 == 0 ? 0xB98A4E : 0x9A6B3A)) }
+    s.place((x0, y0, body, w, d, 1, .timber(0xC79A5C)), (x0 + 2, y0 + 1, body, 4, d - 2, 1, 0xC4474A),
+          (x0 + 1, -1, body + 1, 1, 2, 2, .timber(0x7C5530)), (x0 + w - 2, -1, body + 1, 1, 2, 2, .timber(0x7C5530)), (x0 + 1, -1, h - 1, w - 2, 2, 1, .timber(0x8E6338))) } }
+  static let kiteTailTexels = 16
+  static func kite(frame: Int) -> Voxels { .sculpt { s in let size = Model.kite, half = size.lengthTexels / 2, rows = size.heightTexels, base = kiteTailTexels, spar = rows - 5, frameWood = Ink.timber(0x5B3A28)
+    for row in 0..<rows { let reach = min(half, row < rows / 2 ? row + 1 : rows - row), z = base + row, upper = row >= rows / 2
+      if row == spar { s.paint(-reach, -1, z, 2 * reach, 2, 1, frameWood) }
+      else { s.place((-reach, -1, z, reach, 2, 1, Ink(upper ? 0xD84A3F : 0xF2C14E)), (1, -1, z, reach - 1, 2, 1, Ink(upper ? 0xF2C14E : 0xD84A3F)), (0, -1, z, 1, 2, 1, frameWood)) } }
+    let phase = Double(frame & 3) * .pi / 2
+    for row in 0..<base { let sway = Int((2.2 * sin(Double(base - row) * 0.42 + phase) * Double(base - row) / Double(base)).rounded())
+      s.paint(sway, 0, row, 1, 1, 1, 0x3E3A45)
+      if row % 5 == 3 { s.lay(Ink(row == 8 ? 0x5E9FD6 : 0xE0605A), (sway - 2, 0, row, 2, 1, 1), (sway + 1, 0, row, 2, 1, 1)) } } } }
+  private static let ballProfile: [Voxels.Course] = { let span = 2 * (Model.playBall.lengthTexels / 2), core = span - 2
+    return [.init(0, core, core, 1, 0xC23B37), .init(1, span, core, core, 0xE2544A),
+      .init(1, core, span, core, 0xE2544A), .init(2, core, span, 1, 0xF6F0E2), .init(2, span, core, 1, 0xF6F0E2), .init(span - 1, core, core, 1, 0xF6E06A)] }()
+  static func playBall() -> Voxels { .sculpt { s in s.courses(ballProfile) } }
+  static func gardenBed() -> Voxels { .prop(Model.gardenBed) { s, x, y, w, d, h in let wood = Ink.timber(0x8A5A38), lit = Ink.timber(0xA9744A), wall = h - 3, soil = wall - 1
+    s.place((x + 2, y + 2, 0, w - 4, d - 4, soil, 0x4A3326), (x, y, 0, w, 2, wall, wood), (x, y + 2, 0, 2, d - 4, wall, wood), (x + w - 2, y + 2, 0, 2, d - 4, wall, lit),
+          (x, y + d - 2, 0, w, 2, wall, lit), (x, y + d - 2, wall / 2, w, 2, 1, wood), (x + w - 2, y + 2, wall / 2, 2, d - 4, 1, wood))
+    for (u, v) in [(-10, -3), (-5, 1), (0, -3), (5, 1)] { s.place((-1, -1, 0, 3, 3, 1, .leaf(0x5C8C3E)), (-1, 0, 1, 3, 2, 1, .leaf(0x86B450)), x: u, y: v, z: soil) }
+    s.place((9, -4, 0, 2, 2, 3, .leaf(0x4F7A34)), (8, -5, 2, 4, 3, 1, .leaf(0x63913F)), (11, -3, 1, 1, 1, 1, 0xD9402F), (8, -4, 3, 2, 1, 1, 0xE0472F), z: soil)
+    for mx in [3, 8] { s.layers(mx, 3, 2, 2, (soil, 1, .leaf(0x5A8A3A)), (soil + 1, 1, 0xF2A13A)) } } }
+  static func wateringCan() -> Voxels { .prop(Model.wateringCan) { s, x, y, _, _, h in let zinc = Ink.metal(0x8C9BA4), rim = Ink.metal(0xB3C0C7), handle = Ink.metal(0x6F7C85)
+    s.place((x + 1, y, 0, 5, -2 * y, h - 2, zinc), (x + 1, y, h - 3, 5, -2 * y, 1, rim), (x, -1, 1, 1, 2, h - 2, handle), (x, -1, h - 1, 4, 2, 1, handle))
+    for i in 0...1 { s.paint(i - x - 2, 0, i + 2, 1, 1, 2, zinc) }
+    s.paint(-x - 1, -1, h - 1, 1, 2, 1, rim) } }
+  static func bistroTable(candle: UInt8 = 0) -> Voxels { .sculpt { s in let size = Model.bistroTable, r = size.lengthTexels / 2, h = size.heightTexels, top = h - 1
+    s.cross(z: 0, span: 8, thickness: 2, height: 1, color: iron, material: .metal)
+    s.paint(-1, -1, 1, 2, 2, top - 2, edge)
+    Voxels.roundRows(r, step: 1) { row, reach in s.layers(-reach, row, 2 * reach, 1, (top - 2, 1, grain), (top - 1, 1, row & 1 == 0 ? plank : oak)) }
+    for (cx, cy) in [(-4, 1), (3, -3)] { s.place((cx, cy, top, 2, 2, 1, .stone(0xF3EEE4)), (cx, cy, top, 1, 1, 1, 0x6B4630)) }
+    if candle > 0 { s.paint(0, 2, top, 1, 1, 1, .glass(0xFFD27A, candle)) } } }
+  static func bistroChairSeat() -> Voxels { .sculpt { s in let half = Model.bistroChair.widthTexels / 2, seat = Scale.bistroChairSeatHeightTexels
+    Voxels.corners(x: (-3, 1), y: (-half, half - 1)) { s.paint($0, $1, 0, 1, 1, seat - 1, steel) }
+    s.paint(-3, -half, seat - 1, 5, 2 * half, 1, .timber(0xB65B4B)) } }
+  static func bistroChairBack() -> Voxels { .prop(Model.bistroChair) { s, x, y, _, _, h in for side in [y, -y - 1] { s.paint(x, side, 0, 1, 1, h, steel) }
+    s.layers(x, y, 1, -2 * y, (h - 4, 3, .timber(0xB65B4B)), (h - 1, 1, .timber(0xCF7A63))) } } }
+extension CityVoxelProps {
+  static let fountainFrames = 4
+  static func fountain(frame: Int, glow: UInt8 = 0, pressure: Int = 2, waterOn: Bool = true) -> Voxels { .sculpt { s in
+    let size = Model.fountain, a = size.lengthTexels / 2, h = size.heightTexels, stone = Ink.stone(0xBFB29C), lit = Ink.stone(0xD8CCB5), deep = Ink.stone(0x9C907E), pool = Ink.glass(0x6DB7D6, glow / 3)
+    func bowl(_ outer: Int, _ inner: Int, _ z: Int, _ h: Int, _ pigment: (Int) -> Ink) { let diagonal = CGFloat(2).squareRoot(), outerCut = Int(CGFloat(outer) * diagonal), innerCut = Int(CGFloat(inner) * diagonal)
+      for y in pitches(-outer, outer, 2) { let d = min(2, outer - y), center = abs(y >= 0 ? y + d : y), r = min(outer, outerCut - center), hole = center < inner ? min(inner, innerCut - center) : 0
+        guard r > 0 else { continue }
+        s.paint(-r, y, z, hole > 0 ? r - hole : 2 * r, d, h, pigment(y))
+        if hole > 0 { s.paint(hole, y, z, r - hole, d, h, pigment(y + 1)) } } }
+    bowl(a, 0, 0, 2) { _ in deep }
+    bowl(a - 2, a - 8, 2, 5) { ($0 / 6) & 1 == 0 ? stone : .stone(0xB0A38D) }
+    bowl(a - 1, a - 8, 7, 1) { _ in lit }
+    bowl(a - 8, 0, 2, 4) { ($0 / 4) & 1 == 0 ? .glass(0x5FA9CC, glow / 3) : pool }
+    bowl(7, 0, 6, 10) { $0 < 0 ? deep : stone }
+    for (r, inner, z, height, paint) in [(17, 13, 16, 3, stone), (17, 13, 19, 1, lit), (13, 0, 16, 2, pool), (4, 0, 18, 4, stone), (2, 0, 22, 3, bronze)] { bowl(r, inner, z, height) { _ in paint } }
+    let lamp = Int(CGFloat(a - 4) * 0.70)
+    Voxels.corners(x: (-1, 1), y: (-1, 1)) { sx, sy in s.layers(sx * lamp - 1, sy * lamp - 1, 2, 2, (8, 2, bronze), (10, 2, .glass(0xFFD38A, glow))) }
+    guard waterOn else { return }
+    let jetHeight = h - (2 - pressure) * (h - 26) / 3
+    s.paint(-1, -1, 25, pressure > 0 ? 2 : 1, pressure > 0 ? 2 : 1, jetHeight - 25, .glass(0xD6EEF8, 24))
+    let f = frame % fountainFrames, drops = 2 + pressure * 2
+    for k in 0..<drops { let angle = (Double(k) + Double(f) * 0.25) * 2 * .pi / Double(drops), (c, sine) = (cos(angle), sin(angle))
+      let drops: [(Double, Int, Ink)] = [(9, min(jetHeight - 1, 24 + (k + f) % 3), .glass(0xF2FBFF, 36)), (19, 12 + (k + f) % 4, .glass(0xE4F5FD, 30)), (30, 6, .glass(0xF6FCFF, 20))]
+      for (r, z, tint) in drops { s.paint(Int((c * r).rounded()), Int((sine * r).rounded()), z, 1, 1, 1, tint) } } } }
+  static let fountainLightHeight: CGFloat = 0.45, fountainLightColor: UInt32 = 0xFFC27A
+  private static let cartBody: [Voxels.Block] = [.init(-18, -11, 8, 36, 22, 16, 0x4F8C88, .wood), .init(-18, 10, 8, 36, 1, 16, 0x68A6A0, .wood),
+    .init(-18, -11, 8, 36, 22, 2, 0x3E6C69, .wood), .init(-11, 11, 13, 22, 1, 8, 0xEADBC2, .wood), .init(-3, 11, 15, 5, 1, 4, 0x6B4630), .init(2, 11, 16, 1, 1, 2, 0x6B4630),
+    .init(-19, -12, 24, 38, 24, 2, wood, .wood), .init(-19, 11, 24, 38, 1, 2, woodEdge, .wood), .init(8, -6, 26, 5, 5, 6, 0xB9BEC2, .metal), .init(9, -5, 32, 3, 3, 1, brass, .metal)]
+  static func vendorCart(frame: Int, lantern: UInt8 = 0, bounce: Int = 0) -> Voxels { .sculpt { s in let size = Model.cart, half = size.lengthTexels / 2, side = size.widthTexels / 2, h = size.heightTexels, awningZ = 40
+    for wy in [-13, 11] { let face = wy > 0 ? wy + 1 : wy
+      Voxels.roundRows(7, step: 1) { row, reach in let z = row + 7, dz = Double(row) + 0.5, inner = Int(max(0, 25 - dz * dz).squareRoot().rounded())
+        s.paint(-6 - reach, wy, z, 2 * reach, 2, 1, .metal(0x3A3230))
+        for x in -inner..<inner { let dx = Double(x) + 0.5, spoke = abs(dx) < 1 || abs(dz) < 1 || abs(abs(dx) - abs(dz)) < 0.8
+          s.paint(-6 + x, face, z, 1, 1, 1, spoke ? oak : .timber(0x4A3A30)) } }
+      s.paint(-7, face, 6, 2, 1, 2, bronze) }
+    s.stamp(cartBody)
+    for cx in [-10, -6, -2] { s.paint(cx, 4, 26, 2, 2, 2, .stone(0xF3EEE4)) }
+    s.place((18, -8, 20, 4, 2, 2, steel), (18, 6, 20, 4, 2, 2, steel), (21, -8, 20, 1, 16, 2, grain))
+    Voxels.corners(x: (-17, 15), y: (-11, 9)) { s.paint($0, $1, 26, 2, 2, awningZ - 26, steel) }
+    for (stripe, x) in pitches(-half, half, 4).enumerated() { let width = min(4, half - x), red = stripe % 2 == 0, color: UInt32 = red ? 0xD9534A : 0xF6EBDD
+      s.lay(Ink(color), (x, -15, awningZ, width, 30, 3), (x, 14, awningZ - (red ? 3 : 2), width, 1, 3)) }
+    s.place((-half, -15, awningZ + 3, 2 * half, 30, 1, 0xC2463E), (0, 12, awningZ - 3, 1, 1, 3, steel), (-1, 11, awningZ - 7, 3, 3, 4, .glass(0xFFC779, lantern)))
+    let balloons: [(Int, Int, UInt32)] = [(-16, -18, 0xE85D5D), (-11, -side + 2, 0xF2C14E), (-20, -14, 0x5EA4D8), (-9, -14, 0x7CC07A), (-15, -side + 3, 0xC77DD0)], knot = (x: -16, y: -10, z: awningZ + 4)
+    for (index, (bx, by, colour)) in balloons.enumerated() { let bob = Int((sin(Double(frame & 3) * .pi / 2 + Double(index) * 1.3) * 1.2).rounded()), rest = h - (index % 2) * 3 - (index == 4 ? 2 : 0)
+      let top = index == 0 ? h : max(knot.z + 6, min(h, rest + min(0, bob) + (index % 2 == 0 ? -bounce : bounce))), rise = top - 4 - knot.z
+      for step in 0..<rise { let t = Double(step) / Double(max(1, rise)), sx = knot.x + Int((Double(bx - knot.x) * t).rounded()), sy = knot.y + Int((Double(by - knot.y) * t).rounded())
+        s.paint(sx, sy, knot.z + step, 1, 1, 1, 0xE9E3D8) }
+      s.lay(Ink(colour), (bx - 1, by - 1, top - 4, 3, 3, 4), (bx - 2, by - 1, top - 3, 5, 3, 2), (bx - 1, by - 2, top - 3, 3, 5, 2)) } } }
+  static var cartLanternHeight: CGFloat { Scale.world(35) } }
+private func voxelHash(_ x: Int, _ y: Int, _ seed: Int = 0) -> UInt32 { let bits = UInt32(truncatingIfNeeded: x &* 73_856_093 ^ y &* 19_349_663 ^ seed &* 83_492_791)
+  return (bits ^ (bits >> 13)) &* 0x5BD1E995 }
+private func equalRuns<Value: Equatable>(in range: Range<Int>, maximum: Int = .max, value: (Int) -> Value, emit: (Int, Int, Value) -> Void) { var start = range.lowerBound
+  while start < range.upperBound { let current = value(start)
+    var end = start + 1
+    while end < range.upperBound, end - start < maximum, value(end) == current { end += 1 }
+    emit(start, end - start, current)
+    start = end } }
+private extension Voxels {
+  mutating func stoneRun(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ depth: Int, _ h: Int, _ phase: Int, _ pitch: Int, _ tone: (Int) -> UInt32) { var start = y
+    while start < y + depth { let key = start + phase, run = min(pitch - key % pitch, y + depth - start)
+      paint(x, start, z, w, run, h, .stone(tone(key / pitch)))
+      start += run } } }
+struct CityTerrainField {
+  static let scale: CGFloat = 2, pitch: CGFloat = 0.5, chunkSide: CGFloat = 12
+  private static let texelsPerUnit = Scale.groundTexelsPerWorldUnit / scale, cellTexels = Int(pitch * texelsPerUnit), chunkCells = Int(chunkSide / pitch)
+  struct Chunk { let key: String, origin: CGPoint, box: CityWorldBox, screenBounds: CGRect, stack: Voxels }
+  var bounds: CGRect { grid.bounds }
+  let chunks: [Chunk], projectedBounds: CGRect, canyon: CanyonTerrain?
+  private let index: CitySceneStaticPaths.ProjectedCullIndex, grid: Grid, river, island: CityOccupancy.Polygon?
+  init(bounds: CGRect, roads: CityRoadNetwork, occupancy: CityOccupancy, reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)], canyon: CanyonTerrain? = nil) {
+    var grid = Grid(bounds: bounds)
+    for r in roads.segments { let pad = r.hasSidewalks ? CityRoadNetwork.sidewalkWidth(forHalf: r.half) : 0
+      if r.isHorizontal || r.isVertical { grid.flatten(roads.asphaltRect(for: r).cityInset(-pad), skirt: r.layer == .country ? 2.1 : 1.5) }
+      else { grid.flatten(from: r.a, to: r.b, reach: r.half + pad, skirt: 2.1) } }
+    for f in occupancy.footprints { switch f.tag {
+      case .plot, .parkingLot, .parkingDriveway, .campClearing, .bridge: grid.flatten(f.rect, skirt: 2.2)
+      case .activity, .fixture, .prop, .lamp, .intersection, .parkedCar: grid.flatten(f.rect, skirt: 1.5)
+      default: break } }
+    for r in reserves { grid.flatten(r, skirt: 2.5) }
+    if let canyon { grid.flatten(canyon.rim, skirt: 2.5) }
+    (self.canyon, river, self.island) = (canyon, occupancy.polygons.first { $0.tag == .river }, island.isEmpty ? nil : .init(points: island.map(CGPoint.init(city:)), tag: .terrain))
+    if let river { grid.flatten(river, skirt: 2.5) }
+    grid.shape(hills: hills)
+    (self.grid, chunks) = (grid, grid.makeChunks())
+    let screens = chunks.map(\.screenBounds)
+    (projectedBounds, index) = (screens.reduce(CGRect.null) { $0.union($1) }, .init(bounds: screens, cellSize: 85)) }
+  func elevation(_ x: CGFloat, _ y: CGFloat) -> CGFloat { let point = CGPoint(x: x, y: y)
+    if let bed = canyon?.bedrockZ(at: point) { return max(bed, CanyonTerrain.waterZ) }
+    if river?.contains(point) == true, island?.contains(point) != true { return Water.surfaceZ }
+    return grid.cellIndex(x, y).map { CGFloat(grid.heights[$0]) / Self.texelsPerUnit } ?? 0 }
+  func visibleChunks(intersecting rect: CGRect) -> [Int] { index.indices(intersecting: rect) }
+  func foothillPines(avoiding forest: [Tree], occupancy: CityOccupancy) -> [Tree] { var pines: [Tree] = []
+    let (rows, columns) = (grid.rows, grid.columns), site = 7
+    let blocked: Set<CityOccupancy.Tag> = [.road, .avenue, .river, .bridge, .parkingLot, .parkingDriveway, .plot, .lamp, .campground, .campClearing, .woodland, .prop, .parkedCar, .activity, .fixture, .tree]
+    scanTiles(columns - 1, rows - 1, from: (1, 1), step: site) { col, row in let grove = Self.noise(CGFloat(col) / 19, CGFloat(row) / 19, 53)
+      if grove < -0.34 || (grove < 0.12 && Self.hash(col, row, 43) % 3 == 0) { return }
+      var best: (rank: Int, i: Int, j: Int, roll: Int)?
+      scanTiles(min(col + site, columns - 1), min(row + site, rows - 1), from: (col, row)) { i, j in let k = j * columns + i, h = grid.heights[k]
+        guard (36...108).contains(h), grid.mask[k] == 255 else { return }
+        let w = grid.heights[k - 1], e = grid.heights[k + 1], n = grid.heights[k - columns], s = grid.heights[k + columns], step = Int(max(h, w, e, n, s) - min(h, w, e, n, s))
+        guard step <= 12 else { return }
+        let roll = Self.hash(i, j, 47), rank = roll % 64 - step * 5
+        if rank > (best?.rank ?? .min) { best = (rank, i, j, roll) } }
+      guard let (_, i, j, roll) = best else { return }
+      let p = grid.center(i, j), x = p.x + CGFloat(roll % 13 - 6) * 0.004, y = p.y + CGFloat(roll / 13 % 13 - 6) * 0.004
+      func clear(_ trees: [Tree], _ gap: CGFloat) -> Bool { !trees.contains { abs($0.x - x) < gap && abs($0.y - y) < gap } }
+      guard clear(forest, 2.4), clear(pines, 2), occupancy.isClear(rect: CGPoint(x: x, y: y).citySquare(0.7), blockedBy: blocked) else { return }
+      pines.append(.init(x: x, y: y, size: 2.7 + CGFloat(roll % 8) * 0.1, prefersPine: true)) }
+    return pines }
+  func contactSurface(x: CGFloat, y: CGFloat, radius: CGFloat, z: CGFloat) -> Path { var path = Path()
+    guard let center = grid.cellIndex(x, y) else { return path }
+    let pitch = Self.pitch, r = Int(ceil(radius / pitch)), i = center % grid.columns, j = center / grid.columns, h = Int16((z * Self.texelsPerUnit).rounded())
+    scanTiles(min(grid.columns, i + r + 1), min(grid.rows, j + r + 1), from: (max(0, i - r), max(0, j - r))) { col, row in guard grid.heights[row * grid.columns + col] == h else { return }
+      let x = bounds.minX + CGFloat(col) * pitch, y = bounds.minY + CGFloat(row) * pitch
+      path.move(to: Iso.project(x, y, z))
+      path.addLine(to: Iso.project(x + pitch, y, z))
+      path.addLine(to: Iso.project(x + pitch, y + pitch, z))
+      path.addLine(to: Iso.project(x, y + pitch, z))
+      path.closeSubpath() }
+    return path }
+  private struct Grid { let bounds: CGRect, columns, rows: Int
+    var heights: [Int16], mask: [UInt8]
+    init(bounds: CGRect) { (self.bounds, columns, rows) = (bounds, Int(bounds.width / pitch), Int(bounds.height / pitch))
+      (heights, mask) = (.init(repeating: 0, count: columns * rows), .init(repeating: 255, count: columns * rows)) }
+    func cellIndex(_ x: CGFloat, _ y: CGFloat) -> Int? { let u = (x - bounds.minX) / pitch, v = (y - bounds.minY) / pitch
+      return u >= 0 && v >= 0 && u < CGFloat(columns) && v < CGFloat(rows) ? Int(v) * columns + Int(u) : nil }
+    func center(_ i: Int, _ j: Int) -> CGPoint { .init(x: bounds.minX + (CGFloat(i) + 0.5) * pitch, y: bounds.minY + (CGFloat(j) + 0.5) * pitch) }
+    private static let cellMargin = pitch * 2.squareRoot() / 2
+    private mutating func cells(_ rect: CGRect, _ visit: (inout Self, Int, CGPoint) -> Void) {
+      let left = max(0, Int(((rect.minX - bounds.minX) / pitch).rounded(.down))), top = max(0, Int(((rect.minY - bounds.minY) / pitch).rounded(.down)))
+      let right = min(columns, Int(ceil((rect.maxX - bounds.minX) / pitch))), bottom = min(rows, Int(ceil((rect.maxY - bounds.minY) / pitch)))
+      scanTiles(right, bottom, from: (left, top)) { i, j in let k = j * columns + i
+        if mask[k] != 0 { visit(&self, k, center(i, j)) } } }
+    private mutating func grade(_ rect: CGRect, skirt: CGFloat, distance: (CGPoint) -> CGFloat) { cells(rect.cityInset(-skirt - Self.cellMargin)) { grid, k, p in let d = max(0, distance(p) - Self.cellMargin)
+        if d < skirt { grid.mask[k] = min(grid.mask[k], UInt8((Field.ease(d / skirt) * 255).rounded())) } } }
+    mutating func flatten(_ rect: CGRect, skirt: CGFloat) { grade(rect, skirt: skirt, distance: rect.cityDistance(to:)) }
+    mutating func flatten(from a: CGPoint, to b: CGPoint, reach: CGFloat, skirt: CGFloat) { grade(CGRect.citySpan(a, b).cityInset(-reach), skirt: skirt) { cityPointSegmentDistance($0, a, b) - reach } }
+    mutating func flatten(_ polygon: CityOccupancy.Polygon, skirt: CGFloat) { cells(polygon.bounds) { grid, k, p in if polygon.contains(p) { grid.mask[k] = 0 } }
+      for i in polygon.points.indices { flatten(from: polygon.points[i], to: polygon.points[(i + 1) % polygon.points.count], reach: 0, skirt: skirt) } }
+    mutating func shape(hills: [CitySceneStaticPaths.Hill]) { func offset(_ n: Int) -> CGFloat { (CGFloat(n) + 0.5) * pitch }
+      let north = (0..<columns).map { Ridge(along: offset($0), length: bounds.width, phase: 0.7) }, west = (0..<rows).map { Ridge(along: offset($0), length: bounds.height, phase: 1.5) }
+      scanTiles(columns, rows) { i, j in let k = j * columns + i
+        guard mask[k] != 0 else { return }
+        let height = Field.highland(offset(i), offset(j), width: bounds.width, depth: bounds.height, north: north[i], west: west[j])
+        heights[k] = Self.quantize(height, mask: mask[k]) }
+      for hill in hills { cells(CityVoxelTerrain.hillFootprint(hill)) { grid, k, p in let x = (p.x - hill.x) / hill.radius, y = (p.y - hill.y) / hill.radius, radius = hypot(x, y)
+          guard radius < 1 else { return }
+          let lobes = 0.91 + 0.09 * Field.noise(x * 2.8, y * 2.8, 18), t = (radius - 0.12) / (lobes - 0.12)
+          grid.heights[k] = max(grid.heights[k], Self.quantize(hill.height * (1 - Field.ease(t)), mask: grid.mask[k])) } } }
+    /// Ease low shoulders twice, then snap all heights down to a terrain course.
+    private static func quantize(_ height: CGFloat, mask: UInt8) -> Int16 { let grade = CGFloat(mask) / 255, z = height * grade * (height < 1 ? grade : 1), pitch = z < 2 ? 3 : z < 6 ? 6 : 12
+      return Int16(Int((z * texelsPerUnit / CGFloat(pitch)).rounded(.down)) * pitch) }
+    private func height(_ i: Int, _ j: Int) -> Int { i >= 0 && i < columns && j >= 0 && j < rows ? Int(heights[j * columns + i]) : 0 }
+    private func floor(_ i: Int, _ j: Int, top: Int) -> Int { min(top, height(i + 1, j), height(i, j + 1)) }
+    private typealias Cap = Voxels.Paint
+    private static let meadow: [Cap] = [Ink(0x9BA499, .meadow), Ink(0x97A095, .meadow), Ink(0x9EA79B, .meadow)], grass: [Cap] = [.leaf(0x87977A), .leaf(0x8B987B), .leaf(0x929C7E)]
+    private static let alpine: [Cap] = [Ink(0x7D8673, .slate), Ink(0x8C9381, .slate), .leaf(0x81906B)], granite: [Cap] = [.stone(0x9DA7AB), .stone(0xA5AFAB), Ink(0x949DA5, .slate)]
+    private static let snow: [Cap] = [0xD8E5E6, 0xEDF1E9, 0xDEE6E7], sediment: [Cap] = [0x7C7357, .leaf(0x778557), .stone(0x737C58)]
+    private static let rock: [Cap] = [Ink(0x727B80, .slate), .stone(0x83898A), .stone(0x84847D)]
+    private func cap(_ i: Int, _ j: Int, top: Int) -> Cap { let tone = Field.hash(i / 3, j / 3, 31), z = CGFloat(top) / texelsPerUnit, t = tone % 3, rise = CGFloat(tone % 4)
+      if z > 10.8 && z > 12 + 1.2 * Field.noise(CGFloat(i) / 11, CGFloat(j) / 11, 39) { return Self.snow[t] }
+      if z > 6.2 + rise * 0.24 { return Self.granite[t] }
+      if z > 3.3 + rise * 0.38 || (z > 1 && tone % 7 == 0) || (z > 0.75 && mask[j * columns + i] < 170) { return Self.alpine[t] }
+      return (z < 1.35 ? Self.meadow : Self.grass)[t] }
+    func makeChunks() -> [Chunk] { var chunks = [Chunk]()
+      scanTiles(columns, rows, step: chunkCells) { i, j in if let cell = makeChunk(i, j) { chunks.append(cell) } }
+      return chunks }
+    private func makeChunk(_ col: Int, _ row: Int) -> Chunk? {
+      let endX = min(col + chunkCells, columns), endY = min(row + chunkCells, rows), origin = CGPoint(x: bounds.minX + CGFloat(col) * pitch, y: bounds.minY + CGFloat(row) * pitch)
+      var stack = Voxels(silhouetteInk: false), digest: UInt64 = 14_695_981_039_346_656_037, lo = (x: endX, y: endY, z: Int.max), hi = (x: col, y: row, z: 0)
+      func emit(_ x: Int, _ y: Int, _ z: Int, _ width: Int, _ height: Int, _ color: Cap) { stack.paint(x, y, z, width, cellTexels, height, color)
+        let shape = UInt64(x) << 40 | UInt64(y) << 16 | UInt64(z), paint = UInt64(width) << 48 | UInt64(height) << 32 | UInt64(color.material.rawValue) << 24 | UInt64(color.color)
+        digest = ((digest ^ shape) &* 1_099_511_628_211 ^ paint) &* 1_099_511_628_211 }
+      for j in row..<endY { var i = col
+        while i < endX { let top = height(i, j), start = i
+          i += 1
+          guard top > 0 else { continue }
+          let surface = cap(start, j, top: top)
+          var bottom = floor(start, j, top: top)
+          while i < endX, height(i, j) == top, cap(i, j, top: top) == surface { (bottom, i) = (min(bottom, floor(i, j, top: top)), i + 1) }
+          let x = (start - col) * cellTexels, y = (j - row) * cellTexels, width = (i - start) * cellTexels, capDepth = top - (top > 192 ? 3 : 2), capBase = top <= 15 ? min(bottom, capDepth) : capDepth
+          var z = min(bottom, capBase)
+          lo = (min(lo.x, start), min(lo.y, j), min(lo.z, z))
+          hi = (max(hi.x, i), max(hi.y, j + 1), max(hi.z, top))
+          while z < capBase { let band = z / 6, upper = min(capBase, (band + 1) * 6), strata = z < 48 ? Self.sediment : Self.rock
+            emit(x, y, z, width, upper - z, strata[band % strata.count])
+            z = upper }
+          emit(x, y, capBase, width, top - capBase, surface) } }
+      guard hi.z > 0 else { return nil }
+      let box = CityWorldBox(x: bounds.minX + CGFloat(lo.x) * pitch, y: bounds.minY + CGFloat(lo.y) * pitch,
+                   w: CGFloat(hi.x - lo.x) * pitch, d: CGFloat(hi.y - lo.y) * pitch, z0: CGFloat(lo.z) / texelsPerUnit, z1: CGFloat(hi.z) / texelsPerUnit)
+      return .init(key: "terrain.chunk.\(digest)", origin: origin, box: box, screenBounds: box.projectedBounds.cityInset(-2), stack: stack) } }
+  private struct Ridge { let spine, rise, shoulderRise, shoulderRun, fade: CGFloat
+    init(along: CGFloat, length: CGFloat, phase: CGFloat) { let bend = noise(along / 14, phase * 5, 57), folds = noise(along / 8.5, phase * 5, 61), mass = noise(along / 25, phase * 5, 67)
+      spine = 8.6 + 2.3 * sin(along * 0.12 + phase) + 1.6 * bend
+      rise = 10.5 + 2.1 * sin(along * 0.23 + phase + 1.3 * mass) + 1.7 * folds + 0.9 * mass
+      (shoulderRise, shoulderRun, fade) = (2.5 + 1.1 * bend + 0.55 * folds, 13.4 + 2.3 * mass - 1.1 * bend, 1 - ease((along / length - 0.74) / 0.23)) }
+    func height(cross: CGFloat, broad: CGFloat, cut: CGFloat, scree: CGFloat) -> CGFloat { let inner = cross - spine, crest = 1 - ease(abs(inner) / (inner > 0 ? shoulderRun + 4.6 + 1.4 * broad : 9.8))
+      let buttress = 1 - ease(abs(inner - 10.6 - 2.2 * cut) / shoulderRun), shoulder = buttress * (shoulderRise + 1.05 * broad)
+      return max(0, crest * (rise + broad * 1.9 + cut * 0.8 + scree * 0.35) + shoulder) * fade } }
+  private static func highland(_ u: CGFloat, _ v: CGFloat, width: CGFloat, depth: CGFloat, north: Ridge, west: Ridge) -> CGFloat {
+    let broad = noise(u / 12, v / 12, 7), cut = noise(u / 5.2, v / 5.2, 13), inRim = (north.fade > 0 && v < 39) || (west.fade > 0 && u < 39), scree = inRim ? noise(u / 2.1, v / 2.1, 19) : 0
+    let north = north.height(cross: v, broad: broad, cut: cut, scree: scree), west = west.height(cross: u, broad: broad, cut: cut, scree: scree)
+    let rim = max(north, west) + 0.12 * min(north, west), meadow = max(0, 0.25 + 0.49 * broad + 0.18 * cut), plateLip = ease(min(u, v, width - u, depth - v) / 4.7)
+    return max(meadow, rim) * plateLip }
+  private static func ease(_ t: CGFloat) -> CGFloat { let t = max(0, min(1, t))
+    return t * t * (3 - 2 * t) }
+  private static func noise(_ u: CGFloat, _ v: CGFloat, _ seed: Int) -> CGFloat { let x = Int(floor(u)), y = Int(floor(v)), s = ease(u - CGFloat(x)), t = ease(v - CGFloat(y))
+    func at(_ i: Int, _ j: Int) -> CGFloat { CGFloat(hash(i, j, seed)) / 32_767.5 - 1 }
+    func row(_ j: Int) -> CGFloat { let a = at(x, j)
+      return a + (at(x + 1, j) - a) * s }
+    let top = row(y), bottom = row(y + 1)
+    return top + (bottom - top) * t }
+  private static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int { let h = voxelHash(a, b, c)
+    return Int((h ^ (h >> 15)) & 0xFFFF) } }
+enum CityVoxelTerrain { static func hillFootprint(_ h: CitySceneStaticPaths.Hill) -> CGRect { CGPoint(x: h.x, y: h.y).citySquare(h.radius) }
+  static func hillIsClear(_ h: CitySceneStaticPaths.Hill, occupancy o: CityOccupancy) -> Bool { let rect = hillFootprint(h)
+    return o.isClear(rect: rect.cityInset(-0.5), blockedBy: Set(CityOccupancy.Tag.allCases)) && !o.touchesWater(rect, margin: 1.5) }
+  static func auditHills(staticPaths: CitySceneStaticPaths) -> Int {
+    let tags: Set<CityOccupancy.Tag> = [.road, .avenue, .intersection, .plot, .plotCore, .parkingLot, .parkingDriveway, .parkingStall, .bridge, .campground, .campClearing, .activity, .river]
+    var violations = 0
+    for hill in staticPaths.hills { let rect = hillFootprint(hill)
+      for footprint in staticPaths.occupancy.footprints where tags.contains(footprint.tag) && footprint.rect.intersects(rect) { violations += 1
+        print("placement-audit VIOLATION: hill@\(hill.x),\(hill.y) vs \(footprint.tag.rawValue) rect \(footprint.rect)") }
+      for polygon in staticPaths.occupancy.polygons where tags.contains(polygon.tag) && polygon.intersects(rect: rect) { violations += 1
+        print("placement-audit VIOLATION: hill@\(hill.x),\(hill.y) touches the \(polygon.tag.rawValue) polygon") } }
+    print("placement-audit: \(staticPaths.hills.count) hills, violations=\(violations)")
+    return violations } }
+extension CityRenderer {
+  private func place(_ queue: inout CityLiveQueue, _ item: CitySceneEntity, _ key: String, scale: CGFloat = 1,
+             center: CGPoint? = nil, lights: [CityPixelLight] = [], caster: CityRenderer? = nil, build: @escaping () -> Voxels) { let a = item.anchor, p = Iso.project(a.x, a.y, a.z)
+    if let caster { queue.shadows.add { caster.drawVoxel(context: &$0, key: key, at: p, surfaceZ: a.z, scale: scale, build: build) } }
+    queue.enqueue(item) { [self] in drawVoxel(context: &$0, key: key, at: p, surfaceZ: a.z, lightCenter: center, scale: scale, extraLights: lights, build: build) } }
+  func enqueueVoxelTerrain(queue: inout CityLiveQueue, plan: CityRenderPlan) { guard voxelFrame != nil else { return }
+    let field = staticPaths.terrain
+    for i in field.visibleChunks(intersecting: plan.visibleRect) { let tile = field.chunks[i], b = tile.box, p = tile.origin, center = Iso.project((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2)
+      let item = CitySceneEntity(id: "\(tile.key).\(i)", anchor: .init(x: p.x, y: p.y, z: 0), sortKey: b.minX + b.minY - 0.01, box: b, screenBounds: tile.screenBounds)
+      place(&queue, item, tile.key, scale: Field.scale, center: center) { tile.stack } } }
+  func drawVoxelTree(context: inout GraphicsContext, tree: Tree, lollipop: Bool = false, surfaceZ: CGFloat = 0, wind: TreeWind? = nil) {
+    let model = CityVoxelTree.model(for: tree, lollipop: lollipop), anchor = Iso.project(tree.x, tree.y, surfaceZ), scale = model.scale(tree)
+    var crown = context
+    if let wind, !reduceMotion, let field = voxelFrame { let shear = model.windShear(gust: wind.gust), threshold = field.rasterStride == 6 ? 0.25 / (model.height(tree) * Iso.fz * field.cameraScale) : 0
+      if shear >= threshold { let time = wind.date.timeIntervalSinceReferenceDate, phase = Double(tree.x * 0.17 + tree.y * 0.11)
+        let bend = shear * CGFloat(0.56 + 0.32 * sin(time * 1.24 + phase) + 0.12 * sin(time * 2.74 + phase))
+        if bend >= threshold { crown.concatenate(.init(a: 1, b: 0, c: -bend, d: 1, tx: bend * anchor.y, ty: 0)) } } }
+    drawVoxel(context: &crown, key: model.rawValue, at: anchor, surfaceZ: surfaceZ, scale: scale, build: model.build) }
+  func drawVoxelTreeShadow(context: inout GraphicsContext, tree: Tree, lollipop: Bool, z: CGFloat, layer: Voxels.ShadowLayer = .combined) { let model = CityVoxelTree.model(for: tree, lollipop: lollipop)
+    drawVoxelShadow(context: &context, key: model.rawValue, at: Iso.project(tree.x, tree.y, z), scale: model.scale(tree), layer: layer, build: model.build) } }
+enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel.poplar", birch = "tree.voxel.birch"
+  case oak = "tree.voxel.oak", cherry = "tree.voxel.cherry", giant = "tree.voxel.giant"
+  static func model(for t: Tree, lollipop: Bool = false) -> Self { if t.isGiant { return .giant }
+    let key = t.speciesKey(lollipop: lollipop)
+    if t.isBlooming(speciesKey: key) { return .cherry }
+    return (0...4).contains(key) ? .pine : (5...7).contains(key) ? .poplar : (8...10).contains(key) ? .birch : .oak }
+  private var profile: (height: Int, trunk: Int, crown: Int, side: CGFloat, top: CGFloat, bottom: CGFloat) { switch self {
+    case .pine: (178, 7, 48, 62, 186, 12)
+    case .poplar: (183, 4, 22, 28, 187, 7)
+    case .birch: (170, 4, 42, 57, 179, 7)
+    case .cherry: (150, 7, 60, 80, 164, 12)
+    case .oak: (156, 9, 70, 96, 182, 15)
+    case .giant: (Scale.giantTreeHeightTexels, Scale.giantTreeTrunkRadiusTexels, 70, 96, 182 + CGFloat(giantCrownLift), 22) } }
+  func windShear(gust: Double) -> CGFloat { CGFloat(0.025 + 0.14 * gust) * (self == .giant ? 0.30 : 1) }
+  func scale(_ tree: Tree) -> CGFloat { self == .giant ? Scale.giantTreeScale : CGFloat(tree.standardHeightTexels) / CGFloat(profile.height) }
+  func height(_ tree: Tree) -> CGFloat { self == .giant ? Scale.giantTreeHeight : Scale.world(tree.standardHeightTexels) }
+  func trunkRadius(_ tree: Tree) -> CGFloat { Scale.world(profile.trunk) * scale(tree) }
+  func canopyRadius(_ tree: Tree) -> CGFloat { Scale.world(profile.crown) * scale(tree) }
+  func visualBounds(_ tree: Tree, baseZ: CGFloat = 0, includeWind: Bool = false) -> CGRect { let (_, _, _, side, top, bottom) = profile, foot = Iso.project(tree.x, tree.y, baseZ)
+    let pitch = scale(tree) * Iso.s / Scale.groundTexelsPerWorldUnit, halfWidth = (side + (includeWind ? top * windShear(gust: 1) : 0)) * pitch
+    return CGRect(x: foot.x - halfWidth, y: foot.y - top * pitch, width: 2 * halfWidth, height: (top + bottom) * pitch) }
+  private var giantCrownLift: Int { Scale.giantTreeHeightTexels - Self.oak.profile.height }
+  func build() -> Voxels { .sculpt { s in let radius = profile.trunk
+    for i in 0..<6 { let a = Double(i) * .pi / 3 + 0.32, reach = Double(radius * 2 + i % 4)
+      limb(&s, (0, 0, radius + 4), (Int(cos(a) * reach), Int(sin(a) * reach), 1), radius / 2 + 1) }
+    let stem = self == .pine ? 148 : self == .poplar ? 149 : 123
+    limb(&s, (0, 0, 0), (2, -2, stem), radius)
+    if self == .pine { pine(&s) } else { crown(&s) } } }
+  private typealias Point = (x: Int, y: Int, z: Int)
+  private func limb(_ s: inout Voxels, _ p: Point, _ q: Point, _ radius: Int) { let dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z, lateralSteps = (max(abs(dx), abs(dy)) + 1) / 2
+    let steps = max(1, lateralSteps, (abs(dz) + 2) / 3), bark: UInt32 = self == .birch ? 0xE5D9BF : self == .cherry ? 0x64404A : 0x79513D
+    let ridge: UInt32 = self == .birch ? 0xFFF0D2 : self == .cherry ? 0x935C54 : 0xAB7950, seam: UInt32 = self == .birch ? 0x54484A : 0x503A39
+    for i in 0...steps { let r = max(1, radius - (radius - 1) * i / steps), x = p.x + dx * i / steps + (r > 2 ? (i / 4) % 2 : 0), y = p.y + dy * i / steps
+      let z = p.z + dz * i / steps, cut = r / 3, h = min(8, 3 + r), base = max(0, z - (dz < 0 ? 1 : 0))
+      s.cross(x: x, y: y, z: base, span: 2 * r, thickness: 2 * (r - cut), height: h, color: bark, material: .wood)
+      if r > 2 { s.paint(x - 1, y + r - 1, base, 2, 1, h, .timber(ridge))
+        let knot = self == .birch && i % 3 == 0
+        s.paint(x + r - 1, y - r / 2, base, 1, knot ? r : 1, knot ? 2 : h, .timber(seam)) } } }
+  private func pine(_ s: inout Voxels) { let needles: [UInt32] = [0x294849, 0x365A4D, 0x476B50, 0x597E52, 0x759451, 0x96A95A]
+    for (tier, reach) in [44, 37, 29, 20].enumerated() { let count = 11 - tier, base = 71 + tier * 22
+      for i in 0..<count { let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.83, u = cos(a), v = sin(a), length = reach - (i * 7 + tier) % 6
+        let tone = 2 + (i + tier) % 2 + (tier > 1 ? 1 : 0), normal = XYZ(Float(u), Float(v), 1.1)
+        for offset in stride(from: 0, through: length, by: 4) {
+          let t = Double(offset) / Double(length), r = 3 + Int((1 - t) * 5 + sin(t * .pi) * 4), x = Int(u * Double(offset)), y = Int(v * Double(offset)), z = base + Int((1 - t) * 31) - (i * 3 % 5)
+          s.box(x - r, y - r, z - 6, 2 * r, 2 * r, 9, needles[tier / 2], material: .foliage, ao: 24)
+          s.facets((x - r, y - r, z, 2 * r, 2 * r, 8, .init(needles[tone], .foliage), normal), (x - r / 2, y - r / 2, z + 7, r, r, 3, .init(needles[tone + 1], .foliage), normal)) } } } }
+  private func crown(_ s: inout Voxels) { let (palette, whorls): ([UInt32], [(Int, Int, Int, Int, Int)]) = switch self {
+    case .cherry: ([0x79455F, 0xA85E78, 0xCB7888, 0xE5949A, 0xF6B2AD, 0xFFD6BC, 0xFFF0D2], [(7, 88, 35, 21, 21), (4, 113, 21, 24, 20), (1, 131, 0, 26, 20)])
+    case .birch: ([0x36574A, 0x476B50, 0x5C8053, 0x749451, 0x8FAB62, 0xA7B96D, 0xC2CC80], [(5, 77, 24, 16, 22), (4, 110, 19, 17, 23), (1, 144, 0, 21, 25)])
+    case .poplar: ([0x324D45, 0x426748, 0x537B4C, 0x72944C, 0x8AA451, 0xA3B65B, 0xB9C972], [(5, 68, 10, 10, 32), (4, 105, 9, 10, 35), (1, 144, 0, 13, 38)])
+    default: ([0x304C45, 0x3C6049, 0x4C714C, 0x5E844C, 0x78974F, 0x93AB58, 0xB6C36D], [(8, 88, 43, 23, 21), (5, 113, 28, 27, 24), (1, 132, 0, 31, 24)]) }
+    let crownLift = self == .giant ? giantCrownLift : 0
+    for (tier, whorl) in whorls.enumerated() { let (count, base, reach, radius, height) = whorl, z = base + crownLift
+      for i in 0..<count { let a = Double(i) * 2 * .pi / Double(count) + Double(tier) * 0.55, x = Int(cos(a) * Double(reach)), y = Int(sin(a) * Double(reach))
+        let lift = tier == 0 ? max(0, (x + y) / 3) : 0, center = (x, y, z + lift + (i * 7) % 11 - 4)
+        if reach > 0 { let fork = (x / 2, y / 2, z - 23), r = self == .giant ? 7 : self == .oak ? 5 : 3
+          limb(&s, (1, -1, z - 41), fork, r)
+          limb(&s, fork, center, r - 1) }
+        lobe(&s, center, radius, height, palette, tier * 23 + i) } } }
+  private func lobe(_ s: inout Voxels, _ center: Point, _ radius: Int, _ height: Int, _ palette: [UInt32], _ seed: Int) { let step = radius < 18 ? 3 : 4
+    for dy in stride(from: -radius, through: radius, by: step) { for dx in stride(from: -radius, through: radius, by: step) {
+        let hash = (dx + 67) * 151 + (dy + 71) * 349 + seed * 281, noise = (hash * hash / 73) % 101
+        let u = Float(dx) / Float(radius), v = Float(dy) / Float(radius), depth = 1 - u * u - v * v + Float(noise - 50) * 0.002
+        guard depth > 0 else { continue }
+        let t = depth.squareRoot(), h = max(2, Int(t * Float(height))), x = center.x + dx - step / 2, y = center.y + dy - step / 2, z = center.z + noise % 5 - 2
+        let tone = min(5, 2 + Int(t * 2.5) + (noise > 65 ? 1 : 0)), normal = XYZ(u, v, t * Float(radius) / Float(height))
+        s.box(x, y, z - h, step, step, h, palette[noise % 2], material: .foliage, normal: XYZ(u, v, -0.35), ao: 20)
+        s.box(x, y, z, step, step, h, palette[tone], material: .foliage, normal: normal)
+        if noise > 77 || (self == .cherry && t > 0.76 && noise > 48) { let tip = self == .cherry ? 6 : min(6, tone + 1)
+          s.facets((x - 1, y, z + h - 1, step + 1, 2, 3, .init(palette[tip], .foliage), normal), (x + 1, y - 1, z + h, 2, step + 1, 2, .init(palette[tip], .foliage), normal)) } } } } }
+extension CityVoxelProps {
+  struct BridgeLayout: Sendable { let halfLength, halfWidth, parapet, ground, foundation, pierCentre, pierHalf, cutwater: Int
+    private let columns: [Column]
+    private struct Column: Equatable, Sendable { let deck: Int, soffit: Int?, bed: Int }
+    static let current = BridgeLayout()
+    private init() { let t = Bridge.modelTexelsPerWorldUnit, deck = Bridge.deck, bridge = Bridge.shared
+      func localY(_ y: CGFloat) -> Int { Int(((y - deck.midY) * t).rounded()) }
+      func localZ(_ z: CGFloat) -> Int { Int(((z - Water.surfaceZ) * t).rounded()) }
+      let hl = Int((deck.height * t / 2).rounded()), bedrock = localZ(Bridge.foundationZ), street = localZ(0), north = localY(Bridge.wetSpan.lowerBound), south = localY(Bridge.wetSpan.upperBound)
+      func texels(_ x: CGFloat) -> Int { Int((x * t).rounded()) }
+      (halfLength, halfWidth, parapet) = (hl, Int((deck.width * t / 2).rounded()), texels(Bridge.parapetDepth))
+      (ground, foundation, pierCentre) = (street, bedrock, localY(Bridge.crownY))
+      (pierHalf, cutwater) = (texels(Bridge.arches.pier.upperBound - Bridge.crownY), texels(Bridge.cutwaterReach))
+      let spandrel = Int((Bridge.spandrelDepth * t).rounded(.up))
+      columns = (-hl..<hl).map { y in let worldY = deck.midY + (CGFloat(y) + 0.5) / t, top = localZ(bridge.surfaceZ(alongY: worldY)), soffit = bridge.soffitZ(alongY: worldY).map { min(top - spandrel, localZ($0)) }
+        return Column(deck: top, soffit: soffit, bed: (north..<south).contains(y) ? bedrock : street) } }
+    func deck(atColumn y: Int) -> Int { columns[y + halfLength].deck }
+    func soffit(atColumn y: Int) -> Int? { columns[y + halfLength].soffit }
+    func bed(atColumn y: Int) -> Int { columns[y + halfLength].bed }
+    fileprivate func deckRuns(from start: Int, to end: Int, _ body: (Int, Int, Int) -> Void) { equalRuns(in: start..<end, value: deck(atColumn:), emit: body) }
+    fileprivate func vaultRuns(_ body: (Int, Int, Int, Int, Bool) -> Void) { equalRuns(in: -halfLength..<halfLength, value: { columns[$0 + halfLength] }) { y, depth, column in
+        body(y, depth, column.deck, column.soffit ?? column.bed, column.soffit != nil) } } }
+  private static let cobbles: [UInt32] = [0x92908A, 0xA19A92, 0x827E7A, 0xA9A095, 0x8C8580], ashlar: [UInt32] = [0xB2A691, 0xA79A86, 0xBDB19C, 0x9E927F]
+  private static let wetAshlar: UInt32 = 0x748076, coping: UInt32 = 0xD2C6AF, portalStone: [UInt32] = [0xE2D3BA, 0xBFA98B, 0xD9C6A9, 0xCCB89B]
+  private static func hash(_ a: Int, _ b: Int) -> Int { Int(voxelHash(a, b) >> 7) }
+  static func bridgeSpan(aboveWaterOnly: Bool = false) -> Voxels { .sculpt { s in let b = BridgeLayout.current, hl = b.halfLength, hw = b.halfWidth, face = hw + b.parapet
+    let t = Bridge.modelTexelsPerWorldUnit, relief = Int((Bridge.portalRelief * t).rounded()), band = Int((Bridge.portalBand * t).rounded())
+    b.vaultRuns { y, depth, top, bed, vaulted in let underside = aboveWaterOnly ? max(0, bed) : bed
+      s.paint(-face, y, underside, 2 * face, depth, top - underside, .stone(0x776F63))
+      for side in [-1, 1] { let x = side == -1 ? -face : face - 3
+        for course in pitches(b.foundation, top, 3) { let low = max(course, underside), high = min(course + 3, top)
+          guard high > low else { continue }
+          let phase = hl + ((course - b.foundation) / 3 & 1) * 4
+          s.stoneRun(x, y, low, 3, depth, high - low, phase, 8) { high <= 2 ? wetAshlar : ashlar[hash(course, $0) % ashlar.count] } }
+        if vaulted { let front = side == -1 ? x - relief : x, height = min(band, top - underside - 1)
+          s.stoneRun(front, y, underside, 3 + relief, depth, height, hl, 6) { portalStone[hash($0, 19) % portalStone.count] } }
+        s.paint(x, y, top - 2, 3, depth, 2, .stone(coping)) } }
+    for (row, y) in pitches(-hl, hl, 3).enumerated() { let threshold = y < -hl + 6 || y >= hl - 6, pitch = threshold ? 9 : 6
+      b.deckRuns(from: y, to: min(hl, y + (threshold ? 3 : 2))) { startY, depth, top in let left = -hw - (row & 1) * (pitch / 2)
+        for (stone, x) in pitches(left, hw, pitch).enumerated() { let start = max(-hw, x), tone = threshold ? ashlar[stone % ashlar.count] : cobbles[hash(row, stone) % cobbles.count]
+          s.paint(start, startY, top - 1, min(hw, x + pitch - 1) - start, depth, 1, .stone(tone)) } } }
+    let walk = Int((Bridge.walkwayWidth * t).rounded())
+    for y in pitches(-hl, hl, 8) { b.deckRuns(from: y, to: min(y + 8, hl)) { start, depth, top in let stone: UInt32 = ((y + hl) / 8).isMultiple(of: 2) ? 0xBBAE9D : 0xADA397
+        for x in [-hw, hw - walk] { s.paint(x, start, top - 1, walk, depth, 1, .stone(stone)) }
+        for x in [-hw + walk, hw - walk - 2] { s.paint(x, start, top - 1, 2, depth, 1, .stone(coping)) } } }
+    let shoulder = min(b.deck(atColumn: b.pierCentre) - 4, Int((Bridge.cutwaterRise * t).rounded())), footing = aboveWaterOnly ? 0 : b.foundation
+    for k in 0..<b.cutwater { let half = max(1, b.pierHalf * (b.cutwater - k) / b.cutwater), top = shoulder - k * (shoulder - 3) / b.cutwater
+      for side in [-1, 1] { let x = side == 1 ? face + k : -face - k - 1, y = b.pierCentre - half - side * k / 4, stone: UInt32 = side == 1 ? 0xC0AA8D : 0xAA947D
+        s.layers(x, y, 1, 2 * half, (footing, top - footing, .stone(stone)), (max(-1, footing), aboveWaterOnly ? 3 : 4, .stone(wetAshlar)), (top - 2, 2, .stone(coping))) } } } }
+  static func bridgeParapet() -> Voxels { .sculpt { s in let b = BridgeLayout.current, hl = b.halfLength, p = b.parapet, x = -p / 2
+    b.deckRuns(from: -hl, to: hl) { y, depth, z in for course in 0..<2 { s.stoneRun(x, y, z + course * 2, p, depth, 2, hl + course * 4, 8) { ashlar[hash(course, $0) % ashlar.count] } }
+      s.place((x - 1, y, z + 4, p + 2, depth, 1, .stone(coping)), (-1, y, z + 7, 2, depth, 1, oak)) }
+    for post in pitches(-hl + 9, hl - 9, 12) where abs(post - b.pierCentre) > 8 { s.paint(-1, post, b.deck(atColumn: post) + 5, 2, 2, 2, grain) }
+    let top = parapetTopTexels
+    for centre in [-hl + 6, b.pierCentre, hl - 6] { let z = b.deck(atColumn: centre)
+      b.deckRuns(from: centre - 5, to: centre + 5) { y, depth, deckZ in s.paint(x - 1, y, deckZ, p + 2, depth, z + top - 1 - deckZ, .stone(0xBDB19C)) }
+      s.paint(x - 2, centre - 6, z + top - 1, p + 4, 12, 1, .stone(0xD8CCB5)) } } }
+  static func bridgeWaterCaster() -> Voxels { .sculpt(bridgeSpan()) { s in let deck = Bridge.deck, water = Water.surfaceZ, t = Float(Bridge.modelTexelsPerWorldUnit), parapet = bridgeParapet()
+    for socket in Bridge.lampSockets { s.add(parapet, at: SIMD3((socket.x - Float(deck.midX)) * t, 0, 0), reversed: false) }
+    s.magnify(by: Float(Bridge.modelScale))
+    let lantern = lantern(emission: 0), density = Float(Scale.groundTexelsPerWorldUnit)
+    for socket in Bridge.lampSockets { s.add(lantern, at: SIMD3(socket.x - Float(deck.midX), socket.y - Float(deck.midY), Float(Bridge.lampBaseZ - water)) * density, reversed: false) } } }
+  static let parapetTopTexels = 10 }
 enum CityShoreline {
-    struct Feature: Sendable, Equatable {
-        enum Kind: Sendable, Equatable { case boulder, reeds, lantern }
-        let kind: Kind
-        let x, y, z: CGFloat
-        let variant: Int
-
-        var radius: CGFloat {
-            switch kind {
-            case .boulder: 0.38
-            case .reeds: 0.3
-            case .lantern: 0.5
-            }
-        }
-
-        var height: CGFloat {
-            switch kind {
-            case .boulder: 0.5
-            case .reeds: 0.95
-            case .lantern: 0.9
-            }
-        }
-
-        var box: CityWorldBox { .around(x: x, y: y, radius: radius, z0: z, z1: z + height) }
-    }
-
-    /// Lateral run of the camera-side sand bevel, from the bank lip at z = 0
-    /// down to the water surface.
-    static let bevelRun: CGFloat = 2
-
-    /// Nothing is scattered inside this distance of the dock or its mooring.
-    static let ferryDockClearance: CGFloat = 6
-
-    /// Flow range where the ferry swings across to the camera-side bank.
-    static let ferryApproach: ClosedRange<CGFloat> = 0.15...0.41
-
-    static func isClear(x: CGFloat, y: CGFloat, radius: CGFloat) -> Bool {
-        if CityBridge.natureClearance.insetBy(dx: -radius - 0.6, dy: -radius - 0.6).contains(CGPoint(x: x, y: y)) { return false }
-        let dock = CityVehicleSystem.ferryDock
-        for point in [dock.anchor, dock.mooring] where hypot(point.x - x, point.y - y) < ferryDockClearance + radius { return false }
-        return true
-    }
-
-    static let islandMid = (CityScape.riverIslandRange.lowerBound + CityScape.riverIslandRange.upperBound) / 2
-
-    static let islandLantern: Feature = {
-        let p = CityScape.riverPoint(islandMid + 0.004, lateral: CityScape.riverIslandLateral + 0.5)
-        return Feature(kind: .lantern, x: p.x, y: p.y, z: 0, variant: 0)
-    }()
-
-    static let features: [Feature] = {
-        var result: [Feature] = []
-        for station in CityRiverLife.stations where station.s > 0.03 && station.s < 0.97 {
-            let hash = station.hash >> 20
-            let west = -CityScape.riverHalfWidth(station.s)
-            let east = CityScape.riverHalfWidth(station.s) + CityScape.riverLagoonBulge(station.s)
-            let variant = Int((hash >> 4) % 3)
-            let candidate: (Feature.Kind, CGFloat, CGFloat)?
-            switch hash % 7 {
-            case 0: candidate = (.boulder, west + 0.45, CityWaterline.surfaceZ)
-            case 1: candidate = (.reeds, west + 0.55, CityWaterline.surfaceZ)
-            case 2: candidate = ferryApproach.contains(station.s) ? nil : (.reeds, east - bevelRun - 0.3, CityWaterline.surfaceZ)
-            case 3: candidate = ferryApproach.contains(station.s) ? nil : (.boulder, east - bevelRun / 2, CityWaterline.surfaceZ / 2)
-            default: candidate = nil
-            }
-            guard let (kind, lateral, z) = candidate else { continue }
-            let p = CityScape.riverPoint(station.s, lateral: lateral)
-            let feature = Feature(kind: kind, x: p.x, y: p.y, z: z, variant: variant)
-            guard isClear(x: p.x, y: p.y, radius: feature.radius) else { continue }
-            result.append(feature)
-        }
-        let range = CityScape.riverIslandRange
-        let lateral = CityScape.riverIslandLateral
-        let tip = (islandSandStep + 0.5) / riverYPerS
-        for (index, s) in [range.lowerBound - tip, range.upperBound + tip].enumerated() {
-            let p = CityScape.riverPoint(s, lateral: lateral)
-            result.append(Feature(kind: .reeds, x: p.x, y: p.y, z: CityWaterline.surfaceZ, variant: index))
-        }
-        let boulderS = islandMid - 0.02
-        let boulder = CityScape.riverPoint(boulderS, lateral: lateral + CityScape.riverIslandHalfLens(boulderS) + 0.35)
-        result.append(Feature(kind: .boulder, x: boulder.x, y: boulder.y, z: islandSandTopZ, variant: 2))
-        result.append(islandLantern)
-        return result
-    }()
-
-    // MARK: Island banks
-
-    static let islandSandStep: CGFloat = 0.9
-    /// `CityScape.riverCenter` advances 112 world units of y per unit of s.
-    private static let riverYPerS: CGFloat = 112
-    static let islandSoilStep: CGFloat = 0.45
-    static let islandSandTopZ: CGFloat = -0.40
-    static let islandSoilTopZ: CGFloat = -0.14
-
-    static func islandLens(expand: CGFloat, z: CGFloat) -> Path {
-        let range = CityScape.riverIslandRange
-        let mid = (range.lowerBound + range.upperBound) / 2
-        let span = (range.upperBound - range.lowerBound) / 2 + expand / riverYPerS
-        let half = 2.5 + expand
-        let samples = 32
-        var west: [CGPoint] = [], east: [CGPoint] = []
-        for index in 0...samples {
-            let t = CGFloat(index) / CGFloat(samples)
-            let s = mid - span + 2 * span * t
-            let width = half * sin(.pi * t)
-            let a = CityScape.riverPoint(s, lateral: CityScape.riverIslandLateral - width)
-            let b = CityScape.riverPoint(s, lateral: CityScape.riverIslandLateral + width)
-            west.append(IsoProjection.project(a.x, a.y, z))
-            east.append(IsoProjection.project(b.x, b.y, z))
-        }
-        var path = Path()
-        path.addLines(west + east.reversed())
-        path.closeSubpath()
-        return path
-    }
-
-    // MARK: Models (36 texels per world unit)
-
-    private static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int { Int(voxelHash(a, b, c) >> 9) }
-
-    private static let granite: [UInt32] = [0x7D8088, 0x8A8C92, 0x6F727B, 0x959690]
-    private static let moss: [UInt32] = [0x6E8A4E, 0x7E9A57, 0x5F7B47]
-
-    static func boulder(variant: Int) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let radii = [(11, 9, 16), (9, 8, 13), (12, 8, 12)][variant % 3]
-        let rx = radii.0, ry = radii.1, height = radii.2
-        let layers = 6
-        for layer in 0..<layers {
-            let t = (CGFloat(layer) + 0.5) / CGFloat(layers)
-            let taper = (1 - t * t).squareRoot() * 0.9 + 0.1
-            let hx = max(2, Int((CGFloat(rx) * taper).rounded()))
-            let hy = max(2, Int((CGFloat(ry) * taper).rounded()))
-            let z0 = height * layer / layers, z1 = height * (layer + 1) / layers
-            let lean = layer / 3 - 1
-            for column in -hx..<hx {
-                let u = (CGFloat(column) + 0.5) / CGFloat(hx)
-                let reach = Int((CGFloat(hy) * (1 - u * u * 0.55)).rounded())
-                guard reach > 0 else { continue }
-                let n = hash(column, layer, variant)
-                var color = granite[n % granite.count]
-                if layer == 0 { color = 0x5A5E68 }
-                if layer == layers - 1 || (layer == layers - 2 && n % 3 == 0) { color = moss[n % moss.count] }
-                stack.box(column + lean, -reach, z0, 1, 2 * reach, z1 - z0, color, material: layer >= layers - 2 ? .foliage : .stone)
-            }
-        }
-        return stack
-    }
-
-    private static let reedGreens: [UInt32] = [0x6F8F45, 0x86A052, 0x5D7A3D, 0x98A85A]
-
-    static func reeds(variant: Int) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        stack.box(-6, -5, 0, 12, 10, 2, 0x4F6236, material: .foliage)
-        let count = 11 + variant * 2
-        for index in 0..<count {
-            let n = hash(index, variant, 7)
-            let x = n % 13 - 6, y = (n >> 4) % 11 - 5
-            let height = 18 + (n >> 8) % 16
-            let color = reedGreens[(n >> 12) % reedGreens.count]
-            let bend = (n >> 14) % 3 - 1
-            let knee = height * 2 / 3
-            stack.box(x, y, 1, 1, 1, knee, color, material: .foliage)
-            stack.box(x + bend, y, 1 + knee, 1, 1, height - knee, color, material: .foliage)
-            if (n >> 16) % 3 == 0 { stack.box(x + bend, y, 1 + height - 1, 1, 1, 4, 0x7A4E2C) }
-        }
-        return stack
-    }
-
-    static let lanternGlassZ = 22
-    static let lanternLightColor = CityVoxelProps.lanternLightColor
-    fileprivate static let lanternSocket = SIMD3<Float>(5.5, -4.5, Float(lanternGlassZ) + 2.5)
-
-    static func picnicLantern(emission: UInt8) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        for cx in 0..<4 {
-            for cy in 0..<3 {
-                let color: UInt32 = (cx + cy) % 2 == 0 ? 0xC4564A : 0xF1E6D2
-                stack.box(-14 + cx * 5, -2 + cy * 5, 0, 5, 5, 1, color)
-            }
-        }
-        stack.box(-10, 1, 1, 6, 4, 4, 0xA77B46, material: .wood)
-        stack.box(-10, 1, 5, 6, 4, 1, 0x8C6236, material: .wood)
-        stack.box(-8, 2, 6, 2, 2, 2, 0x8C6236, material: .wood)
-        stack.box(8, -6, 0, 3, 3, 1, 0x4A4650, material: .metal)
-        stack.box(9, -5, 1, 1, 1, 31, 0x2F2C35, material: .metal)
-        stack.box(5, -5, 31, 5, 1, 1, 0x2F2C35, material: .metal)
-        stack.box(5, -5, 28, 1, 1, 3, 0x2F2C35, material: .metal)
-        let glass = lanternGlassZ
-        stack.box(3, -7, glass - 1, 5, 5, 1, 0xB98A3E, material: .metal)
-        stack.box(3, -7, glass, 5, 5, 5, 0xD28E50, material: .glass, emission: emission / 2)
-        stack.box(4, -3, glass + 1, 3, 1, 3, lanternLightColor, material: .glass, emission: emission)
-        stack.box(7, -6, glass + 1, 1, 3, 3, lanternLightColor, material: .glass, emission: emission)
-        stack.box(3, -7, glass + 5, 5, 5, 1, 0xB98A3E, material: .metal)
-        stack.box(4, -6, glass + 6, 3, 3, 1, 0x8C6A30, material: .metal)
-        return stack
-    }
-
-    static var islandLanternLight: SIMD3<Float> {
-        let lantern = islandLantern
-        return SIMD3(Float(lantern.x), Float(lantern.y), Float(lantern.z))
-            + lanternSocket / Float(CityScale.groundTexelsPerWorldUnit)
-    }
-}
-
-extension CityRenderer {
-    func gatherShoreLights(into field: CityVoxelFrame, visible: CGRect) {
-        let lantern = CityShoreline.islandLantern
-        guard field.sample.night > 0.2, visible.contains(IsoProjection.project(lantern.x, lantern.y)) else { return }
-        field.emit(CityShoreline.islandLanternLight, CityShoreline.lanternLightColor, 4.2, 1.35)
-    }
-
-    func enqueueShoreline(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample) {
-        guard let voxelFrame else { return }
-        let caster = shadowPainter(lighting)
-        let emissionStep = min(8, Int((voxelFrame.localIntensity * 8).rounded()))
-        let texels = Float(CityScale.groundTexelsPerWorldUnit)
-        for (index, feature) in CityShoreline.features.enumerated() {
-            let box = feature.box
-            let bounds = box.projectedBounds.insetBy(dx: -2, dy: -2)
-            guard visibleRect.intersects(bounds) else { continue }
-            let foot = IsoProjection.project(feature.x, feature.y, feature.z)
-            let key: String
-            let build: () -> CityVoxelStack
-            let lights: [CityPixelLight]
-            switch feature.kind {
-            case .boulder: key = "shore.boulder.\(feature.variant)"
-                build = { CityShoreline.boulder(variant: feature.variant) }
-                lights = []
-            case .reeds: key = "shore.reeds.\(feature.variant)"
-                build = { CityShoreline.reeds(variant: feature.variant) }
-                lights = []
-            case .lantern: key = "shore.picnic.\(emissionStep)"
-                build = { CityShoreline.picnicLantern(emission: UInt8(emissionStep * 30)) }
-                lights = emissionStep > 0
-                    ? [CityPixelLight(position: CityShoreline.lanternSocket,
-                                      color: CityShoreline.lanternLightColor, radius: 2.4 * texels, intensity: Float(emissionStep) / 8)]
-                    : []
-            }
-            if feature.kind != .reeds {
-                queue.shadows.add { ctx in
-                    caster.drawVoxel(context: &ctx, key: key, at: foot, surfaceZ: feature.z, build: build)
-                }
-            }
-            queue.enqueue(CitySceneEntity(
-                id: "shore-\(index)", layer: .world, anchor: CityWorldAnchor(x: feature.x, y: feature.y, z: feature.z),
-                sortKey: box.centroidKey, box: box, screenBounds: bounds, projectedVisualBounds: bounds
-            )) { [self] ctx in
-                drawVoxel(context: &ctx, key: key, at: foot, surfaceZ: feature.z, extraLights: lights, build: build)
-            }
-        }
-    }
-}
-
-/// River craft authored at half scale and stamped at scale 2, bow along +X.
-/// Every pivot sits on the waterline; nothing is modelled below it.
+  struct Feature: Sendable, Equatable { enum Kind: Sendable, Equatable { case boulder, reeds, lantern }
+    let kind: Kind, x, y, z: CGFloat, variant: Int
+    var radius: CGFloat { kind == .boulder ? 0.38 : kind == .reeds ? 0.3 : 0.5 }
+    var height: CGFloat { kind == .boulder ? 0.5 : kind == .reeds ? 0.95 : 0.9 }
+    var box: CityWorldBox { .around(x: x, y: y, radius: radius, z0: z, z1: z + height) } }
+  static let bevelRun: CGFloat = 2, ferryDockClearance: CGFloat = 6, ferryApproach: ClosedRange<CGFloat> = 0.15...0.41
+  static func isClear(x: CGFloat, y: CGFloat, radius r: CGFloat) -> Bool { let dock = CityVehicleSystem.ferryDock, p = CGPoint(x: x, y: y)
+    return !Bridge.natureClearance.cityInset(-r - 0.6).contains(p) && p.cityDistance(dock.anchor) >= ferryDockClearance + r && p.cityDistance(dock.mooring) >= ferryDockClearance + r }
+  private static func feature(_ kind: Feature.Kind, _ s: CGFloat, _ lateral: CGFloat, _ z: CGFloat, _ variant: Int) -> Feature { let p = River.riverPoint(s, lateral: lateral)
+    return .init(kind: kind, x: p.x, y: p.y, z: z, variant: variant) }
+  static let islandMid = (River.riverIslandRange.lowerBound + River.riverIslandRange.upperBound) / 2, islandLantern = feature(.lantern, islandMid + 0.004, River.riverIslandLateral + 0.5, 0, 0)
+  static let features: [Feature] = { var result = [Feature]()
+    for station in CityRiverLife.stations where station.s > 0.03 && station.s < 0.97 { let s = station.s, hash = station.hash >> 20, slot = hash % 7, i = Int((hash >> 4) % 3)
+      guard slot < 4, slot < 2 || !ferryApproach.contains(s) else { continue }
+      let half = River.riverHalfWidth(s), east = half + River.riverLagoonBulge(s), water = Water.surfaceZ
+      let item: Feature = switch slot {
+      case 0: feature(.boulder, s, 0.45 - half, water, i)
+      case 1: feature(.reeds, s, 0.55 - half, water, i)
+      case 2: feature(.reeds, s, east - bevelRun - 0.3, water, i)
+      default: feature(.boulder, s, east - bevelRun / 2, water / 2, i) }
+      if isClear(x: item.x, y: item.y, radius: item.radius) { result.append(item) } }
+    let range = River.riverIslandRange, u = River.riverIslandLateral, tip = (islandSandStep + 0.5) / riverYPerS, s = islandMid - 0.02
+    result += [feature(.reeds, range.lowerBound - tip, u, Water.surfaceZ, 0), feature(.reeds, range.upperBound + tip, u, Water.surfaceZ, 1),
+           feature(.boulder, s, u + River.riverIslandHalfLens(s) + 0.35, islandSandTopZ, 2), islandLantern]
+    return result }()
+  static let islandSandStep: CGFloat = 0.9
+  private static let riverYPerS: CGFloat = 112
+  static let islandSoilStep: CGFloat = 0.45, islandSandTopZ: CGFloat = -0.40, islandSoilTopZ: CGFloat = -0.14
+  static func islandLens(expand: CGFloat, z: CGFloat) -> Path { let range = River.riverIslandRange, span = (range.upperBound - range.lowerBound) / 2 + expand / riverYPerS
+    return cityClosedPath((0...65).map { i in
+      let t = CGFloat(i < 33 ? i : 65 - i) / 32, s = islandMid - span + 2 * span * t, w = (2.5 + expand) * sin(.pi * t), p = River.riverPoint(s, lateral: River.riverIslandLateral + (i < 33 ? -w : w))
+      return Iso.project(p.x, p.y, z) }) }
+  private static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int { Int(voxelHash(a, b, c) >> 9) }
+  private static let granite: [UInt32] = [0x7D8088, 0x8A8C92, 0x6F727B, 0x959690], moss: [UInt32] = [0x6E8A4E, 0x7E9A57, 0x5F7B47]
+  static func boulder(variant: Int) -> Voxels { .sculpt { s in let radii = [(11, 9, 16), (9, 8, 13), (12, 8, 12)][variant % 3], rx = radii.0, ry = radii.1, height = radii.2, layers = 6
+    for layer in 0..<layers { let t = (CGFloat(layer) + 0.5) / CGFloat(layers), taper = (1 - t * t).squareRoot() * 0.9 + 0.1
+      let hx = max(2, Int((CGFloat(rx) * taper).rounded())), hy = max(2, Int((CGFloat(ry) * taper).rounded())), z0 = height * layer / layers, z1 = height * (layer + 1) / layers, lean = layer / 3 - 1
+      for column in -hx..<hx { let u = (CGFloat(column) + 0.5) / CGFloat(hx), reach = Int((CGFloat(hy) * (1 - u * u * 0.55)).rounded())
+        guard reach > 0 else { continue }
+        let n = hash(column, layer, variant)
+        var color = granite[n % granite.count]
+        if layer == 0 { color = 0x5A5E68 }
+        if layer == layers - 1 || (layer == layers - 2 && n % 3 == 0) { color = moss[n % moss.count] }
+        s.paint(column + lean, -reach, z0, 1, 2 * reach, z1 - z0, Ink(color, layer >= layers - 2 ? .foliage : .stone)) } } } }
+  private static let reedGreens: [UInt32] = [0x6F8F45, 0x86A052, 0x5D7A3D, 0x98A85A]
+  static func reeds(variant: Int) -> Voxels { .sculpt { s in s.paint(-6, -5, 0, 12, 10, 2, .leaf(0x4F6236))
+    let count = 11 + variant * 2
+    for index in 0..<count { let n = hash(index, variant, 7), x = n % 13 - 6, y = (n >> 4) % 11 - 5
+      let height = 18 + (n >> 8) % 16, color = reedGreens[(n >> 12) % reedGreens.count], bend = (n >> 14) % 3 - 1, knee = height * 2 / 3
+      s.lay(.leaf(color), (x, y, 1, 1, 1, knee), (x + bend, y, 1 + knee, 1, 1, height - knee))
+      if (n >> 16) % 3 == 0 { s.paint(x + bend, y, 1 + height - 1, 1, 1, 4, 0x7A4E2C) } } } }
+  static let lanternGlassZ = 22, lanternLightColor = Props.lanternLightColor
+  fileprivate static let lanternSocket = XYZ(5.5, -4.5, Float(lanternGlassZ) + 2.5)
+  private static let picnicKit: [Voxels.Block] = [.init(-10, 1, 1, 6, 4, 4, 0xA77B46, .wood), .init(-10, 1, 5, 6, 4, 1, 0x8C6236, .wood),
+    .init(-8, 2, 6, 2, 2, 2, 0x8C6236, .wood), .init(8, -6, 0, 3, 3, 1, 0x4A4650, .metal),
+    .init(9, -5, 1, 1, 1, 31, 0x2F2C35, .metal), .init(5, -5, 31, 5, 1, 1, 0x2F2C35, .metal), .init(5, -5, 28, 1, 1, 3, 0x2F2C35, .metal)]
+  static func picnicLantern(emission: UInt8) -> Voxels { .sculpt { s in for cx in 0..<4 { for cy in 0..<3 { let color: UInt32 = (cx + cy) % 2 == 0 ? 0xC4564A : 0xF1E6D2
+        s.paint(-14 + cx * 5, -2 + cy * 5, 0, 5, 5, 1, Ink(color)) } }
+    s.stamp(picnicKit)
+    let glass = lanternGlassZ
+    s.place((3, -7, glass - 1, 5, 5, 1, .metal(0xB98A3E)), (3, -7, glass, 5, 5, 5, .glass(0xD28E50, emission / 2)), (4, -3, glass + 1, 3, 1, 3, .glass(lanternLightColor, emission)),
+          (7, -6, glass + 1, 1, 3, 3, .glass(lanternLightColor, emission)), (3, -7, glass + 5, 5, 5, 1, .metal(0xB98A3E)), (4, -6, glass + 6, 3, 3, 1, .metal(0x8C6A30))) } }
+  static var islandLanternLight: XYZ { let lantern = islandLantern
+    return SIMD3(Float(lantern.x), Float(lantern.y), Float(lantern.z))
+      + lanternSocket / Float(Scale.groundTexelsPerWorldUnit) } }
+extension CityRenderer { private func lampStep(_ field: CityVoxelFrame) -> Int { min(8, Int((field.localIntensity * 8).rounded())) }
+  func gatherShoreLights(into field: CityVoxelFrame, visible: CGRect) { let lantern = CityShoreline.islandLantern
+    guard field.sample.night > 0.2, visible.contains(Iso.project(lantern.x, lantern.y)) else { return }
+    field.emit(CityShoreline.islandLanternLight, CityShoreline.lanternLightColor, 4.2, 1.35) }
+  func enqueueShoreline(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
+    let caster = shadowPainter(lighting), step = lampStep(voxelFrame), radius = 2.4 * Float(Scale.groundTexelsPerWorldUnit)
+    for (index, f) in CityShoreline.features.enumerated() { let box = f.box, bounds = box.projectedBounds.cityInset(-2), i = f.variant
+      guard visibleRect.intersects(bounds) else { continue }
+      let anchor = CityWorldAnchor(x: f.x, y: f.y, z: f.z), item = CitySceneEntity(id: "shore-\(index)", anchor: anchor, sortKey: box.centroidKey, box: box, screenBounds: bounds)
+      switch f.kind {
+      case .boulder: place(&queue, item, "shore.boulder.\(i)", caster: caster) { CityShoreline.boulder(variant: i) }
+      case .reeds: place(&queue, item, "shore.reeds.\(i)") { CityShoreline.reeds(variant: i) }
+      case .lantern: let lights = step > 0 ? [CityPixelLight(position: CityShoreline.lanternSocket, color: CityShoreline.lanternLightColor, radius: radius, intensity: Float(step) / 8)] : []
+        place(&queue, item, "shore.picnic.\(step)", lights: lights, caster: caster) { CityShoreline.picnicLantern(emission: UInt8(step * 30)) } } } } }
 enum CityVoxelWatercraft {
-    static let scale: CGFloat = 2
-    static var texelsPerWorldUnit: CGFloat { CityScale.groundTexelsPerWorldUnit / scale }
-
-    static let ferryLanternSocket = SIMD3<Float>(25.5, 0.5, 11.5)
-    static let ferryLanternColor: UInt32 = 0xFFC171
-    static let ferryDeckTexels = 6
-    static let rowerFrameCount = 8
-    private static let rowerSeatTexels = 4
-    static let rowerFloorTexels = 2
-    static var rowerSeatHeightTexels: Int { Int(scale) * (rowerSeatTexels - rowerFloorTexels) }
-    private static let rowingHalfSpanTexels = 18
-
-    private static let ink: UInt32 = 0x26262B
-    private static let iron: UInt32 = 0x3A3A40
-    private static let brass: UInt32 = 0xCBB477
-    private static let hemp: UInt32 = 0xC9B48A
-    private static let glass: UInt32 = 0x3E5F6E
-    private static let litGlass: UInt32 = 0xFFC66E
-
-    // MARK: Ferry poses
-
-    static func ferryAngle(_ ferry: CityVehicle) -> Int {
-        guard case let .ferry(ahead, _, _) = ferry.kind else { return 0 }
-        return CityVoxelStack.angleStep(heading: atan2(ahead.y - ferry.y, ahead.x - ferry.x))
-    }
-
-    static func worldOffset(_ x: CGFloat, _ y: CGFloat, angle: Int) -> CGVector {
-        let heading = CityVoxelStack.heading(angleStep: angle)
-        let c = cos(heading), s = sin(heading)
-        return CGVector(dx: (x * c - y * s) / texelsPerWorldUnit, dy: (x * s + y * c) / texelsPerWorldUnit)
-    }
-
-    static func ferryLanternPoint(_ ferry: CityVehicle) -> (x: CGFloat, y: CGFloat, z: CGFloat) {
-        let socket = ferryLanternSocket
-        let offset = worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: ferryAngle(ferry))
-        return (ferry.x + offset.dx, ferry.y + offset.dy,
-                     CityWaterline.surfaceZ + CGFloat(socket.z) / texelsPerWorldUnit)
-    }
-
-    static let poses = CityVoxelActorModel.Library(capacity: 96)
-
-    static func ferryFootprint(center: CGPoint, angle: Int) -> [CGPoint] {
-        let hull = ferryBox(center: .zero, angle: 0)
-        let axis = CityVoxelStack.directions[angle & 15]
-        let c = CGFloat(axis.x), s = CGFloat(axis.y)
-        return [(hull.minX, hull.minY), (hull.maxX, hull.minY), (hull.maxX, hull.maxY), (hull.minX, hull.maxY)].map { x, y in
-            CGPoint(x: center.x + x * c - y * s, y: center.y + x * s + y * c)
-        }
-    }
-
-    static func ferryBox(center: CGPoint, angle: Int) -> CityWorldBox {
-        poses.posed("ferry", angle: angle, scale: scale) { ferry(lit: false) }.worldBox(at: center, z: CityWaterline.surfaceZ)
-    }
-
-    // MARK: Ferry
-
-    private static func ferryBeam(_ x: Int) -> Int {
-        if x < -28 { return 8 + (x + 30) }
-        if x < 18 { return 10 }
-        return max(2, 10 - (x - 17) * (x - 17) / 16)
-    }
-
-    static func ferry(lit: Bool) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let half = CityScale.Watercraft.ferry.lengthTexels / 4
-        let deckZ = ferryDeckTexels
-        let cabinRoof = deckZ + CityScale.humanHeightTexels / 2 + 1
-        let wheelhouseRoof = CityScale.Watercraft.ferry.heightTexels / 2 - 1
-        let cabinHeight = cabinRoof - deckZ
-        let bootTop: UInt32 = 0x7E3426, hull: UInt32 = 0xE6D8BA, sheer: UInt32 = 0x3B7C83
-        let strake: UInt32 = 0x8A5A36, rail: UInt32 = 0xF3EBD8
-        let decks: [UInt32] = [0xC99A63, 0xBA8A56]
-        let sideGate = -5..<6
-        // Split equal-beam runs at the gate and plank seams.
-        equalRuns(in: -half..<half, maximum: 3, value: { ferryBeam($0) * 2 + (sideGate.contains($0) ? 1 : 0) }) { x, run, profile in
-            let beam = profile / 2, gate = profile & 1 == 1
-            stack.box(x, -beam, 0, run, 2 * beam, 1, bootTop, material: .metal)
-            stack.box(x, -beam, 1, run, 2 * beam, 3, hull, material: .wood)
-            stack.box(x, -beam, 4, run, 2 * beam, 1, sheer, material: .wood)
-            for side in [-beam, beam - 1] {
-                stack.box(x, side, 5, run, 1, 1, gate ? decks[0] : strake, material: .wood)
-                if !gate {
-                    if (x + half).isMultiple(of: 2) { stack.box(x, side, deckZ, 1, 1, 5, strake, material: .wood) }
-                    stack.box(x, side, deckZ + 4, run, 1, 1, rail, material: .wood)
-                }
-            }
-            stack.box(x, 1 - beam, deckZ - 1, run, 2 * beam - 2, 1, decks[((x + half) / 3) & 1], material: .wood)
-        }
-        stack.box(-half, -7, deckZ + 4, 1, 14, 1, rail, material: .wood)
-        for y in [-7, 6] { stack.box(-half, y, deckZ, 1, 1, 4, strake, material: .wood) }
-
-        for y in [-9, 7] { stack.box(-26, y, deckZ, 6, 2, 3, 0x8A5C3B, material: .wood) }
-
-        let cream: UInt32 = 0xEFE3C8
-        let pane = lit ? litGlass : glass, paneGlow: UInt8 = lit ? 220 : 0
-        stack.box(-15, -6, deckZ, 24, 12, cabinHeight, cream)
-        for wall in [-7, 6] {
-            for bay in stride(from: -16, to: 8, by: 4) {
-                stack.box(bay, wall, deckZ, 1, 1, cabinHeight, cream)
-                stack.box(bay + 1, wall, deckZ, 3, 1, 5, cream)
-                stack.box(bay + 1, wall, deckZ + 5, 3, 1, 5, pane, material: .glass, emission: paneGlow)
-                stack.box(bay + 1, wall, deckZ + 10, 3, 1, cabinHeight - 10, cream)
-            }
-            stack.box(8, wall, deckZ, 2, 1, cabinHeight, cream)
-        }
-        stack.box(-16, -6, deckZ, 1, 4, cabinHeight, cream)
-        stack.box(-16, -2, deckZ, 1, 4, cabinHeight - 1, 0x6B4A33, material: .wood)
-        stack.box(-16, -2, cabinRoof - 1, 1, 4, 1, cream)
-        stack.box(-16, 2, deckZ, 1, 4, cabinHeight, cream)
-        stack.box(9, -6, deckZ, 1, 12, 5, cream)
-        stack.box(9, -6, deckZ + 5, 1, 12, 5, pane, material: .glass, emission: paneGlow)
-        stack.box(9, -6, deckZ + 10, 1, 12, cabinHeight - 10, cream)
-        for y in [-8, 7] { stack.box(-13, y, deckZ + 5, 2, 1, 2, 0xE8743B) }
-        stack.box(-17, -8, cabinRoof, 28, 16, 1, 0xB04A3A, material: .slate)
-
-        let wheelhouseZ = cabinRoof + 1
-        let wheelhouseTeal: UInt32 = 0x2F6B70
-        stack.box(-2, -4, wheelhouseZ, 11, 8, 4, wheelhouseTeal, material: .wood)
-        for y in [-4, 3] {
-            stack.box(-1, y, wheelhouseZ + 4, 9, 1, 4, pane, material: .glass, emission: paneGlow / 2)
-            for x in [-2, 8] { stack.box(x, y, wheelhouseZ + 4, 1, 1, wheelhouseRoof - wheelhouseZ - 4, brass, material: .metal) }
-        }
-        stack.box(-2, -3, wheelhouseZ + 4, 1, 6, 4, pane, material: .glass, emission: paneGlow / 2)
-        stack.box(8, -3, wheelhouseZ + 4, 1, 6, 4, pane, material: .glass, emission: paneGlow / 2)
-        stack.box(-3, -5, wheelhouseRoof - 1, 13, 10, 1, wheelhouseTeal, material: .wood)
-        stack.box(-3, -5, wheelhouseRoof, 13, 10, 1, 0x2E5B54, material: .slate)
-
-        stack.box(-11, -2, wheelhouseZ, 4, 4, wheelhouseRoof - wheelhouseZ, 0xC0503C, material: .metal)
-        stack.box(-11, -2, wheelhouseRoof, 4, 4, 1, ink, material: .metal)
-
-        stack.box(14, -1, deckZ, 2, 2, 2, iron, material: .metal)
-        stack.box(25, 0, deckZ, 1, 1, 4, brass, material: .metal)
-        stack.box(24, -1, 10, 3, 3, 3, lit ? 0xFFC779 : 0xD8A35A, material: .glass, emission: lit ? 255 : 0)
-        stack.box(24, -1, 13, 3, 3, 1, brass, material: .metal)
-
-        stack.box(-29, 0, deckZ, 1, 1, 14, iron, material: .metal)
-        stack.box(-29, 1, deckZ + 11, 1, 4, 3, 0x2F6FA0)
-        return stack
-    }
-
-    static func boardedFerry(lit: Bool, port: CityVoxelActors?, starboard: CityVoxelActors?) -> CityVoxelStack {
-        var hull = ferry(lit: lit)
-        hull.magnify(by: Float(scale))
-        port?.addAboard(CityWatercraftCrew.port, to: &hull)
-        starboard?.addAboard(CityWatercraftCrew.starboard, to: &hull)
-        return hull
-    }
-
-    static func duck(drake: Bool) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let brown: UInt32 = drake ? 0x736F67 : 0x8B694C
-        let wing: UInt32 = drake ? 0xA6A299 : 0xBF9868
-        let head: UInt32 = drake ? 0x286857 : 0xA78159
-        stack.box(-4, -2, 0, 7, 4, 2, brown)
-        stack.box(-5, -1, 1, 2, 2, 1, wing)
-        stack.box(-3, -2, 2, 4, 4, 1, wing)
-        for y in [-2, 1] { stack.box(-3, y, 1, 2, 1, 1, drake ? 0x516B95 : 0x765238) }
-        stack.box(1, -1, 2, 2, 2, 1, drake ? 0xE9DDC4 : brown)
-        stack.box(2, -1, 3, 2, 2, 2, head)
-        stack.box(3, -1, 4, 1, 1, 1, ink)
-        stack.box(4, -1, 3, 1, 2, 1, 0xE0AB53)
-        return stack
-    }
-
-    // MARK: Rowboat
-
-    private static func rowboatBeam(_ x: Int) -> Int {
-        if x >= 6 { return max(1, 7 - (x - 5) * (x - 5) * 6 / 81) }
-        if x < -8 { return 7 - (-8 - x + 1) / 3 }
-        return 7
-    }
-
-    static func rowboatHull() -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let half = CityScale.Watercraft.rowboat.lengthTexels / 4
-        let keel: UInt32 = 0x4A3E36, paint: UInt32 = 0xE9E1CC, stripe: UInt32 = 0xC75B45
-        let gunwale: UInt32 = 0x9C6A40, floor: UInt32 = 0x7D5235
-        equalRuns(in: -half..<half, value: rowboatBeam) { x, run, beam in
-            stack.box(x, -beam, 0, run, 2 * beam, 1, keel, material: .wood)
-            for side in [-beam, beam - 1] {
-                stack.box(x, side, 1, run, 1, 2, paint, material: .wood)
-                stack.box(x, side, 3, run, 1, 1, stripe, material: .wood)
-                stack.box(x, side, 4, run, 1, 1, gunwale, material: .wood)
-            }
-            stack.box(x, 1 - beam, 1, run, 2 * beam - 2, rowerFloorTexels - 1, floor, material: .wood)
-        }
-        let transom = rowboatBeam(-half)
-        stack.box(-half, 1 - transom, 2, 1, 2 * transom - 2, 2, paint, material: .wood)
-        stack.box(-half, 1 - transom, 4, 1, 2 * transom - 2, 1, gunwale, material: .wood)
-        for (tx, length) in [(-9, 2), (-1, 2), (8, 2)] {
-            let beam = rowboatBeam(tx)
-            stack.box(tx, 1 - beam, rowerSeatTexels - 1, length, 2 * beam - 2, 1, CityVoxelProps.wood, material: .wood)
-        }
-        for side in [-7, 6] { stack.box(1, side, 5, 1, 1, 2, brass, material: .metal) }
-        return stack
-    }
-
-    static func rowerStroke(frame: Int) -> (sweep: CGFloat, bladeZ: Int) {
-        let f = ((frame % rowerFrameCount) + rowerFrameCount) % rowerFrameCount
-        let sweep = cos(CGFloat.pi * CGFloat(f) / 4)
-        let bladeZ = f == 0 || f == 4 ? 1 : f < 4 ? 0 : 3
-        return (sweep, bladeZ)
-    }
-
-    static func rowerGripX(frame: Int) -> Int { -2 * oarHandleX(sweep: rowerStroke(frame: frame).sweep) }
-
-    private static func oarHandleX(sweep: CGFloat) -> Int { Int((-2 * sweep).rounded()) }
-
-    /// One native stamp resolves the shared actor, gunwales and oars
-    /// without overpainting either the open hull or the rower's legs.
-    static func rowboat(frame: Int?, rower: CityVoxelActors? = nil) -> CityVoxelStack {
-        var hull = rowboatHull()
-        if let frame {
-            addOars(to: &hull, frame: frame)
-        } else {
-            for y in [-5, 4] {
-                hull.box(-10, y, rowerSeatTexels, 16, 1, 1, CityVoxelProps.woodEdge, material: .wood)
-                hull.box(5, y - 1, rowerSeatTexels, 4, 2, 1, CityVoxelProps.wood, material: .wood)
-            }
-        }
-        hull.magnify(by: Float(scale))
-        rower?.addAboard(CityWatercraftCrew.rowing, to: &hull)
-        return hull
-    }
-
-    private static func addOars(to stack: inout CityVoxelStack, frame: Int) {
-        let stroke = rowerStroke(frame: frame)
-        let handleX = oarHandleX(sweep: stroke.sweep)
-        let bladeX = Int((5 * stroke.sweep).rounded())
-        let gripZ = rowerSeatTexels + 3
-        let oar: UInt32 = CityVoxelProps.woodEdge
-        for sign in [-1, 1] {
-            // Each shaft pivots at its oarlock, not at the gunwale's edge.
-            for step in 0...11 {
-                let t = step < 5 ? CGFloat(step) / 4 : CGFloat(step - 4) / 7
-                let (fromX, fromZ, toX, toZ) = step < 5
-                    ? (handleX, gripZ, 1, 6) : (1, 6, bladeX, stroke.bladeZ + 1)
-                let x = fromX + Int((CGFloat(toX - fromX) * t).rounded())
-                let z = fromZ + Int((CGFloat(toZ - fromZ) * t).rounded())
-                let y = sign > 0 ? 2 + step : -3 - step
-                stack.box(x, y, z, 1, 1, 1, oar, material: .wood)
-            }
-            let bladeY = sign > 0 ? rowingHalfSpanTexels - 4 : -rowingHalfSpanTexels
-            stack.box(bladeX - 1, bladeY, stroke.bladeZ, 3, 4, 1, CityVoxelProps.wood, material: .wood)
-        }
-    }
-
-    // MARK: Mooring lines
-
-    static func moorings(deckEdge: (Int) -> Int, hullSide: Int) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let plank: UInt32 = 0xA86F45
-        let edge = deckEdge(Int(CityVoxelWaterfront.gangwayX))
-        for y in edge..<hullSide {
-            let z = -7 + (y - edge) * 3 / max(1, hullSide - edge)
-            stack.box(0, y, z, 9, 1, 1, plank, material: .wood)
-            for rail in [0, 8] where y > edge { stack.box(rail, y, z + 2, 1, 1, 1, hemp, material: .wood) }
-        }
-        for x in [-13, 14] {
-            let start = deckEdge(x) - 3
-            for y in start..<hullSide {
-                let t = CGFloat(y - start) / CGFloat(max(1, hullSide - start))
-                let sag = Int((4 * t * (1 - t) * 2).rounded())
-                stack.box(x, y, -5 + Int((CGFloat(2) * t).rounded()) - sag, 1, 1, 1, hemp, material: .wood)
-            }
-        }
-        return stack
-    }
-}
-
+  static let scale: CGFloat = 2
+  static var texelsPerWorldUnit: CGFloat { Scale.groundTexelsPerWorldUnit / scale }
+  static let ferryLanternSocket = XYZ(25.5, 0.5, 11.5), ferryLanternColor: UInt32 = 0xFFC171, ferryDeckTexels = 6, rowerFrameCount = 8
+  private static let rowerSeatTexels = 4
+  static let rowerFloorTexels = 2
+  static var rowerSeatHeightTexels: Int { Int(scale) * (rowerSeatTexels - rowerFloorTexels) }
+  private static let rowingHalfSpanTexels = 18, ink: UInt32 = 0x26262B, iron: UInt32 = 0x3A3A40, brass: UInt32 = 0xCBB477
+  private static let hemp: UInt32 = 0xC9B48A, glass: UInt32 = 0x3E5F6E, litGlass: UInt32 = 0xFFC66E
+  static func ferryAngle(_ ferry: CityVehicle) -> Int { guard case let .ferry(ahead, _, _) = ferry.kind else { return 0 }
+    return Voxels.angleStep(heading: atan2(ahead.y - ferry.y, ahead.x - ferry.x)) }
+  static func worldOffset(_ x: CGFloat, _ y: CGFloat, angle: Int) -> CGVector { let heading = Voxels.heading(angleStep: angle), c = cos(heading), s = sin(heading)
+    return .init(dx: (x * c - y * s) / texelsPerWorldUnit, dy: (x * s + y * c) / texelsPerWorldUnit) }
+  static func ferryLanternPoint(_ ferry: CityVehicle) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let socket = ferryLanternSocket, offset = worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: ferryAngle(ferry))
+    return (ferry.x + offset.dx, ferry.y + offset.dy, Water.surfaceZ + CGFloat(socket.z) / texelsPerWorldUnit) }
+  static let poses = CityVoxelActorModel.Library(capacity: 96)
+  static func ferryFootprint(center: CGPoint, angle: Int) -> [CGPoint] { let hull = ferryBox(center: .zero, angle: 0), axis = Voxels.directions[angle & 15], c = CGFloat(axis.x), s = CGFloat(axis.y)
+    return [(hull.minX, hull.minY), (hull.maxX, hull.minY), (hull.maxX, hull.maxY), (hull.minX, hull.maxY)].map { x, y in CGPoint(x: center.x + x * c - y * s, y: center.y + x * s + y * c) } }
+  static func ferryBox(center: CGPoint, angle: Int) -> CityWorldBox { poses.posed("ferry", angle: angle, scale: scale) { ferry(lit: false) }.worldBox(at: center, z: Water.surfaceZ) }
+  private static func ferryBeam(_ x: Int) -> Int { x < -28 ? x + 38 : max(2, 10 - max(0, x - 17) * max(0, x - 17) / 16) }
+  static func ferry(lit: Bool) -> Voxels { .sculpt { s in let half = Scale.Watercraft.ferry.lengthTexels / 4, deckZ = ferryDeckTexels, cabinRoof = deckZ + Scale.humanHeightTexels / 2 + 1
+    let roof = Scale.Watercraft.ferry.heightTexels / 2 - 1, cabinHeight = cabinRoof - deckZ, rail = Ink.timber(0xF3EBD8), strake = Ink.timber(0x8A5A36), planks = Ink.timber(0xC99A63), sideGate = -5..<6
+    equalRuns(in: -half..<half, maximum: 3, value: { ferryBeam($0) * 2 + (sideGate.contains($0) ? 1 : 0) }) { x, run, profile in let beam = profile / 2, gate = profile & 1 == 1
+      s.layers(x, -beam, run, 2 * beam, (0, 1, .metal(0x7E3426)), (1, 3, .timber(0xE6D8BA)), (4, 1, .timber(0x3B7C83)))
+      for side in [-beam, beam - 1] { s.paint(x, side, 5, run, 1, 1, gate ? planks : strake)
+        if gate { continue }
+        if (x + half).isMultiple(of: 2) { s.paint(x, side, deckZ, 1, 1, 5, strake) }
+        s.paint(x, side, deckZ + 4, run, 1, 1, rail) }
+      s.paint(x, 1 - beam, deckZ - 1, run, 2 * beam - 2, 1, ((x + half) / 3).isMultiple(of: 2) ? planks : .timber(0xBA8A56)) }
+    s.paint(-half, -7, deckZ + 4, 1, 14, 1, rail)
+    for y in [-7, 6] { s.paint(-half, y, deckZ, 1, 1, 4, strake) }
+    for y in [-9, 7] { s.paint(-26, y, deckZ, 6, 2, 3, .timber(0x8A5C3B)) }
+    let cream: Ink = 0xEFE3C8, pane = lit ? litGlass : glass, paneGlow: UInt8 = lit ? 220 : 0
+    func cabinBay(_ x: Int, _ y: Int, _ width: Int, _ depth: Int) { s.layers(x, y, width, depth, (deckZ, 5, cream), (deckZ + 5, 5, .glass(pane, paneGlow)), (deckZ + 10, cabinHeight - 10, cream)) }
+    s.paint(-15, -6, deckZ, 24, 12, cabinHeight, cream)
+    for wall in [-7, 6] { for bay in pitches(-16, 8, 4) { s.paint(bay, wall, deckZ, 1, 1, cabinHeight, cream)
+        cabinBay(bay + 1, wall, 3, 1) }
+      s.paint(8, wall, deckZ, 2, 1, cabinHeight, cream) }
+    s.place((-16, -6, deckZ, 1, 4, cabinHeight, cream), (-16, -2, deckZ, 1, 4, cabinHeight - 1, .timber(0x6B4A33)), (-16, -2, cabinRoof - 1, 1, 4, 1, cream), (-16, 2, deckZ, 1, 4, cabinHeight, cream))
+    cabinBay(9, -6, 1, 12)
+    for y in [-8, 7] { s.paint(-13, y, deckZ + 5, 2, 1, 2, 0xE8743B) }
+    s.paint(-17, -8, cabinRoof, 28, 16, 1, Ink(0xB04A3A, .slate))
+    let bridge = cabinRoof + 1, teal = Ink.timber(0x2F6B70), window = Ink.glass(pane, paneGlow / 2)
+    s.paint(-2, -4, bridge, 11, 8, 4, teal)
+    for y in [-4, 3] { s.paint(-1, y, bridge + 4, 9, 1, 4, window)
+      for x in [-2, 8] { s.paint(x, y, bridge + 4, 1, 1, roof - bridge - 4, .metal(brass)) } }
+    for x in [-2, 8] { s.paint(x, -3, bridge + 4, 1, 6, 4, window) }
+    s.place((-3, -5, roof - 1, 13, 10, 1, teal), (-3, -5, roof, 13, 10, 1, Ink(0x2E5B54, .slate)), (-11, -2, bridge, 4, 4, roof - bridge, .metal(0xC0503C)), (-11, -2, roof, 4, 4, 1, .metal(ink)),
+          (14, -1, deckZ, 2, 2, 2, .metal(iron)), (25, 0, deckZ, 1, 1, 4, .metal(brass)), (24, -1, 10, 3, 3, 3, .glass(lit ? 0xFFC779 : 0xD8A35A, lit ? 255 : 0)), (24, -1, 13, 3, 3, 1, .metal(brass)),
+          (-29, 0, deckZ, 1, 1, 14, .metal(iron)), (-29, 1, deckZ + 11, 1, 4, 3, 0x2F6FA0)) } }
+  static func boardedFerry(lit: Bool, port: CityVoxelActors?, starboard: CityVoxelActors?) -> Voxels { .sculpt(ferry(lit: lit)) { hull in hull.magnify(by: Float(scale))
+    port?.addAboard(CityWatercraftCrew.port, to: &hull)
+    starboard?.addAboard(CityWatercraftCrew.starboard, to: &hull) } }
+  static func duck(drake: Bool) -> Voxels { .sculpt { s in let brown: UInt32 = drake ? 0x736F67 : 0x8B694C, wing: UInt32 = drake ? 0xA6A299 : 0xBF9868, head: UInt32 = drake ? 0x286857 : 0xA78159
+    s.place((-4, -2, 0, 7, 4, 2, Ink(brown)), (-5, -1, 1, 2, 2, 1, Ink(wing)), (-3, -2, 2, 4, 4, 1, Ink(wing)))
+    for y in [-2, 1] { s.paint(-3, y, 1, 2, 1, 1, Ink(drake ? 0x516B95 : 0x765238)) }
+    s.place((1, -1, 2, 2, 2, 1, Ink(drake ? 0xE9DDC4 : brown)), (2, -1, 3, 2, 2, 2, Ink(head)), (3, -1, 4, 1, 1, 1, Ink(ink)), (4, -1, 3, 1, 2, 1, 0xE0AB53)) } }
+  private static func rowboatBeam(_ x: Int) -> Int { x >= 6 ? max(1, 7 - (x - 5) * (x - 5) * 6 / 81) : 7 - max(0, -7 - x) / 3 }
+  static func rowboatHull() -> Voxels { .sculpt { s in let half = Scale.Watercraft.rowboat.lengthTexels / 4, paint = Ink.timber(0xE9E1CC), gunwale = Ink.timber(0x9C6A40)
+    equalRuns(in: -half..<half, value: rowboatBeam) { x, run, beam in s.paint(x, -beam, 0, run, 2 * beam, 1, .timber(0x4A3E36))
+      for side in [-beam, beam - 1] { s.layers(x, side, run, 1, (1, 2, paint), (3, 1, .timber(0xC75B45)), (4, 1, gunwale)) }
+      s.paint(x, 1 - beam, 1, run, 2 * beam - 2, rowerFloorTexels - 1, .timber(0x7D5235)) }
+    let transom = rowboatBeam(-half)
+    s.layers(-half, 1 - transom, 1, 2 * transom - 2, (2, 2, paint), (4, 1, gunwale))
+    for x in [-9, -1, 8] { let beam = rowboatBeam(x)
+      s.paint(x, 1 - beam, rowerSeatTexels - 1, 2, 2 * beam - 2, 1, .timber(Props.wood)) }
+    for side in [-7, 6] { s.paint(1, side, 5, 1, 1, 2, .metal(brass)) } } }
+  static func rowerStroke(frame: Int) -> (sweep: CGFloat, bladeZ: Int) {
+    let f = ((frame % rowerFrameCount) + rowerFrameCount) % rowerFrameCount, sweep = cos(CGFloat.pi * CGFloat(f) / 4), bladeZ = f == 0 || f == 4 ? 1 : f < 4 ? 0 : 3
+    return (sweep, bladeZ) }
+  static func rowerGripX(frame: Int) -> Int { -2 * oarHandleX(sweep: rowerStroke(frame: frame).sweep) }
+  private static func oarHandleX(sweep: CGFloat) -> Int { Int((-2 * sweep).rounded()) }
+  static func rowboat(frame: Int?, rower: CityVoxelActors? = nil) -> Voxels { .sculpt(rowboatHull()) { hull in if let frame { addOars(to: &hull, frame: frame)
+    } else { for y in [-5, 4] { hull.place((-10, y, rowerSeatTexels, 16, 1, 1, .timber(Props.woodEdge)), (5, y - 1, rowerSeatTexels, 4, 2, 1, .timber(Props.wood))) } }
+    hull.magnify(by: Float(scale))
+    rower?.addAboard(CityWatercraftCrew.rowing, to: &hull) } }
+  private static func addOars(to s: inout Voxels, frame: Int) {
+    let stroke = rowerStroke(frame: frame), handleX = oarHandleX(sweep: stroke.sweep), bladeX = Int((5 * stroke.sweep).rounded()), gripZ = rowerSeatTexels + 3, oar: UInt32 = Props.woodEdge
+    for sign in [-1, 1] { for step in 0...11 { let t = step < 5 ? CGFloat(step) / 4 : CGFloat(step - 4) / 7
+        let (fromX, fromZ, toX, toZ) = step < 5 ? (handleX, gripZ, 1, 6) : (1, 6, bladeX, stroke.bladeZ + 1)
+        let x = fromX + Int((CGFloat(toX - fromX) * t).rounded()), z = fromZ + Int((CGFloat(toZ - fromZ) * t).rounded()), y = sign > 0 ? 2 + step : -3 - step
+        s.paint(x, y, z, 1, 1, 1, .timber(oar)) }
+      let bladeY = sign > 0 ? rowingHalfSpanTexels - 4 : -rowingHalfSpanTexels
+      s.paint(bladeX - 1, bladeY, stroke.bladeZ, 3, 4, 1, .timber(Props.wood)) } }
+  static func moorings(deckEdge: (Int) -> Int, hullSide: Int) -> Voxels { .sculpt { s in let plank: UInt32 = 0xA86F45, edge = deckEdge(Int(Port.gangwayX))
+    for y in edge..<hullSide { let z = -7 + (y - edge) * 3 / max(1, hullSide - edge)
+      s.paint(0, y, z, 9, 1, 1, .timber(plank))
+      for rail in [0, 8] where y > edge { s.paint(rail, y, z + 2, 1, 1, 1, .timber(hemp)) } }
+    for x in [-13, 14] { let start = deckEdge(x) - 3
+      for y in start..<hullSide { let t = CGFloat(y - start) / CGFloat(max(1, hullSide - start)), sag = Int((4 * t * (1 - t) * 2).rounded())
+        s.paint(x, y, -5 + Int((CGFloat(2) * t).rounded()) - sag, 1, 1, 1, .timber(hemp)) } } } } }
 extension CityRenderer {
-    func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, crew: CityWatercraftCrew,
-                           bounds: CGRect, load: CGFloat, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?,
-                           date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) {
-        guard let voxelFrame else { return }
-        let port = crew.portPassenger.map { CityVoxelActors(agent: $0, field: voxelFrame, reduceMotion: reduceMotion) }
-        let starboard = crew.starboardPassenger.map { CityVoxelActors(agent: $0, field: voxelFrame, reduceMotion: reduceMotion) }
-        let angle = CityVoxelWatercraft.ferryAngle(ferry)
-        let pos = ferry.worldPosition
-        let lit = sample.night > 0.25
-        let key = "vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-")"
-        let vessel = CityVoxelWatercraft.poses.posed(key, angle: angle) {
-            CityVoxelWatercraft.boardedFerry(lit: lit, port: port, starboard: starboard)
-        }
-        let box = vessel.worldBox(at: pos, z: CityWaterline.surfaceZ)
-        let position = CityWorldAnchor(x: pos.x, y: pos.y, z: CityWaterline.surfaceZ)
-        let occluder = pos.x < CityBridge.faceX + CityScale.Watercraft.ferry.length / 2 ? CityBridgeArtwork.hull : nil
-        let hidden = occluder?.contains(IsoProjection.project(pos.x, pos.y, position.z)) == true
-        let entity = CitySceneEntity(id: ferry.id, anchor: position, sortKey: IsoProjection.sortKey(x: pos.x, y: pos.y),
-                                     box: box, screenBounds: bounds, hitTarget: hidden ? nil : .ferry)
-        let lantern = CityVoxelWatercraft.ferryLanternPoint(ferry)
-        let point = IsoProjection.project(lantern.x, lantern.y, lantern.z)
-        let effects: CityLiveDraw = { [self] context in
-            drawFerryFX(context: &context, lantern: point, horn: horn, celebration: celebration,
-                        celebrationElapsed: celebrationElapsed, date: date, sample: sample)
-        }
-        enqueueWatercraft(queue: &queue, entity: entity, lighting: lighting, key: key, angle: angle,
-                          occluder: occluder, lightCenter: IsoProjection.project(pos.x, pos.y), wake: { [self] context in
-                              drawVoxelFerryWater(context: &context, ferry: ferry, angle: angle,
-                                                 wakeCount: 3 + Int((load * 4).rounded()), load: load, date: date, sample: sample)
-                          }, effects: (point, effects)) { vessel.stack }
-    }
-
-    private func drawVoxelFerryWater(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, wakeCount: Int,
-                                     load: CGFloat, date: Date, sample: CityPalette.Sample) {
-        let surfaceZ = CityWaterline.surfaceZ
-        let texel = IsoProjection.s * CityVoxelWatercraft.scale / CityScale.groundTexelsPerWorldUnit
-        let foam = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.82), sample: sample, attenuation: 0.78)
-        func dash(_ x: CGFloat, _ y: CGFloat, length: CGFloat, opacity: Double) {
-            let offset = CityVoxelWatercraft.worldOffset(x, y, angle: angle)
-            let p = IsoProjection.project(ferry.x + offset.dx, ferry.y + offset.dy, surfaceZ)
-            let w = (length * texel).rounded(.up), h = max(1, texel.rounded())
-            context.fill(Path(CGRect(x: (p.x - w / 2).rounded(), y: p.y.rounded(), width: w, height: h)),
-                         with: .color(foam.opacity(opacity)))
-        }
-        let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
-        if ferry.isDocked {
-            let lap = CGFloat(sin(time * 1.7))
-            for x in stride(from: -24, through: 20, by: 11) {
-                for side: CGFloat in [-1, 1] {
-                    dash(CGFloat(x) + 3 * lap * side, side * 11.5, length: 6, opacity: 0.45 + 0.15 * Double(lap))
-                }
-            }
-            return
-        }
-        let drift = CGFloat((time * 3).truncatingRemainder(dividingBy: 1))
-        let arms = wakeCount * 2
-        for step in 0..<arms {
-            let along = (CGFloat(step) + drift) * (6 + 2 * load)
-            let fade = 1 - Double(step) / Double(arms) * 0.8
-            for side: CGFloat in [-1, 1] {
-                dash(-31 - along, side * (9 + along * 0.42), length: 5 + CGFloat(step), opacity: 0.7 * fade)
-            }
-            if step < 3 { dash(-33 - along, 0, length: 4, opacity: 0.5 * fade) }
-        }
-    }
-
-    func enqueueVoxelRowboat(queue: inout CityLiveQueue, pose: CityWatercraftCrew.RowboatPose, rower: CityAgentFrame,
-                             visibleRect: CGRect, lighting: CityLighting.Sample) {
-        guard let voxelFrame else { return }
-        let world = pose.position
-        let surfaceZ = CityWaterline.surfaceZ
-        let rowing = rower.state == .sit
-        let frame = rowing ? pose.frame : nil
-        let grip = frame.map(CityVoxelWatercraft.rowerGripX(frame:))
-        let actor = CityVoxelActors(agent: rower, field: voxelFrame, reduceMotion: reduceMotion, oarGripX: grip)
-        let key = "vehicle.rowboat.voxel.\(frame ?? -1).\(actor.key)"
-        let vessel = CityVoxelWatercraft.poses.posed(key, angle: pose.angle) {
-            CityVoxelWatercraft.rowboat(frame: frame, rower: actor)
-        }
-        let box = vessel.worldBox(at: world, z: surfaceZ)
-        let bounds = vessel.projectedBounds(at: IsoProjection.project(world.x, world.y, surfaceZ))
-        guard visibleRect.intersects(bounds) else { return }
-        let entity = CitySceneEntity(id: "river-rowboat", anchor: .init(x: world.x, y: world.y, z: surfaceZ),
-                                     sortKey: box.centroidKey, box: box, screenBounds: bounds)
-        enqueueWatercraft(queue: &queue, entity: entity, lighting: lighting, key: key, angle: pose.angle) { vessel.stack }
-    }
-
-    private func enqueueWatercraft(queue: inout CityLiveQueue, entity: CitySceneEntity, lighting: CityLighting.Sample,
-                                  key: String, angle: Int, occluder: Path? = nil, lightCenter: CGPoint? = nil,
-                                  wake: CityLiveDraw? = nil, effects: (origin: CGPoint, draw: CityLiveDraw)? = nil,
-                                  build: @escaping () -> CityVoxelStack) {
-        let anchor = entity.anchor
-        let origin = IsoProjection.project(anchor.x, anchor.y, anchor.z)
-        let opening = staticPaths.river
-        let surface = opening.offsetBy(dx: 0, dy: CityWaterline.screenDrop)
-        let visible = waterlineVisibleRegion(height: entity.box.maxZ)
-        let caster = shadowPainter(lighting)
-        queue.shadows.add { context in
-            var water = context
-            water.clip(to: opening)
-            water.clip(to: surface)
-            if let occluder { water.clip(to: occluder, options: .inverse) }
-            caster.drawVoxel(context: &water, key: key, at: origin, angle: angle, surfaceZ: anchor.z, build: build)
-        }
-        queue.enqueue(entity) { [self] context in
-            var effectsContext = context
-            if let occluder { effectsContext.clip(to: occluder, options: .inverse) }
-            var water = effectsContext
-            water.clip(to: visible)
-            wake?(&water)
-            drawVoxel(context: &water, key: key, at: origin, angle: angle, surfaceZ: anchor.z, lightCenter: lightCenter, build: build)
-            if let effects, visible.contains(effects.origin) { effects.draw(&effectsContext) }
-        }
-    }
-}
-
-/// The ferry landing on the east bank: a paved stone quay whose steps follow
-/// the shore bevel down to a timber landing stage on piles, a ticket booth,
-/// cargo, bollards and a brass lantern. Authored at half scale, stamped at
-/// scale 2 in the berth frame: +X runs downstream along the bank, +Y points
-/// out over the water toward the moored ferry.
+  func enqueueVoxelFerry(queue: inout CityLiveQueue, ferry: CityVehicle, crew: CityWatercraftCrew, bounds: CGRect, load: CGFloat, horn: Date?, celebration: Double, celebrationElapsed: TimeInterval?,
+               date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
+    func person(_ a: CityAgentFrame) -> CityVoxelActors { CityVoxelActors(agent: a, field: voxelFrame, reduceMotion: reduceMotion) }
+    let port = crew.portPassenger.map(person), starboard = crew.starboardPassenger.map(person), pos = ferry.worldPosition, lit = sample.night > 0.25
+    let angle = Boat.ferryAngle(ferry), key = "vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-")"
+    let occluder = pos.x < Bridge.faceX + Scale.Watercraft.ferry.length / 2 ? CityBridgeArtwork.hull : nil, lantern = Boat.ferryLanternPoint(ferry), point = Iso.project(lantern.x, lantern.y, lantern.z)
+    let effects: CityLiveDraw = { [self] context in drawFerryFX(context: &context, lantern: point, horn: horn, celebration: celebration, celebrationElapsed: celebrationElapsed, date: date, sample: sample) }
+    enqueueWatercraft(&queue, ferry.id, pos, key, angle, lighting, bounds: bounds, occluder: occluder, wake: { [self] context in
+      drawVoxelFerryWater(context: &context, ferry: ferry, angle: angle, load: load, date: date, sample: sample)
+    }, effects: (point, effects)) { Boat.boardedFerry(lit: lit, port: port, starboard: starboard) } }
+  private func drawVoxelFerryWater(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, load: CGFloat, date: Date, sample: CityPalette.Sample) {
+    let surfaceZ = Water.surfaceZ, texel = Iso.s * Boat.scale / Scale.groundTexelsPerWorldUnit, foam = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.82), sample: sample, attenuation: 0.78)
+    func dash(_ x: CGFloat, _ y: CGFloat, length: CGFloat, opacity: Double) {
+      let offset = Boat.worldOffset(x, y, angle: angle), p = Iso.project(ferry.x + offset.dx, ferry.y + offset.dy, surfaceZ), w = (length * texel).rounded(.up), h = max(1, texel.rounded())
+      context.fill(Path(CGRect(x: (p.x - w / 2).rounded(), y: p.y.rounded(), width: w, height: h)), with: .color(foam.opacity(opacity))) }
+    let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
+    if ferry.isDocked { let lap = CGFloat(sin(time * 1.7))
+      for x in stride(from: -24, through: 20, by: 11) { for side: CGFloat in [-1, 1] { dash(CGFloat(x) + 3 * lap * side, side * 11.5, length: 6, opacity: 0.45 + 0.15 * Double(lap)) } }
+      return }
+    let drift = CGFloat((time * 3).truncatingRemainder(dividingBy: 1)), arms = (3 + Int((load * 4).rounded())) * 2
+    for step in 0..<arms { let along = (CGFloat(step) + drift) * (6 + 2 * load), fade = 1 - Double(step) / Double(arms) * 0.8
+      for side: CGFloat in [-1, 1] { dash(-31 - along, side * (9 + along * 0.42), length: 5 + CGFloat(step), opacity: 0.7 * fade) }
+      if step < 3 { dash(-33 - along, 0, length: 4, opacity: 0.5 * fade) } } }
+  func enqueueVoxelRowboat(queue: inout CityLiveQueue, pose: CityWatercraftCrew.RowboatPose, rower: CityAgentFrame, visibleRect: CGRect, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
+    let frame = rower.state == .sit ? pose.frame : nil, grip = frame.map(Boat.rowerGripX(frame:)), actor = CityVoxelActors(agent: rower, field: voxelFrame, reduceMotion: reduceMotion, oarGripX: grip)
+    let key = "vehicle.rowboat.voxel.\(frame ?? -1).\(actor.key)"
+    enqueueWatercraft(&queue, "river-rowboat", pose.position, key, pose.angle, lighting, visibleRect: visibleRect) { Boat.rowboat(frame: frame, rower: actor) } }
+  private func enqueueWatercraft(_ queue: inout CityLiveQueue, _ id: String, _ p: CGPoint, _ key: String, _ angle: Int, _ lighting: CityLighting.Sample,
+                   bounds: CGRect? = nil, visibleRect: CGRect? = nil, occluder: Path? = nil, wake: CityLiveDraw? = nil, effects: (origin: CGPoint, draw: CityLiveDraw)? = nil, model: () -> Voxels) {
+    let vessel = Boat.poses.posed(key, angle: angle, model), anchor = CityWorldAnchor(x: p.x, y: p.y, z: Water.surfaceZ), origin = Iso.project(p.x, p.y, anchor.z)
+    let box = vessel.worldBox(at: p, z: anchor.z), screen = bounds ?? vessel.projectedBounds(at: origin)
+    guard visibleRect?.intersects(screen) != false else { return }
+    let ferry = bounds != nil, lightCenter = ferry ? Iso.project(p.x, p.y) : nil, order = ferry ? Iso.sortKey(x: p.x, y: p.y) : box.centroidKey
+    let entity = CitySceneEntity(id: id, anchor: anchor, sortKey: order, box: box, screenBounds: screen, hitTarget: ferry && occluder?.contains(origin) != true ? .ferry : nil)
+    func build() -> Voxels { vessel.stack }
+    let opening = staticPaths.river, surface = opening.offsetBy(dx: 0, dy: Water.screenDrop), visible = waterlineVisibleRegion(height: box.maxZ), caster = shadowPainter(lighting)
+    queue.shadows.add { context in var water = context
+      water.clip(to: opening)
+      water.clip(to: surface)
+      if let occluder { water.clip(to: occluder, options: .inverse) }
+      caster.drawVoxel(context: &water, key: key, at: origin, angle: angle, surfaceZ: anchor.z, build: build) }
+    queue.enqueue(entity) { [self] context in var effectsContext = context
+      if let occluder { effectsContext.clip(to: occluder, options: .inverse) }
+      var water = effectsContext
+      water.clip(to: visible)
+      wake?(&water)
+      drawVoxel(context: &water, key: key, at: origin, angle: angle, surfaceZ: anchor.z, lightCenter: lightCenter, build: build)
+      if let effects, visible.contains(effects.origin) { effects.draw(&effectsContext) } } } }
 enum CityVoxelWaterfront {
-    static let angle = 7
-    static let scale: CGFloat = 2
-    static var texelsPerWorldUnit: CGFloat { CityScale.groundTexelsPerWorldUnit / scale }
-
-    static let axisX: CGVector = {
-        let heading = CityVoxelStack.heading(angleStep: angle)
-        return CGVector(dx: cos(heading), dy: sin(heading))
-    }()
-    static var axisY: CGVector { CGVector(dx: -axisX.dy, dy: axisX.dx) }
-
-    /// Bank point straight landward of the mooring: the stamp pivot.
-    static let pivot: CGPoint = {
-        let mooring = CityVehicleSystem.ferryDock.mooring
-        var near: CGFloat = 0, far: CGFloat = 6
-        for _ in 0..<48 {
-            let mid = (near + far) / 2
-            let p = CGPoint(x: mooring.x - axisY.dx * mid, y: mooring.y - axisY.dy * mid)
-            if p.x > eastBankX(atWorldY: p.y) { far = mid } else { near = mid }
-        }
-        return CGPoint(x: mooring.x - axisY.dx * near, y: mooring.y - axisY.dy * near)
-    }()
-
-    static let hullSideY: Int = {
-        let mooring = CityVehicleSystem.ferryDock.mooring
-        let standoff = (mooring.x - pivot.x) * axisY.dx + (mooring.y - pivot.y) * axisY.dy
-        let halfBeam = CGFloat(CityScale.Watercraft.ferry.widthTexels) / 2 / scale
-        return Int((standoff * texelsPerWorldUnit - halfBeam).rounded(.down))
-    }()
-
-    static let quayX = -46..<30
-    static let quayLandY = -16
-    static let deckSpans: [(x: Range<Int>, edge: Int)] = [
-        (-46 ..< -27, 25), (-27..<0, 23), (0..<9, 21), (9..<18, 20), (18..<26, 19),
-    ]
-    static let deckX = deckSpans[0].x.lowerBound..<deckSpans[deckSpans.count - 1].x.upperBound
-    static let pileXs = [-42, -33, -24, -15, -6, 3, 12, 21]
-    static let lanternBase = SIMD2<Int>(-31, 20)
-    static let lanternGlassZ = 6, lanternGlassHeight = 4
-    static let boothOrigin = SIMD2<Int>(-45, -15)
-    static let boothHeight = 17
-    private static let benchX = -20
-    private static let benchY = -12
-    private static let benchWidth = 8
-
-    enum Stop: CaseIterable, Hashable, Sendable {
-        case entrance, ticketBooth, bench, pier, waiting
-    }
-
-    struct WalkPoint: Sendable {
-        let point: CGPoint
-        let z: CGFloat
-        let stop: Stop?
-    }
-
-    /// Walk the actual gravel, stone treads and timber deck, around the
-    /// furniture and bollards. Both the mesh and the nav graph share the
-    /// berth frame and the height of each surface.
-    static let walkingPaths: [[WalkPoint]] = {
-        func at(_ x: CGFloat, _ y: CGFloat, _ stop: Stop? = nil, seat: Bool = false) -> WalkPoint {
-            let point = world(x, y)
-            return WalkPoint(point: point, z: seat ? 2 / texelsPerWorldUnit : walkingSurface(at: point) ?? 0, stop: stop)
-        }
-        let stairX = gangwayX
-        let pierY = CGFloat(deckEdge(atX: Int(stairX))) - 1
-        let entrance = at(-4, CGFloat(quayLandY - 13), .entrance)
-        let junction = at(-4, -18)
-        let head = at(stairX, -7)
-        let pier = at(stairX, pierY, .pier)
-        let stairs = stride(from: -5, to: Int(pierY), by: 2).map { at(stairX, CGFloat($0)) }
-        let seatX = CGFloat(benchX + benchWidth / 2)
-        return [
-            [entrance, junction, head] + stairs + [pier, at(-3, pierY, .waiting)],
-            [junction, at(seatX, CGFloat(benchY + 3)), at(seatX, CGFloat(benchY) + 1.2, .bench, seat: true)],
-            [junction, at(-18, -23), at(-40, -23, .ticketBooth)],
-        ]
-    }()
-
-    private static let deckTop = -7
-
-    private static func deckStart(atX x: Int) -> Int { toeY(atX: x) - 4 }
-
-    private static func treadTop(x: Int, y: Int) -> Int? {
-        let fraction = bevelFraction(at: world(CGFloat(x) + 1, CGFloat(y) + 1))
-        guard fraction < 1 else { return nil }
-        if fraction == 0 { return y == quayLandY || x == quayX.lowerBound ? 2 : 1 }
-        if x == quayX.lowerBound { return 2 }
-        return 1 - 2 * Int((fraction * 5).rounded(.up))
-    }
-
-    static func walkingSurface(at point: CGPoint) -> CGFloat? {
-        let dx = point.x - pivot.x, dy = point.y - pivot.y
-        let x = (dx * axisX.dx + dy * axisX.dy) * texelsPerWorldUnit
-        let y = (dx * axisY.dx + dy * axisY.dy) * texelsPerWorldUnit
-        guard CGFloat(quayX.lowerBound) <= x, x < CGFloat(quayX.upperBound),
-              CGFloat(quayLandY - 14) <= y, y < CGFloat(deckSpans[0].edge) else { return nil }
-        if y < CGFloat(quayLandY) { return x >= -8 && x < 2 ? 1 / texelsPerWorldUnit : nil }
-        let row = Int(floor(y / 2)) * 2, col = Int(floor(x / 2)) * 2
-        if deckX.contains(col), row >= deckStart(atX: col) {
-            return y < CGFloat(deckEdge(atX: col)) ? CGFloat(deckTop) / texelsPerWorldUnit : nil
-        }
-        return treadTop(x: col, y: row).map { CGFloat($0) / texelsPerWorldUnit }
-    }
-
-    /// The transient connection from the ferry's side gate to the pier.
-    /// It only exists while the ferry is moored, not in the static graph.
-    static let gangwayX: CGFloat = 4.5
-    static let boardingPoint = world(gangwayX, CGFloat(hullSideY) + 1.5)
-    static var boardingZ: CGFloat {
-        CityWaterline.surfaceZ + CGFloat(CityVoxelWatercraft.ferryDeckTexels) / CityVoxelWatercraft.texelsPerWorldUnit
-    }
-
-    static func deckEdge(atX x: Int) -> Int { deckSpans.first { $0.x.contains(x) }?.edge ?? deckSpans[deckSpans.count - 1].edge }
-
-    static func world(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        let t = texelsPerWorldUnit
-        return CGPoint(x: pivot.x + (axisX.dx * x + axisY.dx * y) / t, y: pivot.y + (axisX.dy * x + axisY.dy * y) / t)
-    }
-
-    static func eastBankX(atWorldY y: CGFloat) -> CGFloat {
-        let s = (y - 28) / 112
-        return CityScape.riverCenter(s).x + CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)
-    }
-
-    static func bevelFraction(at p: CGPoint) -> CGFloat { min(1, max(0, (eastBankX(atWorldY: p.y) - p.x) / CityShoreline.bevelRun)) }
-
-    /// First texel row, per two-texel column, where the bevel meets the water.
-    static func toeY(atX x: Int) -> Int {
-        var y = quayLandY
-        while y < 40, bevelFraction(at: world(CGFloat(x) + 1, CGFloat(y) + 1)) < 1 { y += 1 }
-        return y
-    }
-
-    static func corners(x: Range<Int>, y: Range<Int>) -> [CGPoint] {
-        let x0 = CGFloat(x.lowerBound), x1 = CGFloat(x.upperBound)
-        let y0 = CGFloat(y.lowerBound), y1 = CGFloat(y.upperBound)
-        return [world(x0, y0), world(x1, y0), world(x1, y1), world(x0, y1)]
-    }
-
-    static let deckFootprints = deckSpans.map { corners(x: $0.x, y: quayLandY..<$0.edge) }
-
-    static func box(around points: [CGPoint], z0: CGFloat, z1: CGFloat) -> CityWorldBox {
-        let first = points.first ?? .zero
-        var x0 = first.x, x1 = first.x, y0 = first.y, y1 = first.y
-        for point in points.dropFirst() {
-            x0 = min(x0, point.x); x1 = max(x1, point.x)
-            y0 = min(y0, point.y); y1 = max(y1, point.y)
-        }
-        return CityWorldBox(minX: x0, maxX: x1, minY: y0, maxY: y1, minZ: z0, maxZ: z1)
-    }
-
-    static let quayBox = box(around: corners(x: quayX, y: (quayLandY - 14)..<hullSideY),
-                            z0: CityWaterline.surfaceZ, z1: 11 / texelsPerWorldUnit)
-    static let boothBox = box(around: corners(x: (boothOrigin.x - 1)..<(boothOrigin.x + 11),
-                                             y: (boothOrigin.y - 3)..<(boothOrigin.y + 11)),
-                             z0: 0, z1: CGFloat(boothHeight) / texelsPerWorldUnit)
-    static let lanternBox = box(around: corners(x: (lanternBase.x - 1)..<(lanternBase.x + 3),
-                                                y: (lanternBase.y - 1)..<(lanternBase.y + 3)),
-                                z0: -7 / texelsPerWorldUnit, z1: CGFloat(lanternGlassZ + lanternGlassHeight + 2) / texelsPerWorldUnit)
-    static let projectedBounds = quayBox.projectedBounds.union(boothBox.projectedBounds)
-        .union(lanternBox.projectedBounds).insetBy(dx: -2, dy: -2)
-
-    static var lanternPoint: (x: CGFloat, y: CGFloat, z: CGFloat) {
-        let p = world(CGFloat(lanternBase.x) + 1, CGFloat(lanternBase.y) + 1)
-        return (p.x, p.y, (CGFloat(lanternGlassZ) + CGFloat(lanternGlassHeight) / 2) / texelsPerWorldUnit)
-    }
-
-    static let lanternLightColor: UInt32 = 0xFFC779
-    static let lanternLightRadius: CGFloat = 3.6
-    static let lanternLightPower: CGFloat = 1.3
-
-    static let lanternLights: [CityPixelLight] = {
-        let p = lanternPoint, t = Float(texelsPerWorldUnit)
-        return [CityPixelLight(position: SIMD3(Float(p.x - pivot.x), Float(p.y - pivot.y), Float(p.z)) * t,
-                               color: lanternLightColor, radius: Float(lanternLightRadius) * t, intensity: Float(lanternLightPower))]
-    }()
-
-    // MARK: Stacks
-
-    private static let ashlar: [UInt32] = [0xA79A86, 0x9E927F, 0xB2A691, 0x948877]
-    private static let paving: [UInt32] = [0xB9AC95, 0xAA9D87]
-    private static let coping: UInt32 = 0xD2C6AF
-    private static let wetStone: UInt32 = 0x7F8574
-    private static let algae: UInt32 = 0x5C6656
-    private static let planks: [UInt32] = [0xB47B4D, 0xA86F45]
-    private static let pileWood: UInt32 = 0x6E4A2F
-    private static let iron: UInt32 = 0x3A3A40
-
-    static func quay() -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        for x in stride(from: quayX.lowerBound, to: quayX.upperBound, by: 2) {
-            let end = deckX.contains(x) ? deckStart(atX: x) : Int.max
-            var y = quayLandY
-            while y < end, let top = treadTop(x: x, y: y) {
-                let cell = (x / 2 + y / 2) & 3
-                if top >= 1 {
-                    let curb = top == 2
-                    let base = x == quayX.lowerBound ? -11 : 0
-                    stack.box(x, y, base, 2, 2, top - base, curb ? coping : paving[((x >> 2) + (y >> 2)) & 1], material: .stone)
-                } else {
-                    let color = top <= -9 ? algae : top == -7 ? wetStone : ashlar[cell]
-                    stack.box(x, y, -11, 2, 2, top + 11, color, material: .stone)
-                }
-                y += 2
-            }
-        }
-        for y in stride(from: quayLandY - 14, to: quayLandY, by: 2) {
-            for x in stride(from: -8, to: 2, by: 2) {
-                stack.box(x, y, 0, 2, 2, 1, (x / 2 + y / 2) & 1 == 0 ? 0xBFAE8C : 0xAE9C7B, material: .stone)
-            }
-        }
-        for span in deckSpans {
-            for x in stride(from: span.x.lowerBound, to: span.x.upperBound, by: 2) {
-                let inner = deckStart(atX: x)
-                stack.box(x, inner, deckTop - 1, 2, span.edge - inner - 1, 1, planks[(x / 2) & 1], material: .wood)
-                stack.box(x, span.edge - 1, -9, 2, 1, 2, CityVoxelProps.endGrain, material: .wood)
-            }
-        }
-        let first = deckSpans[0].x.lowerBound
-        for y in stride(from: toeY(atX: first) - 2, to: deckSpans[0].edge - 1, by: 4) {
-            stack.box(first, y, -10, 2, 2, 2, pileWood, material: .wood)
-        }
-        for x in pileXs {
-            let edge = deckEdge(atX: x)
-            stack.box(x, edge - 2, -10, 2, 2, 7, pileWood, material: .wood)
-            stack.box(x, edge - 2, -3, 2, 2, 1, 0x4A3326, material: .wood)
-        }
-        for x in [-13, 14] {
-            let edge = deckEdge(atX: x)
-            stack.box(x, edge - 4, -7, 2, 2, 2, iron, material: .metal)
-            stack.box(x, edge - 4, -5, 2, 2, 1, 0x4A4A52, material: .metal)
-        }
-        let coilY = deckEdge(atX: -6) - 6
-        for (cx, cy, w, d) in [(-7, coilY, 3, 1), (-7, coilY + 2, 3, 1), (-7, coilY + 1, 1, 1), (-5, coilY + 1, 1, 1)] {
-            stack.box(cx, cy, -7, w, d, 1, 0xC9B48A, material: .wood)
-        }
-        for (cx, cy, cz) in [(8, -14, 1), (13, -13, 1), (10, -13, 6)] {
-            stack.box(cx, cy, cz, 5, 5, 2, CityVoxelProps.wood, material: .wood)
-            stack.box(cx, cy, cz + 2, 5, 5, 1, 0x8A5C3B, material: .wood)
-            stack.box(cx, cy, cz + 3, 5, 5, 2, CityVoxelProps.woodEdge, material: .wood)
-        }
-        for (z, h, color) in [(1, 1, UInt32(0x5E4330)), (2, 2, UInt32(0x8A5C3B)), (4, 1, UInt32(0x5E4330)),
-                              (5, 1, UInt32(0xA2724A))] {
-            stack.box(19, -12, z, 3, 3, h, color, material: .wood)
-        }
-        for legX in [benchX, benchX + benchWidth - 1] { stack.box(legX, benchY, 1, 1, 2, 1, iron, material: .metal) }
-        stack.box(benchX, benchY, 2, benchWidth, 2, 1, CityVoxelProps.woodEdge, material: .wood)
-        stack.box(benchX, benchY - 1, 2, benchWidth, 1, 3, CityVoxelProps.wood, material: .wood)
-        stack.box(-2, -4, 1, 1, 1, 8, 0xEFE3C8, material: .wood)
-        let buoy: UInt32 = 0xE8743B, band: UInt32 = 0xF3EBD8
-        stack.box(-3, -5, 7, 3, 1, 1, band)
-        stack.box(-3, -5, 3, 3, 1, 1, band)
-        stack.box(-4, -5, 4, 1, 1, 3, buoy)
-        stack.box(0, -5, 4, 1, 1, 3, buoy)
-        return stack
-    }
-
-    static func lantern(emission: UInt8) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let x = lanternBase.x, y = lanternBase.y, glass = lanternGlassZ
-        stack.box(x - 1, y - 1, -7, 4, 4, 1, iron, material: .metal)
-        stack.box(x, y, -6, 2, 2, glass - 1 + 6, iron, material: .metal)
-        stack.box(x - 1, y - 1, glass - 1, 4, 4, 1, CityVoxelProps.brass, material: .metal)
-        let h = lanternGlassHeight, pane: UInt32 = emission > 0 ? lanternLightColor : 0x5E6B6A
-        for (cx, cy) in [(x - 1, y - 1), (x + 2, y - 1), (x - 1, y + 2), (x + 2, y + 2)] {
-            stack.box(cx, cy, glass, 1, 1, h, iron, material: .metal)
-        }
-        stack.box(x, y - 1, glass, 2, 4, h, pane, material: .glass, emission: emission)
-        stack.box(x - 1, y, glass, 4, 2, h, pane, material: .glass, emission: emission)
-        stack.box(x - 1, y - 1, glass + h, 4, 4, 1, iron, material: .slate)
-        stack.box(x, y, glass + lanternGlassHeight + 1, 2, 2, 1, CityVoxelProps.brass, material: .metal)
-        return stack
-    }
-
-    static func booth(lit: Bool) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        let x0 = boothOrigin.x, y0 = boothOrigin.y
-        let teal: UInt32 = 0x3B7C83, cream: UInt32 = 0xEFE3C8
-        let pane: UInt32 = lit ? 0xFFC66E : 0x3E5F6E, glow: UInt8 = lit ? 210 : 0
-        stack.box(x0 - 1, y0 - 1, 0, 12, 12, 2, 0x9E927F, material: .stone)
-        for (px, py) in [(x0, y0), (x0 + 9, y0), (x0, y0 + 9), (x0 + 9, y0 + 9)] {
-            stack.box(px, py, 2, 1, 1, 9, cream, material: .wood)
-        }
-        stack.box(x0 + 1, y0, 2, 2, 1, 9, teal, material: .wood)
-        stack.box(x0 + 3, y0, 2, 4, 1, 4, cream, material: .wood)
-        stack.box(x0 + 3, y0, 6, 4, 1, 4, pane, material: .glass, emission: glow)
-        stack.box(x0 + 3, y0, 10, 4, 1, 1, teal, material: .wood)
-        stack.box(x0 + 7, y0, 2, 2, 1, 9, teal, material: .wood)
-        stack.box(x0, y0 + 1, 2, 1, 3, 9, teal, material: .wood)
-        stack.box(x0, y0 + 4, 2, 1, 2, 4, teal, material: .wood)
-        stack.box(x0, y0 + 4, 6, 1, 2, 2, pane, material: .glass, emission: glow)
-        stack.box(x0, y0 + 4, 8, 1, 2, 3, teal, material: .wood)
-        stack.box(x0, y0 + 6, 2, 1, 3, 9, teal, material: .wood)
-        stack.box(x0 + 1, y0 + 1, 2, 8, 8, 9, teal, material: .wood)
-        stack.box(x0 + 9, y0 + 1, 2, 1, 8, 9, teal, material: .wood)
-        stack.box(x0 + 1, y0 + 9, 2, 8, 1, 9, teal, material: .wood)
-        for row in 1...3 {
-            for x in stride(from: x0, to: x0 + 10, by: 2) {
-                stack.box(x, y0 - row, 11 - row, 2, 1, 1, ((x - x0) / 2).isMultiple(of: 2) ? 0xC44B3A : 0xF1E6CF)
-            }
-        }
-        stack.box(x0 - 1, y0 - 1, 11, 12, 12, 1, 0xB04A3A, material: .slate)
-        stack.box(x0, y0, 12, 10, 10, 1, 0x9A3E30, material: .slate)
-        stack.box(x0 + 2, y0 + 2, 13, 6, 6, 1, 0x9A3E30, material: .slate)
-        stack.box(x0 + 1, y0 + 4, 14, 8, 1, 3, 0xF3EBD8, material: .wood)
-        for x in [x0 + 2, x0 + 4, x0 + 6] { stack.box(x, y0 + 3, 15, 1, 1, 1, 0x2F4A78) }
-        return stack
-    }
-}
-
+  static let angle = 7, scale: CGFloat = 2
+  static var texelsPerWorldUnit: CGFloat { Scale.groundTexelsPerWorldUnit / scale }
+  static let axisX: CGVector = { let heading = Voxels.heading(angleStep: angle)
+    return .init(dx: cos(heading), dy: sin(heading)) }()
+  static var axisY: CGVector { CGVector(dx: -axisX.dy, dy: axisX.dx) }
+  static let pivot: CGPoint = { let mooring = CityVehicleSystem.ferryDock.mooring
+    var near: CGFloat = 0, far: CGFloat = 6
+    for _ in 0..<48 { let mid = (near + far) / 2, p = CGPoint(x: mooring.x - axisY.dx * mid, y: mooring.y - axisY.dy * mid)
+      if p.x > eastBankX(atWorldY: p.y) { far = mid } else { near = mid } }
+    return CGPoint(x: mooring.x - axisY.dx * near, y: mooring.y - axisY.dy * near) }()
+  static let hullSideY: Int = {
+    let mooring = CityVehicleSystem.ferryDock.mooring, standoff = (mooring.x - pivot.x) * axisY.dx + (mooring.y - pivot.y) * axisY.dy, halfBeam = CGFloat(Scale.Watercraft.ferry.widthTexels) / 2 / scale
+    return Int((standoff * texelsPerWorldUnit - halfBeam).rounded(.down)) }()
+  static let quayX = -46..<30, quayLandY = -16, deckSpans: [(x: Range<Int>, edge: Int)] = [ (-46 ..< -27, 25), (-27..<0, 23), (0..<9, 21), (9..<18, 20), (18..<26, 19)]
+  static let deckX = deckSpans[0].x.lowerBound..<deckSpans[deckSpans.count - 1].x.upperBound, pileXs = [-42, -33, -24, -15, -6, 3, 12, 21], lanternBase = SIMD2<Int>(-31, 20)
+  static let lanternGlassZ = 6, lanternGlassHeight = 4, boothOrigin = SIMD2<Int>(-45, -15), boothHeight = 17
+  private static let benchX = -20, benchY = -12, benchWidth = 8
+  enum Stop: CaseIterable, Hashable, Sendable { case entrance, ticketBooth, bench, pier, waiting }
+  struct WalkPoint: Sendable { let point: CGPoint, z: CGFloat, stop: Stop? }
+  static let walkingPaths: [[WalkPoint]] = {
+    func at(_ x: CGFloat, _ y: CGFloat, _ stop: Stop? = nil, seat: Bool = false) -> WalkPoint { let point = world(x, y)
+      return WalkPoint(point: point, z: seat ? 2 / texelsPerWorldUnit : walkingSurface(at: point) ?? 0, stop: stop) }
+    let stairX = gangwayX, pierY = CGFloat(deckEdge(atX: Int(stairX))) - 1, entrance = at(-4, CGFloat(quayLandY - 13), .entrance), junction = at(-4, -18), head = at(stairX, -7), pier = at(stairX, pierY, .pier)
+    let stairs = pitches(-5, Int(pierY), 2).map { at(stairX, CGFloat($0)) }
+    let seatX = CGFloat(benchX + benchWidth / 2)
+    return [ [entrance, junction, head] + stairs + [pier, at(-3, pierY, .waiting)],
+      [junction, at(seatX, CGFloat(benchY + 3)), at(seatX, CGFloat(benchY) + 1.2, .bench, seat: true)], [junction, at(-18, -23), at(-40, -23, .ticketBooth)]] }()
+  private static let deckTop = -7
+  private static func deckStart(atX x: Int) -> Int { toeY(atX: x) - 4 }
+  private static func treadTop(x: Int, y: Int) -> Int? { let fraction = bevelFraction(at: world(CGFloat(x) + 1, CGFloat(y) + 1))
+    guard fraction < 1 else { return nil }
+    return x == quayX.lowerBound || (fraction == 0 && y == quayLandY) ? 2 : 1 - 2 * Int((fraction * 5).rounded(.up)) }
+  static func walkingSurface(at point: CGPoint) -> CGFloat? {
+    let dx = point.x - pivot.x, dy = point.y - pivot.y, x = (dx * axisX.dx + dy * axisX.dy) * texelsPerWorldUnit, y = (dx * axisY.dx + dy * axisY.dy) * texelsPerWorldUnit
+    guard CGFloat(quayX.lowerBound) <= x, x < CGFloat(quayX.upperBound), CGFloat(quayLandY - 14) <= y, y < CGFloat(deckSpans[0].edge) else { return nil }
+    if y < CGFloat(quayLandY) { return x >= -8 && x < 2 ? 1 / texelsPerWorldUnit : nil }
+    let row = Int(floor(y / 2)) * 2, col = Int(floor(x / 2)) * 2
+    if deckX.contains(col), row >= deckStart(atX: col) { return y < CGFloat(deckEdge(atX: col)) ? CGFloat(deckTop) / texelsPerWorldUnit : nil }
+    return treadTop(x: col, y: row).map { CGFloat($0) / texelsPerWorldUnit } }
+  static let gangwayX: CGFloat = 4.5, boardingPoint = world(gangwayX, CGFloat(hullSideY) + 1.5)
+  static var boardingZ: CGFloat { Water.surfaceZ + CGFloat(Boat.ferryDeckTexels) / Boat.texelsPerWorldUnit }
+  static func deckEdge(atX x: Int) -> Int { deckSpans.first { $0.x.contains(x) }?.edge ?? deckSpans[deckSpans.count - 1].edge }
+  static func world(_ x: CGFloat, _ y: CGFloat) -> CGPoint { let t = texelsPerWorldUnit
+    return CGPoint(x: pivot.x + (axisX.dx * x + axisY.dx * y) / t, y: pivot.y + (axisX.dy * x + axisY.dy * y) / t) }
+  static func eastBankX(atWorldY y: CGFloat) -> CGFloat { let s = (y - 28) / 112
+    return River.riverCenter(s).x + River.riverHalfWidth(s) + River.riverLagoonBulge(s) }
+  static func bevelFraction(at p: CGPoint) -> CGFloat { min(1, max(0, (eastBankX(atWorldY: p.y) - p.x) / CityShoreline.bevelRun)) }
+  static func toeY(atX x: Int) -> Int { var y = quayLandY
+    while y < 40, bevelFraction(at: world(CGFloat(x) + 1, CGFloat(y) + 1)) < 1 { y += 1 }
+    return y }
+  static func corners(x: Range<Int>, y: Range<Int>) -> [CGPoint] { let x0 = CGFloat(x.lowerBound), x1 = CGFloat(x.upperBound), y0 = CGFloat(y.lowerBound), y1 = CGFloat(y.upperBound)
+    return [world(x0, y0), world(x1, y0), world(x1, y1), world(x0, y1)] }
+  static let deckFootprints = deckSpans.map { corners(x: $0.x, y: quayLandY..<$0.edge) }
+  static func box(around points: [CGPoint], z0: CGFloat, z1: CGFloat) -> CityWorldBox { let first = points.first ?? .zero
+    var lo = first, hi = first
+    for p in points.dropFirst() { (lo, hi) = (CGPoint(x: min(lo.x, p.x), y: min(lo.y, p.y)), CGPoint(x: max(hi.x, p.x), y: max(hi.y, p.y))) }
+    return CityWorldBox(minX: lo.x, maxX: hi.x, minY: lo.y, maxY: hi.y, minZ: z0, maxZ: z1) }
+  static let quayBox = box(around: corners(x: quayX, y: (quayLandY - 14)..<hullSideY), z0: Water.surfaceZ, z1: 11 / texelsPerWorldUnit)
+  static let boothBox = box(around: corners(x: (boothOrigin.x - 1)..<(boothOrigin.x + 11), y: (boothOrigin.y - 3)..<(boothOrigin.y + 11)), z0: 0, z1: CGFloat(boothHeight) / texelsPerWorldUnit)
+  static let lanternBox = box(around: corners(x: (lanternBase.x - 1)..<(lanternBase.x + 3), y: (lanternBase.y - 1)..<(lanternBase.y + 3)),
+                z0: -7 / texelsPerWorldUnit, z1: CGFloat(lanternGlassZ + lanternGlassHeight + 2) / texelsPerWorldUnit)
+  static let projectedBounds = quayBox.projectedBounds.union(boothBox.projectedBounds).union(lanternBox.projectedBounds).insetBy(dx: -2, dy: -2)
+  static var lanternPoint: (x: CGFloat, y: CGFloat, z: CGFloat) { let p = world(CGFloat(lanternBase.x) + 1, CGFloat(lanternBase.y) + 1)
+    return (p.x, p.y, (CGFloat(lanternGlassZ) + CGFloat(lanternGlassHeight) / 2) / texelsPerWorldUnit) }
+  static let lanternLightColor: UInt32 = 0xFFC779, lanternLightRadius: CGFloat = 3.6, lanternLightPower: CGFloat = 1.3
+  static let lanternLights: [CityPixelLight] = { let p = lanternPoint, t = Float(texelsPerWorldUnit)
+    return [CityPixelLight(position: SIMD3(Float(p.x - pivot.x), Float(p.y - pivot.y), Float(p.z)) * t, color: lanternLightColor, radius: Float(lanternLightRadius) * t, intensity: Float(lanternLightPower))] }()
+  private static let ashlar: [UInt32] = [0xA79A86, 0x9E927F, 0xB2A691, 0x948877], paving: [UInt32] = [0xB9AC95, 0xAA9D87], coping: UInt32 = 0xD2C6AF
+  private static let wetStone: UInt32 = 0x7F8574, algae: UInt32 = 0x5C6656, planks: [UInt32] = [0xB47B4D, 0xA86F45], pileWood: UInt32 = 0x6E4A2F, iron: UInt32 = 0x3A3A40
+  static func quay() -> Voxels { .sculpt { s in for x in pitches(quayX.lowerBound, quayX.upperBound, 2) { let end = deckX.contains(x) ? deckStart(atX: x) : Int.max
+      var y = quayLandY
+      while y < end, let top = treadTop(x: x, y: y) { let base = top < 1 || x == quayX.lowerBound ? -11 : 0, color = top >= 1 ? (top == 2 ? coping : paving[((x >> 2) + (y >> 2)) & 1])
+          : (top <= -9 ? algae : top == -7 ? wetStone : ashlar[(x / 2 + y / 2) & 3])
+        s.paint(x, y, base, 2, 2, top - base, .stone(color))
+        y += 2 } }
+    for y in pitches(quayLandY - 14, quayLandY, 2) { for x in pitches(-8, 2, 2) { s.paint(x, y, 0, 2, 2, 1, .stone((x / 2 + y / 2) & 1 == 0 ? 0xBFAE8C : 0xAE9C7B)) } }
+    for span in deckSpans { for x in pitches(span.x.lowerBound, span.x.upperBound, 2) { let inner = deckStart(atX: x)
+        s.place((x, inner, deckTop - 1, 2, span.edge - inner - 1, 1, .timber(planks[(x / 2) & 1])), (x, span.edge - 1, -9, 2, 1, 2, .timber(Props.endGrain))) } }
+    let first = deckSpans[0].x.lowerBound
+    for y in pitches(toeY(atX: first) - 2, deckSpans[0].edge - 1, 4) { s.paint(first, y, -10, 2, 2, 2, .timber(pileWood)) }
+    for x in pileXs { s.layers(x, deckEdge(atX: x) - 2, 2, 2, (-10, 7, .timber(pileWood)), (-3, 1, .timber(0x4A3326))) }
+    for x in [-13, 14] { s.layers(x, deckEdge(atX: x) - 4, 2, 2, (-7, 2, .metal(iron)), (-5, 1, .metal(0x4A4A52))) }
+    let coil = deckEdge(atX: -6) - 6
+    s.lay(.timber(0xC9B48A), (-7, coil, -7, 3, 1, 1), (-7, coil + 2, -7, 3, 1, 1), (-7, coil + 1, -7, 1, 1, 1), (-5, coil + 1, -7, 1, 1, 1))
+    for (cx, cy, cz) in [(8, -14, 1), (13, -13, 1), (10, -13, 6)] { s.layers(cx, cy, 5, 5, (cz, 2, .timber(Props.wood)), (cz + 2, 1, .timber(0x8A5C3B)), (cz + 3, 2, .timber(Props.woodEdge))) }
+    s.layers(19, -12, 3, 3, (1, 1, .timber(0x5E4330)), (2, 2, .timber(0x8A5C3B)), (4, 1, .timber(0x5E4330)), (5, 1, .timber(0xA2724A)))
+    for legX in [benchX, benchX + benchWidth - 1] { s.paint(legX, benchY, 1, 1, 2, 1, .metal(iron)) }
+    s.place((benchX, benchY, 2, benchWidth, 2, 1, .timber(Props.woodEdge)), (benchX, benchY - 1, 2, benchWidth, 1, 3, .timber(Props.wood)), (-2, -4, 1, 1, 1, 8, .timber(0xEFE3C8)))
+    for z in [7, 3] { s.paint(-3, -5, z, 3, 1, 1, 0xF3EBD8) }
+    for x in [-4, 0] { s.paint(x, -5, 4, 1, 1, 3, 0xE8743B) } } }
+  static func lantern(emission: UInt8) -> Voxels { .sculpt { s in let x = lanternBase.x, y = lanternBase.y, glass = lanternGlassZ
+    s.place((x - 1, y - 1, -7, 4, 4, 1, .metal(iron)), (x, y, -6, 2, 2, glass - 1 + 6, .metal(iron)), (x - 1, y - 1, glass - 1, 4, 4, 1, .metal(Props.brass)))
+    let h = lanternGlassHeight, pane: UInt32 = emission > 0 ? lanternLightColor : 0x5E6B6A
+    Voxels.corners(x: (x - 1, x + 2), y: (y - 1, y + 2)) { s.paint($0, $1, glass, 1, 1, h, .metal(iron)) }
+    s.cross(x: x + 1, y: y + 1, z: glass, span: 2, thickness: 4, height: h, color: pane, material: .glass, emission: emission)
+    s.place((x - 1, y - 1, glass + h, 4, 4, 1, Ink(iron, .slate)), (x, y, glass + lanternGlassHeight + 1, 2, 2, 1, .metal(Props.brass))) } }
+  private static let frontJambs: [Voxels.Block] = [.init(1, 0, 2, 2, 1, 9, 0x3B7C83, .wood), .init(3, 0, 2, 4, 1, 4, 0xEFE3C8, .wood)]
+  private static let sideJambs: [Voxels.Block] = [.init(3, 0, 10, 4, 1, 1, 0x3B7C83, .wood), .init(7, 0, 2, 2, 1, 9, 0x3B7C83, .wood), .init(0, 1, 2, 1, 3, 9, 0x3B7C83, .wood), .init(0, 4, 2, 1, 2, 4, 0x3B7C83, .wood)]
+  private static let rearWalls: [Voxels.Block] = [.init(0, 4, 8, 1, 2, 3, 0x3B7C83, .wood), .init(0, 6, 2, 1, 3, 9, 0x3B7C83, .wood),
+    .init(1, 1, 2, 8, 8, 9, 0x3B7C83, .wood), .init(9, 1, 2, 1, 8, 9, 0x3B7C83, .wood), .init(1, 9, 2, 8, 1, 9, 0x3B7C83, .wood)]
+  private static let ticketRoof: [Voxels.Block] = [.init(-1, -1, 11, 12, 12, 1, 0xB04A3A, .slate), .init(0, 0, 12, 10, 10, 1, 0x9A3E30, .slate),
+    .init(2, 2, 13, 6, 6, 1, 0x9A3E30, .slate), .init(1, 4, 14, 8, 1, 3, 0xF3EBD8, .wood)]
+  static func booth(lit: Bool) -> Voxels { .sculpt { s in let x0 = boothOrigin.x, y0 = boothOrigin.y, pane: UInt32 = lit ? 0xFFC66E : 0x3E5F6E, glow: UInt8 = lit ? 210 : 0
+    s.paint(x0 - 1, y0 - 1, 0, 12, 12, 2, .stone(0x9E927F))
+    Voxels.corners(x: (x0, x0 + 9), y: (y0, y0 + 9)) { s.paint($0, $1, 2, 1, 1, 9, .timber(0xEFE3C8)) }
+    s.stamp(frontJambs, x: x0, y: y0)
+    s.paint(x0 + 3, y0, 6, 4, 1, 4, .glass(pane, glow))
+    s.stamp(sideJambs, x: x0, y: y0)
+    s.paint(x0, y0 + 4, 6, 1, 2, 2, .glass(pane, glow))
+    s.stamp(rearWalls, x: x0, y: y0)
+    for row in 1...3 { for x in pitches(x0, x0 + 10, 2) { s.paint(x, y0 - row, 11 - row, 2, 1, 1, Ink(((x - x0) / 2).isMultiple(of: 2) ? 0xC44B3A : 0xF1E6CF)) } }
+    s.stamp(ticketRoof, x: x0, y: y0)
+    for x in [x0 + 2, x0 + 4, x0 + 6] { s.paint(x, y0 + 3, 15, 1, 1, 1, 0x2F4A78) } } } }
 extension CityRenderer {
-    /// Layer the low quay, booth and lantern independently so a walking
-    /// passenger can pass behind the booth but in front of the quay.
-    func enqueueVoxelWaterfront(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample, ferryDocked: Bool) {
-        guard let voxelFrame else { return }
-        typealias Port = CityVoxelWaterfront
-        guard visibleRect.intersects(Port.projectedBounds) else { return }
-        let origin = IsoProjection.project(Port.pivot.x, Port.pivot.y, 0)
-        let lights = Port.lanternLights
-        let emissionStep = min(8, Int((voxelFrame.localIntensity * 8).rounded()))
-        let anchor = CityWorldAnchor(x: Port.pivot.x, y: Port.pivot.y, z: 0)
-        let lit = voxelFrame.sample.night > 0.25
-        let caster = shadowPainter(lighting)
-        queue.shadows.add { context in
-            caster.drawVoxel(context: &context, key: "prop.port.booth.0", at: origin, angle: Port.angle,
-                             scale: Port.scale) { Port.booth(lit: false) }
-        }
-        func draw(_ context: inout GraphicsContext, _ key: String, _ build: () -> CityVoxelStack) {
-            drawVoxel(context: &context, key: key, at: origin, angle: Port.angle, scale: Port.scale,
-                      extraLights: lights, nearbyLights: false, build: build)
-        }
-        func enqueue(_ id: String, _ box: CityWorldBox, _ hit: CityHitTarget, draw: @escaping CityLiveDraw) {
-            queue.enqueue(.init(id: id, anchor: anchor, sortKey: box.centroidKey, box: box,
-                                hitTarget: hit, hitsProjectedBox: true), draw: draw)
-        }
-        enqueue("ferry-port", Port.quayBox, .ferryPier) { context in
-            draw(&context, "prop.port.quay", Port.quay)
-            if ferryDocked {
-                draw(&context, "prop.port.moorings") {
-                    CityVoxelWatercraft.moorings(deckEdge: Port.deckEdge(atX:), hullSide: Port.hullSideY)
-                }
-            }
-        }
-        enqueue("ferry-port-lantern", Port.lanternBox, .ferryPier) { context in
-            draw(&context, "prop.port.lantern.\(emissionStep)") { Port.lantern(emission: UInt8(emissionStep * 30)) }
-        }
-        enqueue("ferry-ticket-booth", Port.boothBox, .ferryTicketBooth) { context in
-            draw(&context, "prop.port.booth.\(lit ? 1 : 0)") { Port.booth(lit: lit) }
-        }
-    }
-
-    func gatherWaterfrontLights(into field: CityVoxelFrame, visible: CGRect) {
-        let p = CityVoxelWaterfront.lanternPoint
-        guard visible.contains(IsoProjection.project(p.x, p.y, p.z)) else { return }
-        field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), CityVoxelWaterfront.lanternLightColor,
-                   Float(CityVoxelWaterfront.lanternLightRadius), Float(CityVoxelWaterfront.lanternLightPower))
-    }
-
-    func drawVoxelPortRipples(context: inout GraphicsContext, time: TimeInterval, visibleRect: CGRect) {
-        typealias Port = CityVoxelWaterfront
-        let ink = CalmCityStyle.ink.color
-        for (index, x) in Port.pileXs.enumerated() {
-            let foot = Port.world(CGFloat(x) + 1, CGFloat(Port.deckEdge(atX: x)) - 1)
-            let center = IsoProjection.project(foot.x, foot.y, CityWaterline.surfaceZ)
-            guard visibleRect.contains(center) else { continue }
-            let phase = reduceMotion ? 0.4 : time / 2.6 + Double(index) * 0.37
-            for ring in 0..<2 {
-                let progress = CGFloat((phase + Double(ring) * 0.5).truncatingRemainder(dividingBy: 1))
-                let radius = 0.12 + 0.26 * progress
-                let rx = radius * IsoProjection.s * 1.414_213_562, ry = radius * IsoProjection.fy * 1.414_213_562
-                let grid = CityPixelGrid.detail
-                var wake = Path()
-                for side: CGFloat in [-1, 1] {
-                    let y = center.y + side * ry
-                    grid.addLine(&wake, from: CGPoint(x: center.x - rx * 0.6, y: y), to: CGPoint(x: center.x + rx * 0.6, y: y))
-                    grid.addCell(&wake, at: CGPoint(x: center.x + side * rx, y: center.y))
-                }
-                context.fill(wake, with: .color(ink.opacity(0.16 * Double(1 - progress * 0.8))))
-            }
-        }
-    }
-}
+  func enqueueVoxelWaterfront(queue: inout CityLiveQueue, visibleRect: CGRect, lighting: CityLighting.Sample, ferryDocked: Bool) { guard let voxelFrame, visibleRect.intersects(Port.projectedBounds) else { return }
+    let origin = Iso.project(Port.pivot.x, Port.pivot.y), step = lampStep(voxelFrame), lit = voxelFrame.sample.night > 0.25, caster = shadowPainter(lighting)
+    let anchor = CityWorldAnchor(x: Port.pivot.x, y: Port.pivot.y, z: 0)
+    queue.shadows.add { caster.drawVoxel(context: &$0, key: "prop.port.booth.0", at: origin, angle: Port.angle, scale: Port.scale) { Port.booth(lit: false) } }
+    func draw(_ context: inout GraphicsContext, _ key: String, _ build: () -> Voxels) {
+      drawVoxel(context: &context, key: key, at: origin, angle: Port.angle, scale: Port.scale, extraLights: Port.lanternLights, nearbyLights: false, build: build) }
+    func add(_ id: String, _ box: CityWorldBox, _ hit: CityHitTarget, _ key: String, moored: Bool = false, _ build: @escaping () -> Voxels) {
+      queue.enqueue(.init(id: id, anchor: anchor, sortKey: box.centroidKey, box: box, hitTarget: hit, hitsProjectedBox: true)) { ctx in draw(&ctx, key, build)
+        if moored { draw(&ctx, "prop.port.moorings") { Boat.moorings(deckEdge: Port.deckEdge(atX:), hullSide: Port.hullSideY) } } } }
+    add("ferry-port", Port.quayBox, .ferryPier, "prop.port.quay", moored: ferryDocked, Port.quay)
+    add("ferry-port-lantern", Port.lanternBox, .ferryPier, "prop.port.lantern.\(step)") { Port.lantern(emission: UInt8(step * 30)) }
+    add("ferry-ticket-booth", Port.boothBox, .ferryTicketBooth, "prop.port.booth.\(lit ? 1 : 0)") { Port.booth(lit: lit) } }
+  func gatherWaterfrontLights(into field: CityVoxelFrame, visible: CGRect) { let p = Port.lanternPoint
+    guard visible.contains(Iso.project(p.x, p.y, p.z)) else { return }
+    field.emit(SIMD3(Float(p.x), Float(p.y), Float(p.z)), Port.lanternLightColor, Float(Port.lanternLightRadius), Float(Port.lanternLightPower)) }
+  func drawVoxelPortRipples(context: inout GraphicsContext, time: TimeInterval, visibleRect: CGRect) { let ink = CalmCityStyle.ink.color
+    for (index, x) in Port.pileXs.enumerated() { let foot = Port.world(CGFloat(x) + 1, CGFloat(Port.deckEdge(atX: x)) - 1), center = Iso.project(foot.x, foot.y, Water.surfaceZ)
+      guard visibleRect.contains(center) else { continue }
+      let phase = reduceMotion ? 0.4 : time / 2.6 + Double(index) * 0.37
+      for ring in 0..<2 { let progress = CGFloat((phase + Double(ring) * 0.5).truncatingRemainder(dividingBy: 1))
+        let radius = 0.12 + 0.26 * progress, rx = radius * Iso.s * 1.414_213_562, ry = radius * Iso.fy * 1.414_213_562, grid = CityPixelGrid.detail
+        var wake = Path()
+        for side: CGFloat in [-1, 1] { let y = center.y + side * ry
+          grid.addLine(&wake, from: CGPoint(x: center.x - rx * 0.6, y: y), to: CGPoint(x: center.x + rx * 0.6, y: y))
+          grid.addCell(&wake, at: CGPoint(x: center.x + side * rx, y: center.y)) }
+        context.fill(wake, with: .color(ink.opacity(0.16 * Double(1 - progress * 0.8)))) } } } }

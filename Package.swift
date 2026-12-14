@@ -13,7 +13,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "ColbyGPUCluster",
-            path: "Sources/ColbyGPUCluster"
+            path: "Sources/ColbyGPUCluster",
+            resources: [.copy("Scenarios")]
         ),
         .testTarget(
             name: "ColbyGPUClusterTests",

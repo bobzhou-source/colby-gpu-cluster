@@ -1,0 +1,1642 @@
+{
+  "cpuNodes" : [
+    {
+      "cpu" : {
+        "allocated" : 128,
+        "total" : 128
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 42,
+          "elapsedSeconds" : 2880,
+          "id" : "87301",
+          "limitSeconds" : 14400,
+          "memoryMB" : 146432,
+          "name" : "blast-nr",
+          "nodeList" : "n3",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 11520,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 42,
+          "elapsedSeconds" : 12960,
+          "id" : "87302",
+          "limitSeconds" : 43200,
+          "memoryMB" : 146432,
+          "name" : "bootstrap",
+          "nodeList" : "n3",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 30240,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        },
+        {
+          "cpus" : 42,
+          "elapsedSeconds" : 34560,
+          "id" : "87303",
+          "limitSeconds" : 86400,
+          "memoryMB" : 146432,
+          "name" : "corpus-clean",
+          "nodeList" : "n3",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 51840,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 440320,
+        "total" : 524288
+      },
+      "name" : "n3",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "cpu" : {
+        "allocated" : 96,
+        "total" : 128
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 32,
+          "elapsedSeconds" : 12960,
+          "id" : "87304",
+          "limitSeconds" : 43200,
+          "memoryMB" : 132096,
+          "name" : "gromacs-md",
+          "nodeList" : "n4",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 30240,
+          "state" : "RUNNING",
+          "user" : "cbrooks27"
+        },
+        {
+          "cpus" : 32,
+          "elapsedSeconds" : 34560,
+          "id" : "87305",
+          "limitSeconds" : 86400,
+          "memoryMB" : 132096,
+          "name" : "align-reads",
+          "nodeList" : "n4",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 51840,
+          "state" : "RUNNING",
+          "user" : "hnguyen28"
+        },
+        {
+          "cpus" : 32,
+          "elapsedSeconds" : 86400,
+          "id" : "87306",
+          "limitSeconds" : 172800,
+          "memoryMB" : 132096,
+          "name" : "mcmc-chain",
+          "nodeList" : "n4",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 86400,
+          "state" : "RUNNING",
+          "user" : "rpatel26"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 397312,
+        "total" : 524288
+      },
+      "name" : "n4",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 40,
+        "total" : 128
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 20,
+          "elapsedSeconds" : 34560,
+          "id" : "87307",
+          "limitSeconds" : 86400,
+          "memoryMB" : 61440,
+          "name" : "bootstrap",
+          "nodeList" : "n5",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 51840,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 20,
+          "elapsedSeconds" : 86400,
+          "id" : "87308",
+          "limitSeconds" : 172800,
+          "memoryMB" : 61440,
+          "name" : "corpus-clean",
+          "nodeList" : "n5",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 86400,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 122880,
+        "total" : 524288
+      },
+      "name" : "n5",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 128
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 524288
+      },
+      "name" : "n6",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 64,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 21,
+          "elapsedSeconds" : 8640,
+          "id" : "87309",
+          "limitSeconds" : 14400,
+          "memoryMB" : 84992,
+          "name" : "corpus-clean",
+          "nodeList" : "n9",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 5760,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 21,
+          "elapsedSeconds" : 30240,
+          "id" : "87310",
+          "limitSeconds" : 43200,
+          "memoryMB" : 84992,
+          "name" : "blast-nr",
+          "nodeList" : "n9",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 12960,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        },
+        {
+          "cpus" : 21,
+          "elapsedSeconds" : 69120,
+          "id" : "87311",
+          "limitSeconds" : 86400,
+          "memoryMB" : 84992,
+          "name" : "bootstrap",
+          "nodeList" : "n9",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 17280,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 254976,
+        "total" : 262144
+      },
+      "name" : "n9",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "cpu" : {
+        "allocated" : 32,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 30240,
+          "id" : "87312",
+          "limitSeconds" : 43200,
+          "memoryMB" : 49152,
+          "name" : "mcmc-chain",
+          "nodeList" : "n11",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 12960,
+          "state" : "RUNNING",
+          "user" : "cbrooks27"
+        },
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 69120,
+          "id" : "87313",
+          "limitSeconds" : 86400,
+          "memoryMB" : 49152,
+          "name" : "gromacs-md",
+          "nodeList" : "n11",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 17280,
+          "state" : "RUNNING",
+          "user" : "hnguyen28"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 98304,
+        "total" : 262144
+      },
+      "name" : "n11",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 48,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 69120,
+          "id" : "87314",
+          "limitSeconds" : 86400,
+          "memoryMB" : 61440,
+          "name" : "blast-nr",
+          "nodeList" : "n12",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 17280,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 34560,
+          "id" : "87315",
+          "limitSeconds" : 172800,
+          "memoryMB" : 61440,
+          "name" : "bootstrap",
+          "nodeList" : "n12",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 138240,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        },
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 4320,
+          "id" : "87316",
+          "limitSeconds" : 14400,
+          "memoryMB" : 61440,
+          "name" : "corpus-clean",
+          "nodeList" : "n12",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 10080,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 184320,
+        "total" : 262144
+      },
+      "name" : "n12",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 262144
+      },
+      "name" : "n13",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 8,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 8,
+          "elapsedSeconds" : 4320,
+          "id" : "87317",
+          "limitSeconds" : 14400,
+          "memoryMB" : 16384,
+          "name" : "bootstrap",
+          "nodeList" : "n14",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 10080,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 16384,
+        "total" : 262144
+      },
+      "name" : "n14",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 262144
+      },
+      "name" : "n17",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "DRAINING",
+      "stateLabel" : "Draining",
+      "status" : "drain"
+    },
+    {
+      "cpu" : {
+        "allocated" : 64,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 21,
+          "elapsedSeconds" : 43200,
+          "id" : "87318",
+          "limitSeconds" : 86400,
+          "memoryMB" : 67584,
+          "name" : "corpus-clean",
+          "nodeList" : "n18",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 43200,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 21,
+          "elapsedSeconds" : 103680,
+          "id" : "87319",
+          "limitSeconds" : 172800,
+          "memoryMB" : 67584,
+          "name" : "blast-nr",
+          "nodeList" : "n18",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 69120,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        },
+        {
+          "cpus" : 21,
+          "elapsedSeconds" : 10080,
+          "id" : "87320",
+          "limitSeconds" : 14400,
+          "memoryMB" : 67584,
+          "name" : "bootstrap",
+          "nodeList" : "n18",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 4320,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 204800,
+        "total" : 262144
+      },
+      "name" : "n18",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "cpu" : {
+        "allocated" : 20,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 10,
+          "elapsedSeconds" : 103680,
+          "id" : "87321",
+          "limitSeconds" : 172800,
+          "memoryMB" : 32768,
+          "name" : "mcmc-chain",
+          "nodeList" : "n19",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 69120,
+          "state" : "RUNNING",
+          "user" : "cbrooks27"
+        },
+        {
+          "cpus" : 10,
+          "elapsedSeconds" : 10080,
+          "id" : "87322",
+          "limitSeconds" : 14400,
+          "memoryMB" : 32768,
+          "name" : "gromacs-md",
+          "nodeList" : "n19",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 4320,
+          "state" : "RUNNING",
+          "user" : "hnguyen28"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 65536,
+        "total" : 262144
+      },
+      "name" : "n19",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 32,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 10080,
+          "id" : "87323",
+          "limitSeconds" : 14400,
+          "memoryMB" : 56320,
+          "name" : "blast-nr",
+          "nodeList" : "n20",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 4320,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 34560,
+          "id" : "87324",
+          "limitSeconds" : 43200,
+          "memoryMB" : 56320,
+          "name" : "bootstrap",
+          "nodeList" : "n20",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 8640,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 112640,
+        "total" : 131072
+      },
+      "name" : "n20",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 131072
+      },
+      "name" : "n21",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 16,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 8,
+          "elapsedSeconds" : 17280,
+          "id" : "87325",
+          "limitSeconds" : 86400,
+          "memoryMB" : 24576,
+          "name" : "bootstrap",
+          "nodeList" : "n22",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 69120,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 8,
+          "elapsedSeconds" : 51840,
+          "id" : "87326",
+          "limitSeconds" : 172800,
+          "memoryMB" : 24576,
+          "name" : "corpus-clean",
+          "nodeList" : "n22",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 120960,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 49152,
+        "total" : 131072
+      },
+      "name" : "n22",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 131072
+      },
+      "name" : "n23",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 28,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 14,
+          "elapsedSeconds" : 5760,
+          "id" : "87327",
+          "limitSeconds" : 14400,
+          "memoryMB" : 49152,
+          "name" : "corpus-clean",
+          "nodeList" : "n24",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 8640,
+          "state" : "RUNNING",
+          "user" : "dlopez27"
+        },
+        {
+          "cpus" : 14,
+          "elapsedSeconds" : 21600,
+          "id" : "87328",
+          "limitSeconds" : 43200,
+          "memoryMB" : 49152,
+          "name" : "blast-nr",
+          "nodeList" : "n24",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 21600,
+          "state" : "RUNNING",
+          "user" : "eokafor26"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 98304,
+        "total" : 131072
+      },
+      "name" : "n24",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 4,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 4,
+          "elapsedSeconds" : 21600,
+          "id" : "87329",
+          "limitSeconds" : 43200,
+          "memoryMB" : 8192,
+          "name" : "mcmc-chain",
+          "nodeList" : "n25",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 21600,
+          "state" : "RUNNING",
+          "user" : "cbrooks27"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 8192,
+        "total" : 131072
+      },
+      "name" : "n25",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 131072
+      },
+      "name" : "n26",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 12,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 120960,
+          "id" : "87330",
+          "limitSeconds" : 172800,
+          "memoryMB" : 30720,
+          "name" : "gromacs-md",
+          "nodeList" : "n27",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 51840,
+          "state" : "RUNNING",
+          "user" : "cbrooks27"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 30720,
+        "total" : 131072
+      },
+      "name" : "n27",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "name" : "n28",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "UNKNOWN",
+      "stateLabel" : "Unknown",
+      "status" : "unknown"
+    }
+  ],
+  "cpuPending" : [
+    {
+      "cpus" : 64,
+      "id" : "87401",
+      "limitSeconds" : 72000,
+      "memoryMB" : 245760,
+      "name" : "blast-nt",
+      "partition" : "normal",
+      "reason" : "ReqNodeNotAvail",
+      "user" : "dlopez27"
+    },
+    {
+      "cpus" : 12,
+      "id" : "87402",
+      "limitSeconds" : 7200,
+      "memoryMB" : 32768,
+      "name" : "decode-records",
+      "partition" : "normal",
+      "reason" : "Priority",
+      "user" : "qzhou29"
+    },
+    {
+      "cpus" : 128,
+      "id" : "87407",
+      "limitSeconds" : 43200,
+      "memoryMB" : 409600,
+      "name" : "bootstrap-2k",
+      "partition" : "normal",
+      "reason" : "Resources",
+      "user" : "hnguyen28"
+    }
+  ],
+  "generatedAt" : 810691200,
+  "incomplete" : [
+
+  ],
+  "jobsScope" : "cluster_queue",
+  "nodes" : [
+    {
+      "cpu" : {
+        "allocated" : 20,
+        "total" : 64
+      },
+      "gres" : [
+        {
+          "count" : 2,
+          "gpuType" : "A100",
+          "profile" : "a100",
+          "used" : 2,
+          "vramGB" : 80
+        }
+      ],
+      "jobs" : [
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 41200,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87102",
+          "limitSeconds" : 86400,
+          "memoryMB" : 131072,
+          "name" : "esm-fold",
+          "nodeList" : "n1",
+          "reason" : "",
+          "remainingSeconds" : 45200,
+          "state" : "RUNNING",
+          "user" : "tmoran28"
+        },
+        {
+          "cpus" : 8,
+          "elapsedSeconds" : 9700,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87161",
+          "limitSeconds" : 43200,
+          "memoryMB" : 106496,
+          "name" : "ppo-atari",
+          "nodeList" : "n1",
+          "reason" : "",
+          "remainingSeconds" : 33500,
+          "state" : "RUNNING",
+          "user" : "akim27"
+        }
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 237568,
+        "total" : 1000000
+      },
+      "name" : "n1",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 16,
+        "total" : 64
+      },
+      "gres" : [
+        {
+          "count" : 2,
+          "gpuType" : "L40S",
+          "profile" : "l40s",
+          "used" : 2,
+          "vramGB" : 48
+        }
+      ],
+      "jobs" : [
+        {
+          "cpus" : 16,
+          "elapsedSeconds" : 61300,
+          "gpuRequests" : [
+            {
+              "count" : 2
+            }
+          ],
+          "id" : "87090",
+          "limitSeconds" : 172800,
+          "memoryMB" : 184320,
+          "name" : "sdxl-lora",
+          "nodeList" : "n2",
+          "reason" : "",
+          "remainingSeconds" : 111500,
+          "state" : "RUNNING",
+          "user" : "jdiaz27"
+        }
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 184320,
+        "total" : 1000000
+      },
+      "name" : "n2",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 4,
+        "total" : 64
+      },
+      "gres" : [
+        {
+          "count" : 1,
+          "gpuType" : "L4",
+          "profile" : "l4",
+          "used" : 1,
+          "vramGB" : 24
+        }
+      ],
+      "jobs" : [
+        {
+          "cpus" : 4,
+          "elapsedSeconds" : 2100,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87230",
+          "limitSeconds" : 21600,
+          "memoryMB" : 32768,
+          "name" : "lc_p1",
+          "nodeList" : "n7",
+          "reason" : "",
+          "remainingSeconds" : 19500,
+          "state" : "RUNNING",
+          "user" : "slsang29"
+        }
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 32768,
+        "total" : 360000
+      },
+      "name" : "n7",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 64
+      },
+      "gres" : [
+        {
+          "count" : 1,
+          "gpuType" : "L4",
+          "profile" : "l4",
+          "used" : 0,
+          "vramGB" : 24
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 360000
+      },
+      "name" : "n8",
+      "partitions" : [
+
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 12,
+        "total" : 32
+      },
+      "gres" : [
+        {
+          "count" : 2,
+          "gpuType" : "A100",
+          "profile" : "a100",
+          "used" : 1,
+          "vramGB" : 80
+        }
+      ],
+      "jobs" : [
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 794,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87234",
+          "limitSeconds" : 21600,
+          "memoryMB" : 49152,
+          "name" : "lc_p1",
+          "nodeList" : "n10",
+          "reason" : "",
+          "remainingSeconds" : 20806,
+          "state" : "RUNNING",
+          "user" : "slsang29"
+        }
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 49152,
+        "total" : 62000
+      },
+      "name" : "n10",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 24,
+        "total" : 64
+      },
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "H200",
+          "profile" : "h200",
+          "used" : 4,
+          "vramGB" : 141
+        }
+      ],
+      "jobs" : [
+        {
+          "cpus" : 24,
+          "elapsedSeconds" : 17900,
+          "gpuRequests" : [
+            {
+              "count" : 4
+            }
+          ],
+          "id" : "86847",
+          "limitSeconds" : 28800,
+          "memoryMB" : 262144,
+          "name" : "n15_lrb_dmg",
+          "nodeList" : "n15",
+          "reason" : "",
+          "remainingSeconds" : 10900,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        }
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 262144,
+        "total" : 750000
+      },
+      "name" : "n15",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 48,
+        "total" : 64
+      },
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "RTX",
+          "profile" : "rtxpro6000",
+          "used" : 4,
+          "vramGB" : 96
+        }
+      ],
+      "jobs" : [
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 52400,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87011",
+          "limitSeconds" : 86400,
+          "memoryMB" : 65536,
+          "name" : "h3-worker-a",
+          "nodeList" : "n16",
+          "reason" : "",
+          "remainingSeconds" : 34000,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        },
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 52380,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87012",
+          "limitSeconds" : 86400,
+          "memoryMB" : 65536,
+          "name" : "h3-worker-b",
+          "nodeList" : "n16",
+          "reason" : "",
+          "remainingSeconds" : 34020,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        },
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 23000,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87140",
+          "limitSeconds" : 57600,
+          "memoryMB" : 65536,
+          "name" : "nerf-campus",
+          "nodeList" : "n16",
+          "reason" : "",
+          "remainingSeconds" : 34600,
+          "state" : "RUNNING",
+          "user" : "mweiss26"
+        },
+        {
+          "cpus" : 12,
+          "elapsedSeconds" : 6100,
+          "gpuRequests" : [
+            {
+              "count" : 1
+            }
+          ],
+          "id" : "87188",
+          "limitSeconds" : 14400,
+          "memoryMB" : 65536,
+          "name" : "vit-probe",
+          "nodeList" : "n16",
+          "reason" : "",
+          "remainingSeconds" : 8300,
+          "state" : "RUNNING",
+          "user" : "akim27"
+        }
+      ],
+      "kind" : "gpu",
+      "memoryMB" : {
+        "allocated" : 262144,
+        "total" : 375000
+      },
+      "name" : "n16",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    }
+  ],
+  "pending" : [
+    {
+      "cpus" : 16,
+      "gpuRequests" : [
+        {
+          "count" : 2
+        }
+      ],
+      "id" : "84976",
+      "limitSeconds" : 100800,
+      "name" : "p3_i3_intra",
+      "partition" : "gpu",
+      "reason" : "Dependency",
+      "user" : "qzhou29"
+    },
+    {
+      "cpus" : 16,
+      "gpuRequests" : [
+        {
+          "count" : 2
+        }
+      ],
+      "id" : "84977",
+      "limitSeconds" : 100800,
+      "name" : "p3_i3_merl",
+      "partition" : "gpu",
+      "reason" : "Dependency",
+      "user" : "qzhou29"
+    },
+    {
+      "cpus" : 24,
+      "gpuRequests" : [
+        {
+          "count" : 4
+        }
+      ],
+      "id" : "86848",
+      "limitSeconds" : 28800,
+      "name" : "n15_lrb_cage",
+      "partition" : "gpu",
+      "reason" : "Dependency",
+      "user" : "qzhou29"
+    },
+    {
+      "cpus" : 4,
+      "gpuRequests" : [
+        {
+          "count" : 1
+        }
+      ],
+      "id" : "86857",
+      "limitSeconds" : 21600,
+      "name" : "lc_p1",
+      "partition" : "gpu",
+      "reason" : "Resources",
+      "user" : "slsang29"
+    },
+    {
+      "cpus" : 4,
+      "gpuRequests" : [
+        {
+          "count" : 1
+        }
+      ],
+      "id" : "86858",
+      "limitSeconds" : 21600,
+      "name" : "lc_p1",
+      "partition" : "gpu",
+      "reason" : "Resources",
+      "user" : "slsang29"
+    },
+    {
+      "cpus" : 4,
+      "gpuRequests" : [
+        {
+          "count" : 1
+        }
+      ],
+      "id" : "86859",
+      "limitSeconds" : 21600,
+      "name" : "lc_p2",
+      "partition" : "gpu",
+      "reason" : "Priority",
+      "user" : "slsang29"
+    },
+    {
+      "cpus" : 16,
+      "gpuRequests" : [
+        {
+          "count" : 2
+        }
+      ],
+      "id" : "87240",
+      "limitSeconds" : 86400,
+      "name" : "esm-fold-xl",
+      "partition" : "gpu",
+      "reason" : "Resources",
+      "user" : "tmoran28"
+    },
+    {
+      "cpus" : 8,
+      "gpuRequests" : [
+        {
+          "count" : 1
+        }
+      ],
+      "id" : "87251",
+      "limitSeconds" : 57600,
+      "name" : "nerf-quad",
+      "partition" : "gpu",
+      "reason" : "Priority",
+      "user" : "mweiss26"
+    },
+    {
+      "cpus" : 16,
+      "gpuRequests" : [
+        {
+          "count" : 2
+        }
+      ],
+      "id" : "87260",
+      "limitSeconds" : 172800,
+      "name" : "flux-ft",
+      "partition" : "gpu",
+      "reason" : "Priority",
+      "user" : "jdiaz27"
+    }
+  ],
+  "queuePublished" : true,
+  "telemetry" : {
+    "nodes" : {
+      "n1" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 81920,
+            "memoryUsedMiB" : 52900,
+            "name" : "n1",
+            "powerDrawWatts" : 244,
+            "temperatureCelsius" : 66,
+            "utilizationPercent" : 93
+          },
+          {
+            "index" : 1,
+            "memoryTotalMiB" : 81920,
+            "memoryUsedMiB" : 52900,
+            "name" : "n1",
+            "powerDrawWatts" : 244,
+            "temperatureCelsius" : 67,
+            "utilizationPercent" : 77
+          }
+        ],
+        "name" : "n1"
+      },
+      "n10" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 81920,
+            "memoryUsedMiB" : 24600,
+            "name" : "n10",
+            "powerDrawWatts" : 131,
+            "temperatureCelsius" : 52,
+            "utilizationPercent" : 72
+          },
+          {
+            "index" : 1,
+            "memoryTotalMiB" : 81920,
+            "memoryUsedMiB" : 24600,
+            "name" : "n10",
+            "powerDrawWatts" : 131,
+            "temperatureCelsius" : 53,
+            "utilizationPercent" : 0
+          }
+        ],
+        "name" : "n10"
+      },
+      "n15" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 144384,
+            "memoryUsedMiB" : 118400,
+            "name" : "n15",
+            "powerDrawWatts" : 512,
+            "temperatureCelsius" : 71,
+            "utilizationPercent" : 97
+          },
+          {
+            "index" : 1,
+            "memoryTotalMiB" : 144384,
+            "memoryUsedMiB" : 118400,
+            "name" : "n15",
+            "powerDrawWatts" : 512,
+            "temperatureCelsius" : 72,
+            "utilizationPercent" : 94
+          },
+          {
+            "index" : 2,
+            "memoryTotalMiB" : 144384,
+            "memoryUsedMiB" : 118400,
+            "name" : "n15",
+            "powerDrawWatts" : 512,
+            "temperatureCelsius" : 73,
+            "utilizationPercent" : 99
+          },
+          {
+            "index" : 3,
+            "memoryTotalMiB" : 144384,
+            "memoryUsedMiB" : 118400,
+            "name" : "n15",
+            "powerDrawWatts" : 512,
+            "temperatureCelsius" : 74,
+            "utilizationPercent" : 91
+          }
+        ],
+        "name" : "n15"
+      },
+      "n16" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 98304,
+            "memoryUsedMiB" : 61200,
+            "name" : "n16",
+            "powerDrawWatts" : 268,
+            "temperatureCelsius" : 64,
+            "utilizationPercent" : 88
+          },
+          {
+            "index" : 1,
+            "memoryTotalMiB" : 98304,
+            "memoryUsedMiB" : 61200,
+            "name" : "n16",
+            "powerDrawWatts" : 268,
+            "temperatureCelsius" : 65,
+            "utilizationPercent" : 86
+          },
+          {
+            "index" : 2,
+            "memoryTotalMiB" : 98304,
+            "memoryUsedMiB" : 61200,
+            "name" : "n16",
+            "powerDrawWatts" : 268,
+            "temperatureCelsius" : 66,
+            "utilizationPercent" : 62
+          },
+          {
+            "index" : 3,
+            "memoryTotalMiB" : 98304,
+            "memoryUsedMiB" : 61200,
+            "name" : "n16",
+            "powerDrawWatts" : 268,
+            "temperatureCelsius" : 67,
+            "utilizationPercent" : 41
+          }
+        ],
+        "name" : "n16"
+      },
+      "n2" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 46068,
+            "memoryUsedMiB" : 39800,
+            "name" : "n2",
+            "powerDrawWatts" : 231,
+            "temperatureCelsius" : 68,
+            "utilizationPercent" : 84
+          },
+          {
+            "index" : 1,
+            "memoryTotalMiB" : 46068,
+            "memoryUsedMiB" : 39800,
+            "name" : "n2",
+            "powerDrawWatts" : 231,
+            "temperatureCelsius" : 69,
+            "utilizationPercent" : 81
+          }
+        ],
+        "name" : "n2"
+      },
+      "n7" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 23034,
+            "memoryUsedMiB" : 9800,
+            "name" : "n7",
+            "powerDrawWatts" : 48,
+            "temperatureCelsius" : 49,
+            "utilizationPercent" : 55
+          }
+        ],
+        "name" : "n7"
+      },
+      "n8" : {
+        "devices" : [
+          {
+            "index" : 0,
+            "memoryTotalMiB" : 23034,
+            "memoryUsedMiB" : 310,
+            "name" : "n8",
+            "powerDrawWatts" : 16,
+            "temperatureCelsius" : 33,
+            "utilizationPercent" : 0
+          }
+        ],
+        "name" : "n8"
+      }
+    },
+    "sampledAt" : 810691188
+  }
+}

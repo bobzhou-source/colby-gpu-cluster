@@ -1,5 +1,10 @@
 import XCTest
 @testable import ColbyGPUCluster
+import AppKit
+import CoreGraphics
+import Foundation
+import SwiftUI
+import Observation
 
 @MainActor
 final class CrewLedgerTests: XCTestCase {
@@ -349,4 +354,43 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertTrue(ledger.locations.isEmpty)
         XCTAssertEqual(ledger.departures, crew.members.count)
     }
+}
+
+@MainActor
+final class CitySceneTests: XCTestCase {
+
+    func testPavilionWindowsFollowTheOccupiedRoomNotJobPressure() throws {
+        let scape = CityScape.build(snapshot: try snapshot(sinfo: "h200-01|idle|gpu:H200:1"))
+        let plot = try XCTUnwrap(scape.plots.first)
+        let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
+            .first { $0.roomCapacity > 0 })
+        let worker = try XCTUnwrap(plan.operationalRooms.last)
+        let occupied = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night)
+        let vacant = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night)
+        XCTAssertEqual(occupied.roomCount, 1)
+        XCTAssertEqual(vacant.roomCount, 0)
+        let beacon = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
+                                      material: .init(owner: true))
+        XCTAssertEqual(occupied.glazingOnly, beacon.glazingOnly)
+        XCTAssertNotEqual(occupied.hardwareOnly, beacon.hardwareOnly)
+        XCTAssertEqual(vacant.glazingOnly, .empty)
+        for pane in plan.apertures {
+            XCTAssertEqual(occupied.contains(pane.room.index + 1), pane.room == worker.id)
+            XCTAssertFalse(vacant.contains(pane.room.index + 1))
+        }
+    }
+
+    private func snapshot(sinfo: String, squeue: String = "") throws -> ClusterSnapshot {
+        try SlurmParser.parseSnapshot(
+            """
+            ===SINFO===
+            \(sinfo)
+            ===SQUEUE===
+            \(squeue)
+            ===RC=== 0 0
+            """,
+            now: Date(timeIntervalSince1970: 1_000)
+        )
+    }
+
 }

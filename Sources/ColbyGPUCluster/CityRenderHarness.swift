@@ -34,285 +34,169 @@ import SwiftUI
     }
 
     private struct Options {
-        var outputPath: String
-        var dayFraction: Double = 0.55
-        var zoom: CGFloat = 1
-        var cameraScale: CGFloat?
-        /// Projected point corresponding to an explicit world-space center.
-        var cameraCenter: CGPoint?
-        var theme: AppTheme = .graphite
-        var video = false
-        var fps: Int32 = 30
-        var duration = 4.0
-        var endFraction: Double?
-        var weather: Weather = .auto, nightWeather: Weather?
-        var size = CGSize(width: 1600, height: 1000)
-        var renderScale: CGFloat = 2
-        var date = Date(timeIntervalSince1970: 1_788_998_400)
-        var focusNode: String?
-        var focusTitan = false, focusCamp = false, focusBalloon = false, focusKaiju = false, focusUFO = false
-        var focusActivity: String?, focusTraffic: String?, focusAgent: String?, arrivals: String?
-        var focusPort = false, focusFantasy = false, healthy = false
-        var preRoll: TimeInterval = 0
-        var scenario = "default"
-        var constructPlot: String?, drainNode: String?
-        var benchFrames = 0
-        var identity = ClusterIdentity(localUsername: "")
-        var jobElapsedSeconds: Int?
-        var fantasy: CityFantasyShowcase?
-        var hover: CGPoint?
-        var hoverFantasy: CityFantasyKind?
+        let flags: Set<String>
+        let values: [String: String]
+        let outputPath: String
+        let dayFraction, duration, preRoll: Double
+        let endFraction: Double?
+        let zoom, renderScale: CGFloat
+        let cameraScale: CGFloat?
+        let size: CGSize
+        let cameraCenter, hover: CGPoint?
+        let fps: Int32
+        let date: Date
+        let weather: Weather
+        let nightWeather: Weather?
+        let theme: AppTheme
+        let fantasy: CityFantasyShowcase?
+        let hoverFantasy: CityFantasyKind?
+        let jobElapsedSeconds: Int?
+        let benchFrames: Int
+        var scenario: String { values["--city-scenario"] ?? "default" }
+        var arrivals: String? { values["--city-arrivals"] }
+        @MainActor var identity: ClusterIdentity {
+            ClusterIdentity(clusterUsername: values["--city-identity"] ?? "", localUsername: "")
+        }
+        init(_ args: [String], command: String) throws {
+            let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy"]
+                .map { "--city-focus-" + $0 } + ["--city-healthy"])
+            var params = [String: String]()
+            var iterator = args.makeIterator()
+            while let key = iterator.next() {
+                guard key.hasPrefix("--"), !switches.contains(key) else { continue }
+                guard let value = iterator.next(), !value.hasPrefix("--") else {
+                    throw ArgumentError("\(key) requires a value")
+                }
+                params[key] = value
+            }
+            flags = switches.intersection(args)
+            values = params
+            func parse<T>(_ key: String, _ convert: (String) -> T?) throws -> T? {
+                guard let value = params[key] else { return nil }
+                guard let result = convert(value) else { throw ArgumentError("Invalid \(key): \(value)") }
+                return result
+            }
+            func number(_ key: String, positive: Bool = false) throws -> Double? {
+                try parse(key) { Double($0).flatMap { $0.isFinite && (!positive || $0 > 0) ? $0 : nil } }
+            }
+            func count(_ key: String) throws -> Int? {
+                try parse(key) { Int($0).flatMap { $0 >= 0 ? $0 : nil } }
+            }
+            func coordinates(_ string: String, separator: Character = ",") -> [Double] {
+                string.split(separator: separator, omittingEmptySubsequences: false)
+                    .map { Double($0.trimmingCharacters(in: .whitespaces)) ?? .nan }
+            }
+            guard let path = params[command] else { throw ArgumentError("Missing output path") }
+            outputPath = path
+            dayFraction = try number("--city-t") ?? 0.55
+            endFraction = try number("--city-t-end")
+            duration = try number("--duration", positive: true) ?? 4
+            preRoll = try number("--city-preroll", positive: true) ?? 0
+            guard preRoll <= 120 else { throw ArgumentError("Pre-roll is limited to 120 seconds") }
+            fps = try parse("--fps") { Int32($0).flatMap { $0 > 0 ? $0 : nil } } ?? 30
+            date = Date(timeIntervalSince1970: try number("--city-date") ?? 1_788_998_400)
+            zoom = try number("--city-zoom", positive: true) ?? 1
+            renderScale = try number("--city-scale", positive: true) ?? 2
+            cameraScale = try number("--city-camera-scale", positive: true).map { CGFloat($0) }
+            size = try parse("--city-size") { value -> CGSize? in
+                let p = coordinates(value.lowercased(), separator: "x")
+                guard p.count == 2, p.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
+                return CGSize(width: p[0], height: p[1])
+            } ?? CGSize(width: 1600, height: 1000)
+            cameraCenter = try parse("--city-center") { value -> CGPoint? in
+                let p = coordinates(value)
+                guard (2...3).contains(p.count), p.allSatisfy(\.isFinite) else { return nil }
+                return IsoProjection.project(p[0], p[1], p.count == 3 ? p[2] : 0)
+            }
+            hover = try parse("--city-hover") { value -> CGPoint? in
+                let p = coordinates(value)
+                return p.count == 2 && p.allSatisfy(\.isFinite) ? CGPoint(x: p[0], y: p[1]) : nil
+            }
+            weather = try parse("--city-weather", Weather.init(rawValue:)) ?? .auto
+            nightWeather = try parse("--city-night-weather", Weather.init(rawValue:))
+            theme = try parse("--theme", AppTheme.init(rawValue:)) ?? .graphite
+            fantasy = try parse("--city-fantasy", CityFantasyShowcase.init(rawValue:))
+            hoverFantasy = try parse("--city-hover-fantasy", CityFantasyKind.init(rawValue:))
+            jobElapsedSeconds = try count("--city-job-elapsed-seconds")
+            benchFrames = try count("--bench-frames") ?? 0
+        }
     }
 
-    static func runIfRequested() -> Int32? {
-        let args = ProcessInfo.processInfo.arguments
-        guard let flag = args.firstIndex(of: "--record-video") ?? args.firstIndex(of: "--render-city") else { return nil }
-        let command = args[flag]
+    static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
+        guard let command = ["--record-video", "--render-city"].first(where: args.contains) else { return nil }
         do {
-            guard flag + 1 < args.count, !args[flag + 1].hasPrefix("--") else {
-                throw ArgumentError("\(command) requires an output path")
-            }
-            let path = args[flag + 1]
-            var arguments = args.dropFirst()
-            arguments.removeSubrange(flag...flag + 1)
-            var options = try renderOptions(outputPath: path, arguments: arguments)
-            options.video = command == "--record-video"
-            try render(options: options)
-            print("\(command.dropFirst(2)): wrote \(path)")
+            let options = try Options(args, command: command)
+            try render(options: options, video: command == "--record-video")
+            print("\(command.dropFirst(2)): wrote \(options.outputPath)")
             return 0
         } catch {
-            FileHandle.standardError.write(Data("\(command.dropFirst(2)): failed — \(error.localizedDescription)\n".utf8))
+            FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1
         }
     }
-
-    private static func renderOptions(outputPath: String, arguments: ArraySlice<String>) throws -> Options {
-        var options = Options(outputPath: outputPath)
-        var args = arguments.makeIterator()
-
-        func readValue(_ key: String) throws -> String {
-            guard let value = args.next(), !value.hasPrefix("--") else { throw ArgumentError("\(key) requires a value") }
-            return value
-        }
-
-        func number(_ key: String, positive: Bool = false) throws -> Double {
-            let value = try readValue(key)
-            guard let result = Double(value), result.isFinite, !positive || result > 0 else {
-                throw ArgumentError("Invalid \(key) value: \(value)")
-            }
-            return result
-        }
-
-        while let key = args.next() {
-            switch key {
-            case "--city-preroll": options.preRoll = try number(key, positive: true)
-                guard options.preRoll <= 120 else { throw ArgumentError("Pre-roll is limited to 120 seconds") }
-            case "--city-t": options.dayFraction = try number(key)
-            case "--city-zoom": options.zoom = CGFloat(try number(key, positive: true))
-            case "--city-camera-scale": options.cameraScale = CGFloat(try number(key, positive: true))
-            case "--city-center": let value = try readValue(key)
-                let parts = value.split(separator: ",", omittingEmptySubsequences: false)
-                let coordinates = parts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                guard (2...3).contains(parts.count), coordinates.count == parts.count,
-                      coordinates.allSatisfy(\.isFinite) else {
-                    throw ArgumentError("\(key) expects x,y or x,y,z in world coordinates")
-                }
-                options.cameraCenter = IsoProjection.project(
-                    CGFloat(coordinates[0]), CGFloat(coordinates[1]), CGFloat(coordinates.count == 3 ? coordinates[2] : 0))
-            case "--theme": let value = try readValue(key)
-                guard let theme = AppTheme(rawValue: value) else { throw ArgumentError("Unknown theme: \(value)") }
-                options.theme = theme
-            case "--duration": options.duration = try number(key, positive: true)
-            case "--fps":
-                guard let fps = Int32(try readValue(key)), fps > 0 else { throw ArgumentError("Expected positive integer fps") }
-                options.fps = fps
-            case "--city-t-end": options.endFraction = try number(key)
-            case "--city-weather", "--city-night-weather": let value = try readValue(key)
-                guard let weather = Weather(rawValue: value) else {
-                    throw ArgumentError("\(key) expects auto, clear, active, rain, storm, or lightning, got \(value)")
-                }
-                if key == "--city-night-weather" { options.nightWeather = weather }
-                else { options.weather = weather }
-            case "--city-scale": options.renderScale = CGFloat(try number(key, positive: true))
-            case "--city-size": let value = try readValue(key)
-                let parts = value.lowercased().split(separator: "x", omittingEmptySubsequences: false)
-                guard parts.count == 2, let w = Double(parts[0]), let h = Double(parts[1]),
-                      w.isFinite, h.isFinite, w > 0, h > 0 else {
-                    throw ArgumentError("\(key) expects positive width x height, got \(value)")
-                }
-                options.size = CGSize(width: w, height: h)
-            case "--city-date": options.date = Date(timeIntervalSince1970: try number(key))
-            case "--city-focus": options.focusNode = try readValue(key)
-            case "--city-focus-titan": options.focusTitan = true
-            case "--city-focus-camp": options.focusCamp = true
-            case "--city-focus-balloon": options.focusBalloon = true
-            case "--city-focus-kaiju": options.focusKaiju = true
-            case "--city-focus-ufo": options.focusUFO = true
-            case "--city-focus-activity": options.focusActivity = try readValue(key)
-            case "--city-focus-port": options.focusPort = true
-            case "--city-arrivals": options.arrivals = try readValue(key)
-            case "--city-focus-traffic": options.focusTraffic = try readValue(key)
-            case "--city-focus-agent": options.focusAgent = try readValue(key)
-            case "--city-scenario": options.scenario = try readValue(key)
-            case "--city-construct": options.constructPlot = try readValue(key)
-            case "--city-job-elapsed-seconds": let value = try readValue(key)
-                guard let seconds = Int(value), seconds >= 0 else {
-                    throw ArgumentError("\(key) expects a nonnegative integer, got \(value)")
-                }
-                options.jobElapsedSeconds = seconds
-            case "--bench-frames": let value = try readValue(key)
-                guard let count = Int(value), count >= 0 else {
-                    throw ArgumentError("\(key) expects a nonnegative integer, got \(value)")
-                }
-                options.benchFrames = count
-            case "--city-fantasy": let value = try readValue(key)
-                guard let showcase = CityFantasyShowcase(rawValue: value) else {
-                    throw ArgumentError("\(key) expects one of \(CityFantasyShowcase.allCases.map(\.rawValue)), got \(value)")
-                }
-                options.fantasy = showcase
-            case "--city-focus-fantasy": options.focusFantasy = true
-            case "--city-healthy": options.healthy = true
-            case "--city-drain": options.drainNode = try readValue(key)
-            case "--city-hover": let value = try readValue(key)
-                let parts = value.split(separator: ",").compactMap { Double($0) }
-                guard parts.count == 2 else { throw ArgumentError("\(key) expects x,y, got \(value)") }
-                options.hover = CGPoint(x: parts[0], y: parts[1])
-            case "--city-hover-fantasy": let value = try readValue(key)
-                guard let kind = CityFantasyKind(rawValue: value) else {
-                    throw ArgumentError("\(key) expects one of \(CityFantasyKind.allCases.map(\.rawValue)), got \(value)")
-                }
-                options.hoverFantasy = kind
-            case "--city-identity": options.identity = ClusterIdentity(clusterUsername: try readValue(key), localUsername: "")
-            default: break
-            }
-        }
-        return options
-    }
-
-    /// Deterministic placement audit (CITY_PLACEMENT_AUDIT=1): verifies every
-    /// prop and parking footprint clears its registered obstacles, and that
-    /// props and cars stand on their intended surfaces.
     @discardableResult static func auditPlacement(scape: CityScape, staticPaths: CitySceneStaticPaths,
         vehicles: CityVehicleFrame? = nil, fantasy: CityFantasyLayout? = nil) -> Int {
-        let plan = staticPaths.placement
-        let footprints = staticPaths.occupancy.footprints
-        func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
-            let dx = max(b.minX - a.maxX, 0, a.minX - b.maxX)
-            let dy = max(b.minY - a.maxY, 0, a.minY - b.maxY)
-            return hypot(dx, dy)
+        let occupancy = staticPaths.occupancy, plan = staticPaths.placement
+        var errors = 0
+        func violation(_ message: String) {
+            errors += 1
+            print("placement-audit VIOLATION: \(message)")
         }
-        func audit(_ items: [(rect: CGRect, label: String)], clearances: [CityOccupancy.Tag: CGFloat], ownTag: CityOccupancy.Tag,
-                   name: String? = nil) -> Int {
-            var violations = 0
-            var worst: (margin: CGFloat, label: String)?
-            for item in items {
-                for footprint in footprints {
-                    guard let clearance = clearances[footprint.tag] else { continue }
-                    if footprint.tag == ownTag, footprint.rect == item.rect { continue }
-                    let margin = distance(item.rect, footprint.rect) - clearance
-                    if margin < -0.001 || (clearance == 0 && footprint.rect.intersects(item.rect)) {
-                        violations += 1
-                        print("placement-audit VIOLATION: \(item.label) vs \(footprint.tag.rawValue) rect \(footprint.rect) — margin \(margin)")
-                    }
-                    if worst == nil || margin < worst!.margin { worst = (margin, item.label) }
-                }
-                for polygon in staticPaths.occupancy.polygons {
-                    guard let clearance = clearances[polygon.tag],
-                          polygon.intersects(rect: item.rect.insetBy(dx: -clearance + 0.001, dy: -clearance + 0.001)) else { continue }
-                    violations += 1
-                    print("placement-audit VIOLATION: \(item.label) within \(clearance) of the \(polygon.tag.rawValue) polygon")
+        func check(_ rect: CGRect, _ tag: CityOccupancy.Tag, _ limits: [CityOccupancy.Tag: CGFloat]) {
+            for item in occupancy.footprints {
+                guard let clearance = limits[item.tag], tag != item.tag || item.rect != rect else { continue }
+                let dx = max(item.rect.minX - rect.maxX, 0, rect.minX - item.rect.maxX)
+                let dy = max(item.rect.minY - rect.maxY, 0, rect.minY - item.rect.maxY)
+                if hypot(dx, dy) < clearance - 0.001 || (clearance == 0 && rect.intersects(item.rect)) {
+                    violation("\(tag) at \(rect) vs \(item.tag) at \(item.rect)")
                 }
             }
-            print("placement-audit: \(items.count) \(name ?? "\(ownTag.rawValue)s"), violations=\(violations), tightest margin \(worst.map { String(format: "%.2f", $0.margin) } ?? "—")")
-            return violations
+            for shape in occupancy.polygons {
+                guard let gap = limits[shape.tag] else { continue }
+                if shape.intersects(rect: rect.insetBy(dx: 0.001 - gap, dy: 0.001 - gap)) {
+                    violation("\(tag) at \(rect) vs \(shape.tag)")
+                }
+            }
         }
-        let propViolations = audit(plan.props.map { (rect: $0.rotatedFootprintRect, label: "prop@\($0.x),\($0.y),\($0.z)") },
-            clearances: CityOccupancy.propBlockers, ownTag: .prop)
-        let offSurface = plan.props.filter {
-            CityPlacementResolver.surfaceZ(of: $0.rotatedFootprintRect, scape: scape, occupancy: staticPaths.occupancy) != $0.z
+        func surface(_ rect: CGRect, _ z: CGFloat) {
+            if CityPlacementResolver.surfaceZ(of: rect, scape: scape, occupancy: occupancy) != z {
+                violation("Wrong elevation \(z) at \(rect)")
+            }
         }
-        for prop in offSurface { print("placement-audit SURFACE: prop@\(prop.x),\(prop.y) z=\(prop.z) \(prop.kind)") }
-        print("placement-audit: \(offSurface.count) props off their surface")
+        for prop in plan.props {
+            check(prop.rotatedFootprintRect, .prop, CityOccupancy.propBlockers)
+            surface(prop.rotatedFootprintRect, prop.z)
+        }
         let control = scape.trafficControl
-        let signalApproaches = control.controls.filter { $0.kind == .signal }.reduce(0) { $0 + $1.approaches.count }
-        print("placement-audit: \(plan.trafficSignals.count) trafficSignals / \(signalApproaches) signal approaches, "
-              + "\(plan.stopSigns.count) stopSigns / \(control.stopApproachCount) stop approaches")
-        let poles = plan.trafficSignals.map { (rect: $0.footprint, label: "signal@approach\($0.approach)") }
-            + plan.stopSigns.map { (rect: $0.footprint, label: "stop@approach\($0.approach)") }
-        let poleViolations = audit(poles, clearances: CityPlacementResolver.trafficPostBlockers, ownTag: .lamp, name: "traffic poles")
-        var poleSurface = 0
-        for pole in poles where CityPlacementResolver.surfaceZ(of: pole.rect, scape: scape, occupancy: staticPaths.occupancy) != 0 {
-            poleSurface += 1
-            print("placement-audit SURFACE: \(pole.label) is not on open ground at \(pole.rect)")
+        let signals = control.controls.filter { $0.kind == .signal }.flatMap(\.approaches)
+        if plan.trafficSignals.map(\.approach).sorted() != signals.sorted() ||
+            plan.stopSigns.count != control.stopApproachCount { violation("Missing traffic poles") }
+        for rect in plan.trafficSignals.map(\.footprint) + plan.stopSigns.map(\.footprint) {
+            check(rect, .lamp, CityPlacementResolver.trafficPostBlockers)
+            surface(rect, 0)
         }
-        let missingPoles = signalApproaches - plan.trafficSignals.count + control.stopApproachCount - plan.stopSigns.count
-        if missingPoles > 0 {
-            let placed = Set(plan.trafficSignals.map(\.approach))
-            for junction in control.controls where junction.kind == .signal {
-                for index in junction.approaches where !placed.contains(index) {
-                    print("placement-audit: missing signal \(index) at \(junction.intersection.point) \(control.approaches[index])")
-                }
-            }
+        let slabs = occupancy.footprints.filter { $0.tag == .plot }
+        func street(_ rect: CGRect, _ z: CGFloat, parked: Bool) {
+            if parked { check(rect, .parkedCar, CityOccupancy.parkedCarBlockers) }
+            if z != 0 || slabs.contains(where: { $0.rect.intersects(rect) }) { violation("Off street: \(rect)") }
         }
-        if missingPoles != 0 { print("placement-audit MISSING: \(missingPoles) traffic poles found no sidewalk spot") }
-        let cars = plan.fleetSpots.map { (rect: $0.value.footprint, label: "fleet@\($0.key)", z: $0.value.surfaceZ) }
-        let seats = plan.commuteSpots.keys.sorted().flatMap { plotID in
-            (plan.commuteSpots[plotID] ?? []).enumerated().map { index, spot in
-                (rect: spot.footprint, label: "commute@\(plotID)[\(index)]", z: spot.surfaceZ)
-            }
-        }
-        let parking = cars + seats
-        let carViolations = audit(parking.map { (rect: $0.rect, label: $0.label) },
-                                  clearances: CityOccupancy.parkedCarBlockers, ownTag: .parkedCar)
-        let slabs = footprints.filter { $0.tag == .plot }
-        var offStreet = 0
-        func checkStreetSurface(rect: CGRect, z: CGFloat, label: String) {
-            if z != 0 || slabs.contains(where: { $0.rect.intersects(rect) }) {
-                offStreet += 1
-                print("placement-audit SURFACE: \(label) is off street level at \(rect), z=\(z)")
-            }
-        }
-        for vehicle in parking { checkStreetSurface(rect: vehicle.rect, z: vehicle.z, label: vehicle.label) }
+        for spot in plan.fleetSpots.values { street(spot.footprint, spot.surfaceZ, parked: true) }
+        for spot in plan.commuteSpots.values.joined() { street(spot.footprint, spot.surfaceZ, parked: true) }
         if let vehicles {
-            for plotID in vehicles.commuteByPlotID.keys.sorted() {
-                for car in vehicles.commuteByPlotID[plotID] ?? [] {
-                    let elevation = CityBridge.shared.surfaceZ(at: car.worldPosition)
-                    checkStreetSurface(rect: car.groundFootprint, z: car.surfaceZ - elevation, label: car.id)
-                }
+            for car in vehicles.commuteByPlotID.values.joined() {
+                street(car.groundFootprint, car.surfaceZ - CityBridge.shared.surfaceZ(at: car.worldPosition), parked: false)
             }
         }
-        print("placement-audit: \(offStreet) vehicles or parking spots off street level")
-        let civicViolations = CityVoxelCivic.auditPlacement(scape: scape)
-        let fantasySites = plan.fantasy.footprints
-        for site in fantasySites {
-            print(String(format: "placement-audit: fantasy site %@ at %.1f,%.1f", site.name, site.rect.midX, site.rect.midY))
-        }
-        let fantasyClearances = Dictionary(uniqueKeysWithValues: CityWorldDirector.meadowActivityBlockers.map {
+        let gaps = Dictionary(uniqueKeysWithValues: CityWorldDirector.meadowActivityBlockers.map {
             ($0, CityFantasySites.siteGap)
         })
-        var fantasyViolations = audit(fantasySites.map { (rect: $0.rect, label: "fantasy:\($0.name)") },
-                                      clearances: fantasyClearances, ownTag: .activity, name: "fantasy sites")
-        if let fantasy {
-            if let abyss = fantasy.abyss { print(String(format: "placement-audit: cthulhu abyss at %.1f,%.1f", abyss.x, abyss.y)) }
-            for rock in fantasy.abyssMonoliths {
-                print(String(format: "placement-audit: R'lyeh basalt at %.1f,%.1f", rock.footprint.midX, rock.footprint.midY))
-            }
-            for (id, site) in fantasy.kingSites.sorted(by: { $0.key < $1.key }) {
-                print(String(format: "placement-audit: yellow-king site for %@ at %.1f,%.1f", id, site.x, site.y))
-            }
-            let eldritch = fantasy.eldritchViolations(occupancy: staticPaths.occupancy, bounds: staticPaths.groundWorldBounds)
-            for line in eldritch { print("placement-audit ELDRITCH: \(line)") }
-            print("placement-audit: \(eldritch.count) eldritch site violations")
-            fantasyViolations += eldritch.count
-        }
-        let total = propViolations + offSurface.count + carViolations + offStreet + civicViolations + fantasyViolations
-            + poleViolations + poleSurface + missingPoles
-            + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
-            + CanyonTerrain.auditPlacement(plots: scape.plots, terrain: staticPaths.canyon)
-        print("placement-audit: total violations=\(total)")
-        return total
+        for site in plan.fantasy.footprints { check(site.rect, .activity, gaps) }
+        fantasy?.eldritchViolations(occupancy: occupancy, bounds: staticPaths.groundWorldBounds).forEach(violation)
+        errors += CityVoxelCivic.auditPlacement(scape: scape) + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
+        errors += CanyonTerrain.auditPlacement(plots: scape.plots, terrain: staticPaths.canyon)
+        print("placement-audit: \(plan.props.count) props, total violations=\(errors)")
+        return errors
     }
-
     private static func shamblerFocus(_ agents: [CityAgentFrame]) -> CGPoint? {
         agents.first { $0.state == .shambleZombie || $0.state == .mutateBurst }
             .map { IsoProjection.project($0.x, $0.y, $0.z + 0.5) }
@@ -322,9 +206,6 @@ import SwiftUI
                                      agents: [CityAgentFrame], showcase: CityFantasyShowcase?) -> CGPoint? {
         switch showcase {
         case .alien:
-            if let landing = fantasy.alien?.landing {
-                print("render-city: fantasy alien landing \(landing.center) inspecting \(landing.kind) at \(landing.target)")
-            }
             return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
         case .meteor:
             return fantasy.meteor.map {
@@ -343,7 +224,6 @@ import SwiftUI
                 IsoProjection.project(kaiju.x, kaiju.y, 10),
                 IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 3),
             ].compactMap { $0 }
-            print("render-city: eldritch cast at \(points.map { "\(Int($0.x)),\(Int($0.y))" }.joined(separator: " "))")
             let xs = points.map(\.x), ys = points.map(\.y)
             return CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
         case nil: return nil
@@ -367,9 +247,23 @@ import SwiftUI
         case .fairyRing: return fantasy.fairy.map { IsoProjection.project($0.center.x, $0.center.y, 0.15) }
         }
     }
-
-    /// `--city-healthy`: drained/unknown nodes return to service, the big
-    /// GPU nodes run at half allocation, and the GPU queue is empty.
+    // Captured scheduler data round-trips through the same model as live snapshots.
+    private static func fixture(_ name: String, _ date: Date) -> ClusterSnapshot {
+        let bundle = Bundle.main.url(forResource: "ColbyGPUCluster_ColbyGPUCluster", withExtension: "bundle")
+            .flatMap(Bundle.init(url:)) ?? Bundle.module
+        guard let url = bundle.url(forResource: name, withExtension: "json", subdirectory: "Scenarios"),
+              let data = try? Data(contentsOf: url),
+              var snapshot = try? JSONDecoder().decode(ClusterSnapshot.self, from: data) else {
+            preconditionFailure("Missing or invalid bundled scenario: \(name)")
+        }
+        let shift = date.timeIntervalSince(snapshot.generatedAt)
+        snapshot.generatedAt = date
+        snapshot.telemetry?.sampledAt?.addTimeInterval(shift)
+        return snapshot
+    }
+    static func demoSnapshot(date: Date = .now) -> ClusterSnapshot { fixture("demo", date) }
+    static func civicSnapshot(date: Date = .now) -> ClusterSnapshot { fixture("civic", date) }
+    static func colbySnapshot(date: Date = .now) -> ClusterSnapshot { fixture("colby", date) }
     static func healthySnapshot(_ snapshot: ClusterSnapshot) -> ClusterSnapshot {
         func heal(_ node: ClusterNode) -> ClusterNode {
             let count = node.gpuCount
@@ -436,7 +330,7 @@ import SwiftUI
         return snapshot
     }
 
-    private static func render(options: Options) throws {
+    private static func render(options: Options, video: Bool) throws {
         let previousPin = CityPalette.pinnedDayFraction
         CityPalette.pinnedDayFraction = options.dayFraction
         defer { CityPalette.pinnedDayFraction = previousPin }
@@ -467,8 +361,8 @@ import SwiftUI
                 }
             }
         }
-        if options.healthy { snapshot = healthySnapshot(snapshot) }
-        if let node = options.drainNode ?? (options.fantasy == .zombies ? snapshot.nodes.first?.name : nil) {
+        if options.flags.contains("--city-healthy") { snapshot = healthySnapshot(snapshot) }
+        if let node = options.values["--city-drain"] ?? (options.fantasy == .zombies ? snapshot.nodes.first?.name : nil) {
             snapshot = try drainedSnapshot(snapshot, node: node)
         }
         if let seconds = options.jobElapsedSeconds { snapshot = withRunningElapsed(snapshot, seconds: seconds) }
@@ -484,23 +378,20 @@ import SwiftUI
         // correctly rejected by the live lifecycle ledger, even in a replay.
         snapshot.generatedAt = observedAt
         snapshot.telemetry?.sampledAt = observedAt
-        if options.scenario == "shift" {
-            // Stall detection requires three distinct, fresh device readings.
-            for delay in [32.0, 16.0] {
-                let instant = observedAt.addingTimeInterval(-delay)
-                let earlier = shiftSnapshot(date: instant)
-                director.reconcile(scape: scape, date: instant, reduceMotion: true, identity: options.identity,
-                                   observation: .init(snapshot: earlier, telemetry: earlier.telemetry ?? .empty))
-            }
+        func observe(_ input: ClusterSnapshot, in world: CityScape, settled: Bool) {
+            director.reconcile(scape: world, date: input.generatedAt, reduceMotion: settled, identity: options.identity,
+                observation: .init(snapshot: input, telemetry: input.telemetry ?? .empty))
         }
-        if accelerated {
-            for seconds in stride(from: 4, through: 1, by: -1) {
+        if options.scenario == "shift" {
+            for delay in [32.0, 16.0] {
+                observe(shiftSnapshot(date: observedAt.addingTimeInterval(-delay)), in: scape, settled: true)
+            }
+        } else if accelerated {
+            for seconds in (1...4).reversed() {
                 let instant = observedAt.addingTimeInterval(-Double(seconds))
-                let earlier = options.scenario == "decay" ? decaySnapshot(date: instant, used: seconds + 1, count: 8)
+                let prior = options.scenario == "decay" ? decaySnapshot(date: instant, used: seconds + 1, count: 8)
                     : colbySnapshot(date: instant)
-                director.reconcile(scape: CityScape.build(snapshot: earlier), date: instant, reduceMotion: true,
-                                   identity: options.identity,
-                                   observation: .init(snapshot: earlier, telemetry: earlier.telemetry ?? .empty))
+                observe(prior, in: CityScape.build(snapshot: prior), settled: true)
             }
         }
         if let name = options.arrivals {
@@ -511,37 +402,22 @@ import SwiftUI
                 throw ArgumentError("No jobs to replay on \(name)")
             }
             before.nodes[index].jobs = []
-            director.reconcile(scape: CityScape.build(snapshot: before), date: before.generatedAt,
-                               reduceMotion: false, identity: options.identity,
-                               observation: WorldObservation(snapshot: before, telemetry: before.telemetry ?? .empty))
+            observe(before, in: CityScape.build(snapshot: before), settled: false)
         }
-        director.reconcile(scape: scape, date: observedAt, reduceMotion: false, identity: options.identity,
-                           observation: WorldObservation(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+        observe(snapshot, in: scape, settled: false)
         let initialWeather = sample.night >= 0.3 ? options.nightWeather ?? options.weather : options.weather
         let moodOverride = initialWeather.tier.map { director.mood.withWeatherTier($0) }
         if options.fantasy == .eldritch { director.triggerUFOInvestigate(at: options.date.addingTimeInterval(-6)) }
+        func tick(_ time: Date, _ band: ZoomBand) -> CityFrameState {
+            director.frame(scape: scape, staticPaths: staticPaths, date: time, band: band,
+                reduceMotion: false, moodOverride: moodOverride, sample: sample, fantasyShowcase: options.fantasy)
+        }
         if options.preRoll > 0 || options.arrivals != nil {
-            // Sample actual traffic ticks offline. Live wake never replays this interval.
-            for tick in 0..<Int(ceil(leadTime * 12)) {
-                _ = director.frame(scape: scape, staticPaths: staticPaths, date: observedAt.addingTimeInterval(Double(tick) / 12),
-                                   band: .city, reduceMotion: false, moodOverride: moodOverride,
-                                   sample: sample, fantasyShowcase: options.fantasy)
-            }
-        } else if options.scenario == "incidents" && options.fantasy == nil {
-            // Sample the same simulation clock as the live view, including
-            // the transition from the first alarm to the evacuation.
-            for tick in 0..<16 {
-                _ = director.frame(scape: scape, staticPaths: staticPaths, date: options.date.addingTimeInterval(Double(tick - 16) / 8),
-                                   band: .city, reduceMotion: false, moodOverride: moodOverride, sample: sample)
-            }
+            for i in 0..<Int(ceil(leadTime * 12)) { _ = tick(observedAt.addingTimeInterval(Double(i) / 12), .city) }
         } else if options.fantasy != nil {
-            // Pre-roll the pinned vignette so walkers it startles or summons
-            // are already hurrying away or gathered at the render moment.
-            for lead in [-110.0, -75.0, -40.0, -20.0, -8.0] {
-                _ = director.frame(scape: scape, staticPaths: staticPaths, date: options.date.addingTimeInterval(lead),
-                                   band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample,
-                                   fantasyShowcase: options.fantasy)
-            }
+            for offset in [-110.0, -75, -40, -20, -8] { _ = tick(options.date.addingTimeInterval(offset), .province) }
+        } else if options.scenario == "incidents" {
+            for i in -16..<0 { _ = tick(options.date.addingTimeInterval(Double(i) / 8), .city) }
         }
         var camera = CityCamera.fitting(worldScreenBounds: CitySceneView.framedWorldBounds(scape: scape, staticPaths: staticPaths),
             in: options.size, margin: 24, labelInset: 30)
@@ -555,81 +431,65 @@ import SwiftUI
             camera.scale = fixedScale.clamped(to: CityCamera.minimumScale...CityCamera.scaleRange.upperBound)
             centerCamera(on: fittedCenter)
         } else if options.zoom != 1 { camera.zoom(by: options.zoom, anchor: viewportCenter) }
-        if let focusNode = options.focusNode {
+        if let focusNode = options.values["--city-focus"] {
             guard let plot = scape.plots.first(where: { $0.id == focusNode || $0.node.name == focusNode }) else {
                 throw ArgumentError("No plot matches --city-focus \(focusNode)")
             }
             centerCamera(on: IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2))
         }
-        if options.focusPort {
+        if options.flags.contains("--city-focus-port") {
             let pier = CityVoxelWaterfront.pivot
             let berth = CityVehicleSystem.ferryDock.mooring
             centerCamera(on: IsoProjection.project((pier.x + berth.x) / 2, (pier.y + berth.y) / 2))
         }
-        if options.focusCamp, let camp = staticPaths.campgrounds.first {
+        if options.flags.contains("--city-focus-camp"), let camp = staticPaths.campgrounds.first {
             centerCamera(on: IsoProjection.project(camp.center.x, camp.center.y, 0))
         }
-        if options.focusTitan {
+        if options.flags.contains("--city-focus-titan") {
             let center = CityVoxelTitan.center(in: staticPaths.groundWorldBounds, civicPlots: scape.plots.filter(\.isCivic))
             let bounds = CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(center.x, center.y, CityVoxelGolemTerrace.deckZ))
             centerCamera(on: CGPoint(x: bounds.midX, y: bounds.midY))
         }
-        if options.focusBalloon || options.focusKaiju || options.focusUFO || options.focusFantasy {
-            let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
-                                       band: .province, reduceMotion: false, moodOverride: moodOverride, sample: sample,
-                                       fantasyShowcase: options.fantasy)
-            if options.focusBalloon {
+        let moving = ["--city-focus-balloon", "--city-focus-kaiju", "--city-focus-ufo", "--city-focus-fantasy"]
+        if !options.flags.isDisjoint(with: moving) {
+            let frame = tick(options.date, .province)
+            if options.flags.contains("--city-focus-balloon") {
                 let geometry = CityRenderer.balloonAnchor(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
                 centerCamera(on: IsoProjection.project(geometry.x, geometry.y, geometry.z))
             }
-            if options.focusKaiju { centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8)) }
-            if options.focusUFO {
+            if options.flags.contains("--city-focus-kaiju") { centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8)) }
+            if options.flags.contains("--city-focus-ufo") {
                 let event = frame.ufo
                 centerCamera(on: IsoProjection.project(event.x, event.y, event.altitude * 0.45))
             }
-            if options.focusFantasy, let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents,
+            if options.flags.contains("--city-focus-fantasy"), let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents,
                                                               showcase: options.fantasy) {
                 centerCamera(on: point)
             }
         }
-        if let focus = options.focusActivity {
-            // `kind` picks the first scene of that kind, `kind#n` the n-th (0-based).
-            let parts = focus.split(separator: "#", maxSplits: 1)
-            let kind = String(parts[0])
-            let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
-            let matches = scape.plots.compactMap { plot -> CityWorldDirector.ActivityScene? in
-                guard let scene = staticPaths.placement.activities[plot.id],
-                      "\(scene.kind)" == kind else { return nil }
-                return scene
+        func target(_ query: String, traffic: Bool) throws -> CGPoint {
+            let parts = query.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            let kind = String(parts[0]), index = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
+            if traffic {
+                let points: [CGPoint] = switch kind {
+                case "signal": scape.trafficControl.controls.filter { $0.kind == .signal }.map(\.intersection.point)
+                case "bridge": [CGPoint(x: CityBridge.deck.midX, y: CityBridge.deck.midY)]
+                case "stop": staticPaths.placement.stopSigns.map(\.position)
+                default: []
+                }
+                if points.indices.contains(index) { return IsoProjection.project(points[index].x, points[index].y, 0.6) }
+            } else {
+                let matches = scape.plots.compactMap { staticPaths.placement.activities[$0.id] }
+                    .filter { "\($0.kind)" == kind }
+                if matches.indices.contains(index) {
+                    let scene = matches[index]
+                    return IsoProjection.project(scene.x, scene.y, scene.z + 0.7)
+                }
             }
-            guard matches.indices.contains(index) else {
-                throw ArgumentError("No scene matches --city-focus-activity \(focus) (\(matches.count) \(kind) scenes)")
-            }
-            let match = matches[index]
-            centerCamera(on: IsoProjection.project(match.x, match.y, match.z + 0.7))
-            print("render-city: focus-activity \(kind) at world(\(match.x), \(match.y))")
+            throw ArgumentError("No matching focus target: \(query)")
         }
-        if let focus = options.focusTraffic {
-            // `signal#n` centres the n-th signalled junction, `stop#n` the
-            // n-th placed STOP post (0-based; `#n` defaults to 0).
-            let parts = focus.split(separator: "#", maxSplits: 1)
-            let kind = String(parts[0])
-            let index = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
-            let points: [CGPoint] = switch kind {
-            case "signal": scape.trafficControl.controls.filter { $0.kind == .signal }.map(\.intersection.point)
-            case "bridge": [CGPoint(x: CityBridge.deck.midX, y: CityBridge.deck.midY)]
-            case "stop": staticPaths.placement.stopSigns.map(\.position)
-            default: []
-            }
-            guard points.indices.contains(index) else {
-                throw ArgumentError("Nothing matches --city-focus-traffic \(focus) (\(points.count) \(kind) targets)")
-            }
-            let point = points[index]
-            centerCamera(on: IsoProjection.project(point.x, point.y, 0.6))
-            var detail = ""
-            if kind == "stop" { detail = " facing \(staticPaths.placement.stopSigns[index].facing)" }
-            print("render-city: focus-traffic \(kind)#\(index) at world(\(point.x), \(point.y))\(detail)")
-        }
+        if let query = options.values["--city-focus-activity"] { centerCamera(on: try target(query, traffic: false)) }
+        if let query = options.values["--city-focus-traffic"] { centerCamera(on: try target(query, traffic: true)) }
         let band = ZoomBand(scale: camera.scale)
         var stages = director.effectiveStages(at: options.date)
         // State-comparison fixtures hold massing constant: only architectural
@@ -641,8 +501,6 @@ import SwiftUI
         // The settled base renders the FROM stage while a transition runs;
         // the overlay owns the rising shells until it expires.
         for (plotID, transition) in construction { stages[plotID] = transition.fromStage }
-        print(String(format: "render-city: titanWakeTarget=%.3f wakeAtRender=%.3f", director.titanWakeTarget, director.titanWake(at: options.date)))
-
         let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false, densityStages: stages)
 
         let frame = director.frame(scape: scape, staticPaths: staticPaths, date: options.date,
@@ -654,26 +512,7 @@ import SwiftUI
             auditPlacement(scape: scape, staticPaths: staticPaths, vehicles: frame.vehicles,
                            fantasy: director.fantasyLayout(scape: scape, staticPaths: staticPaths, haunted: haunted))
         }
-        for kind in CityFantasyKind.allCases {
-            if let text = frame.fantasy.reasonText(for: kind) { print("render-city: fantasy \(kind.rawValue) · \(text)") }
-        }
-        print("render-city: occupied rooms=\(frame.occupiedRooms.count) buildings=\(frame.buildingPlans.count)")
-        if options.scenario == "shift" {
-            for plot in scape.plots where plot.node.name == "n15" {
-                let occupied = frame.occupiedRooms.count { $0.building.plotID == plot.id }
-                let capacity = frame.buildingPlans.filter { $0.key.plotID == plot.id }
-                    .values.reduce(0) { $0 + $1.operationalRooms.count }
-                let stalled = frame.directives.telemetry[plot.id]?.isStalled == true
-                print("render-city: \(plot.id) occupied=\(occupied)/\(capacity) stalled=\(stalled) center=\(plot.x + plot.w/2),\(plot.y + plot.d/2)")
-            }
-        }
-        if accelerated {
-            for plot in scape.plots {
-                guard let site = director.sites[plot.id] else { continue }
-                print("render-city: \(plot.id) \(site.abandonment) center=\(plot.x + plot.w/2),\(plot.y + plot.d/2),\(frame.sitePoses[plot.id]?.deckZ ?? 0)")
-            }
-        }
-        if let id = options.focusAgent {
+        if let id = options.values["--city-focus-agent"] {
             let parts = id.split(separator: "#", maxSplits: 1)
             let ordinal = parts.count > 1 ? Int(parts[1]) ?? 0 : 1
             let pose = parts.first.map(String.init) ?? id
@@ -686,41 +525,6 @@ import SwiftUI
                 throw ArgumentError("No agent \(id). Available: \(choices.joined(separator: ", "))")
             }
             centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75))
-            print("render-city: \(agent.id) \(agent.state) at world(\(agent.x), \(agent.y), \(agent.z))")
-        }
-        if options.focusPort {
-            print("render-city: port \(CityVoxelWaterfront.pivot) docked=\(frame.vehicles.ferry.isDocked) tempo=\(frame.riverTempo)")
-            print("render-city: ferry \(frame.vehicles.ferry.worldPosition) rowboat anchor \(CityRenderer.rowboatWorldAnchor)")
-            let seconds = options.date.timeIntervalSinceReferenceDate * frame.riverTempo
-            for i in 0..<CityRenderer.riverDuckCount {
-                let station = CityRenderer.duckStation(i, seconds: seconds, avoidance: frame.riverAvoidance)
-                let p = CityRenderer.duckPosition(i, station: station, avoidance: frame.riverAvoidance)
-                if !CityRiverLife.isNearBridge(x: p.x, y: p.y) { print("render-city: duck \(i) \(p)") }
-            }
-            if let leader = CityWorldDirector.birds(date: options.date, reduceMotion: false, active: frame.policy.birdsActive).first {
-                print("render-city: flock \(leader.origin(in: staticPaths.groundWorldBounds)) z=\(leader.z)")
-            }
-        }
-        if options.scenario == "incidents" {
-            let residents = Dictionary(grouping: frame.agents, by: \.state)
-            for state in AgentState.allCases {
-                guard let agents = residents[state], let first = agents.first else { continue }
-                print("render-city: \(state.rawValue) × \(agents.count), \(first.id) at \(first.x),\(first.y),\(first.z)")
-            }
-            for plot in scape.plots {
-                if let tier = frame.directives.ruinTiers[plot.id] {
-                    print("render-city: \(plot.id) \(tier) at (\(plot.x),\(plot.y)) size \(plot.w)x\(plot.d)")
-                }
-                if frame.directives.telemetry[plot.id]?.freeingSoonSeconds != nil,
-                   let frontage = staticPaths.placement.telemetryFrontages[plot.id] {
-                    print("render-city: \(plot.id) packing at \(frontage.staging)")
-                }
-            }
-        }
-        if let name = options.arrivals {
-            for plot in scape.plots where plot.node.name == name {
-                for car in frame.vehicles.commuteByPlotID[plot.id] ?? [] { print("render-city: \(car.id) at \(car.worldPosition)") }
-            }
         }
         if let center = options.cameraCenter { centerCamera(on: center) }
         let cameraSnapshot = camera
@@ -730,11 +534,9 @@ import SwiftUI
                 throw ArgumentError("No \(kind.rawValue) in this frame to hover over")
             }
             hoverPoint = cameraSnapshot.apply(point)
-            print("render-city: hovering \(kind.rawValue) at \(hoverPoint!)")
         }
         let hitSink = hoverPoint == nil ? nil : CitySceneHitSink()
-        let geometrySignature = CityScape.geometrySignature(of: snapshot)
-        let plateBounds = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
+        let surface = Surface(renderer, snapshot: snapshot, size: options.size, scale: options.renderScale)
         var plate: CityBaseFrame?
         func image(_ index: Int, _ count: Int) throws -> CGImage {
             let date = options.date.addingTimeInterval(Double(index) / Double(options.fps))
@@ -747,13 +549,9 @@ import SwiftUI
                 band: band, reduceMotion: false, construction: construction,
                 moodOverride: weather.tier.map { director.mood.withWeatherTier($0) },
                 lightningFlashOverride: weather.lightningFlash, sample: palette.sample, fantasyShowcase: options.fantasy)
-            let key = CityBaseRenderKey.make(geometrySignature: geometrySignature, viewport: options.size,
-                displayScale: options.renderScale, paletteBucket: palette.key, camera: cameraSnapshot, band: band,
-                storm: state.mood.tier == .storm, content: plateBounds, roadConditionID: state.roadCondition?.id)
-            if plate?.key != key {
-                plate = CityGroundPlate.render(.init(scape: scape, staticPaths: staticPaths, sample: palette.sample,
-                    key: key, cameraScale: cameraSnapshot.scale, roadCondition: state.roadCondition))
-            }
+            let request = surface.request(at: cameraSnapshot, palette: palette,
+                                          storm: state.mood.tier == .storm, roads: state.roadCondition)
+            if plate?.key != request.key { plate = CityGroundPlate.render(request) }
             guard let plate, let output = composite(renderer, date: date, frame: state, sample: palette.sample,
                 camera: cameraSnapshot, band: band, plate: plate, size: options.size, scale: options.renderScale,
                 theme: options.theme, hover: hoverPoint, hitSink: hitSink) else {
@@ -761,22 +559,50 @@ import SwiftUI
             }
             return output
         }
-        if options.video {
+        if video {
             try record(options, image: image)
             return
         }
-        let bitmap = NSBitmapImageRep(cgImage: try image(0, 1))
-        guard let data = bitmap.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "CityRenderHarness", code: 2, userInfo: [NSLocalizedDescriptionKey: "PNG encoding failed"])
-        }
-        try data.write(to: URL(fileURLWithPath: options.outputPath), options: Data.WritingOptions.atomic)
+        try save(image(0, 1), to: URL(fileURLWithPath: options.outputPath))
         print("render-city: weather=\(options.weather.rawValue) scale=\(cameraSnapshot.scale) band=\(band)")
         if options.benchFrames > 0 {
             benchmarkFrames(options: options, renderer: CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
                                        densityStages: stages, isInteracting: true),
                 camera: cameraSnapshot, band: band, paletteFrame: paletteFrame, director: director, construction: construction,
-                moodOverride: moodOverride, geometrySignature: geometrySignature, plateBounds: plateBounds)
+                moodOverride: moodOverride, surface: surface)
         }
+    }
+
+    /// Use the same tile, scale and road revision in every capture mode.
+    @MainActor struct Surface {
+        let renderer: CityRenderer
+        let signature: String
+        let size: CGSize
+        let displayScale: CGFloat
+        let bounds: CGRect
+
+        init(_ renderer: CityRenderer, snapshot: ClusterSnapshot, size: CGSize, scale: CGFloat) {
+            self.renderer = renderer
+            signature = CityScape.geometrySignature(of: snapshot)
+            self.size = size
+            displayScale = scale
+            bounds = CityBaseLayerPolicy.contentBounds(staticPaths: renderer.staticPaths)
+        }
+
+        func request(at camera: CityCamera, palette: CityPaletteFrame, storm: Bool,
+                     roads: CityRoadCondition?) -> CityGroundPlateRequest {
+            let key = CityBaseRenderKey.make(geometrySignature: signature, viewport: size,
+                displayScale: displayScale, paletteBucket: palette.key, camera: camera,
+                band: ZoomBand(scale: camera.scale), storm: storm, content: bounds, roadConditionID: roads?.id)
+            return .init(scape: renderer.scape, staticPaths: renderer.staticPaths, sample: palette.sample,
+                         key: key, cameraScale: camera.scale, roadCondition: roads)
+        }
+    }
+
+    static func save(_ image: CGImage?, to url: URL) throws {
+        guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        else { throw ArgumentError("PNG encoding failed: \(url.lastPathComponent)") }
+        try data.write(to: url, options: .atomic)
     }
 
     static func composite(_ renderer: CityRenderer, date: Date, frame: CityFrameState, sample: CityPalette.Sample,
@@ -876,13 +702,9 @@ import SwiftUI
             _ = try files.replaceItemAt(destination, withItemAt: temp)
         } else { try files.moveItem(at: temp, to: destination) }
     }
-
-    /// Frame-cost benchmark (`--bench-frames N`): rasterizes N consecutive
-    /// 60 Hz live-overlay frames while the camera pans like a drag, then N
-    /// panned base-world frames, and prints median / p95 / max milliseconds.
     private static func benchmarkFrames(options: Options, renderer: CityRenderer, camera: CityCamera, band: ZoomBand,
         paletteFrame: CityPaletteFrame, director: CityWorldSimulation, construction: [String: CityWorldSimulation.DensityTransition],
-        moodOverride: ClusterMood?, geometrySignature: String, plateBounds: CGRect) {
+        moodOverride: ClusterMood?, surface: Surface) {
         func stats(_ label: String, _ samples: [Double]) {
             let sorted = samples.sorted()
             let count = sorted.count
@@ -924,12 +746,8 @@ import SwiftUI
             overlay.append(time { _ = overlayRenderer.cgImage })
 
             base.append(time {
-                let plateKey = CityBaseRenderKey.make(geometrySignature: geometrySignature, viewport: options.size,
-                    displayScale: options.renderScale, paletteBucket: paletteFrame.key, camera: panned, band: band,
-                    storm: (moodOverride ?? director.mood).tier == .storm, content: plateBounds,
-                    roadConditionID: state.roadCondition?.id)
-                plate = CityGroundPlate.render(CityGroundPlateRequest(scape: renderer.scape, staticPaths: renderer.staticPaths,
-                        sample: paletteFrame.sample, key: plateKey, cameraScale: panned.scale, roadCondition: state.roadCondition))
+                plate = CityGroundPlate.render(surface.request(at: panned, palette: paletteFrame,
+                    storm: state.mood.tier == .storm, roads: state.roadCondition))
             })
         }
         stats("liveOverlay", overlay)
@@ -941,13 +759,8 @@ import SwiftUI
             ))
         }
     }
-
-    /// Builds the synthetic construction-transition map for
-    /// `--city-construct <node|plot>[:from:to[@progress]]`: the named node
-    /// or plot rises between the given stages, frozen at `progress`
-    /// (default 0.55) through the transition animation.
     private static func constructionTransitions(options: Options, stages: [String: Int], scape: CityScape) -> [String: CityWorldSimulation.DensityTransition] {
-        guard let spec = options.constructPlot else { return [:] }
+        guard let spec = options.values["--city-construct"] else { return [:] }
         var query = spec
         var fromOverride, toOverride: Int?
         var progress = 0.55
@@ -989,220 +802,6 @@ import SwiftUI
         }
         var snapshot = ClusterSnapshot(generatedAt: date, nodes: [host, drained], pending: [])
         snapshot.telemetry = .init(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: devices)])
-        return snapshot
-    }
-
-    /// Sixteen-node stand-in for the live Colby atlas, exercising every tier,
-    /// occupancy mode, job state, and the pending queue.
-    static func demoSnapshot(reservingCivicNames: Bool = false, date: Date = .now) -> ClusterSnapshot {
-        func gpuName(_ name: String) -> String {
-            if reservingCivicNames, ["n3", "n4", "n9", "n12"].contains(name) { return "gpu-\(name)" }
-            return name
-        }
-
-        func job(_ id: String, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int) -> ClusterJob {
-            ClusterJob(id: id, user: user, name: name, state: "RUNNING", elapsedSeconds: elapsed, limitSeconds: limit,
-                remainingSeconds: limit - elapsed, nodeList: gpuName(node), reason: "")
-        }
-        func node(_ name: String, _ profile: String, _ gpuType: String, _ vram: Double, _ count: Int, _ used: Int, _ status: NodeStatus, _ state: String, _ label: String, _ jobs: [ClusterJob] = []) -> ClusterNode {
-            ClusterNode(name: gpuName(name),
-                gres: [GPUResource(gpuType: gpuType, profile: profile, vramGB: vram, count: count, used: used)], state: state,
-                status: status, stateLabel: label, jobs: jobs)
-        }
-
-        let nodes: [ClusterNode] = [
-            node("n1", "h200", "H200", 141, 8, 8, .busy, "ALLOCATED", "Allocated", [
-                job("4821137", "avery", "forecast-rl", "n1", elapsed: 52_400, limit: 86_400),
-                job("4821140", "akim12", "gpt2-sft", "n1", elapsed: 18_200, limit: 43_200),
-                job("4821155", "mgarcia", "sweep-7b", "n1", elapsed: 71_000, limit: 86_400),
-                job("4821161", "tchen", "eval-suite", "n1", elapsed: 3_600, limit: 7_200),
-            ]),
-            node("n2", "h200", "H200", 141, 8, 5, .partial, "MIXED", "Mixed", [
-                job("4821201", "slee9", "pretrain-13b", "n2", elapsed: 61_300, limit: 172_800),
-                job("4821202", "avery", "kalshi-ppo", "n2", elapsed: 9_100, limit: 28_800),
-            ]),
-            node("n3", "rtxpro6000", "RTX PRO 6000", 96, 4, 4, .busy, "ALLOCATED", "Allocated", [
-                job("4821310", "jpatel", "sdxl-lora", "n3", elapsed: 12_900, limit: 21_600),
-                job("4821311", "mgarcia", "whisper-ft", "n3", elapsed: 30_100, limit: 43_200),
-            ]),
-            node("n4", "rtxpro6000", "RTX PRO 6000", 96, 4, 0, .idle, "IDLE", "Idle"),
-            node("n5", "a100", "A100", 80, 4, 4, .busy, "ALLOCATED", "Allocated", [
-                job("4821407", "nguyen", "llama-dpo", "n5", elapsed: 78_800, limit: 86_400),
-                job("4821408", "akim12", "reward-model", "n5", elapsed: 5_400, limit: 10_800),
-                job("4821412", "fbaker", "rm-bench", "n5", elapsed: 45_000, limit: 64_800),
-            ]),
-            node("n6", "a100", "A100", 80, 4, 2, .partial, "MIXED", "Mixed", [
-                job("4821450", "tchen", "vit-train", "n6", elapsed: 25_200, limit: 50_400),
-            ]),
-            node("n7", "a100", "A100", 80, 4, 0, .idle, "IDLE", "Idle"),
-            node("n8", "a100", "A100", 80, 4, 0, .drain, "DRAIN", "Draining"),
-            node("n9", "l40s", "L40S", 48, 6, 6, .busy, "ALLOCATED", "Allocated", [
-                job("4821518", "jpatel", "video-diff", "n9", elapsed: 14_700, limit: 36_000),
-                job("4821519", "slee9", "clip-finetune", "n9", elapsed: 8_200, limit: 14_400),
-            ]),
-            node("n10", "l40s", "L40S", 48, 6, 3, .partial, "MIXED", "Mixed", [
-                job("4821555", "mgarcia", "tts-train", "n10", elapsed: 19_900, limit: 28_800),
-            ]),
-            node("n11", "l40s", "L40S", 48, 6, 0, .idle, "IDLE", "Idle"),
-            node("n12", "l4", "L4", 24, 4, 1, .partial, "MIXED", "Mixed", [
-                job("4821602", "nguyen", "onnx-export", "n12", elapsed: 2_700, limit: 7_200),
-            ]),
-            node("n13", "l4", "L4", 24, 4, 0, .idle, "IDLE", "Idle"),
-            node("n14", "mig", "MIG 1g.20gb", 20, 7, 5, .partial, "MIXED", "Mixed", [
-                job("4821651", "fbaker", "infer-batch", "n14", elapsed: 11_300, limit: 21_600),
-                job("4821652", "akim12", "emb-index", "n14", elapsed: 6_100, limit: 10_800),
-            ]),
-            node("n15", "mig", "MIG 1g.20gb", 20, 7, 0, .idle, "IDLE", "Idle"),
-            node("n16", "h200", "H200", 141, 8, 8, .busy, "ALLOCATED", "Allocated", [
-                job("4821701", "avery", "forecast-rl-2", "n16", elapsed: 80_300, limit: 86_400),
-                job("4821704", "jpatel", "grpo-large", "n16", elapsed: 33_900, limit: 57_600),
-            ]),
-        ]
-        let pending = [
-            PendingJob(id: "4821801", user: "tchen", name: "optuna-sweep", reason: "Resources", limitSeconds: 57_600),
-            PendingJob(id: "4821802", user: "mgarcia", name: "data-parallel", reason: "Resources", limitSeconds: 86_400),
-            PendingJob(id: "4821803", user: "slee9", name: "rl-tune", reason: "Priority", limitSeconds: 43_200),
-            PendingJob(id: "4821804", user: "nguyen", name: "eval-hold", reason: "Dependency", limitSeconds: 14_400),
-        ]
-        return ClusterSnapshot(generatedAt: date, nodes: nodes, pending: pending)
-    }
-
-    /// Colby's production topology: seven GPU nodes (16 GPUs) and 21 CPU-only
-    /// nodes, with a believable mid-afternoon load. Art-direction renders use
-    /// this so composition is judged against the real cluster's proportions,
-    /// not the 16-node demo city.
-    static func colbySnapshot(date: Date = .now) -> ClusterSnapshot {
-        func job(_ id: Int, _ user: String, _ name: String, _ node: String, elapsed: Int, limit: Int,
-            gpus: Int? = nil, cpus: Int, memGB: Int, partition: String? = nil) -> ClusterJob {
-            ClusterJob(id: String(id), user: user, name: name, state: "RUNNING",
-                elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: limit - elapsed, nodeList: node, reason: "",
-                gpuRequests: gpus.map { [JobGPURequest(type: nil, count: $0)] },
-                partition: partition, cpus: cpus, memoryMB: memGB * 1_024)
-        }
-        func gpu(_ name: String, _ tier: GPUTier, _ vram: Double, _ count: Int, _ used: Int,
-            cores: (Int, Int), memMB: (Int, Int), _ jobs: [ClusterJob] = []) -> ClusterNode {
-            let status: NodeStatus = used == 0 ? .idle : (used == count && cores.0 == cores.1 ? .busy : .partial)
-            return ClusterNode(name: name,
-                gres: [GPUResource(gpuType: tier.shortLabel, profile: tier.rawValue, vramGB: vram, count: count, used: used)],
-                state: used == 0 ? "IDLE" : "MIXED", status: status, stateLabel: used == 0 ? "Idle" : "Mixed", jobs: jobs,
-                cpu: SchedulerAllocation(total: cores.1, allocated: cores.0),
-                memoryMB: SchedulerAllocation(total: memMB.1, allocated: memMB.0))
-        }
-        let nodes = [
-            gpu("n1", .a100, 80, 2, 2, cores: (20, 64), memMB: (237_568, 1_000_000), [
-                job(87_102, "tmoran28", "esm-fold", "n1", elapsed: 41_200, limit: 86_400, gpus: 1, cpus: 12, memGB: 128),
-                job(87_161, "akim27", "ppo-atari", "n1", elapsed: 9_700, limit: 43_200, gpus: 1, cpus: 8, memGB: 104),
-            ]),
-            gpu("n2", .l40s, 48, 2, 2, cores: (16, 64), memMB: (184_320, 1_000_000), [
-                job(87_090, "jdiaz27", "sdxl-lora", "n2", elapsed: 61_300, limit: 172_800, gpus: 2, cpus: 16, memGB: 180),
-            ]),
-            gpu("n7", .l4, 24, 1, 1, cores: (4, 64), memMB: (32_768, 360_000), [
-                job(87_230, "slsang29", "lc_p1", "n7", elapsed: 2_100, limit: 21_600, gpus: 1, cpus: 4, memGB: 32),
-            ]),
-            gpu("n8", .l4, 24, 1, 0, cores: (0, 64), memMB: (0, 360_000)),
-            gpu("n10", .a100, 80, 2, 1, cores: (12, 32), memMB: (49_152, 62_000), [
-                job(87_234, "slsang29", "lc_p1", "n10", elapsed: 794, limit: 21_600, gpus: 1, cpus: 12, memGB: 48),
-            ]),
-            gpu("n15", .h200, 141, 4, 4, cores: (24, 64), memMB: (262_144, 750_000), [
-                job(86_847, "qzhou29", "n15_lrb_dmg", "n15", elapsed: 17_900, limit: 28_800, gpus: 4, cpus: 24, memGB: 256),
-            ]),
-            gpu("n16", .rtxpro6000, 96, 4, 4, cores: (48, 64), memMB: (262_144, 375_000), [
-                job(87_011, "qzhou29", "h3-worker-a", "n16", elapsed: 52_400, limit: 86_400, gpus: 1, cpus: 12, memGB: 64),
-                job(87_012, "qzhou29", "h3-worker-b", "n16", elapsed: 52_380, limit: 86_400, gpus: 1, cpus: 12, memGB: 64),
-                job(87_140, "mweiss26", "nerf-campus", "n16", elapsed: 23_000, limit: 57_600, gpus: 1, cpus: 12, memGB: 64),
-                job(87_188, "akim27", "vit-probe", "n16", elapsed: 6_100, limit: 14_400, gpus: 1, cpus: 12, memGB: 64),
-            ]),
-        ]
-
-        // (name, cores, RAM GiB, allocated cores, allocated RAM GiB, status)
-        let cpuTable: [(String, Int, Int, Int, Int, NodeStatus)] = [
-            ("n3", 128, 512, 128, 430, .busy), ("n4", 128, 512, 96, 388, .partial),
-            ("n5", 128, 512, 40, 120, .partial), ("n6", 128, 512, 0, 0, .idle),
-            ("n9", 64, 256, 64, 249, .busy), ("n11", 64, 256, 32, 96, .partial),
-            ("n12", 64, 256, 48, 180, .partial), ("n13", 64, 256, 0, 0, .idle),
-            ("n14", 64, 256, 8, 16, .partial), ("n17", 64, 256, 0, 0, .drain),
-            ("n18", 64, 256, 64, 200, .busy), ("n19", 64, 256, 20, 64, .partial),
-            ("n20", 32, 128, 32, 110, .busy), ("n21", 32, 128, 0, 0, .idle),
-            ("n22", 32, 128, 16, 48, .partial), ("n23", 32, 128, 0, 0, .idle),
-            ("n24", 32, 128, 28, 96, .partial), ("n25", 32, 128, 4, 8, .partial),
-            ("n26", 32, 128, 0, 0, .idle), ("n27", 32, 128, 12, 30, .partial),
-            ("n28", 32, 128, 0, 0, .unknown),
-        ]
-        let cpuUsers = ["dlopez27", "rpatel26", "hnguyen28", "cbrooks27", "qzhou29", "eokafor26"]
-        let cpuNames = ["blast-nr", "gromacs-md", "bootstrap", "align-reads", "corpus-clean", "mcmc-chain"]
-        var jobID = 87_300
-        let cpuNodes = cpuTable.enumerated().map { index, row -> ClusterNode in
-            let (name, cores, ram, usedCores, usedRAM, status) = row
-            var jobs: [ClusterJob] = []
-            if usedCores > 0 {
-                let parts = usedCores >= 48 ? 3 : (usedCores >= 16 ? 2 : 1)
-                for part in 0..<parts {
-                    jobID += 1
-                    let pick = (index * 3 + part * 5) % cpuUsers.count
-                    let limit = [14_400, 43_200, 86_400, 172_800][(index + part) % 4]
-                    jobs.append(job(jobID, cpuUsers[pick], cpuNames[(index + part * 2) % cpuNames.count], name,
-                        elapsed: limit * (2 + (index + part) % 7) / 10, limit: limit,
-                        cpus: max(1, usedCores / parts), memGB: max(1, usedRAM / parts), partition: "normal"
-                    ))
-                }
-            }
-            let known = status != .unknown
-            let label: String
-            switch status {
-            case .idle: label = "Idle"
-            case .partial: label = "Mixed"
-            case .busy: label = "Allocated"
-            case .drain: label = "Draining"
-            case .unknown: label = "Unknown"
-            }
-            return ClusterNode(name: name, gres: [], state: label.uppercased(), status: status, stateLabel: label, jobs: jobs,
-                cpu: known ? SchedulerAllocation(total: cores, allocated: usedCores) : nil,
-                memoryMB: known ? SchedulerAllocation(total: ram * 1_024, allocated: usedRAM * 1_024) : nil,
-                kind: .cpu, partitions: ["normal"])
-        }
-
-        func waiting(_ id: Int, _ user: String, _ name: String, _ reason: String, _ limit: Int,
-            gpus: Int? = nil, cpus: Int? = nil, memGB: Int? = nil) -> PendingJob {
-            PendingJob(id: String(id), user: user, name: name, reason: reason, limitSeconds: limit,
-                gpuRequests: gpus.map { [JobGPURequest(type: nil, count: $0)] },
-                partition: gpus == nil ? "normal" : "gpu", cpus: cpus, memoryMB: memGB.map { $0 * 1_024 })
-        }
-        let pending = [
-            waiting(84_976, "qzhou29", "p3_i3_intra", "Dependency", 100_800, gpus: 2, cpus: 16),
-            waiting(84_977, "qzhou29", "p3_i3_merl", "Dependency", 100_800, gpus: 2, cpus: 16),
-            waiting(86_848, "qzhou29", "n15_lrb_cage", "Dependency", 28_800, gpus: 4, cpus: 24),
-            waiting(86_857, "slsang29", "lc_p1", "Resources", 21_600, gpus: 1, cpus: 4),
-            waiting(86_858, "slsang29", "lc_p1", "Resources", 21_600, gpus: 1, cpus: 4),
-            waiting(86_859, "slsang29", "lc_p2", "Priority", 21_600, gpus: 1, cpus: 4),
-            waiting(87_240, "tmoran28", "esm-fold-xl", "Resources", 86_400, gpus: 2, cpus: 16),
-            waiting(87_251, "mweiss26", "nerf-quad", "Priority", 57_600, gpus: 1, cpus: 8),
-            waiting(87_260, "jdiaz27", "flux-ft", "Priority", 172_800, gpus: 2, cpus: 16),
-        ]
-        let cpuPending = [
-            waiting(87_401, "dlopez27", "blast-nt", "ReqNodeNotAvail", 72_000, cpus: 64, memGB: 240),
-            waiting(87_402, "qzhou29", "decode-records", "Priority", 7_200, cpus: 12, memGB: 32),
-            waiting(87_407, "hnguyen28", "bootstrap-2k", "Resources", 43_200, cpus: 128, memGB: 400),
-        ]
-
-        func devices(_ name: String, _ count: Int, util: [Double], memory: Double, total: Double, watts: Double, temp: Double) -> GPUNodeTelemetry {
-            GPUNodeTelemetry(name: name, devices: (0..<count).map { index in
-                GPUDeviceTelemetry(index: index, name: name, utilizationPercent: util[index % util.count],
-                    memoryUsedMiB: memory, memoryTotalMiB: total, powerDrawWatts: watts, temperatureCelsius: temp + Double(index))
-            })
-        }
-        var snapshot = ClusterSnapshot(generatedAt: date, nodes: nodes, pending: pending)
-        snapshot.cpuNodes = cpuNodes
-        snapshot.cpuPending = cpuPending
-        snapshot.jobsScope = "cluster_queue"
-        snapshot.telemetry = GPUTelemetrySnapshot(sampledAt: date.addingTimeInterval(-12), nodes: [
-            "n15": devices("n15", 4, util: [97, 94, 99, 91], memory: 118_400, total: 144_384, watts: 512, temp: 71),
-            "n16": devices("n16", 4, util: [88, 86, 62, 41], memory: 61_200, total: 98_304, watts: 268, temp: 64),
-            "n1": devices("n1", 2, util: [93, 77], memory: 52_900, total: 81_920, watts: 244, temp: 66),
-            "n2": devices("n2", 2, util: [84, 81], memory: 39_800, total: 46_068, watts: 231, temp: 68),
-            "n10": devices("n10", 2, util: [72, 0], memory: 24_600, total: 81_920, watts: 131, temp: 52),
-            "n7": devices("n7", 1, util: [55], memory: 9_800, total: 23_034, watts: 48, temp: 49),
-            "n8": devices("n8", 1, util: [0], memory: 310, total: 23_034, watts: 16, temp: 33),
-        ])
         return snapshot
     }
 
@@ -1261,39 +860,6 @@ import SwiftUI
         snapshot.cpuNodes = snapshot.cpuNodes.map(retime)
         return snapshot
     }
-
-    static func civicSnapshot(date: Date = .now) -> ClusterSnapshot {
-        var snapshot = demoSnapshot(reservingCivicNames: true, date: date)
-        let jobs = [
-            ClusterJob(id: "4821971", user: "qzhou29", name: "structure-index", state: "RUNNING",
-                       elapsedSeconds: 600, limitSeconds: 3_600, remainingSeconds: 3_000, nodeList: "n4", reason: "",
-                       partition: "normal", cpus: 24, memoryMB: 131_072),
-            ClusterJob(id: "4821972", user: "akim12", name: "merge-shards", state: "RUNNING",
-                       elapsedSeconds: 1_900, limitSeconds: 7_200, remainingSeconds: 5_300, nodeList: "n4", reason: "",
-                       partition: "normal", cpus: 8, memoryMB: 65_536),
-        ]
-        snapshot.cpuNodes = [
-            ClusterNode(name: "n3", gres: [], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [],
-                        cpu: SchedulerAllocation(total: 128, allocated: 0),
-                        memoryMB: SchedulerAllocation(total: 524_288, allocated: 0), kind: .cpu, partitions: ["normal"]),
-            ClusterNode(name: "n4", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: jobs,
-                        cpu: SchedulerAllocation(total: 64, allocated: 32),
-                        memoryMB: SchedulerAllocation(total: 262_144, allocated: 249_037), kind: .cpu, partitions: ["normal"]),
-            ClusterNode(name: "n9", gres: [], state: "DRAIN", status: .drain, stateLabel: "Draining", jobs: [],
-                        cpu: SchedulerAllocation(total: 32, allocated: 0),
-                        memoryMB: SchedulerAllocation(total: 131_072, allocated: 0), kind: .cpu, partitions: ["normal"]),
-            ClusterNode(name: "n12", gres: [], state: "UNKNOWN", status: .unknown, stateLabel: "Unknown", jobs: [],
-                        kind: .cpu, partitions: ["debug"]),
-        ]
-        snapshot.cpuPending = [
-            PendingJob(id: "4821973", user: "dlopez27", name: "batch-index", reason: "ReqNodeNotAvail",
-                       limitSeconds: 72_000, partition: "normal", cpus: 24, memoryMB: 65_536),
-            PendingJob(id: "4821974", user: "qzhou29", name: "decode-records", reason: "Priority",
-                       limitSeconds: 7_200, partition: "debug", cpus: 12),
-        ]
-        return snapshot
-    }
-
     /// Hold the same one-GPU A100 plot in the surrounding demo city.
     private static func comparisonNode(_ scenario: String) -> ClusterNode? {
         let status: NodeStatus, state: String, label: String
@@ -1310,20 +876,6 @@ import SwiftUI
         return ClusterNode(name: "n1", gres: [gpu], state: state, status: status, stateLabel: label, jobs: jobs)
     }
 }
-
-/// Release frame-cost benchmark for one named scenario.
-///
-/// ```
-/// Colby GPU Cluster --bench-city <scenario> --bench-out <dir> [--bench-frames 30] [--bench-warmup 5]
-/// ```
-///
-/// Each scenario runs in its own process so the first frame is genuinely
-/// cold (empty voxel and shade caches). A frame is the live app's
-/// main-thread work: simulation tick, backdrop, retained plate blit and the
-/// live overlay, rasterized through `ImageRenderer` like the scene's
-/// canvases. The ground plate renders off-main in the app, so its cost is
-/// reported separately. Writes `<dir>/<scenario>.png` (cold frame),
-/// `<dir>/<scenario>-last.png` and `<dir>/<scenario>.json`.
 @MainActor enum CityRenderBenchmark {
     enum Map { case colby, demo }
 
@@ -1456,22 +1008,14 @@ import SwiftUI
         let stages = director.effectiveStages(at: date)
         let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: false,
                                     densityStages: stages, isInteracting: scenario.interacting)
-        let geometrySignature = CityScape.geometrySignature(of: snapshot)
-        let content = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
-        let storm = scenario.weather == .storm
-        let roadCondition = director.roadCondition(scape: scape, staticPaths: staticPaths)
-
-        func plateKey(_ camera: CityCamera) -> CityBaseRenderKey {
-            CityBaseRenderKey.make(geometrySignature: geometrySignature, viewport: size,
-                                   displayScale: displayScale, paletteBucket: paletteFrame.key, camera: camera,
-                                   band: band, storm: storm, content: content, roadConditionID: roadCondition?.id)
+        let surface = CityRenderHarness.Surface(renderer, snapshot: snapshot, size: size, scale: displayScale)
+        let roads = director.roadCondition(scape: scape, staticPaths: staticPaths)
+        func request(_ camera: CityCamera) -> CityGroundPlateRequest {
+            surface.request(at: camera, palette: paletteFrame, storm: scenario.weather == .storm, roads: roads)
         }
-        func renderPlate(_ camera: CityCamera) -> (CityBaseFrame?, Double) {
+        func renderPlate(_ request: CityGroundPlateRequest) -> (CityBaseFrame?, Double) {
             let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            let plate = CityGroundPlate.render(CityGroundPlateRequest(
-                scape: scape, staticPaths: staticPaths, sample: sample, key: plateKey(camera), cameraScale: camera.scale,
-                roadCondition: roadCondition
-            ))
+            let plate = CityGroundPlate.render(request)
             return (plate, Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000)
         }
 
@@ -1491,19 +1035,11 @@ import SwiftUI
             return (Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1_000_000, image)
         }
 
-        func writePNG(_ image: CGImage?, _ name: String) throws {
-            guard let image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-                throw ArgumentError(message: "\(name): no image")
-            }
-            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
-        }
-
-        // Cold: the plate raster (off-main in the app), then the first frame.
         _ = CityFrameProfiler.drain()
-        var (plate, plateColdMs) = renderPlate(camera)
+        var (plate, plateColdMs) = renderPlate(request(camera))
         let cold = frame(at: date, camera: camera, plate: plate)
         let coldPhases = CityFrameProfiler.drain()
-        try writePNG(cold.image, "\(scenario.name).png")
+        try CityRenderHarness.save(cold.image, to: directory.appendingPathComponent("\(scenario.name).png"))
 
         var displayedKey = plate?.key
         var plateRenders = 0
@@ -1523,10 +1059,10 @@ import SwiftUI
                 panned.translation.height += scenario.pan.height
                 // The scene re-requests a plate only once the drag leaves the
                 // cached tile's keep margin; it rasterizes off-main.
-                let desired = plateKey(panned)
+                let desired = request(panned)
                 let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: panned, viewport: size)
-                if CityBaseLayerPolicy.needsRequest(displayed: displayedKey, desired: desired, visible: visible, scale: panned.scale) {
-                    let rendered = renderPlate(panned)
+                if CityBaseLayerPolicy.needsRequest(displayed: displayedKey, desired: desired.key, visible: visible, scale: panned.scale) {
+                    let rendered = renderPlate(desired)
                     plate = rendered.0
                     displayedKey = plate?.key
                     if measuring {
@@ -1545,7 +1081,7 @@ import SwiftUI
         let steadyMisses = CityRenderer.voxelCacheMisses.mapValues(Double.init).merging(
             missesAtStart.mapValues { -Double($0) }, uniquingKeysWith: +
         ).mapValues { $0 / Double(frames) }
-        try writePNG(lastImage, "\(scenario.name)-last.png")
+        try CityRenderHarness.save(lastImage, to: directory.appendingPathComponent("\(scenario.name)-last.png"))
 
         let coldProfiled = (coldPhases[.sim] ?? 0) + (coldPhases[.backdrop] ?? 0) + (coldPhases[.overlay] ?? 0)
         let steadyProfiled = (steadyPhases[.sim] ?? 0) + (steadyPhases[.backdrop] ?? 0) + (steadyPhases[.overlay] ?? 0)
@@ -1601,12 +1137,6 @@ import SwiftUI
     }
 }
 
-// MARK: - Phase timing
-
-/// Opt-in per-phase wall-clock accounting for the offline frame benchmark
-/// (`--bench-city`). Disabled in the app, where every probe is one branch.
-/// Phases may nest (voxel shading runs inside the depth draw); each one is
-/// reported inclusively.
 @MainActor enum CityFrameProfiler {
     enum Phase: Int, CaseIterable {
         case sim, backdrop, overlay, lights, staticWorld, depthSort, depthDraw, groundShadows, skyFX, labels

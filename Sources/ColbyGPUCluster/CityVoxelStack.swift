@@ -162,6 +162,44 @@ struct CityVoxelStack: Sendable {
                          material: material, emission: emission, emissionGroup: emissionGroup, ao: ao))
     }
 
+    struct Course {
+        let z, width, depth, height: Int
+        let color: UInt32
+        let material: CityVoxelMaterial
+        let emission, ao: UInt8
+        let group: UInt16
+
+        init(_ z: Int, _ width: Int, _ depth: Int, _ height: Int, _ color: UInt32,
+             _ material: CityVoxelMaterial = .matte, emission: UInt8 = 0, ao: UInt8 = 0, group: UInt16 = 0) {
+            (self.z, self.width, self.depth, self.height) = (z, width, depth, height)
+            (self.color, self.material, self.emission, self.ao, self.group) = (color, material, emission, ao, group)
+        }
+    }
+
+    /// Lay a centered profile in authored order, including coats on coincident faces.
+    mutating func courses(_ profile: [Course], x: Int = 0, y: Int = 0, z: Int = 0, lit: Bool = true) {
+        for course in profile {
+            box(x - course.width / 2, y - course.depth / 2, z + course.z,
+                course.width, course.depth, course.height, course.color, material: course.material,
+                emission: lit ? course.emission : 0, emissionGroup: course.group, ao: course.ao)
+        }
+    }
+
+    /// Visit the four corners in row order, with the far pair first.
+    static func corners(x: (Int, Int), y: (Int, Int), _ visit: (Int, Int) -> Void) {
+        visit(x.0, y.0)
+        visit(x.1, y.0)
+        visit(x.0, y.1)
+        visit(x.1, y.1)
+    }
+
+    /// Draw a pair of full spans along the X and Y axes, in that order.
+    mutating func cross(x: Int = 0, y: Int = 0, z: Int, span: Int, thickness: Int, height: Int,
+                        color: UInt32, material: CityVoxelMaterial = .matte, emission: UInt8 = 0) {
+        box(x - span / 2, y - thickness / 2, z, span, thickness, height, color, material: material, emission: emission)
+        box(x - thickness / 2, y - span / 2, z, thickness, span, height, color, material: material, emission: emission)
+    }
+
     /// Remove a rectangular volume from the solids, not just their visible faces.
     /// A split partitions into at most six non-overlapping pieces.
     mutating func carve(x: Int, y: Int, z: Int, w: Int, d: Int, h: Int) {

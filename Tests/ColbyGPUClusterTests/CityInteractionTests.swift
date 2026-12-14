@@ -1,0 +1,864 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import ColbyGPUCluster
+import SwiftUI
+
+final class CityCameraTests: XCTestCase {
+    func testApplyAndInvertRoundTripPoints() {
+        let camera = CityCamera(scale: 2.75, translation: CGSize(width: -48.5, height: 93.25))
+        let points = [CGPoint(x: 0, y: 0), CGPoint(x: -40, y: 8.5), CGPoint(x: 312.75, y: -17.25)]
+        for point in points {
+            let roundTripped = camera.invert(camera.apply(point))
+            XCTAssertEqual(roundTripped.x, point.x, accuracy: 1e-9)
+            XCTAssertEqual(roundTripped.y, point.y, accuracy: 1e-9)
+        }
+    }
+
+    func testZoomKeepsWorldPointUnderAnchorFixed() {
+        var camera = CityCamera(scale: 1.25, translation: CGSize(width: 34, height: -12))
+        let anchor = CGPoint(x: 180, y: 270)
+        let worldPoint = camera.invert(anchor)
+        camera.zoom(by: 2.4, anchor: anchor)
+        XCTAssertEqual(camera.apply(worldPoint).x, anchor.x, accuracy: 1e-9)
+        XCTAssertEqual(camera.apply(worldPoint).y, anchor.y, accuracy: 1e-9)
+        XCTAssertEqual(camera.scale, 3, accuracy: 1e-9)
+    }
+
+    func testZoomClampsScaleToDeclaredRange() {
+        var camera = CityCamera(scale: 1, translation: .zero)
+        let anchor = CGPoint(x: 150, y: 200)
+        camera.zoom(by: 100, anchor: anchor)
+        XCTAssertEqual(camera.scale, CityCamera.scaleRange.upperBound, accuracy: 1e-9)
+        camera.zoom(by: 0.0001, anchor: anchor)
+        XCTAssertEqual(camera.scale, CityCamera.scaleRange.lowerBound, accuracy: 1e-9)
+    }
+
+    func testClampTranslationLeavesAtLeastOneFifthOfWorldBoundsVisible() {
+        var camera = CityCamera(scale: 1, translation: CGSize(width: -10_000, height: 10_000))
+        let worldBounds = CGRect(x: 100, y: 80, width: 300, height: 200)
+        let viewport = CGSize(width: 500, height: 400)
+        camera.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
+        let transformed = transformedRect(worldBounds, by: camera)
+        let visible = transformed.intersection(CGRect(origin: .zero, size: viewport))
+        XCTAssertGreaterThanOrEqual(visible.width, worldBounds.width * 0.2 - 1e-4)
+        XCTAssertGreaterThanOrEqual(visible.height, worldBounds.height * 0.2 - 1e-4)
+    }
+
+    func testZoomBandUsesExactProvinceCityAndStreetBoundaries() {
+        XCTAssertEqual(ZoomBand(scale: 0.6), .province)
+        XCTAssertEqual(ZoomBand(scale: 1.199_999), .province)
+        XCTAssertEqual(ZoomBand(scale: 1.2), .city)
+        XCTAssertEqual(ZoomBand(scale: 2.599_999), .city)
+        XCTAssertEqual(ZoomBand(scale: 2.6), .street)
+        XCTAssertEqual(ZoomBand(scale: 8), .street)
+    }
+
+    func testZoomBandNextUsesProvinceCityHysteresis() {
+        XCTAssertEqual(ZoomBand.next(from: .province, scale: 1.2), .city)
+        XCTAssertEqual(ZoomBand.next(from: .city, scale: 1.15), .city)
+        XCTAssertEqual(ZoomBand.next(from: .city, scale: 1.079_999), .province)
+    }
+
+    func testZoomBandNextUsesCityStreetHysteresis() {
+        XCTAssertEqual(ZoomBand.next(from: .city, scale: 2.6), .street)
+        XCTAssertEqual(ZoomBand.next(from: .street, scale: 2.45), .street)
+        XCTAssertEqual(ZoomBand.next(from: .street, scale: 2.349_999), .city)
+    }
+
+    func testFittingCameraContainsEveryPlotScreenBoundsInsideViewportMargin() throws {
+        let snapshot = try SlurmParser.parseSnapshot(
+            """
+            ===SINFO===
+            h200-01|idle|gpu:H200:1
+            rtx-01|idle|gpu:RTX:1
+            a100-01|alloc|gpu:A100:2
+            l4-01|drain*|gpu:L4:1
+            mig-01|idle|gpu:1g.20gb:1
+            ===SQUEUE===
+            ===RC=== 0 0
+            """,
+            now: Date(timeIntervalSince1970: 1_000)
+        )
+        let plots = CityScape.build(snapshot: snapshot).plots
+        let worldBounds = plots.map { $0.screenBounds() }.reduce(CGRect.null) { $0.union($1) }
+        let viewport = CGSize(width: 500, height: 680)
+        let margin: CGFloat = 24
+        let camera = CityCamera.fitting(worldScreenBounds: worldBounds, in: viewport, margin: margin)
+        XCTAssertLessThan(
+            camera.scale,
+            CityCamera.scaleRange.lowerBound,
+            "fitting must reduce below the interactive minimum when enlarged world bounds require it"
+        )
+        let allowed = CGRect(origin: .zero, size: viewport).insetBy(dx: margin, dy: margin)
+
+        for plot in plots {
+            XCTAssertTrue(allowed.contains(plot.screenBounds(camera: camera)), "\(plot.id) must fit the camera viewport")
+        }
+    }
+
+    func testFittingCameraContainsMetropolisHighRiseRoofInsideViewportMargin() throws {
+        let plot = CityPlot(
+            node: ClusterNode(
+                name: "metropolis-highrise",
+                gpuType: "H200",
+                profile: "h200",
+                vramGB: 141,
+                gpuCount: 1,
+                state: "idle",
+                status: .idle,
+                stateLabel: "idle",
+                jobs: []
+            ),
+            gpuIndex: 0,
+            gpuCount: 1,
+            x: 0,
+            y: 0,
+            w: 30,
+            d: 20,
+            mode: .lit,
+            buildings: [
+                BuildingSpec(ox: 0, oy: 0, bw: 4, bd: 4, h: 14, crackSeed: false, facade: RGB(r: 100, g: 100, b: 100)),
+            ],
+            hasCrane: false
+        )
+        let building = try XCTUnwrap(plot.buildings.only)
+        XCTAssertGreaterThan(building.h, 10, "fixture must model a metropolis high-rise roof")
+        let roof = CityVoxelBuildings.worldBounds(plot: plot, building: building)
+        let roofCorners = [
+            IsoProjection.project(roof.minX, roof.minY, roof.maxZ),
+            IsoProjection.project(roof.maxX, roof.minY, roof.maxZ),
+            IsoProjection.project(roof.minX, roof.maxY, roof.maxZ),
+            IsoProjection.project(roof.maxX, roof.maxY, roof.maxZ),
+        ]
+        let worldBounds = plot.screenBounds()
+        XCTAssertTrue(
+            roofCorners.allSatisfy(worldBounds.contains),
+            "screen bounds must contain the generated building roof"
+        )
+
+        let viewport = CGSize(width: 500, height: 680)
+        let margin: CGFloat = 24
+        let camera = CityCamera.fitting(worldScreenBounds: worldBounds, in: viewport, margin: margin)
+        let allowed = CGRect(origin: .zero, size: viewport).insetBy(dx: margin, dy: margin)
+        XCTAssertTrue(
+            roofCorners.map(camera.apply).allSatisfy(allowed.contains),
+            "fitting camera must keep the generated building roof inside the viewport margin"
+        )
+    }
+
+    func testCameraAwareBoundsContainCameraAppliedProjectedLotCenter() throws {
+        let snapshot = try SlurmParser.parseSnapshot(
+            """
+            ===SINFO===
+            a100-01|alloc|gpu:A100:1
+            ===SQUEUE===
+            ===RC=== 0 0
+            """,
+            now: Date(timeIntervalSince1970: 1_000)
+        )
+        let plot = try XCTUnwrap(CityScape.build(snapshot: snapshot).plots.only)
+        let camera = CityCamera(scale: 2.25, translation: CGSize(width: -71, height: 38))
+        let projectedCenter = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)
+        let screenCenter = camera.apply(projectedCenter)
+        let unprojected = IsoProjection.unproject(camera.invert(screenCenter))
+
+        XCTAssertTrue(plot.screenBounds(camera: camera).contains(screenCenter))
+        XCTAssertEqual(unprojected.x, plot.x + plot.w / 2, accuracy: 1e-9)
+        XCTAssertEqual(unprojected.y, plot.y + plot.d / 2, accuracy: 1e-9)
+    }
+    func testAnchorInvariantZoomRemainsTrueWhenScaleIsClamped() {
+        var camera = CityCamera(scale: 7.9, translation: CGSize(width: 24, height: -51))
+        let anchor = CGPoint(x: 212, y: 144)
+        let worldAtAnchor = camera.invert(anchor)
+
+        camera.zoom(by: 3, anchor: anchor)
+
+        XCTAssertEqual(camera.scale, 8, accuracy: 1e-9)
+        XCTAssertEqual(camera.apply(worldAtAnchor).x, anchor.x, accuracy: 1e-9)
+        XCTAssertEqual(camera.apply(worldAtAnchor).y, anchor.y, accuracy: 1e-9)
+    }
+
+    func testFirstZoomInFromBelowFloorUsesFittedScaleBeforeEnteringControlRange() {
+        let viewport = CGSize(width: 500, height: 680)
+        let fitted = CityCamera.fitting(
+            worldScreenBounds: CGRect(x: 0, y: 0, width: 1_000, height: 1_000),
+            in: viewport,
+            margin: 24
+        )
+        XCTAssertLessThan(fitted.scale, CityCamera.scaleRange.lowerBound)
+        var camera = fitted
+        let anchor = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let worldAtAnchor = camera.invert(anchor)
+
+        camera.zoom(by: 1.1, anchor: anchor)
+
+        XCTAssertEqual(camera.scale, fitted.scale * 1.1, accuracy: 1e-9)
+        XCTAssertLessThan(camera.scale, CityCamera.scaleRange.lowerBound)
+        XCTAssertEqual(camera.apply(worldAtAnchor).x, anchor.x, accuracy: 1e-9)
+        XCTAssertEqual(camera.apply(worldAtAnchor).y, anchor.y, accuracy: 1e-9)
+    }
+
+    func testFittingWithNoUsableSpanRetainsFinitePositiveScaleAndTranslation() {
+        let camera = CityCamera.fitting(
+            worldScreenBounds: CGRect(x: -40, y: 20, width: 120, height: 80),
+            in: CGSize(width: 100, height: 80),
+            margin: 60
+        )
+
+        XCTAssertTrue(camera.scale.isFinite)
+        XCTAssertGreaterThan(camera.scale, 0)
+        XCTAssertTrue(camera.translation.width.isFinite)
+        XCTAssertTrue(camera.translation.height.isFinite)
+    }
+
+    func testFittingWithLabelInsetReservesScreenRoomBelowTheContent() {
+        let viewport = CGSize(width: 920, height: 720)
+        let bounds = CGRect(x: 0, y: 0, width: 1_000, height: 1_000)
+        let margin: CGFloat = 24
+        let labelInset: CGFloat = 30
+        let plain = CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: margin)
+        let biased = CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: margin, labelInset: labelInset)
+
+        let biasedBottom = biased.apply(CGPoint(x: bounds.midX, y: bounds.maxY)).y
+        XCTAssertLessThanOrEqual(
+            biasedBottom,
+            viewport.height - margin - labelInset + 1e-9,
+            "The fit must reserve room for the label stacks hanging below the lowest plots."
+        )
+        XCTAssertLessThan(
+            biasedBottom,
+            plain.apply(CGPoint(x: bounds.midX, y: bounds.maxY)).y,
+            "Label-aware fitting must lift the chain toward frame center relative to the plain fit."
+        )
+        let biasedTop = biased.apply(CGPoint(x: bounds.midX, y: bounds.minY)).y
+        XCTAssertGreaterThanOrEqual(biasedTop, margin - 1e-9)
+    }
+
+    func testRepeatedBelowFloorZoomOutKeepsScaleAndAnchorOperationsFinite() {
+        var camera = CityCamera(scale: 0.1, translation: CGSize(width: 34, height: -51))
+        let anchor = CGPoint(x: 212, y: 144)
+
+        for _ in 0..<500 {
+            let worldAtAnchor = camera.invert(anchor)
+            camera.zoom(by: 0.1, anchor: anchor)
+
+            XCTAssertTrue(camera.scale.isFinite)
+            XCTAssertGreaterThan(camera.scale, 0)
+            XCTAssertTrue(camera.translation.width.isFinite)
+            XCTAssertTrue(camera.translation.height.isFinite)
+            XCTAssertTrue(camera.invert(anchor).x.isFinite)
+            XCTAssertTrue(camera.invert(anchor).y.isFinite)
+            XCTAssertTrue(camera.apply(worldAtAnchor).x.isFinite)
+            XCTAssertTrue(camera.apply(worldAtAnchor).y.isFinite)
+        }
+    }
+
+    func testZoomOutStopsAtFitEvenAfterZoomingIntoStreetView() {
+        let viewport = CGSize(width: 500, height: 680)
+        let fitted = CityCamera.fitting(
+            worldScreenBounds: CGRect(x: 0, y: 0, width: 1_000, height: 1_000),
+            in: viewport,
+            margin: 24
+        )
+        XCTAssertLessThan(fitted.scale, CityCamera.scaleRange.lowerBound)
+        var camera = fitted
+        let anchor = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let worldAtAnchor = camera.invert(anchor)
+
+        camera.zoom(by: 0.8, anchor: anchor, fittedScale: fitted.scale)
+        XCTAssertEqual(camera.scale, fitted.scale)
+        camera.zoom(by: 10, anchor: anchor, fittedScale: fitted.scale)
+        XCTAssertGreaterThan(camera.scale, 3)
+        camera.zoom(by: 0.01, anchor: anchor, fittedScale: fitted.scale)
+        XCTAssertEqual(camera.scale, fitted.scale)
+        XCTAssertEqual(camera.apply(worldAtAnchor).x, anchor.x, accuracy: 1e-9)
+        XCTAssertEqual(camera.apply(worldAtAnchor).y, anchor.y, accuracy: 1e-9)
+    }
+
+    private func transformedRect(_ rect: CGRect, by camera: CityCamera) -> CGRect {
+        let corners = [camera.apply(rect.origin), camera.apply(CGPoint(x: rect.maxX, y: rect.minY)), camera.apply(CGPoint(x: rect.minX, y: rect.maxY)), camera.apply(CGPoint(x: rect.maxX, y: rect.maxY))]
+        let xs = corners.map(\.x)
+        let ys = corners.map(\.y)
+        return CGRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()!, height: ys.max()! - ys.min()!)
+    }
+}
+
+private extension Array {
+    var only: Element? {
+        count == 1 ? first : nil
+    }
+}
+
+@MainActor
+final class CityReactivityHitTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    func testPlotTooltipUsesTheHoveredSlotAndIncludesSchedulerContext() throws {
+        let (scape, paths, director) = fixture()
+        let frame = director.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: true)
+        let first = try XCTUnwrap(CityWhyText.text(for: .plot("n1-gpu1"), frame: frame, scape: scape, band: .city))
+        let second = try XCTUnwrap(CityWhyText.text(for: .plot("n1-gpu2"), frame: frame, scape: scape, band: .city))
+        for part in ["train-cats", "alice", "42m left", "17% util", "52°C"] {
+            XCTAssertTrue(first.contains(part), first)
+        }
+        XCTAssertTrue(second.contains("91% util"), second)
+        XCTAssertTrue(second.contains("78°C"), second)
+        XCTAssertFalse(second.contains("52°C"), second)
+        XCTAssertTrue(first.contains("Estimated placement"), first)
+        XCTAssertTrue(second.contains("Host only"), second)
+        XCTAssertFalse(second.contains("train-cats"), second)
+        XCTAssertFalse(second.contains("alice"), second)
+        XCTAssertNil(CityWhyText.text(for: .plot("missing"), frame: frame, scape: scape, band: .city))
+    }
+
+    func testProvinceHoverUsesThePaintedPlotAndDrawsItsTooltip() throws {
+        let (scape, paths, director) = fixture()
+        let date = now
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .province,
+                                   reduceMotion: true, sample: sample)
+        let plot = try XCTUnwrap(scape.plots.first { $0.id == "n1-gpu1" })
+        let viewport = CGSize(width: 240, height: 155)
+        let focus = IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2, 1)
+        let scale: CGFloat = 0.52
+        let camera = CityCamera(scale: scale, translation: CGSize(width: 120 - scale * focus.x, height: 78 - scale * focus.y))
+        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        let hits = CitySceneHitSink()
+        func render(hover: CGPoint?, avoiding hud: [CGRect] = []) throws -> Data {
+            let picture = Canvas { context, size in
+                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
+                                         palette: AppTheme.graphite.palette, camera: camera, band: .province,
+                                         frame: frame, refreshState: .fresh, hoverPoint: hover, selectedPlotID: nil,
+                                         bubble: nil, hitSink: hits, tooltipHUD: hud)
+            }
+            .frame(width: viewport.width, height: viewport.height)
+            let image = try XCTUnwrap(ImageRenderer(content: picture).cgImage)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let unhovered = try render(hover: nil)
+        let scan = stride(from: -14, through: 14, by: 2)
+        let pointer = try XCTUnwrap(scan.lazy.flatMap { dy in
+            scan.lazy.map { dx in CGPoint(x: 120 + dx, y: 78 + dy) }
+        }.first { hits.target(at: $0) == .plot(plot.id) })
+        let tooltip = try XCTUnwrap(CityWhyText.text(for: .plot(plot.id), frame: frame, scape: scape, band: .province))
+        XCTAssertTrue(tooltip.contains("1 running"), tooltip)
+        let hovered = try render(hover: pointer)
+        let overlaidControl = CGRect(x: pointer.x - 4, y: pointer.y - 4, width: 8, height: 8)
+        let blocked = try render(hover: pointer, avoiding: [overlaidControl])
+        func changedBytes(_ image: Data) -> Int {
+            zip(unhovered, image).reduce(into: 0) { if $1.0 != $1.1 { $0 += 1 } }
+        }
+        let visibleDelta = changedBytes(hovered)
+        XCTAssertGreaterThan(visibleDelta, 500, "The tooltip must paint an opaque plate, not a cursor-sized change")
+        XCTAssertLessThan(changedBytes(blocked) * 5, visibleDelta,
+                          "Hovering a HUD control must not paint the plot tooltip")
+    }
+
+    func testQueueAndStreetTargetsExplainTheirOwnActivity() throws {
+        let (scape, paths, director) = fixture()
+        let date = now.addingTimeInterval(4)
+        // Test the open queue, not the fully booked fixture's evacuation.
+        let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: true,
+                                   moodOverride: director.mood.withWeatherTier(.calm), fantasyShowcase: .golemWard)
+        func reason(_ target: CityHitTarget) throws -> String {
+            try XCTUnwrap(CityWhyText.text(for: target, frame: frame, scape: scape, band: .city), "\(target)")
+        }
+        let queued = try XCTUnwrap(frame.agents.first { $0.pendingJobID == "q1" })
+        XCTAssertEqual(queued.id, director.crewLedger.crews["q1"]?.members.first)
+        let waiter = try reason(.agent(queued.id))
+        XCTAssertTrue(waiter.contains("Resources"), waiter)
+        let commute = try XCTUnwrap(frame.vehicles.commuteByPlotID["n1-gpu1"]?.first)
+        let commuteText = try reason(.commuteCar(commute.id))
+        for part in ["n1", "94883", "alice"] { XCTAssertTrue(commuteText.contains(part), commuteText) }
+        let queueText = try reason(.queuedCar("commuter-q1"))
+        XCTAssertTrue(queueText.contains("q1") && queueText.contains("Resources"), queueText)
+        let campText = try reason(.campground(0))
+        XCTAssertTrue(campText.contains("1 GPU + 1 CPU") && campText.contains("Resources"), campText)
+        XCTAssertEqual(try reason(.worksGate), "1 CPU job queued · Priority")
+        XCTAssertEqual(try reason(.duck(0)), "Duck · drifting downriver")
+        XCTAssertEqual(try reason(.activity(.kite)), "Kite · catching the breeze")
+        XCTAssertEqual(try reason(.activity(.ballGame)), "Ball game · playing catch")
+        XCTAssertEqual(try reason(.activity(.gardening)), "Gardening · tending the sprouts")
+    }
+
+    func testLandmarkReasonsReflectClickReactionsAndLiveCoreLoad() throws {
+        let (scape, paths, director) = fixture()
+        director.triggerKaijuRoar(at: now)
+        director.triggerUFOInvestigate(at: now)
+        director.triggerBalloonBurner(at: now)
+        let frame = director.frame(scape: scape, staticPaths: paths, date: now.addingTimeInterval(0.3), band: .province, reduceMotion: true)
+        func reason(_ target: CityHitTarget) -> String? {
+            CityWhyText.text(for: target, frame: frame, scape: scape, band: .province)
+        }
+        XCTAssertEqual(reason(.kaiju), "Saluting a visitor")
+        // A fully booked cluster storms, so risen Cthulhu draws the golem's ward.
+        XCTAssertEqual(reason(.titan), "Moss Golem · warding against risen Cthulhu, the storm")
+        XCTAssertEqual(reason(.ufo), "Investigating a visitor signal")
+        XCTAssertEqual(reason(.balloon), "Balloon · firing the burner")
+        XCTAssertTrue(["Moored at the dock", "Crossing the river"].contains(try XCTUnwrap(reason(.ferry))))
+    }
+
+    func testTelemetryFurniturePeopleAndPickupCanBePickedFromThePaintedPass() throws {
+        let running = ClusterJob(id: "42", user: "alice", name: "render sweep", state: "RUNNING", elapsedSeconds: 3_000,
+                                 limitSeconds: 3_600, remainingSeconds: 600, nodeList: "n[1-2]", reason: "")
+        func gpu(_ name: String, used: Bool) -> ClusterNode {
+            .init(name: name, gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: used ? 1 : 0)],
+                  state: used ? "ALLOCATED" : "IDLE", status: used ? .busy : .idle,
+                  stateLabel: used ? "Allocated" : "Idle", jobs: used ? [running] : [])
+        }
+        let pending = [
+            PendingJob(id: "43", user: "bob", name: "merge", reason: "Dependency", limitSeconds: nil,
+                       dependency: "afterok:42"),
+            PendingJob(id: "44", user: "carol", name: "workshop", reason: "Reservation", limitSeconds: nil,
+                       reservation: "workshop"),
+        ]
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [gpu("n1", used: true), gpu("n2", used: true), gpu("n3", used: false)],
+                                       pending: pending, reservationNodes: ["workshop": ["n3"]])
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let world = CityWorldSimulation()
+        let identity = ClusterIdentity(clusterUsername: "alice", localUsername: "local-test")
+        let device = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 4, memoryUsedMiB: 95,
+                                        memoryTotalMiB: 100, powerDrawWatts: 210, temperatureCelsius: 54)
+        for offset in [0.0, 15, 30] {
+            let date = now.addingTimeInterval(offset)
+            let telemetry = GPUTelemetrySnapshot(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [device])])
+            world.reconcile(scape: scape, date: date, reduceMotion: true, identity: identity,
+                            observation: WorldObservation(snapshot: snapshot, telemetry: telemetry))
+        }
+        let date = now.addingTimeInterval(30)
+        let band = ZoomBand.city
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: band, reduceMotion: true,
+                                moodOverride: world.mood.withWeatherTier(.calm), sample: sample,
+                                fantasyShowcase: .golemWard)
+        let source = try XCTUnwrap(scape.plots.first { $0.node.name == "n1" })
+        let reserved = try XCTUnwrap(scape.plots.first { $0.node.name == "n3" })
+        let trucks = frame.vehicles.commuteByPlotID[source.id] ?? []
+        let truck = try XCTUnwrap(trucks.first { $0.kind == .service(packing: true) })
+        let worker = try XCTUnwrap(frame.agents.first { $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .worker })
+        let courier = try XCTUnwrap(frame.agents.first { $0.plotID == source.id && $0.activity == .telemetry && $0.archetype == .courier })
+        let front = try XCTUnwrap(paths.placement.telemetryFrontages[source.id])
+        let reservation = try XCTUnwrap(paths.placement.telemetryFrontages[reserved.id])
+        XCTAssertEqual(frame.directives.telemetry.queue["44"]?.targetPlotIDs, [reserved.id])
+        let stage = reservation.stanchions ?? reservation.staging
+        XCTAssertGreaterThan(hypot(worker.x - courier.x, worker.y - courier.y), 0.40)
+
+        // Frame the roof as well as the sidewalk; a fixed offset above the
+        // frontage can cut the tall H200 roof entirely out of the canvas.
+        let destination = try XCTUnwrap(scape.plots.first { $0.node.name == "n2" })
+        let sourceBounds = try XCTUnwrap(paths.renderBoundsByPlotID[source.id])
+        let destinationBounds = try XCTUnwrap(paths.renderBoundsByPlotID[destination.id])
+        let foot = IsoProjection.project(front.staging.x, front.staging.y, front.staging.z)
+        let pickup = IsoProjection.project(truck.x, truck.y, truck.surfaceZ)
+        let bounds = sourceBounds.union(destinationBounds)
+            .union(CGRect(x: foot.x - 1, y: foot.y - 1, width: 2, height: 2))
+            .union(CGRect(x: pickup.x - 1, y: pickup.y - 1, width: 2, height: 2))
+            .insetBy(dx: -24, dy: -45)
+        let scale: CGFloat = 1.5
+        let size = CGSize(width: ceil(bounds.width * scale), height: ceil(bounds.height * scale))
+        let focus = CGPoint(x: bounds.midX, y: bounds.midY)
+        let camera = centeredCamera(at: focus, size: size, scale: scale)
+        let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: camera,
+                                  size: size, date: date, sample: sample, band: band)
+        let expected: [(CityHitTarget, [String])] = [
+            (.telemetryProp(.dispatchCrates, plotID: source.id), ["Dispatch crates", "n1", "10m"]),
+            (.telemetryProp(.vramTank, plotID: source.id), ["VRAM tank", "95% VRAM", "OOM risk"]),
+            (.telemetryProp(.releaseBeacon, plotID: source.id), ["Release beacon", "10m"]),
+            (.telemetryProp(.ownPennant, plotID: source.id), ["Own job pennant", "n1"]),
+            (.agent(worker.id), ["Stalled worker", "n1", "Sustained low GPU utilization"]),
+            (.agent(courier.id), ["Dependency courier", "n1", "Job 43"]),
+        ]
+        for (target, parts) in expected {
+            XCTAssertNoThrow(try assertPaintedHit(target, containing: parts, hits: hits, scape: scape, frame: frame,
+                                                 size: size, band: band), "\(target)")
+        }
+
+        XCTAssertTrue(truck.parked, "This dispatch berth lies behind a pavilion")
+        try assertPaintedHit(.commuteCar(truck.id), id: "locator-car-\(truck.id)",
+                             containing: ["Dispatch pickup", "n1", "10m"], hits: hits,
+                             scape: scape, frame: frame, size: size, band: band)
+        let pickupBody = try XCTUnwrap(hits.entities.first { $0.id == "car-\(truck.id)" })
+        XCTAssertEqual(hits.target(at: CGPoint(x: pickupBody.visualBounds.midX, y: pickupBody.visualBounds.midY)), .plot(source.id),
+                       "The facade retains the click; the locator is separate from the hidden truck")
+
+        let reservedFocus = IsoProjection.project(stage.x, stage.y, stage.z)
+        let reservedSize = CGSize(width: 180, height: 140)
+        let reservedCamera = centeredCamera(at: reservedFocus, size: reservedSize, scale: 1.5)
+        let reservedHits = try renderHits(scape: scape, paths: paths, frame: frame, camera: reservedCamera,
+                                          size: reservedSize, date: date, sample: sample, band: band)
+        // The sculpt leaves this berth exposed. The old rectangular golem
+        // proxy obscured the stanchions and forced an unnecessary locator.
+        let bodyID = "telemetry-\(reserved.id)-reserved"
+        try assertPaintedHit(.telemetryProp(.reservationStanchions, plotID: reserved.id), id: bodyID,
+                             containing: ["Reservation stanchions", "n3", "Job 44"], hits: reservedHits,
+                             scape: scape, frame: frame, size: reservedSize, band: band)
+        XCTAssertFalse(reservedHits.entities.contains { $0.id == "locator-\(bodyID)" })
+        let viewport = CGRect(origin: .zero, size: size)
+        let arc = try XCTUnwrap(hits.entities.first { $0.hitTarget == .telemetryLink("42") })
+        let midpoint = try XCTUnwrap(hits.bubbleAnchor(for: .telemetryLink("42"), entityID: arc.id, viewport: viewport))
+        XCTAssertEqual(hits.target(at: midpoint), .telemetryLink("42"))
+        XCTAssertNotEqual(hits.target(at: CGPoint(x: midpoint.x, y: arc.visualBounds.minY + 1)), .telemetryLink("42"),
+                          "Open air above the arc is not part of its hit target")
+    }
+
+    func testPierTicketBoothAndEveryExposedAbyssMonolithHaveDistinctHits() throws {
+        let snapshot = CityRenderHarness.demoSnapshot(date: now)
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let world = CityWorldSimulation()
+        world.reconcile(scape: scape, date: now, reduceMotion: true)
+        let sample = CityPalette.sample(t: 0.5)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: true,
+                                sample: sample, fantasyShowcase: .cthulhu)
+        let cthulhu = try XCTUnwrap(frame.fantasy.cthulhu)
+        XCTAssertGreaterThanOrEqual(cthulhu.monoliths.count, 3)
+
+        let size = CGSize(width: 520, height: 380)
+        let port = CityVoxelWaterfront.pivot
+        let portCamera = centeredCamera(at: IsoProjection.project(port.x, port.y), size: size, scale: 1.8)
+        let portHits = try renderHits(scape: scape, paths: paths, frame: frame, camera: portCamera,
+                                      size: size, date: now, sample: sample, band: .city)
+        let status = switch frame.vehicles.ferry.portCall {
+        case .docked: "boarding"
+        case .crossing: "crossing"
+        case .diverted: "diverted"
+        }
+        try assertPaintedHit(.ferryPier, id: "ferry-port", containing: ["Ferry pier", status], hits: portHits,
+                             scape: scape, frame: frame, size: size, band: .city)
+        try assertPaintedHit(.ferryTicketBooth, containing: ["Ferry ticket booth", status], hits: portHits,
+                             scape: scape, frame: frame, size: size, band: .city)
+
+        let rockBounds = cthulhu.monoliths.reduce(CGRect.null) { union, rock in
+            let rect = rock.footprint
+            return union.union(CityWorldBox(x: rect.minX, y: rect.minY, w: rect.width, d: rect.height,
+                                           z0: CityWaterline.surfaceZ, z1: CityWaterline.surfaceZ + rock.height).projectedBounds)
+        }.insetBy(dx: -16, dy: -16)
+        let focus = CGPoint(x: rockBounds.midX, y: rockBounds.midY)
+        let scale = min(1.5, size.width / rockBounds.width, size.height / rockBounds.height)
+        let camera = centeredCamera(at: focus, size: size, scale: scale)
+        let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: camera,
+                                  size: size, date: now, sample: sample, band: .city)
+        for index in cthulhu.monoliths.indices {
+            XCTAssertNoThrow(try assertPaintedHit(.abyssMonolith, id: "abyss-monolith-\(index)",
+                                                 containing: ["Abyss monolith", "Cthulhu risen"], hits: hits, scape: scape,
+                                                 frame: frame, size: size, band: .city), "Monolith \(index)")
+        }
+    }
+
+    func testCPUHitMovesFromFloatingDeckToCrashedSite() throws {
+        let size = CGSize(width: 420, height: 320)
+        let sample = CityPalette.sample(t: 0.5)
+        let band = ZoomBand.city
+        var activeBubble: CGPoint?
+        var activeCamera: CityCamera?
+        for crashed in [false, true] {
+            let cpu = ClusterNode(name: "c1", gres: [], state: crashed ? "DOWN" : "MIXED",
+                                  status: crashed ? .drain : .partial, stateLabel: crashed ? "Down" : "Mixed",
+                                  jobs: [], cpu: .init(total: 64, allocated: crashed ? 0 : 32), kind: .cpu)
+            let snapshot = ClusterSnapshot(generatedAt: now, nodes: [], pending: [], cpuNodes: [cpu])
+            let scape = CityScape.build(snapshot: snapshot)
+            let paths = CitySceneStaticPaths(scape: scape)
+            let plot = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+            let world = CityWorldSimulation()
+            world.reconcile(scape: scape, date: now, reduceMotion: true)
+            let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: band, reduceMotion: true,
+                                    sample: sample, fantasyShowcase: .golemWard)
+            let pose = try XCTUnwrap(frame.sitePoses[plot.id])
+            XCTAssertEqual(pose.powered, !crashed)
+            let footprint = pose.site.footprint
+            let deck = IsoProjection.project(footprint.midX, footprint.midY, pose.deckZ)
+            let camera = activeCamera ?? centeredCamera(at: deck, size: size, scale: 1.5)
+            let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: camera,
+                                      size: size, date: now, sample: sample, band: band)
+            try assertPaintedHit(.civicIsland(plot.id), id: "island.\(plot.id)",
+                                 containing: [crashed ? "Crashed CPU site" : "Floating CPU site", "/64 cores"],
+                                 hits: hits, scape: scape, frame: frame, size: size, band: band)
+            let bubble = try XCTUnwrap(hits.bubbleAnchor(for: .civicIsland(plot.id), entityID: "island.\(plot.id)",
+                                                        viewport: CGRect(origin: .zero, size: size)))
+            if let activeBubble {
+                XCTAssertGreaterThan(bubble.y, activeBubble.y + 20, "The click bubble follows the dropped hull")
+            } else {
+                activeBubble = bubble
+                activeCamera = camera
+            }
+        }
+    }
+
+    private func centeredCamera(at focus: CGPoint, size: CGSize, scale: CGFloat) -> CityCamera {
+        CityCamera(scale: scale, translation: CGSize(width: size.width / 2 - scale * focus.x,
+                                                      height: size.height / 2 - scale * focus.y))
+    }
+
+    private func renderHits(scape: CityScape, paths: CitySceneStaticPaths, frame: CityFrameState,
+                            camera: CityCamera, size: CGSize, date: Date, sample: CityPalette.Sample,
+                            band: ZoomBand) throws -> CitySceneHitSink {
+        let hits = CitySceneHitSink()
+        let stages = Dictionary(uniqueKeysWithValues: scape.plots.map { ($0.id, CityDensity.stageCount) })
+        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: stages)
+        let picture = Canvas { context, canvasSize in
+            renderer.drawLiveOverlay(context: &context, size: canvasSize, date: date, sample: sample,
+                                     palette: AppTheme.graphite.palette, camera: camera, band: band, frame: frame,
+                                     refreshState: .fresh, hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: hits)
+        }.frame(width: size.width, height: size.height)
+        _ = try XCTUnwrap(ImageRenderer(content: picture).cgImage)
+        return hits
+    }
+
+    @discardableResult
+    private func assertPaintedHit(_ target: CityHitTarget, id: String? = nil, containing parts: [String],
+                                  hits: CitySceneHitSink, scape: CityScape, frame: CityFrameState, size: CGSize,
+                                  band: ZoomBand, file: StaticString = #filePath, line: UInt = #line) throws -> CGPoint {
+        let viewport = CGRect(origin: .zero, size: size)
+        // Probe the art itself, not a minimum-hit-radius halo, through the
+        // final ordered sink; a foreground item can make a recorded box unpickable.
+        var winningPoint: CGPoint?
+        let candidates = hits.entities.filter { $0.hitTarget == target && (id == nil || $0.id == id) }
+        var blockers = Set<String>()
+        search: for entity in candidates {
+            let bounds = entity.visualBounds.intersection(viewport)
+            guard !bounds.isEmpty else { continue }
+            for y in [0.5, 0.3, 0.7, 0.15, 0.85] {
+                for x in [0.5, 0.3, 0.7, 0.15, 0.85] {
+                    let point = CGPoint(x: bounds.minX + bounds.width * x, y: bounds.minY + bounds.height * y)
+                    if let hit = hits.entity(at: point) {
+                        if hit.hitTarget == target, id == nil || hit.id == id {
+                            winningPoint = point
+                            break search
+                        }
+                        blockers.insert("\(hit.id) \(String(describing: hit.hitTarget))")
+                    }
+                }
+            }
+        }
+        let point = try XCTUnwrap(winningPoint,
+                                  "No exposed painted hit for \(target) \(id ?? ""); bounds \(candidates.map(\.visualBounds)); blockers \(blockers.sorted())",
+                                  file: file, line: line)
+        let hit = try XCTUnwrap(hits.target(at: point), file: file, line: line)
+        let text = try XCTUnwrap(CityWhyText.text(for: hit, frame: frame, scape: scape, band: band), file: file, line: line)
+        for part in parts { XCTAssertTrue(text.contains(part), text, file: file, line: line) }
+        return point
+    }
+
+    private func fixture() -> (CityScape, CitySceneStaticPaths, CityWorldSimulation) {
+        let running = ClusterJob(id: "94883", user: "alice", name: "train-cats", state: "RUNNING", elapsedSeconds: 1_080,
+                                 limitSeconds: 3_600, remainingSeconds: 2_520, nodeList: "n1", reason: "")
+        let gpu = ClusterNode(name: "n1", gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 2, used: 2)],
+                              state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [running])
+        let cpu = ClusterNode(name: "c1", gres: [], state: "MIXED", status: .partial, stateLabel: "Mixed", jobs: [],
+                              cpu: .init(total: 64, allocated: 32), kind: .cpu)
+        let gpuPending = PendingJob(id: "q1", user: "carol", name: "embed", reason: "Resources", limitSeconds: 3_600)
+        let cpuPending = PendingJob(id: "q2", user: "dave", name: "preprocess", reason: "Priority", limitSeconds: 3_600)
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [gpu], pending: [gpuPending], cpuNodes: [cpu], cpuPending: [cpuPending])
+        let devices = [
+            GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 17, memoryUsedMiB: 10, memoryTotalMiB: 141,
+                               powerDrawWatts: 57, temperatureCelsius: 52),
+            GPUDeviceTelemetry(index: 1, name: "H200", utilizationPercent: 91, memoryUsedMiB: 11, memoryTotalMiB: 141,
+                               powerDrawWatts: 300, temperatureCelsius: 78),
+        ]
+        let telemetry = GPUTelemetrySnapshot(sampledAt: now, nodes: ["n1": .init(name: "n1", devices: devices)])
+        let scape = CityScape.build(snapshot: snapshot)
+        let director = CityWorldSimulation()
+        director.reconcile(scape: scape, date: now, reduceMotion: true,
+                           identity: ClusterIdentity(clusterUsername: "alice", localUsername: "local-test"),
+                           observation: WorldObservation(snapshot: snapshot, telemetry: telemetry))
+        return (scape, CitySceneStaticPaths(scape: scape), director)
+    }
+}
+
+final class CityShopsTests: XCTestCase {
+    func testShopGenerationIsDeterministic() {
+        let input = snapshot([
+            node(name: "commerce-a", tier: .h200, state: "alloc", gpuCount: 2),
+            node(name: "commerce-b", tier: .a100, state: "mix", gpuCount: 1),
+        ])
+
+        let first = CityScape.build(snapshot: input)
+        let second = CityScape.build(snapshot: input)
+
+        XCTAssertEqual(first.plots.map(\.shops), second.plots.map(\.shops))
+    }
+
+    func testShopsAreLimitedToEligibleBuildingsAndStreetFacingEdges() {
+        let scape = CityScape.build(snapshot: snapshot([
+            node(name: "lit", tier: .h200, state: "alloc", gpuCount: 2),
+            node(name: "half", tier: .a100, state: "mix", gpuCount: 2),
+            node(name: "vacant", tier: .l4, state: "idle", gpuCount: 2),
+            node(name: "closed", tier: .mig, state: "drain*", gpuCount: 2),
+        ]))
+
+        for plot in scape.plots {
+            XCTAssertLessThanOrEqual(plot.shops.count, 2, plot.id)
+            for shop in plot.shops {
+                let building = try! XCTUnwrap(plot.buildings.first { building in
+                    guard building.h <= 6 else { return false }
+                    let x = plot.x + building.ox
+                    let y = plot.y + building.oy
+                    if shop.facingX {
+                        return abs(shop.x - (x + building.bw)) < 1e-9 && shop.y >= y && shop.y <= y + building.bd
+                    }
+                    return abs(shop.y - (y + building.bd)) < 1e-9 && shop.x >= x && shop.x <= x + building.bw
+                }, "\(plot.id) shop must be on an eligible building's street-facing edge")
+                XCTAssertLessThanOrEqual(building.h, 6)
+            }
+        }
+    }
+
+    func testPlazasAreDeterministicAndKeepClearingsFreeOfBuildings() {
+        let input = snapshot([
+            node(name: "plaza-a", tier: .h200, state: "alloc", gpuCount: 4),
+            node(name: "plaza-b", tier: .a100, state: "alloc", gpuCount: 2),
+        ])
+        let first = CityScape.build(snapshot: input)
+        let second = CityScape.build(snapshot: input)
+
+        XCTAssertEqual(first.plazas, second.plazas)
+        XCTAssertEqual(first.plazas.map(\.blockID), Set(first.plazas.map(\.blockID)).sorted())
+        XCTAssertFalse(first.plazas.isEmpty, "fixture blocks are large enough to host a courtyard plaza")
+        for plaza in first.plazas {
+            let clearArea = CGRect(x: plaza.x - 1.5, y: plaza.y - 1.5, width: 3, height: 3)
+            let block = try! XCTUnwrap(first.blocks.first { $0.id == plaza.blockID })
+            let host = first.plots.first { plot in
+                block.plotIDs.contains(plot.id)
+                    && CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d).contains(CGPoint(x: plaza.x, y: plaza.y))
+            }
+            XCTAssertNotNil(host, "\(plaza.blockID) plaza must sit inside one of its block's plots")
+            if let host {
+                XCTAssertFalse(host.buildings.contains { building in
+                    clearArea.intersects(CGRect(
+                        x: host.x + building.ox,
+                        y: host.y + building.oy,
+                        width: building.bw,
+                        height: building.bd
+                    ))
+                }, "\(plaza.blockID) plaza clearing overlaps a building")
+            }
+        }
+    }
+
+    private func snapshot(_ nodes: [ClusterNode]) -> ClusterSnapshot {
+        ClusterSnapshot(generatedAt: .distantPast, nodes: nodes, pending: [])
+    }
+
+    private func node(name: String, tier: GPUTier, state: String, gpuCount: Int) -> ClusterNode {
+        ClusterNode(name: name, gpuType: tier.shortLabel, profile: tier.rawValue, vramGB: 80, gpuCount: gpuCount, state: state, status: .idle, stateLabel: state, jobs: [])
+    }
+}
+
+final class CityVoxelWaterfrontTests: XCTestCase {
+    private typealias Port = CityVoxelWaterfront
+    private typealias Craft = CityVoxelWatercraft
+
+    func testFerryHullNeverCutsTheLandingStageOnEitherLegAtAnyTempo() {
+        let deck = Port.deckFootprints
+        for speed in [1.0, 1.6, 2.2] {
+            let cycle = 2 * (20 / speed + 3.5)
+            for step in 0..<Int(cycle * 20) {
+                let date = Date(timeIntervalSinceReferenceDate: Double(step) / 20)
+                let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false, speedMultiplier: speed)
+                let hull = Craft.ferryFootprint(center: ferry.worldPosition, angle: Craft.ferryAngle(ferry))
+                for quad in deck where Self.intersects(hull, quad) {
+                    XCTFail("ferry at \(ferry.worldPosition) speed \(speed) cuts the landing stage")
+                    return
+                }
+            }
+        }
+    }
+
+    func testMooredFerryLiesAlongsideTheStage() {
+        var angles: Set<Int> = []
+        for step in 0..<1000 {
+            let date = Date(timeIntervalSinceReferenceDate: Double(step) / 20)
+            let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false)
+            guard ferry.isDocked else { continue }
+            XCTAssertEqual(ferry.x, CityVehicleSystem.ferryDock.mooring.x, accuracy: 0.05)
+            XCTAssertEqual(ferry.y, CityVehicleSystem.ferryDock.mooring.y, accuracy: 0.05)
+            angles.insert(Craft.ferryAngle(ferry))
+        }
+        // Parallel to the stage on both legs: bow downstream or upstream.
+        XCTAssertEqual(angles, [Port.angle, (Port.angle + 8) & 15])
+    }
+
+    @MainActor
+    func testBothCitiesCanReachTheWaterfrontStopsWithoutWalkingOnOpenWater() throws {
+        let colby = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: CityDioramaFixture.snapshot.generatedAt))
+        let colbyPaths = CitySceneStaticPaths(scape: colby)
+        let colbyGraph = CityNavGraph(scape: colby, occupancy: colbyPaths.occupancy,
+                                      groundBounds: colbyPaths.groundWorldBounds)
+        for graph in [CityDioramaFixture.graph, colbyGraph] {
+            let hub = try XCTUnwrap(graph.transitHub)
+            for role in Port.Stop.allCases {
+                let stop = try XCTUnwrap(graph.waterfront[role], "Missing waterfront stop \(role)")
+                let path = try XCTUnwrap(graph.path(from: hub, to: stop))
+                XCTAssertEqual(graph.nodes[stop].kind, .waterfront)
+                for (a, b) in zip(path, path.dropFirst()) {
+                    let from = graph.nodes[a], to = graph.nodes[b]
+                    XCTAssertTrue(graph.isClear(segmentFrom: CGPoint(x: from.x, y: from.y),
+                                                to: CGPoint(x: to.x, y: to.y)))
+                }
+            }
+            let pier = graph.nodes[try XCTUnwrap(graph.waterfront[.pier])]
+            XCTAssertEqual(pier.z, try XCTUnwrap(Port.walkingSurface(at: CGPoint(x: pier.x, y: pier.y))))
+            XCTAssertFalse(graph.isClear(point: CityVehicleSystem.ferryDock.mooring),
+                           "The gangway is not permanent walkable space")
+        }
+    }
+
+    @MainActor
+    func testVisitorsUseTheBenchAndPierAndACommuterDisembarksOnlyWhenMoored() throws {
+        let fixture = CityDioramaFixture.self
+        let crowd = CityAgentSystem(scape: fixture.scape, graph: fixture.graph, placement: fixture.paths.placement)
+        let drivers = CityAgentDrivers()
+        func step(_ seconds: TimeInterval) {
+            let date = Date(timeIntervalSinceReferenceDate: seconds)
+            let ferry = CityVehicleSystem.ferry(date: date, reduceMotion: false)
+            crowd.advance(to: date, drivers: drivers, ferry: ferry.portCall)
+        }
+        step(0)
+        let seated = try XCTUnwrap(crowd.frames.first { $0.reasonText == "Sitting on the quay bench" })
+        let waiting = try XCTUnwrap(crowd.frames.first { $0.reasonText == "Waiting for the ferry" })
+        let graph = fixture.graph
+        let bench = graph.nodes[try XCTUnwrap(graph.waterfront[.bench])]
+        let landing = graph.nodes[try XCTUnwrap(graph.waterfront[.waiting])]
+        XCTAssertEqual(seated.state, .sit)
+        XCTAssertEqual(CGPoint(x: seated.x, y: seated.y), CGPoint(x: bench.x, y: bench.y))
+        XCTAssertEqual(waiting.state, .wait)
+        XCTAssertEqual(CGPoint(x: waiting.x, y: waiting.y), CGPoint(x: landing.x, y: landing.y))
+        XCTAssertFalse(crowd.frames.contains { $0.id == "commuter-ferry" })
+
+        step(5.1)
+        let passenger = try XCTUnwrap(crowd.frames.first { $0.id == "commuter-ferry" })
+        XCTAssertEqual(passenger.reasonText, "Disembarking from the ferry")
+        XCTAssertEqual(CGPoint(x: passenger.x, y: passenger.y), Port.boardingPoint)
+        XCTAssertEqual(passenger.z, Port.boardingZ)
+        XCTAssertEqual(crowd.frames.first { $0.id == waiting.id }?.reasonText, "Watching the ferry unload")
+
+        for t in stride(from: 5.6, through: 9.0, by: 0.25) {
+            step(t)
+            let ashore = try XCTUnwrap(crowd.frames.first { $0.id == passenger.id })
+            XCTAssertTrue(graph.isClear(point: CGPoint(x: ashore.x, y: ashore.y)))
+        }
+        let inland = try XCTUnwrap(crowd.frames.first { $0.id == passenger.id })
+        XCTAssertGreaterThan(hypot(inland.x - passenger.x, inland.y - passenger.y), 1)
+    }
+
+    private static func quad(_ rect: CGRect) -> [CGPoint] {
+        [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+         CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
+    }
+
+    /// Separating-axis test for two convex polygons.
+    private static func intersects(_ a: [CGPoint], _ b: [CGPoint]) -> Bool {
+        for polygon in [a, b] {
+            for i in polygon.indices {
+                let p = polygon[i], q = polygon[(i + 1) % polygon.count]
+                let axis = CGPoint(x: q.y - p.y, y: p.x - q.x)
+                let pa = a.map { $0.x * axis.x + $0.y * axis.y }, pb = b.map { $0.x * axis.x + $0.y * axis.y }
+                if (pa.max() ?? 0) <= (pb.min() ?? 0) || (pb.max() ?? 0) <= (pa.min() ?? 0) { return false }
+            }
+        }
+        return true
+    }
+
+}

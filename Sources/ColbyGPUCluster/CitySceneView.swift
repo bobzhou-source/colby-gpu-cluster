@@ -4,14 +4,12 @@ import SwiftUI
 enum CityBubbleTiming {
     static let lifetime: TimeInterval = 4
     static let fadeDuration: TimeInterval = 0.5
-
     static func opacity(shownAt: Date, now: Date) -> Double {
         let age = now.timeIntervalSince(shownAt)
         guard age >= 0, age < lifetime else { return 0 }
         return min(1, max(0, (lifetime - age) / fadeDuration))
     }
 }
-
 enum CityTooltipLayout {
     static func plate(anchoredAt point: CGPoint, canvasSize: CGSize, avoiding hud: [CGRect] = [],
                       measure: (CGFloat) -> CGSize) -> CGRect? {
@@ -23,8 +21,6 @@ enum CityTooltipLayout {
             regions = regions.flatMap { region -> [CGRect] in
                 let cut = region.intersection(blocked)
                 guard !cut.isEmpty else { return [region] }
-                // Overlap the strips at their corners so a plate can use the
-                // full width above or below a card, or its full height beside it.
                 return [
                     CGRect(x: region.minX, y: region.minY, width: cut.minX - region.minX, height: region.height),
                     CGRect(x: cut.maxX, y: region.minY, width: region.maxX - cut.maxX, height: region.height),
@@ -58,118 +54,73 @@ enum CityTooltipLayout {
     }
 }
 
-private enum CityTooltipHUD: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-    static let coordinateSpace = "city-tooltip-hud"
+private final class HoverState { var point: CGPoint? }
 
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value.append(contentsOf: nextValue()) }
+private enum TooltipObstacles: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static let space = "city-tooltip-hud"
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
 }
 
 private extension View {
     func avoidsCityTooltip() -> some View {
         background {
             GeometryReader { proxy in
-                Color.clear.preference(key: CityTooltipHUD.self,
-                                       value: [proxy.frame(in: .named(CityTooltipHUD.coordinateSpace))])
+                Color.clear.preference(key: TooltipObstacles.self,
+                    value: [proxy.frame(in: .named(TooltipObstacles.space))])
                     .allowsHitTesting(false)
             }
         }
     }
+
+    func cityChrome(at alignment: Alignment) -> some View {
+        background(CitySceneScrollOccluder()).avoidsCityTooltip()
+            .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+    }
+
+    func cityTab(_ palette: AppPalette, radius: CGFloat = 6) -> some View {
+        let plate = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(palette.sceneChip, in: plate)
+            .overlay(plate.strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5))
+    }
 }
 
 enum CityTooltipStyle {
-    enum Foreground: Equatable {
+    static let foreground = Foreground.paper
+    enum Foreground {
         case paper
         var color: Color { CalmCityStyle.paper.color }
     }
-    static let foreground = Foreground.paper
-}
-
-enum StreetFixtureCompositeLayer: Equatable {
-    case groundLightPools
-    case depthSortedGeometry
 }
 
 enum CityRenderPolicies {
     static func shadowCasterCount(buildingCount: Int, band _: ZoomBand) -> Int {
         max(0, buildingCount)
     }
-    static let streetFixtureCompositeOrder: [StreetFixtureCompositeLayer] = [
-        .groundLightPools,
-        .depthSortedGeometry,
-    ]
     static func canDrawWaterShimmer(_ river: [(CGFloat, CGFloat)]) -> Bool { river.count >= 2 }
-
-    /// Viewport culling of the live overlay (render plan, ground tiles).
-    /// Off, every object is issued and the canvas clip alone trims it: the
-    /// reference that culled frames must match pixel for pixel.
-    /// Written only by tests, before rendering on the main thread.
     nonisolated(unsafe) static var viewportCulling = true
 }
 
-enum CityScapeUpdatePlan: Equatable {
-    case unchanged
-    case activityOnly
-    case fullBuild
-}
-
-/// The geometry signature is the only rebuild key. Keep the COW node arrays
-/// intact: visual buckets cannot decide whether job and resource facts changed.
-struct CityScapeContent: Equatable {
-    let geometry: String
-    let nodes: [ClusterNode]
-    let cpuNodes: [ClusterNode]
-    let pending: [PendingJob]
-    let cpuPending: [PendingJob]
-
-    init(_ snapshot: ClusterSnapshot) {
-        geometry = CityScape.geometrySignature(of: snapshot)
-        nodes = snapshot.nodes
-        cpuNodes = snapshot.cpuNodes
-        pending = snapshot.pending
-        cpuPending = snapshot.cpuPending
-    }
-
-    func hasSameNodes(as other: Self) -> Bool {
-        nodes == other.nodes && cpuNodes == other.cpuNodes
-    }
-}
-
-enum CityScapeUpdatePolicy {
-    static func plan(current: CityScapeContent?, next: CityScapeContent) -> CityScapeUpdatePlan {
-        guard current != next else { return .unchanged }
-        return current?.geometry == next.geometry ? .activityOnly : .fullBuild
-    }
-}
-
-/// Job progress selects which parts of the retained maximum layout are built.
 enum CityDensity {
     static let stageCount = 10
-
-    /// Unbounded or unknown wall times stay at the baseline.
     static func stage(progress: Double?) -> Int {
         guard let progress, progress.isFinite, progress > 0 else { return 0 }
         return Int(min(1, progress) * Double(stageCount))
     }
-
-    /// Runtime selects the maturity band; wall progress picks a stage within it.
     static func stage(for node: ClusterNode) -> Int {
         let progressStage = stage(progress: node.jobs.lazy.filter { $0.state == "RUNNING" }.compactMap(\.progress).max())
         return progressStage.clamped(to: CityRuntimeEra(node: node).stages)
     }
-
     static func isRevealed(_ revealStage: Int, at stage: Int) -> Bool {
         revealStage <= stage
     }
-
-    /// Spread optional elements across stages, leaving the baseline intact.
     static func revealStage(index: Int, baseline: Int, total: Int) -> Int {
         guard index >= baseline, total > baseline else { return 0 }
         let extras = total - baseline
         return 1 + ((index - baseline) * stageCount) / extras
     }
-
-    /// Baseline buildings are complete; newer ones rise over consecutive stages.
     static func visibleTierCount(revealStage: Int, tierCount: Int, stage: Int) -> Int {
         guard tierCount > 0 else { return 0 }
         guard revealStage > 0 else { return tierCount }
@@ -179,21 +130,9 @@ enum CityDensity {
         let progressed = min(stage - revealStage, steps)
         return 1 + (progressed * (tierCount - 1)) / steps
     }
-
-    /// Job-derived target stages for GPU plots; civic massing is permanent.
-    static func targetStages(scape: CityScape) -> [String: Int] {
-        scape.plots.reduce(into: [:]) { stages, plot in
-            guard !plot.isCivic else { return }
-            stages[plot.id] = plot.mode == .lit ? stage(for: plot.node) : 0
-        }
-    }
 }
-
-/// Elapsed runtime of a site's oldest running job, independent of its wall-time limit.
 enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
     case idle, kickoff, settling, campus, thriving, citadel
-
-    /// Elapsed seconds of one job. `nil` and non-positive values are idle.
     init(elapsedSeconds: Int?) {
         guard let seconds = elapsedSeconds, seconds > 0 else {
             self = .idle
@@ -207,10 +146,6 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         default: self = .citadel
         }
     }
-
-    /// The era of the node's oldest RUNNING job, on GPU and CPU nodes alike.
-    /// A running job whose elapsed time is unknown or zero counts as a
-    /// kickoff, so a live node never reads as idle.
     init(node: ClusterNode) {
         var era: CityRuntimeEra?
         for job in node.jobs where job.state == "RUNNING" {
@@ -218,14 +153,10 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         }
         self = era ?? .idle
     }
-
-    /// Longest elapsed time among the node's RUNNING jobs.
     static func longestRuntime(of node: ClusterNode) -> Int? {
         node.jobs.lazy.filter { $0.state == "RUNNING" }.compactMap(\.elapsedSeconds).max()
     }
-
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-
     var title: String {
         switch self {
         case .idle: "Idle"
@@ -236,8 +167,6 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         case .citadel: "Citadel"
         }
     }
-
-    /// Progress-only fixtures without a known runtime can use the full range.
     var stages: ClosedRange<Int> {
         switch self {
         case .idle: 0...CityDensity.stageCount
@@ -248,8 +177,6 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         case .citadel: 8...CityDensity.stageCount
         }
     }
-
-    /// Tooltip suffix such as `18.2h · Citadel`.
     static func label(for node: ClusterNode) -> String? {
         let era = CityRuntimeEra(node: node)
         guard era != .idle else { return nil }
@@ -257,8 +184,6 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         return "\(DurationText.compact(seconds)) · \(era.title)"
     }
 }
-
-/// Scheduler participation, not measured compute utilization.
 enum CityWindows {
     static func runningJobPressure(for node: ClusterNode) -> Double {
         if node.kind == .cpu { return CivicActivity.fraction(for: node.cpu) ?? 0 }
@@ -267,53 +192,10 @@ enum CityWindows {
     }
 }
 
-// MARK: - Live scene
-
-private final class HoverState {
-    var point: CGPoint?
-}
-
-struct WindowVisibilityState: Sendable {
-    /// Capture harnesses host the panel in a window the session may never
-    /// composite (locked or sleeping display); they pin visibility here.
+enum WindowVisibilityState {
     nonisolated(unsafe) static var captureOverride: Bool?
-
-    private(set) var isVisible = true
-
-    mutating func update(occlusionState: NSWindow.OcclusionState) {
-        isVisible = Self.captureOverride ?? occlusionState.contains(.visible)
-    }
-
-    /// Off every window, nothing is on screen.
-    mutating func detach() {
-        isVisible = Self.captureOverride ?? false
-    }
 }
 
-enum CityRenderUpdatePolicy: Equatable {
-    case liveTimelines
-    case frozenCanvases
-
-    init(isWindowVisible: Bool, isObscured: Bool = false, hasData: Bool = true) {
-        self = isWindowVisible && !isObscured && hasData ? .liveTimelines : .frozenCanvases
-    }
-}
-
-enum CitySceneRenderPolicy {
-    static let interactionCadence: TimeInterval = 1 / 60
-    static let scrollZoomHold: TimeInterval = 0.25
-
-    static func liveCadence(reduceMotion: Bool) -> TimeInterval {
-        reduceMotion ? 1 : 1 / 12
-    }
-
-    static func sceneCadence(reduceMotion: Bool, interacting: Bool) -> TimeInterval {
-        interacting ? interactionCadence : liveCadence(reduceMotion: reduceMotion)
-    }
-}
-
-/// A clock tick publishes all inputs that must move together. No SwiftUI
-/// redraw, hit test, or camera change can step traffic or the crowd.
 struct CityScenePublication {
     let date: Date
     let palette: CityPaletteFrame
@@ -321,7 +203,6 @@ struct CityScenePublication {
     let sky: CityWorldDirector.Sky
     let frame: CityFrameState
     let densityStages: [String: Int]
-
     @MainActor
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
          date: Date, band: ZoomBand, reduceMotion: Bool, demo: Bool) {
@@ -336,13 +217,11 @@ struct CityScenePublication {
                                sample: palette.sample, sky: sky)
     }
 }
-
 struct CityCameraFlight: Equatable {
     static let duration: TimeInterval = 0.28
     let from: CityCamera
     let to: CityCamera
     let start: Date
-
     func camera(at date: Date) -> CityCamera {
         let t = CGFloat(date.timeIntervalSince(start) / Self.duration)
         guard t > 0 else { return from }
@@ -360,77 +239,30 @@ struct CityCameraFlight: Equatable {
 
 struct WindowVisibilityReader: NSViewRepresentable {
     @Binding var isVisible: Bool
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(isVisible: $isVisible)
-    }
-
-    func makeNSView(context: Context) -> VisibilityTrackingView {
-        let view = VisibilityTrackingView()
-        view.onWindowChanged = { [weak coordinator = context.coordinator] window in
-            coordinator?.observe(window: window)
-        }
+    func makeNSView(context: Context) -> Tracker {
+        let view = Tracker()
+        view.visibility = $isVisible
         return view
     }
+    func updateNSView(_ view: Tracker, context: Context) { view.visibility = $isVisible }
 
-    func updateNSView(_ view: VisibilityTrackingView, context: Context) {
-        context.coordinator.isVisible = $isVisible
-    }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        var isVisible: Binding<Bool>
-        private var state = WindowVisibilityState()
-        private weak var window: NSWindow?
-
-        init(isVisible: Binding<Bool>) {
-            self.isVisible = isVisible
-        }
-
-        deinit {
-            NotificationCenter.default.removeObserver(self)
-        }
-
-        func observe(window: NSWindow?) {
-            NotificationCenter.default.removeObserver(self)
-            self.window = window
-            guard let window else {
-                // Detached, the view gets no further occlusion notices; it must not go on reading as visible.
-                state.detach()
-                publishVisibility()
-                return
-            }
-            updateVisibility(for: window)
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(occlusionStateDidChange),
-                name: NSWindow.didChangeOcclusionStateNotification,
-                object: window
-            )
-        }
-
-        @objc private func occlusionStateDidChange() {
-            guard let window else { return }
-            updateVisibility(for: window)
-        }
-
-        private func updateVisibility(for window: NSWindow) {
-            state.update(occlusionState: window.occlusionState)
-            publishVisibility()
-        }
-
-        private func publishVisibility() {
-            if isVisible.wrappedValue != state.isVisible { isVisible.wrappedValue = state.isVisible }
-        }
-    }
-
-    final class VisibilityTrackingView: NSView {
-        var onWindowChanged: ((NSWindow?) -> Void)?
-
+    final class Tracker: NSView {
+        var visibility: Binding<Bool>?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            onWindowChanged?(window)
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(publish),
+                    name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            }
+            publish()
         }
+
+        @objc private func publish() {
+            let visible = WindowVisibilityState.captureOverride ?? (window?.occlusionState.contains(.visible) == true)
+            if visibility?.wrappedValue != visible { visibility?.wrappedValue = visible }
+        }
+        deinit { NotificationCenter.default.removeObserver(self) }
     }
 }
 
@@ -453,12 +285,9 @@ private struct CitySceneHubInputs: Equatable {
     let harness: HarnessLeaseStatus?
     let board: BoardBrief?
     let events: [HubWatchEvent]
-
     @MainActor
     init(store: ClusterStore, routerStore: RouterStore?, socketPath: String?) {
         if let socketPath, let routerStore, routerStore.answersFrom(socketPath) {
-            // A failed refresh retains the last ranking in the Router tab,
-            // but it is not a live wait estimate for the map.
             router = routerStore.routerError == nil ? routerStore.routing : nil
             harness = routerStore.leases
             board = routerStore.board
@@ -470,9 +299,6 @@ private struct CitySceneHubInputs: Equatable {
         events = store.hubEvents
     }
 }
-
-/// Keep raw feed publications in an inert observer, outside the tracked
-/// simulation properties and the Canvas rendering path.
 private struct CitySceneDataIngress: View {
     let store: ClusterStore
     let routerStore: RouterStore?
@@ -480,7 +306,6 @@ private struct CitySceneDataIngress: View {
     let isLive: Bool
     let onSnapshot: (ClusterSnapshot) -> Void
     let onSignals: () -> Void
-
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
@@ -573,68 +398,61 @@ struct CitySceneView: View {
     private struct RetainedWorld {
         var scape: CityScape
         let paths: CitySceneStaticPaths
-        var content: CityScapeContent
+        var content: ContentKey
     }
 
     private struct PendingWorld {
         let snapshot: ClusterSnapshot
-        let content: CityScapeContent
+        let content: ContentKey
         let source: ClusterSource
     }
-
-    func hud(for plot: CityPlot, isStale: Bool = false, now: Date = Date(), viewportHeight: CGFloat = 600) -> CityHUDView {
-        CityHUDView(
-            plot: plot,
-            isStale: isStale,
-            lastSuccessfulAt: store.lastSuccessfulAt,
-            sshHost: store.activeSource?.sshHost ?? "",
-            palette: palette,
-            identity: identity,
-            availableHeight: viewportHeight,
-            gpuTelemetry: store.gpuTelemetry,
-            showsSSHCommand: store.activeSource?.usesSSH == true && !store.isStatusPageFallback,
-            showsTelemetry: !store.gpuTelemetry.isEmpty,
-            now: now,
-            onDismiss: { selectedPlotID = nil }
-        )
+    private struct ContentKey: Equatable {
+        var geometry: String
+        var nodes, cpuNodes: [ClusterNode]
+        var pending, cpuPending: [PendingJob]
+        init(_ snapshot: ClusterSnapshot) {
+            geometry = CityScape.geometrySignature(of: snapshot)
+            nodes = snapshot.nodes
+            cpuNodes = snapshot.cpuNodes
+            pending = snapshot.pending
+            cpuPending = snapshot.cpuPending
+        }
+        func hasSameNodes(as other: Self) -> Bool {
+            nodes == other.nodes && cpuNodes == other.cpuNodes
+        }
     }
 
     private var isSceneLive: Bool {
-        guard !isSleeping, store.hasLoaded, store.activeSource == nil || store.activeSource == store.preferences.source else {
-            return false
-        }
-        return CityRenderUpdatePolicy(isWindowVisible: isWindowVisible, isObscured: isObscured,
-                                      hasData: !store.snapshot.nodes.isEmpty || !store.snapshot.cpuNodes.isEmpty) == .liveTimelines
+        guard !isSleeping, isWindowVisible, !isObscured, store.hasLoaded,
+              source == store.preferences.source else { return false }
+        let snapshot = store.snapshot
+        return !snapshot.nodes.isEmpty || !snapshot.cpuNodes.isEmpty
     }
-
     private var isSceneInteracting: Bool {
         lastDragTranslation != nil || lastMagnification != nil || cameraFlight != nil
-            || (scrollZoomHoldUntil.map { $0 > Date() } ?? false)
+            || (scrollZoomHoldUntil.map { $0 > .now } ?? false)
     }
+    private var cadence: TimeInterval { reduceMotion ? 1 : 1 / 12 }
+
 
     var body: some View {
-        let live = isSceneLive
-        let source = store.preferences.source
+        let live = isSceneLive, source = store.preferences.source
         GeometryReader { proxy in
             Group {
                 if let publication, let layout, publicationSource == source, self.source == source {
                     sceneLayers(publication, layout: layout, viewport: proxy.size, live: live)
-                } else {
-                    Color.clear
-                }
+                } else { Color.clear }
             }
             .onChange(of: proxy.size, initial: true) { _, size in
                 viewportSize = size
-                if live {
-                    fitCameraIfNeeded()
-                    consumeFocusCommand()
-                }
+                if live { fitCameraIfNeeded() }
+                consumeFocusCommand()
             }
         }
-        .background(ScrollWheelZoomCapture { location, deltaY in
+        .background(ScrollWheelZoomCapture { location, dy in
             guard isSceneLive, layout != nil, viewportSize.width > 0, viewportSize.height > 0 else { return false }
-            scrollZoomHoldUntil = Date().addingTimeInterval(CitySceneRenderPolicy.scrollZoomHold)
-            zoom(by: exp(-deltaY * 0.01), anchor: location, viewport: viewportSize)
+            scrollZoomHoldUntil = .now.addingTimeInterval(0.25)
+            zoom(by: exp(-dy * 0.01), anchor: location, viewport: viewportSize)
             return true
         })
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
@@ -655,43 +473,31 @@ struct CitySceneView: View {
                 fitCameraIfNeeded()
             }
         }
-        .task(id: live && layout != nil ? CitySceneRenderPolicy.liveCadence(reduceMotion: reduceMotion) : nil) {
-            guard live, layout != nil else { return }
-            // A monotonic cadence, with wall-epoch timestamps shared by
-            // scheduler events. Never replay missed ticks on wake.
-            let cadence = Duration.seconds(CitySceneRenderPolicy.liveCadence(reduceMotion: reduceMotion))
-            let clock = ContinuousClock()
-            var next = clock.now + cadence
-            while !Task.isCancelled {
-                do { try await clock.sleep(until: next) } catch { return }
-                guard !Task.isCancelled else { return }
-                publishSimulation(at: .now)
-                next += cadence
-                if next <= clock.now { next = clock.now + cadence }
-            }
-        }
         .background {
-            CitySceneDataIngress(store: store, routerStore: routerStore, routerSocketPath: routerSocketPath, isLive: isSceneLive) {
+            CitySceneDataIngress(store: store, routerStore: routerStore,
+                                 routerSocketPath: routerSocketPath, isLive: live) {
                 ingestSnapshot($0, at: .now)
-            } onSignals: {
-                reconcileSimulation(at: .now)
+            } onSignals: { reconcileSimulation(at: .now) }
+        }
+        .task(id: live && layout != nil ? cadence : nil) {
+            guard live, layout != nil else { return }
+            let step = Duration.seconds(cadence), clock = ContinuousClock()
+            var next = clock.now + step
+            while !Task.isCancelled {
+                do { try await clock.sleep(until: next) } catch { break }
+                guard !Task.isCancelled else { break }
+                publishSimulation(at: .now)
+                next += step
+                if next <= clock.now { next = clock.now + step }
             }
         }
-        .task(id: isSceneLive ? director.nextLeaseBoundary : nil) {
-            guard isSceneLive, let boundary = director.nextLeaseBoundary else { return }
-            do {
-                try await Task.sleep(for: .seconds(max(0, boundary.timeIntervalSinceNow)))
-                guard !Task.isCancelled else { return }
-                reconcileSimulation(at: .now)
-            } catch {
-                // The scene froze or a newer lease observation replaced this deadline.
-            }
+        .task(id: live ? director.nextLeaseBoundary : nil) {
+            guard live, let boundary = director.nextLeaseBoundary else { return }
+            if await waitUntil(boundary) { reconcileSimulation(at: .now) }
         }
-        .onChange(of: identity) { _, _ in
-            if isSceneLive { reconcileSimulation(at: .now) }
-        }
-        .onChange(of: live ? focusPlotID : nil) { _, id in
-            if id != nil { consumeFocusCommand() }
+        .task(id: scrollZoomHoldUntil) {
+            guard let until = scrollZoomHoldUntil, await waitUntil(until), scrollZoomHoldUntil == until else { return }
+            scrollZoomHoldUntil = nil
         }
         .task(id: cameraFlight?.start) {
             guard let flight = cameraFlight else { return }
@@ -701,27 +507,23 @@ struct CitySceneView: View {
                 updateBand()
                 if now.timeIntervalSince(flight.start) >= CityCameraFlight.duration {
                     cameraFlight = nil
-                    return
+                    break
                 }
-                do { try await Task.sleep(for: .seconds(CitySceneRenderPolicy.interactionCadence)) } catch { return }
+                do { try await Task.sleep(for: .seconds(1.0 / 60)) } catch { break }
             }
         }
-        .task(id: scrollZoomHoldUntil) {
-            guard let until = scrollZoomHoldUntil else { return }
-            let remaining = until.timeIntervalSinceNow
-            if remaining > 0 {
-                try? await Task.sleep(for: .seconds(remaining))
-            }
-            guard !Task.isCancelled, scrollZoomHoldUntil == until else { return }
-            scrollZoomHoldUntil = nil
-        }
+        .onChange(of: identity) { if live { reconcileSimulation(at: .now) } }
+        .onChange(of: live ? focusPlotID : nil) { consumeFocusCommand() }
         .onDisappear {
             resetInteraction(focused: false)
             suspendScene()
         }
-        .allowsHitTesting(live)
-        .accessibilityHidden(!live)
-        .clipped()
+        .allowsHitTesting(live).accessibilityHidden(!live).clipped()
+    }
+
+    private func waitUntil(_ date: Date) async -> Bool {
+        try? await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow)))
+        return !Task.isCancelled
     }
 
     private func sceneLayers(
@@ -756,100 +558,77 @@ struct CitySceneView: View {
             if let plate {
                 CityCachedBaseCanvas(frame: plate, camera: camera, displayScale: displayScale).equatable()
                 if interacting {
-                    TimelineView(.animation(minimumInterval: CitySceneRenderPolicy.sceneCadence(
-                        reduceMotion: reduceMotion, interacting: true
-                    ))) { tick in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
                         overlay(world, layout: layout, at: tick.date, interacting: true, refreshState: refreshState)
                     }
                 } else {
                     overlay(world, layout: layout, at: date, interacting: false, refreshState: refreshState)
                 }
             }
-            Color.clear
-                .contentShape(Rectangle())
-                .onContinuousHover(coordinateSpace: .local) { phase in
-                    switch phase {
-                    case let .active(point):
-                        guard lastDragTranslation == nil else { return }
-                        hover.point = point
-                    case .ended:
-                        hover.point = nil
-                    }
-                }
-                .gesture(DragGesture(minimumDistance: 2).onChanged { value in
-                    hover.point = nil
-                    // Incremental deltas compose with concurrent zooms.
-                    let prev = lastDragTranslation ?? .zero
-                    lastDragTranslation = value.translation
-                    pan(by: CGSize(width: value.translation.width - prev.width, height: value.translation.height - prev.height))
-                }.onEnded { _ in lastDragTranslation = nil })
-                .simultaneousGesture(MagnifyGesture().onChanged { value in
-                    let anchor = CGPoint(x: value.startAnchor.x * viewport.width, y: value.startAnchor.y * viewport.height)
-                    let factor = value.magnification / (lastMagnification ?? 1)
-                    lastMagnification = value.magnification
-                    zoom(by: factor, anchor: anchor, viewport: viewport)
-                }.onEnded { _ in lastMagnification = nil })
-                .simultaneousGesture(
-                    SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture(count: 1)).onEnded { result in
-                        switch result {
-                        case let .first(value):
-                            switch hitSink.target(at: value.location) {
-                            case let .plot(id), let .civicIsland(id):
-                                guard let plot = scape.plots.first(where: { $0.id == id }) else { return }
-                                selectedPlotID = id
-                                focus(on: plot, viewport: viewportSize, animated: !reduceMotion)
-                            case nil:
-                                selectedPlotID = nil
-                                resetCamera(viewport: viewportSize, animated: !reduceMotion)
-                            default:
-                                break
-                            }
-                        case let .second(value):
-                            handleTap(at: value.location, date: date)
-                        }
-                    }
-                )
-                .focusable()
-                .focused($isSceneFocused)
-                .onKeyPress(.escape) {
-                    if selectedPlotID != nil { selectedPlotID = nil } else { resetCamera(viewport: viewportSize, animated: !reduceMotion) }
-                    return .handled
-                }
-                .onKeyPress("+") { zoomFromControl(by: 1.4); return .handled }
-                .onKeyPress("=") { zoomFromControl(by: 1.4); return .handled }
-                .onKeyPress("-") { zoomFromControl(by: 1 / 1.4); return .handled }
-                .onKeyPress("0") { resetFromControl(); return .handled }
-            if live, let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
-                hud(for: selectedPlot, isStale: refreshState == .stale || refreshState == .unavailable,
-                    now: date, viewportHeight: viewport.height)
-                    .background(CitySceneScrollOccluder())
-                    .avoidsCityTooltip()
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            interactionSurface(scape, viewport: viewport, date: date)
+            if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
+                hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
+                    now: date, viewportHeight: viewport.height).cityChrome(at: .topTrailing)
+            } else if live, selectedPlotID == nil {
+                sceneStateChip(refreshState: refreshState, empty: scape.plots.isEmpty).cityChrome(at: .topLeading)
             }
-            if live, selectedPlotID == nil {
-                sceneStateChip(refreshState: refreshState, empty: scape.plots.isEmpty)
-                    .background(CitySceneScrollOccluder())
-                    .avoidsCityTooltip()
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            // Bottom-leading keeps the controls clear of the top-trailing
-            // inspector regardless of how tall its job list grows.
-            zoomControls
-                .background(CitySceneScrollOccluder())
+            zoomControls.avoidsCityTooltip().padding(10).background(CitySceneScrollOccluder())
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            if live, canRoute, selectedPlotID == nil {
-                routeChip
-            }
+            if live, canRoute, selectedPlotID == nil { routeChip.cityChrome(at: .topTrailing) }
         }
-        .coordinateSpace(.named(CityTooltipHUD.coordinateSpace))
-        .onPreferenceChange(CityTooltipHUD.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 }
+        .coordinateSpace(.named(TooltipObstacles.space))
+        .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
             guard let demand else { baseCoordinator.cancel(); return }
             requestBase(demand, layout: layout, roadCondition: world.frame.roadCondition)
         }
+    }
+
+    private func interactionSurface(_ scape: CityScape, viewport: CGSize, date: Date) -> some View {
+        Color.clear.contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case let .active(point) = phase, lastDragTranslation == nil { hover.point = point }
+                else { hover.point = nil }
+            }
+            .gesture(DragGesture(minimumDistance: 2).onChanged { value in
+                let prev = lastDragTranslation ?? .zero
+                hover.point = nil
+                lastDragTranslation = value.translation
+                pan(by: CGSize(width: value.translation.width - prev.width,
+                               height: value.translation.height - prev.height))
+            }.onEnded { _ in lastDragTranslation = nil })
+            .simultaneousGesture(MagnifyGesture().onChanged { value in
+                let anchor = CGPoint(x: value.startAnchor.x * viewport.width, y: value.startAnchor.y * viewport.height)
+                let factor = value.magnification / (lastMagnification ?? 1)
+                lastMagnification = value.magnification
+                zoom(by: factor, anchor: anchor, viewport: viewport)
+            }.onEnded { _ in lastMagnification = nil })
+            .simultaneousGesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { tap in
+                switch tap {
+                case let .first(value):
+                    switch hitSink.target(at: value.location) {
+                    case let .plot(id), let .civicIsland(id):
+                        if let plot = scape.plots.first(where: { $0.id == id }) {
+                            selectedPlotID = id
+                            focus(on: plot, viewport: viewportSize, animated: !reduceMotion)
+                        }
+                    case nil: resetFromControl()
+                    default: break
+                    }
+                case let .second(value): handleTap(at: value.location, date: date)
+                }
+            })
+            .focusable().focused($isSceneFocused)
+            .onKeyPress(keys: [.escape, "+", "=", "-", "0"]) { press in
+                switch press.key {
+                case .escape where selectedPlotID != nil: selectedPlotID = nil
+                case .escape, "0": resetFromControl()
+                case "-": zoomFromControl(by: 1 / 1.4)
+                default: zoomFromControl(by: 1.4)
+                }
+                return .handled
+            }
     }
 
     private func overlay(_ world: CityScenePublication, layout: RetainedWorld, at date: Date,
@@ -863,14 +642,12 @@ struct CitySceneView: View {
                                      bubble: bubble, route: route, hitSink: hitSink, tooltipHUD: tooltipHUD)
         }
     }
-
     private func publishSimulation(at date: Date) {
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == store.preferences.source,
               director.previousObservation != nil else { return }
         publication = CityScenePublication(director: director, scape: layout.scape, paths: layout.paths, date: date,
                                            band: band, reduceMotion: reduceMotion, demo: cityCycleDemo)
     }
-
     private func resetInteraction(focused: Bool) {
         lastDragTranslation = nil
         lastMagnification = nil
@@ -880,19 +657,16 @@ struct CitySceneView: View {
         bubble = nil
         cameraFlight = nil
     }
-
     private func suspendScene() {
         director.interruptObservations()
         cancelWorldBuild()
         baseCoordinator.cancel()
     }
-
     private func ingestSnapshot(_ snapshot: ClusterSnapshot, at date: Date) {
         guard isSceneLive, rebuildScapeIfNeeded(snapshot: snapshot) else { return }
         reconcileSimulation(at: date, snapshot: snapshot)
         consumeFocusCommand()
     }
-
     private func fitCameraIfNeeded() {
         guard let layout, !layout.scape.plots.isEmpty, viewportSize.width > 0, viewportSize.height > 0 else { return }
         let fit = cameraFit(viewport: viewportSize)
@@ -902,11 +676,8 @@ struct CitySceneView: View {
         }
         fittedCamera = fit
     }
-
     private func reconcileSimulation(at date: Date, snapshot: ClusterSnapshot? = nil) {
         guard isSceneLive, let layout, pendingWorld == nil else { return }
-        // A signal callback may run before the snapshot callback on the
-        // same run loop turn. Never reconcile a new feed with old plots.
         if snapshot == nil {
             guard publicationSource == source, director.previousObservation?.snapshot == store.snapshot else { return }
         }
@@ -920,7 +691,6 @@ struct CitySceneView: View {
         if store.isCachedSnapshot || store.errorMessage != nil { director.interruptObservations() }
         publishSimulation(at: date)
     }
-
     private func consumeFocusCommand() {
         guard let layout, isSceneLive, pendingWorld == nil,
               viewportSize.width > 0, viewportSize.height > 0, let id = focusPlotID else { return }
@@ -929,7 +699,6 @@ struct CitySceneView: View {
         selectedPlotID = id
         focus(on: plot, viewport: viewportSize, animated: !reduceMotion)
     }
-
     private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?) {
         let key = demand.key
         let request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
@@ -937,165 +706,27 @@ struct CitySceneView: View {
                                              key: key, cameraScale: demand.scale, roadCondition: roadCondition)
         baseCoordinator.request(key: key, delay: demand.delay) { CityGroundPlate.render(request) }
     }
-
     private func updateBand() {
         let nextBand = ZoomBand.next(from: band, scale: camera.scale)
         guard nextBand != band else { return }
         band = nextBand
     }
-
-    @ViewBuilder
-    private func sceneStateChip(refreshState: SnapshotRefreshState, empty: Bool) -> some View {
-        switch refreshState {
-        case .unavailable:
-            if store.lastErrorAt != nil || store.lastSuccessfulAt != nil {
-                chipLabel(
-                    title: "No data",
-                    detail: "Check connection, then retry from the menu bar",
-                    symbol: "exclamationmark.triangle",
-                    tint: palette.status(.partial)
-                )
-            }
-        case .refreshing where empty:
-            chipLabel(
-                title: "Surveying",
-                detail: "Loading district data",
-                symbol: "antenna.radiowave.left.and.right",
-                tint: palette.accent
-            )
-        case .stale:
-            VStack(alignment: .leading, spacing: 2) {
-                chipLabel(
-                    title: "Last known",
-                    detail: "Data may be outdated",
-                    symbol: "clock.arrow.circlepath",
-                    tint: palette.status(.partial)
-                )
-                if let lastSuccessfulAt = store.lastSuccessfulAt {
-                    (Text(AppShellTimestampLabel.successPrefix) + Text(lastSuccessfulAt, style: .relative))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(palette.sceneForeground.opacity(0.8))
-                        .padding(.leading, 2)
-                }
-            }
-        case .fresh, .refreshing:
-            EmptyView()
-        }
+    func hud(for plot: CityPlot, isStale: Bool = false, now: Date = Date(), viewportHeight: CGFloat = 600) -> CityHUDView {
+        CityHUDView(
+            plot: plot,
+            isStale: isStale,
+            lastSuccessfulAt: store.lastSuccessfulAt,
+            sshHost: store.activeSource?.sshHost ?? "",
+            palette: palette,
+            identity: identity,
+            availableHeight: viewportHeight,
+            gpuTelemetry: store.gpuTelemetry,
+            showsSSHCommand: store.activeSource?.usesSSH == true && !store.isStatusPageFallback,
+            showsTelemetry: !store.gpuTelemetry.isEmpty,
+            now: now,
+            onDismiss: { selectedPlotID = nil }
+        )
     }
-
-    private func chipLabel(
-        title: String,
-        detail: String,
-        symbol: String,
-        tint: Color
-    ) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(title)
-                .font(palette.text(11, weight: .semibold))
-            Text(detail)
-                .font(palette.text(11))
-                .foregroundStyle(palette.sceneForeground.opacity(0.72))
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .foregroundStyle(palette.sceneForeground)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .modifier(CitySceneTab(palette: palette, radius: 5))
-        .accessibilityElement(children: .combine)
-    }
-
-    /// The router's answer as one line on a paper tab: the glyph hides or
-    /// shows the stakes, the text opens the Router on the same question.
-    private var routeChip: some View {
-        let shown = store.preferences.dioramaShowsRoute
-        return HStack(spacing: 0) {
-            Button {
-                store.preferences.dioramaShowsRoute.toggle()
-            } label: {
-                Image(systemName: "scope")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(shown ? CalmCityStyle.marigold.color : palette.sceneForeground.opacity(0.6))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(shown ? "Hide the Smart Router's route" : "Show the Smart Router's route")
-            .accessibilityLabel("Route overlay")
-            .accessibilityValue(shown ? "On" : "Off")
-            if shown, let route, let openRouter {
-                Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 0.5, height: 14)
-                Button(action: { openRouter() }) {
-                    HStack(spacing: 5) {
-                        Text(route.question)
-                            .foregroundStyle(palette.sceneForeground.opacity(0.72))
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(palette.sceneForeground.opacity(0.5))
-                        Text(route.pick)
-                            .font(palette.text(11, weight: .semibold))
-                        Text(route.finish)
-                            .foregroundStyle(palette.sceneForeground.opacity(0.72))
-                    }
-                    .font(palette.text(11))
-                    .foregroundStyle(palette.sceneForeground)
-                    .lineLimit(1)
-                    .padding(.leading, 7)
-                    .padding(.trailing, 9)
-                    .frame(height: 24)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Open the Router: where this job would finish first")
-                .accessibilityLabel("Route \(route.question) to \(route.pick), done in \(route.finish)")
-            }
-        }
-        .fixedSize()
-        .modifier(CitySceneTab(palette: palette))
-        .background(CitySceneScrollOccluder())
-        .avoidsCityTooltip()
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-    }
-
-    @ViewBuilder
-    private var zoomControls: some View {
-        // A small drafting key: three plain glyphs on one paper tab, ruled
-        // apart by hairlines. No material, no capsule.
-        VStack(spacing: 0) {
-            zoomControlButton(symbol: "plus", label: "Zoom in") {
-                zoomFromControl(by: 1.4)
-            }
-            Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 14, height: 0.5)
-            zoomControlButton(symbol: "minus", label: "Zoom out") {
-                zoomFromControl(by: 1 / 1.4)
-            }
-            Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: 14, height: 0.5)
-            zoomControlButton(symbol: "viewfinder", label: "Fit city") {
-                resetFromControl()
-            }
-        }
-        .modifier(CitySceneTab(palette: palette))
-        .avoidsCityTooltip()
-        .padding(10)
-    }
-
-    private func zoomControlButton(symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(palette.sceneForeground.opacity(0.86))
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
-    }
-
     private func zoomFromControl(by factor: CGFloat) {
         guard viewportSize.width > 0, viewportSize.height > 0 else { return }
         zoom(
@@ -1104,31 +735,110 @@ struct CitySceneView: View {
             viewport: viewportSize
         )
     }
-
     private func resetFromControl() {
         selectedPlotID = nil
         resetCamera(viewport: viewportSize, animated: !reduceMotion)
     }
-
-    private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> Bool {
-        let content = CityScapeContent(snapshot)
-        switch CityScapeUpdatePolicy.plan(current: layout?.content, next: content) {
-        case .unchanged:
-            // A superseding snapshot can return to the applied geometry.
-            cancelWorldBuild()
-            return true
-        case .activityOnly:
-            cancelWorldBuild()
-            if var layout {
-                if !layout.content.hasSameNodes(as: content) { layout.scape = layout.scape.updatingActivity(from: snapshot) }
-                layout.content = content
-                self.layout = layout
+    @ViewBuilder
+    private func sceneStateChip(refreshState: SnapshotRefreshState, empty: Bool) -> some View {
+        let warning = palette.status(.partial)
+        switch refreshState {
+        case .unavailable where store.lastErrorAt != nil || store.lastSuccessfulAt != nil:
+            chip("No data", "Check connection, then retry from the menu bar", "exclamationmark.triangle", warning)
+        case .refreshing where empty:
+            chip("Surveying", "Loading district data", "antenna.radiowave.left.and.right", palette.accent)
+        case .stale:
+            VStack(alignment: .leading, spacing: 2) {
+                chip("Last known", "Data may be outdated", "clock.arrow.circlepath", warning)
+                if let date = store.lastSuccessfulAt {
+                    (Text(AppShellTimestampLabel.successPrefix) + Text(date, style: .relative))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(palette.sceneForeground.opacity(0.8)).padding(.leading, 2)
+                }
             }
-            return true
-        case .fullBuild:
-            startWorldBuild(snapshot: snapshot, content: content)
+        default: EmptyView()
+        }
+    }
+
+    private func chip(_ title: String, _ detail: String, _ icon: String, _ tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 9, weight: .semibold)).foregroundStyle(tint)
+            Text(title).font(palette.text(11, weight: .semibold))
+            palette.caption(detail, tint: palette.sceneForeground.opacity(0.72)).lineLimit(1)
+        }
+        .foregroundStyle(palette.sceneForeground).padding(.horizontal, 8).padding(.vertical, 5)
+        .cityTab(palette, radius: 5).accessibilityElement(children: .combine)
+    }
+
+    private func tabRule(width: CGFloat, height: CGFloat) -> some View {
+        Rectangle().fill(palette.sceneForeground.opacity(0.16)).frame(width: width, height: height)
+    }
+
+    private var zoomControls: some View {
+        VStack(spacing: 0) {
+            tabButton("plus", help: "Zoom in") { zoomFromControl(by: 1.4) }
+            tabRule(width: 14, height: 0.5)
+            tabButton("minus", help: "Zoom out") { zoomFromControl(by: 1 / 1.4) }
+            tabRule(width: 14, height: 0.5)
+            tabButton("viewfinder", help: "Fit city", action: resetFromControl)
+        }
+        .cityTab(palette)
+    }
+
+    private func tabButton(_ icon: String, help: String, label: String? = nil,
+                           size: CGFloat = 10, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: size, weight: .medium))
+                .foregroundStyle(tint ?? palette.sceneForeground.opacity(0.86))
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(help).accessibilityLabel(label ?? help)
+    }
+
+    private var routeChip: some View {
+        let shown = store.preferences.dioramaShowsRoute
+        let ink = palette.sceneForeground
+        return HStack(spacing: 0) {
+            tabButton("scope", help: shown ? "Hide the Smart Router's route" : "Show the Smart Router's route",
+                      label: "Route overlay", size: 11, tint: shown ? CalmCityStyle.marigold.color : ink.opacity(0.6)) {
+                store.preferences.dioramaShowsRoute.toggle()
+            }
+            .accessibilityValue(shown ? "On" : "Off")
+            if shown, let route, let openRouter {
+                tabRule(width: 0.5, height: 14)
+                Button(action: { openRouter() }) {
+                    HStack(spacing: 5) {
+                        Text(route.question).foregroundStyle(ink.opacity(0.72))
+                        Image(systemName: "arrow.right").font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(ink.opacity(0.5))
+                        Text(route.pick).font(palette.text(11, weight: .semibold))
+                        Text(route.finish).foregroundStyle(ink.opacity(0.72))
+                    }
+                    .font(palette.text(11)).foregroundStyle(ink).lineLimit(1)
+                    .padding(.leading, 7).padding(.trailing, 9).frame(height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Open the Router: where this job would finish first")
+                .accessibilityLabel("Route \(route.question) to \(route.pick), done in \(route.finish)")
+            }
+        }
+        .fixedSize().cityTab(palette)
+    }
+    private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> Bool {
+        let content = ContentKey(snapshot)
+        guard var retained = layout, retained.content.geometry == content.geometry else {
+            pendingWorld = PendingWorld(snapshot: snapshot, content: content, source: source)
+            buildNextWorld()
             return false
         }
+        cancelWorldBuild()
+        if retained.content != content {
+            if !retained.content.hasSameNodes(as: content) {
+                retained.scape = retained.scape.updatingActivity(from: snapshot)
+            }
+            retained.content = content
+            layout = retained
+        }
+        return true
     }
 
     private func cancelWorldBuild() {
@@ -1136,14 +846,6 @@ struct CitySceneView: View {
         _ = worldBuildGate.begin()
         pendingWorld = nil
     }
-
-    private func startWorldBuild(snapshot: ClusterSnapshot, content: CityScapeContent) {
-        pendingWorld = PendingWorld(snapshot: snapshot, content: content, source: source)
-        buildNextWorld()
-    }
-
-    /// A detached build owns its worker slot until it finishes. Polls only
-    /// replace the next request, even when the running build is superseded.
     private func buildNextWorld() {
         guard worldBuildTask == nil, let request = pendingWorld else { return }
         let generation = worldBuildGate.begin()
@@ -1160,43 +862,36 @@ struct CitySceneView: View {
             if isSceneLive { buildNextWorld() }
         }
     }
-
-    private func applyWorldBuild(_ result: CityWorldBuildResult, request: PendingWorld, original: CityScapeContent) {
+    private func applyWorldBuild(_ result: CityWorldBuildResult, request: PendingWorld, original: ContentKey) {
         let scape = original.hasSameNodes(as: request.content)
             ? result.scape : result.scape.updatingActivity(from: request.snapshot)
         layout = RetainedWorld(scape: scape, paths: result.staticPaths, content: request.content)
         hitSink.beginFrame(camera: camera)
         director.installAgentSystem(result.agentSystem, for: result.staticPaths)
         pendingWorld = nil
-        // A full rebuild can retire per-GPU plot IDs; clear any retired selection.
         if let selectedPlotID, !scape.plots.contains(where: { $0.id == selectedPlotID }) { self.selectedPlotID = nil }
         fitCameraIfNeeded()
         reconcileSimulation(at: .now, snapshot: request.snapshot)
         consumeFocusCommand()
     }
-
     private func cameraFit(viewport: CGSize) -> CityCamera {
         CityCamera.fitting(worldScreenBounds: worldBounds, in: viewport,
                            margin: 24, labelInset: 30)
     }
-
     static func framedWorldBounds(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CGRect {
         if staticPaths.matchesFramedScape(scape) { return staticPaths.framedWorldBounds }
         return scape.plots.lazy.map(CitySceneStaticPaths.renderBounds)
             .reduce(staticPaths.projectedGroundBounds) { $0.union($1) }
     }
-
     private func pan(by delta: CGSize) {
         editCamera(in: viewportSize) {
             $0.translation.width += delta.width
             $0.translation.height += delta.height
         }
     }
-
     private func zoom(by factor: CGFloat, anchor: CGPoint, viewport: CGSize) {
         editCamera(in: viewport) { $0.zoom(by: factor, anchor: anchor, fittedScale: fittedCamera?.scale) }
     }
-
     private func editCamera(in viewport: CGSize, edit: (inout CityCamera) -> Void) {
         interruptCameraFlight()
         var next = camera
@@ -1205,7 +900,6 @@ struct CitySceneView: View {
         camera = next
         updateBand()
     }
-
     private func focus(on plot: CityPlot, viewport: CGSize, animated: Bool) {
         let targetScale = plot.isCivic ? CGFloat(1.8) : max(3.5, camera.scale).clamped(to: CityCamera.scaleRange)
         let clearWidth = max(viewport.width - CityHUDView.cardWidth - 12, viewport.width * 0.35)
@@ -1221,7 +915,6 @@ struct CitySceneView: View {
         target.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
         moveCamera(to: target, animated: animated)
     }
-
     private func handleTap(at point: CGPoint, date: Date) {
         guard let layout else { return }
         guard let entity = hitSink.entity(at: point), let target = entity.hitTarget else {
@@ -1271,13 +964,11 @@ struct CitySceneView: View {
             break // Their click bubbles follow the painted entity.
         }
     }
-
     private func resetCamera(viewport: CGSize, animated: Bool) {
         let target = cameraFit(viewport: viewport)
         fittedCamera = target
         moveCamera(to: target, animated: animated)
     }
-
     private func moveCamera(to target: CityCamera, animated: Bool) {
         let date = Date()
         let current = cameraFlight?.camera(at: date) ?? camera
@@ -1287,26 +978,13 @@ struct CitySceneView: View {
             updateBand()
         }
     }
-
     private func interruptCameraFlight() {
         guard let flight = cameraFlight else { return }
         camera = flight.camera(at: .now)
         cameraFlight = nil
         updateBand()
     }
-
 }
-private struct CitySceneTab: ViewModifier {
-    let palette: AppPalette
-    var radius: CGFloat = 6
-
-    func body(content: Content) -> some View {
-        let plate = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content.background(palette.sceneChip, in: plate)
-            .overlay(plate.strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5))
-    }
-}
-
 func paletteDayFraction(date: Date, demo: Bool, calendar: Calendar = .current) -> Double {
     if demo {
         return (date.timeIntervalSinceReferenceDate / 90).truncatingRemainder(dividingBy: 1)
@@ -1315,21 +993,15 @@ func paletteDayFraction(date: Date, demo: Bool, calendar: Calendar = .current) -
     let days = local / 86_400
     return days - floor(days)
 }
-
-/// Marks HUD chrome that sits above the diorama so scroll-wheel zoom
-/// leaves inspector lists, zoom keys, and the route chip alone.
 struct CitySceneScrollOccluder: NSViewRepresentable {
     func makeNSView(context: Context) -> CitySceneScrollOccluderView {
         CitySceneScrollOccluderView()
     }
-
     func updateNSView(_ nsView: CitySceneScrollOccluderView, context: Context) {}
 }
-
 final class CitySceneScrollOccluderView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
-
 @MainActor
 enum CitySceneScrollZoom {
     static func occluderContains(_ locationInWindow: NSPoint, in root: NSView) -> Bool {
@@ -1344,7 +1016,6 @@ enum CitySceneScrollZoom {
         }
         return false
     }
-
     static func shouldZoom(
         eventWindow: NSWindow?,
         sceneWindow: NSWindow?,
@@ -1361,27 +1032,22 @@ enum CitySceneScrollZoom {
         return true
     }
 }
-
 private struct CityBackdropPaper: View, Equatable {
     let sample: CityPalette.Sample
     let doomsday: Bool
-
     var body: some View {
         Canvas { context, size in
             CityRenderer.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: doomsday)
         }
     }
 }
-
 private struct CityCachedBaseCanvas: View, Equatable {
     let frame: CityBaseFrame
     let camera: CityCamera
     let displayScale: CGFloat
-
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.frame.image === rhs.frame.image && lhs.camera == rhs.camera && lhs.displayScale == rhs.displayScale
     }
-
     var body: some View {
         Canvas { context, _ in
             let exact = CityBaseLayerPolicy.samplesOneToOne(pixelScale: frame.pixelScale, cameraScale: camera.scale,
@@ -1391,9 +1057,6 @@ private struct CityCachedBaseCanvas: View, Equatable {
         }
     }
 }
-
-/// Sky, stars, and cloud banks. Inputs exclude the camera so pan and zoom
-/// do not re-evaluate this canvas.
 struct CityBackdropView: View, Equatable {
     let scape: CityScape
     let staticPaths: CitySceneStaticPaths
@@ -1406,7 +1069,6 @@ struct CityBackdropView: View, Equatable {
     let reduceMotion: Bool
     var shootingStars: [CityFantasyFrame.ShootingStar] = []
     var omens: CitySkyOmens
-
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.geometrySignature == rhs.geometrySignature
             && lhs.shootingStars == rhs.shootingStars
@@ -1418,7 +1080,6 @@ struct CityBackdropView: View, Equatable {
             && lhs.cloudTravel == rhs.cloudTravel
             && lhs.reduceMotion == rhs.reduceMotion
     }
-
     var body: some View {
         Canvas { context, size in
             CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
@@ -1435,27 +1096,21 @@ struct CityBackdropView: View, Equatable {
         }
     }
 }
-
 private struct ScrollWheelZoomCapture: NSViewRepresentable {
     let onScroll: (CGPoint, CGFloat) -> Bool
-
     func makeNSView(context: Context) -> ScrollView {
         let view = ScrollView()
         view.onScroll = onScroll
         return view
     }
-
     func updateNSView(_ nsView: ScrollView, context: Context) {
         nsView.onScroll = onScroll
     }
-
     final class ScrollView: NSView {
         override var isFlipped: Bool { true }
-
         var onScroll: ((CGPoint, CGFloat) -> Bool)?
         nonisolated(unsafe) private var scrollMonitor: Any?
         private weak var monitoredWindow: NSWindow?
-
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if scrollMonitor != nil, monitoredWindow === window { return }
@@ -1467,18 +1122,15 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable {
                 return self.handleScroll(event) ? nil : event
             }
         }
-
         deinit {
             if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
         }
-
         override func scrollWheel(with event: NSEvent) {
             if scrollMonitor == nil, handleScroll(event) {
                 return
             }
             super.scrollWheel(with: event)
         }
-
         private func handleScroll(_ event: NSEvent) -> Bool {
             let location = convert(event.locationInWindow, from: nil)
             guard CitySceneScrollZoom.shouldZoom(
@@ -1491,7 +1143,6 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable {
             ) else { return false }
             return onScroll?(location, event.scrollingDeltaY) ?? false
         }
-
         private func removeScrollMonitor() {
             if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
             scrollMonitor = nil

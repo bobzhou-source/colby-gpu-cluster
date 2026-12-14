@@ -1,0 +1,366 @@
+import CoreGraphics
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+enum CityDioramaFixture {
+    static let snapshot = CityRenderHarness.demoSnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+    static let scape = CityScape.build(snapshot: snapshot)
+    static let paths = CitySceneStaticPaths(scape: scape)
+    static let graph = CityNavGraph(
+        scape: scape,
+        occupancy: paths.occupancy,
+        groundBounds: paths.groundWorldBounds
+    )
+}
+
+/// One oriented footprint per prop, shared by occupancy, the nav graph, the
+/// depth scene and the renderer; every footprint stands wholly on one surface.
+@MainActor
+final class CityUnifiedPlacementTests: XCTestCase {
+    private struct World {
+        let name: String
+        let scape: CityScape
+        let paths: CitySceneStaticPaths
+        let graph: CityNavGraph
+        let snapshot: ClusterSnapshot
+    }
+
+    private static let colby: World = {
+        let snapshot = CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let graph = CityNavGraph(scape: scape, occupancy: paths.occupancy, groundBounds: paths.groundWorldBounds, campgrounds: paths.campgrounds)
+        return World(name: "colby", scape: scape, paths: paths, graph: graph, snapshot: snapshot)
+    }()
+
+    private var worlds: [World] {
+        [
+            World(name: "demo", scape: CityDioramaFixture.scape, paths: CityDioramaFixture.paths,
+                  graph: CityDioramaFixture.graph, snapshot: CityDioramaFixture.snapshot),
+            Self.colby,
+        ]
+    }
+
+    func testPlacementAuditWhenEnabled() {
+        guard ProcessInfo.processInfo.environment["CITY_PLACEMENT_AUDIT"] == "1" else { return }
+        for world in worlds {
+            print("placement-audit: \(world.name)")
+            let director = CityWorldSimulation()
+            director.reconcile(scape: world.scape, date: world.snapshot.generatedAt, reduceMotion: true,
+                               observation: .init(snapshot: world.snapshot))
+            let haunted = director.mythicSignals(scape: world.scape, date: world.snapshot.generatedAt, mood: nil).hauntedPlotIDs
+            let fantasy = director.fantasyLayout(scape: world.scape, staticPaths: world.paths, haunted: haunted)
+            XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths,
+                                                              vehicles: settledVehicles(in: world), fantasy: fantasy), 0, world.name)
+        }
+    }
+
+    private func settledVehicles(in world: World) -> CityVehicleFrame {
+        let director = CityWorldSimulation()
+        let date = world.snapshot.generatedAt
+        director.reconcile(scape: world.scape, date: date, reduceMotion: true, observation: .init(snapshot: world.snapshot))
+        return director.frame(scape: world.scape, staticPaths: world.paths, date: date, band: .city, reduceMotion: true).vehicles
+    }
+
+    private func asphalt(_ world: World, includingParking: Bool = true) -> [CGRect] {
+        let tags: Set<CityOccupancy.Tag> = includingParking ? [.road, .avenue, .parkingLot, .parkingDriveway] : [.road, .avenue]
+        return world.paths.occupancy.footprints.filter { tags.contains($0.tag) }.map(\.rect)
+    }
+
+    private func slabs(_ scape: CityScape) -> [(rect: CGRect, civic: Bool)] {
+        scape.plots.map { (CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d), $0.isCivic) }
+    }
+
+    func testNoPropFootprintTouchesRoadOrParkingAsphalt() {
+        for world in worlds {
+            let roads = asphalt(world)
+            XCTAssertGreaterThan(world.paths.placement.props.count, 20, world.name)
+            for prop in world.paths.placement.props {
+                let rect = prop.rotatedFootprintRect
+                XCTAssertFalse(roads.contains { $0.intersects(rect) }, "\(world.name) \(prop.kind) at \(rect) touches asphalt")
+            }
+        }
+    }
+
+    func testEveryPropStandsWhollyOnOneSurface() {
+        for world in worlds {
+            let slabs = slabs(world.scape)
+            var onSlab = 0, onGround = 0
+            for prop in world.paths.placement.props {
+                let rect = prop.rotatedFootprintRect
+                if let slab = slabs.first(where: { $0.rect.contains(rect) }) {
+                    XCTAssertFalse(slab.civic, "\(world.name) \(prop.kind) at \(rect) stands on a civic island")
+                    XCTAssertEqual(prop.z, CityPlacementResolver.slabZ, "\(world.name) \(prop.kind) at \(rect) floats off its slab")
+                    XCTAssertTrue(
+                        slab.rect.insetBy(dx: CityPlacementResolver.slabEdgeInset, dy: CityPlacementResolver.slabEdgeInset).contains(rect),
+                        "\(world.name) \(prop.kind) at \(rect) hugs the podium wall"
+                    )
+                    onSlab += 1
+                } else {
+                    XCTAssertFalse(slabs.contains { $0.rect.intersects(rect) }, "\(world.name) \(prop.kind) at \(rect) straddles a podium wall")
+                    XCTAssertEqual(prop.z, 0, "\(world.name) \(prop.kind) at \(rect) hovers over open ground")
+                    onGround += 1
+                }
+            }
+            XCTAssertGreaterThan(onSlab, 0, world.name)
+            if world.name == "demo" { XCTAssertGreaterThan(onGround, 0, world.name) }
+        }
+    }
+
+    func testNoNavNodeStandsInsideAnyPropFootprint() {
+        for world in worlds {
+            let props = world.paths.placement.props
+            XCTAssertTrue(props.contains { if case .planter = $0.kind { $0.z > 0 } else { false } }, world.name)
+            for node in world.graph.nodes {
+                let point = CGPoint(x: node.x, y: node.y)
+                for prop in props where prop.rotatedFootprintRect.contains(point) {
+                    XCTFail("\(world.name) nav node \(node.id) \(node.kind) inside \(prop.kind) at \(prop.rotatedFootprintRect)")
+                }
+            }
+        }
+    }
+
+    func testLampFootsClearStreetsAndPodiumWalls() {
+        let foot = CityVoxelProps.lantern(emission: 0).groundFootHalfExtent
+        for world in worlds {
+            let roads = asphalt(world, includingParking: false)
+            XCTAssertFalse(world.scape.lamps.isEmpty)
+            let slabs = slabs(world.scape)
+            for lamp in world.scape.lamps {
+                let rect = CGRect(x: lamp.0 - foot, y: lamp.1 - foot, width: foot * 2, height: foot * 2)
+                let surface = world.scape.worldLayout.surface(for: rect)
+                XCTAssertTrue(surface == .activeSidewalk || surface == .activePlaza,
+                              "Street lamp outside a sidewalk or plaza at \(lamp)")
+                XCTAssertFalse(world.paths.canyon?.rim.intersects(rect) == true)
+                XCTAssertFalse(roads.contains { $0.intersects(rect) }, "\(world.name) lamp at \(lamp) stands in asphalt")
+                XCTAssertFalse(slabs.contains { $0.rect.intersects(rect) }, "\(world.name) lamp at \(lamp) straddles a podium")
+            }
+        }
+    }
+
+    func testEveryParkedCarFitsAStreetLevelStallOrBay() throws {
+        for world in worlds {
+            let plan = world.paths.placement
+            let registered = world.paths.occupancy.footprints.filter { $0.tag == .parkedCar }.map(\.rect)
+            let slabs = slabs(world.scape).map(\.rect)
+            let lots = world.scape.parkingLots
+            let bays = world.scape.parkingBays
+            let commute = plan.commuteSpots.values.flatMap { $0 }
+            let reserved = commute + Array(plan.fleetSpots.values)
+            XCTAssertFalse(commute.isEmpty, world.name)
+            let footprints = reserved.map(\.footprint)
+            XCTAssertEqual(registered.count, footprints.count, "Only physical parking reservations belong in occupancy")
+            for (index, footprint) in footprints.enumerated() {
+                XCTAssertTrue(registered.contains(footprint), "\(world.name) unregistered \(footprint)")
+                XCTAssertFalse(slabs.contains { $0.intersects(footprint) }, "\(world.name) \(footprint) clips a slab")
+                XCTAssertFalse(footprints.dropFirst(index + 1).contains { $0.intersects(footprint) },
+                               "\(world.name) overlapping parking placements at \(footprint)")
+            }
+            for spot in reserved {
+                XCTAssertEqual(spot.surfaceZ, 0, world.name)
+                switch spot.target {
+                case let .lot(id, index):
+                    let lot = try XCTUnwrap(lots.first { $0.id == id })
+                    guard lot.stalls.indices.contains(index) else {
+                        XCTFail("\(id) has no stall \(index)")
+                        continue
+                    }
+                    let stall = lot.stalls[index]
+                    XCTAssertEqual(spot.center, stall.center)
+                    XCTAssertEqual(spot.heading, stall.heading)
+                    XCTAssertTrue(stall.rect.contains(spot.footprint))
+                case .bay:
+                    XCTAssertTrue(bays.contains(spot), "\(world.name) commute target is not a street bay")
+                }
+            }
+
+            let vehicleFrame = settledVehicles(in: world)
+            let settled = vehicleFrame.commuteByPlotID
+            XCTAssertFalse(settled.values.allSatisfy(\.isEmpty), "\(world.name) never showed a commuter")
+            for (plotID, cars) in settled {
+                for car in cars {
+                    XCTAssertTrue(car.parked, car.id)
+                    XCTAssertEqual(car.surfaceZ, 0, car.id)
+                    XCTAssertEqual(CityVoxelVehicles.depthBox(for: car).minZ, 0, car.id)
+                    let asset = try XCTUnwrap(vehicleFrame.assets[car.id])
+                    let assigned = try XCTUnwrap(asset.spot)
+                    XCTAssertEqual(asset.plotID, plotID)
+                    XCTAssertEqual(asset.phase, .parked)
+                    XCTAssertTrue(reserved.contains(assigned), "\(car.id) not in the physical parking inventory")
+                    XCTAssertEqual(assigned.center, car.worldPosition)
+                    XCTAssertEqual(assigned.heading, car.voxelHeading.direction)
+                    XCTAssertTrue(assigned.footprint.contains(car.groundFootprint))
+                }
+            }
+        }
+    }
+
+    func testActivitiesAndPlazasStandWhollyOnOneSurface() {
+        for world in worlds {
+            let roads = asphalt(world)
+            let slabs = slabs(world.scape)
+            for (plotID, scene) in world.paths.placement.activities {
+                let rect = scene.footprint
+                XCTAssertFalse(roads.contains { $0.intersects(rect) }, "\(world.name) \(plotID) activity on asphalt")
+                if scene.z > 0 {
+                    XCTAssertTrue(slabs.contains { !$0.civic && $0.rect.contains(rect) }, "\(world.name) \(plotID) plaza activity off its slab")
+                } else {
+                    XCTAssertFalse(slabs.contains { $0.rect.intersects(rect) }, "\(world.name) \(plotID) meadow activity on a podium wall")
+                }
+            }
+            for plaza in world.scape.plazas {
+                let rect = CGRect(x: plaza.x - CityPlaza.fountainRadius, y: plaza.y - CityPlaza.fountainRadius,
+                                  width: CityPlaza.fountainRadius * 2, height: CityPlaza.fountainRadius * 2)
+                XCTAssertFalse(roads.contains { $0.intersects(rect) }, "\(world.name) plaza fountain at \(plaza.x),\(plaza.y) on asphalt")
+                XCTAssertTrue(slabs.contains { !$0.civic && $0.rect.contains(rect) } || !slabs.contains { $0.rect.intersects(rect) },
+                              "\(world.name) plaza fountain at \(plaza.x),\(plaza.y) straddles a podium wall")
+            }
+        }
+    }
+
+}
+
+@MainActor
+final class CanyonTerrainTests: XCTestCase {
+    private let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+
+    func testAllColbyLandingsRemainClearThroughBothExtremes() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let terrain = try XCTUnwrap(paths.canyon)
+        let sites = scape.plots.filter(\.isCivic)
+        XCTAssertEqual(sites.count, 21)
+        XCTAssertEqual(CanyonTerrain.auditPlacement(plots: sites, terrain: terrain), 0)
+        XCTAssertGreaterThan(CanyonTerrain.auditPlacement(plots: sites, terrain: nil), 0)
+        let clipped = CanyonTerrain(rim: terrain.rim.insetBy(dx: terrain.rim.width / 4, dy: 0), plots: sites)
+        XCTAssertGreaterThan(CanyonTerrain.auditPlacement(plots: sites, terrain: clipped), 0)
+        XCTAssertGreaterThan(Set(terrain.landingSites.values.map(\.restingDeckZ)).count, 1)
+        let poses = CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: [:], terrain: terrain)
+        XCTAssertEqual(poses.count, sites.count)
+        for plot in sites {
+            let pose = try XCTUnwrap(poses[plot.id])
+            let site = try XCTUnwrap(terrain.landingSites[plot.id])
+            XCTAssertEqual(pose.powered, (plot.node.cpu?.allocated ?? 0) > 0 && plot.node.acceptsAllocations, plot.id)
+            let idle = site.pose(powered: false), active = site.pose(powered: true)
+            let contact = try XCTUnwrap(terrain.bedrockZ(at: site.contactPoint))
+            XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), CanyonTerrain.waterZ, accuracy: 0.0001)
+            XCTAssertEqual(idle.undersideZ, contact, accuracy: 0.0001)
+            XCTAssertLessThan(contact, CanyonTerrain.waterZ)
+            XCTAssertGreaterThan(idle.deckZ, CanyonTerrain.waterZ)
+            XCTAssertTrue((CGFloat(1)...2).contains(idle.deckZ - contact), "settled sites crush to a shallow talus skirt")
+            XCTAssertLessThan(idle.deckZ, 0)
+            XCTAssertGreaterThan(active.deckZ, 0)
+            XCTAssertGreaterThan(active.undersideZ, contact)
+            XCTAssertEqual(terrain.waterSurface(at: site.contactPoint), CanyonTerrain.waterZ)
+            let anchor = site.powerAnchor
+            XCTAssertEqual(terrain.bedrockZ(at: CGPoint(x: anchor.x, y: anchor.y)), anchor.z)
+            XCTAssertEqual(active.tetherSocket.z - idle.tetherSocket.z, active.deckZ - idle.deckZ, accuracy: 0.0001)
+            for other in sites where other.id != plot.id {
+                XCTAssertFalse(site.sweptFootprint.intersects(try XCTUnwrap(terrain.landingSites[other.id]).sweptFootprint))
+            }
+            XCTAssertNil(idle.waterfall)
+            if plot.civicArchetype == .assembly {
+                let fall = try XCTUnwrap(active.waterfall)
+                let surface = try XCTUnwrap(terrain.waterSurface(at: CGPoint(x: fall.impact.x, y: fall.impact.y)))
+                XCTAssertEqual(fall.impact.z, surface)
+                XCTAssertEqual(paths.terrain.elevation(fall.impact.x, fall.impact.y), surface)
+                XCTAssertEqual(fall.lip.z, active.deckZ)
+                let density = CityVoxelProps.islandTexelsPerUnit
+                let reach = CGFloat(CityVoxelProps.islandSpillHalfWidth(depth: Int((plot.d * density).rounded()))) / density
+                for offset in [-reach, reach] {
+                    let splash = CGPoint(x: fall.impact.x + 0.27, y: fall.impact.y + offset)
+                    XCTAssertEqual(terrain.waterSurface(at: splash), surface, "\(plot.id) spill sheet should land on water")
+                }
+            } else { XCTAssertNil(active.waterfall) }
+        }
+    }
+
+    func testWaterfallGeometryStopsOnWaterAndNeverRunsOnFailedAssembly() throws {
+        let snapshot = CityRenderHarness.colbySnapshot(date: date)
+        let scape = CityScape.build(snapshot: snapshot)
+        let plot = try XCTUnwrap(scape.plots.first { $0.isCivic && $0.civicArchetype == .assembly && $0.mode == .lit })
+        let site = LandingSite(plot: plot)
+        let pose = site.pose(for: plot, ruin: nil)
+        let fall = try XCTUnwrap(pose.waterfall)
+        let density = CityVoxelProps.islandTexelsPerUnit
+        let span = CityVoxelProps.islandSpillHalfWidth(depth: Int((plot.d * density).rounded()))
+        for phase in 0..<4 {
+            let water = CityVoxelProps.islandWaterfall(halfWidth: span, drop: fall.dropTexels, phase: phase)
+            XCTAssertEqual(pose.deckZ + water.worldBottom * CityScale.islandScale, CanyonTerrain.waterZ, accuracy: 0.0001)
+        }
+        for tier in [RuinTier.quarantined, .abandoned, .collapsed] {
+            let failed = try XCTUnwrap(CanyonTerrain.sitePoses(plots: [plot], ruinTiers: [plot.id: tier])[plot.id])
+            XCTAssertFalse(failed.powered)
+            XCTAssertNil(failed.waterfall)
+            XCTAssertEqual(failed.undersideZ, site.bedrockContactZ)
+        }
+        let reclaimed = try XCTUnwrap(CanyonTerrain.sitePoses(plots: [plot], ruinTiers: [:], reclaimed: [plot.id])[plot.id])
+        XCTAssertEqual(reclaimed, site.pose(powered: false))
+        XCTAssertLessThan(reclaimed.deckZ, 0)
+        XCTAssertNil(reclaimed.waterfall)
+    }
+
+    func testCanyonWaterIsContinuousBelowTheRimTerraces() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let canyon = try XCTUnwrap(paths.canyon)
+        let interior = canyon.rim.insetBy(dx: 9, dy: 9)
+        XCTAssertFalse(interior.isEmpty)
+        var terraces = Set<CGFloat>()
+        for y in stride(from: canyon.rim.minY + 2, to: canyon.rim.maxY - 2, by: 1.5) {
+            for x in stride(from: canyon.rim.minX + 2, to: canyon.rim.maxX - 2, by: 0.5) {
+                let point = CGPoint(x: x, y: y)
+                if interior.contains(point) {
+                    XCTAssertEqual(canyon.waterSurface(at: point), CanyonTerrain.waterZ, "\(point)")
+                    XCTAssertEqual(paths.terrain.elevation(x, y), CanyonTerrain.waterZ, "\(point)")
+                } else if let bed = canyon.bedrockZ(at: point) {
+                    if bed > CanyonTerrain.waterZ { terraces.insert(bed) }
+                    XCTAssertEqual(paths.terrain.elevation(x, y), max(bed, CanyonTerrain.waterZ), "\(point)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(terraces.count, 8)
+        XCTAssertFalse(canyon.paint.water.isEmpty)
+    }
+
+    func testFramePoseControlsIslandHitsOccupantsAndEmitters() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.civicSnapshot(date: date))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let world = CityWorldSimulation()
+        world.reconcile(scape: scape, date: date, reduceMotion: true)
+        let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
+        let sample = CityPalette.sample(t: 0.94)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        renderer.sitePoses = frame.sitePoses
+        let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
+        let camera = CityCamera(scale: 1, translation: CGSize(width: 5000, height: 5000))
+        let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: CGSize(width: 10000, height: 10000), band: .street)
+        renderer.voxelFrame = field
+        renderer.gatherCivicLights(into: field, plan: plan)
+        for plot in scape.plots where plot.isCivic {
+            let pose = try XCTUnwrap(frame.sitePoses[plot.id])
+            var queue = CityLiveQueue()
+            renderer.enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: renderer.shadowPainter(field.lighting),
+                                          lighting: field.lighting, band: .street, wind: .init(date: date, speed: 1),
+                                          cpuLoad: plot.cpuFraction ?? 0, visible: .infinite, hitSink: CitySceneHitSink())
+            let islandID = "island.\(plot.id)"
+            let pieces = queue.entities
+            let base = try XCTUnwrap(pieces.first { $0.id == islandID })
+            XCTAssertEqual(base.box, pose.islandBox)
+            XCTAssertEqual(base.hitTarget, .civicIsland(plot.id))
+            let silo = try XCTUnwrap(pieces.first { $0.id == "\(islandID).silo" })
+            XCTAssertEqual(silo.box.minZ, pose.deckZ, accuracy: 0.0001)
+            let halls = pieces.filter { $0.id.hasPrefix("\(islandID).hall.") }
+            XCTAssertFalse(halls.isEmpty, plot.id)
+            for hall in halls {
+                XCTAssertEqual(hall.box.minZ, pose.deckZ, accuracy: 0.0001)
+            }
+            let anchor = pose.site.powerAnchor
+            let point = IsoProjection.project(anchor.x, anchor.y, anchor.z)
+            let query = field.lightQuery(at: point, surfaceZ: anchor.z, around: nil)
+            let lights = query.map { field.lights($0, extent: 1.8, zRange: 0...0) } ?? []
+            XCTAssertEqual(lights.contains { $0.color == 0x65DEFF }, pose.powered, plot.id)
+        }
+    }
+}

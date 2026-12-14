@@ -1,0 +1,739 @@
+{
+  "cpuNodes" : [
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 128
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 524288
+      },
+      "name" : "n3",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "cpu" : {
+        "allocated" : 32,
+        "total" : 64
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+        {
+          "cpus" : 24,
+          "elapsedSeconds" : 600,
+          "id" : "4821971",
+          "limitSeconds" : 3600,
+          "memoryMB" : 131072,
+          "name" : "structure-index",
+          "nodeList" : "n4",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 3000,
+          "state" : "RUNNING",
+          "user" : "qzhou29"
+        },
+        {
+          "cpus" : 8,
+          "elapsedSeconds" : 1900,
+          "id" : "4821972",
+          "limitSeconds" : 7200,
+          "memoryMB" : 65536,
+          "name" : "merge-shards",
+          "nodeList" : "n4",
+          "partition" : "normal",
+          "reason" : "",
+          "remainingSeconds" : 5300,
+          "state" : "RUNNING",
+          "user" : "akim12"
+        }
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 249037,
+        "total" : 262144
+      },
+      "name" : "n4",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "cpu" : {
+        "allocated" : 0,
+        "total" : 32
+      },
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "memoryMB" : {
+        "allocated" : 0,
+        "total" : 131072
+      },
+      "name" : "n9",
+      "partitions" : [
+        "normal"
+      ],
+      "state" : "DRAIN",
+      "stateLabel" : "Draining",
+      "status" : "drain"
+    },
+    {
+      "gres" : [
+
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "cpu",
+      "name" : "n12",
+      "partitions" : [
+        "debug"
+      ],
+      "state" : "UNKNOWN",
+      "stateLabel" : "Unknown",
+      "status" : "unknown"
+    }
+  ],
+  "cpuPending" : [
+    {
+      "cpus" : 24,
+      "id" : "4821973",
+      "limitSeconds" : 72000,
+      "memoryMB" : 65536,
+      "name" : "batch-index",
+      "partition" : "normal",
+      "reason" : "ReqNodeNotAvail",
+      "user" : "dlopez27"
+    },
+    {
+      "cpus" : 12,
+      "id" : "4821974",
+      "limitSeconds" : 7200,
+      "name" : "decode-records",
+      "partition" : "debug",
+      "reason" : "Priority",
+      "user" : "qzhou29"
+    }
+  ],
+  "generatedAt" : 810691200,
+  "incomplete" : [
+
+  ],
+  "nodes" : [
+    {
+      "gres" : [
+        {
+          "count" : 8,
+          "gpuType" : "H200",
+          "profile" : "h200",
+          "used" : 8,
+          "vramGB" : 141
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 52400,
+          "id" : "4821137",
+          "limitSeconds" : 86400,
+          "name" : "forecast-rl",
+          "nodeList" : "n1",
+          "reason" : "",
+          "remainingSeconds" : 34000,
+          "state" : "RUNNING",
+          "user" : "avery"
+        },
+        {
+          "elapsedSeconds" : 18200,
+          "id" : "4821140",
+          "limitSeconds" : 43200,
+          "name" : "gpt2-sft",
+          "nodeList" : "n1",
+          "reason" : "",
+          "remainingSeconds" : 25000,
+          "state" : "RUNNING",
+          "user" : "akim12"
+        },
+        {
+          "elapsedSeconds" : 71000,
+          "id" : "4821155",
+          "limitSeconds" : 86400,
+          "name" : "sweep-7b",
+          "nodeList" : "n1",
+          "reason" : "",
+          "remainingSeconds" : 15400,
+          "state" : "RUNNING",
+          "user" : "mgarcia"
+        },
+        {
+          "elapsedSeconds" : 3600,
+          "id" : "4821161",
+          "limitSeconds" : 7200,
+          "name" : "eval-suite",
+          "nodeList" : "n1",
+          "reason" : "",
+          "remainingSeconds" : 3600,
+          "state" : "RUNNING",
+          "user" : "tchen"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n1",
+      "partitions" : [
+
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 8,
+          "gpuType" : "H200",
+          "profile" : "h200",
+          "used" : 5,
+          "vramGB" : 141
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 61300,
+          "id" : "4821201",
+          "limitSeconds" : 172800,
+          "name" : "pretrain-13b",
+          "nodeList" : "n2",
+          "reason" : "",
+          "remainingSeconds" : 111500,
+          "state" : "RUNNING",
+          "user" : "slee9"
+        },
+        {
+          "elapsedSeconds" : 9100,
+          "id" : "4821202",
+          "limitSeconds" : 28800,
+          "name" : "kalshi-ppo",
+          "nodeList" : "n2",
+          "reason" : "",
+          "remainingSeconds" : 19700,
+          "state" : "RUNNING",
+          "user" : "avery"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n2",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "RTX PRO 6000",
+          "profile" : "rtxpro6000",
+          "used" : 4,
+          "vramGB" : 96
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 12900,
+          "id" : "4821310",
+          "limitSeconds" : 21600,
+          "name" : "sdxl-lora",
+          "nodeList" : "gpu-n3",
+          "reason" : "",
+          "remainingSeconds" : 8700,
+          "state" : "RUNNING",
+          "user" : "jpatel"
+        },
+        {
+          "elapsedSeconds" : 30100,
+          "id" : "4821311",
+          "limitSeconds" : 43200,
+          "name" : "whisper-ft",
+          "nodeList" : "gpu-n3",
+          "reason" : "",
+          "remainingSeconds" : 13100,
+          "state" : "RUNNING",
+          "user" : "mgarcia"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "gpu-n3",
+      "partitions" : [
+
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "RTX PRO 6000",
+          "profile" : "rtxpro6000",
+          "used" : 0,
+          "vramGB" : 96
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "name" : "gpu-n4",
+      "partitions" : [
+
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "A100",
+          "profile" : "a100",
+          "used" : 4,
+          "vramGB" : 80
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 78800,
+          "id" : "4821407",
+          "limitSeconds" : 86400,
+          "name" : "llama-dpo",
+          "nodeList" : "n5",
+          "reason" : "",
+          "remainingSeconds" : 7600,
+          "state" : "RUNNING",
+          "user" : "nguyen"
+        },
+        {
+          "elapsedSeconds" : 5400,
+          "id" : "4821408",
+          "limitSeconds" : 10800,
+          "name" : "reward-model",
+          "nodeList" : "n5",
+          "reason" : "",
+          "remainingSeconds" : 5400,
+          "state" : "RUNNING",
+          "user" : "akim12"
+        },
+        {
+          "elapsedSeconds" : 45000,
+          "id" : "4821412",
+          "limitSeconds" : 64800,
+          "name" : "rm-bench",
+          "nodeList" : "n5",
+          "reason" : "",
+          "remainingSeconds" : 19800,
+          "state" : "RUNNING",
+          "user" : "fbaker"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n5",
+      "partitions" : [
+
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "A100",
+          "profile" : "a100",
+          "used" : 2,
+          "vramGB" : 80
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 25200,
+          "id" : "4821450",
+          "limitSeconds" : 50400,
+          "name" : "vit-train",
+          "nodeList" : "n6",
+          "reason" : "",
+          "remainingSeconds" : 25200,
+          "state" : "RUNNING",
+          "user" : "tchen"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n6",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "A100",
+          "profile" : "a100",
+          "used" : 0,
+          "vramGB" : 80
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "name" : "n7",
+      "partitions" : [
+
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "A100",
+          "profile" : "a100",
+          "used" : 0,
+          "vramGB" : 80
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "name" : "n8",
+      "partitions" : [
+
+      ],
+      "state" : "DRAIN",
+      "stateLabel" : "Draining",
+      "status" : "drain"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 6,
+          "gpuType" : "L40S",
+          "profile" : "l40s",
+          "used" : 6,
+          "vramGB" : 48
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 14700,
+          "id" : "4821518",
+          "limitSeconds" : 36000,
+          "name" : "video-diff",
+          "nodeList" : "gpu-n9",
+          "reason" : "",
+          "remainingSeconds" : 21300,
+          "state" : "RUNNING",
+          "user" : "jpatel"
+        },
+        {
+          "elapsedSeconds" : 8200,
+          "id" : "4821519",
+          "limitSeconds" : 14400,
+          "name" : "clip-finetune",
+          "nodeList" : "gpu-n9",
+          "reason" : "",
+          "remainingSeconds" : 6200,
+          "state" : "RUNNING",
+          "user" : "slee9"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "gpu-n9",
+      "partitions" : [
+
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 6,
+          "gpuType" : "L40S",
+          "profile" : "l40s",
+          "used" : 3,
+          "vramGB" : 48
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 19900,
+          "id" : "4821555",
+          "limitSeconds" : 28800,
+          "name" : "tts-train",
+          "nodeList" : "n10",
+          "reason" : "",
+          "remainingSeconds" : 8900,
+          "state" : "RUNNING",
+          "user" : "mgarcia"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n10",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 6,
+          "gpuType" : "L40S",
+          "profile" : "l40s",
+          "used" : 0,
+          "vramGB" : 48
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "name" : "n11",
+      "partitions" : [
+
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "L4",
+          "profile" : "l4",
+          "used" : 1,
+          "vramGB" : 24
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 2700,
+          "id" : "4821602",
+          "limitSeconds" : 7200,
+          "name" : "onnx-export",
+          "nodeList" : "gpu-n12",
+          "reason" : "",
+          "remainingSeconds" : 4500,
+          "state" : "RUNNING",
+          "user" : "nguyen"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "gpu-n12",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 4,
+          "gpuType" : "L4",
+          "profile" : "l4",
+          "used" : 0,
+          "vramGB" : 24
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "name" : "n13",
+      "partitions" : [
+
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 7,
+          "gpuType" : "MIG 1g.20gb",
+          "profile" : "mig",
+          "used" : 5,
+          "vramGB" : 20
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 11300,
+          "id" : "4821651",
+          "limitSeconds" : 21600,
+          "name" : "infer-batch",
+          "nodeList" : "n14",
+          "reason" : "",
+          "remainingSeconds" : 10300,
+          "state" : "RUNNING",
+          "user" : "fbaker"
+        },
+        {
+          "elapsedSeconds" : 6100,
+          "id" : "4821652",
+          "limitSeconds" : 10800,
+          "name" : "emb-index",
+          "nodeList" : "n14",
+          "reason" : "",
+          "remainingSeconds" : 4700,
+          "state" : "RUNNING",
+          "user" : "akim12"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n14",
+      "partitions" : [
+
+      ],
+      "state" : "MIXED",
+      "stateLabel" : "Mixed",
+      "status" : "partial"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 7,
+          "gpuType" : "MIG 1g.20gb",
+          "profile" : "mig",
+          "used" : 0,
+          "vramGB" : 20
+        }
+      ],
+      "jobs" : [
+
+      ],
+      "kind" : "gpu",
+      "name" : "n15",
+      "partitions" : [
+
+      ],
+      "state" : "IDLE",
+      "stateLabel" : "Idle",
+      "status" : "idle"
+    },
+    {
+      "gres" : [
+        {
+          "count" : 8,
+          "gpuType" : "H200",
+          "profile" : "h200",
+          "used" : 8,
+          "vramGB" : 141
+        }
+      ],
+      "jobs" : [
+        {
+          "elapsedSeconds" : 80300,
+          "id" : "4821701",
+          "limitSeconds" : 86400,
+          "name" : "forecast-rl-2",
+          "nodeList" : "n16",
+          "reason" : "",
+          "remainingSeconds" : 6100,
+          "state" : "RUNNING",
+          "user" : "avery"
+        },
+        {
+          "elapsedSeconds" : 33900,
+          "id" : "4821704",
+          "limitSeconds" : 57600,
+          "name" : "grpo-large",
+          "nodeList" : "n16",
+          "reason" : "",
+          "remainingSeconds" : 23700,
+          "state" : "RUNNING",
+          "user" : "jpatel"
+        }
+      ],
+      "kind" : "gpu",
+      "name" : "n16",
+      "partitions" : [
+
+      ],
+      "state" : "ALLOCATED",
+      "stateLabel" : "Allocated",
+      "status" : "busy"
+    }
+  ],
+  "pending" : [
+    {
+      "id" : "4821801",
+      "limitSeconds" : 57600,
+      "name" : "optuna-sweep",
+      "reason" : "Resources",
+      "user" : "tchen"
+    },
+    {
+      "id" : "4821802",
+      "limitSeconds" : 86400,
+      "name" : "data-parallel",
+      "reason" : "Resources",
+      "user" : "mgarcia"
+    },
+    {
+      "id" : "4821803",
+      "limitSeconds" : 43200,
+      "name" : "rl-tune",
+      "reason" : "Priority",
+      "user" : "slee9"
+    },
+    {
+      "id" : "4821804",
+      "limitSeconds" : 14400,
+      "name" : "eval-hold",
+      "reason" : "Dependency",
+      "user" : "nguyen"
+    }
+  ],
+  "queuePublished" : true
+}

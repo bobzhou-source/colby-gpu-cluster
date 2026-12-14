@@ -1,0 +1,502 @@
+import SwiftUI
+import XCTest
+@testable import ColbyGPUCluster
+
+@MainActor
+final class CityLightingTests: XCTestCase {
+
+    func testNightKeepsAmbientAndLocalLightUnderTheMoon() {
+        let lighting = CityLighting.sample(palette: CityPalette.sample(t: 0))
+
+        XCTAssertGreaterThan(lighting.directionalIntensity, 0)
+        XCTAssertEqual(lighting.shadowOpacity, 0)
+        XCTAssertGreaterThan(lighting.contactOpacity, 0)
+        XCTAssertGreaterThan(lighting.ambientIntensity, 0)
+        XCTAssertGreaterThan(lighting.localLightIntensity, 0.9)
+    }
+
+    func testMiddayCastsAShorterButStrongerShadowThanLowSun() {
+        let noon = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
+        let lowSun = CityLighting.sample(palette: CityPalette.sample(t: 0.72))
+        let middayCast = noon.displacement(height: 10)
+        let eveningCast = lowSun.displacement(height: 10)
+
+        XCTAssertGreaterThan(hypot(middayCast.width, middayCast.height), 0)
+        XCTAssertLessThan(hypot(middayCast.width, middayCast.height), hypot(eveningCast.width, eveningCast.height))
+        XCTAssertGreaterThan(noon.shadowOpacity, lowSun.shadowOpacity)
+        XCTAssertGreaterThan(lowSun.shadowOpacity, 0)
+    }
+
+    func testMorningAndAfternoonCastTowardOppositeSidesOfTheScreen() {
+        let morning = CityLighting.sample(palette: CityPalette.sample(t: 0.34))
+        let afternoon = CityLighting.sample(palette: CityPalette.sample(t: 0.73))
+
+        let origin = IsoProjection.project(0, 0)
+        let morningTip = IsoProjection.project(
+            CGFloat(morning.shadowOffset.width),
+            CGFloat(morning.shadowOffset.height)
+        )
+        let afternoonTip = IsoProjection.project(
+            CGFloat(afternoon.shadowOffset.width),
+            CGFloat(afternoon.shadowOffset.height)
+        )
+        XCTAssertLessThan(morningTip.x - origin.x, 0)
+        XCTAssertGreaterThan(afternoonTip.x - origin.x, 0)
+        XCTAssertLessThan(morningTip.y - origin.y, 0)
+        XCTAssertLessThan(afternoonTip.y - origin.y, 0)
+    }
+
+    func testFullDayPrintedSkyAndLightingHaveContinuousValuesAndTangents() {
+        func channels(_ time: Double) -> [Double] {
+            let p = CityPalette.sample(t: time)
+            let l = CityLighting.sample(palette: p)
+            let point = CityRenderer.printedCelestialAnchor(arc: CityLighting.celestialPosition(palette: p))
+            return [Double(point.x), Double(point.y), p.sunOpacity, p.moonOpacity,
+                    p.skyTop.r / 255, p.skyHorizon.b / 255, p.tintAmount, p.night,
+                    p.dayAmount, l.shadowOpacity, l.altitude, l.screenSide, l.directionalIntensity,
+                    l.ambientIntensity, l.localLightIntensity, l.contactOpacity,
+                    Double(l.shadowOffset.width) / 16, Double(l.shadowOffset.height) / 16]
+        }
+        // Sample the clock seam, palette stops, and the eased orbit's joins exactly.
+        let h = 1e-7
+        let joins = [0.18, 0.23, 0.24, 0.25, 0.27, 0.285, 0.34, 0.66, 0.71, 0.73,
+                     0.735, 0.75, 0.77, 0.775, 0.79, 0.82, 0.88]
+        for t in (0...1440).map({ Double($0) / 1440 }) + joins {
+            let before = channels(t - h), at = channels(t), after = channels(t + h)
+            for i in at.indices {
+                let left = (at[i] - before[i]) / h
+                let right = (after[i] - at[i]) / h
+                XCTAssertLessThan(abs(left), 80, "Jump at \(t), channel \(i)")
+                XCTAssertEqual(left, right, accuracy: 0.002, "Cusp at \(t), channel \(i)")
+            }
+        }
+        for t in [0.25, 0.75] {
+            let p = CityPalette.sample(t: t)
+            XCTAssertEqual(p.sunOpacity, 0.5, accuracy: 1e-10)
+            XCTAssertEqual(p.moonOpacity, 0.5, accuracy: 1e-10)
+        }
+        XCTAssertEqual(CityPalette.sample(t: 0).sunOpacity, 0)
+        XCTAssertEqual(CityPalette.sample(t: 0.5).moonOpacity, 0)
+    }
+
+    func testMoonTerminatorStaysOnTheSameSideAllNight() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: -18_000)!
+        let midnight = Date(timeIntervalSince1970: 18_000)
+        var phases = Set<Bool>()
+        for day in 0..<31 {
+            let date = midnight.addingTimeInterval(Double(day) * 86_400)
+            let phase = CityLighting.waxing(at: date, calendar: calendar)
+            phases.insert(phase)
+            for hour in -6...6 {
+                XCTAssertEqual(CityLighting.waxing(at: date.addingTimeInterval(Double(hour) * 3600),
+                                                   calendar: calendar), phase)
+            }
+        }
+        XCTAssertEqual(phases, [true, false])
+    }
+
+    func testStormDimsAmbientAndDirectLightWithoutMovingItsSource() {
+        for t in [0.0, 0.25, 0.3, 0.5, 0.7, 0.75, 0.9] {
+            let palette = CityPalette.sample(t: t)
+            let clear = CityLighting.sample(palette: palette)
+            let storm = CityLighting.sample(palette: palette, storm: true)
+            XCTAssertEqual(storm.orbit, clear.orbit, "t=\(t)")
+            XCTAssertLessThan(storm.ambientIntensity, clear.ambientIntensity, "t=\(t)")
+            XCTAssertLessThan(storm.directionalIntensity, clear.directionalIntensity, "t=\(t)")
+        }
+    }
+
+    func testPodiumBlocksLowRoadBeamsAndLetsHighLampsClearTheLip() throws {
+        let sample = CityPalette.sample(t: 0)
+        let state = CityWorldSimulation().frame(scape: CityDioramaFixture.scape,
+            staticPaths: CityDioramaFixture.paths, date: CityDioramaFixture.snapshot.generatedAt,
+            band: .street, reduceMotion: true, sample: sample)
+        let slab = CityScale.plotSlabHeight
+        let footprint = CGRect(x: -1, y: -1, width: 2, height: 2)
+
+        func brightness(sourceHeight: CGFloat, material: LightReceiver.Material) throws -> Int {
+            let field = CityVoxelFrame(sample: sample, frame: state, time: 0, flash: 0,
+                                       cameraScale: 1, interacting: false)
+            field.emit(SIMD3(-1.5, 0, Float(sourceHeight)), 0xFFFFFF, 4, 1, beam: 0)
+            let receiver = LightReceiver(footprint: footprint, elevation: slab, material: material)
+            let pixels = try renderGrayscale(center: IsoProjection.project(0, 0, slab), side: 16) { context in
+                context.clip(to: receiver.path)
+                field.drawPools(context: &context, receiver: receiver)
+            }
+            return Int(pixels.max() ?? 0)
+        }
+
+        let open = try brightness(sourceHeight: slab, material: .pavement)
+        let blocked = try brightness(sourceHeight: slab, material: .podium)
+        let cleared = try brightness(sourceHeight: 4 * slab, material: .podium)
+        XCTAssertGreaterThan(open, 32)
+        XCTAssertLessThan(blocked, open / 4)
+        XCTAssertGreaterThan(cleared, open / 2)
+    }
+
+    func testProvinceNightKeepsStreetLampsLit() {
+        let scape = CityDioramaFixture.scape
+        let paths = CityDioramaFixture.paths
+        XCTAssertFalse(scape.lamps.isEmpty)
+        let content = CityBaseLayerPolicy.contentBounds(staticPaths: paths)
+        let scale: CGFloat = 0.4
+        let camera = CityCamera(scale: scale, translation: CGSize(width: -content.minX * scale, height: -content.minY * scale))
+        let size = CGSize(width: content.width * scale, height: content.height * scale)
+        XCTAssertEqual(ZoomBand(scale: scale), .province)
+        let date = Date(timeIntervalSince1970: 1_765_400_000)
+        let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths, date: date, band: .province, reduceMotion: true)
+        let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: size, band: .province)
+        let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0), frame: frame,
+                                   time: 0, flash: 0, cameraScale: scale, interacting: false)
+        renderer.gatherLights(into: field, plan: plan, band: .province, chasm: renderer.worksChasmBounds(), frame: frame, date: date)
+        let height = CGFloat(CityVoxelProps.lanternLightHeight)
+        let litLamps = scape.lamps.filter { lamp in
+            let anchor = IsoProjection.project(lamp.0, lamp.1, height)
+            guard let query = field.lightQuery(at: anchor, surfaceZ: height, around: nil) else { return false }
+            return field.lights(query, extent: 0, zRange: 0...0).contains { $0.color == 0xffad51 }
+        }
+        XCTAssertGreaterThan(litLamps.count, scape.lamps.count / 4, "street lamps must stay lit on the full-map view at night")
+    }
+
+    func testLocalPoolReducesCastShadowContrastOnlyWithinReach() throws {
+        let sample = CityPalette.sample(t: 0.5)
+        let state = CityWorldSimulation().frame(scape: CityDioramaFixture.scape,
+            staticPaths: CityDioramaFixture.paths, date: CityDioramaFixture.snapshot.generatedAt,
+            band: .street, reduceMotion: true, sample: sample)
+        let center = IsoProjection.project(0, 0)
+        let side = 96, middle = side / 2
+
+        func render(lamp: Bool) throws -> [UInt8] {
+            let field = CityVoxelFrame(sample: sample, frame: state, time: 0, flash: 0,
+                                       cameraScale: 1, interacting: false)
+            // Black changes the cast mask but adds no light under screen blending.
+            if lamp { field.emit(SIMD3(0, 0, 0.3), 0x000000, 2, 8) }
+            let area = CGRect(x: center.x - CGFloat(middle), y: center.y - CGFloat(middle),
+                              width: CGFloat(side), height: CGFloat(side))
+            let shade = CGRect(x: area.minX, y: area.minY, width: CGFloat(middle), height: area.height)
+            return try renderGrayscale(center: center, side: side) { context in
+                context.fill(Path(area), with: .color(.white))
+                field.drawGround(in: &context, footprint: CGRect(x: -6, y: -6, width: 12, height: 12), canyon: nil) {
+                    // Use an exact 8-bit alpha: a half-step rounds differently in the mask layer.
+                    $0.fill(Path(shade), with: .color(.black.opacity(128.0 / 255)))
+                }
+            }
+        }
+
+        let unlit = try render(lamp: false), lit = try render(lamp: true)
+        let row = middle * side + middle
+        let nearShadow = row - 3, nearClear = row + 3, farShadow = row - 32, farClear = row + 32
+        let unlitContrast = Int(unlit[nearClear]) - Int(unlit[nearShadow])
+        let litContrast = Int(lit[nearClear]) - Int(lit[nearShadow])
+        XCTAssertGreaterThan(unlitContrast, 32)
+        XCTAssertLessThan(litContrast, unlitContrast - 16)
+        XCTAssertEqual(lit[nearClear], unlit[nearClear])
+        XCTAssertEqual(lit[farShadow], unlit[farShadow])
+        XCTAssertEqual(lit[farClear], unlit[farClear])
+    }
+
+    private func renderGrayscale(center: CGPoint, side: Int,
+                                 draw: @escaping (inout GraphicsContext) -> Void) throws -> [UInt8] {
+        let size = CGFloat(side)
+        let canvas = Canvas { context, _ in
+            context.translateBy(x: size / 2 - center.x, y: size / 2 - center.y)
+            draw(&context)
+        }.frame(width: size, height: size)
+        let image = try XCTUnwrap(ImageRenderer(content: canvas).cgImage)
+        var bytes = [UInt8](repeating: 0, count: side * side)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: side, height: side,
+                bitsPerComponent: 8, bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+        }
+        return bytes
+    }
+
+}
+
+@MainActor
+final class CityUnifiedShadowsTests: XCTestCase {
+    func testDaylightCastsOppositeThePixelLightAndWetWeatherLeavesContact() {
+        for t in [0.76, 0.90, 0.05, 0.23, 0.25, 0.32, 0.5, 0.69, 0.75] {
+            let sample = CityPalette.sample(t: t)
+            let light = CityLighting.sample(palette: sample)
+            let sky = light.orbit
+            let ray = light.displacement(height: 20)
+            if sample.night < 0.3 && sample.dayAmount > 0 {
+                XCTAssertGreaterThan(light.shadowOpacity, 0)
+            } else {
+                XCTAssertEqual(light.shadowOpacity, 0)
+            }
+            XCTAssertGreaterThan(light.directionalIntensity, 0)
+            XCTAssertLessThanOrEqual(hypot(ray.width, ray.height), 32.00001)
+            XCTAssertLessThan(ray.width * CGFloat(sky.x) + ray.height * CGFloat(sky.y), 0)
+            XCTAssertEqual(ray.width * CGFloat(sky.y), ray.height * CGFloat(sky.x), accuracy: 0.00001)
+            let storm = CityLighting.sample(palette: sample, storm: true)
+            let rain = CityLighting.sample(palette: sample, rain: true)
+            XCTAssertEqual(storm.shadowOpacity, 0)
+            XCTAssertEqual(rain.shadowOpacity, 0)
+            XCTAssertGreaterThanOrEqual(storm.contactOpacity, 0.16)
+            XCTAssertGreaterThanOrEqual(rain.contactOpacity, 0.16)
+        }
+        for t in [0.25, 0.75] {
+            let a = CityLighting.sample(palette: CityPalette.sample(t: t - 0.00001))
+            let b = CityLighting.sample(palette: CityPalette.sample(t: t + 0.00001))
+            XCTAssertEqual(a.shadowOpacity, b.shadowOpacity, accuracy: 0.001)
+            XCTAssertEqual(a.shadowOffset.width, b.shadowOffset.width, accuracy: 0.01)
+            XCTAssertEqual(a.shadowOffset.height, b.shadowOffset.height, accuracy: 0.01)
+        }
+    }
+
+    private func coverage(_ image: CGImage) -> [UInt8] {
+        let data = image.dataProvider!.data! as Data
+        return stride(from: 3, to: data.count, by: 4).compactMap { data[$0] == 0 ? nil : data[$0] }
+    }
+
+    func testContactAloneShrinksAndFadesAsFeetLift() throws {
+        let light = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
+        var stack = CityVoxelStack(baseZ: 25)
+        stack.box(-10, -12, 25, 20, 24, 40, 0xFFFFFF)
+        stack.box(-10, -12, 25, 20, 24, 10, 0xFFFFFF)
+        let ground = coverage(try XCTUnwrap(stack.shadow(lighting: light, layer: .contact)).image)
+        let hop = coverage(try XCTUnwrap(stack.shadow(lighting: light, elevation: 12, layer: .contact)).image)
+        XCTAssertGreaterThan(ground.count, hop.count)
+        XCTAssertGreaterThan(try XCTUnwrap(ground.first), try XCTUnwrap(hop.first))
+        XCTAssertNil(stack.shadow(lighting: light, elevation: 26, layer: .contact))
+    }
+
+    func testStreetCastMatchesAnIndependentProjectionToTheLowerReceiver() throws {
+        let light = CityLighting.sample(palette: CityPalette.sample(t: 0.38))
+        let raised = CityScale.plotSlabHeightTexels
+        var stack = CityVoxelStack(baseZ: raised)
+        stack.box(7, 13, raised, 35, 22, 92, 0xFFFFFF)
+        let podium = try XCTUnwrap(stack.shadow(lighting: light, layer: .opaqueCast))
+        let street = try XCTUnwrap(stack.shadow(lighting: light, elevation: raised, layer: .opaqueCast))
+        let point = IsoProjection.project(20, 25)
+        let translated = CityRenderer.pavementCastAnchor(point, height: CityScale.plotSlabHeight,
+                                                         geometry: light.geometryKey)
+        let pitch = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+        // The live painter reuses the podium cast stamp. An independently
+        // rasterized street cast must agree within a single rounding texel.
+        XCTAssertEqual(translated.x - podium.anchor.x * pitch, point.x - street.anchor.x * pitch, accuracy: pitch)
+        XCTAssertEqual(translated.y - podium.anchor.y * pitch, point.y - street.anchor.y * pitch, accuracy: pitch)
+        XCTAssertGreaterThan(hypot(translated.x - point.x, translated.y - point.y), pitch)
+    }
+
+    func testRaisedBridgeCastsOntoTheWaterDatumNotTheRoadGrade() throws {
+        let bridge = CityVoxelProps.bridgeWaterCaster()
+        let litFromEast = CityLighting.sample(palette: CityPalette.sample(t: 0.29))
+        let litFromWest = CityLighting.sample(palette: CityPalette.sample(t: 0.68))
+        let stride = 3
+        let twilight = CityLighting.sample(palette: CityPalette.sample(t: 0.742))
+        XCTAssertNil(bridge.shadow(lighting: twilight, stride: stride, layer: .opaqueCast))
+        let east = try XCTUnwrap(bridge.shadow(lighting: litFromEast, stride: stride, layer: .opaqueCast))
+        let west = try XCTUnwrap(bridge.shadow(lighting: litFromWest, stride: stride, layer: .opaqueCast))
+        XCTAssertGreaterThan(east.anchor.x, west.anchor.x, "morning and evening cast toward opposite banks")
+        let eastInk = try XCTUnwrap(east.image.dataProvider?.data) as Data
+        let westInk = try XCTUnwrap(west.image.dataProvider?.data) as Data
+        XCTAssertNotEqual(eastInk, westInk)
+
+        let density = CityScale.groundTexelsPerWorldUnit
+        let drop = Int((-CityWaterline.surfaceZ * density).rounded())
+        let higher = try XCTUnwrap(bridge.shadow(lighting: litFromEast, stride: stride,
+                                               elevation: -drop, layer: .opaqueCast))
+        let pitch = IsoProjection.s * CGFloat(stride) / density
+        let water = IsoProjection.project(CityBridge.deck.midX, CityBridge.deck.midY, CityWaterline.surfaceZ)
+        let street = IsoProjection.project(CityBridge.deck.midX, CityBridge.deck.midY)
+        let delta = CityRenderer.pavementCastAnchor(.zero, height: CGFloat(drop) / density,
+                                                    geometry: litFromEast.geometryKey)
+        XCTAssertLessThan(delta.x, 0)
+        XCTAssertEqual(water.x - east.anchor.x * pitch, street.x - higher.anchor.x * pitch + delta.x, accuracy: pitch)
+        XCTAssertEqual(water.y - east.anchor.y * pitch,
+                       street.y - higher.anchor.y * pitch + delta.y + CityWaterline.screenDrop, accuracy: pitch)
+    }
+
+    func testCanyonFloorLightsCannotDisplaceARoofEmitterAtTheSameXY() throws {
+        let scape = CityDioramaFixture.scape, paths = CityDioramaFixture.paths
+        let frame = CityWorldSimulation().frame(scape: scape, staticPaths: paths,
+                                                date: Date(timeIntervalSince1970: 1_700_000_000),
+                                                band: .street, reduceMotion: false)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.9), frame: frame, time: 0,
+                                   flash: 0, cameraScale: 1, interacting: false)
+        for i in 0..<5 {
+            field.emit(SIMD3(2, 8, -16), 0x00EE00 + UInt32(i), 4, 4)
+        }
+        field.emit(SIMD3(2, 8, 8), 0xFFDDEE, 2, 1)
+        let deck = try XCTUnwrap(field.lightQuery(at: IsoProjection.project(2, 8, 3.5), surfaceZ: 3.5, around: nil))
+        XCTAssertTrue(field.lights(deck, extent: 0, zRange: 0...0).isEmpty)
+        XCTAssertEqual(field.lights(deck, extent: 0, zRange: 0...5).map(\.color), [0xFFDDEE])
+        let floor = try XCTUnwrap(field.lightQuery(at: IsoProjection.project(2, 8, -16), surfaceZ: -16, around: nil))
+        let below = field.lights(floor, extent: 0, zRange: 0...0)
+        XCTAssertEqual(below.count, 4)
+        XCTAssertFalse(below.contains { $0.color == 0xFFDDEE })
+    }
+
+}
+
+@MainActor
+final class CityVoxelLightingTests: XCTestCase {
+    private func block() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-12, -12, 0, 24, 24, 42, 0xBAA892, material: .stone)
+        return stack
+    }
+
+    private let cache = CityVoxelCache()
+    private var spriteID = 0
+
+    private func pixels(_ buffer: CityVoxelBuffer, at t: Double, lights: [CityPixelLight] = [],
+                        storm: Bool = false, flash: Bool = false) -> Data {
+        spriteID += 1
+        let stamp = cache.sprite(key: "test.\(spriteID)", angle: 0, sample: CityPalette.sample(t: t),
+                                 lights: lights, storm: storm, flash: flash,
+                                 modelScale: buffer.modelScale, stride: buffer.stride) { buffer }
+        return stamp.image.dataProvider!.data! as Data
+    }
+
+    func testDaylightFavorsTheRoofAtNoonAndChangesTheLitFacade() {
+        func surface(_ normal: SIMD3<Float>) -> CityVoxelBuffer {
+            let pixel = CityVoxelPixel(color: 0xA79886, alpha: 255, normal: normal, z: 0,
+                                       material: .matte, ao: 0, emission: 0, rim: 0)
+            return CityVoxelBuffer(width: 1, height: 1, anchor: CGPoint(x: 0.5, y: 0.5), pixels: [pixel])
+        }
+        func brightness(_ surface: CityVoxelBuffer, at t: Double, storm: Bool = false) -> Int {
+            pixels(surface, at: t, storm: storm).prefix(3).reduce(0) { $0 + Int($1) }
+        }
+
+        let roof = surface(SIMD3(0, 0, 1)), east = surface(SIMD3(1, 0, 0)), south = surface(SIMD3(0, 1, 0))
+        XCTAssertGreaterThan(brightness(roof, at: 0.5), brightness(east, at: 0.5))
+        XCTAssertGreaterThan(brightness(roof, at: 0.5), brightness(south, at: 0.5))
+        XCTAssertLessThan(brightness(roof, at: 0.5, storm: true), brightness(roof, at: 0.5))
+        XCTAssertGreaterThan(brightness(east, at: 0.34), brightness(south, at: 0.34))
+        XCTAssertGreaterThan(brightness(south, at: 0.735), brightness(east, at: 0.735))
+    }
+
+    func testPointLightUsesWorldDistanceAcrossRasterScalesAndRejectsBackFaces() {
+        // Keep the emitter on the cache's position grid; only the raster scale changes.
+        let lamp = CityPixelLight(position: SIMD3(128, -24, 96), color: 0x459FFF, radius: 40, intensity: 1)
+        var expectedGain: Int?
+        for modelScale in [1, 2, 4] {
+            for stride in [1, 2, 3, 6] {
+                let pitch = Float(stride * modelScale)
+                func surface(_ normal: SIMD3<Float>) -> CityVoxelBuffer {
+                    let pixel = CityVoxelPixel(color: 0x614745, alpha: 255, normal: normal, z: 76 / pitch,
+                                               material: .matte, ao: 0, emission: 0, rim: 0)
+                    let position = IsoProjection.project(117, -31, 76)
+                    let zero = IsoProjection.project(0, 0)
+                    let projectedPitch = CGFloat(pitch) * IsoProjection.s
+                    let anchor = CGPoint(x: 0.5 - (position.x - zero.x) / projectedPitch,
+                                         y: 0.5 - (position.y - zero.y) / projectedPitch)
+                    return CityVoxelBuffer(width: 1, height: 1, anchor: anchor, pixels: [pixel],
+                                           stride: stride, modelScale: Float(modelScale))
+                }
+                let front = surface(SIMD3(0, 0, 1)), back = surface(SIMD3(0, 0, -1))
+                let gain = Int(pixels(front, at: 0, lights: [lamp])[2]) - Int(pixels(front, at: 0)[2])
+                XCTAssertGreaterThan(gain, 35)
+                // One level of rounding can differ with the anchored dither.
+                XCTAssertEqual(Double(gain), Double(expectedGain ?? gain), accuracy: 1)
+                expectedGain = expectedGain ?? gain
+                XCTAssertEqual(pixels(back, at: 0, lights: [lamp]), pixels(back, at: 0))
+            }
+        }
+    }
+
+    func testNightEmissionFalloffAndLightning() {
+        func surface(emission: UInt8 = 0, rim: UInt8 = 0) -> CityVoxelBuffer {
+            let pixel = CityVoxelPixel(color: 0xE4A353, alpha: 255, normal: SIMD3(0, 0, 1), z: 0,
+                                       material: .glass, ao: 0, emission: emission, rim: rim)
+            return CityVoxelBuffer(width: 1, height: 1, anchor: CGPoint(x: 0.5, y: 0.5), pixels: [pixel])
+        }
+        let plain = pixels(surface(), at: 0)
+        let lit = pixels(surface(emission: 255), at: 0)
+        XCTAssertGreaterThan(lit[0], 225)
+        XCTAssertGreaterThan(Int(lit[1]), Int(plain[1]) + 70)
+        XCTAssertGreaterThan(lit[0], lit[2])
+        func bounce(_ z: Float) -> Data {
+            pixels(surface(), at: 0, lights: [CityPixelLight(position: SIMD3(0, 0, z), color: 0x459FFF, radius: 40, intensity: 1)])
+        }
+        XCTAssertGreaterThan(bounce(4)[2], bounce(28)[2])
+        XCTAssertGreaterThan(bounce(28)[2], plain[2])
+        XCTAssertEqual(bounce(40), plain)
+        let edge = surface(rim: 255)
+        XCTAssertGreaterThan(pixels(edge, at: 0, storm: true, flash: true)[2], pixels(edge, at: 0, storm: true)[2])
+    }
+
+    func testHeadlightDoesNotIlluminateWallsBehindOrBesideCar() {
+        let wall = CityVoxelPixel(color: 0xA79886, alpha: 255, normal: SIMD3(-1, 0, 0), z: 0,
+                                  material: .stone, ao: 0, emission: 0, rim: 0)
+        let surface = CityVoxelBuffer(width: 1, height: 1, anchor: CGPoint(x: 0.5, y: 0.5), pixels: [wall])
+        let dark = pixels(surface, at: 0)
+        func beam(_ heading: Int) -> Data {
+            let light = CityPixelLight(position: SIMD3(-12, 0, 0), color: 0xFFCA81,
+                                       radius: 40, intensity: 1, beamHeading: heading)
+            return pixels(surface, at: 0, lights: [light])
+        }
+        XCTAssertGreaterThan(Int(beam(0)[0]), Int(dark[0]) + 40)
+        XCTAssertEqual(beam(4), dark)
+        XCTAssertEqual(beam(8), dark)
+        XCTAssertEqual(beam(12), dark)
+    }
+
+    func testVehicleHasSixteenDistinctViewsAndWraps() {
+        let car = CityVehicle(id: "commuter", x: 0, y: 0, kind: .queued(RGB(r: 202, g: 71, b: 43)))
+        let stack = CityVoxelVehicles.appearance(for: car, headlightsOn: true).build()
+        let views = (0..<16).map { pixels(stack.rasterize(angle: $0), at: 0.95) }
+        XCTAssertEqual(Set(views).count, 16)
+        XCTAssertEqual(views[0], pixels(stack.rasterize(angle: 16), at: 0.95))
+        XCTAssertEqual(views[15], pixels(stack.rasterize(angle: -1), at: 0.95))
+        let front = stack.rasterize(angle: 2).pixels.filter { $0.emission > 0 }
+        let rear = stack.rasterize(angle: 10).pixels.filter { $0.emission > 0 }
+        XCTAssertTrue(front.contains { ($0.color & 255) > 140 })
+        XCTAssertTrue(rear.contains { ($0.color & 255) < 100 })
+    }
+
+    func testRelightingVoxelFacesPreservesSilhouetteAcrossHeadings() {
+        var model = block()
+        model.box(3, -9, 42, 6, 18, 7, 0x5E7493, material: .slate)
+        let lamp = CityPixelLight(position: SIMD3(20, 14, 46), color: 0x459FFF, radius: 32, intensity: 1)
+        for heading in [0, 4, 8, 12] {
+            let buffer = model.rasterize(angle: heading)
+            let day = pixels(buffer, at: 0.5)
+            let night = pixels(buffer, at: 0, lights: [lamp])
+            XCTAssertNotEqual(day, night)
+            XCTAssertTrue(buffer.pixels.contains { $0.alpha > 0 && $0.rim > 0 && $0.z > 0 })
+            let alpha = buffer.pixels.map(\.alpha)
+            XCTAssertEqual(stride(from: 3, to: day.count, by: 4).map { day[$0] }, alpha)
+            XCTAssertEqual(stride(from: 3, to: night.count, by: 4).map { night[$0] }, alpha)
+        }
+    }
+
+}
+
+@MainActor
+final class BrakeLightTests: XCTestCase {
+    func testRoadLampsProjectOppositeBeamsAndBrakingIntensifiesOnlyTheRear() throws {
+        var car = CityVehicle(id: "car", x: 0, y: 0, kind: .commute(RGB(r: 120, g: 150, b: 160)),
+                              voxelDirection: CGVector(dx: 1, dy: 1))
+        let front = car.voxelHeading.angle
+        let rear = (front + 8) & 15
+        func beams(_ car: CityVehicle, headlightsOn: Bool) -> [Int: SIMD2<Float>] {
+            var result: [Int: SIMD2<Float>] = [:]
+            CityVoxelVehicles.forEachLight(for: car, headlightsOn: headlightsOn) { _, _, radius, power, heading in
+                if let heading { result[heading] = SIMD2(radius, power) }
+            }
+            return result
+        }
+        let cruising = beams(car, headlightsOn: true)
+        XCTAssertEqual(Set(cruising.keys), [front, rear])
+        let tail = try XCTUnwrap(cruising[rear])
+        let head = try XCTUnwrap(cruising[front])
+        XCTAssertLessThan(tail.x, head.x)
+        XCTAssertLessThan(tail.y, head.y)
+
+        car.braking = true
+        let braking = beams(car, headlightsOn: true)
+        let brake = try XCTUnwrap(braking[rear])
+        XCTAssertEqual(braking[front], head)
+        XCTAssertGreaterThan(brake.x, tail.x)
+        XCTAssertGreaterThan(brake.y, tail.y)
+        XCTAssertEqual(beams(car, headlightsOn: false), [rear: brake])
+    }
+}

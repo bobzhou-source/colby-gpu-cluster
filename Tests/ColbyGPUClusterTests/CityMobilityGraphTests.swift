@@ -1,5 +1,6 @@
 import XCTest
 @testable import ColbyGPUCluster
+import CoreGraphics
 
 @MainActor
 final class CityMobilityGraphTests: XCTestCase {
@@ -29,18 +30,24 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertLessThan(down.start.x + CityScale.Vehicle.serviceTruck.width / 2, x - CityRoadNetwork.boulevardPaintHalfWidth)
         XCTAssertGreaterThan(up.start.x - CityScale.Vehicle.serviceTruck.width / 2, x)
         XCTAssertLessThan(up.start.x + CityScale.Vehicle.serviceTruck.width / 2, CityBridge.deck.maxX - CityBridge.walkwayWidth)
-        XCTAssertEqual(down.z(at: 4), CityBridge.deckCrownZ, accuracy: 1e-8)
-        XCTAssertLessThan(down.z(at: 0), down.z(at: 4))
+        let startZ = CityBridge.shared.surfaceZ(at: down.point(0))
+        let crownZ = CityBridge.shared.surfaceZ(at: down.point(4))
+        XCTAssertEqual(crownZ, CityBridge.deckCrownZ, accuracy: 1e-8)
+        XCTAssertLessThan(startZ, crownZ)
         XCTAssertEqual(down.id, joined.edges.first?.id)
         XCTAssertNotEqual(down.id, up.id)
-        let a = VehicleAgent(id: "a", path: south, style: .van, cruise: 4, start: start)
-        let b = VehicleAgent(id: "b", path: north, style: .sedan, cruise: 4, start: start)
-        let c = VehicleAgent(id: "c", path: joined, style: .taxi, cruise: 4, start: start)
-        let cars = [a.participant, b.participant, c.participant]
-        let index = CityMobilityGraph.LaneIndex(cars)
-        XCTAssertEqual(index.leader(of: cars[0], within: 7), 2)
-        XCTAssertNil(index.leader(of: cars[1], within: 7))
-        XCTAssertNil(index.leader(of: cars[2], within: 7))
+        let a = Driver(path: south, style: .van, cruise: 4, start: start)
+        let b = Driver(path: north, style: .sedan, cruise: 4, start: start)
+        let c = Driver(path: joined, style: .taxi, cruise: 4, start: start)
+        var cars = [a, b, c]
+        var reservations = CityTrafficControl.RoadState()
+        let nearby = Dictionary(grouping: cars.indices, by: { CityTrafficControl.Tile(cars[$0].position) })
+        let rules = CityTrafficControl(network: .empty)
+        let limits = rules.limits(["a", "b", "c"], &cars, state: &reservations, nearby: nearby,
+                                  pedestrians: [], at: start, dt: 1 / 30)
+        XCTAssertEqual(limits[0].gap, c.station - a.station - trafficHeadway(c.style, a.style), accuracy: 1e-8)
+        XCTAssertEqual(limits[1].gap, .infinity)
+        XCTAssertEqual(limits[2].gap, .infinity)
     }
 
     func testOnlyFullyReclaimedLocalFrontagesCloseAndArterialsStillRoute() throws {
@@ -89,7 +96,7 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertNotEqual(rolling.assets[car.id]?.position, car.worldPosition)
         let resumed = sample(1800)
         XCTAssertEqual(system.lastTrafficSteps, 0)
-        let asset = try XCTUnwrap(system.economy.vehicles[car.id])
+        let asset = try XCTUnwrap(resumed.assets[car.id])
         XCTAssertEqual(asset.phase, .parked)
         XCTAssertEqual(asset.position, asset.spot?.center)
         XCTAssertEqual(resumed.recentDropoffs.map(\.jobID), ["ride-0"])
@@ -170,4 +177,166 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertEqual(final.commuteByPlotID.values.joined().map(\.worldPosition), [spot.center])
         XCTAssertEqual(Set((first.recentDropoffs + final.recentDropoffs).map(\.jobID)), ["ride-0", "ride-1", "ride-2"])
     }
+}
+
+@MainActor
+final class CityTurningTests: XCTestCase {
+    func testBothLoopDirectionsVisitEveryYawWithoutSkippingAtSeam() {
+        for sign in [CGFloat(1), -1] {
+            let route = CityWorldDirector.RouteMetrics([(0, 0), (8, 0), (8, 8 * sign), (0, 8 * sign), (0, 0)])
+            let path = CityMobilityGraph.Path(route, loops: true)
+            var car = Driver(path: path, style: .van, cruise: 5, start: .distantPast)
+            var bins = Set<Int>()
+            let tick: CGFloat = 1 / 15
+            for _ in 0..<180 {
+                let before = car.heading, position = car.position
+                car.advance(car.cruise * tick, dt: tick)
+                let after = car.heading
+                let turn = atan2(before.dx * after.dy - before.dy * after.dx, before.dx * after.dx + before.dy * after.dy)
+                XCTAssertGreaterThanOrEqual(sign * turn, -1e-8)
+                XCTAssertLessThanOrEqual(abs(turn), Driver.maxYawRate * tick + 1e-8)
+                XCTAssertLessThanOrEqual(hypot(car.position.x - position.x, car.position.y - position.y), car.cruise * tick + 1e-8)
+                let bin = CityVehicleHeading(direction: after).angle
+                let change = abs(bin - CityVehicleHeading(direction: before).angle)
+                XCTAssertLessThanOrEqual(min(change, 16 - change), 1)
+                bins.insert(bin)
+            }
+            XCTAssertEqual(bins, Set(0..<16))
+        }
+    }
+
+    func testTailBeamAlwaysPointsAwayFromNoseAndNeverFloodsNeighbourLane() throws {
+        for bin in 0..<16 {
+            let angle = CGFloat(bin) * .pi / 8
+            let direction = CGVector(dx: cos(angle), dy: sin(angle))
+            var car = CityVehicle(id: "test", x: 40, y: 40, kind: .commute(CalmCityStyle.ink), voxelDirection: direction)
+            for braking in [false, true] {
+                car.braking = braking
+                var lights: [(radius: Float, power: Float, beam: Int?)] = []
+                CityVoxelVehicles.forEachLight(for: car, headlightsOn: true) { _, _, radius, power, beam in
+                    lights.append((radius, power, beam))
+                }
+                let tail = try XCTUnwrap(lights.first { $0.beam == ((bin + 8) & 15) })
+                let head = try XCTUnwrap(lights.first { $0.beam == bin })
+                XCTAssertEqual(tail.radius, braking ? 1.05 : 0.75, accuracy: 0.01)
+                XCTAssertEqual(tail.power, braking ? 0.58 : 0.34, accuracy: 0.01)
+                XCTAssertLessThan(tail.power, head.power)
+                let nose = SIMD3<Float>(Float(direction.dx), Float(direction.dy), 0)
+                let beam = CityVoxelStack.directions[try XCTUnwrap(tail.beam)]
+                XCTAssertEqual(CityPixelLighting.aperture(beam, -nose * 0.4, tail.radius), 0)
+                XCTAssertGreaterThan(CityPixelLighting.aperture(beam, nose * 0.4, tail.radius), 0.8)
+                let side = SIMD3<Float>(-nose.y, nose.x, 0)
+                XCTAssertEqual(CityPixelLighting.aperture(-beam, side - nose * 2, head.radius), 0)
+            }
+        }
+    }
+}
+
+@MainActor
+final class CityNavGraphTests: XCTestCase {
+    private var scape: CityScape { CityDioramaFixture.scape }
+    private var paths: CitySceneStaticPaths { CityDioramaFixture.paths }
+    private var graph: CityNavGraph { CityDioramaFixture.graph }
+
+    func testReclaimedSpursRemoveWalkwayNodesAndEdgesWithoutCuttingArterials() throws {
+        let stages = paths.roadFrontages.stages(Dictionary(uniqueKeysWithValues:
+            scape.plots.map { ($0.id, AbandonmentStage.reclaimed) }
+        ))
+        let closures = paths.roadFrontages.closures(stages: stages)
+        let originalNode = try XCTUnwrap(graph.nodes.first {
+            let point = CGPoint(x: $0.x, y: $0.y)
+            return ($0.kind == .sidewalk || $0.kind == .crosswalk || $0.kind == .apron) && closures.blocks(point, point)
+        })
+        let closed = CityNavGraph(scape: scape, occupancy: paths.occupancy,
+                                  groundBounds: paths.groundWorldBounds, roadClosures: closures)
+        XCTAssertFalse(closed.isClear(point: CGPoint(x: originalNode.x, y: originalNode.y)))
+        for node in closed.nodes {
+            let point = CGPoint(x: node.x, y: node.y)
+            XCTAssertFalse(closures.blocks(point, point))
+            for id in closed.neighbors[node.id] where id > node.id {
+                let next = closed.nodes[id]
+                XCTAssertFalse(closures.blocks(point, CGPoint(x: next.x, y: next.y)))
+            }
+        }
+        let arterial = try XCTUnwrap(scape.roadNetwork.crosswalks.first { crossing in
+            let (a, b) = crossing.landings
+            return !closures.blocks(a, b) && graph.isClear(segmentFrom: a, to: b)
+        })
+        let (a, b) = arterial.landings
+        let from = try XCTUnwrap(closed.nearestNode(to: a, kinds: [.sidewalk, .crosswalk]))
+        let to = try XCTUnwrap(closed.nearestNode(to: b, kinds: [.sidewalk, .crosswalk]))
+        XCTAssertNotEqual(from, to)
+        XCTAssertNotNil(closed.path(from: from, to: to))
+    }
+
+    func testGraphIsConnectedAndEveryPlotHasADoorway() {
+        let graph = self.graph
+        XCTAssertGreaterThan(
+            graph.nodes.count,
+            100,
+            "nodes=\(graph.nodes.count) hub=\(String(describing: graph.transitHub))"
+        )
+        XCTAssertEqual(graph.neighbors.count, graph.nodes.count)
+        for (index, node) in graph.nodes.enumerated() {
+            XCTAssertEqual(node.id, index)
+        }
+        guard let hub = graph.transitHub else {
+            XCTFail("missing transit hub")
+            return
+        }
+        XCTAssertEqual(graph.nodes[hub].kind, .transit)
+
+        var seen = Set<Int>()
+        var stack = [hub]
+        while let id = stack.popLast() {
+            guard seen.insert(id).inserted else { continue }
+            stack.append(contentsOf: graph.neighbors[id])
+        }
+        XCTAssertEqual(seen.count, graph.nodes.count, "hub component \(seen.count) of \(graph.nodes.count)")
+
+        for (index, list) in graph.neighbors.enumerated() {
+            XCTAssertEqual(list, list.sorted())
+            XCTAssertEqual(Set(list).count, list.count)
+            for next in list {
+                XCTAssertNotEqual(next, index)
+                XCTAssertTrue(graph.neighbors[next].contains(index))
+            }
+        }
+
+        var missing: [String] = []
+        var misplaced: [String] = []
+        for plot in scape.plots where !plot.isCivic {
+            guard let id = graph.doorway(forPlot: plot.id) else {
+                missing.append(plot.id)
+                continue
+            }
+            let node = graph.nodes[id]
+            let near = CGRect(x: plot.x - 1.5, y: plot.y - 1.5, width: plot.w + 3, height: plot.d + 3)
+            if node.kind != .doorway || abs(node.z - CityScale.plotSlabHeight) > 0.01 || !near.contains(CGPoint(x: node.x, y: node.y)) {
+                misplaced.append("\(plot.id)@\(node.x),\(node.y) z=\(node.z) \(node.kind)")
+            }
+        }
+        XCTAssertTrue(missing.isEmpty, "missing doorways \(missing.prefix(12))")
+        XCTAssertTrue(misplaced.isEmpty, "bad doorways \(misplaced.prefix(8))")
+        XCTAssertNil(graph.islandLanding(forPlot: "no-such-plot"))
+        XCTAssertNil(graph.doorway(forPlot: "no-such-plot"))
+        for plot in scape.plots where plot.isCivic {
+            XCTAssertNotNil(graph.islandLanding(forPlot: plot.id), "civic \(plot.id)")
+        }
+    }
+
+    func testParkingAislesConnectToSidewalksAndGPUDoorways() throws {
+        let graph = self.graph
+        let doorway = try XCTUnwrap(scape.plots.lazy.filter { !$0.isCivic }.compactMap { graph.doorway(forPlot: $0.id) }.first)
+        XCTAssertFalse(scape.parkingLots.isEmpty)
+        for lot in scape.parkingLots {
+            let aisle = try XCTUnwrap(graph.nodes.first {
+                $0.kind == .apron && lot.aisleRect.insetBy(dx: -0.001, dy: -0.001).contains(CGPoint(x: $0.x, y: $0.y))
+            }, "\(lot.id) has no walkable aisle")
+            XCTAssertEqual(aisle.z, 0, lot.id)
+            let route = try XCTUnwrap(graph.path(from: aisle.id, to: doorway), "\(lot.id) is disconnected from the GPU city")
+            XCTAssertTrue(route.contains { graph.nodes[$0].kind == .sidewalk }, "\(lot.id) has no route via a sidewalk")
+        }
+    }
+
 }

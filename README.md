@@ -297,7 +297,10 @@ install_app.py              build + install the .app bundle
 
 ## Offline visual verification
 
-Render the city from a synthetic snapshot without touching any data source:
+Render the city from a bundled synthetic snapshot without touching any data
+source. If you copy the command-line executable out of the build directory,
+keep `ColbyGPUCluster_ColbyGPUCluster.bundle` beside it. The app installer
+includes these scenarios automatically.
 
 ```bash
 swift build
