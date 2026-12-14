@@ -6,7 +6,7 @@ struct CityBridge: Sendable {
     static let centerX: CGFloat = 78
     static let halfWidth = CityRoad.boulevardHalfWidth
     static let join = CGPoint(x: centerX, y: 90)
-    static let deckCrownZ: CGFloat = 1.04
+    static let deckCrownZ: CGFloat = 1.26
     static let sillZ: CGFloat = 0.19
     static let rampLength: CGFloat = 2
     static let foundationZ: CGFloat = CityWaterline.surfaceZ - 0.50
@@ -109,7 +109,8 @@ struct CityBridge: Sendable {
     static var parapetHeight: CGFloat { CGFloat(CityVoxelProps.parapetTopTexels) / modelTexelsPerWorldUnit }
     /// The camera-facing (+x) spandrel face, flush with the near parapet.
     static var faceX: CGFloat { deck.maxX + parapetDepth }
-    static let walkwayWidth: CGFloat = 0.86
+    static let walkwayWidth: CGFloat = 0.77
+    static let spandrelDepth: CGFloat = 0.22
     static let portalRelief: CGFloat = 0.46
     static let portalBand: CGFloat = 0.30
     static let cutwaterReach: CGFloat = 1.08
@@ -168,8 +169,8 @@ struct CityBridge: Sendable {
             let half = (arch.upperBound - arch.lowerBound) / 2
             let centre = arch.lowerBound + half
             let u = (y - centre) / half
-            let rise = min(half * 0.64, surfaceZ(alongY: centre) - CityWaterline.surfaceZ - 0.25)
-            return min(surfaceZ(alongY: y) - 0.20,
+            let rise = min(half * 0.72, surfaceZ(alongY: centre) - CityWaterline.surfaceZ - Self.spandrelDepth - 0.05)
+            return min(surfaceZ(alongY: y) - Self.spandrelDepth,
                        CityWaterline.surfaceZ + rise * sqrt(max(0, 1 - u * u)))
         }
         return nil

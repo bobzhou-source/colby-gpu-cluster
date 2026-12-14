@@ -9,6 +9,13 @@ enum CityBridgeArtwork {
 
     static let top = closed(bridge.projectedSurface(in: deck.insetBy(dx: -width, dy: 0)))
     static let receiverID = "bridge.deck"
+    /// Even when the sun projects the cast behind the deck, the vault
+    /// occludes the sky. Step the penumbra out past the projecting ribs.
+    static let vaultShade: [Path] = [1.55, 0.88, 0.32].map { inset in
+        let reach = width + CityBridge.portalRelief + inset
+        let footprint = deck.insetBy(dx: -reach, dy: 0)
+        return closed(CitySceneStaticPaths.projectedCorners(footprint, z: CityWaterline.surfaceZ))
+    }
     static let receiver = closed(bridge.projectedSurface(in: CityBridge.gradeBounds))
     static let walkways = [deck.minX, deck.maxX - CityBridge.walkwayWidth].map { x in
         closed(bridge.projectedSurface(in: CGRect(x: x, y: deck.minY, width: CityBridge.walkwayWidth, height: deck.height)))

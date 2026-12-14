@@ -86,10 +86,15 @@ final class CityWorldSimulation {
     @ObservationIgnored private var stallEvidence = CityStallEvidence()
     @ObservationIgnored private var siteLedger: SiteLifecycleLedger
     @ObservationIgnored private(set) var sites: [String: SiteLifecycle] = [:]
+    @ObservationIgnored private var roadStages: [String: AbandonmentStage] = [:]
+    @ObservationIgnored private var roadStageRevision = 0
+    @ObservationIgnored private var roadCache: (layout: UUID, revision: Int,
+                                                stages: [AbandonmentStage], condition: CityRoadCondition?)?
     @ObservationIgnored private(set) var crewLedger = CrewLedger()
     @ObservationIgnored private var plansByPlot: [String: [BuildingPlan]] = [:]
     @ObservationIgnored private var buildingPlans: [BuildingID: BuildingPlan] = [:]
     @ObservationIgnored private var planStages: [String: Int] = [:]
+    @ObservationIgnored private var crewTelemetryFreshness: GPUTelemetryFreshness?
     private struct PlanInput: Equatable {
         let bounds: CGRect
         let buildings: [BuildingSpec]
@@ -167,7 +172,21 @@ final class CityWorldSimulation {
 
     /// The walking crowd, rebuilt only when the scape's layout changes.
     /// Advancing it per frame must not invalidate observers.
-    @ObservationIgnored private var agentCache: (key: UUID, system: CityAgentSystem)?
+    @ObservationIgnored private var agentCache: (key: UUID, closures: UUID, system: CityAgentSystem)?
+
+    func roadCondition(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityRoadCondition? {
+        let layout = staticPaths.agentLayoutID
+        if let roadCache, roadCache.layout == layout, roadCache.revision == roadStageRevision { return roadCache.condition }
+        let frontages = staticPaths.roadFrontages
+        let stages = roadStages.isEmpty ? [] : frontages.stages(roadStages)
+        let lamps = roadStages.isEmpty ? [:] : frontages.lampStages(roadStages, roads: stages)
+        let previous = roadCache.flatMap { $0.layout == layout ? $0 : nil }
+        let sameLamps = (previous?.condition?.lamps ?? [:]) == lamps
+        let condition = previous?.stages == stages && sameLamps ? previous?.condition
+            : staticPaths.roadCondition(scape: scape, stages: stages, lamps: lamps, reusing: previous?.condition?.closures)
+        roadCache = (layout, roadStageRevision, stages, condition)
+        return condition
+    }
     /// Fantasy routes, study spots and eldritch sites, rebuilt with the
     /// crowd's layout or when the haunted set changes.
     @ObservationIgnored private var fantasyCache: (key: UUID, haunted: [String], layout: CityFantasyLayout)?
@@ -185,12 +204,13 @@ final class CityWorldSimulation {
 
     /// Builds the nav graph and crowd without touching the director cache.
     /// Safe to call from a detached task; the live path installs the result.
-    nonisolated static func makeAgentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
+    nonisolated static func makeAgentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths,
+                                           closures: CityRoadClosures = .empty) -> CityAgentSystem {
         let graph = CityNavGraph(
             scape: scape,
             occupancy: staticPaths.occupancy,
             groundBounds: staticPaths.groundWorldBounds,
-            campgrounds: staticPaths.campgrounds
+            campgrounds: staticPaths.campgrounds, roadClosures: closures
         )
         return CityAgentSystem(scape: scape, graph: graph, placement: staticPaths.placement,
                                campgrounds: staticPaths.campgrounds.map(\.center))
@@ -199,19 +219,20 @@ final class CityWorldSimulation {
     /// Installs a crowd built off the main actor so the next `agentSystem`
     /// lookup is a cache hit.
     func installAgentSystem(_ system: CityAgentSystem, for staticPaths: CitySceneStaticPaths) {
-        agentCache = (staticPaths.agentLayoutID, system)
+        agentCache = (staticPaths.agentLayoutID, CityRoadClosures.empty.id, system)
     }
 
-    /// The crowd for this layout. Building the nav graph is the only
-    /// expensive step, so it runs once per plot arrangement. Harness and
-    /// tests still call this synchronously; the live scene installs first.
+    /// The crowd is retained until the plot arrangement or the set of
+    /// dissolved streets changes. The live scene prebuilds new layouts.
     func agentSystem(scape: CityScape, staticPaths: CitySceneStaticPaths) -> CityAgentSystem {
         let key = staticPaths.agentLayoutID
-        if let agentCache, agentCache.key == key {
+        let closures = roadCondition(scape: scape, staticPaths: staticPaths)?.closures ?? .empty
+        if let agentCache, agentCache.key == key, agentCache.closures == closures.id {
             return agentCache.system
         }
-        let system = Self.makeAgentSystem(scape: scape, staticPaths: staticPaths)
-        agentCache = (key, system)
+        let system = Self.makeAgentSystem(scape: scape, staticPaths: staticPaths, closures: closures)
+        agentCache = (key, closures.id, system)
+        fantasyCache = nil
         return system
     }
 
@@ -363,6 +384,14 @@ final class CityWorldSimulation {
         pruneRecentEvents(at: date)
         let previous = previousObservation
         sites = siteLedger.reconcile(scape: scape, observation: next, clusterID: clusterID, date: date)
+        let stages = sites.compactMapValues { site -> AbandonmentStage? in
+            let stage = CityRoadFrontages.stage(site)
+            return stage == .maintained ? nil : stage
+        }
+        if stages != roadStages {
+            roadStages = stages
+            roadStageRevision &+= 1
+        }
         let reclaimed = Set(sites.compactMap { $0.value.abandonment.removesBuildings ? $0.key : nil })
         let inventoryChanged = reclaimed != reclaimedPlots
         reclaimedPlots = reclaimed
@@ -455,9 +484,10 @@ final class CityWorldSimulation {
         moodInputs = inputs
         observedSignals = CityMythicSignals.make(scape: scape, mood: mood, vitals: vitals, identity: identity,
                                                  events: [], date: date)
+        if nodesChanged || inventoryChanged {
+            sitePoses = CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: observedSignals.ruinTiers, reclaimed: reclaimed)
+        }
         if nodesChanged {
-            let tiers = observedSignals.ruinTiers
-            sitePoses = CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: tiers)
             cafePlots = Set(scape.plots.lazy.filter {
                 ($0.mode == .lit || $0.mode == .half) && $0.shops.contains { $0.kind == .cafe }
             }.map(\.id))
@@ -469,16 +499,24 @@ final class CityWorldSimulation {
             dependencies.contains(plot.id) || cues[plot.id]?.isStalled == true || densityTransitions[plot.id] != nil
                 || settledEras[plot.id] == .kickoff || plot.node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" }
         }
-        if nodesChanged || queuesChanged || identityChanged || inventoryChanged {
+        if nodesChanged || inventoryChanged {
             festivalPlots = settledEras.reduce(into: [:]) { lights, entry in
                 if entry.value == .citadel && !reclaimedPlots.contains(entry.key) { lights[entry.key] = 1 }
             }
-            reconcileRooms(scape: scape, stages: effectiveStages(at: date), rebuild: nodesChanged || inventoryChanged)
+        }
+        let freshness = next.telemetry.freshness(at: date)
+        if nodesChanged || queuesChanged || identityChanged || inventoryChanged
+            || previous?.telemetry != next.telemetry || crewTelemetryFreshness != freshness {
+            reconcileRooms(scape: scape, stages: effectiveStages(at: date), rebuild: nodesChanged || inventoryChanged,
+                           telemetry: cues)
+            crewTelemetryFreshness = freshness
         }
     }
 
-    /// Only an observation or a physical construction boundary can change room supply.
-    private func reconcileRooms(scape: CityScape, stages: [String: Int], rebuild: Bool) {
+    /// Observations change worker demand; only construction and site changes
+    /// replace the physical room topology.
+    private func reconcileRooms(scape: CityScape, stages: [String: Int], rebuild: Bool,
+                                telemetry: CityTelemetryDirectives) {
         if rebuild {
             let live = Set(scape.plots.map(\.id))
             for id in Set(planInputs.keys).subtracting(live) {
@@ -486,20 +524,22 @@ final class CityWorldSimulation {
                 for plan in plansByPlot.removeValue(forKey: id) ?? [] { buildingPlans[plan.id] = nil }
             }
         }
-        for plot in scape.plots where rebuild || planStages[plot.id] != stages[plot.id] {
-            let input = PlanInput(plot, stage: stages[plot.id] ?? 0, ruin: observedSignals.ruinTiers[plot.id],
-                                  reclaimed: reclaimedPlots.contains(plot.id))
-            guard planInputs[plot.id] != input else { continue }
-            planInputs[plot.id] = input
-            for plan in plansByPlot[plot.id] ?? [] { buildingPlans.removeValue(forKey: plan.id) }
-            let plans = input.reclaimed ? [] : BuildingPlan.plans(
-                for: plot, stage: input.stage, ruin: input.ruin, reusing: plansByPlot[plot.id] ?? [])
-            plansByPlot[plot.id] = plans
-            for plan in plans { buildingPlans[plan.id] = plan }
+        if rebuild || planStages != stages {
+            for plot in scape.plots where rebuild || planStages[plot.id] != stages[plot.id] {
+                let input = PlanInput(plot, stage: stages[plot.id] ?? 0, ruin: observedSignals.ruinTiers[plot.id],
+                                      reclaimed: reclaimedPlots.contains(plot.id))
+                guard planInputs[plot.id] != input else { continue }
+                planInputs[plot.id] = input
+                for plan in plansByPlot[plot.id] ?? [] { buildingPlans.removeValue(forKey: plan.id) }
+                let plans = input.reclaimed ? [] : BuildingPlan.plans(
+                    for: plot, stage: input.stage, ruin: input.ruin, reusing: plansByPlot[plot.id] ?? [])
+                plansByPlot[plot.id] = plans
+                for plan in plans { buildingPlans[plan.id] = plan }
+            }
         }
         planStages = stages
         crewLedger.reconcile(scape: scape, plans: plansByPlot, pending: crewPending,
-                             identity: moodInputs?.identity ?? ClusterIdentity())
+                             identity: moodInputs?.identity ?? ClusterIdentity(), telemetry: telemetry)
     }
 
     private func reconcilePlots(scape: CityScape, at date: Date, reduceMotion: Bool, hasReconciled: Bool,
@@ -893,16 +933,17 @@ final class CityWorldSimulation {
                 let courier = dependencies.contains(id)
                 let heading = CityVehicleHeading(direction: site.tangent).angle
                 let lift = sitePoses[id]?.lift ?? 0
-                func append(role: AgentArchetype, shift: CGFloat, state: AgentState, angle: Int, emote: String, reason: String) {
-                    let foot = CityWorldAnchor(x: site.worker.x + site.tangent.dx * shift,
-                                               y: site.worker.y + site.tangent.dy * shift, z: site.worker.z + lift)
+                func append(role: AgentArchetype, at anchor: CityWorldAnchor, shift: CGFloat, state: AgentState,
+                            angle: Int, emote: String, reason: String) {
+                    let foot = CityWorldAnchor(x: anchor.x + site.tangent.dx * shift,
+                                               y: anchor.y + site.tangent.dy * shift, z: anchor.z + lift)
                     result.append(.init(id: "telemetry-\(id)-\(role.rawValue)", role: role, slot: seed & 7,
                                         pose: .init(kind: .telemetry, foot: foot, state: state,
                                                     heading: .from(dx: site.tangent.dx, dy: site.tangent.dy), angle: angle,
                                                     plotID: id, emote: emote, reason: reason, afloat: plot.isCivic)))
                 }
                 if stalled {
-                    append(role: .worker, shift: courier ? -site.workerRun : 0, state: .wait,
+                    append(role: .worker, at: site.worker, shift: courier ? -site.workerRun : 0, state: .wait,
                            angle: (heading + 4) & 15, emote: "emote.question", reason: "Checking the stalled job")
                 }
                 if courier {
@@ -910,7 +951,8 @@ final class CityWorldSimulation {
                     let phase = Double(seed & 31) / 8
                     let cycle = moving ? CityWorldDirector.positiveRemainder((time + phase) / 3.6, 1) : 0.5
                     let progress = CGFloat(1 - abs(2 * cycle - 1))
-                    append(role: .courier, shift: site.workerRun * (stalled ? progress : 2 * progress - 1),
+                    let anchor = stalled ? site.stationaryCourier ?? site.worker : site.worker
+                    append(role: .courier, at: anchor, shift: site.workerRun * (stalled ? 0.5 + 0.5 * progress : 2 * progress - 1),
                            state: moving ? .walk : .wait, angle: (heading + (cycle > 0.5 ? 8 : 0)) & 15,
                            emote: "emote.dependency", reason: "Checking on a job dependency")
                 }
@@ -990,6 +1032,7 @@ final class CityWorldSimulation {
                               changedAt: moodOverride == nil ? observationDate ?? date : date,
                               at: date, reduceMotion: reduceMotion, flash: flash)
         let wake = reduceMotion ? titanWakeTarget : titanWake(at: date)
+        let roadCondition = roadCondition(scape: scape, staticPaths: staticPaths)
         let agents = agentSystem(scape: scape, staticPaths: staticPaths)
         let riverTempo = 1 + 1.2 * vitals.allocationFraction
         let ferry = vehicles.sampleFerry(date: date, reduceMotion: reduceMotion, speedMultiplier: riverTempo)
@@ -1022,7 +1065,7 @@ final class CityWorldSimulation {
                                           ferry: CityVehicleSystem.divertFerry(ferry, around: directives.riverAvoidance),
                                           ruinTiers: directives.ruinTiers, telemetry: directives.telemetry,
                                           fleeing: fleeing, layoutID: staticPaths.agentLayoutID,
-                                          repairPlots: directives.power.repairPlots)
+                                          repairPlots: directives.power.repairPlots, roadClosures: roadCondition?.closures ?? .empty)
         CityFrameProfiler.stop(.traffic, trafficStart)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot
             : celebrationsByPlot.merging(plotPulseByPlot) { max($0, $1) }
@@ -1032,7 +1075,11 @@ final class CityWorldSimulation {
         let roomStart = CityFrameProfiler.start()
         var stages = effectiveStages(at: date)
         for (id, transition) in construction { stages[id] = transition.fromStage }
-        if stages != planStages { reconcileRooms(scape: scape, stages: stages, rebuild: false) }
+        let freshness = telemetry.freshness(at: date)
+        if stages != planStages || crewTelemetryFreshness != freshness {
+            reconcileRooms(scape: scape, stages: stages, rebuild: false, telemetry: directives.telemetry)
+            crewTelemetryFreshness = freshness
+        }
         let population = CityPopulationConditions(dark: policy.zombieHour || fantasyShowcase == .zombies,
                                                    evacuating: fantasy.doomsday || fantasy.cthulhu?.stage == .risen,
                                                    ward: fantasy.golem)
@@ -1042,7 +1089,7 @@ final class CityWorldSimulation {
                                         date: date, reduceMotion: reduceMotion)
         activity.citizens = crewLedger.advance(vehicles: vehicleFrame, activities: activity.citizens,
                                                 openCafes: activity.openCafes, policy: policy, population: population,
-                                                agents: agents, at: date)
+                                                agents: agents, at: date, reduceMotion: reduceMotion)
         CityFrameProfiler.stop(.population, roomStart)
         activity.citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(
             ferry: vehicleFrame.ferry, rowboat: rowboat, directives: directives
@@ -1087,7 +1134,7 @@ final class CityWorldSimulation {
             telemetry: telemetry,
             agents: agents.frames,
             vehicles: vehicleFrame, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms,
-            sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
+            sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons, roadCondition: roadCondition,
             rowboat: rowboat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn,
             cpuPending: cpuPending, construction: construction, corgiLeapingPlotIDs: agents.corgiLeapingPlotIDs(at: date),
             titanWake: wake, titanLoad: titanLoad,

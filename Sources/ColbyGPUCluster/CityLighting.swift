@@ -94,9 +94,11 @@ enum CityLighting {
     /// still clears the roofline; at every higher sun the shadow falls beside
     /// its silhouette instead of hiding behind it.
     static func azimuth(trackProgress p: Double) -> Double {
-        let degrees = p <= diagonalCrossing
-            ? riseAzimuth + (45 - riseAzimuth) * p / diagonalCrossing
-            : 45 + (setAzimuth - 45) * (p - diagonalCrossing) / (1 - diagonalCrossing)
+        // Continue the same tangent through the diagonal, accelerating
+        // quadratically for the last part of the descent.
+        let tail = max(0, p - diagonalCrossing) / (1 - diagonalCrossing)
+        let slope = (45 - riseAzimuth) / diagonalCrossing
+        let degrees = riseAzimuth + slope * p + (setAzimuth - riseAzimuth - slope) * tail * tail
         return degrees * .pi / 180
     }
 
@@ -107,13 +109,8 @@ enum CityLighting {
     /// The sun rides t 0.25 → 0.75; the moon rides t 0.75 → 0.25 and retraces
     /// the sun's azimuths backwards, so both handoffs are continuous.
     static func celestial(palette: CityPalette.Sample) -> Celestial {
-        let t = palette.t
-        if t > 0.25 && t < 0.75 {
-            let p = max(0, min(1, (t - 0.25) / 0.5))
-            return Celestial(altitude: sin(.pi * p), azimuth: azimuth(trackProgress: p))
-        }
-        let q = max(0, min(1, (t >= 0.75 ? t - 0.75 : t + 0.25) / 0.5))
-        return Celestial(altitude: sin(.pi * q), azimuth: azimuth(trackProgress: 1 - q))
+        let p = palette.sunProgress
+        return Celestial(altitude: sin(.pi * p), azimuth: azimuth(trackProgress: p))
     }
 
     /// Normalized screen-space position for the visible celestial body,
@@ -121,6 +118,16 @@ enum CityLighting {
     static func celestialPosition(palette: CityPalette.Sample) -> CGPoint {
         let body = celestial(palette: palette)
         return CGPoint(x: 0.48 + 0.30 * body.screenSide, y: 0.62 - 0.56 * body.altitude)
+    }
+
+    /// Anchor the phase at local noon so the terminator never flips during
+    /// a visible night, even when the orbital track changes sides.
+    static func waxing(at date: Date, calendar: Calendar = .current) -> Bool {
+        let local = date.timeIntervalSince1970 + Double(calendar.timeZone.secondsFromGMT(for: date))
+        let night = floor(local / 86_400 + 0.5)
+        // 2000-01-06 new moon, mean synodic month.
+        let cycle = (night - 10_962) / 29.53059
+        return cycle - floor(cycle) < 0.5
     }
 
     /// Storm attenuation of the light; every shading path reads it from here.
@@ -138,7 +145,7 @@ enum CityLighting {
         let cosA = cos(body.azimuth), sinA = sin(body.azimuth)
         // +X and +Y are the near faces. Both shading paths use the same
         // world vector; the cast ray travels opposite its horizontal part.
-        let orbit = simd_normalize(SIMD3(Float(cosA * reach), Float(sinA * reach), Float(0.14 + altitude)))
+        let orbit = simd_normalize(SIMD3(cosA * reach, sinA * reach, 0.14 + altitude))
         let length = maximumShadowLength - 7 * altitude
         let shadowX = -cosA * length, shadowY = -sinA * length
 
@@ -154,8 +161,14 @@ enum CityLighting {
         let directional = storm ? rawDirectional * stormDirectional : rawDirectional
         // The vector palette's three faces are the axial projections of the
         // same orbital light, not a second sun path.
-        func face(_ cosine: Float, cap: Double) -> Double {
-            min(cap, ambient + directional * Double(max(0, cosine)))
+        func face(_ cosine: Double, cap: Double) -> Double {
+            // Round the Lambert terminator and highlight shoulder over 2%.
+            func positive(_ x: Double) -> Double {
+                if x <= -0.02 { return 0 }
+                if x >= 0.02 { return x }
+                return (x + 0.02) * (x + 0.02) / 0.08
+            }
+            return cap - positive(cap - ambient - directional * positive(cosine))
         }
 
         return Sample(
@@ -169,7 +182,7 @@ enum CityLighting {
             shadowLength: length,
             shadowOpacity: opacity,
             contactOpacity: contact,
-            orbit: orbit,
+            orbit: SIMD3<Float>(orbit),
             altitude: altitude,
             screenSide: body.screenSide
         )

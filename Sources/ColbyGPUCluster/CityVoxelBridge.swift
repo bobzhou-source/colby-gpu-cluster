@@ -40,10 +40,11 @@ extension CityVoxelProps {
             pierCentre = localY(CityBridge.crownY)
             pierHalf = Int(((CityBridge.arches.pier.upperBound - CityBridge.crownY) * t).rounded())
             cutwater = Int((CityBridge.cutwaterReach * t).rounded())
+            let spandrel = Int((CityBridge.spandrelDepth * t).rounded(.up))
             columns = (-hl..<hl).map { y in
                 let worldY = deck.midY + (CGFloat(y) + 0.5) / t
                 let top = localZ(bridge.surfaceZ(alongY: worldY))
-                let soffit = bridge.soffitZ(alongY: worldY).map { min(top - 3, localZ($0)) }
+                let soffit = bridge.soffitZ(alongY: worldY).map { min(top - spandrel, localZ($0)) }
                 return Column(deck: top, soffit: soffit, bed: (north..<south).contains(y) ? bedrock : street)
             }
         }

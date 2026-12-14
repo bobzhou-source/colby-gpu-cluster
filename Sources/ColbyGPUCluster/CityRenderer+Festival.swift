@@ -105,8 +105,9 @@ extension CityRenderer {
         let top = CityScale.texels(festivalPoleHeight)
         let sag = CityScale.texels(festivalSag)
         func pole(_ x: Int) {
-            stack.box(x - 2, -2, 0, 4, 4, top + 2, 0x885942, material: .wood)
-            stack.box(x - 3, -3, 0, 6, 6, 6, 0x554C48, material: .metal)
+            stack.box(x - 3, -3, 0, 6, 6, top + 2, 0x885942, material: .wood)
+            stack.box(x - 4, -4, 0, 8, 8, 6, 0x554C48, material: .metal)
+            stack.box(x - 3, 2, 6, 1, 1, top - 8, 0xA47750, material: .wood)
             stack.box(x - 3, -3, top - 2, 6, 6, 3, 0x715845, material: .metal)
             stack.box(x - 3, -3, top + 2, 6, 6, 2, 0xC59156, material: .wood)
         }
@@ -114,14 +115,17 @@ extension CityRenderer {
         if closes { pole(length) }
         func height(_ x: Int) -> Int {
             let t = Double(x) / Double(length)
-            return top - Int((Double(sag * 4) * t * (1 - t)).rounded())
+            return top - 2 * Int((Double(sag * 2) * t * (1 - t)).rounded())
         }
         var start = 0
         while start < length {
             let z = height(start)
             var end = start + 1
             while end < length && height(end) == z { end += 1 }
-            stack.box(start, -1, z - 1, end - start, 2, 2, 0x41363A, material: .metal)
+            // One overlapping texel bonds neighboring risers instead of leaving
+            // a corner-only contact at every two-texel change in height.
+            let join = end < length ? 1 : 0
+            stack.box(start, -1, z - 1, end - start + join, 2, 3, 0x41363A, material: .metal)
             start = end
         }
         let count = max(2, length / CityScale.texels(0.42))
@@ -131,9 +135,10 @@ extension CityRenderer {
             let warm = (index + phase).isMultiple(of: 2)
             let emission = UInt8((warm ? amber : gold) * 255 / 4)
             stack.box(x - 1, -1, z - 4, 2, 2, 4, 0x675044, material: .metal)
-            stack.box(x - 2, -2, z - 8, 4, 4, 5, warm ? 0xFFAF45 : 0xFFDA74,
+            stack.box(x - 3, -3, z - 8, 6, 6, 4, warm ? 0xFFAF45 : 0xFFDA74,
                       material: .glass, emission: emission)
-            stack.box(x - 1, -1, z - 9, 2, 2, 1, 0xFFF4BB, material: .glass, emission: emission)
+            stack.box(x - 2, -2, z - 10, 4, 4, 2, warm ? 0xFFC877 : 0xFFF4BB,
+                      material: .glass, emission: emission)
         }
         return stack
     }

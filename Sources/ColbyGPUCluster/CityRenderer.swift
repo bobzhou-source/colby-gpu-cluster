@@ -23,6 +23,7 @@ struct CityRenderer {
     var ruinAprons: [CGRect] = []
     var ruinTime: TimeInterval = 0
     var power = CityBlockPower()
+    var roadCondition: CityRoadCondition?
 
 
     init(
@@ -57,7 +58,8 @@ struct CityRenderer {
         selectedPlotID: String?,
         bubble: CityWhyBubble?,
         route: CityRoute? = nil,
-        hitSink: CitySceneHitSink? = nil
+        hitSink: CitySceneHitSink? = nil,
+        tooltipHUD: [CGRect] = []
     ) {
         var renderer = self
         renderer.telemetry = frame.directives.telemetry
@@ -69,6 +71,7 @@ struct CityRenderer {
         renderer.ruinAprons = frame.ruinAprons
         renderer.ruinTime = date.timeIntervalSinceReferenceDate
         renderer.power = frame.directives.power
+        renderer.roadCondition = frame.roadCondition
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let flash = frame.lightningFlash(time: time, reduceMotion: reduceMotion)
         if renderStyle == .voxel {
@@ -83,7 +86,7 @@ struct CityRenderer {
                 context: &context, size: size, date: date, sample: sample, palette: palette,
                 camera: camera, band: band, frame: frame, refreshState: refreshState,
                 hoverPoint: hoverPoint, selectedPlotID: selectedPlotID,
-                bubble: bubble, route: route, hitSink: hitSink, flash: flash
+                bubble: bubble, route: route, hitSink: hitSink, flash: flash, tooltipHUD: tooltipHUD
             )
         }
         CityFrameProfiler.stop(.overlay, profile)
@@ -94,7 +97,7 @@ struct CityRenderer {
         palette: AppPalette, camera: CityCamera, band: ZoomBand, frame: CityFrameState,
         refreshState: SnapshotRefreshState, hoverPoint: CGPoint?,
         selectedPlotID: String?, bubble: CityWhyBubble?,
-        route: CityRoute?, hitSink: CitySceneHitSink?, flash: Double
+        route: CityRoute?, hitSink: CitySceneHitSink?, flash: Double, tooltipHUD: [CGRect]
     ) {
         let construction = frame.construction
         var overlayContext = context
@@ -152,7 +155,7 @@ struct CityRenderer {
                                 tentCount: frame.campground.tentCount)
         var pavement = groundReceiver(context, chasm: chasm)
         drawMoodGround(context: &pavement, mood: mood, policy: frame.policy, plan: plan,
-                       receivers: queue.shadows, sample: sample, time: fxTime)
+                       sample: sample, time: fxTime)
         let wind = TreeWind(date: date, speed: windSpeed, gust: mood.wind)
         func stationary(in ctx: inout GraphicsContext, solids: inout CityLiveQueue, sink: CitySceneHitSink?) {
             let staticWorldStart = CityFrameProfiler.start()
@@ -162,7 +165,7 @@ struct CityRenderer {
             CityFrameProfiler.stop(.staticWorld, staticWorldStart)
             enqueueVoxelTerrain(queue: &solids, plan: plan)
         }
-        func receivers(in ground: inout GraphicsContext, solids: inout CityLiveQueue, baking: Bool = false) {
+        func receivers(in ground: inout GraphicsContext, baking: Bool = false) {
             drawPlotStreetShadows(context: ground, plan: plan, sample: sample, lighting: lighting,
                                   band: band, construction: construction, date: date)
             if let voxelFrame {
@@ -172,13 +175,12 @@ struct CityRenderer {
                 voxelFrame.drawPools(context: &ground, receiver: LightReceiver(
                     footprint: staticPaths.groundWorldBounds, elevation: 0, material: .pavement))
                 CityFrameProfiler.stop(.lights, lightsStart)
-                if let chasm { enqueueVoxelChasmRail(queue: &solids, chasm: chasm, visibleRect: plan.visibleRect) }
             }
         }
         func canyon(in ctx: inout GraphicsContext) {
-            if let chasm {
-                drawCanyonReceivers(context: &ctx, chasm: chasm, plan: plan, lighting: lighting)
-                drawChasmMist(context: &ctx, chasm: chasm, visibleRect: plan.visibleRect,
+            if let canyon = staticPaths.canyon {
+                drawCanyonReceivers(context: &ctx, canyon: canyon, plan: plan, lighting: lighting)
+                drawChasmMist(context: &ctx, canyon: canyon, visibleRect: plan.visibleRect,
                               sample: sample, travel: frame.cloudTravel)
             }
         }
@@ -193,7 +195,7 @@ struct CityRenderer {
                 telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras)
             retained = CityProvincePlate.render(key: key) { [self] ctx, solids, sink in
                 var ground = groundReceiver(ctx, chasm: chasm)
-                receivers(in: &ground, solids: &solids, baking: true)
+                receivers(in: &ground, baking: true)
                 canyon(in: &ctx)
                 stationary(in: &ctx, solids: &solids, sink: sink)
             }
@@ -207,7 +209,7 @@ struct CityRenderer {
             CityFrameProfiler.stop(.lights, lightsStart)
             retained.composite(in: &context, queue: &queue, sink: hitSink)
         } else {
-            receivers(in: &pavement, solids: &queue)
+            receivers(in: &pavement)
         }
         if let voxelFrame {
             drawVoxelBridgeSpan(context: &context, visibleRect: plan.visibleRect)
@@ -224,13 +226,13 @@ struct CityRenderer {
         }
         if retained == nil { canyon(in: &context) }
         enqueueNodeMoodFX(queue: &queue, mood: mood, plan: plan, sample: sample, time: fxTime, band: band)
-        enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: band, date: date)
+        enqueueTelemetry(queue: &queue, plan: plan, frame: frame, sample: sample, band: band, date: date, hitSink: hitSink)
         enqueueAgents(queue: &queue, frames: frame.agents, plan: plan, sample: sample, date: date, policy: frame.policy, lod: lod)
         if retained == nil { stationary(in: &context, solids: &queue, sink: hitSink) }
         enqueueCampgrounds(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample, band: band, date: date)
         enqueueFestivalLights(queue: &queue, plan: plan, frame: frame, sample: sample, band: band)
         enqueueCommuteCars(queue: &queue, plan: plan, chasm: chasm, frame: frame, sample: sample,
-                           band: band, date: date, hitTesting: hitSink != nil)
+                           band: band, date: date, hitSink: hitSink)
         let farTrafficRadius = max(0.5, 1.0 / max(camera.scale, 0.01))
         for car in frame.vehicles.ambient {
             if isCivicRoadPoint((car.x, car.y), chasm: chasm) { continue }
@@ -1071,26 +1073,21 @@ struct CityRenderer {
                     leafCanopy = CGPoint(x: rect.minX + rect.width * 0.78, y: rect.minY + rect.height * 0.24)
                 }
             }
-            queue.enqueue(
-                CitySceneEntity(
-                    id: "titan-sprite",
-                    layer: .world,
-                    anchor: CityWorldAnchor(
-                        x: titanFootprint.maxX, y: titanFootprint.maxY, z: titanZ
-                    ),
-                    sortKey: golemPose.nearSortKey + golemOffset.width + golemOffset.height,
-                    box: voxelTitan ? CityVoxelTitan.depthBox(footprint: titanFootprint)
-                        : CityWorldBox(x: titanFootprint.minX, y: titanFootprint.minY,
-                                       w: titanFootprint.width, d: titanFootprint.height, z1: 5),
-                    screenBounds: titanBounds,
-                    projectedVisualBounds: voxelTitan ? titanBounds : atlasTitanBounds,
-                    hitTarget: .titan
-                )
-            ) { [self] ctx in
+            let titanSort = golemPose.nearSortKey + golemOffset.width + golemOffset.height
+            let titanBox = voxelTitan ? CityVoxelTitan.depthBox(footprint: titanFootprint)
+                : CityWorldBox(x: titanFootprint.minX, y: titanFootprint.minY,
+                               w: titanFootprint.width, d: titanFootprint.height, z1: 5)
+            let titanHit = CitySceneEntity(
+                id: "titan-sprite",
+                anchor: CityWorldAnchor(x: titanFootprint.maxX, y: titanFootprint.maxY, z: titanZ),
+                sortKey: titanSort, box: titanBox, screenBounds: titanBounds,
+                projectedVisualBounds: atlasTitanBounds, hitTarget: .titan
+            )
+            queue.enqueue(voxelTitan ? .init(sortKey: titanSort, box: titanBox, screenBounds: titanBounds) : titanHit) { [self] ctx in
                 var context = ctx
                 if let titan {
                     drawVoxelTitan(context: &context, titan: titan, at: anchor, surfaceZ: titanZ,
-                                   wake: effectiveTitanWake, gazeTarget: gazeTarget)
+                                   wake: effectiveTitanWake, gazeTarget: gazeTarget, hitSink: hitSink, hit: titanHit)
                 } else if let titanKey {
                     _ = spriteAtlas.drawAnySprite(
                         key: titanKey,
@@ -1206,7 +1203,7 @@ struct CityRenderer {
         enqueueFantasy(queue: &queue, context: &context, caster: caster, frame: frame, plan: plan,
                        date: date, sample: sample, golemPose: golemPose, golemOffset: golemOffset,
                        titanWake: effectiveTitanWake, titanWinking: titanWinking,
-                       titanVisible: titanVisible, creatureHistory: creatureHistory)
+                       titanVisible: titanVisible, creatureHistory: creatureHistory, hitSink: hitSink)
 
         // Row 21: Birds
         let ink = nightified(CalmCityStyle.ink, sample: sample).opacity(0.90)
@@ -1307,6 +1304,10 @@ struct CityRenderer {
         let pennants = routePennants(context: overlayContext, stops: routeStops)
         drawRouteStakes(context: &overlayContext, stops: routeStops)
         var exclusions = pennants.map(\.reach)
+        if band != .province, refreshState != .unavailable, let hitSink, hitSink.hasLocatorCandidates {
+            exclusions.append(contentsOf: drawTelemetryLocators(context: &overlayContext, sink: hitSink,
+                                                                 size: size, avoiding: tooltipHUD + exclusions))
+        }
         if band == .province || voxelFrame != nil { exclusions.append(titanLabelExclusion) }
         if voxelFrame != nil, let king = frame.fantasy.yellowKing {
             let foot = camera.apply(IsoProjection.project(king.x, king.y, king.z))
@@ -1333,23 +1334,24 @@ struct CityRenderer {
             exclusionRects: exclusions
         )
         drawRoutePennants(context: &overlayContext, pennants: pennants)
-        let bubbleOpacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) } ?? 0
-        if let hoverPoint, let entity = hitSink?.entity(at: hoverPoint), let target = entity.hitTarget,
-           bubbleOpacity == 0 || bubble?.target != target || bubble?.entityID != entity.id,
-           let text = CityWhyText.text(for: target, frame: frame, scape: scape, band: band) {
-            drawWhyBubble(context: &overlayContext, text: text, at: hoverPoint, size: size)
-        }
         if let selectedPlotID, let selectedPlot = scape.plots.first(where: { $0.id == selectedPlotID }) {
             drawSelectionOutline(context: &context, plot: selectedPlot)
         }
-        if let bubble, bubbleOpacity > 0,
-           let bounds = hitSink?.visualBounds(for: bubble.target, entityID: bubble.entityID),
-           bounds.intersects(CGRect(origin: .zero, size: size)),
-           let text = CityWhyText.text(for: bubble.target, frame: frame, scape: scape, band: band) {
-            drawWhyBubble(context: &overlayContext, text: text, at: CGPoint(x: bounds.midX, y: bounds.minY),
-                          size: size, opacity: bubbleOpacity, pointer: true)
-        }
         drawFreshnessOverlay(context: &overlayContext, size: size, state: refreshState, date: date)
+        guard refreshState != .unavailable else { return }
+        let bubbleOpacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: date) } ?? 0
+        if let hoverPoint, !tooltipHUD.contains(where: { $0.contains(hoverPoint) }),
+           let entity = hitSink?.entity(at: hoverPoint), let target = entity.hitTarget,
+           bubbleOpacity == 0 || bubble?.target != target || bubble?.entityID != entity.id,
+           let text = CityWhyText.text(for: target, frame: frame, scape: scape, band: band) {
+            drawWhyBubble(context: &overlayContext, text: text, at: hoverPoint, size: size, avoiding: tooltipHUD)
+        } else if let bubble, bubbleOpacity > 0,
+                  let anchor = hitSink?.bubbleAnchor(for: bubble.target, entityID: bubble.entityID,
+                                                    viewport: CGRect(origin: .zero, size: size)),
+                  let text = CityWhyText.text(for: bubble.target, frame: frame, scape: scape, band: band) {
+            drawWhyBubble(context: &overlayContext, text: text, at: anchor,
+                          size: size, avoiding: tooltipHUD, opacity: bubbleOpacity, pointer: true)
+        }
     }
 
     // MARK: - Shared drawing primitives

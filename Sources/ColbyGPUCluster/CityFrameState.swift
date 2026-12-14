@@ -15,6 +15,7 @@ struct CityFrameState {
     let occupiedRooms: Set<RoomID>
     let sitePoses: [String: SitePose]
     let ruinAprons: [CGRect]
+    let roadCondition: CityRoadCondition?
     let rowboat: CityWatercraftCrew.RowboatPose?
     let campground: CityCampgroundQueue
     let campfireStokes: [Int: Date]

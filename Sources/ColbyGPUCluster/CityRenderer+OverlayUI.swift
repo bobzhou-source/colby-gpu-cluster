@@ -21,18 +21,44 @@ enum CityWhyText {
         switch target {
         case let .plot(id), let .civicIsland(id):
             return scape.plots.first(where: { $0.id == id }).map {
-                plotTooltipText(for: $0, band: band, reading: frame.directives.telemetry[$0.id],
-                                site: frame.directives.sites[$0.id])
+                plotTooltipText(for: $0, band: band, reading: frame.directives.telemetry[id],
+                                site: frame.directives.sites[id], pose: frame.sitePoses[id],
+                                ruin: frame.directives.ruinTiers[id])
             }
+        case let .telemetryProp(prop, id):
+            guard let plot = scape.plots.first(where: { $0.id == id }) else { return nil }
+            return telemetryPropText(prop, plot: plot, frame: frame)
+        case let .telemetryLink(jobID):
+            guard frame.directives.telemetry.links.contains(where: { $0.jobID == jobID }) else { return nil }
+            return "Packet traffic · Distributed job \(jobID)"
         case let .agent(id):
             guard let agent = frame.agents.first(where: { $0.id == id }) else { return nil }
+            if agent.activity == .telemetry, let id = agent.plotID,
+               let plot = scape.plots.first(where: { $0.id == id }) {
+                let host = plotName(plot)
+                switch agent.archetype {
+                case .worker:
+                    return "Stalled worker · \(host) · Sustained low GPU utilization"
+                case .courier:
+                    let jobs = targetedJobs(.dependency, at: plot.id, frame: frame)
+                    return "Dependency courier · \(host)" + jobs
+                default: break
+                }
+            }
             guard let jobID = agent.pendingJobID, let cue = frame.directives.telemetry.queue[jobID] else { return agent.reasonText }
             return agent.reasonText + queueTargetText(cue, scape: scape)
         case let .commuteCar(id):
-            for cars in frame.vehicles.commuteByPlotID.values {
-                if let car = cars.first(where: { $0.id == id }) { return car.reasonText }
+            guard let plotID = frame.vehicles.assets[id]?.plotID,
+                  let car = frame.vehicles.commuteByPlotID[plotID]?.first(where: { $0.id == id }) else { return nil }
+            if case .service(packing: true) = car.kind {
+                let reason = car.reasonText
+                if let seconds = frame.directives.telemetry[plotID]?.freeingSoonSeconds {
+                    let task = car.parked ? "Dispatch pickup · " + reason : reason
+                    return task + " · " + releaseText(seconds)
+                }
+                return reason
             }
-            return nil
+            return car.reasonText
         case let .queuedCar(id):
             guard let car = frame.vehicles.queue.first(where: { $0.id == id }) else { return nil }
             guard let jobID = car.pendingJobID, let cue = frame.directives.telemetry.queue[jobID] else { return car.reasonText }
@@ -42,6 +68,16 @@ enum CityWhyText {
         case .titan: return frame.titanReasonText
         case .ufo: return frame.ufoReasonText
         case .ferry: return frame.vehicles.ferry.reasonText
+        case .ferryPier, .ferryTicketBooth:
+            let place = target == .ferryPier ? "Ferry pier" : "Ferry ticket booth"
+            let status = switch frame.vehicles.ferry.portCall {
+            case .docked: "Ferry boarding at the pier"
+            case .crossing: "Ferry crossing the river"
+            case .diverted: "Ferry diverted from the pier"
+            }
+            return "\(place) · \(status)"
+        case .abyssMonolith:
+            return frame.fantasy.cthulhu.map { "Abyss monolith · " + $0.reasonText }
         case .balloon:
             if frame.balloon.burnerProgress != nil { return "Balloon · firing the burner" }
             if frame.mood.tier == .storm { return "Balloon · buffeted by storm winds" }
@@ -64,6 +100,50 @@ enum CityWhyText {
         }
     }
 
+    private static func plotName(_ plot: CityPlot) -> String {
+        plot.gpuCount > 1 ? "\(plot.node.name) · GPU plot \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
+    }
+
+    private static func releaseText(_ seconds: Int) -> String {
+        "Opening soon (~\(DurationText.compact(seconds)))"
+    }
+
+    private static func targetedJobs(_ kind: CityTelemetryDirectives.QueueCue.Kind, at id: String,
+                                     frame: CityFrameState) -> String {
+        let cues = frame.directives.telemetry.queue
+        var first: String?
+        var count = 0
+        for (jobID, cue) in cues where cue.kind == kind && cue.targetPlotIDs.contains(id) {
+            count += 1
+            if first.map({ jobID < $0 }) ?? true { first = jobID }
+        }
+        guard let first, let cue = cues[first] else { return "" }
+        let more = count > 1 ? " (+\(count - 1) more)" : ""
+        let start = cue.startEstimate.map { " · Expected start \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
+        return " · Job \(first)\(more) · \(cue.reason)\(start)"
+    }
+
+    private static func telemetryPropText(_ prop: CityTelemetryProp, plot: CityPlot, frame: CityFrameState) -> String? {
+        let reading = frame.directives.telemetry[plot.id]
+        let host = plotName(plot)
+        switch prop {
+        case .dispatchCrates, .releaseBeacon:
+            guard let seconds = reading?.freeingSoonSeconds else { return nil }
+            let title = prop == .dispatchCrates ? "Dispatch crates" : "Release beacon"
+            return "\(title) · \(host) · \(releaseText(seconds))"
+        case .reservationStanchions:
+            return "Reservation stanchions · \(host)" + targetedJobs(.reservation, at: plot.id, frame: frame)
+        case .vramTank:
+            guard let reading, let fraction = reading.vramFraction else { return nil }
+            let signal = reading.isHostReading ? " · Host telemetry" : ""
+            let risk = reading.vramBand == .critical ? " · OOM risk" : ""
+            return "VRAM tank · \(host) · \(RouterText.percent(fraction)) VRAM\(signal)\(risk)"
+        case .ownPennant:
+            guard reading?.isOwn == true else { return nil }
+            return "Own job pennant · \(host)" + leaseText(reading)
+        }
+    }
+
     private static func queueTargetText(_ cue: CityTelemetryDirectives.QueueCue, scape: CityScape) -> String {
         let arrival = cue.startEstimate.map { " · Expected start \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
         guard !cue.targetPlotIDs.isEmpty else { return arrival }
@@ -77,7 +157,7 @@ enum CityWhyText {
     }
 
     private static func plotTooltipText(for plot: CityPlot, band: ZoomBand, reading: CityTelemetryDirectives.Plot?,
-                                        site: SiteLifecycle?) -> String {
+                                        site: SiteLifecycle?, pose: SitePose?, ruin: RuinTier?) -> String {
         var lifecycle = ""
         if let site {
             if site.uncertain { lifecycle += " · Last known, status uncertain" }
@@ -98,14 +178,18 @@ enum CityWhyText {
             let total = plot.node.cpu?.total.map(String.init) ?? "?"
             let state = plot.mode == .unknown ? "usage unknown" : plot.node.stateLabel
             let era = CityRuntimeEra.label(for: plot.node).map { " · \($0)" } ?? ""
-            var text = "\(plot.node.name) · \(allocated)/\(total) cores · \(state)\(era)"
+            var text = "\(plot.node.name) · \(allocated)/\(total) cores · \(state)"
+            if let pose {
+                text += pose.powered ? " · Floating CPU site"
+                    : ruin == .collapsed ? " · Crashed CPU site" : " · CPU site resting on bedrock"
+            }
+            text += era
             if band == .street {
                 for job in CityRenderer.jobPlateLines(node: plot.node) { text += " · \(job)" }
             }
             return text + lifecycle + leaseText(reading)
         }
-        let name = plot.gpuCount > 1 ? "\(plot.node.name) · GPU plot \(plot.gpuIndex)/\(plot.gpuCount)" : plot.node.name
-        var text = name
+        var text = plotName(plot)
         if band == .street {
             let resource = plot.gres
             text += " · " + CityRenderer.hardwareSignText(gpuIndex: 1, gpuCount: 1,
@@ -157,7 +241,7 @@ enum CityWhyText {
             if reading.isStalled { text += " · Sustained low utilization" }
             if reading.isStale { text += " · GPU telemetry stale" }
             if let seconds = reading.freeingSoonSeconds {
-                text += " · Opening soon (~\(DurationText.compact(seconds)))"
+                text += " · " + releaseText(seconds)
             } else if let seconds = reading.tierSoonestFreeSeconds, seconds >= 0, seconds < 1_800 {
                 let tier = GPUTier(rawValue: plot.gres?.profile ?? plot.node.profile)?.shortLabel ?? plot.node.gpuType
                 text += " · Next \(tier) wall limit ~\(DurationText.compact(seconds))"
@@ -384,29 +468,82 @@ extension CityRenderer {
         }
     }
 
+    /// An explicit locator for temporarily hidden street equipment. Only
+    /// the drawn sign is clickable; its tether and the facade behind it are not.
+    func drawTelemetryLocators(context: inout GraphicsContext, sink: CitySceneHitSink,
+                               size: CGSize, avoiding hud: [CGRect]) -> [CGRect] {
+        let viewport = CGRect(origin: .zero, size: size)
+        let usable = viewport.insetBy(dx: 4, dy: 4)
+        let grid = CityPixelGrid.screen
+        let ink = Color(red: 0.12, green: 0.18, blue: 0.17)
+        let paper = Color(red: 0.99, green: 0.95, blue: 0.82)
+        var placed: [CGRect] = []
+        sink.forEachHiddenLocator(revision: scape.observationID, viewport: viewport) { entity, style, foot in
+            let bodyTop = entity.visualBounds.minY
+            let width: CGFloat = 18, height: CGFloat = 14
+            let side = entity.visualBounds.width / 2 + 14
+            let positions = [CGPoint(x: foot.x, y: bodyTop - 20),
+                             CGPoint(x: foot.x - side, y: bodyTop - 16),
+                             CGPoint(x: foot.x + side, y: bodyTop - 16),
+                             CGPoint(x: foot.x, y: entity.visualBounds.maxY + 16)]
+            guard let plate = positions.lazy.map({ grid.rect($0.x - width / 2, $0.y - height / 2, width, height) })
+                .first(where: { rect in
+                    usable.contains(rect) && !hud.contains(where: { $0.intersects(rect) })
+                        && !placed.contains(where: { $0.intersects(rect.insetBy(dx: -2, dy: -2)) })
+                }) else { return }
+
+            var tether = Path()
+            grid.addLine(&tether, from: CGPoint(x: plate.midX, y: plate.midY), to: foot, dash: 2, gap: 2)
+            grid.addCell(&tether, at: foot, cells: 3)
+            context.fill(tether, with: .color(paper.opacity(0.88)))
+            context.fill(Path(plate), with: .color(ink))
+            context.fill(Path(plate.insetBy(dx: 1, dy: 1)), with: .color(paper))
+            var glyph = Path()
+            func bar(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
+                glyph.addRect(grid.rect(plate.minX + x, plate.minY + y, w, h))
+            }
+            let pigment: Color
+            switch style {
+            case .reservation:
+                bar(4, 4, 2, 6); bar(12, 4, 2, 6); bar(6, 6, 6, 2)
+                pigment = Color(red: 0.60, green: 0.27, blue: 0.09)
+            case .pickup:
+                bar(3, 6, 12, 3); bar(10, 4, 4, 2); bar(5, 9, 2, 2); bar(11, 9, 2, 2)
+                pigment = Color(red: 0.17, green: 0.40, blue: 0.34)
+            }
+            context.fill(glyph, with: .color(pigment))
+            placed.append(plate)
+            sink.recordLocator(for: entity, in: plate)
+        }
+        return placed
+    }
+
     func drawWhyBubble(
-        context: inout GraphicsContext, text: String, at anchor: CGPoint, size: CGSize,
+        context: inout GraphicsContext, text: String, at anchor: CGPoint, size: CGSize, avoiding hud: [CGRect],
         opacity: Double = 1, pointer: Bool = false
     ) {
-        let width = size.width - 22
-        guard !text.isEmpty, width > 0 else { return }
+        guard !text.isEmpty else { return }
         let font = Self.labelFont(size: 10.5, weight: .medium)
         let resolved = context.resolve(Text(text).font(font).foregroundStyle(CityTooltipStyle.foreground.color))
-        let measured = resolved.measure(in: CGSize(width: width, height: max(14, size.height - 20)))
-        let plate = CityTooltipLayout.plate(
-            preferredSize: CGSize(width: measured.width + 14, height: max(22, measured.height + 8)),
-            anchoredAt: anchor, canvasSize: size
-        )
+        guard let plate = CityTooltipLayout.plate(anchoredAt: anchor, canvasSize: size, avoiding: hud, measure: { width in
+            let measured = resolved.measure(in: CGSize(width: width - 14, height: .infinity))
+            return CGSize(width: min(width, ceil(measured.width) + 14), height: max(22, ceil(measured.height) + 8))
+        }) else { return }
         var layer = context
         layer.opacity *= opacity
         let paper = CalmCityStyle.ink.color.opacity(0.94)
         layer.fill(Path(roundedRect: plate, cornerRadius: 3), with: .color(paper))
-        if pointer && plate.maxY < anchor.y {
+        if pointer, plate.maxY < anchor.y, anchor.y - plate.maxY <= 20 {
             let tailX = min(max(plate.minX + 7, anchor.x), plate.maxX - 7)
-            var tail = Path()
-            tail.addLines([CGPoint(x: tailX - 4, y: plate.maxY), CGPoint(x: tailX + 4, y: plate.maxY), anchor])
-            tail.closeSubpath()
-            layer.fill(tail, with: .color(paper))
+            let tailBounds = CGRect(x: min(tailX - 4, anchor.x), y: plate.maxY,
+                                    width: max(tailX + 4, anchor.x) - min(tailX - 4, anchor.x),
+                                    height: anchor.y - plate.maxY)
+            if abs(tailX - anchor.x) <= 20, !hud.contains(where: { $0.intersects(tailBounds) }) {
+                var tail = Path()
+                tail.addLines([CGPoint(x: tailX - 4, y: plate.maxY), CGPoint(x: tailX + 4, y: plate.maxY), anchor])
+                tail.closeSubpath()
+                layer.fill(tail, with: .color(paper))
+            }
         }
         layer.draw(resolved, in: plate.insetBy(dx: 7, dy: 4))
     }
@@ -470,6 +607,29 @@ extension CityRenderer {
     /// so the line keeps its weight at every zoom.
     func drawRouteStakes(context: inout GraphicsContext, stops: [RouteStop]) {
         for stop in stops {
+            if renderStyle == .voxel {
+                let isPick = stop.stop.rank == 1
+                let marked = isPick || stop.stop.isRacer
+                let grid = CityPixelGrid.screen
+                if marked {
+                    var ink = Path()
+                    grid.addPolyline(&ink, stop.ground, closed: true, cells: 3)
+                    context.fill(ink, with: .color(CalmCityStyle.ink.color.opacity(isPick ? 0.85 : 0.6)))
+                }
+                var dashes = Path()
+                grid.addPolyline(&dashes, stop.ground, closed: true, dash: isPick ? 6 : 2, gap: 3)
+                context.fill(dashes, with: .color(marked ? CalmCityStyle.marigold.color : CalmCityStyle.paper.color.opacity(0.75)))
+                if isPick {
+                    var stakes = Path(), heads = Path()
+                    for corner in stop.ground {
+                        grid.addCell(&stakes, at: corner, cells: 5)
+                        grid.addCell(&heads, at: corner, cells: 3)
+                    }
+                    context.fill(stakes, with: .color(CalmCityStyle.ink.color))
+                    context.fill(heads, with: .color(CalmCityStyle.marigold.color))
+                }
+                continue
+            }
             var boundary = Path()
             boundary.addLines(stop.ground)
             boundary.closeSubpath()

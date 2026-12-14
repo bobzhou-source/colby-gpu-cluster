@@ -96,7 +96,14 @@ final class CityVoxelTerrainTests: XCTestCase {
             for feature in paths.occupancy.footprints where tags.contains(feature.tag) {
                 let center = CGPoint(x: feature.rect.midX, y: feature.rect.midY)
                 guard !water.contains(where: { $0.contains(center) }) else { continue }
-                XCTAssertEqual(terrain.elevation(center.x, center.y), 0, "\(name): \(feature.tag) at \(center)")
+                if feature.tag == .plot, let canyon = paths.canyon,
+                   canyon.landingSites.values.contains(where: { $0.footprint.contains(center) }) {
+                    let elevation = terrain.elevation(center.x, center.y)
+                    XCTAssertLessThan(elevation, 0, "\(name): the civic site must span the recessed riverbed")
+                    XCTAssertGreaterThanOrEqual(elevation, CanyonTerrain.waterZ)
+                } else {
+                    XCTAssertEqual(terrain.elevation(center.x, center.y), 0, "\(name): \(feature.tag) at \(center)")
+                }
             }
             for segment in scape.roadNetwork.segments where segment.hasSidewalks {
                 let mid = CGPoint(x: (segment.a.x + segment.b.x) / 2, y: (segment.a.y + segment.b.y) / 2)

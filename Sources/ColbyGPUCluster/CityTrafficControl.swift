@@ -57,9 +57,10 @@ struct CityTrafficControl: Sendable {
         let roadHalf: CGFloat
         /// Half-width of the road it is about to cross.
         let crossHalf: CGFloat
-        /// Center of the stop bar, mid right-hand half-lane.
+        /// Center of the stop bar and its offset from the road axis.
         let stopLine: CGPoint
-        /// World rect of the painted bar across the right-hand half-lane.
+        let laneOffset: CGFloat
+        /// World rect of the painted bar across the right-hand travel strip.
         let bar: CGRect
         /// True for STOP-controlled minor approaches.
         let stopSign: Bool
@@ -72,7 +73,7 @@ struct CityTrafficControl: Sendable {
         /// sign's preferred post position.
         var curbsideBeforeBar: CGPoint {
             let reach = roadHalf + CityRoadNetwork.sidewalkWidth(forHalf: roadHalf) * 0.5
-            let center = CGPoint(x: stopLine.x - right.dx * roadHalf / 2, y: stopLine.y - right.dy * roadHalf / 2)
+            let center = CGPoint(x: stopLine.x - right.dx * laneOffset, y: stopLine.y - right.dy * laneOffset)
             return CGPoint(x: center.x + right.dx * reach, y: center.y + right.dy * reach)
         }
 
@@ -158,6 +159,7 @@ struct CityTrafficControl: Sendable {
         struct Arm {
             var reach: CGFloat = 0
             var half: CGFloat = 0
+            var marking: CityRoadNetwork.Marking = .street
             var sidewalks = true
         }
         let epsilon: CGFloat = 1e-4
@@ -180,12 +182,12 @@ struct CityTrafficControl: Sendable {
                 if segment.isHorizontal, abs(segment.a.y - p.y) < epsilon,
                    p.x >= segment.a.x - epsilon, p.x <= segment.b.x + epsilon {
                     for (index, reach) in [(0, p.x - segment.a.x), (1, segment.b.x - p.x)] where reach > arms[index].reach {
-                        arms[index] = Arm(reach: reach, half: segment.half, sidewalks: segment.hasSidewalks)
+                        arms[index] = Arm(reach: reach, half: segment.half, marking: segment.marking, sidewalks: segment.hasSidewalks)
                     }
                 } else if segment.isVertical, abs(segment.a.x - p.x) < epsilon,
                           p.y >= segment.a.y - epsilon, p.y <= segment.b.y + epsilon {
                     for (index, reach) in [(2, p.y - segment.a.y), (3, segment.b.y - p.y)] where reach > arms[index].reach {
-                        arms[index] = Arm(reach: reach, half: segment.half, sidewalks: segment.hasSidewalks)
+                        arms[index] = Arm(reach: reach, half: segment.half, marking: segment.marking, sidewalks: segment.hasSidewalks)
                     }
                 }
             }
@@ -218,12 +220,13 @@ struct CityTrafficControl: Sendable {
                 let direction = directions[index]
                 let axis: Axis = index < 2 ? .eastWest : .northSouth
                 if kind == .stopSign, axis == major { continue }
-                let roadHalf = index < 2 ? h : v
+                let roadHalf = arms[index].half
                 let crossHalf = index < 2 ? v : h
                 let distance = Self.stopDistance(crossHalf: crossHalf)
                 let right = CGVector(dx: -direction.dy, dy: direction.dx)
                 let barCenter = CGPoint(x: p.x - direction.dx * distance, y: p.y - direction.dy * distance)
-                let inner: CGFloat = 0.08, outer = roadHalf - 0.1
+                let lane = CityRoadNetwork.rightLaneBounds(half: roadHalf, marking: arms[index].marking)
+                let inner = lane.lowerBound, outer = lane.upperBound
                 let laneMid = (inner + outer) / 2
                 let stopLine = CGPoint(x: barCenter.x + right.dx * laneMid, y: barCenter.y + right.dy * laneMid)
                 let bar: CGRect
@@ -235,7 +238,7 @@ struct CityTrafficControl: Sendable {
                 }
                 owned.append(approaches.count)
                 approaches.append(Approach(control: controlIndex, direction: direction, roadHalf: roadHalf,
-                                           crossHalf: crossHalf, stopLine: stopLine, bar: bar,
+                                           crossHalf: crossHalf, stopLine: stopLine, laneOffset: laneMid, bar: bar,
                                            stopSign: kind == .stopSign))
             }
             guard !owned.isEmpty else { continue }
@@ -508,7 +511,9 @@ extension CityTrafficControl {
     /// route, stagger by free-flow headway and leave the box and zebra free.
     func seedApproach(_ driver: inout VehicleAgent, ordinal: Int) {
         guard !controls.isEmpty else { return }
-        let back = driver.style.length / 2 + 1.5 + CGFloat(ordinal % 5) * 3.5
+        let largest = CityScale.Vehicle.serviceTruck.length
+        let pitch = Self.followingGap(leaderLength: largest, followerLength: largest)
+        let back = driver.style.length / 2 + 1.5 + CGFloat(ordinal % 5) * (pitch + 0.7)
         for offset in controls.indices {
             let junction = controls[(ordinal + offset) % controls.count]
             guard junction.kind == .signal else { continue }
@@ -625,7 +630,8 @@ extension CityTrafficControl {
         let junction = request.gate.control
         let center = controls[junction].intersection.point
         let crossing = box(junction, margin: 0.1)
-        let clearance = box(junction, margin: CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2 + car.length / 2 + 0.1)
+        let farZebra = CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2
+        let clearance = box(junction, margin: farZebra + hypot(car.length, car.width) / 2 + 0.06)
         // Follow the actual turn, not the incoming heading projected
         // straight through a corner. Check for a full car-length of space
         // after the far zebra, including the rear of a standing queue.
@@ -639,12 +645,13 @@ extension CityTrafficControl {
         if nearby.contains(near: center, radius: max(clearance.width, clearance.height) + 3, { index in
             guard index != request.driver else { return false }
             let other = cars[index]
-            if crossing.contains(other.position) { return true }
+            if Self.bodiesOverlap(center, CGVector(dx: 1, dy: 0), crossing.width, crossing.height,
+                                  other.position, other.heading, other.length, other.width) { return true }
             let dx = other.position.x - exit.position.x, dy = other.position.y - exit.position.y
             let lateral = abs(dx * exit.heading.dy - dy * exit.heading.dx)
             let along = dx * exit.heading.dx + dy * exit.heading.dy
-            return lateral < (car.width + other.width) / 2 + 0.06
-                && along > -3.5 && along < Self.followingGap(leaderLength: other.length, followerLength: car.length)
+            let headway = Self.followingGap(leaderLength: other.length, followerLength: car.length)
+            return lateral < (car.width + other.width) / 2 + 0.06 && abs(along) < headway
         }) { return false }
         return !occupied.contains { clearance.contains($0.walker) && abs(($0.walker.x - exit.position.x) * exit.heading.dy
             - ($0.walker.y - exit.position.y) * exit.heading.dx) < 1.2 }
@@ -665,7 +672,12 @@ extension CityTrafficControl {
             if let i = byID[owner.id] {
                 let car = cars[i]
                 let moved = (car.position.x - owner.entry.x) * owner.direction.dx + (car.position.y - owner.entry.y) * owner.direction.dy
-                if (moved >= 0 && moved < owner.entryGap + 0.5) || box(junction, margin: car.length / 2 + 1.1).contains(car.position) {
+                let farZebra = CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2 + 0.06
+                let envelope = box(junction, margin: farZebra)
+                let center = controls[junction].intersection.point
+                if (moved >= 0 && moved < owner.entryGap + 0.5)
+                    || Self.bodiesOverlap(center, CGVector(dx: 1, dy: 0), envelope.width, envelope.height,
+                                          car.position, car.heading, car.length, car.width) {
                     committed.insert(owner.id)
                     continue
                 }
@@ -759,9 +771,9 @@ extension CityTrafficControl {
                 let theirs = other.ahead ?? Self.straightAhead(other)
                 if car.laneID == other.laneID, !turn, other.heading == theirs.heading { return false }
                 let blocked = Self.bodiesOverlap(future.position, future.heading, car.length, car.width,
-                                                 other.position, other.heading, other.length, other.width, margin: 0.04)
+                                                 other.position, other.heading, other.length, other.width, margin: 0.015)
                 let colliding = Self.bodiesOverlap(future.position, future.heading, car.length, car.width,
-                                                   theirs.position, theirs.heading, other.length, other.width, margin: 0.04)
+                                                   theirs.position, theirs.heading, other.length, other.width, margin: 0.015)
                 guard blocked || colliding else { return false }
                 if blocked, other.speed < 0.05 {
                     let now = car.pose(ahead: car.speed * CGFloat(dt) + 0.03)
@@ -792,14 +804,13 @@ extension CityTrafficControl {
     static func bodiesOverlap(_ a: CGPoint, _ ha: CGVector, _ la: CGFloat, _ wa: CGFloat,
                               _ b: CGPoint, _ hb: CGVector, _ lb: CGFloat, _ wb: CGFloat, margin: CGFloat = 0) -> Bool {
         let d = CGVector(dx: b.x - a.x, dy: b.y - a.y)
-        let axes = [ha, CGVector(dx: -ha.dy, dy: ha.dx), hb, CGVector(dx: -hb.dy, dy: hb.dx)]
-        for axis in axes {
-            func extent(_ h: CGVector, _ length: CGFloat, _ width: CGFloat) -> CGFloat {
-                abs(h.dx * axis.dx + h.dy * axis.dy) * length / 2 + abs(-h.dy * axis.dx + h.dx * axis.dy) * width / 2 + margin
-            }
-            if abs(d.dx * axis.dx + d.dy * axis.dy) > extent(ha, la, wa) + extent(hb, lb, wb) { return false }
-        }
-        return true
+        let dot = abs(ha.dx * hb.dx + ha.dy * hb.dy)
+        let cross = abs(ha.dx * hb.dy - ha.dy * hb.dx)
+        let padding = margin * 2
+        return abs(d.dx * ha.dx + d.dy * ha.dy) <= (la + dot * lb + cross * wb) / 2 + padding
+            && abs(d.dy * ha.dx - d.dx * ha.dy) <= (wa + cross * lb + dot * wb) / 2 + padding
+            && abs(d.dx * hb.dx + d.dy * hb.dy) <= (lb + dot * la + cross * wa) / 2 + padding
+            && abs(d.dy * hb.dx - d.dx * hb.dy) <= (wb + cross * la + dot * wa) / 2 + padding
     }
 
     /// Advances one vehicle's speed toward its decision with bounded

@@ -23,12 +23,14 @@ final class CanyonTerrainTests: XCTestCase {
             let site = try XCTUnwrap(terrain.landingSites[plot.id])
             XCTAssertEqual(pose.powered, (plot.node.cpu?.allocated ?? 0) > 0 && plot.node.acceptsAllocations, plot.id)
             let idle = site.pose(powered: false), active = site.pose(powered: true)
-            let contact = try XCTUnwrap(terrain.bedrockZ(at: site.keelCenter))
-            XCTAssertEqual(idle.deckZ - CityVoxelProps.islandDepth(for: plot), contact, accuracy: 0.0001)
+            let contact = try XCTUnwrap(terrain.bedrockZ(at: site.contactPoint))
+            XCTAssertEqual(paths.terrain.elevation(site.contactPoint.x, site.contactPoint.y), contact, accuracy: 0.0001)
+            XCTAssertEqual(idle.undersideZ, contact, accuracy: 0.0001)
+            XCTAssertTrue((CGFloat(1)...2).contains(idle.deckZ - contact), "settled sites crush to a shallow talus skirt")
             XCTAssertLessThan(idle.deckZ, 0)
             XCTAssertGreaterThan(active.deckZ, 0)
             XCTAssertGreaterThan(active.undersideZ, contact)
-            XCTAssertNil(terrain.waterSurface(at: site.keelCenter))
+            XCTAssertNil(terrain.waterSurface(at: site.contactPoint))
             let anchor = site.powerAnchor
             XCTAssertEqual(terrain.bedrockZ(at: CGPoint(x: anchor.x, y: anchor.y)), anchor.z)
             XCTAssertEqual(active.tetherSocket.z - idle.tetherSocket.z, active.deckZ - idle.deckZ, accuracy: 0.0001)
@@ -40,7 +42,14 @@ final class CanyonTerrainTests: XCTestCase {
                 let fall = try XCTUnwrap(active.waterfall)
                 let surface = try XCTUnwrap(terrain.waterSurface(at: CGPoint(x: fall.impact.x, y: fall.impact.y)))
                 XCTAssertEqual(fall.impact.z, surface)
+                XCTAssertEqual(paths.terrain.elevation(fall.impact.x, fall.impact.y), surface)
                 XCTAssertEqual(fall.lip.z, active.deckZ)
+                let density = CityVoxelProps.islandTexelsPerUnit
+                let reach = CGFloat(CityVoxelProps.islandSpillHalfWidth(depth: Int((plot.d * density).rounded()))) / density
+                for offset in [-reach, reach] {
+                    let splash = CGPoint(x: fall.impact.x + 0.27, y: fall.impact.y + offset)
+                    XCTAssertEqual(terrain.waterSurface(at: splash), surface, "\(plot.id) spill sheet should land on water")
+                }
             } else { XCTAssertNil(active.waterfall) }
         }
     }
@@ -64,6 +73,43 @@ final class CanyonTerrainTests: XCTestCase {
             XCTAssertNil(failed.waterfall)
             XCTAssertEqual(failed.undersideZ, site.bedrockContactZ)
         }
+        let reclaimed = try XCTUnwrap(CanyonTerrain.sitePoses(plots: [plot], ruinTiers: [:], reclaimed: [plot.id])[plot.id])
+        XCTAssertEqual(reclaimed, site.pose(powered: false))
+        XCTAssertLessThan(reclaimed.deckZ, 0)
+        XCTAssertNil(reclaimed.waterfall)
+    }
+
+    func testBendsAndTerracesAreSharedByTheRenderedOpeningAndTerrainField() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let paths = CitySceneStaticPaths(scape: scape)
+        let canyon = try XCTUnwrap(paths.canyon)
+        let rim = canyon.rim
+        var beds = Set<CGFloat>()
+        var wetRuns = Set<Int>()
+        var firstWetXs = Set<Int>()
+        for y in stride(from: rim.minY + 2, to: rim.maxY - 2, by: 1.5) {
+            var runs = 0
+            var wasWet = false
+            var first = true
+            for x in stride(from: rim.minX + 2, to: rim.maxX - 2, by: 0.5) {
+                let p = CGPoint(x: x, y: y)
+                guard let bed = canyon.bedrockZ(at: p) else { continue }
+                beds.insert(bed)
+                let wet = canyon.waterSurface(at: p) != nil
+                if wet && !wasWet { runs += 1 }
+                if wet && first {
+                    firstWetXs.insert(Int((x * 2).rounded()))
+                    first = false
+                }
+                wasWet = wet
+                XCTAssertEqual(paths.terrain.elevation(x, y), max(bed, CanyonTerrain.waterZ))
+            }
+            wetRuns.insert(runs)
+        }
+        XCTAssertGreaterThan(beds.filter { $0 > CanyonTerrain.waterZ }.count, 8)
+        XCTAssertGreaterThan(firstWetXs.count, 5, "the channel must meander, not track a single straight slot")
+        XCTAssertGreaterThan(wetRuns.count, 2, "side channels should join and part around alluvial shelves")
+        XCTAssertFalse(canyon.paint.water.isEmpty)
     }
 
     func testFramePoseControlsIslandHitsOccupantsAndEmitters() throws {
@@ -85,7 +131,7 @@ final class CanyonTerrainTests: XCTestCase {
             var queue = CityLiveQueue()
             renderer.enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: renderer.shadowPainter(field.lighting),
                                           lighting: field.lighting, band: .street, wind: .init(date: date, speed: 1),
-                                          cpuLoad: plot.cpuFraction ?? 0, visible: .infinite, interactive: true)
+                                          cpuLoad: plot.cpuFraction ?? 0, visible: .infinite, hitSink: CitySceneHitSink())
             let pieces = queue.sortedItems()
             let base = try XCTUnwrap(pieces.first { $0.id == "island.\(plot.id)" })
             XCTAssertEqual(base.box, pose.islandBox)

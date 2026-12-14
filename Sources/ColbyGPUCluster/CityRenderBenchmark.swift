@@ -158,16 +158,19 @@ enum CityRenderBenchmark {
         let geometrySignature = CityScape.geometrySignature(of: snapshot)
         let content = CityBaseLayerPolicy.contentBounds(staticPaths: staticPaths)
         let storm = scenario.weather == .storm
+        let roadCondition = director.roadCondition(scape: scape, staticPaths: staticPaths)
 
         func plateKey(_ camera: CityCamera) -> CityBaseRenderKey {
             CityBaseRenderKey.make(scape: scape, geometrySignature: geometrySignature, stages: [:], viewport: size,
                                    displayScale: displayScale, paletteBucket: paletteFrame.key, camera: camera,
-                                   band: band, storm: storm, content: content, renderStyle: .voxel)
+                                   band: band, storm: storm, content: content, renderStyle: .voxel,
+                                   roadConditionID: roadCondition?.id)
         }
         func renderPlate(_ camera: CityCamera) -> (CityBaseFrame?, Double) {
             let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let plate = CityGroundPlate.render(CityGroundPlateRequest(
-                scape: scape, staticPaths: staticPaths, sample: sample, key: plateKey(camera), cameraScale: camera.scale
+                scape: scape, staticPaths: staticPaths, sample: sample, key: plateKey(camera), cameraScale: camera.scale,
+                roadCondition: roadCondition
             ))
             return (plate, Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1_000_000)
         }

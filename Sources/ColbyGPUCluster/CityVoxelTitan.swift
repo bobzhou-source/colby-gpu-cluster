@@ -370,9 +370,11 @@ struct CityVoxelTitan {
 
 extension CityRenderer {
     func drawVoxelTitan(context: inout GraphicsContext, titan: CityVoxelTitan, at anchor: CGPoint,
-                        surfaceZ: CGFloat, wake: Double, gazeTarget: CGPoint?) {
+                        surfaceZ: CGFloat, wake: Double, gazeTarget: CGPoint?,
+                        hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) {
         drawVoxel(context: &context, key: titan.key, at: anchor, angle: CityVoxelTitan.angle,
-                  surfaceZ: surfaceZ, scale: CityVoxelTitan.scale, extraLights: titan.lights) { titan.stack() }
+                  surfaceZ: surfaceZ, scale: CityVoxelTitan.scale, extraLights: titan.lights,
+                  hitSink: hitSink, hit: hit) { titan.stack() }
         titan.drawPupils(context: &context, at: anchor, target: gazeTarget, wake: wake, reduceMotion: reduceMotion)
     }
 }

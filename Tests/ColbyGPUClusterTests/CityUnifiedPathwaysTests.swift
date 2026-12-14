@@ -234,18 +234,18 @@ final class CityUnifiedPathwaysTests: XCTestCase {
         XCTAssertGreaterThan(paints.count, 1, "Shared owner color shouldn't mean identical paint")
     }
 
-    func testAllRainAnchorsAndWholeRingsStayOnPavement() {
-        for (world, geometry) in [(scape, paths), (Self.colby, Self.colbyPaths)] {
+    func testAllRainAnchorsAndWholeRingsStayOnAsphalt() {
+        for geometry in [paths, Self.colbyPaths] {
             let anchors = geometry.puddleAnchors
             XCTAssertGreaterThan(anchors.count, 20)
             let roads = geometry.occupancy.footprints.filter { $0.tag == .road || $0.tag == .avenue }.map(\.rect)
-            let plazas = world.plots.filter { !$0.isCivic }.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d) }
             func paved(_ center: CGPoint, radius: CGFloat, z: CGFloat) -> Bool {
                 let ring = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-                return (z == 0 ? roads : plazas).contains { $0.contains(ring) }
+                return z == 0 && roads.contains { $0.contains(ring) }
             }
             for anchor in anchors {
-                XCTAssertTrue(paved(anchor.center, radius: anchor.radius, z: anchor.z), "grass anchor \(anchor)")
+                XCTAssertTrue(paved(anchor.center, radius: anchor.radius, z: anchor.z), "off-road anchor \(anchor)")
+                XCTAssertTrue(geometry.asphalt.contains(anchor.projected))
             }
             for t in [0.0, 0.6, 1.7, 3.8] {
                 let rain = CityWeatherFX.puddleRipples(time: t, anchors: anchors, intensity: 1)

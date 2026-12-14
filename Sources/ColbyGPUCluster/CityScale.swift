@@ -46,14 +46,19 @@ enum CityScale {
     enum Vehicle: String, CaseIterable {
         case sedan, taxi, van, serviceTruck
 
+        /// The 24-texel pedestrian represents 1.8 m. On that ruler these
+        /// bodies read 1.3× the length of a 4.4–4.9 m road vehicle.
         private var extent: Extent {
             switch self {
-            case .sedan: Extent(54, 26, 24)
-            case .taxi: Extent(54, 26, 28)
-            case .van: Extent(60, 28, 31)
-            case .serviceTruck: Extent(66, 28, 31)
+            case .sedan: Extent(76, 32, 24)
+            case .taxi: Extent(76, 32, 28)
+            case .van: Extent(82, 34, 31)
+            case .serviceTruck: Extent(84, 34, 31)
             }
         }
+
+        /// Largest reach from the pivot at any heading, including turns.
+        static let maximumTurningRadius = hypot(serviceTruck.length, serviceTruck.width) / 2
 
         var lengthTexels: Int { extent.lengthTexels }
         var widthTexels: Int { extent.widthTexels }

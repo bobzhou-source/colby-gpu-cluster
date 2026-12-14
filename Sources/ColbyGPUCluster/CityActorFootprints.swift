@@ -84,11 +84,9 @@ enum CityActorFootprints {
     }
 
     static func axleOffsetTexels(for style: CityScale.Vehicle) -> Int {
-        switch style {
-        case .sedan, .taxi: return 16
-        case .van: return 18
-        case .serviceTruck: return 20
-        }
+        // A wheelbase around 63% of the body length, with round tires and
+        // a little more bumper overhang on the sedan than the pickup.
+        (style.lengthTexels * 8 + 12) / 25
     }
 
     static func carVisibleWheelCenters(center: CGPoint, alongX: Bool, style: CityScale.Vehicle) -> [CGPoint] {

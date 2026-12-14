@@ -202,6 +202,7 @@ final class CityAgentSystem {
         case research(plot: String, jobID: String?)
         case camp(slot: Int, job: PendingJob?)
         case dispatched(plot: String, jobID: String)
+        case crewBreak(plot: String)
         case activity
         case deployedRepair(plot: String)
     }
@@ -1428,7 +1429,7 @@ final class CityAgentSystem {
 
     /// The representative of each party walks the real signal-controlled
     /// graph. The ledger holds that party out of workrooms until arrival.
-    enum Handoff { case walking, arrived, noRoute }
+    enum Handoff: Equatable { case walking, arrived, noRoute }
 
     func guideParty(id: String, job: String, plot: String, own: Bool, from access: CGPoint, since date: Date) -> Handoff {
         guard let door = graph.doorway(forPlot: plot) ?? graph.islandLanding(forPlot: plot) else { return .noRoute }
@@ -1450,6 +1451,25 @@ final class CityAgentSystem {
         crewRosterChanged = true
         assign(id, own ? .own : .researcher, slot: cityStableByteHash(id) & 7,
                .dispatched(plot: plot, jobID: job), at: curb)
+        return agents[id]?.modeTrip == true || agents[id]?.deferredTrip != nil ? .walking : .noRoute
+    }
+
+    func guideBreak(id: String, plot: String, own: Bool, at date: Date) -> Handoff {
+        guard let door = graph.doorway(forPlot: plot), let stop = plotPatrolNodes[plot], stop != door else {
+            return .noRoute
+        }
+        let assignment = AgentAssignment.crewBreak(plot: plot)
+        if crewWalkers.contains(id), let agent = agents[id], agent.assignment == assignment {
+            if agent.tripIndex > 1, agent.nodeID == door, !agent.modeTrip,
+               !agent.ignoresPopulationDangers, agent.shelter == nil { return .arrived }
+            return .walking
+        }
+        activityIDs.remove(id)
+        agents.removeValue(forKey: id)
+        crewWalkers.insert(id)
+        firstWalkStep[id] = date
+        crewRosterChanged = true
+        assign(id, own ? .own : .researcher, slot: cityStableByteHash(id) & 7, assignment, at: door)
         return agents[id]?.modeTrip == true || agents[id]?.deferredTrip != nil ? .walking : .noRoute
     }
 
@@ -1515,7 +1535,7 @@ final class CityAgentSystem {
     private func targetPlot(_ job: AgentAssignment) -> String? {
         switch job {
         case let .own(plot, _), let .repair(plot), let .deployedRepair(plot),
-             let .follow(_, plot), let .research(plot, _), let .dispatched(plot, _): plot
+             let .follow(_, plot), let .research(plot, _), let .dispatched(plot, _), let .crewBreak(plot): plot
         default: nil
         }
     }
@@ -2379,6 +2399,12 @@ final class CityAgentSystem {
             head(&agent, to: goal, plot: plot, reason: "Visiting \(label(plot))\(jobSuffix(jobID))",
                  arrivalReason: "Checking a running job at \(label(plot))\(jobSuffix(jobID))",
                  dwell: goal == door ? 5.5 : 4, state: goal == door ? .work : .idle)
+        case let .crewBreak(plot):
+            let destination = leg == 0 ? plotPatrolNodes[plot] : graph.doorway(forPlot: plot)
+            guard let destination else { holdIdle(&agent); return }
+            head(&agent, to: destination, plot: plot,
+                 reason: leg == 0 ? "Taking a walk outside \(label(plot))" : "Returning to work at \(label(plot))",
+                 dwell: leg == 0 ? 5 : .infinity)
         case let .dispatched(plot, jobID):
             guard let door = graph.doorway(forPlot: plot) ?? graph.islandLanding(forPlot: plot) else { holdIdle(&agent); return }
             if leg == 0 || crewWalkers.contains(agent.id) {

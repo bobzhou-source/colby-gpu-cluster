@@ -124,9 +124,8 @@ extension CityRenderer {
         }
     }
 
-    /// The transmitter and ground pool define two projected circular rims.
-    /// Two continuous translucent cels give the cone a lit core without
-    /// the horizontal gaps of the sprite-era stepped beam.
+    /// Descending cels stay joined at the grid row; the receiver catches
+    /// a separate dithered pool rather than a stretched gradient cap.
     private func drawVoxelTractorBeam(context: inout GraphicsContext, event: CityWorldDirector.UFOEvent,
                                      sample: CityPalette.Sample, detail: CityCreatureDetail) {
         guard event.beam > 0 else { return }
@@ -134,34 +133,20 @@ extension CityRenderer {
         let emitterZ = max(1, event.altitude + CityVoxelAerial.world(CityVoxelAerial.ufoKeel))
         let emitter = IsoProjection.project(event.x, event.y, emitterZ)
         let width = (detail == .silhouette ? 10.5 : 6.2) * (0.75 + 0.5 * event.beam)
-        let flattening = IsoProjection.fy / IsoProjection.s
         let bottomRadius = width * IsoProjection.s / CGFloat(2).squareRoot()
         let topRadius = IsoProjection.s * 0.8
         let strength = Double(event.beam) * (0.34 + 0.21 * sample.night)
         let tint = event.tint.pigment.color
-
-        func cone(top: CGFloat, bottom: CGFloat) -> Path {
-            var path = Path()
-            path.move(to: CGPoint(x: emitter.x - top, y: emitter.y))
-            path.addQuadCurve(to: CGPoint(x: emitter.x + top, y: emitter.y),
-                              control: CGPoint(x: emitter.x, y: emitter.y - 2 * top * flattening))
-            path.addLine(to: CGPoint(x: receiver.x + bottom, y: receiver.y))
-            path.addQuadCurve(to: CGPoint(x: receiver.x - bottom, y: receiver.y),
-                              control: CGPoint(x: receiver.x, y: receiver.y + 2 * bottom * flattening))
-            path.closeSubpath()
-            return path
-        }
-
-        let top = CGPoint(x: emitter.x, y: emitter.y - topRadius * flattening)
-        let bottom = CGPoint(x: receiver.x, y: receiver.y + bottomRadius * flattening)
-        context.fill(cone(top: topRadius, bottom: bottomRadius), with: .linearGradient(
-            Gradient(colors: [tint.opacity(strength), tint.opacity(strength * 0.46), tint.opacity(strength * 0.16)]),
-            startPoint: top, endPoint: bottom
-        ))
-        context.fill(cone(top: topRadius * 0.48, bottom: bottomRadius * 0.47), with: .linearGradient(
-            Gradient(colors: [CalmCityStyle.paper.color.opacity(strength * 0.70), tint.opacity(strength * 0.16), .clear]),
-            startPoint: top, endPoint: bottom
-        ))
+        CityPixelGrid.wash(&context, at: receiver, rx: bottomRadius,
+                           ry: bottomRadius * IsoProjection.fy / IsoProjection.s,
+                           color: tint.opacity(strength * 0.55))
+        let grid = CityPixelGrid.effect
+        grid.fillShaft(&context, from: emitter, to: receiver,
+                       near: CGVector(dx: topRadius, dy: 0), far: CGVector(dx: bottomRadius, dy: 0),
+                       color: tint, bands: [1, 0.72, 0.50, 0.32, 0.20].map { $0 * strength })
+        grid.fillShaft(&context, from: emitter, to: receiver,
+                       near: CGVector(dx: topRadius * 0.48, dy: 0), far: CGVector(dx: bottomRadius * 0.42, dy: 0),
+                       color: CalmCityStyle.paper.color, bands: [strength * 0.64, strength * 0.31, strength * 0.12, 0, 0])
     }
 
     /// Saucer built as a stack of octagonal rings that shrink away from a
@@ -194,16 +179,16 @@ extension CityRenderer {
                 var glow = context
                 glow.blendMode = .screen
                 let dome = IsoProjection.project(event.x, event.y, event.altitude + CityVoxelAerial.world(65))
-                fillSoftRadialEllipse(context: &glow, center: dome, radiusX: 20, radiusY: 16,
-                                      color: Color(red: 0.23, green: 0.81, blue: 0.94).opacity(0.31 * nightGlow))
+                CityPixelGrid.wash(&glow, at: dome, rx: 20, ry: 16,
+                                   color: Color(red: 0.23, green: 0.81, blue: 0.94).opacity(0.31 * nightGlow))
                 let beaconZ = event.altitude + CityVoxelAerial.world(CityVoxelAerial.ufoBeaconZ)
                 for (index, socket) in CityVoxelAerial.ufoSockets.enumerated() where socket.x + socket.y >= 0 {
                     let center = IsoProjection.project(event.x + CityVoxelAerial.world(socket.x),
                                                        event.y + CityVoxelAerial.world(socket.y), beaconZ)
                     let pigment = index.isMultiple(of: 2) ? CityWorldDirector.UFOBeamTint.cyan : .amber
                     let pulse = Double(CityVoxelAerial.beaconPulse(index, frame: phase)) / 255
-                    fillSoftRadialEllipse(context: &glow, center: center, radiusX: 2.8, radiusY: 2.2,
-                                          color: pigment.pigment.color.opacity((0.18 + 0.44 * pulse) * nightGlow))
+                    CityPixelGrid.wash(&glow, at: center, rx: 2.8, ry: 2.2,
+                                       color: pigment.pigment.color.opacity((0.18 + 0.44 * pulse) * nightGlow))
                 }
             }
             return
@@ -634,8 +619,12 @@ extension CityRenderer {
         let offset = lighting.displacement(height: z)
         let center = IsoProjection.project(x + offset.width, y + offset.height)
         guard visibleRect.insetBy(dx: -radius, dy: -radius).contains(center) else { return }
-        fillSoftRadialEllipse(context: &context, center: center, radiusX: radius, radiusY: radius * 0.5,
-                              color: Self.shadowInk.opacity(lighting.shadowOpacity * 0.85))
+        let ink = Self.shadowInk.opacity(lighting.shadowOpacity * 0.85)
+        if renderStyle == .voxel {
+            CityPixelGrid.wash(&context, at: center, rx: radius, ry: radius * 0.5, color: ink)
+        } else {
+            fillSoftRadialEllipse(context: &context, center: center, radiusX: radius, radiusY: radius * 0.5, color: ink)
+        }
     }
 
     /// Warm hot-air balloon on its endless crossing. The envelope is five
@@ -1162,8 +1151,8 @@ extension CityRenderer {
         if glow > 0 {
             let burnerZ = floorZ + CityVoxelAerial.world(CityVoxelAerial.balloonBurnerZ)
             let burner = IsoProjection.project(geometry.x, geometry.y, burnerZ)
-            fillSoftRadialEllipse(context: &context, center: burner, radiusX: 4.5, radiusY: 6.5,
-                                  color: Color(red: 1, green: 0.65, blue: 0.28).opacity(glow))
+            CityPixelGrid.wash(&context, at: burner, rx: 4.5, ry: 6.5,
+                               color: Color(red: 1, green: 0.65, blue: 0.28).opacity(glow))
         }
         drawBalloonReactions(context: &context, balloon: balloon, burner: nil,
                              basket: geometry.basketTopCenter.projected, sample: sample, date: date)
@@ -1186,8 +1175,10 @@ extension CityRenderer {
                 let x = basket.x + CGFloat((fraction - 0.5) * t * 46 + wind + sin(fraction * 20 + t * 15) * 3)
                 let y = basket.y + CGFloat(t * t * (14 + 20 * fraction) - sin(t * .pi) * 8)
                 let color = index.isMultiple(of: 2) ? CalmCityStyle.coral : CalmCityStyle.marigold
-                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 2.1, height: 1.25)),
-                             with: .color(color.color.opacity(sin(t * .pi) * 0.95)))
+                let path = renderStyle == .voxel
+                    ? Path(CityPixelGrid.detail.rect(x, y, CityPixelGrid.detail.pitch * 3, CityPixelGrid.detail.pitch * 2))
+                    : Path(ellipseIn: CGRect(x: x, y: y, width: 2.1, height: 1.25))
+                context.fill(path, with: .color(color.color.opacity(sin(t * .pi) * 0.95)))
             }
         }
         if balloon.celebration > 0.01 {
@@ -1209,26 +1200,29 @@ extension CityRenderer {
                     y: anchor.y + 2.0 + t * sag + flutter
                 )
             }
-            stroke(
-                context: &context,
-                (0...flags).map(pennantPoint),
-                color: nightified(CalmCityStyle.ink, sample: sample).opacity(0.55 * balloon.celebration),
-                width: 1.1
-            )
+            let cordInk = nightified(CalmCityStyle.ink, sample: sample).opacity(0.55 * balloon.celebration)
+            if renderStyle == .voxel {
+                var cord = Path()
+                CityPixelGrid.detail.addPolyline(&cord, (0...flags).map(pennantPoint))
+                context.fill(cord, with: .color(cordInk))
+            } else {
+                stroke(context: &context, (0...flags).map(pennantPoint), color: cordInk, width: 1.1)
+            }
             for index in 0..<flags {
                 let t = (CGFloat(index) + 0.5) / CGFloat(flags)
                 let flutter = CGFloat(sin(phase * 2.1 + Double(index) * 0.9 + 0.45)) * amplitude * t
                 let cx = anchor.x - t * trail
                 let cy = anchor.y + 2.0 + t * sag + flutter
-                fill(
-                    context: &context,
-                    [
-                        CGPoint(x: cx - 2.2, y: cy),
-                        CGPoint(x: cx + 2.2, y: cy),
-                        CGPoint(x: cx, y: cy + 4.2),
-                    ],
-                    color: nightified(tints[index % tints.count], sample: sample).opacity(0.92 * balloon.celebration)
-                )
+                let left = CGPoint(x: cx - 2.2, y: cy), right = CGPoint(x: cx + 2.2, y: cy)
+                let tip = CGPoint(x: cx, y: cy + 4.2)
+                let ink = nightified(tints[index % tints.count], sample: sample).opacity(0.92 * balloon.celebration)
+                if renderStyle == .voxel {
+                    var flag = Path()
+                    CityPixelGrid.detail.addWedge(&flag, left, right, tip, tip)
+                    context.fill(flag, with: .color(ink))
+                } else {
+                    fill(context: &context, [left, right, tip], color: ink)
+                }
             }
         }
     }

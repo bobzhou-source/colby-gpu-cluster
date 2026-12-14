@@ -367,7 +367,7 @@ extension CityRenderer {
         }
         queue.enqueue(CitySceneEntity(
             id: "ferry-port", layer: .world, anchor: CityWorldAnchor(x: Port.pivot.x, y: Port.pivot.y, z: 0),
-            sortKey: quay.centroidKey, box: quay
+            sortKey: quay.centroidKey, box: quay, hitTarget: .ferryPier, hitsProjectedBox: true
         )) { [self] ctx in
             drawVoxel(context: &ctx, key: "prop.port.quay", at: origin, angle: Port.angle, scale: Port.scale,
                       extraLights: lights, nearbyLights: false, build: Port.quay)
@@ -378,13 +378,15 @@ extension CityRenderer {
                 }
             }
         }
-        queue.add(box: lamp, screenBounds: nil, priority: lamp.centroidKey) { [self] ctx in
+        queue.enqueue(CitySceneEntity(id: "ferry-port-lantern", sortKey: lamp.centroidKey, box: lamp,
+                                      hitTarget: .ferryPier, hitsProjectedBox: true)) { [self] ctx in
             drawVoxel(context: &ctx, key: "prop.port.lantern.\(emissionStep)", at: origin, angle: Port.angle,
                       scale: Port.scale, extraLights: lights, nearbyLights: false) {
                 Port.lantern(emission: UInt8(emissionStep * 30))
             }
         }
-        queue.add(box: booth, screenBounds: nil, priority: booth.centroidKey) { [self] ctx in
+        queue.enqueue(CitySceneEntity(id: "ferry-ticket-booth", sortKey: booth.centroidKey, box: booth,
+                                      hitTarget: .ferryTicketBooth, hitsProjectedBox: true)) { [self] ctx in
             drawVoxel(context: &ctx, key: "prop.port.booth.\(lit ? 1 : 0)", at: origin, angle: Port.angle,
                       scale: Port.scale, extraLights: lights, nearbyLights: false) {
                 Port.booth(lit: lit)
@@ -413,8 +415,15 @@ extension CityRenderer {
                 let progress = CGFloat((phase + Double(ring) * 0.5).truncatingRemainder(dividingBy: 1))
                 let radius = 0.12 + 0.26 * progress
                 let rx = radius * IsoProjection.s * 1.414_213_562, ry = radius * IsoProjection.fy * 1.414_213_562
-                context.stroke(Path(ellipseIn: CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)),
-                               with: .color(ink.opacity(0.16 * Double(1 - progress * 0.8))), lineWidth: 0.5)
+                let grid = CityPixelGrid.detail
+                var wake = Path()
+                for side: CGFloat in [-1, 1] {
+                    let y = center.y + side * ry
+                    grid.addLine(&wake, from: CGPoint(x: center.x - rx * 0.6, y: y),
+                                 to: CGPoint(x: center.x + rx * 0.6, y: y))
+                    grid.addCell(&wake, at: CGPoint(x: center.x + side * rx, y: center.y))
+                }
+                context.fill(wake, with: .color(ink.opacity(0.16 * Double(1 - progress * 0.8))))
             }
         }
     }

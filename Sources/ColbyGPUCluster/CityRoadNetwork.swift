@@ -26,7 +26,9 @@ enum CityLocalStreetRole: Sendable, Equatable {
     /// Civic quarter street off the works gate.
     case civic
 
-    var halfWidth: CGFloat { self == .block ? 0.90 : 0.85 }
+    // Both fit inside the existing two-unit block gap and let two of the
+    // largest vehicles pass slowly without touching the curb or each other.
+    var halfWidth: CGFloat { 0.99 }
 }
 
 /// Shared road-network geometry: the painter, nav graph and occupancy read
@@ -65,6 +67,9 @@ struct CityRoadNetwork: Sendable {
 
         var isHorizontal: Bool { a.y == b.y && a.x != b.x }
         var isVertical: Bool { a.x == b.x && a.y != b.y }
+        /// The city grid's wide cross streets, boulevards and station approach
+        /// are through routes. Narrow block connectors are local access.
+        var isArterial: Bool { layer == .city && half >= CityRoadNetwork.crosswalkMinimumHalfWidth }
     }
 
     struct Intersection: Sendable, Equatable {
@@ -289,6 +294,13 @@ struct CityRoadNetwork: Sendable {
         let z: CGFloat
 
         var projected: CGPoint { IsoProjection.project(center.x, center.y, z) }
+
+        var projectedBounds: CGRect {
+            let p = projected
+            let x = radius * IsoProjection.s * sqrt(2) + 1
+            let y = radius * IsoProjection.fy * sqrt(2) + 1
+            return CGRect(x: p.x - x, y: p.y - y, width: 2 * x, height: 2 * y)
+        }
     }
 
     func puddles(avoiding chasm: CGRect?) -> [Puddle] {
@@ -314,26 +326,33 @@ struct CityRoadNetwork: Sendable {
         return puddles
     }
 
-    /// Extent of the outer yellow stripe on a boulevard.
+    /// Outer edge of the center paint on a boulevard or a marked street.
     static let boulevardPaintHalfWidth: CGFloat = 0.22
+    private static let streetPaintHalfWidth: CGFloat = 0.05
+    /// Main travel strip, excluding the center paint and the curb shoulder.
+    static let travelLaneWidth: CGFloat = 1.53
     static let countryTurnaround: CGFloat = 2.0
-    /// Two inbound tracks between the centre paint and the raised walk.
-    /// One world unit leaves > 0.2 between two service trucks. The queue
-    /// feeds the inner through lane before the first boulevard stop bar.
-    static let bridgeThroughOffset = boulevardPaintHalfWidth + 0.5
-    static let bridgeQueueOffset = bridgeThroughOffset + 1
+    /// On the bridge approach the outer inbound track is a waiting queue.
+    /// Keep the largest body clear of the yellow paint, its neighbor and the walk.
+    static let bridgeThroughOffset = boulevardPaintHalfWidth + CityScale.Vehicle.serviceTruck.width / 2 + 0.05
+    static let bridgeQueueOffset = bridgeThroughOffset + CityScale.Vehicle.serviceTruck.width + 0.04
     static let commuteEntry = CGPoint(x: CityBridge.centerX, y: CityBridge.join.y - 8)
 
     static var commuteLaneEntry: CGPoint {
         CGPoint(x: commuteEntry.x - bridgeThroughOffset, y: commuteEntry.y)
     }
 
+    /// Usable lateral limits of the right-side strip, measured from the road axis.
+    static func rightLaneBounds(half: CGFloat, marking: Marking) -> ClosedRange<CGFloat> {
+        let paint = marking == .boulevard ? boulevardPaintHalfWidth : streetPaintHalfWidth
+        let available = max(0, half - 0.02)
+        let inner = min(available, half < crosswalkMinimumHalfWidth ? 0.02 : paint)
+        return inner...min(available, inner + travelLaneWidth)
+    }
+
     static func rightLaneOffset(half: CGFloat, marking: Marking) -> CGFloat {
-        let paint = marking == .boulevard ? boulevardPaintHalfWidth : 0.05
-        // Wide streets have two full-size lanes. Very narrow local streets
-        // still keep right but have no room for a full passing lane.
-        let tireClearance = CityScale.Vehicle.serviceTruck.width / 2 + 0.02
-        return max(0, min((half + paint) / 2, half - tireClearance))
+        let lane = rightLaneBounds(half: half, marking: marking)
+        return (lane.lowerBound + lane.upperBound) / 2
     }
 
     struct DrivingPath: Equatable, Sendable {
@@ -452,11 +471,12 @@ struct CityRoadNetwork: Sendable {
         }
 
         private let originID: Int
+        private let closures: CityRoadClosures
         private let links: [[(Int, CGFloat)]]
         private let shortest: Tree
         private var aroundEdge: [Edge: Tree] = [:]
 
-        init(network: CityRoadNetwork, origin: CGPoint) {
+        init(network: CityRoadNetwork, origin: CGPoint, closures: CityRoadClosures = .empty) {
             let segments = network.segments.filter { $0.layer != .country && ($0.isHorizontal || $0.isVertical) }
             var vertices: [CGPoint] = []
             var indices: [Int64: Int] = [:]
@@ -478,7 +498,7 @@ struct CityRoadNetwork: Sendable {
             }
             var links = [[(Int, CGFloat)]](repeating: [], count: vertices.count)
             for line in sections {
-                for (a, b) in zip(line, line.dropFirst()) {
+                for (a, b) in zip(line, line.dropFirst()) where !closures.blocks(vertices[a], vertices[b]) {
                     let length = Self.distance(vertices[a], vertices[b])
                     links[a].append((b, length))
                     links[b].append((a, length))
@@ -489,6 +509,7 @@ struct CityRoadNetwork: Sendable {
             self.vertices = vertices
             self.sections = sections
             self.originID = originID
+            self.closures = closures
             self.links = links
             self.shortest = Self.tree(links: links, originID: originID, avoiding: nil)
         }
@@ -513,7 +534,7 @@ struct CityRoadNetwork: Sendable {
         func path(to point: CGPoint) -> [CGPoint]? {
             var best: (cost: CGFloat, id: Int)?
             for (index, segment) in segments.enumerated() where Self.contains(point, in: segment) {
-                for id in sections[index] where shortest.distances[id].isFinite {
+                for id in sections[index] where shortest.distances[id].isFinite && !closures.blocks(vertices[id], point) {
                     let cost = shortest.distances[id] + Self.distance(vertices[id], point)
                     if best == nil || cost < best!.cost { best = (cost, id) }
                 }
@@ -532,7 +553,7 @@ struct CityRoadNetwork: Sendable {
                 for (a, b) in zip(line, line.dropFirst()) where station(vertices[a]) < target && target < station(vertices[b]) {
                     let increasing = heading.dx + heading.dy > 0
                     let (near, far) = increasing ? (a, b) : (b, a)
-                    guard shortest.distances[near].isFinite else { return nil }
+                    guard shortest.distances[near].isFinite, !closures.blocks(vertices[near], point) else { return nil }
                     if shortest.parents[near] != far {
                         return buildPath(to: point, via: near, parents: shortest.parents)
                     }

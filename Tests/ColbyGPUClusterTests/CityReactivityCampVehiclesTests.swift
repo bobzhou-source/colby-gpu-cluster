@@ -99,7 +99,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         let renderer = CityRenderer(scape: running, staticPaths: paths, reduceMotion: false, renderStyle: .voxel)
         var depth = CityLiveQueue()
         renderer.enqueueCommuteCars(queue: &depth, plan: plan, chasm: nil, frame: initial,
-                                     sample: CityPalette.sample(t: 0.5), band: .city, date: dispatch, hitTesting: true)
+                                     sample: CityPalette.sample(t: 0.5), band: .city, date: dispatch, hitSink: CitySceneHitSink())
         XCTAssertTrue(depth.sortedItems().contains { $0.hitTarget == .commuteCar(car.id) })
         XCTAssertEqual(initial.vehicles.queue.first, queued.last, "The follower does not snap to the head")
         let drivable = paths.occupancy.footprints.filter { [.road, .avenue, .bridge, .parkingLot, .parkingDriveway].contains($0.tag) }
@@ -112,25 +112,31 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
             XCTAssertFalse(slabs.contains { $0.intersects(vehicle.groundFootprint) }, "\(time): \(vehicle.id) clips a podium")
             XCTAssertEqual(vehicle.surfaceZ, CityBridge.shared.surfaceZ(at: vehicle.worldPosition), accuracy: 1e-8)
         }
-        for sample in 1...60 {
-            let step = Double(sample) * 0.04
-            let live = frame(step).vehicles
+        let rear = try XCTUnwrap(queued.last)
+        var sawFollowerRolling = false
+        var lastY = rear.y
+        var advanceTime: TimeInterval = 0
+        for sample in 1...100 {
+            advanceTime = Double(sample) * 0.04
+            let live = frame(advanceTime).vehicles
             let moving = try XCTUnwrap(live.commuteByPlotID[plotID]?.first)
-            assertDrivable(moving, at: step)
-            if sample == 6 {
-                let follower = try XCTUnwrap(live.queue.first)
-                XCTAssertNotEqual(follower.worldPosition, queued.last?.worldPosition)
-                XCTAssertNotEqual(follower.worldPosition, anchors.first)
-            }
-            if let follower = live.queue.first {
-                XCTAssertFalse(follower.groundFootprint.intersects(moving.groundFootprint), "Queue must wait for the head to clear")
-            }
-            if sample == 60 { XCTAssertEqual(live.queue.first?.worldPosition, anchors.first) }
+            let follower = try XCTUnwrap(live.queue.first)
+            assertDrivable(moving, at: advanceTime)
+            XCTAssertEqual(follower.id, rear.id)
+            XCTAssertGreaterThanOrEqual(follower.y, lastY)
+            XCTAssertLessThanOrEqual(follower.y, anchors[0].y)
+            XCTAssertFalse(follower.groundFootprint.intersects(moving.groundFootprint), "Queue must wait for the head to clear")
+            if follower.worldPosition == anchors[0] { break }
+            if follower.y > lastY { sawFollowerRolling = true }
+            lastY = follower.y
         }
-        XCTAssertEqual(frame(2.4, band: .province).vehicles.commuteByPlotID[plotID]?.first?.id, car.id)
+        XCTAssertTrue(sawFollowerRolling, "Once the departing body clears, the follower rolls rather than snapping into the head berth")
+        let acrossZoom = frame(advanceTime, band: .province).vehicles
+        XCTAssertEqual(acrossZoom.queue.first?.worldPosition, anchors.first)
+        XCTAssertEqual(acrossZoom.commuteByPlotID[plotID]?.first?.id, car.id)
         XCTAssertTrue(initial.vehicles.recentDropoffs.isEmpty)
 
-        var parkTime = 2.4
+        var parkTime = advanceTime
         while frame(parkTime).vehicles.commuteByPlotID[plotID]?.first?.parked != true, parkTime < 60 { parkTime += 0.1 }
         let curb = frame(parkTime).vehicles
         let parked = try XCTUnwrap(curb.commuteByPlotID[plotID]?.first)

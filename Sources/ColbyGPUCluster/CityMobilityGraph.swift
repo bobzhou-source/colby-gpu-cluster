@@ -59,22 +59,42 @@ struct CityMobilityGraph: Sendable {
     }
 
     let network: CityRoadNetwork
+    let closures: CityRoadClosures
 
-    func path(centerline: [CGPoint]) -> Path {
-        Path(network.drivingPath(centerline).inbound)
+    init(network: CityRoadNetwork, closures: CityRoadClosures = .empty) {
+        self.network = network
+        self.closures = closures
     }
 
-    func parkingPath(_ spot: CityParkingSpot, departing: Bool, from origin: CGPoint?) -> Path {
-        if departing { return Path(spot.route.outbound) }
-        let lane = spot.route.inbound
-        guard let origin, let first = lane.segments.first else { return Path(lane) }
+    func path(centerline: [CGPoint]) -> Path? {
+        guard closures.isEmpty || !zip(centerline, centerline.dropFirst()).contains(where: { closures.blocks($0.0, $0.1) })
+        else { return nil }
+        let lane = network.drivingPath(centerline).inbound
+        return closures.permits(lane) ? Path(lane) : nil
+    }
+
+    func path(from origin: CGPoint, to target: CGPoint) -> Path? {
+        let routes = CityRoadNetwork.DrivingRoutes(network: network, origin: origin, closures: closures)
+        guard let centerline = routes.path(to: target) else { return nil }
+        return path(centerline: centerline)
+    }
+
+    func permits(_ route: CityRoadNetwork.DrivingPath) -> Bool {
+        closures.permits(route.inbound) && closures.permits(route.outbound)
+    }
+
+    func parkingPath(_ spot: CityParkingSpot, departing: Bool, from origin: CGPoint?) -> Path? {
+        let lane = departing ? spot.route.outbound : spot.route.inbound
+        guard closures.permits(lane) else { return nil }
+        guard !departing, let origin, let first = lane.segments.first else { return Path(lane) }
         // Backfill may select a job midway down the shoulder. Pull out
         // beside its own berth, not through the body of the preceding car.
         let atHead = first.startY - origin.y <= CityScale.Vehicle.serviceTruck.length + 0.41
         let mergeY = atHead ? first.startY : origin.y + 0.35
         var points = [(origin.x, origin.y), (first.startX, mergeY), (first.startX, first.startY)]
         points.append(contentsOf: lane.segments.map { ($0.endX, $0.endY) })
-        return Path(CityWorldDirector.RouteMetrics(points))
+        let merge = CityWorldDirector.RouteMetrics(points)
+        return closures.permits(merge) ? Path(merge) : nil
     }
 
     /// One bucket is shorter than a minimum legal following gap. A bounded

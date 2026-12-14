@@ -127,7 +127,7 @@ final class CityVoxelCivicTests: XCTestCase {
         for plot in [court, shop] {
             renderer.enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: caster,
                                            lighting: light, band: .street, wind: wind, cpuLoad: 0.5,
-                                           visible: visible, interactive: true)
+                                           visible: visible, hitSink: CitySceneHitSink())
         }
         let items = queue.sortedItems()
         let courtID = "island.\(court.id)", shopID = "island.\(shop.id)"
@@ -148,17 +148,21 @@ final class CityVoxelCivicTests: XCTestCase {
         XCTAssertLessThan(rack, silo)
     }
 
-    func testCitadelCrystalGlowsUseKeelGeometryWithinIslandDepth() throws {
+    func testCitadelCrystalGlowsStayWithinFracturedIslandDepth() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.civicSnapshot(date: Date(timeIntervalSince1970: 0)))
         let plot = try XCTUnwrap(scape.plots.first { $0.isCivic && $0.civicArchetype == .assembly })
         let density = CityVoxelProps.islandTexelsPerUnit
         let width = Int((plot.w * density).rounded()), depth = Int((plot.d * density).rounded())
         let variant = CityRenderer.byteHash(plot.id) & 7
-        let bottom = -CityVoxelProps.islandDepth(for: plot)
-        let model = CityVoxelProps.island(width: width, depth: depth, variant: variant, powered: true, waterfall: true, era: .citadel)
-        XCTAssertEqual(model.worldBottom * CityScale.islandScale, bottom, accuracy: 0.0001)
-        let grounded = CityVoxelProps.island(width: width, depth: depth, variant: variant, powered: false, waterfall: true, era: .citadel)
-        XCTAssertEqual(grounded.worldBottom * CityScale.islandScale, bottom, accuracy: 0.0001)
+        let site = LandingSite(plot: plot)
+        let model = CityVoxelProps.floatingIsland(width: width, depth: depth, variant: variant, waterfall: true, era: .citadel)
+        let bottom = model.worldBottom * CityScale.islandScale
+        let active = site.pose(powered: true)
+        XCTAssertEqual(active.deckZ + bottom, active.undersideZ, accuracy: 0.0001)
+        let grounded = CityVoxelProps.settledIsland(width: width, depth: depth, variant: variant, archetype: .assembly)
+        let settled = site.pose(powered: false)
+        XCTAssertEqual(settled.deckZ + grounded.worldBottom * CityScale.islandScale, site.bedrockContactZ, accuracy: 0.0001)
+        XCTAssertGreaterThan(grounded.worldBottom * CityScale.islandScale, bottom / 3)
         XCTAssertEqual(emissivePixels(grounded), 0)
         XCTAssertGreaterThan(emissivePixels(model), 0)
         var idle: [SIMD3<Int>] = [], citadel: [SIMD3<Int>] = []

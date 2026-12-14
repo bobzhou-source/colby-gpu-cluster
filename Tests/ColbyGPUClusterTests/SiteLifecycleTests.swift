@@ -26,6 +26,38 @@ final class SiteLifecycleTests: XCTestCase {
         ledger.reconcile(scape: scape, observation: obs, clusterID: cluster, date: date ?? obs.snapshot.generatedAt)
     }
 
+    func testRoadSurfaceTracksVerifiedIdleAndRecovery() throws {
+        let director = CityWorldSimulation(durations: durations)
+        let scape = CityScape.build(snapshot: observation(0).snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        func condition(at seconds: Double, used: Int = 0) -> CityRoadCondition? {
+            let obs = observation(seconds, used: used)
+            let current = scape.updatingActivity(from: obs.snapshot)
+            director.reconcile(scape: current, date: obs.snapshot.generatedAt, reduceMotion: true, observation: obs)
+            return director.roadCondition(scape: current, staticPaths: paths)
+        }
+        XCTAssertNil(condition(at: 0))
+        let weathered = try XCTUnwrap(condition(at: 5))
+        XCTAssertTrue(weathered.paint.contains { $0.stage == .weathered && !$0.paint.cracks.isEmpty })
+        XCTAssertEqual(condition(at: 6)?.id, weathered.id, "A repeat at the same wear grade keeps the retained plate")
+        let overgrown = try XCTUnwrap(condition(at: 10))
+        XCTAssertTrue(overgrown.paint.contains { $0.stage == .overgrown && !$0.paint.weeds.isEmpty && !$0.paint.curb.isEmpty })
+        XCTAssertTrue(overgrown.lamps.values.contains(.overgrown))
+        XCTAssertTrue(overgrown.closures.isEmpty)
+        let derelict = try XCTUnwrap(condition(at: 15))
+        XCTAssertTrue(derelict.paint.contains { $0.stage == .derelict && !$0.paint.tracks.isEmpty && $0.paint.zebra.isEmpty })
+        XCTAssertTrue(derelict.lamps.values.contains(.derelict))
+        XCTAssertTrue(derelict.closures.isEmpty)
+        let reclaimed = try XCTUnwrap(condition(at: 20))
+        let closed = try XCTUnwrap(reclaimed.closures.footprints.first)
+        XCTAssertFalse(reclaimed.asphalt.contains(IsoProjection.project(closed.midX, closed.midY)))
+        XCTAssertTrue(reclaimed.puddles.allSatisfy { !reclaimed.closures.blocks($0.center, $0.center) })
+        let reopened = try XCTUnwrap(condition(at: 25, used: 1))
+        let spur = CGPoint(x: closed.midX, y: closed.midY)
+        XCTAssertFalse(reopened.closures.blocks(spur, spur))
+        XCTAssertTrue(reopened.asphalt.contains(IsoProjection.project(spur.x, spur.y)))
+    }
+
     func testEquivalentPollsAdvanceBothSiteTypesAndBusySlotsRecoverIndependently() throws {
         let world = CityWorldSimulation(durations: durations)
         let idle = CityScape.build(snapshot: observation(0).snapshot)
@@ -170,6 +202,48 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(site.abandonment, .maintained)
     }
 
+    func testVerifiedCrashesAgeWithoutBecomingFreeOnBothSiteTypes() throws {
+        let ledger = SiteLifecycleLedger(durations: durations)
+        func crashed(at seconds: TimeInterval, missingCPU: Bool = false) -> WorldObservation {
+            var obs = observation(seconds, used: 1, cores: 8)
+            obs.snapshot.nodes[0].schedulerState = "DOWN+NOT_RESPONDING"
+            obs.snapshot.cpuNodes[0].schedulerState = "DOWN"
+            if missingCPU { obs.snapshot.cpuNodes = [] }
+            return obs
+        }
+        let initial = crashed(at: 0)
+        let scape = CityScape.build(snapshot: initial.snapshot)
+        let gpu = try XCTUnwrap(scape.plots.first { !$0.isCivic })
+        let cpu = try XCTUnwrap(scape.plots.first(where: \.isCivic))
+        for id in [gpu.id, cpu.id] {
+            let site = try XCTUnwrap(apply(ledger, initial, scape: scape)[id])
+            XCTAssertEqual(site.health, .collapsed)
+            XCTAssertEqual(site.occupancy, .unavailable)
+            XCTAssertEqual(site.abandonment, .maintained)
+        }
+        _ = apply(ledger, crashed(at: 5, missingCPU: true), scape: scape)
+        let ten = apply(ledger, crashed(at: 10), scape: scape)
+        XCTAssertEqual(ten[gpu.id]?.abandonment, .overgrown)
+        XCTAssertEqual(ten[cpu.id]?.abandonment, .maintained)
+        let twenty = apply(ledger, crashed(at: 20), scape: scape)
+        XCTAssertEqual(twenty[gpu.id]?.abandonment, .reclaimed)
+        XCTAssertEqual(twenty[cpu.id]?.abandonment, .overgrown)
+        let thirty = apply(ledger, crashed(at: 30), scape: scape)
+        for id in [gpu.id, cpu.id] {
+            XCTAssertEqual(thirty[id]?.abandonment, .reclaimed)
+            XCTAssertEqual(thirty[id]?.health, .collapsed)
+            XCTAssertEqual(thirty[id]?.verifiedIdle, 0)
+            XCTAssertEqual(thirty[id]?.occupancy, .unavailable)
+        }
+        let recovery = observation(35, used: 2, cores: 8)
+        let recovered = apply(ledger, recovery, scape: CityScape.build(snapshot: recovery.snapshot))
+        for id in [gpu.id, cpu.id] {
+            XCTAssertEqual(recovered[id]?.abandonment, .maintained)
+            XCTAssertNil(recovered[id]?.health)
+            XCTAssertEqual(recovered[id]?.occupancy, .allocated)
+        }
+    }
+
     func testReclaimedMeadowHasNoCasterOrLightAndCivicFootingsStayMossy() throws {
         let obs = observation(0)
         let scape = CityScape.build(snapshot: obs.snapshot)
@@ -178,6 +252,11 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertFalse(renderer.visiblePavilions(for: plot).isEmpty)
         let ledger = SiteLifecycleLedger(durations: durations)
         _ = apply(ledger, obs, scape: scape)
+        let derelict = apply(ledger, observation(15), scape: scape)
+        renderer.power = CityBlockPower(plots: scape.plots, ruinTiers: [:], events: [], date: origin,
+                                        notice: nil, reduceMotion: true, sites: derelict)
+        XCTAssertFalse(renderer.visiblePavilions(for: plot).isEmpty, "Derelict walls are still standing")
+        XCTAssertNil(renderer.completedChimneyHost(for: plot), "A half-shell cannot emit chimney exhaust")
         let sites = apply(ledger, observation(20), scape: scape)
         renderer.power = CityBlockPower(plots: scape.plots, ruinTiers: [:], events: [], date: origin,
                                         notice: nil, reduceMotion: true, sites: sites)
@@ -186,20 +265,23 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertNil(renderer.completedChimneyHost(for: plot))
         XCTAssertTrue(renderer.power.brownout(plot.id))
         XCTAssertFalse(renderer.power.lampFallen(CGPoint(x: plot.x, y: plot.y)))
-        func pixels(_ stage: AbandonmentStage, civic: Bool = false) -> [CityVoxelPixel] {
-            CitySiteSuccession.ground(width: 144, depth: 108, civic: civic, stage: stage, variant: 1)
-                .rasterize(stride: 2).pixels.filter { $0.alpha != 0 }
+        func ground(_ stage: AbandonmentStage, civic: Bool = false) -> CityVoxelBuffer {
+            CitySiteSuccession.ground(width: 144, depth: 108, civic: civic, stage: stage, variant: 1,
+                                      foundations: [CGRect(x: 29, y: 25, width: 34, height: 41)])
+                .rasterize(stride: 2)
         }
-        let weathered = pixels(.weathered)
-        let overgrown = pixels(.overgrown)
-        XCTAssertGreaterThan(overgrown.filter { $0.material == .foliage }.count, weathered.count)
-        XCTAssertTrue(pixels(.derelict).contains { $0.material == .stone })
-        let meadow = pixels(.reclaimed)
-        XCTAssertTrue(meadow.contains { $0.material == .foliage })
-        XCTAssertFalse(meadow.contains { $0.material == .stone || $0.emission > 0 })
-        let foundation = pixels(.reclaimed, civic: true)
-        XCTAssertTrue(foundation.contains { $0.material == .stone })
-        XCTAssertTrue(foundation.contains { $0.material == .foliage })
-        XCTAssertFalse(foundation.contains { $0.emission > 0 })
+        let weathered = ground(.weathered).pixels
+        let overgrown = ground(.overgrown).pixels
+        XCTAssertGreaterThan(overgrown.count { $0.alpha > 0 && $0.material == .foliage },
+                             weathered.count { $0.alpha > 0 })
+        XCTAssertTrue(ground(.derelict).pixels.contains { $0.alpha > 0 && $0.material == .stone })
+        for civic in [false, true] {
+            let meadow = ground(.reclaimed, civic: civic)
+            let covered = meadow.pixels.count { $0.alpha > 0 }
+            XCTAssertLessThan(covered, meadow.width * meadow.height * 2 / 5, "Ground stamp masks the terrain")
+            XCTAssertTrue(meadow.pixels.contains { $0.alpha > 0 && $0.material == .foliage })
+            XCTAssertTrue(meadow.pixels.contains { $0.alpha > 0 && $0.material == .stone && $0.z <= 2 })
+            XCTAssertFalse(meadow.pixels.contains { $0.emission > 0 })
+        }
     }
 }

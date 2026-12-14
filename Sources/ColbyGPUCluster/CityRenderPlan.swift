@@ -24,6 +24,17 @@ struct CityRenderPlan {
     let band: ZoomBand
     let lifeScale: CityRenderer.LifeScale
 
+    /// Crown radius (170 texels, rounded out to five units) plus the
+    /// receiver's extent. A tower south of the source can rise into view.
+    nonisolated static func lightBounds(for bounds: CGRect) -> CGRect {
+        let reach = (5 + CGFloat(CityVoxelFrame.maximumReceiverExtent)) * CGFloat(2).squareRoot()
+        let rise = (CityRenderer.maxBuildingWorldHeight + 4) * IsoProjection.fz
+        var lit = bounds.insetBy(dx: -reach * IsoProjection.s, dy: -reach * IsoProjection.fy)
+        lit.origin.y -= rise
+        lit.size.height += rise
+        return lit
+    }
+
     init(
         scape: CityScape,
         staticPaths: CitySceneStaticPaths,

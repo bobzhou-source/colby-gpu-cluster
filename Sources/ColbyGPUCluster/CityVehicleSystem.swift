@@ -196,7 +196,7 @@ struct CityVehicleSystem {
 
     private static let queueShoulderX = CityBridge.centerX - CityRoadNetwork.bridgeQueueOffset
     private static let queueHeading = CGVector(dx: 0, dy: 1)
-    private static let queueTailPitch = CityScale.Vehicle.serviceTruck.length + 0.4
+    private static let queueTailPitch = followingGap(leader: .serviceTruck, follower: .serviceTruck) + 0.10
 
     private var carsByPlotID: [String: [CommuteCar]] = [:]
     private var plotByJobID: [String: String] = [:]
@@ -213,6 +213,10 @@ struct CityVehicleSystem {
     private var reservations = CityTrafficControl.Reservations()
     private var trafficClock: Date?
     private var trafficSignature: Int?
+    private var roadClosureID: UUID?
+    private var permittedAmbient: [Int]?
+    private var reachableCommuteSpots: [String: [CityParkingSpot]]?
+    private var reachableFleetSpots: [String: CityParkingSpot]?
     private(set) var lastTrafficSteps = 0
     private var ambientIDs: [String] = []
     private var pendingHandoffs = Set<String>()
@@ -520,16 +524,16 @@ struct CityVehicleSystem {
         }
     }
 
-    private mutating func reconcileFleet(scape: CityScape, placement: CityPlacementPlan, layoutID: UUID?,
+    private mutating func reconcileFleet(scape: CityScape, spots: [String: CityParkingSpot], layoutID: UUID?,
                                          ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives,
-                                         date: Date, reduceMotion: Bool, repairPlots: Set<String>) {
+                                         date: Date, reduceMotion: Bool, repairPlots: Set<String>, roadsChanged: Bool) {
         let freeing = Set(telemetry.plots.lazy.filter { $0.value.freeingSoonSeconds != nil }.map(\.key))
         let newLayout = fleetLayoutID != layoutID
-        if newLayout {
+        if newLayout || roadsChanged {
             fleet.removeAll()
             fleetLayoutID = layoutID
         }
-        if newLayout || fleetRuins != ruinTiers || fleetFreeing != freeing || fleetRepairs != repairPlots {
+        if newLayout || roadsChanged || fleetRuins != ruinTiers || fleetFreeing != freeing || fleetRepairs != repairPlots {
             fleetRepairs = repairPlots
             fleetRuins = ruinTiers
             fleetFreeing = freeing
@@ -547,7 +551,7 @@ struct CityVehicleSystem {
                 }
                 let node = plot.node.name
                 let repair = repairPlots.contains(plot.id)
-                guard repair || ruin != nil || freeing.contains(plot.id), placement.fleetSpots[node] != nil else { continue }
+                guard repair || ruin != nil || freeing.contains(plot.id), spots[node] != nil else { continue }
                 let candidate = FleetRequest(plotID: plot.id, ruin: ruin, repair: repair)
                 if let known = requests[node], known.priority > candidate.priority
                     || (known.priority == candidate.priority && known.plotID < plot.id) { continue }
@@ -559,7 +563,7 @@ struct CityVehicleSystem {
                 if let request { fleet[index].request = request }
             }
             for (node, request) in requests {
-                guard let spot = placement.fleetSpots[node] else { continue }
+                guard let spot = spots[node] else { continue }
                 fleet.append(FleetTrip(node: node, id: "fleet-\(node)", spot: spot, request: request, readyAt: date))
             }
             // Repairs get the shared bridge entry before loading pickups.
@@ -590,7 +594,7 @@ struct CityVehicleSystem {
     /// Keep an existing reservation through the entire departure. First
     /// allocate local capacity, then lend unused slots to oversubscribed
     /// sites in a stable order. A full city uses offsite park-and-ride.
-    private mutating func assignSpots(_ placement: CityPlacementPlan, reset: Bool) {
+    private mutating func assignSpots(_ pools: [String: [CityParkingSpot]], reset: Bool) {
         guard parkingChanged || reset else { return }
         parkingChanged = false
         let ids = carsByPlotID.keys.sorted()
@@ -603,7 +607,6 @@ struct CityVehicleSystem {
             }
             carsByPlotID[id] = cars
         }
-        let pools = placement.commuteSpots
         var overflow: [(String, Int)] = []
         for id in ids {
             guard var cars = carsByPlotID[id] else { continue }
@@ -631,8 +634,8 @@ struct CityVehicleSystem {
         }
     }
 
-    private mutating func prepareDrivers(scape: CityScape, date: Date, reduceMotion: Bool) {
-        let graph = CityMobilityGraph(network: scape.roadNetwork)
+    private mutating func prepareDrivers(scape: CityScape, date: Date, reduceMotion: Bool, closures: CityRoadClosures) {
+        let graph = CityMobilityGraph(network: scape.roadNetwork, closures: closures)
         for cars in carsByPlotID.values {
             for car in cars where drivers[car.id] == nil {
                 guard let spot = car.spot else { continue }
@@ -641,7 +644,7 @@ struct CityVehicleSystem {
                 case .parked: continue
                 case let .arriving(t), let .leaving(t): start = t
                 }
-                let lane = graph.parkingPath(spot, departing: car.phase.isLeaving, from: car.origin?.worldPosition)
+                guard let lane = graph.parkingPath(spot, departing: car.phase.isLeaving, from: car.origin?.worldPosition) else { continue }
                 drivers[car.id] = VehicleAgent(id: car.id, path: lane, style: CityVehicle.roadStyle(forHash: car.styleSeed),
                                               cruise: CityTrafficControl.commuteCruise, start: start,
                                               admitted: car.phase.isLeaving || car.origin != nil)
@@ -649,19 +652,20 @@ struct CityVehicleSystem {
         }
         for i in fleet.indices where fleet[i].phase != .parked && drivers[fleet[i].id] == nil {
             let trip = fleet[i]
-            let lane = graph.parkingPath(trip.spot, departing: trip.phase == .leaving, from: nil)
+            guard let lane = graph.parkingPath(trip.spot, departing: trip.phase == .leaving, from: nil) else { continue }
             drivers[trip.id] = VehicleAgent(id: trip.id, path: lane, style: .serviceTruck, cruise: 4.8,
                                             start: trip.readyAt, admitted: trip.phase == .leaving)
             fleet[i].phase = trip.phase == .leaving ? .leaving : .arriving
         }
         let ambient = scape.ambientTraffic
-        let count = min(ambient.driverCount, ambientTrafficCount(runningJobs: scape.runningJobs))
+        let count = min(permittedAmbient?.count ?? ambient.driverCount, ambientTrafficCount(runningJobs: scape.runningJobs))
         while ambientIDs.count > count { drivers[ambientIDs.removeLast()] = nil }
         while ambientIDs.count < count {
-            let index = ambientIDs.count
+            let slot = ambientIDs.count
+            let index = permittedAmbient?[slot] ?? slot
             var driver = ambient.agent(index, at: date, reduceMotion: reduceMotion)
-            if index.isMultiple(of: 2) {
-                scape.trafficControl.seedApproach(&driver, ordinal: index / 2)
+            if slot.isMultiple(of: 2) {
+                scape.trafficControl.seedApproach(&driver, ordinal: slot / 2)
             }
             // A cold start seeds free, non-conflicting pavement analytically,
             // rather than running half a minute of synthetic traffic.
@@ -727,10 +731,16 @@ struct CityVehicleSystem {
             for id in ids {
                 guard var car = drivers[id], !car.admitted, !car.finished, car.start <= time else { continue }
                 let p = car.position
+                let h = CityVehicleHeading(direction: car.lane.heading).direction
                 let blocked = nearby.contains(near: p, radius: 3) { index in
                     let other = participants[index]
-                    let distance = hypot(p.x - other.position.x, p.y - other.position.y)
-                    return distance < CityTrafficControl.followingGap(leaderLength: other.length, followerLength: car.style.length) + 0.1
+                    if other.laneID == car.lane.id {
+                        let gap = CityTrafficControl.followingGap(leaderLength: other.length, followerLength: car.style.length)
+                        return abs(other.station - car.lane.origin - car.s) < gap + 0.10
+                    }
+                    let heading = CityVehicleHeading(direction: other.heading).direction
+                    return CityTrafficControl.bodiesOverlap(p, h, car.style.length, car.style.width,
+                                                            other.position, heading, other.length, other.width, margin: 0.02)
                 }
                 guard !blocked else { continue }
                 car.admitted = true
@@ -757,13 +767,14 @@ struct CityVehicleSystem {
                 car.v = CityTrafficControl.apply(decisions[index], speed: car.v, memory: &memory[index], dt: delta)
                 car.memory = memory[index]
                 car.advance(car.v * CGFloat(delta))
-                if car.v > 0, !car.finished {
+                if car.v > 0 {
                     let p = car.position
                     let h = CityVehicleHeading(direction: car.lane.heading).direction
+                    let span = CityScale.Vehicle.maximumTurningRadius * 2 + 0.004
                     let blocked = nearby.contains(near: p, radius: 4) { j in
                         guard j != index else { return false }
                         let other = committed[j]
-                        guard abs(other.position.x - p.x) < 2.1, abs(other.position.y - p.y) < 2.1 else { return false }
+                        guard abs(other.position.x - p.x) < span, abs(other.position.y - p.y) < span else { return false }
                         let heading = CityVehicleHeading(direction: other.heading).direction
                         return CityTrafficControl.bodiesOverlap(p, h, car.style.length, car.style.width,
                                                                 other.position, heading, other.length, other.width, margin: 0.002)
@@ -868,10 +879,23 @@ struct CityVehicleSystem {
                         riverTempo: Double, walkers: [CGPoint] = [], ufoNotice: CityUFOGroundNotice? = nil,
                         ferry: CityVehicle? = nil, ruinTiers: [String: RuinTier] = [:],
                         telemetry: CityTelemetryDirectives = .empty, fleeing: [CGPoint] = [],
-                        layoutID: UUID? = nil, repairPlots: Set<String> = []) -> CityVehicleFrame {
+                        layoutID: UUID? = nil, repairPlots: Set<String> = [],
+                        roadClosures: CityRoadClosures = .empty) -> CityVehicleFrame {
         let signature = scape.ambientTraffic.signature
-        let reset = trafficSignature != signature || fleetLayoutID != layoutID
+        let roadsChanged = roadClosureID != roadClosures.id
+        let reset = trafficSignature != signature || fleetLayoutID != layoutID || roadsChanged
         if reset {
+            roadClosureID = roadClosures.id
+            if roadClosures.isEmpty {
+                permittedAmbient = nil
+                reachableCommuteSpots = nil
+                reachableFleetSpots = nil
+            } else {
+                let graph = CityMobilityGraph(network: scape.roadNetwork, closures: roadClosures)
+                permittedAmbient = scape.ambientTraffic.driverIndices(permittedBy: graph)
+                reachableCommuteSpots = placement.commuteSpots.mapValues { $0.filter { graph.permits($0.route) } }
+                reachableFleetSpots = placement.fleetSpots.filter { graph.permits($0.value.route) }
+            }
             drivers.removeAll(keepingCapacity: true)
             ambientIDs.removeAll(keepingCapacity: true)
             trafficClock = nil
@@ -879,10 +903,11 @@ struct CityVehicleSystem {
             trafficSignature = signature
         }
         placeQueue(anchors: placement.queueAnchors, date: date)
-        assignSpots(placement, reset: reset)
-        reconcileFleet(scape: scape, placement: placement, layoutID: layoutID, ruinTiers: ruinTiers,
-                       telemetry: telemetry, date: date, reduceMotion: reduceMotion, repairPlots: repairPlots)
-        prepareDrivers(scape: scape, date: date, reduceMotion: reduceMotion)
+        assignSpots(reachableCommuteSpots ?? placement.commuteSpots, reset: reset)
+        reconcileFleet(scape: scape, spots: reachableFleetSpots ?? placement.fleetSpots, layoutID: layoutID, ruinTiers: ruinTiers,
+                       telemetry: telemetry, date: date, reduceMotion: reduceMotion, repairPlots: repairPlots,
+                       roadsChanged: roadsChanged)
+        prepareDrivers(scape: scape, date: date, reduceMotion: reduceMotion, closures: roadClosures)
         advanceTraffic(to: date, control: scape.trafficControl, walkers: walkers, ufo: ufoNotice,
                        cautions: StreetCautions(rubble: rubble, fleeing: fleeing), reduceMotion: reduceMotion)
         finishTrips(scape: scape, date: date)
@@ -923,7 +948,7 @@ struct CityVehicleSystem {
         var ambient: [CityVehicle] = []
         for (i, id) in ambientIDs.enumerated() {
             guard let driver = drivers[id] else { continue }
-            if driver.admitted { ambient.append(scape.ambientTraffic.vehicle(i, agent: driver)) }
+            if driver.admitted { ambient.append(scape.ambientTraffic.vehicle(permittedAmbient?[i] ?? i, agent: driver)) }
             ledger[id] = .init(id: id, jobID: nil, plotID: nil, phase: driver.admitted ? .driving : .queued,
                                position: driver.admitted ? driver.position : nil, spot: nil)
         }
@@ -1203,6 +1228,11 @@ struct CityVehicleSystem {
         }
 
         var driverCount: Int { drivers.count }
+
+        func driverIndices(permittedBy graph: CityMobilityGraph) -> [Int] {
+            let allowed = routes.map(graph.permits)
+            return drivers.indices.filter { allowed[drivers[$0].routeIndex] }
+        }
 
         private func cruiseSpeed(of index: Int) -> CGFloat { CGFloat(drivers[index].speed) }
 

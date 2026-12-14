@@ -409,26 +409,6 @@ extension CityOccupancy {
         .activity: 0.15, .fixture: 0.15, .parkingDriveway: 0.1,
     ]
 
-    /// Courtyards are on a podium, not on the grass at street grade. Keep
-    /// rain off the fountain itself, buildings, and other solid fixtures.
-    func plazaPuddles(scape: CityScape) -> [CityRoadNetwork.Puddle] {
-        let blockers: Set<Tag> = [.building, .shop, .prop, .fixture, .tree, .activity]
-        let radius: CGFloat = 0.50
-        return scape.plazas.flatMap { plaza -> [CityRoadNetwork.Puddle] in
-            let reach = CityPlaza.fountainRadius + radius + 0.2
-            return [CGPoint(x: reach, y: 0), CGPoint(x: -reach, y: 0), CGPoint(x: 0, y: reach), CGPoint(x: 0, y: -reach)]
-                .compactMap { d in
-                    let center = CGPoint(x: plaza.x + d.x, y: plaza.y + d.y)
-                    let inset = radius + 0.08
-                    let rect = CGRect(x: center.x - inset, y: center.y - inset, width: inset * 2, height: inset * 2)
-                    guard isClear(rect: rect, blockedBy: blockers), scape.plots.contains(where: {
-                        !$0.isCivic && CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.d).contains(rect)
-                    }) else { return nil }
-                    return CityRoadNetwork.Puddle(center: center, radius: radius, z: CityScale.plotSlabHeight)
-                }
-        }
-    }
-
     /// Registers everything derivable from the scape alone. Campground
     /// clearings are registered by `CitySceneStaticPaths` (it owns that list)
     /// before placement resolution runs.
@@ -724,6 +704,7 @@ struct CityTelemetryFrontage: Equatable, Sendable {
     let staging: CityWorldAnchor
     let worker: CityWorldAnchor
     let workerRun: CGFloat
+    let stationaryCourier: CityWorldAnchor?
     let stanchions: CityWorldAnchor?
     let tangent: CGVector
 }
@@ -844,7 +825,9 @@ enum CityPlacementResolver {
                 let across = setback + inset
                 guard let staging = site(along: distance, across: across, radius: 0.49) else { continue }
                 let sign: CGFloat = distance < 0 ? -1 : 1
-                let workerDistance = distance - sign * 0.98
+                // Leave the whole moving pair clear of the staging sprite,
+                // not just their feet clear of the crate pallet.
+                let workerDistance = distance - sign * 1.34
                 let movingWorker = site(along: workerDistance, across: across, radius: 0.47)
                 guard let worker = movingWorker ?? site(along: workerDistance, across: across, radius: 0.20)
                     ?? site(along: distance + sign * 0.96, across: across, radius: 0.20) else { continue }
@@ -855,10 +838,29 @@ enum CityPlacementResolver {
                     return anchor
                 }
                 let stanchions = postPair(at: -distance) ?? postPair(at: distance + sign * 1.20)
-                let site = CityTelemetryFrontage(staging: staging, worker: worker, workerRun: workerRun,
-                                                 stanchions: stanchions, tangent: tangent)
-                if stanchions != nil { return site }
-                if firstClear == nil { firstClear = site }
+                var stationaryCourier: CityWorldAnchor?
+                if workerRun == 0 {
+                    // A tiny clear worker pad may not support the walking
+                    // excursion. Find a separate place to stand, so the two
+                    // telemetry actors never have to share the same silhouette.
+                    candidate: for inward in [0.0, 0.55, 1.1, 1.65, -0.55] {
+                        for shift in [-0.72, 0.72, -1.18, 1.18, -1.72, 1.72] {
+                            guard let anchor = site(along: workerDistance + shift, across: across + inward, radius: 0.20),
+                                  hypot(anchor.x - worker.x, anchor.y - worker.y) >= 0.64,
+                                  hypot(anchor.x - staging.x, anchor.y - staging.y) >= 1.02 else { continue }
+                            if let stanchions, hypot(anchor.x - stanchions.x, anchor.y - stanchions.y) < 0.69 { continue }
+                            stationaryCourier = anchor
+                            break candidate
+                        }
+                    }
+                }
+                let frontage = CityTelemetryFrontage(staging: staging, worker: worker, workerRun: workerRun,
+                                                      stationaryCourier: stationaryCourier, stanchions: stanchions, tangent: tangent)
+                let hasPair = workerRun > 0 || stationaryCourier != nil
+                if stanchions != nil, hasPair { return frontage }
+                if firstClear == nil || (hasPair && firstClear?.workerRun == 0 && firstClear?.stationaryCourier == nil) {
+                    firstClear = frontage
+                }
             }
         }
         return firstClear

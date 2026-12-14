@@ -96,7 +96,7 @@ enum CityPixelLighting {
         case .glass:   Material(diffuse: 1.10, glint: 0.28, dither: 0.035, warmth: -0.56)
         case .metal:   Material(diffuse: 1.18, glint: 0.24, dither: 0.040, warmth: -0.30)
         case .slate:   Material(diffuse: 0.99, glint: 0.16, dither: 0.065, warmth: -0.37)
-        case .foliage: Material(diffuse: 1.05, glint: 0.05, dither: 0.090, warmth:  0.15)
+        case .foliage, .meadow: Material(diffuse: 1.05, glint: 0.05, dither: 0.090, warmth:  0.15)
         }
     }
 
@@ -124,13 +124,15 @@ enum CityPixelLighting {
             // A modest continuous chroma shift between cel thresholds keeps
             // grazing sun or moonlight legible without unquantizing the ramp.
             let dusk = 1 - Float(lighting.altitude)
-            let sunTint = SIMD3<Float>(0.06 + 0.12 * dusk, 0.12, -0.06 * dusk)
+            // At grazing angles both vertical faces can occupy one cel band.
+            // Preserve their luminance ordering through 8-bit quantization.
+            let sunTint = SIMD3<Float>(0.06 + 0.22 * dusk, 0.12 + 0.17 * dusk, -0.06 * dusk)
             directTint = storm ? SIMD3(0.015, 0.085, 0.12) : mix(sunTint, SIMD3(0.025, 0.12, 0.17), night)
 
             let tint = SIMD3<Float>(Float(sample.tint.r), Float(sample.tint.g), Float(sample.tint.b))
             let skyGrade = (tint - SIMD3(198, 193, 196)) * (Float(sample.tintAmount) / 255)
             let rainScale = mix(SIMD3<Float>(0.58, 0.69, 0.81), SIMD3(0.78, 0.88, 0.98), night)
-            let materials: [CityVoxelMaterial] = [.matte, .stone, .wood, .glass, .metal, .slate, .foliage]
+            let materials: [CityVoxelMaterial] = [.matte, .stone, .wood, .glass, .metal, .slate, .foliage, .meadow]
             var table: [Pigment] = []
             table.reserveCapacity(materials.count * bandCount)
             for kind in materials {
@@ -141,6 +143,16 @@ enum CityPixelLighting {
                         + skyGrade * (0.15 + 0.42 * rank)
                     let moon = SIMD3<Float>(0.23, 0.32, 0.47) * (0.66 + 0.92 * rank)
                     let moonInk = SIMD3<Float>(4, 7, 17) + SIMD3<Float>(7, 12, 22) * rank
+                    // The lowest contour adjoins the flat ground plate. Give
+                    // turf its night response rather than the canopy's blue rim.
+                    if kind == .meadow {
+                        let shade = 0.65 + 0.35 * rank
+                        let turf = SIMD3<Float>(0.21, 0.24, 0.26) * shade
+                        let daylight = storm ? day * rainScale : day
+                        table.append(Pigment(scale: mix(daylight, turf, night),
+                                             lift: SIMD3<Float>(10, 16, 38) * (night * shade)))
+                        continue
+                    }
                     let scale = mix(day, moon, night)
                     let ink = storm ? SIMD3<Float>(3, 7, 17) + SIMD3<Float>(9, 16, 26) * rank : moonInk * night
                     table.append(Pigment(scale: storm ? scale * rainScale : scale, lift: ink))
@@ -187,13 +199,13 @@ enum CityPixelLighting {
         emission: RoomEmissionMask = .empty
     ) -> CGImage {
         shade(buffer, sky: Sky(sample: sample, storm: storm), lights: lights, storm: storm, flash: flash,
-              modelScale: buffer.modelScale, emission: emission)
+              modelScale: buffer.modelScale, emission: emission).image
     }
 
     fileprivate static func shade(
         _ buffer: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], storm: Bool, flash: Bool,
         modelScale: Float, emission: RoomEmissionMask
-    ) -> CGImage {
+    ) -> (image: CGImage, rgba: UnsafeRawPointer) {
         // Preserve the silhouette at lower resolution without drawing a
         // proportionally heavier outline on scaled-up models.
         let rimCoverage = 1 / (255 * max(1, modelScale))
@@ -291,11 +303,12 @@ enum CityPixelLighting {
         let provider = CGDataProvider(dataInfo: nil, data: bytes, size: byteCount) { _, pixels, _ in
             UnsafeMutableRawPointer(mutating: pixels).deallocate()
         }!
-        return CGImage(
+        let image = CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
             bytesPerRow: width * 4, space: colorSpace, bitmapInfo: rgba,
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
         )!
+        return (image, UnsafeRawPointer(bytes))
     }
 
     private static func reflectedLight(
@@ -360,21 +373,39 @@ enum CityPixelLighting {
         let byteCost: Int
         fileprivate var shadedSlot: Int?
         private let bounds: CGRect
+        // The image's data provider owns these bytes. Retaining the stamp
+        // for picking neither copies the image nor allocates a hit mask.
+        private let rgba: UnsafeRawPointer?
         private lazy var drawable = Image(decorative: image, scale: 1).interpolation(.none)
 
-        init(image: CGImage, anchor: CGPoint, stride: Int) {
+        init(image: CGImage, anchor: CGPoint, stride: Int, rgba: UnsafeRawPointer? = nil) {
             self.image = image
+            self.rgba = rgba
             byteCost = image.bytesPerRow * image.height
             let pitch = IsoProjection.s * CGFloat(stride) / CityScale.groundTexelsPerWorldUnit
             bounds = CGRect(x: -anchor.x * pitch, y: -anchor.y * pitch,
                             width: CGFloat(image.width) * pitch, height: CGFloat(image.height) * pitch)
         }
 
+        func projectedBounds(at origin: CGPoint, scale: CGFloat) -> CGRect {
+            CGRect(x: origin.x + bounds.minX * scale, y: origin.y + bounds.minY * scale,
+                   width: bounds.width * scale, height: bounds.height * scale)
+        }
+
+        func paints(_ point: CGPoint, in rect: CGRect) -> Bool {
+            guard rect.contains(point) else { return false }
+            guard let rgba else { return true }
+            let x = min(image.width - 1, Int((point.x - rect.minX) / rect.width * CGFloat(image.width)))
+            let y = min(image.height - 1, Int((point.y - rect.minY) / rect.height * CGFloat(image.height)))
+            return withExtendedLifetime(image) {
+                rgba.load(fromByteOffset: y * image.bytesPerRow + x * 4 + 3, as: UInt8.self) != 0
+            }
+        }
+
         @MainActor
         func draw(in context: GraphicsContext, at origin: CGPoint, scale: CGFloat, frame: CityVoxelFrame?,
                   visibleRect: CGRect? = nil) {
-            let rect = CGRect(x: origin.x + bounds.minX * scale, y: origin.y + bounds.minY * scale,
-                              width: bounds.width * scale, height: bounds.height * scale)
+            let rect = projectedBounds(at: origin, scale: scale)
             if let visibleRect {
                 guard rect.intersects(visibleRect) else { return }
             } else if let frame, let visible = frame.viewport, !rect.intersects(visible),
@@ -489,10 +520,10 @@ enum CityPixelLighting {
             )
             lastSky = (time, storm, sky)
         }
-        let image = CityPixelLighting.shade(buffer, sky: sky, lights: snapped, storm: storm, flash: flash,
-                                           modelScale: shadeScale, emission: emission)
+        let bitmap = CityPixelLighting.shade(buffer, sky: sky, lights: snapped, storm: storm, flash: flash,
+                                            modelScale: shadeScale, emission: emission)
         CityFrameProfiler.stop(.voxelShade, shadeStart)
-        let sprite = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride)
+        let sprite = Stamp(image: bitmap.image, anchor: buffer.anchor, stride: buffer.stride, rgba: bitmap.rgba)
         sprite.shadedSlot = shaded.insert(sprite, for: imageKey,
                                           cost: sprite.byteCost + snapped.count * MemoryLayout<CityPixelLight>.stride)
         return sprite

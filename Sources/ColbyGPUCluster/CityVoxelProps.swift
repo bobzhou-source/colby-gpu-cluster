@@ -286,7 +286,23 @@ enum CityVoxelProps {
         return s
     }
 
-    static func lantern(emission: UInt8) -> CityVoxelStack {
+    static func derelictLantern() -> CityVoxelStack {
+        var stack = CityVoxelStack()
+        stack.box(-6, -6, 0, 12, 12, 3, 0x777079, material: .stone)
+        stack.box(-3, -3, 3, 6, 6, 7, iron, material: .metal)
+        for step in 0..<12 {
+            let x = step * 2
+            let z = 9 + step * 3
+            stack.box(x - 2, -2, z, 5, 4, 5, iron, material: .metal)
+            stack.box(x + 2, -1, z + 1, 1, 2, 3, ironEdge, material: .metal)
+        }
+        stack.box(18, -5, 43, 11, 10, 3, iron, material: .metal)
+        stack.box(20, -4, 46, 8, 8, 10, 0x48434A, material: .glass)
+        stack.box(21, -5, 55, 11, 11, 3, iron, material: .metal)
+        return stack
+    }
+
+    static func lantern(emission: UInt8, blackedOut: Bool = false) -> CityVoxelStack {
         var stack = CityVoxelStack()
         let size = CityScale.Prop.streetLamp
         let w = size.lengthTexels, d = size.widthTexels
@@ -302,14 +318,16 @@ enum CityVoxelProps {
         stack.box(-4, -4, glass - 7, 8, 8, 3, iron, material: .metal)
         stack.box(-5, -5, glass - 4, 10, 10, 2, brass, material: .metal)
         stack.box(-7, -7, glass - 2, 14, 14, 2, iron, material: .metal)
-        stack.box(-6, -6, glass, 12, 12, glassH, 0xD28E50, material: .glass, emission: emission / 2)
+        stack.box(-6, -6, glass, 12, 12, glassH, blackedOut ? 0x494950 : 0xD28E50,
+                  material: .glass, emission: emission / 2)
         // Warm inner pane bands framed by the four dark lantern ribs.
         for rib in [-7, 5] {
             stack.box(rib, -7, glass, 2, 2, glassH, iron, material: .metal)
             stack.box(rib, 5, glass, 2, 2, glassH, iron, material: .metal)
         }
-        stack.box(-3, 6, glass + 2, 6, 1, glassH - 4, lanternLightColor, material: .glass, emission: emission)
-        stack.box(6, -3, glass + 2, 1, 6, glassH - 4, lanternLightColor, material: .glass, emission: emission)
+        let pane = blackedOut ? 0x575759 : lanternLightColor
+        stack.box(-3, 6, glass + 2, 6, 1, glassH - 4, pane, material: .glass, emission: emission)
+        stack.box(6, -3, glass + 2, 1, 6, glassH - 4, pane, material: .glass, emission: emission)
         stack.box(-w / 2, -d / 2, roof, w, d, 2, ironEdge, material: .metal)
         stack.box(-6, -6, roof + 2, 12, 12, 2, iron, material: .slate)
         stack.box(-4, -4, roof + 4, 8, 8, 2, iron, material: .slate)
@@ -588,10 +606,32 @@ enum CityVoxelProps {
     }
 
     /// The coping is the walking surface; the footing recesses beneath it.
-    static func plotPodium(width: Int, depth: Int, height: Int, ruined: Bool) -> CityVoxelStack {
+    /// Coplanar rim and joints are baked into the same stamp as the paving.
+    static func plotPodium(width: Int, depth: Int, height: Int, ruined: Bool, detailed: Bool) -> CityVoxelStack {
         var stack = CityVoxelStack()
-        stack.box(1, 1, 0, width - 2, depth - 2, height - 1, ruined ? 0x6E6467 : 0x847E79, material: .stone)
-        stack.box(0, 0, height - 1, width, depth, 1, ruined ? 0xA39887 : 0xC5B99F, material: .stone)
+        let top = height - 1
+        stack.box(1, 1, 0, width - 2, depth - 2, top, ruined ? 0x6E6467 : 0x847E79, material: .stone)
+        stack.box(0, 0, top, width, depth, 1, ruined ? 0xA39887 : 0xC5B99F, material: .stone)
+        guard !ruined else { return stack }
+
+        let margin = CityScale.texels(0.25), joint = CityScale.texels(0.10)
+        let rim: UInt32 = 0xB0A48D, seam: UInt32 = 0xBDB199
+        for x in [margin, width - margin - joint] {
+            stack.box(x, margin, top, joint, depth - 2 * margin, 1, rim, material: .stone)
+        }
+        for y in [margin, depth - margin - joint] {
+            stack.box(margin, y, top, width - 2 * margin, joint, 1, rim, material: .stone)
+        }
+        if detailed {
+            let span = CityScale.texels(3.2)
+            let inset = margin + joint
+            for x in stride(from: span, to: width - inset, by: span) {
+                stack.box(x, inset, top, joint, depth - 2 * inset, 1, seam, material: .stone)
+            }
+            for y in stride(from: span, to: depth - inset, by: span) {
+                stack.box(inset, y, top, width - 2 * inset, joint, 1, seam, material: .stone)
+            }
+        }
         return stack
     }
 
@@ -600,29 +640,6 @@ enum CityVoxelProps {
     static func islandSpillY(depth: Int) -> Int { -(depth / 2) + depth * 42 / 100 }
     static func islandSpillHalfWidth(depth: Int) -> Int { max(4, depth / 23) }
     static let islandSpillReach: CGFloat = 1.5
-
-    /// Limestone overlook: machined footings, piers, and twin cap courses.
-    /// The north side supplies the shared corner post.
-    static func chasmRail(length: Int, alongX: Bool) -> CityVoxelStack {
-        var stack = CityVoxelStack()
-        func course(_ start: Int, _ lateral: Int, _ z: Int, _ span: Int, _ depth: Int, _ h: Int, _ color: UInt32) {
-            stack.box(alongX ? start : lateral, alongX ? lateral : start, z,
-                      alongX ? span : depth, alongX ? depth : span, h, color, material: .stone)
-        }
-        let bays = max(1, Int((Double(length) / 36).rounded()))
-        for bay in 0..<bays {
-            let start = length * bay / bays, end = length * (bay + 1) / bays
-            course(start, -1, 4, end - start, 2, 2, 0x938C83)
-            course(start, -1, 6, end - start, 3, 1, 0xC5BBB0)
-        }
-        for post in (alongX ? 0 : 1)...bays {
-            let position = length * post / bays
-            course(position - 2, -2, 0, 5, 5, 2, 0x838077)
-            course(position - 1, -1, 2, 3, 3, 5, 0xB4AA9B)
-            course(position - 2, -2, 7, 5, 5, 1, 0xD4C8B6)
-        }
-        return stack
-    }
 
     /// Falling water clings to the lip in narrow sheets, stepping outward
     /// into staggered rivulets. The bright foam moves down in four phases.
@@ -647,16 +664,18 @@ enum CityVoxelProps {
         return stack
     }
 
-    /// The deep keel sits toward the near corner: a centred point would
-    /// disappear behind the lawn at the camera's 3.4:5.5 pitch.
-    private static func keel(_ width: Int, _ depth: Int) -> Int {
-        max(100, min(width, depth) * 69 / 100)
+    /// Lowest fractured foot of the common active/settled rock mass.
+    private static func rockDepth(_ width: Int, _ depth: Int) -> Int {
+        max(60, min(width, depth) * 52 / 100)
     }
 
-    nonisolated static func islandDepth(for plot: CityPlot) -> CGFloat {
+    private static let settledRockTexels = 21
+    static let settledIslandDepth = CGFloat(settledRockTexels) / islandTexelsPerUnit
+
+    nonisolated static func floatingIslandDepth(for plot: CityPlot) -> CGFloat {
         let w = Int((plot.w * islandTexelsPerUnit).rounded())
         let d = Int((plot.d * islandTexelsPerUnit).rounded())
-        return CGFloat(keel(w, d) + 30) / islandTexelsPerUnit
+        return CGFloat(rockDepth(w, d)) / islandTexelsPerUnit
     }
 
     struct IslandCrystal {
@@ -689,7 +708,8 @@ enum CityVoxelProps {
             let dx = abs(100 * (2 * col + 1) / (2 * cols) - 78)
             let dy = abs(100 * (2 * row + 1) / (2 * rows) - 77)
             let retreat = max(dx, dy) + (dx + dy) / 3
-            let height = min(100, max(24, 112 - retreat - seed % 22)) * CityVoxelProps.keel(width, depth) / 100
+            let root = CityVoxelProps.rockDepth(width, depth)
+            let height = min(root - 29, min(92, max(39, 112 - retreat - seed % 22)) * root / 100)
             let spillY = CityVoxelProps.islandSpillY(depth: depth)
             let channel = CityVoxelProps.islandSpillHalfWidth(depth: depth)
             let inSpill = waterfall && col == cols - 1 && y + d > spillY - channel && y < spillY + channel
@@ -721,12 +741,67 @@ enum CityVoxelProps {
         IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall).forEachCrystal(rank: era.rawValue, visit)
     }
 
-    /// `era` is the CPU node's runtime era: longer runs grow bigger, brighter
-    /// crystal clusters, a taller machinery stack and a thicker waterfall mist.
-    static func island(width: Int, depth: Int, variant: Int, powered: Bool, waterfall: Bool,
-                       era: CityRuntimeEra) -> CityVoxelStack {
+    /// The settled rock is a shallow talus fan. Grass and limestone slump
+    /// into lower, broken terraces instead of stopping at a hard coping line.
+    static func settledIsland(width: Int, depth: Int, variant: Int, archetype: CivicArchetype) -> CityVoxelStack {
+        var stack = CityVoxelStack(silhouetteInk: false)
+        let x0 = -width / 2, y0 = -depth / 2
+        let bottom = -settledRockTexels
+        let density = islandTexelsPerUnit
+        let supports = (archetype.halls.map(\.footprint) + [archetype.silo.footprint]).map {
+            CGRect(x: CGFloat(x0) + $0.minX * density, y: CGFloat(y0) + $0.minY * density,
+                   width: $0.width * density, height: $0.height * density).insetBy(dx: -2, dy: -2)
+        }
+        let cols = max(1, width / 8), rows = max(1, depth / 8)
+        for row in 0..<rows {
+            let y = y0 + depth * row / rows
+            let d = y0 + depth * (row + 1) / rows - y
+            let v = CGFloat(2 * row + 1) / CGFloat(rows) - 1
+            for col in 0..<cols {
+                let x = x0 + width * col / cols
+                let w = x0 + width * (col + 1) / cols - x
+                let u = CGFloat(2 * col + 1) / CGFloat(cols) - 1
+                let hash = ((col * 1777 + row * 113 + variant * 293) ^ (row * col * 157)) & 2047
+                let chip = CGFloat(hash % 11 - 5) * 0.012
+                let lobe = 0.073 * sin(v * 14 + CGFloat(variant)) + 0.061 * sin(u * 12.6 - v * 6.8)
+                let edge = max(abs(u), abs(v)) + 0.20 * min(u * u, v * v) + lobe + chip
+                let bound = CGRect(x: x, y: y, width: w, height: d)
+                let foundation = supports.contains { $0.intersects(bound) }
+                guard edge < 1.09 || foundation else { continue }
+                let cap = foundation || edge < 0.74 ? 0 : edge < 0.87 ? -5 : edge < 0.98 ? -11 : -16
+                let soil: UInt32 = hash % 5 == 0 ? 0x93937A : 0x7C8069
+                stack.box(x, y, bottom, w, d, cap - bottom, soil, material: .stone)
+                let dusty = hash % 16 < 4 || (edge > 0.90 && hash % 3 == 0)
+                let green = sin(u * 8.6 + v * 2.1) + sin(v * 10.4 - u)
+                let tint: UInt32 = dusty ? (hash % 2 == 0 ? 0xA9A38A : 0x9A9C87)
+                    : green > 0.2 ? 0x889752 : green > -0.74 ? 0x7A8851 : 0x707E4A
+                stack.box(x, y, cap - 2, w, d, 2, tint, material: dusty ? .stone : .foliage)
+                guard !foundation else { continue }
+                if hash % 10 < 3 {
+                    let accent: UInt32 = dusty ? 0xBDB39A : 0x9CA861
+                    stack.box(x + 1, y + 1, cap, max(2, w / 2), max(2, d / 2), 1, accent,
+                              material: dusty ? .stone : .foliage)
+                }
+                if edge > 0.62, hash % 13 < 4 {
+                    CityVoxelRuins.rubbleChip(&stack, x: x + w / 2, y: y + d / 2, z: cap, seed: UInt32(hash))
+                    if hash % 2 == 0 {
+                        CityVoxelRuins.tuft(&stack, x: x + w / 2 + 2, y: y + d / 2, z: cap, size: 7 + hash % 7)
+                    }
+                }
+                if (edge > 0.69 || green < -0.2) && !dusty && hash % 31 == 0 {
+                    CityVoxelRuins.sapling(&stack, x: x + w / 2, y: y + d / 2, z: cap, size: 12 + hash % 11)
+                }
+            }
+        }
+        return stack
+    }
+
+    /// A suspended rock mass. Runtime builds brighter crystals, a taller
+    /// machinery stack, and more spray from the spillway.
+    static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool,
+                               era: CityRuntimeEra) -> CityVoxelStack {
         var stack = CityVoxelStack()
-        let rank = powered ? era.rawValue : 0
+        let rank = era.rawValue
         let x0 = -width / 2, y0 = -depth / 2
         let x1 = x0 + width, y1 = y0 + depth
         let grid = IslandGrid(width: width, depth: depth, variant: variant, waterfall: waterfall)
@@ -750,18 +825,17 @@ enum CityVoxelProps {
                 }
             }
         }
-        // The contact shoe reaches the declared underside even on variants
-        // whose tallest basalt tooth is shorter. Shards never carry the load.
-        let shoe = keel(width, depth) + 30
-        let cx = width / 4, cy = depth / 4
-        stack.box(cx - 12, cy - 12, -shoe, 24, 24, shoe - 16, 0x373F56, material: .slate)
-        stack.box(cx - 15, cy - 15, -shoe, 30, 30, 5, 0x535966, material: .stone)
-        if powered {
-            grid.forEachCrystal(rank: rank) { crystal(&stack, cluster: $0) }
-        } else {
-            // Only the waterline end of the shoe stays wet on a settled site.
-            stack.box(cx - 16, cy - 16, -shoe, 32, 32, 2, 0x425A51, material: .foliage)
-        }
+        // Three overlapping stepped fractures make a broad, split rock root,
+        // not a column. Its two lowest faces coincide with the landing bed.
+        let bottom = rockDepth(width, depth)
+        let cx = width / 5, cy = depth / 5
+        crag(&stack, x: cx - width / 5, y: cy - depth / 6, w: width / 3, d: depth / 3,
+             height: bottom, seed: 113 + variant * 23)
+        crag(&stack, x: cx - width / 9, y: cy - depth / 10, w: width / 4, d: depth / 4,
+             height: bottom - 6, seed: 179 + variant * 13)
+        crag(&stack, x: cx - width / 4, y: cy, w: width / 4, d: depth / 5,
+             height: bottom - 14, seed: 17 + variant * 37)
+        grid.forEachCrystal(rank: rank) { crystal(&stack, cluster: $0) }
 
         // Individually jointed coping above a recessed dark drip moulding.
         stack.box(x0, y0, -9, width, depth, 3, 0x474A55, material: .stone)
@@ -796,7 +870,7 @@ enum CityVoxelProps {
             let stone: UInt32 = (i + variant).isMultiple(of: 3) ? 0xA69A86 : 0xB6A992
             stack.box(i * tile, depth / 3, 0, tile - 2, depth / 12, 1, stone, material: .stone)
         }
-        if powered && waterfall {
+        if waterfall {
             let run = max(10, width / 9)
             for bank in [-1, 1] {
                 let y = spillY + bank * (channel + 2)
@@ -1029,7 +1103,7 @@ enum CityVoxelProps {
     }
 
     static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] {
-        let w = Float(width), d = Float(depth), drop = Float(keel(width, depth))
+        let w = Float(width), d = Float(depth), drop = Float(rockDepth(width, depth))
         let intensity = 0.15 + 0.39 * Float(night)
         return [
             CityPixelLight(position: SIMD3(w * 0.61, d * 0.17, -drop * 0.77), color: 0x8ACDE9,

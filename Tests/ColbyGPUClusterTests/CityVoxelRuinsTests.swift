@@ -139,6 +139,84 @@ final class CityVoxelRuinsTests: XCTestCase {
         }
     }
 
+    func testIdlePavilionsLoseRoofDepthBeforeTheWallsCollapse() {
+        let building = BuildingSpec(ox: 2, oy: 2, bw: 4.9, bd: 3.9, h: 5.4, crackSeed: true,
+                                    facade: RGB(r: 198, g: 175, b: 147),
+                                    tiers: [.init(f0: 0, f1: 0.62, inset: 0), .init(f0: 0.62, f1: 1, inset: 0.16)])
+        let site = plot(.idle, state: "idle", label: "Idle", mode: .vacant, buildings: [building])
+        let stride = 3
+        for slot in 0..<10 {
+            let design = CityVoxelBuildings.Design(plot: site, building: building, slot: slot)
+            func model(_ decay: AbandonmentStage, ruin: RuinTier? = nil) -> CityVoxelStack {
+                CityVoxelBuildings.stack(design: design, building: building,
+                    activity: .init(state: .free, heat: 0, owner: false, ruin: ruin, decay: decay),
+                    height: design.height, complete: true)
+            }
+            let eave = design.top(building: building).z
+            let intact = model(.maintained).rasterize(stride: stride)
+            let weathered = model(.weathered).rasterize(stride: stride)
+            let overgrown = model(.overgrown).rasterize(stride: stride)
+            let derelict = model(.derelict)
+            let reclaimed = model(.reclaimed, ruin: .collapsed)
+            let weatheredDepth = lostDepth(from: intact, to: weathered, above: eave - 8)
+            let overgrownDepth = lostDepth(from: intact, to: overgrown, above: eave - 8)
+            XCTAssertGreaterThan(weatheredDepth, 5, "Roof stayed solid for variant \(design.variants)")
+            XCTAssertGreaterThan(overgrownDepth, weatheredDepth, "Cave-in did not enlarge the missing roof")
+            XCTAssertTrue(overgrown.pixels.contains { $0.alpha > 0 && $0.material == .foliage })
+            XCTAssertTrue(overgrown.pixels.contains { $0.alpha > 0 && $0.color == CityVoxelRuins.cavity })
+            XCTAssertLessThan(derelict.heightRange.upperBound, Float(eave - 15))
+            let shell = derelict.rasterize(stride: stride)
+            XCTAssertTrue(shell.pixels.contains { $0.alpha > 0 && $0.material == .wood })
+            XCTAssertTrue(shell.pixels.contains { $0.alpha > 0 && $0.material == .foliage })
+            XCTAssertFalse(shell.pixels.contains { $0.alpha > 0 && ($0.material == .glass || $0.emission > 0) })
+            XCTAssertLessThanOrEqual(reclaimed.heightRange.upperBound, Float(CityScale.plotSlabHeightTexels + 12))
+        }
+    }
+
+    func testCivicMassesLoseDepthAndAgedCrashesStopSmoldering() {
+        let stride = 5
+        for type in [CivicArchetype.assembly, .workshop, .courtyard] {
+            for isSilo in [false, true] {
+                func model(_ decay: AbandonmentStage, ruin: RuinTier? = nil) -> CityVoxelStack {
+                    if isSilo { return CityVoxelCivic.silo(type, look: .init(state: .free, ruin: ruin, decay: decay)) }
+                    return CityVoxelCivic.hall(type, look: .init(state: .free, entrance: .shut, ruin: ruin, decay: decay))
+                }
+                let intact = model(.maintained)
+                let baseline = intact.rasterize(stride: stride)
+                let eave = CityScale.texels(isSilo ? type.silo.h : type.halls[0].h)
+                let roofBottom = isSilo ? eave + 2 : eave - 8
+                let weathered = model(.weathered).rasterize(stride: stride)
+                let weatheredDepth = lostDepth(from: baseline, to: weathered, above: roofBottom)
+                let overgrown = model(.overgrown).rasterize(stride: stride)
+                XCTAssertGreaterThan(weatheredDepth, 1, "\(type) silo=\(isSilo) retained a solid roof")
+                XCTAssertGreaterThan(lostDepth(from: baseline, to: overgrown, above: roofBottom), weatheredDepth)
+                let firstCrash = model(.maintained, ruin: .collapsed)
+                let oldCrash = model(.derelict, ruin: .collapsed)
+                XCTAssertLessThan(oldCrash.heightRange.upperBound, firstCrash.heightRange.upperBound)
+                let shell = oldCrash.rasterize(stride: stride)
+                XCTAssertTrue(shell.pixels.contains { $0.alpha > 0 && $0.material == .foliage })
+                XCTAssertFalse(shell.pixels.contains { $0.emission > 0 })
+                let foundation = model(.reclaimed, ruin: .collapsed)
+                XCTAssertLessThanOrEqual(foundation.heightRange.upperBound, 12)
+                XCTAssertTrue(foundation.rasterize(stride: 2).pixels.contains { $0.alpha > 0 && $0.material == .stone })
+            }
+        }
+    }
+
+    private func lostDepth(from intact: CityVoxelBuffer, to damaged: CityVoxelBuffer, above z: Int) -> Int {
+        let stride = Float(intact.stride)
+        var missing = 0
+        for y in 0..<intact.height {
+            for x in 0..<intact.width {
+                let original = intact.pixels[y * intact.width + x]
+                guard original.alpha > 0, original.z * stride >= Float(z) else { continue }
+                let shifted = texel(damaged, x: x - Int(intact.anchor.x), y: y - Int(intact.anchor.y))
+                if shifted == nil || shifted?.alpha == 0 || (shifted?.z ?? 0) + 2 < original.z { missing += 1 }
+            }
+        }
+        return missing
+    }
+
     func testBlowoutsRevealDepthBehindBothStreetWalls() {
         let w = 216, d = 176, bottom = 25, h = 180
         let ruin = CityVoxelRuins.Collapse(span: .init(x: 0, y: 0, w: w, d: d, z: bottom + h),

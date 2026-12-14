@@ -39,6 +39,35 @@ final class CityEconomyIntegrationTests: XCTestCase {
         XCTAssertEqual(world.crewLedger.arrivals - world.crewLedger.departures, world.crewLedger.locations.count)
     }
 
+    func testTelemetryOnlyObservationRestaffsTheSameGPUAndStaleDataStopsDrivingRooms() throws {
+        let job = ClusterJob(id: "60", user: "analyst", name: "run", state: "RUNNING", elapsedSeconds: 60_000,
+                             limitSeconds: 86_400, remainingSeconds: 26_400, nodeList: "n1", reason: "",
+                             gpuRequests: [.init(type: nil, count: 1)], allocatedGPUs: ["n1": [.init(index: 0, type: "H200")]])
+        let node = ClusterNode(name: "n1", gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: 1, used: 1)],
+                               state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job])
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node], pending: [])
+        let scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape)
+        let world = CityWorldSimulation()
+        func report(_ utilization: Double, at seconds: TimeInterval) {
+            let date = now.addingTimeInterval(seconds)
+            let telemetry = GPUTelemetrySnapshot(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [
+                .init(index: 0, name: "H200", utilizationPercent: utilization, memoryUsedMiB: 32, memoryTotalMiB: 1_024),
+            ])])
+            world.reconcile(scape: scape, date: date, reduceMotion: true, observation: .init(snapshot: snapshot, telemetry: telemetry))
+        }
+        report(97, at: 0)
+        let full = world.crewLedger.occupiedRooms
+        report(4, at: 5)
+        let quiet = world.crewLedger.occupiedRooms
+        XCTAssertFalse(quiet.isEmpty)
+        XCTAssertTrue(quiet.isStrictSubset(of: full))
+        let expired = world.frame(scape: scape, staticPaths: paths, date: now.addingTimeInterval(66),
+                                  band: .street, reduceMotion: true)
+        XCTAssertGreaterThan(expired.occupiedRooms.count, quiet.count)
+        XCTAssertEqual(expired.directives.telemetry[try XCTUnwrap(scape.plots.first).id]?.isStale, true)
+    }
+
     func testSuccessiveDeviceReleasesRemoveOnlyReclaimedInventory() throws {
         let world = CityWorldSimulation(durations: .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4))
         var scape = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: now, used: 5))

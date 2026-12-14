@@ -139,6 +139,54 @@ final class CityLightingTests: XCTestCase {
         XCTAssertGreaterThan(lifted.g, base.g)
     }
 
+    func testFullDayPrintedSkyAndLightingHaveContinuousValuesAndTangents() {
+        func channels(_ time: Double) -> [Double] {
+            let p = CityPalette.sample(t: time)
+            let l = CityLighting.sample(palette: p)
+            let point = CityRenderer.printedCelestialAnchor(arc: CityLighting.celestialPosition(palette: p))
+            return [Double(point.x), Double(point.y), p.sunOpacity, p.moonOpacity,
+                    p.skyTop.r / 255, p.skyHorizon.b / 255, p.diffuseLeft, p.diffuseRight,
+                    p.dayAmount, l.shadowOpacity, l.altitude, l.screenSide, l.directionalIntensity,
+                    l.southeastIntensity, l.southwestIntensity, l.topIntensity,
+                    Double(l.shadowOffset.width) / 16, Double(l.shadowOffset.height) / 16]
+        }
+        // Include every minute and the exact crossings, not just clock hours.
+        let h = 1e-7
+        for t in (0...1440).map({ Double($0) / 1440 }) + [0.23, 0.27, 0.71, 0.73, 0.77, 0.79] {
+            let before = channels(t - h), at = channels(t), after = channels(t + h)
+            for i in at.indices {
+                let left = (at[i] - before[i]) / h
+                let right = (after[i] - at[i]) / h
+                XCTAssertLessThan(abs(left), 80, "Jump at \(t), channel \(i)")
+                XCTAssertEqual(left, right, accuracy: 0.002, "Cusp at \(t), channel \(i)")
+            }
+        }
+        for t in [0.25, 0.75] {
+            let p = CityPalette.sample(t: t)
+            XCTAssertEqual(p.sunOpacity, 0.5, accuracy: 1e-10)
+            XCTAssertEqual(p.moonOpacity, 0.5, accuracy: 1e-10)
+        }
+        XCTAssertEqual(CityPalette.sample(t: 0).sunOpacity, 0)
+        XCTAssertEqual(CityPalette.sample(t: 0.5).moonOpacity, 0)
+    }
+
+    func testMoonTerminatorStaysOnTheSameSideAllNight() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: -18_000)!
+        let midnight = Date(timeIntervalSince1970: 18_000)
+        var phases = Set<Bool>()
+        for day in 0..<31 {
+            let date = midnight.addingTimeInterval(Double(day) * 86_400)
+            let phase = CityLighting.waxing(at: date, calendar: calendar)
+            phases.insert(phase)
+            for hour in -6...6 {
+                XCTAssertEqual(CityLighting.waxing(at: date.addingTimeInterval(Double(hour) * 3600),
+                                                   calendar: calendar), phase)
+            }
+        }
+        XCTAssertEqual(phases, [true, false])
+    }
+
     func testCelestialBodiesFollowOpposingIsometricOrbits() {
         let sunrise = CityLighting.celestialPosition(palette: CityPalette.sample(t: 0.251))
         let noon = CityLighting.celestialPosition(palette: CityPalette.sample(t: 0.5))

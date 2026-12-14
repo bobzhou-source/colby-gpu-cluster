@@ -3,8 +3,8 @@ import SwiftUI
 
 /// One world-space grid feeds the relief voxels, the woodland feet, and the
 /// province frame. There are no model-local noise fields or peak footprints at
-/// chunk seams. Only positive relief needs geometry; the retained painter owns
-/// the grade-zero ground and the continuous, recessed water opening.
+/// chunk seams. Positive relief joins the depth queue; the retained painter
+/// uses the canyon stratum for the recessed rock and river.
 struct CityTerrainField {
     static let scale: CGFloat = 2
     static let pitch: CGFloat = 0.5
@@ -24,6 +24,7 @@ struct CityTerrainField {
     let bounds: CGRect
     let chunks: [Chunk]
     let projectedBounds: CGRect
+    let canyon: CanyonTerrain?
     private let index: CitySceneStaticPaths.ProjectedCullIndex
     private let columns: Int
     private let rows: Int
@@ -33,8 +34,10 @@ struct CityTerrainField {
     private let island: CityOccupancy.Polygon?
 
     init(bounds: CGRect, roads: CityRoadNetwork, occupancy: CityOccupancy,
-         reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)]) {
+         reserves: [CGRect], hills: [CitySceneStaticPaths.Hill], island: [(CGFloat, CGFloat)],
+         canyon: CanyonTerrain? = nil) {
         self.bounds = bounds
+        self.canyon = canyon
         let columns = Int(bounds.width / Self.pitch)
         let rows = Int(bounds.height / Self.pitch)
         self.columns = columns
@@ -61,6 +64,7 @@ struct CityTerrainField {
             grid.flatten(footprint.rect, skirt: skirt)
         }
         for reserve in reserves { grid.flatten(reserve, skirt: 2.5) }
+        if let canyon { grid.flatten(canyon.rim, skirt: 2.5) }
         let river = occupancy.polygons.first { $0.tag == .river }
         if let river { grid.flatten(river, skirt: 2.5) }
         self.river = river
@@ -80,6 +84,7 @@ struct CityTerrainField {
     /// braided island), not approximated by the coarser relief cells.
     func elevation(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
         let point = CGPoint(x: x, y: y)
+        if let bed = canyon?.bedrockZ(at: point) { return max(bed, CanyonTerrain.waterZ) }
         if river?.contains(point) == true, island?.contains(point) != true { return CityWaterline.surfaceZ }
         guard let i = cellIndex(x, y) else { return 0 }
         return CGFloat(heights[i]) / Self.texelsPerUnit
@@ -305,7 +310,7 @@ struct CityTerrainField {
         }
 
         private static let meadow: [Cap] = [
-            .init(0x9BA499, .foliage), .init(0x97A095, .foliage), .init(0x9EA79B, .foliage),
+            .init(0x9BA499, .meadow), .init(0x97A095, .meadow), .init(0x9EA79B, .meadow),
         ]
         private static let grass: [Cap] = [
             .init(0x87977A, .foliage), .init(0x8B987B, .foliage), .init(0x929C7E, .foliage),

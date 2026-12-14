@@ -19,13 +19,14 @@ final class CityTrafficControlTests: XCTestCase {
         var position: CGPoint
         let heading: CGVector
         let length: CGFloat
+        let width: CGFloat
         var speed: CGFloat
         let cruise: CGFloat
         var memory = CityTrafficMemory()
         let id: String
 
         var participant: CityTrafficParticipant {
-            CityTrafficParticipant(id: id, position: position, heading: heading, length: length, speed: speed, cruise: cruise)
+            CityTrafficParticipant(id: id, position: position, heading: heading, length: length, speed: speed, cruise: cruise, width: width)
         }
     }
 
@@ -54,7 +55,7 @@ final class CityTrafficControlTests: XCTestCase {
         let d = approach.direction
         let back = distance + style.length / 2
         return Car(position: CGPoint(x: approach.stopLine.x - d.dx * back, y: approach.stopLine.y - d.dy * back),
-                   heading: d, length: style.length, speed: speed, cruise: speed, id: id)
+                   heading: d, length: style.length, width: style.width, speed: speed, cruise: speed, id: id)
     }
 
     /// First instant at or after `from` when the approach turns `aspect`.
@@ -155,7 +156,7 @@ final class CityTrafficControlTests: XCTestCase {
         let index = try XCTUnwrap(signalApproaches.first)
         let approach = control.approaches[index]
         var date = onset(of: .red, approach: index, from: Date(timeIntervalSinceReferenceDate: 5000))
-        var cars = [car("lead", on: approach, behindBar: 7)]
+        var cars = [car("lead", on: approach, behindBar: 7, style: .serviceTruck)]
         let bar = along(approach.stopLine, approach)
         while control.aspect(forApproach: index, at: date) == .red {
             advance(&cars, at: date)
@@ -187,10 +188,11 @@ final class CityTrafficControlTests: XCTestCase {
         let index = try XCTUnwrap(signalApproaches.first)
         let approach = control.approaches[index]
         var date = onset(of: .red, approach: index, from: Date(timeIntervalSinceReferenceDate: 7000))
-        var cars = [car("lead", on: approach, behindBar: 5, style: .van),
-                    car("trail", on: approach, behindBar: 7.2, style: .sedan, speed: 3.6)]
-        let gap = CityTrafficControl.followingGap(leaderLength: cars[0].length, followerLength: cars[1].length)
-        XCTAssertEqual(gap, CityVehicleSystem.followingGap(leader: .van, follower: .sedan), accuracy: 1e-9)
+        let lead = CityScale.Vehicle.van, trail = CityScale.Vehicle.sedan
+        let gap = CityVehicleSystem.followingGap(leader: lead, follower: trail)
+        var cars = [car("lead", on: approach, behindBar: 5, style: lead),
+                    car("trail", on: approach, behindBar: 5 + lead.length + 0.55, style: trail, speed: 3.6)]
+        XCTAssertGreaterThan(gap - (lead.length + trail.length) / 2, 0.25, "there is room between the two bumpers")
         while control.aspect(forApproach: index, at: date) == .red {
             advance(&cars, at: date)
             date += step
@@ -298,11 +300,11 @@ final class CityTrafficControlTests: XCTestCase {
         let approach = control.approaches[index]
         let junction = control.controls[approach.control].intersection
         let date = onset(of: .green, approach: index, from: Date(timeIntervalSinceReferenceDate: 5000))
-        var lead = car("enter", on: approach, behindBar: 0.14)
+        var lead = car("enter", on: approach, behindBar: 0.14, style: .serviceTruck)
         lead.speed = 0
-        var blocker = car("blocked", on: approach, behindBar: 0, speed: 0)
+        var blocker = car("blocked", on: approach, behindBar: 0, style: .van, speed: 0)
         let reach = approach.crossHalf + CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2 + blocker.length / 2 + 0.5
-        let lateral = approach.roadHalf / 2
+        let lateral = approach.laneOffset
         blocker.position = CGPoint(x: junction.point.x + approach.direction.dx * reach + approach.right.dx * lateral,
                                    y: junction.point.y + approach.direction.dy * reach + approach.right.dy * lateral)
         var cars = [lead, blocker]
@@ -313,6 +315,28 @@ final class CityTrafficControlTests: XCTestCase {
         advance(&cars, at: date + 1.4)
         XCTAssertEqual(reservations.owner(at: approach.control), lead.id)
         XCTAssertGreaterThan(cars[0].speed, 0)
+    }
+
+    func testLongTruckKeepsTheIntersectionUntilItsRearClearsTheFarZebra() throws {
+        let index = try XCTUnwrap(signalApproaches.first)
+        let approach = control.approaches[index]
+        let junction = control.controls[approach.control].intersection
+        let date = onset(of: .green, approach: index, from: Date(timeIntervalSinceReferenceDate: 5000))
+        var cars = [car("truck", on: approach, behindBar: 0.14, style: .serviceTruck)]
+        let farZebra = along(junction.point, approach)
+            + approach.crossHalf + CityRoadNetwork.crosswalkSetback + CityRoadNetwork.crosswalkDepth / 2
+        var wasOnZebra = false
+        for tick in 0..<180 {
+            let before = along(cars[0].position, approach)
+            advance(&cars, at: date + Double(tick) * step)
+            if before + cars[0].length / 2 > farZebra, before - cars[0].length / 2 < farZebra {
+                wasOnZebra = true
+                XCTAssertEqual(reservations.owner(at: approach.control), "truck")
+            }
+        }
+        XCTAssertTrue(wasOnZebra)
+        XCTAssertGreaterThan(along(cars[0].position, approach) - cars[0].length / 2, farZebra)
+        XCTAssertNil(reservations.owner(at: approach.control))
     }
 
     func testOpposedSTOPRequestsHaveOneStableWinnerAndBothProgress() throws {
@@ -573,13 +597,12 @@ final class CityTrafficControlTests: XCTestCase {
     }
 
     func testLocalLaneClearanceAndBridgeGrounding() {
-        let halfVehicle = CityScale.Vehicle.van.width / 2
-        for (role, minimum) in [(CityLocalStreetRole.block, CGFloat(0.90)), (.civic, 0.85)] {
+        let halfVehicle = CityScale.Vehicle.serviceTruck.width / 2
+        for role in [CityLocalStreetRole.block, .civic] {
             let half = role.halfWidth
             let lane = CityRoadNetwork.rightLaneOffset(half: half, marking: .street)
-            XCTAssertGreaterThanOrEqual(half, minimum)
-            XCTAssertGreaterThan(lane - halfVehicle, 0, "opposing van bodies must clear at the centreline")
-            XCTAssertLessThan(lane + halfVehicle, half, "van must not ride the outer curb")
+            XCTAssertGreaterThan(lane - halfVehicle, 0.015, "opposing pickups must clear the safe swept-body margin")
+            XCTAssertLessThan(lane + halfVehicle, half, "a pickup must not ride the outer curb")
         }
         let deck = CGPoint(x: CityBridge.deck.midX, y: CityBridge.crownY)
         let heading = CGVector(dx: 0, dy: 1)

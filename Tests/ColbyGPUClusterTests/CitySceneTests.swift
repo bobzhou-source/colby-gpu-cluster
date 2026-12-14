@@ -1273,16 +1273,32 @@ final class CitySceneTests: XCTestCase {
         XCTAssertEqual(CityBubbleTiming.opacity(shownAt: shown, now: shown.addingTimeInterval(4)), 0, accuracy: 1e-9)
     }
 
-    func testTooltipPlateMeasuresAndClampsInsideCanvas() {
-        let plate = CityTooltipLayout.plate(
-            preferredSize: CGSize(width: 180, height: 22),
+    func testTooltipFlipsBelowTopEdgeAndClampsToRightMargin() throws {
+        let plate = try XCTUnwrap(CityTooltipLayout.plate(
             anchoredAt: CGPoint(x: 195, y: 2),
             canvasSize: CGSize(width: 200, height: 100)
-        )
+        ) { _ in CGSize(width: 180, height: 22) })
 
         XCTAssertEqual(plate.maxX, 196, accuracy: 1e-9)
-        XCTAssertEqual(plate.minY, 4, accuracy: 1e-9)
+        XCTAssertEqual(plate.minY, 10, accuracy: 1e-9)
         XCTAssertTrue(CGRect(x: 4, y: 4, width: 192, height: 92).contains(plate))
+    }
+
+    func testTooltipReflowsAroundInspectorAndZoomControlsWithoutGettingClipped() throws {
+        let size = CGSize(width: 448, height: 245)
+        let hud = [CGRect(x: 164, y: 12, width: 272, height: 221),
+                   CGRect(x: 10, y: 162, width: 24, height: 73)]
+        let plate = try XCTUnwrap(CityTooltipLayout.plate(anchoredAt: CGPoint(x: 148, y: 120),
+                                                         canvasSize: size, avoiding: hud) { width in
+            width >= 220 ? CGSize(width: 220, height: 22) : CGSize(width: width, height: 42)
+        })
+        XCTAssertEqual(plate.height, 42)
+        XCTAssertLessThanOrEqual(plate.maxX, 160)
+        XCTAssertFalse(hud.contains { $0.intersects(plate) })
+        XCTAssertNil(CityTooltipLayout.plate(anchoredAt: .zero, canvasSize: size,
+                                            avoiding: [CGRect(origin: .zero, size: size)]) { _ in
+            CGSize(width: 75, height: 22)
+        })
     }
 
     func testWaterShimmerRequiresAtLeastTwoRiverPoints() {

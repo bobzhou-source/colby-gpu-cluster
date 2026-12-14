@@ -42,29 +42,24 @@ extension CityRenderer {
         // The lower sheet stays close to bare paper at every daylight hour;
         // only the band behind the far rim takes the hour's pigment.
         let sheet = Self.mixed(sample.skyHorizon, CalmCityStyle.paper, 0.78 * (1 - sample.night))
-        context.fill(
-            Path(CGRect(origin: .zero, size: size)),
-            with: .linearGradient(
-                Gradient(stops: [
-                    .init(color: sample.skyTop.color, location: 0),
-                    .init(color: Self.mixed(sample.skyTop, sample.skyHorizon, 0.58).color, location: 0.22),
-                    .init(color: sample.skyHorizon.color, location: 0.44),
-                    .init(color: sheet.color, location: 0.7),
-                    .init(color: sheet.color, location: 1),
-                ]),
-                startPoint: .zero,
-                endPoint: CGPoint(x: 0, y: size.height)
-            )
-        )
-        if doomsday {
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
-                Gradient(stops: [
-                    .init(color: CityFantasyFX.color(0x26182D), location: 0),
-                    .init(color: CityFantasyFX.color(0x833743), location: 0.15),
-                    .init(color: CityFantasyFX.color(0xBE703D), location: 0.31),
-                    .init(color: CityFantasyFX.color(0x4A293D), location: 0.56),
-                    .init(color: CityFantasyFX.color(0x211A2C), location: 1)
-                ]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+        let stops: [(Double, RGB)] = doomsday ? [
+            (0, RGB(r: 38, g: 24, b: 45)), (0.15, RGB(r: 131, g: 55, b: 67)),
+            (0.31, RGB(r: 190, g: 112, b: 61)), (0.56, RGB(r: 74, g: 41, b: 61)),
+            (1, RGB(r: 33, g: 26, b: 44))
+        ] : [
+            (0, sample.skyTop), (0.22, Self.mixed(sample.skyTop, sample.skyHorizon, 0.58)),
+            (0.44, sample.skyHorizon), (0.7, sheet), (1, sheet)
+        ]
+        // Butt adjacent ink bands on whole rows, including at fractional sizes.
+        var upper = 1
+        for row in 0..<40 {
+            let f = (Double(row) + 0.5) / 40
+            while f > stops[upper].0 { upper += 1 }
+            let (a, from) = stops[upper - 1], (b, to) = stops[upper]
+            let ink = Self.mixed(from, to, (f - a) / (b - a))
+            let y = (size.height * CGFloat(row) / 40).rounded(.up)
+            let end = (size.height * CGFloat(row + 1) / 40).rounded(.up)
+            context.fill(Path(CGRect(x: 0, y: y, width: size.width, height: end - y)), with: .color(ink.color))
         }
     }
 
@@ -107,10 +102,11 @@ extension CityRenderer {
         if omens.abyss != nil, tier == .storm, !reduceMotion {
             let pulse = CitySkyOmens.lightning(time)
             if pulse > 0 {
-                context.fill(Path(CGRect(origin: .zero, size: size)), with: .linearGradient(
-                    Gradient(colors: [CityFantasyFX.color(0x97FFDA).opacity(0.26 * pulse), .clear]),
-                    startPoint: CGPoint(x: size.width * 0.83, y: 0),
-                    endPoint: CGPoint(x: size.width * 0.76, y: size.height * 0.32)))
+                let step = (size.height / 40).rounded(.up)
+                for row in 0..<13 {
+                    let strip = CGRect(x: 0, y: CGFloat(row) * step, width: size.width, height: step)
+                    CityFantasyFX.fill(&context, Path(strip), 0x97FFDA, (0.26 - 0.02 * Double(row)) * pulse)
+                }
             }
         }
         if renderStyle == .sprites, let cloudKey = reactiveCloudSpriteKey(tier: tier) {
@@ -150,9 +146,10 @@ extension CityRenderer {
             context.fill(fog, with: .color(mist.color.opacity(0.74 - 0.5 * sample.night + 0.1 * (1 - celestialVisibility))))
         }
         drawSheetKey(context: &context, size: size, sample: sample)
-        if !omens.doomsday && sample.t > 0.25 && sample.t < 0.75 {
-            drawCelestialBody(context: &context, size: size, sample: sample, pixelStepped: pixelArtActive)
-            return
+        if !omens.doomsday && sample.sunOpacity > 0 {
+            var sun = context
+            sun.opacity *= sample.sunOpacity * celestialVisibility
+            drawCelestialBody(context: &sun, size: size, sample: sample, pixelStepped: pixelArtActive)
         }
         if omens.carcosa {
             let presence = omens.blackStarVisibility(night: sample.night)
@@ -178,17 +175,15 @@ extension CityRenderer {
             CityFantasyFX.fill(&context, cores, 0x100F20, presence)
             return
         }
-        // The moon prints only once the sky has gone to indigo, so it never
-        // shows as a pale disc against the dusk wash.
-        let presence = min(1, max(0, (sample.night - 0.3) / 0.3)) * celestialVisibility
+        let presence = sample.moonOpacity * celestialVisibility
         if presence > 0 {
             let diameter = unit * 0.11
             let position = CityLighting.celestialPosition(palette: sample)
             if pixelArtActive {
                 let anchor = Self.printedCelestialAnchor(arc: position)
-                let center = CGPoint(x: size.width * anchor.point.x, y: size.height * anchor.point.y)
+                let center = CGPoint(x: size.width * anchor.x, y: size.height * anchor.y)
                 drawPixelMoon(context: &context, center: center, diameter: diameter, presence: presence,
-                              waxing: anchor.waxing)
+                              waxing: CityLighting.waxing(at: date))
             } else {
                 let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
                 let disc = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter)
@@ -197,14 +192,10 @@ extension CityRenderer {
         }
     }
 
-    /// Normalised viewport center of the printed sun or moon. It keeps to
-    /// open sky on the side of its arc, clear of the plate's far corner and
-    /// the northern ridge, where the full-map view used to clip it into a
-    /// stepped stub.
-    static func printedCelestialAnchor(arc position: CGPoint) -> (point: CGPoint, waxing: Bool) {
+    /// Project both bodies onto one continuous shallow arc above the ridge.
+    static func printedCelestialAnchor(arc position: CGPoint) -> CGPoint {
         let side = (position.x - 0.48) / 0.30
-        let x = 0.5 + (side < 0 ? -1 : 1) * (0.31 + 0.06 * min(1, abs(side)))
-        return (CGPoint(x: x, y: 0.09), side < 0)
+        return CGPoint(x: 0.5 + 0.37 * tanh(3 * side), y: 0.075 + 0.065 * position.y)
     }
 
     private static let backdropMistBanks: [(x: Double, y: CGFloat, bars: [(dx: CGFloat, w: CGFloat)])] = [
@@ -292,52 +283,21 @@ extension CityRenderer {
         return CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
     }
 
-    /// The water and exposed ledges receive different sections of each light
-    /// and different projections of the island. Exclude masonry from the river.
-    func drawCanyonReceivers(context: inout GraphicsContext, chasm: CGRect, plan: CityRenderPlan,
+    /// The river receives the moving pools and the suspended islands' shade.
+    /// Its retained path already excludes dry terraces, boulders and cliff faces.
+    func drawCanyonReceivers(context: inout GraphicsContext, canyon: CanyonTerrain, plan: CityRenderPlan,
                              lighting: CityLighting.Sample) {
-        let opening = Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0)
-        guard plan.visibleRect.intersects(opening.boundingRect) else { return }
-        var basin = context
-        basin.clip(to: opening)
-        var water = basin
-        let river = LightReceiver(footprint: chasm, elevation: CanyonTerrain.waterZ, material: .water)
-        water.clip(to: river.path)
-        var outcrops = Path()
-        func shadow(_ ctx: inout GraphicsContext, _ pose: SitePose, _ z: CGFloat) {
-            let rect = islandShadow(for: pose, receiverZ: z, lighting: lighting)
-            guard plan.visibleRect.intersects(rect) else { return }
-            fillSoftRadialEllipse(context: &ctx, center: CGPoint(x: rect.midX, y: rect.midY),
+        guard plan.visibleRect.intersects(canyon.paint.waterBounds) else { return }
+        var water = context
+        water.clip(to: canyon.paint.water)
+        let river = LightReceiver(footprint: canyon.rim, elevation: CanyonTerrain.waterZ, material: .water)
+        for plot in plan.lightPlots where plot.isCivic {
+            let pose = sitePose(for: plot)
+            let rect = islandShadow(for: pose, receiverZ: river.elevation, lighting: lighting)
+            guard plan.visibleRect.intersects(rect) else { continue }
+            fillSoftRadialEllipse(context: &water, center: CGPoint(x: rect.midX, y: rect.midY),
                                   radiusX: rect.width / 2, radiusY: rect.height / 2,
                                   color: Self.shadowInk.opacity(lighting.shadowOpacity + lighting.contactOpacity * 0.7))
-        }
-        for plot in scape.plots where plot.isCivic {
-            let pose = sitePose(for: plot)
-            let site = pose.site, r = site.support
-            let bed = LightReceiver(footprint: r, elevation: site.bedrockContactZ, material: .bedrock)
-            let cap = bed.path
-            guard plan.visibleRect.intersects(cap.boundingRect.insetBy(dx: 0, dy: -15)) else { continue }
-            let top = bed.elevation, base = river.elevation
-            outcrops.move(to: IsoProjection.project(r.minX, r.minY, top))
-            outcrops.addLine(to: IsoProjection.project(r.maxX, r.minY, top))
-            outcrops.addLine(to: IsoProjection.project(r.maxX, r.minY, base))
-            outcrops.addLine(to: IsoProjection.project(r.maxX, r.maxY, base))
-            outcrops.addLine(to: IsoProjection.project(r.minX, r.maxY, base))
-            outcrops.addLine(to: IsoProjection.project(r.minX, r.maxY, top))
-            outcrops.closeSubpath()
-            var shelf = basin
-            shelf.clip(to: cap)
-            shadow(&shelf, pose, top)
-            if !pose.powered {
-                let foot = site.keelCenter
-                fillSoftRadialEllipse(context: &shelf, center: IsoProjection.project(foot.x, foot.y, top),
-                                      radiusX: 23, radiusY: 12, color: Self.shadowInk.opacity(0.58))
-            }
-            voxelFrame?.drawPools(context: &shelf, receiver: bed)
-        }
-        if !outcrops.isEmpty { water.clip(to: outcrops, options: .inverse) }
-        for plot in scape.plots where plot.isCivic {
-            shadow(&water, sitePose(for: plot), river.elevation)
         }
         voxelFrame?.drawPools(context: &water, receiver: river)
     }
@@ -374,9 +334,9 @@ extension CityRenderer {
         return (body, shadow, highlight)
     }()
 
-    func drawChasmMist(context: inout GraphicsContext, chasm: CGRect, visibleRect: CGRect,
+    func drawChasmMist(context: inout GraphicsContext, canyon: CanyonTerrain, visibleRect: CGRect,
                        sample: CityPalette.Sample, travel: Double) {
-        let interior = chasm.insetBy(dx: 0.23, dy: 0.23)
+        let interior = canyon.rim.insetBy(dx: 0.23, dy: 0.23)
         guard !interior.isEmpty else { return }
         let nw = IsoProjection.project(interior.minX, interior.minY)
         let ne = IsoProjection.project(interior.maxX, interior.minY)
@@ -385,13 +345,9 @@ extension CityRenderer {
         let width = ne.x - sw.x, height = se.y - nw.y
         let rect = CGRect(x: sw.x, y: nw.y, width: width, height: height)
         guard rect.intersects(visibleRect) else { return }
-        let clip = Path { path in
-            path.addLines([nw, ne, se, sw])
-            path.closeSubpath()
-        }
         var mist = context
-        mist.clip(to: clip)
-        let opacity = 0.23 - 0.10 * sample.night
+        mist.clip(to: canyon.opening)
+        let opacity = 0.17 - 0.08 * sample.night
         let firstKey = renderStyle == .sprites ? spriteAtlas.firstAvailableKey(Self.chasmMistKeys) : nil
         let secondKey = firstKey != nil && spriteAtlas.hasSprite(key: "chasm.mist.1") ? "chasm.mist.1" : firstKey
         var radiusX: CGFloat = 88
@@ -428,28 +384,31 @@ extension CityRenderer {
     }
 
     func lightningTargets(mood: ClusterMood, plan: CityRenderPlan, camera: CityCamera, size: CGSize,
-                          kaiju: CityWorldDirector.KaijuPose, titan: CGRect, time: TimeInterval) -> (CGFloat?, CGFloat?) {
-        func visibleX(_ projected: CGPoint) -> CGFloat? {
+                          kaiju: CityWorldDirector.KaijuPose, titan: CGRect, time: TimeInterval) -> (CGPoint?, CGPoint?) {
+        func visible(_ projected: CGPoint) -> CGPoint? {
             let point = camera.apply(projected)
-            guard CGRect(origin: .zero, size: size).contains(point) else { return nil }
-            return point.x
+            return CGRect(origin: .zero, size: size).contains(point) ? point : nil
         }
-        var hotX: CGFloat?
+        var hotRoof: CGPoint?
         var hottest = -Double.infinity
         for plot in plan.visiblePlots {
             guard let node = mood.nodesByPlotID[plot.id], node.isHot,
-                  let x = visibleX(IsoProjection.project(plot.x + plot.w / 2, plot.y + plot.d / 2)) else { continue }
+                  let host = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
             let temperature = mood.slotTelemetry(plotID: plot.id)?.temperatureCelsius ?? node.temperatureCelsius ?? 0
-            if temperature > hottest {
-                hotX = x
+            guard temperature > hottest else { continue }
+            let roof = renderStyle == .voxel ? CityVoxelBuildings.roofAnchor(plot: plot, building: host)
+                : CityWorldAnchor(x: plot.x + host.ox + host.bw / 2, y: plot.y + host.oy + host.bd / 2,
+                                  z: CityScale.plotSlabHeight + min(host.h, Self.maxBuildingWorldHeight))
+            if let point = visible(IsoProjection.project(roof.x, roof.y, roof.z)) {
+                hotRoof = point
                 hottest = temperature
             }
         }
-        let monster = visibleX(IsoProjection.project(kaiju.x, kaiju.y, 2))
-        let golem = visibleX(CGPoint(x: titan.midX, y: titan.midY))
-        if let hotX {
+        let monster = visible(IsoProjection.project(kaiju.x, kaiju.y, 2))
+        let golem = visible(CGPoint(x: titan.midX, y: titan.minY + titan.height * 0.22))
+        if let hotRoof {
             let preferGolem = CityWeatherFX.lightningPrefersTitan(time: time)
-            return (hotX, preferGolem ? golem ?? monster : monster ?? golem)
+            return (hotRoof, preferGolem ? golem ?? monster : monster ?? golem)
         }
         return (monster ?? golem, monster == nil ? nil : golem)
     }
@@ -560,12 +519,11 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         pixelStepped: Bool = false
     ) {
-        guard sample.t > 0.25 && sample.t < 0.75 else { return }
         let diameter = min(size.width, size.height) * 0.064
         let position = CityLighting.celestialPosition(palette: sample)
         let pigment = Self.mixed(CalmCityStyle.sun, CalmCityStyle.coral, min(0.9, sample.tintAmount * 2.6))
         if pixelStepped {
-            let anchor = Self.printedCelestialAnchor(arc: position).point
+            let anchor = Self.printedCelestialAnchor(arc: position)
             let center = CGPoint(x: size.width * anchor.x, y: size.height * anchor.y)
             let step = max(2.0, (diameter / 12.0).rounded())
             let sunPath = Self.pixelDiscPath(center: center, diameter: diameter, pixelSize: step)
@@ -625,7 +583,8 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         camera: CityCamera,
         band: ZoomBand,
-        storm: Bool = false
+        storm: Bool = false,
+        roadCondition: CityRoadCondition? = nil
     ) {
         context.concatenate(
             CGAffineTransform(translationX: camera.translation.width, y: camera.translation.height)
@@ -639,7 +598,8 @@ extension CityRenderer {
             band: band
         )
         var drawing = CityDrawingContext(graphicsContext: context)
-        CityGroundPlatePainter(scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas, renderStyle: renderStyle)
+        CityGroundPlatePainter(scape: scape, staticPaths: staticPaths, spriteAtlas: spriteAtlas,
+                               renderStyle: renderStyle, roadCondition: roadCondition)
             .drawBaseWorld(
                 context: &drawing,
                 visibleRect: plan.visibleRect,
@@ -650,52 +610,54 @@ extension CityRenderer {
         drawing.apply(to: &context)
     }
 
-    /// Clip only the near walls. The deck can hover above the far coping.
+    /// The near rim hides the lower rock, but the deck can rise above the far rim.
     func clipCanyonDepth(_ context: inout GraphicsContext) {
-        guard let rim = staticPaths.canyon?.rim else { return }
-        let far = IsoProjection.project(rim.minX, rim.minY, 14)
-        let left = IsoProjection.project(rim.minX, rim.maxY)
-        let right = IsoProjection.project(rim.maxX, rim.minY)
-        var path = Path()
-        path.addLines([CGPoint(x: left.x, y: far.y), CGPoint(x: right.x, y: far.y), right,
-                       IsoProjection.project(rim.maxX, rim.maxY), left])
-        path.closeSubpath()
-        context.clip(to: path)
+        guard let canyon = staticPaths.canyon else { return }
+        context.clip(to: canyon.depthClip)
     }
 
-    /// Socket and anchor are on the outer +Y face. The chain pays out with
-    /// lift and sags when switched off, without moving either endpoint.
-    func drawPowerChain(context: inout GraphicsContext, pose: SitePose, load: Double, broken: Bool) {
+    func drawPowerChain(context: inout GraphicsContext, pose: SitePose, load: Double, time: TimeInterval) {
+        guard pose.powered else { return }
         let socket = pose.tetherSocket, anchor = pose.site.powerAnchor
         let a = IsoProjection.project(socket.x, socket.y, socket.z)
         let b = IsoProjection.project(anchor.x, anchor.y, anchor.z)
-        let core = pose.powered ? Color(red: 0.39, green: 0.91, blue: 1) : CalmCityStyle.road.color
-        let links = max(2, Int(hypot(b.x - a.x, b.y - a.y) / 4))
-        var strand = Path(), rings = Path()
+        let core = Color(red: 0.39, green: 0.91, blue: 1)
+        let links = max(2, Int(hypot(b.x - a.x, b.y - a.y) / 4.5))
+        var strand = Path(), rings = Path(), pulses = Path()
+        strand.move(to: a)
+        strand.addLine(to: b)
+        let phase = reduceMotion ? 0 : Int((time * (5 + 7 * load)).truncatingRemainder(dividingBy: 8))
         for i in 0...links {
             let t = CGFloat(i) / CGFloat(links)
-            let sag: CGFloat = pose.powered ? 0 : t * (1 - t) * 28
-            let point = CGPoint(x: a.x + (b.x - a.x) * t - sag, y: a.y + (b.y - a.y) * t + sag)
-            if broken && t > 0.22 && t < 0.88 { continue }
-            if i == 0 || (broken && t >= 0.88 && CGFloat(i - 1) / CGFloat(links) < 0.88) {
-                strand.move(to: point)
-            } else { strand.addLine(to: point) }
-            let width: CGFloat = i.isMultiple(of: 2) ? 3.8 : 2.2
-            rings.addRect(CGRect(x: point.x - width / 2, y: point.y - 1, width: width, height: 2))
+            let x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t
+            let width: CGFloat = i.isMultiple(of: 2) ? 3.9 : 2.25
+            let link = CGRect(x: x - width / 2, y: y - 1.3, width: width, height: 2.6)
+            rings.addRect(link)
+            if ((i - phase) & 7) < 2 { pulses.addRect(link.insetBy(dx: 0.45, dy: 0.48)) }
         }
+        context.stroke(strand, with: .color(core.opacity(0.16 + load * 0.16)), lineWidth: 9)
         context.stroke(strand, with: .color(CalmCityStyle.ink.color), lineWidth: 3.3)
-        context.fill(rings, with: .color(core.opacity(pose.powered ? 0.65 + 0.35 * load : 0.7)))
-        if pose.powered { context.stroke(strand, with: .color(core.opacity(0.38 + 0.62 * load)), lineWidth: 1.2) }
-        for point in [a, b] {
-            let socket = CGRect(x: point.x - 3, y: point.y - 2.5, width: 6, height: 5)
-            context.fill(Path(socket), with: .color(CalmCityStyle.ink.color))
-            context.fill(Path(socket.insetBy(dx: 1, dy: 1)), with: .color(core))
+        context.stroke(strand, with: .color(core.opacity(0.48 + 0.45 * load)), lineWidth: 1.1)
+        context.fill(rings, with: .color(core.opacity(0.70 + 0.30 * load)))
+        context.fill(pulses, with: .color(Color.white.opacity(0.82)))
+        for end in [a, b] {
+            let collar = CGRect(x: end.x - 3.4, y: end.y - 2.7, width: 6.8, height: 5.4)
+            context.fill(Path(collar), with: .color(CalmCityStyle.ink.color))
+            context.fill(Path(collar.insetBy(dx: 1.2, dy: 1.1)), with: .color(core))
         }
     }
 
-    func drawVoxelCivicIsland(context: inout GraphicsContext, plot: CityPlot, pose: SitePose,
-                              time: TimeInterval, load: Double, broken: Bool) {
+    func drawIslandContact(context: inout GraphicsContext, pose: SitePose) {
+        guard !pose.powered else { return }
+        let foot = pose.site.contactPoint
+        fillSoftRadialEllipse(context: &context, center: IsoProjection.project(foot.x, foot.y, pose.undersideZ),
+                              radiusX: 21, radiusY: 10, color: Self.shadowInk.opacity(0.50))
+    }
+
+    func drawCivicIsland(context: inout GraphicsContext, plot: CityPlot, pose: SitePose,
+                         sample: CityPalette.Sample, time: TimeInterval, load: Double) {
         clipCanyonDepth(&context)
+        drawIslandContact(context: &context, pose: pose)
         let texels = CityVoxelProps.islandTexelsPerUnit
         let width = max(1, Int((plot.w * texels).rounded()))
         let depth = max(1, Int((plot.d * texels).rounded()))
@@ -703,18 +665,33 @@ extension CityRenderer {
         let surfaceZ = pose.deckZ
         let x = plot.x + plot.w / 2, y = plot.y + plot.d / 2
         let anchor = IsoProjection.project(x, y, surfaceZ)
-        let night = ((voxelFrame?.sample.night ?? 0) * 16).rounded() / 16
-        let spill = pose.powered ? CityVoxelProps.chasmBounce(width: width, depth: depth, night: night) : []
-        let era = pose.powered ? runtimeEra(for: plot) : .idle
-        let waterfall = pose.waterfall != nil
-        drawVoxel(
-            context: &context, key: "island.slate.\(width).\(depth).\(variant).\(pose.powered).\(waterfall).e\(era.rawValue)",
-            at: anchor, surfaceZ: surfaceZ, scale: CityScale.islandScale, extraLights: spill
-        ) {
-            CityVoxelProps.island(width: width, depth: depth, variant: variant, powered: pose.powered, waterfall: waterfall, era: era)
+        func stamp(_ context: inout GraphicsContext, key: String, at point: CGPoint,
+                   extraLights: [CityPixelLight] = [], build: () -> CityVoxelStack) {
+            if voxelFrame != nil {
+                drawVoxel(context: &context, key: key, at: point, surfaceZ: surfaceZ, scale: CityScale.islandScale,
+                          extraLights: extraLights, build: build)
+            } else {
+                let sprite = CityVoxelCache.shared.sprite(key: key, angle: 0, sample: sample, lights: extraLights,
+                                                         storm: storm, flash: false,
+                                                         modelScale: Float(CityScale.islandScale), stride: 1) { build().rasterize() }
+                sprite.draw(in: context, at: point, scale: CityScale.islandScale, frame: nil)
+            }
         }
-        drawPowerChain(context: &context, pose: pose, load: load, broken: broken)
-        guard pose.powered else { return }
+        guard pose.powered else {
+            let type = plot.civicArchetype
+            stamp(&context, key: "island.talus.\(width).\(depth).\(variant).\(type.rawValue)", at: anchor) {
+                CityVoxelProps.settledIsland(width: width, depth: depth, variant: variant, archetype: type)
+            }
+            return
+        }
+        let night = (sample.night * 16).rounded() / 16
+        let spill = CityVoxelProps.chasmBounce(width: width, depth: depth, night: night)
+        let era = runtimeEra(for: plot)
+        let waterfall = pose.waterfall != nil
+        stamp(&context, key: "island.slate.\(width).\(depth).\(variant).\(waterfall).e\(era.rawValue)", at: anchor, extraLights: spill) {
+            CityVoxelProps.floatingIsland(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era)
+        }
+        drawPowerChain(context: &context, pose: pose, load: load, time: time)
         CityVoxelProps.forEachIslandCrystal(width: width, depth: depth, variant: variant, waterfall: waterfall, era: era) { crystal in
             let p = crystal.glint
             let facet = IsoProjection.project(x + CGFloat(p.x) / texels, y + CGFloat(p.y) / texels, surfaceZ + CGFloat(p.z) / texels)
@@ -726,37 +703,11 @@ extension CityRenderer {
         let phase = reduceMotion ? 0 : Int((time * (1 + 1.4 * load) * 4).rounded(.down)) & 3
         let span = CityVoxelProps.islandSpillHalfWidth(depth: depth)
         let drop = fall.dropTexels
-        drawVoxel(context: &context, key: "island.waterfall.\(span).\(drop).\(phase)", at: lip,
-                  surfaceZ: surfaceZ, scale: CityScale.islandScale) {
+        stamp(&context, key: "island.waterfall.\(span).\(drop).\(phase)", at: lip) {
             CityVoxelProps.islandWaterfall(halfWidth: span, drop: drop, phase: phase)
         }
     }
 
-    func enqueueVoxelChasmRail(queue: inout CityLiveQueue, chasm: CGRect, visibleRect: CGRect) {
-        let scale: CGFloat = 4
-        let texels = CityScale.groundTexelsPerWorldUnit / scale
-        for alongX in [true, false] {
-            let extent = alongX ? chasm.width : chasm.height
-            let length = max(1, Int((extent * texels).rounded()))
-            let x = alongX ? chasm.minX : chasm.maxX
-            let y = chasm.minY
-            let box = CityWorldBox(x: x - 0.30, y: y - 0.30,
-                                   w: alongX ? extent + 0.60 : 0.60,
-                                   d: alongX ? 0.60 : extent + 0.60, z0: 0, z1: 0.96)
-            guard visibleRect.intersects(box.projectedBounds) else { continue }
-            let origin = IsoProjection.project(x, y)
-            queue.enqueue(CitySceneEntity(
-                id: alongX ? "chasm-north-rail" : "chasm-east-rail", layer: .world,
-                anchor: CityWorldAnchor(x: x, y: y, z: 0), sortKey: box.centroidKey, box: box,
-                screenBounds: box.projectedBounds
-            )) { [self] ctx in
-                drawVoxel(context: &ctx, key: "chasm.rail.\(alongX).\(length)", at: origin,
-                          scale: scale, nearbyLights: false) {
-                    CityVoxelProps.chasmRail(length: length, alongX: alongX)
-                }
-            }
-        }
-    }
 }
 
 struct CityMountainGeometry {

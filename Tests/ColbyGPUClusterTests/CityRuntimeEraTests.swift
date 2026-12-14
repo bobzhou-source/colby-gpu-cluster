@@ -6,7 +6,14 @@ final class CityRuntimeEraTests: XCTestCase {
     func testFestivalLightsAreSuspendedEmissiveGlassOnAContinuousMetalCable() throws {
         let span = CityRenderer.festivalSpan(length: 144, closes: true, phase: 0, amber: 2, gold: 4)
         for angle in [0, 4] {
-            let pixels = span.rasterize(angle: angle).pixels.filter { $0.alpha != 0 }
+            let buffer = span.rasterize(angle: angle)
+            let pixels = buffer.pixels.filter { $0.alpha != 0 }
+            let cable = Set(buffer.pixels.indices.compactMap { index in
+                buffer.pixels[index].color == 0x41363A ? index % buffer.width : nil
+            })
+            let first = try XCTUnwrap(cable.min()), last = try XCTUnwrap(cable.max())
+            XCTAssertGreaterThan(last - first, 130, "the cable must cross the full span")
+            XCTAssertTrue((first...last).allSatisfy { cable.contains($0) }, "each stair must meet the next")
             let glass = pixels.filter { $0.material == .glass }
             XCTAssertTrue(glass.contains { $0.emission == 255 })
             XCTAssertTrue(glass.contains { $0.emission == 127 })

@@ -144,7 +144,11 @@ extension CityRenderer {
             guard !CityRiverLife.isNearBridge(x: world.x, y: world.y) else { continue }
             let point = IsoProjection.project(world.x, world.y, z + 0.02)
             guard visibleRect.contains(point) else { continue }
-            let glint = Path(CGRect(x: point.x, y: point.y, width: 1.8 + 3.2 * hash, height: 1.1))
+            let width = 1.8 + 3.2 * hash
+            let grid = CityPixelGrid.effect
+            let rect = renderStyle == .voxel ? grid.rect(point.x, point.y, grid.snap(width), grid.pitch)
+                : CGRect(x: point.x, y: point.y, width: width, height: 1.1)
+            let glint = Path(rect)
             context.fill(glint, with: .color(Color(red: 0.745, green: 0.839, blue: 1).opacity(0.08 + 0.26 * value.opacity)))
         }
         drawRiverRippleRings(context: &context, date: tempoDate, z: z + 0.02, visibleRect: visibleRect)
@@ -166,11 +170,7 @@ extension CityRenderer {
             guard visibleRect.contains(center) else { continue }
             if reduceMotion {
                 for (radius, opacity) in [(0.5, 0.05), (0.85, 0.03)] as [(CGFloat, Double)] {
-                    context.stroke(
-                        Path(ellipseIn: riverLifeRingRect(center: center, radius: radius)),
-                        with: .color(ink.opacity(opacity)),
-                        lineWidth: 0.6
-                    )
+                    drawRiverWave(&context, center: center, radius: radius, tint: ink.opacity(opacity))
                 }
             } else {
                 let phase = seconds / 3 + Double((hash >> 8) % 97) / 97
@@ -178,11 +178,7 @@ extension CityRenderer {
                     let progress = CGFloat((phase + Double(ring) * 0.5).truncatingRemainder(dividingBy: 1))
                     let radius = 0.3 + 0.6 * progress
                     let opacity = (ring == 0 ? 0.10 : 0.06) * Double(1 - progress * 0.75)
-                    context.stroke(
-                        Path(ellipseIn: riverLifeRingRect(center: center, radius: radius)),
-                        with: .color(ink.opacity(opacity)),
-                        lineWidth: 0.6
-                    )
+                    drawRiverWave(&context, center: center, radius: radius, tint: ink.opacity(opacity), phase: ring * 2)
                 }
             }
         }
@@ -208,8 +204,7 @@ extension CityRenderer {
             let phase = cycle - floor(cycle)
             let radius = CGFloat(0.13 + 0.52 * phase)
             let opacity = (storm ? 0.50 : 0.35) * (1 - phase)
-            context.stroke(Path(ellipseIn: riverLifeRingRect(center: center, radius: radius)),
-                           with: .color(color.opacity(opacity)), lineWidth: 0.65)
+            drawRiverWave(&context, center: center, radius: radius, tint: color.opacity(opacity), phase: Int(hash & 3))
         }
     }
 
@@ -282,6 +277,18 @@ extension CityRenderer {
     }
 
     /// Ground-plane circle of `radius` world units as a screen-space ellipse rect.
+    private func drawRiverWave(_ context: inout GraphicsContext, center: CGPoint, radius: CGFloat,
+                               tint: Color, phase: Int = 0) {
+        let bounds = riverLifeRingRect(center: center, radius: radius)
+        if renderStyle == .voxel {
+            var wave = Path()
+            CityPixelGrid.detail.addRing(&wave, at: center, rx: bounds.width / 2, ry: bounds.height / 2, phase: phase)
+            context.fill(wave, with: .color(tint))
+        } else {
+            context.stroke(Path(ellipseIn: bounds), with: .color(tint), lineWidth: 0.6)
+        }
+    }
+
     private func riverLifeRingRect(center: CGPoint, radius: CGFloat) -> CGRect {
         let rx = radius * IsoProjection.s * 1.414_213_562
         let ry = radius * IsoProjection.fy * 1.414_213_562

@@ -20,6 +20,37 @@ final class CityNavGraphTests: XCTestCase {
     private var paths: CitySceneStaticPaths { CityDioramaFixture.paths }
     private var graph: CityNavGraph { CityDioramaFixture.graph }
 
+    func testReclaimedSpursRemoveWalkwayNodesAndEdgesWithoutCuttingArterials() throws {
+        let stages = paths.roadFrontages.stages(Dictionary(uniqueKeysWithValues:
+            scape.plots.map { ($0.id, AbandonmentStage.reclaimed) }
+        ))
+        let closures = paths.roadFrontages.closures(stages: stages)
+        let originalNode = try XCTUnwrap(graph.nodes.first {
+            let point = CGPoint(x: $0.x, y: $0.y)
+            return ($0.kind == .sidewalk || $0.kind == .crosswalk || $0.kind == .apron) && closures.blocks(point, point)
+        })
+        let closed = CityNavGraph(scape: scape, occupancy: paths.occupancy,
+                                  groundBounds: paths.groundWorldBounds, roadClosures: closures)
+        XCTAssertFalse(closed.isClear(point: CGPoint(x: originalNode.x, y: originalNode.y)))
+        for node in closed.nodes {
+            let point = CGPoint(x: node.x, y: node.y)
+            XCTAssertFalse(closures.blocks(point, point))
+            for id in closed.neighbors[node.id] where id > node.id {
+                let next = closed.nodes[id]
+                XCTAssertFalse(closures.blocks(point, CGPoint(x: next.x, y: next.y)))
+            }
+        }
+        let arterial = try XCTUnwrap(scape.roadNetwork.crosswalks.first { crossing in
+            let (a, b) = crossing.landings
+            return !closures.blocks(a, b) && graph.isClear(segmentFrom: a, to: b)
+        })
+        let (a, b) = arterial.landings
+        let from = try XCTUnwrap(closed.nearestNode(to: a, kinds: [.sidewalk, .crosswalk]))
+        let to = try XCTUnwrap(closed.nearestNode(to: b, kinds: [.sidewalk, .crosswalk]))
+        XCTAssertNotEqual(from, to)
+        XCTAssertNotNil(closed.path(from: from, to: to))
+    }
+
     func testGraphIsConnectedAndEveryPlotHasADoorway() {
         let graph = self.graph
         XCTAssertGreaterThan(

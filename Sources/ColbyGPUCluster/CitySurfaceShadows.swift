@@ -63,10 +63,7 @@ extension CityRenderer {
     func groundReceiver(_ context: GraphicsContext, chasm: CGRect?) -> GraphicsContext {
         var canvas = context
         canvas.clip(to: staticPaths.ground)
-        if let chasm {
-            canvas.clip(to: Self.surfacePath(x: chasm.minX, y: chasm.minY, w: chasm.width, d: chasm.height, z: 0),
-                        options: .inverse)
-        }
+        if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, options: .inverse) }
         return canvas
     }
 

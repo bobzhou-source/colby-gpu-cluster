@@ -8,8 +8,7 @@ extension CityRenderer {
 
     /// Buildings revealed on this plot at its settled density stage.
     func visiblePavilions(for plot: CityPlot) -> [BuildingSpec] {
-        let decay = power.stage(for: plot.id)
-        guard !decay.removesBuildings else { return [] }
+        guard power.stage(for: plot.id) != .reclaimed else { return [] }
         let stage = densityStage(for: plot)
         return plot.buildings.filter { CityDensity.isRevealed($0.revealStage, at: stage) }
     }
@@ -26,7 +25,7 @@ extension CityRenderer {
     /// massing tiers has landed - live smoke and gauges anchor to a finished
     /// chimney mouth, never a rising shell.
     func completedChimneyHost(for plot: CityPlot) -> BuildingSpec? {
-        guard !power.stage(for: plot.id).removesBuildings else { return nil }
+        guard power.stage(for: plot.id) == .maintained else { return nil }
         let stage = densityStage(for: plot)
         if let index = pavilionIndex(for: plot), index.stage == stage { return index.chimney.map { plot.buildings[$0] } }
         guard let building = visiblePavilions(for: plot).max(by: { $0.h < $1.h }) else { return nil }
@@ -53,7 +52,7 @@ extension CityRenderer {
     }
 
     func buildingSpriteKey(for plot: CityPlot, buildingIndex: Int) -> String? {
-        guard !plot.isCivic, ruinTier(for: plot) == nil else { return nil }
+        guard !plot.isCivic, ruinTier(for: plot) == nil, power.stage(for: plot.id) == .maintained else { return nil }
         let district = CityAtlasLayout.kind(for: plot.node)
         let state = CalmCityStyle.buildingState(for: plot)
         let variant = buildingIndex % 3
@@ -141,7 +140,7 @@ extension CityRenderer {
         speedMultiplier: Double = 1.0,
         shadows: CitySurfaceShadows? = nil
     ) {
-        guard ruinTier(for: plot) == nil, date >= transition.start else { return }
+        guard power.stage(for: plot.id) == .maintained, ruinTier(for: plot) == nil, date >= transition.start else { return }
         let progress = Self.constructionProgress(transition, at: date)
         let rising = Self.constructionRising(plot: plot, transition: transition)
         guard !rising.isEmpty else { return }
@@ -521,7 +520,7 @@ extension CityRenderer {
         )
     }
 
-    /// Art availability never changes the support, deck or actor transform.
+    /// The sprite style uses the same deck/bed transform as the voxel rock.
     func drawBasePlot(
         context: inout GraphicsContext,
         plot: CityPlot,
@@ -535,68 +534,22 @@ extension CityRenderer {
         let pose = sitePose(for: plot)
         let tier = ruinTier(for: plot)
         let load = pose.powered ? min(1, max(0, cpuLoad)) : 0
-        let r = pose.site.footprint
         var lifted = context
         lifted.translateBy(x: 0, y: -pose.lift * IsoProjection.fz)
-        var below = context
-        clipCanyonDepth(&below)
-        let decay = power.stage(for: plot.id)
-        var artBounds: CGRect?
-        if !decay.removesBuildings, let key = civicIslandKey(for: plot) {
-            let scale = spriteAtlas.entry(forKey: key)?.footprintWidth.map {
-                $0 > 0 ? (plot.w + plot.d) / CGFloat($0) : 1
-            } ?? 1
-            let pivot = IsoProjection.project(r.midX, r.midY, pose.lift)
-            if spriteAtlas.drawAnySprite(key: key, context: &below, at: pivot, sample: sample,
-                                         litFraction: load, scaleMultiplier: scale) {
-                artBounds = spriteAtlas.projectedSpriteBounds(key: key, at: pivot, scaleMultiplier: scale)
-            }
-        }
-        if artBounds == nil {
-            let shoe = pose.site.keelCenter
-            let rock = nightified(DistrictStyle.Civic.roofSlate, sample: sample)
-            let seam = nightified(CalmCityStyle.ink, sample: sample)
-            box(context: &below, x: shoe.x - 1, y: shoe.y - 1, w: 2, d: 2,
-                h: pose.deckZ - 3, z0: pose.undersideZ, top: rock, se: seam, sw: rock)
-            box(context: &below, x: r.minX + 2, y: r.minY + 2, w: r.width - 4, d: r.height - 4,
-                h: pose.deckZ - 1, z0: pose.deckZ - 5, top: rock, se: seam, sw: rock)
-            box(context: &below, x: r.minX, y: r.minY, w: r.width, d: r.height,
-                h: pose.deckZ, z0: pose.deckZ - 1, top: nightified(DistrictStyle.Civic.plazaTop, sample: sample),
-                se: rock, sw: seam)
-            if pose.powered {
-                let crystal = IsoProjection.project(r.maxX - 1.2, r.maxY - 1.2, pose.deckZ + 0.7)
-                let tip = CGPoint(x: crystal.x, y: crystal.y - 7)
-                let base = CGPoint(x: crystal.x, y: crystal.y + 4)
-                fill(context: &below, [tip, CGPoint(x: crystal.x - 3, y: crystal.y), base],
-                     color: RGB(r: 101, g: 222, b: 255).color)
-                fill(context: &below, [tip, base, CGPoint(x: crystal.x + 3, y: crystal.y)],
-                     color: RGB(r: 50, g: 159, b: 197).color)
-            }
-        }
+        var ground = context
+        drawCivicIsland(context: &ground, plot: plot, pose: pose, sample: sample,
+                        time: wind?.date.timeIntervalSinceReferenceDate ?? 0, load: load)
         if let hitSink {
             let box = pose.islandBox
-            hitSink.record(CitySceneEntity(sortKey: box.centroidKey, box: box, projectedVisualBounds: artBounds,
-                                           hitTarget: .civicIsland(plot.id), hitsProjectedBox: artBounds == nil))
+            hitSink.record(CitySceneEntity(sortKey: box.centroidKey, box: box,
+                                           hitTarget: .civicIsland(plot.id), hitsProjectedBox: true))
         }
-        drawPowerChain(context: &below, pose: pose, load: load, broken: tier != nil)
-        if let fall = pose.waterfall {
-            let lip = IsoProjection.project(fall.lip.x, fall.lip.y, fall.lip.z)
-            let end = IsoProjection.project(fall.impact.x, fall.impact.y, fall.impact.z)
-            stroke(context: &below, [lip, end], color: CalmCityStyle.water.color, width: 5.4)
-            stroke(context: &below, [lip, end], color: CalmCityStyle.paper.color.opacity(0.62), width: 1.2)
-            let phase = reduceMotion ? 0 : (wind?.date.timeIntervalSinceReferenceDate ?? 0) * (0.6 + load)
-            for i in 0..<8 {
-                let t = CGFloat((phase + Double(i) / 8).truncatingRemainder(dividingBy: 1))
-                let foam = CGPoint(x: lip.x + (end.x - lip.x) * t, y: lip.y + (end.y - lip.y) * t)
-                below.fill(Path(CGRect(x: foam.x - 2, y: foam.y - 1, width: 4, height: 1)),
-                           with: .color(CalmCityStyle.paper.color))
-            }
-        }
-        if let tier, tier.dark {
+        let decay = power.stage(for: plot.id)
+        if let tier, tier.dark, decay < .overgrown {
             drawRuinPodium(context: &lifted, plot: plot, z: CivicArchetype.slabHeight, tier: tier, sample: sample)
         }
         drawSuccession(context: &lifted, plot: plot, z: CivicArchetype.slabHeight, stage: decay, sample: sample)
-        guard !decay.removesBuildings else { return }
+        guard decay != .reclaimed else { return }
         drawCivicPlot(context: &lifted, plot: plot, sample: sample, lighting: lighting, band: band, wind: wind,
                       pose: pose, cpuLoad: load, hitSink: hitSink)
     }
@@ -606,7 +559,7 @@ extension CityRenderer {
     func enqueueVoxelCivicPlot(
         queue: inout CityLiveQueue, plot: CityPlot, sample: CityPalette.Sample, caster: CityRenderer,
         lighting: CityLighting.Sample, band: ZoomBand, wind: TreeWind, cpuLoad: Double,
-        visible: CGRect, interactive: Bool
+        visible: CGRect, hitSink: CitySceneHitSink?
     ) {
         let type = plot.civicArchetype
         let tier = ruinTier(for: plot)
@@ -617,14 +570,17 @@ extension CityRenderer {
         let offset = CGPoint(x: (plot.x - plot.y) * IsoProjection.s, y: (plot.x + plot.y) * IsoProjection.fy)
         let islandID = "island.\(plot.id)"
         let decay = power.stage(for: plot.id)
+        let interactive = hitSink != nil
         let target: CityHitTarget? = interactive ? .civicIsland(plot.id) : nil
         let brownout = power.brownout(plot.id)
         let trees = plot.trees
-        let hasFountain = type == .courtyard
-        let hasRack = type == .workshop && band == .street && tier == nil
-        let hallCount = hasFountain ? type.halls.count : 1
+        let hasWings = type == .courtyard
+        let hasFountain = hasWings && decay < .derelict
+        let hasRack = type == .workshop && band == .street && tier == nil && decay == .maintained
+        let hallCount = hasWings ? type.halls.count : 1
         let failure = power.failure(plot.id)
-        let ownPennant = band != .province && telemetry?[plot.id]?.isOwn == true && tier?.dark != true
+        let collapsed = tier == .collapsed || decay == .derelict
+        let ownPennant = band != .province && telemetry?[plot.id]?.isOwn == true && tier?.dark != true && decay == .maintained
         let fountain = Self.civicFountainCenter
         let rack = CityVoxelCivic.workshopRackSpot
 
@@ -651,26 +607,25 @@ extension CityRenderer {
                                           screenBounds: islandScreen, projectedVisualBounds: bodyScreen,
                                           hitTarget: target, hitsProjectedBox: interactive)) { [self] ctx in
                 var ground = graded(ctx)
-                drawVoxelCivicIsland(context: &ground, plot: plot, pose: pose,
-                                     time: time, load: cpuLoad, broken: tier != nil)
+                drawCivicIsland(context: &ground, plot: plot, pose: pose, sample: sample, time: time, load: cpuLoad)
                 if let field = voxelFrame {
                     let deck = LightReceiver(footprint: pose.site.footprint, elevation: slabZ, material: .deck)
                     var lit = ground
                     lit.clip(to: deck.path)
                     field.drawPools(context: &lit, receiver: deck)
                 }
-                if let tier, tier.dark {
+                if let tier, tier.dark, decay < .overgrown {
                     var ruin = ground
                     ruin.translateBy(x: 0, y: -floatZ * IsoProjection.fz)
                     drawRuinPodium(context: &ruin, plot: plot, z: CivicArchetype.slabHeight, tier: tier, sample: sample)
                 }
                 drawSuccession(context: &ground, plot: plot, z: slabZ, stage: decay, sample: sample)
-                guard !decay.removesBuildings else { return }
+                guard decay != .reclaimed else { return }
                 var receiver = graded(ctx, local: true)
                 receiver.clip(to: Self.surfacePath(x: 0, y: 0, w: plot.w, d: plot.d, z: 0))
                 for index in 0..<hallCount {
                     caster.drawVoxelCivicHalls(context: &receiver, plot: plot, sample: sample, shadow: true,
-                                              courtyardWing: hasFountain ? index : nil)
+                                              courtyardWing: hasWings ? index : nil)
                 }
                 caster.drawVoxelCivicSilo(context: &receiver, plot: plot, sample: sample, shadow: true)
                 for tree in trees {
@@ -689,12 +644,13 @@ extension CityRenderer {
                 }
             }
         }
-        guard !decay.removesBuildings else { return }
+        guard decay != .reclaimed else { return }
         for index in 0..<hallCount {
-            let wing = hasFountain ? index : nil
+            let wing = hasWings ? index : nil
             let mass = type.halls[index]
-            let hall = box(wing == nil ? CityVoxelCivic.hallFootprint(type) : mass.footprint,
-                           height: index == 0 ? type.maxHeight : mass.roofH + 0.1)
+            let height = collapsed ? CityScale.world(CityVoxelRuins.shellTop(bottom: 0, eave: CityScale.texels(mass.h), stage: decay))
+                : index == 0 ? type.maxHeight : mass.roofH + 0.1
+            let hall = box(wing == nil ? CityVoxelCivic.hallFootprint(type) : mass.footprint, height: height)
             let screen = hall.projectedBounds.insetBy(dx: -8, dy: tier == nil ? -8 : -54)
             guard visible.intersects(screen) else { continue }
             queue.enqueue(CitySceneEntity(id: "\(islandID).hall.\(index)", sortKey: hall.centroidKey, box: hall,
@@ -703,7 +659,7 @@ extension CityRenderer {
                 CitySpriteAtlas.withHeroLightOriginOffset(offset, worldZ: slabZ) {
                     drawVoxelCivicHalls(context: &body, plot: plot, sample: sample, shadow: false, courtyardWing: wing)
                 }
-                if let tier, wing == nil || index == CityVoxelCivic.ruinHallIndex(type) {
+                if let tier, decay == .maintained, wing == nil || index == CityVoxelCivic.ruinHallIndex(type) {
                     let mouth = CityVoxelCivic.ruinAshAnchor(type, tier: tier)
                     let gust = voxelFrame?.mood.wind ?? 0
                     if tier == .abandoned {
@@ -770,7 +726,10 @@ extension CityRenderer {
                 }
             }
         }
-        let silo = box(type.silo.footprint, height: type.silo.roofH + (ownPennant ? 1.4 : 0))
+        let siloHeight = collapsed
+            ? CityScale.world(CityVoxelRuins.shellTop(bottom: 0, eave: CityScale.texels(type.silo.h), stage: decay))
+            : type.silo.roofH + (ownPennant ? 1.4 : 0)
+        let silo = box(type.silo.footprint, height: siloHeight)
         if visible.intersects(silo.projectedBounds.insetBy(dx: -6, dy: -4)) {
             queue.enqueue(CitySceneEntity(id: "\(islandID).silo", sortKey: silo.centroidKey, box: silo,
                                           hitTarget: target, hitsProjectedBox: interactive)) { [self] ctx in
@@ -781,6 +740,8 @@ extension CityRenderer {
                         let pivot = CityVoxelCivic.siloPivot(type)
                         let roof = CityWorldAnchor(x: pivot.x, y: pivot.y, z: type.silo.roofH - 0.12)
                         drawOwnPennant(context: &body, plot: plot, roof: roof, stalled: false)
+                        hitSink?.recordRoofProp(.ownPennant, plotID: plot.id,
+                                               at: .init(x: plot.x + roof.x, y: plot.y + roof.y, z: slabZ + roof.z))
                     }
                 }
             }
@@ -798,8 +759,19 @@ extension CityRenderer {
         band: ZoomBand,
         shadows: CitySurfaceShadows? = nil
     ) {
+        let decay = power.stage(for: plot.id)
+        if decay == .reclaimed {
+            drawSuccession(context: &context, plot: plot, z: 0, stage: decay, sample: sample)
+            var meadow = context
+            meadow.clip(to: Self.surfacePath(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z: 0))
+            let stage = densityStage(for: plot)
+            for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) {
+                drawTreeShadow(context: &meadow, tree: tree, lighting: lighting, z: 0)
+            }
+            return
+        }
         let tier = ruinTier(for: plot)
-        let ruined = tier?.dark == true
+        let ruined = tier?.dark == true || decay == .derelict
         let hasPlazaTexture = renderStyle == .sprites && !ruined && spriteAtlas.hasSprite(key: "ground.plaza")
         let pixelArtActive = renderStyle == .voxel || hasPlazaTexture || (spriteAtlas.isEnabled && spriteAtlas.spriteCount > 0)
         let stoneSideBase = ruined ? RGB(r: 105, g: 100, b: 102)
@@ -811,9 +783,10 @@ extension CityRenderer {
             let w = CityScale.texels(plot.w)
             let d = CityScale.texels(plot.d)
             let h = CityScale.texels(slabZ)
-            drawVoxel(context: &context, key: "plot.podium.\(w).\(d).\(h).\(ruined)",
+            let detailed = band != .province && !ruined
+            drawVoxel(context: &context, key: "plot.podium.\(w).\(d).\(h).\(ruined).\(detailed)",
                       at: IsoProjection.project(plot.x, plot.y), scale: 1, nearbyLights: false) {
-                CityVoxelProps.plotPodium(width: w, depth: d, height: h, ruined: ruined)
+                CityVoxelProps.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed)
             }
         } else {
             box(context: &context, x: plot.x, y: plot.y, w: plot.w, d: plot.d, h: slabZ,
@@ -822,7 +795,7 @@ extension CityRenderer {
                 sw: nightified(slabSide, sample: sample, attenuation: 1.06))
         }
         let plazaTop = Self.surfacePath(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z: slabZ)
-        if !ruined && (hasPlazaTexture || pixelArtActive) {
+        if renderStyle != .voxel && !ruined && (hasPlazaTexture || pixelArtActive) {
             if hasPlazaTexture {
                 _ = spriteAtlas.drawTiledTexture(
                     key: "ground.plaza",
@@ -831,10 +804,8 @@ extension CityRenderer {
                     sample: sample
                 )
             } else {
-                if renderStyle == .sprites {
-                    let settTop = Self.mixed(DistrictStyle.Civic.plazaTop, CalmCityStyle.paper, 0.35)
-                    context.fill(plazaTop, with: .color(nightified(settTop, sample: sample)))
-                }
+                let settTop = Self.mixed(DistrictStyle.Civic.plazaTop, CalmCityStyle.paper, 0.35)
+                context.fill(plazaTop, with: .color(nightified(settTop, sample: sample)))
                 if band != .province {
                     var joints = Path()
                     let step: CGFloat = 3.2
@@ -867,26 +838,19 @@ extension CityRenderer {
         let x = plot.x + 0.25, y = plot.y + 0.25
         let farX = plot.x + plot.w - 0.25, farY = plot.y + plot.d - 0.25
         let trimZ = slabZ + 0.01
-        stroke(context: &context, [IsoProjection.project(x, y, trimZ), IsoProjection.project(farX, y, trimZ),
-                                   IsoProjection.project(farX, farY, trimZ), IsoProjection.project(x, farY, trimZ),
-                                   IsoProjection.project(x, y, trimZ)],
-               color: (hasPlazaTexture || pixelArtActive)
-                ? nightified(CalmCityStyle.ink, sample: sample).opacity(0.18)
-                : nightified(Self.mixed(CalmCityStyle.road, CalmCityStyle.paper, 0.4), sample: sample),
-               width: 0.6)
-        if let tier, tier.dark {
+        if renderStyle != .voxel {
+            stroke(context: &context, [IsoProjection.project(x, y, trimZ), IsoProjection.project(farX, y, trimZ),
+                                       IsoProjection.project(farX, farY, trimZ), IsoProjection.project(x, farY, trimZ),
+                                       IsoProjection.project(x, y, trimZ)],
+                   color: (hasPlazaTexture || pixelArtActive)
+                    ? nightified(CalmCityStyle.ink, sample: sample).opacity(0.18)
+                    : nightified(Self.mixed(CalmCityStyle.road, CalmCityStyle.paper, 0.4), sample: sample),
+                   width: 0.6)
+        }
+        if let tier, tier.dark, decay < .overgrown {
             drawRuinPodium(context: &context, plot: plot, z: slabZ, tier: tier, sample: sample)
         }
-        let decay = power.stage(for: plot.id)
         drawSuccession(context: &context, plot: plot, z: slabZ, stage: decay, sample: sample)
-        if decay.removesBuildings {
-            var meadow = context
-            meadow.clip(to: plazaTop)
-            for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: densityStage(for: plot)) {
-                drawTreeShadow(context: &meadow, tree: tree, lighting: lighting, z: slabZ)
-            }
-            return
-        }
         // Same pavilion set at every zoom band: culling to the tallest at
         // province made buildings visibly pop out of existence on zoom-out.
         // Density stages reveal extras beyond the baseline silhouette.
@@ -895,7 +859,7 @@ extension CityRenderer {
         let casters = pavilions.prefix(CityRenderPolicies.shadowCasterCount(buildingCount: pavilions.count, band: band))
         var receiver = context
         receiver.clip(to: plazaTop)
-        if voxelFrame != nil || tier != nil {
+        if voxelFrame != nil || tier != nil || decay != .maintained {
             voxelFrame?.drawPools(context: &receiver, receiver: LightReceiver(
                 footprint: CGRect(x: plot.x, y: plot.y, width: plot.w, height: plot.d), elevation: slabZ, material: .podium))
             shadows?.drawPodium(plot, in: &receiver)
@@ -965,7 +929,7 @@ extension CityRenderer {
         let streetRect = plan.visibleRect.insetBy(dx: -1, dy: -1)
         var street = context
         var pads = Path()
-        for plot in plan.visiblePlots where !plot.isCivic {
+        for plot in plan.visiblePlots where !plot.isCivic && power.stage(for: plot.id) != .reclaimed {
             pads.addPath(Self.surfacePath(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z: 0))
         }
         if !pads.isEmpty { street.clip(to: pads, options: .inverse) }
@@ -973,9 +937,10 @@ extension CityRenderer {
         let delta = lighting.displacement(height: slabZ)
         for plot in scape.sortedPlots where !plot.isCivic
             && staticPaths.renderBoundsByPlotID[plot.id, default: .null].intersects(casterRect) {
-            guard !power.stage(for: plot.id).removesBuildings else { continue }
+            let decay = power.stage(for: plot.id)
+            guard decay != .reclaimed else { continue }
             let stage = densityStage(for: plot)
-            let isVoxel = voxelFrame != nil || ruinTier(for: plot) != nil
+            let isVoxel = voxelFrame != nil || ruinTier(for: plot) != nil || decay != .maintained
             func drawBox(_ building: BuildingSpec, height: CGFloat, opacity: Double = 1) {
                 var layer = street
                 layer.opacity *= opacity
@@ -983,7 +948,7 @@ extension CityRenderer {
                 Self.boxCast(in: &layer, footprint: base, height: height, z: 0, lighting: lighting)
             }
             var rising: [BuildingSpec] = []
-            if ruinTier(for: plot) == nil, let transition = construction[plot.id], date >= transition.start {
+            if decay == .maintained, ruinTier(for: plot) == nil, let transition = construction[plot.id], date >= transition.start {
                 let items = Self.constructionRising(plot: plot, transition: transition)
                 let progress = Self.constructionProgress(transition, at: date)
                 for (slot, item) in items.enumerated() {
@@ -1036,7 +1001,9 @@ extension CityRenderer {
         for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) {
             drawTreeShadow(context: &context, tree: tree, lighting: lighting, z: CityScale.plotSlabHeight)
         }
-        drawPlotSlabDecorations(context: &context, plot: plot, sample: sample, band: band)
+        if power.stage(for: plot.id) < .overgrown {
+            drawPlotSlabDecorations(context: &context, plot: plot, sample: sample, band: band)
+        }
     }
 
     /// Flat painted podium dressing. Corner planters are resolved props
@@ -1061,25 +1028,23 @@ extension CityRenderer {
         sample: CityPalette.Sample,
         lighting: CityLighting.Sample,
         band: ZoomBand,
-        wind: TreeWind? = nil
+        wind: TreeWind? = nil,
+        hitSink: CitySceneHitSink? = nil
     ) {
         let decay = power.stage(for: plot.id)
-        guard !decay.removesBuildings else { return }
+        guard decay != .reclaimed else { return }
         var context = parent
-        defer {
-            if decay == .overgrown {
-                drawSiteIvy(context: &parent, plot: plot, building: building, sample: sample)
-            }
-        }
         let stage = densityStage(for: plot)
-        if renderStyle == .voxel || ruinTier(for: plot) != nil {
+        if renderStyle == .voxel || ruinTier(for: plot) != nil || decay != .maintained {
             let pavilion = voxelPavilion(for: plot, building: building, sample: sample, stage: stage)
             if renderStyle == .voxel {
-                drawVoxelPavilion(context: &context, plot: plot, building: building, pavilion: pavilion)
+                drawVoxelPavilion(context: &context, plot: plot, building: building, pavilion: pavilion,
+                                  hitSink: band == .province ? nil : hitSink)
                 if band != .province, pavilion.telemetryRoof,
                    let block = telemetry?[plot.id],
                    block.vramFraction != nil || block.isOwn || block.freeingSoonSeconds != nil {
-                    drawTelemetryRoof(context: &context, plot: plot, building: building, pavilion: pavilion, block: block)
+                    drawTelemetryRoof(context: &context, plot: plot, building: building, pavilion: pavilion,
+                                      block: block, hitSink: hitSink)
                 }
             } else {
                 let origin = CityVoxelBuildings.origin(plot: plot, building: building)
@@ -1089,7 +1054,7 @@ extension CityRenderer {
                 }
             }
             if let tier = pavilion.activity.ruin {
-                if shadowLighting == nil {
+                if shadowLighting == nil, decay == .maintained {
                     let design = pavilion.design
                     let origin = CityVoxelBuildings.origin(plot: plot, building: building)
                     let wind = voxelFrame?.mood.wind ?? 0
@@ -1271,16 +1236,16 @@ extension CityRenderer {
         var telemetryRoof = false
 
         var scaffold: CityVoxelBuildings.Scaffold? {
-            guard activity.ruin == nil else { return nil }
+            guard activity.ruin == nil, activity.decay == .maintained else { return nil }
             return CityVoxelBuildings.scaffold(for: design, state: activity.state, height: height, complete: complete, era: era)
         }
 
-        var separateFittings: Bool { complete && activity.ruin == nil }
+        var separateFittings: Bool { complete && activity.ruin == nil && activity.decay == .maintained }
 
         func silhouetteKey(plotID: String) -> String {
             let damage = activity.ruin?.rawValue ?? -1
             let phase = activity.state == .building && !complete ? "rising" : activity.state == .unknown ? "unknown" : "settled"
-            return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):\(plan?.pavilion?.tierKey ?? "")"
+            return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.rawValue):\(plan?.pavilion?.tierKey ?? "")"
         }
 
         func key(plotID: String) -> String { "\(silhouetteKey(plotID: plotID)):paint\(design.facade)" }
@@ -1314,6 +1279,7 @@ extension CityRenderer {
 
     private func pavilionStack(plot: CityPlot, building: BuildingSpec, pavilion: VoxelPavilion) -> CityVoxelStack {
         let layout = !pavilion.separateFittings && pavilion.complete && pavilion.activity.ruin != .collapsed
+            && pavilion.activity.decay < .derelict
             ? voxelRoofLayout(plot: plot, building: building, pavilion: pavilion) : nil
         return pavilion.stack(building: building, layout: layout, layer: pavilion.separateFittings ? .shell : .combined)
     }
@@ -1334,7 +1300,9 @@ extension CityRenderer {
         let id = BuildingID(plotID: plot.id, slot: slot)
         let current = buildingPlans[id]
         let plan = current?.index?.stage == stage ? current : nil
-        let design = plan?.pavilion?.design ?? CityVoxelBuildings.Design(plot: plot, building: building, slot: slot)
+        let decay = power.stage(for: plot.id)
+        let design = plan?.pavilion?.design ?? CityVoxelBuildings.Design(plot: plot, building: building, slot: slot,
+                                                                          construction: decay == .maintained)
         let tiers = max(1, building.tiers.count)
         let visible = plan?.pavilion?.tiers.count ?? CityDensity.visibleTierCount(revealStage: building.revealStage, tierCount: tiers, stage: stage)
         let complete = visible >= tiers
@@ -1346,7 +1314,12 @@ extension CityRenderer {
             let warningMask = RoomEmissionMask(plan: nil, occupied: [], powered: warning > 0 && !power.brownout(plot.id),
                                                light: windowLight, material: .init(warning: warning))
             let activity = CityVoxelBuildings.Activity(state: tier.dark ? .drained : .free, heat: 0, owner: false,
-                                                       ruin: tier, warning: warning, windowLight: windowLight, emission: warningMask)
+                                                       ruin: tier, decay: decay, warning: warning,
+                                                       windowLight: windowLight, emission: warningMask)
+            return VoxelPavilion(design: design, activity: activity, height: height, complete: complete, plan: plan)
+        }
+        if decay != .maintained {
+            let activity = CityVoxelBuildings.Activity(state: .free, heat: 0, owner: false, decay: decay)
             return VoxelPavilion(design: design, activity: activity, height: height, complete: complete, plan: plan)
         }
         let mood = voxelFrame?.mood.nodesByPlotID[plot.id]
@@ -1405,7 +1378,7 @@ extension CityRenderer {
     }
 
     private func voxelPavilionIsRising(plot: CityPlot, building: BuildingSpec, date: Date?) -> Bool {
-        guard ruinTier(for: plot) == nil,
+        guard power.stage(for: plot.id) == .maintained, ruinTier(for: plot) == nil,
               let date, let transition = voxelFrame?.construction[plot.id] else { return false }
         let rising = Self.constructionRising(plot: plot, transition: transition)
         guard let slot = rising.firstIndex(where: { $0.building == building }) else { return false }
@@ -1452,11 +1425,21 @@ extension CityRenderer {
     func voxelBuildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect {
         let pavilion = voxelPavilion(for: plot, building: building, sample: voxelFrame?.sample ?? CityPalette.sample(t: 0.5),
                                      stage: densityStage(for: plot))
+        let collapsed = pavilion.activity.ruin == .collapsed || pavilion.activity.decay == .derelict
+        let top = collapsed ? CityVoxelBuildings.collapseTop(height: pavilion.height, stage: pavilion.activity.decay) : nil
         return CityVoxelBuildings.visualBounds(at: CityVoxelBuildings.origin(plot: plot, building: building),
                                                design: pavilion.design, building: building,
                                                height: pavilion.height, complete: pavilion.complete,
                                                scaffold: pavilion.scaffold != nil,
-                                               drained: pavilion.activity.ruin?.dark == true, era: pavilion.era)
+                                               drained: pavilion.activity.ruin?.dark == true, era: pavilion.era,
+                                               shellTop: top)
+    }
+
+    func pavilionShellTop(plot: CityPlot, building: BuildingSpec) -> CGFloat? {
+        let decay = power.stage(for: plot.id)
+        guard decay == .derelict || ruinTier(for: plot) == .collapsed else { return nil }
+        let h = CityScale.texels(pavilionHeight(building, stage: densityStage(for: plot)))
+        return CityScale.world(CityVoxelBuildings.collapseTop(height: h, stage: decay))
     }
 
     private func drawPavilionCast(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec,
@@ -1477,7 +1460,8 @@ extension CityRenderer {
         }
     }
 
-    private func drawVoxelPavilion(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec, pavilion: VoxelPavilion) {
+    private func drawVoxelPavilion(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec,
+                                   pavilion: VoxelPavilion, hitSink: CitySceneHitSink? = nil) {
         let anchor = CityVoxelBuildings.origin(plot: plot, building: building)
         let point = IsoProjection.project(anchor.x, anchor.y)
         let key = pavilion.key(plotID: plot.id)
@@ -1492,19 +1476,27 @@ extension CityRenderer {
             // The pavilion includes its podium datum in its model Z, as do its lights.
             let center = IsoProjection.project(anchor.x + building.bw / 2, anchor.y + building.bd / 2)
             let emission = pavilion.activity.emission
+            func hit(for id: String) -> CitySceneEntity? {
+                hitSink.map { _ in
+                    CitySceneEntity(id: id, anchor: .init(x: anchor.x, y: anchor.y, z: 0),
+                                    sortKey: IsoProjection.sortKey(x: anchor.x, y: anchor.y), hitTarget: .plot(plot.id))
+                }
+            }
             drawVoxel(context: &context, key: key, at: point, lightCenter: center,
-                      emission: pavilion.separateFittings ? emission.glazingOnly : emission) {
+                      emission: pavilion.separateFittings ? emission.glazingOnly : emission,
+                      hitSink: hitSink, hit: hit(for: key)) {
                 pavilionStack(plot: plot, building: building, pavilion: pavilion)
             }
             if pavilion.separateFittings {
-                drawVoxel(context: &context, key: pavilion.fittingsKey(plotID: plot.id), at: point,
-                          lightCenter: center, emission: emission.hardwareOnly) {
+                let fittings = pavilion.fittingsKey(plotID: plot.id)
+                drawVoxel(context: &context, key: fittings, at: point, lightCenter: center,
+                          emission: emission.hardwareOnly, hitSink: hitSink, hit: hit(for: fittings)) {
                     let layout = voxelRoofLayout(plot: plot, building: building, pavilion: pavilion)
                     return pavilion.stack(building: building, layout: layout, layer: .fittings)
                 }
             }
         }
-        guard let field = voxelFrame, pavilion.complete, pavilion.activity.ruin == nil,
+        guard let field = voxelFrame, pavilion.complete, pavilion.activity.ruin == nil, pavilion.activity.decay == .maintained,
               building.fixtures.contains(where: { if case .radarDish = $0 { true } else { false } }) else { return }
         let layout = voxelRoofLayout(plot: plot, building: building, pavilion: pavilion)
         for mount in layout.mounts where mount.kind == .radar {
@@ -1659,7 +1651,7 @@ extension CityRenderer {
     /// pavilion's conservative solid envelope extends above its sloped roof,
     /// so sorting these as separate props could hide a gauge behind its host.
     private func drawTelemetryRoof(context: inout GraphicsContext, plot: CityPlot, building: BuildingSpec,
-                                   pavilion: VoxelPavilion, block: CityTelemetryDirectives.Plot) {
+                                   pavilion: VoxelPavilion, block: CityTelemetryDirectives.Plot, hitSink: CitySceneHitSink?) {
         guard shadowLighting == nil, let voxelFrame else { return }
         let mounts = voxelRoofLayout(plot: plot, building: building, pavilion: pavilion)
         let origin = CityVoxelBuildings.origin(plot: plot, building: building)
@@ -1677,6 +1669,7 @@ extension CityRenderer {
         if block.freeingSoonSeconds != nil, let beacon = anchor(for: .beacon) {
             let glow: UInt8 = reduceMotion || sin(time * 4 + seed) > -0.2 ? 235 : 145
             stamp(beacon, "telemetry.beacon.\(glow)") { CityVoxelProps.releaseBeacon(emission: glow) }
+            hitSink?.recordRoofProp(.releaseBeacon, plotID: plot.id, at: beacon)
         }
         if let fraction = block.vramFraction, let pressure = block.vramBand, let tank = anchor(for: .tank) {
             let level = Int((fraction * 12).rounded())
@@ -1689,9 +1682,11 @@ extension CityRenderer {
             stamp(tank, "telemetry.vram.\(level).\(pigment).\(emission)") {
                 CityVoxelProps.vramTank(level: level, pigment: pigment, emission: emission)
             }
+            hitSink?.recordRoofProp(.vramTank, plotID: plot.id, at: tank)
         }
         if block.isOwn, let pennant = anchor(for: .pennant) {
             drawOwnPennant(context: &context, plot: plot, roof: pennant, stalled: block.isStalled)
+            hitSink?.recordRoofProp(.ownPennant, plotID: plot.id, at: pennant)
         }
     }
 
@@ -1790,7 +1785,8 @@ extension CityRenderer {
         let occupied = pose.powered ? roomFraction(for: BuildingID(plotID: plot.id, slot: 0), sample: sample) : 0
         let glass = CivicGlazing(plot: plot, sample: sample, occupiedFraction: occupied)
         let tier = ruinTier(for: plot)
-        let ruined = tier != nil
+        let decay = power.stage(for: plot.id)
+        let ruined = tier != nil || decay != .maintained
         let state = CalmCityStyle.buildingState(for: plot)
         let onFloatingIsland = civicIslandKey(for: plot) != nil
         let hallNudge: CGFloat = onFloatingIsland ? civicIslandHallNudge : 0
@@ -1941,15 +1937,17 @@ extension CityRenderer {
                 drewCivicSprite = true
             }
         }
-        if let tier {
+        if ruined {
             drawVoxelCivicHalls(context: &ctx, plot: plot, sample: sample, shadow: false)
-            let mouth = CityVoxelCivic.ruinAshAnchor(type, tier: tier)
-            let wind = voxelFrame?.mood.wind ?? 0
-            if tier == .abandoned {
-                drawRuinRibbon(context: &ctx, x: mouth.x, y: mouth.y, z: mouth.z, sample: sample, wind: wind)
-            } else {
-                drawRuinAsh(context: &ctx, at: IsoProjection.project(mouth.x, mouth.y, mouth.z),
-                            seed: CityRandom.stringHash(plot.id), sample: sample, time: time, wind: wind, tier: tier)
+            if let tier, decay == .maintained {
+                let mouth = CityVoxelCivic.ruinAshAnchor(type, tier: tier)
+                let wind = voxelFrame?.mood.wind ?? 0
+                if tier == .abandoned {
+                    drawRuinRibbon(context: &ctx, x: mouth.x, y: mouth.y, z: mouth.z, sample: sample, wind: wind)
+                } else {
+                    drawRuinAsh(context: &ctx, at: IsoProjection.project(mouth.x, mouth.y, mouth.z),
+                                seed: CityRandom.stringHash(plot.id), sample: sample, time: time, wind: wind, tier: tier)
+                }
             }
             halls.forEach { recordMass($0) }
             if type == .courtyard {
@@ -2019,7 +2017,7 @@ extension CityRenderer {
         }
         if ruined {
             drawVoxelCivicSilo(context: &ctx, plot: plot, sample: sample, shadow: false)
-            if band != .province, telemetry?[plot.id]?.isOwn == true, tier?.dark != true {
+            if decay == .maintained, band != .province, telemetry?[plot.id]?.isOwn == true, tier?.dark != true {
                 let pivot = CityVoxelCivic.siloPivot(type)
                 let roof = CityWorldAnchor(x: pivot.x, y: pivot.y, z: type.silo.roofH - 0.12)
                 drawOwnPennant(context: &ctx, plot: plot, roof: roof, stalled: false)
@@ -2531,6 +2529,57 @@ extension CityRenderer {
         stamp.draw(in: context, at: point, scale: 1, frame: nil)
     }
 
+    private final class FractureInk {
+        let fissures: Path
+        let rock: Path
+        let voids: Path
+
+        init(fissures: Path, rock: Path, voids: Path = Path()) {
+            self.fissures = fissures
+            self.rock = rock
+            self.voids = voids
+        }
+    }
+
+    private static let fractureCache: NSCache<NSString, FractureInk> = {
+        let cache = NSCache<NSString, FractureInk>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    private func fractureInk(for plot: CityPlot, z: CGFloat, collapsed: Bool, build: () -> FractureInk) -> FractureInk {
+        let key = "\(plot.id):\(plot.x):\(plot.y):\(plot.w):\(plot.d):\(z):\(collapsed):\(renderStyle == .voxel)" as NSString
+        if let ink = Self.fractureCache.object(forKey: key) { return ink }
+        let ink = build()
+        Self.fractureCache.setObject(ink, forKey: key)
+        return ink
+    }
+
+    private func addFractureLine(_ path: inout Path, _ points: [CGPoint]) {
+        if renderStyle == .voxel {
+            CityPixelGrid.detail.addPolyline(&path, points)
+        } else {
+            path.addLines(points)
+        }
+    }
+
+    private func addFractureFace(_ path: inout Path, _ points: [CGPoint]) {
+        if renderStyle == .voxel {
+            CityPixelGrid.detail.addPolygon(&path, points)
+        } else {
+            path.addLines(points)
+            path.closeSubpath()
+        }
+    }
+
+    private func paintFractureLines(_ context: inout GraphicsContext, _ path: Path, _ tint: Color, width: CGFloat) {
+        if renderStyle == .voxel {
+            context.fill(path, with: .color(tint))
+        } else {
+            context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
+        }
+    }
+
     /// Fractured flags and broken rim faces are continuous with one another.
     /// They paint before the podium's receiver shadows, not over the buildings.
     func drawRuinPodium(context: inout GraphicsContext, plot: CityPlot, z: CGFloat, tier: RuinTier,
@@ -2540,6 +2589,13 @@ extension CityRenderer {
             drawCollapseGround(context: &context, plot: plot, z: z, seed: seed, sample: sample)
             return
         }
+        let ink = fractureInk(for: plot, z: z, collapsed: false) { abandonedGroundInk(plot: plot, z: z, seed: seed) }
+        let fracture = nightified(RGB(r: 71, g: 66, b: 69), sample: sample, attenuation: 0.72)
+        paintFractureLines(&context, ink.fissures, fracture.opacity(0.84), width: 0.65)
+        context.fill(ink.rock, with: .color(nightified(RGB(r: 114, g: 107, b: 95), sample: sample)))
+    }
+
+    private func abandonedGroundInk(plot: CityPlot, z: CGFloat, seed: UInt32) -> FractureInk {
         var seams = Path(), gravel = Path()
         for side in [false, true] {
             let length = side ? plot.d : plot.w
@@ -2552,23 +2608,22 @@ extension CityRenderer {
                      : IsoProjection.project(plot.x + start + u * scale, plot.y + plot.d - v * scale, z + h)
             }
             let gap = point(0.32, 0.26)
-            seams.addLines([gap, point(0.06, 0.75), point(0.33, 1.10), point(-0.14, 1.55), point(-0.02, 1.96)])
-            seams.addLines([point(0.33, 1.10), point(0.72, 1.28), point(0.85, 1.61)])
+            addFractureLine(&seams, [gap, point(0.06, 0.75), point(0.33, 1.10), point(-0.14, 1.55), point(-0.02, 1.96)])
+            addFractureLine(&seams, [point(0.33, 1.10), point(0.72, 1.28), point(0.85, 1.61)])
             for chip in 0..<3 {
                 let u = -0.42 + CGFloat(chip) * 0.37
                 let v = 0.23 + CGFloat(chip % 2) * 0.42
-                gravel.addLines([point(u, v), point(u + 0.14, v + 0.08), point(u + 0.10, v + 0.22), point(u - 0.06, v + 0.10)])
-                gravel.closeSubpath()
+                if renderStyle == .voxel {
+                    CityPixelGrid.detail.addCell(&gravel, at: point(u + 0.05, v + 0.10), cells: chip == 1 ? 2 : 1)
+                } else {
+                    addFractureFace(&gravel, [point(u, v), point(u + 0.14, v + 0.08), point(u + 0.10, v + 0.22), point(u - 0.06, v + 0.10)])
+                }
             }
         }
-        let fracture = nightified(RGB(r: 71, g: 66, b: 69), sample: sample, attenuation: 0.72)
-        context.stroke(seams, with: .color(fracture.opacity(0.84)),
-                       style: StrokeStyle(lineWidth: 0.65, lineCap: .round, lineJoin: .round))
-        context.fill(gravel, with: .color(nightified(RGB(r: 114, g: 107, b: 95), sample: sample)))
+        return FractureInk(fissures: seams, rock: gravel)
     }
 
-    private func drawCollapseGround(context: inout GraphicsContext, plot: CityPlot, z: CGFloat, seed: UInt32,
-                                    sample: CityPalette.Sample) {
+    private func collapseGroundInk(plot: CityPlot, z: CGFloat, seed: UInt32) -> FractureInk {
         let floating = plot.isCivic
         var voids = Path(), rock = Path(), branches = Path()
         for side in [false, true] {
@@ -2590,32 +2645,34 @@ extension CityRenderer {
             let lip = point(0, 0)
             let fork = point(0.16, 0.40)
             let tip = point(-0.64, 0.98)
-            voids.addLines([point(-0.38, 0), point(-0.30, 0.20), point(-0.03, 0.31), point(-0.25, 0.52),
-                            point(-0.18, 0.66), tip, point(-0.01, 0.63), point(-0.04, 0.51), fork,
-                            point(0.19, 0.27), point(0.05, 0.15), point(0.22, 0)])
-            voids.closeSubpath()
+            addFractureFace(&voids, [point(-0.38, 0), point(-0.30, 0.20), point(-0.03, 0.31), point(-0.25, 0.52),
+                                     point(-0.18, 0.66), tip, point(-0.01, 0.63), point(-0.04, 0.51), fork,
+                                     point(0.19, 0.27), point(0.05, 0.15), point(0.22, 0)])
             let footZ = z * 0.08
-            voids.addLines([point(-0.38, 0), point(0.22, 0), point(0.10, 0, footZ), point(-0.18, 0, footZ)])
-            voids.closeSubpath()
-            rock.addLines([point(-0.38, 0), point(-0.30, 0.20), point(-0.03, 0.31), point(-0.25, 0.52),
-                           point(-0.18, 0.66), tip, point(-0.28, 0.67), point(-0.43, 0.53),
-                           point(-0.19, 0.31), point(-0.43, 0.21), point(-0.48, 0)])
-            rock.closeSubpath()
-            branches.addLines([fork, point(0.65, 0.43), point(0.89, 0.69), point(1.51, 0.76)])
-            branches.addLines([point(-0.25, 0.52), point(-0.83, 0.50), point(-1.05, 0.65), point(-1.54, 0.65)])
+            addFractureFace(&voids, [point(-0.38, 0), point(0.22, 0), point(0.10, 0, footZ), point(-0.18, 0, footZ)])
+            addFractureFace(&rock, [point(-0.38, 0), point(-0.30, 0.20), point(-0.03, 0.31), point(-0.25, 0.52),
+                                    point(-0.18, 0.66), tip, point(-0.28, 0.67), point(-0.43, 0.53),
+                                    point(-0.19, 0.31), point(-0.43, 0.21), point(-0.48, 0)])
+            addFractureLine(&branches, [fork, point(0.65, 0.43), point(0.89, 0.69), point(1.51, 0.76)])
+            addFractureLine(&branches, [point(-0.25, 0.52), point(-0.83, 0.50), point(-1.05, 0.65), point(-1.54, 0.65)])
             if !floating {
                 let breakGround = point(0.04, -0.09, 0)
-                voids.addLines([point(-0.17, 0, footZ), lip, point(0.10, 0, footZ),
-                                point(0.19, -0.07, 0), point(0.51, -0.23, 0), breakGround])
-                voids.closeSubpath()
-                branches.addLines([breakGround, point(-0.33, -0.15, 0), point(-0.54, -0.25, 0)])
+                addFractureFace(&voids, [point(-0.17, 0, footZ), lip, point(0.10, 0, footZ),
+                                         point(0.19, -0.07, 0), point(0.51, -0.23, 0), breakGround])
+                addFractureLine(&branches, [breakGround, point(-0.33, -0.15, 0), point(-0.54, -0.25, 0)])
             }
         }
+        return FractureInk(fissures: branches, rock: rock, voids: voids)
+    }
+
+    private func drawCollapseGround(context: inout GraphicsContext, plot: CityPlot, z: CGFloat, seed: UInt32,
+                                    sample: CityPalette.Sample) {
+        let ink = fractureInk(for: plot, z: z, collapsed: true) { collapseGroundInk(plot: plot, z: z, seed: seed) }
+        let floating = plot.isCivic
         let fracture = nightified(RGB(r: 53, g: 41, b: 41), sample: sample, attenuation: 0.65)
-        context.fill(rock, with: .color(nightified(RGB(r: 137, g: 105, b: 84), sample: sample)))
-        context.fill(voids, with: .color(fracture))
-        context.stroke(branches, with: .color(fracture.opacity(0.88)),
-                       style: StrokeStyle(lineWidth: 0.72, lineCap: .round, lineJoin: .round))
+        context.fill(ink.rock, with: .color(nightified(RGB(r: 137, g: 105, b: 84), sample: sample)))
+        context.fill(ink.voids, with: .color(fracture))
+        paintFractureLines(&context, ink.fissures, fracture.opacity(0.88), width: 0.72)
 
         for side in [false, true] {
             let length = side ? plot.d : plot.w

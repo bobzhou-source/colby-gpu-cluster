@@ -54,6 +54,7 @@ enum CityVoxelBuildings {
         let heat: Int
         let owner: Bool
         var ruin: RuinTier? = nil
+        var decay: AbandonmentStage = .maintained
         var warning: Int = 0
         var isStalled = false
         var windowLight: CityWindowLight = .night
@@ -78,7 +79,7 @@ enum CityVoxelBuildings {
         let scaffoldFace: ScaffoldFace
         let kickoffPallet: SIMD2<Int>?
 
-        init(plot: CityPlot, building: BuildingSpec, slot: Int) {
+        init(plot: CityPlot, building: BuildingSpec, slot: Int, construction: Bool = true) {
             district = CityAtlasLayout.kind(for: plot.node)
             self.slot = slot
             let plotSeed = CityRandom.stringHash(plot.id)
@@ -93,8 +94,10 @@ enum CityVoxelBuildings {
             // Consecutive lots on an island get distinct silhouettes, even on
             // the three permanent lots before the density reveal starts.
             variants = (Int(plotSeed % 10) + slot * 3) % 10
-            scaffoldFace = Self.clearScaffoldFace(plot: plot, building: building)
-            if scaffoldFace == .right {
+            scaffoldFace = construction ? Self.clearScaffoldFace(plot: plot, building: building) : .front
+            if !construction {
+                kickoffPallet = nil
+            } else if scaffoldFace == .right {
                 kickoffPallet = Self.rightScaffoldPallet(plot: plot, building: building, width: w, depth: d)
             } else {
                 kickoffPallet = SIMD2(w + 1, d - 9)
@@ -876,17 +879,18 @@ enum CityVoxelBuildings {
 
     static func visualBounds(at origin: CGPoint, design: Design, building: BuildingSpec,
                              height: Int, complete: Bool, scaffold: Bool, drained: Bool,
-                             era: CityRuntimeEra = .idle) -> CGRect {
-        let roof = design.top(building: building)
+                             era: CityRuntimeEra = .idle, shellTop: Int? = nil) -> CGRect {
         let front = scaffold || era == .kickoff ? 41 : drained ? 36 : design.arcade ? 33 : 23
         let margin = scaffold ? 18 : 12
         let pallet = era == .kickoff ? design.kickoffPallet : nil
         let left = max(margin, pallet.map { 1 - $0.x } ?? 0)
         let rear = max(margin, pallet.map { 1 - $0.y } ?? 0)
         let right = max(margin + 4, pallet.map { $0.x + 15 - design.w } ?? 0)
-        let shellTop = complete ? design.maximumZ(on: roof, fixtures: building.fixtures, era: era) : slab + height + 18
+        let bodyTop = shellTop ?? (complete
+            ? design.maximumZ(on: design.top(building: building), fixtures: building.fixtures, era: era)
+            : slab + height + 18)
         let crewTop = scaffold ? slab + max(Scaffold.minimumHeight, height) + CityScale.humanHeightTexels + 7 : 0
-        let top = max(shellTop, crewTop)
+        let top = max(bodyTop, crewTop)
         return CityWorldBox(
             x: origin.x - CGFloat(left) / texels, y: origin.y - CGFloat(rear) / texels,
             w: CGFloat(design.w + left + right) / texels, d: CGFloat(design.d + rear + front) / texels,
@@ -898,7 +902,8 @@ enum CityVoxelBuildings {
                        era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil,
                        plan: BuildingPlan? = nil, complete: Bool = true) -> [CityPixelLight] {
         let light = CityWindowLight(darkness: night)
-        guard light.isOn, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
+        guard light.isOn, activity.decay == .maintained, activity.ruin?.dark != true,
+              activity.state != .drained, activity.state != .unknown else { return [] }
         let night = Float(light.amount)
         if activity.ruin == .quarantined {
             return activity.warning == 0 ? [] : [
@@ -922,6 +927,10 @@ enum CityVoxelBuildings {
             }
         }
         return lights
+    }
+
+    static func collapseTop(height: Int, stage: AbandonmentStage) -> Int {
+        CityVoxelRuins.shellTop(bottom: slab + plinth, eave: slab + height, stage: stage)
     }
 
     static func collapse(design: Design, height: Int) -> CityVoxelRuins.Collapse {
@@ -951,33 +960,43 @@ enum CityVoxelBuildings {
     static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
                       era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil,
                       masonry: Masonry? = nil, layer: Layer = .combined) -> CityVoxelStack {
-        let ruin = activity.ruin
-        let scaffold = ruin == nil
+        let ruin = activity.ruin, decay = activity.decay
+        let healthy = ruin == nil && decay == .maintained
+        let scaffold = healthy
             ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) : nil
-        var painter = Painter(design: design, activity: activity, era: complete && ruin == nil && layer != .shell ? era : .idle,
+        var painter = Painter(design: design, activity: activity, era: complete && healthy && layer != .shell ? era : .idle,
                               scaffoldFace: layer == .shell ? nil : scaffold?.design.scaffoldFace)
+        if decay == .reclaimed {
+            if layer != .fittings {
+                CityVoxelRuins.footings(&painter.stack, x: 0, y: 0, w: design.w, d: design.d,
+                                      z: slab, unit: 3, seed: design.seed)
+            }
+            return painter.stack
+        }
         if layer != .fittings { painter.foundation() }
-        if ruin == .collapsed {
+        if ruin == .collapsed || decay == .derelict {
             let main = collapse(design: design, height: height)
-            main.dress(&painter.stack)
+            main.dress(&painter.stack, stage: decay)
             if design.crossWing {
                 let wing = design.wing
                 let rear = RoofSpan(x: wing.frontWidth, y: wing.y, w: wing.w - wing.frontWidth,
                                     d: wing.rearDepth, z: slab + height * 3 / 4)
                 CityVoxelRuins.Collapse(span: rear, bottom: slab + plinth, seed: design.seed ^ 0x9E37_79B9)
-                    .dress(&painter.stack, details: false)
+                    .dress(&painter.stack, details: false, stage: decay)
             }
             return painter.stack
         }
-        if !complete && activity.state == .building && ruin == nil {
+        if !complete && activity.state == .building && healthy {
             painter.risingShell(height: height)
             if let scaffold { painter.scaffold(scaffold) }
             return painter.stack
         }
 
         let roof = design.top(building: building)
+        var rootWall: RoofSpan?
         if layer != .fittings {
             let model = masonry ?? Masonry(design: design, building: building, height: height, complete: complete)
+            if decay != .maintained { rootWall = model.tiers.first?.halls.first?.span }
             for (index, tier) in model.tiers.enumerated() {
                 painter.storey(tier, inventory: model.inventory)
                 if index + 1 < model.tiers.count { painter.terrace(tier.span, depth: 4 + index) }
@@ -987,22 +1006,30 @@ enum CityVoxelBuildings {
                 painter.entry()
                 painter.temporaryRoof(cap)
                 if let ruin { painter.finishRuin(ruin, roof: cap) }
+                else if decay != .maintained { painter.silentChimney(cap) }
+                painter.weather(cap, rootWall: rootWall)
                 return painter.stack
             }
             painter.roof(roof)
-            if layer == .shell { return painter.stack }
+            if layer == .shell {
+                painter.weather(roof, rootWall: rootWall)
+                return painter.stack
+            }
         }
         let layout = planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
         painter.entry()
         painter.secondaryRoofs(roof, layout: layout)
         if let ruin, ruin.dark {
             painter.finishRuin(ruin, roof: roof)
+        } else if decay != .maintained {
+            painter.silentChimney(roof)
         } else {
             painter.equipment(roof, layout: layout)
             painter.eraLayers(roof, crown: layout.crown)
             if activity.state == .building { painter.barrier() }
         }
         if let scaffold { painter.scaffold(scaffold) }
+        painter.weather(roof, rootWall: rootWall)
         return painter.stack
     }
 
@@ -1058,7 +1085,8 @@ enum CityVoxelBuildings {
                                   _ color: UInt32, _ material: CityVoxelMaterial = .matte,
                                   emission: UInt8 = 0, group: UInt16 = 0, normal: SIMD3<Float>? = nil, ao: UInt8 = 0) {
             guard w > 0, d > 0, h > 0 else { return }
-            stack.box(x, y, z, w, d, h, color, material: material, emission: drained ? 0 : emission,
+            stack.box(x, y, z, w, d, h, color, material: material,
+                      emission: drained || activity.decay != .maintained ? 0 : emission,
                       emissionGroup: group, normal: normal, ao: ao)
         }
 
@@ -1104,12 +1132,21 @@ enum CityVoxelBuildings {
             }
         }
 
+        mutating func weather(_ roof: RoofSpan, rootWall: RoofSpan?) {
+            guard activity.decay == .weathered || activity.decay == .overgrown else { return }
+            CityVoxelRuins.weather(&stack, span: roof, roofTop: design.roofPeak(on: roof).z + 35,
+                                  bottom: slab, stage: activity.decay, seed: design.seed, rootWall: rootWall)
+        }
+
         mutating func silentChimney(_ roof: RoofSpan) {
             let vent = design.chimney(on: roof)
             let base = roof.z + design.roofSlope(atX: vent.x, y: vent.y, on: roof) - 3
             box(vent.x - 7, vent.y - 7, base, 14, 14, 11, 0x79574e, .stone)
             box(vent.x - 7, vent.y - 7, base + 11, 14, 4, 5, 0x85685d, .stone)
             box(vent.x - 7, vent.y - 3, base + 11, 4, 8, 3, 0x58505a, .stone)
+            if activity.decay != .maintained {
+                CityVoxelRuins.crackChimney(&stack, x: vent.x - 7, y: vent.y - 7, w: 14, d: 14, top: base + 16)
+            }
         }
 
         mutating func storey(_ tier: Masonry.FloorPlan, inventory: MasonryInventory) {
@@ -1189,7 +1226,7 @@ enum CityVoxelBuildings {
 
         private mutating func glazing(_ span: RoofSpan, side: Bool, along x: Int, at z: Int, width: Int, height: Int,
                                       sequence: Int, plaster: UInt32, dormer: Bool = false, group: UInt16 = 0) {
-            if drained {
+            if drained || activity.decay == .overgrown && sequence % 5 != 0 {
                 CityVoxelRuins.window(&stack, span: span, side: side, x: x, z: z, width: width,
                                       height: height, sequence: sequence)
                 return

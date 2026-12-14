@@ -37,6 +37,7 @@ final class CityWorldPolicyTests: XCTestCase {
 
     func testStormTierSuspendsWorkEvenWithoutAFlashFlag() {
         let storm = CityWorldPolicy(night: 0, weatherTier: .storm, storm: false, wind: 0.6)
+        XCTAssertFalse(storm.kitesFlying, "Storm weather grounds kites even between flashes.")
         XCTAssertFalse(storm.permitsScaffoldWork(brownout: false))
         XCTAssertTrue(storm.scaffoldWorkLampsOn)
     }

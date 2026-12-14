@@ -23,11 +23,13 @@ struct CityBaseRenderKey: Equatable, Sendable {
     let storm: Bool
     /// Voxel plates leave the bridge to the live voxel model; sprite plates bake its art.
     var renderStyle: CityRenderStyle = .voxel
+    var roadConditionID: UUID?
 
     func hasSamePaint(as other: Self) -> Bool {
         geometrySignature == other.geometrySignature && content == other.content
             && paletteBucket == other.paletteBucket && displayScale == other.displayScale
             && band == other.band && storm == other.storm && renderStyle == other.renderStyle
+            && roadConditionID == other.roadConditionID
     }
 }
 
@@ -208,6 +210,7 @@ enum CityBaseLayerPolicy {
     static func canDisplay(_ frameKey: CityBaseRenderKey, for desiredKey: CityBaseRenderKey, visible: CGRect) -> Bool {
         guard frameKey.geometrySignature == desiredKey.geometrySignature,
               frameKey.content == desiredKey.content, frameKey.renderStyle == desiredKey.renderStyle,
+              frameKey.roadConditionID == desiredKey.roadConditionID,
               !visible.isNull else { return false }
         let needed = visible.intersection(desiredKey.content)
         return needed.isEmpty || frameKey.tile.insetBy(dx: -0.000_001, dy: -0.000_001).contains(needed)
@@ -322,6 +325,7 @@ struct CityGroundPlateRequest: @unchecked Sendable {
     /// this scale so a settled frame matches the live camera 1:1; the key
     /// still stores the quantized bucket used to decide when to re-render.
     let cameraScale: CGFloat
+    var roadCondition: CityRoadCondition?
 }
 
 enum CityGroundPlate {
@@ -367,7 +371,8 @@ enum CityGroundPlate {
             scape: request.scape,
             staticPaths: request.staticPaths,
             spriteAtlas: spriteAtlas,
-            renderStyle: request.key.renderStyle
+            renderStyle: request.key.renderStyle,
+            roadCondition: request.roadCondition
         )
         let buffer = UncheckedPixels(base: pixels)
         DispatchQueue.concurrentPerform(iterations: bands) { band in

@@ -64,6 +64,35 @@ final class CityScaleTests: XCTestCase {
         }
     }
 
+    func testRoadFleetFitsTheMarkedTravelStripAtShowcaseScale() {
+        let metersPerTexel = 1.8 / CGFloat(CityScale.humanHeightTexels)
+        let realLengths: [(CityScale.Vehicle, CGFloat)] = [
+            (.sedan, 4.4), (.taxi, 4.4), (.van, 4.73), (.serviceTruck, 4.9),
+        ]
+        let roads: [(CGFloat, CityRoadNetwork.Marking)] = [
+            (CityRoad.boulevardHalfWidth, .boulevard),
+            (CityRoad.crossStreetHalfWidth, .street),
+            (CityRoad.civicSouthHalfWidth, .boulevard),
+        ]
+        for (style, actualLength) in realLengths {
+            XCTAssertEqual(CGFloat(style.lengthTexels) * metersPerTexel, actualLength * 1.3, accuracy: metersPerTexel)
+            for (half, marking) in roads {
+                let strip = CityRoadNetwork.rightLaneBounds(half: half, marking: marking)
+                let widthFraction = style.width / (strip.upperBound - strip.lowerBound)
+                XCTAssertTrue((0.58...0.62).contains(widthFraction), "\(style) takes \(widthFraction) of a \(marking) lane")
+                let offset = CityRoadNetwork.rightLaneOffset(half: half, marking: marking)
+                XCTAssertGreaterThan(offset - style.width / 2, strip.lowerBound)
+                XCTAssertLessThan(offset + style.width / 2, strip.upperBound)
+            }
+        }
+
+        let packed = CityVehicle(id: "loaded-pickup", x: 0, y: 0, kind: .service(packing: true))
+        let model = CityVoxelVehicles.appearance(for: packed, headlightsOn: true).build().worldExtent
+        XCTAssertEqual(model.halfX * 2, packed.roadStyle.length, accuracy: 1e-6)
+        XCTAssertEqual(model.halfY * 2, packed.roadStyle.width, accuracy: 1e-6)
+        XCTAssertEqual(model.height, packed.roadStyle.height, accuracy: 1e-6)
+    }
+
     func testBedrollLayoutIsCenteredOnItsStampPivot() {
         let bedroll = CityCampgroundLayout.bedroll
         let (px, py) = CityVoxelProps.campBedrollPivot
@@ -150,7 +179,8 @@ final class CityScaleTests: XCTestCase {
             let column = Int(((midY - deck.midY) / texel).rounded(.down))
             let opening = layout.soffit(atColumn: column) ?? 0
             XCTAssertGreaterThan(CGFloat(opening) * texel, 0.7, "each barrel is open through the deck")
-            XCTAssertGreaterThanOrEqual(layout.deck(atColumn: column) - opening, 3, "deck bed over each vault")
+            XCTAssertGreaterThanOrEqual(CGFloat(layout.deck(atColumn: column) - opening) * texel,
+                                        CityBridge.spandrelDepth, "deck bed over each vault")
         }
         let sockets = CityBridge.lampSockets
         XCTAssertEqual(sockets.count, 2)
@@ -169,7 +199,7 @@ final class CityScaleTests: XCTestCase {
         let crown = CityBridge.crownY
         let x = deck.midX
         func at(_ y: CGFloat) -> CGFloat { bridge.surfaceZ(at: CGPoint(x: x, y: y)) }
-        XCTAssertTrue((0.85...1.10).contains(at(crown)))
+        XCTAssertTrue((1.15...1.40).contains(at(crown)), "visible rise without a steep hump")
         XCTAssertEqual(at(bounds.minY), 0)
         XCTAssertEqual(at(bounds.maxY), 0)
         XCTAssertEqual(bridge.surfaceZ(at: CGPoint(x: deck.minX - 0.2, y: crown)), 0)

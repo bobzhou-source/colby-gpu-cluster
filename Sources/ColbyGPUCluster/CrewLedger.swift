@@ -38,13 +38,25 @@ final class CrewLedger {
         let dropoff: CityVehicleSystem.Dropoff
         var arrived = Set<String>()
         var blocked = Set<String>()
+        var complete = false
     }
     private var budgets: [String: (buildings: [BuildingSpec], district: CityDistrict, count: Int)] = [:]
+    private var roomOrders: [String: (size: [(BuildingID, Int)], rooms: [RoomID])] = [:]
     private var parties: [String: [Party]] = [:]
     private var queue: [PendingJob] = []
     private var posts: [String: CitizenLocation] = [:]
     private var siteMembers: [String: [String]] = [:]
     private var indoor: [String: [String]] = [:]
+    private var stallOperators = Set<String>()
+    private struct BreakSite {
+        let plot: String
+        let member: String
+        let phase: TimeInterval
+        let interval: TimeInterval
+    }
+    private var breakSites: [BreakSite] = []
+    private var onBreak: [String: String] = [:]
+    private var nextBreakReview = Date.distantPast
     private var ownMembers = Set<String>()
     private var outbound: [String: Crew] = [:]
     private var landings: [String: Landing] = [:]
@@ -88,12 +100,72 @@ final class CrewLedger {
         return count
     }
 
+    /// The age bands describe a busy device. A near-idle accelerator uses a
+    /// small fraction of the band's lower edge, even when VRAM is still pinned.
+    private static func roomShare(_ plot: CityPlot, reading: CityTelemetryDirectives.Plot?) -> Double {
+        guard plot.mode != .vacant else { return 0 }
+        if reading?.isStalled == true { return 0.18 }
+        let compute = reading?.utilizationPercent.map { min(1, max(0, $0 / 100)) }
+        let memory = reading?.vramFraction.map { min(1, max(0, $0)) }
+        let load = compute.map { usage in memory.map { 0.8 * usage + 0.2 * $0 } ?? usage }
+            ?? memory.map { $0 * 0.72 }
+        var era = CityRuntimeEra(node: plot.node)
+        if era == .idle {
+            // Starting work and unbound devices with measured load can staff
+            // a kickoff site; mere allocation/parked cars don't imply work.
+            let starting = plot.node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" }
+            guard starting || (plot.mode == .lit && (load ?? 0) >= 0.10) else { return 0 }
+            era = .kickoff
+        }
+        let band: ClosedRange<Double>
+        switch era {
+        case .idle: return 0
+        case .kickoff: band = 0.25...0.35
+        case .settling: band = 0.45...0.60
+        case .campus: band = 0.56...0.67
+        case .thriving: band = 0.65...0.80
+        case .citadel: band = 0.80...0.90
+        }
+        let demand = load ?? 0.825
+        if demand < 0.65 { return band.lowerBound * (0.18 + 0.82 * demand / 0.65) }
+        return band.lowerBound + (band.upperBound - band.lowerBound) * ((demand - 0.65) / 0.35)
+    }
+
+    private static func staffed(_ capacity: Int, share: Double) -> Int {
+        guard capacity > 0, share > 0 else { return 0 }
+        return max(1, Int((Double(capacity) * share).rounded()))
+    }
+
+    /// Light scattered windows across the block, not every aperture in the
+    /// first building. Aperture topology is stable while room counts match.
+    private func orderedRooms(_ plans: [BuildingPlan], plot: String) -> [RoomID] {
+        if let cached = roomOrders[plot], cached.size.count == plans.count,
+           zip(cached.size, plans).allSatisfy({ $0.0.0 == $0.1.id && $0.0.1 == $0.1.roomCapacity }) {
+            return cached.rooms
+        }
+        let seed = UInt64(truncatingIfNeeded: cityStableByteHash(plot))
+        let keyed = plans.lazy.filter(\.operational).flatMap { plan in
+            plan.rooms.map { room -> (RoomID, UInt64) in
+                var key = seed &+ (UInt64(room.id.building.slot) << 32) &+ UInt64(room.id.index)
+                key = (key ^ (key >> 30)) &* 0xbf58476d1ce4e5b9
+                key = (key ^ (key >> 27)) &* 0x94d049bb133111eb
+                return (room.id, key ^ (key >> 31))
+            }
+        }
+        let rooms = keyed.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 < $1.1 }.map(\.0)
+        roomOrders[plot] = (plans.map { ($0.id, $0.roomCapacity) }, rooms)
+        return rooms
+    }
+
     func reconcile(scape: CityScape, plans: [String: [BuildingPlan]], pending: [PendingJob],
-                   identity: ClusterIdentity = ClusterIdentity()) {
+                   identity: ClusterIdentity = ClusterIdentity(), telemetry: CityTelemetryDirectives = .empty) {
         let bindings = scape.allocations.byJobID
         let oldParties = parties
         let oldPosts = posts
         var quotas: [String: [String: Int]] = [:]
+        var roomLimits: [String: Int] = [:]
+        var gpuPlots = Set<String>()
+        var stalledPlots = Set<String>()
         var nextPosts: [String: CitizenLocation] = [:]
         var nextCrews: [String: Crew] = [:]
         anonymous.removeAll(keepingCapacity: true)
@@ -101,6 +173,8 @@ final class CrewLedger {
         ownMembers.removeAll(keepingCapacity: true)
         siteMembers.removeAll(keepingCapacity: true)
         indoor.removeAll(keepingCapacity: true)
+        stallOperators.removeAll(keepingCapacity: true)
+        breakSites.removeAll(keepingCapacity: true)
         for plot in scape.plots {
             let id = plot.id
             let supplied = plans[id] ?? []
@@ -124,12 +198,23 @@ final class CrewLedger {
                     unidentified = split.removeValue(forKey: "") ?? 0
                     for (job, count) in split where count > 0 { quotas[job, default: [:]][id] = count }
                 }
-            } else if plot.mode == .lit || plot.mode == .half || !plot.node.jobs.isEmpty {
-                let units = capacity(plot, plans: supplied)
+            } else {
+                let reading = telemetry[id]
+                let share = Self.roomShare(plot, reading: reading)
+                guard share > 0 else { continue }
+                let total = capacity(plot, plans: supplied)
+                let units = Self.staffed(total, share: share)
+                guard units > 0 else { continue }
+                gpuPlots.insert(id)
+                if reading?.isStalled == true { stalledPlots.insert(id) }
+                roomLimits[id] = Self.staffed(supplied.reduce(0) { $0 + $1.roomCapacity }, share: share)
+                // A stalled site has a technician even if a one-room shift
+                // must keep its only operator at the console.
+                let staffing = units + (reading?.isStalled == true && units == roomLimits[id] ? 1 : 0)
                 if let job = plot.node.jobs.first, plot.node.jobs.count == 1 {
-                    quotas[job.id, default: [:]][id] = units
+                    quotas[job.id, default: [:]][id] = staffing
                 } else {
-                    unidentified = units
+                    unidentified = staffing
                 }
             }
             if unidentified > 0 {
@@ -170,19 +255,31 @@ final class CrewLedger {
 
         // Reserve surviving rooms first, before allowing anyone else to move in.
         for (plot, members) in siteMembers {
-            let rooms = (plans[plot] ?? []).flatMap { $0.operationalRooms.map(\.id) }.sorted()
+            let rooms = orderedRooms(plans[plot] ?? [], plot: plot)
+            let limit = min(rooms.count, roomLimits[plot] ?? rooms.count)
             var free = Set(rooms)
-            for member in members {
+            var retained = 0
+            for member in members where retained < limit {
                 if case let .working(room)? = oldPosts[member], free.remove(room) != nil {
                     nextPosts[member] = .working(room)
+                    retained += 1
                 }
             }
-            var openings = rooms.lazy.filter { free.contains($0) }.makeIterator()
+            var openings = rooms.lazy.filter { free.contains($0) }.prefix(limit - retained).makeIterator()
+            var workers: [String] = []
+            workers.reserveCapacity(min(limit, members.count))
             for member in members {
                 if nextPosts[member] == nil {
                     nextPosts[member] = openings.next().map(CitizenLocation.working) ?? .sheltered(plot)
                 }
-                if case .working? = nextPosts[member] { indoor[plot, default: []].append(member) }
+                if case .working? = nextPosts[member] { workers.append(member) }
+            }
+            indoor[plot] = workers
+            if stalledPlots.contains(plot), let operatorID = workers.first { stallOperators.insert(operatorID) }
+            if gpuPlots.contains(plot), !stalledPlots.contains(plot), workers.count >= 6, let member = workers.last {
+                let interval: TimeInterval = workers.count >= 15 ? 56 : 84
+                let phase = Double(cityStableByteHash(plot) & 255).truncatingRemainder(dividingBy: interval)
+                breakSites.append(.init(plot: plot, member: member, phase: phase, interval: interval))
             }
         }
 
@@ -230,14 +327,16 @@ final class CrewLedger {
 
     func advance(vehicles: CityVehicleFrame, activities: [CityActivityCitizen], openCafes: Set<String>,
                  policy: CityWorldPolicy, population: CityPopulationConditions, agents: CityAgentSystem,
-                 at date: Date) -> [CityActivityCitizen] {
+                 at date: Date, reduceMotion: Bool = false) -> [CityActivityCitizen] {
         var busy = Set<String>()
         var visible: [CityActivityCitizen] = []
         var walkers = Set<String>()
         var transport: [String: CitizenLocation] = [:]
         var routes: [String: CitizenLocation] = [:]
+        var walkingParties: [String: ArraySlice<String>] = [:]
         if agents !== previousAgents {
             for job in landings.keys { landings[job]?.blocked.removeAll() }
+            onBreak.removeAll(keepingCapacity: true)
             previousAgents = agents
         }
         func free(_ id: String) -> Bool { !busy.contains(id) && !unavailable.contains(id) }
@@ -268,24 +367,42 @@ final class CrewLedger {
                 landings[stop.jobID] = Landing(dropoff: stop)
             }
         }
-        for (job, landing) in landings {
-            for party in parties[job] ?? [] where !landing.arrived.contains(party.plot) {
-                guard let leader = party.members.first else { continue }
-                let outcome = landing.blocked.contains(party.plot) ? CityAgentSystem.Handoff.noRoute
-                    : agents.guideParty(id: leader, job: job, plot: party.plot, own: ownMembers.contains(leader),
-                                        from: landing.dropoff.walkAccess, since: landing.dropoff.date)
-                switch outcome {
-                case .arrived: landings[job]?.arrived.insert(party.plot)
-                case .walking:
-                    walkers.insert(leader)
-                    routes[leader] = .walking(leader)
-                case .noRoute:
-                    if !landing.blocked.contains(party.plot) { landings[job]?.blocked.insert(party.plot) }
-                    routes[leader] = .sheltered(party.plot)
+        for (job, landing) in landings where !landing.complete {
+            var complete = true
+            var start = landing.dropoff.date
+            let siteParties = parties[job] ?? []
+            for party in siteParties {
+                // A larger local crew can visibly send two or three
+                // passengers; a split allocation sends one guide per site.
+                let walkersAtSite = siteParties.count > 1 ? 1 : min(3, 1 + (party.members.count - 1) / 10)
+                for (offset, member) in party.members.prefix(walkersAtSite).enumerated() {
+                    let departure = start
+                    start = start.addingTimeInterval(1.4)
+                    guard !landing.arrived.contains(member) else { continue }
+                    if offset == 0 { walkingParties[member] = party.members.dropFirst(walkersAtSite) }
+                    if date < departure {
+                        complete = false
+                        routes[member] = .queued(member)
+                        continue
+                    }
+                    let outcome = landing.blocked.contains(member) ? CityAgentSystem.Handoff.noRoute
+                        : agents.guideParty(id: member, job: job, plot: party.plot, own: ownMembers.contains(member),
+                                            from: landing.dropoff.walkAccess, since: departure)
+                    switch outcome {
+                    case .arrived: landings[job]?.arrived.insert(member)
+                    case .walking:
+                        complete = false
+                        walkers.insert(member)
+                        routes[member] = .walking(member)
+                    case .noRoute:
+                        complete = false
+                        if !landing.blocked.contains(member) { landings[job]?.blocked.insert(member) }
+                        routes[member] = .sheltered(party.plot)
+                    }
                 }
             }
+            if complete { landings[job]?.complete = true }
         }
-        agents.retainParties(walkers)
         // A party's location is stable between handoffs. A street evacuation
         // does not empty intact rooms: those residents are already indoors.
         if transfersDirty || transport != inVehicles || routes != onFoot {
@@ -299,16 +416,25 @@ final class CrewLedger {
             for (job, state) in transport {
                 if let crew = crews[job] { transfer(crew.members, to: state) }
             }
-            if !routes.isEmpty {
-                for group in parties.values {
-                    for party in group {
-                        if let leader = party.members.first, let state = routes[leader] { transfer(party.members, to: state) }
-                    }
+            for (member, state) in routes {
+                if unavailable.insert(member).inserted { move(member, to: state) }
+                if let rest = walkingParties[member] {
+                    for id in rest where unavailable.insert(id).inserted { move(id, to: state) }
                 }
             }
             transfersDirty = false
             inVehicles = transport
             onFoot = routes
+        }
+        let canTakeBreak = !reduceMotion && !population.evacuating && !population.dark && !policy.wet
+        for (id, plot) in onBreak {
+            if !reduceMotion, !population.evacuating, free(id), case let .working(room)? = posts[id], room.building.plotID == plot,
+               agents.guideBreak(id: id, plot: plot, own: ownMembers.contains(id), at: date) == .walking {
+                reserve(id, at: .walking(plot))
+                walkers.insert(id)
+            } else {
+                onBreak[id] = nil
+            }
         }
         for request in activities where request.pose.opacity > 0 {
             // Street alerts clear unprotected stations, not a suspended
@@ -319,7 +445,7 @@ final class CrewLedger {
                 reserve(id, at: .queued(request.id))
                 visible.append(.init(id: id, role: request.role, slot: request.slot, pose: request.pose))
             } else if let plot = request.pose.plotID, let members = siteMembers[plot],
-                      let id = members.last(where: free) {
+                      let id = members.last(where: { free($0) && !stallOperators.contains($0) }) {
                 let walking = request.pose.kind == .telemetry && request.pose.state == .walk
                 reserve(id, at: walking ? .walking(request.id) : .repairing(request.id))
                 visible.append(.init(id: id, role: request.role, slot: request.slot, pose: request.pose))
@@ -336,11 +462,13 @@ final class CrewLedger {
             }
             if policy.cafePatronOpacity > 0 {
                 for plot in openCafes {
-                    guard let seats = agents.cafeSeats[plot], let workers = indoor[plot] else { continue }
+                    guard let seats = agents.cafeSeats[plot], let workers = indoor[plot], workers.count >= 4 else { continue }
                     var candidates = workers.makeIterator()
-                    for seat in seats {
+                    // A quiet shift leaves its few staff at their posts.
+                    let count = min(workers.count - 1, (workers.count + 3) / 7)
+                    for seat in seats.prefix(count) {
                         var next = candidates.next()
-                        while let id = next, !free(id) { next = candidates.next() }
+                        while let id = next, !free(id) || stallOperators.contains(id) { next = candidates.next() }
                         guard let id = next else { break }
                         reserve(id, at: .cafe(seat.id))
                         var pose = seat.pose
@@ -351,6 +479,20 @@ final class CrewLedger {
                 }
             }
         }
+        if canTakeBreak && date >= nextBreakReview {
+            nextBreakReview = date.addingTimeInterval(2)
+            let time = date.timeIntervalSinceReferenceDate
+            for site in breakSites where free(site.member) {
+                let phase = (time + site.phase).truncatingRemainder(dividingBy: site.interval)
+                guard phase >= 0 && phase < 2.5 else { continue }
+                if agents.guideBreak(id: site.member, plot: site.plot, own: ownMembers.contains(site.member), at: date) == .walking {
+                    onBreak[site.member] = site.plot
+                    reserve(site.member, at: .walking(site.plot))
+                    walkers.insert(site.member)
+                }
+            }
+        }
+        agents.retainParties(walkers)
         for id in away where free(id) {
             if let post = posts[id] { move(id, to: post) }
         }

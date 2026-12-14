@@ -20,15 +20,15 @@ final class CityMobilityGraphTests: XCTestCase {
         let graph = CityMobilityGraph(network: world.roadNetwork)
         let x = CityBridge.centerX, y = CityBridge.crownY
         let from = CGPoint(x: x, y: y - 4), to = CGPoint(x: x, y: y + 4)
-        let south = graph.path(centerline: [from, to])
-        let north = graph.path(centerline: [to, from])
-        let joined = graph.path(centerline: [CGPoint(x: x, y: y - 1), to])
+        let south = try XCTUnwrap(graph.path(centerline: [from, to]))
+        let north = try XCTUnwrap(graph.path(centerline: [to, from]))
+        let joined = try XCTUnwrap(graph.path(centerline: [CGPoint(x: x, y: y - 1), to]))
         let down = try XCTUnwrap(south.edges.first)
         let up = try XCTUnwrap(north.edges.first)
         XCTAssertEqual(down.start.x, CityRoadNetwork.commuteLaneEntry.x, accuracy: 1e-8)
         XCTAssertLessThan(down.start.x + CityScale.Vehicle.serviceTruck.width / 2, x - CityRoadNetwork.boulevardPaintHalfWidth)
         XCTAssertGreaterThan(up.start.x - CityScale.Vehicle.serviceTruck.width / 2, x)
-        XCTAssertLessThan(up.start.x + CityScale.Vehicle.serviceTruck.width / 2, CityBridge.deck.maxX - 0.85)
+        XCTAssertLessThan(up.start.x + CityScale.Vehicle.serviceTruck.width / 2, CityBridge.deck.maxX - CityBridge.walkwayWidth)
         XCTAssertEqual(down.z(at: 4), CityBridge.deckCrownZ, accuracy: 1e-8)
         XCTAssertLessThan(down.z(at: 0), down.z(at: 4))
         XCTAssertEqual(down.id, joined.edges.first?.id)
@@ -41,6 +41,34 @@ final class CityMobilityGraphTests: XCTestCase {
         XCTAssertEqual(index.leader(of: cars[0], within: 7), 2)
         XCTAssertNil(index.leader(of: cars[1], within: 7))
         XCTAssertNil(index.leader(of: cars[2], within: 7))
+    }
+
+    func testOnlyFullyReclaimedLocalFrontagesCloseAndArterialsStillRoute() throws {
+        let world = CityScape.build(snapshot: snapshot(count: 4))
+        let frontages = CityRoadFrontages(scape: world)
+        let local = try XCTUnwrap(frontages.spans.first {
+            !$0.protected && $0.plots.count > 1
+                && hypot($0.segment.a.x - $0.segment.b.x, $0.segment.a.y - $0.segment.b.y) > 2
+        })
+        let reclaimed = Dictionary(uniqueKeysWithValues: world.plots.map { ($0.id, AbandonmentStage.reclaimed) })
+        let roads = world.roadNetwork
+        let target = CGPoint(x: (local.segment.a.x + local.segment.b.x) / 2,
+                             y: (local.segment.a.y + local.segment.b.y) / 2)
+        let arterial = try XCTUnwrap(roads.segments.first { $0.isArterial && $0.isHorizontal })
+        let trunk = CGPoint(x: (arterial.a.x + arterial.b.x) / 2, y: arterial.a.y)
+
+        var mixed = reclaimed
+        mixed[try XCTUnwrap(local.plots.first)] = .maintained
+        let first = CGPoint(x: (local.segment.a.x + target.x) / 2, y: (local.segment.a.y + target.y) / 2)
+        let mixedGraph = CityMobilityGraph(network: roads, closures: frontages.closures(stages: frontages.stages(mixed)))
+        XCTAssertNotNil(mixedGraph.path(centerline: [first, target]))
+
+        let normal = CityMobilityGraph(network: roads)
+        XCTAssertNotNil(normal.path(from: CityBridge.join, to: target))
+        let closed = CityMobilityGraph(network: roads, closures: frontages.closures(stages: frontages.stages(reclaimed)))
+        XCTAssertNil(closed.path(centerline: [first, target]))
+        XCTAssertNil(closed.path(from: CityBridge.join, to: target))
+        XCTAssertNotNil(closed.path(from: CityBridge.join, to: trunk))
     }
 
     func testResumeSettlesArrivalAndDepartureAndPublishesExactlyOneHandoff() throws {

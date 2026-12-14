@@ -146,7 +146,7 @@ enum CityVoxelVehicles {
                 socket(-front, height, taillight, 1.48, 1.04)
             }
             if style == .serviceTruck {
-                socket(12, Float(style.heightTexels - 1), amberLight, 0.52, 0.38)
+                socket(Float(profile.axle - 11), Float(style.heightTexels - 1), amberLight, 0.52, 0.38)
             } else if style == .taxi {
                 socket(-2, Float(style.heightTexels - 2), headlight, 0.42, 0.28)
             }
@@ -301,18 +301,20 @@ enum CityVoxelVehicles {
         let taxi = profile.style == .taxi
         let roofZ = profile.style.heightTexels - (taxi ? 4 : 0)
         let highlight = mix(paint, 0xe9d5b9, 0.26)
-        shell(&stack, x0: -24, x1: -10, halfWidth: 10, z: 14, h: 2, bevel: 2, paint: highlight)
-        shell(&stack, x0: 9, x1: 23, halfWidth: 10, z: 14, h: 2, bevel: 2, paint: highlight)
-        stack.box(12, -4, 16, 8, 8, 1, mix(highlight, paint, 0.38), material: .metal)
-        cab(&stack, rear: -15, front: 15, base: roofZ - 8, steps: 3, halfWidth: 8, paint: paint, rearRake: true, pillars: true)
+        let end = profile.halfLength, flank = profile.halfWidth
+        shell(&stack, x0: 1 - end, x1: -14, halfWidth: flank - 1, z: 14, h: 2, bevel: 2, paint: highlight)
+        shell(&stack, x0: 12, x1: end - 2, halfWidth: flank - 1, z: 14, h: 2, bevel: 2, paint: highlight)
+        stack.box(16, -5, 16, end - 22, 10, 1, mix(highlight, paint, 0.38), material: .metal)
+        cab(&stack, rear: -21, front: 20, base: roofZ - 8, steps: 3, halfWidth: flank - 3,
+            paint: paint, rearRake: true, pillars: true)
         for side in 0..<2 {
-            let y = side == 0 ? -12 : 11
+            let y = side == 0 ? -flank - 1 : flank
             let seam = mix(paint, undercarriage, 0.40)
             stack.box(-2, y, 11, 1, 1, 3, seam, material: .metal)
-            stack.box(-10, y, 13, 3, 1, 1, brass, material: .metal)
-            stack.box(2, y, 13, 3, 1, 1, brass, material: .metal)
+            stack.box(-13, y, 13, 3, 1, 1, brass, material: .metal)
+            stack.box(4, y, 13, 3, 1, 1, brass, material: .metal)
             if taxi {
-                for x in stride(from: -19, to: 18, by: 4) {
+                for x in stride(from: 4 - end, through: end - 6, by: 4) {
                     stack.box(x, y, 11, 2, 1, 1, undercarriage, material: .metal)
                     stack.box(x + 2, y, 12, 2, 1, 1, undercarriage, material: .metal)
                 }
@@ -327,21 +329,22 @@ enum CityVoxelVehicles {
 
     private static func van(_ stack: inout CityVoxelStack, paint: UInt32, profile: Profile) {
         let roofZ = profile.style.heightTexels
-        let rear = -profile.halfLength
+        let end = profile.halfLength, rear = -end, flank = profile.halfWidth
         let warmPanel = mix(paint, 0xece2c8, 0.72)
         let darker = mix(paint, 0x34343c, 0.40)
-        shell(&stack, x0: rear, x1: 6, halfWidth: profile.halfWidth, z: 14, h: 5, bevel: 2, paint: paint)
-        shell(&stack, x0: rear, x1: 6, halfWidth: profile.halfWidth, z: 19, h: roofZ - 22, bevel: 2, paint: warmPanel)
-        shell(&stack, x0: rear + 1, x1: 7, halfWidth: profile.halfWidth - 1, z: roofZ - 3, h: 2, bevel: 2,
+        shell(&stack, x0: rear, x1: 6, halfWidth: flank, z: 14, h: 5, bevel: 2, paint: paint)
+        shell(&stack, x0: rear, x1: 6, halfWidth: flank, z: 19, h: roofZ - 22, bevel: 2, paint: warmPanel)
+        shell(&stack, x0: rear + 1, x1: 7, halfWidth: flank - 1, z: roofZ - 3, h: 2, bevel: 2,
               paint: mix(warmPanel, 0xf5efd9, 0.45))
-        stack.box(rear + 3, -7, roofZ - 1, 1 - rear, 14, 1, warmPanel, material: .metal)
-        shell(&stack, x0: 5, x1: 26, halfWidth: 11, z: 14, h: 3, bevel: 2, paint: paint)
-        cab(&stack, rear: 5, front: 24, base: 17, steps: 4, halfWidth: 10, paint: paint, rearRake: false, pillars: false)
+        stack.box(rear + 3, 6 - flank, roofZ - 1, 1 - rear, 2 * (flank - 6), 1, warmPanel, material: .metal)
+        shell(&stack, x0: 5, x1: end - 2, halfWidth: flank - 1, z: 14, h: 3, bevel: 2, paint: paint)
+        cab(&stack, rear: 5, front: end - 5, base: 17, steps: 4, halfWidth: flank - 2,
+            paint: paint, rearRake: false, pillars: false)
         for side in 0..<2 {
-            let y = side == 0 ? -13 : 12
+            let y = side == 0 ? -flank - 1 : flank
             // Sliding-door track and the courier's painted stripe.
-            stack.box(-24, y, 17, 28, 1, 1, darker, material: .metal)
-            stack.box(-21, y, 19, 22, 1, 2, paint, material: .metal)
+            stack.box(rear + 4, y, 17, end, 1, 1, darker, material: .metal)
+            stack.box(rear + 7, y, 19, end - 6, 1, 2, paint, material: .metal)
             stack.box(-6, y, 21, 1, 1, 6, mix(warmPanel, darker, 0.40), material: .metal)
             stack.box(-3, y, 22, 4, 1, 1, brass, material: .metal)
             stack.box(-19, y, 23, 6, 1, 2, mix(warmPanel, paint, 0.68), material: .metal)
@@ -357,41 +360,44 @@ enum CityVoxelVehicles {
         let sage = mix(paint, 0x62715b, 0.45)
         let wood: UInt32 = 0x9f7652
         let cap: UInt32 = 0xceba8c
-        shell(&stack, x0: 1, x1: profile.halfLength - 2, halfWidth: profile.halfWidth, z: 16, h: 3, bevel: 2, paint: sage)
-        cab(&stack, rear: 2, front: 23, base: roofZ - 10, steps: 4, halfWidth: 10, paint: sage, rearRake: false, pillars: false)
-        stack.box(7, -4, roofZ, 10, 8, 1, undercarriage, material: .metal)
-        stack.box(8, -3, roofZ + 1, 8, 6, 1, amberLight, material: .glass, emission: lamps.contains(.running) ? 202 : 0)
-        stack.box(-29, -11, 15, 30, 22, 2, undercarriage, material: .metal)
-        // A real open utility bed: boards, corner stakes, a strapped toolbox
-        // and an offset coil housing remain legible from either side.
+        let end = profile.halfLength, flank = profile.halfWidth
+        let beacon = profile.axle - 11
+        shell(&stack, x0: 1, x1: end - 2, halfWidth: flank, z: 16, h: 3, bevel: 2, paint: sage)
+        cab(&stack, rear: 2, front: end - 9, base: roofZ - 10, steps: 4, halfWidth: flank - 2,
+            paint: sage, rearRake: false, pillars: false)
+        stack.box(beacon - 5, -4, roofZ, 10, 8, 1, undercarriage, material: .metal)
+        stack.box(beacon - 4, -3, roofZ + 1, 8, 6, 1, amberLight, material: .glass, emission: lamps.contains(.running) ? 202 : 0)
+        let rear = 2 - end, rail = flank - 3
+        stack.box(rear, -rail - 2, 15, 1 - rear, 2 * (rail + 2), 2, undercarriage, material: .metal)
+        // Open utility bed with laid boards, rails and a strapped toolbox.
         for plank in 0..<4 {
-            stack.box(-28, -9 + 5 * plank, 17, 28, 4, 1, wood, material: .wood)
+            stack.box(rear + 1, -rail + 6 * plank, 17, -rear - 1, 5, 1, wood, material: .wood)
         }
-        stack.box(-28, -9, 18, 26, 2, 3, wood, material: .wood)
-        stack.box(-28, 7, 18, 26, 2, 3, wood, material: .wood)
-        stack.box(-29, -9, 18, 2, 18, 4, sage, material: .metal)
-        stack.box(-2, -9, 18, 2, 18, 5, sage, material: .metal)
+        stack.box(rear + 1, -rail, 18, -rear - 3, 2, 3, wood, material: .wood)
+        stack.box(rear + 1, rail - 2, 18, -rear - 3, 2, 3, wood, material: .wood)
+        stack.box(rear, -rail, 18, 2, 2 * rail, 4, sage, material: .metal)
+        stack.box(-2, -rail, 18, 2, 2 * rail, 5, sage, material: .metal)
         if packing {
-            CityVoxelProps.packedCrate(&stack, x: -26, y: -6, z: 18, size: 12)
-            CityVoxelProps.packedCrate(&stack, x: -12, y: 0, z: 18, size: 8)
+            CityVoxelProps.packedCrate(&stack, x: rear + 5, y: -7, z: 18, size: 12)
+            CityVoxelProps.packedCrate(&stack, x: -13, y: 1, z: 18, size: 8)
         } else {
-            stack.box(-13, -6, 18, 10, 12, 4, mix(sage, undercarriage, 0.22), material: .metal)
-            stack.box(-14, -6, 22, 11, 12, 1, cap, material: .metal)
-            stack.box(-12, -7, 19, 2, 1, 3, brass, material: .metal)
-            stack.box(-22, 0, 18, 7, 5, 4, undercarriage, material: .metal)
-            stack.box(-21, 1, 22, 5, 3, 1, wood, material: .wood)
+            stack.box(-16, -7, 18, 13, 14, 4, mix(sage, undercarriage, 0.22), material: .metal)
+            stack.box(-17, -7, 22, 14, 14, 1, cap, material: .metal)
+            stack.box(-14, -8, 19, 2, 1, 3, brass, material: .metal)
+            stack.box(rear + 12, 0, 18, 8, 6, 4, undercarriage, material: .metal)
+            stack.box(rear + 13, 1, 22, 6, 4, 1, wood, material: .wood)
         }
         for side in 0..<2 {
-            let y = side == 0 ? -10 : 8
-            stack.box(-29, y, 17, 2, 2, 5, undercarriage, material: .metal)
-            stack.box(-12, y, 17, 2, 2, 5, undercarriage, material: .metal)
+            let y = side == 0 ? -rail - 1 : rail - 1
+            stack.box(rear, y, 17, 2, 2, 5, undercarriage, material: .metal)
+            stack.box(rear / 2, y, 17, 2, 2, 5, undercarriage, material: .metal)
             stack.box(-2, y, 17, 2, 2, 5, undercarriage, material: .metal)
-            let doorY = side == 0 ? -13 : 12
-            stack.box(7, doorY, 17, 12, 1, 2, cap, material: .metal)
+            let doorY = side == 0 ? -flank - 1 : flank
+            stack.box(7, doorY, 17, end - 15, 1, 2, cap, material: .metal)
             stack.box(8, doorY, 19, 3, 1, 1, brass, material: .metal)
         }
-        for y in stride(from: -8, to: 9, by: 4) {
-            stack.box(-30, y, 18, 1, 2, 2, cap, material: .metal)
+        for y in stride(from: -rail + 1, to: rail, by: 4) {
+            stack.box(rear - 1, y, 18, 1, 2, 2, cap, material: .metal)
         }
     }
 
@@ -424,7 +430,7 @@ enum CityVoxelVehicles {
 extension CityRenderer {
     func enqueueCommuteCars(queue: inout CityLiveQueue, plan: CityRenderPlan, chasm: CGRect?,
                             frame: CityFrameState, sample: CityPalette.Sample, band: ZoomBand,
-                            date: Date, hitTesting: Bool) {
+                            date: Date, hitSink: CitySceneHitSink?) {
         guard !frame.vehicles.commuteByPlotID.isEmpty else { return }
         let caster = shadowPainter(voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm))
         let cull = plan.visibleRect.insetBy(dx: -19, dy: -19)
@@ -438,14 +444,17 @@ extension CityRenderer {
                     caster.drawVehicle(context: &ctx, car: car, sample: sample)
                 }
                 let voxel = renderStyle == .voxel
-                let carBounds = hitTesting ? vehicleVisualBounds(car) : nil
                 let box = vehicleDepthBox(car)
-                queue.enqueue(CitySceneEntity(
-                    id: "car-\(car.id)", layer: .world, anchor: CityWorldAnchor(x: car.x, y: car.y, z: car.surfaceZ + 0.5),
-                    sortKey: IsoProjection.sortKey(x: car.x, y: car.y), box: box,
-                    projectedVisualBounds: carBounds, hitTarget: .commuteCar(car.id)
-                )) { [self] context in
-                    drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn)
+                let sort = IsoProjection.sortKey(x: car.x, y: car.y)
+                let pickup = voxel && band != .province && car.kind == .service(packing: true)
+                let hit = hitSink.map { _ in
+                    CitySceneEntity(id: "car-\(car.id)", anchor: .init(x: car.x, y: car.y, z: car.surfaceZ),
+                                    sortKey: sort, box: box, projectedVisualBounds: pickup ? nil : vehicleVisualBounds(car),
+                                    hitTarget: .commuteCar(car.id))
+                }
+                queue.enqueue(pickup ? .init(sortKey: sort, box: box) : hit ?? .init(sortKey: sort, box: box)) { [self] context in
+                    drawVehicle(context: &context, car: car, sample: sample, headlightsOn: headlightsOn,
+                                hitSink: pickup ? hitSink : nil, hit: hit, locator: pickup && car.parked ? .pickup : nil)
                     if !voxel, car.canRunLights, let cone {
                         drawHeadlightCone(context: &context, at: (car.x, car.y), heading: car.voxelHeading.direction,
                                           cone: cone, surfaceZ: car.surfaceZ)
@@ -501,8 +510,7 @@ extension CityRenderer {
                      celebrationElapsed: TimeInterval?, date: Date, sample: CityPalette.Sample) {
         if sample.night > 0.25 {
             let warm = Color(red: 1, green: 0.75, blue: 0.38)
-            fillSoftRadialEllipse(context: &context, center: lantern, radiusX: 6.5, radiusY: 5,
-                                  color: warm.opacity(0.5))
+            CityPixelGrid.wash(&context, at: lantern, rx: 6.5, ry: 5, color: warm.opacity(0.5))
             context.fill(Path(CGRect(x: lantern.x - 0.7, y: lantern.y - 0.7, width: 1.4, height: 1.4)),
                          with: .color(warm))
         }
@@ -516,8 +524,9 @@ extension CityRenderer {
                 let x = source.x + Double(i - 1) * lag * 6
                 let y = source.y - lag * 21
                 let spread = 1.3 + lag * 3
-                draw.fill(Path(ellipseIn: CGRect(x: x - spread, y: y - spread, width: spread * 2, height: spread * 2)),
-                          with: .color(Color.white.opacity((0.46 - Double(i) * 0.07) * (1 - t))))
+                var steam = Path()
+                CityPixelGrid.detail.addDisc(&steam, at: CGPoint(x: x, y: y), rx: spread, ry: spread, fringe: true)
+                draw.fill(steam, with: .color(Color.white.opacity((0.46 - Double(i) * 0.07) * (1 - t))))
             }
             CityWeatherFX.drawHornSpark(context: &draw, at: source, progress: t)
         }

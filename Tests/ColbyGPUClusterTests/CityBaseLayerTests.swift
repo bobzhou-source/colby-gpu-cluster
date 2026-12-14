@@ -456,13 +456,12 @@ final class CityBaseLayerTests: XCTestCase {
         XCTAssertEqual(outside, 0, "content bounds must enclose every painted plate pixel")
     }
 
-    func testStormGradesExposedBedrockAndChasmStone() throws {
+    func testStormGradesExposedBedrockAndCanyonStone() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
         let paths = CitySceneStaticPaths(scape: scape)
         let bounds = paths.groundWorldBounds
-        let chasm = try XCTUnwrap(CityRenderer.worksChasmBounds(
-            plots: scape.plots.filter(\.isCivic), groundWorldBounds: bounds, gate: scape.worksGate
-        ))
+        let canyon = try XCTUnwrap(paths.canyon)
+        let chasm = canyon.rim
         let sample = CityPalette.sample(t: 0.5)
 
         func reds(at points: [CGPoint], storm: Bool) throws -> [UInt8] {
@@ -483,13 +482,14 @@ final class CityBaseLayerTests: XCTestCase {
         }
 
         let cutTop = IsoProjection.project(bounds.midX + 0.75, bounds.maxY)
-        let northRim = IsoProjection.project(chasm.midX, chasm.minY)
+        let northCliff = IsoProjection.project(chasm.midX, chasm.minY + 1.5, -2.5)
+        XCTAssertTrue(canyon.opening.contains(northCliff))
         let gate = try XCTUnwrap(scape.worksGate)
         let landingTop = gate.y - 2
         let landing = IsoProjection.project(chasm.minX + 2, landingTop + 0.5 * max(1.8, chasm.minY - landingTop), 0.04)
         let samples = [
             [CGFloat(3), 11, 23, 36, 47].map { CGPoint(x: cutTop.x, y: cutTop.y + $0) },
-            [CGFloat(0), 6, 17, 24].map { CGPoint(x: northRim.x, y: northRim.y + $0) },
+            [CGFloat(0), 6, 17, 24].map { CGPoint(x: northCliff.x, y: northCliff.y + $0) },
             [landing],
         ]
         for points in samples {

@@ -254,8 +254,13 @@ change the GPU figures in the menu bar.
 
 Operational state is part of the architecture:
 
-- **Allocated** — warm workshop glazing, lit entrances, rooftop extractors.
-- **Free** — intact, quiet buildings with open loading doors.
+- **Allocated** — the shift grows with job age, GPU activity and memory use.
+  Occupied rooms glow at night; a sustained stall leaves a small watch crew.
+  Active CPU workshops rise above the river on crystal moorings.
+- **Free** — quiet buildings with dark rooms. Idle CPU workshops settle onto
+  the riverbed. Prolonged disuse opens roofs and walls, then leaves foundations
+  in the grass. Streets and lamps decay with their neighbors. Traffic avoids
+  reclaimed local spurs but can still cross the district on through-roads.
 - **Unavailable** — broken roofs, exposed timbers, shuttered windows and rubble
   mark drained or down GPU blocks. The inspector keeps the scheduler's own label.
 - **Unknown** — desaturated, veiled buildings.
@@ -319,7 +324,9 @@ animation date is fixed; `--city-date` takes Unix seconds.
 
 `--city-scenario decay` releases a GPU on each successive observation,
 showing the five idle stages beside active and drained sites. `--city-scenario
-canyon` uses the same accelerated idle clock in the Works Quarter. For a
+canyon` uses the same accelerated idle clock in the Works Quarter. Use
+`--city-scenario shift --city-focus n15 --city-t 0.95` to compare a stalled
+device, light work and heavy work on the same four-GPU host. For a
 traffic close-up use `--city-focus-traffic bridge --city-arrivals n16
 --city-preroll 6` with the Colby scenario. Pre-roll advances the offline
 simulation in seconds before taking the picture. `--city-focus-agent hoist`

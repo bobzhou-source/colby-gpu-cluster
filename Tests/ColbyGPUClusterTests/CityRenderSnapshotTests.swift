@@ -175,7 +175,7 @@ final class CityRenderSnapshotTests: XCTestCase {
         let image = try renderBackdropPNG(t: 0, size: size)
         let diameter = min(size.width, size.height) * 0.11
         // The printed moon sits in open sky beside its arc, clear of the ridge.
-        let position = CityRenderer.printedCelestialAnchor(arc: CityLighting.celestialPosition(palette: CityPalette.sample(t: 0))).point
+        let position = CityRenderer.printedCelestialAnchor(arc: CityLighting.celestialPosition(palette: CityPalette.sample(t: 0)))
         let center = CGPoint(x: size.width * position.x, y: size.height * position.y)
         let moonPixels = matchingPixelCount(
             in: image,

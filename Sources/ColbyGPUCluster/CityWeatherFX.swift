@@ -47,7 +47,7 @@ enum StatusRing: Equatable, Sendable {
 /// `reduceMotion` freezes the frame (no flashes, no travel).
 enum CityWeatherFX {
     // Pre-camera projected world pitch; the screen-space rain/backdrop keeps its own UI points.
-    static let fxTexel: CGFloat = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
+    static let fxTexel = CityPixelGrid.texel
     static let fxBlock: CGFloat = fxTexel * 2
 
     struct RainStreak: Equatable, Sendable {
@@ -238,32 +238,42 @@ enum CityWeatherFX {
         return ripples
     }
 
-    static func drawPuddles(_ anchors: [CityRoadNetwork.Puddle], in context: inout GraphicsContext,
-                            sample: CityPalette.Sample, intensity: Double) {
-        guard intensity > 0, !anchors.isEmpty else { return }
+    struct PuddleInk {
+        let surface: Path
+        let glints: Path
+    }
+
+    static func puddleInk(_ anchor: CityRoadNetwork.Puddle) -> PuddleInk {
         var surface = Path(), glints = Path()
-        for anchor in anchors {
-            let center = anchor.projected
-            let rx = anchor.radius * IsoProjection.s * sqrt(2)
-            // Broken reflections, not filled disks. The five thin strips
-            // sit well inside the projected bounds of the checked anchor.
-            let step = max(fxTexel, snapTexel(rx * groundSquash * 0.10))
-            let mirror: CGFloat = CityScale.texels(anchor.center.x).isMultiple(of: 2) ? 1 : -1
-            for row in -2...2 {
-                let reach = snapTexel(rx * (0.81 - CGFloat(abs(row)) * 0.17))
-                let shift = mirror * CGFloat(row) * step
-                let y = center.y + CGFloat(row) * step
-                let strip = texelRect(center.x + shift - reach, y, 2 * reach, step)
-                surface.addRect(strip)
-                if row == -1 || row == 2 {
-                    glints.addRect(texelRect(strip.minX + reach * 0.35, y, reach, fxTexel))
-                }
+        let center = anchor.projected
+        let rx = anchor.radius * IsoProjection.s * sqrt(2)
+        // Stepped basins and broken strips of reflected sky, not disks.
+        let step = max(fxTexel, snapTexel(rx * groundSquash * 0.10))
+        let mirror: CGFloat = CityScale.texels(anchor.center.x).isMultiple(of: 2) ? 1 : -1
+        for row in -2...2 {
+            let reach = snapTexel(rx * (0.81 - CGFloat(abs(row)) * 0.17))
+            let shift = mirror * CGFloat(row) * step
+            let y = center.y + CGFloat(row) * step
+            let strip = texelRect(center.x + shift - reach, y, 2 * reach, step)
+            surface.addRect(strip)
+            if row == -1 || row == 2 {
+                glints.addRect(texelRect(strip.minX + reach * 0.35, y, reach, fxTexel))
             }
         }
-        let basin = Color(red: 0.04, green: 0.075, blue: 0.12)
-        let sheen = mix(sample.skyHorizon, CalmCityStyle.water, 0.25).color
-        context.fill(surface, with: .color(basin.opacity(0.24 * intensity)))
-        context.fill(glints, with: .color(sheen.opacity(0.30 * intensity * (1 - 0.45 * sample.night))))
+        return PuddleInk(surface: surface, glints: glints)
+    }
+
+    static func drawPuddles(_ decals: [PuddleInk], visible: [Int], in context: inout GraphicsContext,
+                            sample: CityPalette.Sample, intensity: Double) {
+        var surface = Path(), glints = Path()
+        for index in visible {
+            surface.addPath(decals[index].surface)
+            glints.addPath(decals[index].glints)
+        }
+        let basin = Color(red: 0.065, green: 0.083, blue: 0.115)
+        let sheen = Color(red: 0.44, green: 0.52, blue: 0.59)
+        context.fill(surface, with: .color(basin.opacity(0.63 * intensity)))
+        context.fill(glints, with: .color(sheen.opacity(0.24 * intensity * (1 - 0.55 * sample.night))))
     }
 
     static func drawPuddleRipples(
@@ -340,7 +350,7 @@ enum CityWeatherFX {
 
     static func drawLightningScreen(
         context: inout GraphicsContext, size: CGSize, flash: Double, time: TimeInterval = 0,
-        targets: (CGFloat?, CGFloat?) = (nil, nil)
+        targets: (CGPoint?, CGPoint?) = (nil, nil)
     ) {
         guard flash > 0.02, flash.isFinite, size.width > 2, size.height > 2 else { return }
         let wash = min(1, flash)
@@ -348,29 +358,42 @@ enum CityWeatherFX {
             Path(CGRect(origin: .zero, size: size)),
             with: .color(CalmCityStyle.paper.color.opacity(wash * 0.16))
         )
+        let paths = lightningPaths(size: size, time: time, targets: targets)
         let core = mix(CalmCityStyle.paper, CalmCityStyle.water, 0.18)
-        let edge = CalmCityStyle.water
+        context.fill(paths.corona, with: .color(CalmCityStyle.water.color.opacity(wash * 0.49)))
+        context.fill(paths.bolt, with: .color(core.color.opacity(wash * 0.95)))
+    }
+
+    static func lightningPaths(size: CGSize, time: TimeInterval, targets: (CGPoint?, CGPoint?)) -> (corona: Path, bolt: Path) {
+        let grid = CityPixelGrid.screen
+        var corona = Path(), boltPath = Path()
         for bolt in 0..<2 {
             let seed = lightningSeed(time: time, bolt: bolt)
-            var x = lightningX(time: time, bolt: bolt, width: size.width, targetX: bolt == 0 ? targets.0 : targets.1)
-            var y = CGFloat(0)
+            let target = bolt == 0 ? targets.0 : targets.1
+            let x = lightningX(time: time, bolt: bolt, width: size.width, targetX: target?.x)
+            let end = target ?? CGPoint(x: x, y: size.height * (bolt == 0 ? 0.80 : 0.66))
+            var previous = CGPoint(x: x, y: 0)
             let segments = 9
-            let dy = size.height / CGFloat(segments)
-            for segment in 0..<segments {
-                let jag = CGFloat(unit(mixHash(seed, segment + 8)) - 0.5) * 16
-                let next = CGPoint(x: min(size.width, max(0, x + jag)), y: y + dy)
-                let steps = 3
-                for step in 0..<steps {
-                    let u = CGFloat(step) / CGFloat(steps)
-                    let px = x + (next.x - x) * u
-                    let py = y + (next.y - y) * u
-                    fillPixel(&context, px - 1, py, 2, 3, edge, wash * 0.45)
-                    fillPixel(&context, px, py, 2, 2, core, wash * 0.95)
+            for segment in 1...segments {
+                let t = CGFloat(segment) / CGFloat(segments)
+                let jag = CGFloat(unit(mixHash(seed, segment + 8)) - 0.5) * 33 * (1 - t * t)
+                let next = CGPoint(x: min(size.width, max(0, x + (end.x - x) * t + jag)), y: end.y * t)
+                grid.addLine(&corona, from: previous, to: next, cells: 4)
+                grid.addLine(&boltPath, from: previous, to: next, cells: 2)
+                if segment == 3 || segment == 5 {
+                    let side: CGFloat = (bolt + segment / 2).isMultiple(of: 2) ? 1 : -1
+                    let fork = CGPoint(x: next.x + side * 10, y: next.y + 11)
+                    grid.addLine(&corona, from: next, to: fork)
+                    grid.addLine(&corona, from: fork, to: CGPoint(x: fork.x + side * 13, y: fork.y + 15))
                 }
-                x = next.x
-                y = next.y
+                previous = next
+            }
+            if let target {
+                grid.addCell(&boltPath, at: target, cells: 4)
+                grid.addCell(&corona, at: target, cells: 8)
             }
         }
+        return (corona, boltPath)
     }
 
     // MARK: Ambient
@@ -439,12 +462,16 @@ enum CityWeatherFX {
 
     static func drawFirefly(context: inout GraphicsContext, at point: CGPoint, tint: Color, alpha: Double) {
         guard alpha > 0.02 else { return }
-        let core = texelRect(point.x - fxTexel, point.y - fxTexel, fxBlock, fxBlock)
-        var glimmer = Path()
-        glimmer.addRect(core.insetBy(dx: -fxBlock, dy: 0))
-        glimmer.addRect(core.insetBy(dx: 0, dy: -fxTexel))
-        context.fill(glimmer, with: .color(tint.opacity(alpha * 0.27)))
-        context.fill(Path(core), with: .color(tint.opacity(alpha)))
+        let grid = CityPixelGrid.native
+        let core = grid.rect(point.x - fxBlock, point.y - fxBlock, 2 * fxBlock, 2 * fxBlock)
+        var halo = Path()
+        halo.addRect(core.insetBy(dx: -fxBlock, dy: 0))
+        halo.addRect(core.insetBy(dx: 0, dy: -fxBlock))
+        context.fill(halo, with: .color(tint.opacity(alpha * 0.22)))
+        context.fill(Path(core), with: .color(tint.opacity(alpha * 0.72)))
+        var wick = Path()
+        grid.addCell(&wick, at: point, cells: 2)
+        context.fill(wick, with: .color(CalmCityStyle.paper.color.opacity(alpha)))
     }
 
     // MARK: Node FX
@@ -504,14 +531,9 @@ enum CityWeatherFX {
                 let jag = unit(mixHash(arc, segment + Int(clock * 4))) - 0.5
                 let nextX = px + CGFloat(cos(heading)) * reach / CGFloat(segments) + CGFloat(jag) * 3
                 let nextY = py + CGFloat(sin(heading)) * reach / CGFloat(segments) * groundSquash
-                let dx = nextX - px, dy = nextY - py
-                let dots = max(1, Int(ceil(hypot(dx, dy) / (fxBlock * 1.35))))
                 var streak = Path()
-                for index in 0..<dots {
-                    let t = (CGFloat(index) + 0.5) / CGFloat(dots)
-                    let dot = index.isMultiple(of: 4) ? fxBlock : fxTexel
-                    streak.addRect(texelRect(px + dx * t - dot / 2, py + dy * t - dot / 2, dot, dot))
-                }
+                CityPixelGrid.detail.addLine(&streak, from: CGPoint(x: px, y: py), to: CGPoint(x: nextX, y: nextY),
+                                             dash: 4, gap: 2, phase: segment * 3)
                 context.fill(streak, with: .color(core.color.opacity(0.76 - Double(segment) * 0.08)))
                 px = nextX
                 py = nextY
@@ -920,12 +942,10 @@ enum CityWeatherFX {
         context.fill(heart, with: .color(CalmCityStyle.coral.color.opacity(alpha)))
     }
 
-    private static func snapTexel(_ point: CGFloat) -> CGFloat {
-        (point / fxTexel).rounded() * fxTexel
-    }
+    private static func snapTexel(_ point: CGFloat) -> CGFloat { CityPixelGrid.native.snap(point) }
 
     private static func texelRect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
-        CGRect(x: snapTexel(x), y: snapTexel(y), width: w, height: h)
+        CityPixelGrid.native.rect(x, y, w, h)
     }
 
     private static func fillTexels(
@@ -934,20 +954,6 @@ enum CityWeatherFX {
     ) {
         guard alpha > 0.02 else { return }
         context.fill(Path(texelRect(x, y, w, h)), with: .color(color.color.opacity(min(1, alpha))))
-    }
-
-    private static func fillPixel(
-        _ context: inout GraphicsContext,
-        _ x: CGFloat,
-        _ y: CGFloat,
-        _ w: CGFloat,
-        _ h: CGFloat,
-        _ color: RGB,
-        _ alpha: Double
-    ) {
-        guard alpha > 0.02, w > 0, h > 0, x.isFinite, y.isFinite else { return }
-        let rect = CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
-        context.fill(Path(rect), with: .color(color.color.opacity(min(1, alpha))))
     }
 
     private static func fillGlow(
@@ -959,8 +965,7 @@ enum CityWeatherFX {
         _ alpha: Double
     ) {
         guard alpha > 0.02, rx > 0, ry > 0, rx < 40, ry < 40, center.x.isFinite, center.y.isFinite else { return }
-        let rect = CGRect(x: center.x - rx, y: center.y - ry, width: rx * 2, height: ry * 2)
-        context.fill(Path(ellipseIn: rect), with: .color(color.color.opacity(min(1, alpha))))
+        CityPixelGrid.wash(&context, at: center, rx: rx, ry: ry, color: color.color.opacity(min(1, alpha)))
     }
 
     // MARK: Particles

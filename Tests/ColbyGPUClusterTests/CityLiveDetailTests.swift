@@ -66,7 +66,7 @@ import XCTest
         XCTAssertEqual(anchors.count, 6)
         let truck = CityScale.Vehicle.serviceTruck
         for anchor in anchors {
-            XCTAssertGreaterThan(anchor.x - truck.width / 2, CityBridge.deck.minX + 0.85)
+            XCTAssertGreaterThan(anchor.x - truck.width / 2, CityBridge.deck.minX + CityBridge.walkwayWidth)
             XCTAssertGreaterThan(CityBridge.centerX - (CityRoadNetwork.commuteLaneEntry.x + truck.width / 2),
                                  CityRoadNetwork.boulevardPaintHalfWidth)
             XCTAssertLessThan(anchor.x + truck.width / 2, CityRoadNetwork.commuteLaneEntry.x - truck.width / 2)

@@ -3,7 +3,7 @@ import Foundation
 import simd
 
 enum CityVoxelMaterial: UInt8, Hashable, Sendable {
-    case matte, stone, wood, glass, metal, slate, foliage
+    case matte, stone, wood, glass, metal, slate, foliage, meadow
 }
 
 struct CityVoxelPixel: Sendable {
@@ -100,6 +100,47 @@ struct CityVoxelStack {
         top = max(top, high.z)
         boxes.append(Box(low: low, high: high, normal: unitNormal, color: color,
                          material: material, emission: emission, emissionGroup: emissionGroup, ao: ao))
+    }
+
+    /// Remove a rectangular volume from the solids, not just their visible faces.
+    /// A split partitions into at most six non-overlapping pieces.
+    mutating func carve(x: Int, y: Int, z: Int, w: Int, d: Int, h: Int) {
+        guard w > 0, d > 0, h > 0 else { return }
+        let low = SIMD3(Float(x), Float(y), Float(z))
+        let high = low + SIMD3(Float(w), Float(d), Float(h))
+        var carved: [Box] = []
+        carved.reserveCapacity(boxes.count)
+        bottom = .infinity
+        top = -.infinity
+        func append(_ box: Box) {
+            carved.append(box)
+            bottom = min(bottom, box.low.z)
+            top = max(top, box.high.z)
+        }
+        for box in boxes {
+            let a = SIMD3(max(low.x, box.low.x), max(low.y, box.low.y), max(low.z, box.low.z))
+            let b = SIMD3(min(high.x, box.high.x), min(high.y, box.high.y), min(high.z, box.high.z))
+            guard a.x < b.x, a.y < b.y, a.z < b.z else {
+                append(box)
+                continue
+            }
+            var middle = box
+            for axis in 0..<3 {
+                if middle.low[axis] < a[axis] {
+                    var piece = middle
+                    piece.high[axis] = a[axis]
+                    append(piece)
+                    middle.low[axis] = a[axis]
+                }
+                if middle.high[axis] > b[axis] {
+                    var piece = middle
+                    piece.low[axis] = b[axis]
+                    append(piece)
+                    middle.high[axis] = b[axis]
+                }
+            }
+        }
+        boxes = carved
     }
 
     func reflectingY(_ reflect: Bool) -> Self {

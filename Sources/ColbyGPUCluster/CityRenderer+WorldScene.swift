@@ -118,13 +118,14 @@ extension CityRenderer {
         titan: CityIsometricTitanGeometry? = nil,
         titanSolids: [CityTitanSolid] = [],
         pavilions: (CityPlot) -> [BuildingSpec] = { $0.buildings },
+        pavilionTop: (CityPlot, BuildingSpec) -> CGFloat? = { _, _ in nil },
         plotTrees: (CityPlot) -> [Tree] = { $0.trees },
+        plotSurfaceZ: (CityPlot) -> CGFloat = { _ in CityScale.plotSlabHeight },
         forestSurfaceZ: (Tree) -> CGFloat = { _ in 0 },
         civicPose: (CityPlot) -> SitePose = { LandingSite(plot: $0).pose(for: $0, ruin: RuinTier.tier(for: $0)) }
     ) -> [WorldDepthEntry] {
         var entries: [WorldDepthEntry] = []
         entries.reserveCapacity(plots.count * 6 + forest.count + lamps.count + props.count + titanSolids.count)
-        let plotZ = CityScale.plotSlabHeight
         for plot in plots {
             if plot.isCivic {
                 let pose = civicPose(plot)
@@ -139,6 +140,7 @@ extension CityRenderer {
                 ))
                 continue
             }
+            let plotZ = plotSurfaceZ(plot)
             entries.append(WorldDepthEntry(
                 box: CityWorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z0: 0, z1: plotZ),
                 screenBounds: nil,
@@ -147,14 +149,16 @@ extension CityRenderer {
             ))
             for building in pavilions(plot) {
                 let height = min(building.h, maxBuildingWorldHeight)
-                let envelope = voxel ? CityVoxelBuildings.worldBounds(plot: plot, building: building) : nil
+                let shellTop = pavilionTop(plot, building)
+                var envelope = voxel ? CityVoxelBuildings.worldBounds(plot: plot, building: building) : nil
+                if let shellTop { envelope?.maxZ = shellTop }
                 let box = CityWorldBox(
                     x: plot.x + building.ox,
                     y: plot.y + building.oy,
                     w: building.bw,
                     d: building.bd,
                     z0: plotZ,
-                    z1: envelope?.maxZ ?? (plotZ + height + 1.4)
+                    z1: shellTop ?? envelope?.maxZ ?? (plotZ + height + 1.4)
                 )
                 entries.append(WorldDepthEntry(
                     box: box,
@@ -314,10 +318,12 @@ extension CityRenderer {
                 .union(plan.visibleRect.offsetBy(dx: 0, dy: lampHeight * IsoProjection.fz + 8))
             let shadow = CityLighting.castShadowMargin(height: lampHeight)
             let shadowRect = bodyRect.insetBy(dx: -shadow.width, dy: -shadow.height)
-            for lamp in scape.lamps where !isCivicRoadPoint(lamp, chasm: chasm) {
-                let foot = IsoProjection.project(lamp.0, lamp.1, 0)
-                guard shadowRect.contains(foot) else { continue }
+            for index in staticPaths.lampIndex.indices(intersecting: shadowRect) {
+                let lamp = scape.lamps[index]
+                guard !isCivicRoadPoint(lamp, chasm: chasm) else { continue }
+                let foot = staticPaths.lampFeet[index]
                 let point = CGPoint(x: lamp.0, y: lamp.1)
+                guard roadCondition?.lampStage(at: point) != .reclaimed else { continue }
                 shadowLamps.append(point)
                 if bodyRect.contains(foot) { lamps.append(point) }
             }
@@ -399,10 +405,12 @@ extension CityRenderer {
             titan: titanVisible ? golemPose : nil,
             titanSolids: titanSolids,
             pavilions: { visiblePavilions(for: $0) },
+            pavilionTop: { pavilionShellTop(plot: $0, building: $1) },
             plotTrees: { plot in
                 let stage = densityStage(for: plot)
                 return plot.trees.filter { CityDensity.isRevealed($0.revealStage, at: stage) }
             },
+            plotSurfaceZ: { power.stage(for: $0.id) == .reclaimed ? 0 : CityScale.plotSlabHeight },
             forestSurfaceZ: { voxelFrame == nil ? 0 : staticPaths.forestSurfaceZ($0) },
             civicPose: { sitePose(for: $0) }
         )
@@ -423,7 +431,7 @@ extension CityRenderer {
                 if renderStyle == .voxel {
                     enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: caster,
                                           lighting: lighting, band: band, wind: wind, cpuLoad: cpuLoad,
-                                          visible: plan.visibleRect, interactive: hitSink != nil)
+                                          visible: plan.visibleRect, hitSink: hitSink)
                     continue
                 }
             } else {
@@ -448,8 +456,10 @@ extension CityRenderer {
             target = .plot(plot.id)
             solid = true
         case let .building(plot, building):
-            bounds = buildingVisualBounds(plot: plot, building: building)
-            target = bounds.map { _ in .plot(plot.id) }
+            if band == .province || renderStyle != .voxel {
+                bounds = buildingVisualBounds(plot: plot, building: building)
+                target = bounds.map { _ in .plot(plot.id) }
+            }
         case let .forestTree(tree, z):
             let body = treeVisualBounds(tree, band: band).offsetBy(dx: 0, dy: -z * IsoProjection.fz)
             bounds = body
@@ -470,7 +480,7 @@ extension CityRenderer {
     }
 
     private func buildingVisualBounds(plot: CityPlot, building: BuildingSpec) -> CGRect? {
-        if renderStyle == .voxel || ruinTier(for: plot) != nil {
+        if renderStyle == .voxel || ruinTier(for: plot) != nil || power.stage(for: plot.id) != .maintained {
             return voxelBuildingVisualBounds(plot: plot, building: building)
         }
         let tiers = max(1, building.tiers.count)
@@ -538,9 +548,11 @@ extension CityRenderer {
             drawPlotSlab(context: &context, plot: plot, sample: sample, lighting: lighting, band: band, shadows: shadows)
         case let .building(plot, building):
             var buildingContext = context
-            if power.brownout(plot.id) { buildingContext.addFilter(.brightness(-0.19)) }
+            if power.brownout(plot.id), power.stage(for: plot.id) == .maintained {
+                buildingContext.addFilter(.brightness(-0.19))
+            }
             drawPlotBuilding(context: &buildingContext, plot: plot, building: building, sample: sample,
-                             lighting: lighting, band: band, wind: wind)
+                             lighting: lighting, band: band, wind: wind, hitSink: hitSink)
         case let .plotTree(_, tree, lollipop, z):
             // The podium item paints this tree's shadow onto the slab top.
             drawTree(context: &context, tree: tree, sample: sample, lollipop: lollipop, band: band, wind: wind, surfaceZ: z)

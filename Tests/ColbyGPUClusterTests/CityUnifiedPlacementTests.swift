@@ -239,10 +239,12 @@ final class CityUnifiedPlacementTests: XCTestCase {
                 XCTAssertTrue(registeredAprons.contains(lot.drivewayRect))
                 XCTAssertTrue(lot.rect.contains(lot.aisleRect))
                 XCTAssertFalse(lot.stalls.isEmpty)
-                for stall in lot.stalls {
-                    XCTAssertTrue(lot.rect.contains(stall.rect))
-                    XCTAssertTrue(registeredStalls.contains(stall.rect))
-                }
+                 for stall in lot.stalls {
+                     XCTAssertTrue(lot.rect.contains(stall.rect))
+                     XCTAssertTrue(registeredStalls.contains(stall.rect))
+                     let truck = CityActorFootprints.roadVehicleBounds(center: stall.center, heading: stall.heading, style: .serviceTruck)
+                     XCTAssertTrue(stall.rect.insetBy(dx: 0.24, dy: 0.27).contains(truck), "\(lot.id) needs clearance at the bumper, sides and wheel stop")
+                 }
 
                 XCTAssertTrue(cityPaint?.contains(IsoProjection.project(lot.roadAccess.x, lot.roadAccess.y)) ?? false,
                               "\(lot.id) driveway misses painted street asphalt")
@@ -291,7 +293,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
-    func testParallelBaysHugWideStreetCurbsClearOfJunctionsAndDriveways() {
+    func testParallelBaysHugWideStreetCurbsClearOfJunctionsAndDriveways() throws {
         for world in worlds {
             let network = world.scape.roadNetwork
             let boulevards = network.segments.filter { $0.layer == .city && $0.hasSidewalks && $0.half >= 2.5 }
@@ -304,7 +306,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
             XCTAssertFalse(world.scape.parkingBays.isEmpty, world.name)
             for bay in world.scape.parkingBays {
                 XCTAssertFalse(keepouts.contains { $0.intersects(bay.footprint) }, "\(world.name) obstructed bay at \(bay.center)")
-                XCTAssertTrue(boulevards.contains { street in
+                let street = try XCTUnwrap(boulevards.first { street in
                     guard network.asphaltRect(for: street).contains(bay.footprint) else { return false }
                     if street.isHorizontal, bay.heading.dy == 0 {
                         return street.half - abs(bay.center.y - street.a.y) - bay.footprint.height / 2 < 0.5
@@ -314,6 +316,42 @@ final class CityUnifiedPlacementTests: XCTestCase {
                     }
                     return false
                 }, "\(world.name) bay at \(bay.center) must lie parallel to a wide road's edge")
+                let lane = CityRoadNetwork.rightLaneBounds(half: street.half, marking: street.marking)
+                let curbward = street.isHorizontal ? abs(bay.center.y - street.a.y) : abs(bay.center.x - street.a.x)
+                let truck = CityScale.Vehicle.serviceTruck
+                XCTAssertGreaterThan(curbward - truck.width / 2, lane.upperBound, "parked truck must not occupy the travel strip")
+
+                let asphalt = network.asphaltRect(for: street)
+                let pull = abs((bay.roadAccess.x - bay.center.x) * bay.heading.dx
+                              + (bay.roadAccess.y - bay.center.y) * bay.heading.dy)
+                func withinManeuver(_ x: CGFloat, _ y: CGFloat) -> Bool {
+                    abs((x - bay.center.x) * bay.heading.dx + (y - bay.center.y) * bay.heading.dy) <= pull + 0.001
+                }
+                let inbound = bay.route.inbound.segments.reversed().prefix { withinManeuver($0.startX, $0.startY) }
+                let outbound = bay.route.outbound.segments.prefix { withinManeuver($0.endX, $0.endY) }
+                XCTAssertFalse(inbound.isEmpty)
+                XCTAssertFalse(outbound.isEmpty)
+                for segment in Array(inbound) + outbound {
+                    let h = CityVehicleHeading(direction: CGVector(dx: segment.endX - segment.startX,
+                                                                   dy: segment.endY - segment.startY)).direction
+                    // With fixed yaw, the swept AABB is the union of the endpoint boxes.
+                    let start = CityActorFootprints.roadVehicleBounds(center: CGPoint(x: segment.startX, y: segment.startY),
+                                                                     heading: h, style: truck)
+                    let end = CityActorFootprints.roadVehicleBounds(center: CGPoint(x: segment.endX, y: segment.endY),
+                                                                   heading: h, style: truck)
+                    let sweep = start.union(end)
+                    let innerEdge: CGFloat
+                    if street.isHorizontal {
+                        innerEdge = bay.center.y > street.a.y ? sweep.minY - street.a.y : street.a.y - sweep.maxY
+                    } else {
+                        innerEdge = bay.center.x > street.a.x ? sweep.minX - street.a.x : street.a.x - sweep.maxX
+                    }
+                    XCTAssertGreaterThan(innerEdge, lane.lowerBound, "\(world.name) parking turn crosses the center paint")
+                    XCTAssertTrue(asphalt.contains(sweep), "\(world.name) parking turn clips the curb at \(bay.center)")
+                    XCTAssertFalse(keepouts.contains { $0.intersects(sweep) }, "\(world.name) parking turn clips a crossing at \(bay.center)")
+                    XCTAssertFalse(world.scape.parkingBays.contains { $0.center != bay.center && sweep.intersects($0.footprint) },
+                                   "\(world.name) parking turn crosses a neighboring bay at \(bay.center)")
+                }
             }
         }
     }

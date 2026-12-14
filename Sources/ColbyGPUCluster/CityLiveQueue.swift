@@ -17,6 +17,35 @@ struct CityWorldAnchor: Equatable, Sendable {
     let z: CGFloat
 }
 
+/// The packet arc's stroke, not the empty rectangle between its rooftops.
+struct CityHitCurve: Equatable {
+    let start: CGPoint
+    let control: CGPoint
+    let end: CGPoint
+
+    func point(at t: CGFloat) -> CGPoint {
+        let s = 1 - t
+        return CGPoint(x: s * s * start.x + 2 * s * t * control.x + t * t * end.x,
+                       y: s * s * start.y + 2 * s * t * control.y + t * t * end.y)
+    }
+
+    func contains(_ point: CGPoint, scale: CGFloat) -> Bool {
+        let tolerance = max(4 / scale, 1.5)
+        var a = start
+        for step in 1...16 {
+            let b = self.point(at: CGFloat(step) / 16)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let lengthSquared = dx * dx + dy * dy
+            let t = lengthSquared > 0
+                ? min(1, max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared)) : 0
+            let x = point.x - a.x - t * dx, y = point.y - a.y - t * dy
+            if x * x + y * y <= tolerance * tolerance { return true }
+            a = b
+        }
+        return false
+    }
+}
+
 struct CitySceneEntity: Equatable {
     let id: String
     let layer: CityLiveLayer

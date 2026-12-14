@@ -182,8 +182,12 @@ enum CityParkingGeometry {
     static func bays(network: CityRoadNetwork, lots: [CityParkingLot], routes: CityRoadNetwork.DrivingRoutes,
                      chasm: CGRect?) -> [CityParkingSpot] {
         let vehicle = CityScale.Vehicle.serviceTruck
-        let pitch = vehicle.length + 1.7
-        let crossings = network.crosswalks.map { $0.band.insetBy(dx: -0.55, dy: -0.55) }
+        let turningRadius = CityScale.Vehicle.maximumTurningRadius
+        let pullLength = vehicle.length * 1.75
+        // Another parked body cannot lie in the sweep, even if every bay is full.
+        let pitch = pullLength + turningRadius + vehicle.length / 2 + 0.10
+        let bend: [(along: CGFloat, across: CGFloat)] = [(0.26, 0.14), (0.53, 0.66), (0.71, 0.84), (1, 1)]
+        let crossings = network.crosswalks.map { $0.band.insetBy(dx: -0.45, dy: -0.45) }
         let junctions = network.intersections.map {
             CGRect(x: $0.point.x - $0.verticalHalf - 1, y: $0.point.y - $0.horizontalHalf - 1,
                    width: 2 * ($0.verticalHalf + 1), height: 2 * ($0.horizontalHalf + 1))
@@ -194,24 +198,27 @@ enum CityParkingGeometry {
         for segment in network.segments where segment.layer == .city && segment.hasSidewalks && segment.half >= 2.5 {
             let horizontal = segment.isHorizontal
             let lo = horizontal ? segment.a.x : segment.a.y, hi = horizontal ? segment.b.x : segment.b.y
-            guard hi - lo >= 12 else { continue }
+            let clearance = pullLength + turningRadius
+            guard hi - lo >= 2 * clearance else { continue }
+            let lane = CityRoadNetwork.rightLaneBounds(half: segment.half, marking: segment.marking)
+            let curbReach = segment.half - vehicle.width / 2 - 0.22
+            guard curbReach - vehicle.width / 2 >= lane.upperBound + 0.07 else { continue }
+            let laneReach = (lane.lowerBound + lane.upperBound) / 2
             for side: CGFloat in [-1, 1] {
-                let reach = side * (segment.half - vehicle.width / 2 - 0.18)
+                let reach = side * curbReach
                 let direction = horizontal ? side : -side
                 let heading = horizontal ? CGVector(dx: direction, dy: 0) : CGVector(dx: 0, dy: direction)
                 func point(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
                     horizontal ? CGPoint(x: along, y: segment.a.y + across) : CGPoint(x: segment.a.x + across, y: along)
                 }
-                for along in stride(from: lo + 6.0, through: hi - 6.0, by: pitch) {
+                for along in stride(from: lo + clearance, through: hi - clearance, by: pitch) {
                     let center = point(along, reach)
-                    let access = point(along - direction * 2.5, 0)
-                    let turnout = point(along - direction * 1.05, reach)
-                    let exit = point(along + direction * 2.5, 0)
-                    let exitTurnout = point(along + direction * 1.05, reach)
-                    let footprint = CityActorFootprints.roadVehicleBounds(center: center, heading: heading, style: vehicle)
-                    let maneuver = footprint.union(CGRect(x: min(access.x, exit.x, center.x), y: min(access.y, exit.y, center.y),
-                                                         width: max(access.x, exit.x, center.x) - min(access.x, exit.x, center.x),
-                                                         height: max(access.y, exit.y, center.y) - min(access.y, exit.y, center.y)))
+                    let access = point(along - direction * pullLength, 0)
+                    let exit = point(along + direction * pullLength, 0)
+                    let a = point(along - clearance, side * (laneReach - turningRadius))
+                    let b = point(along + clearance, side * segment.half)
+                    let maneuver = CGRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                          width: abs(b.x - a.x), height: abs(b.y - a.y))
                     guard !CityBridge.natureClearance.intersects(maneuver),
                           !(chasm?.intersects(maneuver) ?? false),
                           !crossings.contains(where: { $0.intersects(maneuver) }),
@@ -220,9 +227,17 @@ enum CityParkingGeometry {
                           let road = directed.path(to: access, approachedAlong: heading),
                           let outbound = directed.path(to: exit, approachedAlong: CGVector(dx: -heading.dx, dy: -heading.dy))
                     else { continue }
-                    let route = network.drivingPath(routes.withBridgeApproach(road), parkingApproach: [turnout, center],
+                    // Feather back to a curb-parallel heading before reaching
+                    // the berth, so the long nose never swings over the sidewalk.
+                    func approach(from sign: CGFloat) -> [CGPoint] {
+                        bend.map {
+                            point(along + sign * direction * (1 - $0.along) * pullLength,
+                                  side * (laneReach + (curbReach - laneReach) * $0.across))
+                        }
+                    }
+                    let route = network.drivingPath(routes.withBridgeApproach(road), parkingApproach: approach(from: -1),
                                                     outboundCenterline: routes.withBridgeApproach(outbound),
-                                                    outboundApproach: [exitTurnout, center])
+                                                    outboundApproach: approach(from: 1))
                     let sidewalk = point(along, side * (segment.half + CityRoadNetwork.landingOffset))
                     bays.append(.init(center: center, heading: heading, target: .bay, roadAccess: access,
                                       walkAccess: sidewalk, route: route))

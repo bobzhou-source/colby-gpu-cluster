@@ -14,18 +14,70 @@ enum CityBubbleTiming {
 }
 
 enum CityTooltipLayout {
-    static func plate(preferredSize: CGSize, anchoredAt point: CGPoint, canvasSize: CGSize, margin: CGFloat = 4) -> CGRect {
-        let maximumWidth = max(0, canvasSize.width - margin * 2)
-        let maximumHeight = max(0, canvasSize.height - margin * 2)
-        let size = CGSize(width: min(preferredSize.width, maximumWidth), height: min(preferredSize.height, maximumHeight))
-        return CGRect(
-            x: min(max(margin, point.x + 8), max(margin, canvasSize.width - margin - size.width)),
-            y: min(max(margin, point.y - size.height - 4), max(margin, canvasSize.height - margin - size.height)),
-            width: size.width,
-            height: size.height
-        )
+    static func plate(anchoredAt point: CGPoint, canvasSize: CGSize, avoiding hud: [CGRect] = [],
+                      measure: (CGFloat) -> CGSize) -> CGRect? {
+        let screen = CGRect(origin: .zero, size: canvasSize).insetBy(dx: 4, dy: 4)
+        guard screen.width > 14, screen.height >= 22 else { return nil }
+        var regions = [screen]
+        for obstacle in hud {
+            let blocked = obstacle.insetBy(dx: -4, dy: -4)
+            regions = regions.flatMap { region -> [CGRect] in
+                let cut = region.intersection(blocked)
+                guard !cut.isEmpty else { return [region] }
+                // Overlap the strips at their corners so a plate can use the
+                // full width above or below a card, or its full height beside it.
+                return [
+                    CGRect(x: region.minX, y: region.minY, width: cut.minX - region.minX, height: region.height),
+                    CGRect(x: cut.maxX, y: region.minY, width: region.maxX - cut.maxX, height: region.height),
+                    CGRect(x: region.minX, y: region.minY, width: region.width, height: cut.minY - region.minY),
+                    CGRect(x: region.minX, y: cut.maxY, width: region.width, height: region.maxY - cut.maxY),
+                ].filter { $0.width > 14 && $0.height >= 22 }
+            }
+        }
+        var best: CGRect?
+        var bestCost = CGFloat.infinity
+        var measurements: [CGFloat: CGSize] = [:]
+        for region in regions {
+            let width = min(380, region.width)
+            let size = measurements[width] ?? measure(width)
+            measurements[width] = size
+            guard size.width <= region.width, size.height <= region.height else { continue }
+            for below in [false, true] {
+                let x = min(max(region.minX, point.x + 8), region.maxX - size.width)
+                let desiredY = below ? point.y + 8 : point.y - size.height - 4
+                let y = min(max(region.minY, desiredY), region.maxY - size.height)
+                let rect = CGRect(x: x, y: y, width: size.width, height: size.height)
+                let dx = max(rect.minX - point.x, point.x - rect.maxX, 0)
+                let dy = max(rect.minY - point.y, point.y - rect.maxY, 0)
+                let coversAnchor = rect.insetBy(dx: -2, dy: -2).contains(point)
+                let cost = hypot(dx, dy) + (rect.maxY <= point.y - 4 ? 0 : 8)
+                    + (coversAnchor ? 36 : 0) + (below ? 0.5 : 0)
+                if cost < bestCost { bestCost = cost; best = rect }
+            }
+        }
+        return best
     }
 }
+
+private enum CityTooltipHUD: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static let coordinateSpace = "city-tooltip-hud"
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value.append(contentsOf: nextValue()) }
+}
+
+private extension View {
+    func avoidsCityTooltip() -> some View {
+        background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: CityTooltipHUD.self,
+                                       value: [proxy.frame(in: .named(CityTooltipHUD.coordinateSpace))])
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
 enum CityTooltipStyle {
     enum Foreground: Equatable {
         case paper
@@ -144,6 +196,17 @@ struct CitySceneStaticPaths {
         var goldSolid = Path()
         var streetDashes = Path()
         var zebra = Path()
+        var stopBars = Path()
+        var cracks = Path()
+        var weeds = Path()
+        var rubble = Path()
+        var tracks = Path()
+    }
+
+    struct RoadPaintBatch {
+        let layer: CityRoadNetwork.Layer
+        let stage: AbandonmentStage
+        let paint: RoadPaint
     }
 
     /// Retained asphalt and curb paint with low raised curbs and wheel stops.
@@ -364,8 +427,15 @@ struct CitySceneStaticPaths {
     let riverIsland: Path
     /// Road paint per network layer; the painter picks the active layers.
     let roadPaint: [CityRoadNetwork.Layer: RoadPaint]
+    let roadBatches: [RoadPaintBatch]
+    let roadFrontages: CityRoadFrontages
+    let lampFeet: [CGPoint]
+    let lampIndex: ProjectedCullIndex
+    let asphalt: Path
     let parkingPaint: ParkingPaint
     let puddleAnchors: [CityRoadNetwork.Puddle]
+    let puddleInk: [CityWeatherFX.PuddleInk]
+    let puddleIndex: ProjectedCullIndex
     let bridgeTop: Path
     let renderBoundsByPlotID: [String: CGRect]
     /// `renderBoundsByPlotID` grown by the reach of the plot's building
@@ -386,7 +456,7 @@ struct CitySceneStaticPaths {
     /// The illustrated sprite style keeps its authored horizon artwork.
     let mountains: [Mountain]
     let terrain: CityTerrainField
-    let canyon: CanyonTerrain?
+    var canyon: CanyonTerrain? { terrain.canyon }
     let kaijuHabitat: CityWorldDirector.KaijuHabitat
     private struct TreeFoot: Hashable { let x: CGFloat; let y: CGFloat }
     private let raisedForest: [TreeFoot: (z: CGFloat, receiver: Path)]
@@ -434,7 +504,7 @@ struct CitySceneStaticPaths {
         let chasm = CityRenderer.worksChasmBounds(
             plots: civicPlots, groundWorldBounds: terrainBounds, gate: scape.worksGate
         )
-        self.canyon = chasm.map { CanyonTerrain(rim: $0, plots: civicPlots) }
+        let canyon = chasm.map { CanyonTerrain(rim: $0, plots: civicPlots) }
         let deckKeepout = CityBridge.natureClearance
         func clearsReservedGround(_ rect: CGRect) -> Bool {
             !deckKeepout.intersects(rect) && !(chasm?.intersects(rect) ?? false)
@@ -609,8 +679,12 @@ struct CitySceneStaticPaths {
 
         var forest: [Tree] = []
         var successfulClusterCenters: [CGPoint] = []
-        for candidate in 0..<96 {
-            guard successfulClusterCenters.count < 3 else { break }
+        // Preserve three dense camp woods, then seed smaller, looser
+        // copses in the open valley. Both obey the same canopy keepouts.
+        let groveBudget = min(22, Int(terrainBounds.width * terrainBounds.height / 5_000))
+        for candidate in 0..<192 {
+            guard successfulClusterCenters.count < 3 + groveBudget else { break }
+            let copse = successfulClusterCenters.count >= 3
             let clusterHash = UInt(bitPattern: Self.forestHash(
                 "forest-destination-\(candidate)"
             ))
@@ -620,13 +694,22 @@ struct CitySceneStaticPaths {
                 y: forestBounds.minY
                     + CGFloat((clusterHash >> 10) % 991) / 991 * forestBounds.height
             )
+            // Leave an approach from the eastern meadow to the river.
+            // Reserve the whole copse radius, not just its first trunk.
+            if copse {
+                let station = min(1, max(0, (center.y - 28) / 112))
+                let bank = CityScape.riverPoint(station, lateral: CityScape.riverHalfWidth(station)
+                                               + CityScape.riverLagoonBulge(station))
+                if hypot(center.x - bank.x, center.y - bank.y) < 36 { continue }
+            }
             guard acceptsWoodlandPoint(center),
                   successfulClusterCenters.allSatisfy({
                       hypot($0.x - center.x, $0.y - center.y) >= forestCenterSpacing
                   })
             else { continue }
 
-            let treeCount = 132 + Int((clusterHash >> 20) % 24)
+            let treeCount = copse ? 6 + Int((clusterHash >> 20) % 9) : 132 + Int((clusterHash >> 20) % 24)
+            let reach = copse ? 5 + CGFloat((clusterHash >> 31) % 6) : forestClusterRadius
             let ovalScale = 0.72
                 + CGFloat((clusterHash >> 26) % 9) / 100
             var clusterTrees: [Tree] = []
@@ -637,8 +720,7 @@ struct CitySceneStaticPaths {
                 ))
                 let angle = CGFloat.pi * 2
                     * CGFloat(treeHash % 4_091) / 4_091
-                let radius = forestClusterRadius
-                    * sqrt(CGFloat((treeHash >> 12) % 4_093) / 4_093)
+                let radius = reach * sqrt(CGFloat((treeHash >> 12) % 4_093) / 4_093)
                 let point = CGPoint(
                     x: center.x + cos(angle) * radius,
                     y: center.y + sin(angle) * radius * ovalScale
@@ -649,7 +731,7 @@ struct CitySceneStaticPaths {
                     + CGFloat((treeHash >> 24) % 71) / 71 * (sizes.upperBound - sizes.lowerBound)
                 clusterTrees.append(Tree(x: point.x, y: point.y, size: size))
             }
-            guard clusterTrees.count >= 68 else { continue }
+            guard clusterTrees.count >= (copse ? 4 : 68) else { continue }
             successfulClusterCenters.append(center)
             forest.append(contentsOf: clusterTrees)
         }
@@ -729,18 +811,21 @@ struct CitySceneStaticPaths {
         self.river = Self.closedPath(scape.river.map { IsoProjection.project($0.0, $0.1) })
         self.riverIsland = Self.closedPath(islandPolygon.map { IsoProjection.project($0.0, $0.1) })
 
-        let roadPaint = Self.roadPaint(scape: scape)
+        let roadBatches = Self.makeRoadPaint(scape: scape)
+        let roadPaint = Dictionary(uniqueKeysWithValues: roadBatches.map { ($0.layer, $0.paint) })
         self.roadPaint = roadPaint
+        self.roadBatches = roadBatches
+        self.roadFrontages = CityRoadFrontages(scape: scape)
+        let lampFeet = scape.lamps.map { IsoProjection.project($0.0, $0.1) }
+        self.lampFeet = lampFeet
+        self.lampIndex = ProjectedCullIndex(bounds: lampFeet.map {
+            CGRect(x: $0.x - 0.05, y: $0.y - 0.05, width: 0.1, height: 0.1)
+        })
+        self.asphalt = Self.pavedPath(roadBatches, includeCivic: chasm == nil)
         self.parkingPaint = ParkingPaint(lots: scape.parkingLots)
         self.bridgeTop = CityBridgeArtwork.receiver
         var renderBoundsByPlotID: [String: CGRect] = [:]
         var lightBoundsByPlotID: [String: CGRect] = [:]
-        // A building light reaches a receiver's pivot within its radius (the
-        // beacon's 170 texels, under 5 units) plus the receiver's light
-        // extent (up to 4 units). The receiver may stand south of the lot
-        // and rise into view, so the top also grows by the tallest tower.
-        let lightReach: CGFloat = 9 * CGFloat(2).squareRoot()
-        let receiverRise = (CityRenderer.maxBuildingWorldHeight + 4) * IsoProjection.fz
         for plot in scape.plots {
             var bounds = Self.renderBounds(for: plot)
             if !plot.isCivic {
@@ -759,10 +844,7 @@ struct CitySceneStaticPaths {
             // Every cast shadow of a lot (towers, crowns, rising shells)
             // is clipped to its own podium, inside these bounds.
             renderBoundsByPlotID[plot.id] = bounds
-            var lit = bounds.insetBy(dx: -lightReach * IsoProjection.s, dy: -lightReach * IsoProjection.fy)
-            lit.origin.y -= receiverRise
-            lit.size.height += receiverRise
-            lightBoundsByPlotID[plot.id] = lit
+            lightBoundsByPlotID[plot.id] = CityRenderPlan.lightBounds(for: bounds)
         }
         self.renderBoundsByPlotID = renderBoundsByPlotID
         self.lightBoundsByPlotID = lightBoundsByPlotID
@@ -833,7 +915,6 @@ struct CitySceneStaticPaths {
                              width: max(quay.maxX, booth.maxX) - min(quay.minX, booth.minX),
                              height: max(quay.maxY, booth.maxY) - min(quay.minY, booth.minY))
         var reserves = [titanKeepout, terrace, deckKeepout, landing]
-        if let chasm { reserves.append(chasm) }
         // A route's legs are orthogonal. The union of the translated endpoint
         // boxes is the swept footprint, so no frame has to regrade terrain.
         let kaijuFootprint = CityCreatureGeometry.kaijuFootprint(for: .init(x: 0, y: 0, heading: -1, bob: 0))
@@ -847,7 +928,7 @@ struct CitySceneStaticPaths {
             }
         }
         let terrain = CityTerrainField(bounds: terrainBounds, roads: scape.roadNetwork, occupancy: occupancy,
-                                       reserves: reserves, hills: keptHills, island: islandPolygon)
+                                       reserves: reserves, hills: keptHills, island: islandPolygon, canyon: canyon)
         self.terrain = terrain
         for tree in terrain.foothillPines(avoiding: forest, occupancy: occupancy) {
             occupancy.register(center: (tree.x, tree.y), half: CityVoxelTree.pine.trunkRadius(tree), tag: .tree)
@@ -875,7 +956,10 @@ struct CitySceneStaticPaths {
         self.forestIndex = ProjectedCullIndex(bounds: forestProjected)
         self.forestShadowIndex = ProjectedCullIndex(bounds: forestShadows)
         self.occupancy = occupancy
-        self.puddleAnchors = scape.roadNetwork.puddles(avoiding: chasm) + occupancy.plazaPuddles(scape: scape)
+        let puddles = scape.roadNetwork.puddles(avoiding: chasm)
+        self.puddleAnchors = puddles
+        self.puddleInk = puddles.map(CityWeatherFX.puddleInk)
+        self.puddleIndex = ProjectedCullIndex(bounds: puddles.map(\.projectedBounds))
 
         let plotBounds = scape.plots.map(Self.renderBounds)
         self.framedPlotScreenBounds = plotBounds
@@ -1092,10 +1176,40 @@ struct CitySceneStaticPaths {
         }
     }
 
+    func roadCondition(scape: CityScape, stages: [AbandonmentStage], lamps: [CityRoadLampKey: AbandonmentStage],
+                       reusing previous: CityRoadClosures?) -> CityRoadCondition? {
+        guard !lamps.isEmpty || stages.contains(where: { $0 != .maintained }) else { return nil }
+        let paint = Self.makeRoadPaint(scape: scape, wear: Array(zip(roadFrontages.spans, stages)))
+        let asphalt = Self.pavedPath(paint, includeCivic: canyon == nil)
+        let wet = puddleAnchors.indices.filter { asphalt.contains(puddleAnchors[$0].projected) }
+        let puddles = wet.map { puddleAnchors[$0] }
+        let detected = roadFrontages.closures(stages: stages)
+        let closures = detected.isEmpty ? .empty : previous.flatMap {
+            $0.footprints == detected.footprints ? $0 : nil
+        } ?? detected
+        return CityRoadCondition(paint: paint, lamps: lamps, asphalt: asphalt, puddles: puddles,
+                                 puddleInk: wet.map { puddleInk[$0] },
+                                 puddleIndex: ProjectedCullIndex(bounds: puddles.map(\.projectedBounds)), closures: closures)
+    }
+
+    private static func pavedPath(_ paint: [RoadPaintBatch], includeCivic: Bool) -> Path {
+        var path = Path()
+        for batch in paint where batch.stage < .derelict && (includeCivic || batch.layer != .civic) {
+            path.addPath(batch.paint.asphalt)
+        }
+        return path
+    }
+
     /// Projected sidewalk and curb bands, joined asphalt, and markings.
-    private static func roadPaint(scape: CityScape) -> [CityRoadNetwork.Layer: RoadPaint] {
+    private static func makeRoadPaint(scape: CityScape, wear: [(CityRoadFrontages.Span, AbandonmentStage)] = []) -> [RoadPaintBatch] {
+        struct Style: Hashable {
+            let layer: CityRoadNetwork.Layer
+            let stage: AbandonmentStage
+        }
         let network = scape.roadNetwork
-        var paint = Dictionary(uniqueKeysWithValues: CityRoadNetwork.Layer.allCases.map { ($0, RoadPaint()) })
+        var paint = Dictionary(uniqueKeysWithValues: CityRoadNetwork.Layer.allCases.map {
+            (Style(layer: $0, stage: .maintained), RoadPaint())
+        })
         func add(_ corners: [CGPoint], to path: inout Path) {
             guard !corners.isEmpty else { return }
             path.addLines(corners.map { IsoProjection.project($0.x, $0.y) })
@@ -1125,46 +1239,179 @@ struct CitySceneStaticPaths {
                 add(joint(radius: first.half), to: &layer.asphalt)
                 add(joint(radius: 0.08), to: &layer.goldSolid)
             }
-            paint[.country] = layer
+            paint[Style(layer: .country, stage: .maintained)] = layer
         }
+        let grouped = Dictionary(grouping: wear, by: { $0.0.road })
         let curb = CityRoadNetwork.curbWidth
-        for segment in network.segments where segment.layer != .country {
-            var layerPaint = paint[segment.layer, default: RoadPaint()]
-            let sidewalk = CityRoadNetwork.sidewalkWidth(forHalf: segment.half)
-            let startCap = network.capExtension(of: segment, atStart: true)
-            let endCap = network.capExtension(of: segment, atStart: false)
-            if segment.hasSidewalks {
-                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + sidewalk,
-                                         startExtension: startCap + sidewalk, endExtension: endCap + sidewalk),
-                    to: &layerPaint.sidewalk)
-                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + curb,
-                                         startExtension: startCap + curb, endExtension: endCap + curb),
-                    to: &layerPaint.curb)
-                let lip = curb * 0.42
-                add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half + lip,
-                                         startExtension: startCap + lip, endExtension: endCap + lip),
-                    to: &layerPaint.curbLip)
-                appendSidewalkJoints(for: segment, sidewalk: sidewalk,
-                                     startExtension: startCap + sidewalk, endExtension: endCap + sidewalk,
-                                     to: &layerPaint.sidewalkJoints)
-            }
-            add(CityRoadNetwork.quad(segment.a, segment.b, half: segment.half,
-                                     startExtension: startCap, endExtension: endCap),
-                to: &layerPaint.asphalt)
-            if segment.half >= 1 {
-                var gaps = network.markingGaps(on: segment)
-                for lot in scape.parkingLots where cityPointSegmentDistance(lot.roadAccess, segment.a, segment.b) < 0.0001 {
-                    let station = segment.isHorizontal ? lot.roadAccess.x : lot.roadAccess.y
-                    gaps.append((station - 1.7)...(station + 1.7))
+        for (index, road) in network.segments.enumerated() where road.layer != .country {
+            var pieces: [(CGPoint, CGPoint, AbandonmentStage)] = []
+            for (span, stage) in grouped[index] ?? [] {
+                if let last = pieces.last, last.2 == stage {
+                    pieces[pieces.count - 1].1 = span.segment.b
+                } else {
+                    pieces.append((span.segment.a, span.segment.b, stage))
                 }
-                appendMarkings(for: segment, gaps: gaps, to: &layerPaint, add: add)
             }
-            paint[segment.layer] = layerPaint
+            if pieces.isEmpty { pieces.append((road.a, road.b, .maintained)) }
+            var gaps = network.markingGaps(on: road)
+            for lot in scape.parkingLots where cityPointSegmentDistance(lot.roadAccess, road.a, road.b) < 0.0001 {
+                let station = road.isHorizontal ? lot.roadAccess.x : lot.roadAccess.y
+                gaps.append((station - 1.7)...(station + 1.7))
+            }
+            for (a, b, stage) in pieces {
+                let segment = CityRoadNetwork.Segment(a: a, b: b, half: road.half, marking: road.marking,
+                                                      layer: road.layer, hasSidewalks: road.hasSidewalks)
+                let style = Style(layer: road.layer, stage: stage)
+                var batch = paint[style, default: RoadPaint()]
+                let sidewalk = CityRoadNetwork.sidewalkWidth(forHalf: road.half)
+                let startCap = a == road.a ? network.capExtension(of: road, atStart: true) : 0
+                let endCap = b == road.b ? network.capExtension(of: road, atStart: false) : 0
+                if stage < .overgrown, segment.hasSidewalks {
+                    let startWalk = a == road.a ? startCap + sidewalk : 0
+                    let endWalk = b == road.b ? endCap + sidewalk : 0
+                    add(CityRoadNetwork.quad(a, b, half: road.half + sidewalk,
+                                             startExtension: startWalk, endExtension: endWalk), to: &batch.sidewalk)
+                    add(CityRoadNetwork.quad(a, b, half: road.half + curb,
+                                             startExtension: startCap + (a == road.a ? curb : 0),
+                                             endExtension: endCap + (b == road.b ? curb : 0)), to: &batch.curb)
+                    let lip = curb * 0.42
+                    add(CityRoadNetwork.quad(a, b, half: road.half + lip,
+                                             startExtension: startCap + (a == road.a ? lip : 0),
+                                             endExtension: endCap + (b == road.b ? lip : 0)), to: &batch.curbLip)
+                    appendSidewalkJoints(for: segment, sidewalk: sidewalk, startExtension: startWalk,
+                                         endExtension: endWalk, to: &batch.sidewalkJoints)
+                }
+                if stage < .derelict {
+                    add(CityRoadNetwork.quad(a, b, half: road.half,
+                                             startExtension: startCap, endExtension: endCap), to: &batch.asphalt)
+                }
+                if stage < .overgrown, segment.half >= 1 {
+                    appendMarkings(for: segment, gaps: gaps, to: &batch, add: add)
+                }
+                if stage != .maintained { appendRoadWear(segment, stage: stage, to: &batch, add: add) }
+                paint[style] = batch
+            }
+        }
+        func markingStage(at center: CGPoint, horizontal: Bool) -> AbandonmentStage {
+            wear.first { span, _ in
+                span.segment.layer == .city && span.segment.isHorizontal == horizontal
+                    && cityPointSegmentDistance(center, span.segment.a, span.segment.b) < 0.0001
+            }?.1 ?? .maintained
         }
         for crosswalk in network.crosswalks {
-            appendZebra(crosswalk, to: &paint[.city, default: RoadPaint()].zebra, add: add)
+            let stage = markingStage(at: crosswalk.center, horizontal: crosswalk.crossesHorizontal)
+            guard stage < .overgrown else { continue }
+            appendZebra(crosswalk, to: &paint[Style(layer: .city, stage: stage), default: RoadPaint()].zebra, add: add)
         }
-        return paint
+        for approach in scape.trafficControl.approaches {
+            let bar = approach.bar
+            let center = CGPoint(x: approach.stopLine.x - approach.right.dx * approach.laneOffset,
+                                 y: approach.stopLine.y - approach.right.dy * approach.laneOffset)
+            let stage = markingStage(at: center, horizontal: approach.direction.dx != 0)
+            guard stage < .overgrown else { continue }
+            add([CGPoint(x: bar.minX, y: bar.minY), CGPoint(x: bar.maxX, y: bar.minY),
+                 CGPoint(x: bar.maxX, y: bar.maxY), CGPoint(x: bar.minX, y: bar.maxY)],
+                to: &paint[Style(layer: .city, stage: stage), default: RoadPaint()].stopBars)
+        }
+        return CityRoadNetwork.Layer.allCases.flatMap { layer in
+            AbandonmentStage.allCases.reversed().compactMap { stage in
+                paint[Style(layer: layer, stage: stage)].map { RoadPaintBatch(layer: layer, stage: stage, paint: $0) }
+            }
+        }
+    }
+
+    /// Square world texels preserve the isometric pixel language. Deterioration
+    /// is seeded by world station, so it never crawls when the camera pans.
+    private static func appendRoadWear(
+        _ road: CityRoadNetwork.Segment, stage: AbandonmentStage, to paint: inout RoadPaint,
+        add: (_ corners: [CGPoint], _ path: inout Path) -> Void
+    ) {
+        let length = hypot(road.b.x - road.a.x, road.b.y - road.a.y)
+        let dx = (road.b.x - road.a.x) / length, dy = (road.b.y - road.a.y) / length
+        let sidewalk = CityRoadNetwork.sidewalkWidth(forHalf: road.half)
+        func point(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
+            CGPoint(x: road.a.x + along * dx - across * dy, y: road.a.y + along * dy + across * dx)
+        }
+        func tile(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, into path: inout Path) {
+            add([point(a, c), point(b, c), point(b, d), point(a, d)], &path)
+        }
+        let pitch: CGFloat = stage == .weathered ? 2.6 : stage == .overgrown ? 0.92 : 0.57
+        let origin = road.a.x * dx + road.a.y * dy
+        let crossStation = road.a.x * dy + road.a.y * dx
+        let first = Int((origin / pitch).rounded(.down))
+        let last = Int(((origin + length) / pitch).rounded(.down))
+        for i in first...last {
+            let start = max(0, CGFloat(i) * pitch - origin)
+            let end = min(length, CGFloat(i + 1) * pitch - origin)
+            guard end - start > 0.06 else { continue }
+            let seed = i &* 73_856_093 ^ Int((crossStation * 64).rounded()) &* 19_349_663
+            let sign: CGFloat = seed & 8 == 0 ? -1 : 1
+            let grain = CGFloat((seed >> 4) & 7) / 7
+            let center = start + (end - start) * (0.25 + 0.35 * grain)
+            let edge = road.half
+            switch stage {
+            case .maintained: break
+            case .weathered, .overgrown:
+                let opening: CGFloat = stage == .weathered ? 0.065 : 0.115
+                let steps = stage == .weathered ? 5 : 7
+                for j in 0..<steps {
+                    let along = center + CGFloat(j / 2) * opening * (grain > 0.5 ? 0.74 : -0.74)
+                    let across = sign * (edge - CGFloat(j + 1) * opening * 1.6)
+                    if along >= start, along + opening < end {
+                        tile(along, along + opening, across - opening, across + opening, into: &paint.cracks)
+                        if j == 2, along + opening * 3 < end {
+                            tile(along + opening, along + opening * 3, across - opening / 2, across + opening / 2,
+                                 into: &paint.cracks)
+                        }
+                    }
+                }
+                if stage == .overgrown {
+                    let verge = edge + sidewalk
+                    for side: CGFloat in [-1, 1] {
+                        let buckle: CGFloat = (side == sign ? grain - 0.5 : 0.5 - grain) * 0.15
+                        let stop = max(start, end - (0.11 + grain * 0.22))
+                        let inner = edge + min(0, buckle), outer = verge + buckle
+                        if stop > start {
+                            tile(start, stop, min(side * inner, side * outer), max(side * inner, side * outer),
+                                 into: &paint.sidewalk)
+                            let curb = edge + 0.135 + buckle
+                            tile(start, stop, min(side * inner, side * curb), max(side * inner, side * curb),
+                                 into: &paint.curb)
+                        }
+                    }
+                    if seed & 3 != 0 {
+                        let rubble = sign * (edge + grain * sidewalk)
+                        tile(start, min(end, start + 0.28), rubble - 0.19, rubble + 0.14, into: &paint.rubble)
+                    }
+                    let clump = sign * (edge - 0.12 + grain * sidewalk)
+                    tile(start, min(end, start + 0.22), clump - 0.11, clump + 0.11, into: &paint.weeds)
+                    tile(center, min(end, center + 0.14), clump - 0.22, clump - 0.10, into: &paint.weeds)
+                }
+            case .derelict, .reclaimed:
+                if stage == .derelict {
+                    let r = edge * (0.76 + grain * 0.21)
+                    tile(start, end, -r, r, into: &paint.asphalt)
+                    for side: CGFloat in [-1, 1] {
+                        let track = side * edge * (0.40 + grain * 0.09)
+                        tile(start, end, track - 0.11, track + 0.11, into: &paint.tracks)
+                    }
+                    if seed & 3 == 1 {
+                        let chip = sign * edge * grain * 0.83
+                        tile(center, min(end, center + 0.12), chip - 0.05, chip + 0.055, into: &paint.rubble)
+                    }
+                }
+                let curb = sign * (edge + 0.05 + grain * 0.28)
+                if seed & (stage == .reclaimed ? 7 : 3) != 0 {
+                    tile(center, min(end, center + 0.10 + grain * 0.17), curb - 0.08, curb + 0.08,
+                         into: &paint.rubble)
+                }
+                if stage == .reclaimed || seed & 3 == 0 {
+                    let tufts = sign * edge * (grain - 0.35)
+                    tile(start, min(end, start + 0.22), tufts - 0.18, tufts + 0.18, into: &paint.weeds)
+                    tile(center, min(end, center + 0.15), curb - 0.14, curb + 0.09, into: &paint.weeds)
+                }
+            }
+        }
     }
 
     /// Transverse slab joints are laid out on a world grid, including the
@@ -1254,6 +1501,22 @@ struct CitySceneStaticPaths {
                 station += period
             }
         }
+
+        // Delineate the travel strip where the curb leaves a shoulder.
+        // The stripe's inner edge matches the same limit used by car lanes
+        // and stop bars; break the paint at every junction and driveway.
+        let lane = CityRoadNetwork.rightLaneBounds(half: segment.half, marking: segment.marking)
+        let edgeWidth: CGFloat = 0.07
+        guard segment.half - lane.upperBound >= 0.22 else { return }
+        let edge = lane.upperBound + edgeWidth / 2
+        var station = (lo / period).rounded(.up) * period
+        while station + 0.72 <= hi {
+            if clear(station, station + 0.72) {
+                line(station, station + 0.72, lateral: edge, width: edgeWidth, into: &paint.streetDashes)
+                line(station, station + 0.72, lateral: -edge, width: edgeWidth, into: &paint.streetDashes)
+            }
+            station += period
+        }
     }
 
     /// Zebra bars run along the road, stacked across it curb to curb.
@@ -1309,7 +1572,18 @@ struct CitySceneStaticPaths {
         for (x, y) in CityBridge.approach + CityScape.riverPolygon() {
             bounds = bounds.union(CGRect(x: x, y: y, width: 0, height: 0))
         }
-        return bounds.insetBy(dx: -16, dy: -16)
+        var ground = bounds.insetBy(dx: -16, dy: -16)
+        // The golem's southern terrace needs solid ground beyond the
+        // recessed valley, even on a layout with an incomplete last row.
+        let civic = plots.filter(\.isCivic)
+        if let rim = CityRenderer.worksChasmBounds(plots: civic, groundWorldBounds: ground, gate: nil) {
+            let titan = CityRenderer.sleepingTitanGeometry(worldBounds: ground).worldFootprintBounds
+            // Reserve the unshifted footprint: the shift itself shrinks
+            // once there is more space between the titan and the plots.
+            let terraceNorth = titan.midY - 13.4
+            ground.size.height += max(0, ceil(rim.maxY + 2 - terraceNorth))
+        }
+        return ground
     }
 
     static func projectedCorners(_ rect: CGRect, z: CGFloat = 0) -> [CGPoint] {
@@ -1381,6 +1655,7 @@ enum CitySceneRenderPolicy {
 struct CityScenePublication {
     let date: Date
     let palette: CityPaletteFrame
+    let skySample: CityPalette.Sample
     let sky: CityWorldDirector.Sky
     let frame: CityFrameState
     let densityStages: [String: Int]
@@ -1390,6 +1665,7 @@ struct CityScenePublication {
          date: Date, band: ZoomBand, reduceMotion: Bool, demo: Bool) {
         self.date = date
         palette = CityPalette.frame(date: date, demo: demo)
+        skySample = CityPalette.skySample(date: date, demo: demo)
         sky = director.worldSky(scape: scape, date: date, mood: director.mood, sample: palette.sample,
                                 showcase: nil, reduceMotion: reduceMotion)
         densityStages = director.effectiveStages(at: date)
@@ -1403,7 +1679,8 @@ extension CityBaseRenderKey {
     static func make(
         scape: CityScape, geometrySignature: String, stages: [String: Int],
         viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand,
-        storm: Bool, content: CGRect = .infinite, renderStyle: CityRenderStyle = .voxel
+        storm: Bool, content: CGRect = .infinite, renderStyle: CityRenderStyle = .voxel,
+        roadConditionID: UUID? = nil
     ) -> Self {
         _ = scape
         _ = stages
@@ -1418,7 +1695,8 @@ extension CityBaseRenderKey {
             content: content,
             band: band,
             storm: storm,
-            renderStyle: renderStyle
+            renderStyle: renderStyle,
+            roadConditionID: roadConditionID
         )
     }
 }
@@ -1663,6 +1941,7 @@ struct CitySceneView: View {
     @State private var lastMagnification: CGFloat = 1
     @State private var viewportSize = CGSize.zero
     @State private var hover = HoverState()
+    @State private var tooltipHUD: [CGRect] = []
     @State private var hitSink = CitySceneHitSink()
     @State private var scrollZoomHoldUntil: Date?
     @FocusState private var isSceneFocused: Bool
@@ -1837,17 +2116,18 @@ struct CitySceneView: View {
         let refreshState = store.refreshState(at: date)
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport)
         let key = desiredBaseKey(frame: world.palette, size: viewport, camera: camera,
-                                 band: band, storm: mood.tier == .storm)
+                                 band: band, storm: mood.tier == .storm,
+                                 roadConditionID: world.frame.roadCondition?.id)
         let plate = baseCoordinator.displayFrame(for: key, visible: visible)
         let interacting = live && isSceneInteracting
         let demand = live ? CityBaseDemand(desired: key, visible: visible, scale: camera.scale,
                                            displayed: plate, interacting: interacting, fit: fittedCamera?.scale) : nil
         return ZStack(alignment: .bottomTrailing) {
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
-                CityBackdropPaper(sample: world.palette.sample, doomsday: world.sky.omens.doomsday).equatable()
+                CityBackdropPaper(sample: world.skySample, doomsday: world.sky.omens.doomsday).equatable()
                 CityBackdropView(
                     scape: scape, staticPaths: staticPaths, geometrySignature: scapeGeometrySignature,
-                    sample: world.palette.sample, date: date, tier: mood.tier, wind: mood.wind,
+                    sample: world.skySample, date: date, tier: mood.tier, wind: mood.wind,
                     cloudTravel: world.frame.cloudTravel, reduceMotion: reduceMotion, renderStyle: renderStyle,
                     shootingStars: world.sky.stars, omens: world.sky.omens
                 )
@@ -1938,12 +2218,14 @@ struct CitySceneView: View {
                 hud(for: selectedPlot, isStale: refreshState == .stale || refreshState == .unavailable,
                     now: date, viewportHeight: viewport.height)
                     .background(CitySceneScrollOccluder())
+                    .avoidsCityTooltip()
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             if live, selectedPlotID == nil {
                 sceneStateChip(refreshState: refreshState)
                     .background(CitySceneScrollOccluder())
+                    .avoidsCityTooltip()
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -1956,6 +2238,8 @@ struct CitySceneView: View {
                 routeChip
             }
         }
+        .coordinateSpace(.named(CityTooltipHUD.coordinateSpace))
+        .onPreferenceChange(CityTooltipHUD.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
             guard let demand else { baseCoordinator.cancel(); return }
@@ -1967,11 +2251,11 @@ struct CitySceneView: View {
                          interacting: Bool, refreshState: SnapshotRefreshState) -> some View {
         let renderer = CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion,
                                     densityStages: world.densityStages, renderStyle: renderStyle, isInteracting: interacting)
-        return Canvas { [camera, band, selectedPlotID, bubble, hoverPoint = hover.point] context, size in
+        return Canvas { [camera, band, selectedPlotID, bubble, tooltipHUD, hoverPoint = hover.point] context, size in
             renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: world.palette.sample,
                                      palette: palette, camera: camera, band: band, frame: world.frame,
                                      refreshState: refreshState, hoverPoint: hoverPoint, selectedPlotID: selectedPlotID,
-                                     bubble: bubble, route: route, hitSink: hitSink)
+                                     bubble: bubble, route: route, hitSink: hitSink, tooltipHUD: tooltipHUD)
         }
     }
 
@@ -2049,7 +2333,8 @@ struct CitySceneView: View {
         size: CGSize,
         camera: CityCamera,
         band: ZoomBand,
-        storm: Bool
+        storm: Bool,
+        roadConditionID: UUID?
     ) -> CityBaseRenderKey {
         CityBaseRenderKey.make(
             scape: scape,
@@ -2062,7 +2347,8 @@ struct CitySceneView: View {
             band: band,
             storm: storm,
             content: baseContent,
-            renderStyle: store.preferences.cityRenderStyle
+            renderStyle: store.preferences.cityRenderStyle,
+            roadConditionID: roadConditionID
         )
     }
 
@@ -2073,7 +2359,8 @@ struct CitySceneView: View {
             staticPaths: staticPaths,
             sample: CityPalette.sample(for: key.paletteBucket),
             key: key,
-            cameraScale: cameraScale
+            cameraScale: cameraScale,
+            roadCondition: publication?.frame.roadCondition
         )
         baseCoordinator.request(key: key, delay: delay) {
             CityGroundPlate.render(request)
@@ -2210,6 +2497,7 @@ struct CitySceneView: View {
                 .strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)
         )
         .background(CitySceneScrollOccluder())
+        .avoidsCityTooltip()
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
     }
@@ -2236,6 +2524,7 @@ struct CitySceneView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(palette.sceneForeground.opacity(0.16), lineWidth: 0.5)
         )
+        .avoidsCityTooltip()
         .padding(10)
     }
 
@@ -2444,7 +2733,8 @@ struct CitySceneView: View {
         case let .plot(id), let .civicIsland(id):
             director.triggerPlotPulse(plotID: id, at: date)
             selectedPlotID = id
-        case .duck, .worksGate, .activity, .fantasy:
+        case .duck, .worksGate, .activity, .fantasy, .telemetryProp, .telemetryLink,
+             .ferryPier, .ferryTicketBooth, .abyssMonolith:
             break // Their click bubbles follow the painted entity.
         }
     }
@@ -2491,9 +2781,9 @@ func paletteDayFraction(date: Date, demo: Bool, calendar: Calendar = .current) -
     if demo {
         return (date.timeIntervalSinceReferenceDate / 90).truncatingRemainder(dividingBy: 1)
     }
-    let start = calendar.startOfDay(for: date)
-    let elapsed = date.timeIntervalSince(start)
-    return min(max(elapsed / 86_400, 0), 1.nextDown)
+    let local = date.timeIntervalSinceReferenceDate + Double(calendar.timeZone.secondsFromGMT(for: date))
+    let days = local / 86_400
+    return days - floor(days)
 }
 
 func quantizedLocalDayFraction(date: Date, cadence: TimeInterval, calendar: Calendar = .current) -> Double {

@@ -100,9 +100,14 @@ extension CityRenderer {
         let castAlpha = voxelFrame.lighting.geometryKey.castAlpha
         if castAlpha > 0 {
             var water = context
-            water.opacity *= Double(castAlpha) / 255
+            // Darker on the recessed water than on open paving, while still
+            // following the sun, moon and storm opacity of the shared cast.
             water.clip(to: staticPaths.river)
             water.clip(to: staticPaths.river.offsetBy(dx: 0, dy: CityWaterline.screenDrop))
+            for shade in CityBridgeArtwork.vaultShade {
+                water.fill(shade, with: .color(Self.shadowInk.opacity(0.22)))
+            }
+            water.opacity *= Double(castAlpha) * 1.36 / 255
             drawVoxelShadow(context: &water, key: "prop.bridge.water", at: origin, layer: .opaqueCast,
                             minimumStride: Int(CityBridge.modelScale), build: CityVoxelProps.bridgeWaterCaster)
         }

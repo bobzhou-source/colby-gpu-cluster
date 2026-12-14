@@ -51,8 +51,10 @@ enum CityPalette {
         /// Right-face diffuse-light contribution from the reference sun path.
         let diffuseRight: Double
 
-        /// Sun path progress across the daylight arc (0 sunrise ... 1 sunset).
+        /// Shared horizon track, traversed backwards by the moon.
         let sunProgress: Double
+        let sunOpacity: Double
+        var moonOpacity: Double { 1 - sunOpacity }
     }
 
     /// Dev-render pin, sampled from the same quantized key as the retained base.
@@ -78,6 +80,12 @@ enum CityPalette {
         return CityPaletteFrame(key: step, sample: sample(for: step))
     }
 
+    /// Only the retained terrain needs a cache bucket. The moving backdrop
+    /// follows the fractional clock even between base-layer refreshes.
+    static func skySample(date: Date, demo: Bool, calendar: Calendar = .current) -> Sample {
+        sample(t: pinnedDayFraction ?? paletteDayFraction(date: date, demo: demo, calendar: calendar))
+    }
+
     static func sample(for key: Int) -> Sample {
         if key >= 2_000 { return sample(t: Double(key - 2_000) / 10_000) }
         if key >= 1_000 { return sample(t: Double(key - 1_000) / 90) }
@@ -95,8 +103,15 @@ enum CityPalette {
         let lower = keyframes[index]
         let upper = keyframes[index + 1]
         let fraction = smooth(clamp((wrapped - lower.time) / max(0.000_001, upper.time - lower.time), 0, 1))
-        let sunProgress = clamp((wrapped - 0.25) / 0.5, 0, 1)
-        let dayAmount = (wrapped > 0.25 && wrapped < 0.75) ? sin(.pi * sunProgress) : 0
+        // Fold the clock at the horizons, easing the turnaround without
+        // changing the middle of the track (including the diagonal crossing).
+        let phase = 0.5 - abs(wrapped - 0.5)
+        let p = 1 - abs(1 - abs(2 * wrapped - 0.5))
+        let edge = min(p, 1 - p)
+        let u = min(1, edge / 0.04)
+        let eased = edge * u * (2 - u)
+        let sunProgress = p < 0.5 ? eased : 1 - eased
+        let dayAmount = phase > 0.25 ? sin(.pi * sunProgress) : 0
 
         return Sample(
             t: wrapped,
@@ -108,7 +123,8 @@ enum CityPalette {
             dayAmount: dayAmount,
             diffuseLeft: sin(sunProgress * .pi / 2),
             diffuseRight: cos(sunProgress * .pi / 2),
-            sunProgress: sunProgress
+            sunProgress: sunProgress,
+            sunOpacity: smooth(clamp((phase - 0.23) / 0.04, 0, 1))
         )
     }
 

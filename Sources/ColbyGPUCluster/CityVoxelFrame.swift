@@ -69,7 +69,7 @@ final class CityVoxelFrame {
     var storm: Bool { mood.tier == .storm }
     private static let density = Float(CityScale.groundTexelsPerWorldUnit)
     private static let cellSize = density * 8
-    static let maximumReceiverExtent: Float = 4
+    nonisolated static let maximumReceiverExtent: Float = 4
     private var cells: [SIMD2<Int>: [CityPixelLight]] = [:]
     var hasSurfaceLights: Bool { !cells.isEmpty }
     private struct LightCell {
@@ -309,11 +309,12 @@ final class CityVoxelFrame {
         let key = StampKey(color: color, heading: heading)
         if let image = stamps[key] { return image }
         let beam = heading.map { CityPixelLighting.beamDirections[$0] }
-        let n = 65
+        let radius: Float = beam == nil ? 14 : 32
+        let n = 2 * Int(radius) + 1
         var bytes = [UInt8](repeating: 0, count: n * n * 4)
         for y in 0..<n {
             for x in 0..<n {
-                let dx = Float(x - 32) / 32, dy = Float(y - 32) / 32
+                let dx = (Float(x) - radius) / radius, dy = (Float(y) - radius) / radius
                 let f = max(0, 1 - dx * dx - dy * dy)
                 var strength = f * f
                 if let beam {
@@ -416,12 +417,13 @@ extension CityRenderer {
         // Streets stay lit at every zoom. The full-map view thins the lamp
         // rows to every other post so its light count stays flat.
         let lampStride = band == .province ? 2 : 1
-        for (index, lamp) in scape.lamps.enumerated()
-        where index % lampStride == 0 && visible.contains(IsoProjection.project(lamp.0, lamp.1))
-            && !isCivicRoadPoint(lamp, chasm: chasm) {
-            guard !power.lampOut(CGPoint(x: lamp.0, y: lamp.1)) else { continue }
+        for index in staticPaths.lampIndex.indices(intersecting: visible) where index % lampStride == 0 {
+            let lamp = scape.lamps[index]
+            guard !isCivicRoadPoint(lamp, chasm: chasm) else { continue }
+            let level = streetLampLevel(at: CGPoint(x: lamp.0, y: lamp.1))
+            guard level > 0 else { continue }
             field.emit(SIMD3(Float(lamp.0), Float(lamp.1), CityVoxelProps.lanternLightHeight),
-                       0xffad51, 6.6, 1.72)
+                       0xffad51, 6.6, Float(1.72 * level))
         }
         // Signal heads cast their aspect onto the arm and the asphalt after
         // dusk and in the wet, at the bands that draw the masts.
@@ -439,7 +441,13 @@ extension CityRenderer {
         if field.sample.night > 0.02 || field.policy.scaffoldWorkLampsOn {
             for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) {
                 gatherRisingScaffoldLights(into: field, plot: plot, date: date)
-                for building in visiblePavilions(for: plot) {
+                guard power.stage(for: plot.id) != .reclaimed else { continue }
+                let stage = densityStage(for: plot)
+                for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: stage) {
+                    if band == .street {
+                        let bounds = CityVoxelBuildings.worldBounds(plot: plot, building: building).projectedBounds
+                        guard CityRenderPlan.lightBounds(for: bounds).intersects(plan.visibleRect) else { continue }
+                    }
                     let lights = voxelBuildingLights(for: plot, building: building, sample: field.sample, date: date)
                     guard !lights.isEmpty else { continue }
                     let p = CityVoxelBuildings.origin(plot: plot, building: building)

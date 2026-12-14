@@ -121,6 +121,14 @@ final class CityDepthScratch: @unchecked Sendable {
     }
 }
 
+enum CityTelemetryProp: String, Equatable {
+    case dispatchCrates, reservationStanchions, releaseBeacon, vramTank, ownPennant
+}
+
+enum CityTelemetryLocator {
+    case reservation, pickup
+}
+
 enum CityHitTarget: Equatable {
     case plot(String)
     case agent(String)
@@ -138,6 +146,11 @@ enum CityHitTarget: Equatable {
     case picnic(String)
     case activity(CityWorldDirector.ActivityKind)
     case civicIsland(String)
+    case telemetryProp(CityTelemetryProp, plotID: String)
+    case telemetryLink(String)
+    case ferryPier
+    case ferryTicketBooth
+    case abyssMonolith
     case fantasy(CityFantasyKind)
 
     var plotID: String? {
@@ -156,16 +169,95 @@ final class CitySceneHitSink {
     func appendProjected(_ items: [CitySceneEntity]) { entities.append(contentsOf: items) }
     private var camera = CityCamera(scale: 1, translation: .zero)
     private var canyonRim: CGRect?
+    private var hitCurves: [String: CityHitCurve] = [:]
+    private var hitStamps: [String: CityVoxelCache.Stamp] = [:]
+    private var locatorCandidates: [(CitySceneEntity, CityTelemetryLocator)] = []
+    private var locatorRevision: UUID?
+    private var locatorVisibility: [String: (position: CGPoint, exposed: Bool)] = [:]
+
+    var hasLocatorCandidates: Bool { !locatorCandidates.isEmpty }
 
     func beginFrame(camera: CityCamera, canyonRim: CGRect? = nil) {
         self.camera = camera
         self.canyonRim = canyonRim
         entities.removeAll(keepingCapacity: true)
+        hitCurves.removeAll(keepingCapacity: true)
+        hitStamps.removeAll(keepingCapacity: true)
+        locatorCandidates.removeAll(keepingCapacity: true)
     }
 
-    func record(_ entity: CitySceneEntity) {
+    func record(_ entity: CitySceneEntity, curve: CityHitCurve? = nil, stamp: CityVoxelCache.Stamp? = nil,
+                locator: CityTelemetryLocator? = nil) {
         guard entity.hitTarget != nil, !entity.projectedVisualBounds.isEmpty else { return }
-        entities.append(entity.onScreen(camera: camera))
+        let projected = entity.onScreen(camera: camera)
+        entities.append(projected)
+        if let curve { hitCurves[entity.id] = curve }
+        if let stamp { hitStamps[entity.id] = stamp }
+        if let locator { locatorCandidates.append((projected, locator)) }
+    }
+
+    /// Only stable sites (a stanchion or a parked pickup) register here.
+    /// Resolve painted exposure once per observation/position, not every tick.
+    /// A clipped sprite cannot establish whether the rest of it is visible.
+    func forEachHiddenLocator(revision: UUID, viewport: CGRect,
+                              _ draw: (CitySceneEntity, CityTelemetryLocator, CGPoint) -> Void) {
+        guard !locatorCandidates.isEmpty else { return }
+        if locatorRevision != revision {
+            locatorRevision = revision
+            locatorVisibility.removeAll(keepingCapacity: true)
+        }
+        for (entity, style) in locatorCandidates {
+            let bounds = entity.visualBounds
+            guard viewport.contains(bounds) else { continue }
+            let site = entity.anchor
+            let position = CGPoint(x: site.x, y: site.y)
+            let exposed: Bool
+            if let cached = locatorVisibility[entity.id], cached.position == position {
+                exposed = cached.exposed
+            } else {
+                exposed = hasPaintedExposure(entity, in: bounds)
+                locatorVisibility[entity.id] = (position, exposed)
+            }
+            if !exposed {
+                draw(entity, style, camera.apply(IsoProjection.project(site.x, site.y, site.z)))
+            }
+        }
+    }
+
+    private func hasPaintedExposure(_ candidate: CitySceneEntity, in bounds: CGRect) -> Bool {
+        for row in 0..<5 {
+            for column in 0..<5 {
+                let point = CGPoint(x: bounds.minX + (CGFloat(column) + 0.5) * bounds.width / 5,
+                                    y: bounds.minY + (CGFloat(row) + 0.5) * bounds.height / 5)
+                if entity(at: point)?.id == candidate.id { return true }
+            }
+        }
+        return false
+    }
+
+    func recordLocator(for entity: CitySceneEntity, in screenRect: CGRect) {
+        let projectedRect = CGRect(origin: camera.invert(screenRect.origin),
+                                   size: CGSize(width: screenRect.width / camera.scale,
+                                                height: screenRect.height / camera.scale))
+        record(.init(id: "locator-\(entity.id)", layer: .overlayUI, anchor: entity.anchor, sortKey: entity.sortKey,
+                     box: entity.box, projectedVisualBounds: projectedRect, hitTarget: entity.hitTarget))
+    }
+
+    /// Roof markers are painted inside their host's depth item. Record them
+    /// at the same moment rather than giving them an independent depth order.
+    func recordRoofProp(_ prop: CityTelemetryProp, plotID: String, at anchor: CityWorldAnchor) {
+        let extents: (x: Int, y: Int, width: Int, depth: Int, bottom: Int, top: Int)
+        switch prop {
+        case .releaseBeacon: extents = (-9, -9, 18, 18, 0, 37)
+        case .vramTank: extents = (-21, -15, 42, 30, 0, 42)
+        case .ownPennant: extents = (-6, -10, 48, 24, 0, 55)
+        case .dispatchCrates, .reservationStanchions: preconditionFailure("Not a roof prop")
+        }
+        let box = CityWorldBox(x: anchor.x + CityScale.world(extents.x), y: anchor.y + CityScale.world(extents.y),
+                               w: CityScale.world(extents.width), d: CityScale.world(extents.depth),
+                               z0: anchor.z + CityScale.world(extents.bottom), z1: anchor.z + CityScale.world(extents.top))
+        record(.init(id: "telemetry-\(plotID)-\(prop.rawValue)", anchor: anchor, sortKey: box.centroidKey, box: box,
+                     hitTarget: .telemetryProp(prop, plotID: plotID), hitsProjectedBox: true))
     }
 
     func target(at point: CGPoint) -> CityHitTarget? {
@@ -173,7 +265,14 @@ final class CitySceneHitSink {
     }
 
     func entity(at point: CGPoint) -> CitySceneEntity? {
+        var padded: CitySceneEntity?
         for entity in entities.reversed() where entity.hitBounds.contains(point) {
+            if case .telemetryLink = entity.hitTarget, let curve = hitCurves[entity.id],
+               !curve.contains(camera.invert(point), scale: camera.scale) {
+                continue
+            }
+            if let stamp = hitStamps[entity.id], entity.visualBounds.contains(point),
+               !stamp.paints(point, in: entity.visualBounds) { continue }
             if entity.hitsProjectedBox {
                 // Along the isometric sightline, increasing z increases
                 // x and y equally. One shared offset must intersect all three
@@ -189,13 +288,22 @@ final class CitySceneHitSink {
                 let near = min(box.maxX - p.x, box.maxY - p.y, box.maxZ * zToXY)
                 if far > near { continue }
             }
-            return entity
+            // A neighbor's minimum-size halo helps on bare backdrop; it
+            // must not steal the painted body of another nearby small actor.
+            if entity.minimumHitRadius == 0 { return padded ?? entity }
+            if entity.visualBounds.contains(point) { return entity }
+            if padded == nil { padded = entity }
         }
-        return nil
+        return padded
     }
 
-    func visualBounds(for target: CityHitTarget, entityID: String) -> CGRect? {
-        entities.last(where: { $0.hitTarget == target && $0.id == entityID })?.visualBounds
+    func bubbleAnchor(for target: CityHitTarget, entityID: String, viewport: CGRect) -> CGPoint? {
+        guard let entity = entities.last(where: { $0.hitTarget == target && $0.id == entityID }),
+              viewport.intersects(entity.visualBounds) else { return nil }
+        if let curve = hitCurves[entityID] {
+            return camera.apply(curve.point(at: 0.5))
+        }
+        return CGPoint(x: entity.visualBounds.midX, y: entity.visualBounds.minY)
     }
 }
 

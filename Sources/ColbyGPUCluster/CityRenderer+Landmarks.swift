@@ -429,8 +429,8 @@ extension CityRenderer {
         let gateMinX = gate.map { $0.x + 2.8 } ?? (civicBounds.minX - 4.0)
         let minX = max(safeTerrain.minX, max(gateMinX, civicBounds.minX - 4.5))
         let minY = max(safeTerrain.minY, civicBounds.minY - 2.6)
-        let maxX = min(safeTerrain.maxX, civicBounds.maxX + 4.5)
-        let maxY = min(safeTerrain.maxY, civicBounds.maxY + 3.0)
+        let maxX = min(safeTerrain.maxX, civicBounds.maxX + 6.0)
+        let maxY = min(safeTerrain.maxY, civicBounds.maxY + 5.5)
         guard maxX > minX, maxY > minY else { return nil }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
@@ -614,13 +614,61 @@ extension CityRenderer {
 
         let geometry = CityRenderPolicies.searchlightGeometry(apex: apex, angle: angle, cameraScale: cameraScale, target: target)
         let teal = Color(red: 0.31, green: 0.89, blue: 0.76)
-        // The hero light of the night: a layered wedge — soft outer edge, hot
-        // core, and a near-white spine — bright enough to read at 1x while the
-        // capped geometry keeps its bounded screen footprint. Daylight relaxes it.
         let nightBoost = 0.35 + 0.65 * sample.night
-        // Beams fade to clear at the tip: a beam that ends mid-air should
-        // dissolve, not stop, and neighboring rooftops it crosses stay
-        // readable instead of taking a hard teal band.
+        if renderStyle == .voxel {
+            let grid = CityPixelGrid(pitch: max(CityPixelGrid.texel * 2,
+                                               ceil(1 / (max(0.01, cameraScale) * CityPixelGrid.texel)) * CityPixelGrid.texel))
+            let width = CGVector(dx: geometry.left.x - geometry.tip.x, dy: geometry.left.y - geometry.tip.y)
+            grid.fillShaft(&context, from: apex, to: geometry.tip, near: .zero, far: width,
+                           color: teal, bands: [0.21, 0.15, 0.095, 0.045].map { $0 * nightBoost })
+            let core = CGVector(dx: width.dx * 0.45, dy: width.dy * 0.45)
+            grid.fillShaft(&context, from: apex, to: geometry.tip, near: .zero, far: core,
+                           color: Color(red: 0.62, green: 0.97, blue: 0.88),
+                           bands: [0.27, 0.17, 0.09, 0.025].map { $0 * nightBoost })
+            var spine = Path()
+            let reach = CGPoint(x: apex.x + (geometry.tip.x - apex.x) * 0.49,
+                                y: apex.y + (geometry.tip.y - apex.y) * 0.49)
+            grid.addLine(&spine, from: apex, to: reach, dash: 5, gap: 2)
+            context.fill(spine, with: .color(CalmCityStyle.paper.color.opacity(0.32 * nightBoost)))
+        } else {
+            drawSmoothSearchlight(context: &context, apex: apex, geometry: geometry, teal: teal,
+                                  nightBoost: nightBoost, cameraScale: cameraScale)
+        }
+
+        if !hideProjectorBox {
+            let ink = Color(red: 0.02, green: 0.03, blue: 0.09).opacity(0.9)
+            let fixtureScale = 1 / max(cameraScale, 0.01)
+            drawOutlinedVoxelBox(
+                context: &context,
+                at: apex,
+                w: 1.12 * fixtureScale,
+                d: 0.94 * fixtureScale,
+                h: 0.20 * fixtureScale,
+                z0: -0.65 * fixtureScale,
+                top: Color(red: 0.22, green: 0.68, blue: 0.67),
+                se: Color(red: 0.10, green: 0.30, blue: 0.34),
+                sw: Color(red: 0.07, green: 0.22, blue: 0.28),
+                ink: ink,
+                outlineWidth: fixtureScale
+            )
+            drawOutlinedVoxelBox(
+                context: &context,
+                at: apex,
+                w: 0.62 * fixtureScale,
+                d: 0.54 * fixtureScale,
+                h: 0.45 * fixtureScale,
+                z0: -0.45 * fixtureScale,
+                top: Color(red: 0.91, green: 0.97, blue: 0.96),
+                se: teal.opacity(0.86),
+                sw: Color(red: 0.20, green: 0.61, blue: 0.63),
+                ink: ink,
+                outlineWidth: fixtureScale
+            )
+        }
+    }
+
+    private func drawSmoothSearchlight(context: inout GraphicsContext, apex: CGPoint, geometry: CitySearchlightGeometry,
+                                       teal: Color, nightBoost: Double, cameraScale: CGFloat) {
         var wedge = Path()
         wedge.move(to: apex)
         wedge.addLine(to: geometry.left)
@@ -667,38 +715,6 @@ extension CityRenderer {
                 endPoint: geometry.tip
             )
         )
-
-        if !hideProjectorBox {
-            let ink = Color(red: 0.02, green: 0.03, blue: 0.09).opacity(0.9)
-            let fixtureScale = 1 / max(cameraScale, 0.01)
-            drawOutlinedVoxelBox(
-                context: &context,
-                at: apex,
-                w: 1.12 * fixtureScale,
-                d: 0.94 * fixtureScale,
-                h: 0.20 * fixtureScale,
-                z0: -0.65 * fixtureScale,
-                top: Color(red: 0.22, green: 0.68, blue: 0.67),
-                se: Color(red: 0.10, green: 0.30, blue: 0.34),
-                sw: Color(red: 0.07, green: 0.22, blue: 0.28),
-                ink: ink,
-                outlineWidth: fixtureScale
-            )
-            drawOutlinedVoxelBox(
-                context: &context,
-                at: apex,
-                w: 0.62 * fixtureScale,
-                d: 0.54 * fixtureScale,
-                h: 0.45 * fixtureScale,
-                z0: -0.45 * fixtureScale,
-                top: Color(red: 0.91, green: 0.97, blue: 0.96),
-                se: teal.opacity(0.86),
-                sw: Color(red: 0.20, green: 0.61, blue: 0.63),
-                ink: ink,
-                outlineWidth: fixtureScale
-            )
-        }
-
     }
 
     // MARK: - Kaiju (sprite and procedural fallback)

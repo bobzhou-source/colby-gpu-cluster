@@ -156,7 +156,9 @@ final class SiteLifecycleLedger {
                     || (plot.isCivic && (node.cpu?.allocated ?? 0) > 0)
                 let protected = leases.contains(plot.id) || reserved.contains(node.name)
                 let occupancy: SiteLifecycle.Occupancy
-                if allocated { occupancy = .allocated }
+                // A verified crash wins over allocations left in the scheduler's tables.
+                if health == .collapsed { occupancy = .unavailable }
+                else if allocated { occupancy = .allocated }
                 else if protected { occupancy = .reserved }
                 else if health != nil || plot.mode == .closed { occupancy = .unavailable }
                 else if leaseGap || reservationGap || plot.mode != .vacant { occupancy = .unknown }
@@ -167,18 +169,23 @@ final class SiteLifecycleLedger {
                           let usage = device.utilizationPercent, (0...100).contains(usage) {
                     occupancy = .free
                 } else { occupancy = .unknown }
+                let wasCrashed = row.health == RuinTier.collapsed.rawValue
+                let crashed = health == .collapsed
                 row.health = health?.rawValue
+                // The same dormant clock advances on verified idle or verified
+                // down samples, but an interval cannot straddle a crash or recovery.
+                if crashed != wasCrashed { row.idle = 0 }
                 if occupancy != .unknown {
                     uncertain = false
-                    if occupancy == .free {
+                    if occupancy == .free || crashed {
                         // Host last-busy is authoritative only for a wholly idle host.
                         // A busy sibling must not continually reset a free GPU.
-                        let busy = node.lastBusyAt.flatMap { node.status == .idle && $0 <= stamp ? $0 : nil }
+                        let busy = node.lastBusyAt.flatMap { !crashed && node.status == .idle && $0 <= stamp ? $0 : nil }
                         if let busy, busy > (row.busy ?? .distantPast) {
                             row.busy = busy
                             if busy > (row.verified ?? .distantPast) { row.idle = 0 }
                         }
-                        if let start = open[key] {
+                        if crashed == wasCrashed, let start = open[key] {
                             let elapsed = stamp.timeIntervalSince(start)
                             if elapsed > 0, elapsed <= maximumGap {
                                 row.idle += stamp.timeIntervalSince(max(start, row.busy ?? start))
@@ -201,7 +208,8 @@ final class SiteLifecycleLedger {
             }
             result[plot.id] = SiteLifecycle(health: row.health.flatMap(RuinTier.init(rawValue:)),
                                            occupancy: row.occupancy, lastConfirmedBusyAt: row.busy,
-                                           lastVerifiedAt: row.verified, verifiedIdle: row.idle,
+                                           lastVerifiedAt: row.verified,
+                                           verifiedIdle: row.health == RuinTier.collapsed.rawValue ? 0 : row.idle,
                                            abandonment: durations.stage(after: row.idle), uncertain: uncertain)
         }
         open = nextOpen

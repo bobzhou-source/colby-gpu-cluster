@@ -77,7 +77,11 @@ struct CityNavGraph: Sendable {
     let campLoops: [[Int]]
 
     init(scape: CityScape, occupancy: CityOccupancy, groundBounds: CGRect,
-         campgrounds: [CitySceneStaticPaths.Campground] = []) {
+         campgrounds: [CitySceneStaticPaths.Campground] = [], roadClosures: CityRoadClosures = .empty) {
+        var occupancy = occupancy
+        for footprint in roadClosures.footprints {
+            occupancy.register(rect: footprint, tag: .activity)
+        }
         let built = NavGraphBuilder(scape: scape, occupancy: occupancy, groundBounds: groundBounds,
                                     campgrounds: campgrounds).build()
         nodes = built.nodes

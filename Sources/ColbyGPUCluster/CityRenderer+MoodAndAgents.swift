@@ -77,11 +77,16 @@ extension CityRenderer {
                     IsoProjection.project(plot.x - grow, plot.y + plot.d + grow, z),
                 ]
                 var path = Path()
-                path.addLines(corners)
-                path.closeSubpath()
                 let fade = reduceMotion ? 0.6 : (1 - wave)
-                context.stroke(path, with: .color(status.pigment.color.opacity(0.85 * fade)), lineWidth: 1.6)
-                context.fill(path, with: .color(status.pigment.color.opacity(0.10 * fade)))
+                if renderStyle == .voxel {
+                    CityPixelGrid.effect.addPolyline(&path, corners, closed: true, dash: 6, gap: 3)
+                    context.fill(path, with: .color(status.pigment.color.opacity(0.85 * fade)))
+                } else {
+                    path.addLines(corners)
+                    path.closeSubpath()
+                    context.stroke(path, with: .color(status.pigment.color.opacity(0.85 * fade)), lineWidth: 1.6)
+                    context.fill(path, with: .color(status.pigment.color.opacity(0.10 * fade)))
+                }
             }
         }
     }
@@ -214,13 +219,12 @@ extension CityRenderer {
     }
 
     /// Ground decals of the weather: cloud shadows always drift; surge and
-    /// storm add puddle ripples on asphalt and paved courtyards.
+    /// storm add slate puddles and rain ripples on surviving asphalt.
     func drawMoodGround(
         context: inout GraphicsContext,
         mood: ClusterMood,
         policy: CityWorldPolicy,
         plan: CityRenderPlan,
-        receivers: CitySurfaceShadows,
         sample: CityPalette.Sample,
         time: TimeInterval
     ) {
@@ -232,28 +236,18 @@ extension CityRenderer {
         )
         CityWeatherFX.drawCloudShadows(shadows, in: &context, sample: sample)
         guard policy.wet else { return }
-        // Ground gets its own bounded ripple budget; plaza rings shouldn't
-        // disappear because a long boulevard fills the street budget first.
-        let visible = plan.viewport.insetBy(dx: -12, dy: -12)
+        let index = roadCondition?.puddleIndex ?? staticPaths.puddleIndex
+        let visible = index.indices(intersecting: plan.viewport)
+        guard !visible.isEmpty else { return }
+        let anchors = roadCondition?.puddles ?? staticPaths.puddleAnchors
+        let road = visible.map { anchors[$0] }
         let intensity = mood.tier == .storm ? 1.0 : 0.5
-        var road: [CityRoadNetwork.Puddle] = []
-        var plazas: [String: [CityRoadNetwork.Puddle]] = [:]
-        for anchor in staticPaths.puddleAnchors where visible.contains(anchor.projected) {
-            if anchor.z == 0 {
-                road.append(anchor)
-            } else if let id = receiver(x: anchor.center.x, y: anchor.center.y, z: anchor.z, plan: plan) {
-                plazas[id, default: []].append(anchor)
-            }
-        }
-        let drawWet: ([CityRoadNetwork.Puddle], inout GraphicsContext) -> Void = { anchors, canvas in
-            CityWeatherFX.drawPuddles(anchors, in: &canvas, sample: sample, intensity: intensity)
-            let ripples = CityWeatherFX.puddleRipples(time: time, anchors: anchors, intensity: intensity)
-            CityWeatherFX.drawPuddleRipples(ripples, in: &canvas, sample: sample)
-        }
-        drawWet(road, &context)
-        for (id, anchors) in plazas {
-            receivers.add(on: id) { canvas in drawWet(anchors, &canvas) }
-        }
+        var pavement = context
+        pavement.clip(to: roadCondition?.asphalt ?? staticPaths.asphalt)
+        CityWeatherFX.drawPuddles(roadCondition?.puddleInk ?? staticPaths.puddleInk, visible: visible,
+                                  in: &pavement, sample: sample, intensity: intensity)
+        let ripples = CityWeatherFX.puddleRipples(time: time, anchors: road, intensity: intensity)
+        CityWeatherFX.drawPuddleRipples(ripples, in: &pavement, sample: sample)
     }
 
     func telemetryQueueEmote(jobID: String?) -> String? {
@@ -266,7 +260,7 @@ extension CityRenderer {
     }
 
     func enqueueTelemetry(queue: inout CityLiveQueue, plan: CityRenderPlan, frame: CityFrameState,
-                          sample: CityPalette.Sample, band: ZoomBand, date: Date) {
+                          sample: CityPalette.Sample, band: ZoomBand, date: Date, hitSink: CitySceneHitSink? = nil) {
         let data = frame.directives.telemetry
         let time = reduceMotion ? 0 : date.timeIntervalSinceReferenceDate
         let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm)
@@ -298,25 +292,32 @@ extension CityRenderer {
                 enqueueTelemetryProp(queue: &queue, view: plan.visibleRect, id: "\(plot.id)-reserved",
                                      key: "telemetry.reserved", anchor: anchor, radius: 0.43,
                                      height: CityScale.world(22), layer: layer, angle: propAngle,
-                                     caster: groundCaster, receiver: plot.id, build: CityVoxelProps.reservationStanchions)
+                                     target: .telemetryProp(.reservationStanchions, plotID: plot.id),
+                                     caster: groundCaster, receiver: plot.id, hitSink: hitSink, locator: .reservation,
+                                     build: CityVoxelProps.reservationStanchions)
             }
             if freeing {
                 enqueueTelemetryProp(queue: &queue, view: plan.visibleRect, id: "\(plot.id)-dispatch-crates",
                                      key: "telemetry.dispatch-crates",
                                      anchor: CityWorldAnchor(x: site.staging.x, y: site.staging.y, z: site.staging.z + lift),
-                                     radius: 0.49, height: CityScale.world(33), layer: layer, caster: groundCaster, receiver: plot.id,
+                                     radius: 0.49, height: CityScale.world(34), layer: layer,
+                                     target: .telemetryProp(.dispatchCrates, plotID: plot.id),
+                                     caster: groundCaster, receiver: plot.id, hitSink: hitSink,
                                      build: CityVoxelProps.dispatchCrates)
             }
         }
         if !frame.policy.wet, !data.links.isEmpty {
-            enqueueTelemetryLinks(queue: &queue, plan: plan, links: data.links, time: time, night: sample.night)
+            enqueueTelemetryLinks(queue: &queue, plan: plan, links: data.links, time: time,
+                                  night: sample.night, hitSink: hitSink)
         }
     }
 
     private func enqueueTelemetryProp(queue: inout CityLiveQueue, view: CGRect, id: String,
                                       key: String, anchor: CityWorldAnchor, radius: CGFloat, height: CGFloat,
                                       layer: CityLiveLayer = .world,
-                                      angle: Int = 0, caster: CityRenderer? = nil, receiver: String? = nil,
+                                      angle: Int = 0, target: CityHitTarget,
+                                      caster: CityRenderer? = nil, receiver: String? = nil,
+                                      hitSink: CitySceneHitSink?, locator: CityTelemetryLocator? = nil,
                                       build: @escaping () -> CityVoxelStack) {
         let box = CityWorldBox.around(x: anchor.x, y: anchor.y, radius: radius, z0: anchor.z, z1: anchor.z + height)
         let bounds = box.projectedBounds
@@ -327,15 +328,19 @@ extension CityRenderer {
                 caster.drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: anchor.z, build: build)
             }
         }
-        queue.enqueue(.init(id: "telemetry-\(id)", layer: layer, anchor: anchor, sortKey: box.centroidKey,
-                            box: box, screenBounds: bounds)) { ctx in
+        let hit = hitSink.map { _ in
+            CitySceneEntity(id: "telemetry-\(id)", layer: layer, anchor: anchor, sortKey: box.centroidKey,
+                            box: box, screenBounds: bounds, hitTarget: target, minimumHitRadius: 4)
+        }
+        queue.enqueue(.init(layer: layer, sortKey: box.centroidKey, box: box, screenBounds: bounds)) { ctx in
             drawVoxel(context: &ctx, key: key, at: point, angle: angle, surfaceZ: anchor.z,
-                      nearbyLights: caster != nil, build: build)
+                      nearbyLights: caster != nil, hitSink: hitSink, hit: hit, locator: locator, build: build)
         }
     }
 
     private func enqueueTelemetryLinks(queue: inout CityLiveQueue, plan: CityRenderPlan,
-                                       links: [CityTelemetryDirectives.Link], time: Double, night: Double) {
+                                       links: [CityTelemetryDirectives.Link], time: Double, night: Double,
+                                       hitSink: CitySceneHitSink?) {
         // A roof may serve several links; resolve its live pose just once.
         var anchors: [String: CityWorldAnchor] = [:]
         func roof(_ id: String) -> CityWorldAnchor? {
@@ -370,26 +375,29 @@ extension CityRenderer {
             // Don't draw a disconnected arc across a zoomed street. At
             // least one of the linked rooftops must be in the viewport.
             guard plan.viewport.contains(a) || plan.viewport.contains(b) else { continue }
-            func point(_ t: CGFloat) -> CGPoint {
-                let s = 1 - t
-                return CGPoint(x: s * s * a.x + 2 * s * t * crest.x + t * t * b.x,
-                               y: s * s * a.y + 2 * s * t * crest.y + t * t * b.y)
-            }
+            let curve = CityHitCurve(start: a, control: crest, end: b)
             let id = "telemetry-link-\(link.jobID)-\(link.sourcePlotID)-\(link.destinationPlotID)"
             queue.enqueue(.init(id: id, layer: .aerial, anchor: from, sortKey: from.x + from.y,
                                 screenBounds: bounds)) { ctx in
+                if let hitSink {
+                    hitSink.record(.init(id: id, layer: .aerial, anchor: from, sortKey: from.x + from.y,
+                                         projectedVisualBounds: bounds, hitTarget: .telemetryLink(link.jobID)), curve: curve)
+                }
                 var trail = Path(), packets = Path(), sparks = Path()
-                let count = min(256, max(8, Int(span / (6 * CityFantasyFX.texel))))
-                for tick in 0...count {
-                    CityFantasyFX.addTexel(&trail, point(CGFloat(tick) / CGFloat(count)), 2)
+                let grid = CityPixelGrid.detail
+                let count = min(48, max(8, Int(span / (grid.pitch * 9))))
+                for tick in 0..<count {
+                    let x = CGFloat(tick) / CGFloat(count)
+                    let y = (CGFloat(tick) + 0.61) / CGFloat(count)
+                    grid.addLine(&trail, from: curve.point(at: x), to: curve.point(at: y))
                 }
                 CityFantasyFX.fill(&ctx, trail, 0x88CFFA, 0.4 + 0.28 * night)
                 for index in 0..<3 {
                     let t = CGFloat(CityWorldDirector.positiveRemainder(
                         (reduceMotion ? 0.12 : time * 0.48) + seed + Double(index) / 3, 1))
-                    let p = point(t)
-                    CityFantasyFX.addTexel(&packets, p, 4)
-                    CityFantasyFX.addTexel(&sparks, p, 2)
+                    let p = curve.point(at: t)
+                    grid.addCell(&packets, at: p, cells: 2)
+                    grid.addCell(&sparks, at: p)
                 }
                 CityFantasyFX.fill(&ctx, packets, 0x78C7FA, 0.9)
                 CityFantasyFX.fill(&ctx, sparks, 0xF4FAFF, 1)
@@ -413,14 +421,8 @@ extension CityRenderer {
                 let p = CGPoint(x: center.x + width * relative,
                                 y: center.y + height * (CGFloat(index - 1) * 0.26 + CGFloat(drift) * 0.10))
                 let radius = width * (index == 1 ? 0.42 : 0.36)
-                var haze = ctx
-                haze.translateBy(x: p.x, y: p.y)
-                haze.scaleBy(x: 1, y: height * 0.34 / radius)
-                haze.fill(Path(ellipseIn: CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)),
-                          with: .radialGradient(
-                            Gradient(colors: [mist.opacity(index == 1 ? 0.30 : 0.21), .clear]),
-                            center: .zero, startRadius: 0, endRadius: radius
-                          ))
+                CityPixelGrid.wash(&ctx, at: p, rx: radius, ry: height * 0.34,
+                                   color: mist.opacity(index == 1 ? 0.30 : 0.21))
             }
         }
     }
@@ -856,7 +858,7 @@ extension CityRenderer {
         time: TimeInterval,
         policy: CityWorldPolicy,
         flash: Double,
-        lightningTargets: (CGFloat?, CGFloat?)
+        lightningTargets: (CGPoint?, CGPoint?)
     ) {
         // Motes are budgeted per screen (40 anchor trees in view), so pick
         // them from the viewport itself rather than the culling rect.
@@ -1147,9 +1149,11 @@ extension CityRenderer {
 
         func shadow(x: CGFloat, y: CGFloat, z: CGFloat, radius: CGFloat) {
             guard let lighting = caster.shadowLighting else { return }
-            let ground = IsoProjection.project(x, y, scene.z)
+            let height = z - scene.z
+            let shift = lighting.displacement(height: height)
+            let ground = IsoProjection.project(x + shift.width, y + shift.height, scene.z)
             queue.shadows.add(on: receiver) { ctx in
-                Self.airborneShadow(in: &ctx, at: ground, radius: radius, height: z - scene.z,
+                Self.airborneShadow(in: &ctx, at: ground, radius: radius, height: height,
                                     lighting: lighting, opacity: opacity)
             }
         }
@@ -1179,7 +1183,7 @@ extension CityRenderer {
                 }
             }
         case .kite:
-            guard voxelFrame?.policy.kitesFlying != false,
+            guard !storm, voxelFrame?.policy.kitesFlying != false,
                   let flyer = participants.first(where: { $0.activity == .kite && !$0.shelteredIndoors && $0.opacity > 0 })
             else { return }
             let wind = 0.65 + 1.6 * windAllocation
@@ -1200,7 +1204,7 @@ extension CityRenderer {
                 let hand = IsoProjection.project(flyer.x, flyer.y + CityScale.world(4), flyer.z + CityScale.world(11))
                 let knot = IsoProjection.project(x, y, z - CityScale.world(1))
                 var string = Path()
-                CityFantasyFX.addThread(&string, from: hand, to: knot)
+                CityPixelGrid(pitch: 2 * CityPixelGrid.texel).addLine(&string, from: hand, to: knot)
                 ctx.fill(string, with: .color(outlineInk(sample).opacity(0.75 * opacity)))
                 if voxelFrame != nil {
                     let index = Int(time * 5 * wind) & 3
@@ -1292,10 +1296,7 @@ extension CityRenderer {
         let r = radius * (0.5 + 0.5 * fade)
         let alpha = lighting.shadowOpacity * opacity * (0.35 + 0.65 * fade)
         guard alpha > 0.005 else { return }
-        for (grow, weight) in [(1.45, 0.4), (1.0, 0.75)] as [(CGFloat, Double)] {
-            let rx = r * grow * IsoProjection.s * 1.414, ry = r * grow * IsoProjection.fy * 1.414
-            context.fill(Path(ellipseIn: CGRect(x: ground.x - rx, y: ground.y - ry, width: 2 * rx, height: 2 * ry)),
-                         with: .color(Self.shadowInk.opacity(alpha * weight)))
-        }
+        CityPixelGrid.wash(&context, at: ground, rx: r * IsoProjection.s * 2, ry: r * IsoProjection.fy * 2,
+                           color: Self.shadowInk.opacity(alpha))
     }
 }

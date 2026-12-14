@@ -737,6 +737,24 @@ extension CityRenderer {
         fill(context: &context, topFace, color: top)
     }
 
+    func streetLampLevel(at point: CGPoint) -> Double {
+        let stage = roadCondition?.lampStage(at: point) ?? .maintained
+        guard stage < .overgrown, !power.lampOut(point) else { return 0 }
+        return stage == .weathered ? 0.55 : 1
+    }
+
+    /// Three hard-edged rows, drawn at the authored pixel scale rather than
+    /// blurring a circle around the lantern or its ground contact.
+    private func lampGlowPatch(at point: CGPoint, rx: CGFloat, ry: CGFloat) -> Path {
+        var path = Path()
+        path.addRect(CGRect(x: point.x - rx, y: point.y - ry / 3, width: 2 * rx, height: 2 * ry / 3))
+        for sign: CGFloat in [-1, 1] {
+            let y = point.y + (sign < 0 ? -ry : ry / 3)
+            path.addRect(CGRect(x: point.x - rx * 0.62, y: y, width: rx * 1.24, height: 2 * ry / 3))
+        }
+        return path
+    }
+
     func drawStreetLampPools(
         context: inout GraphicsContext,
         visibleRect: CGRect,
@@ -745,51 +763,22 @@ extension CityRenderer {
         stride: Int = 1,
         chasm: CGRect?
     ) {
-        let usesPixelPools = spriteAtlas.hasSprite(key: "prop.lantern")
         let poolColor = Color(red: 1, green: 0.80, blue: 0.47)
-        // Light adds onto the ground, matching the voxel path's pools.
+        let poolOpacity = CityLighting.streetLampPoolOpacity(for: lighting, detailScale: multiplier)
+        guard poolOpacity > 0.005 else { return }
+        let visible = visibleRect.insetBy(dx: -8, dy: -8)
         var context = context
         context.blendMode = .screen
-        for (index, lamp) in scape.lamps.enumerated() where index % stride == 0 {
-            if isCivicRoadPoint(lamp, chasm: chasm) || power.lampOut(CGPoint(x: lamp.0, y: lamp.1)) { continue }
-            let ground = IsoProjection.project(lamp.0, lamp.1, 0)
-            guard visibleRect.insetBy(dx: -8, dy: -8).contains(ground) else { continue }
-            let poolOpacity = CityLighting.streetLampPoolOpacity(
-                for: lighting,
-                detailScale: multiplier
-            )
-            if usesPixelPools {
-                let outerRX = 5.5 * multiplier
-                let outerRY = 3.0 * multiplier
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: ground.x - outerRX,
-                        y: ground.y - outerRY,
-                        width: outerRX * 2,
-                        height: outerRY * 2
-                    )),
-                    with: .color(poolColor.opacity(poolOpacity * 0.45))
-                )
-                let innerRX = 2.8 * multiplier
-                let innerRY = 1.5 * multiplier
-                context.fill(
-                    Path(ellipseIn: CGRect(
-                        x: ground.x - innerRX,
-                        y: ground.y - innerRY,
-                        width: innerRX * 2,
-                        height: innerRY * 2
-                    )),
-                    with: .color(poolColor.opacity(poolOpacity * 0.85))
-                )
-            } else {
-                fillSoftRadialEllipse(
-                    context: &context,
-                    center: ground,
-                    radiusX: 8 * multiplier,
-                    radiusY: 4 * multiplier,
-                    color: poolColor.opacity(poolOpacity)
-                )
-            }
+        for index in staticPaths.lampIndex.indices(intersecting: visible) where index % stride == 0 {
+            let ground = staticPaths.lampFeet[index]
+            let lamp = scape.lamps[index]
+            guard !isCivicRoadPoint(lamp, chasm: chasm) else { continue }
+            let opacity = poolOpacity * streetLampLevel(at: CGPoint(x: lamp.0, y: lamp.1))
+            guard opacity > 0.005 else { continue }
+            context.fill(lampGlowPatch(at: ground, rx: 5.5 * multiplier, ry: 3 * multiplier),
+                         with: .color(poolColor.opacity(opacity * 0.45)))
+            context.fill(lampGlowPatch(at: ground, rx: 2.8 * multiplier, ry: 1.5 * multiplier),
+                         with: .color(poolColor.opacity(opacity * 0.85)))
         }
     }
 
@@ -803,8 +792,24 @@ extension CityRenderer {
         let ground = IsoProjection.project(point.x, point.y, 0)
         let lamp = CityScale.Prop.streetLamp
         let glowZ = CGFloat(CityVoxelProps.lanternLightHeight)
-        let off = power.lampOut(point)
-        if off && renderStyle == .voxel && power.lampFallen(point) {
+        let stage = roadCondition?.lampStage(at: point)
+        guard stage != .reclaimed else { return }
+        let level = streetLampLevel(at: point)
+        let off = level == 0
+        if stage == .derelict {
+            if renderStyle == .voxel {
+                drawVoxel(context: &context, key: "prop.lantern.derelict", at: ground) { CityVoxelProps.derelictLantern() }
+            } else if shadowLighting != nil {
+                Self.roundShadow(in: &context, at: ground, radius: lamp.width / 2, height: lamp.height * 0.6, lighting: lighting)
+            } else {
+                let head = IsoProjection.project(point.x + 0.55, point.y, glowZ * 0.62)
+                stroke(context: &context, [ground, head], color: outlineInk(sample), width: 1.1 * multiplier)
+                context.fill(lampGlowPatch(at: head, rx: 0.9, ry: 0.85),
+                             with: .color(CityPalette.nightify(RGB(r: 87, g: 76, b: 71), night: sample.night).color))
+            }
+            return
+        }
+        if stage == nil && off && renderStyle == .voxel && power.lampFallen(point) {
             drawVoxel(context: &context, key: "prop.lantern.broken", at: ground) { CityVoxelProps.brokenLantern() }
             if shadowLighting == nil && !reduceMotion && voxelFrame?.policy.wet != true {
                 let tick = Int(ruinTime * 12) &+ Int(point.x * 13 + point.y * 7)
@@ -824,36 +829,21 @@ extension CityRenderer {
         if shadowLighting == nil && !off && renderStyle == .sprites {
             let headGlow = IsoProjection.project(point.x, point.y, glowZ)
             let haloRadius = 3.2 * multiplier
-            context.fill(
-                Path(
-                    ellipseIn: CGRect(
-                        x: headGlow.x - haloRadius,
-                        y: headGlow.y - haloRadius,
-                        width: haloRadius * 2,
-                        height: haloRadius * 2
-                    )
-                ),
-                with: .radialGradient(
-                    Gradient(colors: [
-                        Color(red: 1, green: 0.74, blue: 0.30).opacity(
-                            CityLighting.streetLampHeadOpacity(for: lighting, detailScale: multiplier)
-                        ),
-                        .clear,
-                    ]),
-                    center: headGlow,
-                    startRadius: 0,
-                    endRadius: haloRadius
-                )
-            )
+            let opacity = CityLighting.streetLampHeadOpacity(for: lighting, detailScale: multiplier) * level
+            let glow = Color(red: 1, green: 0.74, blue: 0.30)
+            context.fill(lampGlowPatch(at: headGlow, rx: haloRadius, ry: haloRadius),
+                         with: .color(glow.opacity(opacity * 0.36)))
+            context.fill(lampGlowPatch(at: headGlow, rx: haloRadius * 0.56, ry: haloRadius * 0.56),
+                         with: .color(glow.opacity(opacity * 0.78)))
         } else if shadowLighting != nil && renderStyle != .voxel {
             Self.roundShadow(in: &context, at: ground, radius: lamp.width / 2, height: lamp.height, lighting: lighting)
             return
         }
         if renderStyle == .voxel {
-            let intensity = off ? 0 : (voxelFrame?.localIntensity ?? lighting.localLightIntensity)
+            let intensity = level * (voxelFrame?.localIntensity ?? lighting.localLightIntensity)
             let emissionStep = min(8, Int((intensity * 8).rounded()))
-            drawVoxel(context: &context, key: "prop.lantern.\(emissionStep)", at: ground) {
-                CityVoxelProps.lantern(emission: UInt8(emissionStep * 30))
+            drawVoxel(context: &context, key: off ? "prop.lantern.off" : "prop.lantern.\(emissionStep)", at: ground) {
+                CityVoxelProps.lantern(emission: UInt8(emissionStep * 30), blackedOut: off)
             }
             return
         }
@@ -863,7 +853,7 @@ extension CityRenderer {
                context: &context,
                at: ground,
                sample: sample,
-               litFraction: off ? 0 : lighting.localLightIntensity
+               litFraction: level * lighting.localLightIntensity
            ) {
             return
         }
@@ -884,12 +874,12 @@ extension CityRenderer {
             d: head,
             h: glowZ + glassHalfHeight,
             z0: glowZ - glassHalfHeight,
-            top: Color(red: 1, green: 0.80, blue: 0.38)
-                .opacity(0.70 + 0.30 * lighting.localLightIntensity),
-            se: Color(red: 0.98, green: 0.60, blue: 0.20)
-                .opacity(0.70 + 0.30 * lighting.localLightIntensity),
-            sw: Color(red: 0.80, green: 0.44, blue: 0.12)
-                .opacity(0.70 + 0.30 * lighting.localLightIntensity),
+            top: off ? Color(red: 0.29, green: 0.30, blue: 0.32)
+                : Color(red: 1, green: 0.80, blue: 0.38).opacity(0.7 + 0.3 * level * lighting.localLightIntensity),
+            se: off ? Color(red: 0.24, green: 0.25, blue: 0.27)
+                : Color(red: 0.98, green: 0.60, blue: 0.20).opacity(0.7 + 0.3 * level * lighting.localLightIntensity),
+            sw: off ? Color(red: 0.20, green: 0.21, blue: 0.23)
+                : Color(red: 0.80, green: 0.44, blue: 0.12).opacity(0.7 + 0.3 * level * lighting.localLightIntensity),
             outlineWidth: 0.8 * multiplier,
             ink: outlineInk(sample)
         )
@@ -1203,7 +1193,8 @@ extension CityRenderer {
 
     func drawVehicle(
         context: inout GraphicsContext, car: CityVehicle, sample: CityPalette.Sample,
-        headlightsOn: Bool = false, hazardOn: Bool = false
+        headlightsOn: Bool = false, hazardOn: Bool = false,
+        hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil, locator: CityTelemetryLocator? = nil
     ) {
         if renderStyle == .voxel {
             let center = car.voxelCenter
@@ -1211,7 +1202,7 @@ extension CityRenderer {
                                                           hazardOn: hazardOn && shadowLighting == nil,
                                                           braking: car.braking && shadowLighting == nil)
             drawVoxel(context: &context, key: appearance.cacheKey, at: IsoProjection.project(center.x, center.y, car.surfaceZ),
-                      angle: car.voxelHeading.angle, surfaceZ: car.surfaceZ) {
+                      angle: car.voxelHeading.angle, surfaceZ: car.surfaceZ, hitSink: hitSink, hit: hit, locator: locator) {
                 appearance.build()
             }
             return

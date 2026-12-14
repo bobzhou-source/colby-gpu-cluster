@@ -206,7 +206,8 @@ extension CityRenderer {
     func drawVoxel(context: inout GraphicsContext, key: String, at origin: CGPoint, angle: Int = 0,
                    surfaceZ: CGFloat = 0, lightCenter: CGPoint? = nil, scale: CGFloat = 1,
                    extraLights: [CityPixelLight] = [], nearbyLights: Bool = true,
-                   emission: RoomEmissionMask = .empty, build: () -> CityVoxelStack) {
+                   emission: RoomEmissionMask = .empty, hitSink: CitySceneHitSink? = nil,
+                   hit: CitySceneEntity? = nil, locator: CityTelemetryLocator? = nil, build: () -> CityVoxelStack) {
         if shadowLighting != nil {
             drawVoxelShadow(context: &context, key: key, at: origin, angle: angle, scale: scale, build: build)
             return
@@ -217,5 +218,11 @@ extension CityRenderer {
                                                   scale: scale, extraLights: extraLights, nearbyLights: nearbyLights,
                                                   emission: emission, build: build)
         sprite.draw(in: context, at: origin, scale: scale, frame: frame)
+        if let hitSink, let hit {
+            hitSink.record(.init(id: hit.id, layer: hit.layer, anchor: hit.anchor, sortKey: hit.sortKey,
+                                 box: hit.box, screenBounds: hit.depthBounds,
+                                 projectedVisualBounds: sprite.projectedBounds(at: origin, scale: scale),
+                                 hitTarget: hit.hitTarget, minimumHitRadius: hit.minimumHitRadius), stamp: sprite, locator: locator)
+        }
     }
 }
