@@ -60,8 +60,7 @@ private func p95(_ sorted: [Double]) -> Double {
                     .map { Double($0.trimmingCharacters(in: .whitespaces)) ?? .nan } }
             guard let path = params[command] else { throw ArgumentError("Missing output path") }
             outputPath = path
-            dayFraction = try number("--city-t") ?? 0.55
-            endFraction = try number("--city-t-end")
+            (dayFraction, endFraction) = try (number("--city-t") ?? 0.55, number("--city-t-end"))
             duration = try number("--duration", positive: true) ?? 4
             speed = try number("--city-speed", positive: true) ?? 1
             guard speed <= 12 else { throw ArgumentError("Simulation speed is limited to 12×") }
@@ -83,16 +82,13 @@ private func p95(_ sorted: [Double]) -> Double {
             hover = try parse("--city-hover") { value -> CGPoint? in
                 let p = coordinates(value)
                 return p.count == 2 && p.allSatisfy(\.isFinite) ? CGPoint(x: p[0], y: p[1]) : nil }
-            weather = try parse("--city-weather", Weather.init(rawValue:)) ?? .auto
-            nightWeather = try parse("--city-night-weather", Weather.init(rawValue:))
+            (weather, nightWeather) = try (parse("--city-weather", Weather.init(rawValue:)) ?? .auto, parse("--city-night-weather", Weather.init(rawValue:)))
             theme = try parse("--theme", AppTheme.init(rawValue:)) ?? .graphite
             fantasy = try parse("--city-fantasy", CityFantasyShowcase.init(rawValue:))
             hoverFantasy = try parse("--city-hover-fantasy", CityFantasyKind.init(rawValue:))
-            jobElapsedSeconds = try count("--city-job-elapsed-seconds")
-            benchFrames = try count("--bench-frames") ?? 0
+            (jobElapsedSeconds, benchFrames) = try (count("--city-job-elapsed-seconds"), count("--bench-frames") ?? 0)
             let maxPreRoll = isCycle ? 360 : 120
-            guard (0...Double(maxPreRoll)).contains(preRoll) else {
-                throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
+            guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
         guard let command = ["--record-video", "--render-city"].first(where: args.contains) else { return nil }
         do {
@@ -369,17 +365,12 @@ private func p95(_ sorted: [Double]) -> Double {
             let center = frame.fantasy.golem.center
             let bounds = CityVoxelTitan.resting.projectedBounds(at: IsoProjection.project(center.x, center.y, CityVoxelGolemMeadow.floorZ))
             centerCamera(on: bounds.cityCenter) }
-        if ["balloon", "kaiju", "ufo", "fantasy"].contains(where: options.focuses) {
-            if options.focuses("fantasy"), let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents, showcase: options.fantasy) {
-                centerCamera(on: point)
-            } else if options.focuses("ufo") {
-                let ufo = frame.ufo
-                centerCamera(on: IsoProjection.project(ufo.x, ufo.y, ufo.altitude * 0.45))
-            } else if options.focuses("kaiju") {
-                centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8))
-            } else if options.focuses("balloon") {
-                let a = CityRenderer.balloonAnchor(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
-                centerCamera(on: IsoProjection.project(a.x, a.y, a.z)) } }
+        if options.focuses("fantasy"), let point = fantasyFocus(frame.fantasy, kaiju: frame.kaiju, agents: frame.agents, showcase: options.fantasy) { centerCamera(on: point) }
+        else if options.focuses("ufo") { centerCamera(on: IsoProjection.project(frame.ufo.x, frame.ufo.y, frame.ufo.altitude * 0.45)) }
+        else if options.focuses("kaiju") { centerCamera(on: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 8)) }
+        else if options.focuses("balloon") {
+            let a = CityRenderer.balloonAnchor(model: frame.balloon, bounds: staticPaths.groundWorldBounds)
+            centerCamera(on: IsoProjection.project(a.x, a.y, a.z)) }
         func target(_ query: String, traffic: Bool) throws -> CGPoint {
             let parts = query.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
             let kind = String(parts[0]), index = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
@@ -391,11 +382,8 @@ private func p95(_ sorted: [Double]) -> Double {
                 default: [] }
                 if points.indices.contains(index) { return IsoProjection.project(points[index].x, points[index].y, 0.6) }
             } else {
-                let matches = scape.plots.compactMap { staticPaths.placement.activities[$0.id] }
-                    .filter { "\($0.kind)" == kind }
-                if matches.indices.contains(index) {
-                    let scene = matches[index]
-                    return IsoProjection.project(scene.x, scene.y, scene.z + 0.7) } }
+                let matches = scape.plots.compactMap { staticPaths.placement.activities[$0.id] }.filter { "\($0.kind)" == kind }
+                if matches.indices.contains(index) { let a = matches[index]; return IsoProjection.project(a.x, a.y, a.z + 0.7) } }
             throw ArgumentError("No matching focus target: \(query)") }
         if let query = options.values["--city-focus-activity"] { centerCamera(on: try target(query, traffic: false)) }
         if let query = options.values["--city-focus-traffic"] { centerCamera(on: try target(query, traffic: true)) }
@@ -420,8 +408,7 @@ private func p95(_ sorted: [Double]) -> Double {
                 throw ArgumentError("No agent \(id). Available: \(choices.joined(separator: ", "))") }
             centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75)) }
         let focus = options.values["--city-focus-live"]
-        let track: ((CityFrameState) -> CGPoint?)? = try focus.flatMap {
-            $0 == "overview" ? nil : try liveFocus($0, frame, scape, staticPaths) }
+        let track = try focus.flatMap { $0 == "overview" ? nil : try liveFocus($0, frame, scape, staticPaths) }
         if focus == "overview" { camera = overview }
         if let point = track?(frame) { centerCamera(on: point) }
         if let center = options.cameraCenter { centerCamera(on: center) }
@@ -471,7 +458,8 @@ private func p95(_ sorted: [Double]) -> Double {
             for car in frame.vehicles.ambient where car.response != nil {
                 print("response \(car.id) \(car.reasonText) \(car.incidentPlot ?? "") parked=\(car.parked) \(car.worldPosition)") }
             let world = frame.directives.world
-            for a in frame.agents where a.infectionOrigin != nil || a.duty != nil { print("agent \(a.id) \(a.state) \(a.infectionOrigin ?? a.plotID ?? "") \(a.x),\(a.y),\(a.z)") }
+            for a in frame.agents where !a.shelteredIndoors && a.opacity > 0 {
+                print("agent \(a.id) \(a.state) \(a.infectionOrigin ?? a.plotID ?? "-") \(a.x),\(a.y),\(a.z) \(a.reasonText)") }
             for (id, zone) in world.containments { print("cordon \(id) \(zone.phase) walls=\(zone.walls.count) cells=\(zone.cells.count)") }
             for event in world.log.events { print("world \(event)") }
             for stop in CityRenderBenchmark.stops(frame, scape, staticPaths) { print("stop \(stop.kind) \(stop.id) \(IsoProjection.unproject(stop.focus))") }
@@ -704,9 +692,7 @@ private func p95(_ sorted: [Double]) -> Double {
             for i in snapshot.nodes.indices where idle || snapshot.nodes[i].status != .drain {
                 snapshot.nodes[i].gres = snapshot.nodes[i].gres.map { usage($0, idle ? 0 : $0.count) }
                 if idle { snapshot.nodes[i].jobs = [] } }
-        } else if let node = comparisonNode(scenario) {
-            snapshot.nodes[0] = node
-            snapshot.pending = [] }
+        } else if let node = comparisonNode(scenario) { snapshot.nodes[0] = node; snapshot.pending = [] }
         if idle { snapshot.pending = [] }
         return snapshot }
     /// Release one device per observation. Extra adjacent idle devices

@@ -19,7 +19,7 @@ struct Containment: Sendable {
     var phase = Phase.seeded
     var since, strength: Double
     var walls: [Int] = [], towers: [Int] = [], cells: [Int] = [], frontier = 0, remaining: [Int] = []
-    var hordeSize: Int { phase == .cleared || phase == .sweeping ? 0 : Int(ceil(strength * 5)) } }
+    var hordeSize: Int { phase == .cleared || phase == .sweeping ? 0 : Int(ceil(strength * 14)) } }
 struct Crew: Sendable {
     enum Phase: UInt8 { case idle, rolling, onScene, working, returning }
     let slot: Int, role: CityResponse
@@ -105,6 +105,7 @@ final class WorldSnapshot: Sendable {
         (beamPhase, alpha) = (showcase ? 15 : state.clock.step % 40, (state.clock.acc / WorldClock.dt).clamped(to: 0...1)) }
     func impactText(_ id: String) -> String? { log.impacts[id] }
     func surfaceZ(ordinal: UInt16) -> CGFloat { field.plotZ[Int(ordinal)] }
+    func wallZ(_ id: String, _ i: Int) -> CGFloat { surfaceZ(ordinal: field.perimeters[id]?.contains(field.center(i)) == true ? field.ordinal[id]! : field.plot[i]) }
     func building(_ id: BuildingID) -> BuildingState? {
         guard let b = plots[id.plotID]?.buildings, b.indices.contains(id.slot) else { return nil }
         return b[id.slot] }
@@ -184,7 +185,7 @@ struct WorldState: Sendable {
         for b in plots[id]?.buildings ?? [] { damage(b.id, by: 1) }
         field.depositRubble(i, 255); field.neighbors(i) { field.depositRubble($0, 180) }
         sources[i] = id; field.fuel[i] = max(180, field.fuel[i]); ignite(i)
-        if !handoff { seedZone(id, p, strength: 0.6) }
+        if !handoff { seedZone(id, p, strength: 1) }
         else if let pressure = plots[id]?.pressure, pressure.allocated && !pressure.handoffPending { changing.insert(id) } }
     mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
                             _ signals: CityMythicSignals, _ eras: [String: CityRuntimeEra], decks: [String: SitePose] = [:]) {
@@ -237,16 +238,10 @@ struct WorldState: Sendable {
             field.seal(old.walls, false) }
         var zone = Containment(since: clock.simTime, strength: strength)
         if strength > 0 {
-            let radius = plots[id]?.craterRadius ?? 0
-            var closest: Int?
-            let inside = field.perimeters[id]?.cityInset(field.cell) ?? r
-            for i in field.cells(in: r) where field.plot[i] == field.ordinal[id] && inside.contains(field.center(i)) {
-                guard field.flags[i] & WorldField.walkable != 0, field.sealed[i] == 0 else { continue }
-                let distance = field.center(i).cityDistance(center)
-                if distance <= max(radius, field.cell * 2) { zone.cells.append(i) }
-                if distance < closest.map({ field.center($0).cityDistance(center) }) ?? .infinity { closest = i } }
-            if zone.cells.isEmpty, let closest { zone.cells.append(closest) }
-            for i in zone.cells { field.infection[i] = UInt8(strength * 255) }
+            let radius = max(plots[id]?.craterRadius ?? 0, field.cell * 2), inside = field.perimeters[id]?.cityInset(field.cell) ?? r
+            for i in field.cells(in: inside) where field.plot[i] == field.ordinal[id] && inside.contains(field.center(i))
+                && field.flags[i] & WorldField.walkable != 0 && field.sealed[i] == 0 && (field.center(i).cityDistance(center) <= radius || !field.blocksDriving(i)) {
+                zone.cells.append(i); field.infection[i] = UInt8(strength * 255) }
             field.markDecals() }
         changing.insert(id); containments[id] = zone; log.append(.containment(id, .seeded)) }
     private mutating func evolve(_ id: String) {
@@ -269,7 +264,7 @@ struct WorldState: Sendable {
             if let guardUnit = crews.first(where: { $0.role == .military && $0.deployed && $0.plot == id }) {
                 if zone.phase == .spreading {
                     if zone.walls.isEmpty {
-                        let (ring, towers) = field.cordon(id), p = guardUnit.lane.end
+                        let p = guardUnit.lane.end, (ring, towers) = field.cordon(id, stop: p, heading: guardUnit.lane.heading)
                         let k = ring.indices.min { field.center(ring[$0]).cityDistance(p) < field.center(ring[$1]).cityDistance(p) } ?? 0
                         zone.remaining = Array((ring[k...] + ring[..<k]).reversed()); zone.towers = towers }
                     let next = Array(zone.remaining.suffix(3).reversed())
@@ -361,14 +356,12 @@ struct WorldState: Sendable {
                     continue
                 case .tow: call = wrecks.keys.min().map { ($0, wrecks[$0]!.id) }
                 case .military, .utility:
-                    if c.role == .utility && utilityCalls.isEmpty { continue }
-                    let ids = c.role == .military ? containments.keys.sorted() : field.plotIDs
-                    call = ids.cityFirst { id in
-                        guard c.role == .military || utilityCalls.contains(id) else { return nil }
-                        if c.role == .military {
-                            guard let z = containments[id], z.phase != .cleared && z.phase != .holding else { return nil } }
-                        guard let r = field.bounds[id], let i = field.index(r.cityCenter), free(i) else { return nil }
-                        return (i, id) } }
+                    let guardDuty = c.role == .military
+                    if guardDuty ? containments.isEmpty : utilityCalls.isEmpty { continue }
+                    let ids = guardDuty ? containments.filter { $0.value.phase != .cleared }.sorted {
+                        ($0.value.phase == .holding ? 1 : 0, $0.key) < ($1.value.phase == .holding ? 1 : 0, $1.key) }.map(\.key) : field.plotIDs
+                    call = ids.cityFirst { id in guard guardDuty || utilityCalls.contains(id), let r = field.bounds[id],
+                        let i = field.index(r.cityCenter), free(i) else { return nil }; return (i, id) } }
                 guard let (i, id) = call else { continue }
                 let path = routes.route(to: field.center(i), role: c.role, slot: k)
                 guard let first = path.first else { continue }
@@ -741,7 +734,7 @@ struct WorldState: Sendable {
                     guard let block = scape.blocks.first(where: { $0.plotIDs.contains(id) }),
                           !block.node.jobs.contains(where: { $0.holdsAllocation && $0.id != job.id }) else { continue }
                     incoming[id] = .init(job: job.id, grand: own || (job.requestedGPUCount ?? ids.count) >= 2, handoff: queueLedger.hasHandoffCandidate(id),
-                        departing: crewLedger.crews[job.id].map { Array($0.members.suffix(3)) } ?? []) }
+                        departing: crewLedger.crews[job.id].map { Array($0.members.suffix(14)) } ?? []) }
             case let .jobFailedOrCancelled(job, ids, _): mark(ids, job, Cue.hazardExit)
             case let .departedUnknown(job, ids): mark(ids, job, nil)
             default: break } }
@@ -955,19 +948,11 @@ struct WorldState: Sendable {
             reduceMotion: still, queueLedger: d.telemetry.ledger)
         CityFrameProfiler.stop(.population, start)
         citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(ferry: cars.ferry, rowboat: boat, directives: d))
-        // The final shift comes out of the demolished building. Keep real ledger IDs through infection and rescue.
-        for (id, zone) in snapshot.containments where zone.phase == .spreading {
-            guard let impact = snapshot.impacts[id], !impact.departing.isEmpty else { continue }
-            var party = impact.departing.makeIterator()
-            for i in zone.cells where snapshot.field.flags[i] & (WorldField.building | WorldField.road | WorldField.barrier) == 0 && !snapshot.field.blocksDriving(i) {
-                guard let member = party.next() else { break }
-                citizens.append(.init(id: member, role: .researcher, slot: i,
-                    pose: .init(kind: .egress, foot: snapshot.anchor(i), state: .hurry, plotID: id, reason: "Leaving the damaged building"), managedByLedger: true)) } }
         agents.advance(to: date, drivers: .init(pedestrianUmbrellas: policy.pedestrianUmbrellas, pedestrianHurryFactor: policy.pedestrianHurryFactor,
             pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, ownJobPlotIDs: override?.ownJobPlotIDs ?? ownIDs, activePlotIDs: m.activePlotIDs,
             drainedPlotIDs: m.drainedPlotIDs, civicPlotIDs: civicIDs, celebrations: exits, arrivals: arrivals, hotPlotIDs: override?.hotPlotIDs ?? hotIDs,
             events: recentEvents, eventSerial: eventSerial, reduceMotion: still, campJoggersActive: policy.campersOutside, celebrationPulse: d.celebrationPulse,
-            ruinTiers: d.ruinTiers, repairDeployments: cars.repairDeployments, workerPace: crewLedger.workerPace), stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
+            ruinTiers: d.ruinTiers, repairDeployments: cars.repairDeployments, workerPace: crewLedger.workerPace, liveMemory: crewLedger.liveMemoryFill), stimuli: d.hazards, ufoNotice: d.ufoNotice, ferry: cars.ferry.portCall,
             world: d.world, evacuating: f.doomsday, ward: f.golem, vacantPlots: vacancies, power: d.power, policy: policy, activityCitizens: citizens)
         agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
@@ -1067,7 +1052,7 @@ struct CityLiveQueue {
                 item.payload(&c) } }
         CityFrameProfiler.stop(.depthDraw, start) } }
 enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight: CGFloat = 2
-    private static let gravel: [UInt32] = [0xA19887, 0xB7AA94, 0x958875, 0xC6B9A2]
+    private static let gravel: [UInt32] = [0xA89B85, 0xAEA18B, 0xA09780, 0xA99D87]
     private static let civicMoss: [UInt32] = [0x647A54, 0x738659, 0x859264, 0x9BA48B], verge: [UInt32] = [0x778D56, 0x879766, 0x929D72, 0x9BA499]
     // A single non-emissive stamp per size, age and seed. Keep the street-level outline ragged at every age.
     static func vacant(width w: Int, depth d: Int, stage: AbandonmentStage, variant: Int) -> CityVoxelStack {
@@ -1078,21 +1063,22 @@ enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight: CGFloat =
         func roll(_ n: Int) -> Int { Int(rng.next() * Double(n)) }
         let x = w / 6, y = d / 6, a = w - 2 * x, b = d - 2 * y
         if !reclaimed { s.lay(.init(age < 2 ? 0xAA9B84 : 0x999374, .hardscape), (2, 1, 0, w - 4, d - 2, 1), (1, 5, 0, w - 2, d - 11, 1)) }
-        for i in 0..<w * d / (reclaimed ? 90 : 145) { let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
+        for i in 0..<w * d / (reclaimed ? 90 : 275) { let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
             s.paint(px, py, green ? 1 : 0, 2 + roll(5), 1 + roll(4), 1, green ? .leaf(CityGround.greens[roll(4)]) : .init(gravel[roll(4)], .hardscape)) }
         if slab {
             s.place((x, y + 2, 1, a, b - 4, 3, .init(0x969085, .hardscape)), (x + 2, y, 1, a - 4, b, 3, .init(0xADA79A, .hardscape)))
-            for i in 0..<a * b / 210 { s.paint(x + 4 + roll(a - 10), y + 4 + roll(b - 10), 3, 1 + roll(5), 1 + roll(3), 1, .init(i % 4 == 0 ? 0xBBB2A0 : 0xA59D8D, .hardscape)) }
             for i in 0..<(1 + age) { var px = x + a * (i + 1) / (2 + age) + roll(a / 10) - a / 20
                 let end = min(b - 2, d / (age == 0 ? 4 : 2) + roll(d / 5)), fissure = CityVoxelStack.Paint(0x716C60, .hardscape)
-                for py in stride(from: y + (i % 2 == 0 ? 1 : b - end), to: y + (i % 2 == 0 ? end : b - 1), by: 3) {
+                let start = y + (i % 2 == 0 ? 1 : b - end), branch = start + 3 * (end / 6)
+                for py in stride(from: start, to: y + (i % 2 == 0 ? end : b - 1), by: 3) {
                     let q = min(x + a - 5, max(x + 4, px + roll(5) - 2))
+                    if py == branch {
+                        let spur = (q + (i % 2 == 0 ? 5 : -5)).clamped(to: (x + 2)...(x + a - 3)), vein = CityVoxelStack.Paint(0x928A7C, .hardscape)
+                        s.paint(min(spur, q), py + 1, 3, abs(spur - q) + 1, 1, 1, vein)
+                        s.paint(spur, py + 1, 3, 1, 3, 1, vein) }
                     s.paint(min(px, q), py, 3, abs(px - q) + 1, 1, 1, fissure)
-                    s.paint(q, py, 3, 1 + age / 2, 3, 1, fissure)
+                    s.paint(q, py, 3, 1, 3, 1, fissure)
                     px = q } }
-            for i in 0..<max(4, a / 9) { let span = 4 + roll(a / 6), rise = 1 + roll(3)
-                let px = x + 2 + roll(a - span - 4), py = y + b - 3 - rise - roll(b / 7)
-                s.paint(px, py, 3, span, rise, 1, .init(i % 3 == 0 ? 0x9B8B73 : 0xA69984, .hardscape)) }
             for (px, py) in [(x - 4, y - 4), (x + a + 3, y - 4), (x - 4, y + b + 3), (x + a + 3, y + b + 3)] where age < 2 || (px + py) % 3 == 0 {
                 s.paint(px, py, 1, 2, 2, age == 2 ? 4 : 10, .timber(0x846145))
                 if age < 2 { s.paint(px, py, 8, 2, 2, 2, .timber(0xD2B995)) } }

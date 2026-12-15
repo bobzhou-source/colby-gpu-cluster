@@ -123,8 +123,17 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertFalse(hit.directives.hazards.canTraverse(from: from, to: outbreak.point))
         XCTAssertTrue(hit.directives.hazards.affects(rebuild.point, threat: .impact))
         XCTAssertTrue(hit.directives.hazards.affects(outbreak.point, threat: .outbreak))
-
         var state = try XCTUnwrap(world.worldState)
+        XCTAssertGreaterThanOrEqual(hit.agents.filter { $0.infectionOrigin == outbreak.plotID }.count, 8)
+        let held = sample(42)
+        let perimeter = try XCTUnwrap(held.directives.world.field.perimeters[outbreak.plotID])
+        XCTAssertEqual(held.directives.world.containments[outbreak.plotID]?.phase, .holding)
+        let shamblers = held.agents.filter { $0.infectionOrigin == outbreak.plotID && $0.state == .shambleZombie && $0.opacity > 0 && !$0.shelteredIndoors }
+        XCTAssertGreaterThanOrEqual(shamblers.count, 10)
+        XCTAssertTrue(shamblers.allSatisfy { perimeter.contains(CGPoint(x: $0.x, y: $0.y)) })
+        let next = sample(42.2)
+        XCTAssertTrue(next.agents.contains { $0.infectionOrigin == outbreak.plotID && $0.speed > 0 && $0.travelled > 0 })
+
         var dispatchedUtility = false
         for t in stride(from: 2.75, through: 90.0, by: WorldClock.dt) {
             state.advance(to: now + t)

@@ -40,6 +40,62 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertNil(target(), "A blocked lane cannot be crossed to reach either target")
     }
 
+    func testShamblerTakesAnOpenEdgeAroundBlockedCorners() throws {
+        var field = WorldField(w: 4, h: 3)
+        for i in 0..<12 { field.infection[i] = 200 }
+        field.seal([1, 5], true)
+        let car = CityVehicle(id: "ferry", x: 0, y: 0, kind: .ambient(direction: .init(dx: 1, dy: 0), forward: true, brightness: 1))
+        let traffic = CityVehicleFrame(assets: [:], commuteByPlotID: [:], queue: [], ambient: [], ferry: car, recentDropoffs: [], repairDeployments: [:])
+        let runner = CityAgentFrame(id: "runner", archetype: .visitor, state: .sprintPanic, heading: .se, x: 5, y: 1, z: 0,
+            accentHue: 0, appearanceSeed: 1, reasonText: "", carriesLantern: false, emote: nil, plotID: nil,
+            animationPhase: 0, speed: 3, partnerID: nil, seatedCamper: false, pendingJobID: nil)
+        var point = field.center(0)
+        for expected in [4, 8, 9, 10, 6, 2] {
+            let step = try XCTUnwrap(CityAgentSystem.zombieTarget(from: point, citizens: [runner], cars: traffic,
+                field: field, perimeter: CGRect(x: 0, y: 0, width: 8, height: 6)) { _ in true })
+            XCTAssertEqual(field.index(step.point), expected)
+            point = step.point
+        }
+    }
+
+    @MainActor func testWalkingPoseTracksGroundDistanceAcrossFramesAndStops() throws {
+        let date = Date(timeIntervalSince1970: 1_788_998_400), snapshot = CityRenderHarness.colbySnapshot(date: date)
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
+        sim.reconcile(scape: city, date: date, reduceMotion: false, observation: .init(snapshot: snapshot))
+        let sample = CityPalette.sample(t: 0.5)
+        let scene = sim.frame(scape: city, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: sample)
+        func beat(_ agent: CityAgentFrame, _ time: Double) -> Int {
+            let field = CityVoxelFrame(sample: sample, frame: scene, time: time, flash: 0, cameraScale: 3.2, interacting: false)
+            return CityVoxelActors(agent: agent, field: field, reduceMotion: false).beat
+        }
+        let agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
+        agents.advance(to: date, drivers: .init())
+        let start = agents.frames.filter { $0.id.hasPrefix("stroller-") && $0.state == .walk }
+        var positions = [String: [CityAgentFrame]]()
+        for k in 0...12 {
+            agents.advance(to: date + Double(k) / 20, drivers: .init())
+            for a in agents.frames where a.id.hasPrefix("stroller-") { positions[a.id, default: []].append(a) }
+        }
+        let walker = try XCTUnwrap(start.first { a in
+            guard let end = positions[a.id]?.last else { return false }
+            return hypot(a.x - end.x, a.y - end.y) > 1.12 && positions[a.id]?.allSatisfy { $0.state == .walk } == true
+        })
+        let samples = try XCTUnwrap(positions[walker.id])
+        var poses = Set<Int>()
+        for (k, a) in samples.enumerated() {
+            let distance = hypot(a.x - walker.x, a.y - walker.y)
+            XCTAssertEqual(a.travelled - walker.travelled, distance, accuracy: 0.02)
+            let pose = beat(a, Double(k) * 7)
+            XCTAssertEqual(pose, Int(a.travelled / 0.21) & 3)
+            poses.insert(pose)
+        }
+        XCTAssertEqual(poses.count, 4)
+        let stopped = CityAgentFrame(id: walker.id, archetype: walker.archetype, state: .walk, heading: walker.heading,
+            x: walker.x, y: walker.y, z: 0, accentHue: 0, appearanceSeed: 0, reasonText: "", carriesLantern: false,
+            emote: nil, plotID: nil, animationPhase: 0, speed: 0, partnerID: nil, seatedCamper: false, pendingJobID: nil)
+        XCTAssertEqual(Set((0...12).map { beat(stopped, Double($0) / 10) }).count, 1)
+    }
+
     @MainActor func testAnExistingPedestrianRunsFromAStimulusWithoutChangingTheRoster() throws {
         let date = Date(timeIntervalSince1970: 1_788_998_400)
         let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date)), paths = CitySceneStaticPaths(scape: scape)
@@ -68,6 +124,54 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertNil(stimuli.threat(at: .init(x: safe.x, y: safe.y)))
     }
 
+    @MainActor func testVacantDistrictCanGatherAndDisperseCrashOnlookersWithoutTeleporting() throws {
+        let date = Date(timeIntervalSince1970: 1_788_998_400)
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let paths = CitySceneStaticPaths(scape: city)
+        let agents = CityWorldSimulation().agentSystem(scape: city, staticPaths: paths)
+        let vacant = Set(city.plots.map(\.id)), drivers = CityAgentDrivers(liveMemory: 1)
+        func step(_ t: Double, _ hazards: StimulusField = .init()) {
+            agents.advance(to: date + t, drivers: drivers, stimuli: hazards, vacantPlots: vacant)
+        }
+        func positions() -> [String: CGPoint] {
+            Dictionary(uniqueKeysWithValues: agents.frames.map { ($0.id, CGPoint(x: $0.x, y: $0.y)) })
+        }
+        step(0)
+        let before = positions()
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("stroller-") }), 12)
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("dogwalker-") }), 4)
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("researcher-") }), 8)
+        let streets = before.filter { $0.key.hasPrefix("stroller-") }.values
+        let roads = city.roadNetwork.segments.filter { $0.isArterial && $0.a.cityDistance($0.b) >= 28 }
+        let point = try XCTUnwrap(roads.map { $0.a.cityMid($0.b) }.min { a, b in
+            streets.map { $0.cityDistance(a) }.sorted().prefix(4).reduce(0, +)
+                < streets.map { $0.cityDistance(b) }.sorted().prefix(4).reduce(0, +)
+        })
+        let hazards = StimulusField([.init(kind: .wreck, center: point, radius: 8)])
+        step(0, hazards)
+        XCTAssertEqual(positions(), before)
+        var t = 0.0
+        for i in 1...90 {
+            t = Double(i) / 2
+            step(t, hazards)
+            if agents.frames.count(where: { $0.reasonText == "Watching the crash" }) >= 2 { break }
+        }
+        let watching = agents.frames.filter { $0.reasonText == "Watching the crash" }
+        XCTAssertGreaterThanOrEqual(watching.count, 2)
+        for watcher in watching {
+            let foot = CGPoint(x: watcher.x, y: watcher.y)
+            XCTAssertGreaterThanOrEqual(foot.cityDistance(point), 9)
+            XCTAssertTrue(agents.navGraph.isClear(point: foot))
+            XCTAssertFalse(city.trafficControl.crosswalks.contains { $0.band.cityDistance(to: foot) < 1.25 })
+            XCTAssertEqual(watcher.heading, .from(dx: point.x - foot.x, dy: point.y - foot.y))
+            XCTAssertEqual(watcher.speed, 0)
+        }
+        let gathered = positions()
+        step(t)
+        XCTAssertEqual(positions(), gathered)
+        XCTAssertFalse(agents.frames.contains { $0.reasonText == "Watching the crash" })
+    }
+
     @MainActor func testCheckpointFloodlightsAppearAtHolding() throws {
         let date = Date(timeIntervalSinceReferenceDate: 47), snapshot = CityRenderHarness.colbySnapshot(date: date)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
@@ -78,8 +182,17 @@ final class HorrorPresentationTests: XCTestCase {
         }
         _ = sample(0)
         let before = sample(0.25), held = sample(40), world = held.directives.world
-        let tower = try XCTUnwrap(world.containments.values.first { $0.phase == .holding }?.towers.first)
-        let point = world.field.center(tower), z = world.surfaceZ(ordinal: world.field.plot[tower]) + CityVoxelFrame.floodlightHeight
+        let host = try XCTUnwrap(world.containments.first { $0.value.phase == .holding && $0.value.strength > 0 }?.key)
+        let ring = try XCTUnwrap(world.field.perimeters[host])
+        let horde = held.agents.filter { $0.infectionOrigin == host && $0.state == .shambleZombie && !$0.shelteredIndoors && $0.opacity > 0 }
+        XCTAssertGreaterThanOrEqual(horde.count, 8)
+        XCTAssertLessThanOrEqual(horde.count, 14)
+        XCTAssertTrue(horde.allSatisfy { ring.contains(CGPoint(x: $0.x, y: $0.y)) })
+        XCTAssertGreaterThanOrEqual(held.agents.filter { $0.duty == .military && $0.plotID == host }.count, 4)
+        let tower = try XCTUnwrap(world.containments[host]?.towers.first)
+        let apron = try XCTUnwrap(world.field.ordinal[host])
+        let point = world.field.center(tower), z = world.surfaceZ(ordinal: apron) + CityVoxelFrame.floodlightHeight
+        XCTAssertTrue(ring.contains(point))
         let pixel = IsoProjection.project(point.x, point.y, z)
         let camera = CityCamera(scale: 3, translation: .init(width: 240 - pixel.x * 3, height: 180 - pixel.y * 3))
         let plan = CityRenderPlan(scape: city, staticPaths: paths, camera: camera, size: .init(width: 480, height: 360), band: .street)

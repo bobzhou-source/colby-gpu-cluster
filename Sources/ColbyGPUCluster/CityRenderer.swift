@@ -396,20 +396,19 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     CityFrameProfiler.stop(.skyFX, skyStart)
     return titanBounds }
   private static let decalInks: [(WorldField.DecalLevel, UInt32, Double)] = [
-    (.scorch(false), 0x342629, 0.43), (.scorch(true), 0x2A2226, 0.68),
-    (.rubble(false), 0x51464A, 0.65), (.rubble(true), 0x74665E, 0.87),
-    (.blight(false), 0x584234, 0.46), (.blight(true), 0x88783D, 0.73),
-    (.moss(false), 0x526945, 0.48), (.moss(true), 0x6D8A4B, 0.73),
-    (.infection(false), 0x6A5943, 0.42), (.infection(true), 0x8B7D48, 0.66),
-    (.flood(false), 0x336C69, 0.38), (.flood(true), 0x274C57, 0.67),
-    (.wet(false), 0x24313C, 0.46), (.wet(true), 0x152431, 0.66)]
+    (.scorch(false), 0x473532, 0.35), (.scorch(true), 0x382A2B, 0.46),
+    (.rubble(false), 0x7B6E60, 0.35), (.rubble(true), 0x6F6255, 0.46),
+    (.blight(false), 0x69563A, 0.34), (.blight(true), 0x75643B, 0.44),
+    (.moss(false), 0x657745, 0.28), (.moss(true), 0x667D49, 0.40),
+    (.infection(false), 0x827940, 0.34), (.infection(true), 0x817139, 0.44),
+    (.flood(false), 0x436F6B, 0.35), (.flood(true), 0x385F63, 0.45),
+    (.wet(false), 0x435454, 0.31), (.wet(true), 0x3B494B, 0.40)]
   private func drawWorldDecals(_ ink: CanvasInk, field: WorldField, visible: CGRect, ordinal: UInt16, z: CGFloat = 0) {
     guard let bucket = field.decals[ordinal] else { return }
     let shift = z * Iso.fz, view = visible.offsetBy(dx: 0, dy: shift), surface = shift == 0 ? ink : ink.translated(xy(0, -shift))
     for (level, color, opacity) in Self.decalInks {
       guard let (path, bounds) = bucket[level], view.intersects(bounds) else { continue }
-      if case .wet = level { surface.translated(xy(0, -Grid.native.pitch)).paint(path, FX.color(0xCFEBF6).opacity(0.22)) }
-      surface.paint(path, FX.color(color).opacity(opacity)) } }
+      surface.fill(path, with: .color(FX.color(color).opacity(opacity)), style: FillStyle(antialiased: false)) } }
   // MARK: - Shared drawing primitives
   private typealias MaterialPass = @MainActor (CityRenderer, inout CanvasInk) -> Void
   private func composite(_ queue: inout DrawQueue, _ entity: Entity, _ pass: Pass, casts: Bool = true, receiver: String? = nil, opacity: Double = 1, paint: @escaping MaterialPass) {
@@ -639,6 +638,7 @@ extension CityRenderer {
         queue.enqueue(entity) { pass.painter.drawPlotBuilding($0, plot, building, pass, hitSink: hitSink) } }
       let stage = densityStage(for: plot)
       for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) && !touchesCourt(tree, court) {
+        if let crater = worldSnapshot?.craters[plot.id], crater.cityDistance(xy(tree.x, tree.y)) < (worldSnapshot?.plots[plot.id]?.craterRadius ?? 0) { continue }
         enqueueTree(tree, z: z, forest: false, in: &queue) } }
     for tree in forest { enqueueTree(tree, z: staticPaths.forestSurfaceZ(tree), forest: true, in: &queue) }
     guard band != .province else { return }
@@ -838,6 +838,7 @@ extension CityRenderer {
     let sample = pass.sample, band = pass.band, caster = pass.caster, decay = power.stage(for: plot.id), stage = densityStage(for: plot)
     func treeCasts(_ ink: inout CanvasInk, _ z: CGFloat) {
       for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) && !touchesCourt(tree, court) {
+        if let crater = worldSnapshot?.craters[plot.id], crater.cityDistance(xy(tree.x, tree.y)) < (worldSnapshot?.plots[plot.id]?.craterRadius ?? 0) { continue }
         caster.drawVoxelTreeShadow(context: &ink, tree: tree, lollipop: false, z: z) } }
     if decay == .reclaimed, court == nil { drawSuccession(context: &context, plot: plot, z: 0, stage: decay, sample: sample)
       drawPlotDecals(context, plot, pass, z: 0)
@@ -1806,8 +1807,7 @@ struct VolumetricPlume {
       edges = simd_min(edges, SIMD4<Double>(at.x, at.y, -at.x, -at.y) - radius) }
     private var bounds: CGRect { region(edges.x, edges.y, -edges.z - edges.x, -edges.w - edges.y) }
     private func step(for pitch: Double) -> Double { max(pitch, max(-edges.z - edges.x, -edges.w - edges.y) / 360) }
-    mutating func raster(_ palette: [UInt32], pitch: Double) -> (CGImage, CGRect) { raster(palette, pitch, clip: nil) }
-    private mutating func raster(_ palette: [UInt32], _ pitch: Double, clip: CGRect?) -> (CGImage, CGRect) {
+    mutating func raster(_ palette: [UInt32], pitch: Double, clip: CGRect? = nil, diffuse: Bool = false) -> (CGImage, CGRect) {
       let step = step(for: pitch), bounds = self.bounds
       // Smoke seals a texel in depth order. Pure emission is a maximum, so visit hot cores first.
       if hasSmoke { cells.sort { $0.depth < $1.depth } }
@@ -1818,6 +1818,7 @@ struct VolumetricPlume {
       let ox = Int(window.minX), oy = Int(window.minY), w = Int(window.width), h = Int(window.height)
       let stride = (w + 7) & ~7, pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
       let high: UInt64 = 0x8080808080808080
+      let rim = diffuse ? 0 : 1, grainWeight = diffuse ? -3.1 : 0.76
       withUnsafeTemporaryAllocation(of: UInt8.self, capacity: stride * h) { density in
         density.initialize(repeating: 0)
         Self.grain.withUnsafeBufferPointer { gritTable in
@@ -1844,10 +1845,13 @@ struct VolumetricPlume {
                   guard rr + grit * noise < 1 else { continue }
                   if smoke { let light = old == 0 ? Int(1.8 - 1.65 * dx - 2.25 * dy + 1.25 * sqrt(1 - rr) + grit - 1) : 0
                     row[x] = old == 0 ? UInt8(9 + min(4, max(0, light))) : UInt8(old | 16) }
-                  else { row[x] = UInt8(max(old, min(8, max(1, Int(cell.heat - rr * 4.8 + grit * 0.76))))) } }
+                  else { row[x] = UInt8(max(old, min(8, max(rim, Int(cell.heat - rr * 4.8 + grit * grainWeight))))) } }
                 block += 8 } } } }
         withUnsafeTemporaryAllocation(of: UInt32.self, capacity: 16) { rgba in
-          for (k, rgb) in palette.enumerated() { rgba[k] = k == 0 ? 0 : (rgb << 8 | 255).byteSwapped.littleEndian }
+          for (k, rgb) in palette.enumerated() {
+            let a = diffuse ? UInt32(k * 31) : 255
+            let premultiplied = diffuse ? (((rgb & 0xFF00FF) * a / 256) & 0xFF00FF) | (((rgb & 0xFF00) * a / 256) & 0xFF00) : rgb
+            rgba[k] = k == 0 ? 0 : (premultiplied << 8 | a).byteSwapped.littleEndian }
           for y in 0..<h { let src = density.baseAddress! + y * stride, dst = pixels + y * w
             for x in 0..<w { dst[x] = rgba.baseAddress![Int(src[x] & 15)] } } } }
       let provider = CGDataProvider(dataInfo: nil, data: pixels, size: w * h * 4) { _, data, _ in
@@ -1855,11 +1859,11 @@ struct VolumetricPlume {
       let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: Self.space, bitmapInfo: Self.bitmap,
                           provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
       return (image, region(x0 + Double(ox) * step, y0 + Double(oy) * step, step * Double(w), step * Double(h))) }
-    mutating func draw(_ ctx: GraphicsContext, _ ramp: [UInt32], _ pitch: Double, _ opacity: Double, visible: CGRect? = nil) {
+    mutating func draw(_ ctx: GraphicsContext, _ ramp: [UInt32], _ pitch: Double, _ opacity: Double, visible: CGRect? = nil, diffuse: Bool = false) {
       guard !cells.isEmpty, opacity > 0.015 else { return }
       let clip = visible?.cityInset(-3 * step(for: pitch) - 1)
       if let clip, !clip.intersects(bounds) { return }
-      let (image, rect) = raster(ramp, pitch, clip: clip)
+      let (image, rect) = raster(ramp, pitch: pitch, clip: clip, diffuse: diffuse)
       ctx.shaded(min(1, opacity)).draw(Image(decorative: image, scale: 1).interpolation(.none), in: rect) } }
   static let flame: [UInt32] = [0, 0x671925, 0xB71D18, 0xE33B10, 0xFF6B12, 0xFFAD28, 0xFFDD58, 0xFFF799, 0xFFFFE8,
                                0x100F15, 0x1C191E, 0x28232A, 0x37313A, 0x4C4449]
@@ -1985,9 +1989,9 @@ private extension VolumetricPlume {
     var field = Field()
     for i in 0..<5 { let t = age(i, 0.39), p = anchor.xyz + flow(t, Double(i)) * P(1.7, 0.8, rise)
       field.add(p, 0.11 + 0.18 * t, (heat == .ember ? 8 : 6) - 4 * t) }
-    field.draw(ctx, heat == .cool ? Self.steam : heat == .warm ? Self.warm : Self.flame, 0.22, strength * 0.72) }
+    field.draw(ctx, heat == .cool ? Self.steam : heat == .warm ? Self.warm : Self.flame, 0.22, strength * 0.72, diffuse: heat == .cool) }
   private static let warm: [UInt32] = [0, 0x827271, 0x997D74, 0xAC8A7C, 0xC49279, 0xE09565, 0xFFB775, 0xFFD190, 0xFFEBD0]
-  private static let steam: [UInt32] = [0, 0x888999, 0x9DA6AE, 0xB1BAC1, 0xCDD7DA, 0xD8E0DD, 0xE9F0EF, 0xEEF6F3, 0xFFFFFF]
+  static let steam: [UInt32] = [0, 0xA5B7BB, 0xB3C2C5, 0xC0CFD1, 0xCDD7DA, 0xD8E5E7, 0xE9F3F7, 0xEEF8FD, 0xFFFFFF]
   func mist(_ ctx: CanvasInk, _ at: P) {
     var field = Field()
     for i in 0..<48 { let a = Double(i) * 2.4, t = age(i, 0.073)
@@ -2218,29 +2222,39 @@ extension CityRenderer {
     guard !snapshot.containments.isEmpty || !snapshot.wrecks.isEmpty else { return }
     let half = field.cell / 2, span = Units.texels(field.cell)
     var shared: Set<Int> = []
-    for zone in snapshot.containments.values { for i in zone.walls {
+    for id in field.plotIDs { guard let zone = snapshot.containments[id], let r = field.perimeters[id] else { continue }
+      for i in zone.walls {
       let overlap = field.sealed[i] > 1
       if overlap && !shared.insert(i).inserted { continue }
       let tower = overlap ? snapshot.containments.values.contains { $0.towers.contains(i) && $0.walls.contains(i) } : zone.towers.contains(i)
-      let at = Anchor3D(field.center(i), snapshot.surfaceZ(ordinal: field.plot[i]))
-      let box = at.footprint(half, tower ? Frame.floodlightHeight + 0.2 : 0.96)
-      guard pass.visible.intersects(box.projectedBounds) else { continue }
-      var alongX = false, alongY = false
-      field.neighbors(i) { j in if field.flags[j] & WorldField.barrier != 0 {
-        if abs(i - j) == 1 { alongX = true } else { alongY = true } } }
-      let corner = alongX && alongY, model = Model("cordon.wall.\(span).\(corner).\(tower)") { .sculpt { s in
-        for axis in 0...(corner ? 1 : 0) {
+      let p = field.center(i), checkpoint = !r.contains(p), at = Anchor3D(p, snapshot.wallZ(id, i))
+      let box = at.footprint(half, tower ? Frame.floodlightHeight + 0.25 : 0.96)
+      guard pass.visible.intersects(tower ? box.projectedBounds.padded(42, 42) : box.projectedBounds) else { continue }
+      var links = 0
+      field.neighbors(i) { j in if field.sealed[j] > 0, r.contains(field.center(j)) || zone.walls.contains(j) {
+        links |= j / field.w == i / field.w ? (j < i ? 1 : 2) : (j < i ? 4 : 8) } }
+      let mask = links == 0 ? 3 : links, model = Model("cordon.wall.\(span).\(mask).\(tower).\(checkpoint)") { .sculpt { s in
+        for axis in 0..<2 {
+          let ends = (mask >> (axis * 2)) & 3
+          guard ends != 0 else { continue }
+          let lo = ends & 1 != 0 ? -span / 2 : -8, hi = ends & 2 != 0 ? span - span / 2 + 1 : 8
           func strip(_ x: Int, _ z: Int, _ length: Int, _ thickness: Int, _ height: Int, _ color: UInt32) {
             if axis == 0 { s.box(x, -thickness / 2, z, length, thickness, height, color) }
             else { s.box(-thickness / 2, x, z, thickness, length, height, color) } }
-          strip(-span / 2, 0, span, 20, 8, 0x777A78); strip(-span / 2, 8, span, 14, 6, 0x97968D)
-          strip(-span / 2, 14, span, 8, 20, 0xB2AEA1)
-          for x in stride(from: -span / 2 + 2, to: span / 2 - 6, by: 16) { strip(x, 24, 7, 10, 6, 0xDA692D) } }
+          strip(lo, 0, hi - lo, 20, 8, 0x777A78); strip(lo, 8, hi - lo, 14, 6, 0x97968D)
+          strip(lo, 14, hi - lo, 8, 20, checkpoint ? 0xEFCB83 : 0xB2AEA1)
+          for x in stride(from: lo + 2, to: hi - 6, by: 16) { strip(x, 24, 7, 10, 6, 0xDA692D) } }
         if tower { let h = Units.texels(Frame.floodlightHeight)
           s.box(-5, -5, 0, 10, 10, h, 0x414952, material: .metal)
           s.box(-22, -5, h - 9, 44, 10, 18, 0x293442, material: .metal)
           for x in [-19, 2] { s.box(x, -6, h - 6, 17, 12, 12, Frame.floodlightColor, material: .glass, emission: 255) } } } }
-      pass.sprites.put(&queue, .init("cordon.\(i)", at, box: box), model, angle: alongX ? 0 : 4, nearby: false, casts: at.z == 0) } }
+      let beam: CityLiveDraw? = tower ? { @MainActor @Sendable [gain = 0.65 + 0.35 * pass.sample.night] ctx in
+        let apex = at.above(Frame.floodlightHeight), tip = p.cityShift(p.cityUnit(to: r.cityCenter), 7).raised(at.z + 0.14)
+        let width = CGVector(dx: (apex.y - tip.y) * 0.12, dy: (tip.x - apex.x) * 0.12)
+        var ink = ctx.brightened.shaded(gain)
+        Grid.effect.fillShaft(&ink, from: apex, to: tip, near: .zero, far: width, color: FX.color(Frame.floodlightColor), bands: [0.36, 0.25, 0.16, 0.065])
+      } : nil
+      pass.sprites.put(&queue, .init("cordon.\(i)", at, box: box), model, nearby: false, casts: at.z == 0, before: beam) } }
     for (i, crash) in snapshot.wrecks {
       let p = field.center(i), car = CityVehicle(id: crash.id, x: p.x, y: p.y, kind: .ambient(direction: .init(dx: 1, dy: 0.57), forward: true, brightness: 0))
       let box = vehicleDepthBox(car), at = Anchor3D(p, car.surfaceZ)
@@ -2627,7 +2641,7 @@ extension CityRenderer {
             guard (from..<to).contains(u) else { continue }
             let foot = part.foot((u - from) / (to - from), lane: worker == 0 ? -5 : 5)
             let actor = CityVoxelActors(role: .worker, state: moving ? .walk : .wait, angle: (heading + (t >= 0.5 ? 8 : 0)) & 15, seed: seed &+ worker,
-                                        phase: phase + Double(worker), field: field, reduceMotion: !moving, speed: speed / 1.8)
+                                        phase: phase + Double(worker), field: field, reduceMotion: !moving, travelled: time * speed + (phase + Double(worker) * 0.5) * (2 * bridge.length))
             drawVoxel(context: &ctx, key: actor.key, at: foot.projected, angle: actor.angle, surfaceZ: foot.z, build: actor.build) }
           decal(ctx, "\(key).vault", part.start.projected, z: part.start.z) { part.stack(front: true, light: light) } } } } }
   private func enqueueNodeMoodFX(_ pass: Pass, into queue: inout DrawQueue) { let mood = pass.field.mood, sample = pass.sample, time = pass.time, band = pass.band
@@ -2693,9 +2707,13 @@ extension CityRenderer {
         if let cradle { painter.drawScaffoldCradle(context: &ctx, lift: cradle, rider: actor)
           if let emote { painter.drawEmoteBubble(key: emote, context: &ctx, at: foot, aboveWorldHeight: actor.height, beat: beat, phaseSeed: frame.animationPhase) }
         } else { painter.drawVoxelActor(actor, context: &ctx, at: foot, beat: beat, surfaceZ: frame.z, emote: emote, phase: frame.animationPhase, hitSink: hitSink, hit: entity) }
+        if !painter.reduceMotion, frame.state == .shambleZombie, frame.strain == .outbreak, plan.band != .province {
+          FX.scatter(&ctx, 6, (0x748747, 0.49), (0xBFBA73, 0.57)) { ink, i in
+            let t = beat * 0.28 + frame.animationPhase + Double(i) * 0.618, u = t - floor(t), a = Double(i) * 2.39996 + t * 0.48
+            let p = foot.shifted((2.2 + 4.6 * u) * cos(a), (1.3 + u) * sin(a) - 2.5 - 7.5 * u)
+            ink.dot(i % 3 == 0 ? .middle : .base, p, 1 + 2.4 * sin(.pi * u)) } }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed) } } }
-  private static let hoseWater: [UInt32] = [0, 0x759AB5, 0x92B5CE, 0xACCCE3, 0xBEDCF1, 0xD4EBFA, 0xE6F4FD, 0xF3FBFF, 0xFFFFFF,
-                                              0xAEC2D1, 0xCEDCE6, 0xE3ECF0, 0xF1F7F9, 0xFFFFFC]
+  private static let hoseWater: [UInt32] = [0, 0x759AB5, 0x92B5CE, 0xACCCE3, 0xBEDCF1, 0xD4EBFA, 0xE6F4FD, 0xF3FBFF, 0xFFFFFF]
   struct AgentHoseSpray {
     typealias Point = SIMD3<Double>
     let outlet, contact: CityWorldAnchor
@@ -2723,25 +2741,27 @@ extension CityRenderer {
       for j in 0...stepsPerSpan {
         let u = (Double(i) + Double(j) / Double(stepsPerSpan)) / Double(spanCount)
         let phase = u * (distance + 3) * 4 - clock * 21, pulse = sin(phase), p = sample(u)
-        let r = 0.105 + u * (0.085 + 0.025 * pulse)
-        emit(p, r, 7.1 + pulse)
+        emit(p, 0.105 + u * (0.085 + 0.025 * pulse), 7.1 + pulse)
         if j.isMultiple(of: 2) {
           let fan = 0.09 + 0.68 * u * u, angle = phase * 2.4 + Double(j) * 1.7
           emit(p + side * (fan * sin(angle)) + Point(0, 0, fan * 0.72 * cos(angle)), 0.055 + 0.038 * u, 8.9) }
       } }
     func forEachSteamParcel(_ emit: (Point, Double, Double) -> Void) {
       let hit = contact.xyz
-      emit(hit, 0.32, 9)
-      for i in 0..<20 {
-        let phase = Double(i) * 2.39996, t = clock * (0.51 + 0.04 * Double(i % 3)) + Double(i) * 0.618, age = t - floor(t)
-        let roll = phase + 3.4 * age, drift = 0.6 * wind * age * age, spread = 0.19 + 0.74 * age
-        let p = hit + Point(spread * cos(roll) + drift, spread * sin(roll) - drift * 0.4, 2.65 * age)
-        emit(p, (0.29 + 0.48 * age) * min(1, (1 - age) * 5), -1)
-        if i % 2 == 0 { emit(hit + Point(age * cos(phase), age * sin(phase), age * (1 - age) * 3.6), 0.086, 8.4) }
+      emit(hit, 0.16, 10)
+      for i in 0..<30 {
+        let lane = Double(i % 3), t = clock * (0.51 + 0.035 * lane) + Double(i) * 0.618
+        let age = t - floor(t), roll = lane * 2.39996 + 6.7 * age - clock * 0.61, drift = (0.35 + 0.68 * wind) * age * age
+        let spread = age * (0.53 + 0.18 * lane)
+        emit(hit + Point(spread * cos(roll) + drift, spread * sin(roll) - drift * 0.44, 0.12 + 2.85 * age),
+             0.10 + 0.13 * age, 7.2 * sin(.pi * age) * (1 - 0.34 * age))
+        if i % 3 == 0 { let a = Double(i) * 2.39996
+          emit(hit + Point(1.34 * age * cos(a), 1.34 * age * sin(a), age * (1 - age) * 3.8), 0.065, 9.2 - 2.1 * age) }
       } } }
   private func enqueueHose(_ pass: Pass, into queue: inout DrawQueue, from outlet: Anchor3D, to impact: Anchor3D, agent: CityAgentFrame, opacity: Double, steam: Bool) {
-    let clock = (reduceMotion ? 0 : pass.time) + agent.animationPhase, id = "agent-hose-\(agent.id)", visible = pass.visible
-    let spray = AgentHoseSpray(from: outlet, to: impact, seed: agent.appearanceSeed, clock: clock, wind: pass.field.mood.wind)
+    let clock = reduceMotion ? Double(agent.appearanceSeed & 7) * 0.53 : pass.time + agent.animationPhase
+    let spray = AgentHoseSpray(from: outlet, to: impact, seed: agent.appearanceSeed, clock: clock, wind: reduceMotion ? 0 : pass.field.mood.wind)
+    let id = "agent-hose-\(agent.id)", visible = pass.visible
     // Sort each short span against street geometry, not the whole jet as one wide slab.
     for i in 0..<spray.spanCount {
       let box = spray.bounds(forSpan: i)
@@ -2751,13 +2771,12 @@ extension CityRenderer {
         var water = VolumetricPlume.Field()
         spray.forEachWaterParcel(inSpan: i) { water.add($0, $1, $2) }
         water.draw(ctx, Self.hoseWater, 0.24, opacity, visible: visible) } }
-    guard steam else { return }
     let box = impact.footprint(2.4, 3.4)
-    guard visible.intersects(box.projectedBounds) else { return }
+    guard steam, visible.intersects(box.projectedBounds) else { return }
     queue.enqueue(.init("\(id)-contact", impact, box: box, order: impact.x + impact.y + 0.5)) { ctx in
       var steam = VolumetricPlume.Field()
       spray.forEachSteamParcel { steam.add($0, $1, $2) }
-      steam.draw(ctx, Self.hoseWater, 0.29, opacity * 0.81, visible: visible) } }
+      steam.draw(ctx, VolumetricPlume.steam, 0.24, opacity * 0.81, visible: visible, diffuse: true) } }
   private static func drawAgentEffect(_ effect: CityAgentEffect?, in canvas: inout CanvasInk, at foot: CGPoint, seed: Int) { guard let effect else { return }
     switch effect {
     case let .mutation(progress, strain):
@@ -3224,7 +3243,10 @@ extension CityRenderer {
     if let previous, previous.emission == emission, previous.extraLights == extraLights, let stamp = previous.stamp,
       frame.interacting || (stamp.byteCost > 65536 && previous.relit == bucket), cache.keepAlive(stamp) { return stamp }
     let center = lightCenter.map { xy($0.x + offset.projected.x, $0.y + offset.projected.y) }, maxExtent = Frame.maximumReceiverExtent
-    let extent = center == nil ? min(maxExtent, 1.8 * max(1, modelScale)) : maxExtent, query = frame.lightQuery(at: pivot, surfaceZ: elevation, around: center)
+    let extent = center.map { point in
+      let dx = (point.x - x) / Iso.s, dy = (point.y - y) / Iso.fy
+      return min(maxExtent, Float(hypot(dx, dy) * 0.70711) + 0.35) } ?? min(maxExtent, 1.8 * max(1, modelScale))
+    let query = frame.lightQuery(at: pivot, surfaceZ: elevation, around: center)
     let receiver = query.map { Receiver(revision: $0.revision, pivot: $0.pivot, center: $0.center, extent: extent, localIntensity: Float(frame.localIntensity)) }
     if let previous, previous.receiver == receiver, previous.emission == emission, previous.extraLights == extraLights, let stamp = previous.stamp, cache.keepAlive(stamp) {
       // An unchanged sample still completes this receiver's slot. Otherwise a new

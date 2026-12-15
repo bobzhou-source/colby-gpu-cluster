@@ -643,8 +643,8 @@ extension CityRenderer {
             let lights = car.queueLights(night: field.policy.vehicleHeadlightsOn, at: vehicleClock, still: reduceMotion)
             CityVoxelVehicles.forEachLight(for: car, headlightsOn: lights.headlights, hazardOn: lights.hazards) { field.emit($0, $1, $2, $3, beam: $4) }
         }
-        for zone in world.containments.values { for i in zone.towers where zone.walls.contains(i) {
-            let p = world.field.center(i), z = world.surfaceZ(ordinal: world.field.plot[i]) + CityVoxelFrame.floodlightHeight
+        for (id, zone) in world.containments { for i in zone.towers where zone.walls.contains(i) {
+            let p = world.field.center(i), z = world.wallZ(id, i) + CityVoxelFrame.floodlightHeight
             if visible.contains(IsoProjection.project(p.x, p.y, z)) {
                 field.emit(SIMD3(Float(p.x), Float(p.y), Float(z)), CityVoxelFrame.floodlightColor, 7, 2.2) } } }
         gatherTransientLights(into: field, visible: plan.visibleRect)

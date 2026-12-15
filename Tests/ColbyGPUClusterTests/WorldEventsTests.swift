@@ -341,6 +341,23 @@ final class WorldEventsTests: XCTestCase {
         return (state, plot)
     }
 
+    func testEachCordonEnclosesOnlyItsOwnPlotOnSharedHosts() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: now))
+        let field = WorldField(scape: city, paths: CitySceneStaticPaths(scape: city))
+        let shared = city.blocks.filter { $0.plotIDs.count > 1 }
+        XCTAssertFalse(shared.isEmpty)
+        for block in shared {
+            for id in block.plotIDs {
+                let plot = try XCTUnwrap(field.bounds[id]), ring = try XCTUnwrap(field.perimeters[id])
+                XCTAssertTrue(ring.contains(plot))
+                XCTAssertTrue(plot.cityInset(-1).contains(ring))
+                for other in block.plotIDs where id != other {
+                    XCTAssertFalse(ring.intersects(try XCTUnwrap(field.bounds[other])), "\(id) sweeps in \(other)")
+                }
+            }
+        }
+    }
+
     func testMilitaryBuildsProgressiveCordonBeforeHolding() throws {
         var (state, plot) = try impact()
         XCTAssertEqual(state.containments[plot.id]?.phase, .seeded)

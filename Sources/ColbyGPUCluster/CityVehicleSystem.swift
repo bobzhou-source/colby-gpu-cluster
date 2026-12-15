@@ -1415,6 +1415,9 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
         if response == .tow {
           metal((-11,-6,18,8,12,12,base), (x+1,-2,27,-x-6,4,4,paint), (x+1,-1,17,2,2,10,chrome), (x,-2,16,6,4,2,base))
           for y in [-rail,rail-2] { for i in stride(from: x, to: -6, by: 8) { metal((i,y,19,4,2,3,amber), (i+4,y,19,4,2,3,base)) } }
+        } else if response == .military {
+          metal((x,-rail,18,-x,2*rail,13,paint), (x+2,2-rail,31,-x-4,2*rail-4,2,cabPaint), (x+6,-6,33,12,12,2,base))
+          for y in [-rail-1,rail] { for i in stride(from: x+2, to: -6, by: 8) { metal((i,y,25,6,1,2,base), (i,y,19,6,1,5,cabPaint)) } }
         } else if packing { CityVoxelProps.packedCrate(&s, x: x+5, y: -7, z: 18, size: 12)
           CityVoxelProps.packedCrate(&s, x: -13, y: 1, z: 18, size: 8)
         } else { metal((-16,-7,18,13,14,4,mix(cabPaint,base,0.22)), (-17,-7,22,14,14,1,cap), (-14,-8,19,2,1,3,brass), (x+12,0,18,8,6,4,base))
