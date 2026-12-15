@@ -128,16 +128,17 @@ final class CityWorldDirectorTests: XCTestCase {
         let job = CityMythicSignals.JobBeat(jobID: "42", user: "alex", gpus: 2, own: false, plotIDs: plots.map(\.id), at: now)
         s.started = job
         XCTAssertTrue(frame(colby, at: 1, t: 0, night: 1, signals: s).meteors.isEmpty)
-        s.finishes[plots[0].id] = .init(job: job, handoff: true)
-        s.finishes[plots[1].id] = .init(job: job, handoff: false)
         XCTAssertTrue(frame(colby, at: 3, t: 0.55, night: 0, signals: s).meteors.isEmpty, "No impact without a world tick")
         var state = WorldState(field: .init(scape: colby.scape, paths: colby.paths))
         state.reconcile(colby.scape.plots, [:], .empty, s, [:])
         state.advance(to: now)
-        state.advance(to: now + 3) { state, date in
-            state.latch(at: date, pose: .init(x: 0, y: 0, heading: 0, bob: 0), plots: plots, signals: s, showcase: nil, crater: nil)
-            return .init()
-        }
+        for p in plots { state.schedule(p.id, .init(job: job.jobID, grand: true, handoff: p.id == plots[0].id)) }
+        state.advance(to: now + 1.125)
+        let fall = frame(colby, at: 1, t: 0.55, night: 0, signals: s, world: state.snapshot()).meteor?.fall
+        state.advance(to: now + 11.125, paused: true)
+        XCTAssertEqual(try XCTUnwrap(fall), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(frame(colby, at: 11, t: 0.55, night: 0, signals: s, world: state.snapshot()).meteor?.fall, fall)
+        state.advance(to: now + 13)
         let world = state.snapshot(), impacts = frame(colby, at: 3, t: 0.55, night: 0, signals: s, world: world).meteors
         XCTAssertEqual(world.impactText(plots[0].id), "job 42 finished · handoff impact")
         XCTAssertEqual(world.impactText(plots[1].id), "job 42 finished · outbreak impact")
@@ -146,13 +147,14 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertEqual(impacts.first { $0.handoff }?.site, plots[0].footprint.cityCenter)
         XCTAssertTrue(impacts.allSatisfy { $0.impact != nil })
         XCTAssertNil(frame(colby, at: 3, t: 0.55, night: 0, signals: s).dragon)
-        let settled = frame(colby, at: CityWorldDirector.handoffDelay + 2, t: 0.55, night: 0, signals: s, world: world)
+        state.advance(to: now + 10 + CityWorldDirector.handoffDelay + 2)
+        let settled = frame(colby, at: CityWorldDirector.handoffDelay + 2, t: 0.55, night: 0, signals: s, world: state.snapshot())
         XCTAssertTrue(settled.meteors.isEmpty)
         XCTAssertEqual(world.craters[plots[1].id], plots[1].footprint.cityCenter)
         XCTAssertGreaterThan(try XCTUnwrap(settled.dragon).opacity, 0)
-        let crossing = try XCTUnwrap(frame(colby, at: CityWorldDirector.handoffDelay + 4.3, t: 0.55, night: 0, signals: s).dragon)
+        state.advance(to: now + 10 + CityWorldDirector.handoffDelay + 4.3)
+        let crossing = try XCTUnwrap(frame(colby, at: CityWorldDirector.handoffDelay + 4.3, t: 0.55, night: 0, signals: s, world: state.snapshot()).dragon)
         XCTAssertTrue(plots[0].footprint.contains(CGPoint(x: crossing.x, y: crossing.y)))
-        s.finishes[plots[0].id] = nil
         XCTAssertNil(frame(colby, at: 20, t: 0.55, night: 0, signals: s).dragon)
     }
 
@@ -339,13 +341,18 @@ final class WorldEventsTests: XCTestCase {
         return (state, plot)
     }
 
-    func testContainmentSealsRoadsOnlyAtHolding() throws {
+    func testMilitaryBuildsProgressiveCordonBeforeHolding() throws {
         var (state, plot) = try impact()
         XCTAssertEqual(state.containments[plot.id]?.phase, .seeded)
-        state.advance(to: now + 3)
-        XCTAssertEqual(state.containments[plot.id]?.phase, .spreading)
-        XCTAssertFalse(state.field.flags.contains { $0 & WorldField.barrier != 0 })
-        state.advance(to: now + 5)
+        var partial = false
+        for i in 2...160 {
+            state.advance(to: now + Double(i) / 4)
+            guard let zone = state.containments[plot.id], !zone.walls.isEmpty else { continue }
+            XCTAssertTrue(state.crews.contains { $0.deployed && $0.role == .military && $0.plot == plot.id })
+            if zone.phase == .holding { break }
+            partial = true
+        }
+        XCTAssertTrue(partial)
         let zone = try XCTUnwrap(state.containments[plot.id])
         XCTAssertEqual(zone.phase, .holding)
         XCTAssertTrue((1...4).contains(zone.towers.count))
@@ -364,6 +371,7 @@ final class WorldEventsTests: XCTestCase {
         var (state, plot) = try impact()
         let id = plot.id, p = plot.footprint.cityCenter, cell = try XCTUnwrap(state.field.index(p))
         XCTAssertEqual(state.plots[id]?.life, .impacted)
+        let now = self.now + 30
         state.advance(to: now + 12)
         XCTAssertEqual(state.plots[id]?.life, .infested)
         XCTAssertGreaterThan(state.field.infection[cell], 0)
@@ -413,12 +421,11 @@ final class WorldEventsTests: XCTestCase {
         let first = try XCTUnwrap(crashes.first), i = first.cell, point = state.field.center(i)
         state.advance(to: now)
         state.advance(to: now + 0.25) { _, _ in .init(crashes: crashes) }
-        state.advance(to: now + 9)
         XCTAssertEqual(state.wrecks.count, 16)
         XCTAssertEqual(state.wrecks[i], first)
         XCTAssertEqual(state.field.rubble[i], 160)
         XCTAssertTrue(state.field.closures.blocks(point, point))
-        state.advance(to: now + 9.25) { _, _ in .init(clears: [i]) }
+        state.advance(to: now + 40)
         XCTAssertNil(state.wrecks[i])
         XCTAssertEqual(state.field.rubble[i], 0)
         XCTAssertFalse(state.field.blocksDriving(i))
@@ -433,19 +440,19 @@ final class WorldEventsTests: XCTestCase {
         live.advance(to: now + 10) { state, _ in
             switch state.clock.step {
             case 1: .init(crashes: [.init(cell: a, id: "first")])
-            case 3: .init(hoses: [a], crashes: [.init(cell: b, id: "second")])
-            case 35: .init(clears: [a])
+            case 3: .init(crashes: [.init(cell: b, id: "second")])
             default: .init()
             }
         }
-        var inputs: [Int: WorldInputs] = [:]
-        for case let .inputs(step, value) in live.log.events { inputs[step] = value }
-        XCTAssertEqual(inputs.count, 3)
+        var history = live.log
+        for i in 0..<300 { history.append(.ignite(Int32(i))) }
+        let inputs = history.inputs
+        XCTAssertEqual(inputs.count, 2)
         for frame in 1...240 {
             replay.advance(to: now + Double(frame) / 24) { state, _ in inputs[state.clock.step] ?? .init() }
         }
         XCTAssertEqual(replay.log.events, live.log.events)
-        XCTAssertEqual(replay.wrecks, [b: Crash(cell: b, id: "second")])
+        XCTAssertEqual(replay.wrecks[b], Crash(cell: b, id: "second"))
         XCTAssertEqual(replay.wrecks, live.wrecks)
         XCTAssertEqual(replay.field.closures.footprints, live.field.closures.footprints)
         let x = replay.field, y = live.field
@@ -577,7 +584,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertEqual(queue.reasonText, "6 GPU queued · Resources (3 tents)")
     }
 
-    func testCampfireLightUsesWallClockAndOnlyBurnsWithCampers() throws {
+    func testCampfireLightUsesBeatAndOnlyBurnsWithCampers() throws {
         let queue = CityCampgroundQueue(gpu: [], cpu: [pending("cpu-1", gpu: false)])
         let center = CGPoint(x: 10, y: 20)
         let night = CityPalette.sample(t: 0).night
@@ -585,7 +592,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         func sample(_ time: TimeInterval, night: Double, tier: WeatherTier = .calm, still: Bool = false,
                     queue: CityCampgroundQueue = queue, stokedAt: Date? = nil) -> CityCampgroundState {
             let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: tier == .storm, wind: 0)
-            return CityCampgroundState(queue: queue, center: center, seed: 42, policy: policy,
+            return CityCampgroundState(queue: queue, center: center, seed: 42, policy: policy, beat: time,
                                        date: now.addingTimeInterval(time), stokedAt: stokedAt, reduceMotion: still)
         }
         XCTAssertNil(sample(0, night: night, tier: .storm, queue: .empty).light)
@@ -708,10 +715,10 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
                                                      band: .city, reduceMotion: false).vehicles.commuteByPlotID[plotID]?.first)
             assertDrivable(moving, at: step)
         }
-        let held = director.frame(scape: closed, staticPaths: paths, date: exitDate + 6, band: .city, reduceMotion: false)
+        let held = director.frame(scape: closed, staticPaths: paths, date: exitDate + 40, band: .city, reduceMotion: false)
         XCTAssertEqual(held.directives.world.containments[plotID]?.phase, .holding)
         XCTAssertFalse(held.directives.world.field.closures.isEmpty)
-        let open = snapshot(queue: [pending("94884")], date: exitDate + 7)
+        let open = snapshot(queue: [pending("94884")], date: exitDate + 41)
         let reopened = closed.updatingActivity(from: open)
         director.reconcile(scape: reopened, date: open.generatedAt, reduceMotion: false, observation: .init(snapshot: open))
         var departTime = 0.0
@@ -898,8 +905,6 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let visitor = tick(world, scape, paths, click.addingTimeInterval(0.4))
         XCTAssertEqual(visitor.kaijuReasonText, "Saluting a visitor")
         XCTAssertEqual(visitor.directives.panicElapsed ?? -1, 0.4, accuracy: 0.001)
-        XCTAssertEqual(tick(world, scape, paths, click.addingTimeInterval(0.6)).leafBursts, visitor.leafBursts,
-                       "One roar must not retrigger the leaf bursts every frame")
         XCTAssertEqual(tick(world, scape, paths, click.addingTimeInterval(3)).kaiju.state, .meadowLounge)
 
         let stormDate = click.addingTimeInterval(12)
@@ -1026,15 +1031,15 @@ final class CityReactivityCreaturesTests: XCTestCase {
 
     func testBalloonWindAndBurnerChangeTheVisibleFlight() {
         let date = now.addingTimeInterval(14)
-        let still = CityWorldDirector.balloon(date: date, reduceMotion: false)
-        let wind = CityWorldDirector.balloon(date: date, reduceMotion: false, wind: 0.95)
-        let climbing = CityWorldDirector.balloon(date: date, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-1.2))
+        let still = CityWorldDirector.balloon(date: date, beat: 14, reduceMotion: false)
+        let wind = CityWorldDirector.balloon(date: date, beat: 14, reduceMotion: false, wind: 0.95)
+        let climbing = CityWorldDirector.balloon(date: date, beat: 14, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-1.2))
         XCTAssertNotEqual(still.x, wind.x)
         XCTAssertNotEqual(still.sway, wind.sway)
         XCTAssertEqual(wind.celebration, 0, "Wind is not a celebration")
         XCTAssertGreaterThan(climbing.z, wind.z + 3)
         XCTAssertGreaterThan(climbing.burner, 0.5)
-        XCTAssertEqual(CityWorldDirector.balloon(date: date, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-4)), wind)
+        XCTAssertEqual(CityWorldDirector.balloon(date: date, beat: 14, reduceMotion: false, wind: 0.95, burnerSince: date.addingTimeInterval(-4)), wind)
     }
 
 }

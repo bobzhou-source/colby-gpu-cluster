@@ -1,16 +1,14 @@
 import Foundation
 import SwiftUI
-enum WorldTempo { static let buildPerCrewSecond = 1.0 / 90, buildCap = 150.0, kaijuCooldown = 18.0, kaijuCharge = 2.5, meteorFall = 2.2
-    static let overgrow = 1_800.0, reclaim = 7_200.0, lift = 30.0, thermalLure = 0.78, outbreakMass = 0.4, blightHold = 60.0 }
-struct ServiceCall { let kind: CityResponse, plotID: String, point: CGPoint, age: Double }
+enum WorldTempo { static let buildCap = 150.0, kaijuCooldown = 18.0, kaijuCharge = 2.5, meteorFall = 2.2
+    static let reclaim = 7_200.0, lift = 30.0, thermalLure = 0.78, blightHold = 60.0 }
 struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose, ufo: CityWorldDirector.UFOEvent
     let balloon: CityWorldDirector.Balloon, focalPoint, focalGroundPoint: CGPoint?, panicSources: [CGPoint]
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
     let ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives, power: CityBlockPower
-    let hazards: CityPedestrianHazards, ufoNotice: CityUFOGroundNotice?, riverAvoidance: CityRiverAvoidance?
-    let shroud: Bool, world: WorldSnapshot, services: [ServiceCall], closing: Set<String>
-    var sites: [String: SiteLifecycle] { power.sites }
-}
+    let hazards: StimulusField, ufoNotice: CityUFOGroundNotice?, riverAvoidance: CityRiverAvoidance?
+    let shroud: Bool, world: WorldSnapshot, closing: Set<String>
+    var sites: [String: SiteLifecycle] { power.sites } }
 enum CityFantasyShowcase: String, CaseIterable, Sendable { case alien, meteor, zombies, kaijuBeam = "kaiju-beam", golemWard = "golem-ward", dragon, cthulhu, yellowKing = "yellow-king", eldritch }
 enum CityFantasyKind: String, CaseIterable, Sendable { case cthulhu, yellowKing, meteor, dragon, alien, zombie, fairyRing }
 struct CityFantasyFrame: Sendable, Equatable {
@@ -56,17 +54,15 @@ struct CityFantasyFrame: Sendable, Equatable {
         case .alien: alien?.reasonText
         case .zombie: nil
         case .fairyRing: fairy?.reasonText }
-        return text?.isEmpty == false ? text : nil }
-}
+        return text?.isEmpty == false ? text : nil } }
 // The observation is reduced once; event memory can then age without rescanning the cluster.
 struct CityMythicSignals: Equatable, Sendable {
-    struct Finish: Equatable, Sendable { let job: JobBeat, handoff: Bool }
     struct Fault: Equatable, Sendable { let plotID: String, label: String }
     struct JobBeat: Equatable, Sendable { let jobID, user: String, gpus: Int, own: Bool, plotIDs: [String], at: Date }
     static let memory: TimeInterval = 1_800
     var totalGPUs = 0, usedGPUs = 0, pendingGPU = 0, load = 0.0, tier: WeatherTier = .calm
     var faults: [Fault] = [], ruinTiers: [String: RuinTier] = [:], repairPlots = Set<String>(), ruinAprons: [CGRect] = []
-    var ownMilestone: Date?, started, completed: JobBeat?, finishes: [String: Finish] = [:]
+    var ownMilestone: Date?, started, completed: JobBeat?
     var thermal: CityWorldDirector.KaijuLure?, cpuLoad = 0.0, shroud = false
     var freeGPUs: Int { max(0, totalGPUs - usedGPUs) }
     var freeFraction: Double { totalGPUs > 0 ? Double(freeGPUs) / Double(totalGPUs) : 0 }
@@ -96,8 +92,7 @@ struct CityMythicSignals: Equatable, Sendable {
             case let .jobFailedOrCancelled(_, ids, state) where age < CityBlockPower.repairDuration && CityBlockPower.isIncident(state):
                 s.repairPlots.formUnion(ids)
             default: break } }
-        return s }
-}
+        return s } }
 struct CitySkyOmens: Equatable, Sendable { let abyss: CityFantasyFrame.Cthulhu.Stage?, carcosa, doomsday: Bool
     init(frame: CityFantasyFrame) { (abyss, carcosa, doomsday) = (frame.cthulhu?.stage, frame.yellowKing != nil, frame.doomsday) }
     init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) {
@@ -114,36 +109,35 @@ struct CitySkyOmens: Equatable, Sendable { let abyss: CityFantasyFrame.Cthulhu.S
     static let blackStars = [(CGFloat(0.064), CGFloat(0.12)), (0.102, 0.066), (0.222, 0.148), (0.266, 0.109),
         (0.74, 0.067), (0.824, 0.136), (0.868, 0.099), (0.942, 0.182)].map(CGPoint.init(city:))
     func blackStarVisibility(night: Double) -> Double { doomsday ? 1 : carcosa ? min(1, max(0, (night - 0.3) / 0.55)) : 0 }
-    static func lightning(_ time: TimeInterval) -> Double { let p = time.truncatingRemainder(dividingBy: 13.7)
-        return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) }
-}
+    static func lightning(_ time: TimeInterval) -> Double { let p = Motion.cycle(time, period: 13.7)
+        return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) } }
 enum CityWorldDirector {
     struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar]
-        init(policy: CityWorldPolicy, signals: CityMythicSignals, date: Date, showcase: CityFantasyShowcase?, reduceMotion: Bool) {
+        init(policy: CityWorldPolicy, signals: CityMythicSignals, date: Date, beat: Double = 0, showcase: CityFantasyShowcase?, reduceMotion: Bool) {
             (self.policy, self.signals, omens) = (policy, signals, .init(signals: signals, showcase: showcase))
-            stars = shootingStars(date: date, policy: policy, signals: signals, showcase: showcase, reduceMotion: reduceMotion) } }
+            stars = shootingStars(date: date, beat: beat, policy: policy, signals: signals, showcase: showcase, reduceMotion: reduceMotion) } }
     struct EasedSignal<Value: BinaryFloatingPoint> { var from, to: Value, start: Date
         func sample(at date: Date, over duration: TimeInterval) -> Value { let t = Value(min(1, max(0, date.timeIntervalSince(start) / duration)))
             return from + (to - from) * t * t * (3 - 2 * t) }
         mutating func redirect(to value: Value, at date: Date, over duration: TimeInterval) { self = Self(from: sample(at: date, over: duration), to: value, start: date) }
     }
-    static let panicDuration = 7.5, meteorFallDuration = WorldTempo.meteorFall, meteorAcceleration = 1.35
+    static let panicDuration = 7.5, meteorFallDuration = Double(WorldState.fallSteps) * WorldClock.dt, meteorAcceleration = 1.35
     static let dragonFlight = 56.0, scoutTexels = 22, completionStarBurst = 8.0
     static let handoffDelay = 12.0, thermalTemperature = WorldTempo.thermalLure * 100
     static func meteorPosition(site: CGPoint, fall: Double) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let t = 1 - CGFloat(pow(min(max(fall, 0), 1), meteorAcceleration))
         return (site.x - 31 * t, site.y + 16 * t, 42 * t) }
-    private static func leasedUFO(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ still: Bool, _ visitor: Date?) -> UFOEvent? {
+    private static func leasedUFO(_ leases: CityLeaseLedger?, _ plots: [CityPlot], _ date: Date, _ t: Double, _ visitor: Date?) -> UFOEvent? {
         guard let lease = leases?.entries.values.filter({ entry in
             ["acquiring", "active", "expiring"].contains(entry.row.state?.lowercased() ?? "") &&
                 entry.plotID != nil && entry.row.expiresAt.map { $0 > date } != false
         }).min(by: { ($0.warning(at: date) == nil ? 1 : 0, $0.row.id) < ($1.warning(at: date) == nil ? 1 : 0, $1.row.id) }),
             let plot = plots.first(where: { $0.id == lease.plotID }) else { return nil }
-        let p = plot.leaseCourt, t = still ? 0 : date.timeIntervalSinceReferenceDate
+        let p = plot.leaseCourt
         let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
         let boost = visitor.map { (0..<4).contains(date.timeIntervalSince($0)) } == true
         let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
-        return .init(x: p.x + 0.35 * sin(t), y: p.y + 0.3 * sin(t * 0.7), altitude: 15 + 0.5 * sin(t * 1.1),
-                     beam: boost ? 1 : 0.69 + 0.12 * sin(t * 2), tint: warning ? .amber : .marigold,
+        return .init(x: p.x + 0.35 * Motion.wave(t, hz: 0.16), y: p.y + 0.3 * Motion.wave(t, hz: 0.11), altitude: 15 + 0.5 * Motion.wave(t, hz: 0.175),
+                     beam: boost ? 1 : 0.69 + 0.12 * Motion.wave(t, hz: 0.32), tint: warning ? .amber : .marigold,
                      reasonText: "Tractor beam · \(state) lease · \(plot.node.name)") }
     static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], bounds: CGRect, date: Date, reduceMotion still: Bool,
         showcase: CityFantasyShowcase?, wind: Double, events: [StampedWorldEvent],
@@ -153,29 +147,16 @@ enum CityWorldDirector {
         let s = sky.signals, patrol = ufoEvent(date: date, reduceMotion: still, bounds: bounds)
         var f = vignettes(layout: layout, date: date, sky: sky, showcase: showcase, reduceMotion: still, kaiju: pose, plots: plots, world: world)
         for i in f.meteors.indices { if let id = f.meteors[i].plotID { f.meteors[i].z = decks[id]?.deckZ ?? CityScale.plotSlabHeight } }
-        let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still, visitor) ?? patrol, notice = CityUFOGroundNotice(ufo: ufo)
+        let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still ? 0 : world.beat, visitor) ?? patrol, notice = CityUFOGroundNotice(ufo: ufo)
         var transition = river, kaiju = pose, panic: [CGPoint] = [], elapsed: Double?
         let bend = transition.sample(f.cthulhu, at: date, reduceMotion: still), risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
-        var hazards = CityPedestrianHazards(river: f.cthulhu?.water, king: f.yellowKing.map { .init(court: $0.court, radius: 6 + 2 * $0.intensity) }, blight: s.ruinAprons)
-        hazards.abyssEdge = f.cthulhu?.edge ?? f.cthulhu?.site
-        hazards.thermal = f.kaiju.target
-        var services: [ServiceCall] = [], closing = Set<String>()
-        for m in f.meteors where m.elapsed < meteorFallDuration + panicDuration { hazards.impacts.append(m.site) }
-        for p in plots {
-            let id = p.id, center = p.footprint.cityCenter, cue = telemetry[id], plot = world.plots[id]
-            let age = plot.map { world.simTime - $0.since } ?? 0
-            func call(_ kind: CityResponse, _ age: Double) { services.append(.init(kind: kind, plotID: id, point: center, age: max(0, age))) }
-            if let zone = world.containments[id], zone.phase != .cleared {
-                if !hazards.impacts.contains(center) { hazards.impacts.append(center) }
-                call(.utility, world.simTime - zone.since)
-            } else if plot?.pressure.handoffPending == true && (plot?.craterRadius ?? 0) > 0 || plot?.life == .surveyed || plot?.life == .foundations {
-                call(.supply, age)
-            } else if s.ruinTiers[id] == nil {
-                if cue?.isStalled == true { call(.utility, 0) }
-                else if plot?.pressure.allocated == true || p.hasStartingJob {
-                    let start = s.started.flatMap { date.timeIntervalSince($0.at) < 30 && $0.plotIDs.contains(id) ? $0.at : nil }
-                    if start != nil || eras[id] == .kickoff || p.hasStartingJob { call(.supply, start.map(date.timeIntervalSince) ?? 0) } }
-                if cue?.freeingSoonSeconds != nil { closing.insert(id) } } }
+        var stimuli = world.stimuli
+        let king = f.yellowKing.map { StimulusField.King(court: $0.court, radius: 6 + 2 * $0.intensity) }
+        if let king { stimuli.append(.init(kind: .king, center: king.center, radius: king.radius)) }
+        if let target = f.kaiju.target { stimuli.append(.init(kind: .thermal, center: target, radius: 9)) }
+        if let edge = f.cthulhu?.edge ?? f.cthulhu?.site { stimuli.append(.init(kind: .lagoon, center: edge, radius: 15)) }
+        let hazards = StimulusField(stimuli, field: world.field, river: f.cthulhu?.water, king: king, blight: s.ruinAprons)
+        let closing = Set(plots.compactMap { telemetry[$0.id]?.freeingSoonSeconds != nil ? $0.id : nil })
         func startle(_ point: CGPoint, _ age: Double) {
             guard !still, (0..<panicDuration).contains(age) else { return }
             panic.insert(point, at: age < (elapsed ?? .infinity) ? 0 : panic.count)
@@ -188,7 +169,7 @@ enum CityWorldDirector {
         for case let start? in [s.completed?.at, s.ownMilestone] { let age = date.timeIntervalSince(start)
             celebrate(age, 1 - fade(age, 2, 8)) }
         if let dragon = f.dragon { celebrate(dragon.elapsed, dragon.opacity) }
-        let balloon = balloon(date: date, reduceMotion: still, celebration: pulse, wind: wind, burnerSince: burner)
+        let balloon = balloon(date: date, beat: world.beat, reduceMotion: still, celebration: pulse, wind: wind, burnerSince: burner)
         func lookout() -> (CGFloat, CGFloat, CGFloat) {
             if let m = f.meteor, let fall = m.fall { return meteorPosition(site: m.site, fall: fall) }
             if ufo.visible { return (ufo.x, ufo.y, ufo.altitude) }
@@ -202,16 +183,15 @@ enum CityWorldDirector {
             celebrationElapsed: since, ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(world: world,
             ruinTiers: s.ruinTiers, events: events, date: date, notice: notice, reduceMotion: still, sites: sites,
             repairPlots: s.repairPlots, abyssEdge: f.cthulhu?.edge), hazards: hazards, ufoNotice: notice, riverAvoidance: bend,
-            shroud: s.shroud, world: world, services: services, closing: closing), transition) }
+            shroud: s.shroud, world: world, closing: closing), transition) }
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
     private static func fade(_ x: Double, _ a: Double, _ b: Double) -> Double { CityWorldPolicy.smoothstep(a, b, x) }
     private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { fade(x, a, b) * (1 - fade(x, c, d)) }
     static func vignettes(layout l: CityFantasyLayout, date: Date, sky: Sky, showcase show: CityFantasyShowcase?,
         reduceMotion still: Bool, kaiju: KaijuPose, plots: [CityPlot], world: WorldSnapshot) -> CityFantasyFrame {
         let s = sky.signals, p = sky.policy, sites = l.sites, omens = sky.omens, live = show == nil
-        let now = still ? 0 : date.timeIntervalSinceReferenceDate, free = s.freeGPUs
+        let now = still ? 0 : world.beat, free = s.freeGPUs
         var f = CityFantasyFrame(stars: sky.stars, doomsday: omens.doomsday)
-        func age(_ at: Date) -> Double { date.timeIntervalSince(at) }
         func center(_ id: String) -> CGPoint? { plots.first { $0.id == id }?.footprint.cityCenter }
 
         if show == .alien, let landing = sites.landing {
@@ -221,14 +201,14 @@ enum CityWorldDirector {
                          .init(x: c.x + 0.42, y: c.y, z: 0, heading: 0, phase: 0.3)], reasonText: reason)
             f.cropCircle = .init(center: c, opacity: 1) }
 
-        if live && !s.finishes.isEmpty {
-            for (id, finish) in s.finishes {
-                let job = finish.job, t = age(job.at), a = meteorFallDuration
+        if live {
+            for (id, impact) in world.impacts {
+                let t = world.impactAge(id), a = meteorFallDuration
                 guard (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, let site = center(id) else { continue }
-                let text = t < a ? "job \(job.jobID) finished · incoming" : world.impactText(id)
+                let text = t < a ? "job \(impact.job) finished · incoming" : world.impactText(id)
                 guard let text, t < a || world.craters[id] != nil else { continue }
                 f.meteors.append(.init(site: site, fall: t < a ? t / a : nil, impact: (a..<(a + 2.4)).contains(t) ? (t - a) / 2.4 : nil,
-                    elapsed: t, grand: job.gpus >= 2 || job.own, reasonText: text, plotID: id, handoff: finish.handoff)) }
+                    elapsed: t, grand: impact.grand, reasonText: text, plotID: id, handoff: impact.handoff)) }
             f.meteors.sort { ($0.elapsed, $0.plotID ?? "") < ($1.elapsed, $1.plotID ?? "") }
         } else if show == .meteor, let site = world.craters[""], let text = world.impactText("") {
             f.meteors = [.init(site: site, fall: nil, impact: 0.45 / 2.4, elapsed: meteorFallDuration + 0.45, grand: true, reasonText: text)]
@@ -266,9 +246,9 @@ enum CityWorldDirector {
                 location: location, recoverySite: target, restoration: envelope(t, 0.5, 0.7, 1.3, 1.5),
                 heading: u > 0.97 ? atan2(target.y - flank.y, target.x - flank.x) : atan2(flank.y - home.y, flank.x - home.x) + (t > 1.4 ? .pi : 0)) }
 
-        let next = s.finishes.lazy.filter { $0.value.handoff && (handoffDelay..<(handoffDelay + dragonFlight)).contains(age($0.value.job.at)) }
-            .max { ($0.value.job.at, $0.key) < ($1.value.job.at, $1.key) }
-        let flight = show == .dragon ? dragonFlight * 0.807 : live ? next.map { age($0.value.job.at) - handoffDelay } : nil, path = l.dragonPath
+        let next = world.impacts.lazy.filter { $0.value.handoff && (handoffDelay..<(handoffDelay + dragonFlight)).contains(world.impactAge($0.key)) }
+            .min { (world.impactAge($0.key), $0.key) < (world.impactAge($1.key), $1.key) }
+        let flight = show == .dragon ? dragonFlight * 0.807 : live ? next.map { world.impactAge($0.key) - handoffDelay } : nil, path = l.dragonPath
         if let t = flight, path.length > 0 {
             let u = t / dragonFlight, (point, tangent) = path.sampleTangent(distance: path.length * u)
             var position = point, heading = atan2(tangent.dy, tangent.dx)
@@ -282,9 +262,9 @@ enum CityWorldDirector {
                 position = fly(t)
                 let ahead = fly(t + 0.05)
                 heading = atan2(ahead.y - position.y, ahead.x - position.x) }
-            f.dragon = .init(x: position.x, y: position.y, z: 26 + 1.6 * sin(t * 0.7), heading: heading,
-                wing: (t * 0.85).truncatingRemainder(dividingBy: 1), opacity: window(u, 0, 0.04) * (1 - window(u, 0.92, 1)),
-                elapsed: t, reasonText: next.map { "Sky-Dragon · new build after job \($0.value.job.jobID)" } ?? "Sky-Dragon · gliding") }
+            f.dragon = .init(x: position.x, y: position.y, z: 26 + 1.6 * Motion.wave(t, hz: 0.11), heading: heading,
+                wing: Motion.cycle(t * 0.85, period: 1), opacity: window(u, 0, 0.04) * (1 - window(u, 0.92, 1)),
+                elapsed: t, reasonText: next.map { "Sky-Dragon · new build after job \($0.value.job)" } ?? "Sky-Dragon · gliding") }
         f.fairy = sites.fairyRing.map { .init(center: $0, glow: fade(s.freeFraction, 0, 0.5) * max(0.35, p.fairyGlow),
             reasonText: free > 0 ? "Fairy Ring · \(free) \(free == 1 ? "GPU" : "GPUs") free" : "Fairy Ring · dormant · every GPU busy") }
         return f }
@@ -292,7 +272,7 @@ enum CityWorldDirector {
         stage == .risen && s.totalGPUs > 0
             ? "Cthulhu risen · \(s.usedGPUs)/\(s.totalGPUs) GPUs · \(s.pendingGPU) queued"
             : "Cthulhu · beyond the rim" }
-    static func shootingStars(date: Date, policy p: CityWorldPolicy, signals s: CityMythicSignals, showcase show: CityFantasyShowcase?, reduceMotion: Bool) -> [CityFantasyFrame.ShootingStar] {
+    static func shootingStars(date: Date, beat: Double, policy p: CityWorldPolicy, signals s: CityMythicSignals, showcase show: CityFantasyShowcase?, reduceMotion: Bool) -> [CityFantasyFrame.ShootingStar] {
         let staged = show == .meteor || show == .alien
         guard !reduceMotion || staged else { return [] }
         var stars: [CityFantasyFrame.ShootingStar] = []
@@ -302,65 +282,12 @@ enum CityWorldDirector {
             let u = seed(""), x = 0.12 + 0.76 * u, y = 0.04 + 0.16 * seed("y"), d = 0.10 + 0.08 * seed("l")
             stars.append(.init(start: .init(x: x, y: y), end: .init(x: x + (u < 0.5 ? d : -d), y: y + d * 0.42), progress: t / 1.1)) }
         if show == nil, !p.wet, p.night >= 0.35, let at = s.completed?.at, (0..<completionStarBurst).contains(date.timeIntervalSince(at)) {
-            for k in 0..<3 { star("done\(k)", Int(at.timeIntervalSinceReferenceDate), date.timeIntervalSince(at) - Double(k) * 0.7) } }
+            for k in 0..<3 { star("done\(k)", Int(unitSeed(s.completed!.jobID) * 1_000_000), date.timeIntervalSince(at) - Double(k) * 0.7) } }
         guard staged || show == nil && p.shootingStars && s.freeGPUs > 0 else { return stars }
-        let t = staged ? 4.5 : date.timeIntervalSinceReferenceDate
+        let t = staged ? 4.5 : beat
         for (i, period) in [11.0, 17.0].prefix(staged || s.freeFraction >= 0.5 ? 2 : 1).enumerated() { let cycle = Int(floor(t / period))
             star("\(i)", cycle, t - Double(cycle) * period) }
-        return stars }
-}
-struct CityPedestrianHazards: Equatable {
-    enum Threat: String, Equatable {
-        case lagoon = "Hurrying inland from the abyss", king = "Keeping clear of the Yellow King", blight = "Avoiding the blighted sidewalk"
-        case thermal = "Fleeing the thermal beast", impact = "Fleeing the meteor strike"
-        var reason: String { rawValue } }
-    struct King: Equatable { let court: CityCarcosaCourt, radius: CGFloat
-        var center: CGPoint { court.center } }
-    var river: CGPoint?, king: King?, blight: [CGRect] = [], abyssEdge, thermal: CGPoint?, impacts: [CGPoint] = []
-    var isEmpty: Bool { river == nil && king == nil && blight.isEmpty && abyssEdge == nil && thermal == nil && impacts.isEmpty }
-    func threat(at p: CGPoint) -> Threat? {
-        if affects(p, threat: .lagoon) { return .lagoon }
-        if affects(p, threat: .king) { return .king }
-        if affects(p, threat: .thermal) { return .thermal }
-        if affects(p, threat: .impact) { return .impact }
-        return affects(p, threat: .blight) ? .blight : nil }
-    func affects(_ p: CGPoint, threat: Threat) -> Bool {
-        switch threat {
-        case .lagoon: waterfront(p) || abyssEdge.map { p.cityDistance($0) < 15 } == true
-        case .thermal: thermal.map { p.cityDistance($0) < 9 } == true
-        case .impact: impacts.contains { p.cityDistance($0) < 7 }
-        case .king: king.map { p.cityDistance($0.center) < $0.radius } ?? false
-        case .blight: blight.contains { $0.contains(p) } } }
-    func canTraverse(from a: CGPoint, to b: CGPoint) -> Bool {
-        let dx = b.x - a.x, dy = b.y - a.y
-        guard dx * dx + dy * dy > 1e-9 else { return true }
-        func enters(_ center: CGPoint?, _ radius: CGFloat) -> Bool {
-            guard let c = center else { return false }
-            return a.cityDistance(c) < radius ? (a.x - c.x) * dx + (a.y - c.y) * dy < -1e-6
-                : cityPointSegmentDistance(c, a, b) < radius }
-        if enters(king?.center, king?.radius ?? 0) || enters(thermal, 9) || enters(abyssEdge, 15) || impacts.contains(where: { enters($0, 7) }) { return false }
-        for r in blight {
-            if r.contains(a) { let w = a.x - r.minX, e = r.maxX - a.x, n = a.y - r.minY, s = r.maxY - a.y, exit = min(w, e, n, s) + 0.001
-                guard w <= exit && dx < 0 || e <= exit && dx > 0 || n <= exit && dy < 0 || s <= exit && dy > 0 else { return false }
-            } else {
-                var enter: CGFloat = 0, leave: CGFloat = 1
-                func clip(_ x: CGFloat, _ d: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> Bool {
-                    if d == 0 { return lo < x && x < hi }
-                    let u = (lo - x) / d, v = (hi - x) / d
-                    (enter, leave) = (max(enter, min(u, v)), min(leave, max(u, v)))
-                    return enter < leave }
-                if clip(a.x, dx, r.minX, r.maxX), clip(a.y, dy, r.minY, r.maxY) { return false } } }
-        if river == nil { return true }
-        if waterfront(a) { return inland(a, b, -0.001) }
-        return !waterfront(b) && !waterfront(.init(x: a.x + dx / 2, y: a.y + dy / 2)) }
-    func isRefuge(_ p: CGPoint, from a: CGPoint) -> Bool { threat(at: p) == nil && (!waterfront(a) || inland(a, p, 1)) }
-    private func inland(_ a: CGPoint, _ b: CGPoint, _ gap: CGFloat) -> Bool { guard let start = bank(a), let end = bank(b) else { return false }
-        return start.west == end.west && end.depth >= start.depth + gap }
-    private func waterfront(_ p: CGPoint) -> Bool { guard let river, abs(p.x - river.x) < 24, abs(p.y - river.y) < 16, let bank = bank(p) else { return false }
-        return (-0.15...5.5).contains(bank.depth) }
-    private func bank(_ p: CGPoint) -> (west: Bool, depth: CGFloat)? { let (s, x) = CityFantasyLayout.riverCoordinates(p)
-        return (0...1).contains(s) ? (x < 0, abs(x) - CityScape.riverHalfWidth(s) - (x < 0 ? 0 : CityScape.riverLagoonBulge(s))) : nil }
-}
+        return stars } }
 struct CityRiverAvoidance: Sendable, Equatable { let site: CGPoint, strength: CGFloat, elapsed: TimeInterval?
     var monolithFootprints: [CGRect] = []
     func duckStation(_ station: CGFloat) -> CGFloat { station * (1 - (elapsed != nil ? 1 : strength) * (1 - max(0, (site.y - 51) / 112))) }
@@ -393,8 +320,7 @@ struct CityRiverAvoidance: Sendable, Equatable { let site: CGPoint, strength: CG
 struct CityUFOGroundNotice: Sendable, Equatable { let center: CGPoint, radius: CGFloat
     init?(ufo: CityWorldDirector.UFOEvent) { guard ufo.altitude <= 18, ufo.beam >= 0.18 else { return nil }
         (center, radius) = (ufo.worldCenter, 8 + 4 * ufo.beam) }
-    func contains(_ point: CGPoint) -> Bool { center.cityDistance(point) <= radius }
-}
+    func contains(_ point: CGPoint) -> Bool { center.cityDistance(point) <= radius } }
 struct CityBlockPower {
     static let repairDuration: TimeInterval = 120
     static func isIncident(_ state: String) -> Bool { guard let code = state.split(whereSeparator: { $0 == "+" || $0.isWhitespace }).first else { return false }
@@ -411,15 +337,14 @@ struct CityBlockPower {
          notice: CityUFOGroundNotice?, reduceMotion: Bool, sites: [String: SiteLifecycle], repairPlots: Set<String>,
          abyssEdge: CGPoint? = nil) {
         (self.world, self.sites, self.abyssEdge, interference) = (world, sites, abyssEdge, notice)
-        tick = notice == nil || reduceMotion ? 0 : Int(date.timeIntervalSinceReferenceDate * 5)
+        tick = notice == nil || reduceMotion ? 0 : Int(world.beat * 5)
         self.repairPlots = repairPlots.filter { sites[$0]?.abandonment.removesBuildings != true }
         for e in events.reversed() {
             guard case let .jobFailedOrCancelled(_, ids, state) = e.event else { continue }
             let age = date.timeIntervalSince(e.date)
             guard (0..<18).contains(age), Self.isIncident(state) else { continue }
             for id in ids where failures[id] == nil && ruinTiers[id] == nil && !stage(for: id).removesBuildings { failures[id] = .init(age: age, still: reduceMotion) }
-        }
-    }
+        } }
     func stage(for id: String) -> AbandonmentStage { sites[id]?.abandonment ?? .maintained }
     func brownout(_ id: String) -> Bool {
         if stage(for: id) != .maintained || sites[id]?.health?.dark == true { return true }
@@ -448,10 +373,7 @@ extension WorldState {
             let level: UInt8 = live ? 255 : 0
             guard field.power[first] != level else { continue }
             for i in circuit.cells { field.power[i] = level }
-            field.powerRevision &+= 1
-        }
-    }
-}
+            field.powerRevision &+= 1 } } }
 struct CityFantasySites: Sendable, Equatable {
     struct Landing: Sendable, Equatable { let center, target: CGPoint }
     static let fairyHalf: CGFloat = 1.25, craterHalf: CGFloat = 1.7, landingHalf: CGFloat = 1.6, siteGap: CGFloat = 0.5
@@ -482,8 +404,7 @@ struct CityFantasySites: Sendable, Equatable {
             if sites.fairyRing != nil { break } }
         sites.landing = reserve(hub, stride(from: 12, through: 90, by: 3), 16, landingHalf).map { .init(center: $0, target: CityVehicleSystem.queueHead) }
         sites.crater = reserve(hub, stride(from: 10, through: 110, by: 2.5), 20, craterHalf, 0.6)
-        return sites }
-}
+        return sites } }
 struct CityCarcosaCourt: Sendable, Equatable { let plotID: String, center: CGPoint, floor: CGFloat, civic: Bool
     var footprint: CGRect { CityVoxelEldritch.theaterFootprint.offsetBy(dx: center.x, dy: center.y) }
     var paving: CGFloat { floor + CityVoxelEldritch.theaterDeckHeight }
@@ -498,8 +419,7 @@ struct CityCarcosaCourt: Sendable, Equatable { let plotID: String, center: CGPoi
         if civic {
             guard floor > CanyonTerrain.waterZ, center.citySquare(CityVoxelProps.crashedIslandCourtRadius).contains(bounds) else { return nil }
         } else {
-            guard world.podiumContains(bounds), world.valley?.intersects(bounds) != true else { return nil } } }
-}
+            guard world.podiumContains(bounds), world.valley?.intersects(bounds) != true else { return nil } } } }
 struct CityFantasyLayout: Sendable {
     struct StudySpot: Sendable, Equatable { let node: Int, spot: CGPoint }
     let sites: CityFantasySites, studySpots: [StudySpot]
@@ -543,8 +463,7 @@ struct CityFantasyLayout: Sendable {
     static func riverCoordinates(_ p: CGPoint) -> (s: CGFloat, lateral: CGFloat) { let s = (p.y - 28) / 112
         return (s, p.x - CityScape.riverCenter(s).x) }
     func eldritchViolations(bounds: CGRect) -> [String] {
-        abyss.map { $0.y > bounds.maxY ? [] : ["cthulhu: intersects the world slab"] } ?? ["cthulhu: no abyss site"] }
-}
+        abyss.map { $0.y > bounds.maxY ? [] : ["cthulhu: intersects the world slab"] } ?? ["cthulhu: no abyss site"] } }
 extension CityWorldDirector {
     struct Tint: Equatable, Sendable { let red, green, blue, opacity: Double
         var color: Color { Color(red: red, green: green, blue: blue).opacity(opacity) } }
@@ -576,36 +495,35 @@ extension CityWorldDirector {
     struct Balloon: Equatable, Sendable { let x, y, z, bob: CGFloat, tint: Tint, celebration: Double
         var wind = 0.0, sway: CGFloat = 0, burner = 0.0, burnerProgress: Double? }
     struct Spark: Equatable, Sendable { let x, y, z, radius: CGFloat, opacity: Double, tint: Tint }
-    static func birds(date: Date, reduceMotion still: Bool, active: Bool = true) -> [Bird] {
+    static func birds(beat t: Double, reduceMotion still: Bool, active: Bool = true) -> [Bird] {
         guard active else { return [] }
-        let t = date.timeIntervalSinceReferenceDate, p = still ? 0.35 : positiveRemainder(t / 45, 1), y = 30 + 24 * sin(p * .pi * 2 * 0.5)
+        let p = still ? 0.35 : Motion.cycle(t, period: 45) / 45, y = 30 + 24 * sin(p * .pi * 2 * 0.5)
         return [0.0, 1, -1, 2, -2].map { i in .init(x: -20 + 200 * p - 2.2 * abs(i), y: y + 1.6 * i, z: 15 - 0.3 * abs(i), flapPhase: still ? 0 : t * 6 + abs(i)) } }
-    static func balloon(date: Date, reduceMotion still: Bool, celebration: Double = 0, wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
-        let t = date.timeIntervalSinceReferenceDate, gust = min(1, max(0, wind)), base = positiveRemainder(t / 70, 1)
-        let p = still ? 0.4 : base + 0.5 * gust * sin(base * 2 * .pi) / (2 * .pi), sway = still ? 0 : sin(t * (0.63 + gust * 0.4)) * gust
+    static func balloon(date: Date, beat t: Double, reduceMotion still: Bool, celebration: Double = 0, wind: Double = 0, burnerSince: Date? = nil) -> Balloon {
+        let gust = min(1, max(0, wind)), base = Motion.cycle(t, period: 70) / 70
+        let p = still ? 0.4 : base + 0.5 * gust * sin(base * 2 * .pi) / (2 * .pi), sway = still ? 0 : Motion.wave(t, hz: 0.1 + gust * 0.064) * gust
         let burst = burnerSince.map(date.timeIntervalSince).flatMap { (0..<3.2).contains($0) ? $0 / 3.2 : nil }, climb = burst.map { pow(sin($0 * .pi), 0.75) } ?? 0
         let tint = still || Int(floor(t / 70)).isMultiple(of: 2) ? Tint(red: 1, green: 0.58, blue: 0.24, opacity: 0.92) : Tint(red: 0.96, green: 0.34, blue: 0.28, opacity: 0.92)
         return .init(x: -10 + 180 * p, y: 110 - 60 * p, z: 20 + (still ? 0 : 5.5 * climb), bob: still ? 0 : 2 * sin(p * .pi * 6) + sway * 0.8,
             tint: tint, celebration: min(1, max(0, celebration)), wind: gust, sway: sway, burner: burst.map { min(1, (1 - $0) * 2.4) } ?? 0, burnerProgress: burst)
     }
-    static func fireflies(plotID id: String, anchor a: (x: CGFloat, y: CGFloat), count: Int, date: Date, reduceMotion still: Bool) -> [Spark] {
-        let t = date.timeIntervalSinceReferenceDate
+    static func fireflies(plotID id: String, anchor a: (x: CGFloat, y: CGFloat), count: Int, beat t: Double, reduceMotion still: Bool) -> [Spark] {
         return (0..<max(0, count)).map { i in
             func seed(_ tag: String) -> Double { unitSeed("\(id):firefly\(tag):\(i)") }
-            let s = seed(""), angle = (still ? s : positiveRemainder(t * (0.35 + s * 0.4) + s * 7, 1)) * .pi * 2
-            let blink = still ? 0.7 : 0.35 + 0.65 * pow(0.5 + 0.5 * sin(t * (2.2 + s * 2) + s * 20), 2)
+            let s = seed(""), angle = (still ? s : Motion.cycle(t * (0.35 + s * 0.4) + s * 7, period: 1)) * .pi * 2
+            let blink = still ? 0.7 : 0.35 + 0.65 * pow(0.5 + 0.5 * Motion.wave(t, hz: 0.35 + s * 0.32, phase: s * 20), 2)
             return .init(x: a.x + cos(angle) * (1.2 + seed("-orbit-x") * 1.6), y: a.y + sin(angle * 1.3) * (0.9 + seed("-orbit-y") * 1.2),
                 z: 0.9 + (0.5 + 0.5 * sin(angle * 2 + s * 9)), radius: 0.14, opacity: blink, tint: .init(red: 0.78, green: 0.98, blue: 0.52, opacity: blink)) }
     }
-    static func searchlightAngle(plotID: String, date: Date) -> Angle {
-        .radians(-0.85 + sin(positiveRemainder(date.timeIntervalSinceReferenceDate / 14 + unitSeed("\(plotID):searchlight"), 1) * .pi * 2) * 0.7) }
+    static func searchlightAngle(plotID: String, beat: Double) -> Angle {
+        .radians(-0.85 + Motion.wave(beat, hz: 1 / 14, phase: unitSeed("\(plotID):searchlight") * .pi * 2) * 0.7) }
     enum ActivityKind: Int, CaseIterable, Sendable { case picnic, kite, dogWalk, ballGame, gardening
         var extent: CGRect { activities[rawValue].extent }
         var activity: CityAgentActivity { activities[rawValue].activity }
         var cast: [ActivitySeat] { activities[rawValue].cast }
         var includesPet: Bool { cast.contains { $0.role == .corgi } }
         func footprint(x: CGFloat, y: CGFloat) -> CGRect { extent.offsetBy(dx: x, dy: y) }
-        func motion(plot: String, role: AgentArchetype) -> CityActivityCitizen.Motion {
+        func motion(plot: String, role: AgentArchetype) -> CityActivityCitizen.Choreography {
             switch self {
             case .kite: .kite(phase: Double(cityStableByteHash("\(plot)-kite").magnitude % 7))
             case .dogWalk: .orbit(phase: Double(cityStableByteHash("\(plot)-dog") % 13), lead: role == .corgi ? CityRenderer.dogWalkLead : 0, spread: role == .corgi ? CityRenderer.dogWalkSpread : 1)
@@ -690,15 +608,15 @@ extension CityWorldDirector {
             return best } }
     struct KaijuSalute: Equatable, Sendable { static let duration = 2.6
         let start: Date, reasonText: String }
-    static func kaijuRoamer(date: Date, reduceMotion still: Bool, habitat: KaijuHabitat, staged: KaijuPose?, lure: KaijuLure?, salute: KaijuSalute?, flash: Double) -> KaijuPose {
-        let now = date.timeIntervalSinceReferenceDate, range = min(habitat.corridor.length / 2, 5)
+    static func kaijuRoamer(date: Date, beat now: Double, reduceMotion still: Bool, habitat: KaijuHabitat, staged: KaijuPose?, lure: KaijuLure?, salute: KaijuSalute?, flash: Double) -> KaijuPose {
+        let range = min(habitat.corridor.length / 2, 5)
         let progress = salute.flatMap { s -> Double? in let age = date.timeIntervalSince(s.start)
             return (0..<KaijuSalute.duration).contains(age) ? age / KaijuSalute.duration : nil }
         let state: KaijuState = flash > 0.04 ? .stormFlinch : progress != nil ? .roarSalute : staged != nil || lure != nil ? .heatPatrol : .meadowLounge
         var k = staged ?? {
-            let t = progress == nil ? now : salute?.start.timeIntervalSinceReferenceDate ?? now
+            let t = now - (progress ?? 0) * KaijuSalute.duration
             let p = habitat.corridor.sample(distance: still ? range : 2 * triangleWave(t / 64) * range)
-            let motion = !still && state != .stormFlinch && state != .roarSalute && range > 0, step = motion ? positiveRemainder(t / 2.6, 1) : 0
+            let motion = !still && state != .stormFlinch && state != .roarSalute && range > 0, step = motion ? Motion.cycle(t, period: 2.6) / 2.6 : 0
             return KaijuPose(x: p.x, y: p.y, heading: -1, bob: 0.16 * sin(step * .pi * 2), step: step, stride: motion ? range * (2.6 / 64) : 0, liveliness: 0.32) }()
         (k.state, k.tailPhase) = (state, still ? 1.1 : now * .pi * 2 / 5.2)
         if !still { k.bob -= 0.62 * min(1, flash) }
@@ -717,12 +635,9 @@ extension CityWorldDirector {
     }
     static func ufoEvent(date: Date, reduceMotion still: Bool, bounds: CGRect) -> UFOEvent {
         .init(x: bounds.midX, y: bounds.midY, altitude: 22.4, beam: 0, visible: false) }
-    private static func triangleWave(_ value: Double) -> CGFloat { CGFloat(1 - abs(2 * positiveRemainder(value, 1) - 1)) }
+    private static func triangleWave(_ value: Double) -> CGFloat { CGFloat(1 - abs(2 * Motion.cycle(value, period: 1) - 1)) }
     static func unitSeed(_ value: String) -> Double { let hash = value.utf8.reduce(UInt64(1_469_598_103_934_665_603)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
-        return Double(hash % 1_000_000) / 1_000_000 }
-    static func positiveRemainder(_ value: Double, _ modulus: Double) -> Double { let r = value.truncatingRemainder(dividingBy: modulus)
-        return r >= 0 ? r : r + modulus }
-}
+        return Double(hash % 1_000_000) / 1_000_000 } }
 struct CityWorldPolicy: Equatable, Sendable { static let rainTier: WeatherTier = .surge, highWind = 0.85
     let night: Double, wet, balloonsFlying: Bool, pedestrianHurryFactor, lawnLeisureOpacity, cafePatronOpacity, campfireIntensity, fairyGlow: Double
     let campersOutside, birdsActive, rowboatActive, vehicleHeadlightsOn, pedestrianUmbrellas, scaffoldWorkersActive, scaffoldWorkLampsOn: Bool
@@ -740,5 +655,4 @@ struct CityWorldPolicy: Equatable, Sendable { static let rainTier: WeatherTier =
         self.init(night: sample.night, weatherTier: weatherTier, storm: storm, wind: wind) }
     func permitsScaffoldWork(brownout: Bool) -> Bool { scaffoldWorkersActive && !brownout }
     static func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1)
-        return t * t * (3 - 2 * t) }
-}
+        return t * t * (3 - 2 * t) } }

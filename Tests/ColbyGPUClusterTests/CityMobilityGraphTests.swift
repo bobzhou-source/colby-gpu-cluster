@@ -41,7 +41,7 @@ final class CityMobilityGraphTests: XCTestCase {
         let c = Driver(path: joined, style: .taxi, cruise: 4, start: start)
         var cars = [a, b, c]
         var reservations = CityTrafficControl.RoadState()
-        let nearby = Dictionary(grouping: cars.indices, by: { CityTrafficControl.Tile(cars[$0].position) })
+        let nearby = CityTrafficControl.Neighborhood(cars.map(\.position))
         let rules = CityTrafficControl(network: .empty)
         let limits = rules.limits(["a", "b", "c"], &cars, state: &reservations, nearby: nearby,
                                   pedestrians: [], at: start, dt: 1 / 30)

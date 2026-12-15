@@ -304,8 +304,7 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertEqual(selection.choice, .demoCycle)
         let preview = try XCTUnwrap(selection.preview)
         let sample = preview.observation(at: now)
-        selection.director.reconcile(scape: CityScape.build(snapshot: sample), date: now, reduceMotion: true,
-                                     observation: .init(snapshot: sample, telemetry: sample.telemetry ?? .empty))
+        selection.director.reconcile(scape: CityScape.build(snapshot: sample.snapshot), date: now, reduceMotion: true, observation: sample)
         XCTAssertNotEqual(selection.director.previousObservation?.snapshot, original)
         selection.select(.live)
         XCTAssertEqual(selection.choice, .live)
@@ -402,25 +401,6 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertEqual(try reason(.activity(.gardening)), "Gardening · tending the sprouts")
     }
 
-    func testClickCuesExpireBetweenObservationsAndWithoutAnotherTick() {
-        let (scape, paths, world) = fixture()
-        func frame(_ t: Double) -> CityFrameState {
-            world.frame(scape: scape, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
-        }
-        world.triggerLeafBurst(x: 3, y: 4, z: 5, bloomingCherry: true, at: now)
-        let first = frame(0)
-        XCTAssertEqual(first.leafBursts, [.init(x: 3, y: 4, z: 5, bloomingCherry: true, start: now)])
-        world.triggerCarHonk(carID: "cab", at: now)
-        world.triggerPlotPulse(plotID: "n1-gpu1", at: now)
-        let clicked = frame(0.1)
-        XCTAssertEqual(clicked.carHonks["cab"], now)
-        XCTAssertEqual(clicked.plotPulseByPlot["n1-gpu1"], now)
-        let fading = frame(1.45)
-        XCTAssertTrue(fading.carHonks.isEmpty)
-        XCTAssertTrue(fading.leafBursts.isEmpty)
-        XCTAssertEqual(fading.plotPulseByPlot["n1-gpu1"], now)
-        XCTAssertTrue(frame(1.65).plotPulseByPlot.isEmpty)
-    }
 
     func testLandmarkReasonsReflectClickReactionsAndLiveCoreLoad() throws {
         let (scape, paths, director) = fixture()
@@ -578,7 +558,6 @@ final class CityReactivityHitTests: XCTestCase {
         let status = switch frame.vehicles.ferry.portCall {
         case .docked: "boarding"
         case .crossing: "crossing"
-        case .diverted: "diverted"
         case .halted: "halted"
         }
         try assertPaintedHit(.ferryPier, id: "ferry-port", containing: ["Ferry pier", status], hits: portHits,
@@ -631,8 +610,8 @@ final class CityReactivityHitTests: XCTestCase {
                 XCTAssertEqual(top.material, .stone)
                 XCTAssertEqual(top.z, 0, "The central stage has level solid support") } }
         }
-        let powered = CityVoxelCivic.Look(state: .allocated, entrance: .open)
-        let wreck = CityVoxelCivic.Look(state: .free, crashed: true)
+        let powered = CityVoxelCivic.Look(state: .occupied, entrance: .open)
+        let wreck = CityVoxelCivic.Look(state: .enclosed, crashed: true)
         for type in [CivicArchetype.courtyard, .workshop, .assembly] {
             let hall = CityVoxelCivic.hall(type, look: wreck)
             XCTAssertLessThan(hall.heightRange.upperBound, CityVoxelCivic.hall(type, look: powered).heightRange.upperBound)

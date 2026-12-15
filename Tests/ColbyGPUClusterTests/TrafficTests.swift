@@ -19,17 +19,6 @@ final class CityTrafficControlTests: XCTestCase {
         let ids = Set(agents.frames.map(\.id)), original = agents.navGraph
         XCTAssertFalse(ids.isEmpty)
         let intact = try XCTUnwrap(simulation.worldState)
-        var blaze = intact
-        let road = try XCTUnwrap(blaze.field.flags.firstIndex { $0 & WorldField.road != 0 })
-        let point = blaze.field.center(road)
-        blaze.field.fuel[road] = 255
-        blaze.ignite(road)
-        blaze.stepField(wet: false)
-        blaze.field.refresh(at: 0.25)
-        XCTAssertTrue(blaze.field.closures.blocks(point, point))
-        blaze.stepField(wet: false, inputs: .init(hoses: [road]))
-        blaze.field.refresh(at: 0.5)
-        XCTAssertFalse(blaze.field.closures.blocks(point, point))
         var tried = Set<BuildingID>()
         // Find a through sidewalk beside an actual building, with a second way around its block.
         for i in intact.field.buildings.keys.sorted() {
@@ -65,7 +54,7 @@ final class CityTrafficControlTests: XCTestCase {
         }
         XCTFail("No collapsed building closed a through route with a viable detour")
     }
-    func testWreckClosesRoadUntilTowHasParkedForEightSeconds() throws {
+    func testTowWorksOnSceneBeforeReopeningRoadAndReturnsToDepot() throws {
         let city = Self.colby, paths = Self.colbyPaths, now = Self.colbySnapshot.generatedAt
         let simulation = CityWorldSimulation()
         simulation.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
@@ -73,37 +62,34 @@ final class CityTrafficControlTests: XCTestCase {
             simulation.frame(scape: city, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
         }
         let initial = frame(0), field = initial.directives.world.field
-        let car = try XCTUnwrap(initial.vehicles.ambient.first { car in
-            guard car.response == nil, let i = field.index(car.worldPosition) else { return false }
+        let car = try XCTUnwrap(initial.vehicles.ambient.filter { car in
+            guard let i = field.index(car.worldPosition) else { return false }
             return field.flags[i] & WorldField.road != 0 && !field.blocksDriving(i) && city.roadNetwork.segments.contains {
                 $0.layer == .city && $0.isGrid && $0.hasSidewalks && $0.strip(half: $0.half).contains(car.worldPosition)
             }
-        })
+        }.min { field.depot.cityDistance(to: $0.worldPosition) < field.depot.cityDistance(to: $1.worldPosition) })
         let cell = try XCTUnwrap(field.index(car.worldPosition)), p = field.center(cell)
         simulation.reconcile(scape: city, date: now + 0.1, reduceMotion: false,
                              observation: .init(snapshot: Self.colbySnapshot, crashes: [.init(cell: cell, id: car.id)]))
         let wreck = frame(0.25)
-        XCTAssertFalse(wreck.vehicles.ambient.contains { $0.id == car.id })
+        XCTAssertFalse(wreck.vehicles.ambient.contains { $0.id == car.id }, "\(car.id) still driving despite wrecks \(wreck.directives.world.wrecks)")
         XCTAssertTrue(wreck.directives.world.field.closures.blocks(p, p))
-        var arrived: Double?, previous: CGPoint?, travel: CGFloat = 0
-        for tick in 16...900 {
-            let time = Double(tick) / 60, sample = frame(time), world = sample.directives.world
-            if world.wrecks[cell] == nil {
-                XCTAssertGreaterThanOrEqual(time - (try XCTUnwrap(arrived)), 8)
-                XCTAssertGreaterThan(travel, 1)
-                XCTAssertFalse(world.field.closures.blocks(p, p))
+        var state = try XCTUnwrap(simulation.worldState)
+        var workedWhileBlocked = false
+        for t in stride(from: 0.5, through: 90.0, by: WorldClock.dt) {
+            state.advance(to: now + t)
+            let tow = try XCTUnwrap(state.crews.first { $0.role == .tow })
+            if state.wrecks[cell] != nil {
+                XCTAssertTrue(state.field.closures.blocks(p, p))
+                if tow.phase == .working { workedWhileBlocked = true }
+            } else if tow.phase == .idle {
+                XCTAssertTrue(workedWhileBlocked)
+                XCTAssertFalse(state.field.closures.blocks(p, p))
+                XCTAssertTrue(field.depot.contains(tow.position(1)))
                 return
             }
-            guard let tow = sample.vehicles.ambient.first(where: { $0.response == .tow && $0.incidentPlot == car.id }) else { continue }
-            if tow.parked { arrived = arrived ?? time }
-            if let previous {
-                let step = previous.cityDistance(tow.worldPosition)
-                XCTAssertLessThanOrEqual(step, 1.5 * 5 / 60)
-                travel += step
-            }
-            previous = tow.worldPosition
         }
-        XCTFail("Tow never cleared the lane")
+        XCTFail("Tow did not clear the wreck and return to the depot")
     }
 
     func testShamblerInLaneProposesOneCrashOnTheNextTick() throws {
@@ -119,7 +105,10 @@ final class CityTrafficControlTests: XCTestCase {
                            shamblers: feet, directives: d)
         }
         var state = try XCTUnwrap(simulation.worldState)
-        state.advance(to: now + 0.25) { state, _ in cars.inputs(in: state.snapshot(), scape: city, placement: paths.placement) }
+        state.advance(to: now + WorldClock.dt) { _, _ in
+            .init(crashes: cars.takeCrash().map { [$0] } ?? [])
+        }
+        XCTAssertNil(cars.takeCrash())
         XCTAssertEqual(state.wrecks.count, 1)
         let crash = try XCTUnwrap(state.wrecks.values.first)
         let car = try XCTUnwrap(traffic.first { $0.id == crash.id })
@@ -127,29 +116,35 @@ final class CityTrafficControlTests: XCTestCase {
         XCTAssertTrue(state.field.blocksDriving(crash.cell))
     }
 
-    func testFireResponseIgnoresFrameCadenceAndPedestrians() throws {
-        let city = Self.colby, paths = Self.colbyPaths, start = Self.colbySnapshot.generatedAt
-        let field = WorldField(scape: city, paths: paths)
-        let approach = try XCTUnwrap(control.approaches.first), cell = try XCTUnwrap(field.index(approach.stopLine))
-        func run(_ frames: Int) -> WorldSnapshot {
-            var cars = CityVehicleSystem(), state = WorldState(field: field), feet: [CGPoint] = []
+    func testFireCrewReopensBurningRoadRegardlessOfFrameCadence() throws {
+        let city = Self.colby, start = Self.colbySnapshot.generatedAt
+        let field = WorldField(scape: city, paths: Self.colbyPaths)
+        // A midblock fire near the depot gives the crew time to reach it before burnout.
+        let point = try XCTUnwrap(city.roadNetwork.segments.filter { $0.isGrid && $0.layer == .city && $0.hasSidewalks }
+            .map { $0.point(along: ($0.range.lowerBound + $0.range.upperBound) / 2, offset: 0) }
+            .min { field.depot.cityDistance(to: $0) < field.depot.cityDistance(to: $1) })
+        let cell = try XCTUnwrap(field.index(point)), center = field.center(cell)
+        func run(_ framesPerSample: Int) -> WorldSnapshot? {
+            var state = WorldState(field: field)
             state.field.fuel[cell] = 255
             state.ignite(cell)
             state.advance(to: start)
-            for i in 1...frames {
-                let date = start + 5 * Double(i) / Double(frames)
-                state.advance(to: date) { state, _ in cars.inputs(in: state.snapshot(), scape: city, placement: paths.placement) }
-                if frames > 1 {
-                    let crew = cars.frame(scape: city, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1, walkers: feet)
-                    feet = crew.ambient.compactMap { $0.response == .fire ? $0.worldPosition : nil }
+            state.advance(to: start + WorldClock.dt)
+            XCTAssertTrue(state.field.closures.blocks(center, center))
+            for i in 1...(8 * framesPerSample) {
+                state.advance(to: start + WorldClock.dt + 3 * Double(i) / Double(framesPerSample))
+                if i.isMultiple(of: framesPerSample), state.field.water[cell] > 0, state.field.fire[cell] == 0 {
+                    XCTAssertTrue(state.crews.contains { $0.role == .fire && $0.deployed })
+                    XCTAssertFalse(state.field.closures.blocks(center, center))
+                    return state.snapshot()
                 }
             }
-            return state.snapshot()
+            return nil
         }
-        let settled = run(1), smooth = run(300)
-        XCTAssertGreaterThan(settled.field.water[cell], 0)
-        XCTAssertEqual(settled.field.water, smooth.field.water)
-        XCTAssertEqual(settled.field.fire, smooth.field.fire)
+        let settled = try XCTUnwrap(run(1), "The fire went out without the crew reaching it")
+        let smooth = try XCTUnwrap(run(12))
+        XCTAssertEqual(settled.simTime, smooth.simTime)
+        XCTAssertEqual(settled.field.water[cell], smooth.field.water[cell])
         XCTAssertEqual(settled.log.events, smooth.log.events)
     }
 
@@ -186,7 +181,7 @@ final class CityTrafficControlTests: XCTestCase {
     private func advance(_ cars: inout [Car], using street: CityTrafficControl,
                          state: inout CityTrafficControl.RoadState, walkers: [CGPoint] = [], at date: Date) {
         var drivers = cars.map(\.driver)
-        let nearby = Dictionary(grouping: drivers.indices, by: { CityTrafficControl.Tile(drivers[$0].position) })
+        let nearby = CityTrafficControl.Neighborhood(drivers.map(\.position))
         let limits = street.limits(cars.map(\.id), &drivers, state: &state, nearby: nearby,
                                    pedestrians: street.occupied(walkers), at: date, dt: step)
         for i in cars.indices {
@@ -594,7 +589,7 @@ final class CityTrafficControlTests: XCTestCase {
         let bands = control.crosswalks.indices.filter { control.walkSignals[$0] != nil }
         var previous: [String: CGPoint] = [:]
         var previousCars: [String: CGPoint] = [:]
-        var waits = 0, braking = 0, overlaps = 0, stoppedOnZebra = 0
+        var waits = 0, braking = 0, overlaps = Set<String>(), stoppedOnZebra = 0
         for tick in 0..<400 {
             let date = start.addingTimeInterval(Double(tick) * 0.1)
             let frame = director.frame(scape: scape, staticPaths: paths, date: date, band: .city,
@@ -636,13 +631,14 @@ final class CityTrafficControlTests: XCTestCase {
                 for b in cars[(i + 1)...] {
                     let sb = b.roadStyle
                     if trafficBodiesOverlap(a.worldPosition, a.voxelHeading.direction, sa.length, sa.width,
-                                            b.worldPosition, b.voxelHeading.direction, sb.length, sb.width, padding: -0.06) { overlaps += 1 }
+                                            b.worldPosition, b.voxelHeading.direction, sb.length, sb.width, padding: -0.06) {
+                        overlaps.insert("\(a.id)/\(b.id) @\(tick)") }
                 }
             }
         }
         XCTAssertGreaterThan(waits, 0, "someone waits for a walk signal")
         XCTAssertGreaterThan(braking, 0, "someone brakes for a light, sign, walker or queue")
-        XCTAssertEqual(overlaps, 0, "road vehicles never overlap")
+        XCTAssertTrue(overlaps.isEmpty, "road vehicles overlap: \(overlaps.sorted())")
         XCTAssertEqual(stoppedOnZebra, 0, "stopped cars wait behind the stop bar, never on the zebra")
     }
 

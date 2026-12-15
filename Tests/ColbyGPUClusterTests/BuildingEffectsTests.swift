@@ -55,7 +55,7 @@ final class BuildingEffectsTests: XCTestCase {
         let start = Date(timeIntervalSinceReferenceDate: 0)
         state.advance(to: start)
         func beam(_ state: inout WorldState, _ date: Date) -> WorldInputs {
-            state.latch(at: date, pose: pose, plots: [plot], signals: .init(), showcase: nil, crater: nil)
+            state.latch(pose: pose, plots: [plot], showcase: nil, crater: nil)
             return .init()
         }
         state.advance(to: start + 3, inputs: beam)
@@ -99,22 +99,26 @@ final class BuildingEffectsTests: XCTestCase {
         var state = strip()
         state.advance(to: epoch + 600)
         let ignitions = state.log.events.compactMap { if case .ignite(let cell) = $0 { return Int(cell) }; return nil }
-        XCTAssertEqual(Set(ignitions), Set(0..<10))
+        XCTAssertEqual(ignitions.first, 0)
+        XCTAssertEqual(ignitions.count, state.log.events.filter { if case .extinguished = $0 { true } else { false } }.count)
         XCTAssertTrue(state.field.fuel[0..<10].allSatisfy { $0 == 0 })
         XCTAssertTrue(state.field.fire.allSatisfy { $0 == 0 })
         XCTAssertTrue(state.field.scorch[0..<10].allSatisfy { $0 > 0 })
         XCTAssertTrue(state.field.scorch[10...].allSatisfy { $0 == 0 })
     }
 
-    func testHoseBeatsBurnout() {
-        var state = strip()
-        state.ignite(9)
-        state.advance(to: epoch + 0.25) { _, _ in .init(hoses: [0]) }
-        XCTAssertLessThan(state.field.fire[0], 13)
-        XCTAssertGreaterThan(state.field.fire[9], 76)
-        XCTAssertGreaterThan(state.field.fuel[0], 200)
-        XCTAssertGreaterThan(state.field.water[1], 140)
-        XCTAssertEqual(state.field.water[2], 0)
+    @MainActor func testHoseBeatsBurnout() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.demoSnapshot(date: epoch))
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        let i = try XCTUnwrap(state.field.index(state.field.depot.cityCenter))
+        state.field.fuel[i] = 255
+        state.ignite(i)
+        state.advance(to: epoch)
+        for step in 1...48 where state.field.fire[i] != 0 { state.advance(to: epoch + Double(step) / 4) }
+        XCTAssertEqual(state.field.fire[i], 0)
+        XCTAssertGreaterThan(state.field.fuel[i], 0)
+        XCTAssertGreaterThan(state.field.water[i], 128)
+        XCTAssertTrue(state.crews.contains { $0.role == .fire && $0.phase == .working })
     }
 
     func testRainSuppressesSpread() {

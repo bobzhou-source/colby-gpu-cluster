@@ -148,7 +148,7 @@ final class CrewLedgerTests: XCTestCase {
             cars.reconcileCommutes(ledger.commuteOrders)
             let frame = cars.frame(scape: city, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1)
             let street = ledger.advance(vehicles: frame, activities: [], openCafes: [], policy: rain,
-                                        population: .init(), agents: agents, at: date)
+                                         agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: rain, activityCitizens: street)
             return frame
         }
@@ -194,7 +194,7 @@ final class CrewLedgerTests: XCTestCase {
         var glazing = MasonryInventory()
         glazing.add(mass: 0, floor: 0, side: false, distanceFromCorner: 0, position: .zero, width: 2, height: 2)
         let oneRoom = BuildingPlan(id: pavilion.id, inventory: glazing, origin: .init(x: plot.x, y: plot.y, z: 0),
-                                   operational: true, entrances: [], roofSockets: [], physicalBounds: pavilion.physicalBounds)
+                                   operational: true, roofSockets: [], physicalBounds: pavilion.physicalBounds)
         ledger.reconcile(scape: city, plans: [plot.id: [oneRoom]], pending: [], telemetry: stalled)
         let occupied = Set(oneRoom.rooms.map(\.id))
         XCTAssertEqual(ledger.occupiedRooms, occupied)
@@ -203,7 +203,7 @@ final class CrewLedgerTests: XCTestCase {
                                          pose: .init(kind: .telemetry, foot: .init(x: plot.x, y: plot.y, z: 0),
                                                      state: .workRepair, plotID: plot.id, reason: "Checking the stalled job"))
         let dispatched = ledger.advance(vehicles: fleet(), activities: [repair], openCafes: [], policy: clear,
-                                        population: .init(), agents: agents, at: now)
+                                         agents: agents, at: now)
         let technician = try XCTUnwrap(dispatched.first)
         XCTAssertEqual(ledger.locations[technician.id], .repairing(repair.id))
         XCTAssertEqual(ledger.occupiedRooms, occupied)
@@ -293,7 +293,7 @@ final class CrewLedgerTests: XCTestCase {
         let vehicles = fleet(parked)
         func sample(_ policy: CityWorldPolicy, evacuate: Bool = false, activities: [CityActivityCitizen] = []) -> [CityActivityCitizen] {
             ledger.advance(vehicles: vehicles, activities: activities, openCafes: [plot.id], policy: policy,
-                           population: .init(evacuating: evacuate), agents: agents, at: now, reduceMotion: true)
+                           evacuating: evacuate, agents: agents, at: now, reduceMotion: true)
         }
         let customers = sample(clear)
         XCTAssertFalse(customers.isEmpty)
@@ -322,7 +322,7 @@ final class CrewLedgerTests: XCTestCase {
         hoist.pose.scaffoldLift = lift
         hoist.pose.foot = lift.foot
         let riding = sample(clear, evacuate: true, activities: [hoist])
-        agents.advance(to: now, drivers: .init(), population: .init(evacuating: true),
+        agents.advance(to: now, drivers: .init(), evacuating: true,
                        policy: clear, activityCitizens: riding)
         let rider = try XCTUnwrap(agents.frames.first { $0.scaffoldLift == lift })
         XCTAssertEqual(ledger.locations[rider.id], .repairing(hoist.id))
@@ -349,7 +349,7 @@ final class CrewLedgerTests: XCTestCase {
         func sample(_ second: Int) {
             let date = now.addingTimeInterval(Double(second))
             let street = ledger.advance(vehicles: vehicles, activities: [], openCafes: [], policy: clear,
-                                        population: .init(), agents: agents, at: date)
+                                         agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: clear, activityCitizens: street)
         }
         var walking: (id: String, second: Int)?
@@ -396,7 +396,7 @@ final class CrewLedgerTests: XCTestCase {
             let car = phase.map { CityVehicleAsset(id: "car", jobID: running.id, plotID: plot.id, phase: $0, position: access, spot: nil) }
             let date = now.addingTimeInterval(seconds)
             let street = ledger.advance(vehicles: fleet(car, dropoff: unload ? dropoff : nil), activities: [], openCafes: [],
-                                        policy: clear, population: .init(), agents: agents, at: date)
+                                        policy: clear, agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: clear, activityCitizens: street)
             assertConserved(ledger)
         }

@@ -8,7 +8,7 @@ out="${1:?usage: city_bench.sh <out-dir> [frames] [binary]}"
 frames="${2:-30}"
 bin="${3:-.build/release/ColbyGPUCluster}"
 mkdir -p "$out"
-for scenario in colby-full-day colby-full-night demo-full-day street-day street-night street-storm street-incident pan-sweep-night sim-tick tour; do
+for scenario in colby-full-day colby-full-night demo-full-day street-day street-night street-storm street-incident pan-sweep-night sim-tick demo-cycle tour; do
   "$bin" --bench-city "$scenario" --bench-out "$out" --bench-frames "$frames" > "$out/$scenario.log"
   echo "bench-city: $scenario done"
 done

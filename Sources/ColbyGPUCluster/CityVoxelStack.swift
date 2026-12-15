@@ -7,12 +7,10 @@ enum CityVoxelMaterial: UInt8, Hashable, Sendable {
 }
 
 struct CityVoxelPixel: Sendable {
-    let normal: SIMD3<Float>
-    let color: UInt32
+    let normal: SIMD3<Float>, color: UInt32
     /// Depth along the model's vertical axis, in the raster's strided texels.
     var z: Float
-    let alpha: UInt8
-    let material: CityVoxelMaterial
+    let alpha: UInt8, material: CityVoxelMaterial
     var ao: UInt8
     let emission: UInt8
     /// Zero is an ordinary baked material. Other groups resolve at shade time.
@@ -21,25 +19,17 @@ struct CityVoxelPixel: Sendable {
 
     init(color: UInt32, alpha: UInt8, normal: SIMD3<Float>, z: Float, material: CityVoxelMaterial,
          ao: UInt8, emission: UInt8, rim: UInt8, emissionGroup: UInt16 = 0) {
-        self.normal = normal
-        self.color = color
-        self.z = z
-        self.alpha = alpha
-        self.material = material
-        self.ao = ao
-        self.emission = emission
-        self.emissionGroup = emissionGroup
-        self.rim = rim
-    }
-
-    fileprivate static let clear = CityVoxelPixel(
-        color: 0, alpha: 0, normal: .zero, z: 0, material: .matte, ao: 0, emission: 0, rim: 0
-    )
+        (self.normal, self.z) = (normal, z)
+        (self.color, self.alpha, self.material) = (color, alpha, material)
+        (self.ao, self.emission, self.emissionGroup, self.rim) = (ao, emission, emissionGroup, rim) }
+    @inline(__always) func matchesStyle(_ p: Self) -> Bool {
+        color == p.color && normal == p.normal && material == p.material && ao == p.ao && rim == p.rim
+            && emissionGroup == p.emissionGroup && emission == p.emission && alpha == p.alpha }
+    fileprivate static let clear = CityVoxelPixel(color: 0, alpha: 0, normal: .zero, z: 0, material: .matte, ao: 0, emission: 0, rim: 0)
 }
 
 struct CityVoxelBuffer: Sendable {
-    let width: Int
-    let height: Int
+    let width, height: Int
     /// Screen position of the model pivot in strided raster pixels.
     let anchor: CGPoint
     let pixels: [CityVoxelPixel]
@@ -48,14 +38,8 @@ struct CityVoxelBuffer: Sendable {
 
     init(width: Int, height: Int, anchor: CGPoint, pixels: [CityVoxelPixel],
          stride: Int = 1, modelScale: Float = 1) {
-        self.width = width
-        self.height = height
-        self.anchor = anchor
-        self.pixels = pixels
-        self.stride = stride
-        self.modelScale = modelScale
-    }
-}
+        (self.width, self.height, self.anchor) = (width, height, anchor)
+        (self.pixels, self.stride, self.modelScale) = (pixels, stride, modelScale) } }
 
 /// Axis-aligned texel boxes in the asset's own axes. Only camera-facing surfaces are sliced
 /// into screen rows; no work or storage is proportional to the enclosed voxel volume.
@@ -101,15 +85,14 @@ struct CityVoxelStack: Sendable {
     }
 
     func projectedBounds(at anchor: CGPoint, angle: Int = 0, scale: CGFloat = 1) -> CGRect {
-        guard let rect = bounds(in: Projection.view(angle), scale: 1) else { return .null }
+        guard let rect = bounds(in: Projection(angle: angle), scale: 1) else { return .null }
         let unit = scale * IsoProjection.s / Self.groundTexelsPerWorldUnit
         return CGRect(x: anchor.x + CGFloat(rect.left) * unit, y: anchor.y + CGFloat(rect.top) * unit,
                       width: CGFloat(rect.width) * unit, height: CGFloat(rect.height) * unit)
     }
 
     private struct Box: Sendable {
-        var low: SIMD3<Float>
-        var high: SIMD3<Float>
+        var low, high: SIMD3<Float>
         var normal: SIMD3<Float>?
         let color: UInt32
         let material: CityVoxelMaterial
@@ -127,24 +110,17 @@ struct CityVoxelStack: Sendable {
             }
             box.low += offset
             box.high += offset
-            return box
-        }
-    }
+            return box } }
 
     private var boxes: [Box] = []
-    private var bottom = Float.infinity
-    private var top = -Float.infinity
-
+    private var bottom = Float.infinity, top = -Float.infinity
     var heightRange: ClosedRange<Float> { boxes.isEmpty ? 0...0 : bottom...top }
 
     /// Native texel height of the supporting plane in model coordinates.
     private let baseZ: Float
     private let silhouetteInk: Bool
-
     init(baseZ: Int = 0, silhouetteInk: Bool = true) {
-        self.baseZ = Float(baseZ)
-        self.silhouetteInk = silhouetteInk
-    }
+        (self.baseZ, self.silhouetteInk) = (Float(baseZ), silhouetteInk) }
 
     mutating func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32,
                       material: CityVoxelMaterial = .matte, emission: UInt8 = 0, emissionGroup: UInt16 = 0,
@@ -154,10 +130,8 @@ struct CityVoxelStack: Sendable {
         let high = low + SIMD3(Float(w), Float(d), Float(h))
         let unitNormal = normal.flatMap { value -> SIMD3<Float>? in
             let lengthSquared = simd_length_squared(value)
-            return lengthSquared > 0 ? value / lengthSquared.squareRoot() : nil
-        }
-        bottom = min(bottom, low.z)
-        top = max(top, high.z)
+            return lengthSquared > 0 ? value / lengthSquared.squareRoot() : nil }
+        (bottom, top) = (min(bottom, low.z), max(top, high.z))
         boxes.append(Box(low: low, high: high, normal: unitNormal, color: color,
                          material: material, emission: emission, emissionGroup: emissionGroup, ao: ao))
     }
@@ -172,26 +146,21 @@ struct CityVoxelStack: Sendable {
         init(_ z: Int, _ width: Int, _ depth: Int, _ height: Int, _ color: UInt32,
              _ material: CityVoxelMaterial = .matte, emission: UInt8 = 0, ao: UInt8 = 0, group: UInt16 = 0) {
             (self.z, self.width, self.depth, self.height) = (z, width, depth, height)
-            (self.color, self.material, self.emission, self.ao, self.group) = (color, material, emission, ao, group)
-        }
-    }
+            (self.color, self.material, self.emission, self.ao, self.group) = (color, material, emission, ao, group) } }
 
     /// Lay a centered profile in authored order, including coats on coincident faces.
     mutating func courses(_ profile: [Course], x: Int = 0, y: Int = 0, z: Int = 0, lit: Bool = true) {
         for course in profile {
             box(x - course.width / 2, y - course.depth / 2, z + course.z,
                 course.width, course.depth, course.height, course.color, material: course.material,
-                emission: lit ? course.emission : 0, emissionGroup: course.group, ao: course.ao)
-        }
-    }
+                emission: lit ? course.emission : 0, emissionGroup: course.group, ao: course.ao) } }
 
     /// Visit the four corners in row order, with the far pair first.
     static func corners(x: (Int, Int), y: (Int, Int), _ visit: (Int, Int) -> Void) {
         visit(x.0, y.0)
         visit(x.1, y.0)
         visit(x.0, y.1)
-        visit(x.1, y.1)
-    }
+        visit(x.1, y.1) }
 
     /// Draw a pair of full spans along the X and Y axes, in that order.
     mutating func cross(x: Int = 0, y: Int = 0, z: Int, span: Int, thickness: Int, height: Int,
@@ -226,20 +195,16 @@ struct CityVoxelStack: Sendable {
         guard reflect else { return self }
         var result = self
         result.boxes = boxes.map { $0.transformed(sign: SIMD3(1, -1, 1)) }
-        return result
-    }
+        return result }
 
     /// Rebase coarse-authored geometry onto the native texel grid before
     /// composing it with an actor. Bounds can be rescaled in place.
     mutating func magnify(by factor: Float) {
         precondition(baseZ == 0 && factor > 0)
-        bottom *= factor
-        top *= factor
+        bottom *= factor; top *= factor
         for i in boxes.indices {
             boxes[i].low *= factor
-            boxes[i].high *= factor
-        }
-    }
+            boxes[i].high *= factor } }
 
     /// Compose a native stamp in the same grid. A half-turn around Z keeps
     /// its boxes axis-aligned and lets interior objects correctly occlude it.
@@ -248,19 +213,19 @@ struct CityVoxelStack: Sendable {
         top = max(top, other.top + offset.z)
         if !reversed && offset == .zero { boxes.append(contentsOf: other.boxes); return }
         let sign: SIMD3<Float>? = reversed ? SIMD3(-1, -1, 1) : nil
-        for box in other.boxes { boxes.append(box.transformed(sign: sign, offset: offset)) }
-    }
+        for box in other.boxes { boxes.append(box.transformed(sign: sign, offset: offset)) } }
 
     /// Texel-to-screen-pixel map matches IsoProjection after canceling the 36 texels per
     /// world unit and the horizontal scale. Pixel centers land at integer + 0.5.
     func rasterize(angle: Int = 0, stride: Int = 1, modelScale: Float = 1) -> CityVoxelBuffer {
         let scale = 1 / Float(stride)
-        let projection = Projection.view(angle)
+        let projection = Projection(angle: angle)
         guard let bounds = bounds(in: projection, scale: scale) else {
             return CityVoxelBuffer(width: 1, height: 1, anchor: .zero, pixels: [.clear],
                                    stride: stride, modelScale: modelScale)
         }
-        var pixels = [CityVoxelPixel](repeating: .clear, count: bounds.width * bounds.height)
+        let width = bounds.width, height = bounds.height
+        var pixels = [CityVoxelPixel](repeating: .clear, count: width * height)
         pixels.withUnsafeMutableBufferPointer { pixels in
             for box in boxes {
                 let customNormal = box.normal.map { projection.rotate($0) }
@@ -271,7 +236,7 @@ struct CityVoxelStack: Sendable {
                                                material: box.material, ao: box.ao, emission: box.emission, rim: 0,
                                                emissionGroup: box.emissionGroup)
                     quad.spans(in: bounds) { y, startX, endX in
-                        let row = (y - bounds.top) * bounds.width - bounds.left
+                        let row = bounds.rowBase(y)
                         let baseZ = plane.bias.addingProduct(plane.dy, Float(y) + 0.5)
                         for x in startX..<endX {
                             let i = row + x
@@ -286,12 +251,9 @@ struct CityVoxelStack: Sendable {
                     }
                 }
             }
-            Self.finish(pixels, width: bounds.width, height: bounds.height,
-                        pitch: Float(stride), baseZ: baseZ, modelScale: modelScale, silhouetteInk: silhouetteInk)
+            finish(pixels, bounds: bounds, pitch: Float(stride), modelScale: modelScale)
         }
-        return CityVoxelBuffer(width: bounds.width, height: bounds.height, anchor: bounds.anchor, pixels: pixels,
-                               stride: stride, modelScale: modelScale)
-    }
+        return CityVoxelBuffer(width: width, height: height, anchor: bounds.anchor, pixels: pixels, stride: stride, modelScale: modelScale) }
 
     enum ShadowLayer: Int { case combined, opaqueCast, contact }
 
@@ -312,14 +274,13 @@ struct CityVoxelStack: Sendable {
         let floor = Projection(angle: angle, z: .zero)
         let rise = Float(elevation) - baseZ
         var lowest = Float.infinity
-        var lower = SIMD2<Float>(repeating: .infinity), upper = -lower
+        var extent = ProjectedExtent()
         for box in boxes where box.high.z > baseZ {
-            lowest = min(lowest, max(baseZ, box.low.z))
+            let bottom = max(baseZ, box.low.z)
+            lowest = min(lowest, bottom)
             guard cast > 0 else { continue }
-            let (lo, hi) = projection.extrema(low: SIMD3(box.low.x, box.low.y, max(baseZ, box.low.z) + rise),
-                                              high: SIMD3(box.high.x, box.high.y, box.high.z + rise))
-            lower = simd_min(lower, lo)
-            upper = simd_max(upper, hi)
+            projection.extend(&extent, low: SIMD3(box.low.x, box.low.y, bottom + rise),
+                              high: SIMD3(box.high.x, box.high.y, box.high.z + rise))
         }
         let weight = layer == .opaqueCast ? 0 : max(0, 1 - (lowest + rise) / 24)
         let contact = Double(key.contactAlpha) / 255 * Double(weight)
@@ -328,14 +289,10 @@ struct CityVoxelStack: Sendable {
         let sole = lowest + 6
         if contact > 0 {
             for box in boxes where box.high.z > baseZ && box.low.z <= sole {
-                let (lo, hi) = floor.extrema(low: box.low * shrink - pad, high: box.high * shrink + pad)
-                lower = simd_min(lower, lo)
-                upper = simd_max(upper, hi)
+                floor.extend(&extent, low: box.low * shrink - pad, high: box.high * shrink + pad)
             }
         }
-        guard lower.x.isFinite else { return nil }
-        let bounds = Bounds(left: Int((lower.x * scale).rounded(.down)), top: Int((lower.y * scale).rounded(.down)),
-                            right: Int((upper.x * scale).rounded(.up)), bottom: Int((upper.y * scale).rounded(.up)))
+        guard let bounds = extent.rasterBounds(scale: scale) else { return nil }
         let bytesPerRow = bounds.width * MemoryLayout<UInt32>.stride
         func ink(_ opacity: Double) -> UInt32 {
             let alpha = UInt32((min(1, max(0, opacity)) * 255).rounded())
@@ -356,7 +313,7 @@ struct CityVoxelStack: Sendable {
                     high.z += rise
                     projection.faces(low: low * scale, high: high * scale) { quad, _ in
                         quad.spans(in: bounds) { y, startX, endX in
-                            let row = (y - bounds.top) * bounds.width - bounds.left
+                            let row = bounds.rowBase(y)
                             for x in startX..<endX where CityBayer.rank(x, y) < CityBayer.castCoverage {
                                 pixels[row + x] = castInk
                             }
@@ -368,7 +325,7 @@ struct CityVoxelStack: Sendable {
                 for box in boxes where box.high.z > baseZ && box.low.z <= sole {
                     floor.faces(low: (box.low * shrink - pad) * scale, high: (box.high * shrink + pad) * scale) { quad, _ in
                         quad.spans(in: bounds) { y, startX, endX in
-                            let row = (y - bounds.top) * bounds.width - bounds.left
+                            let row = bounds.rowBase(y)
                             for x in startX..<endX {
                                 let p = pixels[row + x]
                                 pixels[row + x] = p == 0 ? soleInk : p == castInk ? both : p
@@ -390,22 +347,14 @@ struct CityVoxelStack: Sendable {
     }
 
     private func bounds(in projection: Projection, scale: Float) -> Bounds? {
-        var low = SIMD2<Float>(repeating: .infinity)
-        var high = -low
-        for box in boxes {
-            let (lo, hi) = projection.extrema(low: box.low, high: box.high)
-            low = simd_min(low, lo)
-            high = simd_max(high, hi)
-        }
-        guard low.x.isFinite else { return nil }
-        low *= scale
-        high *= scale
-        return Bounds(left: Int(low.x.rounded(.down)), top: Int(low.y.rounded(.down)),
-                      right: Int(high.x.rounded(.up)), bottom: Int(high.y.rounded(.up)))
+        boxes.reduce(into: ProjectedExtent()) { extent, box in
+            projection.extend(&extent, low: box.low, high: box.high)
+        }.rasterBounds(scale: scale)
     }
 
-    private static func finish(_ pixels: UnsafeMutableBufferPointer<CityVoxelPixel>, width: Int, height: Int,
-                               pitch: Float, baseZ: Float, modelScale: Float, silhouetteInk: Bool) {
+    private func finish(_ pixels: UnsafeMutableBufferPointer<CityVoxelPixel>, bounds: Bounds,
+                        pitch: Float, modelScale: Float) {
+        let width = bounds.width, height = bounds.height
         // Each crease sample covers a wider world-space strip on enlarged stamps.
         // Reduce its ink, not the authored occlusion or ground contact.
         let creaseCoverage = 1 / max(1, modelScale)
@@ -418,12 +367,10 @@ struct CityVoxelStack: Sendable {
                 let right = x < width - 1 && pixels[i + 1].alpha != 0
                 let above = y > 0 && pixels[i - width].alpha != 0
                 let below = y < height - 1 && pixels[i + width].alpha != 0
-                if silhouetteInk {
+                if silhouetteInk && !(left && right && above && below) {
+                    // One texel of inward ink, stronger at tips than straight edges.
                     let neighbors = (left ? 1 : 0) + (right ? 1 : 0) + (above ? 1 : 0) + (below ? 1 : 0)
-                    // One-texel inward ink; opaque silhouette tips have
-                    // stronger coverage than a straight edge.
-                    if neighbors < 4 { pixels[i].rim = UInt8(252 - neighbors * 16) }
-                }
+                    pixels[i].rim = UInt8(252 - neighbors * 16) }
 
                 // A positive change of depth gradient marks a concave crease or an
                 // overlap. Opposite samples cancel the gradient of a flat visible face
@@ -434,55 +381,53 @@ struct CityVoxelStack: Sendable {
                 if above && below { crease = max(crease, pixels[i - width].z + pixels[i + width].z - 2 * z) }
                 crease *= pitch
                 let height = z * pitch - baseZ
-                let creaseAO: Float = crease > 5 ? 88 : crease > 2.5 ? 65 : crease > 1.2 ? 42 : crease > 0.6 ? 24 : 0
                 let groundAO: UInt8 = height >= 0 && height < 2 && pixels[i].normal.z < 0.5 ? (height < 1 ? 48 : 24) : 0
-                pixels[i].ao = max(pixels[i].ao, max(UInt8((creaseAO * creaseCoverage).rounded()), groundAO))
-            }
-        }
-    }
+                if crease > 0.6 {
+                    let creaseAO: Float = crease > 5 ? 88 : crease > 2.5 ? 65 : crease > 1.2 ? 42 : 24
+                    pixels[i].ao = max(pixels[i].ao, groundAO, UInt8((creaseAO * creaseCoverage).rounded()))
+                } else if groundAO > pixels[i].ao { pixels[i].ao = groundAO } } } }
 
     struct Bounds {
-        let left: Int
-        let top: Int
-        let right: Int
-        let bottom: Int
+        let left, top, right, bottom: Int
 
         var width: Int { right - left }
         var height: Int { bottom - top }
         var anchor: CGPoint { CGPoint(x: -left, y: -top) }
+
+        fileprivate func rowBase(_ y: Int) -> Int { (y - top) * width - left }
+    }
+
+    private struct ProjectedExtent {
+        var low = SIMD2<Float>(repeating: .infinity), high = SIMD2<Float>(repeating: -.infinity)
+
+        func rasterBounds(scale: Float) -> Bounds? {
+            guard low.x.isFinite else { return nil }
+            let lo = low * scale, hi = high * scale
+            return Bounds(left: Int(lo.x.rounded(.down)), top: Int(lo.y.rounded(.down)),
+                          right: Int(hi.x.rounded(.up)), bottom: Int(hi.y.rounded(.up)))
+        }
     }
 
     private struct Projection {
-        let x: SIMD2<Float>
-        let y: SIMD2<Float>
-        let z: SIMD2<Float>
-        let cosine: Float
-        let sine: Float
-        let xSide: Float
-        let ySide: Float
+        let x, y, z: SIMD2<Float>
+        let cosine, sine: Float
+        let xSide, ySide: Float
 
-        static func view(_ angle: Int) -> Self {
-            Self(angle: angle, z: SIMD2(0, -Float(IsoProjection.fz / IsoProjection.s)))
-        }
-
-        func extrema(low: SIMD3<Float>, high: SIMD3<Float>) -> (SIMD2<Float>, SIMD2<Float>) {
+        func extend(_ extent: inout ProjectedExtent, low: SIMD3<Float>, high: SIMD3<Float>) {
             let origin = x * low.x + y * low.y + z * low.z
             let u = x * (high.x - low.x), v = y * (high.y - low.y), w = z * (high.z - low.z)
-            return (origin + simd_min(u, .zero) + simd_min(v, .zero) + simd_min(w, .zero),
-                    origin + simd_max(u, .zero) + simd_max(v, .zero) + simd_max(w, .zero))
+            extent.low = simd_min(extent.low, origin + simd_min(u, .zero) + simd_min(v, .zero) + simd_min(w, .zero))
+            extent.high = simd_max(extent.high, origin + simd_max(u, .zero) + simd_max(v, .zero) + simd_max(w, .zero))
         }
 
-        init(angle: Int, z: SIMD2<Float>) {
+        init(angle: Int, z: SIMD2<Float> = SIMD2(0, -Float(IsoProjection.fz / IsoProjection.s))) {
             let heading = CityVoxelStack.directions[angle & 15]
             let cosine = heading.x, sine = heading.y
             let pitch = Float(IsoProjection.fy / IsoProjection.s)
             let x = SIMD2(cosine - sine, pitch * (cosine + sine))
             let y = SIMD2(-sine - cosine, pitch * (cosine - sine))
-            self.x = x
-            self.y = y
-            self.z = z
-            self.cosine = cosine
-            self.sine = sine
+            (self.x, self.y, self.z) = (x, y, z)
+            (self.cosine, self.sine) = (cosine, sine)
             // Cross products of the screen-map rows are the view ray components.
             // Its Z component is positive, so the top and these two sides face it.
             self.xSide = Self.side(y.x * z.y - y.y * z.x)
@@ -518,11 +463,7 @@ struct CityVoxelStack: Sendable {
         }
     }
 
-    private struct DepthPlane {
-        let dx: Float
-        let dy: Float
-        let bias: Float
-    }
+    private typealias DepthPlane = (dx: Float, dy: Float, bias: Float)
 
     private enum Face {
         case top(Float)
@@ -539,32 +480,26 @@ struct CityVoxelStack: Sendable {
 
         func depth(in projection: Projection) -> DepthPlane {
             switch self {
-            case .top(let z):
-                return DepthPlane(dx: 0, dy: 0, bias: z)
-            case .x(let x, _):
-                return Self.wallDepth(fixed: projection.x * x, tangent: projection.y, zPitch: projection.z.y)
-            case .y(let y, _):
-                return Self.wallDepth(fixed: projection.y * y, tangent: projection.x, zPitch: projection.z.y)
+            case .top(let z): (dx: 0, dy: 0, bias: z)
+            case .x(let x, _): Self.wallDepth(fixed: projection.x * x, tangent: projection.y, zPitch: projection.z.y)
+            case .y(let y, _): Self.wallDepth(fixed: projection.y * y, tangent: projection.x, zPitch: projection.z.y)
             }
         }
 
         private static func wallDepth(fixed: SIMD2<Float>, tangent: SIMD2<Float>, zPitch: Float) -> DepthPlane {
             let slope = tangent.y / tangent.x
             let reciprocal = 1 / zPitch
-            return DepthPlane(dx: -slope * reciprocal, dy: reciprocal,
-                              bias: (slope * fixed.x - fixed.y) * reciprocal)
+            return (dx: -slope * reciprocal, dy: reciprocal, bias: (slope * fixed.x - fixed.y) * reciprocal)
         }
     }
 
     private struct Edge {
         let low: SIMD2<Float>
-        let highY: Float
-        let dxPerY: Float
+        let highY, dxPerY: Float
 
         init(_ a: SIMD2<Float>, _ b: SIMD2<Float>) {
             let (low, high) = a.y <= b.y ? (a, b) : (b, a)
-            self.low = low
-            highY = high.y
+            (self.low, highY) = (low, high.y)
             dxPerY = high.y == low.y ? 0 : (high.x - low.x) / (high.y - low.y)
         }
 
@@ -578,16 +513,10 @@ struct CityVoxelStack: Sendable {
     }
 
     struct Quad {
-        let a: SIMD2<Float>
-        let b: SIMD2<Float>
-        let c: SIMD2<Float>
-        let d: SIMD2<Float>
+        let a, b, c, d: SIMD2<Float>
 
         init(_ a: SIMD2<Float>, _ b: SIMD2<Float>, _ c: SIMD2<Float>, _ d: SIMD2<Float>) {
-            self.a = a
-            self.b = b
-            self.c = c
-            self.d = d
+            (self.a, self.b, self.c, self.d) = (a, b, c, d)
         }
 
         func spans(in bounds: Bounds, _ draw: (_ y: Int, _ startX: Int, _ endX: Int) -> Void) {
@@ -597,8 +526,7 @@ struct CityVoxelStack: Sendable {
             let ab = Edge(a, b), bc = Edge(b, c), cd = Edge(c, d), da = Edge(d, a)
             for y in startY..<endY {
                 let sampleY = Float(y) + 0.5
-                var left: Float = .infinity
-                var right: Float = -.infinity
+                var left = Float.infinity, right = -Float.infinity
                 ab.extend(at: sampleY, left: &left, right: &right)
                 bc.extend(at: sampleY, left: &left, right: &right)
                 cd.extend(at: sampleY, left: &left, right: &right)
@@ -655,8 +583,6 @@ extension CityVoxelStack {
         let offset = projection.x * Float(local.dx) + projection.y * Float(local.dy)
         return CGVector(dx: CGFloat(offset.x), dy: CGFloat(offset.y))
     }
-
-    var isEmpty: Bool { boxes.isEmpty }
 
     /// Lowest box floor in world units (negative for masonry hung below the pivot).
     var worldBottom: CGFloat {

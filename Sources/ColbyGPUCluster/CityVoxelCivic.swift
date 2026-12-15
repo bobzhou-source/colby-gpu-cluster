@@ -8,17 +8,15 @@ private typealias Mask = RoomEmissionMask
 private typealias Stacks = CityVoxelStack
 enum CityVoxelCivic {
     static let workshopRackSpot = CGPoint(x: 16.2, y: 14.3), inset = 3, lanternRadius: Float = 2.4 * Float(Units.groundTexelsPerWorldUnit), lanternPower: Float = 1.3
-    typealias HallLook = Look
-    typealias SiloLook = Look
     struct Look {
         enum Entrance { case shut, open }
-        let state: CalmCityStyle.BuildingState, entrance: Entrance, ruin: RuinTier?, decay: AbandonmentStage, crashed: Bool
-        init(state: CalmCityStyle.BuildingState, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, crashed: Bool = false) {
+        let state: BuildingState.Stage, entrance: Entrance, ruin: RuinTier?, decay: AbandonmentStage, crashed: Bool
+        init(state: BuildingState.Stage, entrance: Entrance = .shut, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, crashed: Bool = false) {
             (self.state, self.ruin, self.decay, self.crashed) = (state, ruin, decay, crashed)
             self.entrance = crashed || ruin != nil || state == .drained || decay != .maintained ? .shut : entrance }
         init(plot: CityPlot, ruin: RuinTier?, decay: AbandonmentStage, crashed: Bool) {
             let state = CalmCityStyle.buildingState(for: plot)
-            self.init(state: state, entrance: state == .allocated || state == .free ? .open : .shut, ruin: ruin, decay: decay, crashed: crashed) }
+            self.init(state: state, entrance: state == .occupied || state == .enclosed ? .open : .shut, ruin: ruin, decay: decay, crashed: crashed) }
         func silhouetteKey(_ type: CivicArchetype, silo: Bool = false) -> String {
             let form = silo ? "silo.\(type.rawValue)" : "hall.\(type.rawValue).\(entrance == .open)"
             return crashed ? "civic.\(form).crashed.d\(decay.rawValue)" : "civic.\(form).r\(ruin?.rawValue ?? -1).d\(decay.rawValue)" }
@@ -92,11 +90,10 @@ enum CityVoxelCivic {
     static func plan(for plot: CityPlot, ruin: RuinTier?) -> BuildingPlan {
         let type = plot.civicArchetype, model = layout(type), rect = model.footprint, state = CalmCityStyle.buildingState(for: plot)
         let datum = CityWorldAnchor(x: plot.x + model.pivot.x, y: plot.y + model.pivot.y, z: CivicArchetype.slabHeight)
-        let entrances: [EntranceSocket] = model.doorways.map { d, x in .init(anchor: datum.offset(texels: model.parts[d.mass].s.point(false, x, 5, out: 1 - inset)), width: d.width, height: d.height) }
-        return .init(id: .init(plotID: plot.id, slot: 0), inventory: model.inventory, origin: datum, operational: ruin == nil && state == .allocated,
-                     entrances: entrances, roofSockets: model.parts.map { .init(anchor: datum.offset(texels: $0.roofCenter)) },
+        return .init(id: .init(plotID: plot.id, slot: 0), inventory: model.inventory, origin: datum, operational: ruin == nil && state == .occupied,
+                     roofSockets: model.parts.map { .init(anchor: datum.offset(texels: $0.roofCenter)) },
                      physicalBounds: .init(x: plot.x + rect.minX, y: plot.y + rect.minY, w: rect.width, d: rect.height, z0: datum.z, z1: datum.z + type.maxHeight)) }
-    static func hall(_ type: CivicArchetype, look: HallLook, courtyardWing wing: Int? = nil, clearCourt: CGRect? = nil) -> CityVoxelStack {
+    static func hall(_ type: CivicArchetype, look: Look, courtyardWing wing: Int? = nil, clearCourt: CGRect? = nil) -> CityVoxelStack {
         let model = layout(type), parts = model.parts, decay = look.decay, gone = look.crashed || decay.removesBuildings || look.ruin == .collapsed
         var mason = Mason(look: look, seed: seed(type))
         for i in parts.indices where wing == nil || wing == i {
@@ -115,7 +112,7 @@ enum CityVoxelCivic {
         for i in parts.indices where (wing == nil || wing == i) && decay != .maintained {
             StructuralDamage(span: parts[i].s, bottom: 0, seed: UInt32(mason.seed + i * 829)).breach(&mason.stack, stage: decay) }
         return mason.stack }
-    static func silo(_ type: CivicArchetype, look: SiloLook) -> CityVoxelStack {
+    static func silo(_ type: CivicArchetype, look: Look) -> CityVoxelStack {
         var mason = Mason(look: look, seed: seed(type) + 1)
         mason.silo(type.silo, radius: siloRadius(type), lanterns: siloLanternMounts(type))
         return mason.stack }
@@ -412,9 +409,9 @@ extension CityRenderer {
         if let ruin = look.map(\.ruin) ?? ruinTier(for: plot) {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
             return (.init(plan: nil, occupied: [], powered: warning > 0, light: light, material: .init(warning: warning)), lamps * Float(warning) / 8) }
-        let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state == .free || state == .allocated
+        let state = look?.state ?? CalmCityStyle.buildingState(for: plot), active = state == .enclosed || state == .occupied
         let plan = silo ? nil : buildingPlans[BuildingID(plotID: plot.id, slot: 0)]
-        return (.init(plan: plan, occupied: occupiedRooms, powered: active, light: light, material: .init(running: state == .allocated)), active ? lamps : 0) }
+        return (.init(plan: plan, occupied: occupiedRooms, powered: active, light: light, material: .init(running: state == .occupied)), active ? lamps : 0) }
     func gatherCivicLights(into field: CityVoxelFrame, plan: CityRenderPlan) {
         let light = CityWindowLight(darkness: field.sample.night)
         guard light.isOn else { return }

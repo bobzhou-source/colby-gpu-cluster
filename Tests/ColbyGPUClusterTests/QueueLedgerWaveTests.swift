@@ -214,8 +214,8 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertFalse(active.fortified(c))
         XCTAssertTrue(active.fortified(a) && active.fortified(b))
         XCTAssertTrue(frame(start).field.closures.isEmpty)
-        let holding = frame(start + 5)
-        let wall = try XCTUnwrap(holding.containments[a]?.walls.first)
+        let holding = frame(start + 40)
+        let wall = try XCTUnwrap(holding.containments[a]?.walls.first { holding.field.flags[$0] & WorldField.road != 0 })
         let point = holding.field.center(wall)
         let road = try XCTUnwrap(simulation.roadCondition(scape: scape, staticPaths: paths))
         XCTAssertTrue(road.closures.blocks(point, point))
@@ -224,6 +224,11 @@ final class QueueLedgerWaveTests: XCTestCase {
         let ended = stage(reservation.end)
         XCTAssertFalse(ended.reserved(a))
         XCTAssertTrue(ended.reserved(c))
-        XCTAssertFalse(frame(reservation.end + 3).field.closures.blocks(point, point))
+        let sweeping = frame(reservation.end + 0.25)
+        XCTAssertEqual(sweeping.containments[a]?.phase, .sweeping)
+        XCTAssertTrue(sweeping.field.closures.blocks(point, point))
+        let cleared = frame(reservation.end + 60)
+        XCTAssertNil(cleared.containments[a])
+        XCTAssertFalse(cleared.field.closures.blocks(point, point))
     }
 }

@@ -285,13 +285,12 @@ enum CityVoxelBuildings {
       return previous }
     let masonry = Masonry(design: design, building: building, height: height, complete: complete, state: state)
     let base = origin(plot: plot, building: building), datum = CityWorldAnchor(x: base.x, y: base.y, z: 0)
-    let entrance = EntranceSocket(anchor: datum.offset(texels: .init(design.doorX, design.d + 8, slab + plinth)), width: design.doorClearWidth, height: design.doorH)
     let roof = complete ? design.top(building: building) : stalledRoof(design, building: building, height: height), crest = complete ? design.roofPeak(on: roof)
       : SIMD3(roof.x + roof.w / 2, roof.y + roof.d / 2, roof.z + (design.pitched ? min(12, design.rise(of: roof)) : 5))
     var bounds = worldBounds(plot: plot, building: building)
     if !complete { bounds.maxZ = Scale.world(roof.z + 18) }
     return .init(id: .init(plotID: plot.id, slot: slot), inventory: masonry.inventory, origin: datum, operational: operational,
-              entrances: [entrance], roofSockets: [.init(anchor: datum.offset(texels: crest))], physicalBounds: bounds, pavilion: masonry) }
+              roofSockets: [.init(anchor: datum.offset(texels: crest))], physicalBounds: bounds, pavilion: masonry) }
   static func origin(plot: CityPlot, building: BuildingSpec) -> CGPoint { .init(x: plot.x + building.ox, y: plot.y + building.oy) }
   static func roofAnchor(plot: CityPlot, building: BuildingSpec) -> CityWorldAnchor {
     let base = origin(plot: plot, building: building), design = Design(plot: plot, building: building, slot: plot.buildings.firstIndex(of: building) ?? 0)
@@ -494,8 +493,8 @@ enum CityVoxelBuildings {
     return Int(floor(time * (2 + utilization * 12))) & 3 }
   static func coolerRotors(phase: Int) -> Voxels { .sculpt { s in
     for x in [-5, 5] {
-      for spoke in 0..<4 { let a = Double(spoke * 4 + (x > 0 ? phase : -phase)) * .pi / 8
-        for r in 1...4 { let u = Int((cos(a) * Double(r)).rounded()), v = Int((sin(a) * Double(r)).rounded())
+      for spoke in 0..<4 { let a = Double(spoke * 4 + (x > 0 ? phase : -phase)) * .pi / 8, dx = cos(a), dy = sin(a)
+        for r in 1...4 { let u = Int((dx * Double(r)).rounded()), v = Int((dy * Double(r)).rounded())
           s.box(x + u, v, 0, 1, 1, 1, r == 4 ? 0x63808a : 0xb4d5d6, material: .metal) } }
       s.box(x - 1, -1, 1, 3, 3, 1, iron, material: .metal) } } }
   static func radarHead() -> Voxels { var stack = Voxels()
@@ -972,7 +971,6 @@ struct Room: Equatable, Sendable { let id: RoomID, floor, mass: Int, bay: SIMD2<
       return index == 0 ? firstIndex : secondIndex! } }
   var windows: Windows }
 struct WindowSocket: Equatable, Sendable { let room: RoomID, side: Bool, position: Texel, width, height: Int, anchor: CityWorldAnchor }
-struct EntranceSocket: Equatable, Sendable { let anchor: CityWorldAnchor, width, height: Int }
 struct RoofSocket: Equatable, Sendable { let anchor: CityWorldAnchor }
 // Count bays in from the visible corner. Its two windows share a single room and emission group.
 struct MasonryInventory: Sendable {
@@ -1002,15 +1000,15 @@ struct BuildingPlan: Sendable {
   private(set) var index: PavilionIndex?
   let id: BuildingID, rooms: [Room]
   private(set) var operational: Bool
-  let apertures: [WindowSocket], entrances: [EntranceSocket], roofSockets: [RoofSocket], physicalBounds: CityWorldBox
+  let apertures: [WindowSocket], roofSockets: [RoofSocket], physicalBounds: CityWorldBox
   private(set) var pavilion: Pavilion.Masonry?
   mutating func update(state: Pavilion.State, operational: Bool) { self.operational = operational
     pavilion?.state = state }
   var operationalRooms: [Room] { operational ? rooms : [] }
   var roomCapacity: Int { operational ? rooms.count : 0 }
-  init(id: BuildingID, inventory: MasonryInventory, origin: CityWorldAnchor, operational: Bool, entrances: [EntranceSocket], roofSockets: [RoofSocket],
+  init(id: BuildingID, inventory: MasonryInventory, origin: CityWorldAnchor, operational: Bool, roofSockets: [RoofSocket],
      physicalBounds: CityWorldBox, pavilion: Pavilion.Masonry? = nil) {
-    (self.id, self.operational, self.pavilion, self.entrances, self.roofSockets, self.physicalBounds) = (id, operational, pavilion, entrances, roofSockets, physicalBounds)
+    (self.id, self.operational, self.pavilion, self.roofSockets, self.physicalBounds) = (id, operational, pavilion, roofSockets, physicalBounds)
     var rooms = [Room]()
     rooms.reserveCapacity(inventory.count)
     let apertures = inventory.openings.enumerated().map { i, opening in let index = Int(opening.group) - 1, room = RoomID(building: id, index: index)
@@ -1029,12 +1027,13 @@ struct BuildingPlan: Sendable {
       let design = current?.pavilion?.design ?? Pavilion.Design(plot: plot, building: building, slot: slot)
       return count + Pavilion.Masonry.completedRoomCount(design: design, building: building) } }
   static func plans(for plot: CityPlot, stage: Int, ruin: RuinTier?, reusing previous: [BuildingPlan] = []) -> [BuildingPlan] { if plot.isCivic { return [CityVoxelCivic.plan(for: plot, ruin: ruin)] }
-    let old = previous.first, reuse = old?.id.plotID == plot.id && old?.index?.matches(plot) == true, index = PavilionIndex(plot: plot, stage: stage, previous: reuse ? old?.index : nil)
+    let old = previous.first.flatMap { $0.id.plotID == plot.id && $0.index?.matches(plot) == true ? $0.index : nil }
+    let index = old.flatMap { $0.stage == stage ? $0 : nil } ?? PavilionIndex(plot: plot, stage: stage, previous: old)
     var plans: [BuildingPlan] = []
     plans.reserveCapacity(plot.buildings.count)
     var next = 0
-    for (slot, building) in plot.buildings.enumerated() where CityDensity.isRevealed(building.revealStage, at: stage) { while reuse && next < previous.count && previous[next].id.slot < slot { next += 1 }
-      let existing = reuse && next < previous.count && previous[next].id.slot == slot ? previous[next] : nil
+    for (slot, building) in plot.buildings.enumerated() where CityDensity.isRevealed(building.revealStage, at: stage) { while old != nil && next < previous.count && previous[next].id.slot < slot { next += 1 }
+      let existing = old != nil && next < previous.count && previous[next].id.slot == slot ? previous[next] : nil
       var plan = Pavilion.plan(for: plot, building: building, slot: slot, stage: stage, ruin: ruin, previous: existing)
       plan.index = index
       plans.append(plan) }
