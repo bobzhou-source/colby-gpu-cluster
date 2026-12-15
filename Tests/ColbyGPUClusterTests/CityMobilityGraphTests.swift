@@ -242,7 +242,7 @@ final class CityNavGraphTests: XCTestCase {
     private var paths: CitySceneStaticPaths { CityDioramaFixture.paths }
     private var graph: CityNavGraph { CityDioramaFixture.graph }
 
-    func testReclaimedSpursRemoveWalkwayNodesAndEdgesWithoutCuttingArterials() throws {
+    func testReclaimedSpursMaskWalkwaysWithoutRenumberingNodesOrCuttingArterials() throws {
         let stages = paths.roadFrontages.stages(Dictionary(uniqueKeysWithValues:
             scape.plots.map { ($0.id, AbandonmentStage.reclaimed) }
         ))
@@ -251,12 +251,13 @@ final class CityNavGraphTests: XCTestCase {
             let point = CGPoint(x: $0.x, y: $0.y)
             return ($0.kind == .sidewalk || $0.kind == .crosswalk || $0.kind == .apron) && closures.blocks(point, point)
         })
-        let closed = CityNavGraph(scape: scape, occupancy: paths.occupancy,
-                                  groundBounds: paths.groundWorldBounds, roadClosures: closures)
+        var closed = graph
+        closed.setDynamicClosures(closures)
+        XCTAssertEqual(closed.nodes, graph.nodes)
         XCTAssertFalse(closed.isClear(point: CGPoint(x: originalNode.x, y: originalNode.y)))
         for node in closed.nodes {
             let point = CGPoint(x: node.x, y: node.y)
-            XCTAssertFalse(closures.blocks(point, point))
+            if closures.blocks(point, point) { XCTAssertTrue(closed.neighbors[node.id].isEmpty) }
             for id in closed.neighbors[node.id] where id > node.id {
                 let next = closed.nodes[id]
                 XCTAssertFalse(closures.blocks(point, CGPoint(x: next.x, y: next.y)))

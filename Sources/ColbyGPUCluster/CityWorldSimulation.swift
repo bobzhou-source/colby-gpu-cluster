@@ -2,66 +2,236 @@ import CryptoKit
 import Foundation
 import Observation
 import SwiftUI
-// A read-only spatial projection of a single observation/animation sample. Nothing here
-// ticks, latches, or survives a frame. Impact clocks are negative during the approach.
-struct CityIncidentField: Equatable, Sendable {
-    enum Kind: Sendable { case thermalStrike, activeFire, meteorHandoff, quarantineOutbreak, carcosaBlight, golemRebirth, stalledNode, jobKickoff, twilightUnwind, abyssalOmen }
-    enum Phase: Sendable { case charge, blast, aftermath }
-    struct Event: Equatable, Sendable {
-        let kind: Kind, plotID: String, point: CGPoint, z: CGFloat, phase: Phase, intensity, elapsed: Double, hasDirectQueue: Bool
-    }
-    private(set) var events: [Event] = []
-    init() {}
-    init(_ f: CityFantasyFrame, pose: KaijuPose, plots: [CityPlot], sites: [String: SiteLifecycle], decks: [String: SitePose],
-         signals: CityMythicSignals, telemetry: CityTelemetryDirectives, growth: [String: CityWorldSimulation.DensityTransition],
-         eras: [String: CityRuntimeEra], fades: [String: CityWorldSimulation.EraWindDown], history: [StampedWorldEvent], date: Date) {
-        func add(_ kind: Kind, _ id: String, _ point: CGPoint, _ z: CGFloat = 0, _ age: Double = 0, _ intensity: Double = 1,
-                 _ phase: Phase = .aftermath, direct: Bool = false) {
-            events.append(.init(kind: kind, plotID: id, point: point, z: z, phase: phase, intensity: intensity, elapsed: age, hasDirectQueue: direct))
-        }
-        let k = f.kaiju
-        if let target = k.target, let id = pose.strike?.plotID, k.elapsed < 10 {
-            let phase: Phase = k.elapsed < 0 ? .charge : k.elapsed < 3.5 ? .blast : .aftermath
-            add(.thermalStrike, id, target, pose.targetZ, k.elapsed, phase == .charge ? k.charge : phase == .blast ? k.skyBeam : k.scorch, phase)
-            if k.scorch > 0 { add(.activeFire, id, target, pose.targetZ, k.elapsed, k.scorch) }
-        }
-        for m in f.meteors {
-            let id = m.plotID ?? "", age = m.elapsed - CityWorldDirector.meteorFallDuration
-            let z = decks[id]?.deckZ ?? (id.isEmpty ? 0 : CityScale.plotSlabHeight)
-            add(.meteorHandoff, id, m.site, z, age, m.heat, age < 0 ? .charge : m.impact != nil ? .blast : .aftermath, direct: m.handoff)
-            if age >= 0 {
-                let radius = plots.first { $0.id == id }.map { min($0.w, $0.d) * 0.48 } ?? (m.grand ? 4 : 2.7)
-                let flame = CGPoint(x: m.site.x + radius * 0.31, y: m.site.y + radius * 0.43)
-                add(.activeFire, id, flame, z + 0.9, age, m.fireStrength, direct: m.handoff)
-            }
-        }
-        if let king = f.yellowKing { add(.carcosaBlight, king.plotID, king.court.center, king.court.paving, king.clock, king.intensity) }
-        if let c = f.cthulhu { add(.abyssalOmen, "", c.edge ?? c.site, 0, c.clock, c.stage == .risen ? 1 : 0.5) }
-        for p in plots {
-            let id = p.id, center = p.footprint.cityCenter
-            if let pos = f.golem.location, center == f.golem.recoverySite, let r = signals.recoveries[id] {
-                add(.golemRebirth, id, pos, 0, date.timeIntervalSince(r.at), f.golem.restoration)
-            }
-            if let power = f.outbreaks[id] {
-                let start = signals.finishes[id].map { $0.job.at + CityWorldDirector.meteorFallDuration } ?? telemetry.ledger.reservations[id]?.start
-                    ?? history.last { if case .nodeStateChanged(id, _, _, _) = $0.event { true } else { false } }?.date
-                add(.quarantineOutbreak, id, center, 0, start.map(date.timeIntervalSince) ?? sites[id]?.verifiedIdle ?? 0, power)
-                continue
-            }
-            guard signals.ruinTiers[id] == nil else { continue }
-            if telemetry[id]?.isStalled == true { add(.stalledNode, id, center) }
-            else if sites[id]?.occupancy == .allocated || p.hasStartingJob {
-                let start = growth[id]?.start ?? signals.started.flatMap { date.timeIntervalSince($0.at) < 30 && $0.plotIDs.contains(id) ? $0.at : nil }
-                if start != nil || eras[id] == .kickoff || p.hasStartingJob {
-                    add(.jobKickoff, id, center, 0, start.map(date.timeIntervalSince) ?? Double(CityRuntimeEra.longestRuntime(of: p.node) ?? 0))
-                }
-            }
-            if telemetry[id]?.freeingSoonSeconds != nil || fades[id].map({ $0.progress(at: date) < 1 }) == true {
-                add(.twilightUnwind, id, center, 0, fades[id].map { date.timeIntervalSince($0.start) } ?? 0)
-            }
-        }
-    }
-}
+struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8, burn: UInt8 }
+struct BuildingState: Equatable, Sendable {
+    enum Stage: UInt8 { case planned, foundation, framing, enclosed, occupied, damaged, ruined, cleared }
+    let id: BuildingID
+    var stage = Stage.occupied, buildProgress: Float = 1, materialsDelivered: Int16 = 0, materialsRequired: Int16 = 0
+    var integrity: Float = 1, breaches: [Breach] = [], ownerEra: CityRuntimeEra?, lastDamage = 0.0 }
+enum PlotLife: UInt8, Sendable { case vacant, surveyed, building, occupied, stressed, damaged, ruined, overgrown, reclaimed }
+struct ClusterPressure: Equatable, Sendable {
+    var allocated = false, starting = false, handoffPending = false, leased = false, recovering = false
+    var heat: Float = 0, health: RuinTier?, abandonment = AbandonmentStage.maintained, backlog = 0, freeGPUs = 0, fortified = false }
+struct PlotState: Sendable {
+    var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], crater: Float = 0, since = 0.0
+    var replacementPending: Bool { crater > 0 && pressure.handoffPending } }
+struct Containment { enum Phase: UInt8, Sendable { case requested, enroute, establishing, holding, sweeping, lifted } }
+enum WorldEvent: Equatable, Sendable {
+    case thermalStrike(BuildingID, CGPoint), impact(CGPoint, energy: Float, plot: String, handoff: Bool)
+    case ignite(Int32), extinguished(Int32), collapsed(BuildingID), delivered(BuildingID, Int16), built(BuildingID)
+    case infected(String), cured(String), containment(String, Containment.Phase), blightRose(String), restored(BuildingID), flare(CGPoint) }
+struct WorldEventLog: Sendable {
+    private var ring: [WorldEvent] = [], head = 0
+    var events: [WorldEvent] { head == 0 ? ring : Array(ring[head...] + ring[..<head]) }
+    mutating func append(_ event: WorldEvent) {
+        if ring.count < 256 { ring.append(event) } else { ring[head] = event; head = (head + 1) & 255 } } }
+struct SplitMix64: RandomNumberGenerator, Sendable {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9e3779b97f4a7c15
+        var z = (state ^ (state >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        return z ^ (z >> 31) } }
+struct WorldClock: Sendable {
+    static let dt = 0.25
+    var simTime = 0.0, step = 0, acc = 0.0
+    private var last: Date?
+    mutating func advance(to date: Date, paused: Bool, tick: (Self, Date, Int) -> Void) {
+        guard let prior = last else { last = date; return }
+        guard date > prior else { return }
+        last = date
+        guard !paused else { return }
+        acc += date.timeIntervalSince(prior)
+        let count = Int((acc + 1e-7) / Self.dt)
+        if count > 8 { settle(count, date, tick) } else { for _ in 0..<count { step(dt: Self.dt, date, tick) } } }
+    private mutating func settle(_ count: Int, _ date: Date, _ tick: (Self, Date, Int) -> Void) {
+        for _ in 0..<min(count, 1200) { step(dt: Self.dt, date, tick) }
+        while acc >= 2 { step(dt: 2, date, tick) }
+        while acc + 1e-7 >= Self.dt { step(dt: Self.dt, date, tick) } }
+    private mutating func step(dt: Double, _ date: Date, _ tick: (Self, Date, Int) -> Void) {
+        let n = Int(dt / Self.dt)
+        acc -= dt; simTime += dt; step += n
+        tick(self, date - acc, n) } }
+struct FireCluster: Sendable { let id, cell: Int, point: CGPoint, z: CGFloat, plotID: String, intensity, mass: Double }
+final class WorldSnapshot: Sendable {
+    let field: WorldField, plots: [String: PlotState], fires: [FireCluster], log: WorldEventLog, simTime: Double
+    let craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]
+    init(field: WorldField, plots: [String: PlotState], fires: [FireCluster], log: WorldEventLog, simTime: Double,
+         craters: [String: CGPoint], structureRevision: Int, anchors: [Int: CityWorldAnchor]) {
+        (self.field, self.plots, self.fires, self.log, self.simTime) = (field, plots, fires, log, simTime)
+        (self.craters, self.structureRevision, self.anchors) = (craters, structureRevision, anchors) }
+    func building(_ id: BuildingID) -> BuildingState? {
+        guard let b = plots[id.plotID]?.buildings, b.indices.contains(id.slot) else { return nil }
+        return b[id.slot] }
+    func anchor(_ i: Int) -> CityWorldAnchor {
+        if let a = anchors[i] { return a }
+        let p = field.center(i)
+        return .init(x: p.x, y: p.y, z: field.plot[i] == 0 ? 0 : CityScale.plotSlabHeight) } }
+struct WorldState: Sendable {
+    var clock = WorldClock(), field: WorldField, plots: [String: PlotState] = [:], log = WorldEventLog()
+    private let seed: UInt64
+    private var hotBreaches: [Int: BuildingID] = [:]
+    private var fires: [FireCluster] = [], anchors: [Int: CityWorldAnchor] = [:], sources: [Int: String] = [:]
+    private var craters: [String: CGPoint] = [:], structureRevision = 0, beam: Int?, landed: [String: Date] = [:]
+    init(field: WorldField, seed: UInt64 = 0) { (self.field, self.seed) = (field, seed) }
+    func snapshot() -> WorldSnapshot { .init(field: field, plots: plots, fires: fires, log: log, simTime: clock.simTime,
+        craters: craters, structureRevision: structureRevision, anchors: anchors) }
+    mutating func advance(to date: Date, paused: Bool = false, wet: Bool = false, inputs: (inout Self, Date) -> [Int] = { _, _ in [] }) {
+        var timer = clock
+        timer.advance(to: date, paused: paused) { next, stamp, n in
+            clock = next
+            let hoses = inputs(&self, stamp)
+            stepField(wet: wet, hoses: hoses, ticks: n) }
+        clock = timer }
+    mutating func ignite(_ i: Int, strength: UInt8 = 255) {
+        guard max(field.water[i], field.waterLevel[i]) < 77, field.fuel[i] > 0 else { return }
+        if field.fire[i] == 0 { log.append(.ignite(Int32(i))) }
+        field.setFire(i, max(field.fire[i], strength)); field.heat[i] = 255; field.activate(i) }
+    mutating func damage(_ id: BuildingID, by amount: Float) {
+        guard let prior = plots[id.plotID]?.buildings[id.slot].integrity, prior > 0 else { return }
+        let value = max(0, prior - amount)
+        plots[id.plotID]?.buildings[id.slot].integrity = value
+        plots[id.plotID]?.buildings[id.slot].lastDamage = clock.simTime
+        if value < 0.6 { plots[id.plotID]?.buildings[id.slot].stage = value < 0.15 ? .ruined : .damaged }
+        guard value == 0 else { return }
+        log.append(.collapsed(id)); structureRevision &+= 1
+        // One spill onto the nearest frontage, not a ring sealing every approach to the block.
+        var spill: Int?, onRoad = false
+        for (i, building) in field.buildings where building == id {
+            field.depositRubble(i, 255)
+            if field.flags[i] & WorldField.road != 0 { onRoad = true }
+            if !onRoad { field.neighbors(i) { j in
+                if field.flags[j] & WorldField.road != 0, j < spill ?? Int.max { spill = j } } } }
+        if !onRoad, let spill { field.depositRubble(spill, 255) } }
+    mutating func strike(_ id: BuildingID, at p: CGPoint, z: CGFloat, origin: CGPoint) {
+        guard let i = field.index(p), var holes = plots[id.plotID]?.buildings[id.slot].breaches else { return }
+        log.append(.thermalStrike(id, p)); structureRevision &+= 1
+        if holes.count == 6 {
+            let old = holes.removeFirst()
+            holes[0].radius = UInt8(clamping: Int(max(old.radius, holes[0].radius)) + 1)
+            holes[0].burn = max(old.burn, holes[0].burn) }
+        func texel(_ x: CGFloat) -> Int16 { Int16(clamping: CityScale.texels(x)) }
+        if field.flags[i] & WorldField.building == 0 { field.fuel[i] = max(field.fuel[i], 180) }
+        field.heat[i] = 255; field.activate(i); ignite(i)
+        holes.append(.init(texel: .init(texel(p.x - origin.x), texel(p.y - origin.y), texel(z)), radius: 14, burn: field.fire[i]))
+        plots[id.plotID]?.buildings[id.slot].breaches = holes
+        damage(id, by: 0.3); field.depositRubble(i, 100)
+        if field.fire[i] > 0 { hotBreaches[i] = id; anchors[i] = .init(x: p.x, y: p.y, z: z); sources[i] = id.plotID } }
+    mutating func impact(_ p: CGPoint, plot id: String, handoff: Bool, energy: Float = 1) {
+        guard let i = field.index(p) else { return }
+        log.append(.impact(p, energy: energy, plot: id, handoff: handoff))
+        craters[id] = p; plots[id]?.crater = energy; structureRevision &+= 1
+        for b in plots[id]?.buildings ?? [] { damage(b.id, by: 1) }
+        field.depositRubble(i, 255); field.neighbors(i) { field.depositRubble($0, 180) }
+        sources[i] = id; field.fuel[i] = max(180, field.fuel[i]); ignite(i) }
+    mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
+                            _ signals: CityMythicSignals, _ eras: [String: CityRuntimeEra]) {
+        var ambient: [UInt16: UInt8] = [:]
+        for (index, p) in layout.enumerated() {
+            let id = p.id, site = sites[id], cue = cues[id], allocated = site?.occupancy == .allocated
+            let heat = Float((cue?.temperatureCelsius ?? 0).clamped(to: 0...100) / 100)
+            let waiting = signals.finishes[id].map { f in f.handoff && !p.node.jobs.contains { $0.holdsAllocation && $0.id != f.job.jobID } } ?? false
+            let pressure = ClusterPressure(allocated: allocated, starting: p.hasStartingJob, handoffPending: waiting,
+                leased: cue?.leases.isEmpty == false, recovering: signals.recoveries[id] != nil, heat: heat, health: site?.health,
+                abandonment: site?.abandonment ?? .maintained, backlog: signals.pendingGPU, freeGPUs: p.node.freeGPUCount, fortified: cues.ledger.fortified(id))
+            let count = p.isCivic ? 1 : p.buildings.count
+            var plot = plots[id] ?? .init(since: clock.simTime)
+            if plot.pressure.heat != heat { ambient[UInt16(index + 1)] = UInt8(heat * 255) }
+            if plot.crater > 0, allocated, !pressure.handoffPending, plot.pressure.handoffPending || !plot.pressure.allocated {
+                plot = .init(since: clock.simTime); craters[id] = nil; structureRevision &+= 1 }
+            plot.life = p.mode == .vacant ? .vacant : .occupied
+            plot.pressure = pressure
+            while plot.buildings.count < count {
+                let slot = plot.buildings.count, required = Int16(4 * (p.isCivic ? 1 : max(1, p.buildings[slot].tiers.count)))
+                plot.buildings.append(.init(id: .init(plotID: id, slot: slot), materialsDelivered: required, materialsRequired: required, ownerEra: eras[id])) }
+            plots[id] = plot }
+        if !ambient.isEmpty { for (i, ordinal) in field.plot.enumerated() where ordinal != 0 && !field.isActive(i) {
+            if let h = ambient[ordinal] { field.heat[i] = h } } } }
+    mutating func latch(at stamp: Date, pose: KaijuPose, plots layout: [CityPlot], signals: CityMythicSignals,
+                        showcase: CityFantasyShowcase?, crater: CGPoint?) {
+        if let id = pose.strike, let p = pose.target {
+            let t = stamp.timeIntervalSinceReferenceDate, period = CityWorldDirector.kaijuBeamPeriod
+            let cycle = showcase == nil ? Int(floor(t / period)) : Int.min
+            if beam != cycle, showcase != nil || (2..<5.5).contains(t - Double(cycle) * period),
+               let plot = layout.first(where: { $0.id == id.plotID }) {
+                beam = cycle
+                strike(id, at: p, z: pose.targetZ, origin: CityVoxelBuildings.origin(plot: plot, building: plot.buildings[id.slot])) } }
+        if showcase == .meteor, let crater, landed[""] == nil { landed[""] = stamp; impact(crater, plot: "", handoff: false) }
+        guard !signals.finishes.isEmpty else { return }
+        for id in signals.finishes.keys.sorted() {
+            guard let f = signals.finishes[id], landed[id] != f.job.at, stamp >= f.job.at + WorldTempo.meteorFall,
+                  signals.ruinTiers[id] == nil, let site = layout.first(where: { $0.id == id }) else { continue }
+            landed[id] = f.job.at; impact(site.footprint.cityCenter, plot: id, handoff: f.handoff) } }
+    mutating func stepField(wet: Bool, hoses: [Int] = [], ticks n: Int = 1) {
+        for i in hoses {
+            func spray(_ j: Int) { field.water[j] = UInt8(clamping: Int(field.water[j]) + 153); field.activate(j) }
+            spray(i); field.neighbors(i, spray) }
+        if !field.active.isEmpty { burn(wet, n); cluster() }
+        updatePower(); field.refresh(at: clock.simTime) }
+    private mutating func burn(_ wet: Bool, _ n: Int) {
+        var rng = SplitMix64(state: seed ^ UInt64(clock.step))
+        // Only a live fire radiates. Hot telemetry alone must not leave a permanent active fringe.
+        let radiating = field.active.contains { field.fire[Int($0)] > 0 }
+        if radiating { for k in field.active.indices {
+            let i = Int(field.active[k])
+            if field.fire[i] > 0 || field.heat[i] > 160 { field.neighbors(i) { field.activate($0) } } } }
+        var sparks: [Int] = [], heat: [(Int, UInt8)] = []
+        let fade = clock.step / 12 - (clock.step - n) / 12
+        var keep = 0
+        for k in field.active.indices {
+            let i = Int(field.active[k]), old = Int(field.fire[i]), ordinal = Int(field.plot[i])
+            let ambient = ordinal == 0 ? 0 : Int((plots[field.plotIDs[ordinal - 1]]?.pressure.heat ?? 0) * 255)
+            var sum = 0, count = 0, peak = 0, burning = false
+            field.neighbors(i) { j in
+                let h = Int(field.heat[j])
+                sum += h; count += 1; peak = max(peak, h); burning = burning || field.fire[j] > 0 }
+            let damp = Int(max(field.water[i], field.waterLevel[i]))
+            let evaporation = wet ? (clock.step * 3 / 2 - (clock.step - n) * 3 / 2) : 5 * n
+            let water = max(0, Int(field.water[i]) + (wet && (old > 0 || burning) ? 9 * n : 0) - evaporation)
+            field.water[i] = UInt8(clamping: water)
+            var fire = 0
+            if old > 0 {
+                let fuel = max(0, Int(field.fuel[i]) - max(1, (old + 25) / 50) * n)
+                field.fuel[i] = UInt8(fuel)
+                if fuel > 0, max(damp, water) < 77 { fire = min(255, max(0, old + (13 - damp * (wet ? 3 : 1) / 25) * n)) }
+                if fire == 0 {
+                    log.append(.extinguished(Int32(i))); anchors[i] = nil; sources[i] = nil
+                    if let id = hotBreaches.removeValue(forKey: i), let holes = plots[id.plotID]?.buildings[id.slot].breaches {
+                        for k in holes.indices { plots[id.plotID]?.buildings[id.slot].breaches[k].burn = 0 }
+                        structureRevision &+= 1 } }
+                if let id = field.buildings[i] { damage(id, by: 0.004 * Float(n * fire) / 255) }
+            } else if burning, sum * 100 > 55 * 255 * count, field.fuel[i] > 25, max(damp, water) < 51, rng.next() & 3 == 0 { sparks.append(i) }
+            field.setFire(i, UInt8(fire))
+            let target = radiating ? min(255, max(peak * (wet ? 2 : 4) / 5, fire + ambient)) : ambient
+            let h = Int(field.heat[i]), next = UInt8(h + (target - h).clamped(to: -32 * n ... 64 * n))
+            if next != h { heat.append((i, next)) }
+            let before = field.scorch[i], after = UInt8(max(fire * 4 / 5, Int(before) - fade))
+            if before != after {
+                field.scorch[i] = after
+                if WorldField.decalLevel(before) != WorldField.decalLevel(after) { field.markDecals() } }
+            if fire > 0 || water > 0 || after > 0 || next != ambient || burning {
+                field.active[keep] = Int32(i); keep += 1
+            } else { field.deactivate(i) } }
+        field.active.removeLast(field.active.count - keep)
+        for (i, h) in heat { field.heat[i] = h }
+        for i in sparks { ignite(i, strength: 38) } }
+    private mutating func cluster() {
+        fires.removeAll(keepingCapacity: true)
+        var unseen = Set(field.active.compactMap { field.fire[Int($0)] > 0 ? Int($0) : nil })
+        for raw in field.active {
+            let start = Int(raw)
+            guard unseen.remove(start) != nil else { continue }
+            var cells = [start], peak = start, total = 0, cursor = 0
+            while cursor < cells.count {
+                let i = cells[cursor]
+                cursor += 1; total += Int(field.fire[i])
+                if field.fire[i] > field.fire[peak] { peak = i }
+                field.neighbors(i) { if unseen.remove($0) != nil { cells.append($0) } } }
+            let a = anchors[peak], ordinal = Int(field.plot[peak]), point = a.map { CGPoint(x: $0.x, y: $0.y) } ?? field.center(peak)
+            let plot = sources[start] ?? sources[peak] ?? (ordinal == 0 ? "" : field.plotIDs[ordinal - 1])
+            fires.append(.init(id: start, cell: peak, point: point, z: a?.z ?? (ordinal == 0 ? 0 : CityScale.plotSlabHeight), plotID: plot,
+                               intensity: Double(field.fire[peak]) / 255, mass: Double(total) / 255)) }
+        fires.sort { $0.mass == $1.mass ? $0.id < $1.id : $0.mass > $1.mass } } }
 @MainActor @Observable final class CityWorldSimulation {
     typealias Director = CityWorldDirector
     typealias ByPlot<T> = [String: T]
@@ -69,8 +239,7 @@ struct CityIncidentField: Equatable, Sendable {
     nonisolated static let arrivalDuration = 2.4, plotPulseDuration = 1.6, statusRingDuration = 2.4, leafBurstDuration = 1.4, carHonkDuration = 1.2
     struct DensityTransition: Equatable { let fromStage, toStage: Int, start: Date
         func active(at date: Date) -> Bool { date.timeIntervalSince(start) < densityTransitionDuration } }
-    struct EraWindDown: Equatable {
-        let fromEra: CityRuntimeEra, fromStage: Int, start: Date
+    struct EraWindDown: Equatable { let fromEra: CityRuntimeEra, fromStage: Int, start: Date
         func progress(at date: Date) -> Double { min(1, max(0, date.timeIntervalSince(start) / eraWindDownDuration)) }
         private func held(_ n: Int, _ date: Date) -> Int { Int(ceil(Double(n) * (1 - progress(at: date)))) }
         func era(at date: Date, target: CityRuntimeEra) -> CityRuntimeEra { max(target, CityRuntimeEra(rawValue: held(fromEra.rawValue, date)) ?? .idle) }
@@ -110,6 +279,10 @@ struct CityIncidentField: Equatable, Sendable {
     @ObservationIgnored private(set) var sites: ByPlot<SiteLifecycle> = [:]
     @ObservationIgnored private(set) var crewLedger = CrewLedger()
     @ObservationIgnored private(set) var vehicles = CityVehicleSystem()
+    @ObservationIgnored var worldState: WorldState!
+    @ObservationIgnored private var published: WorldSnapshot?
+    @ObservationIgnored private var fieldLayout: UUID?
+    @ObservationIgnored private var pressureChanged = true
     @ObservationIgnored private var salute: Director.KaijuSalute?
     @ObservationIgnored private var lastRipple: Date?
     @ObservationIgnored private var lure: Director.KaijuLure?
@@ -139,7 +312,7 @@ struct CityIncidentField: Equatable, Sendable {
     @ObservationIgnored private var reclaimed = Set<String>()
     @ObservationIgnored private var vacancies = Set<String>()
     @ObservationIgnored private var queueLedger = QueueLedger.empty
-    @ObservationIgnored private var roadCache: (layout: UUID, revision: Int, stages: [AbandonmentStage], reclaimed: Set<String>, quarantine: Set<String>, condition: CityRoadCondition?)?
+    @ObservationIgnored private var roadCache: (layout: UUID, revision: Int, rubble: UUID, quarantine: Set<String>, condition: CityRoadCondition?)?
     @ObservationIgnored private var plans: ByPlot<[BuildingPlan]> = [:]
     @ObservationIgnored private var buildingPlans: [BuildingID: BuildingPlan] = [:]
     @ObservationIgnored private var planStages: ByPlot<Int> = [:]
@@ -165,32 +338,30 @@ struct CityIncidentField: Equatable, Sendable {
         siteLedger.interrupt()
         (stall, telemetryCache, powerEvidence, disconnected) = (.init(), nil, .init(), true) }
     func cloudTravel(at date: Date) -> Double { drift.map { $0.distance + max(0, date.timeIntervalSince($0.date)) * CityWeatherFX.cloudDriftSpeed(wind: mood.wind) } ?? 0 }
-    private struct WalkKey: Equatable { let layout: UUID, closures: UUID, inactive: [CGRect]
-        init(_ p: CitySceneStaticPaths, _ c: CityRoadCondition?) { (layout, closures, inactive) = (p.agentLayoutID, (c?.closures ?? .empty).id, c?.inactivePropSurfaces ?? []) } }
+    private struct WalkKey: Equatable { let layout: UUID, inactive: [CGRect]
+        init(_ p: CitySceneStaticPaths, _ c: CityRoadCondition?) { (layout, inactive) = (p.agentLayoutID, c?.inactivePropSurfaces ?? []) } }
     private struct WalkableWorld { let key: WalkKey, occupancy: CityOccupancy, placement: CityPlacementPlan, system: CityAgentSystem }
     @ObservationIgnored private var agentCache: WalkableWorld?
     @ObservationIgnored private var fantasyCache: (key: WalkKey, layout: CityFantasyLayout)?
     func roadCondition(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityRoadCondition? {
         let layout = p.agentLayoutID, old = roadCache.flatMap { $0.layout == layout ? $0 : nil }
-        let quarantine = queueLedger.closedPlotIDs
-        if let old, old.revision == roadRevision, old.quarantine == quarantine { return old.condition }
+        let quarantine = queueLedger.closedPlotIDs, rubble = worldState?.field.closures ?? .empty
+        if let old, old.revision == roadRevision, old.quarantine == quarantine, old.rubble == rubble.id { return old.condition }
         let front = p.roadFrontages, stages = roadStages.isEmpty ? [] : front.stages(roadStages), lamps = roadStages.isEmpty ? [:] : front.lampStages(roadStages, roads: stages)
-        let same = old?.stages == stages && (old?.condition?.lamps ?? [:]) == lamps && old?.reclaimed == reclaimed && old?.quarantine == quarantine
-        let result = same ? old?.condition : p.roadCondition(scape: scape, stages: stages, lamps: lamps, reusing: old?.condition?.closures, reclaimedPlots: reclaimed, quarantine: quarantine)
-        roadCache = (layout, roadRevision, stages, reclaimed, quarantine, result)
+        let result = p.roadCondition(scape: scape, stages: stages, lamps: lamps, reusing: old?.condition?.closures, reclaimedPlots: reclaimed, quarantine: quarantine, rubble: rubble)
+        roadCache = (layout, roadRevision, rubble.id, quarantine, result)
         return result }
     nonisolated private static func build(_ scape: CityScape, _ p: CitySceneStaticPaths, _ c: CityRoadCondition?) -> WalkableWorld {
         let o = p.occupancy.keepingIntactProps(c), plan = p.placement.keepingIntactProps(c, scape: scape)
-        let g = CityNavGraph(scape: scape, occupancy: o, groundBounds: p.groundWorldBounds, campgrounds: p.campgrounds, roadClosures: c?.closures ?? .empty)
+        let g = CityNavGraph(scape: scape, occupancy: o, groundBounds: p.groundWorldBounds, campgrounds: p.campgrounds)
         return .init(key: .init(p, c), occupancy: o, placement: plan, system: .init(scape: scape, graph: g, placement: plan, campgrounds: p.campgrounds.map(\.center), roadCondition: c))
     }
     nonisolated static func makeAgentSystem(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityAgentSystem { build(scape, p, nil).system }
     func installAgentSystem(_ system: CityAgentSystem, for p: CitySceneStaticPaths) { agentCache = .init(key: .init(p, nil), occupancy: p.occupancy, placement: p.placement, system: system) }
     private func walking(_ scape: CityScape, _ p: CitySceneStaticPaths, _ roads: CityRoadCondition?) -> WalkableWorld {
-        if let agentCache, agentCache.key == WalkKey(p, roads) { return agentCache }
-        let world = Self.build(scape, p, roads)
-        (agentCache, fantasyCache) = (world, nil)
-        return world }
+        if agentCache?.key != WalkKey(p, roads) { (agentCache, fantasyCache) = (Self.build(scape, p, roads), nil) }
+        agentCache!.system.setDynamicClosures(roads?.closures ?? .empty)
+        return agentCache! }
     func agentSystem(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityAgentSystem { walking(scape, p, roadCondition(scape: scape, staticPaths: p)).system }
     func fantasyLayout(scape: CityScape, staticPaths p: CitySceneStaticPaths) -> CityFantasyLayout {
         let roads = roadCondition(scape: scape, staticPaths: p), world = walking(scape, p, roads)
@@ -202,8 +373,7 @@ struct CityIncidentField: Equatable, Sendable {
     func triggerCampfireStoke(index: Int, at date: Date = Date()) {
         guard index >= 0, campfireStokes[index] != date else { return }
         campfireStokes = campfireStokes.filter { date.timeIntervalSince($0.value) < CityCampgroundState.stokeDuration }
-        campfireStokes[index] = date
-    }
+        campfireStokes[index] = date }
     func triggerPlotPulse(plotID id: String, at date: Date = Date()) { if plotPulseByPlot[id] != date { plotCues[.pulse, default: [:]][id] = date } }
     func triggerLeafBurst(x: CGFloat, y: CGFloat, z: CGFloat, bloomingCherry: Bool = false, at date: Date = Date()) {
         let burst = LeafBurst(x: x, y: y, z: z, bloomingCherry: bloomingCherry, start: date)
@@ -211,8 +381,7 @@ struct CityIncidentField: Equatable, Sendable {
         var next = leafBursts.filter { date.timeIntervalSince($0.start) < Self.leafBurstDuration }
         if next.count == 8 { next.removeFirst() }
         next.append(burst)
-        leafBursts = next
-    }
+        leafBursts = next }
     func triggerCarHonk(carID: String, at date: Date = Date()) { if carHonks[carID] != date { carHonks[carID] = date } }
     static func eventProgress(since start: Date?, duration: TimeInterval, at date: Date) -> Double? { start.map(date.timeIntervalSince).flatMap { $0 >= 0 && $0 < duration ? $0 / duration : nil } }
     func triggerKaijuRoar(at date: Date = Date()) { roar(date, "Saluting a visitor") }
@@ -239,8 +408,9 @@ struct CityIncidentField: Equatable, Sendable {
             (ingress, vehicles, crewLedger, agentCache, strikeCache) = (nil, .init(), .init(), nil, nil)
             (recentEvents, mythicEvents, windDownByPlot, densityTransitions, plotCues, statusRingsByPlot) = ([], [], [:], [:], [:], [:])
             (finishes, recoveries, delayedOrigins) = ([:], [:], [:])
-        }
+            (worldState, fieldLayout, roadCache) = (nil, nil, nil) }
         clusterID = source
+        pressureChanged = true
         prune(date)
         let previous = previousObservation, old = previous?.snapshot, snap = next.snapshot, telemetry = next.telemetry, fresh = telemetry.freshness(at: date)
         let same = previous.map(next.hasSameContent) ?? false, boundary = nextWorldBoundary.map { $0 <= date } ?? false
@@ -255,8 +425,7 @@ struct CityIncidentField: Equatable, Sendable {
             if sites[id]?.health != site.health { health = true }
             let stage = CityRoadFrontages.stage(site)
             if stage != .maintained { stages[id] = stage }
-            if site.abandonment.removesBuildings { removed.insert(id) }
-        }
+            if site.abandonment.removesBuildings { removed.insert(id) } }
         health = health || sites.contains { $0.value.health != nil && live[$0.key] == nil }
         let empty = Set(scape.plots.lazy.filter { $0.isClearedGPU(ruin: live[$0.id]?.health, site: live[$0.id]) }.map(\.id))
         let inventory = removed != reclaimed || empty != vacancies, owner = ingress?.identity != identity, moodChanged = owner || ingress?.fresh != (fresh == .fresh)
@@ -268,15 +437,12 @@ struct CityIncidentField: Equatable, Sendable {
                 if site.health?.dark == true { recoveries[p.id] = nil }
                 guard let dead = sites[p.id]?.health, dead.dark, site.health == nil else { continue }
                 if hosts[p.node.name] == nil { hosts[p.node.name] = start; start += Director.recoveryDuration }
-                recoveries[p.id] = .init(plotID: p.id, tier: dead, at: hosts[p.node.name] ?? date)
-            }
-        }
+                recoveries[p.id] = .init(plotID: p.id, tier: dead, at: hosts[p.node.name] ?? date) } }
         if stages != roadStages || removed != reclaimed { roadRevision &+= 1 }
         (sites, roadStages, reclaimed, vacancies) = (live, stages, removed, empty)
         if same, queue == priorQueue, !moodChanged, !boundary, !inventory, !health {
             if snap.generatedAt != old?.generatedAt { ingress?.observation = next }
-            return
-        }
+            return }
         telemetryCache = nil
         let nodes = old?.nodes != snap.nodes || old?.cpuNodes != snap.cpuNodes, queues = old?.pending != snap.pending || old?.cpuPending != snap.cpuPending
         let sensor = previous?.telemetry != telemetry, rebuild = nodes || inventory || health, priorTier = mood.tier
@@ -286,17 +452,13 @@ struct CityIncidentField: Equatable, Sendable {
             let gpu = snap.gpuPending, cpu = snap.allCPUPending, totals = ClusterVitals.build(scape: scape, pendingCount: gpu.count)
             if vitals != totals { vitals = totals }
             if cpuPending != cpu { cpuPending = cpu }
-            if queues {
-                crewPending = gpu + cpu
-            }
+            if queues { crewPending = gpu + cpu }
             if nodes { civicIDs = scape.plots.compactMap { $0.isCivic ? $0.id : nil } }
-            reconcileTitan(snap, scape, date)
-        }
+            reconcileTitan(snap, scape, date) }
         if nodes || queues || sensor || moodChanged {
             let m = ClusterMood.build(scape: scape, identity: identity, telemetry: telemetry, pendingGPU: vitals.pendingJobs, pendingCPU: cpuPending.count, now: date, vitals: vitals)
             if drift == nil || mood.wind != m.wind { drift = (date, cloudTravel(at: date)) }
-            if mood != m { (mood, hotIDs) = (m, m.hotPlotIDs) }
-        }
+            if mood != m { (mood, hotIDs) = (m, m.hotPlotIDs) } }
         stall.observe(scape: scape, mood: mood, telemetry: telemetry, date: date)
         powerEvidence.observe(scape: scape, mood: mood, telemetry: telemetry, at: date)
         lure = Director.KaijuLure.hottest(in: scape, mood: mood, sustained: powerEvidence.sustained)
@@ -305,11 +467,8 @@ struct CityIncidentField: Equatable, Sendable {
         let origins = vehicles.promoteQueuedCars(for: events, scape: scape, at: date, reduceMotion: still)
         if queues || queue != priorQueue {
             let camp = CityCampgroundQueue(gpu: queue.highway.map(\.job), cpu: [])
-            if campground != camp { campground = camp }
-        }
-        if queues || owner || queue != priorQueue {
-            vehicles.setQueue(queue.gpu, own: identity, at: date, reduceMotion: still)
-        }
+            if campground != camp { campground = camp } }
+        if queues || owner || queue != priorQueue { vehicles.setQueue(queue.gpu, own: identity, at: date, reduceMotion: still) }
         let prior = ingress?.allocations
         let exits = events.isEmpty && !nodes ? (jobs: ByPlot<Set<String>>(), completed: Set<String>()) : apply(events, scape, date, queue, priorQueue)
         if nodes || health || !origins.isEmpty || !exits.jobs.isEmpty {
@@ -318,14 +477,11 @@ struct CityIncidentField: Equatable, Sendable {
             if let prior { for id in prior.sites.keys where !slots.contains(id) { vehicles.removePlot(id) } }
             reconcileDensity(scape, slots, date, prior != nil, still ? [] : exits.completed)
             for plot in scape.plots {
-                let id = plot.id
-                let held = handoffEnd(for: id).map { date < $0 } == true
+                let id = plot.id, held = handoffEnd(for: id).map { date < $0 } == true
                 if held { delayedOrigins[id, default: [:]].merge(origins[id] ?? [:]) { $1 } }
                 let current = held ? [] : scape.allocations.curbJobs(at: id)
                 vehicles.reconcile(plot: plot, previous: prior?.curbJobs(at: id) ?? [], current: current,
-                    queuedOrigins: held ? [:] : origins[id] ?? [:], endedJobs: exits.jobs[id] ?? [], date: date, animate: prior != nil && !still)
-            }
-        }
+                    queuedOrigins: held ? [:] : origins[id] ?? [:], endedJobs: exits.jobs[id] ?? [], date: date, animate: prior != nil && !still) } }
         let nextDate = [leases.nextBoundary(after: date), queue.nextBoundary].compactMap { $0 }.min()
         if nextWorldBoundary != nextDate { nextWorldBoundary = nextDate }
         ingress = .init(observation: next, date: date, allocations: scape.allocations, leases: leases, identity: identity, fresh: fresh == .fresh)
@@ -341,9 +497,7 @@ struct CityIncidentField: Equatable, Sendable {
             if $1.value == .citadel && !removed.contains($1.key) && !empty.contains($1.key) { $0[$1.key] = 1 } } }
         if rebuild || queues || owner || sensor || crewFreshness != fresh {
             let ruins = recoveries.isEmpty ? observedSignals.ruinTiers : retainingRecoveryRuins(observedSignals.ruinTiers, at: date)
-            rooms(scape, effectiveStages(at: date), rebuild, cues, fresh, ruins, blockedPlots(at: date, ruins: ruins), commuteAt: still ? nil : date)
-        }
-    }
+            rooms(scape, effectiveStages(at: date), rebuild, cues, fresh, ruins, blockedPlots(at: date, ruins: ruins), commuteAt: still ? nil : date) } }
     private func rooms(_ scape: CityScape, _ stages: ByPlot<Int>, _ rebuild: Bool, _ cues: CityTelemetryDirectives, _ fresh: GPUTelemetryFreshness,
                        _ ruins: ByPlot<RuinTier>, _ blocked: Set<String>, commuteAt date: Date? = nil) {
         func remove(_ id: String) -> [BuildingPlan] {
@@ -367,17 +521,11 @@ struct CityIncidentField: Equatable, Sendable {
     }
     private func retainingRecoveryRuins(_ ruins: ByPlot<RuinTier>, at date: Date) -> ByPlot<RuinTier> {
         recoveries.reduce(into: ruins) { result, item in
-            if date.timeIntervalSince(item.value.at) < Director.recoverySlam { result[item.key] = item.value.tier }
-        }
-    }
+            if date.timeIntervalSince(item.value.at) < Director.recoverySlam { result[item.key] = item.value.tier } } }
     private func blockedPlots(at date: Date, ruins: ByPlot<RuinTier>) -> Set<String> {
         finishes.reduce(into: Set(ruins.keys)) { result, item in
-            if item.value.handoff, date < item.value.job.at + Director.handoffDelay { result.insert(item.key) }
-        }
-    }
-    private func handoffEnd(for id: String) -> Date? {
-        finishes[id].flatMap { $0.handoff ? $0.job.at + Director.handoffDelay : nil }
-    }
+            if item.value.handoff, date < item.value.job.at + Director.handoffDelay { result.insert(item.key) } } }
+    private func handoffEnd(for id: String) -> Date? { finishes[id].flatMap { $0.handoff ? $0.job.at + Director.handoffDelay : nil } }
     private func apply(_ events: [ClusterWorldEvent], _ scape: CityScape, _ date: Date, _ queue: QueueLedger, _ priorQueue: QueueLedger)
         -> (jobs: ByPlot<Set<String>>, completed: Set<String>) {
         var jobs: ByPlot<Set<String>> = [:], completed = Set<String>(), effects = plotCues
@@ -390,17 +538,13 @@ struct CityIncidentField: Equatable, Sendable {
         func mark(_ ids: [String], _ cue: PlotCue?, _ job: ClusterJob? = nil) {
             for id in ids {
                 if let job { jobs[id, default: []].insert(job.id) }
-                if let cue, slots.contains(id) { effects[cue, default: [:]][id] = date }
-            }
-        }
+                if let cue, slots.contains(id) { effects[cue, default: [:]][id] = date } } }
         var started = Set<String>()
         for case let .jobStarted(_, ids, _, _) in events { started.formUnion(ids) }
         for id in started where finishes[id]?.handoff == false { finishes[id] = nil }
         for (i, event) in events.enumerated() {
             let stamp = StampedWorldEvent(event: event, date: date)
-            if i >= events.count - 32 {
-                recentEvents.append(stamp)
-            }
+            if i >= events.count - 32 { recentEvents.append(stamp) }
             if event.inMythicMemory { mythicEvents.append(stamp) }
             switch event {
             case let .jobStarted(_, ids, _, _): mark(ids, .arrival)
@@ -412,16 +556,12 @@ struct CityIncidentField: Equatable, Sendable {
                         let handoff = started.contains(id) || queue.hasHandoffCandidate(id) ||
                             scape.allocations.sites[id]?.jobs.contains { candidate in priorQueue.entries[candidate.id]?.plotIDs.contains(id) == true } == true
                         finishes[id] = .init(job: beat, handoff: handoff)
-                        if !handoff { completed.insert(id) }
-                    }
-                }
+                        if !handoff { completed.insert(id) } } }
                 mark(ids, .gentleExit, job)
             case let .jobFailedOrCancelled(job, ids, _): mark(ids, .hazardExit, job)
             case let .departedUnknown(job, ids): mark(ids, nil, job)
             case let .nodeStateChanged(id, from, to, _) where slots.contains(id) && (event.isRecovery || from != .drain && to == .drain): rings[id] = .init(start: date, drained: to == .drain)
-            default: break
-            }
-        }
+            default: break } }
         eventSerial += events.count
         if recentEvents.count > 32 { recentEvents.removeFirst(recentEvents.count - 32) }
         if mythicEvents.count > 48 { mythicEvents.removeFirst(mythicEvents.count - 48) }
@@ -439,12 +579,9 @@ struct CityIncidentField: Equatable, Sendable {
         trim(&mythicEvents, CityMythicSignals.memory)
         trim(&recentEvents, 30)
         if finishes.contains(where: { date.timeIntervalSince($0.value.job.at) > 86_400 }) {
-            finishes = finishes.filter { date.timeIntervalSince($0.value.job.at) <= 86_400 }
-        }
+            finishes = finishes.filter { date.timeIntervalSince($0.value.job.at) <= 86_400 } }
         if recoveries.contains(where: { date.timeIntervalSince($0.value.at) >= CityMythicSignals.memory }) {
-            recoveries = recoveries.filter { date.timeIntervalSince($0.value.at) < CityMythicSignals.memory }
-        }
-    }
+            recoveries = recoveries.filter { date.timeIntervalSince($0.value.at) < CityMythicSignals.memory } } }
     static let titanWakeEase = 1.6
     var titanWakeTarget: Double { wakeSignal.to }
     func titanWake(at date: Date) -> Double { wakeSignal.sample(at: date, over: Self.titanWakeEase) }
@@ -460,11 +597,9 @@ struct CityIncidentField: Equatable, Sendable {
         (titanLoad, titanReason) = (load, reason + (cpuPending.isEmpty ? "" : " · \(cpuPending.count) CPU jobs queued"))
         var best: (point: CGPoint, rank: (Double, Int))?
         for p in scape.plots where p.isCivic { let rank = (p.cpuFraction ?? 0, p.node.cpu?.allocated ?? 0)
-            if rank.0 > 0, rank > (best?.rank ?? (0, 0)) { best = (p.footprint.cityCenter, rank) }
-        }
+            if rank.0 > 0, rank > (best?.rank ?? (0, 0)) { best = (p.footprint.cityCenter, rank) } }
         titanWatchPoint = best?.point
-        if target != titanWakeTarget { wakeSignal.redirect(to: target, at: date, over: Self.titanWakeEase) }
-    }
+        if target != titanWakeTarget { wakeSignal.redirect(to: target, at: date, over: Self.titanWakeEase) } }
     private func reconcileDensity(_ scape: CityScape, _ slots: Set<String>, _ date: Date, _ animate: Bool, _ completed: Set<String>) {
         var stages = settledStages.filter { slots.contains($0.key) }, rises = densityTransitions.filter { slots.contains($0.key) }
         var eras = ByPlot<CityRuntimeEra>(minimumCapacity: scape.plots.count), fades = windDownByPlot.filter {
@@ -476,8 +611,7 @@ struct CityIncidentField: Equatable, Sendable {
             if animate {
                 let prior = fade?.era(at: date, target: old) ?? old
                 if completed.contains(id), prior >= .campus, era < prior { fades[id] = .init(fromEra: prior, fromStage: max(shown, fade?.stage(at: date) ?? 0), start: date) }
-                else if let fade, era > .idle, era >= fade.era(at: date, target: era) { fades[id] = nil }
-            }
+                else if let fade, era > .idle, era >= fade.era(at: date, target: era) { fades[id] = nil } }
             guard !p.isCivic else { continue }
             let target = CityDensity.stage(for: p.node), recovered = recoveries[id].map { $0.at + Director.recoverySlam }
             if animate, let opens = recovered, date < opens + Self.densityTransitionDuration {
@@ -488,13 +622,11 @@ struct CityIncidentField: Equatable, Sendable {
             } else if animate, target > shown, target >= (live?.toStage ?? target) {
                 if rise != nil, live == nil { stages[id] = shown }
                 if live?.toStage != target { rises[id] = .init(fromStage: shown, toStage: target, start: live?.start ?? date) }
-            } else { (stages[id], rises[id]) = (target, nil) }
-        }
+            } else { (stages[id], rises[id]) = (target, nil) } }
         if settledStages != stages { settledStages = stages }
         if densityTransitions != rises { densityTransitions = rises }
         if settledEras != eras { settledEras = eras }
-        if windDownByPlot != fades { windDownByPlot = fades }
-    }
+        if windDownByPlot != fades { windDownByPlot = fades } }
     func effectiveStages(at date: Date) -> ByPlot<Int> {
         var stages = settledStages
         for (id, t) in densityTransitions where !t.active(at: date) { stages[id] = t.toStage }
@@ -558,8 +690,7 @@ struct CityIncidentField: Equatable, Sendable {
                                     || CityWorldBox.isBehind(b, beam) != true && citySegmentIntersects(from, hit, screen)
                             }) else { continue }
                             (score, best) = (grade, .init(x: base.x, y: base.y, heading: heading, bob: 0, stride: 0, liveliness: 0,
-                                                          target: target, strike: plan.id, targetZ: hitZ))
-                        }
+                                                          target: target, strike: plan.id, targetZ: hitZ)) }
                     } } } }
         return best }
     private func ripple(_ k: Director.KaijuPose, _ agents: CityAgentSystem, _ scape: CityScape, _ paths: CitySceneStaticPaths, _ date: Date) {
@@ -570,36 +701,31 @@ struct CityIncidentField: Equatable, Sendable {
         func shake(_ tree: Tree, _ z: CGFloat) {
             guard shaken < 5, hypot(tree.x - k.x, tree.y - k.y) < 28 else { return }
             triggerLeafBurst(x: tree.x, y: tree.y, z: z + CityVoxelTree.model(for: tree).height(tree) * 0.7, bloomingCherry: CityRenderer.treeSpecies(for: tree).blooming, at: date)
-            shaken += 1
-        }
+            shaken += 1 }
         for tree in paths.forest where shaken < 5 { shake(tree, paths.forestSurfaceZ(tree)) }
         for plot in scape.plots where !plot.isCivic && shaken < 5 && !vacancies.contains(plot.id) {
-            for tree in plot.trees where tree.revealStage == 0 { shake(tree, Director.plotSlabHeight) } }
-    }
+            for tree in plot.trees where tree.revealStage == 0 { shake(tree, Director.plotSlabHeight) } } }
     private func activities(_ scape: CityScape, _ plan: CityPlacementPlan, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, canyon: CanyonTerrain?,
         _ construction: ByPlot<DensityTransition>, _ stages: ByPlot<Int>, _ eras: ByPlot<CityRuntimeEra>, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
         typealias Art = CityRenderer
         typealias Buildings = CityVoxelBuildings
         var result: [CityActivityCitizen] = [], candidates = activityPlots
-        let time = still ? 0 : date.timeIntervalSinceReferenceDate
-        let queue = d.telemetry.ledger
+        let time = still ? 0 : date.timeIntervalSinceReferenceDate, queue = d.telemetry.ledger
         for boat in queue.moorings(canyon: canyon, time: time, identity: identity) {
             let p = boat.foot, foot = CityWorldAnchor(x: p.x - 0.32, y: p.y, z: p.z + 0.20)
             result.append(CityAgentSystem.stagedCitizen(boat.entry, at: foot, tangent: .init(dx: 1, dy: 0), afloat: true,
-                own: identity.isOwn(boat.entry.job.user), date: date))
-        }
+                own: identity.isOwn(boat.entry.job.user), date: date)) }
         for entry in queue.gpu where !entry.isHighway && (entry.position < 6 || identity.isOwn(entry.job.user)) {
             guard let id = entry.primaryPlotID, let front = plan.telemetryFrontages[id] else { continue }
             let v = front.tangent, anchor = front.worker, slot = entry.position
             let shift = min(2.2, CGFloat((slot + 1) / 2) * 0.63) * (slot.isMultiple(of: 2) ? 1 : -1)
             let foot = CityWorldAnchor(x: anchor.x + shift * v.dx, y: anchor.y + shift * v.dy, z: anchor.z)
-            result.append(CityAgentSystem.stagedCitizen(entry, at: foot, tangent: v, afloat: false, own: identity.isOwn(entry.job.user), date: date))
-        }
+            result.append(CityAgentSystem.stagedCitizen(entry, at: foot, tangent: v, afloat: false, own: identity.isOwn(entry.job.user), date: date)) }
         for id in construction.keys where !candidates.contains(where: { $0.plot.id == id }) {
             if let p = scape.plots.first(where: { $0.id == id }) { candidates.append((p, false, p.hasStartingJob)) } }
         for (p, courier, starting) in candidates where !reclaimed.contains(p.id) {
             let id = p.id
-            guard !vacancies.contains(id), d.power.handoffPhase(for: id) == nil else { continue }
+            guard !vacancies.contains(id), d.world.plots[id]?.replacementPending != true else { continue }
             let stalled = d.telemetry[id]?.isStalled == true, transition = construction[id], kickoff = eras[id] == .kickoff
             if stalled || courier, let s = plan.telemetryFrontages[id], d.ruinTiers[id]?.dark != true {
                 let seed = cityStableByteHash(id), v = s.tangent, heading = CityVehicleHeading(direction: v).angle, run = s.workerRun
@@ -612,8 +738,7 @@ struct CityIncidentField: Equatable, Sendable {
                     let moving = !still && run > 0 && policy.campersOutside && !d.power.brownout(id)
                     let cycle = moving ? Director.positiveRemainder((time + Double(seed & 31) / 8) / 3.6, 1) : 0.5, u = CGFloat(1 - abs(2 * cycle - 1))
                     append(.courier, stalled ? s.stationaryCourier ?? s.worker : s.worker, run * (stalled ? 0.5 + 0.5 * u : 2 * u - 1),
-                           moving ? .walk : .wait, cycle > 0.5 ? 8 : 0, "dependency", "Checking on a job dependency") }
-            }
+                           moving ? .walk : .wait, cycle > 0.5 ? 8 : 0, "dependency", "Checking on a job dependency") } }
             guard !p.isCivic, d.ruinTiers[id] == nil, starting || kickoff || transition != nil else { continue }
             let stage = stages[id] ?? 0, rising = transition.map { Art.constructionRising(plot: p, transition: $0) } ?? []
             let progress = transition.map { Art.constructionProgress($0, at: date) } ?? 0, working = policy.permitsScaffoldWork(brownout: d.power.brownout(id))
@@ -636,8 +761,7 @@ struct CityIncidentField: Equatable, Sendable {
                     result.append(.init(id: "scaffold-\(id)-\(slot)-\(i)", role: .worker, slot: w.seed & 15, pose: .init(kind: .scaffold, foot: w.foot,
                         state: w.onLift ? .idle : .workRepair, angle: s.design.scaffoldFace.alongX ? 0 : 4, plotID: id, opacity: working ? (still && moving ? Double(u) : 1) : 0,
                         reason: w.onLift ? "Riding the site hoist" : "Working on the scaffold", footprint: apron, scaffoldLift: w.onLift ? lift : nil))) }
-            }
-        }
+            } }
         return result }
     func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, reduceMotion still: Bool,
         construction: ByPlot<DensityTransition> = [:], moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil,
@@ -655,9 +779,29 @@ struct CityIncidentField: Equatable, Sendable {
         let staged = strike(p, scape.plots, target?.plotID, showcase)
         let monster = Director.kaijuRoamer(date: date, reduceMotion: still, habitat: p.kaijuHabitat, staged: staged,
             lure: showcase && staged?.strike?.plotID != target?.plotID ? nil : target, salute: salute, flash: lightning)
-        let wake = still ? titanWakeTarget : titanWake(at: date)
-        let roads = roadCondition(scape: scape, staticPaths: p), world = walking(scape, p, roads), agents = world.system, tempo = 1 + 1.2 * vitals.allocationFraction
-        let sitesLayout = fantasyLayout(scape: scape, staticPaths: p)
+        let wake = still ? titanWakeTarget : titanWake(at: date), started = CityFrameProfiler.start(), stamp = ingress?.date ?? date
+        if fieldLayout != layout {
+            let seed = (clusterID ?? "fixture").utf8.reduce(UInt64(14_695_981_039_346_656_037)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+            let grid = WorldField(scape: scape, paths: p)
+            if worldState == nil || worldState.field.origin != grid.origin || worldState.field.w != grid.w || worldState.field.h != grid.h ||
+                worldState.field.cell != grid.cell || worldState.field.plotIDs != grid.plotIDs {
+                worldState = WorldState(field: grid, seed: seed)
+                published = nil
+                worldState.advance(to: min(date, stamp) - WorldClock.dt) }
+            (fieldLayout, pressureChanged) = (layout, true) }
+        let crater = show == .meteor ? fantasyLayout(scape: scape, staticPaths: p).sites.crater : nil
+        worldState.advance(to: date, wet: policy.wet) { state, tick in
+            if pressureChanged {
+                state.reconcile(scape.plots, sites, cues, sky.signals, settledEras)
+                pressureChanged = false }
+            if tick >= stamp || show != nil { state.latch(at: tick, pose: monster, plots: scape.plots, signals: sky.signals, showcase: show, crater: crater) }
+            published = nil
+            return vehicles.hoses(in: state.snapshot()) }
+        let snapshot = published ?? worldState.snapshot()
+        published = snapshot
+        CityFrameProfiler.stop(.world, started)
+        let sitesLayout = fantasyLayout(scape: scape, staticPaths: p), roads = roadCondition(scape: scape, staticPaths: p)
+        let world = agentCache!, agents = world.system, tempo = 1 + 1.2 * vitals.allocationFraction
         if poseLayout != layout || poseRuins != ruins {
             (sitePoses, poseLayout, poseRuins) = (CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: ruins, terrain: p.canyon, reclaimed: reclaimed), layout, ruins)
         }
@@ -665,7 +809,7 @@ struct CityIncidentField: Equatable, Sendable {
         let (d, transition) = Director.frame(sky: sky, layout: sitesLayout, plots: scape.plots, bounds: p.groundWorldBounds, date: date, reduceMotion: still,
             showcase: show, vitals: vitals, wind: m.wind, events: recentEvents, celebrations: celebrationsByPlot, kaiju: monster, roarAt: salute?.start,
             visitor: ufoVisit, burner: burner, river: river, telemetry: cues, sites: sites, leases: ingress?.leases,
-            decks: sitePoses, growth: construction, eras: eras, fades: windDownByPlot)
+            world: snapshot, decks: sitePoses, growth: construction, eras: eras, fades: windDownByPlot)
         river = transition
         let ferry = vehicles.sampleFerry(date: date, reduceMotion: still, speedMultiplier: tempo, halted: d.fantasy.cthulhu != nil)
         if !delayedOrigins.isEmpty { for plot in scape.plots where delayedOrigins[plot.id] != nil {
@@ -681,13 +825,12 @@ struct CityIncidentField: Equatable, Sendable {
         for a in agents.frames where a.opacity > 0 && !a.afloat && !a.shelteredIndoors && a.activity != .scaffold {
             let point = CGPoint(x: a.x, y: a.y)
             walkers.append(point)
-            if a.state == .sprintPanic { fleeing.append(point) }
-        }
+            if a.state == .sprintPanic { fleeing.append(point) } }
         let traffic = CityFrameProfiler.start()
         vehicles.reconcileCommutes(crewLedger.commuteOrders)
         let cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
             walkers: walkers, ufoNotice: d.ufoNotice, ferry: ferry, ruinTiers: d.ruinTiers,
-            telemetry: d.telemetry, fleeing: fleeing, layoutID: layout, repairPlots: d.power.repairPlots, roadClosures: roads?.closures ?? .empty, incidents: d.incidents)
+            telemetry: d.telemetry, fleeing: fleeing, layoutID: layout, repairPlots: d.power.repairPlots, roadClosures: roads?.closures ?? .empty, directives: d)
         CityFrameProfiler.stop(.traffic, traffic)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot : celebrationsByPlot.merging(plotPulseByPlot, uniquingKeysWith: max)
         let boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance)
@@ -708,7 +851,7 @@ struct CityIncidentField: Equatable, Sendable {
         ripple(d.kaiju, agents, scape, p, date)
         agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
-        let people = agents.response(incidents: d.incidents, cars: cars, date: date, still: still)
+        let people = agents.response(directives: d, cars: cars, date: date, still: still)
         return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot,
@@ -717,8 +860,7 @@ struct CityIncidentField: Equatable, Sendable {
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, titanWatchPoint: titanWatchPoint, directives: d, titanWinkUntil: titanWinkUntil,
             celebrationsByPlot: celebrationsByPlot, gentlePuffsByPlot: gentlePuffsByPlot, hazardSighsByPlot: hazardSighsByPlot, recentEvents: recentEvents, eventSerial: eventSerial,
             arrivalsByPlot: arrivalsByPlot, statusRingsByPlot: statusRingsByPlot, plotPulseByPlot: plotPulseByPlot, leafBursts: leafBursts, carHonks: carHonks,
-            lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalLights(at: date))
-    }
+            lightningFlashOverride: flash, runtimeEras: eras, festivalLights: festivalLights(at: date)) }
     func mythicSignals(scape: CityScape, date: Date, mood override: ClusterMood? = nil) -> CityMythicSignals {
         var s = observedSignals
         if let m = override { (s.tier, s.load, s.pendingGPU) = (m.tier, m.load, m.pendingGPU) }
@@ -734,26 +876,20 @@ struct CityIncidentField: Equatable, Sendable {
                 let kind: CityMythicSignals.FaultKind = r.tier == .collapsed ? .down : .drained, label = "\(p.node.name) \(kind.rawValue)"
                 if hosts.insert(label).inserted { s.faults.append(.init(kind: kind, plotID: p.id, label: label)) }
                 s.ruinTiers[p.id] = r.tier
-                let apron = CityVoxelRuins.apron(of: p)
-                s.ruinAprons.append(apron)
-                if !p.isCivic { s.circuits.add(apron, tier: r.tier) }
-            }
-        }
+                s.ruinAprons.append(CityVoxelRuins.apron(of: p)) } }
         return mythicEvents.isEmpty ? s : s.applying(events: mythicEvents, date: date, leases: ingress?.leases) }
     func worldSky(scape: CityScape, date: Date, mood m: ClusterMood, sample: CityPalette.Sample, showcase: CityFantasyShowcase?, reduceMotion: Bool) -> Director.Sky {
         .init(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind), signals: mythicSignals(scape: scape, date: date, mood: m),
               date: date, showcase: showcase, reduceMotion: reduceMotion) }
 }
-extension CityPlot {
-    var hasStartingJob: Bool { node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } }
+extension CityPlot { var hasStartingJob: Bool { node.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } }
     func isClearedGPU(ruin: RuinTier?, site: SiteLifecycle?) -> Bool {
         !isCivic && mode == .vacant && ruin == nil && site?.occupancy != .reserved }
 }
 enum CityLiveLayer: Int, Comparable { case world, aerial, overlayUI
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue } }
 struct CityWorldAnchor: Equatable, Sendable { let x, y, z: CGFloat }
-struct CityHitCurve: Equatable {
-    let start, control, end: CGPoint
+struct CityHitCurve: Equatable { let start, control, end: CGPoint
     func point(at t: CGFloat) -> CGPoint {
         let s = 1 - t
         func sample(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat) -> CGFloat { s * s * a + 2 * s * t * b + t * t * c }
@@ -775,8 +911,7 @@ struct CitySceneEntity: Equatable {
         (self.id, self.layer, anchor, self.sortKey, hitTarget, hitsProjectedBox, minimumHitRadius) = (id, layer, a, sortKey, target, hits, radius)
         self.box = box ?? .around(x: a.x, y: a.y, radius: 0.22, z0: a.z, z1: a.z + 1.3)
         depthBounds = screenBounds.flatMap { $0.isNull ? nil : $0 } ?? self.box.projectedBounds
-        projectedVisualBounds = visual ?? depthBounds
-    }
+        projectedVisualBounds = visual ?? depthBounds }
     func onScreen(camera: CityCamera) -> Self {
         var next = self
         let r = camera.placing(projectedVisualBounds)
@@ -785,8 +920,7 @@ struct CitySceneEntity: Equatable {
 }
 typealias CityLiveDraw = @MainActor (inout GraphicsContext) -> Void
 struct CityLiveQueue {
-    private final class Box {
-        typealias Scene = CityDepthScene<CityLiveDraw>
+    private final class Box { typealias Scene = CityDepthScene<CityLiveDraw>
         private static let lock = NSLock()
         nonisolated(unsafe) private static var pool: [Scene] = []
         var scene: Scene
@@ -819,13 +953,10 @@ struct CityLiveQueue {
             if let provinceDepth { provinceDepth.draw(item.entity, in: c, sink: sink, paint: item.payload) } else {
                 recording?.record(item.entity.box)
                 sink?.record(item.entity)
-                item.payload(&c) }
-        }
-        CityFrameProfiler.stop(.depthDraw, start)
-    }
+                item.payload(&c) } }
+        CityFrameProfiler.stop(.depthDraw, start) }
 }
-enum CitySiteSuccession {
-    static let scale: CGFloat = 3, vacantHeight: CGFloat = 2
+enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight: CGFloat = 2
     private static let gravel: [UInt32] = [0xA19887, 0xB7AA94, 0x958875, 0xC6B9A2]
     private static let civicMoss: [UInt32] = [0x647A54, 0x738659, 0x859264, 0x9BA48B], verge: [UInt32] = [0x778D56, 0x879766, 0x929D72, 0x9BA499]
     // A single non-emissive stamp per size, age and seed. Keep the street-level outline ragged at every age.
@@ -857,8 +988,7 @@ enum CitySiteSuccession {
                 if age < 2 { s.paint(px, py, 8, 2, 2, 2, .timber(0xD2B995)) } }
             s.place((0, 0, 1, 6, 7, 6, .metal(0x70766E)), (-1, -1, 7, 8, 9, 1, .metal(0x989889)), x: max(2, x - 9), y: y + b - 4)
         } else {
-            StructuralDamage(span: .init(x: x, y: y, w: a, d: b, z: min(a, b) / 2), bottom: 1, seed: seed).collapse(&s, stage: stage, cold: true)
-        }
+            StructuralDamage(span: .init(x: x, y: y, w: a, d: b, z: min(a, b) / 2), bottom: 1, seed: seed).collapse(&s, stage: stage, cold: true) }
         for i in 0..<max(4, w * d / [1700, 590, 290, 210, 125][age]) {
             let px = 6 + roll(w - 13), py = 6 + roll(d - 13), inside = px >= x && px < x + a && py >= y && py < y + b
             if inside && age == 0 { continue }
@@ -886,8 +1016,7 @@ enum CitySiteSuccession {
         }
         if s == .reclaimed {
             for (i, r) in foundations.enumerated() { Ruins.footings(&stack, x: Int(r.minX), y: Int(r.minY), w: Int(r.width), d: Int(r.height), z: 0, unit: 1, seed: seed &+ UInt32(i) &* 829) }
-            if let r = silo { Ruins.siloFootings(&stack, radius: Int(r.width / 2), x: Int(r.midX), y: Int(r.midY), unit: 1, seed: seed) }
-        }
+            if let r = silo { Ruins.siloFootings(&stack, radius: Int(r.width / 2), x: Int(r.midX), y: Int(r.midY), unit: 1, seed: seed) } }
         return stack }
 }
 extension CityRenderer {
@@ -903,8 +1032,7 @@ extension CityRenderer {
                 if p.isCivic { (pads, silo) = (p.civicArchetype.halls.map { texels($0.footprint) }, texels(p.civicArchetype.silo.footprint)) }
                 else { for b in p.buildings where CityDensity.isRevealed(b.revealStage, at: density) { pads.append(texels(.init(x: b.ox, y: b.oy, width: b.bw, height: b.bd))) } }
             }
-            return CitySiteSuccession.ground(width: w, depth: d, civic: p.isCivic, stage: stage, variant: variant, foundations: pads, silo: silo) }
-    }
+            return CitySiteSuccession.ground(width: w, depth: d, civic: p.isCivic, stage: stage, variant: variant, foundations: pads, silo: silo) } }
 }
 enum AbandonmentStage: Int, CaseIterable, Comparable, Sendable { case maintained, weathered, overgrown, derelict, reclaimed
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
@@ -921,8 +1049,7 @@ struct SiteLifecycle: Equatable, Sendable {
 final class SiteLifecycleLedger {
     private struct Resource: Codable, Hashable { let host: String, device: Int?, type: String? }
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
-    private struct History: Codable, Equatable {
-        var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
+    private struct History: Codable, Equatable { var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
         mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date, _ start: Date?, _ gap: Double, jobEnd: Date?) -> Date? {
             let crash = tier == .collapsed, changed = crash != (health == RuinTier.collapsed.rawValue)
             health = tier?.rawValue
@@ -931,20 +1058,16 @@ final class SiteLifecycleLedger {
             let dormant = state == .free || crash, reopen = dormant && (start != nil || verified != stamp)
             if dormant {
                 if !crash, node.status == .idle {
-                    let lastBusy = node.lastBusyAt.flatMap { $0 <= stamp ? $0 : nil }
-                    let last = max(lastBusy ?? .distantPast, jobEnd ?? .distantPast)
+                    let lastBusy = node.lastBusyAt.flatMap { $0 <= stamp ? $0 : nil }, last = max(lastBusy ?? .distantPast, jobEnd ?? .distantPast)
                     if last > (busy ?? .distantPast) {
                         busy = last
                         // Only accounting evidence can seed history; never backfill a persisted observation gap.
                         if verified == nil, jobEnd != nil { idle = stamp.timeIntervalSince(last) }
-                        else if last > (verified ?? .distantPast) { idle = 0 }
-                    }
-                }
+                        else if last > (verified ?? .distantPast) { idle = 0 } } }
                 if !changed, let start, (0...gap).contains(stamp.timeIntervalSince(start)) { idle += max(0, stamp.timeIntervalSince(max(start, busy ?? start))) }
             } else { (idle, busy) = (0, state == .allocated ? stamp : busy) }
             (occupancy, verified) = (state, stamp)
-            return reopen ? stamp : nil }
-    }
+            return reopen ? stamp : nil } }
     private typealias Records = [Resource: History]
     private let defaults: UserDefaults?, durations: SiteLifecycle.Durations, gap: TimeInterval
     private var source, key: String?, history: Records = [:], inactive: [String: Records] = [:], open: [Resource: Date] = [:]
@@ -958,8 +1081,7 @@ final class SiteLifecycleLedger {
         } else {
             if let source { inactive[source] = history }
             history = inactive.removeValue(forKey: id) ?? [:] }
-        source = id
-    }
+        source = id }
     func reconcile(scape: CityScape, observation o: WorldObservation, clusterID: String, date: Date, leases: CityLeaseLedger? = nil,
                    queue: QueueLedger = .empty) -> [String: SiteLifecycle] {
         select(clusterID)
@@ -979,8 +1101,7 @@ final class SiteLifecycleLedger {
                 let state = node.schedulerState ?? node.state
                 names.insert(node.name)
                 if state.hasSuffix("-") || state.localizedCaseInsensitiveContains("planned") || state.localizedCaseInsensitiveContains("reserved") { reserved.insert(node.name) }
-            }
-        }
+            } }
         let gpu = hosts(s.nodes), cpu = hosts(s.cpuNodes)
         func occupancy(_ p: CityPlot, _ tier: RuinTier?, jobEnd: Date?) -> SiteLifecycle.Occupancy {
             let n = p.node
@@ -1038,9 +1159,7 @@ struct AllocationLedger: Equatable, Sendable {
             if n.kind == .cpu, let id = ids.first {
                 sites[id] = .init(jobs: active, mode: CivicActivity.mode(for: n), binding: .hostOnly)
                 for j in active { byJobID[j.id, default: []].append(.init(jobID: j.id, host: n.name, plotIDs: ids, deviceIndices: [], binding: .hostOnly)) }
-            } else { assign(n, ids, active, previous) }
-        }
-    }
+            } else { assign(n, ids, active, previous) } } }
     private struct Slot { let group: Int
         var owner: Int?, physical = false
         var claimed: Bool { physical || owner != nil } }
@@ -1069,8 +1188,7 @@ struct AllocationLedger: Equatable, Sendable {
                 let group = slots[i].group
                 guard left[group] > 0, !retain || previous?.sites[ids[i]]?.jobs.first?.id == jobs[claim.job].id, matches(claim.type, i) else { continue }
                 (slots[i].owner, left[group], claims[c].count) = (claim.job, left[group] - 1, claims[c].count - 1)
-                if claims[c].count == 0 { break }
-            }
+                if claims[c].count == 0 { break } }
         } }
         var owners = Array(repeating: (plots: [String](), devices: [Int]()), count: jobs.count)
         for (i, id) in ids.enumerated() {
@@ -1100,8 +1218,7 @@ struct CityLeaseLedger: Sendable {
             guard let expiry = e.row.expiresAt, expiry > date else { return nil }
             let start = expiry.addingTimeInterval(-Self.warningWindow)
             return !e.hasSuccessor && start > date ? start : expiry
-        }.min()
-    }
+        }.min() }
     private static let inactive: Set<String> = ["closed", "completed", "expired", "failed", "cancelled", "canceled", "retired", "released", "terminal"]
     init(observation o: WorldObservation, allocations a: AllocationLedger, at date: Date) {
         let s = o.snapshot
@@ -1122,8 +1239,7 @@ struct CityLeaseLedger: Sendable {
             var r = rows[id] ?? HarnessLeaseRow(id: id)
             (r.node, r.profile, r.jobID, r.state) = (r.node ?? e.node, r.profile ?? e.profile, r.jobID ?? e.jobID, r.state ?? e.state)
             r.expiresAt = r.expiresAt ?? e.expiresAt ?? e.remainingSeconds.map { (e.observedAt ?? s.generatedAt).addingTimeInterval(Double($0)) }
-            rows[id] = r
-        }
+            rows[id] = r }
         func order(_ r: HarnessLeaseRow) -> (Int, String) { (r.jobID.flatMap(a.primaryPlotID) == nil ? 1 : 0, r.id) }
         let active = rows.values.filter { !closed.contains($0.id) && !Self.inactive.contains($0.state?.lowercased() ?? "") && $0.expiresAt.map { $0 > date } != false }
         for r in active.sorted(by: { order($0) < order($1) }) {
@@ -1134,11 +1250,8 @@ struct CityLeaseLedger: Sendable {
                 func rank(_ id: String) -> Int { let site = a.sites[id], use = site?.mode == .lit && site?.jobs.isEmpty == true ? 0 : site?.mode == .vacant ? 1 : 2
                     return use + (protectedPlotIDs.contains(id) ? 3 : 0) }
                 anchor = hosts.sorted().flatMap { a.plotIDsByHost[$0] ?? [] }.filter { id in r.profile.flatMap { a.sites[id]?.resource?.matches($0) } ?? true }.min { rank($0) < rank($1) }
-                if let anchor { protectedPlotIDs.insert(anchor) }
-            }
-            entries[r.id] = .init(row: r, plotID: anchor, hasSuccessor: successors.contains(r.id))
-        }
-    }
+                if let anchor { protectedPlotIDs.insert(anchor) } }
+            entries[r.id] = .init(row: r, plotID: anchor, hasSuccessor: successors.contains(r.id)) } }
 }
 struct WorldObservation: Equatable, Sendable {
     var snapshot: ClusterSnapshot, telemetry: GPUTelemetrySnapshot = .empty, harness: HarnessLeaseStatus? = nil, board: BoardBrief? = nil, hubEvents: [HubWatchEvent] = [], router: RouterState? = nil
@@ -1158,9 +1271,7 @@ enum ClusterWorldEvent: Equatable, Sendable {
     var inMythicMemory: Bool {
         switch self {
         case .jobStarted, .jobCompleted, .jobFailedOrCancelled, .nodeStateChanged, .leaseExpiring, .jobQueued: true
-        default: false
-        }
-    }
+        default: false } }
     var isDrain: Bool { guard case let .nodeStateChanged(_, _, _, state) = self else { return false }
         return ["drain", "draining", "drained", "drng", "drned"].contains(state.lowercased()) }
     var isRecovery: Bool { guard case let .nodeStateChanged(_, .drain, to, _) = self else { return false }
@@ -1200,8 +1311,7 @@ enum ClusterWorldEvent: Equatable, Sendable {
             for (i, id) in ids.enumerated() {
                 guard let d = telemetry.device(at: i), let t = d.temperatureCelsius, t >= hot else { continue }
                 if measured, let last = previous.telemetry.nodes[name]?.device(at: i)?.temperatureCelsius, last >= hot { continue }
-                events.append(.nodeThermalHot(plotID: id, tempC: t, utilPct: d.utilizationPercent)) }
-        }
+                events.append(.nodeThermalHot(plotID: id, tempC: t, utilPct: d.utilizationPercent)) } }
         let first = previousLeases ?? .init(observation: previous, allocations: before, at: prior), last = currentLeases ?? .init(observation: current, allocations: after, at: date)
         for id in last.entries.keys.sorted() {
             guard let e = last.entries[id] else { continue }
@@ -1234,9 +1344,7 @@ struct CityPeakPowerEvidence: Sendable {
         case "a100": 360
         case "l40s": 315
         case "l4": 65
-        default: nil
-        }
-    }
+        default: nil } }
     mutating func observe(scape: CityScape, mood: ClusterMood, telemetry: GPUTelemetrySnapshot, at date: Date) {
         var next: [String: Run] = [:]
         defer { runs = next }
@@ -1247,12 +1355,9 @@ struct CityPeakPowerEvidence: Sendable {
                   reading.isDeviceReading, let watts = reading.powerWattsPerDevice, watts.isFinite, watts >= limit else { continue }
             var run = Run(first: sample, last: sample)
             if let old = runs[plot.id], (0...GPUTelemetrySnapshot.freshWindow).contains(sample.timeIntervalSince(old.last)) {
-                run = .init(first: old.first, last: sample)
-            }
+                run = .init(first: old.first, last: sample) }
             next[plot.id] = run
-            if sample.timeIntervalSince(run.first) >= 20 { sustained.insert(plot.id) }
-        }
-    }
+            if sample.timeIntervalSince(run.first) >= 20 { sustained.insert(plot.id) } } }
 }
 struct CityStallEvidence: Sendable {
     private struct Run: Sendable { let jobID: String, startTime: Date?, first: Date
@@ -1276,9 +1381,7 @@ struct CityStallEvidence: Sendable {
                 if sample > old.last { (run.last, run.count) = (sample, old.count + 1) }
             } else if u >= 10 { continue }
             next[p.id] = run
-            if u == 0 || run.stalled { stalledPlotIDs.insert(p.id) }
-        }
-    }
+            if u == 0 || run.stalled { stalledPlotIDs.insert(p.id) } } }
 }
 struct QueueLedger: Equatable, Sendable {
     enum Size: Equatable, Sendable { case single, tandem, heavy, distributed }
@@ -1300,46 +1403,35 @@ struct QueueLedger: Equatable, Sendable {
             if age > 7_200 { return .locked }
             let reason = Self.reasonKey(job)
             if age > 1_800 || reason.hasPrefix("priority") || reason.hasPrefix("reqnodenotavail") { return .starved }
-            return age >= 300 ? .moderate : .arriving
-        }
+            return age >= 300 ? .moderate : .arriving }
         fileprivate static func reasonKey(_ j: PendingJob) -> String {
-            j.reason.trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased()
-        }
-    }
+            j.reason.trimmingCharacters(in: CharacterSet(charactersIn: " ()")).lowercased() } }
     struct Reservation: Equatable, Sendable {
         enum Phase: Int, Equatable, Sendable { case upcoming, active, fortified }
-        let name: String, start, end: Date, phase: Phase
-    }
+        let name: String, start, end: Date, phase: Phase }
     static let empty = Self()
-    struct FullNodeBlocker: Equatable, Sendable {
-        let jobID, host: String, profile: String?, queued, requested, free, total: Int
+    struct FullNodeBlocker: Equatable, Sendable { let jobID, host: String, profile: String?, queued, requested, free, total: Int
         var text: String {
             let need = requested == total ? "full node" : "\(requested) GPUs on one node"
-            return "\(queued) queued (\(requested)g) · waiting for \(need) (\(free)/\(total) free)"
-        }
-    }
+            return "\(queued) queued (\(requested)g) · waiting for \(need) (\(free)/\(total) free)" } }
     private struct Target: Hashable { let host, profile: String? }
     private var blockers: [FullNodeBlocker] = []
     func fullNodeBlocker(for plot: CityPlot) -> FullNodeBlocker? {
         guard !plot.isCivic else { return nil }
-        return blockers.first { $0.host == plot.node.name && ($0.profile == nil || $0.profile == plot.gres?.profile) }
-    }
+        return blockers.first { $0.host == plot.node.name && ($0.profile == nil || $0.profile == plot.gres?.profile) } }
     private static func reservationHosts(_ s: ClusterSnapshot) -> [String: Set<String>] {
         var named = s.reservationNodes ?? [:]
         for r in s.reservations ?? [] where r.end > r.start { named[r.name, default: []].formUnion(r.nodes) }
-        return named
-    }
+        return named }
     private static func explicitHosts(_ j: PendingJob, _ named: [String: Set<String>]) -> Set<String> {
         if let required = j.reqNodes, !required.isEmpty { return required }
         if let forecast = j.schedNodes, !forecast.isEmpty { return forecast }
         let reserved = j.reservation?.split(separator: ",").reduce(into: Set<String>()) {
             $0.formUnion(named[$1.trimmingCharacters(in: .whitespaces)] ?? [])
         } ?? []
-        return reserved.isEmpty ? j.nodeList.map(SlurmParser.expandNodeList) ?? [] : reserved
-    }
+        return reserved.isEmpty ? j.nodeList.map(SlurmParser.expandNodeList) ?? [] : reserved }
     static func fullNodeBlockers(snapshot s: ClusterSnapshot, gpu jobs: [PendingJob]) -> [FullNodeBlocker] {
-        fullNodeBlockers(nodes: s.nodes, jobs: jobs, named: reservationHosts(s))
-    }
+        fullNodeBlockers(nodes: s.nodes, jobs: jobs, named: reservationHosts(s)) }
     private static func fullNodeBlockers(nodes: [ClusterNode], jobs: [PendingJob], named: [String: Set<String>]) -> [FullNodeBlocker] {
         guard !jobs.isEmpty, nodes.contains(where: { $0.freeGPUCount > 0 && $0.allocatedGPUCount > 0 }) else { return [] }
         var queue: [Target: (head: PendingJob, count: Int)] = [:], order: [Target] = [], seen = Set<String>()
@@ -1349,8 +1441,7 @@ struct QueueLedger: Equatable, Sendable {
             guard hosts.count <= 1, profiles.count <= 1, !hosts.isEmpty || !profiles.isEmpty else { continue }
             let target = Target(host: hosts.first, profile: profiles.first)
             if queue[target] == nil { order.append(target) }
-            queue[target, default: (job, 0)].count += 1
-        }
+            queue[target, default: (job, 0)].count += 1 }
         // A named node and its hardware tiers overlap; unrelated tiers have independent heads.
         var claimed: [String: Set<String?>] = [:], result: [FullNodeBlocker] = []
         for target in order {
@@ -1361,8 +1452,7 @@ struct QueueLedger: Equatable, Sendable {
                 var free = 0, total = 0, unknown = 0
                 for gpu in node.gres where target.profile == nil || gpu.profile == target.profile {
                     total += gpu.count
-                    if let available = gpu.free { free += available } else { unknown += gpu.count }
-                }
+                    if let available = gpu.free { free += available } else { unknown += gpu.count } }
                 guard total > 0 else { continue }
                 let earlier = claimed[node.name, default: []].contains(nil) ||
                     (target.profile == nil ? !claimed[node.name, default: []].isEmpty : claimed[node.name, default: []].contains(target.profile))
@@ -1371,13 +1461,9 @@ struct QueueLedger: Equatable, Sendable {
                 if !earlier, unknown == 0, free > 0, free < requested, requested <= total,
                    !reason.hasPrefix("dependency"), !reason.hasPrefix("jobheld") {
                     blocked.append(.init(jobID: head.id, host: node.name, profile: target.profile,
-                                         queued: queued, requested: requested, free: free, total: total))
-                }
-            }
-            if !canFit { result.append(contentsOf: blocked) }
-        }
-        return result
-    }
+                                         queued: queued, requested: requested, free: free, total: total)) } }
+            if !canFit { result.append(contentsOf: blocked) } }
+        return result }
     private(set) var gpu: [Entry] = [], cpu: [Entry] = [], highway: [Entry] = [], entries: [String: Entry] = [:]
     private(set) var reservations: [String: Reservation] = [:], closedPlotIDs = Set<String>()
     private var depths: [String: Int] = [:], candidates = Set<String>(), handoffs = Set<String>()
@@ -1402,19 +1488,13 @@ struct QueueLedger: Equatable, Sendable {
                     let p = CGPoint(x: pad.minX + 3 + slot * 3.2, y: y)
                     if canyon.waterSurface(at: p.cityShift(.init(dx: 1, dy: 0), -1.2)) != nil,
                         canyon.waterSurface(at: p.cityShift(.init(dx: 1, dy: 0), 1.2)) != nil {
-                        water = p; break
-                    }
-                }
-            }
+                        water = p; break } } }
             if water == nil {
                 let t = 0.33 + CGFloat(boats.count) * 0.033
                 water = CGPoint(city: CityScape.riverPoint(t, lateral: CityScape.riverHalfWidth(t) * 0.45))
-                z = CityWaterline.surfaceZ
-            }
-            if let p = water { boats.append(.init(entry: entry, foot: .init(x: p.x, y: p.y, z: z + 0.055 * sin(time * 1.85 + Double(i))))) }
-        }
-        return boats
-    }
+                z = CityWaterline.surfaceZ }
+            if let p = water { boats.append(.init(entry: entry, foot: .init(x: p.x, y: p.y, z: z + 0.055 * sin(time * 1.85 + Double(i))))) } }
+        return boats }
     init(snapshot s: ClusterSnapshot, scape: CityScape, date: Date) {
         let allocations = scape.allocations, hosts = allocations.plotIDsByHost
         let gpuBlocks = scape.blocks.filter { $0.district != .civic }, cpuBlocks = scape.blocks.filter { $0.district == .civic }
@@ -1432,20 +1512,16 @@ struct QueueLedger: Equatable, Sendable {
             for host in r.nodes { for id in hosts[host] ?? [] {
                 if let old = reservations[id], (old.phase.rawValue, -old.start.timeIntervalSinceReferenceDate, old.name) >= (phase.rawValue, -r.start.timeIntervalSinceReferenceDate, r.name) { continue }
                 reservations[id] = .init(name: r.name, start: r.start, end: r.end, phase: phase)
-            } }
-        }
+            } } }
         closedPlotIDs = Set(reservations.lazy.filter { $0.value.phase == .fortified }.map(\.key))
         for (jobs, blocks, civic) in [(gpuJobs, gpuBlocks, false), (s.allCPUPending, cpuBlocks, true)] {
             for j in jobs where entries[j.id] == nil {
                 let types = j.gpuRequests?.compactMap { $0.count > 0 ? $0.type : nil } ?? []
                 let profiles = Set(types.map { GPUHardwareProfile.lookup($0).profile })
-                let count = max(1, j.requestedGPUCount ?? 1), nodes = max(1, j.requestedNodes ?? 1)
-                let matches = blocks.filter { b in
+                let count = max(1, j.requestedGPUCount ?? 1), nodes = max(1, j.requestedNodes ?? 1), matches = blocks.filter { b in
                     if civic { return j.partition.map { p in b.node.partitions.contains { $0.caseInsensitiveCompare(p) == .orderedSame } } ?? true }
-                    return profiles.isEmpty || b.node.gres.contains { profiles.contains($0.profile) }
-                }
-                let explicit = Self.explicitHosts(j, named)
-                let directed = !explicit.isEmpty || !profiles.isEmpty || !civic && (count > 1 || nodes > 1)
+                    return profiles.isEmpty || b.node.gres.contains { profiles.contains($0.profile) } }
+                let explicit = Self.explicitHosts(j, named), directed = !explicit.isEmpty || !profiles.isEmpty || !civic && (count > 1 || nodes > 1)
                 let chosen: [CityBlock]
                 if !explicit.isEmpty { chosen = blocks.filter { explicit.contains($0.node.name) } }
                 else if directed || civic {
@@ -1454,9 +1530,7 @@ struct QueueLedger: Equatable, Sendable {
                         return civic || b.node.totalGPUCount >= count && (j.gpuRequests ?? []).allSatisfy { req in
                             guard let type = req.type else { return true }
                             let profile = GPUHardwareProfile.lookup(type).profile
-                            return b.node.gres.reduce(0) { $0 + ($1.profile == profile ? $1.count : 0) } >= req.count
-                        }
-                    }
+                            return b.node.gres.reduce(0) { $0 + ($1.profile == profile ? $1.count : 0) } >= req.count } }
                     chosen = Array((viable.isEmpty ? matches : viable).prefix(nodes))
                 } else { chosen = [] }
                 let size: Size = max(nodes, explicit.count) > 1 ? .distributed : count >= 4 ? .heavy : count >= 2 ? .tandem : .single
@@ -1468,27 +1542,21 @@ struct QueueLedger: Equatable, Sendable {
                     if primaryHost == nil { (primaryHost, slot) = (host, ranks[host, default: 0]) }
                     ranks[host, default: 0] += 1
                     plots.append(contentsOf: ids)
-                    if size == .distributed { perimeter.append(first) }
-                }
+                    if size == .distributed { perimeter.append(first) } }
                 if primaryHost == nil {
                     if civic { slot = cpuRank; cpuRank += 1 }
-                    else if !directed { slot = wildcardRank; wildcardRank += 1 }
-                }
+                    else if !directed { slot = wildcardRank; wildcardRank += 1 } }
                 let entry = Entry(job: j, plotIDs: plots, perimeter: perimeter, primaryHost: primaryHost, position: slot, size: size, isHighway: !civic && !directed)
                 entries[j.id] = entry
                 if civic { cpu.append(entry) } else { gpu.append(entry); if !directed { highway.append(entry) } }
                 for id in plots {
                     depths[id, default: 0] += 1
-                    if !entry.held { candidates.insert(id) }
-                }
-            }
+                    if !entry.held { candidates.insert(id) } } }
         }
         for id in candidates where !reserved(id) {
             guard let seconds = allocations.sites[id]?.jobs.lazy.filter({ $0.state == "RUNNING" }).compactMap(\.remainingSeconds).min() else { continue }
             let opening = s.generatedAt.addingTimeInterval(Double(seconds) - 1_800)
-            if opening <= date { handoffs.insert(id) } else { observe(opening) }
-        }
-    }
+            if opening <= date { handoffs.insert(id) } else { observe(opening) } } }
 }
 struct CityTelemetryDirectives: Equatable, Sendable {
     enum VRAMBand: Equatable, Sendable { case normal, warm, critical }
@@ -1526,16 +1594,14 @@ struct CityTelemetryDirectives: Equatable, Sendable {
                     let parts = clause.split(separator: ":"), op = parts.first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
                     guard op.hasPrefix("after") || ["before", "corresponding", "dependency"].contains(op) else { continue }
                     for token in parts.dropFirst() { let id = String(token.trimmingCharacters(in: .whitespaces).prefix { $0.isASCII && ($0.isNumber || $0 == "_" || $0 == ".") })
-                        if id.first?.isNumber == true, running.contains(id) { targets.formUnion(a.anchors(for: id)) } }
-                }
+                        if id.first?.isNumber == true, running.contains(id) { targets.formUnion(a.anchors(for: id)) } } }
             } else if key.hasPrefix("reservation") || key.hasPrefix("begintime") {
                 kind = .reservation
                 targets.formUnion(staging.entries[j.id]?.plotIDs ?? [])
             } else {
                 kind = .blocked
                 targets.formUnion(staging.entries[j.id]?.plotIDs ?? [])
-                if targets.isEmpty, !quota, !key.hasPrefix("reqnodenotavail"), !key.hasPrefix("partitiondown") { continue }
-            }
+                if targets.isEmpty, !quota, !key.hasPrefix("reqnodenotavail"), !key.hasPrefix("partitiondown") { continue } }
             queue[j.id] = .init(kind: kind, targetPlotIDs: targets.sorted(), reason: j.reason, isQuota: quota, startEstimate: j.startEstimate)
         } }
         for id in ledger.entries.keys.sorted() {
@@ -1560,8 +1626,7 @@ struct CityTelemetryDirectives: Equatable, Sendable {
                 r.tierSoonestFreeSeconds = GPUTier(rawValue: profile).flatMap { soon[$0] }
                 if let c = routes[profile.lowercased()] { (r.routerReleaseSeconds, r.routerQuotaReason) = (c.releaseSeconds, c.quotaThrottled ? c.quotaReason ?? "Quota throttled" : nil) }
             }
-            plots[id] = r
-        }
+            plots[id] = r }
         return .init(plots: plots, links: links, queue: queue, nextLeaseExpiry: expiry, ledger: staging) }
 }
 enum WeatherTier: Int, CaseIterable, Comparable, Sendable { case calm, active, surge, storm
@@ -1577,8 +1642,7 @@ struct SlotTelemetry: Sendable, Equatable {
         (isDeviceReading, deviceCount, utilizationPercent, temperatureCelsius) = (false, n.deviceCount, n.utilizationPercent, n.temperatureCelsius)
         (powerDrawWatts, memoryUsedMiB, memoryTotalMiB) = (n.powerDrawWatts, n.memoryUsedMiB, n.memoryTotalMiB) }
 }
-struct NodeMood: Sendable, Equatable {
-    let load: Double, utilization: Double?
+struct NodeMood: Sendable, Equatable { let load: Double, utilization: Double?
     fileprivate let slotTelemetry: SlotTelemetry?
     var temperatureCelsius: Double? { slotTelemetry?.temperatureCelsius }
     var slotUtilizationFraction: Double? { slotTelemetry?.utilizationPercent.map { $0 / 100 } ?? utilization }

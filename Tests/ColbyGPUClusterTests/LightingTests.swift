@@ -4,6 +4,38 @@ import XCTest
 
 @MainActor
 final class CityLightingTests: XCTestCase {
+    func testBlockPowerFollowsSubstationIntegrity() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: date))
+        let grid = WorldField(scape: city, paths: .init(scape: city))
+        var state = WorldState(field: grid)
+        state.reconcile(city.plots, [:], .empty, .init(), [:])
+        let lamp = try XCTUnwrap(city.lamps.map { CGPoint(x: $0.0, y: $0.1) }.first {
+            guard let i = grid.index($0), grid.block[i] > 0 else { return false }
+            return !grid.circuits[Int(grid.block[i]) - 1].stationCells.isEmpty
+        })
+        let station = grid.circuits[Int(grid.block[try XCTUnwrap(grid.index(lamp))]) - 1]
+        let i = try XCTUnwrap(station.stationCells.first)
+        func power() -> CityBlockPower {
+            state.updatePower()
+            return .init(world: state.snapshot(), ruinTiers: [:], events: [], date: date, notice: nil,
+                         reduceMotion: false, sites: [:], repairPlots: [])
+        }
+        XCTAssertFalse(power().lampOut(lamp))
+        state.plots[station.plotID]?.buildings[station.station.slot].integrity = 0.3
+        let dark = power()
+        XCTAssertTrue(dark.lampOut(lamp))
+        XCTAssertTrue(dark.brownout(station.plotID))
+        state.plots[station.plotID]?.buildings[station.station.slot].integrity = 1
+        XCTAssertFalse(power().lampOut(lamp))
+        state.field.fire[i] = 128
+        XCTAssertTrue(power().lampOut(lamp))
+        state.field.fire[i] = 127
+        XCTAssertFalse(power().lampOut(lamp))
+        let day = CityPalette.sample(t: 0.5)
+        XCTAssertLessThan(CityLighting.sample(palette: day, smoke: 1).directionalIntensity,
+                          CityLighting.sample(palette: day).directionalIntensity)
+    }
 
     func testNightKeepsAmbientAndLocalLightUnderTheMoon() {
         let lighting = CityLighting.sample(palette: CityPalette.sample(t: 0))

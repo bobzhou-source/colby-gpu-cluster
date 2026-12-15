@@ -36,21 +36,21 @@ final class NativeCaptureTests: XCTestCase {
     }
 
     func testThermalStrikeStopsTrafficAndWaterReachesTheBreach() throws {
-        let cycle = CityWorldDirector.kaijuBeamPeriod
-        let start = Date(timeIntervalSinceReferenceDate: floor(810_000_000 / cycle) * cycle)
+        let start = Date(timeIntervalSince1970: 1_788_998_380)
         var previous: ClusterSnapshot?
         let snapshot = try CityRenderHarness.replay("thermal", at: start, prior: &previous)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), world = CityWorldSimulation()
         world.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: try XCTUnwrap(snapshot.telemetry)))
         func sample(_ t: Double) -> CityFrameState {
-            world.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false)
+            world.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false,
+                        moodOverride: world.mood.withWeatherTier(.calm))
         }
         let warning = sample(0.1)
-        let call = try XCTUnwrap(warning.directives.incidents.events.first { $0.kind == .thermalStrike })
-        XCTAssertEqual(call.phase, .charge)
+        let id = try XCTUnwrap(warning.kaiju.strike)
+        let call = (plotID: id.plotID, point: try XCTUnwrap(warning.kaiju.target))
+        XCTAssertTrue(warning.directives.world.fires.isEmpty)
         XCTAssertNil(warning.agents.first { $0.duty == .fire })
-        let inbound = try XCTUnwrap(warning.vehicles.ambient.first { $0.response == .fire && $0.incidentPlot == call.plotID })
-        XCTAssertFalse(inbound.parked)
+        XCTAssertFalse(warning.vehicles.ambient.contains { $0.response == .fire })
         let sprint = sample(0.5)
         let people = sprint.agents.filter { $0.state == .sprintPanic && CGPoint(x: $0.x, y: $0.y).cityDistance(call.point) < 16 }
         let escape = sample(1.2)
@@ -60,20 +60,30 @@ final class NativeCaptureTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(escaped.count, 2, "Pedestrians must move away, not just change pose")
         let shot = sample(2.4)
-        let fire = try XCTUnwrap(shot.directives.incidents.events.first { $0.kind == .activeFire && $0.plotID == call.plotID })
+        let fire = try XCTUnwrap(shot.directives.world.fires.first { $0.plotID == call.plotID })
+        XCTAssertTrue(shot.directives.world.field.blocksDriving(fire.cell))
         XCTAssertEqual(shot.kaiju.target, fire.point)
         XCTAssertEqual(shot.kaiju.targetZ, fire.z)
-        let engine = try XCTUnwrap(shot.vehicles.ambient.first { $0.id == inbound.id })
+        let inbound = try XCTUnwrap(shot.vehicles.ambient.first { $0.response == .fire && $0.incidentPlot == call.plotID })
+        XCTAssertFalse(inbound.parked)
+        var scene = shot, t = 2.4
+        while t < 12 && !scene.agents.contains(where: { $0.duty == .fire && $0.aim != nil }) {
+            t += 0.1
+            scene = sample(t)
+        }
+        let engine = try XCTUnwrap(scene.vehicles.ambient.first { $0.id == inbound.id })
         XCTAssertTrue(engine.parked)
         XCTAssertGreaterThan(engine.worldPosition.cityDistance(inbound.worldPosition), 1)
         XCTAssertLessThan(engine.worldPosition.cityDistance(call.point), 22)
         XCTAssertFalse(city.plots.contains { $0.footprint.intersects(engine.groundFootprint) })
-        let crew = shot.agents.filter { $0.duty == .fire && $0.plotID == call.plotID }
+        let crew = scene.agents.filter { $0.duty == .fire && $0.plotID == call.plotID }
         XCTAssertTrue((2...4).contains(crew.count), "Crew: \(crew.count), truck: \(engine.worldPosition)")
-        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: shot, time: 2.4, flash: 0, cameraScale: 6, interacting: false)
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: scene, time: t, flash: 0, cameraScale: 6, interacting: false)
         for firefighter in crew {
             let aim = try XCTUnwrap(firefighter.aim)
-            XCTAssertEqual(aim, CityWorldAnchor(x: fire.point.x, y: fire.point.y, z: fire.z))
+            let cell = try XCTUnwrap(scene.directives.world.field.index(.init(x: aim.x, y: aim.y)))
+            XCTAssertGreaterThanOrEqual(scene.directives.world.field.water[cell], 77)
+            XCTAssertEqual(scene.directives.world.field.fire[cell], 0)
             XCTAssertFalse(engine.groundFootprint.contains(CGPoint(x: firefighter.x, y: firefighter.y)))
             let model = CityVoxelActors(agent: firefighter, field: field, reduceMotion: false)
             let nozzle = model.waterOutlet(at: .init(x: firefighter.x, y: firefighter.y, z: firefighter.z))
@@ -99,15 +109,19 @@ final class NativeCaptureTests: XCTestCase {
         }
         XCTAssertFalse(beacon(false).isEmpty)
         XCTAssertNotEqual(beacon(false), beacon(true))
-        let held = sample(3.2)
-        let stopped = shot.vehicles.ambient.filter { $0.response == nil && $0.yieldingToResponse && $0.braking && $0.worldPosition.cityDistance(fire.point) < 24 }
-        XCTAssertTrue(stopped.contains { a in held.vehicles.ambient.contains { b in
-            a.id == b.id && b.yieldingToResponse && b.worldPosition.cityDistance(a.worldPosition) < 0.12
-        } }, "No civilian stopped at the scene: \(stopped.map(\.worldPosition))")
-        let aftermath = sample(6)
-        XCTAssertEqual(aftermath.kaiju.skyBeam, 0)
-        XCTAssertTrue(aftermath.agents.contains { $0.duty == .fire && $0.aim != nil })
-        let clear = sample(13)
+        while t < 22 && !scene.directives.world.fires.isEmpty { t += 0.25; scene = sample(t) }
+        XCTAssertTrue(scene.directives.world.fires.isEmpty)
+        XCTAssertGreaterThan(scene.directives.world.field.water[fire.cell], 0)
+        XCTAssertFalse(scene.directives.world.field.blocksDriving(fire.cell))
+        let held = sample(t + 4.5)
+        XCTAssertTrue(held.vehicles.ambient.contains { $0.id == inbound.id && $0.parked })
+        let leaving = sample(t + 5.75)
+        XCTAssertFalse(leaving.vehicles.ambient.contains { $0.id == inbound.id && $0.parked })
+        for i in 24..<48 { _ = sample(t + Double(i) / 4) }
+        let clear = sample(t + 12)
+        XCTAssertEqual(clear.kaiju.skyBeam, 0)
+        XCTAssertEqual(clear.directives.world.building(id)?.breaches.count, 1)
+        XCTAssertGreaterThan(clear.directives.world.field.rubble[fire.cell], 0)
         XCTAssertFalse(clear.vehicles.ambient.contains { $0.response == .fire })
         XCTAssertFalse(clear.agents.contains { $0.duty == .fire })
     }
@@ -125,13 +139,19 @@ final class NativeCaptureTests: XCTestCase {
             world.frame(scape: city, staticPaths: paths, date: now + t, band: .city, reduceMotion: false)
         }
         let fall = sample(1)
-        XCTAssertFalse(fall.directives.incidents.events.contains { $0.kind == .activeFire || $0.kind == .quarantineOutbreak })
+        XCTAssertTrue(fall.directives.world.fires.isEmpty)
+        XCTAssertTrue(fall.fantasy.outbreaks.isEmpty)
         let hit = sample(2.5), scene = sample(5)
-        let events = scene.directives.incidents.events
-        let rebuild = try XCTUnwrap(events.first { $0.kind == .meteorHandoff && $0.hasDirectQueue })
-        let outbreak = try XCTUnwrap(events.first { $0.kind == .meteorHandoff && !$0.hasDirectQueue })
-        XCTAssertTrue(events.contains { $0.kind == .quarantineOutbreak && $0.plotID == outbreak.plotID })
-        XCTAssertFalse(events.contains { $0.kind == .quarantineOutbreak && $0.plotID == rebuild.plotID })
+        let impacts = scene.directives.world.log.events.compactMap { event -> (plotID: String, point: CGPoint, handoff: Bool)? in
+            guard case let .impact(point, _, id, handoff) = event else { return nil }
+            return (id, point, handoff)
+        }
+        XCTAssertEqual(impacts.count, 2)
+        let rebuild = try XCTUnwrap(impacts.first { $0.handoff })
+        let outbreak = try XCTUnwrap(impacts.first { !$0.handoff })
+        XCTAssertNotNil(scene.fantasy.outbreaks[outbreak.plotID])
+        XCTAssertNil(scene.fantasy.outbreaks[rebuild.plotID])
+        XCTAssertEqual(scene.directives.world.craters.count, 2)
         for (plot, unit) in [(rebuild.plotID, CityResponse.supply), (outbreak.plotID, .utility)] {
             XCTAssertTrue(scene.vehicles.ambient.contains { $0.incidentPlot == plot && $0.response == unit && $0.parked }, "\(plot) \(unit)")
             XCTAssertTrue(scene.agents.contains { $0.plotID == plot && $0.duty == unit }, "\(plot) \(unit)")
@@ -151,10 +171,10 @@ final class NativeCaptureTests: XCTestCase {
             return world.frame(scape: city, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
         }
         let first = try sample(0)
-        XCTAssertFalse(first.directives.incidents.events.contains { $0.kind == .stalledNode })
+        XCTAssertFalse(first.directives.telemetry.plots.values.contains { $0.isStalled })
         _ = try sample(16)
         let report = try sample(32)
-        let id = try XCTUnwrap(report.directives.incidents.events.first { $0.kind == .stalledNode }?.plotID)
+        let id = try XCTUnwrap(report.directives.telemetry.plots.first { $0.value.isStalled }?.key)
         let scene = try sample(35)
         let van = try XCTUnwrap(scene.vehicles.ambient.first { $0.response == .utility && $0.incidentPlot == id && $0.parked })
         let tech = try XCTUnwrap(scene.agents.first { $0.duty == .utility && $0.plotID == id })

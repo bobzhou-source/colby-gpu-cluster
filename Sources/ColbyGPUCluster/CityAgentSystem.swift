@@ -154,7 +154,8 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
   struct CafeSeat { let id: String, slot: Int, pose: CityActivityActor }
   let cafeSeats: [String: [CafeSeat]]
   private lazy var leisureCitizens = makeLeisureCitizens()
-  private let lamps: [CGPoint], graph: CityNavGraph, plotByID: [String: Plot], gpuCount: Int
+  private let lamps: [CGPoint], plotByID: [String: Plot], gpuCount: Int
+  private var graph: CityNavGraph, reviewClosures = false, detourResponders = false
   private var warmLamps: [Int: [CGPoint]] = [:], stepDate = Date.distantPast
   private let strollIDs, wanderIDs, petNodes: [Int], benches: [Int: CGPoint], campNodes, restStops: [Int]
   private let chatPairs: [(Int, Int)], worksNodes: [Int], patrolStops: [String: Int], spillouts: [Int], ferryPlot: String?
@@ -167,8 +168,22 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
   private var agents: [String: Agent] = [:], roster: [Agent] = [], pets: [Agent] = [], lastDate: Date?
   private var incidentAlarms: [IncidentAlarm] = [], witnesses: [String: [String]] = [:], responders: [String: ResponseCrew] = [:]
   private var golemWatch: CGPoint?, twilight = Set<String>()
-  private(set) var frames: [CityAgentFrame] = []
+  private(set) var frames: [CityAgentFrame] = [], closureRevision = 0
   var navGraph: CityNavGraph { graph }
+  func setDynamicClosures(_ closures: CityRoadClosures) {
+    guard graph.setDynamicClosures(closures) else { return }
+    closureRevision &+= 1
+    detourResponders = true
+    for a in roster {
+      if !a.aboard, a.home == nil, let activity = a.activity {
+        a.home = access(activity)
+        if !a.moving && a.node == nil { a.node = a.home } }
+      if graph.hasClosures, let trip = current(a), !allowsRemaining(a, { graph.permits($0, $1, exiting: $0 == a.point) }) {
+        if a.free { send(a, trip, rerouting: true) }
+        else if !plan(a, trip) { hold(a, .infinity, waiting: true); a.refuge = nil }
+      } else if !a.moving, a.free, let trip = a.deferred { send(a, trip) }
+      // Retry interrupted evacuations and shelter routes when the geometry changes again.
+      if !a.moving, a.shelter != nil || a.evacuation != nil && a.refuge == nil { reviewClosures = true } } }
   private func refresh() { roster = agents.values.sorted { $0.id < $1.id }
     pets = roster.filter(\.dog) }
   private func nodePoint(_ id: Int) -> CGPoint { graph.nodes[id].point }
@@ -239,7 +254,9 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     let damage = old.ruinTiers != input.ruinTiers
     let populationChanged = conditions.evacuating != population.evacuating || conditions.outbreaks != population.outbreaks ||
       conditions.sanctuary?.center != population.sanctuary?.center || damage
-    let hazardsChanged = self.hazards != hazards || (old.reduceMotion && !input.reduceMotion), oldCourt = self.hazards.king?.court
+    let lampsChanged = !population.outbreaks.isEmpty && power.revision != lampPower.revision
+    let hazardsChanged = self.hazards != hazards || (old.reduceMotion && !input.reduceMotion) || reviewClosures, oldCourt = self.hazards.king?.court
+    reviewClosures = false
     let retargeted = lastDate == nil || damage || port != portOpen || old.eventSerial != input.eventSerial || old.arrivals != input.arrivals
       || old.activePlotIDs != input.activePlotIDs || old.ownJobPlotIDs != input.ownJobPlotIDs || old.hotPlotIDs != input.hotPlotIDs
       || old.civicPlotIDs != input.civicPlotIDs || old.repairDeployments != input.repairDeployments || old.pedestrianUmbrellas != input.pedestrianUmbrellas
@@ -266,9 +283,9 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       seededSources.formIntersection(population.outbreaks.keys)
       outbreakSources = population.outbreaks.keys.sorted()
     }
-    if populationChanged || hazardsChanged || changed || retargeted || reviewPort
+    if populationChanged || hazardsChanged || changed || retargeted || reviewPort || lampsChanged
       || (date >= nextReview && (population.evacuating || !hazards.isEmpty || !outbreakSources.isEmpty || !incidentAlarms.isEmpty)) { (reviewPort, nextReview) = (false, date + 0.24)
-      reviewPopulation(populationChanged || hazardsChanged || (outbreak && outbreakSources.isEmpty)) }
+      reviewPopulation(populationChanged || hazardsChanged || lampsChanged || (outbreak && outbreakSources.isEmpty)) }
     if !input.reduceMotion { reviewHazards(hazardsChanged || (retargeted && !hazards.isEmpty))
       if old.celebrationPulse <= 0.2, input.celebrationPulse > 0.2 { celebrate() } }
     if lastDate == nil { for a in roster where a.moving && !paused(a) && (input.campJoggersActive || !a.jogger) { a.speed = speed(a) } }
@@ -314,10 +331,10 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
   }
   private func handler(_ a: Agent) -> Agent? { a.dog ? a.ownerID.flatMap { agents[$0] } : nil }
   private func handlerGoal(_ a: Agent) -> Int? { handler(a).flatMap { $0.refuge ?? origin($0) } }
+  private static func warns(_ meteor: CityFantasyFrame.Meteor) -> Bool { meteor.elapsed < CityWorldDirector.meteorFallDuration + 6 }
   func react(to directives: CityWorldDirectives, layout: CityFantasyLayout, wet: Bool, at date: Date) { let f = directives.fantasy
-    let meteors = directives.incidents.events.lazy.filter { $0.kind == .meteorHandoff && $0.elapsed < 6 }
     var changed = false
-    for p in f.startle where p != directives.hazards.king?.center && !meteors.contains(where: { $0.point == p }) {
+    for p in f.startle where p != directives.hazards.king?.center && !f.meteors.contains(where: { $0.site == p && Self.warns($0) }) {
       for a in roster where a.available && (a.alarm ?? .distantPast) <= date && p.cityDistance(a.point) <= 4.5 && !crossing(a) { (changed, a.alarm) = (true, date + 4)
         if a.dog { if let i = handlerGoal(a) { go(a, i, "Barking and running to their owner", 4, .sit, plot: a.plotID) }
         } else { var best = p.cityDistance(a.point) + 1, target: Int?
@@ -341,17 +358,15 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     if f.alien == nil, let c = f.cropCircle, c.opacity > 0.1 { visit(c.center, layout.cropStudySpots, "Inspecting the crop circle", 12) }
     if !wet, let fairy = f.fairy, fairy.glow > 0.4 { visit(fairy.center, layout.fairyStudySpots, "Visiting the glowing Fairy Ring", 18) }
     if changed { publish(date) } }
-  func response(incidents: CityIncidentField, cars: CityVehicleFrame, date: Date, still: Bool) -> [CityAgentFrame] {
-    let events = incidents.events
-    let alarms: [IncidentAlarm] = events.compactMap { e in
-      let warning: Evacuation, radius: CGFloat
-      switch e.kind {
-      case .thermalStrike: (warning, radius) = (.thermal, 12)
-      case .meteorHandoff where e.elapsed < 6: (warning, radius) = (.meteor, 12)
-      case .quarantineOutbreak: (warning, radius) = (.outbreak, 10)
-      default: return nil }
-      return .init(key: "\(warning.rawValue):\(e.plotID)", warning: warning, point: e.point, radius: radius) }
-    let watching = events.first { $0.kind == .golemRebirth }?.point, closing = Set(events.lazy.filter { $0.kind == .twilightUnwind }.map(\.plotID))
+  func response(directives d: CityWorldDirectives, cars: CityVehicleFrame, date: Date, still: Bool) -> [CityAgentFrame] {
+    let f = d.fantasy, closing = d.closing, watching = f.golem.location
+    var alarms: [IncidentAlarm] = []
+    func alarm(_ warning: Evacuation, _ id: String, _ point: CGPoint, _ radius: CGFloat = 12) {
+      alarms.append(.init(key: "\(warning.rawValue):\(id)", warning: warning, point: point, radius: radius)) }
+    if let point = f.kaiju.target, let strike = d.kaiju.strike, f.kaiju.elapsed < 10 { alarm(.thermal, strike.plotID, point) }
+    for m in f.meteors where Self.warns(m) { let id = m.plotID ?? ""
+      alarm(.meteor, id, m.fall == nil ? d.world.craters[id] ?? m.site : m.site) }
+    for id in f.outbreaks.keys.sorted() { if let plot = plotByID[id] { alarm(.outbreak, id, plot.bounds.cityCenter, 10) } }
     let changed = alarms != incidentAlarms || watching != golemWatch || closing != twilight
     if alarms != incidentAlarms || (watching == nil) != (golemWatch == nil) {
       let keys = Set(alarms.map(\.key)), expired = witnesses.keys.filter { !keys.contains($0) && ($0 != "golem" || watching == nil) }
@@ -360,43 +375,36 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       for alarm in alarms where witnesses[alarm.key] == nil { seedWitnesses(alarm.key, at: alarm.point, radius: alarm.radius, count: 5, fleeing: alarm) }
       if let watching, witnesses["golem"] == nil {
         let nearby = roster.lazy.filter { $0.available && $0.point.cityDistance(watching) < 15 }.prefix(2).count
-        seedWitnesses("golem", at: watching, radius: 15, count: 2 - nearby)
-      }
+        seedWitnesses("golem", at: watching, radius: 15, count: 2 - nearby) }
       refresh()
-      reviewPopulation(true)
-    }
+      reviewPopulation(true) }
     golemWatch = watching
     if closing != twilight {
       for a in roster where a.closing.map({ !closing.contains($0) }) == true {
         a.closing = nil
         if a.id.hasPrefix("closing:") { agents[a.id] = nil } else if a.free { begin(a) }
       }
-      if !still && !conditions.evacuating { for e in events where e.kind == .twilightUnwind && !twilight.contains(e.plotID) {
-        departAtTwilight(e.plotID, e.point) } }
+      if !still && !conditions.evacuating { for id in closing.subtracting(twilight).sorted() {
+        if let plot = plotByID[id] { departAtTwilight(id, plot.bounds) } } }
       twilight = closing
-      refresh()
-    }
+      refresh() }
     if changed { publish(date) }
 
     var out = frames, parked = Set<String>()
     for car in cars.ambient where car.parked {
       guard let duty = car.response, let id = car.incidentPlot else { continue }
-      let fire = duty == .fire ? events.first { $0.kind == .activeFire && $0.plotID == id } : nil
-      guard duty != .fire || fire != nil else { continue }
       parked.insert(car.id)
-      if responders[car.id]?.center != car.worldPosition {
-        responders[car.id] = stageResponders(car, duty, id, date) }
+      let staged = responders[car.id]
+      if staged?.center != car.worldPosition || duty == .supply && detourResponders {
+        responders[car.id] = stageResponders(car, duty, id, staged?.center == car.worldPosition ? staged?.deployed ?? date : date) }
       guard let crew = responders[car.id] else { continue }
-      let aim = fire.map { CityWorldAnchor(x: $0.point.x, y: $0.point.y, z: $0.z) }
       for (i, site) in crew.stations.enumerated() {
         let age = date.timeIntervalSince(crew.deployed) - Double(i) * 1.1
         if duty == .supply && !still && age < 0 { continue }
-        out.append(specialist(car, crew.trail, site, i, duty, id, aim, still ? 0 : max(0, age), still))
-      }
-    }
+        out.append(specialist(car, crew.trail, site, i, duty, id, car.hoseTarget, still ? 0 : max(0, age), still)) } }
+    detourResponders = false
     for id in responders.keys where !parked.contains(id) { responders[id] = nil }
-    return out
-  }
+    return out }
   private func seedWitnesses(_ key: String, at point: CGPoint, radius: CGFloat, count: Int, fleeing alarm: IncidentAlarm? = nil) {
     guard count > 0 else { witnesses[key] = []; return }
     func rank(_ n: Node) -> (CGFloat, Int) {
@@ -415,15 +423,15 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       (a.node, a.point, a.z) = (n.id, n.point, n.z)
       if let alarm, escape(a, alarm) == nil { continue }
       agents[id] = a
-      ids.append(id); feet.append(n.point)
-    }
-    witnesses[key] = ids
-  }
+      ids.append(id); feet.append(n.point) }
+    witnesses[key] = ids }
+  private func accessible(_ a: Agent, _ i: Int) -> Bool { let foot = a.point, node = nodePoint(i)
+    return hazards.canTraverse(from: foot, to: node) &&
+      (a.atHome ? graph.permits(foot, node, exiting: true) : graph.isClear(segmentFrom: foot, to: node)) }
   private func escape(_ a: Agent, _ alarm: IncidentAlarm) -> [Int]? {
     let foot = a.point, distance = foot.cityDistance(alarm.point)
     func from(_ i: Int) -> [Int]? {
-      guard hazards.canTraverse(from: foot, to: nodePoint(i)),
-            a.atHome || graph.isClear(segmentFrom: foot, to: nodePoint(i)) else { return nil }
+      guard accessible(a, i) else { return nil }
       return graph.pathToRefuge(from: i, allowingEdge: { p, q in
         q.point.cityDistance(foot) < 26 && self.clear(p, q) &&
           q.point.cityDistance(alarm.point) + 0.25 >= min(alarm.radius, p.point.cityDistance(alarm.point))
@@ -432,11 +440,10 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     let start = a.atHome ? a.activity.flatMap(access) : origin(a), other = origin(a, other: true)
     return start.flatMap(from) ?? (a.atHome || other == start ? nil : other.flatMap(from))
   }
-  private func departAtTwilight(_ plot: String, _ point: CGPoint) {
-    let bounds = plotByID[plot]?.bounds ?? point.citySquare(3)
+  private func departAtTwilight(_ plot: String, _ bounds: CGRect) {
+    let point = bounds.cityCenter
     func depart(_ a: Agent) -> Bool {
-      guard let start = a.atHome ? a.activity.flatMap(access) : origin(a), hazards.canTraverse(from: a.point, to: nodePoint(start)),
-            a.atHome || graph.isClear(segmentFrom: a.point, to: nodePoint(start)),
+      guard let start = a.atHome ? a.activity.flatMap(access) : origin(a), accessible(a, start),
             let path = graph.pathToRefuge(from: start, allowingEdge: clear, reaching: {
               $0.kind == .sidewalk && bounds.cityDistance(to: $0.point) >= 6 && self.hazards.threat(at: $0.point) == nil
             }), path.count > 1 else { return false }
@@ -455,9 +462,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       let id = "closing:\(plot):\(i)", a = Agent(id, .worker, i, .promenade(.street, i), false), n = graph.nodes[j]
       (a.node, a.point, a.z, a.plotID) = (j, n.point, n.z, plot)
       if depart(a) { agents[id] = a }
-      feet.append(n.point)
-    }
-  }
+      feet.append(n.point) } }
   private func stageResponders(_ car: CityVehicle, _ duty: CityResponse, _ plot: String, _ date: Date) -> ResponseCrew {
     let center = car.worldPosition, axis = car.voxelHeading.direction, normal = axis.cityNormal, box = car.groundFootprint.cityInset(-0.32)
     let curb = (box.width * abs(normal.dx) + box.height * abs(normal.dy)) / 2 + 0.55
@@ -487,12 +492,8 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
         }) {
           for k in path { let q = graph.nodes[k], station = trail.last.map { $0.station + $0.point.cityDistance(q.point) } ?? 0
             trail.append((q.point, q.z, q.id, station)) }
-          if (trail.last?.station ?? 0) > 1.8, let start = stations.first { stations.append(start) }
-        }
-      }
-    }
-    return .init(center: center, deployed: date, stations: stations, trail: trail)
-  }
+          if (trail.last?.station ?? 0) > 1.8, let start = stations.first { stations.append(start) } } } }
+    return .init(center: center, deployed: date, stations: stations, trail: trail) }
   private func specialist(_ car: CityVehicle, _ trail: [Waypoint], _ site: CityWorldAnchor, _ slot: Int, _ duty: CityResponse, _ plot: String,
                           _ aim: CityWorldAnchor?, _ age: Double, _ still: Bool) -> CityAgentFrame {
     let id = "\(car.id):crew:\(slot)", seed = cityStableByteHash(id)
@@ -507,7 +508,8 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
         if d < limit { (state, speed) = (.walk, still ? 0 : 2.1) } }
     }
     let dx = target.x - p.x, dy = target.y - p.y
-    let text = switch duty { case .fire: "Putting out the fire"; case .utility: "Inspecting the utility box"; case .supply: state == .walk ? "Hauling supplies to the scaffold" : "Delivering supplies to the scaffold" }
+    let text = switch duty { case .fire: aim == nil ? "Checking for hotspots" : "Putting out the fire"; case .utility: "Inspecting the utility box"
+    case .supply: state == .walk ? "Hauling supplies to the scaffold" : "Delivering supplies to the scaffold" }
     return .init(id: id, archetype: .worker, state: state, heading: .from(dx: dx, dy: dy), x: p.x, y: p.y, z: p.z,
       accentHue: 0.11, appearanceSeed: seed, reasonText: text, carriesLantern: false, emote: nil, plotID: plot, animationPhase: Double(slot) * 0.3,
       speed: speed, partnerID: nil, seatedCamper: false, pendingJobID: nil, angle: CityVehicleHeading(direction: .init(dx: dx, dy: dy)).angle, duty: duty, aim: aim)
@@ -629,16 +631,11 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     guide(id, plot, own, date, .dispatched(plot, job), access) }
   func guideBreak(id: String, plot: String, own: Bool, at date: Date) -> Handoff { guide(id, plot, own, date, .crewBreak(plot), nil) }
   func guideExit(id: String, plot: String, own: Bool, to access: CGPoint, since date: Date) -> Handoff {
-    guard let door = graph.doorway(forPlot: plot) ?? graph.islandLanding(forPlot: plot), let target = curb(access) else { return .noRoute }
-    let end = checked(access, target)?.0 ?? nodePoint(target), job = Job.crewExit(plot, target, end)
-    if crewWalkers.contains(id), let a = agents[id], a.job == job {
+    if crewWalkers.contains(id), let a = agents[id], case let .crewExit(p, target, destination) = a.job, p == plot, destination == access {
       if a.moving || !a.free || a.deferred != nil { return .walking }
       return a.node == target ? .arrived : .noRoute }
-    activityIDs.remove(id)
-    crewWalkers.insert(id)
-    (agents[id], firstWalkStep[id], crewRosterChanged) = (nil, date, true)
-    assign(id, own ? .own : .researcher, cityStableByteHash(id) & 7, job, door)
-    return agents[id]?.moving == true || agents[id]?.deferred != nil ? .walking : door == target ? .arrived : .noRoute }
+    guard let door = graph.doorway(forPlot: plot) ?? graph.islandLanding(forPlot: plot), let target = curb(access) else { return .noRoute }
+    return stageParty(id, own, date, .crewExit(plot, target, access), door) ? .walking : door == target ? .arrived : .noRoute }
   private func guide(_ id: String, _ plot: String, _ own: Bool, _ date: Date, _ job: Job, _ access: CGPoint?) -> Handoff {
     guard let door = graph.doorway(forPlot: plot) ?? (access == nil ? nil : graph.islandLanding(forPlot: plot)),
         access != nil || patrolStops[plot].map({ $0 != door }) == true else { return .noRoute }
@@ -647,27 +644,33 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       if !held, a.node == door, access != nil || a.tripIndex > 1 { return .arrived }
       return access == nil || held || a.deferred != nil ? .walking : .noRoute }
     guard let i = access == nil ? door : access.flatMap(curb) else { return .noRoute }
+    return stageParty(id, own, date, job, i, access.flatMap { checked($0, i) }) ? .walking : .noRoute }
+  private func stageParty(_ id: String, _ own: Bool, _ date: Date, _ job: Job, _ i: Int, _ start: (CGPoint, CGFloat)? = nil) -> Bool {
     activityIDs.remove(id)
     crewWalkers.insert(id)
     (agents[id], firstWalkStep[id], crewRosterChanged) = (nil, date, true)
-    assign(id, own ? .own : .researcher, cityStableByteHash(id) & 7, job, i, access.flatMap { checked($0, i) })
-    return agents[id]?.moving == true || agents[id]?.deferred != nil ? .walking : .noRoute }
+    assign(id, own ? .own : .researcher, cityStableByteHash(id) & 7, job, i, start)
+    return agents[id]?.moving == true || agents[id]?.deferred != nil }
   func retainParties(_ live: Set<String>) { for id in crewWalkers where !live.contains(id) { (firstWalkStep[id], agents[id], crewRosterChanged) = (nil, nil, true) }
     crewWalkers = live
     if crewRosterChanged { refresh() }
     crewRosterChanged = false }
   private func origin(_ a: Agent, other: Bool = false) -> Int? { guard a.moving else { return a.node }
-    let p = a.route[a.edge], q = a.route[a.edge + 1], near = (a.distance < (p.station + q.station) / 2) != other
-    return (near ? p.node ?? q.node : q.node ?? p.node) ?? a.node }
+    let p = a.route[a.edge], q = a.route[a.edge + 1], near = a.distance < (p.station + q.station) / 2
+    let first = (near ? p.node ?? q.node : q.node ?? p.node) ?? a.node
+    let second = (near ? q.node ?? p.node : p.node ?? q.node) ?? a.node
+    let blocked = graph.hasClosures && first.map { !graph.permits(a.point, nodePoint($0), exiting: true) } == true
+    return other != blocked ? second : first }
   private func clear(_ p: Node, _ q: Node) -> Bool { hazards.canTraverse(from: p.point, to: q.point) }
   private func healthy(_ n: Node) -> Bool { guard n.kind == .doorway, let p = n.plotID, plotByID[p]?.built == true else { return false }
     return drivers.ruinTiers[p] == nil && !drivers.drainedPlotIDs.contains(p) }
   private func route(_ a: Agent, goal: Int? = nil, nearby: Bool = false, owner: Int? = nil, chase: Bool = false) -> [Int]? { let foot = a.point, primary = origin(a)
-    if let goal, !chase, hazards.isEmpty { return primary.flatMap { graph.path(from: $0, to: goal, allowingEdge: nil) } }
+    if let goal, !chase, hazards.isEmpty, !graph.hasClosures { return primary.flatMap { graph.path(from: $0, to: goal) } }
     func search(_ i: Int) -> [Int]? { let start = nodePoint(i)
+      guard graph.permits(foot, start, exiting: true) else { return nil }
       if chase, let goal { return safe(foot, start) ? graph.path(from: i, to: goal, allowingEdge: { self.safe($0.point, $1.point) }) : nil }
       guard hazards.canTraverse(from: foot, to: start) else { return nil }
-      if let goal { return graph.path(from: i, to: goal, allowingEdge: clear) }
+      if let goal { return graph.path(from: i, to: goal, allowingEdge: hazards.isEmpty ? nil : clear) }
       if let owner, !nearby || i == primary, nearby ? hazards.isRefuge(nodePoint(owner), from: foot) : hazards.threat(at: nodePoint(owner)) == nil,
          let path = graph.path(from: i, to: owner, allowingEdge: clear) { return path }
       func refuge(_ n: Node) -> Bool { hazards.isRefuge(n.point, from: foot) && [.sidewalk, .park, .apron, .doorway].contains(n.kind) }
@@ -697,26 +700,32 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     a.plotID = plot
     let pose = Arrival(reason: rest ?? reason, state: state, dwell: dwell, emote: emote, partner: partner)
     send(a, .init(goal: goal, reason: reason, arrival: pose, end: end)) }
-  private func send(_ a: Agent, _ trip: Trip) { let danger = !hazards.isEmpty, end = nodePoint(trip.goal)
+  private func send(_ a: Agent, _ trip: Trip, rerouting: Bool = false) {
     a.deferred = trip
     guard a.free else { return }
-    if danger && crossing(a) { (a.review, reviewCrossings) = (true, true) } else {
-      let safe = !danger || (hazards.threat(at: trip.end ?? end) == nil && trip.end.map { hazards.canTraverse(from: end, to: $0) } != false)
-      let path = safe ? route(a, goal: trip.goal) : nil
-      if danger && path == nil { return hold(a, .infinity, waiting: true) }
-      (a.deferred, a.pose.reason) = (nil, trip.reason)
-      if let path { install(a, path, trip.arrival, trip.end) } else { hold(a) } }
-  }
+    if !rerouting && !hazards.isEmpty && crossing(a) { (a.review, reviewCrossings) = (true, true) }
+    else if plan(a, trip) { a.deferred = nil }
+    else if !hazards.isEmpty || graph.hasClosures { hold(a, .infinity, waiting: true) }
+    else { (a.deferred, a.pose.reason) = (nil, trip.reason); hold(a) } }
+  private func plan(_ a: Agent, _ trip: Trip) -> Bool { let end = nodePoint(trip.goal)
+    guard hazards.threat(at: trip.end ?? end) == nil, trip.end.map({
+      graph.permits(end, $0) && hazards.canTraverse(from: end, to: $0)
+    }) != false, let path = route(a, goal: trip.goal, chase: a.infection != nil) else { return false }
+    a.pose.reason = trip.reason
+    install(a, path, trip.arrival, trip.end)
+    return true }
   private func current(_ a: Agent) -> Trip? { guard let end = a.route.last, let goal = a.goal else { return nil }
     return .init(goal: goal, reason: a.pose.reason, arrival: a.arrival, end: end.node == nil ? end.point : nil) }
   private func hold(_ a: Agent, _ dwell: Double = 2, waiting: Bool = false) {
     let reason = waiting ? a.shelter?.threat.reason ?? "Waiting for a clear sidewalk" : a.pose.reason
     (a.node, a.route, a.pose, a.speed) = (origin(a), [], .init(reason: reason, dwell: dwell), waiting ? 0 : a.speed) }
   private func crossing(_ a: Agent) -> Bool { a.moving && !a.waiting && traffic.crosswalks.contains { $0.band.contains(a.point) } }
-  private func clear(_ a: Agent) -> Bool { var p = a.point
-    for q in a.route.dropFirst(a.edge + 1) { guard hazards.canTraverse(from: p, to: q.point) else { return false }
+  private func allowsRemaining(_ a: Agent, _ allows: (CGPoint, CGPoint) -> Bool) -> Bool { var p = a.point
+    for q in a.route.dropFirst(a.edge + 1) { guard allows(p, q.point) else { return false }
       p = q.point }
-    return hazards.threat(at: p) == nil }
+    return true }
+  private func clear(_ a: Agent) -> Bool {
+    allowsRemaining(a, { hazards.canTraverse(from: $0, to: $1) }) && hazards.threat(at: a.route.last?.point ?? a.point) == nil }
   private func reviewHazards(_ changed: Bool) { guard changed || reviewCrossings else { return }
     reviewCrossings = false
     for a in roster where !a.aboard && !a.danger && (changed || a.review) { a.review = crossing(a)
@@ -973,7 +982,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       let text = first ? "Taking a walk outside \(label(p))" : "Returning to work at \(label(p))"
       go(a, first ? patrolStops[p] : graph.doorway(forPlot: p), text, first ? 5 : .infinity, plot: p)
     case let .crewExit(p, target, access):
-      go(a, target, "Walking to the parked car from \(label(p))", .infinity, .wait, plot: p, end: access)
+      go(a, target, "Walking to the parked car from \(label(p))", .infinity, .wait, plot: p, end: checked(access, target)?.0)
     case let .dispatched(p, job):
       let name = job.hasPrefix("memory:") ? label(p) : "\(label(p)) · \(job)"
       go(a, graph.doorway(forPlot: p) ?? graph.islandLanding(forPlot: p), "Walking to \(name)", .infinity, .work, "Starting work at \(name)", plot: p, emote: "emote.spark")
@@ -1068,6 +1077,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
   private var roster = Roster(), outbound: [String: Crew] = [:], landings: [String: Landing] = [:]
   private var transit: Places = [:], duty: Places = [:], inVehicles: Places = [:], onFoot: Places = [:], onBreak: [String: String] = [:], nextBreakReview = Date.distantPast
   private weak var previousAgents: CityAgentSystem?
+  private var previousClosures = 0
   private(set) var crews: [String: Crew] = [:], occupiedRooms = Set<RoomID>(), arrivals = 0, departures = 0, anonymous: [String: [String]] = [:]
   private var memoryTransit: Places = [:]
   var locations: [String: CitizenLocation] { roster.posts.merging(transit) { $1 }.merging(memoryTransit) { $1 }.merging(duty) { $1 } }
@@ -1265,9 +1275,11 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
          population: CityPopulationConditions, agents: CityAgentSystem, at date: Date, reduceMotion: Bool = false,
          queueLedger: QueueLedger = .empty) -> [CityActivityCitizen] {
     var visible: [CityActivityCitizen] = [], walkers = Set<String>(), transport: Places = [:], routes: Places = [:], shifts: Places = [:]
-    if agents !== previousAgents { for job in landings.keys { landings[job]?.blocked.removeAll() }
+    if agents !== previousAgents || agents.closureRevision != previousClosures {
+      for job in landings.keys { landings[job]?.blocked.removeAll() }
       for car in shiftsByCar.keys { shiftsByCar[car]?.blocked.removeAll() }
-      (previousAgents, onBreak) = (agents, [:]) }
+      if agents !== previousAgents { onBreak.removeAll() }
+      (previousAgents, previousClosures) = (agents, agents.closureRevision) }
     for a in vehicles.assets.values { guard let j = a.jobID, commuteOrders[a.id] == nil else { continue }
       if a.phase == .driving || a.phase == .departing { (landings[j], transport[j]) = (nil, a.phase == .driving ? .travelling(a.id) : .departing) }
       else if a.phase == .queued && a.plotID != nil { transport[j] = .queued(a.id) } }

@@ -9,6 +9,62 @@ final class CityTrafficControlTests: XCTestCase {
     private static let colbySnapshot = CityRenderHarness.colbySnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))
     private static let colby: CityScape = CityScape.build(snapshot: colbySnapshot)
     private static let colbyPaths = CitySceneStaticPaths(scape: colby)
+
+    func testCollapseDropsRubbleThatClosesRoute() throws {
+        let city = Self.colby, paths = Self.colbyPaths, now = Self.colbySnapshot.generatedAt
+        let simulation = CityWorldSimulation()
+        simulation.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
+        _ = simulation.frame(scape: city, staticPaths: paths, date: now, band: .street, reduceMotion: false)
+        let agents = simulation.agentSystem(scape: city, staticPaths: paths)
+        let ids = Set(agents.frames.map(\.id)), original = agents.navGraph
+        XCTAssertFalse(ids.isEmpty)
+        let intact = try XCTUnwrap(simulation.worldState)
+        var blaze = intact
+        let road = try XCTUnwrap(blaze.field.flags.firstIndex { $0 & WorldField.road != 0 })
+        let point = blaze.field.center(road)
+        blaze.field.fuel[road] = 255
+        blaze.ignite(road)
+        blaze.stepField(wet: false)
+        blaze.field.refresh(at: 0.25)
+        XCTAssertTrue(blaze.field.closures.blocks(point, point))
+        blaze.stepField(wet: false, hoses: [road])
+        blaze.field.refresh(at: 0.5)
+        XCTAssertFalse(blaze.field.closures.blocks(point, point))
+        var tried = Set<BuildingID>()
+        // Find a through sidewalk beside an actual building, with a second way around its block.
+        for i in intact.field.buildings.keys.sorted() {
+            guard let id = intact.field.buildings[i], tried.insert(id).inserted else { continue }
+            var state = intact
+            state.damage(id, by: 1)
+            state.stepField(wet: false)
+            let mask = state.field.closures
+            guard !mask.isEmpty else { continue }
+            var closed = original
+            closed.setDynamicClosures(mask)
+            let ends = original.nodes.filter { !closed.neighbors[$0.id].isEmpty && original.neighbors[$0.id] != closed.neighbors[$0.id] }
+            for a in ends { for b in ends where b.id > a.id {
+                guard let path = original.path(from: a.id, to: b.id),
+                      original.polyline(path).cityEdges.contains(where: { mask.blocks($0, $1) }),
+                      let detour = closed.path(from: a.id, to: b.id) else { continue }
+                XCTAssertNotEqual(path, detour)
+                XCTAssertFalse(closed.polyline(detour).cityEdges.contains { mask.blocks($0, $1) })
+                XCTAssertTrue(state.log.events.contains(.collapsed(id)))
+                XCTAssertEqual(state.field.rubble[i], 255)
+                simulation.worldState = state
+                let same = simulation.agentSystem(scape: city, staticPaths: paths)
+                XCTAssertTrue(same === agents)
+                XCTAssertEqual(Set(same.frames.map(\.id)), ids)
+                XCTAssertEqual(same.navGraph.path(from: a.id, to: b.id), detour)
+                var cars = CityMobilityGraph(network: city.roadNetwork)
+                cars.setDynamicClosures(mask)
+                XCTAssertNil(cars.path(centerline: original.polyline(path)))
+                closed.setDynamicClosures(.empty)
+                XCTAssertEqual(closed.path(from: a.id, to: b.id), path)
+                return
+            } }
+        }
+        XCTFail("No collapsed building closed a through route with a viable detour")
+    }
     private var control: CityTrafficControl { Self.colby.trafficControl }
     private let step: TimeInterval = 1.0 / 30
     private var reservations = CityTrafficControl.RoadState()

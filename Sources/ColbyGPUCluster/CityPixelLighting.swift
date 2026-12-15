@@ -22,43 +22,37 @@ enum CityLighting {
         var castInkOpacity: Double { shadowOpacity * CityBayer.castGain }
         var geometryKey: GeometryKey {
             GeometryKey(shadowXQuarterUnits: Int((shadowOffset.width * 4).rounded()), shadowYQuarterUnits: Int((shadowOffset.height * 4).rounded()),
-                        castAlpha: Int((shadowOpacity * 255).rounded()), contactAlpha: Int((contactOpacity * 255).rounded()))
-        }
+                        castAlpha: Int((shadowOpacity * 255).rounded()), contactAlpha: Int((contactOpacity * 255).rounded())) }
         func displacement(height: CGFloat) -> CGSize { CGSize(width: shadowOffset.width * height / 10, height: shadowOffset.height * height / 10) }
     }
     static func castShadowMargin(height: CGFloat) -> CGSize {
         let reach = maximumReach * max(0, height) / 10 * CGFloat(2).squareRoot()
-        return CGSize(width: reach * IsoProjection.s, height: reach * IsoProjection.fy)
-    }
+        return CGSize(width: reach * IsoProjection.s, height: reach * IsoProjection.fy) }
     private static func track(_ p: Double) -> (altitude: Double, azimuth: Double, side: Double) {
         // Cross the isometric diagonal only late and low, when the cast clears the roof.
         let tail = max(0, p - 0.92) / (1 - 0.92), slope = 90 / 0.92
         let azimuth = (-45 + slope * p + (115 - slope) * tail * tail) * .pi / 180
-        return (sin(.pi * p), azimuth, sin(.pi / 4 - azimuth))
-    }
+        return (sin(.pi * p), azimuth, sin(.pi / 4 - azimuth)) }
     static func celestialPosition(palette: CityPalette.Sample) -> CGPoint {
         let body = track(palette.sunProgress)
-        return CGPoint(x: 0.48 + 0.30 * body.side, y: 0.62 - 0.56 * body.altitude)
-    }
+        return CGPoint(x: 0.48 + 0.30 * body.side, y: 0.62 - 0.56 * body.altitude) }
     static func waxing(at date: Date, calendar: Calendar = .current) -> Bool {
         let local = date.timeIntervalSince1970 + Double(calendar.timeZone.secondsFromGMT(for: date))
         // Local noon keeps the terminator fixed across midnight. Epoch: 2000-01-06 new moon.
         let cycle = (floor(local / 86_400 + 0.5) - 10_962) / 29.53059
-        return cycle - floor(cycle) < 0.5
-    }
-    static func sample(palette: CityPalette.Sample, storm: Bool = false, rain: Bool = false) -> Sample {
+        return cycle - floor(cycle) < 0.5 }
+    static func sample(palette: CityPalette.Sample, storm: Bool = false, rain: Bool = false, smoke: Double = 0) -> Sample {
         let day = palette.dayAmount, body = track(palette.sunProgress), altitude = body.altitude
         let x = cos(body.azimuth), y = sin(body.azimuth), reach = 0.9 * (1 - 0.74 * altitude)
         let orbit = simd_normalize(SIMD3(x * reach, y * reach, 0.14 + altitude))
         let length = maximumReach - 7 * altitude, t = min(1, day / 0.32), sun = t * t * (3 - 2 * t)
         let clear = min(1, max(0, (0.3 - palette.night) / 0.3))
         let cast = storm || rain ? 0 : 0.38 * pow(day, 0.7) * sun * clear * clear * (3 - 2 * clear)
-        let direct = day + (1 - sun) * (0.09 + 0.41 * altitude)
-        return Sample(orbit: SIMD3<Float>(orbit), ambientIntensity: (0.32 + day * 0.22) * (storm ? 0.76 : 1),
-                      directionalIntensity: direct * (storm ? 0.22 : 1), localLightIntensity: 0.12 + palette.night * 0.88,
+        let direct = day + (1 - sun) * (0.09 + 0.41 * altitude), transmission = 1 / (1 + max(0, smoke) * 0.85)
+        return Sample(orbit: SIMD3<Float>(orbit), ambientIntensity: (0.32 + day * 0.22) * (storm ? 0.76 : 1) * (0.82 + 0.18 * transmission),
+                      directionalIntensity: direct * (storm ? 0.22 : 1) * transmission, localLightIntensity: 0.12 + palette.night * 0.88,
                       altitude: altitude, screenSide: body.side, shadowOffset: CGSize(width: -x * length, height: -y * length),
-                      shadowOpacity: cast, contactOpacity: 0.18 + (storm ? 0 : 0.05 * day))
-    }
+                      shadowOpacity: cast * transmission, contactOpacity: 0.18 + (storm ? 0 : 0.05 * day)) }
 }
 
 struct CityPixelLight: Hashable, Sendable {
@@ -67,8 +61,7 @@ struct CityPixelLight: Hashable, Sendable {
     fileprivate var direction: SIMD2<Float>? { beamHeading.map { CityVoxelStack.directions[$0 & 15] } }
     fileprivate func strength(_ local: Float) -> Float { intensity * (daylightVisible ? max(0.68, local) : local) }
     fileprivate func at(_ point: SIMD3<Float>) -> Self {
-        Self(position: point, color: color, radius: radius, intensity: intensity, beamHeading: beamHeading, daylightVisible: daylightVisible)
-    }
+        Self(position: point, color: color, radius: radius, intensity: intensity, beamHeading: beamHeading, daylightVisible: daylightVisible) }
 }
 
 private func unit(_ x: Float) -> Float { min(1, max(0, x)) }
@@ -85,19 +78,16 @@ enum CityPixelLighting {
     fileprivate static func beamWidth(_ radius: Float, _ forward: Float) -> Float { radius * 0.045 + forward * 0.15 }
     fileprivate static func falloff(_ distance2: Float, _ inverseRadius2: Float) -> Float {
         let amount = max(0, 1 - distance2 * inverseRadius2)
-        return amount * amount
-    }
+        return amount * amount }
     static func aperture(_ beam: SIMD2<Float>, _ d: SIMD3<Float>, _ radius: Float, filter: Float = 0) -> Float {
         let forward = -(beam.x * d.x + beam.y * d.y)
         guard forward > 0 else { return 0 }
         let offset = abs(beam.x * d.y - beam.y * d.x), width = beamWidth(radius, forward), span = max(width, filter)
         let amount = unit(1 - offset * offset / (span * span))
-        return amount * amount * (width / span) * unit(forward * 14 / radius)
-    }
+        return amount * amount * (width / span) * unit(forward * 14 / radius) }
     fileprivate static func localIntensity(_ lighting: CityLighting.Sample, storm: Bool) -> Double {
         let local = lighting.localLightIntensity
-        return storm ? 0.47 + 0.53 * local : min(1, local * (1.36 - 0.36 * local))
-    }
+        return storm ? 0.47 + 0.53 * local : min(1, local * (1.36 - 0.36 * local)) }
     // Diffuse, glint, dither and warmth, in CityVoxelMaterial order.
     private static let materials: [(diffuse: Float, glint: Float, dither: Float, warmth: Float)] = [
         (1.00, 0.08, 0.065, 0.00), (0.93, 0.09, 0.085, 0.18), (0.96, 0.07, 0.060, 0.48), (1.10, 0.28, 0.035, -0.56),
@@ -142,8 +132,9 @@ enum CityPixelLighting {
     private typealias Emitter = (point: SIMD3<Float>, spectrum: SIMD3<Float>, radius: Float,
                                  radius2: Float, inverseRadius2: Float, strength: Float, beam: SIMD2<Float>?)
     fileprivate static func shade(_ b: CityVoxelBuffer, sky: Sky, lights: [CityPixelLight], storm: Bool,
-                                  flash: Bool, scale: Float, emission: RoomEmissionMask,
+                                  flash: Bool, scale: Float, emission: RoomEmissionMask, smoke: CityLighting.Sample?,
                                   fog: (elevation: Float, pitch: Float, tint: SIMD3<Float>)?) -> (CGImage, UnsafeRawPointer) {
+        let ambient = smoke.map { Float($0.ambientIntensity) } ?? sky.ambient, directional = smoke.map { Float($0.directionalIntensity) } ?? sky.directional
         let pitch = Float(b.stride) * scale, width = b.width, height = b.height
         let ox = Float(b.anchor.x), oy = Float(b.anchor.y), invFloor = 1 / floorY
         let phaseX = Int(b.anchor.x.rounded(.down)) & 1, phaseY = Int(b.anchor.y.rounded(.down)) & 1
@@ -164,8 +155,8 @@ enum CityPixelLighting {
                     let kind = Int(p.material.rawValue), n = p.normal, m = materials[kind], group = Int(p.emissionGroup)
                     let base = rgb(group == 0 ? p.color : emission.color(group, reflective: p.color))
                     let ao = Float(p.ao) * (1 / 255), rim = Float(p.rim) * rimScale
-                    let angle = max(0, simd_dot(n, sky.orbit)), direct = angle * sky.directional * m.diffuse
-                    let tone = sky.ambient * (0.15 + 0.85 * ((1 + n.z) * 0.5)) + direct - 0.28 * ao
+                    let angle = max(0, simd_dot(n, sky.orbit)), direct = angle * directional * m.diffuse
+                    let tone = ambient * (0.15 + 0.85 * ((1 + n.z) * 0.5)) + direct - 0.28 * ao
                     let bayer = bayerRow ^ (((x & 1) ^ phaseX) * 2)
                     let grain = (Float(bayer) - 1.5) * m.dither * (0.7 + 0.3 * ao)
                     // Broad terrain materials blend neighboring tones instead of projecting the Bayer lattice.
@@ -176,7 +167,7 @@ enum CityPixelLighting {
                     color += color * sky.directTint * direct
                     if rim > 0 {
                         color = mix(color, sky.ink, rim * (0.64 - 0.23 * angle))
-                        color += simd_max(.zero, sky.edge - color) * (rim * angle * sky.directional * m.glint)
+                        color += simd_max(.zero, sky.edge - color) * (rim * angle * directional * m.glint)
                     }
                     if storm {
                         let wet = max(0, n.z) * (1 - ao) * m.glint * (0.32 + 1.85 * rim)
@@ -220,13 +211,11 @@ enum CityPixelLighting {
         }
         guard total > 0 else { return .zero }
         let band = min(1, (total * 16).rounded() * (1 / 16))
-        return spectrum * (band / total) * (pigment * (0.41 / 255) + SIMD3(repeating: 0.51))
-    }
+        return spectrum * (band / total) * (pigment * (0.41 / 255) + SIMD3(repeating: 0.51)) }
     private static func pack(_ color: SIMD3<Float>, _ alpha: UInt8) -> UInt32 {
         var c = simd_min(SIMD3(repeating: 255), simd_max(.zero, color))
         if alpha < 255 { c *= Float(alpha) * (1 / 255) }
-        return (UInt32(c.x + 0.5) | UInt32(c.y + 0.5) << 8 | UInt32(c.z + 0.5) << 16 | UInt32(alpha) << 24).littleEndian
-    }
+        return (UInt32(c.x + 0.5) | UInt32(c.y + 0.5) << 8 | UInt32(c.z + 0.5) << 16 | UInt32(alpha) << 24).littleEndian }
     fileprivate static func poolImage(_ color: UInt32, _ width: Int, _ height: Int, strength: (Int, Int) -> Float) -> Image {
         let tint = rgb(color)
         let (image, _) = bitmap(width, height) { y, pixels in
@@ -236,8 +225,7 @@ enum CityPixelLighting {
                 pixels[x] = pack(tint, UInt8((level * 255 + 31) / 63))
             }
         }
-        return Image(decorative: image, scale: 1).interpolation(.none)
-    }
+        return Image(decorative: image, scale: 1).interpolation(.none) }
     private static func bitmap(_ w: Int, _ h: Int, row: (Int, UnsafeMutablePointer<UInt32>) -> Void) -> (CGImage, UnsafeRawPointer) {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { row(y, pixels + y * w) }
@@ -246,8 +234,7 @@ enum CityPixelLighting {
         }!
         let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                             space: colorSpace, bitmapInfo: rgba, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-        return (image, UnsafeRawPointer(pixels))
-    }
+        return (image, UnsafeRawPointer(pixels)) }
     struct Surface: Sendable {
         fileprivate let vertices: [SIMD3<Float>]
         init(_ points: [CityWorldAnchor]) {
@@ -340,7 +327,7 @@ enum CityPixelLighting {
     private struct GeometryKey: Hashable { let name: String, angle, stride: Int, scale: Float }
     private struct ImageKey: Hashable {
         let geometry: GeometryKey, time: Int, lights: [CityPixelLight], scale: Float
-        let storm, flash: Bool, emission: RoomEmissionMask, fogDatum: Int?, fogScale: Float
+        let storm, flash: Bool, emission: RoomEmissionMask, fogDatum: Int?, fogScale: Float, smoke: UInt8
     }
     private var geometry = CostCache<GeometryKey, CityVoxelBuffer>(byteLimit: 112 << 20, countLimit: 768)
     private var shaded = CostCache<ImageKey, Stamp>(byteLimit: 64 << 20, countLimit: 6144, pinnedByteLimit: 320 << 20)
@@ -352,12 +339,12 @@ enum CityPixelLighting {
     static func illuminationEpoch(_ sample: CityPalette.Sample) -> Int { Int((sample.t * Double(ticks)).rounded()) % ticks }
     func sprite(key: String, angle: Int, sample: CityPalette.Sample, lights: [CityPixelLight], storm: Bool,
                 flash: Bool, modelScale: Float = 1, stride: Int = 1, emission: RoomEmissionMask = .empty,
-                fogDatum: Int? = nil, build: () -> CityVoxelBuffer) -> Stamp {
+                fogDatum: Int? = nil, smoke: UInt8 = 0, build: () -> CityVoxelBuffer) -> Stamp {
         let crease = max(1, modelScale), time = Self.illuminationEpoch(sample), lights = Self.snapped(lights)
         let model = GeometryKey(name: key, angle: angle & 15, stride: stride, scale: crease)
         let scale = lights.isEmpty ? crease : modelScale
         let key = ImageKey(geometry: model, time: time, lights: lights, scale: scale, storm: storm, flash: flash,
-                           emission: emission, fogDatum: fogDatum, fogScale: fogDatum == nil ? 0 : modelScale)
+                           emission: emission, fogDatum: fogDatum, fogScale: fogDatum == nil ? 0 : modelScale, smoke: smoke)
         if let hit = shaded.value(for: key) { return hit }
         let buffer: CityVoxelBuffer
         if let hit = geometry.value(for: model) { buffer = hit } else {
@@ -375,8 +362,9 @@ enum CityPixelLighting {
             return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
                     SIMD3(Float(tint.r), Float(tint.g), Float(tint.b)))
         }
+        let haze = smoke == 0 ? nil : CityLighting.sample(palette: CityPalette.sample(t: Double(time) / Double(Self.ticks)), storm: storm, smoke: Double(smoke) / 4)
         let (image, bytes) = CityPixelLighting.shade(buffer, sky: lastSky!.value, lights: lights, storm: storm, flash: flash,
-                                                     scale: scale, emission: emission, fog: fog)
+                                                     scale: scale, emission: emission, smoke: haze, fog: fog)
         CityFrameProfiler.stop(.voxelShade, start)
         let stamp = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride, rgba: bytes)
         stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + lights.count * MemoryLayout<CityPixelLight>.stride)
@@ -415,25 +403,18 @@ enum CityPixelLighting {
         private var oldest = -1, newest = -1, bytes = 0
         private(set) var misses = 0
         init(byteLimit: Int, countLimit: Int, pinnedByteLimit: Int? = nil) {
-            (soft, hard, limit) = (byteLimit, max(byteLimit, pinnedByteLimit ?? byteLimit), countLimit)
-        }
+            (soft, hard, limit) = (byteLimit, max(byteLimit, pinnedByteLimit ?? byteLimit), countLimit) }
         mutating func beginFrame() {
             epoch &+= 1
-            trim(soft)
-        }
+            trim(soft) }
         mutating func value(for key: Key) -> Value? {
-            guard let i = indices[key] else {
-                misses += 1
-                return nil
-            }
+            guard let i = indices[key] else { misses += 1; return nil }
             touch(i)
-            return slots[i]!.value
-        }
+            return slots[i]!.value }
         fileprivate mutating func touch(at i: Int, matching: (Value) -> Bool) -> Bool {
             guard let value = slots[i]?.value, matching(value) else { return false }
             touch(i)
-            return true
-        }
+            return true }
         @discardableResult mutating func insert(_ value: Value, for key: Key, cost: Int) -> Int? {
             if let i = indices[key] { remove(i) }
             guard cost <= hard else { return nil }
@@ -443,36 +424,26 @@ enum CityPixelLighting {
             if i == slots.count { slots.append(entry) } else { slots[i] = entry }
             (indices[key], bytes) = (i, bytes + cost)
             append(i)
-            return i
-        }
+            return i }
         private mutating func trim(_ target: Int) {
-            while bytes > target, oldest >= 0, slots[oldest]!.epoch < epoch &- 1 { remove(oldest) }
-        }
+            while bytes > target, oldest >= 0, slots[oldest]!.epoch < epoch &- 1 { remove(oldest) } }
         private mutating func touch(_ i: Int) {
-            if i != newest {
-                unlink(i)
-                append(i)
-            } else if hard > soft {
-                slots[i]!.epoch = epoch
-            }
-        }
+            if i != newest { unlink(i); append(i) }
+            else if hard > soft { slots[i]!.epoch = epoch } }
         private mutating func remove(_ i: Int) {
             unlink(i)
             indices.removeValue(forKey: slots[i]!.key)
             bytes -= slots[i]!.cost
             slots[i] = nil
-            free.append(i)
-        }
+            free.append(i) }
         private mutating func unlink(_ i: Int) {
             let p = slots[i]!.prev, n = slots[i]!.next
             if p >= 0 { slots[p]!.next = n } else { oldest = n }
-            if n >= 0 { slots[n]!.prev = p } else { newest = p }
-        }
+            if n >= 0 { slots[n]!.prev = p } else { newest = p } }
         private mutating func append(_ i: Int) {
             (slots[i]!.prev, slots[i]!.next, slots[i]!.epoch) = (newest, -1, hard > soft ? epoch : 0)
             if newest >= 0 { slots[newest]!.next = i } else { oldest = i }
-            newest = i
-        }
+            newest = i }
     }
 }
 
@@ -520,8 +491,7 @@ struct LightReceiver: Sendable {
     }
     nonisolated static func rasterStride(cameraScale: CGFloat, displayScale: CGFloat) -> Int {
         let pixels = cameraScale * max(1, displayScale)
-        return pixels < 0.8 ? 6 : pixels < 1.6 ? 3 : pixels < 3 ? 2 : 1
-    }
+        return pixels < 0.8 ? 6 : pixels < 1.6 ? 3 : pixels < 3 ? 2 : 1 }
     func stride(for scale: CGFloat) -> Int { scale <= 1 ? rasterStride : max(1, Int((CGFloat(rasterStride) / scale).rounded())) }
     private var resolved: [ObjectIdentifier: (CityVoxelCache.Stamp, GraphicsContext.ResolvedImage)] = [:]
     func beginMovingLayer() { resolved.removeAll() }
@@ -530,8 +500,7 @@ struct LightReceiver: Sendable {
         if let hit = resolved[key] { return hit.1 }
         let image = context.resolve(image)
         resolved[key] = (stamp, image)
-        return image
-    }
+        return image }
     struct LightQuery {
         let pivot: SIMD3<Float>, center: SIMD2<Float>, revision: UInt64
         fileprivate let sources: [CityPixelLight]
@@ -547,8 +516,7 @@ struct LightReceiver: Sendable {
     func emit(_ p: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float, beam: Int? = nil,
               castsPool: Bool = true, daylightVisible: Bool = false) {
         add(CityPixelLight(position: p * Self.density, color: color, radius: radius * Self.density,
-                           intensity: power, beamHeading: beam, daylightVisible: daylightVisible), castsPool: castsPool)
-    }
+                           intensity: power, beamHeading: beam, daylightVisible: daylightVisible), castsPool: castsPool) }
     func add(_ light: CityPixelLight, castsPool: Bool = true) {
         let p = light.position, r = light.radius, strength = light.strength(Float(localIntensity))
         if strength > 0.05 {
@@ -569,6 +537,14 @@ struct LightReceiver: Sendable {
             pools.append((light, box))
         }
     }
+    func smoke(at point: CGPoint, surfaceZ: CGFloat) -> UInt8 {
+        guard !directives.world.fires.isEmpty, surfaceZ < 17 else { return 0 }
+        let grid = directives.world.field, p = IsoProjection.unproject(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz))
+        guard let i = grid.index(CGPoint(city: p)) else { return 0 }
+        var mass = Int(grid.fire[i])
+        grid.neighbors(i) { mass += Int(grid.fire[$0]) / 4 }
+        let height = min(1, (17 - surfaceZ) / 13)
+        return UInt8((CGFloat(mass) * height / 64).rounded()) }
     func lightQuery(at point: CGPoint, surfaceZ: CGFloat, around groundCenter: CGPoint?) -> LightQuery? {
         guard hasSurfaceLights else { return nil }
         let w = IsoProjection.unproject(CGPoint(x: point.x, y: point.y + surfaceZ * IsoProjection.fz))
@@ -580,15 +556,13 @@ struct LightReceiver: Sendable {
         let key = SIMD2(cell(center.x), cell(center.y))
         guard let sources = cells[key] else { return nil }
         let revision = queried.revisions[key]?.revision ?? revise(key, sources)
-        return LightQuery(pivot: pivot, center: center, revision: revision, sources: sources)
-    }
+        return LightQuery(pivot: pivot, center: center, revision: revision, sources: sources) }
     private func revise(_ key: SIMD2<Int>, _ sources: [CityPixelLight]) -> UInt64 {
         let old = prior.revisions[key], unchanged = old?.lights == sources
         if !unchanged { Self.revision &+= 1 }
         let revision = unchanged ? old!.revision : Self.revision
         queried.revisions[key] = (sources, revision)
-        return revision
-    }
+        return revision }
     func lights(_ query: LightQuery, extent: Float, zRange: ClosedRange<Float>) -> [CityPixelLight] {
         var result: [CityPixelLight] = [], scores = SIMD4<Float>.zero
         var weakest = 0
@@ -631,13 +605,11 @@ struct LightReceiver: Sendable {
         if let hit = Self.stamps.value(for: key) { return hit }
         let image = build()
         Self.stamps.insert(image, for: key, cost: w * h * 4)
-        return image
-    }
+        return image }
     private func resolution(_ rect: CGRect) -> (Int, Int) {
         let pitch = max(1 / (cameraScale * displayScale), rect.width / 128, rect.height / 128)
         func samples(_ span: CGFloat) -> Int { max(1, Int(ceil(span / pitch))) }
-        return (samples(rect.width), samples(rect.height))
-    }
+        return (samples(rect.width), samples(rect.height)) }
     private func planar(_ pool: Pool, _ receiver: LightReceiver) -> PoolStamp? {
         let light = pool.light, z = receiver.elevation, slab = Float(z) * Self.density
         let center = CGPoint(x: pool.bounds.midX, y: pool.bounds.midY), dz = (light.position.z - slab) / light.radius
@@ -659,8 +631,7 @@ struct LightReceiver: Sendable {
                 return beam.map { amount * Shader.aperture($0, d * scale, 1, filter: filter) } ?? amount
             }
         }
-        return (rect, image, opacity)
-    }
+        return (rect, image, opacity) }
     private func terrain(_ pool: Pool, _ field: Shader.SurfaceField) -> PoolStamp? {
         let light = pool.light, u = CGFloat(Self.density), radius = CGFloat(light.radius) / u
         let p = IsoProjection.project(pool.bounds.midX, pool.bounds.midY, CGFloat(light.position.z) / u)
@@ -685,8 +656,7 @@ struct LightReceiver: Sendable {
                 return beam.map { amount * Shader.aperture($0, d, light.radius, filter: filter) } ?? amount
             }
         }
-        return (rect, image, Double(light.strength(Float(localIntensity))) * 0.66)
-    }
+        return (rect, image, Double(light.strength(Float(localIntensity))) * 0.66) }
     private func illuminate(_ context: inout GraphicsContext, _ shadows: CityLiveDraw?, plane: [PoolStamp], relief: [PoolStamp] = [], opening: Path? = nil) {
         guard !plane.isEmpty || !relief.isEmpty else { shadows?(&context); return }
         func paint(_ canvas: GraphicsContext, _ mask: Bool) {
@@ -708,8 +678,7 @@ struct LightReceiver: Sendable {
         } else { shadows?(&context) }
         var layer = context
         layer.blendMode = .screen
-        paint(layer, false)
-    }
+        paint(layer, false) }
     private static func paint(_ stamps: [PoolStamp], _ layer: inout GraphicsContext, opacity: Double, mask: Bool) {
         for stamp in stamps {
             let power = stamp.opacity, excess = power - 0.58
@@ -722,8 +691,7 @@ struct LightReceiver: Sendable {
         let receiver = LightReceiver(footprint: footprint, elevation: 0, material: .pavement)
         let plane = pools.compactMap { planar($0, receiver) }
         let relief = canyon.map { canyon in pools.compactMap { terrain($0, canyon.paint.lightTerrain) } } ?? []
-        illuminate(&context, shadows, plane: plane, relief: relief, opening: canyon?.opening)
-    }
+        illuminate(&context, shadows, plane: plane, relief: relief, opening: canyon?.opening) }
     func drawPools(context: inout GraphicsContext, receiver: LightReceiver, shadows: CityLiveDraw? = nil) {
         let pad = receiver.footprint
         var result: [PoolStamp] = []
@@ -747,13 +715,9 @@ extension CityRenderer {
                 field.emit(p, color, radius, power, beam: beam, daylightVisible: car.response != nil || car.yieldingToResponse)
             }
         }
-        if stationary != false {
-            gatherStationaryLights(into: field, plan: plan, band: band, chasm: chasm, visible: visible, date: date)
-        }
+        if stationary != false { gatherStationaryLights(into: field, plan: plan, band: band, chasm: chasm, visible: visible, date: date) }
         guard stationary != true else { return }
-        // Keep pulses out of the retained province plate. At closer zooms the
-        // same moving lights also shade the facades drawn later in this pass.
-        gatherIncidentLights(into: field, visible: plan.visibleRect)
+        gatherTransientLights(into: field, visible: plan.visibleRect)
         for agent in frame.agents where visible.contains(IsoProjection.project(agent.x, agent.y, agent.z)) {
             CityVoxelActors.forEachLight(for: agent, field: field, reduceMotion: reduceMotion) { field.emit($0, $1, $2, $3, daylightVisible: agent.duty != nil) }
         }
@@ -784,49 +748,30 @@ extension CityRenderer {
         }
         gatherLeisureLights(into: field, visible: visible, plan: plan)
         gatherShoreLights(into: field, visible: visible)
-        gatherFantasyLights(into: field, frame: frame.fantasy, visible: visible)
-    }
-    private func gatherIncidentLights(into field: CityVoxelFrame, visible: CGRect) {
+        gatherFantasyLights(into: field, frame: frame.fantasy, visible: visible) }
+    private func gatherTransientLights(into field: CityVoxelFrame, visible: CGRect) {
         var budget = 8
-        func ease(_ x: Float) -> Float { let t = unit(x); return t * t * (3 - 2 * t) }
-        func lamp(_ p: SIMD3<Float>, _ color: UInt32, _ radius: Float, _ power: Float) {
+        func lamp(_ p: CGPoint, _ z: CGFloat, _ color: UInt32, _ radius: Float, _ power: Float) {
             let reach = CGFloat(radius) * IsoProjection.s * CGFloat(2).squareRoot()
-            guard budget > 0, power > 0.075,
-                  visible.insetBy(dx: -reach, dy: -reach).contains(IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z))) else { return }
-            field.emit(p, color, radius, power, daylightVisible: true)
-            budget -= 1
+            guard budget > 0, power > 0.075, visible.cityInset(-reach).contains(IsoProjection.project(p.x, p.y, z)) else { return }
+            field.emit(SIMD3(Float(p.x), Float(p.y), Float(z)), color, radius, power, daylightVisible: true)
+            budget -= 1 }
+        for fire in field.directives.world.fires {
+            lamp(fire.point, fire.z + 1.1, 0xFF822F, 7 + min(6, Float(fire.mass)), 1.55 * Float(fire.intensity))
+            if budget == 0 { return }
         }
-        let attack: Float = reduceMotion ? 0.65 : 0.13
-        for event in field.directives.incidents.events {
-            guard budget > 0 else { break }
-            let p = SIMD3(Float(event.point.x), Float(event.point.y), Float(event.z)), t = Float(event.elapsed), heat = unit(Float(event.intensity))
-            switch event.kind {
-            case .thermalStrike:
-                let halo = SIMD3(p.x, p.y, min(10, p.z + 1.7))
-                if event.phase == .charge {
-                    lamp(halo, 0x40D7FF, 19, 0.92 * heat * ease(1 + t / 2))
-                } else if event.phase == .blast {
-                    let flash = ease(t / attack) * (1 - ease(t / 2.4))
-                    lamp(halo, 0x5CDFFF, 24, (0.92 + 1.16 * flash) * (1 - ease(t / 3.5)))
-                    lamp(p + SIMD3(0, 0, 0.8), 0xFFBB6A, 14, 1.34 * flash)
-                    lamp(SIMD3(p.x, p.y, 2.5), 0x64DEFF, 16, 1.95 * flash)
-                }
-            case .activeFire:
-                let flutter: Float = reduceMotion ? 1 : 0.96 + 0.04 * sinf(t * 17)
-                lamp(p + SIMD3(0, 0, 1.1), 0xFF822F, 10, 1.55 * heat * flutter * ease(t / attack) * (1 - ease((t - 6) / 4)))
-            case .carcosaBlight:
-                lamp(p + SIMD3(1.8, 1.8, 1.6), 0xFFD16C, 5.2, 1.18 * heat)
-            case .meteorHandoff:
-                if event.phase == .charge {
-                    let fall = unit(1 + t / Float(CityWorldDirector.meteorFallDuration))
-                    let head = CityWorldDirector.meteorPosition(site: event.point, fall: Double(fall))
-                    lamp(SIMD3(Float(head.x), Float(head.y), p.z + Float(head.z)), 0xFFB663, 14, (0.97 + 0.68 * fall) * heat)
-                } else if event.phase == .blast {
-                    let flash = (0.82 + 1.53 * ease(t / attack)) * (1 - ease(t / 2.4))
-                    lamp(p + SIMD3(0, 0, 1), 0xFFCB85, 20, flash)
-                }
-            default: break
+        let fantasy = field.directives.fantasy, kaiju = fantasy.kaiju
+        if let p = kaiju.target { lamp(p, kaiju.targetZ + 1.7, 0x5CDFFF, 19, Float(0.62 * kaiju.charge + 1.34 * Double(kaiju.skyBeam))) }
+        if let king = fantasy.yellowKing { lamp(king.court.center.cityShift(.init(dx: 1, dy: 1), 1.8), king.floor + 1.6, 0xFFD16C, 5.2, Float(1.18 * king.intensity)) }
+        for meteor in fantasy.meteors {
+            if let fall = meteor.fall {
+                let head = CityWorldDirector.meteorPosition(site: meteor.site, fall: fall)
+                lamp(CGPoint(x: head.x, y: head.y), meteor.z + head.z, 0xFFB663, 14, Float(0.97 + 0.68 * fall))
+            } else if meteor.impact != nil {
+                let fade = unit(1 - Float(meteor.elapsed - CityWorldDirector.meteorFallDuration) / 2.4)
+                lamp(meteor.site, meteor.z + 1, 0xFFCB85, 20, 1.8 * fade * fade)
             }
+            if budget == 0 { break }
         }
     }
     private func gatherStationaryLights(into field: CityVoxelFrame, plan: CityRenderPlan, band: ZoomBand, chasm: CGRect?, visible: CGRect, date: Date) {
@@ -835,11 +780,10 @@ extension CityRenderer {
             let lamp = scape.lamps[i], p = CGPoint(x: lamp.0, y: lamp.1)
             guard !isCivicRoadPoint(lamp, chasm: chasm), roadCondition?.permitsLamp(at: p) != false else { continue }
             let level = streetLampLevel(at: p)
-            if level > 0 {
-                let abyssal = abyssalStreetLamp(at: p)
-                field.emit(SIMD3(Float(p.x), Float(p.y), CityVoxelProps.lanternLightHeight),
-                           abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level))
-            }
+            guard level > 0 else { continue }
+            let abyssal = abyssalStreetLamp(at: p)
+            field.emit(SIMD3(Float(p.x), Float(p.y), CityVoxelProps.lanternLightHeight),
+                       abyssal ? CityVoxelProps.abyssLampColor : 0xffad51, 6.6, Float((abyssal ? 2.15 : 1.72) * level))
         }
         if field.policy.vehicleHeadlightsOn, band != .province {
             let control = scape.trafficControl
@@ -856,7 +800,6 @@ extension CityRenderer {
             let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)
             for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) && vacantLot(for: plot) == nil {
                 gatherRisingScaffoldLights(into: field, plot: plot, date: date)
-                guard power.stage(for: plot.id) != .reclaimed else { continue }
                 let stage = densityStage(for: plot)
                 for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: stage) {
                     if band == .street {
@@ -871,8 +814,7 @@ extension CityRenderer {
             }
         }
         gatherFestivalLights(into: field, plan: plan)
-        gatherCivicLights(into: field, plan: plan)
-    }
+        gatherCivicLights(into: field, plan: plan) }
 }
 
 @MainActor final class CitySurfaceShadows {
@@ -881,8 +823,7 @@ extension CityRenderer {
     nonisolated init() {}
     func isRising(_ building: BuildingSpec, on plot: CityPlot) -> Bool { rising[plot.id]?.contains(building) == true }
     func add(on id: String? = nil, _ draw: @escaping CityLiveDraw) {
-        if let id { surfaces[id, default: []].append(draw) } else { ground.append(draw) }
-    }
+        if let id { surfaces[id, default: []].append(draw) } else { ground.append(draw) } }
     func drawGround(in context: inout GraphicsContext) { for draw in ground { draw(&context) } }
     func drawPodium(_ plot: CityPlot, in context: inout GraphicsContext) { drawSurface(plot.id, in: &context) }
     func drawSurface(_ id: String, in context: inout GraphicsContext) { for draw in surfaces[id] ?? [] { draw(&context) } }
@@ -892,32 +833,22 @@ extension CityRenderer {
     func shadowPainter(_ lighting: CityLighting.Sample) -> Self {
         var renderer = self
         renderer.shadowLighting = lighting
-        return renderer
-    }
+        return renderer }
     func receiver(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> String? {
         receivingPlot(x: x, y: y, z: z, plan: plan)?.id }
     func receivingPlot(x: CGFloat, y: CGFloat, z: CGFloat, plan: CityRenderPlan) -> CityPlot? {
         guard z >= CityScale.plotSlabHeight else { return nil }
-        return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d }
-    }
+        return plan.visiblePlots.first { !$0.isCivic && x >= $0.x && x < $0.x + $0.w && y >= $0.y && y < $0.y + $0.d } }
     static func surfacePath(x: CGFloat, y: CGFloat, w: CGFloat, d: CGFloat, z: CGFloat) -> Path {
-        Path { path in
-            path.move(to: IsoProjection.project(x, y, z))
-            path.addLine(to: IsoProjection.project(x + w, y, z))
-            path.addLine(to: IsoProjection.project(x + w, y + d, z))
-            path.addLine(to: IsoProjection.project(x, y + d, z))
-            path.closeSubpath()
-        }
-    }
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, z) }
+        return Path { $0.cityQuad(p(x, y), p(x + w, y), p(x + w, y + d), p(x, y + d)) } }
     func groundReceiver(_ context: GraphicsContext, chasm: CGRect?) -> GraphicsContext {
         var canvas = context
         canvas.clip(to: staticPaths.ground)
         if chasm != nil, let canyon = staticPaths.canyon { canvas.clip(to: canyon.opening, options: .inverse) }
-        return canvas
-    }
+        return canvas }
     nonisolated static func pavementCastAnchor(_ p: CGPoint, height: CGFloat, geometry: CityLighting.GeometryKey) -> CGPoint {
         let dx = CGFloat(geometry.shadowXQuarterUnits) * height / 40, dy = CGFloat(geometry.shadowYQuarterUnits) * height / 40
-        return CGPoint(x: p.x + (dx - dy) * IsoProjection.s, y: p.y + (dx + dy) * IsoProjection.fy)
-    }
+        return CGPoint(x: p.x + (dx - dy) * IsoProjection.s, y: p.y + (dx + dy) * IsoProjection.fy) }
     static let shadowInk = Color(red: 16 / 255, green: 17 / 255, blue: 38 / 255)
 }

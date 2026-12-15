@@ -288,9 +288,12 @@ power, look for green ripples on the water below them and in the Golem's
 clearing. The disconnected shroud hides this signal.
 
 At 78°C or sustained peak power the thermal beast looks for a clear approach
-to the hot tower. As its spines light up, pedestrians run for cover and
-drivers yield to a fire engine. Follow the water jets to see which upper
-floor was hit. An amber repair van instead of a fire engine can mean a
+to the hot tower. Pedestrians run for cover as its spines light up. The
+blast leaves a breach in the wall. Fire spreads until it runs out of fuel
+or water puts it out. Engines aim at the hottest flames and stay for five
+seconds after the fire dies down. A burning or ruined substation can darken
+the block, and rubble can force traffic to detour.
+An amber repair van instead of a fire engine can mean a
 running job has sustained low GPU use. At 90% GPU occupancy the abyss stirs
 with three jobs waiting; at four, look beyond the rocky rim for Cthulhu.
 The saucer visits mapped, live harness leases.
@@ -410,7 +413,8 @@ Each scenario (`colby-full-day`, `colby-full-night`, `demo-full-day`,
 `<scenario>.json` with the cold first frame, mean, p50 and p95 of the
 steady frames, a per-phase breakdown and voxel cache misses per frame, plus
 the cold and last frames as PNGs. `sim-tick` times 120 simulation ticks on
-the Colby and demo worlds. To run one scenario, use
+the Colby and demo worlds and reports their grid dimensions. The `sim.world`
+phase measures the fixed-step material simulation. To run one scenario, use
 `.build/release/ColbyGPUCluster --bench-city street-night --bench-out /tmp/city-bench --bench-frames 30`.
 
 ## Data contract

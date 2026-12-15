@@ -13,7 +13,7 @@ final class BuildingEffectsTests: XCTestCase {
         }
     }
 
-    func testThermalStrikeExcavatesOnlyItsTargetThenHeals() {
+    func testStrikeDamagePersistsAcrossCycles() throws {
         let node = ClusterNode(name: "tower", gres: [], state: "allocated", status: .busy, stateLabel: "Allocated", jobs: [])
         let building = BuildingSpec(ox: 1, oy: 2, bw: 4, bd: 4, h: 8, crackSeed: false, facade: RGB(r: 198, g: 175, b: 147),
                                     tiers: [.init(f0: 0, f1: 1, inset: 0)])
@@ -30,24 +30,117 @@ final class BuildingEffectsTests: XCTestCase {
             let y = Int(image.anchor.y + (point.y - IsoProjection.oy) * scale)
             return image.pixels[y * image.width + x].z * 2 }
         let healthy = render(), intact = tower.silhouetteKey(plotID: plot.id)
-        activity.aim(pose, scorch: 1, id: .init(plotID: plot.id, slot: 1), origin: origin)
+        let other = BuildingID(plotID: plot.id, slot: 1)
+        var state = WorldState(field: .init(w: 20, h: 20))
+        state.plots[plot.id] = .init(buildings: [.init(id: id), .init(id: other)])
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        state.advance(to: start)
+        func beam(_ state: inout WorldState, _ date: Date) -> [Int] {
+            state.latch(at: date, pose: pose, plots: [plot], signals: .init(), showcase: nil, crater: nil)
+            return []
+        }
+        state.advance(to: start + 3, inputs: beam)
+        let first = state.snapshot()
+        activity.breaches = try XCTUnwrap(first.building(other)).breaches
         XCTAssertEqual(tower.silhouetteKey(plotID: plot.id), intact)
-        activity.aim(pose, scorch: 1, id: id, origin: origin)
+        activity.breaches = try XCTUnwrap(first.building(id)).breaches
+        XCTAssertEqual(activity.breaches.count, 1)
         let blasted = render(), silhouette = tower.silhouetteKey(plotID: plot.id)
         XCTAssertNotEqual(silhouette, intact)
         XCTAssertFalse(tower.separateFittings)
         XCTAssertLessThan(depth(blasted), depth(healthy) - 12, "The ray through the targeted facade must reach the recessed interior")
         XCTAssertTrue(blasted.pixels.contains { $0.z > 70 && $0.color == CityVoxelRuins.char && $0.material == .slate })
         XCTAssertTrue(blasted.pixels.contains { $0.z > 70 && $0.color == CityVoxelRuins.emberCore && $0.emission > 180 })
-        activity.aim(pose, scorch: 0.01, id: id, origin: origin)
-        XCTAssertEqual(tower.silhouetteKey(plotID: plot.id), silhouette)
-        activity.aim(pose, scorch: 0, id: id, origin: origin)
-        XCTAssertEqual(tower.silhouetteKey(plotID: plot.id), intact)
-        XCTAssertTrue(tower.separateFittings)
-        let healed = render()
-        XCTAssertEqual(healed.anchor, healthy.anchor)
-        XCTAssertTrue(healed.pixels.elementsEqual(healthy.pixels) {
-            $0.alpha == $1.alpha && $0.z == $1.z && $0.color == $1.color && $0.emission == $1.emission })
+        state.advance(to: start + 32, inputs: beam)
+        let damaged = try XCTUnwrap(state.snapshot().building(id))
+        XCTAssertEqual(damaged.breaches.count, 2)
+        XCTAssertEqual(damaged.integrity, 0.4, accuracy: 0.001)
+        state.advance(to: start + 332)
+        let cooled = try XCTUnwrap(state.snapshot().building(id))
+        XCTAssertEqual(state.log.events.filter { $0 == .thermalStrike(id, hit) }.count, 2)
+        XCTAssertEqual(cooled.integrity, damaged.integrity)
+        XCTAssertEqual(cooled.breaches.map(\.texel), damaged.breaches.map(\.texel))
+        XCTAssertTrue(cooled.breaches.allSatisfy { $0.burn == 0 })
+        XCTAssertEqual(first.building(id)?.breaches.first?.burn, 255)
+        activity.breaches = cooled.breaches
+        XCTAssertFalse(tower.separateFittings)
+        XCTAssertLessThan(depth(render()), depth(healthy) - 12)
+    }
+
+    private let epoch = Date(timeIntervalSinceReferenceDate: 0)
+    private func strip() -> WorldState {
+        var state = WorldState(field: .init(w: 20, h: 1), seed: 32)
+        for i in 0..<10 { state.field.fuel[i] = 255 }
+        state.ignite(0)
+        state.advance(to: epoch)
+        return state
+    }
+
+    func testFireBurnsOutByFuelNotTime() {
+        var state = strip()
+        state.advance(to: epoch + 600)
+        let ignitions = state.log.events.compactMap { if case .ignite(let cell) = $0 { return Int(cell) }; return nil }
+        XCTAssertEqual(Set(ignitions), Set(0..<10))
+        XCTAssertTrue(state.field.fuel[0..<10].allSatisfy { $0 == 0 })
+        XCTAssertTrue(state.field.fire.allSatisfy { $0 == 0 })
+        XCTAssertTrue(state.field.scorch[0..<10].allSatisfy { $0 > 0 })
+        XCTAssertTrue(state.field.scorch[10...].allSatisfy { $0 == 0 })
+    }
+
+    func testHoseBeatsBurnout() {
+        var state = strip()
+        state.ignite(9)
+        state.advance(to: epoch + 0.25) { _, _ in [0] }
+        XCTAssertLessThan(state.field.fire[0], 13)
+        XCTAssertGreaterThan(state.field.fire[9], 76)
+        XCTAssertGreaterThan(state.field.fuel[0], 200)
+        XCTAssertGreaterThan(state.field.water[1], 140)
+        XCTAssertEqual(state.field.water[2], 0)
+    }
+
+    func testRainSuppressesSpread() {
+        func reached(_ wet: Bool) -> Int {
+            var state = strip()
+            state.advance(to: epoch + 60, wet: wet)
+            return state.field.scorch.filter { $0 > 0 }.count
+        }
+        XCTAssertLessThan(reached(true), reached(false))
+    }
+
+    private func digest(_ state: WorldState) -> Int {
+        var hash = Hasher()
+        let f = state.field
+        for channel in [f.heat, f.fire, f.fuel, f.water, f.scorch, f.rubble, f.infection, f.blight, f.moss, f.power, f.waterLevel, f.sealed] {
+            hash.combine(channel)
+        }
+        hash.combine(f.active)
+        hash.combine(f.activeBits)
+        return hash.finalize()
+    }
+
+    func testFixedStepDeterminism() {
+        var jump = strip()
+        jump.advance(to: epoch + 10)
+        XCTAssertEqual(jump.clock.step, 40)
+        XCTAssertLessThan(jump.field.fuel[0], 100)
+        for fps in [60, 24] {
+            var state = strip()
+            for frame in 1...(10 * fps) { state.advance(to: epoch + Double(frame) / Double(fps)) }
+            XCTAssertEqual(state.clock.simTime, 10)
+            XCTAssertEqual(digest(state), digest(jump))
+        }
+    }
+
+    func testPausedClockFreezesState() {
+        var state = strip()
+        state.advance(to: epoch + 2)
+        let before = digest(state)
+        state.advance(to: epoch + 602, paused: true)
+        XCTAssertEqual(state.clock.simTime, 2)
+        XCTAssertEqual(digest(state), before)
+        state.advance(to: epoch + 602.25)
+        XCTAssertEqual(state.clock.simTime, 2.25)
+        XCTAssertNotEqual(digest(state), before)
     }
 
     func testExhaustOnlyThrowsSparksAtTheHotThreshold() {

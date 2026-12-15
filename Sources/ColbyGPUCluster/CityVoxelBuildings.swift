@@ -92,10 +92,8 @@ enum CityVoxelBuildings {
   private static let paper: UInt32 = 0xeed9ad, gold: UInt32 = 0xffbe63, beaconGold: UInt32 = 0xffd27a, crownHeadroom = 151
   enum State: String, Sendable { case free, allocated, drained, unknown, building }
   struct Activity { let state: State, heat: Int, owner: Bool
-    var ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, strike: Texel?
-    mutating func aim(_ pose: KaijuPose, scorch: Double, id: BuildingID, origin: CGPoint) {
-      guard scorch > 0, pose.strike == id, let p = pose.target else { strike = nil; return }
-      strike = .init(Scale.texels(p.x - origin.x), Scale.texels(p.y - origin.y), Scale.texels(pose.targetZ)) } }
+    var ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = []
+    var intact: Bool { ruin == nil && decay == .maintained && breaches.isEmpty } }
   enum ScaffoldFace: CaseIterable, Sendable { case front, right, back, left
     var alongX: Bool { self == .front || self == .back } }
   struct Design: Sendable { let district: CityDistrict, slot: Int, seed: UInt32, w, d, height: Int, facade: UInt32, variants: Int, scaffoldFace: ScaffoldFace, kickoffPallet: SIMD2<Int>?
@@ -551,7 +549,7 @@ enum CityVoxelBuildings {
               d: CGFloat(design.d + rear + front) / texels, z0: foundationZ, z1: CGFloat(top) / texels).projectedBounds }
   static func lights(_ design: Design, building: BuildingSpec, activity: Activity, night: Double,
              era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, plan: BuildingPlan? = nil, complete: Bool = true) -> [CityPixelLight] { let light = CityWindowLight(darkness: night)
-    guard activity.strike == nil, light.isOn, activity.decay == .maintained, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
+    guard activity.breaches.isEmpty, light.isOn, activity.decay == .maintained, activity.ruin?.dark != true, activity.state != .drained, activity.state != .unknown else { return [] }
     let night = Float(light.amount), cold = activity.isStalled
     func source(_ p: XYZ, _ tint: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { .init(position: p, color: tint, radius: radius, intensity: night * power) }
     if activity.ruin == .quarantined { guard activity.warning != 0 else { return [] }
@@ -578,7 +576,7 @@ enum CityVoxelBuildings {
   enum Layer { case combined, shell, fittings }
   static func stack(design: Design, building: BuildingSpec, activity: Activity, height: Int, complete: Bool,
             era: CityRuntimeEra = .idle, layout planned: RoofLayout? = nil, masonry: Masonry? = nil, layer: Layer = .combined) -> Voxels {
-    let ruin = activity.ruin, decay = activity.decay, healthy = ruin == nil && decay == .maintained && activity.strike == nil, scaffold = healthy
+    let ruin = activity.ruin, decay = activity.decay, healthy = activity.intact, scaffold = healthy
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) : nil
     var painter = Painter(design: design, activity: activity, era: complete && healthy && layer != .shell ? era : .idle, scaffoldFace: layer == .shell ? nil : scaffold?.design.scaffoldFace)
     if layer == .fittings && !healthy { return painter.stack }
@@ -605,9 +603,10 @@ enum CityVoxelBuildings {
         painter.eraLayers(roof, crown: layout.crown)
         if activity.state == .building { painter.barrier() } }
       if !temporary, let scaffold { painter.scaffold(scaffold) } }
-    if let shell, activity.strike != nil || decay != .maintained {
-      StructuralDamage(span: roof, bottom: slab, seed: design.seed).breach(&painter.stack, stage: decay, strike: activity.strike,
-          inventory: shell.inventory, root: shell.tiers.first?.halls.first?.span) }
+    if let shell {
+      let damage = StructuralDamage(span: roof, bottom: slab, seed: design.seed), root = shell.tiers.first?.halls.first?.span
+      if decay != .maintained { damage.breach(&painter.stack, stage: decay, root: root) }
+      for breach in activity.breaches { damage.breach(&painter.stack, stage: decay, impact: breach, inventory: shell.inventory, root: root) } }
     return painter.stack }
   static func units(_ world: CGFloat) -> Int { Scale.texels(world) }
   private struct Painter: CityVoxelMason { let design: Design, activity: Activity, era: CityRuntimeEra, scaffoldFace: ScaffoldFace?

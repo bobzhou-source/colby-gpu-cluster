@@ -386,7 +386,8 @@ extension CityRenderer {
     func drawVoxelCivicSilo(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample, shadow: Bool) { drawCivic(&context, plot, sample, shadow, silo: true) }
     private func drawCivic(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, _ shadow: Bool, silo: Bool, wing: Int? = nil, clearCourt: Bool = false) {
         let type = plot.civicArchetype, pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
-        let at = IsoProjection.project(pivot.x, pivot.y), look = Civic.Look(plot: plot, ruin: ruinTier(for: plot), decay: power.stage(for: plot.id), crashed: !powered)
+        let ruin = civicCollapsed(plot) ? RuinTier.collapsed : ruinTier(for: plot)
+        let at = IsoProjection.project(pivot.x, pivot.y), look = Civic.Look(plot: plot, ruin: ruin, decay: power.stage(for: plot.id), crashed: !powered)
         let court = clearCourt ? CGPoint(x: plot.w / 2, y: plot.d / 2).citySquare(Prop.crashedIslandCourtRadius) : nil
         let suffix = wing.map { ".wing.\($0)" } ?? "", cleared = clearCourt ? ".court.\(plot.w).\(plot.d)" : "", key = look.key(type, silo: silo) + suffix + cleared
         func build() -> CityVoxelStack { silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: wing, clearCourt: court) }
@@ -395,7 +396,7 @@ extension CityRenderer {
         let lights = Civic.siloLanternLights(type, from: pivot, power: lighting.lamps)
         drawVoxel(context: &context, key: key, at: at, extraLights: lights, nearbyLights: !silo, emission: lighting.mask, build: build) }
     private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, silo: Bool = false, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
-        guard powered, !power.brownout(plot.id) else { return (.empty, 0) }
+        guard powered, !power.brownout(plot.id), !siteAwaitingReplacement(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
         let lamps = Civic.lanternPower * Float(light.amount)
         if let ruin = look.map(\.ruin) ?? ruinTier(for: plot) {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0
@@ -454,57 +455,60 @@ extension StructuralDamage {
             s.box(p.x, p.y, level, p.w, p.d, 6, hot ? 0x492923 : Ruins.burntTimber, material: .wood, ao: 31)
             if step == 3 { s.box(p.x, p.y, level + 2, p.w, p.d, 3, hot ? 0xBB4624 : Ruins.splinter, material: .wood, emission: hot ? 132 : 0) } } }
     /// Remove the *entire* window kit, punch back through the wall and reveal incandescent jambs.
-    private func blowOutWindows(_ s: inout Voxels, _ inventory: MasonryInventory, at p: Texel, radius: Int) {
+    private func blowOutWindows(_ s: inout Voxels, _ inventory: MasonryInventory, at p: Texel, radius: Int, burn: Int) {
         for o in inventory.openings where abs(o.position.z - p.z) < radius {
             let a = o.position, u = o.side ? a.y : a.x, v = o.side ? a.x : a.y
             guard abs(u - (o.side ? p.y : p.x)) < radius, abs(v - (o.side ? p.x : p.y)) < radius else { continue }
             let x = u - o.width / 2, y = v - 15, z = o.sill, w = o.width, h = o.height
             carve(&s, o.side ? y : x, o.side ? x : y, z, o.side ? 36 : w, o.side ? w : 36, h, soot: 4)
-            s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 2 : w, o.side ? w : 2, h, 0x9D3017, emission: 142)
-            s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 4 : w, o.side ? w : 4, 4, Ruins.emberCore, emission: 232) } }
-    func breach(_ s: inout Voxels, stage: AbandonmentStage, strike: Texel? = nil, inventory: MasonryInventory? = nil, root: Pavilion.RoofSpan? = nil) {
-        let hot = strike != nil, small = !hot && stage == .weathered, wall = root ?? span
+            s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 2 : w, o.side ? w : 2, h, burn == 0 ? Ruins.char : 0x9D3017, emission: UInt8(142 * burn / 3))
+            s.box(o.side ? y : x, o.side ? x : y, z, o.side ? 4 : w, o.side ? w : 4, 4, burn == 0 ? Ruins.char : Ruins.emberCore, emission: UInt8(232 * burn / 3)) } }
+    static func breachKey(_ breaches: [Breach]) -> String {
+        breaches.reduce(into: "") { key, b in key += ":b\(b.texel.x),\(b.texel.y),\(b.texel.z),\(b.radius),\(b.burn >> 6)" } }
+    func breach(_ s: inout Voxels, stage: AbandonmentStage, impact: Breach? = nil, inventory: MasonryInventory? = nil, root: Pavilion.RoofSpan? = nil) {
+        let strike = impact.map { Texel(Int($0.texel.x), Int($0.texel.y), Int($0.texel.z)) }, burn = impact.map { Int($0.burn >> 6) } ?? 0
+        let blasted = strike != nil, small = !blasted && stage == .weathered, wall = root ?? span
         let side = strike.map { span.maxX - $0.x < span.maxY - $0.y } ?? false
         let length = side ? span.d : span.w, depth = side ? span.w : span.d, height = max(12, span.z - bottom)
         let center = strike.map { span.along($0, side: side) } ?? length * (43 + noise(7) % 19) / 100
-        let radius = max(9, length * (hot ? 36 : small ? 10 : 23) / 100), mid = min(length - radius / 2, max(radius / 2, center))
+        let radius = max(9, min(length / 2, impact.map { Int($0.radius) } ?? length * (small ? 10 : 23) / 100))
+        let mid = min(length - radius / 2, max(radius / 2, center))
         let fall = small ? 8 : min(height / 2, max(24, height / 4)), hitZ = min(span.z, strike?.z ?? span.z), top = Int(s.heightRange.upperBound) + 1
-        if let strike, let inventory { blowOutWindows(&s, inventory, at: strike, radius: radius + 24) }
-        if hot {
+        if let strike, let inventory { blowOutWindows(&s, inventory, at: strike, radius: radius + 24, burn: burn) }
+        if blasted {
             // Flash-char the exposed shell beyond the lip, including roof trim and glazing.
             let collar = span.course(!side, mid - radius - 10, depth / 5, 2 * radius + 20, depth + 32)
             s.carve(x: collar.x, y: collar.y, z: hitZ - fall, w: collar.w, d: collar.d, h: top - hitZ + fall, char: Ruins.char)
         }
         // Excavate, temper the surviving rock, then add debris without singeing the new joists.
-        let count = small ? 5 : 13, passes = hot ? 3 : 2
+        let count = small ? 5 : 13, passes = blasted ? 3 : 2
         for pass in 0..<passes { for i in 0..<count {
             let a = mid - radius + 2 * radius * i / count, b = mid - radius + 2 * radius * (i + 1) / count
             let n = noise(i), edge = abs(2 * i + 1 - count), bowl = 100 - edge * edge * 80 / (count * count)
-            let recess = depth * (small ? 24 : hot ? 79 : 60) / 100, rear = max(4, depth - recess * bowl / 100 - n % (hot ? 20 : 9))
+            let recess = depth * (small ? 24 : blasted ? 79 : 60) / 100, rear = max(4, depth - recess * bowl / 100 - n % (blasted ? 20 : 9))
             let shoulder = (span.z - hitZ) * (100 - bowl) / 100
             let z = max(bottom + 6, hitZ + shoulder - fall * bowl / 100 + n % max(3, fall / 4))
             if pass == 0 {
                 let cut = span.course(!side, a, rear, b - a, depth + 36 - rear)
-                carve(&s, cut.x, cut.y, z, cut.w, cut.d, top - z, soot: hot ? 6 : 2)
+                carve(&s, cut.x, cut.y, z, cut.w, cut.d, top - z, soot: blasted ? 6 : 2)
                 continue }
             if pass < passes - 1 {
                 for j in 0..<3 {
                     let chip = noise(i * 19 + j), level = z + (top - z) * j / 3
                     let seam = span.course(!side, a + chip % max(1, (b - a) / 2), rear - 6 - chip % 3, max(3, (b - a) * (3 + chip % 5) / 8), 9 + chip % 4)
                     s.carve(x: seam.x, y: seam.y, z: level, w: seam.w, d: seam.d, h: max(3, (top - z) * (2 + chip % 4) / 16),
-                            char: chip % 3 == 0 ? Ruins.ember : 0xA94324, glow: chip % 3 == 0 ? 172 : 97) }
+                            char: burn == 0 ? Ruins.char : chip % 3 == 0 ? Ruins.ember : 0xA94324, glow: UInt8((chip % 3 == 0 ? 172 : 97) * burn / 3)) }
                 continue }
             let floor = span.course(!side, a, rear, b - a, depth - rear)
-            s.box(floor.x, floor.y, z - 2, floor.w, floor.d, 3, n % 2 == 0 ? Ruins.char : hot ? 0x774333 : 0x514346, material: .stone, ao: 41)
-            if hot { for j in 0..<3 {
-                let chip = noise(i * 19 + j)
+            s.box(floor.x, floor.y, z - 2, floor.w, floor.d, 3, n % 2 == 0 ? Ruins.char : blasted ? 0x774333 : 0x514346, material: .stone, ao: 41)
+            if blasted { for j in 0..<3 {
+                let chip = noise(i * 19 + j), glow = chip % 3 == 0 ? UInt8(241 * burn / 3) : 0
                 let brick = span.course(!side, a + chip % max(1, b - a), rear + chip % max(1, depth - rear - 4), 5 + chip % 8, 5 + chip % 7)
-                s.box(brick.x, brick.y, z + 1, brick.w, brick.d, 2 + chip % 10, chip % 3 == 0 ? Ruins.emberCore : Ruins.char,
-                      material: .slate, emission: chip % 3 == 0 ? 241 : 0) } }
+                s.box(brick.x, brick.y, z + 1, brick.w, brick.d, 2 + chip % 10, glow == 0 ? Ruins.char : Ruins.emberCore, material: .slate, emission: glow) } }
             if !small && i % 3 == 1 {
                 let reach = max(5, (depth - rear) * (3 + n % 5) / 10)
-                exposeRafters(&s, side: side, u: a, rear: rear, z: z + max(8, (span.z - z) * (hot ? 3 : 2) / 4), reach: reach, hot: hot) } } }
-        if !hot {
+                exposeRafters(&s, side: side, u: a, rear: rear, z: z + max(8, (span.z - z) * (blasted ? 3 : 2) / 4), reach: reach, hot: burn > 0) } } }
+        if !blasted {
             Ruins.tuft(&s, x: wall.x + wall.w / 4, y: wall.maxY + 3, z: bottom, size: 8)
             if small { return }
             for side in [false, true] { for root in [14, 73] {
@@ -512,7 +516,7 @@ extension StructuralDamage {
                     let p = wall.facade(side, along: (side ? wall.d : wall.w) * root / 100 + noise(z) % 6, out: -3, width: 8 + z % 4, depth: 8)
                     s.paint(p.x, p.y, z, p.w, p.d, 8, .leaf(z.isMultiple(of: 12) ? 0x829A53 : Ruins.leaf)) } } } }
         let p = wall.point(side, mid, bottom, out: 6)
-        Self.scatterRubble(&s, x: p.x, y: p.y, z: bottom, width: side ? 25 : radius, depth: side ? radius : 25, rise: 14, seed: seed, hot: hot) }
+        Self.scatterRubble(&s, x: p.x, y: p.y, z: bottom, width: side ? 25 : radius, depth: side ? radius : 25, rise: 14, seed: seed, hot: burn > 0) }
     // Back, left, front, right. Zero is a missing section, including the near corner.
     private static let fractures = [[14, 37, 53, 86, 57, 29, 0, 0, 20, 11],
                                     [11, 10, 0, 0, 19, 48, 30, 15, 0, 0],

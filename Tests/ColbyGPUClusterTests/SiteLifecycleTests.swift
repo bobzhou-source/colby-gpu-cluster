@@ -506,7 +506,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         let sky = CitySkyOmens(signals: signals, showcase: nil)
         XCTAssertFalse(sky.carcosa)
         XCTAssertFalse(sky.doomsday)
-        let power = CityBlockPower(circuits: signals.circuits, ruinTiers: signals.ruinTiers, events: events,
+        let power = CityBlockPower(world: WorldState(field: .init(w: 1, h: 1)).snapshot(), ruinTiers: signals.ruinTiers, events: events,
                                    date: date, notice: nil, reduceMotion: false, sites: [:], repairPlots: signals.repairPlots)
         XCTAssertEqual(power.repairPlots, [site.id])
         XCTAssertNotNil(power.failure(site.id))

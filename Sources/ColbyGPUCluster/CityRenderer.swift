@@ -113,29 +113,27 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
   init(scape: CityScape, staticPaths: CitySceneStaticPaths, reduceMotion: Bool, densityStages: [String: Int] = [:], isInteracting: Bool = false) {
     (self.scape, self.staticPaths, self.reduceMotion) = (scape, staticPaths, reduceMotion)
     (self.densityStages, self.isInteracting) = (densityStages, isInteracting) }
-  static func impactCamera(_ camera: CityCamera, size: CGSize, band: ZoomBand, incidents: CityIncidentField, reduceMotion: Bool, interacting: Bool) -> CityCamera {
+  var worldSnapshot: WorldSnapshot? { voxelFrame?.directives.world }
+  static func impactCamera(_ camera: CityCamera, size: CGSize, band: ZoomBand, fantasy: CityFantasyFrame, reduceMotion: Bool, interacting: Bool) -> CityCamera {
     guard !reduceMotion, !interacting, band != .province else { return camera }
     let viewport = CGRect(origin: .zero, size: size), center = viewport.cityCenter
     var result = camera, peak = 0.0
-    for event in incidents.events where event.kind == .thermalStrike || event.kind == .meteorHandoff {
-      let t = event.elapsed
-      guard (0..<0.34).contains(t) else { continue }
-      let point = camera.apply(event.point.raised(event.z))
-      guard viewport.padded(22, 22).contains(point) else { continue }
-      let force = min(1, t * 32) * exp(-9 * t) * (1 - t / 0.34)
-      guard force > peak else { continue }
+    func shake(_ site: CGPoint, _ z: CGFloat, _ t: Double) {
+      guard (0..<0.34).contains(t) else { return }
+      let point = camera.apply(site.raised(z)), force = min(1, t * 32) * exp(-9 * t) * (1 - t / 0.34)
+      guard force > peak, viewport.padded(22, 22).contains(point) else { return }
       let dx = center.x - point.x, dy = center.y - point.y, span = max(25, hypot(dx, dy))
       result.translation = .init(width: camera.translation.width + (0.3 + 3.1 * dx / span) * force * cos(t * 25),
                                  height: camera.translation.height + (2.8 + 0.6 * dy / span) * force * cos(t * 22))
-      peak = force
-    }
-    return result
-  }
+      peak = force }
+    if let target = fantasy.kaiju.target { shake(target, fantasy.kaiju.targetZ, fantasy.kaiju.elapsed) }
+    for meteor in fantasy.meteors where meteor.impact != nil { shake(meteor.site, meteor.z, meteor.elapsed - Director.meteorFallDuration) }
+    return result }
   func drawLiveOverlay(context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera inputCamera: CityCamera, band: ZoomBand, frame: CityFrameState,
     refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?, bubble: CityWhyBubble?, route: CityRoute? = nil, hitSink: CitySceneHitSink? = nil, tooltipHUD: [CGRect] = []) {
     var renderer = self
     let directives = frame.directives, seconds = date.timeIntervalSinceReferenceDate
-    let camera = Self.impactCamera(inputCamera, size: size, band: band, incidents: directives.incidents, reduceMotion: reduceMotion, interacting: isInteracting)
+    let camera = Self.impactCamera(inputCamera, size: size, band: band, fantasy: directives.fantasy, reduceMotion: reduceMotion, interacting: isInteracting)
     (renderer.telemetry, renderer.power, renderer.storm) = (directives.telemetry, directives.power, frame.mood.tier == .storm)
     (renderer.buildingPlans, renderer.occupiedRooms) = (frame.buildingPlans, frame.occupiedRooms)
     (renderer.sitePoses, renderer.roadCondition) = (frame.sitePoses, frame.roadCondition)
@@ -213,6 +211,8 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     drawMoodGround(&pavement, pass)
     drawMeadowWind(&pavement, frame: frame, band: band, visible: visible, time: fxTime, sample: sample)
     drawGolemMeadow(pavement, pass)
+    let snapshot = frame.directives.world
+    drawWorldDecals(pavement, field: snapshot.field, visible: visible)
     func stationary(queue: inout DrawQueue, sink: HitSink?) { let start = CityFrameProfiler.start()
       enqueueStaticWorld(pass, into: &queue, sink: sink)
       enqueueVoxelTerrain(queue: &queue, plan: plan)
@@ -232,7 +232,8 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
       let key = CityProvincePlate.Key(layout: staticPaths.agentLayoutID, observation: scape.observationID, camera: camera,
         size: size, scale: displayScale, sample: sample, weather: mood.tier, flash: pass.flash > 0.02,
         still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras,
-        shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court)
+        shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
+        structureRevision: snapshot.structureRevision, decalRevision: snapshot.field.revision, powerRevision: power.revision)
       retained = CityProvincePlate.render(key: key, enqueue: stationary, shadows: staticShadows)
       voxelFrame.beginMovingLayer() }
     lights(stationary: false)
@@ -261,7 +262,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
       if let id = actor.plotID, actor.activity == .kite || actor.activity == .dogWalk || actor.activity == .ballGame { players[id, default: []].append(actor) } }
     for plot in plan.visiblePlots {
       if vacantLot(for: plot) != nil { continue }
-      if !plot.isCivic, ruinTier(for: plot) == nil, let transition = frame.construction[plot.id] {
+      if !plot.isCivic, !siteAwaitingReplacement(plot.id), ruinTier(for: plot) == nil, let transition = frame.construction[plot.id] {
         let rising = Self.constructionRising(plot: plot, transition: transition), footprint = rising.reduce(CGRect.null) { $0.union(plot.footprint(of: $1.building)) }
         let site = footprint.isNull ? plot.slabRect : footprint, slab = Units.plotSlabHeight, top = slab + (rising.lazy.map(\.to).max() ?? 4) + 1.4
         let extent = region(site.minX - 1, site.minY - 1, site.width + 2.6, site.height + 2), entity = Entity("construction-\(plot.id)", .init(site.origin, slab), box: site.cityBox(slab, top),
@@ -418,6 +419,17 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     CityFrameProfiler.stop(.skyFX, skyStart)
     return titanBounds
   }
+  private static let decalInks: [(WorldField.DecalLevel, UInt32, Double)] = [
+    (.scorch(false), 0x342629, 0.43), (.scorch(true), 0x2A2226, 0.68),
+    (.rubble(false), 0x51464A, 0.65), (.rubble(true), 0x74665E, 0.87),
+    (.blight(false), 0x584234, 0.46), (.blight(true), 0x88783D, 0.73),
+    (.moss(false), 0x526945, 0.48), (.moss(true), 0x6D8A4B, 0.73),
+    (.infection(false), 0x6A5943, 0.42), (.infection(true), 0x8B7D48, 0.66),
+    (.flood(false), 0x336C69, 0.38), (.flood(true), 0x274C57, 0.67)]
+  private func drawWorldDecals(_ ink: CanvasInk, field: WorldField, visible: CGRect) {
+    guard !field.decals.isEmpty else { return }
+    for (level, color, opacity) in Self.decalInks {
+      if let path = field.decals[level], visible.intersects(path.boundingRect) { ink.paint(path, FX.color(color).opacity(opacity)) } } }
   // MARK: - Shared drawing primitives
   private typealias MaterialPass = @MainActor (CityRenderer, inout CanvasInk) -> Void
   private func composite(_ queue: inout DrawQueue, _ entity: Entity, _ pass: Pass, casts: Bool = true, receiver: String? = nil, opacity: Double = 1, paint: @escaping MaterialPass) {
@@ -634,7 +646,7 @@ extension CityRenderer {
       queue.enqueue(Entity(sortKey: plot.x + plot.y, box: slab, screenBounds: bounds, hitTarget: interactive ? .plot(plot.id) : nil, hitsProjectedBox: interactive)) { ink in
         if let vacant { drawVacantLot(&ink, plot, vacant) }
         else { drawPlotSlab(&ink, plot, pass, shadows: shadows, court: court) } }
-      guard vacant == nil, !handoffWiped(plot.id) else { continue }
+      guard vacant == nil, !siteAwaitingReplacement(plot.id) else { continue }
       for building in visiblePavilions(for: plot) where court?.intersects(plot.footprint(of: building)) != true { var envelope = Buildings.worldBounds(plot: plot, building: building)
         if let top = pavilionShellTop(plot: plot, building: building) { envelope.maxZ = top }
         let screen = envelope.projectedBounds
@@ -707,7 +719,7 @@ extension CityRenderer {
     drawVoxel(context: &ink, key: "site.vacant.\(w).\(d).\(stage.rawValue).\(seed)", at: project(plot.x, plot.y),
               scale: scale, nearbyLights: false) { CitySiteSuccession.vacant(width: w, depth: d, stage: stage, variant: seed) } }
   func visiblePavilions(for plot: CityPlot) -> [BuildingSpec] {
-    guard power.stage(for: plot.id) != .reclaimed, vacantLot(for: plot) == nil else { return [] }
+    guard power.stage(for: plot.id) != .reclaimed, vacantLot(for: plot) == nil, !siteAwaitingReplacement(plot.id) else { return [] }
     let stage = densityStage(for: plot)
     return plot.buildings.filter { CityDensity.isRevealed($0.revealStage, at: stage) } }
   private func pavilionIndex(_ plot: CityPlot) -> BuildingPlan.PavilionIndex? { buildingPlans[BuildingID(plotID: plot.id, slot: 0)]?.index }
@@ -740,10 +752,10 @@ extension CityRenderer {
     return local * local * (3 - 2 * local) }
   nonisolated static func constructionProgress(_ transition: CityWorldSimulation.DensityTransition, at date: Date) -> CGFloat {
     CGFloat(min(max(date.timeIntervalSince(transition.start) / Simulation.densityTransitionDuration, 0), 1)) }
-  private func handoffWiped(_ id: String) -> Bool {
-    power.handoffPhase(for: id).map { $0 >= Director.meteorFallDuration / Director.handoffDelay } ?? false }
+  func siteAwaitingReplacement(_ id: String) -> Bool { worldSnapshot?.plots[id]?.replacementPending == true }
+  func civicCollapsed(_ plot: CityPlot) -> Bool { worldSnapshot?.building(.init(plotID: plot.id, slot: 0))?.integrity == 0 }
   private func construction(_ context: inout CanvasInk, plot: CityPlot, transition: Growth, rising: [RisingBuilding], pass: Pass, shadows: CitySurfaceShadows?) {
-    guard power.stage(for: plot.id) == .maintained, !handoffWiped(plot.id), pass.date >= transition.start, !rising.isEmpty else { return }
+    guard power.stage(for: plot.id) == .maintained, pass.date >= transition.start else { return }
     shells(rising, on: plot, transition: transition, progress: Self.constructionProgress(transition, at: pass.date), sample: pass.sample) { building, pavilion, eased in
       var layer = context
       if reduceMotion { layer.opacity = Double(eased) }
@@ -773,10 +785,11 @@ extension CityRenderer {
   func enqueueVoxelCivicPlot(queue: inout CityLiveQueue, plot: CityPlot, sample: CityPalette.Sample, caster: CityRenderer,
     band: ZoomBand, wind: TreeWind, cpuLoad: Double, visible: CGRect, clearCourt: Bool, hitSink: CitySceneHitSink?) {
     let type = plot.civicArchetype, time = wind.date.timeIntervalSinceReferenceDate, pose = sitePose(for: plot), crashed = !pose.powered
+    let awaitingReplacement = siteAwaitingReplacement(plot.id), hallCollapsed = civicCollapsed(plot)
     let slabZ = pose.deckZ, offset = xy((plot.x - plot.y) * Iso.s, (plot.x + plot.y) * Iso.fy), islandID = "island.\(plot.id)"
     let decay = power.stage(for: plot.id), interactive = hitSink != nil, target: CityHitTarget? = interactive ? .civicIsland(plot.id) : nil
     let trees = crashed ? [] : plot.trees, hasWings = type == .courtyard, hallCount = hasWings ? type.halls.count : 1, failure = power.failure(plot.id)
-    let ownPennant = !crashed && band != .province && telemetry?[plot.id]?.isOwn == true && decay == .maintained
+    let ownPennant = !crashed && !hallCollapsed && band != .province && telemetry?[plot.id]?.isOwn == true && decay == .maintained
     let fixture: CivicFixture? = if hasWings && !clearCourt { Self.fountainFixture }
       else if !crashed && type == .workshop && band == .street && decay == .maintained { Self.rackFixture } else { nil }
     func deckContext(_ ink: CanvasInk) -> CanvasInk { ink.translated(offset.shifted(0, -slabZ * Iso.fz)) }
@@ -799,7 +812,7 @@ extension CityRenderer {
                      hitTarget: target, hitsProjectedBox: interactive)) { [self] ctx in
         var ground = ctx
         drawCivicIsland(context: &ground, plot: plot, pose: pose, sample: sample, time: time, load: cpuLoad)
-        guard !crashed, !handoffWiped(plot.id), let field = voxelFrame else { return }
+        guard !crashed, !awaitingReplacement, let field = voxelFrame else { return }
         drawSuccession(context: &ground, plot: plot, z: slabZ, stage: decay, sample: sample)
         let deck = LightReceiver(footprint: pose.site.footprint, elevation: slabZ, material: .deck)
         var lit = ground.clipped(deck.path)
@@ -809,7 +822,7 @@ extension CityRenderer {
           for tree in trees { caster.drawVoxelTreeShadow(context: &receiver, tree: localTree(tree), lollipop: tree.y >= plot.y + 12, z: 0) }
           if let fixture { paintFixture(fixture, in: &receiver, cast: true) } }
       } }
-    guard !handoffWiped(plot.id) else { return }
+    guard !awaitingReplacement else { return }
     // Restore the world light origin before the roof effects.
     func part(_ name: String, _ box: CityWorldBox, bounds: CGRect? = nil, target: CityHitTarget? = nil, projected: Bool = false,
          finish: (@MainActor (inout GraphicsContext, inout GraphicsContext) -> Void)? = nil, paint: @escaping CityLiveDraw) {
@@ -818,13 +831,13 @@ extension CityRenderer {
         Stack.withHeroLightOriginOffset(offset, worldZ: slabZ) { paint(&body) }
         finish?(&body, &world) }
     }
-    func height(_ eave: CGFloat, intact: CGFloat) -> CGFloat { if decay == .reclaimed { return 0.4 }
-      return crashed ? Units.world(CityVoxelRuins.shellTop(bottom: 0, eave: Units.texels(eave), stage: decay)) : intact }
+    func height(_ eave: CGFloat, intact: CGFloat, collapsed: Bool = false) -> CGFloat { if decay == .reclaimed { return 0.4 }
+      return crashed || collapsed ? Units.world(CityVoxelRuins.shellTop(bottom: 0, eave: Units.texels(eave), stage: decay)) : intact }
     for index in 0..<hallCount { let wing = hasWings ? index : nil, mass = type.halls[index], rect = hasWings ? mass.footprint : Civic.hallFootprint(type)
-      let hall = box(rect, height: height(mass.h, intact: index == 0 ? type.maxHeight : mass.roofH + 0.1)), screen = hall.projectedBounds.padded(12, 8)
+      let hall = box(rect, height: height(mass.h, intact: index == 0 ? type.maxHeight : mass.roofH + 0.1, collapsed: hallCollapsed)), screen = hall.projectedBounds.padded(12, 8)
       guard visible.intersects(screen) else { continue }
       part("hall.\(index)", hall, bounds: screen, target: target, projected: true, finish: { body, ctx in
-        if !crashed, let failure, index == 0, let peak = type.halls.max(by: { $0.roofH < $1.roofH }) {
+        if !crashed, !hallCollapsed, let failure, index == 0, let peak = type.halls.max(by: { $0.roofH < $1.roofH }) {
           let roof = Anchor3D(plot.x + peak.footprint.midX, plot.y + peak.footprint.midY, slabZ + peak.roofH)
           drawRoofEvent(&ctx, anchor: roof, failure: failure, sample: sample, time: reduceMotion ? 0 : time, wind: voxelFrame?.mood.wind ?? 0) }
       }) { body in drawVoxelCivicHalls(context: &body, plot: plot, sample: sample, shadow: false, courtyardWing: wing, clearCourt: clearCourt) } }
@@ -837,7 +850,7 @@ extension CityRenderer {
     if let fixture { let size = fixture.size, prop = box(fixture.point.centered(size.length, size.width), height: size.height)
       if visible.intersects(prop.projectedBounds) { part(fixture.kind.rawValue, prop) { paintFixture(fixture, in: &$0, cast: false) } }
     }
-    let siloHeight = height(type.silo.h, intact: type.silo.roofH + (ownPennant ? 1.4 : 0)), silo = box(type.silo.footprint, height: siloHeight)
+    let siloHeight = height(type.silo.h, intact: type.silo.roofH + (ownPennant ? 1.4 : 0), collapsed: hallCollapsed), silo = box(type.silo.footprint, height: siloHeight)
     if visible.intersects(silo.projectedBounds.padded(6, 4)) { part("silo", silo, target: target, projected: true) { body in
         drawVoxelCivicSilo(context: &body, plot: plot, sample: sample, shadow: false)
         if ownPennant { let pivot = Civic.siloPivot(type), roof = Anchor3D(pivot.x, pivot.y, type.silo.roofH - 0.12)
@@ -852,10 +865,6 @@ extension CityRenderer {
       let color = row == 1 ? Paint.marigold.color : tint(0.50, 1, 0.83), alpha = (0.3 + 0.7 * level) * pulse
       context.paint(point.centered(pitch * 4, pitch * 2.4), color.opacity(alpha * 0.24))
       context.paint(point.centered(pitch * 2, pitch), color.opacity(alpha)) } }
-  private func shadowCasters(on plot: CityPlot, band: ZoomBand) -> ArraySlice<BuildingSpec> {
-    guard !handoffWiped(plot.id) else { return [] }
-    let pavilions = visiblePavilions(for: plot)
-    return pavilions.prefix(Policy.shadowCasterCount(buildingCount: pavilions.count, band: band)) }
   /// The slab and street are separate shadow receivers.
   private func drawPlotSlab(_ context: inout CanvasInk, _ plot: CityPlot, _ pass: Pass, shadows: CitySurfaceShadows, court: CGRect?) {
     let sample = pass.sample, band = pass.band, caster = pass.caster, decay = power.stage(for: plot.id), stage = densityStage(for: plot)
@@ -865,28 +874,28 @@ extension CityRenderer {
     if decay == .reclaimed, court == nil { drawSuccession(context: &context, plot: plot, z: 0, stage: decay, sample: sample)
       var meadow = context.clipped(plot.pad(at: 0))
       return treeCasts(&meadow, 0) }
-    let tier = ruinTier(for: plot), wiped = handoffWiped(plot.id), ruined = wiped || court != nil || tier?.dark == true || decay == .derelict
+    let tier = ruinTier(for: plot), wiped = siteAwaitingReplacement(plot.id), ruined = wiped || court != nil || tier?.dark == true || decay == .derelict
     let slabZ = Units.plotSlabHeight, w = Units.texels(plot.w), d = Units.texels(plot.d), h = Units.texels(slabZ), detailed = band != .province && !ruined
     decal(context, "plot.podium.\(w).\(d).\(h).\(ruined).\(detailed).\(wiped)", project(plot.x, plot.y)) {
       var s = Props.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed)
       if wiped { let r = min(w, d) / 4
         StructuralDamage(span: .init(x: w / 2 - r, y: d / 2 - r, w: 2 * r, d: 2 * r, z: h), bottom: 1, seed: 701).crater(&s) }
       return s }
-    if wiped { return }
     let plazaTop = plot.pad(at: slabZ)
-    if court != nil { drawRuinPodium(&context, plot: plot, z: slabZ, tier: .collapsed, sample: sample) }
-    else {
-      if let tier, tier.dark, decay < .overgrown { drawRuinPodium(&context, plot: plot, z: slabZ, tier: tier, sample: sample) }
-      drawSuccession(context: &context, plot: plot, z: slabZ, stage: decay, sample: sample) }
-    let casters = shadowCasters(on: plot, band: band)
+    if !wiped {
+      if let ruin = court != nil ? .collapsed : tier, court != nil || ruin.dark && decay < .overgrown {
+        drawRuinPodium(&context, plot: plot, z: slabZ, tier: ruin, sample: sample) }
+      if court == nil { drawSuccession(context: &context, plot: plot, z: slabZ, stage: decay, sample: sample) } }
     var receiver = context.clipped(plazaTop)
+    drawWorldDecals(receiver, field: pass.frame.directives.world.field, visible: plazaTop.boundingRect)
+    if wiped { return }
     let ufo = pass.frame.ufo
     if ufo.visible, ufo.beam > 0, plot.footprint.contains(ufo.worldCenter) {
       drawCourtWind(&receiver, center: plot.leaseCourt, ufo: ufo, time: pass.time, sample: sample)
     }
     let surface = LightReceiver(footprint: plot.slabRect, elevation: slabZ, material: .podium)
     func cast(_ ctx: inout CanvasInk) { shadows.drawPodium(plot, in: &ctx)
-      for building in casters where court?.intersects(plot.footprint(of: building)) != true && !shadows.isRising(building, on: plot) {
+      for building in visiblePavilions(for: plot) where court?.intersects(plot.footprint(of: building)) != true && !shadows.isRising(building, on: plot) {
         if band == .street {
           let box = Buildings.worldBounds(plot: plot, building: building)
           let reach = pass.lighting.shadowOpacity > 0 ? CityLighting.castShadowMargin(height: box.maxZ) : .zero
@@ -905,7 +914,7 @@ extension CityRenderer {
     for plot in plan.visiblePlots where !plot.isCivic && vacantLot(for: plot) == nil && power.stage(for: plot.id) != .reclaimed { pads.addPath(plot.pad(at: 0)) }
     if !pads.isEmpty { street.clip(to: pads, options: .inverse) }
     for plot in scape.sortedPlots where !plot.isCivic && staticPaths.renderBoundsByPlotID[plot.id, default: .null].intersects(casterRect) { let decay = power.stage(for: plot.id)
-      guard decay != .reclaimed, vacantLot(for: plot) == nil, !handoffWiped(plot.id) else { continue }
+      guard decay != .reclaimed, vacantLot(for: plot) == nil, !siteAwaitingReplacement(plot.id) else { continue }
       let stage = densityStage(for: plot), court = carcosaCourt(on: plot, pass)
       var rising: [BuildingSpec] = []
       if decay == .maintained, ruinTier(for: plot) == nil, let transition = construction[plot.id], date >= transition.start {
@@ -914,7 +923,7 @@ extension CityRenderer {
           if reduceMotion { layer.opacity *= Double(eased) }
           caster.drawPavilionCast(&layer, plot, building, shell, lighting: lighting, streetRect: streetRect)
           rising.append(building) } }
-      for building in shadowCasters(on: plot, band: band) where court?.intersects(plot.footprint(of: building)) != true && !rising.contains(building) {
+      for building in visiblePavilions(for: plot) where court?.intersects(plot.footprint(of: building)) != true && !rising.contains(building) {
         if band == .street && !casterRect.intersects(Buildings.worldBounds(plot: plot, building: building).projectedBounds) { continue }
         caster.drawPavilionCast(&street, plot, building, voxelPavilion(plot, building, sample, stage), lighting: lighting, streetRect: streetRect) } }
   }
@@ -941,13 +950,11 @@ extension CityRenderer {
   struct VoxelPavilion { let design: CityVoxelBuildings.Design, activity: CityVoxelBuildings.Activity, height: Int, complete: Bool
     var plan: BuildingPlan?
     var era: CityRuntimeEra = .idle, telemetryRoof = false
-    private var intact: Bool { activity.ruin == nil && activity.decay == .maintained && activity.strike == nil }
-    var scaffold: CityVoxelBuildings.Scaffold? { intact ? Buildings.scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) : nil }
-    var separateFittings: Bool { complete && intact }
+    var scaffold: CityVoxelBuildings.Scaffold? { activity.intact ? Buildings.scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) : nil }
+    var separateFittings: Bool { complete && activity.intact }
     func silhouetteKey(plotID: String) -> String {
       let damage = activity.ruin?.rawValue ?? -1, phase = activity.state == .building && !complete ? "rising" : activity.state == .unknown ? "unknown" : "settled"
-      let breach = activity.strike.map { ":blast\($0.x),\($0.y),\($0.z)" } ?? ""
-      return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.rawValue):\(plan?.pavilion?.tierKey ?? "")\(breach)" }
+      return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.rawValue):\(plan?.pavilion?.tierKey ?? "")" + StructuralDamage.breachKey(activity.breaches) }
     func key(plotID: String) -> String { "\(silhouetteKey(plotID: plotID)):paint\(design.facade)" }
     func fittingsKey(plotID: String) -> String { "\(key(plotID: plotID)):kit:\(era.rawValue):\(telemetryRoof):\(activity.state == .building)" }
     func stack(building: BuildingSpec, layout: CityVoxelBuildings.RoofLayout? = nil, layer: CityVoxelBuildings.Layer = .combined) -> CityVoxelStack {
@@ -976,9 +983,12 @@ extension CityRenderer {
     let design = plan?.pavilion?.design ?? Buildings.Design(plot: plot, building: building, slot: slot, construction: decay == .maintained)
     let complete = visible >= tiers, fraction = !complete && building.tiers.indices.contains(visible - 1) ? building.tiers[visible - 1].f1 : 1
     let height = plan?.pavilion?.height ?? Int((CGFloat(design.height) * fraction).rounded()), windowLight = CityWindowLight(darkness: sample.night)
-    func shell(_ activity: Buildings.Activity, era: CityRuntimeEra = .idle, host: Bool = false) -> VoxelPavilion {
-      .init(design: design, activity: activity, height: height, complete: complete, plan: plan, era: era, telemetryRoof: host) }
-    if let tier = ruinTier(for: plot) { let warning = tier == .quarantined ? ruinWarning(for: plot) : 0
+    let damage = worldSnapshot?.building(id)
+    func shell(_ look: Buildings.Activity, era: CityRuntimeEra = .idle, host: Bool = false) -> VoxelPavilion {
+      var activity = look
+      activity.breaches = damage?.breaches ?? []
+      return .init(design: design, activity: activity, height: height, complete: complete, plan: plan, era: activity.intact ? era : .idle, telemetryRoof: host && activity.intact) }
+    if let tier = damage?.integrity == 0 ? .collapsed : ruinTier(for: plot) { let warning = tier == .quarantined ? ruinWarning(for: plot) : 0
       let mask = RoomEmissionMask(plan: nil, occupied: [], powered: warning > 0 && !power.brownout(plot.id), light: windowLight, material: .init(warning: warning))
       return shell(.init(state: tier.dark ? .drained : .free, heat: 0, owner: false, ruin: tier, decay: decay, warning: warning, windowLight: windowLight, emission: mask)) }
     if decay != .maintained { return shell(.init(state: .free, heat: 0, owner: false, decay: decay)) }
@@ -991,12 +1001,8 @@ extension CityRenderer {
     let owner = allocated && !stalled && complete && ownsJob && building == completedChimneyHost(for: plot), powered = pavilionState == .allocated
     let mask = RoomEmissionMask(plan: plan, occupied: occupiedRooms, powered: powered, light: windowLight,
       material: .init(heat: heat, stalled: stalled, owner: owner, running: allocated), visualFill: stalled ? nil : telemetry?[plot.id]?.vramFraction ?? 0.6)
-    var activity = Buildings.Activity(state: pavilionState, heat: heat, owner: owner, isStalled: stalled, windowLight: windowLight, emission: mask)
-    if let d = voxelFrame?.directives, d.kaiju.strike == id {
-      activity.aim(d.kaiju, scorch: d.fantasy.kaiju.scorch, id: id, origin: Buildings.origin(plot: plot, building: building))
-      if activity.strike != nil { return shell(activity) } }
     let host = complete && building == eraHost(for: plot), era = complete ? Buildings.layerEra(runtimeEra(for: plot), host: host) : .idle
-    return shell(activity, era: era, host: host)
+    return shell(.init(state: pavilionState, heat: heat, owner: owner, isStalled: stalled, windowLight: windowLight, emission: mask), era: era, host: host)
   }
   nonisolated static func voxelPavilionState(plot: CityPlot, slot: Int, state: CalmCityStyle.BuildingState) -> CityVoxelBuildings.State { switch state {
     case .allocated, .free:
@@ -1006,9 +1012,11 @@ extension CityRenderer {
     case .unknown: return .unknown } }
   private func risingVoxelPavilion(_ item: RisingBuilding, on plot: CityPlot, transition: Growth, eased: CGFloat, sample: Day) -> VoxelPavilion? {
     guard eased > 0.001 else { return nil }
-    if eased >= 0.995 { return voxelPavilion(plot, item.building, sample, transition.toStage) }
+    let slot = pavilionSlot(plot, item.building)
+    if eased >= 0.995 || (worldSnapshot?.building(.init(plotID: plot.id, slot: slot))?.integrity ?? 1) < 1 {
+      return voxelPavilion(plot, item.building, sample, transition.toStage) }
     let step = reduceMotion ? 8 : Int((eased * 8).rounded(.up)), level = item.from + (item.to - item.from) * CGFloat(step) / 8
-    return VoxelPavilion(design: .init(plot: plot, building: item.building, slot: pavilionSlot(plot, item.building)),
+    return VoxelPavilion(design: .init(plot: plot, building: item.building, slot: slot),
       activity: .init(state: .building, heat: 0, owner: false, windowLight: .init(darkness: 0)), height: Buildings.units(level), complete: false) }
   private func isRising(_ plot: CityPlot, _ building: BuildingSpec, _ date: Date?) -> Bool {
     guard power.stage(for: plot.id) == .maintained, ruinTier(for: plot) == nil, let date, let transition = voxelFrame?.construction[plot.id] else { return false }
@@ -1016,7 +1024,7 @@ extension CityRenderer {
     guard let slot = rising.firstIndex(where: { $0.building == building }) else { return false }
     return Self.constructionEase(progress: Self.constructionProgress(transition, at: date), slot: slot, count: rising.count) > 0.001 }
   func voxelBuildingLights(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample, date: Date) -> [CityPixelLight] { let field = voxelFrame
-    guard vacantLot(for: plot) == nil, !power.brownout(plot.id), !handoffWiped(plot.id),
+    guard vacantLot(for: plot) == nil, !power.brownout(plot.id), !siteAwaitingReplacement(plot.id),
           CityWindowLight(darkness: sample.night).isOn || field?.policy.scaffoldWorkLampsOn == true else { return [] }
     let pavilion = voxelPavilion(plot, building, sample, densityStage(for: plot))
     let layout = pavilion.complete && pavilion.activity.windowLight.isOn && (pavilion.activity.owner || pavilion.era == .citadel) ? voxelRoofLayout(plot, building, pavilion) : nil
@@ -1025,7 +1033,7 @@ extension CityRenderer {
     if let field, field.policy.scaffoldWorkLampsOn, let site = pavilion.scaffold, !isRising(plot, building, date), let light = Self.scaffoldWorkLight(for: site, policy: field.policy) { lights.append(light) }
     return lights }
   func gatherRisingScaffoldLights(into field: CityVoxelFrame, plot: CityPlot, date: Date) {
-    guard field.policy.scaffoldWorkLampsOn, !power.brownout(plot.id), !handoffWiped(plot.id), ruinTier(for: plot) == nil, let transition = field.construction[plot.id] else { return }
+    guard field.policy.scaffoldWorkLampsOn, !power.brownout(plot.id), !siteAwaitingReplacement(plot.id), ruinTier(for: plot) == nil, let transition = field.construction[plot.id] else { return }
     let rising = Self.constructionRising(plot: plot, transition: transition), progress = Self.constructionProgress(transition, at: date)
     shells(rising, on: plot, transition: transition, progress: progress, sample: field.sample) { building, shell, _ in
       guard let site = shell.scaffold, let light = Self.scaffoldWorkLight(for: site, policy: field.policy) else { return }
@@ -1038,7 +1046,8 @@ extension CityRenderer {
     return Buildings.visualBounds(at: Buildings.origin(plot: plot, building: building), design: pavilion.design, building: building,
                         height: pavilion.height, complete: pavilion.complete, scaffold: pavilion.scaffold != nil, drained: pavilion.activity.ruin?.dark == true, era: pavilion.era, shellTop: top) }
   func pavilionShellTop(plot: CityPlot, building: BuildingSpec) -> CGFloat? { let decay = power.stage(for: plot.id)
-    guard decay == .derelict || ruinTier(for: plot) == .collapsed else { return nil }
+    guard decay == .derelict || ruinTier(for: plot) == .collapsed
+        || worldSnapshot?.building(.init(plotID: plot.id, slot: pavilionSlot(plot, building)))?.integrity == 0 else { return nil }
     return Units.world(Buildings.collapseTop(height: settledPavilion(plot, building).height, stage: decay)) }
   private func drawPavilionCast(_ context: inout CanvasInk, _ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion, lighting: Light, streetRect: CGRect? = nil) {
     guard lighting.shadowOpacity > 0 else { return }
@@ -2093,9 +2102,6 @@ extension CityRenderer {
         let beat = (Int(king.clock * 2.8) + (side < 0 ? 0 : 2)) & 3
         field.emit(world(p.x, p.y, king.floor + Units.world(15) * Eldritch.theaterScale), 0xFFBB61, 3, Float((1 + 0.09 * Double(beat)) * king.intensity))
       } } }
-  private func meteorPlot(_ meteor: CityFantasyFrame.Meteor) -> CityPlot? {
-    meteor.plotID.flatMap { id in scape.plots.first { $0.id == id } }
-  }
   private func impactStreet(_ point: CGPoint) -> (CGPoint, CGVector, ClosedRange<CGFloat>) {
     var best = (point, CGVector(dx: 1, dy: 0), CGFloat(-11)...CGFloat(11)), distance: CGFloat = .infinity
     for lane in scape.roadNetwork.segments where lane.isGrid && lane.layer != .country {
@@ -2107,19 +2113,18 @@ extension CityRenderer {
     }
     return best
   }
-  private func enqueueImpact(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk, _ event: CityIncidentField.Event,
-                             plume: VolumetricPlume, size: Double, meteor: Bool, life: Double) {
-    let at = Anchor3D(event.point, event.z), elapsed = event.elapsed, id = "impact.\(event.kind).\(event.plotID)"
-    guard elapsed >= 0, elapsed < life, pass.visible.padded(140, 150).contains(at.projected) else { return }
+  private func enqueueImpact(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk, at: Anchor3D, id: String,
+                             elapsed: Double, plume: VolumetricPlume, size: Double, meteor: Bool) {
+    guard (0..<2.4).contains(elapsed), pass.visible.padded(140, 150).contains(at.projected) else { return }
     let floor = meteor ? at.z : scape.groundZ(x: at.x, y: at.y), land = VolumetricPlume.P(at.x, at.y, floor)
     if !reduceMotion, elapsed < 2.25 {
       plume.dustWave(ground, land, age: elapsed / 2.25, spread: (meteor ? 14 : 11) * size, strength: 0.86)
       queue.enqueue(.init("\(id).flash", at, .aerial, bounds: at.projected.citySquare(130))) { ctx in
         plume.impactFlash(ctx, at.xyz, elapsed: elapsed, size: size, meteor: meteor) }
     }
-    let (street, axis, reach) = meteor ? (event.point, CGVector(dx: 1, dy: 0), CGFloat(-22)...CGFloat(22)) : impactStreet(event.point)
-    let opacity = unit((life - elapsed) / 2.5), count = meteor ? 22 : 27
-    for i in 0..<count {
+    let site = xy(at.x, at.y), (street, axis, reach) = meteor ? (site, CGVector(dx: 1, dy: 0), CGFloat(-22)...CGFloat(22)) : impactStreet(site)
+    let opacity = unit((2.4 - elapsed) * 2)
+    for i in 0..<(meteor ? 22 : 27) {
       let age = (reduceMotion ? max(2.5, elapsed) : elapsed) - Double(i % 6) * 0.053 - (meteor ? 0 : 0.14)
       guard age >= 0 else { continue }
       let a = Double(i) * 2.39996, radius = size * (1.24 + Double(i * 17 % 23) * 0.41)
@@ -2127,7 +2132,7 @@ extension CityRenderer {
       let end = meteor ? street.shifted(cos(a) * radius, sin(a) * radius) :
         street.shifted(axis.dx * along - axis.dy * across, axis.dy * along + axis.dx * across)
       let z = scape.groundZ(x: end.x, y: end.y) + 0.025, duration = (meteor ? 0.71 : 0.96) + Double(i * 7 % 11) * 0.083
-      let u = unit(age / duration), p = event.point.along(end, u)
+      let u = unit(age / duration), p = site.along(end, u)
       let chip = Anchor3D(p, at.z * (1 - u) + z * u + (3.3 + radius * 1.25) * u * (1 - u))
       // Spall breaks up as it hits the paving; keep the settling grit below axle height.
       let settle = unit((age - duration) / 0.17)
@@ -2154,42 +2159,27 @@ extension CityRenderer {
     }
   }
   private func enqueueMythicWork(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk, plume: VolumetricPlume) {
-    let f = pass.frame.fantasy, pose = pass.frame.kaiju, events = pass.field.directives.incidents.events
-    for strike in events where strike.kind == .thermalStrike {
-      let at = Anchor3D(strike.point, strike.z), rig = KaijuRig(pose, still: reduceMotion, night: pass.sample.night)
-      if strike.phase == .charge, !reduceMotion {
-        for near in [false, true] {
-          let (x, _, lane, _) = rig.step(near), foot = rig.world(x + 8, lane, 0)
-          let p = VolumetricPlume.P(foot), u = unit((strike.elapsed + (near ? 1.55 : 2)) / 1.65)
+    let f = pass.frame.fantasy, strike = f.kaiju
+    if let target = strike.target, (-2..<3.5).contains(strike.elapsed) {
+      let at = Anchor3D(target, strike.targetZ), rig = KaijuRig(pass.frame.kaiju, still: reduceMotion, night: pass.sample.night)
+      if strike.elapsed < 0, !reduceMotion {
+        for near in [false, true] { let (x, _, lane, _) = rig.step(near), p = VolumetricPlume.P(rig.world(x + 8, lane, 0))
           if pass.visible.padded(28, 28).contains(project(p.x, p.y, p.z)) {
-            plume.dustWave(ground, p, age: u, spread: 3.1, strength: pass.field.policy.wet ? 0.38 : 0.83, ring: false) } }
-      }
-      if strike.phase == .blast, strike.intensity > 0.025 {
-        let mouth = rig.mouth, bounds = CGRect.citySpan(KaijuRig.screen(mouth), at.projected).padded(36, 36)
-        if pass.visible.intersects(bounds) {
-          queue.enqueue(.init("kaiju.plasma", at, .aerial, bounds: bounds)) { ctx in
-            plume.torrent(ctx, .init(mouth), at.xyz, strike.intensity) } }
-      }
-      enqueueImpact(pass, into: &queue, ground: ground, strike, plume: plume, size: 1, meteor: false, life: 10)
-    }
-    for event in events where event.kind == .activeFire && event.intensity > 0.025 {
-      let at = Anchor3D(event.point, event.z), breach = events.contains {
-        $0.kind == .thermalStrike && $0.plotID == event.plotID && $0.point == event.point && $0.z == event.z }
-      let size = breach ? 1.49 : 1.72, box = at.footprint(2.2, 11)
+            plume.dustWave(ground, p, age: unit((strike.elapsed + (near ? 1.55 : 2)) / 1.65),
+              spread: 3.1, strength: pass.field.policy.wet ? 0.38 : 0.83, ring: false) } } }
+      if strike.skyBeam > 0.025 { let mouth = rig.mouth, bounds = CGRect.citySpan(KaijuRig.screen(mouth), at.projected).padded(36, 36)
+        if pass.visible.intersects(bounds) { queue.enqueue(.init("kaiju.plasma", at, .aerial, bounds: bounds)) { plume.torrent($0, .init(mouth), at.xyz, strike.skyBeam) } } }
+      enqueueImpact(pass, into: &queue, ground: ground, at: at, id: "impact.thermal", elapsed: strike.elapsed, plume: plume, size: 1, meteor: false) }
+    for fire in pass.frame.directives.world.fires where fire.intensity > 0.025 {
+      let at = Anchor3D(fire.point, fire.z), size = 1.35 + 0.62 * unit(fire.mass / 3), box = at.footprint(2.2, 11)
       guard pass.visible.intersects(box.projectedBounds.padded(22, 36)) else { continue }
-      queue.enqueue(.init("incident.fire.\(event.plotID).\(breach)", at, box: box)) { ctx in
-        plume.fire(ctx, at, size: size, strength: event.intensity)
-        if !breach { plume.fire(ctx, at.moved(xy(-2.8, -1.05)), size: size * 0.68, strength: event.intensity * 0.79) }
-      }
-    }
+      queue.enqueue(.init("field.fire.\(fire.id)", at, box: box)) { plume.fire($0, at, size: size, strength: fire.intensity) } }
     let golem = f.golem
-    if let target = golem.recoverySite, golem.restoration > 0.025, !golem.mossSites.contains(target),
-       let plot = scape.plots.first(where: { $0.footprint.contains(target) }) {
-      enqueueGolemRecovery(pass, into: &queue, plot: plot, strength: golem.restoration, settled: false) }
-    for target in golem.mossSites {
-      guard let plot = scape.plots.first(where: { $0.footprint.contains(target) }) else { continue }
-      enqueueGolemRecovery(pass, into: &queue, plot: plot, strength: target == golem.recoverySite ? golem.restoration : 0, settled: true)
-    }
+    func recover(_ point: CGPoint, settled: Bool) {
+      guard let plot = scape.plots.first(where: { $0.footprint.contains(point) }) else { return }
+      enqueueGolemRecovery(pass, into: &queue, plot: plot, strength: point == golem.recoverySite ? golem.restoration : 0, settled: settled) }
+    if let point = golem.recoverySite, golem.restoration > 0.025, !golem.mossSites.contains(point) { recover(point, settled: false) }
+    for point in golem.mossSites { recover(point, settled: true) }
   }
   private func enqueueGolemRecovery(_ pass: Pass, into queue: inout DrawQueue, plot: CityPlot, strength: Double, settled: Bool) {
     let z = plot.isCivic ? sitePose(for: plot).deckZ : Units.plotSlabHeight
@@ -2219,29 +2209,34 @@ extension CityRenderer {
         if !wet { CityFairyGroveFX.drawInsects(context: &ctx, center: c, glow: fairy.glow, night: sample.night, time: time) } })
     }
     let plume = VolumetricPlume(reduceMotion ? 0 : time, pass.field.mood.wind)
-    for (index, meteor) in f.meteors.enumerated() {
-      guard let event = state.directives.incidents.events.first(where: { $0.kind == .meteorHandoff && $0.plotID == (meteor.plotID ?? "") }) else { continue }
-      let site = event.point, z = event.z
-      let radius = meteorPlot(meteor).map { min($0.w, $0.d) * 0.48 } ?? (meteor.grand ? 4.0 : 2.7)
-      let origin = project(site.x, site.y, z), size: Double = meteor.grand ? 1.6 : 1.12
-      if event.phase == .charge {
-        let fall = unit(1 + event.elapsed / Director.meteorFallDuration), p = Director.meteorPosition(site: site, fall: fall)
-        let at = Anchor3D(p.x, p.y, p.z + z), start = Director.meteorPosition(site: site, fall: 0)
+    for meteor in f.meteors {
+      let site = meteor.site, z = meteor.z, id = meteor.plotID ?? "", size: Double = meteor.grand ? 1.6 : 1.12
+      if let fall = meteor.fall {
+        let p = Director.meteorPosition(site: site, fall: fall), start = Director.meteorPosition(site: site, fall: 0), at = Anchor3D(p.x, p.y, p.z + z)
         let tail = at.xyz + VolumetricPlume.P(start.x - site.x, start.y - site.y, start.z) * (size * (0.18 + fall * 0.22))
         let head = at.projected, bounds = CGRect.citySpan(head, project(tail.x, tail.y, tail.z)).padded(23, 23)
         if pass.visible.intersects(bounds) {
-          pass.sprites.put(&queue, Entity("fantasy-meteor-\(index)", at, .aerial, bounds: bounds, visual: head.citySquare(10), target: .fantasy(.meteor), radius: 8),
-              .init(Fantasy.meteorKey, Fantasy.meteor), at: head, angle: Int(time * 6) & 15, scale: size * 1.35, casts: false,
+          pass.sprites.put(&queue, Entity("fantasy-meteor-\(id)", at, .aerial, bounds: bounds, visual: head.citySquare(10), target: .fantasy(.meteor), radius: 8),
+              .init(Fantasy.meteorKey, Fantasy.meteor), angle: Int(time * 6) & 15, scale: size * 1.35, casts: false,
               bodyVisible: seen(at.x, at.y, at.z), before: { plume.bolide($0, at.xyz, tail, size: size) }) }
-      }
-      let crater = meteor.crater * meteor.clearing, scorchScale = max(1, radius / 2.6)
-      if crater > 0.01, seen(site.x, site.y, z) { let heat = min(3, Int((meteor.heat * 3).rounded()))
-        let at = Anchor3D(site, z), entity = Entity("fantasy-crater-\(index)", at, box: at.footprint(radius, Units.world(Fantasy.craterHeight) * scorchScale), target: .fantasy(.meteor), radius: 6)
-        pass.sprites.put(&queue, entity, .crater(heat), at: origin, scale: scorchScale, opacity: crater, silhouette: .crater(0), before: { ink in
-          decal(ink, Fantasy.scorchKey, origin, z: z, scale: scorchScale, build: Fantasy.scorch) }) }
-      let life = (meteor.handoff ? Director.handoffDelay : 34) - Director.meteorFallDuration
-      enqueueImpact(pass, into: &queue, ground: context, event, plume: plume, size: size, meteor: true, life: life)
-    }
+      } else if meteor.impact != nil {
+        enqueueImpact(pass, into: &queue, ground: context, at: .init(site, z), id: "impact.meteor.\(id)",
+          elapsed: meteor.elapsed - Director.meteorFallDuration, plume: plume, size: size, meteor: true) } }
+    let snapshot = state.directives.world
+    for (id, site) in snapshot.craters {
+      let plot = id.isEmpty ? nil : scape.plots.first { $0.id == id }
+      let z: CGFloat = plot.flatMap { $0.isCivic ? sitePose(for: $0).deckZ : vacantLot(for: $0) == nil ? Units.plotSlabHeight : nil }
+        ?? scape.groundZ(x: site.x, y: site.y)
+      let radius = plot.map { min($0.w, $0.d) * 0.48 } ?? 4, scale = max(1, radius / 2.6), at = Anchor3D(site, z)
+      let box = at.footprint(radius, Units.world(Fantasy.craterHeight) * scale)
+      guard visible.intersects(box.projectedBounds) else { continue }
+      let cell = snapshot.field.index(site)
+      let heat = cell.map { (Int(snapshot.field.heat[$0]) * 3 + 127) / 255 } ?? 0
+      let scorch = cell.map { Double(snapshot.field.scorch[$0]) / 255 } ?? 0
+      let imprint: CityLiveDraw = { ctx in
+        decal(ctx.shaded(scorch), Fantasy.scorchKey, at.projected, z: z, scale: scale, build: Fantasy.scorch) }
+      pass.sprites.put(&queue, Entity("fantasy-crater-\(id)", at, box: box, target: .fantasy(.meteor), radius: 6),
+        .crater(heat), scale: scale, silhouette: .crater(0), before: scorch == 0 ? nil : imprint) }
     enqueueMythicWork(pass, into: &queue, ground: context, plume: plume)
     // The crop imprint outlives the UFO and its scouts.
     if let crop = f.cropCircle, crop.opacity > 0.02, seen(crop.center.x, crop.center.y) { decal(context.shaded(crop.opacity), "fantasy.crop-circle", crop.center.cityProjection) {
@@ -2752,7 +2747,7 @@ extension CityRenderer {
     var docks: [String: [Bridge.Dock]] = [:], blocks: [WorldBox] = []
     func host(_ id: String) -> String? { scape.plots.first { $0.id == id }?.node.name }
     for link in data.links { for id in [link.sourcePlotID, link.destinationPlotID] { if let name = host(id) { docks[name] = [] } } }
-    for plot in scape.plots where vacantLot(for: plot) == nil && !handoffWiped(plot.id) {
+    for plot in scape.plots where vacantLot(for: plot) == nil && !siteAwaitingReplacement(plot.id) {
       let name = plot.node.name, stage = densityStage(for: plot)
       let live = docks[name] != nil && power.stage(for: plot.id) == .maintained && ruinTier(for: plot) == nil && !power.brownout(plot.id)
       if plot.isCivic { let pose = sitePose(for: plot), type = plot.civicArchetype
@@ -2812,7 +2807,7 @@ extension CityRenderer {
   private func enqueueNodeMoodFX(_ pass: Pass, into queue: inout DrawQueue) { let mood = pass.field.mood, sample = pass.sample, time = pass.time, band = pass.band
     for plot in pass.plan.visiblePlots where !plot.isCivic {
       let tier = ruinTier(for: plot), reading = telemetry?[plot.id], stalled = tier == nil && reading?.isStalled == true
-      let outbreak = pass.frame.directives.incidents.events.contains { $0.kind == .quarantineOutbreak && $0.plotID == plot.id }
+      let outbreak = pass.frame.fantasy.outbreaks[plot.id] != nil
       if outbreak, let site = staticPaths.placement.telemetryFrontages[plot.id] {
         let at = site.stanchions ?? site.staging, box = at.footprint(1.5, 0.65)
         pass.sprites.put(&queue, .init("cordon-\(plot.id)", at, box: box), .init("queue.closed", { Self.stagingGate(red: true, lit: true) }),
@@ -2829,7 +2824,7 @@ extension CityRenderer {
             decal(ctx, "repair.barricade.\(beacon)", foot.projected, z: foot.z, angle: angle) { Buildings.repairBarrier(beacon: beacon) } }
         }
       }
-      guard !power.brownout(plot.id), vacantLot(for: plot) == nil, !handoffWiped(plot.id), tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
+      guard !power.brownout(plot.id), vacantLot(for: plot) == nil, !siteAwaitingReplacement(plot.id), tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
       let failure = power.failure(plot.id), slot = mood.slotTelemetry(plotID: plot.id)
       let cooling = tier == nil && !stalled && CityBlockPower.cooling(temperature: slot?.temperatureCelsius, utilization: slot?.utilizationPercent)
       guard cooling || failure != nil, let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
@@ -3384,7 +3379,7 @@ extension CityRenderer {
   private let models = Retained<NSString, Model>(limit: 384)
   private struct ShadowKey: Hashable { let model: String, angle, stride, elevation: Int, layer: Stack.ShadowLayer, lighting: CityLighting.GeometryKey }
   private var shadows = CityVoxelCache.CostCache<ShadowKey, Stamp>(byteLimit: 96 << 20, countLimit: 1536)
-  private struct PlacementKey: Hashable { let asset: String, angle, stride: Int, modelScale: Float, groundX, groundY, zBucket, timeBucket: Int, storm, flash: Bool, fogDatum: Int? }
+  private struct PlacementKey: Hashable { let asset: String, angle, stride: Int, modelScale: Float, groundX, groundY, zBucket, timeBucket: Int, storm, flash: Bool, fogDatum: Int?, smoke: UInt8 }
   private struct Receiver: Equatable { let revision: UInt64, pivot: SIMD3<Float>, center: SIMD2<Float>, extent: Float, localIntensity: Float }
   private final class Placement { weak var stamp: Stamp?
     var zRange: ClosedRange<Float>?, receiver: Receiver?
@@ -3412,14 +3407,14 @@ extension CityRenderer {
         emission: RoomEmissionMask, build: () -> Stack) -> Stamp {
     let stride = frame.stride(for: scale), modelScale = Float(scale), shroud = frame.directives.shroud
     let offset = Stack.heroLightOffset, elevation = surfaceZ + offset.worldZ
-    let fog = shroud ? Int((elevation * 2).rounded()) : nil
+    let x = origin.x + offset.projected.x, y = origin.y + offset.projected.y, pivot = xy(x, y - offset.worldZ * Iso.fz)
+    let fog = shroud ? Int((elevation * 2).rounded()) : nil, smoke = frame.smoke(at: pivot, surfaceZ: elevation)
     func shade(_ lights: [CityPixelLight]) -> Stamp {
-      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog) {
+      CityVoxelCache.shared.sprite(key: key, angle: angle, sample: frame.sample, lights: lights, storm: frame.storm, flash: frame.flash, modelScale: modelScale, stride: stride, emission: emission, fogDatum: fog, smoke: smoke) {
         model(key, build: build).rasterize(angle: angle, stride: stride, modelScale: max(1, modelScale)) } }
     guard nearbyLights, frame.hasSurfaceLights else { return shade(modelScale == 1 ? extraLights : extraLights.map { Self.scaled($0, by: modelScale) }) }
-    let x = origin.x + offset.projected.x, y = origin.y + offset.projected.y, pivot = xy(x, y - offset.worldZ * Iso.fz)
     let zBucket = Int((elevation * Units.groundTexelsPerWorldUnit).rounded()), id = PlacementKey(asset: key, angle: angle & 15, stride: stride, modelScale: modelScale, groundX: Int(x),
-               groundY: Int(y + surfaceZ * Iso.fz), zBucket: zBucket, timeBucket: CityVoxelCache.illuminationEpoch(frame.sample), storm: frame.storm, flash: frame.flash, fogDatum: fog)
+               groundY: Int(y + surfaceZ * Iso.fz), zBucket: zBucket, timeBucket: CityVoxelCache.illuminationEpoch(frame.sample), storm: frame.storm, flash: frame.flash, fogDatum: fog, smoke: smoke)
     let previous = recent.value(for: id), cache = CityVoxelCache.shared
     if frame.interacting, let previous, previous.emission == emission, let stamp = previous.stamp, cache.keepAlive(stamp) { return stamp }
     let center = lightCenter.map { xy($0.x + offset.projected.x, $0.y + offset.projected.y) }, maxExtent = Frame.maximumReceiverExtent
@@ -3553,7 +3548,8 @@ enum CityWhyText {
     case .activity(.dogWalk): return "Corgi · out for a walk"
     case .activity(.ballGame): return "Ball game · playing catch"
     case .activity(.gardening): return "Gardening · tending the sprouts"
-    case let .fantasy(kind): return frame.fantasy.reasonText(for: kind)
+    case let .fantasy(kind):
+      return frame.fantasy.reasonText(for: kind) ?? (kind == .meteor && !frame.directives.world.craters.isEmpty ? "Meteor · impact crater" : nil)
     case .tree: return nil
     }
   }
@@ -3743,7 +3739,7 @@ extension CityRenderer {
     return placed }
   func drawWhyBubble(context: inout GraphicsContext, text: String, at anchor: CGPoint, size: CGSize, avoiding hud: [CGRect], opacity: Double = 1, pointer: Bool = false) {
     guard !text.isEmpty else { return }
-    let font = Self.labelFont(size: 10.5, weight: .medium), resolved = context.label(text, font, CityTooltipStyle.foreground.color)
+    let font = Self.labelFont(size: 10.5, weight: .medium), resolved = context.label(text, font, Paint.paper.color)
     guard let plate = CityTooltipLayout.plate(anchoredAt: anchor, canvasSize: size, avoiding: hud, measure: { width in
       let measured = resolved.measure(in: CGSize(width: width - 14, height: .infinity))
       return .init(width: min(width, ceil(measured.width) + 14), height: max(22, ceil(measured.height) + 8))
