@@ -679,7 +679,9 @@ extension CityRenderer {
             field.emit(SIMD3(Float(p.x), Float(p.y), Float(z)), color, radius, power)
             budget -= 1 }
         for fire in field.directives.world.fires {
-            lamp(fire.point, fire.z + 1.1, 0xFF822F, 7 + min(6, Float(fire.mass)), 1.55 * Float(fire.intensity))
+            // Per-tick fire churn must not re-key every nearby shaded stamp at 4 Hz.
+            let radius = 7 + 2 * (min(6, Float(fire.mass)) / 2).rounded(.up), level = (Float(fire.intensity) * 4).rounded(.up) / 4
+            lamp(fire.point, fire.z + 1.1, 0xFF822F, radius, 1.55 * level)
             if budget == 0 { return } }
         let fantasy = field.directives.fantasy, kaiju = fantasy.kaiju
         if let p = kaiju.target { lamp(p, kaiju.targetZ + 1.7, 0x5CDFFF, 19, Float(0.62 * kaiju.charge + 1.34 * Double(kaiju.skyBeam))) }
