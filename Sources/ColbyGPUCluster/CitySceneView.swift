@@ -215,13 +215,14 @@ private struct CitySceneDataIngress: View {
 
 enum CitySceneChoice: String, CaseIterable {
     case live = "Live", demoCycle = "Demo Cycle", carcosa = "Carcosa & Yellow King", cthulhu = "Cthulhu Abyss"
-    case godzilla = "Godzilla Thermal", golem = "Moss Golem Rebirth", meteor = "Meteor Handoff & Outbreak"
+    case zombies = "Zombies / Outbreak", godzilla = "Godzilla Thermal", golem = "Moss Golem Rebirth", meteor = "Meteor Handoff & Outbreak"
     case decay = "Vacant Decay", shroud = "Disconnected Shroud", queue = "Targeted 4g Queue & Skybridge"
 
     var showcase: CityFantasyShowcase? { switch self {
         case .carcosa: .yellowKing
         case .cthulhu: .cthulhu
         case .godzilla: .kaijuBeam
+        case .zombies: .zombies
         default: nil } }
     var dayFraction: Double? { switch self {
         case .live, .demoCycle: nil
@@ -233,6 +234,7 @@ enum CitySceneChoice: String, CaseIterable {
     private let start: Date, seed: ClusterSnapshot, stormQueue: [PendingJob]
     private var cycle = 0, last = -1
     private(set) var snapshot: ClusterSnapshot
+    var pollingInterval: TimeInterval { last < 0 ? WorldClock.dt : last == 0 ? 3 - WorldClock.dt : 3 }
 
     init(date: Date) {
         let colby = CityRenderHarness.colbySnapshot(date: date)
@@ -242,13 +244,14 @@ enum CitySceneChoice: String, CaseIterable {
         (start, seed, snapshot, stormQueue) = (date, healthy, healthy, Array(colby.gpuPending.prefix(6))) }
 
     mutating func observation(at date: Date, world: WorldSnapshot?) -> WorldObservation {
-        let elapsed = max(0, Int(date.timeIntervalSince(start))), lap = elapsed / 360, t = elapsed - lap * 360
+        let elapsed = max(0, date.timeIntervalSince(start)), lap = Int(elapsed) / 360, phase = elapsed - Double(lap * 360)
+        let t = phase < WorldClock.dt ? -1 : Int(phase)
         if lap != cycle { (cycle, last, snapshot) = (lap, -1, seed) }
         var crashes: [Crash] = []
-        for event in [12, 18, 24, 42, 54, 63, 102, 114, 132, 180, 228, 234, 267, 294, 321] where last < event && event <= t {
+        for event in [0, 18, 24, 42, 54, 63, 102, 114, 132, 180, 228, 234, 267, 294, 321] where last < event && event <= t {
             let stamp = start.addingTimeInterval(Double(lap * 360 + event))
             switch event {
-            case 12: snapshot.reservations = [.init(name: "Inspection", nodes: ["n8"], start: stamp, end: stamp + 42)]
+            case 0: snapshot.reservations = [.init(name: "Inspection", nodes: ["n8"], start: stamp + WorldClock.dt, end: stamp + 54)]
             case 18: snapshot.pending.append(Self.ticket("n7"))
             case 24: finish("n7", at: stamp)
             case 42: finish("n1", at: stamp); finish("n3", at: stamp, cpu: true)
@@ -310,7 +313,7 @@ enum CitySceneChoice: String, CaseIterable {
     private var snapshot: ClusterSnapshot, timeline: Timeline?
     private(set) var latest: WorldObservation?
     private var promoted = false
-    var pollingInterval: TimeInterval { choice == .demoCycle ? 3 : choice == .meteor && !promoted ? 1 : 15 }
+    var pollingInterval: TimeInterval { timeline?.pollingInterval ?? (choice == .meteor && !promoted ? 1 : 15) }
     init(_ choice: CitySceneChoice, date: Date = .now) {
         self.choice = choice
         var prior: ClusterSnapshot?
@@ -320,6 +323,7 @@ enum CitySceneChoice: String, CaseIterable {
             let cycle = Timeline(date: date)
             (timeline, snapshot) = (cycle, cycle.snapshot)
         case .decay: snapshot = CityRenderHarness.vacantSnapshot(date: date)
+        case .zombies: snapshot = CityRenderHarness.healthySnapshot(CityRenderHarness.colbySnapshot(date: date))
         case .carcosa, .cthulhu, .godzilla, .golem, .meteor, .shroud, .queue:
             let recipe = switch choice {
             case .carcosa: "stage"
@@ -600,8 +604,9 @@ private struct CitySceneWorld: View {
             roadConditionID: world.frame.roadCondition?.id
         )
         let plate = baseCoordinator.displayFrame(for: key, visible: visible), interacting = live && isSceneInteracting
+        // A street-level opening needs the incident tile, not a street-detail raster of the whole atlas.
         let demand = live ? CityBaseDemand(desired: key, visible: visible, scale: camera.scale,
-                                           displayed: plate, interacting: interacting, fit: fittedCamera?.scale) : nil
+                                           displayed: plate, interacting: interacting, fit: band == .street && !interacting ? nil : fittedCamera?.scale) : nil
         return ZStack(alignment: .bottomTrailing) {
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
                 CityBackdropPaper(sample: world.skySample, doomsday: world.sky.omens.doomsday).equatable()
@@ -691,8 +696,10 @@ private struct CitySceneWorld: View {
     private func publishSimulation(at date: Date) {
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
+        let opening = publication?.frame.directives.world.step ?? 0
         publication = CityScenePublication(director: director, scape: layout.scape, paths: layout.paths, date: date,
-                                           band: band, reduceMotion: reduceMotion, preview: preview?.choice) }
+                                           band: band, reduceMotion: reduceMotion, preview: preview?.choice)
+        if opening < 8, camera == fittedCamera, publication?.frame.directives.world.step != opening { focusPreview(in: layout.scape) } }
     private func resetInteraction(focused: Bool) {
         (lastDragTranslation, lastMagnification, scrollZoomHoldUntil) = (nil, nil, nil)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil) }
@@ -857,12 +864,19 @@ private struct CitySceneWorld: View {
         focusPreview(in: scape)
         consumeFocusCommand() }
     private func focusPreview(in scape: CityScape) {
-        guard let choice = preview?.choice, let frame = publication?.frame, let fit = fittedCamera else { return }
+        guard let frame = publication?.frame, let fit = fittedCamera, !frame.directives.shroud else { return }
+        let choice = preview?.choice ?? .live, world = frame.directives.world
         let fantasy = frame.fantasy
         let point: CGPoint? = switch choice {
         case .carcosa: fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + 6) }
         case .cthulhu: fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
-        case .godzilla: frame.kaiju.strikeFocus
+        case .godzilla: frame.kaiju.target.map { IsoProjection.project(($0.x + frame.kaiju.x) / 2, ($0.y + frame.kaiju.y) / 2 + 2, 5) } ?? frame.kaiju.strikeFocus
+        case .live, .demoCycle, .zombies:
+            world.field.plotIDs.cityFirst { id -> CGPoint? in
+                guard let zone = world.containments[id], zone.hordeSize > 0, let r = world.field.bounds[id],
+                      let stop = world.crews.first(where: { $0.role == .military && $0.plot == id })?.route.last?.end else { return nil }
+                return r.cityCenter.cityMid(stop).cityProjection
+            } ?? (frame.kaiju.strike == nil ? nil : frame.kaiju.strikeFocus)
         case .golem: fantasy.golem.recoverySite.map { IsoProjection.project($0.x - 8, $0.y, 5) }
         case .meteor: fantasy.meteors.first.map { first in
             let last = fantasy.meteors.last ?? first
@@ -873,7 +887,10 @@ private struct CitySceneWorld: View {
             return IsoProjection.project((a.footprint.midX + b.footprint.midX) / 2, (a.footprint.midY + b.footprint.midY) / 2, 5) }
         default: nil }
         guard let point else { return }
-        let scale = max(fit.scale, min(1.5, viewportSize.width / (choice == .meteor ? 650 : 360)))
+        let action = choice == .zombies || choice == .godzilla || choice == .live || choice == .demoCycle
+        let width: CGFloat = choice == .meteor ? 650 : action ? (frame.kaiju.strike == nil ? 175 : 255) : 360
+        let zoom = min(viewportSize.width / width, viewportSize.height / (frame.kaiju.strike == nil ? 112 : 211))
+        let scale = max(fit.scale, min(action ? 6 : 1.5, action ? zoom : viewportSize.width / width))
         camera = CityCamera(scale: scale, translation: CGSize(width: viewportSize.width / 2 - point.x * scale,
                                                              height: viewportSize.height / 2 - point.y * scale))
         camera.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)

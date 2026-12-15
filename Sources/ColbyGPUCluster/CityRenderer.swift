@@ -270,11 +270,12 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
           queue.enqueue(.init("firefly-\(plot.id)-\(i)", at, bounds: point.citySquare(3 * Weather.fxTexel))) {
             Weather.drawFirefly(context: &$0, at: point, tint: fly.tint.color, alpha: fly.opacity) } } }
       guard band != .province else { continue }
-      if !frame.policy.wet, !plot.isCivic, plot.mode == .lit, GPUTier(rawValue: plot.node.profile) == .h200,
+      let lock = kaiju.strike != nil && plot.middle.cityDistance(xy(kaiju.x, kaiju.y)) < 31
+      if !frame.directives.shroud, !plot.isCivic, plot.mode == .lit, lock || !frame.policy.wet && GPUTier(rawValue: plot.node.profile) == .h200,
         !power.brownout(plot.id), frame.directives.telemetry[plot.id]?.isStalled != true, let tallest = eraHost(for: plot) {
         let angle = Director.searchlightAngle(plotID: plot.id, beat: fxTime), roof = Buildings.roofAnchor(plot: plot, building: tallest)
         queue.enqueue(.init("searchlight-\(plot.id)", roof, .aerial)) { ctx in var ink = ctx
-          drawSearchlight(context: &ink, roof: roof, angle: angle, target: pass.frame.directives.focalPoint, visibleRect: pass.visible, cameraScale: pass.camera.scale, sample: pass.sample) }
+          drawSearchlight(context: &ink, roof: roof, angle: angle, target: lock ? project(kaiju.x, kaiju.y, 8) : pass.frame.directives.focalPoint, visibleRect: pass.visible, cameraScale: pass.camera.scale, sample: pass.sample, lock: lock) }
       }
       for hazard in [true, false] { let start = hazard ? frame.hazardSighsByPlot[plot.id] : frame.gentlePuffsByPlot[plot.id]
         if let t = pass.phase(.plume, start) { enqueueExitPuff(&queue, plot, t, hazard: hazard) } } }
@@ -400,7 +401,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     (.rubble(false), 0x7B6E60, 0.35), (.rubble(true), 0x6F6255, 0.46),
     (.blight(false), 0x69563A, 0.34), (.blight(true), 0x75643B, 0.44),
     (.moss(false), 0x657745, 0.28), (.moss(true), 0x667D49, 0.40),
-    (.infection(false), 0x827940, 0.34), (.infection(true), 0x817139, 0.44),
+    (.infection(false), 0x83CD25, 0.70), (.infection(true), 0x245D26, 0.84),
     (.flood(false), 0x436F6B, 0.35), (.flood(true), 0x385F63, 0.45),
     (.wet(false), 0x435454, 0.31), (.wet(true), 0x3B494B, 0.40)]
   private func drawWorldDecals(_ ink: CanvasInk, field: WorldField, visible: CGRect, ordinal: UInt16, z: CGFloat = 0) {
@@ -612,7 +613,11 @@ extension CityRenderer {
           let pad = xy(tree.x, tree.y).citySquare(6)
           pass.field.drawPools(context: &shelf, receiver: .init(footprint: pad, elevation: z, material: .bedrock)) {
             pass.caster.drawVoxelTreeShadow(context: &$0, tree: tree, lollipop: false, z: z) } }
-        pass.painter.drawVoxelTree(context: &ctx, tree: tree, lollipop: false, surfaceZ: z, wind: pass.wind) } }
+        var canopy = ctx
+        if !forest, pass.frame.directives.world.crews.contains(where: {
+          $0.role == .military && $0.deployed && screen.padded(9, 8).contains($0.position(1).cityProjection)
+        }) { canopy.opacity *= 0.17 }
+        pass.painter.drawVoxelTree(context: &canopy, tree: tree, lollipop: false, surfaceZ: z, wind: pass.wind) } }
     for plot in plan.visiblePlots {
       if plot.isCivic { enqueueVoxelCivicPlot(queue: &queue, plot: plot, sample: sample, caster: caster,
                    band: band, wind: wind, cpuLoad: pass.frame.mood.cpuLoadByPlotID[plot.id] ?? 0, visible: visible,
@@ -1522,12 +1527,12 @@ extension CityRenderer {
       let label = plate.resolve(Text("WORKS").font(.caption2.monospaced().weight(.bold)).foregroundStyle(nightified(Paint.ink, sample: sample))), size = label.measure(in: CGSize(width: 90, height: 24))
       plate.paint(Path(roundedRect: CGPoint.zero.centered(size.width + 4, size.height), cornerRadius: 2), nightified(Paint.paper, sample: sample, attenuation: 0.7))
       plate.draw(label, at: .zero, anchor: .center) }) }
-  func drawSearchlight(context: inout GraphicsContext, roof: CityWorldAnchor, angle: Angle, target: CGPoint?, visibleRect: CGRect, cameraScale: CGFloat, sample: CityPalette.Sample) {
+  func drawSearchlight(context: inout GraphicsContext, roof: CityWorldAnchor, angle: Angle, target: CGPoint?, visibleRect: CGRect, cameraScale: CGFloat, sample: CityPalette.Sample, lock: Bool = false) {
     let apex = roof.projected
     guard Policy.shouldDrawSearchlight(apex: apex, in: visibleRect) else { return }
     let geometry = Policy.searchlightGeometry(apex: apex, angle: angle, cameraScale: cameraScale, target: target), teal = tint(0.31, 0.89, 0.76), nightBoost = 0.35 + 0.65 * sample.night
     let grid = Grid(pitch: max(Grid.texel * 2, ceil(1 / (max(0.01, cameraScale) * Grid.texel)) * Grid.texel))
-    func beam(_ far: CGVector, _ color: Color, _ alpha: [Double]) { grid.fillShaft(&context, from: apex, to: geometry.tip, near: .zero, far: far, color: color, bands: alpha.map { $0 * nightBoost }) }
+    func beam(_ far: CGVector, _ color: Color, _ alpha: [Double]) { grid.fillShaft(&context, from: apex, to: lock ? target ?? geometry.tip : geometry.tip, near: .zero, far: far, color: color, bands: alpha.map { $0 * nightBoost }) }
     let width = geometry.halfWidth
     beam(width, teal, [0.21, 0.15, 0.095, 0.045])
     beam(.init(dx: width.dx * 0.45, dy: width.dy * 0.45), tint(0.62, 0.97, 0.88), [0.27, 0.17, 0.09, 0.025])
@@ -2217,12 +2222,43 @@ extension CityRenderer {
           let p = king.court.point(Eldritch.brazierX, side * Eldritch.brazierY)
           let brazier = Anchor3D(p, floor + Units.world(13) * Eldritch.theaterScale)
           VolumetricPlume(clock + Double(side), pass.field.mood.wind).fire(ctx, brazier, size: 0.54, strength: king.intensity) } }) }
+  private static let spores: [UInt32] = [0, 0x184E22, 0x277B25, 0x50AB20, 0x82D729, 0xA8EF38, 0xC6FF50, 0xE4FF89, 0xFFFFD8]
+  private static func contagion(_ ctx: CanvasInk, _ at: Anchor3D, _ t: Double, burst: Double? = nil) {
+    var cloud = VolumetricPlume.Field(), motes = Path()
+    for i in 0..<(burst == nil ? 7 : 26) {
+      let k = Double(i), u = burst ?? Motion.cycle(t * 0.53 + k * 0.618, period: 1), angle = k * 2.4 + t
+      let r = burst == nil ? 0.35 + u * 0.9 : (0.25 + 2.1 * u) * (0.7 + 0.3 * sin(k))
+      let p = at.xyz + SIMD3(r * cos(angle), r * sin(angle), burst == nil ? 0.08 + u * 0.52 : 0.6 + u * (1.3 + sin(k * 7)))
+      cloud.add(p, (burst == nil ? 0.52 : 0.72) * (1 - 0.5 * u), 3 + 4 * sin(.pi * u))
+      motes.spark(project(p.x, p.y, p.z + u), (burst == nil ? 3 : 7) * (1 - u * 0.55)) }
+    if let burst { cloud.add(at.xyz + .init(0, 0, 0.7), 1.24 * (1 - burst), 12) }
+    let gain = burst.map { min(1, (1 - $0) * 2) } ?? (0.68 + 0.16 * sin(t * 3))
+    if burst == nil {
+      let grid = Grid(pitch: 0.24)
+      ctx.pixels(FX.color(0xA1F42D).opacity(gain)) { path in
+        var a = at.projected
+        for i in 0..<5 {
+          let x = 2.4 * Double(i) - 4.8, b = at.projected.shifted(x, 1.6 * sin(3 * x + t))
+          grid.addLine(&path, from: a, to: b, cells: 2); a = b } } }
+    cloud.draw(ctx, spores, 0.28, gain, diffuse: true); ctx.paint(motes, FX.color(0xD6FF48).opacity(min(1, gain * 1.5))) }
   private func enqueueIncidents(_ pass: Pass, into queue: inout DrawQueue) {
     let snapshot = pass.field.directives.world, field = snapshot.field
+    if !pass.frame.directives.shroud, pass.frame.kaiju.strike != nil {
+      for crew in snapshot.crews where crew.deployed {
+        guard let target = crew.thermal else { continue }; let roof = Anchor3D(crew.position(1), 1.25)
+        queue.enqueue(.init("spot.\(crew.id)", roof, .aerial)) { [self] ctx in
+          drawSearchlight(context: &ctx, roof: roof, angle: .zero, target: target.projected, visibleRect: pass.visible,
+                          cameraScale: pass.camera.scale, sample: pass.sample, lock: true) } } }
     guard !snapshot.containments.isEmpty || !snapshot.wrecks.isEmpty else { return }
     let half = field.cell / 2, span = Units.texels(field.cell)
     var shared: Set<Int> = []
     for id in field.plotIDs { guard let zone = snapshot.containments[id], let r = field.perimeters[id] else { continue }
+      if !pass.frame.directives.shroud {
+        for i in zone.cells where field.infection[i] >= 64 {
+          let at = Anchor3D(field.center(i), snapshot.surfaceZ(ordinal: field.plot[i]))
+          guard pass.visible.cityInset(-14).contains(at.projected) else { continue }
+          let t = (reduceMotion ? 0 : snapshot.beat) + Double(i % 97)
+          queue.enqueue(.init("spores.\(i)", at, box: at.footprint(half, 0.5))) { Self.contagion($0, at, t) } } }
       for i in zone.walls {
       let overlap = field.sealed[i] > 1
       if overlap && !shared.insert(i).inserted { continue }
@@ -2672,7 +2708,7 @@ extension CityRenderer {
     for frame in pass.frame.agents where frame.activity != .watercraft && !frame.shelteredIndoors {
       if frame.seatedCamper && frame.state == .sit && !voxelFrame.policy.campersOutside { continue }
       let foot = project(frame.x, frame.y, frame.z), onScreen = visible.contains(foot)
-      let target = frame.duty == .fire ? frame.aim : nil
+      let target = pass.frame.directives.shroud ? nil : frame.aim
       guard onScreen || target != nil else { continue }
       let activityOpacity: Double = switch frame.activity {
       case .picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe: scenicOpacity
@@ -2685,7 +2721,13 @@ extension CityRenderer {
       if let target {
         let steam = !contacts.contains(target)
         if steam { contacts.append(target) }
-        enqueueHose(pass, into: &queue, from: actor.waterOutlet(at: at), to: target, agent: frame, opacity: opacity, steam: steam) }
+        let tip = actor.waterOutlet(at: at)
+        if frame.duty == .military && !frame.hazmat {
+          if !reduceMotion, let age = frame.shotAge, (0..<0.5).contains(age) {
+            let bounds = CGRect.citySpan(tip.projected, target.projected).padded(12, 44)
+            if visible.intersects(bounds) { queue.enqueue(.init("volley.\(frame.id)", tip, .aerial, bounds: bounds)) {
+                Self.volley(&$0, tip, target, age, frame.elevatedAim, frame.flare) } } }
+        } else { enqueueHose(pass, into: &queue, from: tip, to: target, agent: frame, opacity: opacity, steam: steam) } }
       guard onScreen else { continue }
       let alarm = frame.state == .barkCorgi || frame.state == .sprintPanic || frame.state == .cower || frame.emote == "emote.alarm"
       let emote = alarm ? "emote.alarm" : telemetryQueueEmote(jobID: frame.pendingJobID) ?? frame.emote
@@ -2706,13 +2748,52 @@ extension CityRenderer {
         if painter.shadowLighting != nil { return painter.drawVoxelActor(actor, context: &ctx, at: foot, beat: beat, surfaceZ: floorZ, lift: lift) }
         if let cradle { painter.drawScaffoldCradle(context: &ctx, lift: cradle, rider: actor)
           if let emote { painter.drawEmoteBubble(key: emote, context: &ctx, at: foot, aboveWorldHeight: actor.height, beat: beat, phaseSeed: frame.animationPhase) }
-        } else { painter.drawVoxelActor(actor, context: &ctx, at: foot, beat: beat, surfaceZ: frame.z, emote: emote, phase: frame.animationPhase, hitSink: hitSink, hit: entity) }
+        } else {
+          var body = ctx
+          if let age = frame.hitAge, !painter.reduceMotion {
+            let u = min(1, max(0, (age - 0.1) / 0.32))
+            body.translateBy(x: foot.x, y: foot.y); body.rotate(by: .degrees(84 * u)); body.translateBy(x: -foot.x, y: -foot.y)
+            body.opacity *= 1 - u * u }
+          painter.drawVoxelActor(actor, context: &body, at: foot, beat: beat, surfaceZ: frame.z, emote: emote, phase: frame.animationPhase, hitSink: hitSink, hit: entity) }
+        guard !pass.frame.directives.shroud else { return }
+        if case let .mutation(progress, .outbreak) = frame.effect { Self.contagion(ctx, at, progress * 2, burst: min(1, progress)) }
         if !painter.reduceMotion, frame.state == .shambleZombie, frame.strain == .outbreak, plan.band != .province {
-          FX.scatter(&ctx, 6, (0x748747, 0.49), (0xBFBA73, 0.57)) { ink, i in
+          FX.scatter(&ctx, 6, (0x649D20, 0.77), (0xD3FF56, 0.9)) { ink, i in
             let t = beat * 0.28 + frame.animationPhase + Double(i) * 0.618, u = t - floor(t), a = Double(i) * 2.39996 + t * 0.48
             let p = foot.shifted((2.2 + 4.6 * u) * cos(a), (1.3 + u) * sin(a) - 2.5 - 7.5 * u)
             ink.dot(i % 3 == 0 ? .middle : .base, p, 1 + 2.4 * sin(.pi * u)) } }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed) } } }
+  private static func volley(_ ctx: inout CanvasInk, _ from: Anchor3D, _ to: Anchor3D, _ age: Double, _ high: Bool, _ flare: Bool) {
+    let grid = Grid(pitch: 0.25), delta = to.xyz - from.xyz, phase = age.truncatingRemainder(dividingBy: 0.16)
+    func point(_ u: Double, _ lift: Double) -> CGPoint {
+      let p = from.xyz + delta * u
+      return project(p.x, p.y, p.z + 4 * lift * u * (1 - u)) }
+    func flash(_ p: CGPoint, _ size: Double, _ color: UInt32) {
+      ctx.pixels(FX.color(color).opacity(0.38)) { $0.spark(p, size * 1.65) }
+      ctx.pixels(FX.color(color)) { $0.spark(p, size) }
+      ctx.pixels(FX.color(0xFFFFDF)) { path in
+        for d in [CGVector(dx: 0.13, dy: 0), CGVector(dx: 0, dy: 0.10)] { grid.addLine(&path, from: p.cityShift(d, -size), to: p.cityShift(d, size), cells: 2) } } }
+    if age < 0.45 && phase < 0.10 { flash(from.projected, 18 - 70 * phase, 0xFFB315) }
+    for k in 0..<3 {
+      let u = (age - 0.16 * Double(k)) / (high ? 0.25 : 0.14)
+      guard u > 0 && u < 1.9 else { continue }
+      if u <= 1.25 {
+        let lift = high ? 2.6 : 0, a = point(max(0, u - 0.45), lift), b = point(min(1, u), lift)
+        ctx.pixels(FX.color(0xFB8414)) { grid.addLine(&$0, from: a, to: b, cells: 4) }
+        ctx.pixels(FX.color(0xFFFFA8)) { grid.addLine(&$0, from: a, to: b, cells: 2) } }
+      if u >= 1 {
+        let hit = to.projected, life = 1.9 - u
+        if !high { var puff = VolumetricPlume.Field()
+          puff.add(to.xyz, 0.56 * (1.5 - life), 4); puff.draw(ctx, spores, 0.23, life) }
+        FX.scatter(&ctx, 13, (high ? 0xFF6921 : 0x13491A, life), (0xFFF488, life)) { ink, i in
+          let a = Double(i) * 2.4, r = (1 - life) * (3 + Double(i % 4))
+          ink.dot(i.isMultiple(of: 3) ? .middle : .base, hit.shifted(r * cos(a), r * sin(a)), 5) } } }
+    if flare {
+      let u = age * 2
+      for i in 0...10 { let q = max(0, u - Double(i) * 0.026)
+        ctx.pixels(FX.color(0xFE1346).opacity(1 - Double(i) * 0.09)) { $0.spark(point(q, 6.5), CGFloat(17 - i)) } }
+      flash(point(u, 6.5), 22, 0xFF123D) } }
+  private static let cleanser: [UInt32] = [0, 0x137899, 0x07BFD3, 0x21DDEB, 0x60EFF9, 0x8CFFFF, 0xBFFFFF, 0xE9FFFF, 0xFFFFFF]
   private static let hoseWater: [UInt32] = [0, 0x759AB5, 0x92B5CE, 0xACCCE3, 0xBEDCF1, 0xD4EBFA, 0xE6F4FD, 0xF3FBFF, 0xFFFFFF]
   struct AgentHoseSpray {
     typealias Point = SIMD3<Double>
@@ -2769,21 +2850,21 @@ extension CityRenderer {
       let mid = spray.sample((Double(i) + 0.5) / Double(spray.spanCount))
       queue.enqueue(.init("\(id)-\(i)", .init(mid.x, mid.y, mid.z), box: box)) { ctx in
         var water = VolumetricPlume.Field()
-        spray.forEachWaterParcel(inSpan: i) { water.add($0, $1, $2) }
-        water.draw(ctx, Self.hoseWater, 0.24, opacity, visible: visible) } }
+        spray.forEachWaterParcel(inSpan: i) { water.add($0, $1 * (agent.hazmat ? 1.8 : 1), $2) }
+        water.draw(ctx, agent.hazmat ? Self.cleanser : Self.hoseWater, 0.24, opacity, visible: visible, diffuse: agent.hazmat) } }
     let box = impact.footprint(2.4, 3.4)
     guard steam, visible.intersects(box.projectedBounds) else { return }
     queue.enqueue(.init("\(id)-contact", impact, box: box, order: impact.x + impact.y + 0.5)) { ctx in
       var steam = VolumetricPlume.Field()
       spray.forEachSteamParcel { steam.add($0, $1, $2) }
-      steam.draw(ctx, VolumetricPlume.steam, 0.24, opacity * 0.81, visible: visible, diffuse: true) } }
+      steam.draw(ctx, agent.hazmat ? Self.cleanser : VolumetricPlume.steam, 0.24, opacity * 0.81, visible: visible, diffuse: true) } }
   private static func drawAgentEffect(_ effect: CityAgentEffect?, in canvas: inout CanvasInk, at foot: CGPoint, seed: Int) { guard let effect else { return }
     switch effect {
     case let .mutation(progress, strain):
       let p = CGFloat(min(max(progress, 0), 1))
       guard p < 1 else { return }
       let ink: (UInt32, UInt32) = switch strain {
-      case .outbreak: (0x626E48, 0xD7CC87)
+      case .outbreak: (0x64D028, 0xE6FF5A)
       case .abyssal: (0x367764, 0x90FFD0)
       case .pallid: (0xAC6334, 0xFFF0BC) }
       let life = Double(1 - p)

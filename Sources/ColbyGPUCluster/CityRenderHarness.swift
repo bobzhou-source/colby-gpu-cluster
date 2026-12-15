@@ -902,7 +902,7 @@ enum TourCheck: String, CaseIterable {
                     }) != true { fail(.crewBudget, "\(c.id) movement disagrees with heading") } } }
             for a in frame.agents where a.state == .shambleZombie {
                 if let id = a.infectionOrigin, a.strain == .outbreak,
-                   f.perimeters[id]?.contains(.init(x: a.x, y: a.y)) != true { fail(.containmentSealed, "\(id): zombie \(a.id) escaped") }
+                   (w.containments[id]?.open == true ? w.huntBounds(id) : f.perimeters[id])?.contains(.init(x: a.x, y: a.y)) != true { fail(.containmentSealed, "\(id): zombie \(a.id) escaped") }
                 else if a.strain == .outbreak && a.infectionOrigin == nil { fail(.containmentSealed, "zombie \(a.id) missing origin") } }
             guard w.step != previousStep else { return }
             previousStep = w.step
@@ -1103,7 +1103,7 @@ enum TourCheck: String, CaseIterable {
                 scape = scape.updatingActivity(from: poll.snapshot)
                 director.reconcile(scape: scape, date: t, reduceMotion: false, observation: poll)
                 if next < elapsed { _ = sample(next) }
-                next += 3 }
+                next += timeline.pollingInterval }
             return sample(elapsed) } }
     static let scales: [CGFloat] = [2.4, 3.2, 4.2]
     static let liveDirectory: URL? = CommandLine.arguments.firstIndex(of: "--city-tour").flatMap { i in

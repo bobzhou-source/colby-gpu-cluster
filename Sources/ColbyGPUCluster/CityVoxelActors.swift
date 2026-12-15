@@ -28,17 +28,20 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
       return yaw == 0 ? base() : model("\(key):\(yaw)") { .init(base().stack, angle: yaw, scale: scale) } } } }
 // Local +X is forward, +Y across the shoulders. The stack turns in 16 steps only when drawn.
 struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, variant, beat: Int, lantern: Bool
-  private let seatTop, oarGripX: Int?, strain: CityMutationStrain?, duty: CityResponse?, aiming, scaffold: Bool
+  private let seatTop, oarGripX: Int?, strain: CityMutationStrain?, duty: CityResponse?, aiming, scaffold, hazmat, elevatedAim: Bool
   private static func angle(_ heading: AgentHeading) -> Int { heading == .se ? 0 : heading == .sw ? 4 : heading == .nw ? 8 : 12 }
   @MainActor init(agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, oarGripX: Int? = nil) {
     let mutation: (Double?, CityMutationStrain?) = if case let .mutation(progress, strain)? = agent.effect { (progress, strain) } else { (nil, agent.strain) }
     self.init(role: agent.archetype, state: agent.state, angle: agent.angle ?? Self.angle(agent.heading), seed: agent.appearanceSeed, phase: agent.animationPhase, field: field,
           reduceMotion: reduceMotion, speed: agent.workPace, nightWalk: agent.carriesLantern && field.sample.night >= 0.28, chair: agent.activity != .picnic, oarGripX: oarGripX,
           mutationProgress: mutation.0, strain: mutation.1, duty: agent.duty, aiming: agent.aim != nil, scaffold: agent.activity == .scaffold,
-          travelled: agent.travelled, moving: agent.speed > 0) }
+          travelled: agent.travelled, moving: agent.speed > 0, hazmat: agent.hazmat, elevatedAim: agent.elevatedAim) }
   @MainActor init(role: AgentArchetype, state: AgentState, angle: Int, seed: Int, phase: Double, field: CityVoxelFrame, reduceMotion: Bool, speed: Double = 1, nightWalk: Bool = false,
      chair: Bool = false, oarGripX: Int? = nil, mutationProgress: Double? = nil, strain: CityMutationStrain? = nil,
-     duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, moving: Bool = true) { let dog = role == .corgi, seated = !dog && state == .sit
+     duty: CityResponse? = nil, aiming: Bool = false, scaffold: Bool = false, travelled: CGFloat? = nil, moving: Bool = true,
+     hazmat: Bool = false, elevatedAim: Bool = false) { let dog = role == .corgi, seated = !dog && state == .sit
+    self.hazmat = duty == .military && hazmat
+    self.elevatedAim = duty == .military && !hazmat && elevatedAim
     (self.role, self.angle, variant) = (role, angle, seed & (dog ? 1 : 15))
     (self.duty, self.aiming, self.scaffold) = (duty, duty == .fire && aiming, scaffold)
     self.strain = state == .shamblePallid || state == .carcosaTrance ? .pallid : strain
@@ -65,6 +68,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   var key: String { let pose = "actor:\(role.rawValue):\(variant):\(state.rawValue):\(beat):\(lantern ? 1 : 0)"
     if let oarGripX { return "\(pose):row:\(oarGripX)" }
     if infected { return "\(pose):\(strain ?? .outbreak)" }
+    if duty == .military { return "\(pose):military:\(hazmat ? "spray" : elevatedAim ? "sky" : "level")" }
     if let duty { return "\(pose):\(duty.rawValue):\(aiming ? 1 : 0)" }
     if scaffold && repairing { return "\(pose):scaffold" }
     return seatTop != nil ? "\(pose):chair" : pose }
@@ -106,24 +110,30 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private var headZ: Int { waist + joints.neck }
   private var lamp: Texel { .init(3 + lean, -4, waist - 2) }
   private static let library = ActorModel.Library(capacity: 512)
-  fileprivate var bodyScale: CGFloat { outbreak ? 1.32 : 1 }
+  fileprivate var bodyScale: CGFloat { duty == .military ? 1.8 : outbreak ? 1.65 : 1 }
   private var model: ActorModel { Self.library.posed(key, angle: angle, scale: bodyScale, sculpt) }
   var height: CGFloat { Scale.world(Int(model.stack.heightRange.upperBound)) * bodyScale }
   func bounds(at foot: CGPoint) -> CGRect { model.projectedBounds(at: foot) }
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { model.worldBox(at: center, z: surfaceZ) }
-  private var nozzle: Texel { .init(lean + 12, 0, waist + 6 + (beat & 1)) }
+  private var nozzle: Texel {
+    if hazmat { return .init(lean + 14, 0, waist + 6) }
+    if duty == .military { return .init(lean + 16, 3, waist + (elevatedAim ? 15 : 7)) }
+    return .init(lean + 12, 0, waist + 6 + (beat & 1)) }
   private var beacon: Texel { .init(lean + 2, 4, waist + 2) }
   private var beaconLit: Bool { beat & 1 == 0 }
   private func socket(_ p: Texel, at anchor: CityWorldAnchor) -> XYZ {
-    ActorModel.socket(XYZ(p), yaw: angle, at: .init(Float(anchor.x), Float(anchor.y), Float(anchor.z)), density: Voxels.groundTexelsPerWorldUnit) }
+    ActorModel.socket(XYZ(p), yaw: angle, at: .init(Float(anchor.x), Float(anchor.y), Float(anchor.z)), density: Voxels.groundTexelsPerWorldUnit / bodyScale) }
   func waterOutlet(at anchor: CityWorldAnchor) -> CityWorldAnchor {
     let p = socket(nozzle, at: anchor)
     return .init(x: CGFloat(p.x), y: CGFloat(p.y), z: CGFloat(p.z)) }
   @MainActor static func forEachLight(for agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, _ emit: (XYZ, UInt32, Float, Float) -> Void) {
     let lantern = field.sample.night >= 0.28 && agent.carriesLantern
-    guard !agent.shelteredIndoors, agent.opacity > 0, lantern || agent.duty == .utility || agent.aim != nil else { return }
+    let flash = agent.duty == .military && !agent.hazmat && !reduceMotion && !field.directives.shroud && agent.shotAge.map {
+      $0 >= 0 && $0 < 0.45 && $0.truncatingRemainder(dividingBy: 0.16) < 0.09 } == true
+    guard !agent.shelteredIndoors, agent.opacity > 0, lantern || agent.duty == .utility || (agent.duty == .fire && agent.aim != nil) || flash else { return }
     let pose = Self(agent: agent, field: field, reduceMotion: reduceMotion), at = CityWorldAnchor(x: agent.x, y: agent.y, z: agent.z), strength = Float(agent.opacity)
     if pose.lantern { emit(pose.socket(pose.lamp, at: at), 0xFFB94E, 2.1, 1.2 * strength) }
+    if flash { emit(pose.socket(pose.nozzle, at: at), 0xFFD05A, 1.35, 1.6 * strength) }
     if pose.duty == .utility, pose.beaconLit { emit(pose.socket(pose.beacon, at: at), 0xFFB02C, 1.6, strength) }
     if pose.aiming, let aim = agent.aim {
       emit(pose.socket(pose.nozzle, at: at), 0xA1F4FF, 1.1, 0.42 * strength)
@@ -133,11 +143,11 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private static let ink: UInt32 = 0x211E30, cream: UInt32 = 0xFFF0D1, leather: UInt32 = 0x79432E, gold: UInt32 = 0xFFBA35, hiVis: UInt32 = 0xFF8F2B, reflective: UInt32 = 0xE9EEF0
   private static let hairColors: [UInt32] = [0x332939, 0x773F30, 0x42303B, 0xBA683F, 0x283149, 0x603831, 0xAFA5AB, 0x392333]
   private static let skinColors: [UInt32] = [0xFFCE9B, 0xCB825A, 0xF6B682, 0x96553D], coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9]
-  private var skin: UInt32 { pallid ? 0xB0A09B : abyssal ? 0x57BC91 : outbreak ? 0xC0C594 : Self.skinColors[(variant >> 1) & 3] }
-  private var hair: UInt32 { outbreak ? 0x4F5838 : role == .own ? 0x55302A : Self.hairColors[(variant * 5 + variant / 8) & 7] }
+  private var skin: UInt32 { pallid ? 0xB0A09B : abyssal ? 0x57BC91 : outbreak ? 0x81EB49 : Self.skinColors[(variant >> 1) & 3] }
+  private var hair: UInt32 { outbreak ? 0x244F30 : role == .own ? 0x55302A : Self.hairColors[(variant * 5 + variant / 8) & 7] }
   private var coat: UInt32 {
     if let duty { return switch duty {
-    case .fire: 0x373345; case .utility: 0x127485; case .tow: 0xE16B35; case .military: 0xC8BA52 } }
+    case .fire: 0x373345; case .utility: 0x127485; case .tow: 0xE16B35; case .military: hazmat ? 0xFFD328 : 0x637745 } }
     if pallid { return variant & 1 == 0 ? 0xAC782F : 0x9F672C }
     if abyssal { return 0x254C4B }
     if outbreak { return variant & 1 == 0 ? 0x4B5B42 : 0x464C35 }
@@ -154,8 +164,10 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private static let fireHelmet: VoxelKit = [.init(-5, -5, 4, 9, 10, 1, 0xD38B23), .init(-3, -4, 5, 6, 8, 2, 0xFFCF38),
     .init(-2, -3, 7, 4, 6, 1, 0xFFEA62), .init(-1, -1, 8, 3, 2, 1, 0xFFF5A4), .init(3, -2, 5, 1, 4, 2, 0xB84C2C),
     .init(2, -3, 0, 2, 6, 3, 0x353F52), .init(4, -2, 1, 1, 4, 1, 0x79B9BD, .glass)]
-  private static let hazmatHood: VoxelKit = [.init(-4, -4, -1, 8, 8, 8, 0xC8BA52), .init(-3, -3, 7, 6, 6, 1, 0xE7D570),
-    .init(4, -3, 0, 1, 6, 6, 0x304041), .init(5, -2, 3, 1, 4, 2, 0x85B0A8, .glass),
+  private static let fieldHelmet: VoxelKit = [.init(-4, -4, 4, 9, 8, 2, 0x37462F), .init(-3, -4, 6, 6, 8, 2, 0x80945B),
+    .init(-2, -3, 8, 4, 6, 1, 0xA4B575), .init(2, -4, 2, 2, 8, 2, 0x172533, .glass)]
+  private static let hazmatHood: VoxelKit = [.init(-4, -4, -1, 8, 8, 8, 0xFFD328), .init(-3, -3, 7, 6, 6, 1, 0xFFF274),
+    .init(4, -4, 0, 1, 8, 6, 0x203343), .init(5, -3, 2, 1, 6, 3, 0x64D1D8, .glass),
     .init(5, -2, 0, 2, 4, 2, 0x515B44, .metal)]
   private static let cap: VoxelKit = [.init(-3, -3, 5, 6, 6, 2, 0xD9483B), .init(3, -3, 5, 2, 6, 1, shade(0xD9483B))]
   private static let folio: VoxelKit = [.init(5, -4, 5, 2, 8, 1, 0x5B4234, .wood), .init(5, -3, 6, 2, 6, 1, cream)]
@@ -164,7 +176,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private static let satchel: VoxelKit = [.init(-3, 3, -2, 3, 2, 3, 0xC9772F), .init(-3, 3, 0, 3, 2, 1, shade(0xC9772F))]
   private static let stole: VoxelKit = [.init(-2, -3, 7, 4, 6, 1, gold), .init(-3, -2, 4, 1, 4, 4, gold)]
   private func human(_ s: inout Voxels) { let z = waist, x = lean, sy = sway, trance = state == .carcosaTrance, robe = trance || (role == .scholar && !walking && state != .cower && state != .mutateBurst)
-    let pants: UInt32 = duty == .fire ? 0x434051 : duty == .military ? 0xA19746 : robe ? 0x2B2A3C : outbreak ? 0x393F36 : variant & 2 == 0 ? 0x343951 : 0x47506C
+    let pants: UInt32 = duty == .fire ? 0x434051 : duty == .military ? Self.shade(coat) : robe ? 0x2B2A3C : outbreak ? 0x393F36 : variant & 2 == 0 ? 0x343951 : 0x47506C
     let shoe: UInt32 = duty == .fire || duty == .military ? Self.ink : role == .worker ? Self.leather : 0x2E2939, step = state == .sprintPanic ? 6 : running ? 5 : infected ? 3 : 4
     for side in [-1, 1] { let y = side * (aiming ? 3 : 2) - 1
       if state == .cower { s.joint(.init(-3, y, 0, 5, 2, 1, shoe), .init(-1, y, 1, 3, 2, z - 1, pants), .init(1, y, z - 2, 3, 2, 3, pants))
@@ -185,7 +197,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
         .init(x / 2 - 2, -4, z + 1, 5, 8, 2, Self.tape, glow: 62), .init(x + 2, -1, z + 3, 1, 2, 4, 0xB28657))
       s.joint(.init(x - 5, -2, z + 1, 3, 4, 7, 0x864132, .metal), .init(x - 6, -2, z + 4, 1, 4, 2, Self.tape, glow: 50))
     } else if duty == .utility { s.box(x / 2 - 2, -3, z + 2, 4, 6, 1, Self.hiVis, emission: 40)
-    } else if duty == .military { s.joint(.init(x - 5, -2, z + 1, 3, 4, 7, 0x515B44, .metal), .init(x - 6, -2, z + 5, 1, 4, 2, 0xA9B28B))
+    } else if hazmat { s.joint(.init(x - 6, -2, z, 4, 4, 8, 0x376C80, .metal), .init(x - 7, -2, z + 3, 5, 4, 2, 0x88F5EF, glow: 90))
+    } else if duty == .military { s.joint(.init(x - 5, -3, z + 1, 3, 6, 6, 0x435034), .init(x + 2, -3, z + 1, 1, 6, 5, 0x344136))
     } else if trance { s.joint(.init(2, -3 + sy, z + 1, 1, 2, torsoTop - z - 1, 0xE1AE47, glow: 135), .init(-2, -3, 3, 4, 6, 1, 0xDE9E35, glow: 120)) } else if state != .cower && !infected { switch role {
       case .worker: s.box(-2 + x / 2, -3, z + 2, 4, 6, 1, Self.reflective)
       case .own: let flutter = walking ? 1 : 0
@@ -204,7 +217,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     head(&s)
     if state == .umbrellaWalk { umbrella(&s) } }
   private func head(_ s: inout Voxels) { let x = lean + joints.reach, z = headZ, y = sway
-    if duty == .military { s.stamp(Self.hazmatHood, x: x, z: z); return }
+    if hazmat { s.stamp(Self.hazmatHood, x: x, z: z); return }
     if pallid {
       s.joint(.init(x - 4, y - 3, z - 1, 5, 6, 8, 0x513F46), .init(x - 4, y - 2, z + 6, 4, 4, 2, 0x6F5448),
         .init(x + 1, y - 3, z, 3, 6, 6, 0xE7DAB4, glow: 218))
@@ -213,16 +226,17 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       for side in [-2, 1] { s.box(x + 4, y + side, z + 3, 1, 1, 2, Self.ink) }
       s.box(x + 4, y, z, 1, 1, 2, 0x553D40)
       return }
-    s.box(x - 2, y - 3, z, 5, 6, 6, skin, emission: abyssal ? 110 : 0)
+    s.box(x - 2, y - 3, z, 5, 6, 6, skin, emission: abyssal ? 110 : outbreak ? 64 : 0)
     if abyssal { for side in [-1, 1] { let gill = side == -1 ? y - 4 : y + 2
         s.box(x - 1, gill, z + 1, 4, 2, 2, 0x438F7B)
         s.box(x + 1, gill, z - 1 + (beat & 1), 3, 1, 2, 0x67C3A0, emission: 95) } }
     let helmet = !infected && (role == .worker || repairing), cap = !infected && role == .courier, beanie = !infected && role == .visitor && variant & 3 == 0, back = variant & 4 == 0 ? 2 : 0
     s.joint(.init(x - 3, y - 3, z + 5, outbreak ? 5 : 6, 6, 2, hair), .init(x - 3, y - 3, z + back, 2, 6, 6 - back, hair))
     if !helmet && !cap && !beanie { s.box(x + 2, y + (variant & 1 == 0 ? -3 : 0), z + 4, 1, 3, outbreak ? 2 : 1, hair) }
-    for eye in [-2, 1] { s.box(x + 2, y + eye, z + 2, 1, 1, outbreak ? 2 : 1, abyssal ? 0xB5FFD5 : outbreak ? 0xE3EE92 : Self.ink, emission: abyssal ? 218 : outbreak ? 82 : 0) }
-    if infected { s.box(x + 2, y - 1, z, 1, 3, 1, 0x50644A) }
-    if duty == .fire { s.stamp(Self.fireHelmet, x: x, z: z)
+    for eye in [-2, 1] { s.box(x + 2, y + eye, z + 2, 1, 1, outbreak ? 2 : 1, abyssal ? 0xB5FFD5 : outbreak ? 0xFF5C38 : Self.ink, emission: abyssal ? 218 : outbreak ? 210 : 0) }
+    if infected { s.box(x + 2, y - 1, z, 1, 3, outbreak ? 2 : 1, outbreak ? Self.ink : 0x50644A) }
+    if duty == .military { s.stamp(Self.fieldHelmet, x: x, z: z)
+    } else if duty == .fire { s.stamp(Self.fireHelmet, x: x, z: z)
     } else if helmet || cap { s.stamp(helmet ? Self.hardHat : Self.cap, x: x, z: z) } else if beanie { s.box(x - 3, -3, z + 5, 6, 6, 2, Self.coats[(variant + 3) & 7]) } }
   private typealias ArmPiece = (x: Int, y: Int, z: Int, width: Int, height: Int)
   private static let handLamp: VoxelKit = [.init(-1, -1, 1, 2, 2, 1, ink, .metal), .init(-1, -1, -1, 2, 2, 2, 0xFFCA53, .glass, glow: 255)]
@@ -230,6 +244,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private func posedArm(_ x: Int, _ y: Int, _ z: Int, _ side: Int) -> ArmPose { if let g = oarGripX { return ((-1, y, z + 4, 2, 3), (min(g, 0), y, 9, abs(g) + 1, 2), (g - 1, y, 9, 2, 2), false) }
     let swing = walking ? -side * stride * (state == .sprintPanic ? 5 : running ? 4 : 3) : 0, shoulder = (x - 1, y, z + 4, 2, 4)
     switch state {
+    case _ where duty == .military: let reach = side < 0 ? 8 : 5, lift = elevatedAim ? (side < 0 ? 4 : 2) : 0
+      return ((x - 1, y, z + 3, 3, 5), (x + 2, y - side, z + 3, reach, 2 + lift), (x + reach, y - side, z + 4 + lift, 2, 2), false)
     case _ where aiming: let brace = nozzle.z - 2
       return ((x - 1, y, z + 4, 3, 4), (x + 2, y - side, brace, side < 0 ? 5 : 7, 2), (x + (side < 0 ? 6 : 8), side < 0 ? -2 : 0, brace + 1, 2, 2), false)
     case .studyInspect where duty == .utility && side > 0: return (shoulder, (x, y, z + 1, 2, 3), (x + 1, y, z, 2, 2), false)
@@ -238,8 +254,10 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .cower: return ((x, y, z + 2, 4, 3), (x + 3, y, z + 4, 2, 4), (x + 3, y, z + 8, 2, 2), false)
     case .shamblePallid: let high = side == (stride < 0 ? 1 : -1), lane = y + side + sway, wrist = z + (high ? 8 : 1)
       return ((x, y, z + 4, 3, 4), (x + 2, lane, min(wrist, z + 5), high ? 5 : 7, 4), (x + (high ? 7 : 9), lane, wrist, 3, 2), false)
-    case .shambleZombie: let reach = (outbreak ? 8 : 6) - side * stride, forearm = z + 4 + side + (beat & 1), lane = y + sway
-      return ((x - 1, lane, z + 3, 3, 4), (x + 1, lane, forearm, reach - 1, 2), (x + reach, lane, forearm, outbreak ? 3 : 2, 2), false)
+    case .shambleZombie where outbreak: let strike = -side * stride, lane = y + sway, reach = 8 + 3 * strike, elbow = z + 4 + 2 * strike
+      return ((x - 1, lane, z + 3, 3, 5), (x + 1, lane, elbow, reach - 1, 2), (x + reach, lane, elbow + strike, 3, 3), false)
+    case .shambleZombie: let reach = 6 - side * stride, forearm = z + 4 + side + (beat & 1), lane = y + sway
+      return ((x - 1, lane, z + 3, 3, 4), (x + 1, lane, forearm, reach - 1, 2), (x + reach, lane, forearm, 2, 2), false)
     case .carcosaTrance: let lane = y + sway, hand = (side < 0 ? -2 : 0) + sway
       return ((x - 1, lane, z + 3, 3, 3), (x + 1, lane, z + 1, 3, 2), (x + 3, hand, z + 2, 2, 1), false)
     case .studyInspect: return ((x, y, z + 4, 2, 3), (x + 1, y, z + 4, 4, 2), (x + 5, y, z + 5, 1, 2), false)
@@ -256,7 +274,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
   private func arms(_ s: inout Voxels) { let z = waist, x = lean, coat = self.coat, skin = duty == .fire || duty == .military ? Self.ink : self.skin, half = Scale.humanShoulderTexels / 2
     func piece(_ p: ArmPiece, _ color: UInt32, _ glow: UInt8 = 0) -> Voxels.Block { .init(p.x, p.y, p.z, p.width, 2, p.height, color, glow: glow) }
     for side in [-1, 1] { let pose = posedArm(x, side < 0 ? -half : half - 2, z, side)
-      s.joint(piece(pose.shoulder, infected ? Self.shade(coat) : coat), piece(pose.sleeve, coat), piece(pose.hand, skin, abyssal ? 115 : 0))
+      s.joint(piece(pose.shoulder, infected ? Self.shade(coat) : coat), piece(pose.sleeve, coat), piece(pose.hand, skin, abyssal ? 115 : outbreak ? 64 : 0))
       if duty == .fire { let p = pose.sleeve
         s.box(p.x + p.width - 1, p.y, p.z, 1, 2, p.height, Self.tape, emission: 55) }
       if pallid { let hand = pose.hand
@@ -267,8 +285,13 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
         .init(n.x - 1, -1, n.z - 1, 1, 2, 2, 0xCBE2E5, .metal))
       s.joint(.init(x + 4, -2, z - 2, 2, 2, n.z - z + 2, 0x593A30),
         .init(x + 2, -2, z - 4, 4, 2, 2, 0x593A30))
-    } else if duty == .military && repairing { let h = z + 5 + toolStroke
-      s.joint(.init(x + 4, 3, h, 8, 1, 1, 0x515B44, .metal), .init(x + 11, 3, h - 2, 1, 1, 3, 0xA9B28B, .metal))
+    } else if duty == .military { let n = nozzle, rise = elevatedAim ? 2 : 0
+      s.joint(.init(x + 8, -3, z + 4 + 2 * rise, 2, n.y + 4, 2, coat), .init(x + 5, n.y - 1, z + 4 + rise, 2, 4 - n.y, 2, Self.ink))
+      if hazmat { s.joint(.init(x + 4, -1, n.z - 1, 8, 2, 2, 0x315467, .metal), .init(n.x - 2, -2, n.z - 2, 2, 4, 4, 0x72F8EE, glow: 125))
+      } else {
+        s.box(x, n.y - 1, z + 5, 5, 3, 4, Self.ink, material: .metal)
+        for i in 1...3 { s.box(n.x - 2 - 3 * i, n.y - 1, n.z - rise * i - 1, 3, 2, 3, 0x202A38, material: .metal) }
+        s.joint(.init(x + 5, n.y - 1, z + 5 + rise, 2, 2, 5, 0x344256, .metal), .init(n.x - 2, n.y - 1, n.z - 1, 2, 2, 2, Self.ink, .metal)) }
     } else if duty == .utility { let b = beacon
       s.joint(.init(x + 5, -6, z + 4, 2, 6, 5, 0x784A33, .wood), .init(x + 7, -5, z + 5, 1, 4, 3, Self.cream),
         .init(x + 7, -4, z + 8, 1, 2, 1, 0xACC4CB, .metal))

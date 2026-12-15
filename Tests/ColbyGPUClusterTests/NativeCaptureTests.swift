@@ -150,6 +150,128 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertNil(state.containments[rebuild.plotID])
     }
 
+    private func actionReplay(_ scenario: String, reclaimWhenHeld: Bool = false) throws -> (Double) -> CityFrameState {
+        let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
+        var prior: ClusterSnapshot?
+        let snapshot = try CityRenderHarness.replay(scenario, at: start, prior: &prior)
+        var before = try XCTUnwrap(prior), city = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: city)
+        before.generatedAt = start - 12
+        sim.reconcile(scape: city.updatingActivity(from: before), date: before.generatedAt, reduceMotion: true, observation: .init(snapshot: before))
+        sim.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+        var reclaim = reclaimWhenHeld
+        return { t in
+            if reclaim, sim.worldState?.containments.values.contains(where: { $0.phase == .holding }) == true {
+                reclaim = false
+                before.generatedAt = start + t
+                city = city.updatingActivity(from: before)
+                sim.reconcile(scape: city, date: before.generatedAt, reduceMotion: false, observation: .init(snapshot: before))
+            }
+            return sim.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false,
+                             moodOverride: sim.mood.withWeatherTier(.calm), fantasyShowcase: scenario == "thermal" ? .kaijuBeam : nil)
+        }
+    }
+
+    func testFleeingCivilianIsChasedBittenAndJoinsTheHorde() throws {
+        let sample = try actionReplay("meteor")
+        var prior = sample(2)
+        for i in 31...90 {
+            let t = Double(i) / 15, scene = sample(t)
+            for runner in prior.agents where runner.state == .sprintPanic {
+                guard let bite = scene.agents.first(where: { $0.id == runner.id && $0.state == .mutateBurst }),
+                      let host = bite.infectionOrigin else { continue }
+                let hunters = prior.agents.filter { $0.state == .shambleZombie && $0.infectionOrigin == host && $0.partnerID == runner.id }
+                guard !hunters.isEmpty else { continue }
+                XCTAssertEqual(bite.strain, .outbreak)
+                XCTAssertTrue(scene.agents.contains { a in
+                    hunters.contains { $0.id == a.id } && hypot(a.x - bite.x, a.y - bite.y) <= 1.4
+                })
+                func horde(_ frame: CityFrameState) -> [CityAgentFrame] {
+                    frame.agents.filter { $0.state == .shambleZombie && $0.infectionOrigin == host }
+                }
+                let after = horde(sample(t + 10.0 / 15))
+                XCTAssertTrue(after.contains { $0.id == runner.id })
+                XCTAssertGreaterThan(after.count, horde(prior).count)
+                return
+            }
+            prior = scene
+        }
+        XCTFail("No shambler caught the civilian it was chasing")
+    }
+
+    func testCordonTargetsNearestShamblersAndThinsTheHorde() throws {
+        for sweep in [false, true] {
+            let sample = try actionReplay("meteor", reclaimWhenHeld: sweep)
+            var t = 2.5, held = sample(t)
+            let host = try XCTUnwrap(held.directives.world.containments.keys.first)
+            while t < 45, held.directives.world.containments[host]?.phase != .holding {
+                let inbound = held.directives.world.crews.first { $0.plot == host && $0.role == .military }
+                t += inbound.map { $0.phase == .rolling && $0.edge + 2 < $0.route.count } == true ? 0.5 : 1.0 / 15
+                held = sample(t)
+            }
+            let initial = held.directives.world
+            let zone = try XCTUnwrap(initial.containments[host])
+            XCTAssertEqual(zone.phase, .holding)
+            func infection(_ w: WorldSnapshot) -> Int { zone.cells.reduce(0) { $0 + Int(w.field.infection[$1]) } }
+            func live(_ frame: CityFrameState) -> [CityAgentFrame] {
+                frame.agents.filter { $0.infectionOrigin == host && $0.state == .shambleZombie && $0.hitAge == nil && frame.directives.world.strikes[$0.id] == nil }
+            }
+            var prior = held, victims = Set<String>(), tracked = false
+            for i in 1...(sweep ? 30 : 150) {
+                let frame = sample(t + Double(i) / 15), world = frame.directives.world
+                defer { prior = frame }
+                guard world.step != prior.directives.world.step,
+                      world.containments[host]?.phase == (sweep ? .sweeping : .holding) else { continue }
+                let targets = live(prior)
+                for id in world.strikes.keys where prior.directives.world.strikes[id] == nil {
+                    XCTAssertTrue(targets.contains { $0.id == id })
+                    XCTAssertTrue(frame.agents.contains { $0.id == id && $0.hitAge != nil })
+                    victims.insert(id)
+                }
+                guard world.crews.contains(where: { $0.deployed && $0.plot == host && $0.role == .military && $0.volley == world.step }) else { continue }
+                for soldier in frame.agents where soldier.plotID == host && soldier.duty == .military && !soldier.hazmat && soldier.shotAge != nil {
+                    let aim = try XCTUnwrap(soldier.aim)
+                    let nearest = try XCTUnwrap(targets.map { hypot($0.x - soldier.x, $0.y - soldier.y) }.min())
+                    XCTAssertTrue(targets.contains { $0.x == aim.x && $0.y == aim.y })
+                    XCTAssertEqual(hypot(aim.x - soldier.x, aim.y - soldier.y), nearest, accuracy: 0.001)
+                    XCTAssertLessThanOrEqual(nearest, 14)
+                    tracked = true
+                }
+            }
+            XCTAssertTrue(tracked, sweep ? "No sweeping volley" : "No holding volley")
+            if !sweep {
+                XCTAssertGreaterThanOrEqual(victims.count, 2)
+                XCTAssertTrue(victims.isDisjoint(with: live(prior).map(\.id)))
+                XCTAssertLessThan(live(prior).count, live(held).count)
+                XCTAssertLessThan(infection(prior.directives.world), infection(initial))
+            }
+        }
+    }
+
+    func testThermalResponseDeploysAtStandoffAndFiresUpwardWithFlares() throws {
+        let sample = try actionReplay("thermal")
+        let opening = sample(0)
+        XCTAssertNotNil(opening.kaiju.strike)
+        var shot = false, flare = false
+        for second in 1...2 {
+            let arrival = sample(Double(second))
+            guard let crew = arrival.directives.world.crews.first(where: { $0.deployed && $0.role == .military && $0.thermal != nil }) else { continue }
+            XCTAssertTrue((14...20).contains(crew.position(1).cityDistance(.init(x: arrival.kaiju.x, y: arrival.kaiju.y))))
+            for i in 0...90 {
+                let frame = i == 0 ? arrival : sample(Double(second) + Double(i) / 15)
+                for soldier in frame.agents where soldier.duty == .military && soldier.plotID == crew.plot && soldier.shotAge != nil {
+                    let aim = try XCTUnwrap(soldier.aim)
+                    XCTAssertTrue(soldier.elevatedAim)
+                    XCTAssertGreaterThan(aim.z, soldier.z)
+                    if soldier.flare { flare = true } else { shot = true }
+                }
+                if shot && flare { return }
+            }
+            break
+        }
+        XCTFail("Expected a deployed thermal patrol with both upward shots and flares")
+    }
+
     func testSustainedStallDispatchesAmberVanThenTechnician() throws {
         let now = Date(timeIntervalSince1970: 1_788_998_400), world = CityWorldSimulation()
         let city = CityScape.build(snapshot: CityRenderHarness.shiftSnapshot(date: now)), paths = CitySceneStaticPaths(scape: city)
