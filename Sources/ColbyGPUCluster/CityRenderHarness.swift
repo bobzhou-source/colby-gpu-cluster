@@ -189,6 +189,16 @@ import SwiftUI
             for car in vehicles.commuteByPlotID.values.joined() {
                 street(car.groundFootprint, car.surfaceZ - CityBridge.shared.surfaceZ(at: car.worldPosition), parked: false)
             }
+            for unit in vehicles.ambient where unit.response != nil {
+                let body = unit.groundFootprint
+                street(body, unit.surfaceZ, parked: false)
+                func checkOverlap(_ other: CityVehicle) {
+                    if other.id != unit.id && body.intersects(other.groundFootprint) { violation("Response vehicle \(unit.id) overlaps \(other.id)") }
+                }
+                vehicles.ambient.forEach(checkOverlap)
+                vehicles.queue.forEach(checkOverlap)
+                vehicles.commuteByPlotID.values.joined().forEach(checkOverlap)
+            }
         }
         let gaps = Dictionary(uniqueKeysWithValues: CityWorldDirector.meadowActivityBlockers.map {
             ($0, CityFantasySites.siteGap)
@@ -357,7 +367,7 @@ import SwiftUI
         var snapshot: ClusterSnapshot, prior: ClusterSnapshot?
         let scenario = options.scenario, finish = ["handoff", "outbreak", "meteor"].contains(scenario)
         switch scenario {
-        case "lease", "backlog", "thermal", "avenue", "stage", "rebirth", "handoff", "outbreak", "meteor", "shroud":
+        case "lease", "backlog", "thermal", "stalled", "leisure", "avenue", "stage", "rebirth", "restoration", "handoff", "outbreak", "meteor", "shroud":
             snapshot = try replay(scenario, at: options.date, prior: &prior)
         case "civic": snapshot = civicSnapshot(date: options.date)
         case "colby", "canyon": snapshot = colbySnapshot(date: options.date)
@@ -411,9 +421,13 @@ import SwiftUI
             observe(prior, in: before, settled: true)
             _ = director.frame(scape: before, staticPaths: staticPaths, date: prior.generatedAt, band: .city, reduceMotion: true)
         }
-        if options.scenario == "shift" {
+        if scenario == "shift" || scenario == "stalled" {
             for delay in [32.0, 16.0] {
-                observe(shiftSnapshot(date: observedAt.addingTimeInterval(-delay)), in: scape, settled: true)
+                let instant = observedAt.addingTimeInterval(-delay)
+                var poll = scenario == "shift" ? shiftSnapshot(date: instant) : snapshot
+                poll.generatedAt = instant
+                poll.telemetry?.sampledAt = instant
+                observe(poll, in: scape, settled: true)
             }
         } else if accelerated {
             for seconds in (1...4).reversed() {
@@ -573,6 +587,8 @@ import SwiftUI
             }
             centerCamera(on: IsoProjection.project(agent.x, agent.y, agent.z + 0.75))
         }
+        let track = try options.values["--city-focus-live"].map { try liveFocus($0, frame, scape) }
+        if let point = track?(frame) { centerCamera(on: point) }
         if let center = options.cameraCenter { centerCamera(on: center) }
         let cameraSnapshot = camera
         var hoverPoint = options.hover
@@ -601,12 +617,18 @@ import SwiftUI
                 band: band, reduceMotion: false, construction: transitions(date),
                 moodOverride: weather.tier.map { director.mood.withWeatherTier($0) },
                 lightningFlashOverride: weather.lightningFlash, sample: palette.sample, fantasyShowcase: options.fantasy)
-            if options.flags.contains("--city-focus-titan"), let foot = state.fantasy.golem.location {
-                centerCamera(on: IsoProjection.project(foot.x, foot.y, 5))
+            if options.cameraCenter == nil {
+                if let point = track?(state) { centerCamera(on: point) }
+                else if options.flags.contains("--city-focus-titan"), let foot = state.fantasy.golem.location {
+                    centerCamera(on: IsoProjection.project(foot.x, foot.y, 5))
+                }
             }
             let request = surface.request(at: camera, palette: palette,
                                           storm: state.mood.tier == .storm, roads: state.roadCondition)
-            if plate?.key != request.key { plate = CityGroundPlate.render(request) }
+            let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: options.size)
+            if plate.map({ CityBaseLayerPolicy.covers($0.key, desired: request.key, visible: visible, scale: camera.scale) }) != true {
+                plate = CityGroundPlate.render(request)
+            }
             guard let plate, let output = composite(renderer, date: date, frame: state, sample: palette.sample,
                 camera: camera, band: band, plate: plate, size: options.size, scale: options.renderScale,
                 theme: options.theme, hover: hoverPoint, hitSink: hitSink, queuePlot: queuePlot) else {
@@ -623,6 +645,11 @@ import SwiftUI
         if ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] != nil {
             for p in scape.plots { print("\(p.id): \(p.footprint.cityCenter) \(frame.activityText(for: p.id))") }
             for car in frame.vehicles.queue { print("\(car.reasonText): \(car.worldPosition)") }
+            for car in frame.vehicles.ambient where car.response != nil {
+                print("response \(car.id) \(car.reasonText) \(car.incidentPlot ?? "") parked=\(car.parked) \(car.worldPosition)")
+            }
+            for e in frame.directives.incidents.events { print("incident \(e.kind) \(e.plotID) \(e.phase) age=\(e.elapsed)") }
+            print("construction \(frame.construction.keys.sorted()) occupied rooms \(frame.occupiedRooms.count)")
             let f = frame.fantasy
             print("kaiju \(frame.kaiju.x),\(frame.kaiju.y) beam \(f.kaiju.skyBeam) target \(String(describing: f.kaiju.target)) z \(frame.kaiju.targetZ) \(String(describing: frame.kaiju.strike))")
             print("UFO \(frame.ufo.x),\(frame.ufo.y) z=\(frame.ufo.altitude) golem \(f.golem.center)")
@@ -634,6 +661,53 @@ import SwiftUI
                 camera: cameraSnapshot, band: band, paletteFrame: paletteFrame, director: director, construction: construction,
                 moodOverride: moodOverride, surface: surface)
         }
+    }
+
+    /// Frame actual actors and incident geometry without changing their simulation.
+    private static func liveFocus(_ query: String, _ frame: CityFrameState, _ scape: CityScape) throws -> (CityFrameState) -> CGPoint? {
+        let parts = query.split(separator: ":", maxSplits: 1), scope = parts.dropFirst().first.map(String.init)
+        let shot = parts.first.map(String.init) ?? ""
+        let plots = scope.map { key in scape.plots.filter { $0.id == key || $0.node.name == key } } ?? scape.plots
+        func match(_ id: String?) -> Bool { scope == nil || plots.contains { $0.id == id } }
+        func vehicle(_ car: CityVehicle) -> CGPoint { IsoProjection.project(car.x, car.y, car.surfaceZ + 0.7) }
+        switch shot {
+        case "thermal":
+            if let strike = frame.kaiju.strike, match(strike.plotID) { return { _ in frame.kaiju.strikeFocus } }
+        case "meteor":
+            if let m = frame.fantasy.meteors.first(where: { match($0.plotID) }) {
+                let entry = CityWorldDirector.meteorPosition(site: m.site, fall: 0)
+                let sky = IsoProjection.project(entry.x, entry.y, entry.z), land = IsoProjection.project(m.site.x, m.site.y, 2)
+                return { state in
+                    let fall = state.fantasy.meteors.first { $0.plotID == m.plotID }?.fall ?? 1
+                    let u = 0.53 * (1 - CityWorldPolicy.smoothstep(0.05, 1, fall))
+                    return CGPoint(x: land.x + (sky.x - land.x) * u, y: land.y + (sky.y - land.y) * u)
+                }
+            }
+        case "fire", "utility", "supply":
+            if let car = frame.vehicles.ambient.first(where: { $0.response?.rawValue == shot && match($0.incidentPlot) }) {
+                let street = vehicle(car)
+                let kind: CityIncidentField.Kind = car.response == .fire ? .activeFire : car.response == .utility ? .quarantineOutbreak : .meteorHandoff
+                let scene = frame.directives.incidents.events.first { $0.plotID == car.incidentPlot && $0.kind == kind }
+                    .map { IsoProjection.project($0.point.x, $0.point.y, $0.z) }
+                    ?? frame.agents.first { $0.plotID == car.incidentPlot && ($0.state == .repair || $0.duty == car.response) }
+                    .map { IsoProjection.project($0.x, $0.y, $0.z + 0.7) } ?? street
+                return { _ in CGPoint(x: (street.x + scene.x) / 2, y: (street.y + scene.y) / 2) }
+            }
+        case "commute":
+            if let plot = plots.first(where: { frame.vehicles.commuteByPlotID[$0.id]?.contains(where: { !$0.parked }) == true }),
+               let car = frame.vehicles.commuteByPlotID[plot.id]?.first(where: { !$0.parked }) {
+                return { $0.vehicles.commuteByPlotID[plot.id]?.first { $0.id == car.id }.map(vehicle) }
+            }
+        case "cafe", "corgi":
+            let cafe = shot == "cafe"
+            if let a = frame.agents.first(where: { $0.opacity > 0.5 && match($0.plotID)
+                && (cafe ? $0.activity == .cafe : $0.archetype == .corgi && $0.activity == .dogWalk) }) {
+                let p = IsoProjection.project(a.x, a.y, a.z + 0.7)
+                return { _ in p }
+            }
+        default: break
+        }
+        throw ArgumentError("No live focus target: \(query)")
     }
 
     /// Use the same tile, scale and road revision in every capture mode.
@@ -672,6 +746,8 @@ import SwiftUI
                           camera: CityCamera, band: ZoomBand, plate: CityBaseFrame?, size: CGSize, scale: CGFloat,
                           theme: AppTheme = .graphite, hover: CGPoint? = nil, hitSink: CitySceneHitSink? = nil,
                           queuePlot: CityPlot? = nil) -> CGImage? {
+        let displayCamera = CityRenderer.impactCamera(camera, size: size, band: band, incidents: frame.directives.incidents,
+            reduceMotion: renderer.reduceMotion, interacting: renderer.isInteracting)
         let content = ZStack {
             Canvas { context, size in
                 let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size)
@@ -686,7 +762,7 @@ import SwiftUI
                 guard let plate else { return }
                 let exact = CityBaseLayerPolicy.samplesOneToOne(pixelScale: plate.pixelScale, cameraScale: camera.scale, displayScale: scale)
                 let image = context.resolve(Image(decorative: plate.image, scale: 1).interpolation(exact ? .none : .medium))
-                context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: camera))
+                context.draw(image, in: CityBaseLayerPolicy.destinationRect(tile: plate.projectedRect, camera: displayCamera))
             }
             Canvas { context, size in
                 renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample,
@@ -918,7 +994,8 @@ import SwiftUI
         }
         let h = index("n15")
         switch scenario {
-        case "stage", "rebirth":
+        case "stage", "rebirth", "restoration":
+            if scenario == "restoration" { s = try drainedSnapshot(s, node: "n8") }
             let dead = try drainedSnapshot(s, node: "n7")
             if scenario == "stage" { return dead }
             prior = dead
@@ -939,8 +1016,19 @@ import SwiftUI
         case "lease":
             s.leases = [.init(id: "train", profile: nil, state: "active", jobID: s.nodes[h].jobs.first?.id,
                               jobState: "RUNNING", node: "n15", expiresAt: date.addingTimeInterval(7200))]
+        case "leisure":
+            s = colbySnapshot(date: date)
+            s.pending = []
+            prior = s
         case "thermal":
+            prior = s
             s.telemetry?.nodes["n2"]?.devices[1].temperatureCelsius = 84
+        case "stalled":
+            if var device = s.telemetry?.nodes["n7"]?.devices.first, let total = device.memoryTotalMiB {
+                device.utilizationPercent = 4
+                device.memoryUsedMiB = total * 0.95
+                s.telemetry?.nodes["n7"]?.devices[0] = device
+            }
         case "backlog":
             for i in s.nodes.indices {
                 s.nodes[i].gres = s.nodes[i].gres.map { .init(gpuType: $0.gpuType, profile: $0.profile,

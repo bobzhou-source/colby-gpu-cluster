@@ -6,7 +6,7 @@ struct CityWorldDirectives {
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
     let ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives, power: CityBlockPower
     let hazards: CityPedestrianHazards, ufoNotice: CityUFOGroundNotice?, riverAvoidance: CityRiverAvoidance?
-    let shroud: Bool
+    let shroud: Bool, incidents: CityIncidentField
     var sites: [String: SiteLifecycle] { power.sites }
 }
 enum CityFantasyShowcase: String, CaseIterable, Sendable { case alien, meteor, zombies, kaijuBeam = "kaiju-beam", golemWard = "golem-ward", dragon, cthulhu, yellowKing = "yellow-king", eldritch }
@@ -18,9 +18,11 @@ struct CityFantasyFrame: Sendable, Equatable {
         var reasonText = "" }
     struct CropCircle: Sendable, Equatable { let center: CGPoint, opacity: Double }
     struct Meteor: Sendable, Equatable { let site: CGPoint, fall, impact: Double?, crater, heat, steam, elapsed: Double
-        var grand = false, reasonText = "", plotID: String? = nil, handoff = false }
+        var grand = false, reasonText = "", plotID: String? = nil, handoff = false
+        var clearing: Double { handoff ? min(1, max(0, (CityWorldDirector.handoffDelay - elapsed) / 3)) : 1 }
+        var fireStrength: Double { fall == nil ? max(heat, steam * 0.65) * clearing : 0 } }
     struct ShootingStar: Sendable, Equatable { let start, end: CGPoint, progress: Double }
-    struct Kaiju: Sendable, Equatable { var skyBeam: CGFloat = 0, charge = 0.0, reasonText: String?, target: CGPoint?, scorch = 0.0 }
+    struct Kaiju: Sendable, Equatable { var skyBeam: CGFloat = 0, charge = 0.0, reasonText: String?, target: CGPoint?, scorch = 0.0, elapsed = 0.0 }
     struct Golem: Sendable, Equatable {
         var runes = 0.0, birds = 0, ward = 0.0, center: CGPoint = .zero, radius: CGFloat = 0, reasonText: String?
         var location, recoverySite, threat: CGPoint?
@@ -155,7 +157,7 @@ struct CitySkyOmens: Equatable, Sendable {
         } else {
             carcosa = dead > 0
             doomsday = dead >= 2
-            abyss = s.totalGPUs > 0 && s.freeFraction <= 0.10 && s.pendingGPU >= 4 ? .risen : nil
+            abyss = s.totalGPUs > 0 && s.freeFraction <= 0.10 && s.pendingGPU >= 3 ? (s.pendingGPU >= 4 ? .risen : .stirring) : nil
         }
     }
     static let moons = [CGPoint(x: 0.147, y: 0.114), CGPoint(x: 0.201, y: 0.079)]
@@ -202,16 +204,26 @@ enum CityWorldDirector {
     static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], bounds: CGRect, date: Date, reduceMotion still: Bool,
         showcase: CityFantasyShowcase?, vitals v: ClusterVitals, wind: Double, events: [StampedWorldEvent], celebrations: [String: Date],
         kaiju pose: KaijuPose, roarAt: Date?, visitor: Date?, burner: Date?, river: CityRiverAvoidance.Transition,
-        telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle] = [:], leases: CityLeaseLedger? = nil) -> (directives: CityWorldDirectives, river: CityRiverAvoidance.Transition) {
+        telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle], leases: CityLeaseLedger?, decks: [String: SitePose],
+        growth: [String: CityWorldSimulation.DensityTransition], eras: [String: CityRuntimeEra], fades: [String: CityWorldSimulation.EraWindDown]) -> (directives: CityWorldDirectives, river: CityRiverAvoidance.Transition) {
         let s = sky.signals, patrol = ufoEvent(date: date, reduceMotion: still, bounds: bounds)
         let f = vignettes(layout: layout, date: date, sky: sky, showcase: showcase, reduceMotion: still, patrol: patrol,
                           kaiju: pose, plots: plots, telemetry: telemetry, lifecycles: sites)
         let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still, visitor) ?? patrol, notice = CityUFOGroundNotice(ufo: ufo)
         var transition = river, kaiju = pose, panic: [CGPoint] = [], elapsed: Double?, burst: (point: CGPoint, age: Double)?
         let bend = transition.sample(f.cthulhu, at: date, reduceMotion: still), risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
-        let hazards = CityPedestrianHazards(river: f.cthulhu?.water, king: f.yellowKing.map { .init(court: $0.court, radius: 6 + 2 * $0.intensity) },
-            blight: s.ruinAprons, abyssEdge: f.cthulhu?.edge, thermal: f.kaiju.target,
-            impacts: f.meteors.compactMap { $0.impact != nil ? $0.site : nil })
+        let incidents = CityIncidentField(f, pose: pose, plots: plots, sites: sites, decks: decks, signals: s, telemetry: telemetry,
+                                          growth: growth, eras: eras, fades: fades, history: events, date: date)
+        var hazards = CityPedestrianHazards(river: f.cthulhu?.water, king: f.yellowKing.map { .init(court: $0.court, radius: 6 + 2 * $0.intensity) }, blight: s.ruinAprons)
+        for e in incidents.events {
+            switch e.kind {
+            case .abyssalOmen: hazards.abyssEdge = e.point
+            case .thermalStrike: hazards.thermal = e.point
+            case .meteorHandoff where e.elapsed < panicDuration: hazards.impacts.append(e.point)
+            case .quarantineOutbreak where !hazards.impacts.contains(e.point): hazards.impacts.append(e.point)
+            default: break
+            }
+        }
         func startle(_ point: CGPoint, _ age: Double) {
             guard !still, (0..<panicDuration).contains(age) else { return }
             panic.insert(point, at: age < (elapsed ?? .infinity) ? 0 : panic.count)
@@ -248,7 +260,7 @@ enum CityWorldDirector {
             celebrationElapsed: since, ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(circuits: s.circuits,
             ruinTiers: s.ruinTiers, events: events, date: date, notice: notice, reduceMotion: still, sites: sites,
             repairPlots: s.repairPlots, finishes: s.finishes, abyssEdge: f.cthulhu?.edge), hazards: hazards, ufoNotice: notice, riverAvoidance: bend,
-            shroud: s.shroud), transition)
+            shroud: s.shroud, incidents: incidents), transition)
     }
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
     private static func fade(_ x: Double, _ a: Double, _ b: Double) -> Double { CityWorldPolicy.smoothstep(a, b, x) }
@@ -309,7 +321,7 @@ enum CityWorldDirector {
             // Give the jet time to light the intact wall before the masonry gives way.
             let beam = envelope(t, 2, 2.18, 4.75, 5.5)
             f.kaiju = .init(skyBeam: beam, charge: envelope(t, 0, 2, 5.5, 7), reasonText: kaiju.reasonText,
-                            target: target, scorch: envelope(t, 2.14, 2.38, 5.5, 12)) }
+                            target: target, scorch: envelope(t, 2.14, 2.38, 5.5, 12), elapsed: t - 2) }
         if let stage = omens.abyss, let site = l.abyss {
             f.cthulhu = .init(site: site, stage: stage, rise: 1, clock: now, reasonText: cthulhuText(stage, s),
                               monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater)

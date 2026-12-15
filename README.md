@@ -277,9 +277,10 @@ Operational state is part of the architecture:
   mark drained or down GPU blocks. The inspector keeps the scheduler's own label.
 - **Unknown** — desaturated, veiled buildings.
 
-A confirmed finish brings a meteor. A waiting successor gets a cleared
-worksite and a Sky-Dragon flyover. Without a handoff, watch for shamblers
-as the block sits idle. Maintenance and active reservations cordon off the
+A confirmed finish brings a meteor. Watch the curb: a direct successor
+brings a supply flatbed and builders to the cleared site, followed by a
+Sky-Dragon flyover. Without a handoff, crews put up barricades and
+shamblers emerge. Maintenance and active reservations cordon off the
 street; a dead node opens the Yellow King's theater on its ruined plaza. Two dead nodes bring
 twin moons and black stars. The Moss Golem walks in to restore recovering
 blocks and shelters residents from nearby threats. When CPU islands draw
@@ -287,9 +288,12 @@ power, look for green ripples on the water below them and in the Golem's
 clearing. The disconnected shroud hides this signal.
 
 At 78°C or sustained peak power the thermal beast looks for a clear approach
-to the hot tower. Its breath burns through the upper floors; the breach clears
-as the block cools. At 90% GPU occupancy with at least four jobs waiting, look beyond
-the rocky rim for Cthulhu. The saucer visits mapped, live harness leases.
+to the hot tower. As its spines light up, pedestrians run for cover and
+drivers yield to a fire engine. Follow the water jets to see which upper
+floor was hit. An amber repair van instead of a fire engine can mean a
+running job has sustained low GPU use. At 90% GPU occupancy the abyss stirs
+with three jobs waiting; at four, look beyond the rocky rim for Cthulhu.
+The saucer visits mapped, live harness leases.
 
 Allocation is not compute utilization: a fully allocated node can still report
 0% GPU activity. The inspector separates the two, and missing readings stay

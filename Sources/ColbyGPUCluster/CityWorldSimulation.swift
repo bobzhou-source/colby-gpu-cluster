@@ -2,6 +2,66 @@ import CryptoKit
 import Foundation
 import Observation
 import SwiftUI
+// A read-only spatial projection of a single observation/animation sample. Nothing here
+// ticks, latches, or survives a frame. Impact clocks are negative during the approach.
+struct CityIncidentField: Equatable, Sendable {
+    enum Kind: Sendable { case thermalStrike, activeFire, meteorHandoff, quarantineOutbreak, carcosaBlight, golemRebirth, stalledNode, jobKickoff, twilightUnwind, abyssalOmen }
+    enum Phase: Sendable { case charge, blast, aftermath }
+    struct Event: Equatable, Sendable {
+        let kind: Kind, plotID: String, point: CGPoint, z: CGFloat, phase: Phase, intensity, elapsed: Double, hasDirectQueue: Bool
+    }
+    private(set) var events: [Event] = []
+    init() {}
+    init(_ f: CityFantasyFrame, pose: KaijuPose, plots: [CityPlot], sites: [String: SiteLifecycle], decks: [String: SitePose],
+         signals: CityMythicSignals, telemetry: CityTelemetryDirectives, growth: [String: CityWorldSimulation.DensityTransition],
+         eras: [String: CityRuntimeEra], fades: [String: CityWorldSimulation.EraWindDown], history: [StampedWorldEvent], date: Date) {
+        func add(_ kind: Kind, _ id: String, _ point: CGPoint, _ z: CGFloat = 0, _ age: Double = 0, _ intensity: Double = 1,
+                 _ phase: Phase = .aftermath, direct: Bool = false) {
+            events.append(.init(kind: kind, plotID: id, point: point, z: z, phase: phase, intensity: intensity, elapsed: age, hasDirectQueue: direct))
+        }
+        let k = f.kaiju
+        if let target = k.target, let id = pose.strike?.plotID, k.elapsed < 10 {
+            let phase: Phase = k.elapsed < 0 ? .charge : k.elapsed < 3.5 ? .blast : .aftermath
+            add(.thermalStrike, id, target, pose.targetZ, k.elapsed, phase == .charge ? k.charge : phase == .blast ? k.skyBeam : k.scorch, phase)
+            if k.scorch > 0 { add(.activeFire, id, target, pose.targetZ, k.elapsed, k.scorch) }
+        }
+        for m in f.meteors {
+            let id = m.plotID ?? "", age = m.elapsed - CityWorldDirector.meteorFallDuration
+            let z = decks[id]?.deckZ ?? (id.isEmpty ? 0 : CityScale.plotSlabHeight)
+            add(.meteorHandoff, id, m.site, z, age, m.heat, age < 0 ? .charge : m.impact != nil ? .blast : .aftermath, direct: m.handoff)
+            if age >= 0 {
+                let radius = plots.first { $0.id == id }.map { min($0.w, $0.d) * 0.48 } ?? (m.grand ? 4 : 2.7)
+                let flame = CGPoint(x: m.site.x + radius * 0.31, y: m.site.y + radius * 0.43)
+                add(.activeFire, id, flame, z + 0.9, age, m.fireStrength, direct: m.handoff)
+            }
+        }
+        if let king = f.yellowKing { add(.carcosaBlight, king.plotID, king.court.center, king.court.paving, king.clock, king.intensity) }
+        if let c = f.cthulhu { add(.abyssalOmen, "", c.edge ?? c.site, 0, c.clock, c.stage == .risen ? 1 : 0.5) }
+        for p in plots {
+            let id = p.id, center = p.footprint.cityCenter
+            if let pos = f.golem.location, center == f.golem.recoverySite, let r = signals.recoveries[id] {
+                add(.golemRebirth, id, pos, 0, date.timeIntervalSince(r.at), f.golem.restoration)
+            }
+            if let power = f.outbreaks[id] {
+                let start = signals.finishes[id].map { $0.job.at + CityWorldDirector.meteorFallDuration } ?? telemetry.ledger.reservations[id]?.start
+                    ?? history.last { if case .nodeStateChanged(id, _, _, _) = $0.event { true } else { false } }?.date
+                add(.quarantineOutbreak, id, center, 0, start.map(date.timeIntervalSince) ?? sites[id]?.verifiedIdle ?? 0, power)
+                continue
+            }
+            guard signals.ruinTiers[id] == nil else { continue }
+            if telemetry[id]?.isStalled == true { add(.stalledNode, id, center) }
+            else if sites[id]?.occupancy == .allocated || p.hasStartingJob {
+                let start = growth[id]?.start ?? signals.started.flatMap { date.timeIntervalSince($0.at) < 30 && $0.plotIDs.contains(id) ? $0.at : nil }
+                if start != nil || eras[id] == .kickoff || p.hasStartingJob {
+                    add(.jobKickoff, id, center, 0, start.map(date.timeIntervalSince) ?? Double(CityRuntimeEra.longestRuntime(of: p.node) ?? 0))
+                }
+            }
+            if telemetry[id]?.freeingSoonSeconds != nil || fades[id].map({ $0.progress(at: date) < 1 }) == true {
+                add(.twilightUnwind, id, center, 0, fades[id].map { date.timeIntervalSince($0.start) } ?? 0)
+            }
+        }
+    }
+}
 @MainActor @Observable final class CityWorldSimulation {
     typealias Director = CityWorldDirector
     typealias ByPlot<T> = [String: T]
@@ -598,9 +658,14 @@ import SwiftUI
         let wake = still ? titanWakeTarget : titanWake(at: date)
         let roads = roadCondition(scape: scape, staticPaths: p), world = walking(scape, p, roads), agents = world.system, tempo = 1 + 1.2 * vitals.allocationFraction
         let sitesLayout = fantasyLayout(scape: scape, staticPaths: p)
+        if poseLayout != layout || poseRuins != ruins {
+            (sitePoses, poseLayout, poseRuins) = (CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: ruins, terrain: p.canyon, reclaimed: reclaimed), layout, ruins)
+        }
+        let eras = effectiveEras(at: date)
         let (d, transition) = Director.frame(sky: sky, layout: sitesLayout, plots: scape.plots, bounds: p.groundWorldBounds, date: date, reduceMotion: still,
             showcase: show, vitals: vitals, wind: m.wind, events: recentEvents, celebrations: celebrationsByPlot, kaiju: monster, roarAt: salute?.start,
-            visitor: ufoVisit, burner: burner, river: river, telemetry: cues, sites: sites, leases: ingress?.leases)
+            visitor: ufoVisit, burner: burner, river: river, telemetry: cues, sites: sites, leases: ingress?.leases,
+            decks: sitePoses, growth: construction, eras: eras, fades: windDownByPlot)
         river = transition
         let ferry = vehicles.sampleFerry(date: date, reduceMotion: still, speedMultiplier: tempo, halted: d.fantasy.cthulhu != nil)
         if !delayedOrigins.isEmpty { for plot in scape.plots where delayedOrigins[plot.id] != nil {
@@ -611,9 +676,6 @@ import SwiftUI
             vehicles.reconcile(plot: plot, previous: [], current: scape.allocations.curbJobs(at: plot.id), queuedOrigins: origins,
                                endedJobs: [], date: opens, animate: !still)
         } }
-        if poseLayout != layout || poseRuins != d.ruinTiers {
-            (sitePoses, poseLayout, poseRuins) = (CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: d.ruinTiers, terrain: p.canyon, reclaimed: reclaimed), layout, d.ruinTiers)
-        }
         var walkers: [CGPoint] = [], fleeing: [CGPoint] = []
         walkers.reserveCapacity(agents.frames.count)
         for a in agents.frames where a.opacity > 0 && !a.afloat && !a.shelteredIndoors && a.activity != .scaffold {
@@ -625,10 +687,10 @@ import SwiftUI
         vehicles.reconcileCommutes(crewLedger.commuteOrders)
         let cars = vehicles.frame(scape: scape, placement: p.placement, date: date, reduceMotion: still, riverTempo: tempo,
             walkers: walkers, ufoNotice: d.ufoNotice, ferry: ferry, ruinTiers: d.ruinTiers,
-            telemetry: d.telemetry, fleeing: fleeing, layoutID: layout, repairPlots: d.power.repairPlots, roadClosures: roads?.closures ?? .empty)
+            telemetry: d.telemetry, fleeing: fleeing, layoutID: layout, repairPlots: d.power.repairPlots, roadClosures: roads?.closures ?? .empty, incidents: d.incidents)
         CityFrameProfiler.stop(.traffic, traffic)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot : celebrationsByPlot.merging(plotPulseByPlot, uniquingKeysWith: max)
-        let eras = effectiveEras(at: date), boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance)
+        let boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance)
         let start = CityFrameProfiler.start(), f = d.fantasy
         let population = CityPopulationConditions(evacuating: f.doomsday, ward: f.golem, outbreaks: f.outbreaks, vacantPlots: vacancies)
         let builds = reclaimed.isEmpty && vacancies.isEmpty ? construction : construction.filter { !reclaimed.contains($0.key) && !vacancies.contains($0.key) }
@@ -646,7 +708,8 @@ import SwiftUI
         ripple(d.kaiju, agents, scape, p, date)
         agents.react(to: d, layout: sitesLayout, wet: policy.wet, at: date)
         let travel = override == nil ? cloudTravel(at: date) : time * CityWeatherFX.cloudDriftSpeed(wind: m.wind)
-        return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: agents.frames,
+        let people = agents.response(incidents: d.incidents, cars: cars, date: date, still: still)
+        return .init(vitals: vitals, mood: m, policy: policy, cloudTravel: still ? 0 : travel, identity: identity, telemetry: telemetry, agents: people,
             vehicles: cars, buildingPlans: buildingPlans, occupiedRooms: crewLedger.occupiedRooms, sitePoses: sitePoses, ruinAprons: observedSignals.ruinAprons,
             activeCrewByPlot: crewLedger.activeCrewByPlot,
             roadCondition: roads, rowboat: boat, campground: campground, campfireStokes: campfireStokes, ferryHorn: ferryHorn, cpuPending: cpuPending,

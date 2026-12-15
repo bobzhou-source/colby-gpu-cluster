@@ -733,7 +733,9 @@ private struct CitySceneWorld: View {
                 .equatable()
             }
             if let plate {
-                CityCachedBaseCanvas(frame: plate, camera: camera, displayScale: displayScale).equatable()
+                let view = CityRenderer.impactCamera(camera, size: viewport, band: band, incidents: world.frame.directives.incidents,
+                                                     reduceMotion: reduceMotion, interacting: interacting)
+                CityCachedBaseCanvas(frame: plate, camera: view, displayScale: displayScale).equatable()
                 if interacting {
                     TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
                         overlay(world, layout: layout, at: tick.date, interacting: true, refreshState: refreshState)

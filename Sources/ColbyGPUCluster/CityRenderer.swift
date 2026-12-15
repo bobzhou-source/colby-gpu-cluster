@@ -113,10 +113,29 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
   init(scape: CityScape, staticPaths: CitySceneStaticPaths, reduceMotion: Bool, densityStages: [String: Int] = [:], isInteracting: Bool = false) {
     (self.scape, self.staticPaths, self.reduceMotion) = (scape, staticPaths, reduceMotion)
     (self.densityStages, self.isInteracting) = (densityStages, isInteracting) }
-  func drawLiveOverlay(context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera: CityCamera, band: ZoomBand, frame: CityFrameState,
+  static func impactCamera(_ camera: CityCamera, size: CGSize, band: ZoomBand, incidents: CityIncidentField, reduceMotion: Bool, interacting: Bool) -> CityCamera {
+    guard !reduceMotion, !interacting, band != .province else { return camera }
+    let viewport = CGRect(origin: .zero, size: size), center = viewport.cityCenter
+    var result = camera, peak = 0.0
+    for event in incidents.events where event.kind == .thermalStrike || event.kind == .meteorHandoff {
+      let t = event.elapsed
+      guard (0..<0.34).contains(t) else { continue }
+      let point = camera.apply(event.point.raised(event.z))
+      guard viewport.padded(22, 22).contains(point) else { continue }
+      let force = min(1, t * 32) * exp(-9 * t) * (1 - t / 0.34)
+      guard force > peak else { continue }
+      let dx = center.x - point.x, dy = center.y - point.y, span = max(25, hypot(dx, dy))
+      result.translation = .init(width: camera.translation.width + (0.3 + 3.1 * dx / span) * force * cos(t * 25),
+                                 height: camera.translation.height + (2.8 + 0.6 * dy / span) * force * cos(t * 22))
+      peak = force
+    }
+    return result
+  }
+  func drawLiveOverlay(context: inout GraphicsContext, size: CGSize, date: Date, sample: CityPalette.Sample, palette: AppPalette, camera inputCamera: CityCamera, band: ZoomBand, frame: CityFrameState,
     refreshState: SnapshotRefreshState, hoverPoint: CGPoint?, selectedPlotID: String?, bubble: CityWhyBubble?, route: CityRoute? = nil, hitSink: CitySceneHitSink? = nil, tooltipHUD: [CGRect] = []) {
     var renderer = self
     let directives = frame.directives, seconds = date.timeIntervalSinceReferenceDate
+    let camera = Self.impactCamera(inputCamera, size: size, band: band, incidents: directives.incidents, reduceMotion: reduceMotion, interacting: isInteracting)
     (renderer.telemetry, renderer.power, renderer.storm) = (directives.telemetry, directives.power, frame.mood.tier == .storm)
     (renderer.buildingPlans, renderer.occupiedRooms) = (frame.buildingPlans, frame.occupiedRooms)
     (renderer.sitePoses, renderer.roadCondition) = (frame.sitePoses, frame.roadCondition)
@@ -1941,51 +1960,72 @@ private extension VolumetricPlume {
     fire.draw(ctx, Self.flame, pitch, strength * 1.5)
     ctx.paint(sparks, FX.color(0xFF6922).opacity(strength)); ctx.paint(gold, FX.color(0xFFF69A).opacity(strength)) }
   func torrent(_ ctx: CanvasInk, _ from: P, _ to: P, _ strength: Double) {
-    let delta = to - from, side = P(-delta.y, delta.x, 0) / max(0.01, hypot(delta.x, delta.y)), up = P(0, 0, 1)
+    let delta = to - from, side = P(-delta.y, delta.x, 0) / max(0.01, hypot(delta.x, delta.y))
+    let up = simd_cross(delta / max(0.01, simd_length(delta)), side)
     var jet = Field()
-    for i in 0...84 {
-      let u = Double(i) / 84, swell = 0.9 + 0.18 * sin(19 * u - time * 12) + 0.11 * sin(37 * u - time * 17)
-      let r = (0.28 + 0.58 * u) * swell, arc = u * (1 - u)
-      let twist = arc * (sin(10 * u - time * 6) + wind)
-      var p = from + delta * u + side * twist
-      p.z += arc * (0.72 * sin(15 * u - time * 9) + 0.42 * cos(23 * u - time * 8))
+    for i in 0...96 {
+      let u = Double(i) / 96, swell = 0.96 + 0.21 * sin(19 * u - time * 12) + 0.13 * sin(37 * u - time * 17)
+      let r = (0.52 + 0.68 * u) * swell, arc = u * (1 - u)
+      let sway = arc * (1.7 * sin(10 * u - time * 6) + wind), lift = arc * sin(15 * u - time * 9)
+      let p = from + delta * u + side * sway + up * lift
       jet.add(p, r, 6.2 + swell)
-      jet.add(p, r * 0.46, 8.6 + 0.76 * sin(25 * u - time * 15))
-      if i % 3 == 0 { let a = Double(i) * 2.4 + time * 5
-        let curl = side * sin(a) + up * cos(a)
-        jet.add(p + curl * (r * 0.78), r * (0.46 + 0.27 * sin(3 * a)), 4.8) }
+      jet.add(p, r * 0.63, 10.4 + 0.67 * sin(25 * u - time * 15))
+      if i % 2 == 0 { let a = Double(i) * 2.4 + time * 8
+        jet.add(p + (side * sin(a) + up * cos(a)) * (r * 0.86), r * (0.49 + 0.22 * sin(3 * a)), 5.1) }
     }
-    // Detached curls shed from the moving wave, not repeated teeth fixed to the beam.
-    for i in 0..<13 {
-      let a = Double(i) * 2.4 + time * 2, t = age(i, 0.71), n = side * sin(a) + up * cos(a)
-      for j in 0...13 {
-        let v = Double(j) / 13, u = t - v * 0.17
-        if u <= 0 { break }
-        let s = t * (0.5 + sin(v * 3.2) + 0.18 * sin(17 * v + a))
-        var wisp = from + delta * u + n * s
-        wisp.z += v * t * 0.53
-        jet.add(wisp, 0.045 + 0.09 * (1 - v), 7.5 - v * 4) }
+    // Three expanding shells peel backward off the moving front.
+    for i in 0..<3 {
+      let t = age(i, 1.7)
+      for j in 0..<54 {
+        let v = Double(j % 3) / 2, a = Double(j / 3) * (.pi / 9) + t * 3
+        let u = t - v * 0.125
+        guard u > 0 else { continue }
+        let r = (0.35 + 1.2 * t + 1.05 * v) * (1 + 0.07 * sin(a * 5 - time * 16))
+        jet.add(from + delta * u + (side * cos(a) + up * sin(a)) * r, 0.12 + 0.09 * (1 - v), 6.4 - 2 * v) }
     }
-    jet.add(to, 0.42 + 0.12 * sin(time * 19), 9)
-    jet.draw(ctx, Self.plasma, 0.19, strength) }
-  func burst(_ ctx: CanvasInk, _ base: P, radius: Double, progress: Double? = nil) {
+    jet.add(to, 1.1 + 0.15 * sin(time * 19), 10.8)
+    jet.draw(ctx, Self.plasma, 0.24, min(1, strength * 1.25)) }
+  func bolide(_ ctx: CanvasInk, _ head: P, _ tail: P, size: Double) {
+    let delta = tail - head
+    var smoke = Field(), body = Field()
+    for i in 0...44 {
+      let u = Double(i) / 44, a = u * 22 - time * 11, p = head + delta * u
+      let r = size * (0.16 + 1.02 * (1 - u)) * (0.94 + 0.16 * sin(a))
+      let eddy = P(cos(a) * r * 0.55, sin(a) * r, cos(a * 1.7) * r * 0.68)
+      if u > 0.18 { smoke.add(p + eddy + P(wind * u, 0, 1.2 * u), r * (1 + u * 3), -1) }
+      body.add(p + eddy * u, r, 8.5 - 6 * u)
+      if u < 0.48 { body.add(p, r * 0.66, 11 - 7 * u) }
+    }
+    smoke.draw(ctx, Self.flame, 0.53, 0.83)
+    body.draw(ctx, Self.flame, 0.25, 1) }
+  private static let dust: [UInt32] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0x57493E, 0x786552, 0x978168, 0xB39B79, 0xD5BE9A]
+  func dustWave(_ ctx: CanvasInk, _ base: P, age u: Double, spread: Double, strength: Double, ring: Bool = true) {
+    guard (0..<1).contains(u) else { return }
+    var roll = Field()
+    for i in 0..<(ring ? 64 : 13) {
+      let a = Double(i) * 2.39996, grit = sin(a * 6.8), r = spread * (0.16 + 0.84 * sqrt(u)) * (ring ? 1 + 0.08 * grit : 0.57 + 0.43 * grit)
+      let p = base + P(cos(a) * r + 0.8 * wind * u, sin(a) * r, u * (0.65 + 0.44 * grit))
+      roll.add(p, (0.27 + 0.55 * u + grit * 0.11) * (ring ? 1.35 : 1), -1)
+    }
+    roll.draw(ctx, Self.dust, 0.44, strength * min(1, u * 18) * pow(1 - u, 0.78)) }
+  func impactFlash(_ ctx: CanvasInk, _ base: P, elapsed: Double, size: Double, meteor: Bool) {
     var ink = ctx
-    let fade = 1 - (progress ?? 0)
-    FX.scatter(&ink, 49, (0x342229, fade), (0xE66827, fade), (progress == nil ? 0xA3FAFF : 0xFFE47D, fade)) { batch, i in
-      let a = Double(i) * 2.39996, speed = 0.59 + Double(i % 7) * 0.12
-      let t = progress ?? age(i, speed), run = radius * (0.12 + t * speed)
-      let gravity = progress == nil ? 6.0 : 0, rise = 9 + Double(i % 8)
-      let v = P(cos(a), sin(a), 0), p = base + v * run + P(wind * t * t, 0, rise * t * (1 - t) - gravity * t * t)
-      let q = project(p.x, p.y, p.z), r = (1 - t * 0.65) * (1.05 + 0.49 * Double(i % 5))
-      if i % 3 == 0 {
-        let dx = r * cos(3 * a + 7 * t), dy = r * sin(3 * a + 7 * t)
-        let tip = q.shifted(dx, dy), edge = q.shifted(-dy, dx)
-        Grid.native.addWedge(&batch.base, tip, edge, q.shifted(-dx * 1.5, -dy * 1.5), q.shifted(dy * 0.53, -dx * 0.53))
-        Grid.native.addLine(&batch.middle, from: edge, to: tip, cells: 3)
-      } else {
-        let d = v * (radius * speed) + P(2 * wind * t, 0, rise * (1 - 2 * t) - 2 * gravity * t)
-        let tail = p - d * (0.065 + 0.032 * sin(a))
-        Grid.native.addLine(&batch.top, from: project(tail.x, tail.y, tail.z), to: q, cells: 2) }
+    let point = project(base.x, base.y, base.z), fade = unit(1 - elapsed / 0.31)
+    if fade > 0 {
+      Grid.wash(&ink, at: point, rx: 41 * size, ry: 25 * size, color: FX.color(meteor ? 0xFFC666 : 0x77EEFF).opacity(fade * 0.78))
+      var flash = Field()
+      flash.add(base, size * (0.82 + elapsed * 5.1), 10.6)
+      flash.draw(ctx, meteor ? Self.flame : Self.plasma, 0.23, fade) }
+    let emberHeat = unit(1 - elapsed / 2.1)
+    guard emberHeat > 0.02 else { return }
+    FX.scatter(&ink, 53, (0xE45E24, emberHeat), (0xFFF1A4, emberHeat)) { batch, i in
+      let t = elapsed - Double(i % 6) * 0.039, a = Double(i) * 2.39996, speed = size * (4.2 + Double(i * 13 % 15) * 0.7)
+      let v = P(cos(a) * speed, sin(a) * speed, 4.0 + Double(i % 7) * 1.7)
+      let p = base + v * t + P(wind * t * t, 0, -11 * t * t)
+      guard t >= 0, p.z >= 0.1 else { return }
+      let tail = p - (v + P(2 * wind * t, 0, -22 * t)) * 0.047, q = project(p.x, p.y, p.z)
+      Grid.native.addLine(&batch.base, from: project(tail.x, tail.y, tail.z), to: q, cells: 2)
+      batch.middle.spark(q, i % 5 == 0 ? 3 : 1)
     } }
   func spring(_ ctx: CanvasInk, _ p: CGPoint, _ strength: Double) {
     let phase = time * 1.6 + p.x * 0.12, pulse = strength * (0.72 + 0.24 * sin(phase))
@@ -1996,14 +2036,14 @@ private extension VolumetricPlume {
       if i < 2 { let r = 4 + 4.5 * Double(i) + 1.24 * sin(phase)
         Grid.detail.addRing(&b.base, at: p, rx: r, ry: r * 0.43, phase: i * 2) }
       b.middle.spark(p.shifted(6 * cos(a), 2 * sin(a) - 13 * t), 6 * sin(.pi * t)) } }
-  func stream(_ ctx: CanvasInk, _ a: P, _ b: P, strength: Double, radius: Double = 0, hot: Bool = false) {
+  func stream(_ ctx: CanvasInk, _ a: P, _ b: P, strength: Double, radius: Double = 0) {
     let delta = b - a, steps = min(330, max(12, Int(simd_length(delta) * 5)))
     var field = Field()
     for i in 0...steps {
       let u = Double(i) / Double(steps), phase = u * 13 - time * 3.8, r = radius * (1 - u)
-      let p = a + delta * u + P(cos(phase) * r, sin(phase) * r, hot || radius != 0 ? 0 : sin(u * .pi) * 1.8)
-      field.add(p, hot ? 0.15 + u * 0.37 : 0.19 + abs(r) * 0.15, hot ? 3 + u * 5 : 5.4 + 2.2 * sin(phase * 3)) }
-    field.draw(ctx, hot ? Self.flame : Self.jade, 0.29, strength) }
+      let p = a + delta * u + P(cos(phase) * r, sin(phase) * r, radius == 0 ? sin(u * .pi) * 1.8 : 0)
+      field.add(p, 0.19 + abs(r) * 0.15, 5.4 + 2.2 * sin(phase * 3)) }
+    field.draw(ctx, Self.jade, 0.29, strength) }
   func vapor(_ ctx: CanvasInk, _ anchor: Anchor3D, rise: Double, strength: Double, heat: Weather.ExhaustHeat) {
     var field = Field()
     for i in 0..<5 { let t = age(i, 0.39), p = anchor.xyz + flow(t, Double(i)) * P(1.7, 0.8, rise)
@@ -2040,16 +2080,6 @@ extension CityRenderer {
     func seen(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> Bool { visible.cityInset(-30).contains(project(x, y, z)) }
     if let visit = f.alien, seen(visit.landing.center.x, visit.landing.center.y) {
       for scout in visit.scouts where scout.opacity > 0.3 { field.emit(world(scout.x, scout.y, scout.z + 0.55), 0x9CFFB8, 0.9, Float(0.45 * scout.opacity)) } }
-    for meteor in f.meteors {
-      let site = meteor.site, z = meteorSurface(meteorPlot(meteor))
-      if let fall = meteor.fall { let p = Director.meteorPosition(site: site, fall: fall)
-        if seen(p.x, p.y, p.z + z) { field.emit(world(p.x, p.y, p.z + z), 0xFFB15C, 5, 1.5, castsPool: false) }
-      } else if meteor.heat > 0.10, seen(site.x, site.y, z) {
-        VolumetricPlume.illuminate(field, world(site.x, site.y, z + 1.5), color: 0xFF7D2C, power: Float(1.35 * meteor.heat)) }
-    }
-    let hitZ = field.directives.kaiju.targetZ
-    if let target = f.kaiju.target, f.kaiju.scorch > 0.025, seen(target.x, target.y, hitZ) {
-      VolumetricPlume.illuminate(field, world(target.x, target.y, hitZ * 0.87), color: 0xFF6316, power: Float(3.8 * f.kaiju.scorch)) }
     if !field.directives.shroud, let target = f.golem.recoverySite, f.golem.restoration > 0.02, seen(target.x, target.y) {
       VolumetricPlume.illuminate(field, world(target.x, target.y, 1.6), color: 0x80DE8E, power: Float(0.37 * f.golem.restoration)) }
     if let cthulhu = f.cthulhu, cthulhu.stage == .risen {
@@ -2066,27 +2096,90 @@ extension CityRenderer {
   private func meteorPlot(_ meteor: CityFantasyFrame.Meteor) -> CityPlot? {
     meteor.plotID.flatMap { id in scape.plots.first { $0.id == id } }
   }
-  private func meteorSurface(_ plot: CityPlot?) -> CGFloat {
-    guard let plot else { return 0 }
-    return plot.isCivic ? sitePose(for: plot).deckZ : Units.plotSlabHeight
+  private func impactStreet(_ point: CGPoint) -> (CGPoint, CGVector, ClosedRange<CGFloat>) {
+    var best = (point, CGVector(dx: 1, dy: 0), CGFloat(-11)...CGFloat(11)), distance: CGFloat = .infinity
+    for lane in scape.roadNetwork.segments where lane.isGrid && lane.layer != .country {
+      let dx = lane.b.x - lane.a.x, dy = lane.b.y - lane.a.y, length = hypot(dx, dy)
+      let axis = CGVector(dx: dx / length, dy: dy / length)
+      let along = min(length, max(0, (point.x - lane.a.x) * axis.dx + (point.y - lane.a.y) * axis.dy))
+      let foot = lane.a.shifted(axis.dx * along, axis.dy * along), gap = foot.cityDistance(point)
+      if gap < distance { (best, distance) = ((foot, axis, -along...(length - along)), gap) }
+    }
+    return best
   }
-  private func enqueueMythicWork(_ pass: Pass, into queue: inout DrawQueue) {
-    let f = pass.frame.fantasy, pose = pass.frame.kaiju, visible = pass.visible, clock = reduceMotion ? 0 : pass.time
-    let plume = VolumetricPlume(clock, pass.field.mood.wind)
-    if pose.skyBeam > 0.025 || f.kaiju.scorch > 0.025 {
-      let rig = KaijuRig(pose, still: reduceMotion, night: pass.sample.night), tip = rig.beamTip
-      let bounds = CGRect.citySpan(KaijuRig.screen(rig.mouth), KaijuRig.screen(tip)).padded(82, 115)
-      if visible.intersects(bounds) {
-        let at = Anchor3D(CGFloat(tip.x), CGFloat(tip.y), CGFloat(tip.z))
-        queue.enqueue(.init("kaiju.plasma", at, .aerial, bounds: bounds)) { ctx in
-          if pose.strike != nil, f.kaiju.scorch > 0 {
-            let lip = VolumetricPlume.P(at.x, at.y, at.z * 0.77)
-            var coals = plume.tongues(lip, 0.82)
-            coals.draw(ctx, VolumetricPlume.flame, 0.17, f.kaiju.scorch)
-            plume.fire(ctx, at, size: 1.47, strength: f.kaiju.scorch)
-            plume.burst(ctx.shaded(f.kaiju.scorch), at.xyz, radius: 4.65) }
-          if rig.beam > 0.025 { plume.torrent(ctx, .init(rig.mouth), .init(tip), Double(rig.beam)) }
-        }
+  private func enqueueImpact(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk, _ event: CityIncidentField.Event,
+                             plume: VolumetricPlume, size: Double, meteor: Bool, life: Double) {
+    let at = Anchor3D(event.point, event.z), elapsed = event.elapsed, id = "impact.\(event.kind).\(event.plotID)"
+    guard elapsed >= 0, elapsed < life, pass.visible.padded(140, 150).contains(at.projected) else { return }
+    let floor = meteor ? at.z : scape.groundZ(x: at.x, y: at.y), land = VolumetricPlume.P(at.x, at.y, floor)
+    if !reduceMotion, elapsed < 2.25 {
+      plume.dustWave(ground, land, age: elapsed / 2.25, spread: (meteor ? 14 : 11) * size, strength: 0.86)
+      queue.enqueue(.init("\(id).flash", at, .aerial, bounds: at.projected.citySquare(130))) { ctx in
+        plume.impactFlash(ctx, at.xyz, elapsed: elapsed, size: size, meteor: meteor) }
+    }
+    let (street, axis, reach) = meteor ? (event.point, CGVector(dx: 1, dy: 0), CGFloat(-22)...CGFloat(22)) : impactStreet(event.point)
+    let opacity = unit((life - elapsed) / 2.5), count = meteor ? 22 : 27
+    for i in 0..<count {
+      let age = (reduceMotion ? max(2.5, elapsed) : elapsed) - Double(i % 6) * 0.053 - (meteor ? 0 : 0.14)
+      guard age >= 0 else { continue }
+      let a = Double(i) * 2.39996, radius = size * (1.24 + Double(i * 17 % 23) * 0.41)
+      let along = CGFloat(cos(a) * radius * 1.45).clamped(to: reach), across = CGFloat(sin(a) * 0.68)
+      let end = meteor ? street.shifted(cos(a) * radius, sin(a) * radius) :
+        street.shifted(axis.dx * along - axis.dy * across, axis.dy * along + axis.dx * across)
+      let z = scape.groundZ(x: end.x, y: end.y) + 0.025, duration = (meteor ? 0.71 : 0.96) + Double(i * 7 % 11) * 0.083
+      let u = unit(age / duration), p = event.point.along(end, u)
+      let chip = Anchor3D(p, at.z * (1 - u) + z * u + (3.3 + radius * 1.25) * u * (1 - u))
+      // Spall breaks up as it hits the paving; keep the settling grit below axle height.
+      let settle = unit((age - duration) / 0.17)
+      let r = size * (0.12 + Double(i * 7 % 9) * 0.038) * (1 - 0.51 * settle)
+      let h = r * (0.58 + 0.47 * abs(sin(a + u * 19))) * (1 - 0.55 * settle)
+      guard pass.visible.padded(12, 14).contains(chip.projected) else { continue }
+      if u == 1, pass.frame.vehicles.ambient.contains(where: {
+        abs($0.x - end.x) < 3 && abs($0.y - end.y) < 3 && $0.groundFootprint.cityInset(-r).contains(end) }) { continue }
+      if !reduceMotion, (duration..<(duration + 0.48)).contains(age) {
+        plume.dustWave(ground, .init(end.x, end.y, z), age: (age - duration) / 0.48, spread: 0.55 + r, strength: 0.60, ring: false) }
+      queue.enqueue(.init("\(id).masonry.\(i)", chip, box: chip.footprint(r, h))) { ctx in
+        let spin = a + u * 5, rx = r * cos(spin), ry = r * sin(spin), cut = 0.56 + 0.1 * Double(i % 5)
+        func corner(_ x: Double, _ y: Double, _ dz: Double = 0) -> CGPoint {
+          project(chip.x + x * rx - y * ry * cut, chip.y + y * rx * cut + x * ry, chip.z + dz) }
+        let top = corner(-1, -1, h), b = corner(1, -1, h), c = corner(1, 1, h), d = corner(-1, 1, h), raw = ctx.shaded(opacity)
+        let sx = rx + ry >= 0 ? 1.0 : -1.0, sy = rx >= ry ? 1.0 : -1.0
+        raw.paint(cityClosedPath([corner(sx,-1,h), corner(sx,1,h), corner(sx,1), corner(sx,-1)]), FX.color(0x281D1E))
+        raw.paint(cityClosedPath([corner(-1,sy,h), corner(1,sy,h), corner(1,sy), corner(-1,sy)]), FX.color(0x40302A))
+        raw.paint(cityClosedPath([top, b, c, d]), FX.color(i % 3 == 0 ? 0x775040 : 0x504441))
+        if age < duration { raw.paint(cityClosedPath([top, b, corner(0.6,-0.55,h)]), FX.color(0xFFA144)) }
+        if age < duration + 0.52 { var ember = Path(); ember.spark(c, 2)
+          raw.paint(ember, FX.color(0xFF822F).opacity(unit((duration + 0.52 - age) * 2))) }
+      }
+    }
+  }
+  private func enqueueMythicWork(_ pass: Pass, into queue: inout DrawQueue, ground: CanvasInk, plume: VolumetricPlume) {
+    let f = pass.frame.fantasy, pose = pass.frame.kaiju, events = pass.field.directives.incidents.events
+    for strike in events where strike.kind == .thermalStrike {
+      let at = Anchor3D(strike.point, strike.z), rig = KaijuRig(pose, still: reduceMotion, night: pass.sample.night)
+      if strike.phase == .charge, !reduceMotion {
+        for near in [false, true] {
+          let (x, _, lane, _) = rig.step(near), foot = rig.world(x + 8, lane, 0)
+          let p = VolumetricPlume.P(foot), u = unit((strike.elapsed + (near ? 1.55 : 2)) / 1.65)
+          if pass.visible.padded(28, 28).contains(project(p.x, p.y, p.z)) {
+            plume.dustWave(ground, p, age: u, spread: 3.1, strength: pass.field.policy.wet ? 0.38 : 0.83, ring: false) } }
+      }
+      if strike.phase == .blast, strike.intensity > 0.025 {
+        let mouth = rig.mouth, bounds = CGRect.citySpan(KaijuRig.screen(mouth), at.projected).padded(36, 36)
+        if pass.visible.intersects(bounds) {
+          queue.enqueue(.init("kaiju.plasma", at, .aerial, bounds: bounds)) { ctx in
+            plume.torrent(ctx, .init(mouth), at.xyz, strike.intensity) } }
+      }
+      enqueueImpact(pass, into: &queue, ground: ground, strike, plume: plume, size: 1, meteor: false, life: 10)
+    }
+    for event in events where event.kind == .activeFire && event.intensity > 0.025 {
+      let at = Anchor3D(event.point, event.z), breach = events.contains {
+        $0.kind == .thermalStrike && $0.plotID == event.plotID && $0.point == event.point && $0.z == event.z }
+      let size = breach ? 1.49 : 1.72, box = at.footprint(2.2, 11)
+      guard pass.visible.intersects(box.projectedBounds.padded(22, 36)) else { continue }
+      queue.enqueue(.init("incident.fire.\(event.plotID).\(breach)", at, box: box)) { ctx in
+        plume.fire(ctx, at, size: size, strength: event.intensity)
+        if !breach { plume.fire(ctx, at.moved(xy(-2.8, -1.05)), size: size * 0.68, strength: event.intensity * 0.79) }
       }
     }
     let golem = f.golem
@@ -2125,39 +2218,31 @@ extension CityRenderer {
       pass.sprites.put(&queue, .init("fantasy-fairy", base, box: box, target: .fantasy(.fairyRing), radius: 6), model, after: { [wet = state.policy.wet] ctx in
         if !wet { CityFairyGroveFX.drawInsects(context: &ctx, center: c, glow: fairy.glow, night: sample.night, time: time) } })
     }
+    let plume = VolumetricPlume(reduceMotion ? 0 : time, pass.field.mood.wind)
     for (index, meteor) in f.meteors.enumerated() {
-      let site = meteor.site, plot = meteorPlot(meteor), z = meteorSurface(plot)
-      let plume = VolumetricPlume(reduceMotion ? 0 : time, pass.field.mood.wind)
-      let radius = plot.map { min($0.w, $0.d) * 0.48 } ?? (meteor.grand ? 4.0 : 2.7)
-      let origin = project(site.x, site.y, z), sortKey = Iso.sortKey(x: site.x, y: site.y)
-      if let fall = meteor.fall { let p = Director.meteorPosition(site: site, fall: fall)
-        if seen(p.x, p.y, p.z + z) {
-          let tailWorld = Director.meteorPosition(site: site, fall: max(0, fall - (meteor.grand ? 0.3 : 0.22))), headPoint = project(p.x, p.y, p.z + z), bounds = headPoint.citySquare(10)
-          pass.sprites.put(&queue, Entity("fantasy-meteor-\(index)", .init(p.x, p.y, p.z + z), .aerial, visual: bounds, target: .fantasy(.meteor), radius: 8), .init(Fantasy.meteorKey, Fantasy.meteor),
-              at: headPoint, angle: Int(time * 6) & 15, scale: meteor.grand ? 2.25 : 1.5, casts: false, before: { ink in
-            plume.stream(ink, .init(tailWorld.x, tailWorld.y, tailWorld.z + z), .init(p.x, p.y, p.z + z), strength: 1, hot: true)
-          }) }
+      guard let event = state.directives.incidents.events.first(where: { $0.kind == .meteorHandoff && $0.plotID == (meteor.plotID ?? "") }) else { continue }
+      let site = event.point, z = event.z
+      let radius = meteorPlot(meteor).map { min($0.w, $0.d) * 0.48 } ?? (meteor.grand ? 4.0 : 2.7)
+      let origin = project(site.x, site.y, z), size: Double = meteor.grand ? 1.6 : 1.12
+      if event.phase == .charge {
+        let fall = unit(1 + event.elapsed / Director.meteorFallDuration), p = Director.meteorPosition(site: site, fall: fall)
+        let at = Anchor3D(p.x, p.y, p.z + z), start = Director.meteorPosition(site: site, fall: 0)
+        let tail = at.xyz + VolumetricPlume.P(start.x - site.x, start.y - site.y, start.z) * (size * (0.18 + fall * 0.22))
+        let head = at.projected, bounds = CGRect.citySpan(head, project(tail.x, tail.y, tail.z)).padded(23, 23)
+        if pass.visible.intersects(bounds) {
+          pass.sprites.put(&queue, Entity("fantasy-meteor-\(index)", at, .aerial, bounds: bounds, visual: head.citySquare(10), target: .fantasy(.meteor), radius: 8),
+              .init(Fantasy.meteorKey, Fantasy.meteor), at: head, angle: Int(time * 6) & 15, scale: size * 1.35, casts: false,
+              bodyVisible: seen(at.x, at.y, at.z), before: { plume.bolide($0, at.xyz, tail, size: size) }) }
       }
-      let dust = meteor.handoff ? unit((Director.handoffDelay - meteor.elapsed) / 3) : 1
-      let crater = meteor.crater * dust, scorchScale = max(1, radius / 2.6)
+      let crater = meteor.crater * meteor.clearing, scorchScale = max(1, radius / 2.6)
       if crater > 0.01, seen(site.x, site.y, z) { let heat = min(3, Int((meteor.heat * 3).rounded()))
         let at = Anchor3D(site, z), entity = Entity("fantasy-crater-\(index)", at, box: at.footprint(radius, Units.world(Fantasy.craterHeight) * scorchScale), target: .fantasy(.meteor), radius: 6)
         pass.sprites.put(&queue, entity, .crater(heat), at: origin, scale: scorchScale, opacity: crater, silhouette: .crater(0), before: { ink in
           decal(ink, Fantasy.scorchKey, origin, z: z, scale: scorchScale, build: Fantasy.scorch) }) }
-      let strength = meteor.fall == nil ? max(meteor.heat, meteor.steam * 0.65) * dust : 0
-      let box = WorldBox.around(x: site.x, y: site.y, radius: radius, z0: z, z1: z + 15), at = Anchor3D(site, z)
-      if strength > 0.025, pass.visible.intersects(box.projectedBounds.padded(48, 48)) {
-        let size = min(2.16, 1.10 + radius * 0.16)
-        queue.enqueue(.init("fantasy-crater-fire-\(index)", at, box: box, order: sortKey + 0.04)) { ctx in
-          plume.fire(ctx, at.moved(xy(radius * 0.31, radius * 0.43)), size: size, strength: strength)
-          if radius >= 4 {
-            plume.fire(ctx, at.moved(xy(-radius * 0.58, radius * 0.05)), size: size * 0.63, strength: strength * 0.8)
-            plume.fire(ctx, at.moved(xy(radius * 0.57, -radius * 0.47)), size: size * 0.48, strength: strength * 0.71) } }
-        if let impact = meteor.impact {
-          queue.enqueue(.init("fantasy-impact-\(index)", at, .aerial, box: box)) { plume.burst($0, at.xyz, radius: radius, progress: impact) } }
-      }
+      let life = (meteor.handoff ? Director.handoffDelay : 34) - Director.meteorFallDuration
+      enqueueImpact(pass, into: &queue, ground: context, event, plume: plume, size: size, meteor: true, life: life)
     }
-    enqueueMythicWork(pass, into: &queue)
+    enqueueMythicWork(pass, into: &queue, ground: context, plume: plume)
     // The crop imprint outlives the UFO and its scouts.
     if let crop = f.cropCircle, crop.opacity > 0.02, seen(crop.center.x, crop.center.y) { decal(context.shaded(crop.opacity), "fantasy.crop-circle", crop.center.cityProjection) {
         var s = Stack(baseZ: 1)
@@ -2725,9 +2810,15 @@ extension CityRenderer {
     }
   }
   private func enqueueNodeMoodFX(_ pass: Pass, into queue: inout DrawQueue) { let mood = pass.field.mood, sample = pass.sample, time = pass.time, band = pass.band
-    for plot in pass.plan.visiblePlots where !plot.isCivic && !power.brownout(plot.id) && vacantLot(for: plot) == nil && !handoffWiped(plot.id) {
+    for plot in pass.plan.visiblePlots where !plot.isCivic {
       let tier = ruinTier(for: plot), reading = telemetry?[plot.id], stalled = tier == nil && reading?.isStalled == true
-      if stalled || tier == .quarantined {
+      let outbreak = pass.frame.directives.incidents.events.contains { $0.kind == .quarantineOutbreak && $0.plotID == plot.id }
+      if outbreak, let site = staticPaths.placement.telemetryFrontages[plot.id] {
+        let at = site.stanchions ?? site.staging, box = at.footprint(1.5, 0.65)
+        pass.sprites.put(&queue, .init("cordon-\(plot.id)", at, box: box), .init("queue.closed", { Self.stagingGate(red: true, lit: true) }),
+                         angle: CityVehicleHeading(direction: site.tangent).angle, scale: 2.5)
+      }
+      if stalled || outbreak {
         if let curb = CityVoxelRuins.barricadeAnchor(for: plot, occupancy: staticPaths.occupancy) {
           enqueueHazardBarricade(queue: &queue, x: curb.x, y: curb.y, sample: sample, time: time)
         } else if stalled, let site = staticPaths.placement.telemetryFrontages[plot.id],
@@ -2738,7 +2829,7 @@ extension CityRenderer {
             decal(ctx, "repair.barricade.\(beacon)", foot.projected, z: foot.z, angle: angle) { Buildings.repairBarrier(beacon: beacon) } }
         }
       }
-      guard tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
+      guard !power.brownout(plot.id), vacantLot(for: plot) == nil, !handoffWiped(plot.id), tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
       let failure = power.failure(plot.id), slot = mood.slotTelemetry(plotID: plot.id)
       let cooling = tier == nil && !stalled && CityBlockPower.cooling(temperature: slot?.temperatureCelsius, utilization: slot?.utilizationPercent)
       guard cooling || failure != nil, let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
@@ -2751,26 +2842,32 @@ extension CityRenderer {
     let voxelFrame = pass.field, plan = pass.plan, hitSink = pass.sink, sample = pass.sample, date = pass.date, scenicOpacity = pass.opacity, visible = pass.visible.padded(12, 16)
     for frame in pass.frame.agents where frame.activity != .watercraft && !frame.shelteredIndoors {
       if frame.seatedCamper && frame.state == .sit && !voxelFrame.policy.campersOutside { continue }
-      let foot = project(frame.x, frame.y, frame.z)
-      guard visible.contains(foot) else { continue }
+      let foot = project(frame.x, frame.y, frame.z), onScreen = visible.contains(foot)
+      let target = frame.duty == .fire ? frame.aim : nil
+      guard onScreen || target != nil else { continue }
       let activityOpacity: Double = switch frame.activity {
       case .picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe: scenicOpacity
       case .scaffold, .telemetry: plan.band == .province ? 0 : 1
       case .watercraft, .worksQueue, nil: 1 }
       let opacity = frame.opacity * activityOpacity
       guard opacity > 0 else { continue }
-      let emote = frame.state == .barkCorgi ? "emote.alarm" : frame.emote == "emote.alarm" ? frame.emote : telemetryQueueEmote(jobID: frame.pendingJobID) ?? frame.emote
+      let center = xy(frame.x, frame.y), at = Anchor3D(center, frame.z)
+      let actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion)
+      if let target { enqueueHose(pass, into: &queue, from: actor.waterOutlet(at: at), to: target, agent: frame, opacity: opacity) }
+      guard onScreen else { continue }
+      let alarm = frame.state == .barkCorgi || frame.state == .sprintPanic || frame.state == .cower || frame.emote == "emote.alarm"
+      let emote = alarm ? "emote.alarm" : telemetryQueueEmote(jobID: frame.pendingJobID) ?? frame.emote
       let elevated = frame.activity == .scaffold || frame.afloat, bridgeZ = elevated ? 0 : Bridge.shared.surfaceZ(at: xy(frame.x, frame.y))
       let id: String? = if elevated { nil } else if bridgeZ > 0 { CityBridgeArtwork.receiverID } else { receiver(x: frame.x, y: frame.y, z: frame.z, plan: plan) }
       let floorZ = bridgeZ > 0 ? bridgeZ : id != nil ? Units.plotSlabHeight : 0, lift = max(0, frame.z - floorZ)
-      let actor = CityVoxelActors(agent: frame, field: voxelFrame, reduceMotion: reduceMotion), cradle = frame.scaffoldLift, center = xy(frame.x, frame.y)
+      let cradle = frame.scaffoldLift
       let box: CityWorldBox
       if let cradle { voxelFrame.occupiedHoists[cradle.shaft] = cradle
         let extent = max(cradle.deck.width, cradle.deck.height) / 2
         box = .around(x: frame.x, y: frame.y, radius: extent, z0: frame.z - Units.world(4), z1: frame.z + Units.world(Props.hoistHeadroom))
       } else { box = actor.worldBox(at: center, surfaceZ: frame.z) }
       let bounds = cradle == nil ? actor.bounds(at: foot) : box.projectedBounds
-      let entity = Entity("agent-\(frame.id)", .init(center, frame.z), frame.afloat ? .aerial : .world, box: box, bounds: bounds, visual: bounds, target: .agent(frame.id), radius: 8)
+      let entity = Entity("agent-\(frame.id)", at, frame.afloat ? .aerial : .world, box: box, bounds: bounds, visual: bounds, target: .agent(frame.id), radius: 8)
       composite(&queue, entity, pass, casts: !elevated, receiver: id, opacity: opacity) { painter, ctx in
         if painter.shadowLighting != nil { return painter.drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample, surfaceZ: floorZ, lift: lift) }
         if let cradle { painter.drawScaffoldCradle(context: &ctx, lift: cradle, rider: actor)
@@ -2778,6 +2875,70 @@ extension CityRenderer {
         } else { painter.drawVoxelActor(actor, context: &ctx, at: foot, date: date, sample: sample, surfaceZ: frame.z, emote: emote, phase: frame.animationPhase, hitSink: hitSink, hit: entity) }
         Self.drawAgentEffect(frame.effect, in: &ctx, at: foot, seed: frame.appearanceSeed) }
     }
+  }
+  private static let hoseWater: [UInt32] = [0, 0x2C718E, 0x338FAA, 0x4CB4C9, 0x55D6E9, 0x83ECF7, 0xC4FAFF, 0xE5FDFF, 0xFFFFFF]
+  private static let hoseSteam = hoseWater + [0x8FA6B0, 0xBCCDD1, 0xDDE9E8, 0xF1F7F4, 0xFFFFFC]
+  struct AgentHoseSpray {
+    typealias Point = SIMD3<Double>
+    let outlet, contact: CityWorldAnchor
+    private let delta, side: Point, clock, wind, distance, lift: Double
+    let spanCount, stepsPerSpan: Int
+    init(from outlet: CityWorldAnchor, to contact: CityWorldAnchor, seed: Int, clock: Double, wind: Double) {
+      (self.outlet, self.contact, self.clock, self.wind) = (outlet, contact, clock, wind)
+      delta = contact.xyz - outlet.xyz
+      distance = simd_length(delta)
+      let run = max(0.01, hypot(delta.x, delta.y))
+      side = .init(-delta.y / run, delta.x / run, 0)
+      lift = min(2.9, max(0.65, run * 0.36)) * (0.86 + Double(seed & 7) * 0.045)
+      spanCount = min(5, max(1, Int(ceil(distance / 4))))
+      stepsPerSpan = min(124, max(24, Int(ceil((distance + 2 * lift) * 22 / Double(spanCount))))) }
+    func sample(_ u: Double) -> Point {
+      let parabola = 4 * u * (1 - u)
+      return outlet.xyz + delta * u + side * (parabola * 0.065 * sin(u * 19 - clock * 9)) + Point(0, 0, lift * parabola) }
+    func bounds(forSpan i: Int) -> CityWorldBox {
+      let lo = Double(i) / Double(spanCount), hi = Double(i + 1) / Double(spanCount)
+      let p = sample(lo), q = sample(hi), top = sample(min(hi, max(lo, 0.5 + delta.z / (8 * lift)))).z
+      return .init(minX: min(p.x, q.x) - 0.37, maxX: max(p.x, q.x) + 0.37, minY: min(p.y, q.y) - 0.37,
+        maxY: max(p.y, q.y) + 0.37, minZ: min(p.z, q.z) - 0.35, maxZ: top + 0.35) }
+    func forEachWaterParcel(inSpan i: Int, _ emit: (Point, Double, Double) -> Void) {
+      for j in 0...stepsPerSpan {
+        let u = (Double(i) + Double(j) / Double(stepsPerSpan)) / Double(spanCount)
+        let pulse = sin(u * (distance + 3) * 4 - clock * 21), p = sample(u), r = 0.052 + 0.055 * u + 0.012 * pulse
+        emit(p, r, 6.5)
+        emit(p, r * 0.56, 8.6 + 0.8 * pulse)
+        if j % 5 == 0 { let spread = (0.07 + 0.20 * u) * sin(clock * 10 + u * 61)
+          emit(p + side * spread + Point(0, 0, spread * 0.8), 0.035, 6.8) }
+      } }
+    func forEachSteamParcel(_ emit: (Point, Double, Double) -> Void) {
+      let hit = contact.xyz
+      emit(hit, 0.15, 9)
+      for i in 0..<18 {
+        let phase = Double(i) * 2.39996, age = Director.positiveRemainder(clock * (0.48 + 0.04 * Double(i % 3)) + Double(i) * 0.618, 1)
+        let roll = phase + 3.4 * age, drift = 0.36 * wind * age * age, spread = 0.14 + 0.55 * age
+        let p = hit + Point(spread * cos(roll) + drift, spread * sin(roll) - drift * 0.4, 1.5 * age)
+        emit(p, (0.15 + 0.26 * age) * min(1, (1 - age) * 6), -1)
+        if i % 3 == 0 { emit(hit + Point(0.62 * age * cos(phase), 0.62 * age * sin(phase), age * (1 - age) * 2), 0.043, 8.4) }
+      } }
+  }
+  private func enqueueHose(_ pass: Pass, into queue: inout DrawQueue, from outlet: Anchor3D, to impact: Anchor3D, agent: CityAgentFrame, opacity: Double) {
+    let clock = (reduceMotion ? 0 : pass.time) + agent.animationPhase, id = "agent-hose-\(agent.id)"
+    let spray = AgentHoseSpray(from: outlet, to: impact, seed: agent.appearanceSeed, clock: clock, wind: pass.field.mood.wind)
+    // Sort each short span against street geometry, not the whole jet as one wide slab.
+    for i in 0..<spray.spanCount {
+      let box = spray.bounds(forSpan: i)
+      guard pass.visible.intersects(box.projectedBounds) else { continue }
+      let mid = spray.sample((Double(i) + 0.5) / Double(spray.spanCount))
+      queue.enqueue(.init("\(id)-\(i)", .init(mid.x, mid.y, mid.z), box: box)) { ctx in
+        var water = VolumetricPlume.Field()
+        spray.forEachWaterParcel(inSpan: i) { water.add($0, $1, $2) }
+        water.draw(ctx, Self.hoseWater, 0.19, opacity) }
+    }
+    let box = impact.footprint(1.65, 2.1)
+    guard pass.visible.intersects(box.projectedBounds) else { return }
+    queue.enqueue(.init("\(id)-contact", impact, box: box, order: impact.x + impact.y + 0.5)) { ctx in
+      var steam = VolumetricPlume.Field()
+      spray.forEachSteamParcel { steam.add($0, $1, $2) }
+      steam.draw(ctx, Self.hoseSteam, 0.23, opacity * 0.81) }
   }
   private static func drawAgentEffect(_ effect: CityAgentEffect?, in canvas: inout CanvasInk, at foot: CGPoint, seed: Int) { guard let effect else { return }
     switch effect {

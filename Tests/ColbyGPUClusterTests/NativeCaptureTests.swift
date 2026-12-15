@@ -35,6 +35,139 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertFalse(CityRenderHarness.promoteHandoff(&current, prior: prior))
     }
 
+    func testThermalStrikeStopsTrafficAndWaterReachesTheBreach() throws {
+        let cycle = CityWorldDirector.kaijuBeamPeriod
+        let start = Date(timeIntervalSinceReferenceDate: floor(810_000_000 / cycle) * cycle)
+        var previous: ClusterSnapshot?
+        let snapshot = try CityRenderHarness.replay("thermal", at: start, prior: &previous)
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), world = CityWorldSimulation()
+        world.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: try XCTUnwrap(snapshot.telemetry)))
+        func sample(_ t: Double) -> CityFrameState {
+            world.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false)
+        }
+        let warning = sample(0.1)
+        let call = try XCTUnwrap(warning.directives.incidents.events.first { $0.kind == .thermalStrike })
+        XCTAssertEqual(call.phase, .charge)
+        XCTAssertNil(warning.agents.first { $0.duty == .fire })
+        let inbound = try XCTUnwrap(warning.vehicles.ambient.first { $0.response == .fire && $0.incidentPlot == call.plotID })
+        XCTAssertFalse(inbound.parked)
+        let sprint = sample(0.5)
+        let people = sprint.agents.filter { $0.state == .sprintPanic && CGPoint(x: $0.x, y: $0.y).cityDistance(call.point) < 16 }
+        let escape = sample(1.2)
+        let escaped = people.filter { a in
+            guard let b = escape.agents.first(where: { $0.id == a.id }) else { return false }
+            return CGPoint(x: b.x, y: b.y).cityDistance(call.point) > CGPoint(x: a.x, y: a.y).cityDistance(call.point) + 0.25
+        }
+        XCTAssertGreaterThanOrEqual(escaped.count, 2, "Pedestrians must move away, not just change pose")
+        let shot = sample(2.4)
+        let fire = try XCTUnwrap(shot.directives.incidents.events.first { $0.kind == .activeFire && $0.plotID == call.plotID })
+        XCTAssertEqual(shot.kaiju.target, fire.point)
+        XCTAssertEqual(shot.kaiju.targetZ, fire.z)
+        let engine = try XCTUnwrap(shot.vehicles.ambient.first { $0.id == inbound.id })
+        XCTAssertTrue(engine.parked)
+        XCTAssertGreaterThan(engine.worldPosition.cityDistance(inbound.worldPosition), 1)
+        XCTAssertLessThan(engine.worldPosition.cityDistance(call.point), 22)
+        XCTAssertFalse(city.plots.contains { $0.footprint.intersects(engine.groundFootprint) })
+        let crew = shot.agents.filter { $0.duty == .fire && $0.plotID == call.plotID }
+        XCTAssertTrue((2...4).contains(crew.count), "Crew: \(crew.count), truck: \(engine.worldPosition)")
+        let field = CityVoxelFrame(sample: CityPalette.sample(t: 0.5), frame: shot, time: 2.4, flash: 0, cameraScale: 6, interacting: false)
+        for firefighter in crew {
+            let aim = try XCTUnwrap(firefighter.aim)
+            XCTAssertEqual(aim, CityWorldAnchor(x: fire.point.x, y: fire.point.y, z: fire.z))
+            XCTAssertFalse(engine.groundFootprint.contains(CGPoint(x: firefighter.x, y: firefighter.y)))
+            let model = CityVoxelActors(agent: firefighter, field: field, reduceMotion: false)
+            let nozzle = model.waterOutlet(at: .init(x: firefighter.x, y: firefighter.y, z: firefighter.z))
+            let jet = CityRenderer.AgentHoseSpray(from: nozzle, to: aim, seed: firefighter.appearanceSeed, clock: 2.4, wind: shot.mood.wind)
+            XCTAssertGreaterThan(jet.sample(0.5).z, (nozzle.z + aim.z) / 2 + 0.3)
+            var wet = false, risingSteam = false
+            jet.forEachWaterParcel(inSpan: jet.spanCount - 1) { point, radius, _ in
+                if hypot(point.x - aim.x, point.y - aim.y) < radius && abs(point.z - aim.z) < radius { wet = true }
+            }
+            jet.forEachSteamParcel { point, radius, heat in
+                if heat < 0 && radius > 0.15 && point.z > aim.z + 0.6 { risingSteam = true }
+            }
+            XCTAssertTrue(wet && risingSteam)
+        }
+        XCTAssertEqual(KaijuRig(shot.kaiju, still: true).recoil, 0)
+        XCTAssertGreaterThan(KaijuRig(shot.kaiju, still: false).recoil, 0)
+        func beacon(_ pulse: Bool) -> Set<UInt32> {
+            var colors: Set<UInt32> = []
+            CityVoxelVehicles.forEachLight(for: engine, headlightsOn: false, hazardOn: pulse) { _, rgb, radius, _, beam in
+                if radius > 2, beam == nil { colors.insert(rgb) }
+            }
+            return colors
+        }
+        XCTAssertFalse(beacon(false).isEmpty)
+        XCTAssertNotEqual(beacon(false), beacon(true))
+        let held = sample(3.2)
+        let stopped = shot.vehicles.ambient.filter { $0.response == nil && $0.yieldingToResponse && $0.braking && $0.worldPosition.cityDistance(fire.point) < 24 }
+        XCTAssertTrue(stopped.contains { a in held.vehicles.ambient.contains { b in
+            a.id == b.id && b.yieldingToResponse && b.worldPosition.cityDistance(a.worldPosition) < 0.12
+        } }, "No civilian stopped at the scene: \(stopped.map(\.worldPosition))")
+        let aftermath = sample(6)
+        XCTAssertEqual(aftermath.kaiju.skyBeam, 0)
+        XCTAssertTrue(aftermath.agents.contains { $0.duty == .fire && $0.aim != nil })
+        let clear = sample(13)
+        XCTAssertFalse(clear.vehicles.ambient.contains { $0.response == .fire })
+        XCTAssertFalse(clear.agents.contains { $0.duty == .fire })
+    }
+
+    func testMeteorDispatchFollowsTheDirectSuccessorAndCordonsOnlyTheOutbreak() throws {
+        let now = Date(timeIntervalSince1970: 1_788_998_400), world = CityWorldSimulation()
+        var previous: ClusterSnapshot?
+        let snapshot = try CityRenderHarness.replay("meteor", at: now, prior: &previous)
+        var before = try XCTUnwrap(previous)
+        before.generatedAt = now - 12
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
+        world.reconcile(scape: city.updatingActivity(from: before), date: before.generatedAt, reduceMotion: true, observation: .init(snapshot: before))
+        world.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
+        func sample(_ t: Double) -> CityFrameState {
+            world.frame(scape: city, staticPaths: paths, date: now + t, band: .city, reduceMotion: false)
+        }
+        let fall = sample(1)
+        XCTAssertFalse(fall.directives.incidents.events.contains { $0.kind == .activeFire || $0.kind == .quarantineOutbreak })
+        let hit = sample(2.5), scene = sample(5)
+        let events = scene.directives.incidents.events
+        let rebuild = try XCTUnwrap(events.first { $0.kind == .meteorHandoff && $0.hasDirectQueue })
+        let outbreak = try XCTUnwrap(events.first { $0.kind == .meteorHandoff && !$0.hasDirectQueue })
+        XCTAssertTrue(events.contains { $0.kind == .quarantineOutbreak && $0.plotID == outbreak.plotID })
+        XCTAssertFalse(events.contains { $0.kind == .quarantineOutbreak && $0.plotID == rebuild.plotID })
+        for (plot, unit) in [(rebuild.plotID, CityResponse.supply), (outbreak.plotID, .utility)] {
+            XCTAssertTrue(scene.vehicles.ambient.contains { $0.incidentPlot == plot && $0.response == unit && $0.parked }, "\(plot) \(unit)")
+            XCTAssertTrue(scene.agents.contains { $0.plotID == plot && $0.duty == unit }, "\(plot) \(unit)")
+            XCTAssertTrue(scene.vehicles.ambient.contains { $0.incidentPlot == plot && $0.response == .fire }, plot)
+        }
+        let from = CGPoint(x: outbreak.point.x + 11, y: outbreak.point.y)
+        XCTAssertFalse(scene.directives.hazards.canTraverse(from: from, to: outbreak.point))
+        XCTAssertTrue(hit.agents.contains { $0.state == .sprintPanic && CGPoint(x: $0.x, y: $0.y).cityDistance(outbreak.point) < 22 })
+    }
+
+    func testSustainedStallDispatchesAmberVanThenTechnician() throws {
+        let now = Date(timeIntervalSince1970: 1_788_998_400), world = CityWorldSimulation()
+        let city = CityScape.build(snapshot: CityRenderHarness.shiftSnapshot(date: now)), paths = CitySceneStaticPaths(scape: city)
+        func sample(_ t: Double) throws -> CityFrameState {
+            let snapshot = CityRenderHarness.shiftSnapshot(date: now + t)
+            world.reconcile(scape: city, date: now + t, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: try XCTUnwrap(snapshot.telemetry)))
+            return world.frame(scape: city, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
+        }
+        let first = try sample(0)
+        XCTAssertFalse(first.directives.incidents.events.contains { $0.kind == .stalledNode })
+        _ = try sample(16)
+        let report = try sample(32)
+        let id = try XCTUnwrap(report.directives.incidents.events.first { $0.kind == .stalledNode }?.plotID)
+        let scene = try sample(35)
+        let van = try XCTUnwrap(scene.vehicles.ambient.first { $0.response == .utility && $0.incidentPlot == id && $0.parked })
+        let tech = try XCTUnwrap(scene.agents.first { $0.duty == .utility && $0.plotID == id })
+        XCTAssertLessThan(van.worldPosition.cityDistance(.init(x: tech.x, y: tech.y)), 8)
+        let phases = Set((0..<12).map { van.queueLights(night: false, at: now + Double($0) / 10, still: false).hazards })
+        XCTAssertEqual(phases, [true, false])
+        var amber = false
+        CityVoxelVehicles.forEachLight(for: van, headlightsOn: false, hazardOn: true) { _, rgb, radius, _, beam in
+            if beam == nil && radius > 2 && (rgb >> 16) > (rgb >> 8 & 255) && (rgb >> 8 & 255) > (rgb & 255) { amber = true }
+        }
+        XCTAssertTrue(amber)
+    }
+
     func testRecordedClipHasRequestedTimingAndDecodableFrames() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
