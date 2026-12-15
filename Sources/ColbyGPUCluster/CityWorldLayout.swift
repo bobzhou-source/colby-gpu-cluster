@@ -85,14 +85,16 @@ struct WorldField: Sendable {
   static let maxCells = 160
   static let road: UInt8 = 1, walkable: UInt8 = 2, riverWater: UInt8 = 4, building: UInt8 = 8, lowGround: UInt8 = 16, depotApron: UInt8 = 32
   struct PowerCircuit: Sendable { let plotID: String, station: BuildingID, stationCells, cells: [Int] }
-  enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool) }
-  let origin: CGPoint, cell: CGFloat, w, h: Int, flags: [UInt8], plot, block: [UInt16], plotIDs: [String], buildings: [Int: BuildingID]
-  let circuits: [PowerCircuit], circuitByPlot: [String: Int]
-  private let roadCells: [Int], plotZ: [CGFloat]
+  static let barrier: UInt8 = 64
+  enum DecalLevel: Hashable, Sendable { case scorch(Bool), rubble(Bool), blight(Bool), moss(Bool), infection(Bool), flood(Bool), wet(Bool) }
+  let origin: CGPoint, cell: CGFloat, w, h: Int, plot, block: [UInt16], plotIDs: [String], buildings: [Int: BuildingID]
+  let circuits: [PowerCircuit], circuitByPlot: [String: Int], ordinal: [String: UInt16], bounds: [String: CGRect]
+  private let roadCells: [Int], perimeters: [String: CGRect]
+  var plotZ: [CGFloat], flags: [UInt8]
   private var dirtyRoads = false
   var heat, fuel, fire, water, scorch, rubble, infection, blight, moss, power, waterLevel, sealed: [UInt8]
   var active: [Int32] = [], activeBits: [UInt64], powerRevision: UInt64 = 0
-  private(set) var revision = 0, decals: [DecalLevel: Path] = [:], closures = CityRoadClosures.empty
+  private(set) var revision = 0, decals: [UInt16: [DecalLevel: (Path, CGRect)]] = [:], closures = CityRoadClosures.empty
   private var lastDecals = -Double.infinity, dirtyDecals = false
   init(scape: CityScape, paths: CitySceneStaticPaths) { let r = paths.groundWorldBounds, pitch = max(2, ceil(max(r.width, r.height) / CGFloat(Self.maxCells) * 4) / 4)
     self.init(w: Int(ceil(r.width / pitch)), h: Int(ceil(r.height / pitch)), origin: r.origin, cell: pitch, layout: (scape, paths)) }
@@ -146,7 +148,11 @@ struct WorldField: Sendable {
     for (i, id) in masses where id.slot == 0 { if let j = circuitByPlot[id.plotID], stations[j] == id { stationCells[j].append(i) } }
     circuits = stations.indices.map { .init(plotID: stations[$0].plotID, station: stations[$0], stationCells: stationCells[$0].sorted(), cells: owned[$0]) }
     (self.flags, self.plot, self.block, self.buildings, self.circuitByPlot) = (flags, plot, block, masses, circuitByPlot)
-    (plotIDs, plotZ) = (plots.map(\.id), [0] + plots.map { $0.isCivic ? 0 : CityScale.plotSlabHeight })
+    (plotIDs, plotZ) = (plots.map(\.id), [0] + plots.map { $0.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight })
+    ordinal = Dictionary(uniqueKeysWithValues: plots.enumerated().map { ($1.id, UInt16($0 + 1)) })
+    bounds = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, $0.footprint) })
+    perimeters = Dictionary(uniqueKeysWithValues: (layout?.0.blocks ?? []).flatMap { host in
+      host.plotIDs.map { ($0, host.footprint.cityInset(host.district == .civic ? cell / 2 : -3.5)) } })
     roadCells = flags.indices.filter { flags[$0] & Self.road != 0 }
     fuel = layout == nil ? zero : flags.map { $0 & Self.building != 0 ? 255 : 0 } }
   private static func cellCenter(_ i: Int, _ w: Int, _ cell: CGFloat, _ origin: CGPoint) -> CGPoint {
@@ -156,7 +162,22 @@ struct WorldField: Sendable {
     return x >= 0 && x < CGFloat(w) && y >= 0 && y < CGFloat(h) ? Int(y) * w + Int(x) : nil }
   func neighbors(_ i: Int, _ body: (Int) -> Void) { let x = i % w
     if x > 0 { body(i - 1) }; if x + 1 < w { body(i + 1) }; if i >= w { body(i - w) }; if i + w < w * h { body(i + w) } }
-  func blocksDriving(_ i: Int) -> Bool { max(fire[i], rubble[i]) >= 128 }
+  func cells(in r: CGRect) -> [Int] {
+    let x = CityCellAxis(origin.x, CGFloat(w) * cell, maximum: cell), y = CityCellAxis(origin.y, CGFloat(h) * cell, maximum: cell)
+    return (y.cell(r.minY)...y.cell(r.maxY)).flatMap { row in (row * w + x.cell(r.minX))...(row * w + x.cell(r.maxX)) } }
+  func cordon(_ id: String) -> ([Int], [Int]) {
+    guard let r = perimeters[id] else { return ([], []) }
+    let inner = r.cityInset(cell / 2 + 0.001), walls = cells(in: r).filter { i in
+      !inner.contains(center(i)) && (flags[i] & Self.road != 0 || plot[i] == ordinal[id]) }
+    var towers: [Int] = []
+    for p in r.cityCorners {
+      if let i = walls.min(by: { center($0).cityDistance(p) < center($1).cityDistance(p) }), !towers.contains(i) { towers.append(i) } }
+    return (walls, towers) }
+  mutating func seal(_ walls: [Int], _ closing: Bool) {
+    for i in walls {
+      if closing { sealed[i] += 1; flags[i] |= Self.barrier } else { sealed[i] -= 1; if sealed[i] == 0 { flags[i] &= ~Self.barrier } }
+      if flags[i] & Self.road != 0 { dirtyRoads = true } } }
+  func blocksDriving(_ i: Int) -> Bool { flags[i] & Self.barrier != 0 || max(fire[i], rubble[i]) >= 128 }
   mutating func setFire(_ i: Int, _ level: UInt8) {
     guard fire[i] != level else { return }
     let blocked = blocksDriving(i)
@@ -169,13 +190,24 @@ struct WorldField: Sendable {
   mutating func markDecals() { dirtyDecals = true }
   mutating func depositRubble(_ i: Int, _ level: UInt8) {
     let old = rubble[i]
-    guard old < level else { return }
-    if old < 128, level >= 128, flags[i] & Self.road != 0 { dirtyRoads = true }
+    guard old < level || level == 0 else { return }
+    if (old >= 128) != (level >= 128), flags[i] & Self.road != 0 { dirtyRoads = true }
     if Self.decalLevel(old) != Self.decalLevel(level) { markDecals() }
     rubble[i] = level }
-  private static let stipple = [6, 11].map { limit in var path = Path()
-    for y in 0..<4 { for x in 0..<4 where CityBayer.rank(x, y) < limit {
-      path.cityFill(CitySceneStaticPaths.projectedCorners(.init(x: CGFloat(x) / 4 - 0.5, y: CGFloat(y) / 4 - 0.5, width: 0.25, height: 0.25))) } }
+  // Stable, irregular chips rather than a repeating checkerboard across adjacent cells.
+  private static let stipple = (0..<32).map { variant in
+    var rng = SplitMix64(state: UInt64(variant >> 1)), path = Path()
+    func unit() -> CGFloat { CGFloat(rng.next() & 255) / 255 }
+    for i in 0..<(variant.isMultiple(of: 2) ? 5 : 10) {
+      let w = 0.05 + unit() * 0.16, h = 0.04 + unit() * 0.09
+      let x = (CGFloat(i % 3) + unit()) / 3, y = (CGFloat(i % 5) + unit()) / 5
+      path.cityFill(CitySceneStaticPaths.projectedCorners(.init(x: x * (1 - w) - 0.5, y: y * (1 - h) - 0.5, width: w, height: h))) }
+    return path }
+  private static let puddle = (0..<16).map { variant in
+    var rng = SplitMix64(state: UInt64(variant)), path = Path()
+    for row in -4...4 {
+      let edge = CGFloat(4 - abs(row)), left = edge + CGFloat(rng.next() % 3), right = edge + CGFloat(rng.next() % 3)
+      path.cityFill(CitySceneStaticPaths.projectedCorners(.init(x: -left / 12, y: CGFloat(row) / 10, width: (1 + left + right) / 12, height: 0.101))) }
     return path }
   mutating func refresh(at time: Double) {
     if dirtyRoads {
@@ -183,14 +215,17 @@ struct WorldField: Sendable {
       closures = .init(footprints: roadCells.compactMap { blocksDriving($0) ? center($0).citySquare(cell / 2) : nil }) }
     guard dirtyDecals, time - lastDecals >= 0.5 else { return }
     (dirtyDecals, lastDecals, revision) = (false, time, revision + 1)
-    decals.removeAll(keepingCapacity: true)
+    var paths: [UInt16: [DecalLevel: Path]] = [:]
     let channels: [([UInt8], (Bool) -> DecalLevel)] = [(scorch, DecalLevel.scorch), (rubble, DecalLevel.rubble), (blight, DecalLevel.blight),
-      (moss, DecalLevel.moss), (infection, DecalLevel.infection), (waterLevel, DecalLevel.flood)]
-    for (bytes, key) in channels { var sparse = Path(), dense = Path()
-      for i in bytes.indices where bytes[i] >= 32 { let p = center(i), at = IsoProjection.project(p.x, p.y, plotZ[Int(plot[i])])
-        let shift = CGAffineTransform(a: cell, b: 0, c: 0, d: cell, tx: at.x - cell * IsoProjection.ox, ty: at.y - cell * IsoProjection.oy)
-        if bytes[i] >= 128 { dense.addPath(Self.stipple[1], transform: shift) } else { sparse.addPath(Self.stipple[0], transform: shift) } }
-      if !sparse.isEmpty { decals[key(false)] = sparse }; if !dense.isEmpty { decals[key(true)] = dense } } }
+      (moss, DecalLevel.moss), (infection, DecalLevel.infection), (waterLevel, DecalLevel.flood), (water, DecalLevel.wet)]
+    for (bytes, key) in channels {
+      let wet = key(false) == .wet(false)
+      for i in bytes.indices where bytes[i] >= (wet ? 1 : 32) { let at = center(i).cityProjection, dense = bytes[i] >= 128
+        let size = wet && !dense ? cell * 0.65 : cell, pattern = (i ^ (i >> 5)) & 15
+        let shift = CGAffineTransform(a: size, b: 0, c: 0, d: size, tx: at.x - size * IsoProjection.ox, ty: at.y - size * IsoProjection.oy)
+        let stamp = wet ? Self.puddle[pattern] : Self.stipple[pattern * 2 + (dense ? 1 : 0)]
+        paths[plot[i], default: [:]][key(dense), default: Path()].addPath(stamp, transform: shift) } }
+    decals = paths.mapValues { $0.mapValues { ($0, $0.boundingRect) } } }
 }
 struct CityFootKey: Hashable, Sendable { let x, y: CGFloat
   init(_ point: CGPoint) { (x, y) = point.cityPair } }
@@ -253,7 +288,7 @@ struct CityRoadFrontages: Sendable { struct Span: Sendable { let road: Int, segm
 }
 struct CityRoadCondition: @unchecked Sendable { let id = UUID(), paint: [CitySceneStaticPaths.RoadPaintBatch], lamps: [CityFootKey: AbandonmentStage], asphalt: Path
   let puddles: [CityRoadNetwork.Puddle], puddleInk: [CityWeatherFX.PuddleInk], puddleIndex: CitySceneStaticPaths.ProjectedCullIndex, closures: CityRoadClosures
-  var inactivePropSurfaces: [CGRect] = [], quarantine: [CGRect] = []
+  var inactivePropSurfaces: [CGRect] = []
   func permitsProp(_ rect: CGRect, attachedTo road: CGPoint? = nil) -> Bool {
     !inactivePropSurfaces.contains { patch in patch.intersects(rect) || road.map { patch.contains($0) } == true } }
   func lampStage(at point: CGPoint) -> AbandonmentStage? { lamps[CityFootKey(point)] }
@@ -1007,19 +1042,15 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     func encloses(_ point: CGPoint) -> Bool { extent.contains(point) && buckets[y.cell(point.y) * x.count + x.cell(point.x)].contains { bounds[$0].contains(point) } }
   }
   func roadCondition(scape: CityScape, stages: [AbandonmentStage], lamps: [CityFootKey: AbandonmentStage],
-             reusing previous: CityRoadClosures?, reclaimedPlots: Set<String> = [], quarantine: Set<String> = [], rubble: CityRoadClosures = .empty) -> CityRoadCondition? {
-    guard !rubble.isEmpty || !lamps.isEmpty || !reclaimedPlots.isEmpty || !quarantine.isEmpty || stages.contains(where: { $0 != .maintained }) else { return nil }
+             reusing previous: CityRoadClosures?, reclaimedPlots: Set<String> = [], rubble: CityRoadClosures = .empty) -> CityRoadCondition? {
+    guard !rubble.isEmpty || !lamps.isEmpty || !reclaimedPlots.isEmpty || stages.contains(where: { $0 != .maintained }) else { return nil }
     let paint = Self.makeRoadPaint(scape: scape, frontages: roadFrontages, stages: stages), asphalt = Self.pavedPath(paint, valley: canyon?.rim)
     var puddles: [CityRoadNetwork.Puddle] = [], ink: [CityWeatherFX.PuddleInk] = []
     for i in puddleAnchors.indices where asphalt.contains(puddleAnchors[i].projected) { puddles.append(puddleAnchors[i]); ink.append(puddleInk[i]) }
-    let barricades = quarantine.isEmpty ? [] : roadFrontages.spans.compactMap { span -> CGRect? in
-      let localFrontage = !span.protected || span.segment.isArterial && span.segment.marking == .street
-      guard localFrontage, !span.plots.isEmpty, span.plots.allSatisfy(quarantine.contains) else { return nil }
-      return span.segment.strip(half: span.segment.verge) }
-    let footprints = roadFrontages.closures(stages: stages).footprints + barricades + rubble.footprints
+    let footprints = roadFrontages.closures(stages: stages).footprints + rubble.footprints
     let closures: CityRoadClosures = footprints.isEmpty ? .empty : previous.flatMap { $0.footprints == footprints ? $0 : nil } ?? .init(footprints: footprints)
     return CityRoadCondition(paint: paint, lamps: lamps, asphalt: asphalt, puddles: puddles, puddleInk: ink, puddleIndex: .init(bounds: puddles.map(\.projectedBounds)),
-      closures: closures, inactivePropSurfaces: roadFrontages.inactivePropSurfaces(stages: stages, reclaimedPlots: reclaimedPlots), quarantine: barricades) }
+      closures: closures, inactivePropSurfaces: roadFrontages.inactivePropSurfaces(stages: stages, reclaimedPlots: reclaimedPlots)) }
   private static func pavedPath(_ paint: [RoadPaintBatch], valley: CGRect?) -> Path { var path = Path()
     for batch in paint where batch.stage < .derelict && batch.visible(above: valley) { path.addPath(batch.paint.asphalt) }
     return path }
@@ -1086,9 +1117,13 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     func project(_ u: CGFloat, _ v: CGFloat) -> CGPoint { (u == length ? road.b : road.a.cityShift(axis, u)).cityShift(axis.cityNormal, v).cityProjection }
     func tile(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ path: inout Path) { path.cityQuad(project(a, c), project(b, c), project(b, d), project(a, d)) }
     func joints(_ start: CGFloat, _ end: CGFloat, _ path: inout Path) {
-      let pitch: CGFloat = 1.5, inner = road.half + Road.curbWidth, first = ceil((origin - start) / pitch) * pitch
-      for station in stride(from: first, to: origin + length + end, by: pitch) {
-        for side: CGFloat in [1, -1] { path.cityLine(project(station - origin, side * inner), project(station - origin, side * road.verge)) } }
+      let inner = road.half + Road.curbWidth
+      for station in Int(ceil(origin - start))..<Int(ceil(origin + length + end)) {
+        for side: CGFloat in [1, -1] { let u = CGFloat(station) - origin
+          path.cityLine(project(u, side * inner), project(u, side * road.verge))
+          let seed = station &* 73_856_093 ^ Int(side * inner * 64) &* 19_349_663
+          if seed & 3 == 0 { let v = side * (inner + 0.15 + CGFloat((seed >> 7) & 7) * 0.03)
+            path.cityLine(project(u, v), project(min(u + 0.12, length + end), v + 0.05)) } } }
     }
     // Anchor dash phases to world space rather than each condition boundary.
     func markings(_ gaps: [ClosedRange<CGFloat>], _ paint: inout RoadPaint) { guard length > 1.6 else { return }

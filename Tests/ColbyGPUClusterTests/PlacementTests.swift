@@ -139,6 +139,55 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
+    func testRiverTrafficChannelClearsIslandSweeps() {
+        let channel = CityOccupancy.Polygon(points: CityScape.riverPolygon().map(CGPoint.init(city:)), tag: .river)
+        let ferry = CityScale.Watercraft.ferry, reach = hypot(ferry.length, ferry.width) / 2
+        for world in worlds {
+            for plot in world.scape.plots where plot.isCivic {
+                let pad = LandingSite(plot: plot).sweptFootprint
+                XCTAssertFalse(channel.intersects(rect: pad.cityInset(-reach)), "\(world.name) \(plot.id)")
+            }
+        }
+    }
+
+    func testEveryCPUQueueSlotClearsAllIslandSweeps() throws {
+        let world = Self.colby, canyon = try XCTUnwrap(world.paths.canyon), owner = ClusterIdentity(clusterUsername: "owner")
+        var snapshot = world.snapshot, front = 0, river = 0
+        snapshot.pending = []
+        for plot in world.scape.plots where plot.isCivic {
+            let pad = try XCTUnwrap(canyon.landingSites[plot.id]).sweptFootprint
+            snapshot.cpuPending = (0..<12).map { .init(id: "q\($0)", user: "owner", name: "fixture", reason: "Resources",
+                                                       limitSeconds: nil, reqNodes: [plot.node.name]) }
+            let ledger = QueueLedger(snapshot: snapshot, scape: world.scape, date: snapshot.generatedAt)
+            let boats = ledger.moorings(canyon: canyon, time: 0, identity: owner)
+            XCTAssertEqual(boats.map(\.entry.position), Array(0..<12), plot.id)
+            for (index, boat) in boats.enumerated() {
+                let hull = boat.hull, point = boat.foot.cityFoot, label = "\(plot.id) slot \(index)"
+                XCTAssertEqual(boat.entry.primaryPlotID, plot.id)
+                XCTAssertEqual(hull.width, CityScale.Watercraft.rowboat.length, accuracy: 0.0001)
+                XCTAssertEqual(hull.height, CityScale.Watercraft.rowboat.width, accuracy: 0.0001)
+                XCTAssertFalse(canyon.landingSites.values.contains { hull.intersects($0.sweptFootprint) }, label)
+                XCTAssertFalse(boats.prefix(index).contains { hull.intersects($0.hull) }, label)
+                if abs(boat.foot.z - CanyonTerrain.waterZ) < 0.06 {
+                    front += 1
+                    XCTAssertEqual(point.y, pad.maxY + 1.6, accuracy: 0.0001, label)
+                    XCTAssertTrue((pad.minX + 2...pad.maxX - 2).contains(point.x), label)
+                    XCTAssertTrue(hull.cityCorners.allSatisfy { canyon.waterSurface(at: $0) != nil }, label)
+                } else {
+                    river += 1
+                    XCTAssertEqual(boat.foot.z, CityWaterline.surfaceZ, accuracy: 0.06, label)
+                    XCTAssertFalse(CityBridge.deck.intersects(hull), label)
+                    for p in hull.cityCorners {
+                        let projected = IsoProjection.project(p.x, p.y, CityWaterline.surfaceZ)
+                        XCTAssertTrue(CityShoreline.wetSurface.contains(projected, eoFill: true), label)
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(front, 0)
+        XCTAssertGreaterThan(river, 0)
+    }
+
     func testEveryParkedCarFitsAStreetLevelStallOrBay() throws {
         for world in worlds {
             let plan = world.paths.placement

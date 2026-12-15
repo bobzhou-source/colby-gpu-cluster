@@ -277,7 +277,7 @@ struct MenuBarPanel: View {
     }
     private var p: AppPalette { (themeOverride ?? preferences.appTheme).palette }
     private var source: ClusterSource { preferences.source }
-    private var city: Bool { preferences.mode == .diorama }
+    private var city: Bool { CityRenderBenchmark.liveDirectory != nil || preferences.mode == .diorama }
     private var current: Bool { visible && (store.activeSource == nil || store.activeSource == source) }
     private var socket: String? { preferences.refreshConfiguration.hubSource?.hubSocketPath }
     private func request(_ query: RouterQuery? = nil) -> Request? {

@@ -7,10 +7,11 @@ struct CityVehicleHeading: Equatable, Sendable { let angle: Int
   var direction: CGVector { Self.directions[angle] }
   private static let directions = CityVoxelStack.directions.enumerated().map { angle, unit in let yaw = CityVoxelStack.heading(angleStep: angle)
     return CGVector(dx: unit.x == 0 ? 0 : cos(yaw), dy: unit.y == 0 ? 0 : sin(yaw)) } }
-enum CityResponse: String, Equatable, Sendable { case fire, utility, supply
+enum CityResponse: String, Equatable, Sendable { case fire, tow, utility, supply
   fileprivate var style: CityScale.Vehicle { self == .utility ? .van : .serviceTruck }
-  fileprivate var priority: Int { self == .fire ? 0 : self == .utility ? 1 : 2 }
-}
+  fileprivate var emergency: Bool { self == .fire || self == .tow }
+  fileprivate var label: String { switch self {
+    case .fire: "Fire engine"; case .tow: "Tow truck"; case .utility: "Utility van"; case .supply: "Supply flatbed" } } }
 struct CityVehicle: Equatable, Identifiable, Sendable { enum Kind: Equatable, Sendable {
     case commute(RGB), service(packing: Bool), queued(RGB)
     case ambient(direction: CGVector, forward: Bool, brightness: Double)
@@ -184,9 +185,9 @@ struct LaneEdge: Sendable { struct ID: Hashable, Sendable {
     let delta = a.toward(b), len = arc.map { abs($0.1 * $0.2) } ?? delta.norm, h = arc?.0 ?? delta.cityScaled(1 / len)
     (start, end, self.reversing, length, heading) = (a, b, reversing, len, h)
     (id, origin, curvature) = (.init(a, h, turn: arc != nil), arc == nil ? h.dot(.init(dx: a.x, dy: a.y)) : 0, arc.map { ($0.2 < 0 ? -1 : 1) / $0.1 } ?? 0) }
-  func slice(_ a: CGFloat, _ b: CGFloat, backing: Bool = false) -> Self {
-    let h = tangent(a).cityScaled(backing ? -1 : 1), arc = curvature == 0 ? nil : (h, 1 / abs(curvature), (b - a) * curvature)
-    return .init(point(a), point(b), reversing: reversing != backing, arc: arc) }
+  func slice(_ a: CGFloat, _ b: CGFloat) -> Self {
+    let arc = curvature == 0 ? nil : (tangent(a), 1 / abs(curvature), (b - a) * curvature)
+    return .init(point(a), point(b), reversing: reversing, arc: arc) }
   func tangent(_ s: CGFloat) -> CGVector { guard curvature != 0 else { return heading }
     let a = s * curvature, c = cos(a), d = sin(a), h = heading
     return .init(dx: h.dx * c - h.dy * d, dy: h.dy * c + h.dx * d) }
@@ -294,17 +295,6 @@ struct CityMobilityGraph: Sendable { let network: CityRoadNetwork
   }
   fileprivate static func responseCurb(_ street: CityRoadNetwork.Segment, _ style: CityScale.Vehicle) -> CGFloat {
     street.half - style.width / 2 - (street.half >= 1.5 ? 0.24 : 0.10)
-  }
-  // Turn into the shoulder early so the quantized body is parallel before nearing the curb.
-  fileprivate func responsePath(on street: CityRoadNetwork.Segment, station: CGFloat, side: CGFloat, style: CityScale.Vehicle, reach: CGFloat) -> Path? {
-    let axis: CGFloat = street.isHorizontal ? side : -side, curb = Self.responseCurb(street, style)
-    let lane = CityRoadNetwork.rightLaneOffset(half: street.half, marking: street.marking)
-    let shift = min(reach * 0.13, max(0, curb - lane) * 0.85)
-    let stations: [CGFloat] = [0, 0.20, 0.45, 0.70, 1]
-    let route = CityWorldDirector.RouteMetrics(stations.map { t in
-      let u = 1 - t
-      return street.point(along: station - u * axis * reach, offset: side * (curb - shift * u * u * u)).cityPair })
-    return checked(.init(route))
   }
   func permits(_ route: CityRoadNetwork.DrivingPath) -> Bool { closures.permits(route.inbound) && closures.permits(route.outbound) }
   func path(centerline: [CGPoint]) -> Path? { guard !centerline.cityEdges.contains(where: { closures.blocks($0, $1) }) else { return nil }
@@ -634,26 +624,23 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
   private var commuteSpots: [String: [Spot]] = [:], fleetSpots: [String: Spot] = [:]
   private var rubble: [Tile: [CGRect]] = [:], lastRuins: [String: RuinTier] = [:], fleetFree = Set<String>(), fleetRepair = Set<String>()
   private var responses: [String: Response] = [:], responseIDs: [String] = [], responseNodes = Set<String>()
-  private var responseWalkers: (nearby: [CGPoint], fleeing: [CGPoint]) = ([], [])
-  private struct Response { let id: String, kind: CityResponse, plot: String, corridor: CGRect, approach: CityMobilityGraph.Path
-    var driver: Driver, fireID: Int?, target: CityWorldAnchor? = nil, clearSince: Double? = nil, lastMove = 0.0
-    var departing = false
-    var goal: CGPoint { approach.edges.last!.end }
-    var parked: Bool { driver.finished && !departing }
-    var vehicle: Car { let d = driver, p = d.position, h = d.heading
-      let label = kind == .fire ? "Fire engine" : kind == .utility ? "Utility van" : "Supply flatbed"
+  private var proposal: Crash?, panic = false, lastTick = 0.0
+  private struct Response { let id: String, kind: CityResponse, plot: String, corridor: CGRect, cell: Int?
+    var driver: Driver, target: CityWorldAnchor? = nil, clearSince: Double? = nil, prevDistance: CGFloat = 0, departing = false
+    var goal: CGPoint { driver.lane.end }
+    var parked: Bool { driver.finished && !departing && (!kind.emergency || prevDistance == driver.distance) }
+    mutating func backOut(_ dt: Double) {
+      driver.distance = max(0, driver.distance - driver.cruise * dt)
+      driver.s = driver.distance }
+    func vehicle(alpha: Double) -> Car {
+      let h = driver.heading, p = kind.emergency ? driver.lane.point(prevDistance + (driver.distance - prevDistance) * alpha) : driver.position
       return .init(id: id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),
         kind: .ambient(direction: h, forward: true, brightness: 1), parked: parked,
-        reasonText: "\(label) · \(departing ? "Leaving" : parked ? "On scene" : "Responding")", braking: parked || d.brake > 0,
+        reasonText: "\(kind.label) · \(departing ? "Leaving" : parked ? "On scene" : "Responding")", braking: parked || driver.brake > 0,
         response: kind, incidentPlot: plot, hoseTarget: target) }
     func distance(at date: Date, still: Bool) -> CGFloat {
       let t = still ? 1 : CGFloat(min(1, max(0, date.timeIntervalSince(driver.start) / 1.36)))
       return driver.path.length * t * (1.25 - 0.25 * t * t * t * t) }
-    mutating func depart(_ graph: CityMobilityGraph) {
-      let edges = approach.edges.reversed().map { $0.slice($0.length, 0, backing: true) }
-      driver = .init(path: .init(edges: edges), style: driver.style, cruise: driver.cruise, start: driver.start, admitted: true)
-      driver.apply(graph)
-      (target, departing) = (nil, true) }
     mutating func advance(to distance: CGFloat, blocked: (Driver) -> Bool) {
       let reach = min(driver.path.length, distance)
       while driver.distance < reach {
@@ -680,25 +667,41 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       if d <= 36, fire > peak { (target, peak) = (i, fire) }
     } }
     return (target, clear) }
-  mutating func hoses(in world: WorldSnapshot) -> [Int] {
-    guard let mobility else { return [] }
-    var targets: [Int] = []
-    for id in responseIDs { guard var r = responses[id], r.kind == .fire else { continue }
-      let elapsed = max(0, world.simTime - r.lastMove)
-      r.lastMove = world.simTime
-      if !r.driver.finished, elapsed > 0 {
-        r.advance(to: r.driver.distance + elapsed * r.driver.cruise) { car in
-          world.field.index(car.position).map(world.field.blocksDriving) == true ||
-            self.blocksResponse(car, id: id, cars: drivers.values.lazy.filter { $0.admitted && !$0.finished },
-              walkers: responseWalkers.nearby, fleeing: responseWalkers.fleeing) }}
-      if r.parked {
-        let fire = Self.fireAt(world.field, near: r.goal)
-        r.clearSince = fire.clear ? r.clearSince ?? world.simTime : nil
-        if let since = r.clearSince, world.simTime - since >= 5 { r.depart(mobility) }
-        else if let target = fire.target { r.target = world.anchor(target); targets.append(target) }
-        else { r.target = nil } }
-      responses[id] = r.departing && r.driver.finished ? nil : r }
-    return targets }
+  // Emergency routes reserve their own corridors. Only the fixed-step field can interrupt them.
+  mutating func inputs(in world: WorldSnapshot, scape: CityScape, placement: CityPlacementPlan) -> WorldInputs {
+    let field = world.field, now = world.simTime, dt = now - lastTick
+    if dt <= 0 { responses.removeAll(); responseIDs.removeAll(); proposal = nil; panic = false }
+    lastTick = now
+    var inputs = WorldInputs(crashes: proposal.map { [$0] } ?? [])
+    proposal = nil
+    for id in responseIDs { guard var r = responses[id], r.kind.emergency else { continue }
+      r.prevDistance = r.driver.distance
+      if r.departing {
+        if r.prevDistance == 0 { responses[id] = nil; continue }
+        r.backOut(dt)
+      } else if !r.driver.finished {
+        let reach = min(r.driver.path.length, r.prevDistance + r.driver.cruise * dt)
+        r.advance(to: reach) { field.index($0.position).map(field.blocksDriving) == true }
+        r.departing = r.driver.distance + 1e-6 < reach
+      } else if r.kind == .tow, let i = r.cell {
+        r.clearSince = r.clearSince ?? now
+        if let since = r.clearSince, now - since >= 8, field.fire[i] == 0 { inputs.clears.append(i); r.departing = true }
+      } else {
+        let fire = Self.fireAt(field, near: r.goal)
+        r.clearSince = fire.clear ? r.clearSince ?? now : nil
+        // Keep cooling the last hot spot while the crew checks for re-ignition.
+        if let i = fire.target { r.target = world.anchor(i) }
+        if let since = r.clearSince, now - since >= 5 { r.departing = true; r.target = nil }
+        else if let i = fire.target ?? r.target.flatMap({ field.index(CGPoint(x: $0.x, y: $0.y)) }) { inputs.hoses.append(i) } }
+      if dt > WorldClock.dt { r.prevDistance = r.driver.distance }
+      responses[id] = r }
+    var calls: [String: ServiceCall] = [:]
+    for fire in world.fires where !responses.values.contains(where: { $0.kind == .fire && !$0.departing && Self.fireReach(field, from: $0.goal, to: fire.cell) <= 36 }) {
+      calls["response-fire-\(fire.id)"] = .init(kind: .fire, plotID: fire.plotID, point: fire.point, age: 0) }
+    for (cell, crash) in world.wrecks where responses["response-tow-\(cell)"] == nil {
+      calls["response-tow-\(cell)"] = .init(kind: .tow, plotID: crash.id, point: field.center(cell), age: 0) }
+    if !calls.isEmpty { dispatch(calls, scape, placement, field.closures, field: field) }
+    return inputs }
   private(set) var lastTrafficSteps = 0
   static let maxTrafficSteps = 8
   private static let laneEntry = CityRoadNetwork.commuteLaneEntry, queueHeading = CGVector(dx: 0, dy: 1), queueShoulderX = CityBridge.centerX - CityRoadNetwork.bridgeQueueOffset
@@ -865,10 +868,11 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       drivers[t.id] = .init(path: path, style: Car.roadStyle(forHash: t.seed), cruise: t.service ? 4.8 : 6, start: t.since, admitted: leaving || t.origin != nil)
       if !leaving { trips[t.id]?.phase = .arriving } }
   }
-  private mutating func prepareAmbient(_ scape: CityScape, _ date: Date, _ still: Bool, _ graph: CityMobilityGraph) {
+  private mutating func prepareAmbient(_ scape: CityScape, _ date: Date, _ still: Bool, _ graph: CityMobilityGraph, _ world: WorldSnapshot?) {
     let traffic = scape.ambientTraffic, count = ambientTrafficCount(runningJobs: scape.runningJobs)
     for i in traffic.indices { let id = traffic.id(i)
-      if i >= count { drivers[id] = nil } else if drivers[id] == nil { var car = traffic.agent(i, at: date, still: still)
+      if i >= count || world?.wrecks.values.contains(where: { $0.id == id }) == true { drivers[id] = nil }
+      else if drivers[id] == nil { var car = traffic.agent(i, at: date, still: still)
         if i.isMultiple(of: 2) { scape.trafficControl.seedApproach(&car, ordinal: i / 2) }
         for _ in 0..<32 { let p = car.position
           if !graph.closures.blocks(p, p), scape.trafficControl.canPause(car),
@@ -880,46 +884,27 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         car.apply(graph)
         drivers[id] = car } }
   }
-  private mutating func dispatch(_ directives: CityWorldDirectives?, scape: CityScape, graph: CityMobilityGraph,
-    placement: CityPlacementPlan, at date: Date, walkers: [CGPoint], fleeing: [CGPoint], freeing: Set<String>) -> Set<String> {
-    typealias Call = (kind: CityResponse, plot: String, point: CGPoint, age: Double, fireID: Int?)
-    var calls: [String: Call] = [:]
-    for e in directives?.services ?? [] where e.kind != .fire {
-      let id = "response-\(e.kind.rawValue)-\(e.plotID)"
-      if e.age >= (calls[id]?.age ?? -.infinity) { calls[id] = (e.kind, e.plotID, e.point, e.age, nil) } }
-    for id in responseIDs where responses[id]?.kind != .fire && calls[id] == nil { responses[id] = nil }
-    let world = directives?.world
-    if responses.isEmpty, calls.isEmpty, world?.fires.isEmpty != false { responseIDs.removeAll(); return [] }
-    if let world, !world.fires.isEmpty {
-      let field = world.field, fires = world.fires
-      var free: [Response] = [], served = Set<Int>()
-      for id in responseIDs { guard let r = responses[id], r.kind == .fire, !r.departing, r.driver.roadGap > 0 else { continue }
-        if let fire = fires.first(where: { $0.id == r.fireID }), Self.fireReach(field, from: r.goal, to: fire.cell) <= 36 {
-          served.insert(fire.id)
-        } else { free.append(r) } }
-      for fire in fires where !served.contains(fire.id) {
-        let nearest = free.indices.min { Self.fireReach(field, from: free[$0].goal, to: fire.cell) < Self.fireReach(field, from: free[$1].goal, to: fire.cell) }
-        if let nearest, Self.fireReach(field, from: free[nearest].goal, to: fire.cell) <= 36 {
-          responses[free.remove(at: nearest).id]?.fireID = fire.id
-        } else { let id = Self.uniqueID("response-fire-\(fire.id)", nil) { responses[$0] == nil }
-          calls[id] = (.fire, fire.plotID, fire.point, 0, fire.id) } } }
-    let missing = calls.keys.filter { responses[$0] == nil }.sorted { (calls[$0]!.kind.priority, $0) < (calls[$1]!.kind.priority, $1) }
-    if !missing.isEmpty {
-      let reserved = trips.values.compactMap { $0.spot?.footprint } + queue.compactMap { b in
-        b.target.map { b.footprint(at: $0).union(b.footprint(at: b.position ?? $0)) } }
-      let network = graph.network
-      var obstacles = reserved + placement.props.map(\.rotatedFootprintRect) + placement.trafficSignals.map(\.footprint) + placement.stopSigns.map(\.footprint)
-      obstacles += network.crosswalks.map { $0.band.cityInset(-0.14) } + network.intersections.map { $0.conflictBox.cityInset(-0.20) }
-      obstacles += scape.parkingLots.map(\.drivewayRect) + graph.closures.footprints + responses.values.map(\.corridor)
-      obstacles += scape.plots.compactMap { freeing.contains($0.id) ? fleetSpots[$0.node.name]?.footprint : nil }
-      let live = drivers.values.lazy.filter { $0.admitted && !$0.finished }
-      for id in missing {
-        let call = calls[id]!, style = call.kind.style
-        let site = scape.plots.first(where: { $0.id == call.plot })?.footprint ?? CGRect(origin: call.point, size: .zero)
-        let focus = call.kind == .fire ? call.point : CGPoint(x: min(site.maxX, max(site.minX, call.point.x)), y: min(site.maxY, max(site.minY, call.point.y)))
-        let field = world?.field, fireCell = call.kind == .fire ? field?.index(focus) : nil
-        var best: (score: CGFloat, path: CityMobilityGraph.Path, corridor: CGRect)?
-        for street in network.segments where street.layer == .city && street.hasSidewalks && street.isGrid {
+  private mutating func dispatch(_ calls: [String: ServiceCall], _ scape: CityScape, _ placement: CityPlacementPlan, _ closures: CityRoadClosures,
+    field: WorldField? = nil, date: Date = .distantPast, walkers: [CGPoint] = []) {
+    let missing = calls.keys.filter { responses[$0] == nil }.sorted()
+    guard !missing.isEmpty else { return }
+    let network = scape.roadNetwork
+    var obstacles = closures.footprints + network.crosswalks.map { $0.band.cityInset(-0.14) } + network.intersections.map { $0.conflictBox.cityInset(-0.20) }
+    obstacles += scape.parkingLots.map(\.drivewayRect) + placement.fleetSpots.values.map(\.footprint)
+    obstacles += placement.trafficSignals.map(\.footprint) + placement.stopSigns.map(\.footprint)
+    if field != nil {
+      obstacles += placement.commuteSpots.values.flatMap { $0.map(\.footprint) }
+      obstacles += responses.values.compactMap { $0.kind.emergency ? $0.corridor : nil }
+    } else {
+      obstacles += trips.values.compactMap { $0.spot?.footprint } + responses.values.map(\.corridor)
+      obstacles += queue.compactMap { b in b.target.map { b.footprint(at: $0).union(b.footprint(at: b.position ?? $0)) } }
+    }
+    for id in missing {
+        let call = calls[id]!, style = call.kind.style, focus = call.point
+        let site = scape.plots.first(where: { $0.id == call.plotID })?.footprint ?? CGRect(origin: focus, size: .zero)
+        let cell = field?.index(focus)
+        var best: (score: CGFloat, lane: LaneEdge, corridor: CGRect)?
+        for street in network.segments where street.isGrid && (street.layer == .city && street.hasSidewalks || call.kind == .tow && street.visible(above: scape.worldLayout.valley)) {
           let curb = CityMobilityGraph.responseCurb(street, style), lane = CityRoadNetwork.rightLaneOffset(half: street.half, marking: street.marking)
           let offset = street.cross(street.a), near = street.cross(site.cityCenter) < offset ? -curb : curb
           for frontage in [near, -near] {
@@ -928,50 +913,48 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
           guard curb > 0, crossGap < 25 else { continue }
           let half = style.length / 2 + 0.20, lo = street.range.lowerBound + half, hi = street.range.upperBound - half
           guard lo <= hi else { continue }
-          let paved = street.strip(half: street.half), preferred = street.station(focus)
+          let paved = street.strip(half: street.half), preferred = min(hi, max(lo, street.station(focus)))
+          guard abs(preferred - street.station(focus)) < 15 else { continue }
           for i in 0..<25 { let shift = CGFloat((i + 1) / 2) * 0.78 * (i.isMultiple(of: 2) ? -1 : 1), s = preferred + shift
             guard (lo...hi).contains(s) else { continue }
             let p = street.point(along: s, offset: frontage), distance = p.cityDistance(focus)
-            if let field, let fireCell, Self.fireReach(field, from: p, to: fireCell) > 36 { continue }
-            let base = distance + (frontage == near ? 0 : 12) + (towardCamera ? 0 : 8) + (curb - lane >= style.width + 0.06 ? 0 : 4)
+            if call.kind == .fire, let field, let cell, Self.fireReach(field, from: p, to: cell) > 36 { continue }
+            let base = call.kind == .tow ? distance : distance + (frontage == near ? 0 : 12) + (towardCamera ? 0 : 8) + (curb - lane >= style.width + 0.06 ? 0 : 4)
             for reach in [CGFloat(4.45), 2.65] {
               let score = base + (4.45 - reach)
               guard score < (best?.score ?? .infinity) else { break }
-              guard let path = graph.responsePath(on: street, station: s, side: side, style: style, reach: reach) else { continue }
-              let driver = Driver(path: path, style: style, cruise: 5, start: date - call.age)
-              let corridor = (0...12).reduce(CGRect.null) { bounds, i in
-                let (p, h) = driver.pose(path.length * CGFloat(i) / 12)
-                return bounds.union(CityVoxelVehicles.footprint(center: p, heading: CityVehicleHeading(direction: h).direction, style: style)) }.cityInset(-0.05)
-              let clearance = corridor.cityInset(-0.14)
+              // Shallow pull-in: one quantized heading, so the endpoint union covers the entire sweep.
+              let shift = min(reach * 0.13, max(0, curb - lane)), axis = street.isHorizontal ? side : -side
+              let start = street.point(along: s - axis * reach, offset: frontage - side * shift)
+              let edge = LaneEdge(start, p, reversing: false), h = CityVehicleHeading(direction: edge.heading).direction
+              let body = CityVoxelVehicles.footprint(center: p, heading: h, style: style)
+              let corridor = body.union(body.offsetBy(dx: start.x - p.x, dy: start.y - p.y)).cityInset(-0.05)
               guard paved.contains(corridor), !obstacles.contains(where: corridor.intersects),
-                !live.contains(where: { $0.overlaps(corridor) }), !walkers.contains(where: clearance.contains),
-                !fleeing.contains(where: clearance.contains) else { continue }
-              best = (score, path, corridor)
+                field != nil || !drivers.values.contains(where: { $0.admitted && !$0.finished && $0.overlaps(corridor) }),
+                !walkers.contains(where: corridor.cityInset(-0.14).contains) else { continue }
+              best = (score, edge, corridor)
               break
             }
           } }
         }
         guard let best else { continue }
-        responses[id] = .init(id: id, kind: call.kind, plot: call.plot, corridor: best.corridor, approach: best.path,
-          driver: .init(path: best.path, style: style, cruise: 5, start: date - call.age, admitted: true), fireID: call.fireID, lastMove: world?.simTime ?? 0)
+        responses[id] = .init(id: id, kind: call.kind, plot: call.plotID, corridor: best.corridor, cell: cell,
+          driver: .init(path: .init(edges: [best.lane]), style: style, cruise: 5, start: date - call.age, admitted: true))
         obstacles.append(best.corridor)
-      }
     }
-    responseIDs = responses.keys.sorted()
-    let plots = Set(responses.values.lazy.filter { !$0.departing }.map(\.plot))
-    return Set(scape.plots.lazy.filter { plots.contains($0.id) }.map { $0.node.name })
-  }
-  private func blocksResponse(_ car: Driver, id: String, cars: some Sequence<Driver>, walkers: [CGPoint], fleeing: [CGPoint]) -> Bool {
-    if cars.contains(where: { car.conflicts(with: $0, entering: false) }) ||
-      responses.contains(where: { $0.key != id && car.conflicts(with: $0.value.driver, entering: false) }) { return true }
-    let h = CityVehicleHeading(direction: car.heading).direction
-    let foot = CityVoxelVehicles.footprint(center: car.position, heading: h, style: car.style).cityInset(-0.19)
-    return walkers.contains(where: foot.contains) || fleeing.contains(where: foot.contains) }
-  private mutating func moveServices(at now: Date, dt: Double, still: Bool, cars: [Driver], walkers: [CGPoint], fleeing: [CGPoint]) {
-    for id in responseIDs { guard var r = responses[id], r.kind != .fire, !r.driver.finished, r.driver.start <= now else { continue }
+    responseIDs = responses.keys.sorted() }
+  private mutating func moveServices(at now: Date, dt: Double, still: Bool, cars: [Driver], walkers: [CGPoint]) {
+    for id in responseIDs { guard var r = responses[id], !r.kind.emergency, r.driver.start <= now else { continue }
+      if r.departing {
+        r.backOut(still ? .infinity : dt)
+        responses[id] = r.driver.distance == 0 ? nil : r
+        continue }
+      guard !r.driver.finished else { continue }
       let target = r.distance(at: now, still: still)
-      r.advance(to: dt > 0 ? min(target, r.driver.distance + r.driver.cruise * dt) : target) {
-        self.blocksResponse($0, id: id, cars: cars, walkers: walkers, fleeing: fleeing) }
+      r.advance(to: dt > 0 ? min(target, r.driver.distance + r.driver.cruise * dt) : target) { car in
+        let h = CityVehicleHeading(direction: car.heading).direction
+        let foot = CityVoxelVehicles.footprint(center: car.position, heading: h, style: car.style).cityInset(-0.19)
+        return walkers.contains(where: foot.contains) || cars.contains { car.conflicts(with: $0, entering: false) } }
       responses[id] = r } }
   private func responseGap(for car: Driver, at date: Date) -> CGFloat? {
     let p = car.position, h = car.heading, ownRadius = car.style.length / 2
@@ -984,7 +967,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       let blocking = across < (car.style.width + r.style.width) / 2 + 0.12
       // Hold the adjacent approach only while equipment and crew are moving into position.
       let turnout = abs(h.dot(r.heading)) > 0.85 && across < 2.2
-        && (response.kind == .fire ? !r.finished : date.timeIntervalSince(r.start) < 4.5)
+        && (response.kind.emergency ? !response.parked : date.timeIntervalSince(r.start) < 4.5)
       if along > 0 && (blocking || turnout) {
         let stop = max(0, along - ownRadius - r.style.length / 2 - 0.30)
         gap = min(gap ?? .infinity, stop)
@@ -1027,7 +1010,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
           nearby[Tile(p), default: []].append(cars.count)
           cars.append(c)
           names.append(id) } }
-      moveServices(at: now, dt: dt, still: still, cars: cars, walkers: walkers, fleeing: fleeing)
+      moveServices(at: now, dt: dt, still: still, cars: cars, walkers: walkers)
       guard !cars.isEmpty else { continue }
       if dt == 0 {
         for i in cars.indices { let gap = responseGap(for: cars[i], at: now), stop = min(gap ?? .infinity, cars[i].roadGap)
@@ -1058,7 +1041,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         if c.distance != cars[i].distance,
           nearby.contains(near: c.position, radius: 4, where: { i != $0 && c.conflicts(with: cars[$0], entering: false) })
           || responses.values.contains(where: { c.conflicts(with: $0.driver, entering: false) ||
-            ($0.kind == .fire && c.overlaps($0.corridor) && !cars[i].overlaps($0.corridor)) }) { c = cars[i]
+            (c.overlaps($0.corridor) && !cars[i].overlaps($0.corridor)) }) { c = cars[i]
           (c.speed, c.brake, c.yielding) = (0, 0.25, responseGap != nil) }
         (cars[i], drivers[names[i]]) = (c, c) } }
   }
@@ -1083,31 +1066,36 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       trips[t.id] = t } }
   mutating func frame(scape: CityScape, placement: CityPlacementPlan, date: Date, reduceMotion: Bool, riverTempo: Double, walkers: [CGPoint] = [],
             ufoNotice: CityUFOGroundNotice? = nil, ferry: CityVehicle? = nil, ruinTiers: [String: RuinTier] = [:], telemetry: CityTelemetryDirectives = .empty,
-            fleeing: [CGPoint] = [], layoutID: UUID? = nil, repairPlots: Set<String> = [], roadClosures: CityRoadClosures? = nil,
+            fleeing: [CGPoint] = [], shamblers: [CGPoint] = [], layoutID: UUID? = nil, repairPlots: Set<String> = [], roadClosures: CityRoadClosures? = nil,
             directives: CityWorldDirectives? = nil) -> CityVehicleFrame {
     let streets = scape.ambientTraffic, reset = mobility == nil || (layout, signature) != (layoutID, streets.signature)
     let closures = roadClosures ?? directives?.world.field.closures ?? .empty
     var graph = (reset ? nil : mobility) ?? CityMobilityGraph(network: scape.roadNetwork)
     if reset { (layout, signature, anchors, clock, road) = (layoutID, streets.signature, [], nil, .init())
       drivers.removeAll(keepingCapacity: true)
-      responses.removeAll(keepingCapacity: true)
+      responses = responses.filter { $0.value.kind.emergency }
       (commuteSpots, fleetSpots) = (placement.commuteSpots, placement.fleetSpots) }
     if graph.closures.id != closures.id { graph.setDynamicClosures(closures)
       for id in drivers.keys where drivers[id]?.finished == false { drivers[id]?.apply(graph) }
-      for id in responseIDs {
-        guard let r = responses[id] else { continue }
-        if closures.footprints.contains(where: r.corridor.intersects) { responses[id] = nil }
-        else if !r.driver.finished { responses[id]?.driver.apply(graph) } }
+      for (id, r) in responses where !r.kind.emergency && closures.footprints.contains(where: r.corridor.intersects) { responses[id]?.departing = true }
       changed = true }
     mobility = graph
     placeQueue(placement.queueAnchors, scape: scape, graph: graph, reset: reset, date: date)
     assignSpots(graph, reset: reset)
     let freeing = Set(telemetry.plots.lazy.filter { $0.value.freeingSoonSeconds != nil }.map(\.key))
-    prepareAmbient(scape, date, reduceMotion, graph)
-    let responding = dispatch(directives, scape: scape, graph: graph, placement: placement, at: date, walkers: walkers, fleeing: fleeing, freeing: freeing)
+    prepareAmbient(scape, date, reduceMotion, graph, directives?.world)
+    var calls: [String: ServiceCall] = [:], responding = Set<String>()
+    for call in directives?.services ?? [] {
+      let id = "response-\(call.kind.rawValue)-\(call.plotID)"
+      if call.age >= (calls[id]?.age ?? -.infinity) { calls[id] = call } }
+    for (id, r) in responses where !r.kind.emergency && !r.departing &&
+      (calls[id] == nil || responses.values.contains { $0.kind.emergency && $0.corridor.intersects(r.corridor) }) { responses[id]?.departing = true }
+    if !calls.isEmpty { dispatch(calls, scape, placement, closures, date: date, walkers: walkers) }
+    if responses.isEmpty { responseIDs.removeAll(keepingCapacity: true) }
+    else { let plots = Set(responses.values.lazy.filter { !$0.departing && $0.kind != .tow }.map(\.plot))
+      responding = Set(scape.plots.lazy.filter { plots.contains($0.id) }.map { $0.node.name }) }
     fleet(scape, ruinTiers, freeing, repairPlots, avoiding: responding, reset, date, reduceMotion)
     prepare(graph)
-    responseWalkers = (walkers, fleeing)
     advance(date, scape.trafficControl, walkers, ufoNotice, fleeing, reduceMotion)
     finish(scape, date)
     var ledger: [String: CityVehicleAsset] = [:], commute: [String: [Car]] = [:], deployments: [String: CGPoint] = [:], staged: [Car] = [], traffic: [Car] = []
@@ -1129,9 +1117,24 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       guard let c = drivers[id] else { continue }
       ledger[id] = .init(id: id, jobID: nil, plotID: nil, phase: c.admitted ? .driving : .queued, position: c.admitted ? c.position : nil, spot: nil)
       if c.admitted { traffic.append(streets.vehicle(i, c)) } }
-    for id in responseIDs { guard let response = responses[id], !response.departing || !response.driver.finished,
-      response.kind == .fire || response.driver.start <= date else { continue }
-      let car = response.vehicle
+    if let d = directives, proposal == nil {
+      let f = d.fantasy, field = d.world.field, monster = CGPoint(x: d.kaiju.x, y: d.kaiju.y)
+      let roar = d.panicSources.contains(monster)
+      var danger = false
+      if roar || f.kaiju.skyBeam > 0 || !f.meteors.isEmpty || !shamblers.isEmpty {
+        for car in traffic {
+          let p = car.worldPosition
+          guard let c = drivers[car.id], c.speed > 1, let i = field.index(p), field.flags[i] & WorldField.road != 0,
+            !field.blocksDriving(i), (roar && p.cityDistance(monster) < 10) ||
+            (f.kaiju.skyBeam > 0 && f.kaiju.target.map { p.cityDistance($0) < 9 } == true) ||
+            f.meteors.contains(where: { $0.impact != nil && p.cityDistance($0.site) < 10 }) ||
+            shamblers.contains(where: { p.cityDistance($0) < 1.65 }) else { continue }
+          danger = true
+          if !panic { proposal = .init(cell: i, id: car.id) }
+          break } }
+      panic = danger }
+    for id in responseIDs { guard let response = responses[id], response.driver.start <= date else { continue }
+      let car = response.vehicle(alpha: directives?.world.alpha ?? 1)
       traffic.append(car)
       ledger[id] = .init(id: id, jobID: nil, plotID: response.plot, phase: car.parked ? .parked : .driving, position: car.worldPosition, spot: nil)
     }
@@ -1247,7 +1250,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       (paint, jobVehicle) = (loading ? 0xc8aa63 : 0x829b6b, false)
     case .ambient:
       let coat = town[(hash / 10) % town.count], civilian = style == .taxi ? mix(0xdca746, coat, 0.16) : coat
-      (paint, jobVehicle) = (car.response == .fire ? 0xc82b25 : car.response == .utility ? 0xf0a628 : car.response == .supply ? 0xb87c32 : civilian, false)
+      (paint, jobVehicle) = (car.response == .fire ? 0xc82b25 : car.response == .tow ? 0xffbd34 : car.response == .utility ? 0xf0a628 : car.response == .supply ? 0xb87c32 : civilian, false)
     case .ferry: preconditionFailure("The ferry is not a road vehicle") }
     let lights = car.canRunLights ? (headlightsOn ? 1 : 0) | (hazardOn ? 2 : 0) | (braking ? 4 : 0) : 0
     return .init(paint: paint, style: style, lights: lights, packing: car.response == .supply || car.kind == .service(packing: true), pennant: pennant,
@@ -1386,13 +1389,16 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
         shell(1, e-2, w, 16, 3, cabPaint)
         cab(2, e-9, z-10, w-2, cabPaint)
         metal((beacon-5,-4,z,10,8,1,base))
-        if response == .supply { lens(beacon-4,-4,z+1,8,8,4,amber) }
+        if response == .supply || response == .tow { lens(beacon-4,-4,z+1,8,8,4,amber) }
         else { s.box(beacon-4,-3,z+1,8,6,1,amber, material: .glass, emission: running ? 202 : 0) }
         metal((x,-rail-2,15,1-x,2*(rail+2),2,base))
         for i in 0..<4 { s.box(x+1,6*i-rail,17,-x-1,5,1,wood, material: .wood) }
         for y in [-rail,rail-2] { s.box(x+1,y,18,-x-3,2,3,wood, material: .wood) }
         metal((x,-rail,18,2,2*rail,4,cabPaint), (-2,-rail,18,2,2*rail,5,cabPaint))
-        if packing { CityVoxelProps.packedCrate(&s, x: x+5, y: -7, z: 18, size: 12)
+        if response == .tow {
+          metal((-11,-6,18,8,12,12,base), (x+1,-2,27,-x-6,4,4,paint), (x+1,-1,17,2,2,10,chrome), (x,-2,16,6,4,2,base))
+          for y in [-rail,rail-2] { for i in stride(from: x, to: -6, by: 8) { metal((i,y,19,4,2,3,amber), (i+4,y,19,4,2,3,base)) } }
+        } else if packing { CityVoxelProps.packedCrate(&s, x: x+5, y: -7, z: 18, size: 12)
           CityVoxelProps.packedCrate(&s, x: -13, y: 1, z: 18, size: 8)
           if response == .supply { metal((x+1,-rail,20,-x-3,2,1,0xe2bd72), (x+1,rail-2,20,-x-3,2,1,0xe2bd72))
             s.box(-15,-8,18,13,8,11,0x54797f, material: .metal)

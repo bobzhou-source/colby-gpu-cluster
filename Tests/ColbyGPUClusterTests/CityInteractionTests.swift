@@ -402,6 +402,26 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertEqual(try reason(.activity(.gardening)), "Gardening · tending the sprouts")
     }
 
+    func testClickCuesExpireBetweenObservationsAndWithoutAnotherTick() {
+        let (scape, paths, world) = fixture()
+        func frame(_ t: Double) -> CityFrameState {
+            world.frame(scape: scape, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
+        }
+        world.triggerLeafBurst(x: 3, y: 4, z: 5, bloomingCherry: true, at: now)
+        let first = frame(0)
+        XCTAssertEqual(first.leafBursts, [.init(x: 3, y: 4, z: 5, bloomingCherry: true, start: now)])
+        world.triggerCarHonk(carID: "cab", at: now)
+        world.triggerPlotPulse(plotID: "n1-gpu1", at: now)
+        let clicked = frame(0.1)
+        XCTAssertEqual(clicked.carHonks["cab"], now)
+        XCTAssertEqual(clicked.plotPulseByPlot["n1-gpu1"], now)
+        let fading = frame(1.45)
+        XCTAssertTrue(fading.carHonks.isEmpty)
+        XCTAssertTrue(fading.leafBursts.isEmpty)
+        XCTAssertEqual(fading.plotPulseByPlot["n1-gpu1"], now)
+        XCTAssertTrue(frame(1.65).plotPulseByPlot.isEmpty)
+    }
+
     func testLandmarkReasonsReflectClickReactionsAndLiveCoreLoad() throws {
         let (scape, paths, director) = fixture()
         director.triggerKaijuRoar(at: now)

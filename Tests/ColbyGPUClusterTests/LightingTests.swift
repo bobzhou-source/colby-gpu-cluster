@@ -192,8 +192,29 @@ final class CityLightingTests: XCTestCase {
         XCTAssertGreaterThan(litLamps.count, scape.lamps.count / 4, "street lamps must stay lit on the full-map view at night")
     }
 
+    func testDaytimeSirenLeavesAsphaltAndSunShadowsIntact() throws {
+        let truck = CityVehicle(id: "fire", x: 0, y: 0, kind: .ambient(direction: .init(dx: 1, dy: 0), forward: true, brightness: 1), response: .fire)
+        let center = IsoProjection.project(0, 0), ground = CGRect(x: -8, y: -8, width: 16, height: 16)
+        let state = CityWorldSimulation().frame(scape: CityDioramaFixture.scape, staticPaths: CityDioramaFixture.paths,
+            date: CityDioramaFixture.snapshot.generatedAt, band: .street, reduceMotion: true, sample: CityPalette.sample(t: 0.5))
+        func render(_ t: Double, siren: Bool, maskOnly: Bool = false) throws -> [UInt8] {
+            let field = CityVoxelFrame(sample: CityPalette.sample(t: t), frame: state, time: 0, flash: 0, cameraScale: 3.2, interacting: false)
+            if siren { CityVoxelVehicles.forEachLight(for: truck, headlightsOn: false) { p, color, radius, power, beam in
+                field.emit(p, maskOnly ? 0 : color, radius, power, beam: beam) } }
+            return try renderGrayscale(center: center, side: 64) { context in
+                context.fill(Path(center.citySquare(32)), with: .color(.gray))
+                field.drawGround(in: &context, footprint: ground, canyon: nil) {
+                    $0.fill(Path(center.citySquare(12)), with: .color(.black.opacity(0.5))) } }
+        }
+        let base = try render(0.5, siren: false), day = try render(0.5, siren: true), night = try render(0, siren: true)
+        XCTAssertEqual(base, day)
+        XCTAssertEqual(try render(0.285, siren: true, maskOnly: true), base)
+        XCTAssertGreaterThan(Int(try XCTUnwrap(night.max())) - Int(try XCTUnwrap(day.max())), 24)
+    }
+
     func testLocalPoolReducesCastShadowContrastOnlyWithinReach() throws {
-        let sample = CityPalette.sample(t: 0.5)
+        let sample = CityPalette.sample(t: 0.269)
+        XCTAssertGreaterThan(sample.night, 0.25)
         let state = CityWorldSimulation().frame(scape: CityDioramaFixture.scape,
             staticPaths: CityDioramaFixture.paths, date: CityDioramaFixture.snapshot.generatedAt,
             band: .street, reduceMotion: true, sample: sample)
@@ -514,12 +535,11 @@ final class CityVoxelLightingTests: XCTestCase {
         let full = renderer.voxelPavilion(plot, building, sample, 0)
         XCTAssertTrue((0.45...0.75).contains(Double(full.activity.emission.roomCount) / Double(plan.rooms.count)))
         renderer.occupiedRooms = [worker]
-        let date = CityDioramaFixture.snapshot.generatedAt
-        let lights = renderer.voxelBuildingLights(for: plot, building: building, sample: sample, date: date)
+        let lights = renderer.voxelBuildingLights(for: plot, building: building, sample: sample)
         XCTAssertTrue(lights.dropFirst().contains { $0.position.z < $0.radius && $0.intensity > 0.20 },
                       "An occupied room should cast a warm pool down to the sidewalk")
         let idle = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .vacant && !$0.buildings.isEmpty })
-        XCTAssertTrue(renderer.voxelBuildingLights(for: idle, building: idle.buildings[0], sample: sample, date: date).isEmpty)
+        XCTAssertTrue(renderer.voxelBuildingLights(for: idle, building: idle.buildings[0], sample: sample).isEmpty)
         renderer.occupiedRooms = []
         let vacant = renderer.voxelPavilion(plot, building, sample, 0)
         let model = active.stack(building: building, layer: .shell).rasterize(stride: 6)

@@ -6,6 +6,64 @@ import SwiftUI
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
+    func testThreeStopTour() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let result = try CityRenderBenchmark.tour(directory: dir, limit: 3, frames: 5)
+        XCTAssertEqual(result["violations"] as? [String], [])
+        XCTAssertEqual((result["frames"] as? [String: Double])?["n"], 15)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".png") }.count, 3)
+    }
+
+    func testTourCaptureAppendsLivePublications() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let snapshot = CityRenderHarness.colbySnapshot(), sim = CityWorldSimulation()
+        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
+        sim.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false,
+                      observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+        let size = CGSize(width: 600, height: 400)
+        for index in 0..<2 {
+            let pub = CityScenePublication(director: sim, scape: scape, paths: paths, date: snapshot.generatedAt + Double(index) * 8,
+                                           band: .street, reduceMotion: false, preview: nil)
+            let p = try XCTUnwrap(scape.plots.first)
+            let stop = CityRenderBenchmark.Stop(kind: "reservation", id: p.id, focus: p.footprint.cityCenter.cityProjection)
+            var camera = CityCamera(scale: CityRenderBenchmark.scales[index], translation: .zero)
+            CityRenderHarness.center(&camera, on: stop.focus, in: size)
+            try CityRenderBenchmark.capture(stop, pub, scape, paths, camera, size, 1, snapshot, dir)
+        }
+        let rows = try String(contentsOf: dir.appendingPathComponent("tour.jsonl"), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(rows.count, 2)
+        for (i, line) in rows.enumerated() {
+            let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            XCTAssertEqual(obj["scale"] as? Double, CityRenderBenchmark.scales[i])
+            XCTAssertEqual(obj["violations"] as? [String], [])
+            XCTAssertNotNil(NSImage(contentsOf: dir.appendingPathComponent(try XCTUnwrap(obj["png"] as? String))))
+        }
+    }
+
+    func testPlotsOnlyDrawTheirOwnDecals() throws {
+        let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
+        var field = WorldField(scape: scape, paths: CitySceneStaticPaths(scape: scape))
+        let a = try XCTUnwrap(field.plot.firstIndex { $0 > 0 }), first = field.plot[a]
+        let b = try XCTUnwrap(field.plot.firstIndex { $0 > 0 && $0 != first }), second = field.plot[b]
+        field.depositRubble(a, 255); field.depositRubble(b, 100)
+        field.water[a] = 1
+        field.refresh(at: 0)
+        XCTAssertNotNil(field.decals[first]?[.wet(false)])
+        XCTAssertNil(field.decals[second]?[.wet(false)])
+        XCTAssertEqual(Set(field.decals.keys), [first, second])
+        for (i, ordinal, dense) in [(a, first, true), (b, second, false)] {
+            let bucket = try XCTUnwrap(field.decals[ordinal])
+            let (path, bounds) = try XCTUnwrap(bucket[.rubble(dense)])
+            let p = field.center(i)
+            XCTAssertEqual(path.boundingRect, bounds)
+            XCTAssertTrue(bounds.contains(IsoProjection.project(p.x, p.y)))
+            XCTAssertNil(bucket[.rubble(!dense)])
+        }
+    }
+
     func testCachedProjectedTileUsesCurrentCameraAfterPanAndZoom() {
         let tile = CGRect(x: 13.5, y: 13.5, width: 20, height: 10)
         let rendered = CityCamera(scale: 2, translation: CGSize(width: 13, height: -7))

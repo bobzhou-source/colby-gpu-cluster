@@ -714,7 +714,7 @@ extension CityRenderer {
         let site = staticPaths.canyon?.landingSites[plot.id] ?? LandingSite(plot: plot)
         return site.pose(for: plot, ruin: ruinTier(for: plot), reclaimed: power.stage(for: plot.id).removesBuildings) }
 }
-private func cityEase(_ value: CGFloat) -> CGFloat { let t = value.clamped(to: 0...1)
+func cityEase(_ value: CGFloat) -> CGFloat { let t = value.clamped(to: 0...1)
     return t * t * (3 - 2 * t) }
 struct CityBridge: Sendable { static let shared = CityBridge()
     static let centerX: CGFloat = 78, halfWidth = CityRoad.boulevardHalfWidth, join = CGPoint(x: centerX, y: 90)

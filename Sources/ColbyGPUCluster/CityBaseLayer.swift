@@ -329,12 +329,12 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         drawCityDetail()
         if storm { fill(paths.ground, CityRenderer.stormWash(night: sample.night)) }
         if let canyon = paths.canyon, visible.intersects(canyon.opening.boundingRect) { drawWorksCanyon(canyon) } }
-    private func drawRoadNetwork() { let asphalt = surface(0x54585E, 0x1E243A), sidewalk = surface(0xCEC4B2, 0x9794A5), curb = surface(0xECE6DA, 0xBCB8CA), curbLip = surface(0xACA08F, 0x6F6E84)
+    private func drawRoadNetwork() { let asphalt = surface(0x54585E, 0x1E243A), sidewalk = surface(0xB6B1A5, 0x858593), curb = surface(0xC8C2B5, 0x9695A3), curbLip = surface(0x98948B, 0x67677A)
         let chippedConcrete = surface(0xA9A18C, 0x717079), chalkStone = surface(0xB8AB98, 0x847E8C), gold = surface(0xE0B652, 0xBA9650), marking = night(Style.paper, 0.75)
-        let zebraOpacity = 0.85 - 0.25 * sample.night, joint = night(Style.ink).opacity(0.22), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
+        let zebraOpacity = 0.85 - 0.25 * sample.night, joint = night(Style.ink).opacity(0.13), batches = roadCondition?.paint ?? paths.roadBatches, valley = chasm
         let roadPaint = batches.lazy.filter { $0.visible(above: valley) }
         for b in roadPaint { fill(b.paint.sidewalk, b.stage == .overgrown ? chippedConcrete : sidewalk) }
-        for batch in roadPaint { stroke(batch.paint.sidewalkJoints, joint, 0.55) }
+        for batch in roadPaint { stroke(batch.paint.sidewalkJoints, joint, 0.28) }
         for b in roadPaint { fill((b.paint.curb, b.stage >= .weathered ? chalkStone : curb), (b.paint.curbLip, curbLip)) }
         let track = night(cityRGB(0x54483B)), crack = night(cityRGB(0x272C31)), weed = night(Style.leafDeep)
         for batch in roadPaint { let roadColor: Color = switch batch.stage {

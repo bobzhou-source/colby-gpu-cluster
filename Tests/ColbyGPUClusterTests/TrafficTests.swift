@@ -27,7 +27,7 @@ final class CityTrafficControlTests: XCTestCase {
         blaze.stepField(wet: false)
         blaze.field.refresh(at: 0.25)
         XCTAssertTrue(blaze.field.closures.blocks(point, point))
-        blaze.stepField(wet: false, hoses: [road])
+        blaze.stepField(wet: false, inputs: .init(hoses: [road]))
         blaze.field.refresh(at: 0.5)
         XCTAssertFalse(blaze.field.closures.blocks(point, point))
         var tried = Set<BuildingID>()
@@ -65,6 +65,94 @@ final class CityTrafficControlTests: XCTestCase {
         }
         XCTFail("No collapsed building closed a through route with a viable detour")
     }
+    func testWreckClosesRoadUntilTowHasParkedForEightSeconds() throws {
+        let city = Self.colby, paths = Self.colbyPaths, now = Self.colbySnapshot.generatedAt
+        let simulation = CityWorldSimulation()
+        simulation.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
+        func frame(_ t: Double) -> CityFrameState {
+            simulation.frame(scape: city, staticPaths: paths, date: now + t, band: .street, reduceMotion: false)
+        }
+        let initial = frame(0), field = initial.directives.world.field
+        let car = try XCTUnwrap(initial.vehicles.ambient.first { car in
+            guard car.response == nil, let i = field.index(car.worldPosition) else { return false }
+            return field.flags[i] & WorldField.road != 0 && !field.blocksDriving(i) && city.roadNetwork.segments.contains {
+                $0.layer == .city && $0.isGrid && $0.hasSidewalks && $0.strip(half: $0.half).contains(car.worldPosition)
+            }
+        })
+        let cell = try XCTUnwrap(field.index(car.worldPosition)), p = field.center(cell)
+        simulation.reconcile(scape: city, date: now + 0.1, reduceMotion: false,
+                             observation: .init(snapshot: Self.colbySnapshot, crashes: [.init(cell: cell, id: car.id)]))
+        let wreck = frame(0.25)
+        XCTAssertFalse(wreck.vehicles.ambient.contains { $0.id == car.id })
+        XCTAssertTrue(wreck.directives.world.field.closures.blocks(p, p))
+        var arrived: Double?, previous: CGPoint?, travel: CGFloat = 0
+        for tick in 16...900 {
+            let time = Double(tick) / 60, sample = frame(time), world = sample.directives.world
+            if world.wrecks[cell] == nil {
+                XCTAssertGreaterThanOrEqual(time - (try XCTUnwrap(arrived)), 8)
+                XCTAssertGreaterThan(travel, 1)
+                XCTAssertFalse(world.field.closures.blocks(p, p))
+                return
+            }
+            guard let tow = sample.vehicles.ambient.first(where: { $0.response == .tow && $0.incidentPlot == car.id }) else { continue }
+            if tow.parked { arrived = arrived ?? time }
+            if let previous {
+                let step = previous.cityDistance(tow.worldPosition)
+                XCTAssertLessThanOrEqual(step, 1.5 * 5 / 60)
+                travel += step
+            }
+            previous = tow.worldPosition
+        }
+        XCTFail("Tow never cleared the lane")
+    }
+
+    func testShamblerInLaneProposesOneCrashOnTheNextTick() throws {
+        let city = Self.colby, paths = Self.colbyPaths, now = Self.colbySnapshot.generatedAt
+        let simulation = CityWorldSimulation()
+        simulation.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
+        let d = simulation.frame(scape: city, staticPaths: paths, date: now, band: .street, reduceMotion: false).directives
+        var cars = CityVehicleSystem()
+        let traffic = cars.frame(scape: city, placement: paths.placement, date: now, reduceMotion: false, riverTempo: 1).ambient
+        let feet = traffic.map(\.worldPosition)
+        for _ in 0..<3 {
+            _ = cars.frame(scape: city, placement: paths.placement, date: now, reduceMotion: false, riverTempo: 1,
+                           shamblers: feet, directives: d)
+        }
+        var state = try XCTUnwrap(simulation.worldState)
+        state.advance(to: now + 0.25) { state, _ in cars.inputs(in: state.snapshot(), scape: city, placement: paths.placement) }
+        XCTAssertEqual(state.wrecks.count, 1)
+        let crash = try XCTUnwrap(state.wrecks.values.first)
+        let car = try XCTUnwrap(traffic.first { $0.id == crash.id })
+        XCTAssertEqual(state.field.index(car.worldPosition), crash.cell)
+        XCTAssertTrue(state.field.blocksDriving(crash.cell))
+    }
+
+    func testFireResponseIgnoresFrameCadenceAndPedestrians() throws {
+        let city = Self.colby, paths = Self.colbyPaths, start = Self.colbySnapshot.generatedAt
+        let field = WorldField(scape: city, paths: paths)
+        let approach = try XCTUnwrap(control.approaches.first), cell = try XCTUnwrap(field.index(approach.stopLine))
+        func run(_ frames: Int) -> WorldSnapshot {
+            var cars = CityVehicleSystem(), state = WorldState(field: field), feet: [CGPoint] = []
+            state.field.fuel[cell] = 255
+            state.ignite(cell)
+            state.advance(to: start)
+            for i in 1...frames {
+                let date = start + 5 * Double(i) / Double(frames)
+                state.advance(to: date) { state, _ in cars.inputs(in: state.snapshot(), scape: city, placement: paths.placement) }
+                if frames > 1 {
+                    let crew = cars.frame(scape: city, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1, walkers: feet)
+                    feet = crew.ambient.compactMap { $0.response == .fire ? $0.worldPosition : nil }
+                }
+            }
+            return state.snapshot()
+        }
+        let settled = run(1), smooth = run(300)
+        XCTAssertGreaterThan(settled.field.water[cell], 0)
+        XCTAssertEqual(settled.field.water, smooth.field.water)
+        XCTAssertEqual(settled.field.fire, smooth.field.fire)
+        XCTAssertEqual(settled.log.events, smooth.log.events)
+    }
+
     private var control: CityTrafficControl { Self.colby.trafficControl }
     private let step: TimeInterval = 1.0 / 30
     private var reservations = CityTrafficControl.RoadState()

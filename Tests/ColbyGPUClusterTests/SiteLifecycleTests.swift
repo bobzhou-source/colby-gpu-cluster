@@ -211,13 +211,14 @@ final class SiteLifecycleTests: XCTestCase {
         let active = sample(10)
         XCTAssertEqual(active.directives.ruinTiers[id], .quarantined)
         XCTAssertTrue(active.activityText(for: id).contains("Quarantine: class"))
-        XCTAssertFalse(active.fantasy.outbreaks.isEmpty)
+        XCTAssertGreaterThan(active.directives.world.containments[id]?.strength ?? 0, 0)
         XCTAssertNil(active.fantasy.yellowKing)
         let after = sample(3610)
         XCTAssertEqual(after.directives.sites[id]?.occupancy, .free)
         XCTAssertNil(after.directives.ruinTiers[id])
         XCTAssertFalse(after.activityText(for: id).contains("class"))
-        XCTAssertNil(after.fantasy.golem.recoverySite)
+        XCTAssertEqual(after.directives.world.containments[id]?.phase, .sweeping)
+        XCTAssertEqual(sample(3612).directives.world.containments[id]?.phase, .cleared)
     }
 
     func testFreshSchedulerLastBusyTrimsIntervalsButDoesNotBackfillUnseenHours() throws {
@@ -385,7 +386,7 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(renderer.vacantLot(for: vacant), .maintained)
         XCTAssertTrue(renderer.visiblePavilions(for: vacant).isEmpty)
         XCTAssertNil(renderer.completedChimneyHost(for: vacant))
-        XCTAssertTrue(renderer.voxelBuildingLights(for: vacant, building: pavilion, sample: night, date: origin).isEmpty)
+        XCTAssertTrue(renderer.voxelBuildingLights(for: vacant, building: pavilion, sample: night).isEmpty)
         XCTAssertFalse(frame.buildingPlans.keys.contains { $0.plotID == vacant.id })
         XCTAssertNil(frame.festivalLights[vacant.id])
         XCTAssertNil(frame.activeCrewByPlot[vacant.id])
@@ -418,7 +419,7 @@ final class SiteLifecycleTests: XCTestCase {
             (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
             XCTAssertEqual(renderer.vacantLot(for: plot), stage)
             XCTAssertTrue(renderer.visiblePavilions(for: plot).isEmpty)
-            XCTAssertNil(frame.fantasy.outbreaks[plot.id])
+            XCTAssertNil(frame.directives.world.containments[plot.id])
         }
         func vacantPixels(_ stage: AbandonmentStage) -> [CityVoxelPixel] {
             CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, variant: 1).rasterize(stride: 2).pixels
@@ -502,7 +503,7 @@ final class CityVoxelRuinsTests: XCTestCase {
         let signals = CityMythicSignals(tier: .storm).applying(events: events, date: date)
         XCTAssertEqual(signals.repairPlots, [site.id])
         XCTAssertTrue(signals.ruinTiers.isEmpty)
-        XCTAssertTrue(signals.faults.allSatisfy { $0.kind == .failedJob })
+        XCTAssertTrue(signals.faults.isEmpty)
         let sky = CitySkyOmens(signals: signals, showcase: nil)
         XCTAssertFalse(sky.carcosa)
         XCTAssertFalse(sky.doomsday)

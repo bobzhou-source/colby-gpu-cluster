@@ -4,6 +4,60 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class HorrorPresentationTests: XCTestCase {
+    func testShamblersPursueTheNearestFleeingCitizenOrStoppedCarInsideTheOutbreak() throws {
+        var field = WorldField(w: 12, h: 1)
+        for i in 0...9 { field.infection[i] = 200 }
+        func citizen(_ id: String, _ cell: Int, _ state: AgentState) -> CityAgentFrame {
+            .init(id: id, archetype: .visitor, state: state, heading: .se, x: field.center(cell).x, y: 1, z: 0,
+                  accentHue: 0, appearanceSeed: 0, reasonText: "", carriesLantern: false, emote: nil, plotID: nil,
+                  animationPhase: 0, speed: 2, partnerID: nil, seatedCamper: false, pendingJobID: nil)
+        }
+        var car = CityVehicle(id: "taxi", x: field.center(5).x, y: 1, kind: .ambient(direction: .init(dx: 1, dy: 0), forward: true, brightness: 1))
+        let people = [citizen("walking", 3, .walk), citizen("running", 7, .sprintPanic)]
+        func target() -> (id: String, point: CGPoint)? {
+            let cars = CityVehicleFrame(assets: [:], commuteByPlotID: [:], queue: [], ambient: [car], ferry: car, recentDropoffs: [], repairDeployments: [:])
+            return CityAgentSystem.zombieTarget(from: field.center(2), citizens: people, cars: cars, field: field)
+        }
+        XCTAssertEqual(target()?.id, "running")
+        car.braking = true
+        let braking = try XCTUnwrap(target())
+        XCTAssertEqual(braking.id, "taxi")
+        XCTAssertFalse(car.groundFootprint.contains(braking.point))
+        car.braking = false
+        car.parked = true
+        XCTAssertEqual(target()?.id, "taxi")
+        field.infection[5] = 0
+        XCTAssertNil(target(), "A gap in the infected pavement breaks pursuit")
+        field.infection[5] = 200
+        field.depositRubble(4, 160)
+        XCTAssertNil(target(), "A blocked lane cannot be crossed to reach either target")
+    }
+
+    @MainActor func testCheckpointFloodlightsAppearAtHolding() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 47), snapshot = CityRenderHarness.colbySnapshot(date: date)
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
+        let night = CityPalette.sample(t: 0), renderer = CityRenderer(scape: city, staticPaths: paths, reduceMotion: false)
+        sim.reconcile(scape: city, date: date, reduceMotion: false, observation: .init(snapshot: snapshot))
+        func sample(_ t: Double) -> CityFrameState {
+            sim.frame(scape: city, staticPaths: paths, date: date + t, band: .street, reduceMotion: false, sample: night, fantasyShowcase: .zombies)
+        }
+        _ = sample(0)
+        let before = sample(2), held = sample(5.5), world = held.directives.world
+        let tower = try XCTUnwrap(world.containments.values.first { $0.phase == .holding }?.towers.first)
+        let point = world.field.center(tower), z = world.surfaceZ(ordinal: world.field.plot[tower]) + CityVoxelFrame.floodlightHeight
+        let pixel = IsoProjection.project(point.x, point.y, z)
+        let camera = CityCamera(scale: 3, translation: .init(width: 240 - pixel.x * 3, height: 180 - pixel.y * 3))
+        let plan = CityRenderPlan(scape: city, staticPaths: paths, camera: camera, size: .init(width: 480, height: 360), band: .street)
+        func lit(_ frame: CityFrameState, _ t: Double) -> Bool {
+            let field = CityVoxelFrame(sample: night, frame: frame, time: t, flash: 0, cameraScale: 3, interacting: false)
+            renderer.gatherLights(into: field, plan: plan, band: .street, chasm: renderer.worksChasmBounds(), frame: frame, date: date + t)
+            guard let query = field.lightQuery(at: pixel, surfaceZ: z, around: nil) else { return false }
+            return field.lights(query, extent: 0, zRange: 0...0).contains { $0.color == CityVoxelFrame.floodlightColor }
+        }
+        XCTAssertFalse(lit(before, 2))
+        XCTAssertTrue(lit(held, 5.5))
+    }
+
     @MainActor func testCarcosaStaysOnDryGpuAndCrashedCpuCourtyards() throws {
         let date = Date(timeIntervalSinceReferenceDate: 47), sample = CityPalette.sample(t: 0.5)
         let base = CityRenderHarness.colbySnapshot(date: date)

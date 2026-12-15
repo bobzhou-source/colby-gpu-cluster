@@ -24,11 +24,11 @@ final class NativeCaptureTests: XCTestCase {
         let map = CityScape.build(snapshot: current), paths = CitySceneStaticPaths(scape: map)
         world.reconcile(scape: map.updatingActivity(from: prior), date: prior.generatedAt, reduceMotion: true, observation: .init(snapshot: prior))
         world.reconcile(scape: map, date: now, reduceMotion: false, observation: .init(snapshot: current))
-        let scene = world.frame(scape: map, staticPaths: paths, date: now + 5, band: .city, reduceMotion: false).fantasy
-        let handoff = try XCTUnwrap(scene.meteors.first { $0.handoff }?.plotID)
-        let outbreak = try XCTUnwrap(scene.meteors.first { !$0.handoff }?.plotID)
-        XCTAssertNotNil(scene.outbreaks[outbreak])
-        XCTAssertNil(scene.outbreaks[handoff])
+        let scene = world.frame(scape: map, staticPaths: paths, date: now + 5, band: .city, reduceMotion: false)
+        let handoff = try XCTUnwrap(scene.fantasy.meteors.first { $0.handoff }?.plotID)
+        let outbreak = try XCTUnwrap(scene.fantasy.meteors.first { !$0.handoff }?.plotID)
+        XCTAssertEqual(scene.directives.world.containments[outbreak]?.phase, .spreading)
+        XCTAssertNil(scene.directives.world.containments[handoff])
         let waiting = try XCTUnwrap(current.pending.first)
         XCTAssertTrue(CityRenderHarness.promoteHandoff(&current, prior: prior))
         XCTAssertEqual(current.nodes.first { $0.name == "n7" }?.jobs.first?.id, waiting.id)
@@ -66,6 +66,13 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertEqual(shot.kaiju.targetZ, fire.z)
         let inbound = try XCTUnwrap(shot.vehicles.ambient.first { $0.response == .fire && $0.incidentPlot == call.plotID })
         XCTAssertFalse(inbound.parked)
+        // Remove the lure before the next beam cycle; the damage and response must outlive it.
+        var cool = snapshot
+        cool.generatedAt = start + 2.5
+        cool.telemetry?.sampledAt = cool.generatedAt
+        cool.telemetry?.nodes["n2"]?.devices[1].temperatureCelsius = 45
+        world.reconcile(scape: city, date: cool.generatedAt, reduceMotion: false,
+                        observation: .init(snapshot: cool, telemetry: try XCTUnwrap(cool.telemetry)))
         var scene = shot, t = 2.4
         while t < 12 && !scene.agents.contains(where: { $0.duty == .fire && $0.aim != nil }) {
             t += 0.1
@@ -140,7 +147,7 @@ final class NativeCaptureTests: XCTestCase {
         }
         let fall = sample(1)
         XCTAssertTrue(fall.directives.world.fires.isEmpty)
-        XCTAssertTrue(fall.fantasy.outbreaks.isEmpty)
+        XCTAssertTrue(fall.directives.world.containments.isEmpty)
         let hit = sample(2.5), scene = sample(5)
         let impacts = scene.directives.world.log.events.compactMap { event -> (plotID: String, point: CGPoint, handoff: Bool)? in
             guard case let .impact(point, _, id, handoff) = event else { return nil }
@@ -149,8 +156,8 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertEqual(impacts.count, 2)
         let rebuild = try XCTUnwrap(impacts.first { $0.handoff })
         let outbreak = try XCTUnwrap(impacts.first { !$0.handoff })
-        XCTAssertNotNil(scene.fantasy.outbreaks[outbreak.plotID])
-        XCTAssertNil(scene.fantasy.outbreaks[rebuild.plotID])
+        XCTAssertNotNil(scene.directives.world.containments[outbreak.plotID])
+        XCTAssertNil(scene.directives.world.containments[rebuild.plotID])
         XCTAssertEqual(scene.directives.world.craters.count, 2)
         for (plot, unit) in [(rebuild.plotID, CityResponse.supply), (outbreak.plotID, .utility)] {
             XCTAssertTrue(scene.vehicles.ambient.contains { $0.incidentPlot == plot && $0.response == unit && $0.parked }, "\(plot) \(unit)")

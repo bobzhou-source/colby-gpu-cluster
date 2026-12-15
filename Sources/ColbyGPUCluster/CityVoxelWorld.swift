@@ -1107,9 +1107,21 @@ enum CityVoxelWatercraft {
   static var rowerSeatHeightTexels: Int { Int(scale) * (rowerSeatTexels - rowerFloorTexels) }
   private static let rowingHalfSpanTexels = 18, ink: UInt32 = 0x26262B, iron: UInt32 = 0x3A3A40, brass: UInt32 = 0xCBB477
   private static let hemp: UInt32 = 0xC9B48A, glass: UInt32 = 0x3E5F6E, litGlass: UInt32 = 0xFFC66E
-  static func ferryAngle(_ ferry: CityVehicle) -> Int { guard case let .ferry(ahead, _, _) = ferry.kind else { return 0 }
-    return Voxels.angleStep(heading: atan2(ahead.y - ferry.y, ahead.x - ferry.x)) }
-  static func worldOffset(_ x: CGFloat, _ y: CGFloat, angle: Int) -> CGVector { let heading = Voxels.heading(angleStep: angle), c = cos(heading), s = sin(heading)
+  static func ferryHeading(_ ferry: CityVehicle) -> CGFloat { guard case let .ferry(ahead, behind, station) = ferry.kind else { return 0 }
+    let downstream = ahead.y > behind.y, yaw = atan2(ahead.y - ferry.y, ahead.x - ferry.x)
+    let upper = station > 0.5, end: CGFloat = upper ? 0.94 : 0.06
+    // Both legs meet broadside at the turnaround; use the same chord on either side of the seam.
+    let turn = 1 - cityEase(abs(station - end) / 0.04)
+    if turn > 0 { let tangent = atan2(ahead.y - behind.y, ahead.x - behind.x)
+      let sweep: CGFloat = (downstream == upper ? 1 : -1) * .pi / 2
+      return yaw + (atan2(sin(tangent - yaw), cos(tangent - yaw)) + sweep) * turn }
+    let dock = CityVehicleSystem.ferryDock.station, align = 1 - cityEase(abs(station - dock) / 0.025)
+    guard align > 0 else { return yaw }
+    let berth = Voxels.heading(angleStep: Port.angle + (downstream ? 0 : 8))
+    return yaw + atan2(sin(berth - yaw), cos(berth - yaw)) * align }
+  static func ferryAngle(_ ferry: CityVehicle) -> Int { Voxels.angleStep(heading: ferryHeading(ferry)) }
+  static func worldOffset(_ x: CGFloat, _ y: CGFloat, angle: Int) -> CGVector { worldOffset(x, y, heading: Voxels.heading(angleStep: angle)) }
+  static func worldOffset(_ x: CGFloat, _ y: CGFloat, heading: CGFloat) -> CGVector { let c = cos(heading), s = sin(heading)
     return .init(dx: (x * c - y * s) / texelsPerWorldUnit, dy: (x * s + y * c) / texelsPerWorldUnit) }
   static func ferryLanternPoint(_ ferry: CityVehicle) -> (x: CGFloat, y: CGFloat, z: CGFloat) { let socket = ferryLanternSocket, offset = worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: ferryAngle(ferry))
     return (ferry.x + offset.dx, ferry.y + offset.dy, Water.surfaceZ + CGFloat(socket.z) / texelsPerWorldUnit) }
@@ -1148,9 +1160,9 @@ enum CityVoxelWatercraft {
     s.place((-3, -5, roof - 1, 13, 10, 1, teal), (-3, -5, roof, 13, 10, 1, Ink(0x2E5B54, .slate)), (-11, -2, bridge, 4, 4, roof - bridge, .metal(0xC0503C)), (-11, -2, roof, 4, 4, 1, .metal(ink)),
           (14, -1, deckZ, 2, 2, 2, .metal(iron)), (25, 0, deckZ, 1, 1, 4, .metal(brass)), (24, -1, 10, 3, 3, 3, .glass(lit ? 0xFFC779 : 0xD8A35A, lit ? 255 : 0)), (24, -1, 13, 3, 3, 1, .metal(brass)),
           (-29, 0, deckZ, 1, 1, 14, .metal(iron)), (-29, 1, deckZ + 11, 1, 4, 3, 0x2F6FA0)) } }
-  static func boardedFerry(lit: Bool, port: CityVoxelActors?, starboard: CityVoxelActors?) -> Voxels { .sculpt(ferry(lit: lit)) { hull in hull.magnify(by: Float(scale))
-    port?.addAboard(CityWatercraftCrew.port, to: &hull)
-    starboard?.addAboard(CityWatercraftCrew.starboard, to: &hull) } }
+  static func boardedFerry(lit: Bool, port: CityVoxelActors?, starboard: CityVoxelActors?, trim: CGFloat) -> Voxels { .sculpt(ferry(lit: lit)) { hull in hull.magnify(by: Float(scale))
+    port?.addAboard(CityWatercraftCrew.port, to: &hull, trim: trim)
+    starboard?.addAboard(CityWatercraftCrew.starboard, to: &hull, trim: trim) } }
   static func duck(drake: Bool) -> Voxels { .sculpt { s in let brown: UInt32 = drake ? 0x736F67 : 0x8B694C, wing: UInt32 = drake ? 0xA6A299 : 0xBF9868, head: UInt32 = drake ? 0x286857 : 0xA78159
     s.place((-4, -2, 0, 7, 4, 2, Ink(brown)), (-5, -1, 1, 2, 2, 1, Ink(wing)), (-3, -2, 2, 4, 4, 1, Ink(wing)))
     for y in [-2, 1] { s.paint(-3, y, 1, 2, 1, 1, Ink(drake ? 0x516B95 : 0x765238)) }
@@ -1194,12 +1206,15 @@ extension CityRenderer {
                date: Date, sample: CityPalette.Sample, lighting: CityLighting.Sample) { guard let voxelFrame else { return }
     func person(_ a: CityAgentFrame) -> CityVoxelActors { CityVoxelActors(agent: a, field: voxelFrame, reduceMotion: reduceMotion) }
     let port = crew.portPassenger.map(person), starboard = crew.starboardPassenger.map(person), pos = ferry.worldPosition, lit = sample.night > 0.25
-    let angle = Boat.ferryAngle(ferry), key = "vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-")"
+    let yaw = Boat.ferryHeading(ferry) * 8 / .pi, step = Int(yaw.rounded()), angle = step & 15
+    // Quarter-angle foot offsets keep the composed riders on the deck as the hull stamp changes.
+    let trim = Int((yaw * 4).rounded()) - step * 4
+    let key = "vehicle.ferry.voxel.\(lit ? 1 : 0).\(port?.key ?? "-").\(starboard?.key ?? "-").\(trim)"
     let occluder = pos.x < Bridge.faceX + Scale.Watercraft.ferry.length / 2 ? CityBridgeArtwork.hull : nil, lantern = Boat.ferryLanternPoint(ferry), point = Iso.project(lantern.x, lantern.y, lantern.z)
     let effects: CityLiveDraw = { [self] context in drawFerryFX(context: &context, lantern: point, horn: horn, celebration: celebration, celebrationElapsed: celebrationElapsed, date: date, sample: sample) }
     enqueueWatercraft(&queue, ferry.id, pos, key, angle, lighting, bounds: bounds, occluder: occluder, wake: { [self] context in
       drawVoxelFerryWater(context: &context, ferry: ferry, angle: angle, load: load, date: date, sample: sample)
-    }, effects: (point, effects)) { Boat.boardedFerry(lit: lit, port: port, starboard: starboard) } }
+    }, effects: (point, effects)) { Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: CGFloat(trim) * .pi / 32) } }
   private func drawVoxelFerryWater(context: inout GraphicsContext, ferry: CityVehicle, angle: Int, load: CGFloat, date: Date, sample: CityPalette.Sample) {
     let surfaceZ = Water.surfaceZ, texel = Iso.s * Boat.scale / Scale.groundTexelsPerWorldUnit, foam = nightified(Self.mixed(CalmCityStyle.water, CalmCityStyle.paper, 0.82), sample: sample, attenuation: 0.78)
     func dash(_ x: CGFloat, _ y: CGFloat, length: CGFloat, opacity: Double) {

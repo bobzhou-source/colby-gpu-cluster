@@ -1138,7 +1138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         store.configureRefresh(store.preferences.refreshConfiguration)
         store.startMenuBarClock()
-        guard ProcessInfo.processInfo.arguments.contains("--preview") else { return }
+        guard CityRenderBenchmark.liveDirectory != nil || ProcessInfo.processInfo.arguments.contains("--preview") else { return }
         let controller = NSHostingController(
             rootView: MenuBarPanel(store: .shared)
                 .frame(width: 460, height: 600)

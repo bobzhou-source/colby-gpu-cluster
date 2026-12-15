@@ -384,19 +384,30 @@ extension CityRenderer {
     func drawVoxelCivicHalls(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample, shadow: Bool, courtyardWing: Int? = nil, clearCourt: Bool = false) {
         drawCivic(&context, plot, sample, shadow, silo: false, wing: courtyardWing, clearCourt: clearCourt) }
     func drawVoxelCivicSilo(context: inout GraphicsContext, plot: CityPlot, sample: CityPalette.Sample, shadow: Bool) { drawCivic(&context, plot, sample, shadow, silo: true) }
+    func civicBuildHeight(_ plot: CityPlot) -> CGFloat? {
+        guard let state = worldSnapshot?.plots[plot.id], state.life == .foundations else { return nil }
+        return plot.civicArchetype.maxHeight * max(1, ceil(state.progress * 8)) / 8 }
+    func civicLampCount(_ plot: CityPlot, _ sample: CityPalette.Sample, powered: Bool) -> Int {
+        civicLighting(plot, .init(darkness: sample.night), powered: powered).lamps > 0 ? Civic.siloLanternMounts(plot.civicArchetype).count : 0 }
     private func drawCivic(_ context: inout GraphicsContext, _ plot: CityPlot, _ sample: CityPalette.Sample, _ shadow: Bool, silo: Bool, wing: Int? = nil, clearCourt: Bool = false) {
         let type = plot.civicArchetype, pivot = silo ? Civic.siloPivot(type) : Civic.hallPivot(type), powered = sitePose(for: plot).powered
         let ruin = civicCollapsed(plot) ? RuinTier.collapsed : ruinTier(for: plot)
         let at = IsoProjection.project(pivot.x, pivot.y), look = Civic.Look(plot: plot, ruin: ruin, decay: power.stage(for: plot.id), crashed: !powered)
         let court = clearCourt ? CGPoint(x: plot.w / 2, y: plot.d / 2).citySquare(Prop.crashedIslandCourtRadius) : nil
-        let suffix = wing.map { ".wing.\($0)" } ?? "", cleared = clearCourt ? ".court.\(plot.w).\(plot.d)" : "", key = look.key(type, silo: silo) + suffix + cleared
-        func build() -> CityVoxelStack { silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: wing, clearCourt: court) }
+        let top = civicBuildHeight(plot).map(Units.texels)
+        let suffix = (wing.map { ".wing.\($0)" } ?? "") + (clearCourt ? ".court.\(plot.w).\(plot.d)" : "") + (top.map { ".cut.\($0)" } ?? "")
+        let key = look.key(type, silo: silo) + suffix
+        func build() -> CityVoxelStack {
+            var stack = silo ? Civic.silo(type, look: look) : Civic.hall(type, look: look, courtyardWing: wing, clearCourt: court)
+            if let top { let span = Units.texels(max(plot.w, plot.d))
+                stack.carve(x: -span, y: -span, z: top, w: span * 2, d: span * 2, h: Units.texels(type.maxHeight)) }
+            return stack }
         if shadow { return drawVoxelShadow(context: &context, key: look.silhouetteKey(type, silo: silo) + suffix, at: at, modelKey: key, build: build) }
         let lighting = civicLighting(plot, .init(darkness: sample.night), powered: powered, silo: silo, look: look)
         let lights = Civic.siloLanternLights(type, from: pivot, power: lighting.lamps)
         drawVoxel(context: &context, key: key, at: at, extraLights: lights, nearbyLights: !silo, emission: lighting.mask, build: build) }
     private func civicLighting(_ plot: CityPlot, _ light: CityWindowLight, powered: Bool, silo: Bool = false, look: Civic.Look? = nil) -> (mask: Mask, lamps: Float) {
-        guard powered, !power.brownout(plot.id), !siteAwaitingReplacement(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
+        guard powered, !power.brownout(plot.id), !rebuilding(plot.id), !civicCollapsed(plot) else { return (.empty, 0) }
         let lamps = Civic.lanternPower * Float(light.amount)
         if let ruin = look.map(\.ruin) ?? ruinTier(for: plot) {
             let warning = ruin == .quarantined ? ruinWarning(for: plot) : 0

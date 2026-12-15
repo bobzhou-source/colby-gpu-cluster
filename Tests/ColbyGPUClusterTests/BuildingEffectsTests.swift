@@ -13,6 +13,25 @@ final class BuildingEffectsTests: XCTestCase {
         }
     }
 
+    @MainActor func testCivicCraterRazesCourtAndFireUsesDeckHeight() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: epoch))
+        let plot = try XCTUnwrap(city.plots.first { $0.isCivic && $0.civicArchetype == .courtyard })
+        let deck = LandingSite(plot: plot).pose(powered: true), center = plot.footprint.cityCenter
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        state.reconcile(city.plots, [:], .empty, .init(), [:], decks: [plot.id: deck])
+        let radius = min(plot.w, plot.d) * 0.48
+        func inside(_ tree: Tree) -> Bool { CGPoint(x: tree.x, y: tree.y).cityDistance(center) <= radius }
+        XCTAssertTrue(plot.trees.contains(where: inside))
+        state.impact(center, plot: plot.id, handoff: false, radius: radius)
+        state.stepField(wet: false)
+        let world = state.snapshot(), court = CityRenderer.civicCourt(plot: plot, snapshot: world)
+        XCTAssertFalse(court.trees.contains(where: inside))
+        XCTAssertTrue(try XCTUnwrap(court.fountain).key.hasPrefix("civic.fountain.broken"))
+        let fire = try XCTUnwrap(world.fires.first { $0.plotID == plot.id })
+        XCTAssertEqual(fire.z, deck.deckZ)
+        XCTAssertEqual(world.anchor(fire.cell).z, deck.deckZ)
+    }
+
     func testStrikeDamagePersistsAcrossCycles() throws {
         let node = ClusterNode(name: "tower", gres: [], state: "allocated", status: .busy, stateLabel: "Allocated", jobs: [])
         let building = BuildingSpec(ox: 1, oy: 2, bw: 4, bd: 4, h: 8, crackSeed: false, facade: RGB(r: 198, g: 175, b: 147),
@@ -35,9 +54,9 @@ final class BuildingEffectsTests: XCTestCase {
         state.plots[plot.id] = .init(buildings: [.init(id: id), .init(id: other)])
         let start = Date(timeIntervalSinceReferenceDate: 0)
         state.advance(to: start)
-        func beam(_ state: inout WorldState, _ date: Date) -> [Int] {
+        func beam(_ state: inout WorldState, _ date: Date) -> WorldInputs {
             state.latch(at: date, pose: pose, plots: [plot], signals: .init(), showcase: nil, crater: nil)
-            return []
+            return .init()
         }
         state.advance(to: start + 3, inputs: beam)
         let first = state.snapshot()
@@ -51,11 +70,11 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertLessThan(depth(blasted), depth(healthy) - 12, "The ray through the targeted facade must reach the recessed interior")
         XCTAssertTrue(blasted.pixels.contains { $0.z > 70 && $0.color == CityVoxelRuins.char && $0.material == .slate })
         XCTAssertTrue(blasted.pixels.contains { $0.z > 70 && $0.color == CityVoxelRuins.emberCore && $0.emission > 180 })
-        state.advance(to: start + 32, inputs: beam)
+        state.advance(to: start + 12, inputs: beam)
         let damaged = try XCTUnwrap(state.snapshot().building(id))
         XCTAssertEqual(damaged.breaches.count, 2)
         XCTAssertEqual(damaged.integrity, 0.4, accuracy: 0.001)
-        state.advance(to: start + 332)
+        state.advance(to: start + 312)
         let cooled = try XCTUnwrap(state.snapshot().building(id))
         XCTAssertEqual(state.log.events.filter { $0 == .thermalStrike(id, hit) }.count, 2)
         XCTAssertEqual(cooled.integrity, damaged.integrity)
@@ -90,7 +109,7 @@ final class BuildingEffectsTests: XCTestCase {
     func testHoseBeatsBurnout() {
         var state = strip()
         state.ignite(9)
-        state.advance(to: epoch + 0.25) { _, _ in [0] }
+        state.advance(to: epoch + 0.25) { _, _ in .init(hoses: [0]) }
         XCTAssertLessThan(state.field.fire[0], 13)
         XCTAssertGreaterThan(state.field.fire[9], 76)
         XCTAssertGreaterThan(state.field.fuel[0], 200)

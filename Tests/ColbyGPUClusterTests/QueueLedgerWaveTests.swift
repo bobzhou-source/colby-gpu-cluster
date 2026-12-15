@@ -205,19 +205,25 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(upcoming.reservations[a]?.phase, .upcoming)
         XCTAssertFalse(upcoming.reserved(a))
         XCTAssertEqual(simulation.nextWorldBoundary, start)
-        XCTAssertTrue(simulation.roadCondition(scape: scape, staticPaths: paths)?.quarantine.isEmpty ?? true)
-
+        func frame(_ at: Date) -> WorldSnapshot {
+            simulation.frame(scape: scape, staticPaths: paths, date: at, band: .street, reduceMotion: true).directives.world
+        }
+        XCTAssertNil(frame(start - 0.25).containments[a])
         let active = stage(start)
         XCTAssertTrue(active.reserved(c))
         XCTAssertFalse(active.fortified(c))
         XCTAssertTrue(active.fortified(a) && active.fortified(b))
+        XCTAssertTrue(frame(start).field.closures.isEmpty)
+        let holding = frame(start + 5)
+        let wall = try XCTUnwrap(holding.containments[a]?.walls.first)
+        let point = holding.field.center(wall)
         let road = try XCTUnwrap(simulation.roadCondition(scape: scape, staticPaths: paths))
-        let patch = try XCTUnwrap(road.quarantine.first)
-        XCTAssertTrue(road.closures.blocks(patch.cityCenter, patch.cityCenter))
+        XCTAssertTrue(road.closures.blocks(point, point))
+        _ = frame(reservation.end - 0.25)
 
         let ended = stage(reservation.end)
         XCTAssertFalse(ended.reserved(a))
         XCTAssertTrue(ended.reserved(c))
-        XCTAssertTrue(simulation.roadCondition(scape: scape, staticPaths: paths)?.quarantine.isEmpty ?? true)
+        XCTAssertFalse(frame(reservation.end + 3).field.closures.blocks(point, point))
     }
 }
