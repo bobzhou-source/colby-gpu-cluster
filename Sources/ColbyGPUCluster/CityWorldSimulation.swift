@@ -54,7 +54,7 @@ import SwiftUI
     @ObservationIgnored private var lastRipple: Date?
     @ObservationIgnored private var lure: Director.KaijuLure?
     @ObservationIgnored private var titanWatchPoint: CGPoint?
-    @ObservationIgnored private var travel: (layout: UUID, anchor: CGPoint?, patrol: Bool, signal: Director.EasedSignal<CGFloat>)?
+    @ObservationIgnored private var strikeCache: (layout: UUID, plot: String?, showcase: Bool, pose: KaijuPose?)?
     @ObservationIgnored private var titanLoad = 0.0
     @ObservationIgnored private var titanReason = "Resting over the Works Quarter"
     @ObservationIgnored private var drift: (date: Date, distance: Double)?
@@ -176,7 +176,7 @@ import SwiftUI
     func reconcile(scape: CityScape, date: Date, reduceMotion still: Bool, identity: ClusterIdentity = .init(), observation next: WorldObservation, clusterID source: String = "fixture") {
         if let clusterID, clusterID != source {
             interruptObservations()
-            (ingress, vehicles, crewLedger, agentCache, travel) = (nil, .init(), .init(), nil, nil)
+            (ingress, vehicles, crewLedger, agentCache, strikeCache) = (nil, .init(), .init(), nil, nil)
             (recentEvents, mythicEvents, windDownByPlot, densityTransitions, plotCues, statusRingsByPlot) = ([], [], [:], [:], [:], [:])
             (finishes, recoveries, delayedOrigins) = ([:], [:], [:])
         }
@@ -301,6 +301,7 @@ import SwiftUI
             (planInputs[id], plans[id]) = (input, next)
             for plan in next { buildingPlans[plan.id] = plan }
         } }
+        if strikeCache != nil, rebuild || stages != planStages || blocked != planBlocked || ruins != planRuins { strikeCache = nil }
         (planStages, crewFreshness, planRuins, planBlocked) = (stages, fresh, ruins, blocked)
         crewLedger.reconcile(scape: scape, plans: plans, pending: crewPending, identity: identity, telemetry: cues, commuteAt: date, blockedPlots: blocked)
     }
@@ -446,16 +447,47 @@ import SwiftUI
             if strength > 0 { lights[id] = strength } }
         return lights }
     func activeDensityTransitions(at date: Date) -> ByPlot<DensityTransition> { densityTransitions.filter { $0.value.start <= date && $0.value.active(at: date) } }
-    private func pose(_ paths: CitySceneStaticPaths, _ mood: ClusterMood, _ lure: Director.KaijuLure?, _ changed: Date, _ date: Date, _ still: Bool, _ flash: Double) -> Director.KaijuPose {
-        let habitat = paths.kaijuHabitat, length = habitat.corridor.length, patrol = lure != nil, anchor = lure?.anchor
-        func sample(_ s: Director.EasedSignal<CGFloat>, _ at: Date) -> CGFloat { still || s.from == s.to ? s.to : s.sample(at: at, over: max(1, abs(s.to - s.from) / 4)) }
-        if travel?.layout != paths.agentLayoutID { travel = nil }
-        if travel?.anchor != anchor || travel?.patrol != patrol {
-            let target = anchor.map(habitat.distance) ?? (patrol ? length * 0.65 : min(length / 2, 5)), start = max(travel?.signal.start ?? changed, changed)
-            travel = (paths.agentLayoutID, anchor, patrol, .init(from: travel.map { sample($0.signal, start) } ?? target, to: target, start: start)) }
-        let distance = sample(travel!.signal, date)
-        return Director.kaijuRoamer(date: date, reduceMotion: still, habitat: habitat, patrolAnchor: patrol ? distance : nil, load: 0,
-            charge: 0, patrolReason: lure?.reasonText, salute: salute, flash: flash, travelCenter: distance) }
+    private func strike(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?, _ showcase: Bool) -> KaijuPose? {
+        guard id != nil || showcase else { return nil }
+        if let c = strikeCache, c.layout == paths.agentLayoutID, c.plot == id, c.showcase == showcase { return c.pose }
+        let pose = id.flatMap { vantage(paths, plots, $0) } ?? (showcase ? vantage(paths, plots, nil) : nil)
+        strikeCache = (paths.agentLayoutID, id, showcase, pose)
+        return pose }
+    private func vantage(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?) -> KaijuPose? {
+        if let id, plans[id]?.isEmpty != false || planBlocked.contains(id) { return nil }
+        let blockers = CityOccupancy.TagTable([.building, .shop, .terrain, .river, .bridge, .woodland, .campground])
+        var best: KaijuPose?, score = CGFloat.infinity
+        // Aim along a stamp bearing so the body, open jaw and hit are collinear. Try the visible east wall first.
+        for (rank, yaw) in [6, 7, 5, 8, 14, 15, 13, 12].enumerated() {
+            let cost = CGFloat(rank) * 1.5, east = yaw < 10, heading: CGFloat = east ? -1 : 1
+            if cost >= score { break }
+            let a = CityVoxelStack.heading(angleStep: yaw), forward = CGVector(dx: cos(a), dy: sin(a))
+            let sample = KaijuPose(x: 0, y: 0, heading: heading, bob: 0, stride: 0, liveliness: 0, target: CGPoint.zero.cityShift(forward, 1))
+            let extent = KaijuRig(sample, still: true).strikeFootprint
+            for p in plots where !p.isCivic && (id == nil || p.id == id) && !planBlocked.contains(p.id) {
+                for plan in plans[p.id] ?? [] where plan.operational {
+                    guard let m = plan.pavilion, let roof = plan.roofSockets.first?.anchor.z else { continue }
+                    let z = min(CityScale.world(m.height - 5), (roof - CityScale.plotSlabHeight) * 0.78)
+                    let level = CityScale.texels(z) + CityScale.plotSlabHeightTexels, hitZ = z + CityScale.plotSlabHeight
+                    guard z > 2, let tier = m.tiers.first(where: { $0.span.z >= level }),
+                          let hall = tier.halls.last(where: { $0.bottom <= level && level <= $0.span.z && (east || $0.span.x == tier.span.x) }) else { continue }
+                    let wall = hall.shape.wall(east).0, at = Pavilion.origin(plot: p, building: p.buildings[plan.id.slot])
+                    let socket = wall.point(east, (east ? wall.d : wall.w) / 2, level, out: 2)
+                    let target = CGPoint(x: at.x + CityScale.world(socket.x), y: at.y + CityScale.world(socket.y))
+                    for range: CGFloat in [15.95, 14, 12] {
+                        var grade = cost + abs(hitZ - 11) * 0.65 + (16 - range)
+                        if grade >= score { break }
+                        let base = target.cityShift(forward, -range), body = extent.offsetBy(dx: base.x, dy: base.y)
+                        guard paths.groundWorldBounds.contains(body), paths.occupancy.isClear(body, against: blockers) else { continue }
+                        let pose = KaijuPose(x: base.x, y: base.y, heading: heading, bob: 0, stride: 0, liveliness: 0, target: target, strike: plan.id, targetZ: hitZ)
+                        let jaw = KaijuRig(pose, still: true).mouth, from = KaijuRig.screen(jaw), hit = IsoProjection.project(target.x, target.y, hitZ)
+                        for other in buildingPlans.values where other.id != plan.id {
+                            let b = other.physicalBounds
+                            if b.footprint.intersects(body) || b.maxZ >= min(10, hitZ) && citySegmentIntersects(target, base, b.footprint) { grade = .infinity; break }
+                            if b.centroidKey > target.x + target.y && citySegmentIntersects(hit, from, b.projectedBounds.cityInset(-6)) { grade += 10 } }
+                        if grade < score { (score, best) = (grade, pose) }
+                    } } } }
+        return best }
     private func ripple(_ k: Director.KaijuPose, _ agents: CityAgentSystem, _ scape: CityScape, _ paths: CitySceneStaticPaths, _ date: Date) {
         guard k.state == .roarSalute, let start = salute?.start, lastRipple != start else { return }
         lastRipple = start
@@ -540,13 +572,21 @@ import SwiftUI
         let m = override ?? mood, time = date.timeIntervalSinceReferenceDate, layout = p.agentLayoutID, telemetry = previousObservation?.telemetry ?? .empty
         let sky = prepared ?? worldSky(scape: scape, date: date, mood: m, sample: sample ?? CityPalette.frame(date: date, demo: false).sample, showcase: show, reduceMotion: still)
         let policy = sky.policy, lightning = still ? 0 : flash ?? CityWeatherFX.lightningFlash(time: time, tier: m.tier, reduceMotion: false)
-        let target = sky.signals.thermal, changed = ingress?.date ?? date
-        let monster = pose(p, m, target, changed, date, still, lightning), wake = still ? titanWakeTarget : titanWake(at: date)
+        let cues = telemetryDirectives(scape: scape, telemetry: telemetry, date: date), fresh = telemetry.freshness(at: date), ruins = sky.signals.ruinTiers
+        var stages = effectiveStages(at: date)
+        for (id, t) in construction { stages[id] = t.fromStage }
+        let blocked = blockedPlots(at: date, ruins: ruins)
+        if stages != planStages || crewFreshness != fresh || ruins != planRuins || blocked != planBlocked { rooms(scape, stages, false, cues, fresh, ruins, blocked) }
+        let showcase = show == .kaijuBeam || show == .eldritch, target = show == nil || showcase ? sky.signals.thermal : nil
+        let staged = strike(p, scape.plots, target?.plotID, showcase)
+        let monster = Director.kaijuRoamer(date: date, reduceMotion: still, habitat: p.kaijuHabitat, staged: staged,
+            lure: showcase && staged?.strike?.plotID != target?.plotID ? nil : target, salute: salute, flash: lightning)
+        let wake = still ? titanWakeTarget : titanWake(at: date)
         let roads = roadCondition(scape: scape, staticPaths: p), world = walking(scape, p, roads), agents = world.system, tempo = 1 + 1.2 * vitals.allocationFraction
         let sitesLayout = fantasyLayout(scape: scape, staticPaths: p)
         let (d, transition) = Director.frame(sky: sky, layout: sitesLayout, plots: scape.plots, bounds: p.groundWorldBounds, date: date, reduceMotion: still,
             showcase: show, vitals: vitals, wind: m.wind, events: recentEvents, celebrations: celebrationsByPlot, kaiju: monster, roarAt: salute?.start,
-            visitor: ufoVisit, burner: burner, river: river, telemetry: telemetryDirectives(scape: scape, telemetry: telemetry, date: date), sites: sites, leases: ingress?.leases)
+            visitor: ufoVisit, burner: burner, river: river, telemetry: cues, sites: sites, leases: ingress?.leases)
         river = transition
         let ferry = vehicles.sampleFerry(date: date, reduceMotion: still, speedMultiplier: tempo, halted: d.fantasy.cthulhu != nil)
         if !delayedOrigins.isEmpty { for plot in scape.plots where delayedOrigins[plot.id] != nil {
@@ -575,13 +615,7 @@ import SwiftUI
         CityFrameProfiler.stop(.traffic, traffic)
         let celebrations = plotPulseByPlot.isEmpty ? celebrationsByPlot : celebrationsByPlot.merging(plotPulseByPlot, uniquingKeysWith: max)
         let eras = effectiveEras(at: date), boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance)
-        let start = CityFrameProfiler.start(), fresh = telemetry.freshness(at: date), f = d.fantasy
-        var stages = effectiveStages(at: date)
-        for (id, t) in construction { stages[id] = t.fromStage }
-        let blocked = blockedPlots(at: date, ruins: d.ruinTiers)
-        if stages != planStages || crewFreshness != fresh || d.ruinTiers != planRuins || blocked != planBlocked {
-            rooms(scape, stages, false, d.telemetry, fresh, d.ruinTiers, blocked)
-        }
+        let start = CityFrameProfiler.start(), f = d.fantasy
         let population = CityPopulationConditions(evacuating: f.doomsday, ward: f.golem, outbreaks: f.outbreaks, vacantPlots: vacancies)
         let builds = reclaimed.isEmpty && vacancies.isEmpty ? construction : construction.filter { !reclaimed.contains($0.key) && !vacancies.contains($0.key) }
         let activity = activities(scape, world.placement, d, policy, canyon: p.canyon, builds, stages, eras, date, still)
@@ -714,66 +748,50 @@ struct CityLiveQueue {
     }
 }
 enum CitySiteSuccession {
-    static let scale: CGFloat = 3
-    static let vacantHeight: CGFloat = 2
+    static let scale: CGFloat = 3, vacantHeight: CGFloat = 2
+    private static let gravel: [UInt32] = [0xAC9472, 0xBDA482, 0xA18A6D, 0xCEB38D]
+    private static let civicMoss: [UInt32] = [0x647A54, 0x738659, 0x859264, 0x9BA48B], verge: [UInt32] = [0x778D56, 0x879766, 0x929D72, 0x9BA499]
     // A single non-emissive stamp per size, age and seed. Keep the street-level outline ragged at every age.
     static func vacant(width w: Int, depth d: Int, stage: AbandonmentStage, variant: Int) -> CityVoxelStack {
         var s = CityVoxelStack(silhouetteInk: false)
         guard w >= 30, d >= 30 else { return s }
-        let seed = UInt32(variant) &+ 7103, age = stage.rawValue, slab = stage < .derelict
+        let seed = UInt32(variant) &+ 7103, age = stage.rawValue, slab = stage < .derelict, reclaimed = stage == .reclaimed
         var rng = CityRandom.Mulberry32(seed: seed)
-        func roll(_ n: Int) -> Int { Int(rng.next() * Double(max(1, n))) }
-        func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ color: UInt32, _ material: CityVoxelMaterial = .stone) {
-            s.box(x, y, z, w, d, h, color, material: material) }
+        func roll(_ n: Int) -> Int { Int(rng.next() * Double(n)) }
         let x = w / 6, y = d / 6, a = w - 2 * x, b = d - 2 * y
-        let gravel: [UInt32] = [0xAC9472, 0xBDA482, 0xA18A6D, 0xCEB38D]
-        let grass: [UInt32] = [0x657A42, 0x788F4A, 0x91A254, 0xA6AA65]
-        let reclaimed = stage == .reclaimed
-        if !reclaimed { box(2, 1, 0, w - 4, d - 2, 1, age < 2 ? 0xB49B79 : 0x99916B)
-            box(1, 5, 0, w - 2, d - 11, 1, age < 2 ? 0xB49B79 : 0x99916B) }
-        for i in 0..<w * d / (reclaimed ? 90 : 145) {
-            let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
-            box(px, py, 1, 2 + roll(5), 1 + roll(4), 1, green ? grass[roll(4)] : gravel[roll(4)], green ? .foliage : .stone)
-        }
+        let ruins = StructuralDamage(span: .init(x: x, y: y, w: a, d: b, z: min(a, b) / 2), bottom: 1, seed: seed)
+        if !reclaimed { s.lay(.stone(age < 2 ? 0xB49B79 : 0x99916B), (2, 1, 0, w - 4, d - 2, 1), (1, 5, 0, w - 2, d - 11, 1)) }
+        for i in 0..<w * d / (reclaimed ? 90 : 145) { let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
+            s.paint(px, py, 1, 2 + roll(5), 1 + roll(4), 1, green ? .leaf(CityGround.greens[roll(4)]) : .stone(gravel[roll(4)])) }
         if slab {
-            box(x, y + 2, 1, a, b - 4, 3, 0x9E9785); box(x + 2, y, 1, a - 4, b, 3, 0xAAA18E)
-            for i in 0..<a * b / 190 {
-                box(x + 4 + roll(a - 10), y + 4 + roll(b - 10), 4, 1 + roll(5), 1 + roll(3), 1, i % 4 == 0 ? 0xBBB3A0 : 0xA49B87) }
+            s.place((x, y + 2, 1, a, b - 4, 3, .stone(0x9E9785)), (x + 2, y, 1, a - 4, b, 3, .stone(0xAAA18E)))
+            for i in 0..<a * b / 190 { s.paint(x + 4 + roll(a - 10), y + 4 + roll(b - 10), 4, 1 + roll(5), 1 + roll(3), 1, .stone(i % 4 == 0 ? 0xBBB3A0 : 0xA49B87)) }
             // Broken transverse joints, stepped fissures and separable slab panels.
             for i in 0..<(2 + age) { var px = x + a * (i + 1) / (3 + age)
                 let end = min(b - 2, d / (age == 0 ? 3 : 2) + roll(d / 5))
                 for py in stride(from: y + (i % 2 == 0 ? 1 : b - end), to: y + (i % 2 == 0 ? end : b - 1), by: 3) {
                     px = min(x + a - 5, max(x + 4, px + roll(5) - 2))
-                    box(px, py, 4, 2 + age, 4, 1, 0x716C60)
-                    if age > 0, py % 5 == 0 { box(px + 2, py, 4, 5, 1, 1, 0x827B69) } }
-            }
+                    if age > 0 { ruins.carve(&s, px, py, 4 - age, 2 + age, 4, age + 1) }
+                    s.paint(px, py, 4 - age, 2 + age, 4, 1, .stone(0x716C60))
+                    if age > 0, py % 5 == 0 { s.paint(px + 2, py, 4, 5, 1, 1, .stone(0x827B69)) } } }
             for side in 0..<2 { for run in 0..<max(1, y / 5 - 1) {
                 let px = w / 2 + side * max(8, w / 10) - 4 + run / 2, py = d - 5 - 5 * run
-                box(px, py, 2, 4, 5, 1, 0x867052); box(px + 4, py, 2, 2, 5, 1, 0xCEB087) } }
+                s.place((px, py, 2, 4, 5, 1, .stone(0x867052)), (px + 4, py, 2, 2, 5, 1, .stone(0xCEB087))) } }
             for (px, py) in [(x - 4, y - 4), (x + a + 3, y - 4), (x - 4, y + b + 3), (x + a + 3, y + b + 3)] where age < 2 || (px + py) % 3 == 0 {
-                box(px, py, 1, 2, 2, age == 2 ? 4 : 10, 0x846145, .wood)
-                if age < 2 { box(px, py, 8, 2, 2, 2, age == 0 ? 0xD28D59 : 0xAF865D, .wood) } }
-            let hookup = max(2, x - 9)
-            box(hookup, y + b - 4, 1, 6, 7, 6, 0x70766E, .metal)
-            box(hookup - 1, y + b - 5, 7, 8, 9, 1, 0x989889, .metal)
+                s.paint(px, py, 1, 2, 2, age == 2 ? 4 : 10, .timber(0x846145))
+                if age < 2 { s.paint(px, py, 8, 2, 2, 2, .timber(age == 0 ? 0xD28D59 : 0xAF865D)) } }
+            s.place((0, 0, 1, 6, 7, 6, .metal(0x70766E)), (-1, -1, 7, 8, 9, 1, .metal(0x989889)), x: max(2, x - 9), y: y + b - 4)
         } else {
-            CityVoxelRuins.footings(&s, x: x, y: y, w: a, d: b, z: 0, unit: 1, seed: seed)
-            if !reclaimed { for i in 0..<max(8, a * b / 480) {
-                let px = x + roll(a - 12), py = y + roll(b - 10), h = 2 + roll(7)
-                box(px, py, 1, 6 + roll(9), 5 + roll(8), h, i % 2 == 0 ? 0x938B75 : 0x776D5C)
-                box(px + 1, py + 1, h + 1, 4 + roll(3), 4, 1, grass[roll(3)], .foliage) } }
+            ruins.collapse(&s, stage: stage, cold: true)
         }
         for i in 0..<max(4, w * d / [1700, 590, 290, 210, 125][age]) {
             let px = 6 + roll(w - 13), py = 6 + roll(d - 13), inside = px >= x && px < x + a && py >= y && py < y + b
             if inside && age == 0 { continue }
-            let z = inside && slab ? 5 : 1, green = grass[roll(4)]
-            box(px - 2, py - 1, z, 4 + roll(3), 3 + roll(4), 1, green, .foliage)
-            CityVoxelRuins.tuft(&s, x: px, y: py, z: z + 1, size: 2 + roll(2 + age))
+            let z = inside && slab ? 5 : 1, green = CityGround.greens[roll(4)], width = 4 + roll(3), depth = 3 + roll(4)
+            CityGround.clump(&s, px - width / 2, py - depth / 2, z, width, depth, green, tuft: 2 + roll(2 + age))
             if age >= 2, i % 11 == 3 { CityVoxelRuins.sapling(&s, x: px, y: py, z: z, size: 10 + roll(7)) }
-            if age > 0, i % 4 == 1 { box(px, py, z + 4, 2, 2, 1, i % 3 == 1 ? 0xDABA66 : 0xC4A0AF, .foliage) }
-        }
-        return s
-    }
+            if age > 0, i % 4 == 1 { s.paint(px, py, z + 4, 2, 2, 1, .leaf(i % 3 == 1 ? 0xDABA66 : 0xC4A0AF)) } }
+        return s }
     static func ground(width w: Int, depth d: Int, civic: Bool, stage s: AbandonmentStage, variant: Int, foundations: [CGRect] = [], silo: CGRect? = nil) -> CityVoxelStack {
         typealias Ruins = CityVoxelRuins
         var stack = CityVoxelStack(silhouetteInk: false)
@@ -781,15 +799,13 @@ enum CitySiteSuccession {
         let seed = UInt32(variant) &+ 371, count = w * d / [1, 1100, 360, 240, 155][s.rawValue], width = min(w, d)
         var rng = CityRandom.Mulberry32(seed: seed)
         func roll(_ n: Int) -> Int { Int(rng.next() * Double(max(1, n))) }
-        let moss: [UInt32] = civic ? [0x647A54, 0x738659, 0x859264, 0x9BA48B] : [0x778D56, 0x879766, 0x929D72, 0x9BA499]
+        let moss = civic ? civicMoss : verge
         for i in 0..<count {
             let a = 5 + roll(min(w / 6, 14)), b = 5 + roll(min(d / 6, 13)), rim = s < .derelict && i % 3 == 0
             let rx = 1 + roll(w - a - 1), ry = 1 + roll(d - b - 1), x = rim && i % 2 == 0 ? w - a - 1 : rx, y = rim && i % 2 == 1 ? d - b - 1 : ry, edge = min(x, y, w - x - a, d - y - b)
             if edge < width / 7 && (civic || s == .reclaimed && roll(4) < 3) { continue }
             let tint = moss[s == .reclaimed && edge < width / 5 ? 3 : roll(3)]
-            stack.box(x + a / 5, y, 0, a * 3 / 5, b, 1, tint, material: .foliage)
-            stack.box(x, y + b / 4, 0, a, b / 2, 1, tint, material: .foliage)
-            if s >= .overgrown && i % 2 == 0 { Ruins.tuft(&stack, x: x + a / 2, y: y + b / 2, z: 1, size: 3 + roll(4)) }
+            CityGround.clump(&stack, x, y, 0, a, b, tint, tuft: s >= .overgrown && i % 2 == 0 ? 3 + roll(4) : 0)
             if s >= .derelict && i % 11 == 0 && edge > 7 { Ruins.sapling(&stack, x: x + a / 2, y: y + b / 2, z: 0, size: 9 + roll(8)) }
             if (s == .overgrown || s == .derelict) && i % 5 == 0 && edge > 3 { Ruins.rubbleChip(&stack, x: x + 1, y: y + 1, z: 0, seed: seed &+ UInt32(i)) }
         }

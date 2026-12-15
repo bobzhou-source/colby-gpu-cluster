@@ -406,26 +406,6 @@ enum CityWeatherFX {
         init(temperature: Double?) { let t = temperature ?? 0
             self = t >= 78 ? .ember : t >= 65 ? .warm : .cool }
     }
-    static func drawChimneyExhaust(context: inout GraphicsContext, at point: CGPoint, time: TimeInterval,
-                                  wind: Double, utilization: Double, temperature: Double?, watts: Double?,
-                                  sample: CityPalette.Sample, reduceMotion: Bool) {
-        let heat = ExhaustHeat(temperature: temperature), power = unit((watts ?? 0) / 500), drift = unit(wind)
-        let cool = RGB(r: 189, g: 218, b: 228), warm = RGB(r: 242, g: 194, b: 146), ember = RGB(r: 228, g: 144, b: 104)
-        let daylight = RGB.mix(heat == .cool ? cool : heat == .warm ? warm : ember, warm, power * 0.23)
-        let pigment = RGB.mix(daylight, Ink.lavender, sample.night * 0.42)
-        let cadence = 0.62 + 2.2 * unit(utilization)
-        vapor(&context, point, time * cadence, drift, pigment, rise: 9 + 7 * power,
-              alpha: 0.54 + 0.22 * power, still: reduceMotion)
-        guard heat == .ember else { return }
-        var sparks = Path()
-        for i in 0..<4 {
-            let t = reduceMotion ? (Double(i) + 1) / 6 : wrap(time * cadence + Double(i) / 4, period: 1)
-            let x = point.x + sin(Double(i) + t * 8) * (2 + t) + drift * t * t * 8
-            let y = point.y - (3 + t * (9 + 10 * power))
-            sparks.addRect(grid.rect(x, y, fxTexel, i == 0 ? block : fxTexel))
-        }
-        fill(&context, sparks, Ink.marigold, 0.88)
-    }
     static func drawLoadPulse(context: inout GraphicsContext, footprintCorners: [CGPoint], progress: Double) {
         let alpha = 1 - unit(progress), points = footprintCorners
         guard alpha > 0.02, points.count >= 3 else { return }
@@ -442,36 +422,6 @@ enum CityWeatherFX {
     }
     static func hazardBeaconOn(at p: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
         reduceMotion || sin(time * 6.2 + noise(hash(Int(p.x * 4), Int(p.y * 4)), 9) * 2 * .pi) > 0
-    }
-    static func drawCampfire(context: inout GraphicsContext, at p: CGPoint, time: TimeInterval,
-                             intensity: Double, wind: Double, stoke: Double?, reduceMotion: Bool) {
-        let flash = stoke.map { sin($0 * .pi) } ?? 0
-        let intensity = unit(intensity * 1.35 + flash * 0.18)
-        CityFantasyFX.drawCombustion(&context, at: p, time: reduceMotion ? 0 : time, strength: intensity,
-                                     size: 0.39 + flash * 0.13, wind: wind)
-        guard !reduceMotion, let t = stoke else { return }
-        var sparks = Path()
-        for i in 0..<9 {
-            let dx = Double(i - 4) * (0.24 + 1.1 * t), lift = (6 + Double((i * 7) % 9)) * t - 5 * t * t
-            sparks.addRect(grid.rect(p.x + dx, p.y - lift, fxTexel, i % 3 == 0 ? block : fxTexel))
-        }
-        fill(&context, sparks, Ink.sun, intensity * (1 - t))
-    }
-    private static func vapor(_ context: inout GraphicsContext, _ p: CGPoint, _ time: Double, _ wind: Double,
-                              _ pigment: RGB, rise: CGFloat, alpha: Double, still: Bool) {
-        for i in 0..<4 {
-            let offset = Double(i) * 0.25, t = still ? 0.12 + offset : wrap(time * (0.35 + wind * 0.12) + offset, period: 1)
-            let opacity = alpha * (1 - t) * min(1, t * 8)
-            guard opacity > 0.02 else { continue }
-            var path = Path()
-            for step in 0..<11 {
-                let u = t + Double(step - 5) * Double(fxTexel) / rise, curl = sin(u * 9 + Double(i) * 0.9)
-                let x = p.x + (0.8 + u * 1.1) * curl * u + wind * rise * 0.68 * u * u
-                let width = step < 3 || step > 7 ? fxTexel : block
-                path.addRect(grid.rect(x - width / 2, p.y - rise * u, width, fxTexel))
-            }
-            fill(&context, path, pigment, opacity)
-        }
     }
     static func drawIslandCrystalGlow(context: inout GraphicsContext, at p: CGPoint, load: Double,
                                       time: TimeInterval, era: CityRuntimeEra, crystalBlue: Bool) {

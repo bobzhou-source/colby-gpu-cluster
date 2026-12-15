@@ -182,6 +182,29 @@ extension Path {
         closeSubpath() }
 }
 func cityClosedPath(_ points: [CGPoint]) -> Path { Path { $0.cityFill(points) } }
+// Ground marks are anchored to the deposit, never to the viewport. Keep the low bed and its flecks in separate paint batches.
+struct CityGround {
+    var bed = Path(), flecks = Path()
+    mutating func soil(_ p: CGPoint, _ r: CGFloat) {
+        CityPixelGrid.detail.addDisc(&bed, at: p, rx: r, ry: r * 0.38, fringe: r > 1)
+        CityPixelGrid.detail.addCell(&flecks, at: CGPoint(x: p.x + r * 0.33, y: p.y - min(0.7, r * 0.3)), cells: r > 1 ? 2 : 1) }
+    mutating func moss(_ p: CGPoint, _ r: CGFloat, _ seed: Int) { let grid = CityPixelGrid.detail
+        grid.addDisc(&bed, at: p, rx: r, ry: r * 0.43, fringe: true)
+        if seed & 3 != 0 { for j in 0..<3 { let x = CGFloat(j - 1), q = CGPoint(x: p.x + x * r * 0.39, y: p.y + CGFloat(seed % 3 - j) * min(1, r * 0.3))
+            grid.addLine(&flecks, from: q, to: CGPoint(x: q.x + x * min(1, r * 0.4), y: q.y - min(r, 1.3 + CGFloat(seed & 3) * 0.46))) } } }
+    static let greens: [UInt32] = [0x657A42, 0x788F4A, 0x91A254, 0xA6AA65]
+    static func clump(_ s: inout Voxels, _ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ tint: UInt32, tuft: Int) {
+        s.lay(.leaf(tint), (x + w / 5, y, z, w * 3 / 5, d, 1), (x, y + d / 4, z, w, d / 2, 1))
+        if tuft > 0 { CityVoxelRuins.tuft(&s, x: x + w / 2, y: y + d / 2, z: z + 1, size: tuft) } }
+    // Distances below the lip. Never carry a moss tongue or stone inclusion past the next landing.
+    static func rim(_ seed: Int, drop: Int, green: Bool, _ paint: (Int, Int, Voxels.Paint) -> Void) {
+        guard drop >= 6 else { return }
+        if green { paint(4 + seed % 2, 3 + seed % 2, .leaf(seed & 2 == 0 ? 0x699043 : greens[0])) }
+        let low = min(drop - 1, 12 + seed % 4), stone = (seed >> 6) % 3
+        paint(low, min(low - 2, 3 + (seed >> 5) % 3), drop < 13 ? .init(0x555867, .slate) : .stone(stone == 0 ? 0xB19B79 : stone == 1 ? 0x716850 : 0x92856E)) }
+    static func ripple(_ run: CGFloat, _ stroke: (CGFloat, CGFloat, CGFloat) -> Void) {
+        stroke(0, 0, run); stroke(run * 0.68, run * 0.26, run * 0.52) }
+}
 private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     typealias Iso = IsoProjection
     typealias Water = CityWaterline
@@ -421,13 +444,11 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
         commit([river, surface])
         let run = Shore.bevelRun
         fill(Self.beach, tone(Self.beachSand))
-        var pebbles = Path(), lightPebbles = Path()
+        var beach = CityGround()
         speckle("bevel-pebble", count: 5) { station, hash in
-            let t = CGFloat(hash % 61) / 61, p = Map.riverPoint(station.s + CGFloat((hash >> 6) % 9) * 0.0018, lateral: station.east - run * t), point = Iso.project(p.x, p.y, surfaceZ * t)
-            let rect = CGRect(x: point.x.rounded(), y: point.y.rounded(), width: 1, height: 0.7)
-            if (hash >> 10) % 3 == 0 { lightPebbles.addRect(rect) } else { pebbles.addRect(rect) } }
-        fill(pebbles, tone(Self.pebble))
-        fill(lightPebbles, tone(Self.pebbleLight))
+            let t = CGFloat(hash % 61) / 61, p = Map.riverPoint(station.s + CGFloat((hash >> 6) % 9) * 0.0018, lateral: station.east - run * t)
+            beach.soil(Iso.project(p.x, p.y, surfaceZ * t), 0.47 + CGFloat((hash >> 10) % 3) * 0.08) }
+        fill(beach.bed, tone(Self.pebble)); fill(beach.flecks, tone(Self.pebbleLight))
         commit([river])
         let steps: [(width: CGFloat, z: CGFloat, wall: RGB, top: RGB)] = [
             (Shore.islandSandStep, Shore.islandSandTopZ, Self.beachSandWet, Self.beachSand), (Shore.islandSoilStep, Shore.islandSoilTopZ, Self.bankClay, Self.islandSoil),
@@ -450,11 +471,9 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             let fraction = window.f0 + (window.f1 - window.f0) * CGFloat((hash >> 8) % 71) / 71, width = fraction < 0 ? Map.riverHalfWidth(s) : Map.riverEastBank(s)
             let p = Map.riverPoint(s, lateral: fraction * (width - 1.2)), point = Iso.project(p.x, p.y, surfaceZ), px = point.x.rounded(), py = point.y.rounded()
             let segW = 2 + CGFloat((hash >> 16) % 2)
-            midStreaks.addRect(CGRect(x: px - segW, y: py, width: segW * 2, height: 1.0))
-            midStreaks.addRect(CGRect(x: px + segW * 0.6, y: py - 0.8, width: segW, height: 1.0))
-            if index % 2 == 0 { foamStreaks.addRect(CGRect(x: px - segW * 0.5, y: py, width: segW, height: 1.0)) } }
-        fill(midStreaks, ripple)
-        fill(foamStreaks, brightFoam)
+            CityGround.ripple(segW * 2) { dx, dy, w in midStreaks.addRect(CGRect(x: px - segW + dx, y: py - dy, width: w, height: 1)) }
+            if index % 2 == 0 { foamStreaks.addRect(CGRect(x: px - segW * 0.5, y: py, width: segW, height: 1)) } }
+        fill(midStreaks, ripple); fill(foamStreaks, brightFoam)
         for index in 0..<8 { let hash = Self.hash("lily-\(index)"), station = CGFloat(hash % 83), offset = CGFloat((hash >> 8) % 5), range = Map.riverIslandRange, island = index.isMultiple(of: 2)
             let s = island ? range.lowerBound + (range.upperBound - range.lowerBound) * station / 83 : 0.83 + 0.06 * station / 83
             let lateral = island ? Map.riverIslandLateral + Map.riverIslandHalfLens(s) + 1.4 + offset * 0.35
@@ -480,7 +499,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             }
         }
         commit([river, surface], wash: false)
-        var footprints = Path(), facets = Path(), caps = Path(), seams = Path(), moss = Path()
+        var footprints = Path(), facets = Path(), caps = Path(), seams = Path(), lichen = CityGround()
         func stone(_ s: CGFloat, _ lateral: CGFloat, _ z: CGFloat, _ seed: UInt) {
             let p = Map.riverPoint(s, lateral: lateral)
             guard Shore.isClear(x: p.x, y: p.y, radius: 0.65) else { return }
@@ -490,8 +509,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             grid.addDisc(&facets, at: CGPoint(x: root.x, y: root.y - rise * 0.51), rx: w, ry: h)
             grid.addDisc(&caps, at: top, rx: w * 0.74, ry: rise)
             grid.addLine(&seams, from: CGPoint(x: top.x - w * 0.5, y: top.y), to: CGPoint(x: top.x + w * 0.19, y: top.y - rise * 0.44))
-            if (seed >> 10) % 3 == 0 { grid.addDisc(&moss, at: CGPoint(x: top.x + w * 0.37, y: top.y + rise * 0.42), rx: w * 0.33, ry: rise * 0.44) }
-        }
+            if (seed >> 10) % 3 == 0 { lichen.moss(CGPoint(x: top.x + w * 0.37, y: top.y + rise * 0.42), w * 0.33, Int(seed & 255)) } }
         for mark in Life.stations where mark.s > 0.015 && mark.s < 0.99 {
             let s = mark.s, seed = mark.hash, half = Map.riverHalfWidth(s), east = Map.riverEastBank(s)
             stone(s, -half + CGFloat(seed % 9) * 0.08, Water.turfZ, seed)
@@ -499,7 +517,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             if seed % 3 == 0 { stone(s + 0.009, -half + 0.61, Water.clayZ, seed >> 9) } }
         for i in 0..<13 { let s = Map.riverIslandRange.lowerBound + CGFloat(i) * 0.0075, w = Map.riverIslandHalfLens(s) + Shore.islandSandStep * 0.54
             for side: CGFloat in [-1, 1] { stone(s, Map.riverIslandLateral + side * w, Shore.islandSandTopZ, Self.hash("islet-rock-\(i)-\(side)")) } }
-        for (path, color) in [(footprints, 0x2A4947), (facets, 0x53616A), (caps, 0x7F8D87), (seams, 0xBFC3AB), (moss, 0x5E963F)] {
+        for (path, color) in [(footprints, 0x2A4947), (facets, 0x53616A), (caps, 0x7F8D87), (seams, 0xBFC3AB), (lichen.bed, 0x5E963F), (lichen.flecks, 0x96AB5B)] {
             fill(path, tone(cityRGB(color))) }
         commit()
         return passes }()
@@ -632,8 +650,9 @@ struct CanyonArtwork: Sendable {
                     let yFlow = inundated(i, j + 1) && inundated(i, j - 1), edge = hx > waterline || hy > waterline || !inundated(i - 1, j) || !inundated(i, j - 1)
                     guard edge || seed % 7 < 2 else { continue }
                     let a = x + dx * 0.28, b = y + dy * 0.34
-                    for ripple in 0...1 { let drift = CGFloat(ripple) * 0.21, run = 0.31 + CGFloat(seed % 6) * 0.08, w: CGFloat = yFlow ? 0.095 : run, d: CGFloat = yFlow ? run : 0.095
-                        add(ground(a + drift, b - drift * 0.31, w, d, waterline).map(\.cityProjected), at: waterline, tone: ripple == 0 || !edge ? .foam : .whitewater) }
+                    CityGround.ripple(0.31 + CGFloat(seed % 6) * 0.08) { along, across, run in
+                        let streak = ground(a + (yFlow ? across : along), b + (yFlow ? along : -across), yFlow ? 0.095 : run, yFlow ? run : 0.095, waterline)
+                        add(streak.map(\.cityProjected), at: waterline, tone: edge && along > 0 ? .whitewater : .foam) }
                     if edge && seed % 5 == 0 { rock(x + dx * 0.57, y + dy * 0.56, at: waterline, width: 0.45 + CGFloat(seed % 7) * 0.07, height: 0.42 + CGFloat(seed % 3) * 0.13, seed: seed) }
                 } else if seed % 10 < 4 {
                     let a = x + dx * 0.29, b = y + dy * 0.22, coast = inundated(i + 1, j) || inundated(i, j + 1) || inundated(i - 1, j) || inundated(i, j - 1)
@@ -692,19 +711,20 @@ enum CityBridgeArtwork {
     private static let top = cityClosedPath(bridge.projectedSurface(in: deck.insetBy(dx: -width, dy: 0)))
     static let receiverID = "bridge.deck"
     static let receiver = cityClosedPath(bridge.projectedSurface(in: Bridge.gradeBounds))
-    private static let nearFace = wall(atX: Bridge.faceX, from: deck.minY, to: deck.maxY, top: bridge.surfaceZ(alongY:)) {
-        bridge.soffitZ(alongY: $0) ?? (Bridge.wetSpan.contains($0) ? CityWaterline.surfaceZ : 0) }
-    private static let archivolts = [Bridge.arches.first, Bridge.arches.second].map { span in
-        func intrados(_ y: CGFloat) -> CGFloat { bridge.soffitZ(alongY: y) ?? CityWaterline.surfaceZ }
-        return wall(atX: Bridge.faceX + Bridge.portalRelief, from: span.lowerBound, to: span.upperBound,
-                    top: { min(bridge.surfaceZ(alongY: $0), intrados($0) + Bridge.portalBand) }, bottom: intrados) }
-    private static let parapets = [deck.minX - width, deck.maxX + width].map { x in
-        wall(atX: x, from: deck.minY, to: deck.maxY, top: { bridge.surfaceZ(alongY: $0) + Bridge.parapetHeight * 0.8 }, bottom: bridge.surfaceZ(alongY:)) }
-    private static let cutwater: Path = {
-        let x = Bridge.faceX, reach = Bridge.cutwaterReach, pier = Bridge.arches.pier, bottom = CityWaterline.surfaceZ, tip = Bridge.crownY - reach / 4, peak = bottom + Bridge.cutwaterRise
-        func p(_ y: CGFloat, _ z: CGFloat, _ offset: CGFloat = 0) -> CGPoint { IsoProjection.project(x + offset, y, z) }
-        return cityClosedPath([p(pier.lowerBound, bottom), p(tip, bottom, reach), p(pier.upperBound, bottom), p(pier.upperBound, peak), p(tip, bottom + 0.17, reach), p(pier.lowerBound, peak)]) }()
-    static let hull = (parapets + archivolts).reduce(top.union(nearFace).union(cutwater)) { $0.union($1) }
+    static let hull: Path = {
+        let b = CityVoxelProps.BridgeLayout.current, t = Bridge.modelTexelsPerWorldUnit
+        var mask = top
+        func panel(_ x: Int, _ y: Int, _ length: Int, _ bottom: Int, _ high: Int) {
+            func p(_ u: Int, _ z: Int) -> CGPoint { IsoProjection.project(Bridge.faceX + CGFloat(x) / t, deck.midY + CGFloat(u) / t, CityWaterline.surfaceZ + CGFloat(z) / t) }
+            mask.cityQuad(p(y, high), p(y + length, high), p(y + length, bottom), p(y, bottom)) }
+        b.vaultRuns { y, length, z, bed, wedge in
+            panel(0, y, length, max(0, bed), z)
+            if let wedge { panel(b.relief + (wedge == 0 ? 1 : 0), y, length, bed, min(z, bed + b.band)) } }
+        for k in 0..<b.cutwater { let nose = b.prow(k)
+            panel(k + 1, b.pierCentre - nose.offset - nose.half, nose.half * 2, 0, nose.top) }
+        for x in [deck.minX - width, Bridge.faceX] {
+            mask.addPath(wall(atX: x, from: deck.minY, to: deck.maxY, top: { bridge.surfaceZ(alongY: $0) + Bridge.parapetHeight * 0.8 }, bottom: bridge.surfaceZ(alongY:))) }
+        return mask }()
     static let thresholds: (light: Path, dark: Path, riser: Path) = { var light = Path(), dark = Path(), riser = Path()
         for (index, ramp) in Bridge.approachRamps.enumerated() { let blockCount = max(1, Int((ramp.width / 0.65).rounded())), blockWidth = ramp.width / CGFloat(blockCount)
             for i in 0..<blockCount {

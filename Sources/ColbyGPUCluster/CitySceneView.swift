@@ -1073,12 +1073,15 @@ private struct CitySceneWorld: View {
         let point: CGPoint? = switch choice {
         case .carcosa: fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + 6) }
         case .cthulhu: fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
-        case .godzilla: IsoProjection.project(frame.kaiju.x, frame.kaiju.y, 16)
+        case .godzilla: frame.kaiju.strikeFocus
         case .golem: fantasy.golem.recoverySite.map { IsoProjection.project($0.x - 8, $0.y, 5) }
         case .meteor: fantasy.meteors.first.map { first in
             let last = fantasy.meteors.last ?? first
             return IsoProjection.project((first.site.x + last.site.x) / 2, (first.site.y + last.site.y) / 2, 4) }
-        case .queue: scape.plots.first { $0.node.name == "n15" }.map { IsoProjection.project($0.footprint.midX, $0.footprint.midY, 4) }
+        case .queue: frame.directives.telemetry.links.first.flatMap { link in
+            guard let a = scape.plots.first(where: { $0.id == link.sourcePlotID }),
+                  let b = scape.plots.first(where: { $0.id == link.destinationPlotID }) else { return nil }
+            return IsoProjection.project((a.footprint.midX + b.footprint.midX) / 2, (a.footprint.midY + b.footprint.midY) / 2, 5) }
         default: nil
         }
         guard let point else { return }

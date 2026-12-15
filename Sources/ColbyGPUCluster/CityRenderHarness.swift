@@ -226,7 +226,7 @@ import SwiftUI
             return fantasy.alien.map { IsoProjection.project($0.landing.center.x, $0.landing.center.y, 3) }
         case .meteor: return fantasy.meteor.map { IsoProjection.project($0.site.x, $0.site.y, 3) }
         case .zombies: return shamblerFocus(agents)
-        case .kaijuBeam: return IsoProjection.project(kaiju.x, kaiju.y, 16)
+        case .kaijuBeam: return kaiju.strikeFocus
         case .golemWard: return IsoProjection.project(fantasy.golem.center.x, fantasy.golem.center.y, 4)
         case .dragon: return fantasy.dragon.map { IsoProjection.project($0.x, $0.y, $0.z * 0.7) }
         case .cthulhu: return fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
@@ -624,7 +624,7 @@ import SwiftUI
             for p in scape.plots { print("\(p.id): \(p.footprint.cityCenter) \(frame.activityText(for: p.id))") }
             for car in frame.vehicles.queue { print("\(car.reasonText): \(car.worldPosition)") }
             let f = frame.fantasy
-            print("kaiju \(frame.kaiju.x),\(frame.kaiju.y) beam \(f.kaiju.skyBeam) target \(String(describing: f.kaiju.target))")
+            print("kaiju \(frame.kaiju.x),\(frame.kaiju.y) beam \(f.kaiju.skyBeam) target \(String(describing: f.kaiju.target)) z \(frame.kaiju.targetZ) \(String(describing: frame.kaiju.strike))")
             print("UFO \(frame.ufo.x),\(frame.ufo.y) z=\(frame.ufo.altitude) golem \(f.golem.center)")
             print("rim \(String(describing: f.cthulhu?.site)) king \(String(describing: f.yellowKing)) meteor \(String(describing: f.meteor))")
         }
@@ -947,13 +947,14 @@ import SwiftUI
             s.pending = (1...4).map { ticket("n15", $0, 1) }
             s.telemetry?.nodes["n15"]?.devices[0].temperatureCelsius = 84
         case "avenue":
-            let a = index("n1")
+            // The two allocated hosts across the local street share one distributed allocation.
+            let a = index("n1"), b = index("n10")
             let distributed = ClusterJob(id: "97251", user: "avery", name: "ocean", state: "RUNNING",
-                elapsedSeconds: 42_300, limitSeconds: 43_200, remainingSeconds: 900, nodeList: "n15,n1",
-                reason: "", gpuRequests: [.init(type: nil, count: 3)],
-                allocatedGPUs: ["n15": [0, 1].map { .init(index: $0, type: "h200") }, "n1": [.init(index: 0, type: "a100")]])
-            s.nodes[h].jobs = [distributed]
-            s.nodes[a].jobs[0] = distributed
+                elapsedSeconds: 42_300, limitSeconds: 43_200, remainingSeconds: 900, nodeList: "n1,n10",
+                reason: "", gpuRequests: [.init(type: nil, count: 2)],
+                allocatedGPUs: ["n1": [.init(index: 1, type: s.nodes[a].gres[0].gpuType)], "n10": [.init(index: 0, type: s.nodes[b].gres[0].gpuType)]])
+            s.nodes[a].jobs[s.nodes[a].jobs.count - 1] = distributed
+            s.nodes[b].jobs[0] = distributed
             for (i, host) in ["n2", "n10", "n1", "n15"].enumerated() {
                 for slot in 1...(i + 1) { s.pending.append(ticket(host, slot, slot == 1 ? i + 1 : 1)) }
             }

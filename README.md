@@ -266,7 +266,8 @@ Operational state is part of the architecture:
 - **Allocated** — memory fills rooms as commuters arrive. Compute activity
   sets their pace, not their number. A stall dims the occupied rooms without
   evicting their workers. The wall-clock limit distinguishes short workshops
-  from long-running towers. Skybridges connect distributed jobs.
+  from long-running towers. Distributed jobs get a glazed, arched skybridge
+  where two facades face each other across a clear street.
 - **Free** — survey stakes mark cleared GPU foundations. Idle CPU workshops
   crash onto the riverbed, leaving broken roofs and flooded decks. Weeds
   gradually reclaim both sites. Streets and lamps decay with their neighbors. Traffic avoids
@@ -282,8 +283,9 @@ street; a dead node opens the Yellow King's theater on its ruined plaza. Two dea
 twin moons and black stars. The Moss Golem walks in to restore recovering
 blocks and shelters residents from nearby threats.
 
-At 78°C or sustained peak power the thermal beast turns toward the affected
-district. At 90% GPU occupancy with at least four jobs waiting, look beyond
+At 78°C or sustained peak power the thermal beast looks for a clear approach
+to the hot tower. Its breath burns through the upper floors; the breach clears
+as the block cools. At 90% GPU occupancy with at least four jobs waiting, look beyond
 the rocky rim for Cthulhu. The saucer visits mapped, live harness leases.
 
 Allocation is not compute utilization: a fully allocated node can still report
@@ -379,7 +381,9 @@ the demo's own-job lights. `--city-weather auto` derives weather from the fixtur
 the jobs. `--bench-frames N` reports median, p95, and maximum frame costs for
 the live overlay during a pan and a separate ground-plate raster.
 
-To frame one encounter, add `--city-fantasy cthulhu --city-focus-fantasy
+For a close-up of the thermal strike, use `--city-scenario backlog
+--city-fantasy kaiju-beam --city-focus-fantasy --city-camera-scale 5`.
+To frame another encounter, add `--city-fantasy cthulhu --city-focus-fantasy
 --city-camera-scale 6`. For a storm overview, use `--city-scenario colby
 --city-weather storm --city-drain n8 --city-fantasy eldritch --city-t 0.95`.
 For a clear day, use `--city-healthy --city-weather clear --city-fantasy dragon`.

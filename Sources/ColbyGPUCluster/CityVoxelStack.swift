@@ -200,42 +200,24 @@ struct CityVoxelStack: Sendable {
         box(x - thickness / 2, y - span / 2, z, thickness, span, height, color, material: material, emission: emission)
     }
 
-    /// Remove a rectangular volume from the solids, not just their visible faces.
-    /// A split partitions into at most six non-overlapping pieces.
-    mutating func carve(x: Int, y: Int, z: Int, w: Int, d: Int, h: Int) {
-        guard w > 0, d > 0, h > 0 else { return }
-        let low = SIMD3(Float(x), Float(y), Float(z))
-        let high = low + SIMD3(Float(w), Float(d), Float(h))
+    /// Partition solids, including trim on coincident faces, in authored order. A char pass
+    /// replaces only the intersected material; its fresh cut faces lose normals and room IDs.
+    mutating func carve(x: Int, y: Int, z: Int, w: Int, d: Int, h: Int, char: UInt32? = nil) {
+        guard w > 0, d > 0, h > 0, top > Float(z), bottom < Float(z + h) else { return }
+        let low = XYZ(Float(x), Float(y), Float(z)), high = low + XYZ(Float(w), Float(d), Float(h))
         var carved: [Box] = []
         carved.reserveCapacity(boxes.count)
-        bottom = .infinity
-        top = -.infinity
-        func append(_ box: Box) {
-            carved.append(box)
-            bottom = min(bottom, box.low.z)
-            top = max(top, box.high.z)
-        }
-        for box in boxes {
+        bottom = .infinity; top = -.infinity
+        func append(_ b: Box) { carved.append(b); bottom = min(bottom, b.low.z); top = max(top, b.high.z) }
+        for var box in boxes {
             let a = simd_max(low, box.low), b = simd_min(high, box.high)
-            guard a.x < b.x, a.y < b.y, a.z < b.z else {
-                append(box)
-                continue
-            }
-            var middle = box
+            guard a.x < b.x, a.y < b.y, a.z < b.z else { append(box); continue }
             for axis in 0..<3 {
-                if middle.low[axis] < a[axis] {
-                    var piece = middle
-                    piece.high[axis] = a[axis]
-                    append(piece)
-                    middle.low[axis] = a[axis]
-                }
-                if middle.high[axis] > b[axis] {
-                    var piece = middle
-                    piece.low[axis] = b[axis]
-                    append(piece)
-                    middle.high[axis] = b[axis]
-                }
+                if box.low[axis] < a[axis] { var p = box; p.high[axis] = a[axis]; append(p); box.low[axis] = a[axis] }
+                if box.high[axis] > b[axis] { var p = box; p.low[axis] = b[axis]; append(p); box.high[axis] = b[axis] }
             }
+            if let char, box.material != .glass {
+                append(.init(low: a, high: b, normal: nil, color: char, material: .slate, emission: 0, emissionGroup: 0, ao: 42)) }
         }
         boxes = carved
     }
@@ -264,6 +246,7 @@ struct CityVoxelStack: Sendable {
     mutating func add(_ other: Self, at offset: SIMD3<Float>, reversed: Bool) {
         bottom = min(bottom, other.bottom + offset.z)
         top = max(top, other.top + offset.z)
+        if !reversed && offset == .zero { boxes.append(contentsOf: other.boxes); return }
         let sign: SIMD3<Float>? = reversed ? SIMD3(-1, -1, 1) : nil
         for box in other.boxes { boxes.append(box.transformed(sign: sign, offset: offset)) }
     }
@@ -630,6 +613,27 @@ struct CityVoxelStack: Sendable {
         // Half-open center coverage gives a common edge to exactly one adjacent face.
         private static func sampleStart(_ edge: Float) -> Int { Int((edge - 0.5).rounded(.up)) }
     }
+}
+
+/// A damage field in model texels, applied before either the color or shadow raster is built.
+struct StructuralDamage {
+    let span: Pavilion.RoofSpan, bottom: Int, seed: UInt32
+    var entrance: Int? = nil
+    func noise(_ n: Int) -> Int { let v = (seed ^ UInt32(truncatingIfNeeded: n)) &* 0x9e3779b9
+        return Int(v ^ (v >> 16)) }
+    func carve(_ s: inout Voxels, _ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, soot: Int = 0) {
+        if soot > 0 { s.carve(x: x - soot, y: y - soot, z: z - soot, w: w + 2 * soot, d: d + 2 * soot, h: h + 2 * soot,
+                             char: noise(x ^ y) % 3 == 0 ? 0x201C24 : CityVoxelRuins.char) }
+        s.carve(x: x, y: y, z: z, w: w, d: d, h: h) }
+    /// Stepped bowl, excavated from the full lip down to the bed, not a dark decal.
+    func crater(_ s: inout Voxels) {
+        let r = span.w / 2, depth = span.z - bottom
+        for i in -6...6 {
+            let x = span.x + (i + 6) * span.w / 13, w = span.x + (i + 7) * span.w / 13 - x
+            let reach = Int(Float(r * r * (45 - i * i) / 45).squareRoot()), chip = noise(i) % max(2, r / 6)
+            for shelf in 0...2 {
+                let d = reach * (10 - 3 * shelf) / 10, floor = bottom + depth * (i * i + (2 - shelf) * 18) / 90
+                carve(&s, x, span.y + r - d + chip, floor, w, 2 * d - chip, span.z - floor, soot: 1) } } }
 }
 
 extension CityVoxelStack {

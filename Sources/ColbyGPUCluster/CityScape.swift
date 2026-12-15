@@ -732,7 +732,8 @@ struct CityBridge: Sendable { static let shared = CityBridge()
         let abutment: CGFloat = 1.5, north = crossingY(x: right, offset: \.west) - abutment, south = crossingY(x: left, offset: \.east) + abutment
         return CGRect(x: left, y: north, width: halfWidth * 2, height: south - north) }()
     static let gradeBounds = deck.insetBy(dx: 0, dy: -rampLength)
-    static let natureClearance = deck.insetBy(dx: -1.5, dy: -(rampLength + 0.8))
+    // Keep the foreground bank open: tall canopies otherwise hide the cutwater and both portals.
+    static let natureClearance = deck.insetBy(dx: -1.5, dy: -(rampLength + 0.8)).union(deck.offsetBy(dx: 9, dy: 5))
     func surfaceZ(at point: CGPoint) -> CGFloat { let bounds = Self.gradeBounds
         guard point.x >= bounds.minX, point.x <= bounds.maxX, point.y > bounds.minY, point.y < bounds.maxY else { return 0 }
         return surfaceZ(alongY: point.y) }

@@ -20,6 +20,28 @@ final class QueueLedgerWaveTests: XCTestCase {
               reqNodes: hosts, submittedAt: now - age)
     }
 
+    func testSkybridgeRequiresOpposingFacadesAndClearsItsEntireWidth() throws {
+        typealias Span = CityVoxelBuildings.Skybridge
+        func dock(_ x: CGFloat, _ y: CGFloat, _ h: CGFloat = 9) -> Span.Dock {
+            .init(box: .init(x: x, y: y, w: 4, d: 4, z1: h), eave: h) }
+        let a = dock(0, 0), b = dock(18, 1, 7), cross = dock(8, 1), alternate = dock(0, 12), south = dock(2, 20)
+        XCTAssertNil(Span.route(from: [a], to: [dock(18, 3)], past: []))
+        XCTAssertNil(Span.route(from: [a], to: [b], past: [cross.box]))
+        XCTAssertNil(Span.route(from: [a], to: [b], past: [dock(8, -2).box]), "The centerline clears but the cornice does not")
+        XCTAssertNil(Span.route(from: [b], to: [a], past: [dock(8, 1, 2).box]), "Don't fly over a low roof either")
+        XCTAssertNil(Span.route(from: [a], to: [dock(0, 90)], past: []))
+        let bridge = try XCTUnwrap(Span.route(from: [b], to: [a], past: [a.box, b.box, dock(8, 7).box]))
+        XCTAssertEqual(bridge.start.x, a.box.maxX)
+        XCTAssertEqual(bridge.end.x, b.box.minX)
+        XCTAssertEqual(bridge.start.y, bridge.end.y)
+        XCTAssertEqual(bridge.start.z, bridge.end.z)
+        XCTAssertEqual(bridge.section(0, of: 2).end, bridge.section(1, of: 2).start)
+        let other = try XCTUnwrap(Span.route(from: [a, alternate], to: [b, south], past: [cross.box]))
+        XCTAssertEqual(other.start.y, alternate.box.maxY)
+        XCTAssertEqual(other.end.y, south.box.minY)
+        XCTAssertEqual(other.start.x, other.end.x)
+    }
+
     func testPerNodeConvoyLeavesOtherTiersOpenAndPlacesOwnerFourth() throws {
         let running = ClusterJob(id: "active", user: "peer", name: "run", state: "RUNNING", elapsedSeconds: 200, limitSeconds: 2_000,
                                  remainingSeconds: 1_800, nodeList: "n15", reason: "", gpuRequests: [.init(type: "H200", count: 2)])

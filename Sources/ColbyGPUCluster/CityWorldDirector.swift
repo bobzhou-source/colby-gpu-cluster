@@ -243,8 +243,6 @@ enum CityWorldDirector {
         }
         let (x, y, z) = lookout(), cross = pose.heading < 0 ? pose.x - x : y - pose.y
         (kaiju.skyBeam, kaiju.dorsalCharge, kaiju.glance) = (f.kaiju.skyBeam, max(pose.dorsalCharge, f.kaiju.charge), abs(cross) < 1 ? 0 : cross > 0 ? 1 : -1)
-        kaiju.target = f.kaiju.target
-        if let reason = f.kaiju.reasonText, pose.state == .heatPatrol || showcase == .kaijuBeam || showcase == .eldritch { kaiju.reasonText = reason }
         return (.init(fantasy: f, kaiju: kaiju, ufo: ufo, balloon: balloon, focalPoint: IsoProjection.project(x, y, z),
             focalGroundPoint: .init(x: x, y: y), panicSources: panic, panicElapsed: elapsed, celebrationPulse: pulse,
             celebrationElapsed: since, ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(circuits: s.circuits,
@@ -306,15 +304,12 @@ enum CityWorldDirector {
             f.zombieReasonText = s.ruinTiers.values.contains(.quarantined) && live ? "Outbreak Zero · quarantine" : "Shamblers · abandoned district"
         }
 
-        if show == .kaijuBeam || show == .eldritch {
-            f.kaiju = .init(skyBeam: 0.95, charge: 1, reasonText: "Thermal beast · plasma torrent",
-                            target: sites.crater ?? plots.first { !$0.isCivic }?.footprint.cityCenter, scorch: 1)
-        } else if live, let thermal = s.thermal {
-            let t = still ? 3.75 : positiveRemainder(time, kaijuBeamPeriod)
-            let beam = (2..<5.5).contains(t) ? sin((t - 2) / 3.5 * .pi) : 0
-            f.kaiju = .init(skyBeam: beam, charge: envelope(t, 0, 2, 5.5, 7), reasonText: thermal.reasonText, target: thermal.anchor,
-                            scorch: envelope(t, 2, 3.5, 5.5, 12))
-        }
+        if let target = kaiju.target, kaiju.strike != nil {
+            let t = still || !live ? 3.75 : positiveRemainder(time, kaijuBeamPeriod)
+            // Give the jet time to light the intact wall before the masonry gives way.
+            let beam = envelope(t, 2, 2.18, 4.75, 5.5)
+            f.kaiju = .init(skyBeam: beam, charge: envelope(t, 0, 2, 5.5, 7), reasonText: kaiju.reasonText,
+                            target: target, scorch: envelope(t, 2.14, 2.38, 5.5, 12)) }
         if let stage = omens.abyss, let site = l.abyss {
             f.cthulhu = .init(site: site, stage: stage, rise: 1, clock: now, reasonText: cthulhuText(stage, s),
                               monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater)
@@ -809,67 +804,32 @@ extension CityWorldDirector {
         return nil
     }
     enum KaijuState: Equatable, Sendable { case meadowLounge, heatPatrol, roarSalute, stormFlinch }
-    struct KaijuPose: Equatable, Sendable { let x, y, heading, bob: CGFloat
-        var step: CGFloat = 0.31, stride: CGFloat = 0.2, sway: CGFloat = 0, tailPhase: CGFloat = 1.1, roar: CGFloat = 0, liveliness: CGFloat = 1
+    struct KaijuPose: Equatable, Sendable { let x, y, heading: CGFloat
+        var bob: CGFloat, step: CGFloat = 0.31, stride: CGFloat = 0.2, tailPhase: CGFloat = 1.1, roar: CGFloat = 0, liveliness: CGFloat = 1
         var state: KaijuState = .meadowLounge, dorsalCharge = 0.0, roarProgress: Double?, reasonText = "Lounging by the river", skyBeam: CGFloat = 0, glance = 0
-        var target: CGPoint? }
+        var target: CGPoint?, strike: BuildingID?, targetZ: CGFloat = 0
+        var strikeFocus: CGPoint {
+            guard let target else { return IsoProjection.project(x, y, 10) }
+            return IsoProjection.project(x + (target.x - x) * 0.42, y + (target.y - y) * 0.42, 6 + targetZ * 0.42)
+        } }
     struct KaijuHabitat: Sendable {
         let corridor: RouteMetrics
         init(bounds b: CGRect, occupancy o: CityOccupancy) {
-            let tags = meadowActivityBlockers.subtracting([.river, .lamp, .intersection, .parkedCar])
-            let f = CityVoxelKaiju.worldBox(KaijuPose(x: 0, y: 0, heading: -1, bob: 0), still: true).footprint.cityInset(-0.25)
-            let x0 = b.minX - f.minX, y0 = b.minY - f.minY, w = b.maxX - f.maxX - x0, h = b.maxY - f.maxY - y0
-            guard w > 0, h > 0 else {
-                corridor = .init([])
-                return
-            }
-            let nx = Int(ceil(w / 2.5)) + 1, ny = Int(ceil(h / 2.5)) + 1, dx = w / CGFloat(nx - 1), dy = h / CGFloat(ny - 1)
-            func point(_ i: Int) -> CityPair { (x0 + CGFloat(i % nx) * dx, y0 + CGFloat(i / nx) * dy) }
-            var parent = [Int](repeating: -1, count: nx * ny), queue: [Int] = [], nearest: (cell: Int, score: CGFloat)?
-            for obstacle in o.footprints where tags.contains(obstacle.tag) {
-                let r = obstacle.rect, l = max(0, Int(ceil((r.minX - f.maxX - x0) / dx))), right = min(nx - 1, Int(floor((r.maxX - f.minX - x0) / dx)))
-                let top = max(0, Int(ceil((r.minY - f.maxY - y0) / dy))), bottom = min(ny - 1, Int(floor((r.maxY - f.minY - y0) / dy)))
-                if l <= right, top <= bottom { for j in top...bottom { for i in l...right { parent[j * nx + i] = -2 } } } }
-            let river = o.polygons.filter { $0.tag == .river }
-            for row in 0..<ny {
-                let y = y0 + CGFloat(row) * dy, s = min(1, max(0, (y - 28) / 112)), overhang = max(0, 28 - y, y - 140)
-                let bank = CityScape.riverPoint(s, lateral: CityScape.riverHalfWidth(s) + CityScape.riverLagoonBulge(s)).x
-                for i in row * nx..<(row + 1) * nx where parent[i] == -1 {
-                    let x = point(i).0, d = x - bank
-                    if !river.isEmpty && (d < 0 || river.contains { $0.intersects(rect: f.offsetBy(dx: x, dy: y)) }) { parent[i] = -2 } else {
-                        let score = hypot(d, overhang)
-                        if score < (nearest?.score ?? .infinity) { nearest = (i, score) }
-                        if (0...16).contains(d), overhang == 0, !(0.30...0.70).contains(s) { queue.append(i) }
-                    }
-                }
-            }
-            if queue.isEmpty, let nearest { queue.append(nearest.cell) }
-            for i in queue { parent[i] = i }
-            var cursor = 0, path: CityLine = []
-            while cursor < queue.count {
-                let i = queue[cursor], x = i % nx
-                cursor += 1
-                for j in [x + 1 < nx ? i + 1 : i, i + nx, x > 0 ? i - 1 : i, i - nx] where parent.indices.contains(j) && parent[j] == -1 {
-                    parent[j] = i
-                    queue.append(j) }
-            }
-            var next = queue.last
-            while let i = next {
-                path.append(point(i))
-                next = parent[i] == i ? nil : parent[i] }
-            corridor = .init(path.reversed())
-        }
-        func distance(nearest p: CGPoint) -> CGFloat {
-            var result: CGFloat = 0, best = CGFloat.infinity
-            for s in corridor.segments {
-                let v = s.tangent, x = p.x - s.startX, y = p.y - s.startY, t = min(1, max(0, (x * v.dx + y * v.dy) / (s.length * s.length)))
-                let a = x - v.dx * t, b = y - v.dy * t, d = a * a + b * b
-                if d < best { (best, result) = (d, s.prefixLength + t * s.length) } }
-            return result
-        }
+            // Only the riverbank stroll needs a corridor. Reserve its whole sweep, including the tail.
+            let tags = CityOccupancy.TagTable(meadowActivityBlockers.subtracting([.river, .lamp, .intersection, .parkedCar]))
+            let f = CityVoxelKaiju.worldBox(.init(x: 0, y: 0, heading: -1, bob: 0), still: true).footprint.cityInset(-0.65)
+            for walk: CGFloat in [10, 5, 0] {
+                let sweep = f.union(f.offsetBy(dx: 0, dy: walk))
+                for gap in stride(from: CGFloat(6), through: b.width, by: 2.5) {
+                    for bank in CityScape.riverStations {
+                        let x = bank.x + bank.east + gap, y = bank.y, r = sweep.offsetBy(dx: x, dy: y)
+                        if b.contains(r), !o.touchesWater(r, margin: 0), o.isClear(r, against: tags) {
+                            corridor = .init([(x, y), (x, y + walk)]); return }
+                    } } }
+            corridor = .init([]) }
     }
     struct KaijuLure: Equatable, Sendable {
-        let anchor: CGPoint, reasonText: String
+        let plotID, reasonText: String
         static func hottest(in scape: CityScape, mood: ClusterMood, sustained: Set<String> = []) -> Self? {
             var score = -Double.infinity, best: Self?
             for plot in scape.plots where !plot.isCivic && plot.node.acceptsAllocations {
@@ -880,7 +840,7 @@ extension CityWorldDirector {
                 let rank = hot ? 1000 + temperature : watts
                 if rank > score {
                     let detail = hot ? "\(Int(temperature.rounded()))°C" : "\(Int(watts.rounded())) W sustained"
-                    (score, best) = (rank, .init(anchor: plot.footprint.cityCenter, reasonText: "Thermal beast · \(plot.node.name) · \(detail)"))
+                    (score, best) = (rank, .init(plotID: plot.id, reasonText: "Thermal beast · \(plot.node.name) · \(detail)"))
                 }
             }
             return best
@@ -888,21 +848,21 @@ extension CityWorldDirector {
     }
     struct KaijuSalute: Equatable, Sendable { static let duration = 2.6
         let start: Date, reasonText: String }
-    static func kaijuRoamer(date: Date, reduceMotion still: Bool, habitat: KaijuHabitat, patrolAnchor: CGFloat?, load: Double, charge: Double,
-                            patrolReason: String?, salute: KaijuSalute?, flash: Double, travelCenter: CGFloat? = nil) -> KaijuPose {
-        let now = date.timeIntervalSinceReferenceDate, patrol = patrolAnchor != nil || load >= 0.35, length = habitat.corridor.length, range = min(length / 2, 5)
+    static func kaijuRoamer(date: Date, reduceMotion still: Bool, habitat: KaijuHabitat, staged: KaijuPose?, lure: KaijuLure?, salute: KaijuSalute?, flash: Double) -> KaijuPose {
+        let now = date.timeIntervalSinceReferenceDate, range = min(habitat.corridor.length / 2, 5)
         let progress = salute.flatMap { s -> Double? in let age = date.timeIntervalSince(s.start)
             return (0..<KaijuSalute.duration).contains(age) ? age / KaijuSalute.duration : nil }
-        let state: KaijuState = flash > 0.04 ? .stormFlinch : progress != nil ? .roarSalute : patrol ? .heatPatrol : .meadowLounge
-        let t = progress == nil ? now : salute?.start.timeIntervalSinceReferenceDate ?? now, center = travelCenter ?? patrolAnchor ?? (patrol ? length * 0.65 : range)
-        let d = center + (still ? 0 : (2 * triangleWave(t / 64) - 1) * range), p = habitat.corridor.sampleTangent(distance: d).0
-        let motion = !still && state != .stormFlinch && state != .roarSalute && range > 0, step = motion ? positiveRemainder(t / 2.6, 1) : 0
-        let roar = progress.map { still ? 0.85 : min(1, $0 * 8, (1 - $0) * 5) } ?? 0, flinch = still ? 0 : min(1, flash)
-        let reason = state == .stormFlinch ? "Startled by lightning" : state == .roarSalute ? salute?.reasonText ?? "Saluting the city" : patrol ? patrolReason ?? "Patrolling the meadow" : "Lounging by the river"
-        return .init(x: p.x, y: p.y, heading: -1, bob: (motion ? 0.16 * sin(step * .pi * 2) : 0) - 0.62 * flinch,
-            step: step, stride: motion && (0..<length).contains(d) ? range * (2.6 / 64) : 0, tailPhase: still ? 1.1 : now * .pi * 2 / 5.2,
-            roar: state == .stormFlinch ? 0 : roar, liveliness: patrol ? 0.85 : 0.32, state: state, dorsalCharge: charge, roarProgress: state == .roarSalute ? progress : nil, reasonText: reason)
-    }
+        let state: KaijuState = flash > 0.04 ? .stormFlinch : progress != nil ? .roarSalute : staged != nil || lure != nil ? .heatPatrol : .meadowLounge
+        var k = staged ?? {
+            let t = progress == nil ? now : salute?.start.timeIntervalSinceReferenceDate ?? now
+            let p = habitat.corridor.sample(distance: still ? range : 2 * triangleWave(t / 64) * range)
+            let motion = !still && state != .stormFlinch && state != .roarSalute && range > 0, step = motion ? positiveRemainder(t / 2.6, 1) : 0
+            return KaijuPose(x: p.x, y: p.y, heading: -1, bob: 0.16 * sin(step * .pi * 2), step: step, stride: motion ? range * (2.6 / 64) : 0, liveliness: 0.32) }()
+        (k.state, k.tailPhase) = (state, still ? 1.1 : now * .pi * 2 / 5.2)
+        if !still { k.bob -= 0.62 * min(1, flash) }
+        if state == .roarSalute, let progress { (k.roarProgress, k.roar) = (progress, still ? 0.85 : min(1, progress * 8, (1 - progress) * 5)) }
+        k.reasonText = state == .stormFlinch ? "Startled by lightning" : state == .roarSalute ? salute?.reasonText ?? "Saluting the city" : lure?.reasonText ?? (staged == nil ? k.reasonText : "Thermal beast · plasma torrent")
+        return k }
     enum UFOBeamTint: UInt32, Sendable { case cyan = 0x59E8F6, marigold = 0xFFDB68, amber = 0xFFAC43, coral = 0xFF7970
         var rgb: UInt32 { rawValue }
         var pigment: RGB { RGB(r: Double((rgb >> 16) & 255), g: Double((rgb >> 8) & 255), b: Double(rgb & 255)) } }

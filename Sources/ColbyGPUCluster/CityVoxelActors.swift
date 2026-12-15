@@ -256,22 +256,22 @@ extension CityRenderer {
 // MARK: - Kaiju
 enum CityVoxelKaiju { static func worldBox(_ pose: KaijuPose, still: Bool = false) -> CityWorldBox { KaijuRig(pose, still: still).geometry.world }
   static func bounds(_ pose: KaijuPose, still: Bool) -> CGRect { KaijuRig(pose, still: still).geometry.projected } }
-// Swapping X and Y mirrors the patrol without changing depth.
+// Turn every socket with the body; mirror the near limbs and tail across its local axis.
 struct KaijuRig {
   private static let library = ActorModel.Library(capacity: 128)
   static let density = Scale.groundTexelsPerWorldUnit / Scale.kaijuScale
   let pose: KaijuPose, heave, rear, wag, curl, beam: CGFloat, power: Float, clock: CGFloat
   var open: Bool { rear > 0.38 || beam > 0 }
-  var angle: Int { pose.heading < 0 ? 4 : 0 }
-  var headAngle: Int { guard let target = pose.target else { return (angle + pose.glance) & 15 }
-    return Voxels.angleStep(heading: atan2(target.y - pose.y, target.x - pose.x)) }
+  let angle: Int
+  var headAngle: Int { pose.target == nil ? (angle + pose.glance) & 15 : angle }
   var side: Int { pose.heading < 0 ? -1 : 1 }
   init(_ pose: KaijuPose, still: Bool, night: Double = 0) { let charge = CGFloat(pose.dorsalCharge), breath = still ? 0 : sin(pose.tailPhase * 1.45) * (0.9 + charge), rear = max(pose.roar, pose.skyBeam * 0.9)
-    (self.pose, clock, self.rear, beam) = (pose, pose.step * 2 * .pi, rear, pose.skyBeam)
+    angle = pose.target.map { Voxels.angleStep(heading: atan2($0.y - pose.y, $0.x - pose.x)) } ?? (pose.heading < 0 ? 4 : 0)
+    (self.pose, clock, self.rear, beam) = (pose, pose.step * 2 * .pi, rear, pose.target == nil ? 0 : pose.skyBeam)
     (heave, power) = (pose.bob * 3 + breath + abs(sin(clock)) * pose.liveliness * 1.5, (0.18 + 0.86 * Float(charge) + 0.46 * Float(rear)) * (1 + 0.42 * Float(night)))
     (wag, curl) = still ? (0, 0) : (sin(pose.tailPhase) * (2 + 3 * charge), sin(pose.tailPhase - 0.65) * (3 + 5 * charge)) }
-  func world(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> XYZ { let (u, v) = side > 0 ? (x, y) : (y, x)
-    return .init(Float(pose.x + u / Self.density), Float(pose.y + v / Self.density), Float(z / Self.density)) }
+  func world(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat) -> XYZ {
+    ActorModel.socket(.init(Float(x), Float(y) * Float(side), Float(z)), yaw: angle, at: .init(Float(pose.x), Float(pose.y), 0), density: Self.density) }
   static func screen(_ p: XYZ) -> CGPoint { IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z)) }
   func step(_ near: Bool) -> (x: CGFloat, lift: CGFloat, lane: CGFloat, swing: CGFloat) {
     let phase = (pose.step + (near ? 0.5 : 0)).truncatingRemainder(dividingBy: 1), travel = phase < 0.5 ? -cos(phase * 2 * .pi) : 3 - 4 * phase
@@ -298,16 +298,20 @@ struct KaijuRig {
     }
     return path
   }
-  func forEachPart(_ visit: (String, ActorModel, XYZ) -> Void) {
-    func part(_ name: String, _ origin: XYZ, yaw: Int? = nil, _ sculpt: () -> Voxels) { let key = "kaiju.\(name)"
-      visit(key, Self.library.posed(key, angle: yaw ?? angle, scale: Scale.kaijuScale, sculpt), origin) }
-    part("tip.\(side)", tailTip) { KaijuSculpt.tail(tip: true, side: side) }
-    part("tail.\(side)", tail) { KaijuSculpt.tail(tip: false, side: side) }
+  func forEachPart(sweep: Bool = false, _ visit: (String, ActorModel, XYZ) -> Void) {
+    func part(_ name: String, _ origin: XYZ, yaw: Int? = nil, swing: CGFloat = 0, _ sculpt: () -> Voxels) { let key = "kaiju.\(name)"
+      let model = Self.library.posed(key, angle: yaw ?? angle, scale: Scale.kaijuScale, sculpt)
+      if sweep, swing > 0 { visit(key, model, world(0, -swing, 0)); visit(key, model, world(0, swing, 0)) } else { visit(key, model, origin) } }
+    part("tip.\(side)", tailTip, swing: 9) { KaijuSculpt.tail(tip: true, side: side) }
+    part("tail.\(side)", tail, swing: 5) { KaijuSculpt.tail(tip: false, side: side) }
     for near in [false, true] { if near { part("trunk", torso, KaijuSculpt.trunk) }
       let (x, lift, lane, swing) = step(near), flank = near ? side : -side
       part("leg", world(x, lane, lift), KaijuSculpt.leg)
       part("arm.\(flank).\(open)", world(2 * swing, 0, heave + swing * 3)) { KaijuSculpt.arm(side: flank, raised: open) } }
     part("head.\(open)", skull, yaw: headAngle) { KaijuSculpt.skull(open: open) } }
+  var strikeFootprint: CGRect { var extent = CGRect.null
+    forEachPart(sweep: true) { _, model, p in extent = extent.union(model.worldBox(at: .init(x: CGFloat(p.x), y: CGFloat(p.y))).footprint) }
+    return extent.cityInset(-0.05) }
   var geometry: (world: CityWorldBox, projected: CGRect) { var world: CityWorldBox?, projected = CGRect.null
     forEachPart { _, model, p in let part = model.worldBox(at: .init(x: CGFloat(p.x), y: CGFloat(p.y)), z: CGFloat(p.z))
       (world, projected) = (world.map { $0.union(part) } ?? part, projected.union(model.projectedBounds(at: Self.screen(p)))) }
@@ -330,9 +334,7 @@ struct KaijuRig {
   var headLift: CGFloat { heave * 1.32 + rear * 6 }
   var headShift: CGFloat { 8 - rear * 3 + sin(clock) * pose.liveliness }
   var mouth: XYZ { headSocket(KaijuSculpt.mouth) }
-  static let impactZ = Scale.plotSlabHeight + 0.65
-  var beamTip: XYZ { if let p = pose.target { return .init(Float(p.x), Float(p.y), Float(Self.impactZ)) }
-    return headSocket(KaijuSculpt.mouth + SIMD3(184, 0, 354)) } }
+  var beamTip: XYZ { pose.target.map { .init(Float($0.x), Float($0.y), Float(pose.targetZ)) } ?? mouth } }
 extension Voxels {
   // Slice tangent ellipsoid chords. Clipping the bottom must not move the sample for normals or color.
   fileprivate mutating func sculptOval(_ x: Int, _ y: Int, _ z: Int, _ rx: Int, _ ry: Int, _ rz: Int, step: Int, material: CityVoxelMaterial = .matte, glow: UInt8, clipAtWaterline: Bool = false,
@@ -480,8 +482,7 @@ extension CityRenderer {
   func gatherKaijuLights(into field: CityVoxelFrame, pose: KaijuPose) { let rig = KaijuRig(pose, still: reduceMotion, night: field.sample.night), cyan: UInt32 = 0x39E6FF
     if pose.dorsalCharge > 0 { rig.forEachSpine { point, strength, i in
       if strength > 0.04 && i.isMultiple(of: 2) { field.emit(point, cyan, 7, strength * rig.power) } } }
-    if rig.beam > 0 { field.emit(rig.mouth, 0x8AFAFF, 8, 1.65 * rig.power)
-      field.emit(rig.beamTip, cyan, 12, 1.5 * rig.power * Float(rig.beam)) } }
+    if rig.beam > 0 { VolumetricPlume.illuminate(field, rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam)) } }
   func drawVoxelKaiju(context: inout GraphicsContext, pose: KaijuPose, hitSink: CitySceneHitSink? = nil, hit: CitySceneEntity? = nil) { guard let frame = voxelFrame else { return }
     let rig = KaijuRig(pose, still: reduceMotion, night: frame.sample.night)
     if let lighting = shadowLighting {
@@ -539,7 +540,7 @@ struct CityVoxelTitan {
   private static func shoulderZ(_ rise: Int) -> Int { 56 + rise * 7 }
   private static func spruceRoot(_ rise: Int) -> Texel { .init(48, -21, shoulderZ(rise) + 18) }
   func headSocket(at anchor: CGPoint) -> CGPoint { Self.point(SIMD3(-8, chinY - 17, head + 29), at: anchor, angle: yaw) }
-  func runeSocket(at anchor: CGPoint) -> CGPoint { Self.point(heartSocket &+ SIMD3(0, 3, 0), at: anchor, angle: yaw) }
+  func runeSocket(at anchor: XYZ) -> XYZ { anchor + turned(heartSocket &+ SIMD3(0, 3, 0)) * Float(Self.scale / Scale.groundTexelsPerWorldUnit) }
   static func shoulderCanopy(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> CGPoint { point(spruceRoot(pose(wake, winking)) &+ SIMD3(3, 0, 45), at: anchor, angle: angle) }
   static func shoulderPerches(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> [CGPoint] { let shoulder = shoulderZ(pose(wake, winking))
     return [point(SIMD3(-42, -14, shoulder + 19), at: anchor, angle: angle), point(SIMD3(36, -9, shoulder + 17), at: anchor, angle: angle)] }
@@ -1001,26 +1002,17 @@ enum CityVoxelEldritch {
     let mortar: UInt32 = 0x181721, fracture: UInt32 = 0x625257
     let slate = theaterStone
     theaterStonework(&s.stack)
-    for row in 0..<8 { for lane in 0..<9 {
-      let x = -32 + row * 8, y = -35 + lane * 8, mark = (row * 11 + lane * 3 + row * lane) % 5
-      let w = min(29 - x, 8), d = min(35 - y, 8)
-      s.stack.box(x, y, 2, w - 1, d - 1, 1, slate[mark], material: .stone)
-      if mark == 1 { s.stack.box(x + 1, y + 1, 2, min(4, w - 2), 1, 1, fracture, material: .slate) }
-    } }
+    for row in 0..<8 { let x = -32 + row * 8, w = min(29 - x, 8)
+      MasonryGrammar.bond(0, 70, 8, phase: (row & 1) * 4) { u, d, lane in let mark = (row * 11 + lane * 3 + row * lane) % 5
+        s.stack.box(x, u - 35, 2, w - 1, d - 1, 1, slate[mark], material: .stone)
+        if mark == 1 { s.stack.box(x + 1, u - 34, 2, min(4, w - 2), 1, 1, fracture, material: .slate) } } }
+    MasonryGrammar(stone: slate[0], cap: fracture).arch(&s.stack, VoxelSpan(false, -30, -31), 0, 37, 60, 13, 7, 9, broken: true)
     for side in [-1, 1] { let pillar = side * 28, limit = side < 0 ? 44 : 39
       s.stack.box(-32, pillar - 6, 3, 12, 12, 5, slate[1], material: .slate)
       for z in stride(from: 8, to: limit, by: 5) {
         let chip = (z * side + 48) % 4, x = -31 + chip / 2
         s.stack.box(x, pillar - 4, z, 9 - chip / 2, 8, 5, slate[(z + 7) % 5], material: .slate)
         s.stack.box(-22, pillar - 3 + chip, z + 1, 1, 2, 3, chip == 0 ? fracture : mortar, material: .slate)
-      }
-      for lane in 0..<5 {
-        let i = lane * 5, z = limit + i - lane * lane / 2, y = pillar - side * i
-        if side < 0 || lane != 4 {
-          s.stack.box(-31, y - 3, z - 3, 8, 7, 8 - lane % 3, obsidian, material: .slate)
-          s.stack.box(-23, y - 2, z + 1, 2, 5, 3, slate[lane], material: .slate)
-          s.stack.box(-22, y + side, z + 3, 1, 2, 2, fracture, material: .slate)
-        }
       }
       for lane in 0..<(side < 0 ? 11 : 9) {
         let y = side * (29 - lane * 2), top = limit + min(9, lane * 2), tail = 10 + (lane * 13 + side * 3 + 4) % 19
@@ -1034,14 +1026,12 @@ enum CityVoxelEldritch {
       }
       for i in 0..<5 { let x = -20 + i * 3, y = side * (30 + (i & 1)) - 2
         s.stack.box(x, y, 3, 3 + i % 3, 4, 2 + (i * 3) % 5, slate[i], material: .slate) }
-      let y = side * brazierY, flicker = (beat + (side < 0 ? 0 : 2)) & 3
+      let y = side * brazierY
       s.stack.box(brazierX - 4, y - 4, 3, 8, 8, 2, obsidian, material: .stone)
       s.stack.box(brazierX - 2, y - 2, 5, 4, 4, 4, slate[2], material: .stone)
       s.stack.box(brazierX - 4, y - 4, 9, 8, 8, 2, fracture, material: .slate)
       s.stack.box(brazierX - 3, y - 3, 11, 6, 6, 1, mortar, material: .slate)
       s.stack.box(brazierX - 2, y - 1, 11, 4, 3, 3, saffron, emission: 173)
-      s.stack.box(brazierX - 1 + flicker % 2, y - 1, 12, 2, 2, 4 + flicker, paleGold, emission: 236)
-      s.stack.box(brazierX - 2 + flicker, y + 1, 18 + (flicker & 1), 1, 1, 1, ribbonGold, emission: 221)
     }
     let strokes: [[XYZ]] = [[.init(21, -13, 3), .init(21, -8, 3), .init(15, 0, 3), .init(7, 4, 3), .init(2, -2, 3), .init(4, -11, 3), .init(9, -11, 3), .init(10, -6, 3)],
       [.init(15, 0, 3), .init(20, 7, 3), .init(18, 13, 3), .init(10, 15, 3), .init(8, 9, 3)], [.init(15, 0, 3), .init(7, 1, 3), .init(1, 10, 3)]]
@@ -1224,13 +1214,11 @@ enum CityVoxelFantasy {
     }
   }
   static func crater(heat: Int) -> Voxels { .sculpt { s in
-    impactGrid(58) { gx, gy, cx, cy, r2 in
-      let n = (cx * 21 ^ cy * 37) & 15, pitch = 51 + (cy - cx) / 14 + n % 7
-      guard r2 < pitch * pitch else { return }
-      let wall = r2 > 31 * 31, rim = r2 > (41 + n % 4) * (41 + n % 4)
-      let color: UInt32 = rim ? (n < 7 ? 0x382C2C : 0x4D3C36) : wall ? (n < 7 ? 0x282229 : 0x32272A) : (n < 5 ? 0x1A151A : 0x20191B)
-      s.box(gx, gy, 0, cell, cell, rim ? 2 + n % 4 : wall ? 2 : 1, color, material: .stone)
-    }
+    let damage = StructuralDamage(span: .init(x: -46, y: -46, w: 92, d: 92, z: 14), bottom: 1, seed: 701)
+    Voxels.roundRows(55, step: 3) { y, half in
+      let chip = damage.noise(y) % 6
+      s.box(-half - chip, y, 0, 2 * half + chip, 3, 8 + chip, chip < 3 ? 0x382C2C : 0x4D3C36, material: .stone) }
+    damage.crater(&s)
     let (lava, glow) = magma[heat]
     for (i, v) in [(2, 1), (1, 2), (-2, -1), (1, -2), (-1, 3), (-3, 1)].enumerated() {
       let (dx, dy) = v

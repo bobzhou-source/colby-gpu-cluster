@@ -208,12 +208,10 @@ final class CityWorldDirectorTests: XCTestCase {
     func testEveryShowcaseProducesItsVignette() throws {
         let broken = try CityRenderHarness.drainedSnapshot(CityRenderHarness.colbySnapshot(date: now), node: colby.gpuPlot.node.name)
         let drained = fixture("Drained showcase", broken)
-        let host = drained.gpuPlot
-        var signals = healthy()
-        signals.faults = [.init(kind: .drained, plotID: host.id, label: "\(host.node.name) drained")]
-        signals.ruinTiers[host.id] = .abandoned
+        let host = drained.gpuPlot, world = CityWorldSimulation()
+        world.reconcile(scape: drained.scape, date: now, reduceMotion: false, observation: .init(snapshot: broken))
         for showcase in CityFantasyShowcase.allCases {
-            let out = frame(drained, at: 0, t: 0.02, night: 1, signals: signals, showcase: showcase)
+            let out = world.frame(scape: drained.scape, staticPaths: drained.paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: showcase).fantasy
             switch showcase {
             case .alien:
                 XCTAssertNotNil(out.alien)
@@ -590,6 +588,30 @@ final class CityReactivityCreaturesTests: XCTestCase {
                     reduceMotion: reduceMotion, lightningFlashOverride: flash)
     }
 
+    func testShowcaseHitsVisibleUpperWallFromDryBroadside() throws {
+        let snapshot = CityRenderHarness.demoSnapshot(date: now), scape = CityScape.build(snapshot: snapshot)
+        let paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
+        world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
+        let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)
+        let k = frame.kaiju, rig = KaijuRig(k, still: false), body = rig.geometry.world.footprint
+        let target = try XCTUnwrap(k.target), plan = try XCTUnwrap(frame.buildingPlans[try XCTUnwrap(k.strike)])
+        XCTAssertEqual(target, frame.fantasy.kaiju.target)
+        XCTAssertTrue((8...16).contains(target.cityDistance(.init(x: k.x, y: k.y))))
+        XCTAssertTrue(paths.groundWorldBounds.contains(body) && !paths.occupancy.touchesWater(body, margin: 0))
+        XCTAssertTrue(frame.buildingPlans.values.allSatisfy { !body.intersects($0.physicalBounds.footprint) })
+        XCTAssertTrue(plan.physicalBounds.footprint.contains(target))
+        XCTAssertTrue(plan.apertures.contains { abs($0.side ? $0.anchor.x - target.x : $0.anchor.y - target.y) < CityScale.world(2) })
+        XCTAssertEqual(k.targetZ, try XCTUnwrap(plan.roofSockets.first).anchor.z * 0.78, accuracy: 0.1)
+        XCTAssertGreaterThan(k.targetZ, CityScale.plotSlabHeight + 2)
+        XCTAssertEqual(rig.beamTip, .init(Float(target.x), Float(target.y), Float(k.targetZ)))
+        XCTAssertGreaterThan(rig.beam, 0.95)
+        XCTAssertGreaterThan(KaijuRig.screen(rig.mouth).x, KaijuRig.screen(rig.beamTip).x + 20)
+        let muzzle = CGPoint(x: CGFloat(rig.mouth.x), y: CGFloat(rig.mouth.y))
+        XCTAssertEqual(cityPointSegmentDistance(muzzle, target, .init(x: k.x, y: k.y)), 0, accuracy: 0.001)
+        for other in frame.buildingPlans.values where other.id != plan.id && other.physicalBounds.maxZ >= min(k.targetZ, CGFloat(rig.mouth.z)) {
+            XCTAssertFalse(citySegmentIntersects(muzzle, target, other.physicalBounds.footprint)) }
+    }
+
     func testKaijuReactsToTelemetryOwnCompletionStormAndClick() {
         let fixture = snapshot([gpu("n1"), gpu("n16")], at: now)
         let world = CityWorldSimulation()
@@ -609,7 +631,9 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let patrol = tick(world, scape, paths, hotDate.addingTimeInterval(60))
         XCTAssertEqual(patrol.kaiju.state, .heatPatrol)
         XCTAssertEqual(patrol.kaijuReasonText, "Thermal beast · n16 · 78°C")
-        XCTAssertNotNil(patrol.fantasy.kaiju.target)
+        XCTAssertNil(patrol.kaiju.strike, "An idle, cleared lot has no wall to burn")
+        XCTAssertNil(patrol.fantasy.kaiju.target)
+        XCTAssertEqual(tick(world, scape, paths, hotDate.addingTimeInterval(60), reduceMotion: true).kaiju.skyBeam, 0)
 
         let start = now.addingTimeInterval(70)
         let job = ClusterJob(id: "77", user: "alex", name: "train", state: "RUNNING", elapsedSeconds: 3,
@@ -735,7 +759,9 @@ final class CityReactivityCreaturesTests: XCTestCase {
     }
 
     func testPeakPowerNeedsDistinctFreshEvidenceAndShroudDoesNotInventOtherThreats() {
-        let fixture = snapshot([gpu("n1")], at: now)
+        let job = ClusterJob(id: "91", user: "alex", name: "train", state: "RUNNING", elapsedSeconds: 30, limitSeconds: 300,
+                             remainingSeconds: 270, nodeList: "n1", reason: "", gpuRequests: [.init(type: "H200", count: 2)])
+        let fixture = snapshot([gpu("n1", jobs: [job])], at: now)
         let world = CityWorldSimulation(), scape = CityScape.build(snapshot: fixture), paths = CitySceneStaticPaths(scape: scape)
         let sensor = GPUDeviceTelemetry(index: 0, name: "H200", utilizationPercent: 100,
                                         memoryUsedMiB: nil, memoryTotalMiB: nil, powerDrawWatts: 670, temperatureCelsius: 68)
@@ -751,6 +777,11 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let attack = observe(21, measured: 21)
         XCTAssertGreaterThan(attack.fantasy.kaiju.skyBeam, 0.95)
         XCTAssertNotNil(attack.directives.hazards.thermal)
+        XCTAssertEqual(attack.kaiju.strike?.plotID, scape.plots.first?.id)
+        XCTAssertEqual(attack.kaiju.target, attack.directives.hazards.thermal)
+        let preview = world.frame(scape: scape, staticPaths: paths, date: now + 21, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)
+        XCTAssertEqual(preview.kaiju.strike, attack.kaiju.strike)
+        XCTAssertEqual(preview.kaijuReasonText, attack.kaijuReasonText)
         world.interruptObservations()
         let shrouded = tick(world, scape, paths, now + 22, reduceMotion: true)
         XCTAssertTrue(shrouded.directives.shroud)
