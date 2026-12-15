@@ -264,10 +264,11 @@ change the GPU figures in the menu bar.
 Operational state is part of the architecture:
 
 - **Allocated** — memory fills rooms as commuters arrive. Compute activity
-  sets their pace, not their number. A stall dims the occupied rooms without
-  evicting their workers. The wall-clock limit distinguishes short workshops
-  from long-running towers. Distributed jobs get a glazed, arched skybridge
-  where two facades face each other across a clear street.
+  sets their pace, not their number. At dusk, occupied rooms light up in warm
+  clusters. A stall dims them without evicting their workers. The wall-clock
+  limit distinguishes short workshops from long-running towers. Distributed
+  jobs get a glazed skybridge below the eaves where two facades face each
+  other across a clear street.
 - **Free** — survey stakes mark cleared GPU foundations. Idle CPU workshops
   crash onto the riverbed, leaving broken roofs and flooded decks. Weeds
   gradually reclaim both sites. Streets and lamps decay with their neighbors. Traffic avoids
@@ -281,7 +282,9 @@ worksite and a Sky-Dragon flyover. Without a handoff, watch for shamblers
 as the block sits idle. Maintenance and active reservations cordon off the
 street; a dead node opens the Yellow King's theater on its ruined plaza. Two dead nodes bring
 twin moons and black stars. The Moss Golem walks in to restore recovering
-blocks and shelters residents from nearby threats.
+blocks and shelters residents from nearby threats. When CPU islands draw
+power, look for green ripples on the water below them and in the Golem's
+clearing. The disconnected shroud hides this signal.
 
 At 78°C or sustained peak power the thermal beast looks for a clear approach
 to the hot tower. Its breath burns through the upper floors; the breach clears
@@ -381,8 +384,9 @@ the demo's own-job lights. `--city-weather auto` derives weather from the fixtur
 the jobs. `--bench-frames N` reports median, p95, and maximum frame costs for
 the live overlay during a pan and a separate ground-plate raster.
 
-For a close-up of the thermal strike, use `--city-scenario backlog
---city-fantasy kaiju-beam --city-focus-fantasy --city-camera-scale 5`.
+For a live thermal strike, use `--city-scenario thermal --city-date 1788998384
+--city-focus-kaiju --city-camera-scale 6`. The beast only fires when the hot
+block has a clear approach and an unobstructed line to an upper wall.
 To frame another encounter, add `--city-fantasy cthulhu --city-focus-fantasy
 --city-camera-scale 6`. For a storm overview, use `--city-scenario colby
 --city-weather storm --city-drain n8 --city-fantasy eldritch --city-t 0.95`.

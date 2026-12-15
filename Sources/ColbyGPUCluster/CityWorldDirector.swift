@@ -17,7 +17,7 @@ struct CityFantasyFrame: Sendable, Equatable {
     struct AlienVisit: Sendable, Equatable { let landing: CityFantasySites.Landing, ufo: CityWorldDirector.UFOEvent, beam: Double, scouts: [Actor], elapsed: Double
         var reasonText = "" }
     struct CropCircle: Sendable, Equatable { let center: CGPoint, opacity: Double }
-    struct Meteor: Sendable, Equatable { let site: CGPoint, fall, impact: Double?, crater, heat, reentrySmoke, steam, elapsed: Double
+    struct Meteor: Sendable, Equatable { let site: CGPoint, fall, impact: Double?, crater, heat, steam, elapsed: Double
         var grand = false, reasonText = "", plotID: String? = nil, handoff = false }
     struct ShootingStar: Sendable, Equatable { let start, end: CGPoint, progress: Double }
     struct Kaiju: Sendable, Equatable { var skyBeam: CGFloat = 0, charge = 0.0, reasonText: String?, target: CGPoint?, scorch = 0.0 }
@@ -272,7 +272,7 @@ enum CityWorldDirector {
             let end = handoff ? handoffDelay : meteorLife
             return .init(site: site, fall: t < a ? t / a : nil, impact: (a..<b).contains(t) ? window(t, a, b) : nil,
                 crater: t < a ? 0 : 1 - window(t, handoff ? b : 150, end), heat: 1 - 0.85 * window(t, 4, handoff ? end : 150),
-                reentrySmoke: window(t, 0, 0.35) * (1 - fade(t, b, 12)), steam: envelope(t, a, 3.8, handoff ? 7 : 38, handoff ? end : 145),
+                steam: envelope(t, a, 3.8, handoff ? 7 : 38, handoff ? end : 145),
                 elapsed: t, grand: show == .meteor || (job?.gpus ?? 0) >= 2 || job?.own == true,
                 reasonText: job.map { "Meteor · job \($0.jobID) finished · \(handoff ? "clearing for handoff" : "outbreak impact")" } ?? "Meteor · impact",
                 plotID: id, handoff: handoff)
@@ -810,7 +810,8 @@ extension CityWorldDirector {
         var target: CGPoint?, strike: BuildingID?, targetZ: CGFloat = 0
         var strikeFocus: CGPoint {
             guard let target else { return IsoProjection.project(x, y, 10) }
-            return IsoProjection.project(x + (target.x - x) * 0.42, y + (target.y - y) * 0.42, 6 + targetZ * 0.42)
+            let hit = IsoProjection.project(target.x, target.y, targetZ), body = CityVoxelKaiju.bounds(self, still: true)
+            return body.union(CGRect(origin: hit, size: .zero)).cityCenter
         } }
     struct KaijuHabitat: Sendable {
         let corridor: RouteMetrics

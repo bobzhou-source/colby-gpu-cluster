@@ -459,6 +459,58 @@ final class CityVoxelLightingTests: XCTestCase {
         XCTAssertGreaterThan(pixels(edge, at: 0, storm: true, flash: true)[2], pixels(edge, at: 0, storm: true)[2])
     }
 
+    func testOccupiedPavilionWindowsPrintWarmAtProvinceStride() throws {
+        let scape = CityDioramaFixture.scape, sample = CityPalette.sample(t: 0.86)
+        let candidates = scape.plots.lazy.filter { !$0.isCivic && ($0.mode == .lit || $0.mode == .half) }.compactMap { plot in
+            BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
+                .filter { $0.operational && $0.id.slot != 0 && plot.buildings[$0.id.slot].revealStage == 0 }
+                .max { $0.rooms.count < $1.rooms.count }.map { (plot, $0) }
+        }
+        let (plot, plan) = try XCTUnwrap(candidates.max { $0.1.rooms.count < $1.1.rooms.count })
+        let worker = try XCTUnwrap(plan.apertures.min { $0.position.z < $1.position.z }).room
+        let building = plot.buildings[plan.id.slot]
+        var renderer = CityRenderer(scape: scape, staticPaths: CityDioramaFixture.paths, reduceMotion: true)
+        renderer.buildingPlans = Dictionary(uniqueKeysWithValues: BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil).map { ($0.id, $0) })
+        renderer.telemetry = .init(plots: [plot.id: .init(vramFraction: 0.65, utilizationPercent: 70)],
+                                   links: [], queue: [:], nextLeaseExpiry: nil)
+        renderer.occupiedRooms = [worker]
+        // A different reveal stage with identical tiers must still use the staff slot and its rooms.
+        let active = renderer.voxelPavilion(plot, building, sample, 0)
+        let allocated = (Double(plan.rooms.count) * 0.65).rounded()
+        XCTAssertTrue((0.45...0.75).contains(Double(active.activity.emission.roomCount) / allocated))
+        renderer.occupiedRooms = Set(plan.rooms.map(\.id))
+        let full = renderer.voxelPavilion(plot, building, sample, 0)
+        XCTAssertTrue((0.45...0.75).contains(Double(full.activity.emission.roomCount) / Double(plan.rooms.count)))
+        renderer.occupiedRooms = [worker]
+        let date = CityDioramaFixture.snapshot.generatedAt
+        let lights = renderer.voxelBuildingLights(for: plot, building: building, sample: sample, date: date)
+        XCTAssertTrue(lights.dropFirst().contains { $0.position.z < $0.radius && $0.intensity > 0.20 },
+                      "An occupied room should cast a warm pool down to the sidewalk")
+        let idle = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .vacant && !$0.buildings.isEmpty })
+        XCTAssertTrue(renderer.voxelBuildingLights(for: idle, building: idle.buildings[0], sample: sample, date: date).isEmpty)
+        renderer.occupiedRooms = []
+        let vacant = renderer.voxelPavilion(plot, building, sample, 0)
+        let model = active.stack(building: building, layer: .shell).rasterize(stride: 6)
+
+        func render(_ pavilion: CityRenderer.VoxelPavilion) -> Data {
+            cache.sprite(key: "pavilion-night", angle: 0, sample: sample, lights: [], storm: false, flash: false,
+                         stride: model.stride, emission: pavilion.activity.emission.glazingOnly) { model }.image.dataProvider!.data! as Data
+        }
+        let on = render(active), off = render(vacant)
+        let panes = model.pixels.indices.filter {
+            let p = model.pixels[$0]
+            return p.material == .glass && p.emissionGroup > 0 && Int(p.emissionGroup) <= plan.rooms.count
+        }
+        XCTAssertGreaterThan(panes.count, 12)
+        let warm = panes.filter { i in
+            let r = i * 4
+            return on[r] > 180 && Int(on[r]) - Int(on[r + 2]) > 35 && Int(on[r]) - Int(off[r]) > 75
+        }
+        XCTAssertGreaterThan(warm.count, panes.count / 3, "Staffed volumes must read warmly at full-map LOD")
+        XCTAssertFalse(panes.contains { off[$0 * 4] > 140 }, "Vacant glazing must remain dark")
+        XCTAssertEqual(render(active), on, "The same model key must retain distinct active and vacant stamps")
+    }
+
     func testHeadlightDoesNotIlluminateWallsBehindOrBesideCar() {
         let wall = CityVoxelPixel(color: 0xA79886, alpha: 255, normal: SIMD3(-1, 0, 0), z: 0,
                                   material: .stone, ao: 0, emission: 0, rim: 0)

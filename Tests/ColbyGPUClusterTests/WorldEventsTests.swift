@@ -593,23 +593,36 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
         world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
         let frame = world.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)
-        let k = frame.kaiju, rig = KaijuRig(k, still: false), body = rig.geometry.world.footprint
+        let k = frame.kaiju, rig = KaijuRig(k, still: false), worldBox = rig.geometry.world, body = worldBox.footprint
         let target = try XCTUnwrap(k.target), plan = try XCTUnwrap(frame.buildingPlans[try XCTUnwrap(k.strike)])
         XCTAssertEqual(target, frame.fantasy.kaiju.target)
-        XCTAssertTrue((8...16).contains(target.cityDistance(.init(x: k.x, y: k.y))))
         XCTAssertTrue(paths.groundWorldBounds.contains(body) && !paths.occupancy.touchesWater(body, margin: 0))
+        XCTAssertTrue(scape.plots.allSatisfy { !body.intersects($0.footprint) })
         XCTAssertTrue(frame.buildingPlans.values.allSatisfy { !body.intersects($0.physicalBounds.footprint) })
+        let legs = rig.strikeLegs
+        for roof in frame.buildingPlans.values.lazy.map(\.physicalBounds) where CityWorldBox.isBehind(roof, worldBox) != true {
+            XCTAssertFalse(roof.projectedBounds.intersects(legs.0) || roof.projectedBounds.intersects(legs.1))
+        }
         XCTAssertTrue(plan.physicalBounds.footprint.contains(target))
         XCTAssertTrue(plan.apertures.contains { abs($0.side ? $0.anchor.x - target.x : $0.anchor.y - target.y) < CityScale.world(2) })
-        XCTAssertEqual(k.targetZ, try XCTUnwrap(plan.roofSockets.first).anchor.z * 0.78, accuracy: 0.1)
+        XCTAssertGreaterThan(k.targetZ, CityScale.world(try XCTUnwrap(plan.pavilion).height) * 0.65)
         XCTAssertGreaterThan(k.targetZ, CityScale.plotSlabHeight + 2)
         XCTAssertEqual(rig.beamTip, .init(Float(target.x), Float(target.y), Float(k.targetZ)))
         XCTAssertGreaterThan(rig.beam, 0.95)
-        XCTAssertGreaterThan(KaijuRig.screen(rig.mouth).x, KaijuRig.screen(rig.beamTip).x + 20)
+        XCTAssertGreaterThan(KaijuRig.screen(rig.mouth).cityDistance(KaijuRig.screen(rig.beamTip)), 10)
         let muzzle = CGPoint(x: CGFloat(rig.mouth.x), y: CGFloat(rig.mouth.y))
+        XCTAssertLessThan(muzzle.cityDistance(target), 9)
         XCTAssertEqual(cityPointSegmentDistance(muzzle, target, .init(x: k.x, y: k.y)), 0, accuracy: 0.001)
         for other in frame.buildingPlans.values where other.id != plan.id && other.physicalBounds.maxZ >= min(k.targetZ, CGFloat(rig.mouth.z)) {
             XCTAssertFalse(citySegmentIntersects(muzzle, target, other.physicalBounds.footprint)) }
+
+        let plot = try XCTUnwrap(scape.plots.first { $0.id == plan.id.plotID }), host = plot.node.name
+        let read = GPUDeviceTelemetry(index: plot.gpuIndex - 1, name: "GPU", utilizationPercent: 96, temperatureCelsius: 85)
+        let telemetry = GPUTelemetrySnapshot(sampledAt: now, nodes: [host: .init(name: host, devices: [read])])
+        world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: telemetry))
+        let live = tick(world, scape, paths, now)
+        XCTAssertEqual(live.kaiju.strike?.plotID, plot.id)
+        XCTAssertEqual(live.kaijuReasonText, "Thermal beast · \(host) · 85°C")
     }
 
     func testKaijuReactsToTelemetryOwnCompletionStormAndClick() {

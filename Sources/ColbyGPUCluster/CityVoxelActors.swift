@@ -312,6 +312,11 @@ struct KaijuRig {
   var strikeFootprint: CGRect { var extent = CGRect.null
     forEachPart(sweep: true) { _, model, p in extent = extent.union(model.worldBox(at: .init(x: CGFloat(p.x), y: CGFloat(p.y))).footprint) }
     return extent.cityInset(-0.05) }
+  var strikeLegs: (CGRect, CGRect) {
+    let model = Self.library.posed("kaiju.leg", angle: angle, scale: Scale.kaijuScale, KaijuSculpt.leg)
+    func bounds(_ near: Bool) -> CGRect { let (x, lift, lane, _) = step(near)
+      return model.projectedBounds(at: Self.screen(world(x, lane, lift))).cityInset(-2) }
+    return (bounds(false), bounds(true)) }
   var geometry: (world: CityWorldBox, projected: CGRect) { var world: CityWorldBox?, projected = CGRect.null
     forEachPart { _, model, p in let part = model.worldBox(at: .init(x: CGFloat(p.x), y: CGFloat(p.y)), z: CGFloat(p.z))
       (world, projected) = (world.map { $0.union(part) } ?? part, projected.union(model.projectedBounds(at: Self.screen(p)))) }
@@ -540,7 +545,6 @@ struct CityVoxelTitan {
   private static func shoulderZ(_ rise: Int) -> Int { 56 + rise * 7 }
   private static func spruceRoot(_ rise: Int) -> Texel { .init(48, -21, shoulderZ(rise) + 18) }
   func headSocket(at anchor: CGPoint) -> CGPoint { Self.point(SIMD3(-8, chinY - 17, head + 29), at: anchor, angle: yaw) }
-  func runeSocket(at anchor: XYZ) -> XYZ { anchor + turned(heartSocket &+ SIMD3(0, 3, 0)) * Float(Self.scale / Scale.groundTexelsPerWorldUnit) }
   static func shoulderCanopy(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> CGPoint { point(spruceRoot(pose(wake, winking)) &+ SIMD3(3, 0, 45), at: anchor, angle: angle) }
   static func shoulderPerches(at anchor: CGPoint, wake: Double, winking: Bool, angle: Int = CityVoxelTitan.angle) -> [CGPoint] { let shoulder = shoulderZ(pose(wake, winking))
     return [point(SIMD3(-42, -14, shoulder + 19), at: anchor, angle: angle), point(SIMD3(36, -9, shoulder + 17), at: anchor, angle: angle)] }

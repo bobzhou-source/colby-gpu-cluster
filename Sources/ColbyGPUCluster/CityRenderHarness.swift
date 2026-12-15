@@ -357,7 +357,7 @@ import SwiftUI
         var snapshot: ClusterSnapshot, prior: ClusterSnapshot?
         let scenario = options.scenario, finish = ["handoff", "outbreak", "meteor"].contains(scenario)
         switch scenario {
-        case "lease", "backlog", "avenue", "stage", "rebirth", "handoff", "outbreak", "meteor", "shroud":
+        case "lease", "backlog", "thermal", "avenue", "stage", "rebirth", "handoff", "outbreak", "meteor", "shroud":
             snapshot = try replay(scenario, at: options.date, prior: &prior)
         case "civic": snapshot = civicSnapshot(date: options.date)
         case "colby", "canyon": snapshot = colbySnapshot(date: options.date)
@@ -939,6 +939,8 @@ import SwiftUI
         case "lease":
             s.leases = [.init(id: "train", profile: nil, state: "active", jobID: s.nodes[h].jobs.first?.id,
                               jobState: "RUNNING", node: "n15", expiresAt: date.addingTimeInterval(7200))]
+        case "thermal":
+            s.telemetry?.nodes["n2"]?.devices[1].temperatureCelsius = 84
         case "backlog":
             for i in s.nodes.indices {
                 s.nodes[i].gres = s.nodes[i].gres.map { .init(gpuType: $0.gpuType, profile: $0.profile,

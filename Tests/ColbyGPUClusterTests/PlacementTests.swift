@@ -354,6 +354,19 @@ final class CanyonTerrainTests: XCTestCase {
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: CGSize(width: 10000, height: 10000), band: .street)
         renderer.voxelFrame = field
         renderer.gatherCivicLights(into: field, plan: plan)
+        world.interruptObservations()
+        let stale = world.frame(scape: scape, staticPaths: paths, date: date + 1, band: .street, reduceMotion: true)
+        XCTAssertTrue(stale.directives.shroud)
+        let fog = CityVoxelFrame(sample: sample, frame: stale, time: 0, flash: 0, cameraScale: 1, interacting: false)
+        renderer.gatherCivicLights(into: fog, plan: plan)
+        func hasSpring(_ lights: CityVoxelFrame, _ anchor: CityWorldAnchor) -> Bool {
+            let point = IsoProjection.project(anchor.x, anchor.y, CanyonTerrain.waterZ)
+            guard let query = lights.lightQuery(at: point, surfaceZ: CanyonTerrain.waterZ, around: nil) else { return false }
+            return lights.lights(query, extent: 1.8, zRange: 0...0).contains {
+                let rgb = $0.color
+                return (rgb >> 8 & 255) > (rgb & 255) && (rgb & 255) > (rgb >> 16)
+            }
+        }
         for plot in scape.plots where plot.isCivic {
             let pose = try XCTUnwrap(frame.sitePoses[plot.id])
             var queue = CityLiveQueue()
@@ -376,11 +389,8 @@ final class CanyonTerrainTests: XCTestCase {
             if !pose.powered {
                 XCTAssertFalse(pieces.contains { $0.id.hasPrefix("\(islandID).tree.") || $0.id == "\(islandID).rack" })
             }
-            let anchor = pose.site.powerAnchor
-            let point = IsoProjection.project(anchor.x, anchor.y, anchor.z)
-            let query = field.lightQuery(at: point, surfaceZ: anchor.z, around: nil)
-            let lights = query.map { field.lights($0, extent: 1.8, zRange: 0...0) } ?? []
-            XCTAssertEqual(lights.contains { $0.color == 0x65DEFF }, pose.powered, plot.id)
+            XCTAssertEqual(hasSpring(field, pose.site.powerAnchor), pose.powered, plot.id)
+            XCTAssertFalse(hasSpring(fog, pose.site.powerAnchor), plot.id)
         }
     }
 }

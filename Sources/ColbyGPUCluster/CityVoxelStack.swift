@@ -3,7 +3,7 @@ import Foundation
 import simd
 
 enum CityVoxelMaterial: UInt8, Hashable, Sendable {
-    case matte, stone, wood, glass, metal, slate, foliage, meadow
+    case matte, stone, wood, glass, metal, slate, foliage, meadow, hardscape
 }
 
 struct CityVoxelPixel: Sendable {
@@ -202,7 +202,7 @@ struct CityVoxelStack: Sendable {
 
     /// Partition solids, including trim on coincident faces, in authored order. A char pass
     /// replaces only the intersected material; its fresh cut faces lose normals and room IDs.
-    mutating func carve(x: Int, y: Int, z: Int, w: Int, d: Int, h: Int, char: UInt32? = nil) {
+    mutating func carve(x: Int, y: Int, z: Int, w: Int, d: Int, h: Int, char: UInt32? = nil, glow: UInt8 = 0) {
         guard w > 0, d > 0, h > 0, top > Float(z), bottom < Float(z + h) else { return }
         let low = XYZ(Float(x), Float(y), Float(z)), high = low + XYZ(Float(w), Float(d), Float(h))
         var carved: [Box] = []
@@ -217,7 +217,7 @@ struct CityVoxelStack: Sendable {
                 if box.high[axis] > b[axis] { var p = box; p.low[axis] = b[axis]; append(p); box.high[axis] = b[axis] }
             }
             if let char, box.material != .glass {
-                append(.init(low: a, high: b, normal: nil, color: char, material: .slate, emission: 0, emissionGroup: 0, ao: 42)) }
+                append(.init(low: a, high: b, normal: nil, color: char, material: .slate, emission: glow, emissionGroup: 0, ao: 42)) }
         }
         boxes = carved
     }

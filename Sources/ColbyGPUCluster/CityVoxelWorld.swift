@@ -192,14 +192,14 @@ enum CityVoxelProps {
     for z in pitches(5, h - 4, 5) { s.place((x + 4, front + 1, z, w - 8, 1, 3, .metal(0x646570)), (-4, front + 2, z + 1, 5, 1, 1, .metal(0x333640)), (3, front + 2, z + 1, 2, 1, 1, .glass(0x556665))) }
     for y in [-6, -2] { s.paint(x + w - 1, y, 7, 1, 2, 18, .metal(0x3D3E49)) } } }
   static func plotPodium(width: Int, depth: Int, height: Int, ruined: Bool, detailed: Bool) -> Voxels { .sculpt { s in let top = height - 1
-    s.place((1, 1, 0, width - 2, depth - 2, top, .stone(ruined ? 0x6E6467 : 0x847E79)), (0, 0, top, width, depth, 1, .stone(ruined ? 0xA39887 : 0xC5B99F)))
+    s.place((1, 1, 0, width - 2, depth - 2, top, .stone(ruined ? 0x6E6467 : 0x847E79)), (0, 0, top, width, depth, 1, .init(ruined ? 0xA39887 : 0xC5B99F, .hardscape)))
     guard !ruined else { return }
-    let margin = Scale.texels(0.25), joint = Scale.texels(0.10), rim = Ink.stone(0xB0A48D), seam = Ink.stone(0xBDB199)
+    let margin = Scale.texels(0.25), joint = Scale.texels(0.10), rim = Ink(0xB0A48D, .hardscape)
     for x in [margin, width - margin - joint] { s.paint(x, margin, top, joint, depth - 2 * margin, 1, rim) }
     for y in [margin, depth - margin - joint] { s.paint(margin, y, top, width - 2 * margin, joint, 1, rim) }
-    if detailed { let span = Scale.texels(3.2), inset = margin + joint
-      for x in pitches(span, width - inset, span) { s.paint(x, inset, top, joint, depth - 2 * inset, 1, seam) }
-      for y in pitches(span, depth - inset, span) { s.paint(inset, y, top, width - 2 * inset, joint, 1, seam) } } } }
+    if detailed { let spacing = Scale.texels(3.2), inset = margin + joint
+      for x in pitches(spacing, width - inset, spacing) {
+        s.paint(x, inset, top, joint, depth - 2 * inset, 1, .init(0xBDB199, .hardscape)) } } } }
   static let islandTexelsPerUnit = Scale.groundTexelsPerWorldUnit / Scale.islandScale
   static func islandSpillY(depth: Int) -> Int { -(depth / 2) + depth * 42 / 100 }
   static func islandSpillHalfWidth(depth: Int) -> Int { max(4, depth / 23) }
@@ -263,7 +263,9 @@ enum CityVoxelProps {
       let tile = CGRect(x: x, y: y, width: w, height: d), dryCourt = tile.intersects(court)
       let shoulder = supports.contains { $0.intersects(tile) }
       let edge = max(abs(u), abs(v)) + abs(u * v) / 450 + (hash / 31 % 9) - 4
-      let flood = !dryCourt && !shoulder && u > -8 && v > 16 && u + v > 91 - 12 * age + hash % 19
+      let inlet = u > 2 && v > 8 && u + v > 68 - 10 * age + hash % 13
+      let swale = v > 52 && abs(u + 32) < (v - 35) / 3 + age * 2
+      let flood = !dryCourt && !shoulder && (inlet || swale)
       guard edge < 109 - age * 2 || dryCourt || shoulder || flood && edge < 114 else { return }
       let cap = dryCourt || shoulder ? 0 : flood ? max(bottom + 1, waterZ - 3 - hash % 6 - age) : min(0, (74 - edge) / 3 - max(0, age - 1))
       let flooded = cap < waterZ
@@ -649,16 +651,16 @@ struct CityTerrainField {
     private func height(_ i: Int, _ j: Int) -> Int { i >= 0 && i < columns && j >= 0 && j < rows ? Int(heights[j * columns + i]) : 0 }
     private func floor(_ i: Int, _ j: Int, top: Int) -> Int { min(top, height(i + 1, j), height(i, j + 1)) }
     private typealias Cap = Voxels.Paint
-    private static let meadow: [Cap] = [Ink(0x7AA64D, .meadow), Ink(0x76A34B, .meadow), Ink(0x7EA84F, .meadow)], grass: [Cap] = [.leaf(0x68974A), .leaf(0x649349), .leaf(0x6D9A4D)]
+    private static let meadow = Ink(0x6E994D, .meadow), grass = Ink(0x65904B, .meadow)
     private static let alpine: [Cap] = [Ink(0x778772, .slate), Ink(0x81907D, .slate), .leaf(0x648246)], granite: [Cap] = [.stone(0x9DA7AB), .stone(0xA5AFAB), Ink(0x949DA5, .slate)]
     private static let snow: [Cap] = [0xD8E5E6, 0xEDF1E9, 0xDEE6E7], sediment: [Cap] = [.stone(0x9B7250), .stone(0x815A40), .stone(0xA47754)]
     private static let claySeam = Cap.stone(0x665038)
     private static let rock: [Cap] = [Ink(0x727B80, .slate), .stone(0x83898A), .stone(0x84847D)]
-    private func cap(_ i: Int, _ j: Int, top: Int) -> Cap { let tone = Field.hash(i / 3, j / 3, 31), z = CGFloat(top) / texelsPerUnit, t = tone % 3, rise = CGFloat(tone % 4)
+    private func cap(_ i: Int, _ j: Int, top: Int) -> Cap { let z = CGFloat(top) / texelsPerUnit
+      if z <= 3.7 { return z < 1.35 ? Self.meadow : Self.grass }
+      let tone = Field.hash(i / 3, j / 3, 31), t = tone % 3, rise = CGFloat(tone % 4)
       if z > 10.8 && z > 12 + 1.2 * Field.noise(CGFloat(i) / 11, CGFloat(j) / 11, 39) { return Self.snow[t] }
-      if z > 6.2 + rise * 0.24 { return Self.granite[t] }
-      if z > 3.3 + rise * 0.38 || (z > 1 && tone % 7 == 0) || (z > 0.75 && mask[j * columns + i] < 170) { return Self.alpine[t] }
-      return (z < 1.35 ? Self.meadow : Self.grass)[t] }
+      return z > 6.2 + rise * 0.24 ? Self.granite[t] : Self.alpine[t] }
     func makeChunks() -> [Chunk] { var chunks = [Chunk]()
       scanTiles(columns, rows, step: chunkCells) { i, j in if let cell = makeChunk(i, j) { chunks.append(cell) } }
       return chunks }
@@ -694,10 +696,13 @@ struct CityTerrainField {
             if roll & 3 != 1 { CityGround.rim(roll, drop: top - height(i, j), green: true) { low, h, ink in
                 emit(x + width, y + (roll >> 4) % 4, top - low, 1, h, ink, depth: 4) } }
           }
-          if turfed, roll % 7 == 0 {
-            emit(x + 3, y + 2, top, 2, 4, .leaf(0x497D36), depth: 2)
-            emit(x + 5, y + 2, top + 3, 2, 3, .leaf(0xB1C45F), depth: 2)
-            hi.z = max(hi.z, top + 6) } } }
+          if surface.material == .meadow { for cell in pitches(start, i, 3) {
+              let seed = Field.hash(cell, j, 89)
+              guard seed % 5 == 0 else { continue }
+              let gx = (cell - col + seed % min(3, i - cell)) * cellTexels + 2, gy = y + 2 + (seed >> 6) % 4
+              emit(gx, gy, top, 3, 3, .leaf(0x4F773F), depth: 2)
+              emit(gx + 3, gy, top + 2, 2, 3, .leaf(seed % 4 == 0 ? 0xCDC18C : 0x8CA85F), depth: 2)
+              hi.z = max(hi.z, top + 5) } } } }
       guard hi.z > 0 else { return nil }
       let box = CityWorldBox(x: bounds.minX + CGFloat(lo.x) * pitch, y: bounds.minY + CGFloat(lo.y) * pitch,
                    w: CGFloat(hi.x - lo.x) * pitch, d: CGFloat(hi.y - lo.y) * pitch, z0: CGFloat(lo.z) / texelsPerUnit, z1: CGFloat(hi.z) / texelsPerUnit)
@@ -806,13 +811,13 @@ extension CityRenderer {
       let knee = Iso.project(x + dx * bend * 0.17, y + dy * bend * 0.17, rise * 0.6)
       let tip = Iso.project(x + dx * bend * 0.69, y + dy * bend * 0.69, rise)
       grid.addLine(&roots, from: p, to: knee)
-      let lit = length > 0.39 || (!storm && hash & 3 == 1)
-      if lit { grid.addLine(&gold, from: knee, to: tip, cells: length > 0.57 ? 2 : 1) }
+      let lit = length > 0.56 || (!storm && hash & 3 == 1)
+      if lit { grid.addLine(&gold, from: knee, to: tip, cells: !storm && band != .province && length > 0.65 ? 2 : 1) }
       else { grid.addLine(&mids, from: knee, to: tip) }
     } }
     if !roots.isEmpty { context.fill(roots, with: .color(nightified(cityRGB(0x376B3B), sample: sample).opacity(0.74))) }
-    if !mids.isEmpty { context.fill(mids, with: .color(nightified(cityRGB(0xB4CD63), sample: sample).opacity(0.75))) }
-    if !gold.isEmpty { context.fill(gold, with: .color(nightified(cityRGB(0xE4D572), sample: sample).opacity(0.96))) }
+    if !mids.isEmpty { context.fill(mids, with: .color(nightified(cityRGB(storm ? 0x82A05C : 0xB4CD63), sample: sample).opacity(0.75))) }
+    if !gold.isEmpty { context.fill(gold, with: .color(nightified(cityRGB(storm ? 0xABB76C : 0xE4D572), sample: sample).opacity(0.86))) }
   }
 }
 enum CityVoxelTerrain { static func hillFootprint(_ h: CitySceneStaticPaths.Hill) -> CGRect { CGPoint(x: h.x, y: h.y).citySquare(h.radius) }
@@ -920,6 +925,7 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel
           s.facets((x - 1, y, z + h - 1, step + 1, 2, 3, .init(palette[tip], .foliage), normal), (x + 1, y - 1, z + h, 2, step + 1, 2, .init(palette[tip], .foliage), normal)) } } } } }
 extension CityVoxelProps {
   struct BridgeLayout: Sendable { let halfLength, halfWidth, parapet, foundation, pierCentre, pierHalf, cutwater, relief, band: Int
+    var parapetEnd: Int { halfLength - 12 }  // Leave the dry abutment open at both street entries.
     private let columns: [Column]
     private struct Column: Equatable, Sendable { let deck, bottom: Int, wedge: Int? }
     static let current = BridgeLayout()
@@ -957,10 +963,10 @@ extension CityVoxelProps {
             wall.lay(&s, at, low, width, high - low, 3, .stone(high <= 2 ? wetAshlar : ashlar[hash(course, i) % ashlar.count])) } }
         if let wedge { portal.voussoir(&s, wall, y, underside, depth, min(b.band, top - underside), 3 + b.relief, wedge) }
         wall.lay(&s, y, top - 2, depth, 2, 4, .stone(coping)) } }
-    for (row, y) in pitches(-hl, hl, 3).enumerated() { let threshold = y < -hl + 6 || y >= hl - 6, pitch = threshold ? 9 : 6
-      b.deckRuns(from: y, to: min(hl, y + (threshold ? 3 : 2))) { startY, depth, top in let left = -hw - (row & 1) * (pitch / 2)
-        for (stone, x) in pitches(left, hw, pitch).enumerated() { let start = max(-hw, x), tone = threshold ? ashlar[stone % ashlar.count] : cobbles[hash(row, stone) % cobbles.count]
-          s.paint(start, startY, top - 1, min(hw, x + pitch - 1) - start, depth, 1, .stone(tone)) } } }
+    for (row, y) in pitches(-hl, hl, 3).enumerated() { let fade = min(12, y + hl, hl - y)
+      b.deckRuns(from: y, to: min(hl, y + 2)) { startY, depth, top in let left = -hw - (row & 1) * 3
+        for (stone, x) in pitches(left, hw, 6).enumerated() { let start = max(-hw, x), grain = hash(row, stone)
+          if grain % 12 < fade { s.paint(start, startY, top - 1, min(hw, x + 5) - start, depth, 1, .stone(cobbles[grain % cobbles.count])) } } } }
     let walk = Int((Bridge.walkwayWidth * t).rounded())
     for y in pitches(-hl, hl, 8) { b.deckRuns(from: y, to: min(y + 8, hl)) { start, depth, top in let stone: UInt32 = ((y + hl) / 8).isMultiple(of: 2) ? 0xBBAE9D : 0xADA397
         for x in [-hw, hw - walk] { s.paint(x, start, top - 1, walk, depth, 1, .stone(stone)) }
@@ -970,7 +976,7 @@ extension CityVoxelProps {
       for side in [-1, 1] { let nose = VoxelSpan(false, b.pierCentre - side * offset, side == 1 ? face + k : -face - k - 1)
         for z in pitches(footing, top, 4) { nose.lay(&s, -half, z, 2 * half, min(4, top - z), 1, .stone(z < 3 ? wetAshlar : ashlar[(z / 4) & 3])) }
         nose.lay(&s, -half, top - 2, 2 * half, 2, 1, .stone(coping)) } } } }
-  static func bridgeParapet() -> Voxels { .sculpt { s in let b = BridgeLayout.current, hl = b.halfLength, p = b.parapet, x = -p / 2, wall = VoxelSpan(false, 0, x)
+  static func bridgeParapet() -> Voxels { .sculpt { s in let b = BridgeLayout.current, hl = b.parapetEnd, p = b.parapet, x = -p / 2, wall = VoxelSpan(false, 0, x)
     b.deckRuns(from: -hl, to: hl) { y, depth, z in for course in 0..<2 { MasonryGrammar.bond(y, depth, 8, phase: hl + course * 4) { at, width, i in
           wall.lay(&s, at, z + course * 2, width, 2, p, .stone(ashlar[hash(course, i) % ashlar.count])) } }
       s.place((x - 1, y, z + 4, p + 2, depth, 1, .stone(coping)), (-1, y, z + 7, 2, depth, 1, oak)) }

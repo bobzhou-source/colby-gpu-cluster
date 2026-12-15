@@ -35,11 +35,36 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(bridge.end.x, b.box.minX)
         XCTAssertEqual(bridge.start.y, bridge.end.y)
         XCTAssertEqual(bridge.start.z, bridge.end.z)
+        XCTAssertEqual(bridge.bounds.maxZ, b.eave - CityScale.world(18), accuracy: 1e-8)
         XCTAssertEqual(bridge.section(0, of: 2).end, bridge.section(1, of: 2).start)
         let other = try XCTUnwrap(Span.route(from: [a, alternate], to: [b, south], past: [cross.box]))
         XCTAssertEqual(other.start.y, alternate.box.maxY)
         XCTAssertEqual(other.end.y, south.box.minY)
         XCTAssertEqual(other.start.x, other.end.x)
+    }
+
+    func testSkybridgeCapClearsBothEavesAndDocksIntoTheSetbackFacade() throws {
+        typealias Span = CityVoxelBuildings.Skybridge
+        let tiers: [Tier] = [.init(f0: 0, f1: 0.58, inset: 0), .init(f0: 0.58, f1: 1, inset: 0.5)]
+        func dock(_ x: CGFloat, height: CGFloat) -> Span.Dock {
+            let spec = BuildingSpec(ox: 0, oy: 0, bw: 3.5, bd: 3.5, h: height, crackSeed: false, facade: cityRGB(0x95897A), tiers: tiers)
+            let plot = CityPlot(node: node("n1", "H200"), gpuIndex: 1, gpuCount: 1, x: x, y: 0, w: 3.5, d: 3.5,
+                               mode: .lit, buildings: [spec], hasCrane: false)
+            let design = CityVoxelBuildings.Design(plot: plot, building: spec, slot: 0, construction: false)
+            return .init(box: .init(x: x, y: 0, w: 3.5, d: 3.5, z1: height + 3),
+                         eave: CityScale.world(design.wing.z - 4), design: design, tiers: tiers)
+        }
+        let tall = dock(0, height: 12), short = dock(18, height: 8)
+        let bridge = try XCTUnwrap(Span.route(from: [short], to: [tall], past: [tall.box, short.box]))
+        let from = CGPoint(x: bridge.start.x, y: bridge.start.y)
+        let cap = bridge.stack(front: true, light: .night).worldBox(at: from, z: bridge.start.z).maxZ
+        let terraceEave = CityScale.world(CityScale.plotSlabHeightTexels + CityScale.texels(12 * 0.58) - 4)
+        XCTAssertEqual(cap, terraceEave - CityScale.world(18), accuracy: 1e-8)
+        XCTAssertLessThan(cap, short.eave)
+        XCTAssertEqual(cap, bridge.bounds.maxZ, accuracy: 1e-8)
+        XCTAssertEqual(bridge.start.x, tall.box.maxX)
+        let upper = try XCTUnwrap(short.design).tier(inset: 0.5, z: 0)
+        XCTAssertEqual(bridge.end.x, short.box.minX + CityScale.world(upper.x), accuracy: 1e-8)
     }
 
     func testPerNodeConvoyLeavesOtherTiersOpenAndPlacesOwnerFourth() throws {

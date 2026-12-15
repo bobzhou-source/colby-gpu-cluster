@@ -98,7 +98,7 @@ enum CityPixelLighting {
     // Diffuse, glint, dither and warmth, in CityVoxelMaterial order.
     private static let materials: [(diffuse: Float, glint: Float, dither: Float, warmth: Float)] = [
         (1.00, 0.08, 0.065, 0.00), (0.93, 0.09, 0.085, 0.18), (0.96, 0.07, 0.060, 0.48), (1.10, 0.28, 0.035, -0.56),
-        (1.18, 0.24, 0.040, -0.30), (0.99, 0.16, 0.065, -0.37), (1.05, 0.05, 0.090, 0.15), (1.05, 0.05, 0.090, 0.15), ]
+        (1.18, 0.24, 0.040, -0.30), (0.99, 0.16, 0.065, -0.37), (1.05, 0.05, 0.090, 0.15), (1.05, 0.025, 0, 0.15), (0.93, 0.07, 0, 0.24), ]
     private static let dayRamp: [SIMD3<Float>] = [
         SIMD3(0.32, 0.36, 0.50), SIMD3(0.45, 0.49, 0.63), SIMD3(0.59, 0.63, 0.75), SIMD3(0.73, 0.75, 0.84),
         SIMD3(0.86, 0.85, 0.87), SIMD3(0.97, 0.93, 0.90), SIMD3(1.06, 0.99, 0.92), ]
@@ -117,7 +117,7 @@ enum CityPixelLighting {
             let grade = (tint - SIMD3(198, 193, 196)) * (Float(sample.tintAmount) / 255)
             let rain = mix(SIMD3(0.58, 0.69, 0.81), SIMD3(0.78, 0.88, 0.98), night)
             var pigments: [(SIMD3<Float>, SIMD3<Float>)] = []
-            pigments.reserveCapacity(56)
+            pigments.reserveCapacity(materials.count * dayRamp.count)
             for (kind, material) in materials.enumerated() {
                 let warmth = SIMD3<Float>(0.05, 0.016, -0.035) * material.warmth
                 for (i, ramp) in dayRamp.enumerated() {
@@ -157,15 +157,18 @@ enum CityPixelLighting {
                 for x in 0..<width {
                     let index = row + x, p = source[index]
                     guard p.alpha != 0 else { pixels[x] = 0; continue }
-                    let n = p.normal, m = materials[Int(p.material.rawValue)], group = Int(p.emissionGroup)
+                    let kind = Int(p.material.rawValue), n = p.normal, m = materials[kind], group = Int(p.emissionGroup)
                     let base = rgb(group == 0 ? p.color : emission.color(group, reflective: p.color))
                     let ao = Float(p.ao) * (1 / 255), rim = Float(p.rim) * rimScale
                     let angle = max(0, simd_dot(n, sky.orbit)), direct = angle * sky.directional * m.diffuse
                     let tone = sky.ambient * (0.15 + 0.85 * ((1 + n.z) * 0.5)) + direct - 0.28 * ao
                     let bayer = bayerRow ^ (((x & 1) ^ phaseX) * 2)
                     let grain = (Float(bayer) - 1.5) * m.dither * (0.7 + 0.3 * ao)
-                    let band = min(6, max(0, Int(tone * 6 + 0.5 + grain))), ramp = sky.ramps[Int(p.material.rawValue) * 7 + band]
+                    // Broad terrain materials blend neighboring tones instead of projecting the Bayer lattice.
+                    let rank = min(6, max(0, tone * 6 + (m.dither == 0 ? 0 : 0.5 + grain))), band = Int(rank), ramp = sky.ramps[kind * 7 + band]
                     var color = base * ramp.scale + ramp.lift
+                    if m.dither == 0, band < 6 { let next = sky.ramps[kind * 7 + band + 1]
+                        color = mix(color, base * next.scale + next.lift, rank - Float(band)) }
                     color += color * sky.directTint * direct
                     if rim > 0 {
                         color = mix(color, sky.ink, rim * (0.64 - 0.23 * angle))

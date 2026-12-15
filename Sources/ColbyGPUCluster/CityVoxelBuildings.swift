@@ -382,14 +382,19 @@ enum CityVoxelBuildings {
       mount(.cooler, .init(p.x, p.y), footprint(11, 10), zBias: -3) }
     return layout }
   struct Skybridge {
-    static let halfWidth = 26, overhang = 5, drop = 94, ridge = 57
+    static let halfWidth = 26, overhang = 5, corniceDrop = 4, clearance = 18
+    private static let roofBase = 39, roofCourses = 6, courseRise = 3
+    static let ridge = roofBase + roofCourses * courseRise
     let start, end: CityWorldAnchor, alongX: Bool
+    // Use a segmental arch under low galleries, retaining the truck envelope below the spring.
+    private static func vaultDepth(_ z: CGFloat) -> Int { min(94, Scale.texels(z) - Scale.Vehicle.serviceTruck.heightTexels - 2) }
+    var drop: Int { Self.vaultDepth(start.z) }
     var length: CGFloat { alongX ? end.x - start.x : end.y - start.y }
     var run: Int { Int((length * texels - 1e-8).rounded(.up)) }
     private static var margin: CGFloat { Scale.world(halfWidth + overhang) }
     var bounds: CityWorldBox { let r = Self.margin
       return .init(minX: start.x - (alongX ? 0 : r), maxX: end.x + (alongX ? 0 : r), minY: start.y - (alongX ? r : 0), maxY: end.y + (alongX ? r : 0),
-                   minZ: start.z - Scale.world(Self.drop), maxZ: start.z + Scale.world(Self.ridge)) }
+                   minZ: start.z - Scale.world(drop), maxZ: start.z + Scale.world(Self.ridge)) }
     func foot(_ t: CGFloat, lane: Int = 0, height: Int = 0) -> CityWorldAnchor { let a = t * length, b = Scale.world(lane)
       return .init(x: start.x + (alongX ? a : b), y: start.y + (alongX ? b : a), z: start.z + Scale.world(height)) }
     func section(_ i: Int, of n: Int) -> Self {
@@ -398,6 +403,9 @@ enum CityVoxelBuildings {
     struct Dock {
       let box: CityWorldBox, eave: CGFloat
       var design: Design? = nil, tiers: [Tier] = []
+      func clearTop(_ top: CGFloat) -> CGFloat {
+        guard let design, let tier = tiers.first(where: { Scale.world(design.level($0.f1) + slab) >= top - Scale.world(ridge) }) else { return top }
+        return min(top, Scale.world(design.level(tier.f1) + slab - corniceDrop - clearance)) }
       func wall(_ z: CGFloat, _ alongX: Bool, _ positive: Bool) -> CGRect {
         guard let d = design else { return box.footprint }
         let tier = tiers.first { Scale.world(d.level($0.f1) + slab) >= z }, s = d.tier(inset: tier?.inset ?? 0, z: 0)
@@ -407,15 +415,23 @@ enum CityVoxelBuildings {
     static func route(from sources: [Dock], to targets: [Dock], past blocks: [CityWorldBox]) -> Self? {
       var best: Self?, score = CGFloat.infinity
       for a in sources { for b in targets {
-        let z = min(a.eave, b.eave) - Scale.world(ridge), low = z - Scale.world(drop)
-        guard low > Scale.Vehicle.serviceTruck.height, low > max(a.box.minZ, b.box.minZ) else { continue }
+        let eave = min(a.eave, b.eave)
+        // Allow a full storey of visible wall behind a pitched roof's foreground overhang.
+        let reveal: CGFloat = a.design != nil && b.design != nil && eave >= 9 ? 2.5 : 0
+        var topZ = eave - Scale.world(clearance) - reveal
+        // A taller pavilion can land on a setback storey; keep its terrace cornice clear too.
+        while true { let next = min(a.clearTop(topZ), b.clearTop(topZ))
+          if next == topZ { break }
+          topZ = next }
+        let z = topZ - Scale.world(ridge), depth = vaultDepth(z)
+        guard depth >= 28, z - Scale.world(depth) > max(a.box.minZ, b.box.minZ) else { continue }
         for axis in [true, false] {
           func u(_ r: CGRect) -> CGFloat { axis ? r.minX : r.minY }
           func v(_ r: CGRect) -> CGFloat { axis ? r.minY : r.minX }
           func far(_ r: CGRect) -> CGFloat { axis ? r.maxX : r.maxY }
           func edge(_ r: CGRect) -> CGFloat { axis ? r.maxY : r.maxX }
           let (near, farDock) = u(a.box.footprint) < u(b.box.footprint) ? (a, b) : (b, a)
-          let l = near.wall(z, axis, true), r = farDock.wall(z, axis, false), start = far(l), end = u(r)
+          let l = near.wall(topZ, axis, true), r = farDock.wall(topZ, axis, false), start = far(l), end = u(r)
           // A suspended gallery crosses a street, not a district. Never fly over a third roof.
           guard end - start >= Scale.world(44), end - start <= 36, end - start < score else { continue }
           var left = max(v(l), v(r)) + margin
@@ -429,7 +445,7 @@ enum CityVoxelBuildings {
               if v(rect) - pad <= left { next = max(next, edge(rect) + pad) } else { limit = min(limit, v(rect) - pad) } }
             if next > left { left = next; continue }
             // Among clear corridors prefer the one whose soffit is visible past the foreground roofs.
-            for c in [(left + limit) / 2, limit] {
+            for c in [limit, (left + limit) / 2] {
               func dock(_ t: CGFloat) -> CityWorldAnchor { .init(x: axis ? t : c, y: axis ? c : t, z: z) }
               let candidate = Self(start: dock(start), end: dock(end), alongX: axis)
               var cost = end - start
@@ -448,22 +464,23 @@ enum CityVoxelBuildings {
       let deck = VoxelSpan(alongX, 0, -half), face = VoxelSpan(alongX, 0, front ? half - 7 : -half + 7, back: !front)
       let pane = Voxels.Paint.glass(light.color(reflective: 0xc49a69, warm: 0xffbc6a), light.emission(190))
       if front {
-        deck.lay(&s, 0, 35, run, 4, 2 * half + 8, .stone(stone.cap), out: -4)
-        for i in 0..<6 { deck.lay(&s, 0, 39 + 3 * i, run, 3, 2 * (half + 5 - i * 5), .init(i == 5 ? 0x947452 : i & 1 == 0 ? 0x405267 : 0x526476, .slate), out: i * 5 - 5) }
+        deck.lay(&s, 0, Self.roofBase - 4, run, 4, 2 * half + 8, .stone(stone.cap), out: -4)
+        for i in 0..<Self.roofCourses { let edge = i * 5 - Self.overhang, tint: UInt32 = i == Self.roofCourses - 1 ? 0x947452 : i & 1 == 0 ? 0x405267 : 0x526476
+          deck.lay(&s, 0, Self.roofBase + Self.courseRise * i, run, Self.courseRise, 2 * (half - edge), .init(tint, .slate), out: edge) }
       } else {
         deck.lay(&s, 0, -9, run, 5, 2 * half + 4, .stone(0x746865), out: -2)
         deck.lay(&s, 0, -4, run, 4, 2 * half, .stone(stone.cap)) }
       for i in 0..<n { let x = run * i / n, width = run * (i + 1) / n - x, bays = max(1, width / 42)
         if !front {
           let vault = VoxelSpan(alongX, 0, 1 - half)
-          MasonryGrammar(stone: 0x675852, cap: 0x917664).arch(&s, vault, x, -Self.drop, width, 70, 8, 2 * half - 2, deck: -9)
+          MasonryGrammar(stone: 0x675852, cap: 0x917664).arch(&s, vault, x, -drop, width, drop - 24, 8, 2 * half - 2, deck: -9)
           let rim = VoxelSpan(alongX, 0, half - 1)
-          stone.arch(&s, rim, x, -Self.drop, width, 70, 12, 4)
+          stone.arch(&s, rim, x, -drop, width, drop - 24, 12, 4)
           rim.lay(&s, x + width / 2 - 8, -28, 16, 21, 5, .stone(stone.cap))
         }
         for edge in [x, x + width - 8] {
-          face.lay(&s, edge, -78, 8, 113, 8, .stone(stone.stone))
-          for k in 0..<4 { face.lay(&s, edge - k, -Self.drop + k * 5, 8 + k * 2, 5, 8 + k, .stone(k == 1 ? stone.stone : stone.cap)) } }
+          face.lay(&s, edge, 16 - drop, 8, drop + 19, 8, .stone(stone.stone))
+          for k in 0..<4 { face.lay(&s, edge - k, -drop + k * 5, 8 + k * 2, 5, 8 + k, .stone(k == 1 ? stone.stone : stone.cap)) } }
         for j in 0..<bays { let u = x + 6 + (width - 12) * j / bays, w = x + 6 + (width - 12) * (j + 1) / bays - u
           let opening = VoxelSpan(alongX, u + 3, face.v, back: !front)
           stone.window(&s, opening, 4, w - 6, 27, pane, 0x543F37, recess: 4) } } } }
@@ -539,7 +556,8 @@ enum CityVoxelBuildings {
     func source(_ p: XYZ, _ tint: UInt32, _ radius: Float, _ power: Float) -> CityPixelLight { .init(position: p, color: tint, radius: radius, intensity: night * power) }
     if activity.ruin == .quarantined { guard activity.warning != 0 else { return [] }
       return [.init(position: design.doorLamp, color: gold, radius: 68, intensity: night * Float(activity.warning) * 0.07)] }
-    var lights = [source(design.doorLamp, cold ? 0x91aab8 : gold, 116, cold ? 0.12 : activity.state == .allocated ? 0.60 : 0.40)]
+    guard activity.state == .allocated else { return [] }
+    var lights = [source(design.doorLamp, cold ? 0x91aab8 : gold, 116, cold ? 0.12 : 0.60)]
     plan?.appendLights(to: &lights, emission: activity.emission)
     guard complete, activity.owner || era == .citadel else { return lights }
     let layout = planned ?? roofLayout(design: design, building: building, activity: activity, era: era, telemetry: false)
@@ -547,10 +565,10 @@ enum CityVoxelBuildings {
     if era == .citadel, let crown = layout.crown { let top = design.spireTop(on: design.top(building: building), crown: crown)
       lights.append(source(SIMD3(Float(crown.x), Float(crown.y), Float(top - 8)), beaconGold, 170, 0.95)) }
     return lights }
-  static func collapseTop(height: Int, stage: AbandonmentStage) -> Int { Ruins.shellTop(bottom: slab + plinth, eave: slab + height, stage: stage) }
+  static func collapseTop(height: Int, stage: AbandonmentStage) -> Int { Ruins.shellTop(bottom: slab, eave: slab + height, stage: stage) }
   static func collapse(design: Design, height: Int) -> StructuralDamage {
     let wing = design.wing, frontage = RoofSpan(x: wing.x, y: wing.y, w: design.crossWing ? wing.frontWidth : wing.w, d: wing.d, z: slab + height)
-    return .init(span: frontage, bottom: slab + plinth, seed: design.seed, entrance: design.doorX) }
+    return .init(span: frontage, bottom: slab, seed: design.seed, entrance: design.doorX) }
   static func warningVent(design: Design, building: BuildingSpec, height: Int, complete: Bool, layout: RoofLayout?) -> Texel {
     let roof = complete ? design.top(building: building) : stalledRoof(design, building: building, height: height), vent = design.chimney(on: roof)
     if complete { return layout?.point(for: .chimney) ?? vent }
@@ -564,13 +582,13 @@ enum CityVoxelBuildings {
       ? scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) : nil
     var painter = Painter(design: design, activity: activity, era: complete && healthy && layer != .shell ? era : .idle, scaffoldFace: layer == .shell ? nil : scaffold?.design.scaffoldFace)
     if layer == .fittings && !healthy { return painter.stack }
-    if layer != .fittings && decay != .reclaimed { painter.foundation() }
     if ruin == .collapsed || decay.removesBuildings {
       let main = decay == .reclaimed ? StructuralDamage(span: design.wing, bottom: slab, seed: design.seed) : collapse(design: design, height: height)
       main.collapse(&painter.stack, stage: decay)
       if design.crossWing && decay != .reclaimed { let rear = design.wing.returnWing(top: slab + height * 3 / 4)
-        StructuralDamage(span: rear, bottom: slab + plinth, seed: design.seed ^ 0x9E37_79B9).collapse(&painter.stack, stage: decay) }
+        StructuralDamage(span: rear, bottom: slab, seed: design.seed ^ 0x9E37_79B9).collapse(&painter.stack, stage: decay) }
       return painter.stack }
+    if layer != .fittings { painter.foundation() }
     if !complete && activity.state == .building && healthy { painter.risingShell(height: height)
       if let scaffold { painter.scaffold(scaffold) }
       return painter.stack }
@@ -1023,8 +1041,13 @@ struct BuildingPlan: Sendable {
       plans.append(plan) }
     return plans }
   func appendLights(to lights: inout [CityPixelLight], emission: RoomEmissionMask) { guard emission.hasRooms else { return }
-    let color = emission.material.warm, power = Float(emission.light.amount) * (emission.material.stalled ? 0.045 : 0.13)
-    for socket in apertures where emission.contains(socket.room.index + 1) { lights.append(.init(position: .init(socket.position), color: color, radius: 56, intensity: power)) } } }
+    let power = Float(emission.light.amount) * (emission.material.stalled ? 0.045 : 0.32)
+    var faces = 0
+    for socket in apertures where emission.contains(socket.room.index + 1) { let face = socket.side ? 2 : 1
+      guard faces & face == 0 else { continue }
+      let p = XYZ(socket.position) + (socket.side ? XYZ(18, 0, 0) : XYZ(0, 18, 0))
+      lights.append(.init(position: p, color: emission.roomTint(socket.room.index + 1), radius: p.z < 72 ? 94 : 70, intensity: power))
+      faces |= face; if faces == 3 { break } } } }
 extension CityWorldAnchor { func offset(texels p: Texel) -> Self { .init(x: x + Scale.world(p.x), y: y + Scale.world(p.y), z: z + Scale.world(p.z)) } }
 // Group zero passes through. Rooms are one-based and hardware counts down from UInt16.max.
 struct RoomEmissionMask: Hashable, Sendable {
@@ -1035,7 +1058,7 @@ struct RoomEmissionMask: Hashable, Sendable {
   static let empty = Self(plan: nil, occupied: [], powered: false, light: .init(darkness: 0))
   let light: CityWindowLight
   private(set) var material: Material
-  private let words: [UInt64]
+  private let words: [UInt64], palettePhase: Int?
   var hasRooms: Bool { !words.isEmpty }
   var roomCount: Int { words.reduce(0) { $0 + $1.nonzeroBitCount } }
   var hardwareOnly: Self { .init(plan: nil, occupied: [], powered: true, light: light, material: material) }
@@ -1044,15 +1067,28 @@ struct RoomEmissionMask: Hashable, Sendable {
     var mask = self
     mask.material = Material(heat: material.heat, stalled: material.stalled)
     return mask }
-  init(plan: BuildingPlan?, occupied: Set<RoomID>, powered: Bool, light: CityWindowLight, material: Material = Material()) {
+  init(plan: BuildingPlan?, occupied: Set<RoomID>, powered: Bool, light: CityWindowLight, material: Material = Material(), visualFill: Double? = nil) {
     (self.light, self.material) = powered ? (light, material) : (CityWindowLight(darkness: 0), Material())
+    let palette = powered && visualFill != nil ? plan?.pavilion.map { Int($0.design.seed & 255) } : nil
     var bits: [UInt64] = []
     if powered && light.isOn, let plan, plan.operational, !occupied.isEmpty { for room in plan.rooms where occupied.contains(room.id) {
       if bits.isEmpty { bits = Array(repeating: 0, count: (plan.rooms.count + 63) / 64) }
       bits[room.id.index >> 6] |= 1 << (room.id.index & 63) } }
-    words = bits }
+    // Crew is capped per GPU. Project memory occupancy onto physical bays, staffed rooms first.
+    if let visualFill, let phase = palette, let plan, !bits.isEmpty {
+      let count = plan.rooms.count, staffed = bits.reduce(0) { $0 + $1.nonzeroBitCount }
+      let fill = min(1, max(visualFill, Double(staffed) / Double(count)))
+      let used = Int((Double(count) * fill).rounded()), lit = max(1, min(used * 3 / 4, Int((Double(used) * (0.45 + 0.30 * fill)).rounded())))
+      let domain = 1 << (Int.bitWidth - (count - 1).leadingZeroBitCount), step = 13 + 2 * (phase >> 4)
+      var remaining = abs(lit - staffed)
+      for j in 0..<domain { if remaining == 0 { break }
+        let i = (j * step + phase) & (domain - 1), bit = UInt64(1) << (i & 63)
+        if i < count && (bits[i >> 6] & bit == 0) == (lit > staffed) { bits[i >> 6] ^= bit; remaining -= 1 } } }
+    (words, palettePhase) = (bits, bits.isEmpty ? nil : palette) }
   func contains(_ group: Int) -> Bool { let i = group - 1
     return i >= 0 && i >> 6 < words.count && words[i >> 6] & (1 << (i & 63)) != 0 }
+  fileprivate func roomTint(_ group: Int) -> UInt32 { guard let phase = palettePhase, !material.stalled else { return material.warm }
+    return switch (group ^ (group >> 2) ^ phase) % 3 { case 0: 0xff872b; case 1: 0xffb755; default: 0xffdf9a } }
   func color(_ group: Int, reflective: UInt32) -> UInt32 { func tint(_ pigment: UInt32) -> UInt32 { light.color(reflective: reflective, warm: pigment) }
     switch UInt16(group) {
     case Self.fins: return material.heatLight.color(reflective: reflective, warm: 0xdd864b)
@@ -1061,7 +1097,7 @@ struct RoomEmissionMask: Hashable, Sendable {
     case Self.ownerLamp: return material.owner ? tint(0xffb43b) : reflective
     case Self.lantern, Self.beacon: return tint(material.stalled ? 0x91aab8 : group == Int(Self.lantern) ? 0xffbe63 : 0xffd27a)
     case Self.transom: return material.running ? tint(0xe4aa46) : reflective
-    default: return contains(group) ? tint(material.warm) : reflective } }
+    default: return contains(group) ? tint(roomTint(group)) : reflective } }
   func emission(_ group: Int, maximum: UInt8) -> UInt8 { let intensity: Int
     switch UInt16(group) {
     case 0: return maximum
@@ -1071,5 +1107,5 @@ struct RoomEmissionMask: Hashable, Sendable {
     case Self.transom: intensity = material.running ? Int(maximum) : 0
     case Self.beacon, Self.lantern: intensity = material.stalled ? 35 : Int(maximum)
     default: guard contains(group) else { return 0 }
-      intensity = material.stalled ? 45 : min(255, Int(maximum) + material.heat * 12) }
+      intensity = material.stalled ? 45 : min(255, Int(maximum) + (palettePhase == nil ? 0 : 51) + material.heat * 12) }
     return light.emission(material.warning > 0 ? intensity * material.warning / 8 : intensity) } }

@@ -455,37 +455,51 @@ import SwiftUI
         return pose }
     private func vantage(_ paths: CitySceneStaticPaths, _ plots: [CityPlot], _ id: String?) -> KaijuPose? {
         if let id, plans[id]?.isEmpty != false || planBlocked.contains(id) { return nil }
-        let blockers = CityOccupancy.TagTable([.building, .shop, .terrain, .river, .bridge, .woodland, .campground])
+        let blockers = CityOccupancy.TagTable([.plot, .building, .shop, .terrain, .river, .bridge, .woodland, .tree, .campground])
         var best: KaijuPose?, score = CGFloat.infinity
-        // Aim along a stamp bearing so the body, open jaw and hit are collinear. Try the visible east wall first.
-        for (rank, yaw) in [6, 7, 5, 8, 14, 15, 13, 12].enumerated() {
-            let cost = CGFloat(rank) * 1.5, east = yaw < 10, heading: CGFloat = east ? -1 : 1
+        // Prefer a broadside view, but rotate onto the camera side when roofs hide the stance.
+        for (rank, yaw) in [8, 9, 7, 6, 5, 12, 11, 13, 14, 15].enumerated() {
+            let cost = CGFloat(rank) * 0.75, east = yaw < 10, heading: CGFloat = east ? -1 : 1
             if cost >= score { break }
             let a = CityVoxelStack.heading(angleStep: yaw), forward = CGVector(dx: cos(a), dy: sin(a))
-            let sample = KaijuPose(x: 0, y: 0, heading: heading, bob: 0, stride: 0, liveliness: 0, target: CGPoint.zero.cityShift(forward, 1))
+            var sample = KaijuPose(x: 0, y: 0, heading: heading, bob: 0, stride: 0, liveliness: 0, target: CGPoint.zero.cityShift(forward, 1))
             let extent = KaijuRig(sample, still: true).strikeFootprint
+            sample.skyBeam = 1
+            let loaded = KaijuRig(sample, still: true), (left, right) = loaded.strikeLegs
+            let jaw = loaded.mouth, muzzleZ = CGFloat(jaw.z), height = loaded.geometry.world.maxZ
             for p in plots where !p.isCivic && (id == nil || p.id == id) && !planBlocked.contains(p.id) {
                 for plan in plans[p.id] ?? [] where plan.operational {
                     guard let m = plan.pavilion, let roof = plan.roofSockets.first?.anchor.z else { continue }
                     let z = min(CityScale.world(m.height - 5), (roof - CityScale.plotSlabHeight) * 0.78)
-                    let level = CityScale.texels(z) + CityScale.plotSlabHeightTexels, hitZ = z + CityScale.plotSlabHeight
+                    let level = CityScale.texels(z) + CityScale.plotSlabHeightTexels, hitZ = CityScale.world(level)
                     guard z > 2, let tier = m.tiers.first(where: { $0.span.z >= level }),
                           let hall = tier.halls.last(where: { $0.bottom <= level && level <= $0.span.z && (east || $0.span.x == tier.span.x) }) else { continue }
                     let wall = hall.shape.wall(east).0, at = Pavilion.origin(plot: p, building: p.buildings[plan.id.slot])
-                    let socket = wall.point(east, (east ? wall.d : wall.w) / 2, level, out: 2)
-                    let target = CGPoint(x: at.x + CityScale.world(socket.x), y: at.y + CityScale.world(socket.y))
-                    for range: CGFloat in [15.95, 14, 12] {
-                        var grade = cost + abs(hitZ - 11) * 0.65 + (16 - range)
-                        if grade >= score { break }
-                        let base = target.cityShift(forward, -range), body = extent.offsetBy(dx: base.x, dy: base.y)
-                        guard paths.groundWorldBounds.contains(body), paths.occupancy.isClear(body, against: blockers) else { continue }
-                        let pose = KaijuPose(x: base.x, y: base.y, heading: heading, bob: 0, stride: 0, liveliness: 0, target: target, strike: plan.id, targetZ: hitZ)
-                        let jaw = KaijuRig(pose, still: true).mouth, from = KaijuRig.screen(jaw), hit = IsoProjection.project(target.x, target.y, hitZ)
-                        for other in buildingPlans.values where other.id != plan.id {
-                            let b = other.physicalBounds
-                            if b.footprint.intersects(body) || b.maxZ >= min(10, hitZ) && citySegmentIntersects(target, base, b.footprint) { grade = .infinity; break }
-                            if b.centroidKey > target.x + target.y && citySegmentIntersects(hit, from, b.projectedBounds.cityInset(-6)) { grade += 10 } }
-                        if grade < score { (score, best) = (grade, pose) }
+                    for lane: CGFloat in [0.5, 0.3, 0.7] {
+                        let socket = wall.point(east, Int(CGFloat(east ? wall.d : wall.w) * lane), level, out: 2)
+                        let target = CGPoint(x: at.x + CityScale.world(socket.x), y: at.y + CityScale.world(socket.y))
+                        for range: CGFloat in [15, 16, 14, 17, 13, 18, 12] {
+                            let grade = cost + abs(hitZ - 11) * 0.65 + abs(15 - range) + abs(lane - 0.5) * 2
+                            if grade >= score { break }
+                            let base = target.cityShift(forward, -range), body = extent.offsetBy(dx: base.x, dy: base.y)
+                            guard paths.groundWorldBounds.contains(body), paths.occupancy.isClear(body, against: blockers) else { continue }
+                            let delta = IsoProjection.project(base.x, base.y), dx = delta.x - IsoProjection.ox, dy = delta.y - IsoProjection.oy
+                            let legs = (left.offsetBy(dx: dx, dy: dy), right.offsetBy(dx: dx, dy: dy)), stand = body.cityBox(0, height)
+                            let muzzle = CGPoint(x: base.x + CGFloat(jaw.x), y: base.y + CGFloat(jaw.y))
+                            let from = IsoProjection.project(muzzle.x, muzzle.y, muzzleZ), hit = IsoProjection.project(target.x, target.y, hitZ)
+                            let beam = CGRect.citySpan(target, muzzle).cityBox(min(muzzleZ, hitZ), max(muzzleZ, hitZ))
+                            guard !buildingPlans.values.contains(where: { other in
+                                let b = other.physicalBounds, screen = b.projectedBounds.cityInset(-2)
+                                if b.footprint.intersects(body) { return true }
+                                // Include the target's roof: a clear footprint alone doesn't make an open shot.
+                                if CityWorldBox.isBehind(b, stand) != true, screen.intersects(legs.0) || screen.intersects(legs.1) { return true }
+                                guard other.id != plan.id else { return false }
+                                return b.maxZ >= beam.minZ && citySegmentIntersects(muzzle, target, b.footprint)
+                                    || CityWorldBox.isBehind(b, beam) != true && citySegmentIntersects(from, hit, screen)
+                            }) else { continue }
+                            (score, best) = (grade, .init(x: base.x, y: base.y, heading: heading, bob: 0, stride: 0, liveliness: 0,
+                                                          target: target, strike: plan.id, targetZ: hitZ))
+                        }
                     } } } }
         return best }
     private func ripple(_ k: Director.KaijuPose, _ agents: CityAgentSystem, _ scape: CityScape, _ paths: CitySceneStaticPaths, _ date: Date) {
@@ -749,7 +763,7 @@ struct CityLiveQueue {
 }
 enum CitySiteSuccession {
     static let scale: CGFloat = 3, vacantHeight: CGFloat = 2
-    private static let gravel: [UInt32] = [0xAC9472, 0xBDA482, 0xA18A6D, 0xCEB38D]
+    private static let gravel: [UInt32] = [0xA19887, 0xB7AA94, 0x958875, 0xC6B9A2]
     private static let civicMoss: [UInt32] = [0x647A54, 0x738659, 0x859264, 0x9BA48B], verge: [UInt32] = [0x778D56, 0x879766, 0x929D72, 0x9BA499]
     // A single non-emissive stamp per size, age and seed. Keep the street-level outline ragged at every age.
     static func vacant(width w: Int, depth d: Int, stage: AbandonmentStage, variant: Int) -> CityVoxelStack {
@@ -759,35 +773,33 @@ enum CitySiteSuccession {
         var rng = CityRandom.Mulberry32(seed: seed)
         func roll(_ n: Int) -> Int { Int(rng.next() * Double(n)) }
         let x = w / 6, y = d / 6, a = w - 2 * x, b = d - 2 * y
-        let ruins = StructuralDamage(span: .init(x: x, y: y, w: a, d: b, z: min(a, b) / 2), bottom: 1, seed: seed)
-        if !reclaimed { s.lay(.stone(age < 2 ? 0xB49B79 : 0x99916B), (2, 1, 0, w - 4, d - 2, 1), (1, 5, 0, w - 2, d - 11, 1)) }
+        if !reclaimed { s.lay(.init(age < 2 ? 0xAA9B84 : 0x999374, .hardscape), (2, 1, 0, w - 4, d - 2, 1), (1, 5, 0, w - 2, d - 11, 1)) }
         for i in 0..<w * d / (reclaimed ? 90 : 145) { let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
-            s.paint(px, py, 1, 2 + roll(5), 1 + roll(4), 1, green ? .leaf(CityGround.greens[roll(4)]) : .stone(gravel[roll(4)])) }
+            s.paint(px, py, green ? 1 : 0, 2 + roll(5), 1 + roll(4), 1, green ? .leaf(CityGround.greens[roll(4)]) : .init(gravel[roll(4)], .hardscape)) }
         if slab {
-            s.place((x, y + 2, 1, a, b - 4, 3, .stone(0x9E9785)), (x + 2, y, 1, a - 4, b, 3, .stone(0xAAA18E)))
-            for i in 0..<a * b / 190 { s.paint(x + 4 + roll(a - 10), y + 4 + roll(b - 10), 4, 1 + roll(5), 1 + roll(3), 1, .stone(i % 4 == 0 ? 0xBBB3A0 : 0xA49B87)) }
-            // Broken transverse joints, stepped fissures and separable slab panels.
-            for i in 0..<(2 + age) { var px = x + a * (i + 1) / (3 + age)
-                let end = min(b - 2, d / (age == 0 ? 3 : 2) + roll(d / 5))
+            s.place((x, y + 2, 1, a, b - 4, 3, .init(0x969085, .hardscape)), (x + 2, y, 1, a - 4, b, 3, .init(0xADA79A, .hardscape)))
+            for i in 0..<a * b / 210 { s.paint(x + 4 + roll(a - 10), y + 4 + roll(b - 10), 3, 1 + roll(5), 1 + roll(3), 1, .init(i % 4 == 0 ? 0xBBB2A0 : 0xA59D8D, .hardscape)) }
+            for i in 0..<(1 + age) { var px = x + a * (i + 1) / (2 + age) + roll(a / 10) - a / 20
+                let end = min(b - 2, d / (age == 0 ? 4 : 2) + roll(d / 5)), fissure = CityVoxelStack.Paint(0x716C60, .hardscape)
                 for py in stride(from: y + (i % 2 == 0 ? 1 : b - end), to: y + (i % 2 == 0 ? end : b - 1), by: 3) {
-                    px = min(x + a - 5, max(x + 4, px + roll(5) - 2))
-                    if age > 0 { ruins.carve(&s, px, py, 4 - age, 2 + age, 4, age + 1) }
-                    s.paint(px, py, 4 - age, 2 + age, 4, 1, .stone(0x716C60))
-                    if age > 0, py % 5 == 0 { s.paint(px + 2, py, 4, 5, 1, 1, .stone(0x827B69)) } } }
-            for side in 0..<2 { for run in 0..<max(1, y / 5 - 1) {
-                let px = w / 2 + side * max(8, w / 10) - 4 + run / 2, py = d - 5 - 5 * run
-                s.place((px, py, 2, 4, 5, 1, .stone(0x867052)), (px + 4, py, 2, 2, 5, 1, .stone(0xCEB087))) } }
+                    let q = min(x + a - 5, max(x + 4, px + roll(5) - 2))
+                    s.paint(min(px, q), py, 3, abs(px - q) + 1, 1, 1, fissure)
+                    s.paint(q, py, 3, 1 + age / 2, 3, 1, fissure)
+                    px = q } }
+            for i in 0..<max(4, a / 9) { let span = 4 + roll(a / 6), rise = 1 + roll(3)
+                let px = x + 2 + roll(a - span - 4), py = y + b - 3 - rise - roll(b / 7)
+                s.paint(px, py, 3, span, rise, 1, .init(i % 3 == 0 ? 0x9B8B73 : 0xA69984, .hardscape)) }
             for (px, py) in [(x - 4, y - 4), (x + a + 3, y - 4), (x - 4, y + b + 3), (x + a + 3, y + b + 3)] where age < 2 || (px + py) % 3 == 0 {
                 s.paint(px, py, 1, 2, 2, age == 2 ? 4 : 10, .timber(0x846145))
-                if age < 2 { s.paint(px, py, 8, 2, 2, 2, .timber(age == 0 ? 0xD28D59 : 0xAF865D)) } }
+                if age < 2 { s.paint(px, py, 8, 2, 2, 2, .timber(0xD2B995)) } }
             s.place((0, 0, 1, 6, 7, 6, .metal(0x70766E)), (-1, -1, 7, 8, 9, 1, .metal(0x989889)), x: max(2, x - 9), y: y + b - 4)
         } else {
-            ruins.collapse(&s, stage: stage, cold: true)
+            StructuralDamage(span: .init(x: x, y: y, w: a, d: b, z: min(a, b) / 2), bottom: 1, seed: seed).collapse(&s, stage: stage, cold: true)
         }
         for i in 0..<max(4, w * d / [1700, 590, 290, 210, 125][age]) {
             let px = 6 + roll(w - 13), py = 6 + roll(d - 13), inside = px >= x && px < x + a && py >= y && py < y + b
             if inside && age == 0 { continue }
-            let z = inside && slab ? 5 : 1, green = CityGround.greens[roll(4)], width = 4 + roll(3), depth = 3 + roll(4)
+            let z = inside && slab ? 4 : 1, green = CityGround.greens[roll(4)], width = 4 + roll(3), depth = 3 + roll(4)
             CityGround.clump(&s, px - width / 2, py - depth / 2, z, width, depth, green, tuft: 2 + roll(2 + age))
             if age >= 2, i % 11 == 3 { CityVoxelRuins.sapling(&s, x: px, y: py, z: z, size: 10 + roll(7)) }
             if age > 0, i % 4 == 1 { s.paint(px, py, z + 4, 2, 2, 1, .leaf(i % 3 == 1 ? 0xDABA66 : 0xC4A0AF)) } }

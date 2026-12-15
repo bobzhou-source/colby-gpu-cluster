@@ -222,8 +222,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     func night(_ token: RGB, _ attenuation: Double = 1) -> Color { CityPalette.nightify(token, night: sample.night * attenuation).color }
     func surface(_ day: Int, _ night: Int) -> Color {
         CityPalette.surface(day: cityRGB(day), night: cityRGB(night), sample: sample, nightAttenuation: 1, daylightLift: CityPalette.surfaceDaylightLift).color }
-    private static let meadow = cityRGB(0x65A63F), washColors = [cityRGB(0x1D6845), cityRGB(0x42AA48), cityRGB(0xC4D96D)]
-    private static let grassColors = [0x33783F, 0x78B84B, 0xBCDB65, 0xFFA7BB, 0xFFDB73, 0xFAEBCD]
+    private static let meadow = cityRGB(0x639B47), washColors = [cityRGB(0x446B43), cityRGB(0x6F9650), cityRGB(0xA6BA68)]
+    private static let grassColors = [0x3F7845, 0x81A84F, 0xA5BC5D, 0xDBA5B8, 0xDEBC6A, 0xECE3BC]
     private static func hash(_ seed: String) -> UInt { UInt(bitPattern: CityRenderer.byteHash(seed)) }
     private func material(_ token: RGB) -> Color { let lit = CityPalette.nightify(token, night: sample.night)
         guard storm else { return lit.color }
@@ -262,13 +262,16 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     // Seed in world space so tiling and zoom cannot cause texture to swim.
     private func drawFieldParcels() {
         let bounds = paths.groundWorldBounds, world = visible.isInfinite ? bounds : Iso.groundWindow(visible)
-        let parcels = world.cityInset(-12).intersection(bounds)
+        let parcels = world.cityInset(-3).intersection(bounds)
         guard !parcels.isEmpty else { return }
         var washes = [Path](repeating: Path(), count: Self.washColors.count)
-        forEachTurfCell(in: parcels, step: 9, cull: visible.cityInset(-60)) { x, y, seed, p in
-            let moist = paths.groundCover.woodland.intersectsAny(CGPoint(x: x, y: y).citySquare(3))
-            let tone = moist ? 0 : 1 + Int((seed >> 22) & 1), size = 15 + CGFloat((seed >> 26) & 15)
-            CityPixelGrid.effect.addDisc(&washes[tone], at: p, rx: size, ry: size * 0.53, fringe: true) }
+        forEachTurfCell(in: parcels, step: 2.35, cull: visible.cityInset(-12)) { x, y, seed, p in
+            let drift = sin(x * 0.17 + sin(y * 0.19)) + sin(y * 0.13 - x * 0.09)
+            let tone = Int((drift + 2 + CGFloat(seed >> 60) / 8) / 2)
+            let reach = 3.4 + CGFloat((seed >> 26) & 15) * 0.28, lift = 1.1 + CGFloat((seed >> 12) & 7) * 0.25
+            let lean: CGFloat = seed & 8 == 0 ? -1 : 1
+            washes[tone].cityQuad(.init(x: p.x - reach, y: p.y - lean * lift), .init(x: p.x + reach * 0.35, y: p.y - lift * 0.85),
+                                 .init(x: p.x + reach, y: p.y + lean * lift), .init(x: p.x - reach * 0.3, y: p.y + lift * 0.7)) }
         let bladeWindow = world.cityInset(-2).intersection(bounds)
         var blades = [Path](repeating: Path(), count: Self.grassColors.count)
         if !bladeWindow.isEmpty {
@@ -280,14 +283,16 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
                 let left = CGPoint(x: p.x - height * 0.65, y: p.y - height * 0.68), right = CGPoint(x: p.x + height * 0.55, y: p.y - height * 0.8)
                 let tip = CGPoint(x: p.x + height * 0.15, y: p.y - height)
                 grid.addLine(&blades[0], from: p, to: left)
-                grid.addLine(&blades[1], from: p, to: right)
+                if band != .province { grid.addLine(&blades[1], from: p, to: right) }
                 grid.addLine(&blades[2], from: p, to: tip)
-                if (seed >> 22) % 29 == 3 {
-                    grid.addCell(&blades[3 + Int((seed >> 27) % 3)], at: tip, cells: 2) }
+                if band != .province, (seed >> 22) % 13 == 3 {
+                    grid.addCell(&blades[1], at: .init(x: p.x - grid.pitch, y: p.y - grid.pitch))
+                    grid.addCell(&blades[1], at: .init(x: p.x + grid.pitch, y: p.y - grid.pitch))
+                    grid.addCell(&blades[2], at: .init(x: p.x, y: p.y - 2 * grid.pitch)) }
             }
             // Same seeded bouquets at every zoom, with room between clusters for grass texture.
             forEachTurfCell(in: bladeWindow, step: 5.5, cull: visible.cityInset(-16)) { x, y, seed, _ in
-                guard (seed >> 23) & 3 == 0 else { return }
+                guard (seed >> 23) & 3 == 0, !paths.groundCover.woodland.intersectsAny(CGPoint(x: x, y: y).citySquare(1.5)) else { return }
                 let flower = 3 + Int((seed >> 27) % 3)
                 for i in 0..<6 {
                     let salt = seed >> (i * 7), wx = x + CGFloat(Int(salt & 15) - 7) * 0.20
@@ -301,8 +306,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             }
         }
         clipped(CollectionOfOne(paths.ground)) {
-            for i in washes.indices { fill(washes[i], night(Self.washColors[i]).opacity(i == 0 ? 0.56 : 0.36)) }
-            for i in blades.indices { fill(blades[i], night(cityRGB(Self.grassColors[i])).opacity(i < 3 ? 0.89 : 0.98)) }
+            for i in washes.indices { fill(washes[i], night(Self.washColors[i]).opacity(storm ? 0.30 : 0.38)) }
+            for i in blades.indices { fill(blades[i], night(cityRGB(Self.grassColors[i])).opacity(band == .province ? 0.52 : i < 3 ? 0.80 : 0.92)) }
         }
     }
     private func forEachTurfCell(in bounds: CGRect, step: CGFloat, cull: CGRect, grain: Bool = false, _ paint: (CGFloat, CGFloat, UInt64, CGPoint) -> Void) {
@@ -711,6 +716,8 @@ enum CityBridgeArtwork {
     private static let top = cityClosedPath(bridge.projectedSurface(in: deck.insetBy(dx: -width, dy: 0)))
     static let receiverID = "bridge.deck"
     static let receiver = cityClosedPath(bridge.projectedSurface(in: Bridge.gradeBounds))
+    static let parapetSpan: ClosedRange<CGFloat> = { let run = CGFloat(CityVoxelProps.BridgeLayout.current.parapetEnd) / Bridge.modelTexelsPerWorldUnit
+        return (deck.midY - run)...(deck.midY + run) }()
     static let hull: Path = {
         let b = CityVoxelProps.BridgeLayout.current, t = Bridge.modelTexelsPerWorldUnit
         var mask = top
@@ -723,15 +730,14 @@ enum CityBridgeArtwork {
         for k in 0..<b.cutwater { let nose = b.prow(k)
             panel(k + 1, b.pierCentre - nose.offset - nose.half, nose.half * 2, 0, nose.top) }
         for x in [deck.minX - width, Bridge.faceX] {
-            mask.addPath(wall(atX: x, from: deck.minY, to: deck.maxY, top: { bridge.surfaceZ(alongY: $0) + Bridge.parapetHeight * 0.8 }, bottom: bridge.surfaceZ(alongY:))) }
+            mask.addPath(wall(atX: x, from: parapetSpan.lowerBound, to: parapetSpan.upperBound, top: { bridge.surfaceZ(alongY: $0) + Bridge.parapetHeight * 0.8 }, bottom: bridge.surfaceZ(alongY:))) }
         return mask }()
-    static let thresholds: (light: Path, dark: Path, riser: Path) = { var light = Path(), dark = Path(), riser = Path()
-        for (index, ramp) in Bridge.approachRamps.enumerated() { let blockCount = max(1, Int((ramp.width / 0.65).rounded())), blockWidth = ramp.width / CGFloat(blockCount)
-            for i in 0..<blockCount {
-                let block = CGRect(x: ramp.minX + CGFloat(i) * blockWidth, y: ramp.minY, width: blockWidth, height: ramp.height), paver = cityClosedPath(bridge.projectedSurface(in: block))
-                if (i + index).isMultiple(of: 2) { light.addPath(paver) } else { dark.addPath(paver) } }
-            riser.addPath(wall(atX: ramp.maxX, from: ramp.minY, to: ramp.maxY, top: bridge.surfaceZ(alongY:), bottom: { _ in 0 })) }
-        return (light, dark, riser) }()
+    static let approaches: [(surface: Path, riser: Path, street: CGPoint, stone: CGPoint)] = Bridge.approachRamps.enumerated().map { i, ramp in
+        let street = IsoProjection.project(deck.midX, i == 0 ? ramp.minY : ramp.maxY), joint = IsoProjection.project(deck.midX, i == 0 ? ramp.maxY : ramp.minY, Bridge.sillZ)
+        // The fade runs perpendicular to the projected paving seam, across both lanes equally.
+        let x = -IsoProjection.fy, y = IsoProjection.s, t = ((joint.x - street.x) * x + (joint.y - street.y) * y) / (x * x + y * y)
+        let riser = wall(atX: ramp.maxX, from: ramp.minY, to: ramp.maxY, top: bridge.surfaceZ(alongY:), bottom: { _ in 0 })
+        return (cityClosedPath(bridge.projectedSurface(in: ramp)), riser, street, CGPoint(x: street.x + x * t, y: street.y + y * t)) }
     private static func wall(atX x: CGFloat, from start: CGFloat, to end: CGFloat, top: (CGFloat) -> CGFloat, bottom: (CGFloat) -> CGFloat) -> Path {
         let samples = Bridge.profileStations(in: start...end, wall: true)
         return cityClosedPath(samples.cityRibbon({ IsoProjection.project(x, $0, top($0)) }, { IsoProjection.project(x, $0, bottom($0)) })) }
