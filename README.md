@@ -213,7 +213,9 @@ zoom, click a plot to open its inspector and double-click to focus it. **Nodes**
 lists GPU and CPU nodes separately; choose a node to focus its plot. **Queue**
 shows separate GPU and CPU waiting lists. Look along the requested host or
 GPU tier for targeted traffic, at the Works Gate for unrestricted GPUs and
-at the pier for CPU work. A sedan needs one GPU; a larger rig needs multiple
+at the pier for CPU work. Tier and partition queues stage at the eligible
+node expected to free up first. Up to three boats wait at each island;
+the pier marker reads **4+** for a deeper queue. A sedan needs one GPU; a larger rig needs multiple
 bays. When the first request needs more GPUs than are free, the queue and
 node inspector show the request and available capacity together. Your own
 slot carries a gold pennant when your cluster username is set.
@@ -224,8 +226,9 @@ to return to the current cluster.
 
 Hover or select a plot to compare memory used and available, active crew,
 occupied rooms and jobs waiting here. Packing crates mark work due to end
-within 30 minutes; a time limit is not a guarantee of availability. Amber
-beacons announce upcoming reservations. A rolling fog bank means the feed
+within 30 minutes or a queue preparing to board. A time limit or start
+estimate is not a guarantee of availability. Amber beacons announce
+upcoming reservations. A rolling fog bank means the feed
 has gone stale, not that the valley lost power.
 
 Barricades mark a quarantine or work finishing under drain. Boarded
@@ -277,11 +280,13 @@ Operational state is part of the architecture:
   mark drained or down GPU blocks. The inspector keeps the scheduler's own label.
 - **Unknown** — desaturated, veiled buildings.
 
-A confirmed finish brings a meteor. Watch the curb: a direct successor
-brings a supply flatbed and builders to the cleared site, followed by a
-Sky-Dragon flyover. Without a handoff, crews put up barricades and
-shamblers emerge. Maintenance and active reservations cordon off the
-street; a dead node opens the Yellow King's theater on its ruined plaza. Two dead nodes bring
+A confirmed finish that empties a host brings one meteor per job, even
+across multiple GPUs. A queued handoff brings a supply flatbed, builders
+and a Sky-Dragon flyover. Otherwise a small outbreak clears on its own
+and the vacant site ages with verified idle time. Failures, timeouts and
+out-of-memory deaths bring a larger horde; cancellations leave quietly.
+Maintenance and reservations get a clean cordon, not an outbreak.
+A dead node opens the Yellow King's theater on its ruined plaza. Two dead nodes bring
 twin moons and black stars. The Moss Golem walks in to restore recovering
 blocks and shelters residents from nearby threats. When CPU islands draw
 power, look for green ripples on the water below them and in the Golem's
@@ -374,6 +379,8 @@ Try `--city-scenario avenue --city-identity qzhou29 --city-focus n15` for
 targeted traffic and a change in memory use. Add `--city-queue-hud n15` for
 the full-node wait readout. Compare `handoff` and `outbreak` (or `meteor` for both)
 at `--city-focus n7 --city-preroll 0.1 --city-speed 5` to replay a finish.
+`lifecycle` shows an unqueued completion through accelerated idle decay;
+`maintenance` shows a reserved block beside GPU and island queues.
 `stage` and `rebirth` show the same site before and after recovery; add
 `--city-focus-titan` to follow the walk. `lease`, `backlog` and `shroud`
 replay an active lease, a saturated cluster and a disconnected feed.

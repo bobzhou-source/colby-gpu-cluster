@@ -766,9 +766,9 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     var position, target: CGPoint?
     func footprint(at p: CGPoint) -> CGRect { CityVoxelVehicles.footprint(center: p, heading: heading, style: Car.roadStyle(forHash: seed),
       trailing: CGFloat(entry.trailers) * Car.trailerPitch) }
-    func vehicle(at p: CGPoint, brake: Bool, date: Date, imminent: Bool = false, yielding: Bool = false) -> Car {
+    func vehicle(at p: CGPoint, brake: Bool, date: Date, yielding: Bool = false) -> Car {
       let wait = entry.wait(at: date)
-      let staging = Car.Staging(plotID: entry.primaryPlotID, position: entry.position, wait: wait, imminent: imminent && entry.position == 0, own: own, trailers: entry.trailers)
+      let staging = Car.Staging(plotID: entry.primaryPlotID, position: entry.position, wait: wait, imminent: wait == .boarding, own: own, trailers: entry.trailers)
       return .init(id: id, x: p.x, y: p.y, alongX: abs(heading.dx) > abs(heading.dy), kind: .queued(color), voxelDirection: heading,
         reasonText: label, pendingJobID: jobID, braking: wait != .locked && (brake || entry.position > 0), commuteStyleSeed: seed,
         yieldingToResponse: yielding, staging: staging) } }
@@ -1161,8 +1161,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       }
       if at != b.position { queue[i].position = at }
       ledger[b.id] = .init(id: b.id, jobID: b.jobID, plotID: nil, phase: .queued, position: at, spot: nil)
-      if let p = at { staged.append(b.vehicle(at: p, brake: (d?.brake ?? 0) > 0, date: date,
-        imminent: b.entry.plotIDs.contains(where: telemetry.ledger.handoff), yielding: d?.yielding == true)) } }
+      if let p = at { staged.append(b.vehicle(at: p, brake: (d?.brake ?? 0) > 0, date: date, yielding: d?.yielding == true)) } }
     if tripOrder == nil {
       func order(_ t: Trip) -> (String, Int, String, String) { (t.plot, t.service ? 1 : 0, t.jobID ?? "", t.id) }
       tripOrder = trips.values.sorted { order($0) < order($1) }.map(\.id) }

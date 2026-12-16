@@ -443,6 +443,10 @@ struct ClusterClient: Sendable {
         reservation_data=$(scontrol -o show reservation 2>/dev/null); then
         printf '%s\\n' '\(SlurmParser.reservationsMarker)' "$reservation_data"
     fi
+    if [ "$sinfo_rc" -eq 0 ] && [ "$squeue_rc" -eq 0 ] &&
+        terminal_data=$(squeue --all -t CD,CA,F,TO,OOM,NF,PR -h -o '%i|%T' 2>/dev/null); then
+        printf '%s\\n' '\(SlurmParser.terminalMarker)' "$terminal_data" '\(SlurmParser.terminalEndMarker)'
+    fi
     """
     private let runner: SSHCommandRunner
     init(muxMode: SSHMuxMode = .shared) { self.init(runner: SSHCommandRunner(muxMode: muxMode)) }
@@ -455,7 +459,8 @@ struct ClusterClient: Sendable {
         if result.exitStatus != 0 && !result.raw.contains(SlurmParser.rcMarker) {
             throw ClusterClientError.sshFailed(code: result.exitStatus, message: result.diagnostic)
         }
-        return try SlurmParser.parseSnapshot(result.raw, readTelemetry: !result.truncated, readReservations: !result.truncated)
+        return try SlurmParser.parseSnapshot(result.raw, readTelemetry: !result.truncated,
+            readReservations: !result.truncated, readTerminalStates: !result.truncated)
     }
 }
 

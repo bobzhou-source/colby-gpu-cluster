@@ -781,7 +781,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
             PendingJob(id: "partition", user: "peer", name: "partition", reason: "PartitionDown", limitSeconds: nil),
             PendingJob(id: "plain", user: "peer", name: "resources", reason: "Resources", limitSeconds: nil),
             PendingJob(id: "clock", user: "peer", name: "later", reason: "(BeginTime)", limitSeconds: nil,
-                       nodeList: "n4", startEstimate: date.addingTimeInterval(600)),
+                       nodeList: "n4", startEstimate: date.addingTimeInterval(600), submittedAt: date - 8_000),
         ]
         let cpuPending = PendingJob(id: "cpu", user: "peer", name: "unavailable", reason: "ReqNodeNotAvail, UnavailableNodes:c1",
                                     limitSeconds: nil, partition: "normal")
@@ -816,6 +816,8 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         XCTAssertEqual(signals.queue["clock"]?.kind, .reservation)
         XCTAssertEqual(signals.queue["clock"]?.targetPlotIDs, [open])
         XCTAssertEqual(signals.queue["clock"]?.startEstimate, date.addingTimeInterval(600))
+        XCTAssertEqual(signals.ledger.entries["clock"]?.wait(at: date), .boarding)
+        XCTAssertEqual(signals.queueReservationPlotIDs, [reserved, open])
         XCTAssertEqual(signals[first]?.freeingSoonSeconds, 1_799)
         XCTAssertEqual(signals[first]?.isOwn, true)
         XCTAssertEqual(signals[reserved]?.freeingSoonSeconds, 1_800)
@@ -998,19 +1000,15 @@ final class ClusterMoodTests: XCTestCase {
         let own = plots(named: "n1", in: built)
         XCTAssertFalse(own.isEmpty)
         XCTAssertTrue(own.allSatisfy {
-            $0.isHot && $0.hasDome && $0.runningJobs <= 1 && $0.load == 1
+            !$0.isHot && !$0.hasDome && $0.runningJobs <= 1 && $0.load == 1
         })
         XCTAssertEqual(own.reduce(0) { $0 + $1.runningJobs }, 4)
         XCTAssertEqual(own.count(where: \.hasOwnJob), 1)
         let second = plots(named: "n2", in: built)
         XCTAssertTrue(second.allSatisfy { !$0.isHot && abs($0.load - 0.625) < 1e-9 })
         XCTAssertEqual(second.count(where: \.hasOwnJob), 1)
-        XCTAssertTrue(plots(named: "n3", in: built).allSatisfy {
-            $0.isHot && $0.hasDome && !$0.hasOwnJob
-        })
-        XCTAssertTrue(plots(named: "n5", in: built).allSatisfy {
-            $0.isHot && !$0.hasDome
-        })
+        XCTAssertTrue(plots(named: "n3", in: built).allSatisfy { !$0.hasOwnJob })
+        XCTAssertTrue(built.hotPlotIDs.isEmpty, "Scheduler allocation is not heat evidence")
         XCTAssertTrue(plots(named: "n8", in: built).allSatisfy { $0.isDrained && !$0.isHot && $0.runningJobs == 0 })
         XCTAssertTrue(plots(named: "n4", in: built).allSatisfy { !$0.isHot && !$0.hasDome && $0.utilization == nil && $0.runningJobs == 0 })
 
@@ -1046,18 +1044,18 @@ final class ClusterMoodTests: XCTestCase {
         XCTAssertEqual(built.pendingGPU, 4)
     }
 
-    func testHotFromFreshUtilizationOnly() {
-        let hot = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 85, age: 10))
-        let slots = plots(named: "n4", in: hot)
-        XCTAssertEqual(slots.count(where: \.isHot), 1)
-        XCTAssertEqual(slots.count(where: \.hasDome), 1)
+    func testHeatNeedsAFreshTemperatureEvenWhenUtilizationIsHigh() {
+        let hot = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 2, temperature: 72, age: 10))
+        XCTAssertEqual(hot.hotPlotIDs, ["n4-gpu1"])
         XCTAssertEqual(hot.nodesByPlotID["n4-gpu1"]?.hasDome, true)
-        XCTAssertEqual(slots.compactMap(\.utilization), [0.85])
-        XCTAssertTrue(slots.allSatisfy { $0.load == 0 })
-        let warm = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 84, age: 10))
-        XCTAssertTrue(plots(named: "n4", in: warm).allSatisfy { !$0.isHot && !$0.hasDome })
-        let stale = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, age: 120))
-        XCTAssertTrue(plots(named: "n4", in: stale).allSatisfy { $0.utilization == nil && !$0.isHot })
+        for temperature in [nil, 71.9] {
+            let warm = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, temperature: temperature, age: 10))
+            XCTAssertEqual(warm.nodesByPlotID["n4-gpu1"]?.utilization, 0.99)
+            XCTAssertTrue(warm.hotPlotIDs.isEmpty)
+        }
+        let stale = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, temperature: 90, age: 120))
+        XCTAssertNil(stale.nodesByPlotID["n4-gpu1"]?.temperatureCelsius)
+        XCTAssertTrue(stale.hotPlotIDs.isEmpty)
     }
 
     func testWeatherGeometryIsDeterministic() throws {
@@ -1243,13 +1241,13 @@ final class ClusterMoodTests: XCTestCase {
         XCTAssertNotEqual(blank, wet)
     }
 
-    private func telemetry(node: String, percent: Double, age: TimeInterval) -> GPUTelemetrySnapshot {
+    private func telemetry(node: String, percent: Double, temperature: Double?, age: TimeInterval) -> GPUTelemetrySnapshot {
         GPUTelemetrySnapshot(
             sampledAt: Self.now.addingTimeInterval(-age),
             nodes: [
                 node: GPUNodeTelemetry(
                     name: node,
-                    devices: [GPUDeviceTelemetry(index: 0, name: node, utilizationPercent: percent)]
+                    devices: [GPUDeviceTelemetry(index: 0, name: node, utilizationPercent: percent, temperatureCelsius: temperature)]
                 ),
             ]
         )

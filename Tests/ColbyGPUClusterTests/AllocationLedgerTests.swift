@@ -114,8 +114,17 @@ final class AllocationLedgerTests: XCTestCase {
         XCTAssertEqual(signals.nextLeaseExpiry, now.addingTimeInterval(120))
         let events = ClusterWorldEvent.diff(previous: empty, current: next, previousTier: .calm, currentTier: .calm,
                                             identity: identity, at: now)
-        XCTAssertEqual(events, [.leaseAcquired(leaseID: "b", plotID: "n1-gpu1"),
-                                .leaseExpiring(leaseID: "b", plotID: "n1-gpu1", remainingSeconds: 120)])
+        XCTAssertEqual(events, [.leaseAcquired(leaseID: "b", plotID: "n1-gpu1")])
+        let expiry = now.addingTimeInterval(120), warning = expiry.addingTimeInterval(-CityLeaseLedger.warningWindow)
+        let entry = try XCTUnwrap(leases.entries["b"])
+        XCTAssertNil(entry.warning(at: warning - 1))
+        XCTAssertEqual(leases.nextBoundary(after: warning - 1), warning)
+        XCTAssertEqual(entry.warning(at: warning), expiry)
+        XCTAssertNil(entry.warning(at: expiry))
+        next.snapshot.leases?[1].successorJobID = "43"
+        let successor = CityLeaseLedger(observation: next, allocations: scape.allocations, at: now)
+        XCTAssertEqual(successor.nextBoundary(after: warning - 1), expiry)
+        XCTAssertNil(successor.entries["b"]?.warning(at: now))
         next.hubEvents = [.init(type: .leaseClosed, leaseID: "b")]
         XCTAssertNil(CityLeaseLedger(observation: next, allocations: scape.allocations, at: now).entries["b"])
     }

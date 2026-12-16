@@ -436,22 +436,21 @@ enum RuinTier: Int, Comparable, Sendable {
     case quarantined, abandoned, collapsed
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     var dark: Bool { self >= .abandoned }
-    static func tier(for plot: CityPlot) -> Self? {
-        let node = plot.node, state = (node.schedulerState ?? node.state).lowercased(), label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    static func tier(for plot: CityPlot) -> Self? { tier(for: plot.node) }
+    static func tier(for node: ClusterNode) -> Self? {
+        let state = (node.schedulerState ?? node.state).lowercased(), label = node.stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if state.contains("*") || ["down", "not responding", "not_responding", "failed", "failing"].contains(label) { return .collapsed }
-        var tier: Self? = label == "maintenance" ? .quarantined : label == "powered down" || label == "offline" ? .abandoned : nil
-        var drain = label == "drain" || label == "draining"
+        var dark = ["drained", "powered down", "offline"].contains(label), drain = label == "drain" || label == "draining"
         for token in state.split(whereSeparator: { $0 == "+" || $0 == "," }) {
             switch token.drop(while: \.isWhitespace).prefix(while: { $0.isLetter || $0 == "_" }) {
             case "down", "not_responding", "no_resp", "fail", "failed", "failing": return .collapsed
-            case "maint", "resv", "reserved", "draining", "drng": if tier == nil { tier = .quarantined }
-            case "drained", "drned", "power_down", "powered_down", "offline": tier = .abandoned
-            case "drain": drain = true
+            case "drained", "drned", "power_down", "powered_down", "offline": dark = true
+            case "drain", "drng", "draining": drain = true
             default: break
             } }
-        guard tier == nil, drain else { return tier }
-        let active = node.jobs.contains { $0.state == "RUNNING" || $0.state == "COMPLETING" } || node.gres.contains { ($0.used ?? 0) > 0 } || (node.cpu?.allocated ?? 0) > 0
-        return active ? .quarantined : .abandoned }
+        if dark { return .abandoned }
+        guard drain, !node.plannedMaintenance else { return nil }
+        return node.jobs.contains { $0.state == "RUNNING" } ? .quarantined : .abandoned }
 }
 extension StructuralDamage {
     var ashMouth: Texel { .init(entrance ?? span.x + span.w / 2, span.maxY - 4, bottom + 14) }

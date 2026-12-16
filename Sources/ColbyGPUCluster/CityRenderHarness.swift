@@ -271,7 +271,7 @@ private func p95(_ sorted: [Double]) -> Double {
         CityPalette.pinnedDayFraction = options.dayFraction
         defer { CityPalette.pinnedDayFraction = previousPin }
         let paletteFrame = CityPalette.frame(date: options.date, demo: false)
-        let scenario = options.scenario, finish = ["handoff", "outbreak", "meteor"].contains(scenario)
+        let scenario = options.scenario, finish = ["handoff", "outbreak", "meteor", "lifecycle"].contains(scenario)
         let cycle = options.isCycle ? CityRenderBenchmark.Cycle(start: options.date - options.preRoll) : nil
         var prior: ClusterSnapshot?
         var snapshot = try cycle?.snapshot ?? captureSnapshot(options, prior: &prior)
@@ -285,6 +285,7 @@ private func p95(_ sorted: [Double]) -> Double {
         let accelerated = scenario == "decay" || scenario == "canyon"
         let director = cycle?.director ?? CityWorldSimulation(durations: accelerated
             ? .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4)
+            : scenario == "lifecycle" ? .init(weathered: 18, overgrown: 23, derelict: 29, reclaimed: 35)
             : finish && scenario != "handoff" ? .init(weathered: 4, overgrown: 9, derelict: 14, reclaimed: 20) : .standard)
         let leadTime = options.preRoll > 0 ? options.preRoll : (options.arrivals == nil ? 10 : 3.5)
         let observedAt = options.date - (scenario == "shroud" ? 190 : leadTime)
@@ -692,7 +693,7 @@ private func p95(_ sorted: [Double]) -> Double {
     private static func captureSnapshot(_ options: Options, prior: inout ClusterSnapshot?) throws -> ClusterSnapshot {
         let date = options.date, scenario = options.scenario
         switch scenario {
-        case "lease", "backlog", "thermal", "stalled", "leisure", "avenue", "stage", "rebirth", "restoration", "handoff", "outbreak", "meteor", "shroud":
+        case "lease", "backlog", "thermal", "stalled", "leisure", "avenue", "stage", "rebirth", "restoration", "handoff", "outbreak", "meteor", "shroud", "lifecycle", "maintenance":
             return try replay(scenario, at: date, prior: &prior)
         case "civic": return civicSnapshot(date: date)
         case "colby", "canyon": return colbySnapshot(date: date)
@@ -769,14 +770,31 @@ private func p95(_ sorted: [Double]) -> Double {
             let dead = try drainedSnapshot(s, node: "n7")
             if scenario == "stage" { return dead }
             prior = dead
-        case "outbreak", "handoff", "meteor":
-            if scenario != "outbreak" { s.pending = [ticket("n7", 1, 1)] }
+        case "maintenance":
+            let resource = GPUResource(gpuType: "A100", profile: "a100", vramGB: 40, count: 1, used: 1)
+            func busy(_ host: String, _ left: Int) -> ClusterNode {
+                let job = ClusterJob(id: "run-\(host)", user: "avery", name: "forecast", state: "RUNNING", elapsedSeconds: 7200 - left,
+                    limitSeconds: 7200, remainingSeconds: left, nodeList: host, reason: "", gpuRequests: [.init(type: "a100", count: 1)])
+                return .init(name: host, gres: [resource], state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job]) }
+            let service = ClusterNode(name: "n3", gres: [usage(resource, 0)], state: "MAINT", status: .drain, stateLabel: "Maintenance", jobs: [])
+            func island(_ host: String, _ left: Int, _ memory: Int) -> ClusterNode {
+                let job = ClusterJob(id: "run-\(host)", user: "riley", name: "analysis", state: "RUNNING", elapsedSeconds: 7200 - left,
+                    limitSeconds: 7200, remainingSeconds: left, nodeList: host, reason: "")
+                return .init(name: host, gres: [], state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job],
+                    cpu: .init(total: 64, allocated: 64), memoryMB: .init(total: 128000, allocated: memory), kind: .cpu, partitions: ["normal"]) }
+            let queue = (1...4).map { n in PendingJob(id: "gpu-\(n)", user: "visitor", name: "forecast", reason: "Resources",
+                limitSeconds: 3600, gpuRequests: [.init(type: "a100", count: 1)], startEstimate: date + 600, submittedAt: date - 9000) }
+            return .init(generatedAt: date, nodes: [busy("n1", 5400), busy("n2", 600), service], pending: queue,
+                cpuNodes: [island("c1", 720, 119000), island("c2", 3600, 36000)],
+                cpuPending: (1...12).map { .init(id: "cpu-\($0)", user: "visitor", name: "analysis", reason: "Priority", limitSeconds: 3600, partition: "normal") },
+                reservations: [.init(name: "MAINT", nodes: ["n3"], start: date - 600, end: date + 2700)])
+        case "outbreak", "handoff", "meteor", "lifecycle":
+            if scenario == "handoff" || scenario == "meteor" { s.pending = [ticket("n7", 1, 1)] }
             prior = s
-            s.staleLeases = []
+            s.terminalStates = [:]
             for host in scenario == "meteor" ? ["n7", "n10"] : ["n7"] {
                 let i = index(host), node = s.nodes[i], gpu = node.gres[0], job = node.jobs[0]
-                s.staleLeases?.append(.init(id: "complete-\(host)", profile: gpu.profile, state: "closed", jobID: job.id,
-                    jobState: "COMPLETED", node: host, expiresAt: date))
+                s.terminalStates?[job.id] = scenario == "outbreak" || host == "n10" ? "FAILED" : "COMPLETED"
                 s.nodes[i] = .init(name: host, gres: [usage(gpu, 0)], state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
                 s.telemetry?.nodes[host] = .init(name: host, devices: (0..<gpu.count).map {
                     .init(index: $0, name: gpu.gpuType, utilizationPercent: 0, memoryUsedMiB: 0, memoryTotalMiB: gpu.vramGB * 1024)

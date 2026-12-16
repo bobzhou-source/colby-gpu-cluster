@@ -436,19 +436,19 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       if depart(a) { count += 1; if count == 4 { break } } } }
   static func stagedCitizen(_ entry: QueueLedger.Entry, at foot: CityWorldAnchor, tangent: CGVector, afloat: Bool, own: Bool, date: Date) -> CityActivityCitizen {
     let j = entry.job, wait = entry.wait(at: date)
-    let emote: String = switch wait { case .arriving: "question"; case .moderate: "coffee"; case .starved, .locked: "clock"; case .held: "dependency" }
-    let state: AgentState = wait == .moderate || wait == .starved ? .sit : wait == .held ? .work : wait == .arriving ? .studyInspect : .wait
+    let emote: String = switch wait { case .arriving: "question"; case .boarding: "reservation"; case .moderate: "coffee"; case .starved, .locked: "clock"; case .held: "dependency" }
+    let state: AgentState = wait == .moderate || wait == .starved ? .sit : wait == .held || wait == .boarding ? .work : wait == .arriving ? .studyInspect : .wait
     return .init(id: "works-queue-\(j.id)", role: own ? .own : wait == .held ? .courier : .researcher, slot: entry.position,
       pose: .init(kind: .worksQueue, foot: foot, state: state, heading: .from(dx: tangent.dx, dy: tangent.dy), plotID: entry.primaryPlotID,
-        jobID: j.id, emote: "emote." + emote, reason: "\(afloat ? "Staged at the supply pier" : "Waiting at the curb") · #\(entry.position + 1) · \(j.reason)", afloat: afloat))
+        jobID: j.id, emote: "emote." + emote, reason: "\(wait == .boarding ? "Ready to board" : afloat ? "Staged at the supply pier" : "Waiting at the curb") · #\(entry.position + 1) · \(j.reason)", afloat: afloat))
   }
   func waitingCitizen(_ id: String, job: PendingJob, slot: Int, own: Bool, wait: QueueLedger.Wait?) -> CityActivityCitizen? {
     guard let i = campNodes.indices.contains(slot) ? campNodes[slot] : slot == 0 ? graph.transitHub : nil else { return nil }
     let n = graph.nodes[i], camp = campgrounds.min { n.point.cityDistance($0) < n.point.cityDistance($1) }
     let resource = job.gpuRequests?.first { $0.count > 0 }?.type?.uppercased() ?? "GPU"
     return .init(id: id, role: own ? .own : wait == .held ? .courier : .researcher, slot: slot, pose: .init(kind: .worksQueue, foot: .init(x: n.x, y: n.y, z: n.z),
-      state: wait == .held ? .work : campNodes.isEmpty || wait == .locked ? .wait : .sit, heading: camp.map { .from(dx: $0.x - n.x, dy: $0.y - n.y) } ?? .se,
-      jobID: job.id, emote: wait == .held ? "emote.dependency" : wait == .locked || wait == .starved || slot.isMultiple(of: 2) ? "emote.clock" : "emote.coffee",
+      state: wait == .held || wait == .boarding ? .work : campNodes.isEmpty || wait == .locked ? .wait : .sit, heading: camp.map { .from(dx: $0.x - n.x, dy: $0.y - n.y) } ?? .se,
+      jobID: job.id, emote: wait == .held ? "emote.dependency" : wait == .boarding ? "emote.reservation" : wait == .locked || wait == .starved || slot.isMultiple(of: 2) ? "emote.clock" : "emote.coffee",
       reason: "Waiting for \(resource)" + (job.reason.isEmpty ? "" : " · \(job.reason)"))) }
   private func makeLeisureCitizens() -> [CityActivityCitizen] { var cast: [CityActivityCitizen] = []
     for (plot, scene) in activities.sorted(by: { $0.key < $1.key }) { let kind = scene.kind, prefix = "activity-\(plot)-"
@@ -1253,7 +1253,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         let interval: Double = workers.count >= 15 ? 56 : 84
         r.breaks.append((p, id, Motion.cycle(Double(cityStableByteHash(p) & 255), period: interval), interval)) } }
     for job in pending where next[job.id] == nil { let id = "crew:\(job.id):0"
-      r.queue.append(job)
+      if telemetry.ledger.entries[job.id]?.isHighway ?? (job.queueKind == .gpu) { r.queue.append(job) }
       next[job.id] = Crew(jobID: job.id, allocations: [], members: [id], own: identity.isOwn(job.user))
       r.posts[id] = .queued(job.id) }
     for (id, crew) in crews where next[id] == nil { outbound[id] = crew }
@@ -1360,7 +1360,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
                 let id = roster.members[plot]?.last(where: spare) {
         show(id, c.role, c.slot, p, p.kind == .telemetry && p.state == .walk ? .walking(c.id) : .repairing(c.id)) } }
     if open { var slot = 0
-      for j in roster.queue { guard queueLedger.entries[j.id]?.isHighway != false, let crew = crews[j.id], let id = crew.members.first, free(id) else { continue }
+      for j in roster.queue { guard let crew = crews[j.id], let id = crew.members.first, free(id) else { continue }
         guard let c = agents.waitingCitizen(id, job: j, slot: slot, own: crew.own, wait: queueLedger.entries[j.id]?.wait(at: date)) else { break }
         show(id, c.role, slot, c.pose, .queued("camp:\(slot)"))
         slot += 1 }

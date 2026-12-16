@@ -522,7 +522,7 @@ struct CityFrameState {
     var text = "\(activeCrewByPlot[id, default: 0]) active crew · \(rooms) occupied rooms"
     if includesQueue { text += " · \(queue.depth(id)) queued here" }
     if let r = queue.reservations[id] {
-      let phase = r.phase == .upcoming ? "Reservation" : r.phase == .fortified ? "Fortified quarantine" : "Quarantine"
+      let phase = r.phase == .upcoming ? "Reservation" : "Fortified reservation"
       let duration = DurationText.compact(Int(r.end.timeIntervalSince(r.start)))
       text += " · \(phase): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)"
     }
@@ -2630,12 +2630,11 @@ extension CityRenderer {
     let data = frame.directives.telemetry, time = reduceMotion ? 0 : frame.beat, blinkClock = Motion.date(frame.beat)
     let lighting = voxelFrame?.lighting ?? CityLighting.sample(palette: sample, storm: storm), sprites = Sprites(field: voxelFrame, lighting: lighting, sink: hitSink)
     let ledger = data.ledger, frontages = staticPaths.placement.telemetryFrontages, detail = voxelFrame.map { Self.streetDetail($0.cameraScale) } ?? (band == .province ? 0 : 1)
-    var heads: [String: QueueLedger.Entry] = [:], reservedByJob = Set<String>()
+    let reservedByJob = data.queueReservationPlotIDs
     if detail > 0 {
-      for cue in data.queue.values where cue.kind == .reservation { reservedByJob.formUnion(cue.targetPlotIDs) }
-      for e in ledger.gpu {
-        if let id = e.primaryPlotID, heads[id] == nil { heads[id] = e }
-        if e.position == 0, e.size == .heavy, let block = scape.blocks.first(where: { $0.node.name == e.primaryHost }) {
+      for e in ledger.convoys {
+        let boarding = e.wait(at: date) == .boarding
+        if !boarding, e.size == .heavy, let block = scape.blocks.first(where: { $0.node.name == e.primaryHost }) {
           // The staging chain spans the entire host, not just the first device's curb.
           let rect = block.footprint, n = block.node.totalGPUCount, free = block.node.freeGPUCount
           let blink = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 0)
@@ -2654,7 +2653,7 @@ extension CityRenderer {
               let line = Path.line(a.projected, b.projected)
               ctx.stroke(line, with: .color(cityRGB(0x52372B).color.opacity(detail)), lineWidth: 1.35)
               ctx.stroke(line, with: .color(cityRGB(0xFFC553).color.opacity(detail)), style: .init(lineWidth: 1.15, dash: [3, 3])) } } }
-        if e.size == .distributed {
+        if !boarding, e.size == .distributed {
           var previous: CityWorldAnchor?
           for id in e.perimeter {
             guard let site = frontages[id]?.staging else { continue }
@@ -2666,10 +2665,9 @@ extension CityRenderer {
                 queue.enqueue(.init("cordon-\(e.job.id)-\(id)", p, box: box, order: box.centroidKey)) { ctx in
                   ctx.stroke(.line(from, to), with: .color(inkRGB(238, 164, 64).color.opacity(0.76 * detail)), style: .init(lineWidth: 1.4, dash: [4, 3]))
                 } } }
-            previous = p
-            reservedByJob.insert(id) } } } }
+            previous = p } } } }
     for boat in ledger.moorings(canyon: staticPaths.canyon, time: time, identity: frame.identity) {
-        let at = boat.foot, box = boat.hull.cityBox(at.z, at.z + Units.Watercraft.rowboat.height), own = frame.identity.isOwn(boat.entry.job.user)
+        let at = boat.foot, box = boat.hull.cityBox(at.z, at.z + Units.Watercraft.rowboat.height), own = boat.own
         guard plan.visibleRect.intersects(box.projectedBounds.padded(8, 12)) else { continue }
         let model = Model(own ? "queue.supply.gold" : "queue.supply") { .sculpt(CityVoxelWatercraft.rowboatHull()) { s in
           Props.packedCrate(&s, x: 1, y: -4, z: 2, size: 8)
@@ -2680,9 +2678,11 @@ extension CityRenderer {
     }
     for plot in plan.visiblePlots {
       guard detail > 0, let site = frontages[plot.id] else { continue }
-      let id = plot.id, depth = ledger.depth(id), head = heads[id], reservation = ledger.reservations[id]
-      let freeing = data[id]?.freeingSoonSeconds != nil && ruinTier(for: plot)?.dark != true
-      guard freeing || reservation != nil || reservedByJob.contains(id) || head != nil else { continue }
+      let id = plot.id, lead = ledger.stagingLeads[id], reservation = ledger.reservations[id], wait = lead?.wait(at: date)
+      let boarding = wait == .boarding, freeing = (boarding || data[id]?.freeingSoonSeconds != nil) && ruinTier(for: plot)?.dark != true
+      let fortified = frame.directives.sites[id]?.fortified == true
+      let reserved = fortified || reservation != nil || (!boarding && reservedByJob.contains(id))
+      guard freeing || reserved || lead != nil else { continue }
       let floating = plot.isCivic, lift = floating ? sitePose(for: plot).lift : 0
       func prop(_ kind: CityTelemetryProp, _ name: String, _ site: CityWorldAnchor, radius: CGFloat, height: Int, angle: Int = 0,
                 locator: CityTelemetryLocator? = nil, marker: String? = nil, modelKey: String? = nil, after: CityLiveDraw? = nil,
@@ -2699,18 +2699,19 @@ extension CityRenderer {
         sprites.masked(&queue, "telemetry-\(plot.id)-\(name)", at, box: box, target: .telemetryProp(kind, plotID: plot.id), model: .init("telemetry." + (modelKey ?? name), build), angle: angle, nearby: !floating, opacity: detail,
             casts: !floating, receiver: plot.id, radius: 4, locator: locator, bounds: bounds, after: label ?? after) }
       let at = site.stanchions ?? site.staging, angle = CityVehicleHeading(direction: site.tangent).angle
-      if reservation != nil || reservedByJob.contains(id) {
-        let red = reservation?.phase == .fortified, lit = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 0)
-        let marker = reservation.flatMap { $0.phase == .upcoming ? DurationText.compact(max(0, Int($0.start.timeIntervalSince(date)))) : nil }
-        prop(.reservationStanchions, "reserved", at, radius: 0.6, height: 31, angle: angle, locator: .reservation, marker: marker, modelKey: "reserved-\(red)-\(lit)") {
+      let marker = ledger.stagingBadge(id)
+      if reserved {
+        let lit = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 0)
+        let countdown = reservation.map { DurationText.compact(max(0, Int(($0.phase == .upcoming ? $0.start : $0.end).timeIntervalSince(date)))) }
+        prop(.reservationStanchions, "reserved", at, radius: 0.6, height: 31, angle: angle, locator: .reservation, marker: countdown ?? marker, modelKey: "reserved-\(fortified)-\(lit)") {
+          Self.stagingGate(red: fortified, lit: lit) }
+      } else if let wait {
+        let red = wait == .locked, lit = CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 1)
+        prop(.releaseBeacon, "staging-\(red)-\(lit)", at, radius: 0.6, height: 31, angle: angle, marker: marker) {
           Self.stagingGate(red: red, lit: lit) }
-      } else if let head {
-        let wait = head.wait(at: date), red = wait == .locked, lit = depth >= 2 && CityVoxelVehicles.hazardIsOn(at: blinkClock, reduceMotion: reduceMotion, index: 1)
-        if depth >= 2 || red {
-          prop(.releaseBeacon, "staging-\(red)-\(lit)", at, radius: 0.6, height: 31, angle: angle, marker: depth >= 4 ? "4+" : "\(depth)") {
-            Self.stagingGate(red: red, lit: lit) } }
-        if !freeing, depth >= 3 || wait == .starved || wait == .moderate || wait == .held {
-          let shelter = depth >= 3 || wait == .starved, fire = wait == .starved && !frame.policy.wet
+        let crowded = ledger.stagingDepth(id) >= 3
+        if !floating, !freeing, crowded || wait == .locked || wait == .starved || wait == .moderate || wait == .held {
+          let shelter = crowded || wait == .locked || wait == .starved, fire = wait == .starved && !frame.policy.wet
           var flame: CityLiveDraw?
           if fire {
             let socket = Stack.rotated(Props.campfireSocket, angle: angle), base = site.staging
@@ -2808,8 +2809,8 @@ extension CityRenderer {
             decal(ctx, "repair.barricade.\(beacon)", foot.projected, z: foot.z, angle: angle) { Buildings.repairBarrier(beacon: beacon) } }
         } }
       guard !power.brownout(plot.id), vacantLot(for: plot) == nil, !rebuilding(plot.id), tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
-      let failure = power.failure(plot.id), slot = mood.slotTelemetry(plotID: plot.id)
-      let cooling = tier == nil && !stalled && CityBlockPower.cooling(temperature: slot?.temperatureCelsius, utilization: slot?.utilizationPercent)
+      let failure = power.failure(plot.id)
+      let cooling = tier == nil && !stalled && (reading?.temperatureCelsius ?? 0) >= ClusterMood.hotTemperatureCelsius
       guard cooling || failure != nil, let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
       let roofBase = Buildings.roofAnchor(plot: plot, building: tower), z = roofBase.z, box = WorldBox(plot.footprint(of: tower), z: z, height: 8), dome = node.hasDome && cooling && failure == nil
       queue.add(box: box, screenBounds: nil, priority: plot.x + plot.y + 0.1) { [wind = mood.wind] ctx in
@@ -3595,13 +3596,17 @@ enum CityWhyText {
     let reading = frame.directives.telemetry[plot.id], host = plotName(plot)
     switch prop {
     case .dispatchCrates, .releaseBeacon:
-      if prop == .releaseBeacon, frame.directives.telemetry.ledger.depth(plot.id) > 0 { return "Staging post · \(host) · \(frame.directives.telemetry.ledger.depth(plot.id)) queued here" }
+      let ledger = frame.directives.telemetry.ledger, depth = ledger.stagingDepth(plot.id)
+      if prop == .releaseBeacon, depth > 0 { return "Staging post · \(host) · \(depth) queued here" }
+      if let job = ledger.stagingLeads[plot.id], job.boarding, reading?.freeingSoonSeconds == nil {
+        return "Dispatch crates · \(host) · Job \(job.job.id) ready to board" }
       guard let seconds = reading?.freeingSoonSeconds else { return nil }
       return "\(prop == .dispatchCrates ? "Dispatch crates" : "Release beacon") · \(host) · \(releaseText(seconds))"
     case .reservationStanchions:
       if let r = frame.directives.telemetry.ledger.reservations[plot.id] {
-        let title = r.phase == .upcoming ? "Upcoming reservation" : r.phase == .fortified ? "Fortified quarantine" : "Active quarantine"
+        let title = r.phase == .upcoming ? "Upcoming reservation" : "Fortified reservation"
         return "\(title) · \(host) · \(r.name) · \(DurationText.compact(Int(r.end.timeIntervalSince(r.start))))" }
+      if frame.directives.sites[plot.id]?.fortified == true { return "Scheduler hold · \(host) · \(plot.node.stateLabel)" }
       return "Reservation stanchions · \(host)" + targetedJobs(.reservation, at: plot.id, frame: frame)
     case .ownPennant: return reading?.isOwn == true ? "Own job pennant · \(host)" + leaseText(reading) : nil } }
   private static func queueTargetText(_ cue: Signal.QueueCue, scape: CityScape) -> String { let arrival = start(cue)

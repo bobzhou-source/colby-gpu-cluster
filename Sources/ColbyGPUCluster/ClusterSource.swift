@@ -785,6 +785,9 @@ enum SlurmParser {
     static let telemetryMarker = "===TELEMETRY==="
     static let reservationsMarker = "===RESERVATIONS==="
     static let telemetryEndMarker = "===END_TELEMETRY==="
+    static let terminalMarker = "===SQUEUE_TERMINAL==="
+    static let terminalEndMarker = "===END_SQUEUE_TERMINAL==="
+    static let terminalCodes: Set<Substring> = ["COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "PREEMPTED", "NODE_FAIL"]
     static let maximumTelemetryBytes = 256 * 1_024
     static func parseDuration(_ text: String) -> Int? {
         let parts = ClusterIdentity.trimmed(text).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
@@ -824,7 +827,7 @@ enum SlurmParser {
     }
 
     static func parseSnapshot(
-        _ raw: String, now: Date = .now, readTelemetry: Bool = true, readReservations: Bool = true
+        _ raw: String, now: Date = .now, readTelemetry: Bool = true, readReservations: Bool = true, readTerminalStates: Bool = true
     ) throws -> ClusterSnapshot {
         let sections = try splitSections(raw), all = sections.allPartitions
         var inventory: [String: ClusterNode] = [:]
@@ -853,17 +856,34 @@ enum SlurmParser {
         }
         nodes.sort(by: ClusterNode.availabilityOrder)
         cpuNodes.sort(by: ClusterNode.nameOrder)
-        let reservationStart = sections.trailer.firstIndex(of: Substring(reservationsMarker))
-        let telemetryLines = sections.trailer.prefix(upTo: reservationStart ?? sections.trailer.endIndex)
+        let terminalStart = sections.trailer.firstIndex(of: Substring(terminalMarker))
+        let trailer = sections.trailer.prefix(upTo: terminalStart ?? sections.trailer.endIndex)
+        let reservationStart = trailer.firstIndex(of: Substring(reservationsMarker))
+        let telemetryLines = trailer.prefix(upTo: reservationStart ?? trailer.endIndex)
         let telemetry = readTelemetry ? decodeTelemetry(telemetryLines, nodes: nodes) : nil
-        let reservations = readReservations ? reservationStart.map {
-            parseReservations(sections.trailer.suffix(from: $0 + 1))
-        } : nil
+        let reservations = readReservations ? reservationStart.map { parseReservations(trailer.suffix(from: $0 + 1)) } : nil
         return ClusterSnapshot(
             generatedAt: now, nodes: nodes, pending: pending.gpu,
             telemetry: telemetry, cpuNodes: cpuNodes, cpuPending: pending.cpu,
-            reservationNodes: reservations?.nodesByName, reservations: reservations?.windows
+            reservationNodes: reservations?.nodesByName, reservations: reservations?.windows,
+            terminalStates: readTerminalStates ? terminalStart.flatMap { parseTerminalStates(sections.trailer.suffix(from: $0 + 1)) } : nil
         )
+    }
+    private static func parseTerminalStates(_ lines: ArraySlice<Substring>) -> [String: String]? {
+        guard lines.last == Substring(terminalEndMarker) else { return nil }
+        var states: [String: String] = [:], ambiguous = Set<String>()
+        for line in lines.dropLast() {
+            let fields = line.split(separator: "|", omittingEmptySubsequences: false)
+            guard fields.count == 2 else { return nil }
+            let id = fields[0].trimmingCharacters(in: .whitespaces), state = fields[1].trimmingCharacters(in: .whitespaces)
+            guard !id.isEmpty, !state.isEmpty else { return nil }
+            guard !ambiguous.contains(id) else { continue }
+            if !terminalCodes.contains(state[...]) || states[id].map({ $0 != state }) == true {
+                states.removeValue(forKey: id)
+                ambiguous.insert(id)
+            } else { states[id] = state }
+        }
+        return states
     }
     static func splitPendingJobs(
         _ jobs: [ClusterJob], classify: (ClusterJob) -> NodeComputeKind

@@ -193,14 +193,14 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertTrue(hidden.values.allSatisfy(\.uncertain))
     }
 
-    func testTimedReservationChangesTheInspectorAndQuarantineOnlyDuringItsWindow() throws {
+    func testTimedReservationFortifiesWithoutInfectionAndRestoresAtRelease() throws {
         let city = CityScape.build(snapshot: observation(0).snapshot)
         let paths = CitySceneStaticPaths(scape: city), world = CityWorldSimulation()
-        let id = try XCTUnwrap(city.plots.first { !$0.isCivic }?.id)
+        let plot = try XCTUnwrap(city.plots.first { $0.isCivic }), id = plot.id
         func sample(_ seconds: Double) -> CityFrameState {
             var input = observation(seconds)
-            input.snapshot.reservationNodes = ["class": ["n1"]]
-            input.snapshot.reservations = [.init(name: "class", nodes: ["n1"], start: origin + 10, end: origin + 3610)]
+            input.snapshot.reservationNodes = ["class": ["c1"]]
+            input.snapshot.reservations = [.init(name: "class", nodes: ["c1"], start: origin + 1, end: origin + 8)]
             let date = input.snapshot.generatedAt
             world.reconcile(scape: city, date: date, reduceMotion: true, observation: input)
             return world.frame(scape: city, staticPaths: paths, date: date, band: .city, reduceMotion: true)
@@ -208,17 +208,57 @@ final class SiteLifecycleTests: XCTestCase {
         let early = sample(0)
         XCTAssertEqual(early.directives.sites[id]?.occupancy, .free)
         XCTAssertTrue(early.activityText(for: id).contains("Reservation: class"))
-        let active = sample(10)
-        XCTAssertEqual(active.directives.ruinTiers[id], .quarantined)
-        XCTAssertTrue(active.activityText(for: id).contains("Quarantine: class"))
-        XCTAssertGreaterThan(active.directives.world.containments[id]?.strength ?? 0, 0)
-        XCTAssertNil(active.fantasy.yellowKing)
-        let after = sample(3610)
+        _ = sample(1)
+        let active = sample(3)
+        let zone = try XCTUnwrap(active.directives.world.containments[id])
+        XCTAssertEqual(active.directives.sites[id]?.occupancy, .reserved)
+        XCTAssertNil(active.directives.ruinTiers[id])
+        XCTAssertTrue(active.activityText(for: id).contains("Fortified reservation: class"))
+        XCTAssertEqual(zone.strength, 0)
+        XCTAssertTrue(zone.cells.isEmpty)
+        XCTAssertFalse(zone.walls.isEmpty)
+        XCTAssertNil(active.fantasy.golem.threat)
+        let after = sample(8)
         XCTAssertEqual(after.directives.sites[id]?.occupancy, .free)
-        XCTAssertNil(after.directives.ruinTiers[id])
         XCTAssertFalse(after.activityText(for: id).contains("class"))
         XCTAssertEqual(after.directives.world.containments[id]?.phase, .sweeping)
-        XCTAssertEqual(sample(3612).directives.world.containments[id]?.phase, .cleared)
+        XCTAssertEqual(after.directives.world.plots[id]?.life, .swept)
+        XCTAssertEqual(after.fantasy.golem.recoverySite, plot.footprint.cityCenter)
+        XCTAssertEqual(sample(12).directives.world.plots[id]?.life, .vacant)
+    }
+
+    func testPlannedMaintenanceClearsInfectionAndDrainedGPURecoversWithoutAJob() throws {
+        let base = CityScape.build(snapshot: observation(0).snapshot)
+        let paths = CitySceneStaticPaths(scape: base), world = CityWorldSimulation()
+        let plot = try XCTUnwrap(base.plots.first { !$0.isCivic }), id = plot.id
+        func sample(_ seconds: Double, state: String, running: Bool = false) -> CityFrameState {
+            var input = observation(seconds, used: running ? 1 : 0)
+            let jobs: [ClusterJob] = running ? [.init(id: "running", user: "ops", name: "demo", state: "RUNNING",
+                elapsedSeconds: 30, limitSeconds: nil, remainingSeconds: nil, nodeList: "n1", reason: "")] : []
+            let node = input.snapshot.nodes[0]
+            input.snapshot.nodes[0] = .init(name: node.name, gres: node.gres, state: state, status: state == "idle" ? .idle : .drain,
+                stateLabel: state, jobs: jobs)
+            let city = base.updatingActivity(from: input.snapshot), date = input.snapshot.generatedAt
+            world.reconcile(scape: city, date: date, reduceMotion: true, observation: input)
+            return world.frame(scape: city, staticPaths: paths, date: date, band: .city, reduceMotion: true)
+        }
+        let infected = sample(0, state: "drng", running: true).directives
+        let outbreak = try XCTUnwrap(infected.world.containments[id])
+        XCTAssertEqual(infected.ruinTiers[id], .quarantined)
+        XCTAssertFalse(outbreak.cells.isEmpty)
+        let hold = sample(1, state: "drng+maint", running: true)
+        XCTAssertEqual(hold.directives.sites[id]?.occupancy, .reserved)
+        XCTAssertNil(hold.directives.ruinTiers[id])
+        XCTAssertEqual(hold.directives.world.containments[id]?.hordeSize, 0)
+        XCTAssertTrue(outbreak.cells.allSatisfy { hold.directives.world.field.infection[$0] == 0 })
+        XCTAssertNil(hold.fantasy.golem.threat)
+
+        let drained = sample(2, state: "drained")
+        XCTAssertEqual(drained.directives.ruinTiers[id], .abandoned)
+        let recovery = sample(3, state: "idle")
+        XCTAssertEqual(recovery.directives.sites[id]?.occupancy, .free)
+        XCTAssertEqual(recovery.directives.world.plots[id]?.life, .swept)
+        XCTAssertEqual(recovery.fantasy.golem.recoverySite, plot.footprint.cityCenter)
     }
 
     func testFreshSchedulerLastBusyTrimsIntervalsButDoesNotBackfillUnseenHours() throws {
@@ -457,17 +497,22 @@ final class SiteLifecycleTests: XCTestCase {
 @MainActor
 final class CityVoxelRuinsTests: XCTestCase {
     private func plot(_ status: NodeStatus, state: String, label: String,
-                      mode: CityMode = .closed, buildings: [BuildingSpec] = [], used: Int? = nil) -> CityPlot {
+                      mode: CityMode = .closed, buildings: [BuildingSpec] = [], used: Int? = nil,
+                      jobState: String? = nil) -> CityPlot {
         let gpu = GPUResource(gpuType: "h200", profile: "h200", vramGB: 141, count: 1, used: used)
-        let node = ClusterNode(name: "test-hall", gres: [gpu], state: state, status: status, stateLabel: label, jobs: [])
+        let jobs: [ClusterJob] = jobState.map { [.init(id: "1", user: "ops", name: "demo", state: $0,
+            elapsedSeconds: 30, limitSeconds: nil, remainingSeconds: nil, nodeList: "test-hall", reason: "")] } ?? []
+        let node = ClusterNode(name: "test-hall", gres: [gpu], state: state, status: status, stateLabel: label, jobs: jobs)
         return CityPlot(node: node, gpuIndex: 0, gpuCount: 1, x: 0, y: 0, w: 12, d: 9,
                         mode: mode, buildings: buildings, hasCrane: false)
     }
 
     func testSchedulerTiersDoNotMistakeUnknownOrReservedLotsForDamage() {
-        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "drng", label: "Draining")), .quarantined)
-        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "idle+maint", label: "Maintenance")), .quarantined)
-        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "mix+drain", label: "Drain", used: 1)), .quarantined)
+        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "drng", label: "Draining")), .abandoned)
+        XCTAssertNil(RuinTier.tier(for: plot(.drain, state: "idle+maint", label: "Maintenance")))
+        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "mix+drain", label: "Drain", used: 1)), .abandoned)
+        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "mix+drain", label: "Drain", jobState: "RUNNING")), .quarantined)
+        XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "drng", label: "Draining", jobState: "COMPLETING")), .abandoned)
         XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "idle+drain", label: "Drain", used: 0)), .abandoned)
         XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "DRAIN", label: "Draining", used: 0)), .abandoned)
         XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: "drained", label: "Drain")), .abandoned)
@@ -478,8 +523,10 @@ final class CityVoxelRuinsTests: XCTestCase {
         XCTAssertEqual(RuinTier.tier(for: plot(.unknown, state: "invalid", label: " Not responding ")), .collapsed)
         XCTAssertNil(RuinTier.tier(for: plot(.unknown, state: "unknown", label: "Unknown")))
         XCTAssertNil(RuinTier.tier(for: plot(.unknown, state: "idle", label: "Usage unknown")))
-        for state in ["reserved", "RESV", "IDLE+RESV"] {
-            XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: state, label: "Reserved")), .quarantined)
+        for state in ["reserved", "RESV", "IDLE+RESV", "DRAIN+MAINT", "MIX$", "MIX+PLANNED", "IDLE-"] {
+            let site = plot(.drain, state: state, label: "Scheduler hold", jobState: "RUNNING")
+            XCTAssertTrue(site.node.plannedMaintenance, state)
+            XCTAssertNil(RuinTier.tier(for: site), state)
         }
         for state in ["DRAINED+RESV", "RESV+DRAINED"] {
             XCTAssertEqual(RuinTier.tier(for: plot(.drain, state: state, label: "Drained")), .abandoned)
@@ -499,9 +546,9 @@ final class CityVoxelRuinsTests: XCTestCase {
         let events = [failure("one", 2), failure("two", 12), failure("three", 27),
                       failure("four", 3, reason: "cancelled by 1102", plotID: "other"),
                       failure("five", 2, reason: "PREEMPTED", plotID: "other"),
-                      failure("six", 2, reason: "TIMEOUT 10:00", plotID: "other")]
+                      failure("six", 2, reason: "TIMEOUT 10:00", plotID: "timed-out")]
         let signals = CityMythicSignals(tier: .storm).applying(events: events, date: date)
-        XCTAssertEqual(signals.repairPlots, [site.id])
+        XCTAssertEqual(signals.repairPlots, [site.id, "timed-out"])
         XCTAssertTrue(signals.ruinTiers.isEmpty)
         XCTAssertTrue(signals.faults.isEmpty)
         let sky = CitySkyOmens(signals: signals, showcase: nil)
@@ -509,8 +556,9 @@ final class CityVoxelRuinsTests: XCTestCase {
         XCTAssertFalse(sky.doomsday)
         let power = CityBlockPower(world: WorldState(field: .init(w: 1, h: 1)).snapshot(), ruinTiers: signals.ruinTiers, events: events,
                                    date: date, notice: nil, reduceMotion: false, sites: [:], repairPlots: signals.repairPlots)
-        XCTAssertEqual(power.repairPlots, [site.id])
+        XCTAssertEqual(power.repairPlots, [site.id, "timed-out"])
         XCTAssertNotNil(power.failure(site.id))
+        XCTAssertNotNil(power.failure("timed-out"))
         XCTAssertNil(power.failure("other"))
         XCTAssertFalse(power.brownout(site.id))
         XCTAssertFalse(power.lampFallen(.zero))

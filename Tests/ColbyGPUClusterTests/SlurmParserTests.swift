@@ -341,6 +341,94 @@ final class SlurmParserTests: XCTestCase {
         XCTAssertNil(try SlurmParser.parseSnapshot(observed, readReservations: false).reservations)
     }
 
+    @MainActor
+    func testSSHTerminalStatesReconcileWithoutEnteringTheLiveQueue() throws {
+        let now = Date(timeIntervalSinceReferenceDate: 710_000_000)
+        let states = ["COMPLETED", "FAILED", "OUT_OF_MEMORY", "TIMEOUT", "CANCELLED", "NODE_FAIL", "PREEMPTED"]
+        let ids = (100...106).map { String($0) }
+        func running(_ id: String) -> String { "\(id)|alice|train|RUNNING|1:00|31:00|gpu:H200:1|n1|n1" }
+        func poll(_ jobs: [String], used: Int, offset: TimeInterval, trailer: String = "") throws -> ClusterSnapshot {
+            try SlurmParser.parseSnapshot("""
+            ===SINFO===
+            n1|mix|gpu:H200:12|gpu:H200:\(used)(IDX:\(used == 1 ? "0" : "0-9"))
+            ===SQUEUE===
+            \(jobs.joined(separator: "\n"))
+            ===RC=== 0 0
+            \(trailer)
+            """, now: now + offset)
+        }
+        let before = try poll((100...109).map { running(String($0)) }, used: 10, offset: 0)
+        let rows = zip(ids, states).map { "\($0.0)|\($0.1)" } + [
+            "100|COMPLETED", "107|PREEMPTED", "108|FAILED", "109|COMPLETED", "109|PENDING", "109|COMPLETED",
+        ]
+        let after = try poll(["107|alice|requeued|PENDING|0:00|31:00|1||Priority", running("108")],
+                             used: 1, offset: 1, trailer: terminalFrame(rows.joined(separator: "\n")))
+        XCTAssertEqual(after.terminalStates, Dictionary(uniqueKeysWithValues:
+            Array(zip(ids, states)) + [("107", "PREEMPTED"), ("108", "FAILED")]))
+        XCTAssertEqual(after.nodes.flatMap(\.jobs).map(\.id), ["108"])
+        XCTAssertEqual(after.pending.map(\.id), ["107"])
+        XCTAssertTrue(after.cpuNodes.flatMap(\.jobs).isEmpty)
+        XCTAssertTrue(after.cpuPending.isEmpty)
+
+        let city = CityScape.build(snapshot: before)
+        func reconcile(_ snapshot: ClusterSnapshot, on world: CityWorldSimulation, hubEvents: [HubWatchEvent] = []) {
+            world.reconcile(scape: city.updatingActivity(from: snapshot), date: snapshot.generatedAt,
+                            reduceMotion: true, observation: .init(snapshot: snapshot, hubEvents: hubEvents))
+        }
+        func outcomes(_ world: CityWorldSimulation) -> [String] {
+            world.recentEvents.compactMap { stamp in
+                switch stamp.event {
+                case let .jobCompleted(job, _, true, _, true): "\(job.id):COMPLETED"
+                case let .jobFailedOrCancelled(job, _, state): "\(job.id):\(state)"
+                case let .departedUnknown(job, _): "\(job.id):UNKNOWN"
+                default: nil
+                }
+            }.sorted()
+        }
+        let world = CityWorldSimulation()
+        reconcile(before, on: world)
+        reconcile(after, on: world)
+        let expected = zip(ids, states).map { "\($0.0):\($0.1)" } + ["109:UNKNOWN"]
+        XCTAssertEqual(outcomes(world), expected)
+        var repeated = after
+        repeated.generatedAt += 1
+        reconcile(repeated, on: world)
+        XCTAssertEqual(outcomes(world), expected)
+
+        for incomplete in [true, false] {
+            var partial = after
+            if incomplete { partial.incomplete = ["snapshot.jobs"] }
+            else { partial.queuePublished = false }
+            let world = CityWorldSimulation()
+            reconcile(before, on: world)
+            reconcile(partial, on: world, hubEvents: [.init(type: .jobTerminal, jobID: "100", state: "CANCELLED by 42")])
+            XCTAssertEqual(outcomes(world), ["100:CANCELLED"])
+        }
+    }
+
+    func testOnlyOneCompleteTerminalFrameCountsAsAnObservation() throws {
+        let baseline = try SlurmParser.parseSnapshot(liveResponse)
+        XCTAssertNil(baseline.terminalStates)
+        XCTAssertEqual(try SlurmParser.parseSnapshot(liveResponse + "\n" + terminalFrame("")).terminalStates, [:])
+        let conflict = terminalFrame("10|FAILED\n10|COMPLETED\n11|NODE_FAIL")
+        XCTAssertEqual(try SlurmParser.parseSnapshot(liveResponse + "\n" + conflict).terminalStates, ["11": "NODE_FAIL"])
+        let complete = terminalFrame("10|FAILED")
+        for invalid in [
+            "\(SlurmParser.terminalMarker)\n10|FAILED",
+            terminalFrame("10|FAILED\n11|"),
+            complete + "\n" + complete,
+        ] {
+            let snapshot = try SlurmParser.parseSnapshot(liveResponse + "\n" + invalid)
+            XCTAssertNil(snapshot.terminalStates)
+            XCTAssertEqual(snapshot.nodes, baseline.nodes)
+        }
+        XCTAssertNil(try SlurmParser.parseSnapshot(liveResponse + "\n" + complete, readTerminalStates: false).terminalStates)
+    }
+
+    private func terminalFrame(_ rows: String) -> String {
+        "\(SlurmParser.terminalMarker)\n\(rows)\n\(SlurmParser.terminalEndMarker)"
+    }
+
     func testGPUProfileCoverage() {
         let nodes = SlurmParser.parseNodes("""
         g1|idle|gpu:H200:1|gpu:H200:0(IDX:N/A)
@@ -426,6 +514,7 @@ final class ClusterClientTests: XCTestCase {
             let isolatedScript = script.replacingOccurrences(of: "\"/tmp/mleh-cache-${uid}\"", with: "\"$1\"")
             let scheduler = """
             printf x >> "$2"
+            cache_path=$1
             sinfo() {
                 [ "$#" -eq 4 ] && [ "$1" = --all ] && [ "$2" = -N ] && [ "$3" = -h ] &&
                 [ "$4" = '--Format=NodeHost:|,StateCompact:|,Gres:|,GresUsed:|,CPUsState:|,Memory:|,AllocMem:|,Partition:|,Reason:' ] || return 2
@@ -433,6 +522,11 @@ final class ClusterClientTests: XCTestCase {
                     'n3|mix|(null)|(null)|32/96/0/128|262144|65536|normal*|none'
             }
             squeue() {
+                if [ "$*" = '--all -t CD,CA,F,TO,OOM,NF,PR -h -o %i|%T' ]; then
+                    printf '%s\\n' '8|FAILED'
+                    [ -f "$cache_path/telemetry-latest.json" ]
+                    return $?
+                fi
                 [ "$#" -eq 4 ] && [ "$1" = --all ] && [ "$2" = -h ] && [ "$3" = -o ] &&
                 [ "$TZ" = UTC ] && [ "$SLURM_TIME_FORMAT" = '%Y-%m-%dT%H:%M:%SZ' ] &&
                 [ "$4" = '%i|%u|%j|%T|%M|%l|%b|%N|%r|%P|%C|%m|%E|%v|%D|%n|%Y|%V|%S' ] || return 2
@@ -453,6 +547,7 @@ final class ClusterClientTests: XCTestCase {
 
         let missing = try await client.fetch(host: "unused")
         XCTAssertNil(missing.telemetry)
+        XCTAssertNil(missing.terminalStates)
         XCTAssertEqual(missing.nodes.first?.cpu, SchedulerAllocation(total: 64, allocated: 16, idle: 48))
         XCTAssertEqual(missing.nodes.first?.memoryMB, SchedulerAllocation(total: 515_000, allocated: 128_000))
         let running = try XCTUnwrap(missing.nodes.first?.jobs.first)
@@ -498,6 +593,8 @@ final class ClusterClientTests: XCTestCase {
         let attached = try await client.fetch(host: "unused")
         XCTAssertEqual(attached.telemetry?.nodes["n1"]?.utilizationPercent, 33)
         XCTAssertEqual(attached.nodes, missing.nodes)
+        XCTAssertEqual(attached.terminalStates, ["8": "FAILED"])
+        XCTAssertEqual(attached.reservations, missing.reservations)
 
         payload.append(0x20)
         try payload.write(to: feed)

@@ -150,6 +150,16 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var vramGB: Double { primaryGPU?.vramGB ?? 0 }
     var gpuCount: Int { primaryGPU?.count ?? 0 }
     var acceptsAllocations: Bool { status != .drain && status != .unknown }
+    var plannedMaintenance: Bool {
+        let raw = (schedulerState ?? state).lowercased(), label = stateLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if raw.contains("$") || label.hasSuffix("held for a queued job") || label == "maintenance" || label == "reserved" { return true }
+        return raw.split(whereSeparator: { $0 == "+" || $0 == "," }).contains { token in
+            switch token.drop(while: \.isWhitespace).prefix(while: \.isLetter) {
+            case "maint", "maintenance", "resv", "reserved", "planned": true
+            default: token.last(where: { !$0.isWhitespace }) == "-"
+            }
+        }
+    }
     var freeGPUCount: Int { acceptsAllocations ? gres.reduce(0) { $0 + ($1.free ?? 0) } : 0 }
     var allocatedGPUCount: Int { acceptsAllocations ? gres.reduce(0) { $0 + ($1.used ?? 0) } : 0 }
     var unknownGPUCount: Int {
@@ -292,6 +302,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var reservationNodes: [String: Set<String>]? = nil
     var reservations: [ClusterReservation]? = nil
     var coverage: [String: SnapshotSectionCoverage]? = nil
+    var terminalStates: [String: String]? = nil
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
     static let optionalHubFields: Set<String> = ["capacity.topology", "capacity.telemetry", "leases.leases"]
     var missingHubSchedulerFields: [String] {

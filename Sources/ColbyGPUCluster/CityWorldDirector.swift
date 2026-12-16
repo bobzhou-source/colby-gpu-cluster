@@ -204,7 +204,7 @@ enum CityWorldDirector {
         if live {
             for (id, impact) in world.impacts {
                 let t = world.impactAge(id), a = meteorFallDuration
-                guard (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, let site = center(id) else { continue }
+                guard (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, world.plots[id]?.pressure.fortified != true, let site = center(id) else { continue }
                 let text = t < a ? "job \(impact.job) finished · incoming" : world.impactText(id)
                 guard let text, t < a || world.craters[id] != nil else { continue }
                 f.meteors.append(.init(site: site, fall: t < a ? t / a : nil, impact: (a..<(a + 2.4)).contains(t) ? (t - a) / 2.4 : nil,
@@ -232,7 +232,7 @@ enum CityWorldDirector {
                     reasonText: "The Yellow King · \(fault.label)") } }
 
         let threat = f.yellowKing.map { CGPoint(x: $0.x, y: $0.y) } ?? f.cthulhu?.edge ?? f.kaiju.target
-            ?? world.containments.lazy.filter { $0.value.strength > 0 }.map(\.key).min().flatMap(center)
+            ?? world.containments.lazy.filter { $0.value.strength > 0 && $0.value.phase != .sweeping }.map(\.key).min().flatMap(center)
         let ward = threat != nil || show == .golemWard, runes = CityWorldSimulation.titanWakeTarget(cpuFraction: s.cpuLoad)
         f.golem = .init(runes: runes, birds: !ward && runes == 0 && p.golemBirds ? 2 : 0,
             ward: ward ? 1 : 0, center: l.wardCenter, radius: l.wardRadius,
@@ -324,7 +324,7 @@ struct CityUFOGroundNotice: Sendable, Equatable { let center: CGPoint, radius: C
 struct CityBlockPower {
     static let repairDuration: TimeInterval = 120
     static func isIncident(_ state: String) -> Bool { guard let code = state.split(whereSeparator: { $0 == "+" || $0.isWhitespace }).first else { return false }
-        return !["CANCELLED", "CANCELED", "PREEMPTED", "TIMEOUT"].contains(code.uppercased()) }
+        return ["FAILED", "OUT_OF_MEMORY", "NODE_FAIL", "TIMEOUT"].contains(code.uppercased()) }
     struct Failure { let age: TimeInterval, still: Bool
         var arc: Bool { !still && (age < 0.24 || (0.46..<0.65).contains(age)) }
         var strength: Double { min(1, (18 - age) / 6) } }
@@ -360,7 +360,6 @@ struct CityBlockPower {
         guard interference?.contains(p) == true else { return false }
         let phase = (tick &+ Int(p.x * 13 + p.y * 7)) & 7
         return phase < 3 || phase == 5 }
-    static func cooling(temperature: Double?, utilization: Double?) -> Bool { (temperature ?? 0) >= ClusterMood.hotTemperatureCelsius || (utilization ?? 0) >= 85 }
 }
 extension WorldState {
     mutating func updatePower() {

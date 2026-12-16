@@ -122,7 +122,7 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertNil(frame(colby, at: 0, t: 0.55, night: 0, signals: s).cthulhu)
     }
 
-    func testHealthyStartHasNoMeteorAndEachFinishedPlotGetsItsOwnImpact() throws {
+    func testHealthyStartHasNoMeteorAndIndependentJobsHaveSeparateImpacts() throws {
         let plots = Array(colby.scape.plots.filter { !$0.isCivic }.prefix(2))
         var s = healthy()
         let job = CityMythicSignals.JobBeat(jobID: "42", user: "alex", gpus: 2, own: false, plotIDs: plots.map(\.id), at: now)
@@ -132,7 +132,8 @@ final class CityWorldDirectorTests: XCTestCase {
         var state = WorldState(field: .init(scape: colby.scape, paths: colby.paths))
         state.reconcile(colby.scape.plots, [:], .empty, s, [:])
         state.advance(to: now)
-        for p in plots { state.schedule(p.id, .init(job: job.jobID, grand: true, handoff: p.id == plots[0].id)) }
+        state.schedule(plots[0].id, .init(job: job.jobID, grand: true, handoff: true))
+        state.schedule(plots[1].id, .init(job: "43", grand: false, handoff: false))
         state.advance(to: now + 1.125)
         let fall = frame(colby, at: 1, t: 0.55, night: 0, signals: s, world: state.snapshot()).meteor?.fall
         state.advance(to: now + 11.125, paused: true)
@@ -141,7 +142,7 @@ final class CityWorldDirectorTests: XCTestCase {
         state.advance(to: now + 13)
         let world = state.snapshot(), impacts = frame(colby, at: 3, t: 0.55, night: 0, signals: s, world: world).meteors
         XCTAssertEqual(world.impactText(plots[0].id), "job 42 finished · handoff impact")
-        XCTAssertEqual(world.impactText(plots[1].id), "job 42 finished · outbreak impact")
+        XCTAssertEqual(world.impactText(plots[1].id), "job 43 finished · outbreak impact")
         for m in impacts { XCTAssertEqual(m.reasonText, world.impactText(try XCTUnwrap(m.plotID))) }
         XCTAssertEqual(Set(impacts.compactMap(\.plotID)), Set(plots.map(\.id)))
         XCTAssertEqual(impacts.first { $0.handoff }?.site, plots[0].footprint.cityCenter)
@@ -277,7 +278,7 @@ final class WorldEventsTests: XCTestCase {
     private static let paths = CitySceneStaticPaths(scape: city)
     private static let field = WorldField(scape: city, paths: paths)
 
-    private func completion(civic: Bool, partial: Bool) throws -> (CityPlot, CityFrameState, WorldSnapshot) {
+    private func completion(civic: Bool, partial: Bool, terminal: String = "COMPLETED") throws -> (CityPlot, CityFrameState, WorldSnapshot) {
         let name = civic ? "c1" : "n1"
         func poll(_ ids: [String], _ date: Date) -> ClusterSnapshot {
             let jobs = ids.map { ClusterJob(id: $0, user: "alex", name: "compute", state: "RUNNING", elapsedSeconds: 10,
@@ -297,7 +298,7 @@ final class WorldEventsTests: XCTestCase {
         simulation.reconcile(scape: original, date: now, reduceMotion: true, observation: .init(snapshot: before))
         _ = simulation.frame(scape: original, staticPaths: paths, date: now, band: .city, reduceMotion: true)
         simulation.reconcile(scape: changed, date: now + 1, reduceMotion: false,
-            observation: .init(snapshot: after, hubEvents: [.init(type: .jobTerminal, jobID: "100", state: "COMPLETED")]))
+            observation: .init(snapshot: after, hubEvents: [.init(type: .jobTerminal, jobID: "100", state: terminal)]))
         func frame(_ t: Double) -> CityFrameState {
             simulation.frame(scape: changed, staticPaths: paths, date: now + t, band: .city, reduceMotion: false)
         }
@@ -326,6 +327,112 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertEqual(world.building(.init(plotID: plot.id, slot: 0))?.integrity, 0)
             XCTAssertEqual(world.impactText(plot.id), "job 100 finished · outbreak impact")
             XCTAssertTrue(world.log.events.contains(.impact(plot.footprint.cityCenter, job: "100", plot: plot.id, handoff: false)))
+        }
+    }
+
+    func testOnlyViolentDeathsSeedFullStrengthOutbreaks() throws {
+        for code in ["FAILED", "OUT_OF_MEMORY", "NODE_FAIL", "TIMEOUT", "CANCELLED", "PREEMPTED"] {
+            let (plot, exit, world) = try completion(civic: false, partial: false, terminal: code)
+            if code == "CANCELLED" || code == "PREEMPTED" {
+                XCTAssertNotNil(exit.gentlePuffsByPlot[plot.id], code)
+                XCTAssertTrue(world.craters.isEmpty && world.containments.isEmpty, code)
+            } else {
+                XCTAssertEqual(world.containments[plot.id]?.strength, 1, code)
+                XCTAssertEqual(world.containments[plot.id]?.hordeSize, 14, code)
+            }
+        }
+    }
+
+    func testEightDeviceFinishLeavesOneBoundedEpisodeThenVerifiedIdleDecay() throws {
+        for distributed in [false, true] {
+            let hosts = distributed ? ["n1", "n2"] : ["n1"], count = 8 / hosts.count
+            let job = ClusterJob(id: "42", user: "alex", name: "train", state: "RUNNING", elapsedSeconds: 20,
+                limitSeconds: 50, remainingSeconds: 30, nodeList: hosts.joined(separator: ","), reason: "",
+                gpuRequests: [.init(type: "h200", count: count)])
+            func poll(_ offset: Double) -> ClusterSnapshot {
+                let busy = offset == 0, date = now + offset
+                let nodes = hosts.map { name in
+                    ClusterNode(name: name, gres: [.init(gpuType: "H200", profile: "h200", vramGB: 141, count: count, used: busy ? count : 0)],
+                        state: busy ? "ALLOCATED" : "IDLE", status: busy ? .busy : .idle, stateLabel: busy ? "Allocated" : "Idle", jobs: busy ? [job] : [])
+                }
+                let devices = (0..<count).map { GPUDeviceTelemetry(index: $0, name: "H200", utilizationPercent: busy ? 90 : 0) }
+                let sensors = Dictionary(uniqueKeysWithValues: hosts.map { ($0, GPUNodeTelemetry(name: $0, devices: devices)) })
+                return .init(generatedAt: date, nodes: nodes, pending: [], telemetry: .init(sampledAt: date, nodes: sensors),
+                             terminalStates: busy ? [:] : ["42": "COMPLETED"])
+            }
+            let sim = CityWorldSimulation(), city = CityScape.build(snapshot: poll(0)), paths = CitySceneStaticPaths(scape: city)
+            let anchor = try XCTUnwrap(city.allocations.primaryPlotID(for: "42"))
+            func observe(_ t: Double) -> CityScape {
+                let snapshot = poll(t), next = city.updatingActivity(from: snapshot)
+                sim.reconcile(scape: next, date: now + t, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry!))
+                return next
+            }
+            func frame(_ map: CityScape, _ t: Double) -> CityFrameState {
+                sim.frame(scape: map, staticPaths: paths, date: now + t, band: .city, reduceMotion: false)
+            }
+            _ = frame(observe(0), 0)
+            let idle = observe(1), entry = frame(idle, 1)
+            XCTAssertEqual(entry.fantasy.meteors.compactMap(\.plotID), [anchor])
+            let hit = frame(idle, 4).directives.world
+            XCTAssertEqual(Set(hit.craters.keys), [anchor])
+            XCTAssertEqual(Set(hit.containments.keys), [anchor])
+            XCTAssertLessThan(try XCTUnwrap(hit.containments[anchor]?.strength), 1)
+            for p in idle.plots where p.id != anchor {
+                XCTAssertGreaterThan(hit.field.scorch[try XCTUnwrap(hit.field.index(p.footprint.cityCenter))], 0)
+            }
+            var paused = try XCTUnwrap(sim.worldState)
+            paused.advance(to: now + 500, paused: true)
+            XCTAssertEqual(paused.containments[anchor]?.phase, .seeded)
+            let clean = frame(idle, 36).directives.world
+            let phases: [Containment.Phase] = clean.log.events.compactMap {
+                if case let .containment(id, phase) = $0, id == anchor { return phase }
+                return nil
+            }
+            XCTAssertTrue(phases.contains(.spreading))
+            XCTAssertEqual(Array(phases.suffix(2)), [.sweeping, .cleared])
+            XCTAssertTrue(clean.containments.isEmpty && clean.craters.isEmpty)
+            XCTAssertTrue(clean.field.infection.allSatisfy { $0 == 0 })
+            XCTAssertEqual(clean.plots[anchor]?.life, .vacant)
+            XCTAssertEqual(clean.plots[anchor]?.craterRadius, 0)
+            for offset in stride(from: 61, through: 1741, by: 60) { _ = observe(Double(offset)) }
+            XCTAssertEqual(sim.sites[anchor]?.abandonment, .maintained)
+            _ = observe(1801)
+            XCTAssertEqual(sim.sites[anchor]?.abandonment, .weathered)
+        }
+    }
+
+    func testTierQueueCanTakeEitherHostWithoutStartingAnOutbreak() throws {
+        var prior: ClusterSnapshot?
+        let before = try CityRenderHarness.replay("maintenance", at: now, prior: &prior)
+        let city = CityScape.build(snapshot: before), paths = CitySceneStaticPaths(scape: city)
+        for host in ["n1", "n2"] {
+            let sim = CityWorldSimulation()
+            sim.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: before))
+            let first = sim.frame(scape: city, staticPaths: paths, date: now, band: .street, reduceMotion: false)
+            let queue = first.directives.telemetry.ledger
+            XCTAssertNil(queue.stagingBadge("n1"))
+            XCTAssertEqual(queue.stagingBadge("n2"), "4+")
+            XCTAssertEqual(queue.depth("c1-cpu"), 12)
+            XCTAssertEqual(queue.stagingBadge("c1-cpu"), "4+")
+            XCTAssertNil(queue.stagingBadge("c2-cpu"))
+            XCTAssertEqual(queue.moorings(canyon: paths.canyon, time: 0, identity: .init()).count, 3)
+            var after = before
+            let index = try XCTUnwrap(after.nodes.firstIndex { $0.name == host })
+            let old = after.nodes[index], gpu = try XCTUnwrap(old.gres.first)
+            after.nodes[index] = .init(name: host, gres: [.init(gpuType: gpu.gpuType, profile: gpu.profile, vramGB: gpu.vramGB, count: 1, used: 0)],
+                state: "IDLE", status: .idle, stateLabel: "Idle", jobs: [])
+            after.generatedAt = now + 1
+            after.terminalStates = [try XCTUnwrap(old.jobs.first?.id): "COMPLETED"]
+            let changed = city.updatingActivity(from: after)
+            sim.reconcile(scape: changed, date: now + 1, reduceMotion: false, observation: .init(snapshot: after))
+            let frame = sim.frame(scape: changed, staticPaths: paths, date: now + 6, band: .street, reduceMotion: false)
+            let world = frame.directives.world
+            XCTAssertEqual(world.impacts[host]?.handoff, true)
+            XCTAssertNotNil(world.craters[host])
+            XCTAssertNil(world.containments[host])
+            XCTAssertEqual(world.containments["n3"]?.strength, 0)
+            XCTAssertTrue(world.field.infection.allSatisfy { $0 == 0 })
+            XCTAssertFalse(frame.agents.contains { $0.infectionOrigin != nil })
         }
     }
 
@@ -1008,8 +1115,9 @@ final class CityReactivityCreaturesTests: XCTestCase {
         let recovered = tick(world, online, paths, date + 1)
         XCTAssertNil(recovered.fantasy.yellowKing)
         XCTAssertNil(recovered.directives.ruinTiers[plot.id])
-        XCTAssertNil(recovered.fantasy.golem.location)
-        XCTAssertEqual(recovered.directives.world.plots[plot.id]?.life, .vacant)
+        XCTAssertNotNil(recovered.fantasy.golem.location)
+        XCTAssertEqual(recovered.directives.world.plots[plot.id]?.life, .swept)
+        XCTAssertEqual(tick(world, online, paths, date + 6).directives.world.plots[plot.id]?.life, .vacant)
     }
 
     func testPeakPowerNeedsDistinctFreshEvidenceAndShroudDoesNotInventOtherThreats() {

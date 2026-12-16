@@ -86,8 +86,8 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(ledger.entries["a100"]?.primaryHost, "n17")
         XCTAssertEqual(ledger.entries["mine"]?.position, 3)
         XCTAssertEqual(ledger.entries["old"]?.wait(at: now), .locked)
-        XCTAssertEqual(ledger.entries["heavy"]?.wait(at: now), .starved)
-        XCTAssertEqual(ledger.entries["typed"]?.wait(at: now), .moderate)
+        XCTAssertEqual(ledger.entries["heavy"]?.wait(at: now), .boarding)
+        XCTAssertEqual(ledger.entries["typed"]?.wait(at: now), .boarding)
         XCTAssertEqual(ledger.entries["held"]?.wait(at: now), .held)
 
         var vehicles = CityVehicleSystem()
@@ -103,6 +103,72 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertEqual(mine.staging?.position, 3)
         XCTAssertNotEqual(mine.x, CityVehicleSystem.queueHead.x)
         XCTAssertFalse(convoy.groundFootprint.intersects(tandem.groundFootprint))
+    }
+
+    func testTierQueueStagesAtEarliestHostButCanHandOffOnEither() throws {
+        func running(_ host: String, remaining: Int) -> ClusterJob {
+            .init(id: host, user: "peer", name: "run", state: "RUNNING", elapsedSeconds: 100, limitSeconds: 1_900,
+                  remainingSeconds: remaining, nodeList: host, reason: "", gpuRequests: [.init(type: "H200", count: 4)])
+        }
+        let pending = (0..<4).map { self.pending("tier-\($0)", type: "H200", age: 8_000) }
+        for (left, right, expected) in [(1_800, 900, "n16"), (900, 1_800, "n15"), (900, 900, "n15")] {
+            let snapshot = ClusterSnapshot(generatedAt: now, nodes: [
+                node("n16", "H200", used: 4, jobs: [running("n16", remaining: right)]),
+                node("n15", "H200", used: 4, jobs: [running("n15", remaining: left)]),
+                node("n17", "A100"),
+            ], pending: pending)
+            let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
+            let ledger = QueueLedger(snapshot: snapshot, scape: scape, date: now)
+            let primary = try XCTUnwrap(scape.allocations.plotIDsByHost[expected]?.first)
+            XCTAssertEqual(ledger.gpu.compactMap(\.primaryHost), Array(repeating: expected, count: 4))
+            XCTAssertEqual(ledger.stagingBadge(primary), "4+")
+            XCTAssertEqual(ledger.gpu.map(\.position), [0, 1, 2, 3])
+            for site in scape.plots where site.node.name != "n17" {
+                XCTAssertEqual(ledger.depth(site.id), 4)
+                XCTAssertTrue(ledger.hasHandoffCandidate(site.id))
+                XCTAssertTrue(ledger.handoff(site.id))
+                if site.id != primary { XCTAssertNil(ledger.stagingBadge(site.id)) }
+            }
+            for destination in ["n15", "n16"] {
+                var vehicles = CityVehicleSystem()
+                vehicles.setQueue(ledger.gpu, own: owner, at: now, reduceMotion: true)
+                let staged = vehicles.frame(scape: scape, placement: paths.placement, date: now, reduceMotion: true, riverTempo: 1)
+                let ready = try XCTUnwrap(staged.queue.first)
+                XCTAssertEqual(ready.staging?.plotID, primary)
+                XCTAssertEqual(ready.staging?.wait, .boarding)
+                XCTAssertTrue(ready.queueLights(night: false, at: now, still: true).headlights)
+                let job = ClusterJob(id: pending[0].id, user: "peer", name: "run", state: "RUNNING", elapsedSeconds: 0, limitSeconds: 1_900,
+                                     remainingSeconds: 1_900, nodeList: destination, reason: "", gpuRequests: [.init(type: "H200", count: 1)])
+                let after = ClusterSnapshot(generatedAt: now + 1, nodes: [node(destination, "H200", used: 1, jobs: [job])], pending: [])
+                let live = CityScape.build(snapshot: after)
+                let site = try XCTUnwrap(live.allocations.primaryPlotID(for: job.id))
+                let event = ClusterWorldEvent.jobStarted(job: job, plotIDs: [site], fromQueue: true, isOwn: false)
+                XCTAssertEqual(vehicles.promoteQueuedCars(for: [event], scape: live, at: now + 1, reduceMotion: true)[site]?[job.id]?.id, ready.id)
+            }
+        }
+    }
+
+    func testForecastBoardingSupersedesLongWaitAtTheThirtyMinuteBoundaryButNotHolds() throws {
+        var ready = pending("ready", hosts: ["n15"], reason: "BeginTime", age: 8_000)
+        ready.startEstimate = now + 1_801
+        var held = pending("held", hosts: ["n16"], reason: "JobHeldUser", age: 8_000)
+        held.startEstimate = now + 300
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200"), node("n16", "A100")], pending: [ready, held])
+        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
+        let before = QueueLedger(snapshot: snapshot, scape: scape, date: now)
+        let after = QueueLedger(snapshot: snapshot, scape: scape, date: now + 1)
+        XCTAssertEqual(before.entries[ready.id]?.wait(at: now), .locked)
+        XCTAssertEqual(before.nextBoundary, now + 1)
+        XCTAssertEqual(after.entries[ready.id]?.wait(at: now + 1), .boarding)
+        XCTAssertEqual(after.entries[held.id]?.wait(at: now + 1), .held)
+        let holdPlot = try XCTUnwrap(after.entries[held.id]?.primaryPlotID)
+        XCTAssertFalse(after.hasHandoffCandidate(holdPlot))
+        var vehicles = CityVehicleSystem()
+        vehicles.setQueue(after.gpu, at: now + 1, reduceMotion: true)
+        let car = try XCTUnwrap(vehicles.frame(scape: scape, placement: paths.placement, date: now + 1, reduceMotion: true, riverTempo: 1)
+            .queue.first { $0.pendingJobID == ready.id })
+        XCTAssertEqual(car.staging?.imminent, true)
+        XCTAssertTrue(car.queueLights(night: false, at: now + 1, still: true).headlights)
     }
 
     func testExactTargetReadoutInNodeHoverAndQueueHUDOnlyWhenPartiallyFree() throws {
@@ -152,35 +218,56 @@ final class QueueLedgerWaveTests: XCTestCase {
         scheduled.schedNodes = ["n15", "n18"]
         scheduled.requestedNodes = 2
         let pendingUnknown = pending("unknown", hosts: ["no-inventory"])
-        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200"), node("n16", "RTX_PRO_6000"), node("n18", "H200")],
-                                       pending: [req, scheduled, pendingUnknown])
+        var planned = node("n19", "H200")
+        planned.schedulerState = "IDLE-"
+        let drained = ClusterNode(name: "n20", gres: planned.gres, state: "DRAIN", status: .drain, stateLabel: "fixture", jobs: [])
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200"), node("n16", "RTX_PRO_6000"), node("n18", "H200"), planned, drained],
+                                       pending: [req, scheduled, pendingUnknown, pending("planned", hosts: ["n19"]),
+                                                 pending("drained", hosts: ["n20"]), pending("wrong-tier", type: "A100", hosts: ["n15"]),
+                                                 pending("too-large", count: 5, type: "H200")])
         let scape = CityScape.build(snapshot: snapshot), ledger = QueueLedger(snapshot: snapshot, scape: scape, date: now)
         XCTAssertEqual(ledger.entries["req"]?.primaryHost, "n16")
         let n18 = try XCTUnwrap(scape.allocations.plotIDsByHost["n18"]?.first)
         XCTAssertEqual(ledger.depth(n18), 1)
         XCTAssertEqual(ledger.entries["forecast"]?.perimeter.count, 2)
-        XCTAssertTrue(ledger.entries["unknown"]?.plotIDs.isEmpty == true)
+        for id in ["unknown", "planned", "drained", "wrong-tier", "too-large"] {
+            XCTAssertEqual(ledger.entries[id]?.plotIDs, [], id)
+        }
         XCTAssertTrue(ledger.highway.isEmpty)
     }
 
-    func testCPUBoatsPreserveTheirPierAndFourDistinctQueueSlots() throws {
-        let cpu = ClusterNode(name: "c1", gres: [], state: "IDLE", status: .idle, stateLabel: "fixture", jobs: [],
-                              cpu: .init(total: 64, allocated: 0), kind: .cpu, partitions: ["normal"])
-        let waiting: [PendingJob] = (0..<4).map { i in
-            .init(id: "cpu-\(i)", user: "peer", name: "fixture", reason: "Resources", limitSeconds: nil, partition: "normal",
-                  reqNodes: ["c1"], submittedAt: now)
+    func testCPUQueueUsesBothMatchingIslandsAndCapsPhysicalBoatsAtThree() throws {
+        func island(_ host: String, partition: String, total: Int, remaining: Int) -> ClusterNode {
+            let job = ClusterJob(id: host, user: "peer", name: "busy", state: "RUNNING", elapsedSeconds: 2, limitSeconds: 400,
+                                 remainingSeconds: remaining, nodeList: host, reason: "", partition: partition, cpus: total)
+            return .init(name: host, gres: [], state: "ALLOCATED", status: .busy, stateLabel: "fixture", jobs: [job],
+                         cpu: .init(total: total, allocated: total), kind: .cpu, partitions: [partition])
         }
-        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200")], pending: [], cpuNodes: [cpu], cpuPending: waiting)
+        let waiting: [PendingJob] = (0..<300).map { i in
+            .init(id: "cpu-\(i)", user: "qzhou29", name: "fixture", reason: "Resources", limitSeconds: nil, partition: "normal", cpus: 16, submittedAt: now)
+        }
+        let islands = [island("c1", partition: "normal", total: 64, remaining: 3_600),
+                       island("c2", partition: "normal", total: 64, remaining: 100),
+                       island("c3", partition: "large", total: 64, remaining: 20),
+                       island("c4", partition: "normal", total: 8, remaining: 30)]
+        let snapshot = ClusterSnapshot(generatedAt: now, nodes: [node("n15", "H200")], pending: [], cpuNodes: islands, cpuPending: waiting)
         let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
-        let cpuPlot = try XCTUnwrap(scape.allocations.plotIDsByHost["c1"]?.first)
+        let eligible = try ["c1", "c2"].map { try XCTUnwrap(scape.allocations.plotIDsByHost[$0]?.first) }
+        let primary = eligible[1], alternate = eligible[0]
         let ledger = QueueLedger(snapshot: snapshot, scape: scape, date: now)
         XCTAssertEqual(ledger.gpuDepth, 0)
-        XCTAssertEqual(ledger.cpuDepth, 4)
-        XCTAssertEqual(ledger.depth(cpuPlot), 4)
+        XCTAssertEqual(ledger.cpuDepth, 300)
+        XCTAssertEqual(eligible.map(ledger.depth), [300, 300])
+        XCTAssertTrue(eligible.allSatisfy(ledger.hasHandoffCandidate))
+        XCTAssertTrue(ledger.handoff(primary))
+        XCTAssertFalse(ledger.handoff(alternate))
+        XCTAssertEqual(ledger.entries[waiting[0].id]?.plotIDs, [primary, alternate])
+        XCTAssertNil(ledger.stagingBadge(alternate))
+        XCTAssertEqual(ledger.stagingBadge(primary), "4+")
         let boats = ledger.moorings(canyon: paths.canyon, time: 0, identity: owner)
-        XCTAssertEqual(boats.map(\.entry.primaryPlotID), Array(repeating: cpuPlot, count: 4))
-        XCTAssertEqual(boats.map(\.entry.position), [0, 1, 2, 3])
-        XCTAssertEqual(Set(boats.map { CityFootKey($0.foot.cityFoot) }).count, 4)
+        XCTAssertEqual(boats.map(\.entry.primaryPlotID), Array(repeating: primary, count: 3))
+        XCTAssertEqual(boats.map(\.entry.position), [0, 1, 2])
+        XCTAssertEqual(Set(boats.map { CityFootKey($0.foot.cityFoot) }).count, 3)
     }
 
     func testReservationBoundariesAndClosureShareOneLedger() throws {
@@ -211,7 +298,7 @@ final class QueueLedgerWaveTests: XCTestCase {
         XCTAssertNil(frame(start - 0.25).containments[a])
         let active = stage(start)
         XCTAssertTrue(active.reserved(c))
-        XCTAssertFalse(active.fortified(c))
+        XCTAssertTrue(active.fortified(c))
         XCTAssertTrue(active.fortified(a) && active.fortified(b))
         XCTAssertTrue(frame(start).field.closures.isEmpty)
         let holding = frame(start + 40)
