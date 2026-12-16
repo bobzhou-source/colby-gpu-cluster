@@ -6,6 +6,21 @@ import SwiftUI
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
+    func testSkyCeilingGroundsLowAerials() {
+        func order(tower: CGFloat, heights: [CGFloat]) -> [Int] {
+            var scene = CityDepthScene<Int>()
+            scene.add(.init(sortKey: 0, box: .init(x: 1, y: 1, w: 6, d: 6, z1: tower)), payload: 0)
+            for (i, z) in heights.enumerated() {
+                let box = CityWorldBox(x: -3, y: -3, w: 3, d: 3, z0: z, z1: z + 3)
+                scene.add(.init(layer: .aerial, sortKey: -z, box: box), payload: i + 1)
+            }
+            return scene.paintOrder()
+        }
+        XCTAssertEqual(order(tower: 10, heights: [5]), [1, 0])
+        XCTAssertEqual(order(tower: 10, heights: [12]), [0, 1])
+        XCTAssertEqual(order(tower: 4, heights: [5]), [0, 1])
+        XCTAssertEqual(order(tower: 10, heights: [5, 12]), [1, 0, 2])
+    }
     func testPavilionCoursesFillAnnexAndKeepRevealAndGlazing() throws {
         let node = ClusterNode(name: "annex", gres: [], state: "allocated", status: .busy, stateLabel: "Allocated", jobs: [])
         let building = BuildingSpec(ox: 2, oy: 2, bw: 6, bd: 5, h: 9, crackSeed: false,

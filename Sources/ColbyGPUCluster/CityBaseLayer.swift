@@ -769,7 +769,7 @@ final class CityProvinceDepth {
     func draw(_ entity: CitySceneEntity, in context: GraphicsContext, sink: CitySceneHitSink?, paint: CityLiveDraw) { var layer = context
         let bounds = entity.depthBounds
         var hidden = false
-        if entity.layer == .world, !bounds.isEmpty, bounds.isFiniteRect {
+        if entity.layer != .overlayUI, !bounds.isEmpty, bounds.isFiniteRect {
             stamp &+= 1
             visitCells(in: bounds) { cell in
                 guard let indices = cells[cell] else { return }

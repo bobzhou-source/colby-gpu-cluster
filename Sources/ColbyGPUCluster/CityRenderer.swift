@@ -2302,19 +2302,17 @@ private extension CityRenderer {
       let scale = CityVoxelHelicopter.scale, model = Model(pose.key, pose.sculpt), stack = CityStackLibrary.shared.model(model.key, build: model.build)
       let box = stack.worldBox(at: p, z: at.z, angle: yaw, scale: scale), bounds = stack.projectedBounds(at: at.projected, angle: yaw, scale: scale)
       guard pass.visible.intersects(bounds) else { continue }
-      let clear = at.z >= 10 && !c.deployed && !pass.frame.sitePoses.values.contains {
-        $0.deckZ > box.minZ && $0.islandBox.projectedBounds.padded(14, 18).intersects(bounds) }
-      let entity = Entity(id, at, clear ? .aerial : .world, box: box, bounds: bounds)
+      let entity = Entity(id, at, .aerial, box: box, bounds: bounds)
       pass.sprites.put(&queue, entity, model, angle: yaw, scale: scale, nearby: false, casts: false)
     } }
   static func airPoint(_ a: Anchor3D, _ b: Anchor3D, _ u: CGFloat) -> Anchor3D {
     .init(a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u, a.z + (b.z - a.z) * u) }
   private func enqueueAirSpan(_ id: String, _ a: Anchor3D, _ b: Anchor3D, _ w: CGFloat, _ pass: Pass, into queue: inout DrawQueue,
-                      worldDepth: Bool = false, paint: @escaping @MainActor (inout CanvasInk, CGPoint, CGPoint) -> Void) {
+                      paint: @escaping @MainActor (inout CanvasInk, CGPoint, CGPoint) -> Void) {
     let box = a.footprint(w, w).union(b.footprint(w, w)), screen = box.projectedBounds.padded(2, 3)
     guard pass.visible.intersects(screen) else { return }
-    let mid = Self.airPoint(a, b, 0.5), layer: CityLiveLayer = !worldDepth && a.z >= 10 && b.z < a.z ? .aerial : .world
-    queue.enqueue(.init(id, mid, layer, box: box, bounds: screen)) { ctx in
+    let mid = Self.airPoint(a, b, 0.5)
+    queue.enqueue(.init(id, mid, .aerial, box: box, bounds: screen)) { ctx in
       var ink = ctx
       if min(a.z, b.z) < 0, staticPaths.canyon?.rim.contains(mid.cityFoot) == true { clipCanyonDepth(&ink) }
       paint(&ink, a.projected, b.projected) } }
@@ -2763,9 +2761,9 @@ extension CityRenderer {
           let end = to.moved(xy(-dy * fan, dx * fan)), color: UInt32 = ray == 0 ? 0xFFF4BB : 0xFF9831
           for step in 0..<count {
             let a = Self.airPoint(from, end, CGFloat(step) / CGFloat(count)), b = Self.airPoint(from, end, CGFloat(step + 1) / CGFloat(count))
-            enqueueAirSpan("\(id).\(ray).\(step)", a, b, 0.06, pass, into: &queue, worldDepth: true) { ctx, a, b in
+            enqueueAirSpan("\(id).\(ray).\(step)", a, b, 0.06, pass, into: &queue) { ctx, a, b in
               ctx.pixels(FX.color(color).opacity(glow)) { Grid.detail.addLine(&$0, from: a, to: b, cells: heavy && ray == 0 ? 4 : 2) } } } }
-        enqueueAirSpan("\(id).muzzle", from, from, 0.23, pass, into: &queue, worldDepth: true) { ctx, p, _ in
+        enqueueAirSpan("\(id).muzzle", from, from, 0.23, pass, into: &queue) { ctx, p, _ in
           ctx.pixels(FX.color(0xFFAC33).opacity(glow)) { $0.spark(p, heavy ? 19 : 10) }
           ctx.pixels(FX.color(0xFFFFDB).opacity(glow)) { $0.spark(p, heavy ? 9 : 5) } } }
       let u = reduceMotion ? 0.35 : age / duration, fade = 1 - age / duration
@@ -3780,11 +3778,12 @@ struct CityDepthScene<Payload> {
       if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
       if lhs.sortKey != rhs.sortKey { return lhs.sortKey < rhs.sortKey }
       return a < b }
-    guard items.contains(where: { $0.entity.layer == .world }) else { return items.indices.sorted(by: precedes) }
+    let sortable = items.map { e in e.entity.layer == .world || e.entity.layer == .aerial && items.contains { $0.entity.layer == .world && $0.entity.box.maxZ > e.entity.box.minZ && $0.entity.depthBounds.intersects(e.entity.depthBounds) } } // A17 sky ceiling
+    guard sortable.contains(true) else { return items.indices.sorted(by: precedes) }
     let n = items.count
     buffers.prepare(n)
     var union = CGRect.null
-    for item in items where item.entity.layer == .world { let bounds = item.entity.depthBounds
+    for (i, item) in items.enumerated() where sortable[i] { let bounds = item.entity.depthBounds
       union = union.union(bounds)
       buffers.extents.append(max(bounds.width, bounds.height)) }
     buffers.extents.sort()
@@ -3793,7 +3792,7 @@ struct CityDepthScene<Payload> {
     DepthScratch.clear(&buffers.buckets, count: cols * rows)
     func column(_ x: CGFloat) -> Int { max(0, min(cols - 1, Int((x - union.minX) / cellW))) }
     func row(_ y: CGFloat) -> Int { max(0, min(rows - 1, Int((y - union.minY) / cellH))) }
-    for i in items.indices.reversed() where items[i].entity.layer == .world { let entity = items[i].entity, bounds = entity.depthBounds, columns = column(bounds.minX)...column(bounds.maxX)
+    for i in items.indices.reversed() where sortable[i] { let entity = items[i].entity, bounds = entity.depthBounds, columns = column(bounds.minX)...column(bounds.maxX)
       for r in row(bounds.minY)...row(bounds.maxY) { for c in columns { let bucket = r * cols + c
           for j32 in buffers.buckets[bucket] { let j = Int(j32)
             guard buffers.nodes[j].seen != i else { continue }
@@ -3805,10 +3804,10 @@ struct CityDepthScene<Payload> {
             buffers.nodes[to].indegree += 1 }
           buffers.buckets[bucket].append(Int32(i)) } } }
     let worldCount = buffers.extents.count
-    for i in items.indices where items[i].entity.layer == .world && buffers.nodes[i].indegree == 0 { buffers.heap.push(i, by: precedes) }
+    for i in items.indices where sortable[i] && buffers.nodes[i].indegree == 0 { buffers.heap.push(i, by: precedes) }
     var order: [Int] = [], fallbackCursor = 0
     order.reserveCapacity(n)
-    func breakCycle() -> Int { if buffers.fallback.isEmpty { buffers.fallback = items.indices.filter { items[$0].entity.layer == .world }.sorted(by: precedes) }
+    func breakCycle() -> Int { if buffers.fallback.isEmpty { buffers.fallback = items.indices.filter { sortable[$0] }.sorted(by: precedes) }
       while buffers.nodes[buffers.fallback[fallbackCursor]].emitted { fallbackCursor += 1 }
       return buffers.fallback[fallbackCursor] }
     while order.count < worldCount { let next = buffers.heap.pop(by: precedes) ?? breakCycle()
@@ -3817,7 +3816,7 @@ struct CityDepthScene<Payload> {
       for s32 in buffers.successors[next] { let s = Int(s32)
         buffers.nodes[s].indegree -= 1
         if buffers.nodes[s].indegree == 0, !buffers.nodes[s].emitted { buffers.heap.push(s, by: precedes) } } }
-    if worldCount < n { order += items.indices.filter { items[$0].entity.layer != .world }.sorted(by: precedes) }
+    if worldCount < n { order += items.indices.filter { !sortable[$0] }.sorted(by: precedes) }
     return order } }
 private struct DepthScratch {
   private static let lock = NSLock()

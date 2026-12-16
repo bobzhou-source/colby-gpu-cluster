@@ -997,7 +997,7 @@ enum TourCheck: String, CaseIterable {
     case craterRazes = "A4 craterRazes", surfaceZ = "A5 surfaceZ", tooltipCoherent = "A6 tooltipCoherent"
     case noTeleport = "A7 noTeleport", perf = "A8 perf", crewBudget = "A9 crewBudget"
     case containmentSealed = "A10 containmentSealed", cycleDeterminism = "A11 cycleDeterminism", ballistic = "A12 ballistic"
-    case noPop = "A13 noPop", continuity = "A14 continuity + solid parity", locality = "A15 no-action-at-a-distance"
+    case noPop = "A13 noPop", continuity = "A14 continuity + solid parity", locality = "A15 no-action-at-a-distance", skyOrder = "A17 skyOrder"
     case worldStep = "world step > 1.0 ms"
 
     @MainActor final class Audit {
@@ -1309,6 +1309,8 @@ enum TourCheck: String, CaseIterable {
                 if view.contains(IsoProjection.project(foot.x, foot.y, foot.z)),
                    !boats.contains(where: { entities[$0].id == id }) { fail(.boatClear, "\(id) not drawn") } }
             for i in boats where entities[i].layer != .world { fail(.boatClear, "\(entities[i].id) wrong layer") }
+            for (k, e) in entities.enumerated() where e.layer == .aerial { for w in entities[..<k] where w.layer == .world && w.projectedVisualBounds.intersects(e.projectedVisualBounds) && CityWorldBox.isBehind(e.box, w.box) == true {
+                fail(.skyOrder, "step \(world.step): \(e.id) painted over occluder \(w.id)") } }
             for (id, pose) in frame.sitePoses { let deck = pose.deckZ
                 guard let j = entities.firstIndex(where: { $0.id == "island.\(id)" }) else { continue }
                 let island = entities[j]
@@ -1317,8 +1319,6 @@ enum TourCheck: String, CaseIterable {
                     if boat.box.footprint.intersects(island.box.footprint)
                         || CityWorldBox.isBehind(boat.box, island.box).map({ $0 != (i < j) }) == true {
                         fail(.boatClear, "\(boat.id) overlap/order against \(island.id)") } }
-                for e in entities where e.layer == .aerial && e.box.maxZ < deck && e.projectedVisualBounds.intersects(island.projectedVisualBounds) {
-                    fail(.aerialOverIsland, "\(e.id) over \(id)") }
                 if let k = world.field.plotIDs.firstIndex(of: id), world.field.decals[UInt16(k + 1)] != nil, !decks.contains(id) { fail(.surfaceZ, id) }
                 if let center = world.craters[id], let plot = scape.plots.first(where: { $0.id == id }), let state = world.plots[id] {
                     if plot.civicArchetype == .courtyard, view.contains(IsoProjection.project(center.x, center.y, deck)), !courts.contains(id) { fail(.craterRazes, id) }
