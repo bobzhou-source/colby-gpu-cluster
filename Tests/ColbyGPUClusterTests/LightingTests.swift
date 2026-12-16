@@ -4,6 +4,32 @@ import XCTest
 
 @MainActor
 final class CityLightingTests: XCTestCase {
+    func testOccupiedRoomsIgnoreTimeOfDay() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: .distantPast, used: 1))
+        let plot = try XCTUnwrap(city.plots.first)
+        let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
+            .first { $0.pavilion != nil && $0.rooms.count > 3 })
+        let reflective: UInt32 = 0x516075
+        for busy: Float in [0.15, 0.6, 1] {
+            let day = RoomEmissionMask(plan: plan, powered: true, light: .init(darkness: 0), busy: busy)
+            let night = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: busy)
+            XCTAssertEqual(day.litCount, night.litCount)
+            XCTAssertEqual(day.litCount, Int(ceil(Float(plan.rooms.count) * busy)))
+            for group in 1...plan.rooms.count {
+                let occupied = night.contains(group)
+                let color = day.color(group, reflective: reflective)
+                XCTAssertEqual(color != reflective, occupied)
+                let expected = CityWindowLight(darkness: 0.5).color(reflective: reflective, warm: night.roomTint)
+                XCTAssertEqual(color, occupied ? expected : reflective)
+                let boost = 51 + Int((48 * busy).rounded())
+                XCTAssertEqual(day.emission(group, maximum: 100), occupied ? UInt8((100 + boost) / 4) : 0)
+            }
+            var lights = [CityPixelLight]()
+            plan.appendLights(to: &lights, emission: day)
+            XCTAssertTrue(lights.isEmpty)
+        }
+    }
+
     func testSolarClockColby() {
         func solar(_ unix: Double) -> Double { CityPalette.solarDayFraction(Date(timeIntervalSince1970: unix)) }
         for (unix, t) in [(1_765_887_000.0, 0.2506), (1_765_902_900, 0.5005), (1_765_918_800, 0.7503),

@@ -8,6 +8,7 @@ struct CityWindowLight: Hashable, Sendable {
   let bucket: Int
   init(darkness: Double) { bucket = Int((4 * min(1, max(0, darkness))).rounded()) }
   var isOn: Bool { bucket > 0 }
+  func floored(_ b: Int) -> Self { Self(darkness: Double(max(bucket, b)) / 4) }
   var amount: Double { Double(bucket) / 4 }
   func emission(_ maximum: Int) -> UInt8 { UInt8(maximum * bucket / 4) }
   static func roomTint(busy: Float) -> UInt32 {
@@ -1087,7 +1088,7 @@ struct BuildingPlan: Sendable {
       plan.index = index
       plans.append(plan) }
     return plans }
-  func appendLights(to lights: inout [CityPixelLight], emission: RoomEmissionMask) { guard emission.hasRooms else { return }
+  func appendLights(to lights: inout [CityPixelLight], emission: RoomEmissionMask) { guard emission.hasRooms, emission.light.isOn else { return }
     let power = Float(emission.light.amount) * 0.32
     var faces = 0
     for socket in apertures where emission.contains(socket.room.index + 1) { let face = socket.side ? 2 : 1
@@ -1117,7 +1118,7 @@ struct RoomEmissionMask: Hashable, Sendable {
   init(plan: BuildingPlan?, occupied: Set<RoomID> = [], powered: Bool, light: CityWindowLight, material: Material = Material(), busy: Float = 0) {
     (self.light, self.material) = powered ? (light, material) : (CityWindowLight(darkness: 0), Material())
     var bits: [UInt64] = [], tint = material.warm, boost = 0
-    if powered && light.isOn, let plan, plan.operational || (plan.look.remodel && plan.scaffold != nil), !plan.rooms.isEmpty {
+    if powered, let plan, plan.operational || (plan.look.remodel && plan.scaffold != nil), !plan.rooms.isEmpty {
       let count = plan.rooms.count
       if let pavilion = plan.pavilion {
         let fill = min(1, max(0, busy))
@@ -1149,7 +1150,7 @@ struct RoomEmissionMask: Hashable, Sendable {
     case Self.ownerLamp: return material.owner ? tint(0xffb43b) : reflective
     case Self.lantern, Self.beacon: return tint(material.stalled ? 0x91aab8 : group == Int(Self.lantern) ? 0xffbe63 : 0xffd27a)
     case Self.transom: return material.running ? tint(0xe4aa46) : reflective
-    default: return contains(group) ? tint(roomTint) : reflective } }
+    default: return contains(group) ? light.floored(2).color(reflective: reflective, warm: roomTint) : reflective } }
   func emission(_ group: Int, maximum: UInt8) -> UInt8 { let intensity: Int
     switch UInt16(group) {
     case 0: return maximum
@@ -1160,4 +1161,4 @@ struct RoomEmissionMask: Hashable, Sendable {
     case Self.beacon, Self.lantern: intensity = material.stalled ? 35 : Int(maximum)
     default: guard contains(group) else { return 0 }
       intensity = min(255, Int(maximum) + roomBoost) }
-    return light.emission(material.warning > 0 ? intensity * material.warning / 8 : intensity) } }
+    return (contains(group) ? light.floored(1) : light).emission(material.warning > 0 ? intensity * material.warning / 8 : intensity) } }
