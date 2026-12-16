@@ -222,7 +222,7 @@ final class CityTrafficControlTests: XCTestCase {
             let shown = visible(state.snapshot())
             XCTAssertFalse(shown.contains(camper.id))
             XCTAssertTrue(shown.contains(other.id))
-            state.combat.bodies.removeFirst()
+            state.combat.bodies.remove(at: try XCTUnwrap(state.combat.bodies.firstIndex { $0.camp == camp }))
         }
         XCTAssertTrue(visible(state.snapshot()).contains(camper.id))
     }

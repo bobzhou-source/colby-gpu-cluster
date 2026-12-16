@@ -2258,14 +2258,11 @@ extension CityRenderer {
 private extension CityRenderer {
   private func enqueueAirCrews(_ pass: Pass, into queue: inout DrawQueue) {
     let w = pass.field.directives.world, beat = reduceMotion ? 0 : w.beat
-    for c in w.crews where c.phase != .idle {
-      guard let air = c.air, c.role == .fire || c.role == .military else { continue }
+    for c in w.crews where c.phase != .idle { guard let air = c.air else { continue }
       let p = c.position(w.alpha), at = Anchor3D(p, air.altitude(w.alpha)), h = air.bearing, yaw = bearing(atan2(h.dy, h.dx))
-      let pose = CityVoxelHelicopter(fire: c.role == .fire, beat: beat, still: reduceMotion, hover: c.deployed)
-      let id = c.id
+      let pose = CityVoxelHelicopter(fire: c.role == .fire, beat: beat, still: reduceMotion, hover: c.deployed), id = c.id
       enqueueAirShadow(id, at, h, pass, into: &queue)
       if !pose.fire, c.deployed {
-        func floor(_ p: CGPoint) -> CGFloat { w.field.index(p).map { w.surfaceZ(ordinal: w.field.plot[$0]) } ?? 0 }
         let ord = w.field.ordinal[c.plot] ?? 0
         let zombie = w.combat.bodies.first { $0.plot == ord && $0.kind == .zombie && $0.hp > 0 && $0.surface != .water }
         if let tip = c.thermal ?? zombie.map({ Anchor3D($0.position(w.alpha) + SIMD3(0, 0, 0.55)) }) {
@@ -2276,12 +2273,11 @@ private extension CityRenderer {
             var glow = ink.shaded(light)
             Grid.effect.fillShaft(&glow, from: start, to: end, near: .zero, far: width, color: FX.color(0xFCFFD1), bands: [0.39, 0.32, 0.26, 0.20])
             Grid.wash(&glow, at: end, rx: 10, ry: 5, color: FX.color(0xFFFDB9).opacity(0.7)) } }
-        if c.phase == .onScene && !air.stations.isEmpty { let lift = air.lift(w.beat)
-          for (i, station) in air.stations.enumerated() {
-            let deck = Anchor3D(station, floor(station)), lower = Self.airPoint(deck, at, lift * 0.78)
-            enqueueAirSpan("\(id).rope.\(i)", at, lower, 0.09, pass, into: &queue) { ink, a, b in
-              ink.pixels(FX.color(0x282B36).opacity(0.90)) { Grid.native.addLine(&$0, from: a, to: b, cells: 3) }
-              ink.pixels(FX.color(0xE2C691).opacity(0.80)) { Grid.detail.addLine(&$0, from: a, to: b, dash: 2, gap: 1) } } } } }
+        for b in w.combat.bodies where b.slot == c.slot && b.winching {
+          let lower = Anchor3D(air.point(b.member, c, w.field.plotZ[Int(b.plot)], w.beat))
+          enqueueAirSpan("\(id).rope.\(b.member)", at, lower, 0.09, pass, into: &queue) { ink, a, b in
+            ink.pixels(FX.color(0x282B36).opacity(0.90)) { Grid.native.addLine(&$0, from: a, to: b, cells: 3) }
+            ink.pixels(FX.color(0xE2C691).opacity(0.80)) { Grid.detail.addLine(&$0, from: a, to: b, dash: 2, gap: 1) } } } }
       guard pass.visible.intersects(at.footprint(10, 7).projectedBounds) else { continue }
       let scale = CityVoxelHelicopter.scale, model = Model(pose.key, pose.sculpt), stack = CityStackLibrary.shared.model(model.key, build: model.build)
       let box = stack.worldBox(at: p, z: at.z, angle: yaw, scale: scale), bounds = stack.projectedBounds(at: at.projected, angle: yaw, scale: scale)

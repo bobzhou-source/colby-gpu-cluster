@@ -151,12 +151,13 @@ final class BuildingEffectsTests: XCTestCase {
             let snap = state.snapshot(), crew = try XCTUnwrap(snap.crews.first { $0.id == "milHeli" })
             let air = try XCTUnwrap(crew.air)
             let figures = combatFigures(world: snap, alpha: 0.5).filter { $0.plotID == plot.id && $0.duty == .military }
-            let squad = snap.combat.bodies.filter { $0.slot == crew.slot }
+            let squad = snap.combat.bodies.filter { $0.slot == crew.slot }.sorted { $0.member < $1.member }
             let infected = snap.field.islandCells.count { snap.field.plot[$0] == ordinal && snap.field.infection[$0] > 0 }
             if crew.phase == .working, !squad.isEmpty {
                 if !deployed {
                     XCTAssertEqual(squad.map(\.kind), [.rifle, .rifle, .rifle, .heavy, .hazmat])
-                    squadIDs = squad.map(\.id)
+                    XCTAssertEqual(squad.map(\.id), squadIDs, "The soldiers who rappelled must be the ones on deck")
+                    XCTAssertTrue(squad.allSatisfy { !$0.winching })
                     XCTAssertEqual(figures.count, squad.count)
                     XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
                 }
@@ -170,7 +171,15 @@ final class BuildingEffectsTests: XCTestCase {
                     XCTAssertEqual(squad.map(\.id), squadIDs)
                     XCTAssertEqual(Set(figures.map(\.id)), Set(squadIDs.map { "combat-\($0)" }))
                     ascending = true
-                } else { XCTAssertTrue(squad.isEmpty); descending = true }
+                } else {
+                    XCTAssertEqual(crew.phase, .onScene)
+                    XCTAssertEqual(squad.count, 5)
+                    XCTAssertTrue(squad.allSatisfy(\.winching))
+                    XCTAssertEqual(Set(figures.map(\.id)), Set(squad.map { "combat-\($0.id)" }))
+                    if !descending { squadIDs = squad.map(\.id) }
+                    XCTAssertEqual(squad.map(\.id), squadIDs)
+                    descending = true
+                }
             }
             if snap.phase(plot.id) == .sweeping {
                 XCTAssertEqual(snap.combat.alive(ordinal), 0)
@@ -229,7 +238,7 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(state.combat.alive(ord), 0)
     }
 
-    @MainActor func testStandDownLetsTheRunnerEvacuateButKeepsBodiesUntilTimeout() throws {
+    @MainActor func testStandDownEvacuatesTheRunnerSettlesTheDeadAndSinksDrownedBodies() throws {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), r = plot.footprint
         var field = WorldField(scape: city, paths: .init(scape: city))
@@ -243,9 +252,10 @@ final class BuildingEffectsTests: XCTestCase {
         combat.bodies[2].surface = .water; combat.bodies[2].p.z = Float(CanyonTerrain.waterZ)
         combat.standDown(ord)
         XCTAssertEqual(combat.bodies.map(\.id), [0, 1, 2])
+        var crews: [Crew] = []
         for step in 1...8 {
-            combat.orders(&field, crews: [], zones: [:], step: step, seed: 0)
-            combat.resolve(field, step: step)
+            combat.orders(&field, crews: &crews, zones: [:], step: step, seed: 0)
+            combat.resolve(&field, step: step)
             if step < 4 { XCTAssertTrue(combat.bodies.contains { $0.id == 2 && $0.surface == .water }) }
             if step < 6 { XCTAssertTrue(combat.bodies.contains { $0.id == 1 && $0.surface == .dead }) }
         }
@@ -253,8 +263,14 @@ final class BuildingEffectsTests: XCTestCase {
         let exit = try XCTUnwrap(combat.retirements[0])
         XCTAssertEqual(exit.kind, .evacuate)
         XCTAssertGreaterThan(exit.from.y, p.y + 0.4)
-        XCTAssertEqual(combat.retirements[1]?.kind, .expire)
-        XCTAssertEqual(combat.retirements[2]?.kind, .expire)
+        XCTAssertEqual(combat.corpses.map(\.id), [1])
+        XCTAssertEqual(combat.retirements[1]?.kind, .settle)
+        XCTAssertEqual(combat.retirements[1]?.step, 6)
+        XCTAssertEqual(combat.retirements[2]?.kind, .decay)
+        XCTAssertEqual(combat.retirements[2]?.step, 4)
+        let cell = try XCTUnwrap(field.index(CGPoint(city: p)))
+        XCTAssertEqual(field.moss[cell], 0)
+        XCTAssertEqual(field.blight[cell], 0)
     }
 
     func testStrikeDamagePersistsAcrossCycles() throws {

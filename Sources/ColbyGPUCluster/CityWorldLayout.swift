@@ -169,34 +169,30 @@ struct Combat: Sendable {
     var health: Int8 { self == .heavy ? 3 : trooper || self == .zombie ? 2 : 1 }
     var vmax: Float { self == .zombie ? 6 : 3.2 } }
   enum Surface: UInt8, Sendable { case ground, wall, roof, air, water, dead, mantle }
-  enum Tactic: UInt8, Sendable { case hold, advance, kite, flank, hunt, lunge, climb, pound, build }
+  enum Tactic: UInt8, Sendable { case hold, advance, kite, flank, hunt, lunge, climb, pound, build, bag }
   struct Body: Sendable { let id: UInt32
     var kind: Kind, plot: UInt16, p, prev: SIMD3<Float>, v: SIMD3<Float> = .zero
     var surface: Surface = .ground, since = 0.0, floor: Float, box: Int32 = -1, face: UInt8 = 0
     var hp: Int8, stagger: UInt8 = 0, cooldown: UInt8 = 0, target: Int32 = -1, tactic: Tactic = .hold
     var slot = -1, member = 0, aim: SIMD3<Float>?, turn = -1, hit = -1, desired: SIMD2<Float> = .zero, jump: SIMD3<Float>?
-    var load: UInt8 = 0, camp = -1
+    var load: UInt8 = 0, camp = -1, winching = false
     var launch: SIMD3<Float> = .zero, launchV: SIMD3<Float> = .zero, flight: Float = 0, impactTime: Float = 0
-    fileprivate var relaunch = false, apex: Float = 0, evacuating = false, winching = false
+    fileprivate var relaunch = false, apex: Float = 0, evacuating = false
     fileprivate var bend: SIMD3<Float>?
     fileprivate var route: [SIMD3<Float>] = [], destination: SIMD3<Float>?, reroute = 0
     init(id: UInt32, kind: Kind, plot: UInt16, p: SIMD3<Float>, hp: Int8, slot: Int = -1, member: Int = 0) {
       (self.id, self.kind, self.plot, self.p, prev, self.hp, self.slot, self.member, floor) = (id, kind, plot, p, p, hp, slot, member, p.z) }
     func arc(_ t: Float) -> SIMD3<Float> { cityBallistic(launch, launchV, t) }
     func position(_ alpha: Double) -> SIMD3<Float> { let a = Float(alpha)
-      if impactTime == 0 {
-        guard let bend else { return prev + (p - prev) * a }
+      if impactTime == 0 { guard let bend else { return prev + (p - prev) * a }
         let first = simd_distance(prev, bend), last = simd_distance(bend, p), d = a * (first + last)
         return d < first ? prev + (bend - prev) * (d / first) : last > 0 ? bend + (p - bend) * ((d - first) / last) : p }
-      let t = min(flight, flight - impactTime + Float(WorldClock.dt) * a)
-      var q = arc(t); q.z = max(q.z, floor); return q }
-    fileprivate mutating func lift(_ now: Double) {
-      if surface != .air { surface = .air; since = now; box = -1; apex = p.z }
+      let t = min(flight, flight - impactTime + Float(WorldClock.dt) * a); var q = arc(t); q.z = max(q.z, floor); return q }
+    fileprivate mutating func lift(_ now: Double) { if surface != .air { surface = .air; since = now; box = -1; apex = p.z }
       (launch, launchV, flight, relaunch) = (p, v, 0, false) } }
   struct Impulse: Sendable { let o: SIMD3<Float>, dir: SIMD2<Float>?, radius, force: Float, damage: Int8
     var cone = false, ward = false, body: UInt32? = nil
-    func effect(_ b: Body) -> (SIMD3<Float>, Int8)? {
-      guard (!ward && !cone || b.kind == .zombie), body == nil || body == b.id else { return nil }
+    func effect(_ b: Body) -> (SIMD3<Float>, Int8)? { guard (!ward && !cone || b.kind == .zombie), body == nil || body == b.id else { return nil }
       let d = b.p - o, d2 = simd_length_squared(d)
       guard d2 < radius * radius else { return nil }
       let f = 1 - sqrt(d2) / radius, damage = b.kind.crew && body == nil ? 0 : Int8((Float(self.damage) * f).rounded())
@@ -207,9 +203,9 @@ struct Combat: Sendable {
       let push = radial * (force * f)
       return (.init(push.x, push.y, 0.4 * simd_length(push)), damage) } }
   struct Event: Sendable {
-    enum Kind: UInt8, Sendable { case rifle, blast, miss, splash, bite, turn, board, evacuate, expire, breach }
+    enum Kind: UInt8, Sendable { case rifle, blast, miss, splash, bite, turn, board, evacuate, settle, haul, absorb, decay, breach }
     let kind: Kind, from, to: SIMD3<Float>, step: Int, body: UInt32 }
-  var bodies: [Body] = [], events: [Event] = [], impulses: [Impulse] = []
+  var bodies: [Body] = [], corpses: [Body] = [], events: [Event] = [], impulses: [Impulse] = []
   private(set) var retirements: [UInt32: Event] = [:]
   var boxes: [CityWorldBox] = [], boxRange: [Range<Int>] = [0..<0], spawned: [UInt16: Int] = [:]
   var spawnedAt: [UInt16: Int] = [:], pendingSpills: [UInt16] = []
@@ -292,17 +288,19 @@ struct Combat: Sendable {
           let ord = Int(ordinal)
           guard !seen[ord] else { continue }
           seen[ord] = true
-          for i in boxRange[ord] where overlaps(i) {
-            let b = boxes[i], first = (max(top, tile(b.minY)) - y) * w + max(left, tile(b.minX)) - x
+          for i in boxRange[ord] where overlaps(i) { let b = boxes[i], first = (max(top, tile(b.minY)) - y) * w + max(left, tile(b.minX)) - x
             hits.append((first, i)) } } } }
       // Contact and climb break ties by the first tile of the box, then by box order.
       hits.sort { ($0.tile, $0.box) < ($1.tile, $1.box) }
       for (_, i) in hits { visit(i, boxes[i]) } } }
-  mutating func spawn(_ kind: Kind, _ plot: UInt16, _ p: SIMD3<Float>, slot: Int = -1, member: Int = 0) {
-    guard bodies.count < 56 else { return }
+  mutating func spawn(_ kind: Kind, _ plot: UInt16, _ p: SIMD3<Float>, slot: Int = -1, member: Int = 0) { guard bodies.count < 56 else { return }
     bodies.append(.init(id: nextID, kind: kind, plot: plot, p: p, hp: kind.health, slot: slot, member: member)); nextID += 1 }
   func awaitingBoarding(_ slot: Int) -> Bool { bodies.contains { $0.slot == slot } }
+  func hasCargo(_ slot: Int) -> Bool { bodies.contains { $0.slot == slot && $0.hp > 0 && $0.surface != .water && $0.tactic == .bag } }
+  func needsHaul(_ ord: UInt16) -> Bool { corpses.contains { $0.plot == ord && $0.load == 0 } }
   private mutating func retire(_ b: Body, _ kind: Event.Kind, at p: SIMD3<Float>, step: Int) {
+    if kind == .board, b.load == 2, let i = corpses.firstIndex(where: { Int32($0.id) == b.target }) {
+      retire(corpses.remove(at: i), .haul, at: p, step: step) }
     retirements[b.id] = .init(kind: kind, from: b.p, to: p, step: step, body: b.id) }
   func alive(_ plot: UInt16) -> Int { bodies.reduce(0) { $0 + ($1.plot == plot && $1.kind == .zombie && $1.hp > 0 && $1.surface != .water ? 1 : 0) } }
   mutating func emit(_ kind: Event.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ step: Int, _ body: UInt32) {
@@ -455,29 +453,34 @@ struct Combat: Sendable {
     if p.z >= deck, height(duration / Self.dt) < deck, p.z > deck || vz > 0 {
       let t = (vz + sqrt(vz * vz + 56 * (p.z - deck))) / 28, base = support(b.arc(start + t), f)
       if base.surface == .ground, base.z == deck { duration = t; s = base; side = nil } }
-    if side == nil, hit == nil, (s.surface == .wall || p.z < s.z - 0.1 && s.surface != .air) {
-      s = (f.index(CGPoint(city: q)).map { f.drop[$0] } ?? Self.water, .air, -1) }
-    if side == nil, hit == nil, q.z < s.z, p.z >= s.z { let t = (vz + sqrt(vz * vz + 56 * (p.z - s.z))) / 28
-      if s.surface != .air && support(b.arc(start + t), f).surface == .air {
-        s = (f.index(CGPoint(city: q)).map { f.drop[$0] } ?? Self.water, .air, -1)
-      } else { duration = min(duration, t) } }
+    if hit == nil {
+      if s.surface == .wall || p.z < s.z - 0.1 && s.surface != .air { s = (f.index(CGPoint(city: q)).map { f.drop[$0] } ?? Self.water, .air, -1) }
+      if q.z < s.z, p.z >= s.z { let t = (vz + sqrt(vz * vz + 56 * (p.z - s.z))) / 28
+        if s.surface != .air && support(b.arc(start + t), f).surface == .air { s = (f.index(CGPoint(city: q)).map { f.drop[$0] } ?? Self.water, .air, -1)
+        } else { duration = min(duration, t) } } }
     b.apex = max(b.apex, height(min(duration, max(0, vz / 28)) / Self.dt))
     b.flight += duration; b.impactTime = duration; b.p = b.arc(b.flight); b.v.z -= 28 * duration
     b.floor = side != nil ? min(p.z, b.p.z) : s.z
-    if let box = side {
-      let x = (b.p.x - Float(box.minX + box.maxX) * 0.5) / max(0.15, Float(box.maxX - box.minX) * 0.5 + 0.3)
+    if let box = side { let x = (b.p.x - Float(box.minX + box.maxX) * 0.5) / max(0.15, Float(box.maxX - box.minX) * 0.5 + 0.3)
       let y = (b.p.y - Float(box.minY + box.maxY) * 0.5) / max(0.15, Float(box.maxY - box.minY) * 0.5 + 0.3)
       let axis = abs(x) > abs(y) ? 0 : 1, sign: Float = (axis == 0 ? x : y) < 0 ? -1 : 1
       b.v[axis] = sign * max(1.2, abs(b.v[axis]) * 0.35)
-      if b.p.z >= Float(box.maxZ) - 0.001 {
-        b.v.z = max(3, -b.v.z * 0.35) }
+      if b.p.z >= Float(box.maxZ) - 0.001 { b.v.z = max(3, -b.v.z * 0.35) }
       b.relaunch = true; return false }
     guard b.p.z <= s.z + 0.001, b.v.z <= 0 else { return false }
     b.p.z = s.z
     if !b.kind.crew && s.surface != .air && b.apex - s.z > 6 { b.hp = max(0, b.hp - 1) }
     (b.surface, b.since, b.box, b.v, b.stagger) = (s.surface == .air ? .water : b.hp == 0 ? .dead : s.surface, now, s.box, .zero, 2)
     return b.surface == .water }
-  mutating func resolve(_ f: WorldField, step: Int) { let now = Double(step) * WorldClock.dt
+  mutating func absorb(at p: CGPoint, field f: inout WorldField, step: Int) {
+    for i in corpses.indices.reversed() where p.cityDistance(CGPoint(city: corpses[i].p)) <= 1.6 { recycle(i, .absorb, &f, step) } }
+  private mutating func recycle(_ index: Int, _ kind: Event.Kind, _ f: inout WorldField, _ step: Int) {
+    let b = corpses.remove(at: index); retire(b, kind, at: b.p, step: step)
+    guard let i = f.index(CGPoint(city: b.p)) else { return }
+    if kind == .absorb { f.moss[i] = max(f.moss[i], 200) }
+    else { f.moss[i] = UInt8(clamping: Int(f.moss[i]) + 96); f.blight[i] = UInt8(clamping: Int(f.blight[i]) + 32) }
+    f.markDecals() }
+  mutating func resolve(_ f: inout WorldField, step: Int) { let now = Double(step) * WorldClock.dt
     events.removeAll { step - $0.step >= 8 }
     sites.removeAll(keepingCapacity: true)
     for impulse in impulses where impulse.damage >= 2 && !impulse.cone && !impulse.ward { sites.append(CGPoint(city: impulse.o)) }
@@ -485,19 +488,17 @@ struct Combat: Sendable {
     var expired = false
     for i in bodies.indices { var b = bodies[i]; b.prev = b.p; b.impactTime = 0; b.bend = nil
       defer {
+        if !b.winching, b.surface == .air, fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }
         if b.surface == .ground, bodies[i].surface == .ground, loose(b, f), let j = f.index(CGPoint(city: b.p)) {
           let n = f.exactPlot(CGPoint(city: b.p), j)
           if n != 0, !f.islandOrd[n], f.plotRects[n].contains(CGPoint(city: b.prev)) { b.plot = UInt16(n); pendingSpills.append(b.plot) } }
         bodies[i] = b }
       if b.winching { continue }
-      if b.surface == .dead || b.surface == .water { let age = now - b.since
-        if b.surface == .water { b.p.z -= 0.65 }
-        if b.surface == .water ? age >= 1 : !b.kind.crew && age >= 1.5 {
-          retire(b, .expire, at: b.p, step: step); expired = true
-        } else if b.surface == .dead && b.kind.crew && age >= 4 { let s = support(b.p, f)
-          if s.surface == .ground || s.surface == .roof {
-            b.hp = b.kind.health; b.floor = b.p.z; b.surface = s.surface; b.box = s.box } }
-        continue }
+      if b.surface == .dead || b.surface == .water { let sunk = b.surface == .water
+        if sunk { b.p.z -= 0.65 }
+        guard now - b.since >= (sunk ? 1 : 1.5) else { continue }
+        if !sunk { (b.slot, b.since, b.target, b.load, b.aim, b.route) = (-1, now, -1, 0, nil, []); corpses.append(b) }
+        retire(b, sunk ? .decay : .settle, at: b.p, step: step); expired = true; continue }
       let attached = b.surface == .wall || b.surface == .mantle
       if b.stagger > 0 { b.stagger -= 1 }
       var push = SIMD3<Float>.zero, grip: Float = 0
@@ -516,11 +517,9 @@ struct Combat: Sendable {
         if attached { let axis = Int(b.face); b.v[axis] = max(0, push[axis]) }
         if b.hp == 0 || attached { b.v.z = max(b.v.z, 4.2) }
         lift(&b, f, now - WorldClock.dt) }
-      if b.surface == .air { if fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }; continue }
+      if b.surface == .air { continue }
       if attached || b.surface == .roof { let j = Int(b.box)
-        if !boxes.indices.contains(j) {
-          lift(&b, f, now - WorldClock.dt)
-          if fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) }; continue }
+        guard boxes.indices.contains(j) else { lift(&b, f, now - WorldClock.dt); continue }
         if attached { let box = boxes[j], z = Float(box.maxZ)
           if b.surface == .wall {
             b.v = .init(0, 0, 1.1); b.p.z = min(z, b.p.z + b.v.z * Self.dt)
@@ -548,17 +547,13 @@ struct Combat: Sendable {
       if s.surface == .air || s.z < b.p.z - 0.65 {
         if !b.kind.crew {
           if let bend = b.bend, let foot = dry(bend, f), abs(foot.z - b.p.z) < 0.02 { b.p = foot; b.bend = nil }
-          else {
-            b.v = (q - b.p) / Self.dt; lift(&b, f, now - WorldClock.dt)
-            if fly(&b, f, now) { emit(.splash, b.p, b.p, step, b.id) } }
+          else { b.v = (q - b.p) / Self.dt; lift(&b, f, now - WorldClock.dt) }
           continue }
-        let x = SIMD3(q.x, b.p.y, q.z), y = SIMD3(b.p.x, q.y, q.z)
         b.bend = nil
-        if let foot = dry(x, f), foot.z >= b.p.z - 0.65, sweep(b.p, x, f) == nil {
-          q = foot; s = (foot.z, .ground, -1); b.v.y = 0
-        } else if let foot = dry(y, f), foot.z >= b.p.z - 0.65, sweep(b.p, y, f) == nil {
-          q = foot; s = (foot.z, .ground, -1); b.v.x = 0
-        } else { b.v = .zero; continue } }
+        for axis in (0...1).reversed() { var edge = q; edge[axis] = b.p[axis]
+          guard let foot = dry(edge, f), foot.z >= b.p.z - 0.65, sweep(b.p, edge, f) == nil else { continue }
+          q = foot; s = (foot.z, .ground, -1); b.v[axis] = 0; break }
+        if s.surface != .ground || s.z < b.p.z - 0.65 { b.v = .zero; continue } }
       if s.surface != .wall {
         if b.surface != s.surface { b.since = now }
         q.z = s.z
@@ -571,6 +566,13 @@ struct Combat: Sendable {
         (b.p, b.surface, b.floor, b.box) = (q, s.surface, s.z, s.box)
       } else { b.bend = nil } }
     if expired { bodies.removeAll { retirements[$0.id] != nil } }
+    while !corpses.isEmpty && (corpses.count > 40 || now - corpses[0].since >= 200) { recycle(0, .decay, &f, step) }
+    for i in corpses.indices where corpses[i].target >= 0 { var b = corpses[i]
+      if let carrier = bodies.first(where: { $0.id == b.target && $0.target == b.id && $0.hp > 0 && $0.surface != .water }) {
+        guard b.load == 2 else { continue }
+        b.prev = b.p; b.p = carrier.p + Self.chest; b.floor = carrier.p.z
+      } else { b.target = -1; b.load = 0; b.p.z = b.floor; b.prev = b.p }
+      corpses[i] = b }
     impulses.removeAll(keepingCapacity: true) } }
 struct WorldField: Sendable {
   static let maxCells = 160
@@ -1819,18 +1821,14 @@ extension Combat {
       .min { simd_length_squared($0 - p) < simd_length_squared($1 - p) } }
     return nil }
   private var room: Int { min(56 - bodies.count, 33 - bodies.count(where: { !$0.kind.crew })) }
-  mutating func residents(_ ord: UInt16, at p: CGPoint, count: Int, camp: Int = -1, field f: WorldField) {
-    let r = camp < 0 ? f.plotRects[Int(ord)] : nil
-    for j in 0..<max(0, min(room, count)) {
-      let a = Float(j) * 2.399963, d = sqrt(Float(j)) * 0.61
-      if let q = berth(pos(p, 0) + SIMD3(cos(a) * d, sin(a) * d, 0), f, r) {
-        spawn(.runner, ord, q); bodies[bodies.count - 1].camp = camp } } }
+  mutating func residents(_ ord: UInt16, at p: CGPoint, count: Int, camp: Int = -1, field f: WorldField) { let r = camp < 0 ? f.plotRects[Int(ord)] : nil
+    for j in 0..<max(0, min(room, count)) { let a = Float(j) * 2.399963, d = sqrt(Float(j)) * 0.61
+      if let q = berth(pos(p, 0) + SIMD3(cos(a) * d, sin(a) * d, 0), f, r) { spawn(.runner, ord, q); bodies[bodies.count - 1].camp = camp } } }
   mutating func standDown(_ ord: UInt16) {
     spawned[ord] = nil; spawnedAt[ord] = nil
     for i in bodies.indices where bodies[i].plot == ord && !bodies[i].kind.crew && bodies[i].hp > 0 && bodies[i].surface != .water {
-      if bodies[i].kind == .runner && bodies[i].turn < 0 {
-        if !bodies[i].evacuating { bodies[i].evacuating = true; bodies[i].aim = nil }
-      } else { bodies[i].hp = 0 } } }
+      if bodies[i].kind == .zombie || bodies[i].turn >= 0 { bodies[i].hp = 0; bodies[i].jump = nil }
+      else if !bodies[i].evacuating { bodies[i].evacuating = true; bodies[i].aim = nil } } }
   mutating func outbreak(_ ord: UInt16, strength: Double, field: WorldField, step: Int) {
     standDown(ord)
     guard strength > 0, ord > 0 else { return }
@@ -1840,25 +1838,21 @@ extension Combat {
     let front = pos(CGPoint(x: r.midX, y: max(r.midY, r.maxY - 3)), z)
     guard let center = berth(front, field, r) else { return }
     var rng = SplitMix64(state: UInt64(step) ^ UInt64(ord)), n = 0
-    for i in 0..<(count * 5) where n < count {
-      let angle = Float(i) * 2.399963 + Float(rng.next() & 15) * 0.01, radius = sqrt(Float(i)) * 0.61
+    for i in 0..<(count * 5) where n < count { let angle = Float(i) * 2.399963 + Float(rng.next() & 15) * 0.01, radius = sqrt(Float(i)) * 0.61
       guard let p = dry(center + SIMD3(cos(angle) * radius, sin(angle) * radius, 0), field, r) else { continue }
       spawn(.zombie, ord, p); n += 1 }
     for _ in n..<count { spawn(.zombie, ord, center) }
     spawned[ord] = count; spawnedAt[ord] = step
     if room > count { spawn(.runner, ord, dry(center + SIMD3(0.45, 0.12, 0), field, r) ?? center) } }
-  private static func deploys(_ c: Crew, _ zones: [String: Containment]) -> Bool {
-    guard c.phase == .working else { return false }
-    if c.role == .fire || c.role == .utility { return c.air == nil }
-    if c.role != .military { return false }
-    if c.thermal != nil { return c.air == nil }
-    return (zones[c.plot]?.strength ?? 0) > 0 }
-  private func gate(_ c: Crew, _ f: WorldField, _ r: CGRect?) -> SIMD3<Float> { let stop = c.position(1)
-    if let p = c.air?.stations.first { return pos(p, Float(f.plotZ[Int(f.ordinal[c.plot] ?? 0)])) }
-    if let r { let pad = r.cityInset(min(1.3, min(r.width, r.height) / 4))
-      return pos(CGPoint(x: stop.x.clamped(to: pad.minX...pad.maxX), y: stop.y.clamped(to: pad.minY...pad.maxY)),
-                 Float(f.plotZ[Int(f.ordinal[c.plot] ?? 0)])) }
-    return pos(stop, 0) }
+  static func squad(_ role: CityResponse) -> [Kind] {
+    if role == .military { return [.rifle, .rifle, .rifle, .heavy, .hazmat] }
+    return role == .fire ? [.fireman, .fireman, .fireman] : role == .utility ? [.worker, .worker] : [] }
+  func gate(_ c: Crew, _ f: WorldField, _ r: CGRect?) -> SIMD3<Float> {
+    let stop = c.position(1), z = Float(f.plotZ[Int(f.ordinal[c.plot] ?? 0)])
+    if let p = c.air?.stations.first { return pos(p, z) }
+    guard let r else { return pos(stop, 0) }
+    let pad = r.cityInset(min(1.3, min(r.width, r.height) / 4))
+    return pos(CGPoint(x: stop.x.clamped(to: pad.minX...pad.maxX), y: stop.y.clamped(to: pad.minY...pad.maxY)), z) }
   private func station(_ p: SIMD3<Float>, center: SIMD3<Float>, member: Int) -> SIMD3<Float> {
     let u = unit(xy(center - p)), side = Float(member == 0 ? 0 : member.isMultiple(of: 2) ? (member + 1) / 2 : -(member + 1) / 2)
     return p + SIMD3(-u.y, u.x, 0) * (side * 0.78) - SIMD3(u.x, u.y, 0) * (member < 3 ? 0 : 0.7) }
@@ -1914,7 +1908,7 @@ extension Combat {
         if next < cost[j], abs(nodes[i].z - nodes[j].z) <= 0.65, sweep(nodes[i], nodes[j], f) == nil {
           cost[j] = next; via[j] = i } } }
     return [] }
-  private func serviceMove(_ b: inout Body, to p: SIMD3<Float>, speed: Float, _ f: WorldField, _ r: CGRect?, step: Int) -> SIMD2<Float> {
+  private func serviceMove(_ b: inout Body, to p: SIMD3<Float>, _ f: WorldField, _ r: CGRect?, _ step: Int, speed: Float = 3.2) -> SIMD2<Float> {
     if b.destination != p { b.destination = p; b.route.removeAll(keepingCapacity: true); b.reroute = step }
     if let last = b.route.last, distance(last, b.p) < 0.1 { b.route.removeLast() }
     if let last = b.route.last, sweep(b.p, last, f) != nil { b.route.removeAll(keepingCapacity: true); b.reroute = step }
@@ -1923,7 +1917,7 @@ extension Combat {
     // Brake at corners: the ground blend would otherwise carry a worker past a narrow door.
     if let last = b.route.last, distance(last, b.p) <= b.kind.vmax * Self.dt {
       return (xy(last - b.p) / Self.dt - xy(b.v) * 0.4) / 0.6 }
-    return movement(b, to: b.route.last ?? p, speed: speed, f, r) }
+    return movement(b, to: b.route.last ?? p, speed: min(speed, 3 * distance(b.p, p)), f, r) }
   private typealias WallWork = [Int: (damage: Int, body: UInt32, removing: Bool)]
   private func tile(_ p: SIMD3<Float>) -> Int { Int(floor(p.x / 12)) + 65536 * Int(floor(p.y / 12)) }
   private func build(_ b: inout Body, _ c: Crew, _ z: Containment, _ f: WorldField, _ step: Int,
@@ -1932,7 +1926,7 @@ extension Combat {
           b.kind == .worker ? z.strength == 0 : (b.kind == .heavy || b.kind == .hazmat) && z.strength > 0 &&
             !bodies.contains(where: { $0.kind == .zombie && $0.hp > 0 && $0.surface != .water && distance(b.p, $0.p) <= 5 }) else { return false }
     let phase = z.phase(b.plot, f, self), removing = phase == .cleared
-    if phase == .sweeping && b.kind == .hazmat { return false }
+    if !removing && (b.load == 2 || phase == .sweeping && b.kind == .hazmat) { return false }
     var best = Int.max, score: Float = 0
     for i in z.blueprint where removing ? f.sealed[i] > 0 && f.barrierRefs[i] == 1 : f.sealed[i] < 255 {
       let p = pos(f.center(i), b.p.z), risk = removing ? 0 : threats[tile(p)]?.count(where: { distance(p, $0) <= 6 }) ?? 0
@@ -1940,33 +1934,59 @@ extension Combat {
       let rank = Float(1 + risk) * (breach ? 2 : 1) / (1 + distance(b.p, p))
       if rank > score || rank == score && i < best { (best, score) = (i, rank) } }
     guard best != Int.max else { return false }
-    b.tactic = .build; b.aim = nil; b.target = -1
+    b.tactic = .build; b.aim = nil
+    if b.load != 2 { b.target = -1; if removing { b.load = 0 } }
     let p = pos(f.center(best), b.p.z), center = b.plot == 0 ? f.center(c.target) : f.perimeterRects[Int(b.plot)].cityCenter
     let outward = p - pos(center, b.p.z)
     // Work from the outer quadrant, clear of both 0.28-wide strips plus the foot radius.
     var goal = p + SIMD3(outward.x < 0 ? -0.61 : 0.61, outward.y < 0 ? -0.61 : 0.61, 0)
-    if removing { b.load = 0 }
     if !removing && b.load == 0 {
-      goal = berth(gate(c, f, nil), f, nil) ?? gate(c, f, nil)
+      let home = gate(c, f, nil); goal = berth(home, f, nil) ?? home
       if distance(goal, b.p) <= 0.6 { b.load = 1; return true }
     } else if distance(p, b.p) <= 0.9, removing || simd_dot(xy(outward), xy(b.p - p)) >= 0 && canBuild(best, f) {
       b.aim = p; work[best, default: (0, b.id, false)].damage += removing ? 128 : -64
       if removing { work[best]?.removing = true }; return true }
-    b.desired = serviceMove(&b, to: goal, speed: min(3.2, 3 * distance(goal, b.p)), f, nil, step: step)
+    b.desired = serviceMove(&b, to: goal, f, nil, step); return true }
+  private mutating func bag(_ b: inout Body, _ f: WorldField, _ bounds: CGRect?, _ step: Int) -> Bool {
+    var next: Int?, best = Float.infinity
+    for i in corpses.indices where corpses[i].plot == b.plot && corpses[i].load == 0 {
+      if corpses[i].target == Int32(b.id) { next = i; break }
+      let d = simd_distance_squared(corpses[i].p, b.p)
+      if corpses[i].target < 0, d < best, abs(corpses[i].p.z - b.p.z) <= 0.5 { (next, best) = (i, d) } }
+    guard let i = next else { return false }
+    let p = corpses[i].p, id = Int32(corpses[i].id)
+    if b.target != id || b.tactic != .bag { b.aim = nil }
+    (b.tactic, b.load, b.target, corpses[i].target) = (.bag, 0, id, Int32(b.id))
+    if simd_distance_squared(b.p, p) > 0.25 {
+      b.aim = nil; b.desired = serviceMove(&b, to: p, f, bounds, step)
+    } else if b.aim == nil { b.aim = p; b.cooldown = 7 }
+    else if b.cooldown == 0 { b.aim = nil; b.load = 2; corpses[i].load = 2 }
     return true }
-  mutating func orders(_ f: inout WorldField, crews: [Crew], zones: [String: Containment], step: Int, seed: UInt64) {
-    var deployed: UInt64 = 0, occupied: UInt64 = 0, leaving = false
-    for b in bodies where b.slot >= 0 { occupied |= 1 << b.slot }
-    for c in crews where Self.deploys(c, zones) { let bit = UInt64(1) << c.slot
-      deployed |= bit
-      guard occupied & bit == 0 else { continue }
-      let ord = f.ordinal[c.plot] ?? 0, worker = c.role == .utility
-      let r = f.islandOrd[Int(ord)] && (worker || c.air != nil) ? f.plotRects[Int(ord)] : nil
-      let start = gate(c, f, r), center = r.map { pos($0.cityCenter, start.z) } ?? pos(f.center(c.target), start.z)
-      for i in 0..<(worker ? 2 : c.role == .fire ? 3 : 5) {
-        let p = c.air?.stations.indices.contains(i) == true ? pos(c.air!.stations[i], start.z) : station(start, center: center, member: i)
-        if let q = berth(p, f, r) ?? berth(start, f, r) ?? (c.air == nil ? berth(start, f, nil) : nil) {
-          spawn(worker ? .worker : c.role == .fire ? .fireman : i < 3 ? .rifle : i == 3 ? .heavy : .hazmat, ord, q, slot: c.slot, member: i) } } }
+  mutating func orders(_ f: inout WorldField, crews: inout [Crew], zones: [String: Containment], step: Int, seed: UInt64) {
+    var deployed: UInt64 = 0, occupied = SIMD64<UInt8>.zero, leaving = false
+    let now = Double(step) * WorldClock.dt
+    for b in bodies where b.slot >= 0 { occupied[b.slot] |= 1 << b.member }
+    for j in crews.indices where crews[j].deployed { let c = crews[j], squad = Self.squad(c.role)
+      guard !squad.isEmpty, c.air.map({ !$0.extracting && $0.stations.count == squad.count }) ?? (c.phase == .working),
+            c.role != .military || c.thermal != nil || (zones[c.plot]?.strength ?? 0) > 0 else { continue }
+      deployed |= 1 << c.slot
+      var missing = ((UInt8(1) << squad.count) - 1) & ~occupied[c.slot]
+      guard missing != 0, c.air == nil || !bodies.contains(where: { $0.slot == c.slot && $0.winching }) else { continue }
+      let ord = f.ordinal[c.plot] ?? 0, r = f.islandOrd[Int(ord)] && c.role == .utility ? f.plotRects[Int(ord)] : nil
+      let start = gate(c, f, r), center = pos(r?.cityCenter ?? f.center(c.target), start.z)
+      while missing != 0 && bodies.count < 56 {
+        let i = missing & c.deployedMask & 8 != 0 ? 3 : missing.trailingZeroBitCount, bit = UInt8(1) << i
+        let replacement = c.deployedMask & bit != 0
+        missing &= ~bit
+        guard !replacement || crews[j].reserve > 0 else { continue }
+        if let air = c.air {
+          spawn(squad[i], ord, pos(c.position(1), Float(air.z)), slot: c.slot, member: i)
+          bodies[bodies.count - 1].winching = true; crews[j].phase = .onScene; crews[j].air?.winch = now
+        } else {
+          let p = replacement ? start : station(start, center: center, member: i)
+          guard let q = dry(p, f, r) ?? berth(start, f, r), distance(q, start) <= 2 else { continue }
+          spawn(squad[i], ord, q, slot: c.slot, member: i) }
+        if replacement { crews[j].reserve -= 1 } else { crews[j].deployedMask |= bit } } }
     var work = WallWork(), threats = [Int: [SIMD3<Float>]]()
     if deployed != 0, !zones.isEmpty { for b in bodies where b.kind == .zombie && b.hp > 0 && b.surface != .water {
       let a = tile(b.p - SIMD3(6, 6, 0))
@@ -1975,35 +1995,40 @@ extension Combat {
       defer { bodies[i] = b }
       b.desired = .zero
       if b.cooldown > 0 { b.cooldown -= 1 }
-      guard b.hp > 0, b.surface != .air, b.surface != .water, b.surface != .dead else { continue }
+      guard b.hp > 0, b.surface != .air, b.surface != .water, b.surface != .dead else { if b.tactic == .bag { b.aim = nil }; continue }
+      let crew = b.slot < 0 ? nil : crews.indices.contains(b.slot) && crews[b.slot].slot == b.slot ? crews[b.slot] : crews.first { $0.slot == b.slot }
+      if let c = crew, let air = c.air, b.winching || air.extracting {
+        if c.phase == .returning { retire(b, .board, at: pos(c.position(1), Float(air.z)), step: step); leaving = true; continue }
+        b.p = air.point(b.member, c, f.plotZ[Int(b.plot)], now); b.winching = air.extracting || air.lift(now) > 0
+        if b.winching { b.aim = nil; continue } }
       if !b.kind.crew {
         if b.evacuating, b.turn < 0 {
           b.aim = b.aim ?? exit(b, f); b.target = -1
           if let p = b.aim {
             if distance(b.p, p) < 0.54 { retire(b, .evacuate, at: p, step: step); leaving = true }
-            else { b.desired = serviceMove(&b, to: p, speed: min(3.2, 3 * distance(b.p, p)), f, nil, step: step) } }
+            else { b.desired = serviceMove(&b, to: p, f, nil, step) } }
         } else { swarm(&b, field: f, step: step, work: &work) }
-      } else if let c = crews.indices.contains(b.slot) && crews[b.slot].slot == b.slot ? crews[b.slot] : crews.first(where: { $0.slot == b.slot }) {
-        let ord = Int(b.plot)
-        if deployed & (1 << b.slot) == 0 {
-          b.aim = nil; b.target = -1; b.tactic = .hold
-          if let air = c.air {
-            b.winching = air.extracting && c.phase == .onScene
-            if c.phase == .returning { retire(b, .board, at: pos(c.position(1), Float(air.z)), step: step); leaving = true }
-          } else {
-            let island = b.kind == .worker && f.islandOrd[ord], home = island ? gate(c, f, f.plotRects[ord]) : pos(c.position(1), 0)
-            let bounds = island ? f.plotRects[ord] : nil
-            if let p = berth(home, f, bounds) { let d = distance(b.p, p)
-              if d < 0.72, sweep(b.p, p, f) == nil { retire(b, .board, at: p, step: step); leaving = true }
-              else { b.desired = serviceMove(&b, to: p, speed: min(b.kind.vmax, 3 * d), f, bounds, step: step) } } }
-        } else if let z = zones[c.plot], build(&b, c, z, f, step, threats, &work) { continue }
-        else if b.kind == .worker {
+      } else if let c = crew {
+        let ord = Int(b.plot), z = zones[c.plot], active = deployed & (1 << b.slot) != 0
+        let bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
+        if b.load == 2 && !corpses.contains(where: { Int32($0.id) == b.target }) { b.load = 0; b.target = -1 }
+        if active, let z, build(&b, c, z, f, step, threats, &work) { continue }
+        if b.load != 2, c.thermal == nil, c.phase == .working, b.kind == .worker || b.kind == .hazmat,
+           active || b.tactic == .bag, !corpses.isEmpty, (z?.phase(b.plot, f, self) ?? .cleared) == .cleared,
+           bag(&b, f, bounds, step) { continue }
+        if !active || b.load == 2 {
+          b.aim = nil; b.tactic = .hold
+          if b.load != 2 { b.target = -1 }
+          if c.air == nil, let p = berth(gate(c, f, bounds), f, bounds) {
+            if distance(b.p, p) < 0.72, sweep(b.p, p, f) == nil {
+              if !active { retire(b, .board, at: p, step: step); leaving = true }
+            } else { b.desired = serviceMove(&b, to: p, f, bounds, step); if b.load == 2 { b.tactic = .bag } } }
+        } else if b.kind == .worker {
           let p = pos(f.center(c.target), b.p.z), u = unit(xy(p - pos(c.position(1), 0)))
           let shifted = p + SIMD3(-u.y, u.x, 0) * (b.member == 0 ? -0.38 : 0.38)
-          let bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
-          let goal = dry(shifted, f, bounds) ?? berth(p, f, bounds), d = goal.map { distance($0, b.p) } ?? .infinity
-          b.aim = d <= 0.24 ? p : nil; b.tactic = b.aim == nil ? .advance : .hold
-          if let goal, b.aim == nil { b.desired = serviceMove(&b, to: goal, speed: min(2.8, 3 * d), f, bounds, step: step) }
+          let goal = dry(shifted, f, bounds) ?? berth(p, f, bounds)
+          b.target = -1; b.aim = goal.map { distance($0, b.p) <= 0.24 } == true ? p : nil; b.tactic = b.aim == nil ? .advance : .hold
+          if let goal, b.aim == nil { b.desired = serviceMove(&b, to: goal, f, bounds, step, speed: 2.8) }
         } else if b.kind == .fireman {
           b.plot = f.ordinal[c.plot] ?? 0
           let x = c.target % f.w, y = c.target / f.w
@@ -2032,7 +2057,7 @@ extension Combat {
     let free = loose(b, f), limit = ord == 0 || free ? nil : f.islandOrd[ord] ? f.plotRects[ord] : f.perimeterRects[ord]
     var prey: Int?, rank = Float.infinity, runnerFirst = false, pack = SIMD2<Float>.zero, separate = pack, neighbors: Float = 0
     for i in bodies.indices { let o = bodies[i]
-      guard o.id != b.id, o.hp > 0, o.surface != .water, o.plot == b.plot || free && distance(b.p, o.p) <= 8 else { continue }
+      guard o.id != b.id, o.hp > 0, !o.winching, o.surface != .water, o.plot == b.plot || free && distance(b.p, o.p) <= 8 else { continue }
       let delta = xy(o.p - b.p), d2 = simd_length_squared(delta)
       if zombie && o.kind == .zombie {
         if d2 < 9 { pack += delta; neighbors += 1 }

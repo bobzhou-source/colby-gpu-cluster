@@ -760,8 +760,11 @@ final class WorldEventsTests: XCTestCase {
 
     func testCombatAndFootfallsDoNotDependOnDisplayCadence() throws {
         let (start, plot) = try impact()
-        var fine = start, caughtUp = start
+        var fine = start
         let site = plot.footprint.cityCenter, goal = CGPoint(x: site.x + 12, y: site.y + 4)
+        fine.combat.residents(try XCTUnwrap(fine.field.ordinal[plot.id]), at: site, count: 2, field: fine.field)
+        var caughtUp = fine
+        XCTAssertFalse(fine.combat.bodies.isEmpty)
         let path = CityWorldDirector.RouteMetrics([(site.x - 8, goal.y), goal.cityPair])
         func step(_ state: inout WorldState, _ tick: Date) -> WorldInputs {
             let moving = state.stepKaiju(path, lurePoint: goal, date: tick)
@@ -770,7 +773,8 @@ final class WorldEventsTests: XCTestCase {
         }
         for n in 7...168 { fine.advance(to: now + Double(n) / 24, inputs: step) }
         caughtUp.advance(to: now + 7, inputs: step)
-        XCTAssertFalse(fine.combat.bodies.isEmpty)
+        XCTAssertEqual(fine.combat.corpses.map(\.id), caughtUp.combat.corpses.map(\.id))
+        XCTAssertEqual(fine.combat.corpses.map(\.p), caughtUp.combat.corpses.map(\.p))
         XCTAssertEqual(fine.combat.bodies.map(\.id), caughtUp.combat.bodies.map(\.id))
         XCTAssertEqual(fine.combat.bodies.map(\.p), caughtUp.combat.bodies.map(\.p))
         XCTAssertEqual(fine.combat.bodies.map(\.hp), caughtUp.combat.bodies.map(\.hp))

@@ -197,6 +197,9 @@ struct CrewFlight: Sendable { let home: CGPoint
   var stations: [CGPoint] = [], winch = 0.0, duration = 1.0, extracting = false
   func altitude(_ alpha: Double) -> CGFloat { previousZ + (z - previousZ) * alpha }
   func lift(_ beat: Double) -> Double { let u = ((beat - winch) / duration).clamped(to: 0...1); return extracting ? u : 1 - u }
+  func point(_ member: Int, _ c: Crew, _ deck: CGFloat, _ beat: Double) -> SIMD3<Float> {
+    let foot = stations[member], socket = c.position(1), u = lift(beat)
+    return .init(Float(foot.x + (socket.x - foot.x) * u), Float(foot.y + (socket.y - foot.y) * u), Float(deck + (z - deck) * u)) }
   mutating func fly(_ crew: inout Crew, to destination: CGPoint, at now: Double, returning: Bool = false) {
     let p = crew.phase == .idle ? home : crew.position(1)
     crew.lane = .init(p, destination, reversing: false)

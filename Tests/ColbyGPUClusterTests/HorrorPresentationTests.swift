@@ -8,47 +8,55 @@ final class HorrorPresentationTests: XCTestCase {
         .init(slot: 0, role: .military, phase: .working, lane: .init(.init(x: 2, y: 5), .init(x: 3, y: 5), reversing: false), target: 16)
     }
 
+    // A single surviving member can exercise a tactic without the rest of the squad firing.
+    private var depletedSquad: [Crew] {
+        var crew = military
+        crew.deployedMask = 0b11111
+        crew.reserve = 0
+        return [crew]
+    }
+
     func testServiceCrewDoesNotMaterializeAtACleanFortification() {
-        var combat = Combat()
+        var combat = Combat(), crews = [military]
         var field = WorldField(w: 8, h: 6)
-        combat.orders(&field, crews: [military], zones: ["": .init(strength: 0)], step: 4, seed: 0)
+        combat.orders(&field, crews: &crews, zones: ["": .init(strength: 0)], step: 4, seed: 0)
         XCTAssertTrue(combat.bodies.isEmpty)
-        combat.orders(&field, crews: [military], zones: ["": .init(strength: 1)], step: 5, seed: 0)
-        XCTAssertEqual(combat.bodies.map(\.kind), [.rifle, .rifle, .rifle, .heavy, .hazmat])
+        combat.orders(&field, crews: &crews, zones: ["": .init(strength: 1)], step: 5, seed: 0)
+        XCTAssertEqual(combat.bodies.sorted { $0.member < $1.member }.map(\.kind), [.rifle, .rifle, .rifle, .heavy, .hazmat])
     }
 
     func testRiflemanFlanksOpaqueBoxBeforeFiring() {
-        var combat = Combat()
+        var combat = Combat(), crews = depletedSquad
         var field = WorldField(w: 8, h: 6)
         let zone = Containment(strength: 1, recovered: true)
         combat.boxes = [.init(x: 5, y: 3, w: 2, d: 2, z0: 0, z1: 3)]
         combat.boxRange = [0..<1]
         combat.spawn(.rifle, 0, .init(3, 4, 0), slot: 0)
         combat.spawn(.zombie, 0, .init(9, 4, 0))
-        combat.orders(&field, crews: [military], zones: ["": zone], step: 1, seed: 0)
+        combat.orders(&field, crews: &crews, zones: ["": zone], step: 1, seed: 0)
         XCTAssertEqual(combat.bodies[0].tactic, .flank)
         XCTAssertGreaterThan(abs(combat.bodies[0].desired.y), 0)
         XCTAssertTrue(combat.events.isEmpty)
-        combat.resolve(field, step: 1)
+        combat.resolve(&field, step: 1)
         var regainedSight = false
         for step in 2...24 {
-            combat.orders(&field, crews: [military], zones: ["": zone], step: step, seed: 0)
+            combat.orders(&field, crews: &crews, zones: ["": zone], step: step, seed: 0)
             if combat.events.contains(where: { $0.kind == .rifle || $0.kind == .miss }) { regainedSight = true; break }
-            combat.resolve(field, step: step)
+            combat.resolve(&field, step: step)
         }
         XCTAssertTrue(regainedSight)
     }
 
     func testHeavyBlastHitsPackButNotZombieOutsideItsCone() {
-        var combat = Combat()
+        var combat = Combat(), crews = depletedSquad
         var field = WorldField(w: 8, h: 6)
         let zone = Containment(strength: 1)
         combat.spawn(.heavy, 0, .init(4, 5, 0), slot: 0, member: 3)
         for y in [Float(5), 4.7, 5.3] { combat.spawn(.zombie, 0, .init(6, y, 0)) }
         combat.spawn(.zombie, 0, .init(4, 7.5, 0))
-        combat.orders(&field, crews: [military], zones: ["": zone], step: 1, seed: 0)
+        combat.orders(&field, crews: &crews, zones: ["": zone], step: 1, seed: 0)
         XCTAssertEqual(combat.events.map(\.kind), [.blast])
-        combat.resolve(field, step: 1)
+        combat.resolve(&field, step: 1)
         for b in combat.bodies[1...3] {
             XCTAssertEqual(b.hit, 1)
             XCTAssertLessThan(b.hp, Combat.Kind.zombie.health)

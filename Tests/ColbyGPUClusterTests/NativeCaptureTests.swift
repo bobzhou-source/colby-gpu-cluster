@@ -279,23 +279,23 @@ final class NativeCaptureTests: XCTestCase {
         }
     }
 
-    func testRifleShotKnocksDownAndRemovesARealZombie() throws {
-        let field = WorldField(w: 16, h: 8)
+    func testRifleShotKnocksDownAndSettlesARealZombie() throws {
         let a = CGPoint(x: 4, y: 4), q = CGPoint(x: 10, y: 4)
-        var state = WorldState(field: field)
-        let crew = Crew(slot: 2, role: .military, phase: .working, lane: .init(a, q, reversing: false))
+        var state = WorldState(field: .init(w: 16, h: 8))
+        var crews = [Crew(slot: 2, role: .military, reserve: 0, deployedMask: 0b11111,
+                          phase: .working, lane: .init(a, q, reversing: false))]
         let zone = Containment(strength: 1)
-        state.combat.spawn(.rifle, 0, .init(4, 4, 0), slot: crew.slot)
+        state.combat.spawn(.rifle, 0, .init(4, 4, 0), slot: crews[0].slot)
         state.combat.spawn(.zombie, 0, .init(10, 4, 0))
         state.combat.bodies[1].hp = 1
         let rifle = state.combat.bodies[0].id, victim = state.combat.bodies[1].id
-        state.combat.orders(&state.field, crews: [crew], zones: ["": zone], step: 1, seed: 0)
+        state.combat.orders(&state.field, crews: &crews, zones: ["": zone], step: 1, seed: 0)
         let shot = try XCTUnwrap(state.combat.events.first { $0.body == rifle })
         XCTAssertEqual(shot.kind, .rifle)
         XCTAssertEqual(shot.from.x, 4)
         XCTAssertEqual(shot.to.x, 10)
         XCTAssertEqual(state.combat.alive(0), 1)
-        state.combat.resolve(field, step: 1)
+        state.combat.resolve(&state.field, step: 1)
         let body = try XCTUnwrap(state.combat.bodies.first { $0.id == victim })
         XCTAssertEqual(body.surface, .air)
         XCTAssertGreaterThan(body.p.x, 10)
@@ -303,8 +303,13 @@ final class NativeCaptureTests: XCTestCase {
         state.clock.simTime = WorldClock.dt
         let flying = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first { $0.id == "combat-\(victim)" })
         XCTAssertGreaterThan(try XCTUnwrap(flying.tilt), 0)
-        for tick in 2...12 { state.combat.resolve(field, step: tick) }
+        for tick in 2...12 { state.combat.resolve(&state.field, step: tick) }
         XCTAssertFalse(state.combat.bodies.contains { $0.id == victim })
+        let corpse = try XCTUnwrap(state.combat.corpses.first { $0.id == victim })
+        state.clock.simTime = 12 * WorldClock.dt
+        let fallen = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 1).first { $0.id == flying.id })
+        XCTAssertEqual(fallen.tilt, 84)
+        XCTAssertEqual(CGPoint(x: fallen.x, y: fallen.y), CGPoint(city: corpse.p))
     }
 
     func testThermalResponseDeploysAtStandoffAndFiresUpward() throws {
