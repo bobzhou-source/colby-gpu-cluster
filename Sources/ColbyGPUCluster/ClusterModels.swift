@@ -8,6 +8,7 @@ enum GPUTier: String, CaseIterable, Sendable {
     private static let displayNames: [Self: String] = [.rtxpro6000: "RTX Pro 6000", .mig: "MIG slice", .other: "Other GPU"]
     var shortLabel: String { Self.shortLabels[self] ?? rawValue.uppercased() }
     var displayName: String { Self.displayNames[self] ?? shortLabel }
+    var boardWatts: Double? { switch self { case .h200, .rtxpro6000: 600; case .a100: 400; case .l40s: 350; case .l4: 72; case .mig, .other: nil } }
 }
 struct TierEntry: Identifiable, Sendable {
     let node: ClusterNode, gres: GPUResource
@@ -111,6 +112,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     private var primaryGPU: GPUResource? { gres.first { $0.profile != "mig" } ?? gres.first }
     var gpuType: String { primaryGPU?.gpuType ?? "CPU" }
     var profile: String { primaryGPU?.profile ?? "cpu" }
+    var boardWatts: Double? { gres.lazy.compactMap { GPUTier(rawValue: $0.profile)?.boardWatts }.first }
     var vramGB: Double { primaryGPU?.vramGB ?? 0 }
     var gpuCount: Int { primaryGPU?.count ?? 0 }
     var acceptsAllocations: Bool { status != .drain && status != .unknown }

@@ -282,6 +282,19 @@ class TestPublisherTrends(unittest.TestCase):
             for node in status["nodes"]:
                 self.assertTrue({"wear_24h", "thermal_30m"}.isdisjoint(node.get("trend", {})))
 
+    def test_power_uses_normalized_board_rating_or_temperature_alone(self):
+        telemetry = {"samples": [
+            {"timestamp": (CUTOFF - dt.timedelta(minutes=minutes)).isoformat(),
+             "nodes": [{"node": "n16", "gpus": [{"index": 0, "utilization_percent": 5,
+                                                 "temperature_celsius": 38, "power_draw_watts": 560}]}]}
+            for minutes in (10, 0)
+        ]}
+        for model, expected in (("h200", 0.887), ("RTX-Pro_6000", 0.887), ("unknown", 0.06)):
+            with self.subTest(model=model):
+                nodes = f"n16|mixed|gpu:{model}:1|gpu:{model}:1|32/64/0/64|515000|(null)|gpu"
+                status = census({}, nodes=nodes, telemetry=telemetry)
+                self.assertEqual(trend(status, "n16")["thermal_30m"], expected)
+
     def test_telemetry_uses_all_samples_max_temperature_and_no_replay(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "status.json"

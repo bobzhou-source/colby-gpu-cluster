@@ -215,8 +215,9 @@ private func pinned<T>(_ dayFraction: Double, _ body: () throws -> T) rethrows -
                 cpu: node.cpu, memoryMB: node.memoryMB, kind: node.kind, partitions: node.partitions) }
         snapshot.pending = []
         // Cool every GPU below the hot threshold: a healthy city stirs nothing.
-        for (name, node) in snapshot.telemetry?.nodes ?? [:] {
+        for (name, node) in snapshot.telemetry?.nodes ?? [:] { let board = snapshot.nodes.first { $0.name == name }?.boardWatts
             for (i, d) in node.devices.enumerated() {
+                if let board, let watts = d.powerDrawWatts { snapshot.telemetry?.nodes[name]?.devices[i].powerDrawWatts = min(watts, 0.60 * board) }
                 snapshot.telemetry?.nodes[name]?.devices[i].temperatureCelsius = d.temperatureCelsius.map { min($0, ClusterMood.hotTemperatureCelsius - 12) }
                 snapshot.telemetry?.nodes[name]?.devices[i].utilizationPercent = d.utilizationPercent.map { min($0, 70) } } }
         return snapshot }

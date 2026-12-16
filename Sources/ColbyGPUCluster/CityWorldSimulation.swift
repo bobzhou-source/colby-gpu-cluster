@@ -10,12 +10,13 @@ enum PlotLife: UInt8, CaseIterable, Sendable { case vacant, impacted, infested, 
 struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPending = false, health: RuinTier?, fortified = false, downFor: TimeInterval = 0
     var busy: Float = 0, thermal: Float = 0, duty: Float?, wear: Float?
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
-    static func heat(_ node: ClusterNode, _ instant: Double?) -> Float {
-        Float(thermalHistory(node) ?? instant.flatMap { $0.isFinite ? (($0 - 35) / 50).clamped(to: 0...1) : nil } ?? 0) }
+    static func heat(_ node: ClusterNode, _ celsius: Double?, watts: Double? = nil) -> Float {
+        let burn = watts.flatMap { w in w.isFinite ? node.boardWatts.map { 0.95 * w / $0 } : nil }
+        return Float(thermalHistory(node) ?? max(celsius.flatMap { $0.isFinite ? ($0 - 35) / 50 : nil } ?? 0, burn ?? 0).clamped(to: 0...1)) }
     static func load(_ n: ClusterNode, _ fraction: Double) -> Double { n.trend?.duty30m ?? fraction }
     mutating func sample(_ n: ClusterNode, _ cue: CityTelemetryDirectives.Plot?) {
         if allocated { busy = Float(max((cue?.utilizationPercent ?? 0) / 100, cue?.vramFraction ?? 0).clamped(to: 0...1)) }
-        (thermal, duty, wear) = (Self.heat(n, cue?.temperatureCelsius), n.trend?.duty3d.map(Float.init), n.trend?.wear24h.map(Float.init)) }
+        (thermal, duty, wear) = (Self.heat(n, cue?.temperatureCelsius, watts: cue?.powerWattsPerDevice), n.trend?.duty3d.map(Float.init), n.trend?.wear24h.map(Float.init)) }
     static func queue(_ snapshot: ClusterSnapshot) -> Double {
         snapshot.queue10m ?? min(2, snapshot.pending.lazy.filter { $0.queueKind == .gpu }
             .reduce(0.0) { $0 + Double($1.requestedGPUCount ?? 0) } / Double(max(1, snapshot.totalGPUs))) }
@@ -2301,7 +2302,7 @@ struct ClusterMood: Sendable, Equatable {
             } else { var used = 0, total = 0
                 for g in n.gres { (used, total) = (used + max(0, g.used ?? 0), total + max(0, g.count)) }
                 fraction = total > 0 ? unit(Double(used) / Double(total)) : 0 }
-            let hot = ClusterPressure.heat(n, slot?.temperatureCelsius) >= 0.74
+            let hot = ClusterPressure.heat(n, slot?.temperatureCelsius, watts: slot?.powerWattsPerDevice) >= 0.74
             var mine = false, running = 0
             for j in n.jobs { (mine, running) = (mine || identity.isOwn(j.user), running + (j.state == "RUNNING" ? 1 : 0)) }
             if mine { own.append(id) }

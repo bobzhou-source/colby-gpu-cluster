@@ -1297,7 +1297,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
         world.reconcile(scape: scape, date: hotDate, reduceMotion: false, identity: identity, observation: hot)
         let patrol = tick(world, scape, paths, hotDate.addingTimeInterval(60))
         XCTAssertEqual(patrol.kaiju.state, .heatPatrol)
-        XCTAssertEqual(patrol.kaijuReasonText, "Thermal beast · n16 · 78°C")
+        XCTAssertEqual(patrol.kaijuReasonText, "Thermal beast · n16 · 78°C · 360 W")
         XCTAssertNil(patrol.kaiju.strike, "An idle, cleared lot has no wall to burn")
         XCTAssertNil(patrol.fantasy.kaiju.target)
         XCTAssertEqual(tick(world, scape, paths, hotDate.addingTimeInterval(60), reduceMotion: true).kaiju.skyBeam, 0)

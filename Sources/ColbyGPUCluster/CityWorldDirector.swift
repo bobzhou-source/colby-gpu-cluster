@@ -576,9 +576,9 @@ extension CityWorldDirector {
             for p in scape.plots where !p.isCivic && p.node.acceptsAllocations && mood.nodesByPlotID[p.id]?.isHot == true {
                 let reading = mood.slotTelemetry(plotID: p.id), history = ClusterPressure.thermalHistory(p.node) != nil
                 guard history || reading?.isDeviceReading == true else { continue }
-                let heat = ClusterPressure.heat(p.node, reading?.temperatureCelsius)
+                let heat = ClusterPressure.heat(p.node, reading?.temperatureCelsius, watts: reading?.powerWattsPerDevice)
                 guard heat > score else { continue }
-                let detail = history ? "30m heat \(Int((100 * heat).rounded()))%" : "\(Int((reading?.temperatureCelsius ?? 0).rounded()))°C"
+                let detail = history ? "30m heat \(Int((100 * heat).rounded()))%" : [reading?.temperatureCelsius.map { "\(Int($0.rounded()))°C" }, reading?.powerWattsPerDevice.map { "\(Int($0.rounded())) W" }].compactMap { $0 }.joined(separator: " · ")
                 (score, best) = (heat, .init(plotID: p.id, reasonText: "Thermal beast · \(p.node.name) · \(detail)")) }
             return best } }
     struct KaijuSalute: Equatable, Sendable { static let duration = 2.6

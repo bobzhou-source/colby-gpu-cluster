@@ -28,7 +28,7 @@ final class OrthogonalityTests: XCTestCase {
             scape = CityScape.build(snapshot: census)
             paths = CitySceneStaticPaths(scape: scape, subjectPlots: Set(scape.plots.filter { $0.node.name == host }.map(\.id)))
         }
-        func publish(_ time: Double, busy: Double = 0.55, heat: Double = 0.2, queue: Double = 0,
+        func publish(_ time: Double, busy: Double = 0.55, heat: Double? = 0.2, watts: Double? = nil, queue: Double = 0,
                      duty: Double? = 0.1, wear: Double? = 0, idle: Double? = nil, outage: Double? = nil) {
             date = start + time
             census.generatedAt = date
@@ -38,7 +38,7 @@ final class OrthogonalityTests: XCTestCase {
                                            downSince: outage.map { date - $0 })
             census.nodes[i].lastJobEnd = idle.map { date - $0 }
             let sample = GPUDeviceTelemetry(index: 0, name: host, utilizationPercent: busy * 100,
-                memoryUsedMiB: 0, memoryTotalMiB: 80_000, temperatureCelsius: 38)
+                memoryUsedMiB: 0, memoryTotalMiB: 80_000, powerDrawWatts: watts, temperatureCelsius: 38)
             let readings = GPUTelemetrySnapshot(sampledAt: date, nodes: [host: .init(name: host, devices: [sample])])
             census.telemetry = readings
             scape = scape.updatingActivity(from: census)
@@ -89,8 +89,10 @@ final class OrthogonalityTests: XCTestCase {
             let city = try City(vacant: driver == "green", down: driver == "downFor")
             let key = changed ? driver : ""
             for second in stride(from: 0, through: 600, by: 20) {
-                city.publish(Double(second), busy: driver == "duty" ? 0 : key == "busy" ? 0.05 : 0.55,
-                             heat: key == "thermal" ? 0.68 : 0.2, queue: key == "queue" ? 0.5 : 0,
+                let watts: Double? = driver == "power" ? (changed ? 560 : 60) : driver == "utilFixedPower" ? 300 : nil
+                let busy = driver == "utilFixedPower" ? (changed ? 1.0 : 0.05) : driver == "duty" ? 0 : key == "busy" ? 0.05 : 0.55
+                city.publish(Double(second), busy: busy, heat: watts != nil ? nil : key == "thermal" ? 0.68 : 0.2,
+                             watts: watts, queue: key == "queue" ? 0.5 : 0,
                              duty: key == "duty" ? 0.9 : 0.1, wear: key == "wear" ? 1 : 0,
                              idle: driver == "green" ? (key == "green" ? 1_209_600 : 1800) + Double(second) : nil,
                              outage: driver == "downFor" ? (key == "downFor" ? 86_400 : 8_000) + Double(second) : nil)
@@ -98,10 +100,24 @@ final class OrthogonalityTests: XCTestCase {
             }
             return Readout(city, city.frame(600))
         }
-        for driver in ["busy", "thermal", "queue", "duty", "wear", "green", "downFor"] {
+        for driver in ["busy", "thermal", "queue", "duty", "wear", "green", "downFor", "power", "utilFixedPower"] {
             let a = try run(driver, changed: false).channels, b = try run(driver, changed: true).channels
-            XCTAssertEqual(a.keys.filter { a[$0] != b[$0] }, [driver], "\(driver): \(a) vs \(b)")
+            let channel = driver == "power" ? "thermal" : driver == "utilFixedPower" ? "busy" : driver
+            XCTAssertEqual(a.keys.filter { a[$0] != b[$0] }, [channel], "\(driver): \(a) vs \(b)")
         }
+    }
+    func testBoardPowerAndTemperatureRespectThermalHistory() throws {
+        var node = try XCTUnwrap(CityRenderHarness.fixture(.colby).nodes.first { $0.name == "n16" })
+        node.trend = nil
+        XCTAssertEqual(ClusterPressure.heat(node, 48, watts: 322), 0.50983, accuracy: 0.0001)
+        XCTAssertEqual(ClusterPressure.heat(node, 75, watts: 90), 0.8)
+        XCTAssertEqual(ClusterPressure.heat(node, nil, watts: 800), 1)
+        XCTAssertEqual(ClusterPressure.heat(node, 38, watts: .nan), 0.06)
+        node.trend = .init(thermal30m: 0.2)
+        XCTAssertEqual(ClusterPressure.heat(node, 85, watts: 550), 0.2)
+        node.gres = []
+        node.trend = nil
+        XCTAssertEqual(ClusterPressure.heat(node, 38, watts: 560), 0.06)
     }
     func testAllocatedLeisureIsNeverRewilded() throws {
         let c = try City(); c.publish(0, busy: 0.05); c.frame(0)

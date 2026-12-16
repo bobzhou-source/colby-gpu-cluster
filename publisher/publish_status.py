@@ -811,8 +811,13 @@ def _telemetry_samples(raw: object, cutoff: dt.datetime) -> list[tuple[dt.dateti
     return sorted(rows.items())
 
 
-def _telemetry_metrics(sample: dict, gpu_nodes: dict[str, int]) -> tuple[dict[str, dict[str, float]], bool]:
-    devices: dict[str, list[tuple[float | None, float | None]]] = {}
+_BOARD_WATTS = {"h200": 600, "rtxpro6000": 600, "a100": 400, "l40s": 350, "l4": 72}
+
+
+def _telemetry_metrics(
+    sample: dict, gpu_nodes: dict[str, int], board: dict[str, int | None],
+) -> tuple[dict[str, dict[str, float]], bool]:
+    devices: dict[str, list[tuple[float | None, float | None, float | None]]] = {}
     seen: dict[str, set[int]] = {}
     rows = sample.get("nodes")
     for row in rows if isinstance(rows, list) else ():
@@ -833,21 +838,26 @@ def _telemetry_metrics(sample: dict, gpu_nodes: dict[str, int]) -> tuple[dict[st
                 indices.add(int(index))
             util = _number(device.get("utilization_percent"))
             temp = _number(device.get("temperature_celsius"))
+            watts = _number(device.get("power_draw_watts"))
             devices.setdefault(name, []).append((
                 util if util is not None and 0 <= util <= 100 else None,
                 temp if temp is not None and temp > -273.15 else None,
+                watts if watts is not None and watts >= 0 else None,
             ))
     metrics = {}
     complete = bool(gpu_nodes)
     for name, expected in gpu_nodes.items():
         readings = devices.get(name, ())
-        utils = [u for u, _ in readings if u is not None]
-        temps = [t for _, t in readings if t is not None]
+        utils = [u for u, _, _ in readings if u is not None]
+        temps = [t for _, t, _ in readings if t is not None]
+        power = [w for _, _, w in readings if w is not None]
         values = {}
         if utils:
             values[WEAR] = sum(utils) / (100 * len(utils))
         if temps:
             values[THERMAL] = _unit((max(temps) - 35) / 50)
+        if power and (rating := board[name]):
+            values[THERMAL] = max(values.get(THERMAL, 0), _unit(0.95 * max(power) / rating))
         if values:
             metrics[name] = values
         complete &= len(utils) == len(temps) == len(readings) and len(readings) >= expected
@@ -932,6 +942,8 @@ def _apply_telemetry(
     previous_nodes: dict, previous_at: dt.datetime | None, now: dt.datetime,
 ) -> dict:
     gpu_nodes = {node["name"]: node["gpus_total"] for node in status["nodes"] if node["gpus_total"]}
+    board = {node["name"]: _BOARD_WATTS.get(re.sub(r"[^a-z0-9]", "", (node["gpu_type"] or "").casefold()))
+             for node in status["nodes"] if node["gpus_total"]}
     samples = _telemetry_samples(raw, now)
     sample_at = _date(old_cache.get("at"))
     held = {name: fields for name, fields in old_cache.get("nodes", {}).items() if name in gpu_nodes}
@@ -944,7 +956,7 @@ def _apply_telemetry(
         is_new = sample_at is None or stamp > sample_at
         if not is_new and stamp != newest_at:
             continue
-        metrics, complete = _telemetry_metrics(row, gpu_nodes)
+        metrics, complete = _telemetry_metrics(row, gpu_nodes, board)
         if stamp == newest_at and metrics:
             coverage = "complete" if complete else "partial"
         if not is_new:
