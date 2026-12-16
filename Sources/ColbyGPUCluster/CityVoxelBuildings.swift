@@ -94,7 +94,7 @@ enum CityVoxelBuildings {
   enum State: String, Sendable { case free, allocated, drained, unknown, building
     var acceptsOccupants: Bool { self == .free || self == .allocated } }
   struct Activity { let state: State, heat: Int, owner: Bool
-    var ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
+    var soot: UInt8 = 0, ruin: RuinTier? = nil, decay: AbandonmentStage = .maintained, warning: Int = 0, isStalled = false, windowLight: CityWindowLight = .night, emission: RoomEmissionMask = .empty, breaches: [Breach] = [], remodel = false
     var intact: Bool { ruin == nil && decay == .maintained && breaches.isEmpty } }
   enum ScaffoldFace: CaseIterable, Sendable { case front, right, back, left
     var alongX: Bool { self == .front || self == .back } }
@@ -672,7 +672,7 @@ enum CityVoxelBuildings {
         box(span.w - recess, 0, deck - 4, recess + 2, span.d, 5, mix(stone, paper, 47)) } }
     private mutating func hall(_ hall: Masonry.Hall, inventory: MasonryInventory) { let shape = hall.shape, span = hall.span, bottom = hall.bottom, index = hall.shape.index, height = span.z - bottom
       guard height > 3 else { return }
-      let upper = index > 0, plaster = mix(wall, paper, index * (drained ? 4 : 11))
+      let upper = index > 0, plaster = mix(mix(wall, paper, index * (drained ? 4 : 11)), 0x4a4440, 45 * Int(activity.soot) / 255)
       box(span.x, span.y, bottom, span.w, span.d, height, plaster)
       let lightBeam = mix(timber, 0xb98960, 21 + variant * 4), frameWidth = design.district == .hamlet ? 7 : 5, rows = shape.rows, masonry = design.masonry
       for side in [false, true] { let (span, grid) = shape.wall(side), length = grid.length, bays = grid.count, rail = masonry ? mix(plaster, stone, 45) : lightBeam, rim = mix(rail, paper, 30)
@@ -680,6 +680,7 @@ enum CityVoxelBuildings {
         for row in 0...rows.count { let z = min(span.z - 4, bottom + rows.bay * row)
           face(span, side, 0, z, length, 4, depth: 4, rail, material)
           face(span, side, 0, z + 3, length, 1, depth: 5, rim, material) }
+        if activity.soot >= 128 { face(span, side, 0, span.z - 6, length, 2, depth: 1, mix(plaster, 0x4a4440, 60), .stone) }
         for bay in 0...bays { let pos = min(length - frameWidth, length * bay / bays), stonePost = masonry && bay != 0 && bay != bays
           face(span, side, pos, bottom, frameWidth, height, depth: 5, stonePost ? mix(plaster, stone, 38) : lightBeam, stonePost ? .stone : .wood)
           guard design.framed else { continue }

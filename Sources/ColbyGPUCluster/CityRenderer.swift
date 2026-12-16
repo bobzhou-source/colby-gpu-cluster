@@ -986,7 +986,7 @@ extension CityRenderer {
       let damage = activity.ruin?.rawValue ?? -1, phase = activity.state == .building && !complete ? "rising" : activity.state == .unknown ? "unknown" : "settled"
       let envelope = design.course == 0 && !activity.remodel ? "" : ":course\(design.course):remodel\(activity.remodel)"
       return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.rawValue):\(plan.pavilion?.tierKey ?? "")" + envelope + StructuralDamage.breachKey(activity.breaches) }
-    func key(plotID: String) -> String { "\(silhouetteKey(plotID: plotID)):paint\(design.facade)" }
+    func key(plotID: String) -> String { "\(silhouetteKey(plotID: plotID)):paint\(design.facade):soot\(activity.soot / 32)" }
     func fittingsKey(plotID: String) -> String { "\(key(plotID: plotID)):kit:\(era.rawValue):\(telemetryRoof):\(activity.state == .building)" }
     func stack(building: BuildingSpec, layout: CityVoxelBuildings.RoofLayout? = nil, layer: CityVoxelBuildings.Layer = .combined) -> CityVoxelStack {
       Buildings.stack(design: design, building: building, activity: activity, height: height, complete: complete, era: era, layout: layout ?? plan.roof, masonry: plan.pavilion, layer: layer) } }
@@ -1016,6 +1016,7 @@ extension CityRenderer {
                         era: runtimeEra(for: plot), host: building == eraHost(for: plot))
     let model = plan.pavilion!, design = model.design, height = model.height, complete = model.complete, decay = plan.look.decay, windowLight = CityWindowLight(darkness: sample.night)
     func shell(_ look: Buildings.Activity) -> VoxelPavilion { var activity = look
+      activity.soot = worldSnapshot?.plots[plot.id]?.soot ?? 0
       activity.breaches = damage?.breaches ?? []
       activity.remodel = plan.look.remodel
       return .init(design: design, activity: activity, height: height, complete: complete, plan: plan) }

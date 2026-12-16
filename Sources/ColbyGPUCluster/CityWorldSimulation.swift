@@ -21,7 +21,7 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
             .reduce(0.0) { $0 + Double($1.requestedGPUCount ?? 0) } / Double(max(1, snapshot.totalGPUs))) }
     var locked: Bool { fortified || health != nil }
     var containmentStrength: Double? { fortified ? 0 : health == nil ? nil : downFor < 7200 ? 1 : 0 } }
-struct PlotState: Sendable { var repairing = false
+struct PlotState: Sendable { var repairing = false, soot: UInt8 = 0
     var massing: UInt8 = 0, massingTarget: UInt8 = 0, massingProgress: Float = 0
     var baseCourse: Float = 0, lastMasonStep = -1
     var renovating: Bool { baseCourse != Float(massingTarget) }
@@ -840,7 +840,17 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 case .military:
                     let spent = c.reserve == 0 && !combat.bodies.contains { $0.slot == k && $0.hp > 0 && ($0.kind == .heavy || $0.kind == .hazmat) }
                     if (spent || (containments[c.plot]?.strength ?? 0) == 0 || phase(c.plot) == .cleared && !wallWork(c.plot)) && !loading(&c, now) { c.depart(now) } } } } }
-    private mutating func reclaim() { guard !succession.isEmpty else { return }
+    private mutating func reclaim() {
+        if clock.step.isMultiple(of: 12) {
+            for (id, plot) in plots where plot.soot > 0 || plot.pressure.wear != nil {
+                let target = UInt8(((plot.pressure.wear ?? 0) * 255).rounded()), soot = plot.soot
+                let crew = soot > 0 && crews.contains { c in
+                    guard c.deployed, c.plot == id, let rect = field.bounds[id] else { return false }
+                    if c.role == .golem { return rect.insetBy(dx: -3, dy: -3).contains(c.position(1)) }
+                    return c.role == .utility && combat.bodies.contains { $0.slot == c.slot && $0.kind == .worker && $0.surface == .ground && $0.hp > 0 && rect.contains(CGPoint(city: $0.p)) } }
+                if crew { plots[id]?.soot = max(2, soot) - 2 }
+                else if soot < target { plots[id]?.soot = soot + min(2, target - soot) } } }
+        guard !succession.isEmpty else { return }
         let k = max(0, clock.step - 1) % succession.count, goal = succession[k], r = field.plotRects[k+1], inner = r.cityInset(field.cell)
         for i in field.cells(in: r) where Int(field.plot[i]) == k + 1 { let moss = field.moss[i], char = field.scorch[i]
             if char < goal.y { field.scorch[i] = min(goal.y, char + 16); field.markDecals() }
