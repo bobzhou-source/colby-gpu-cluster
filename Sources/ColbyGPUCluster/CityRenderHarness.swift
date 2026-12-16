@@ -1382,6 +1382,7 @@ enum TourCheck: String, CaseIterable {
     /// Returns an exit status if the process was launched for a benchmark.
     static func runIfRequested() -> Int32? { let args = ProcessInfo.processInfo.arguments
         guard let flag = args.firstIndex(of: "--bench-city") else { return nil }
+        CityVoxelCache.shared.relightsAsync = true
         func value(_ key: String) -> String? { args.firstIndex(of: key).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         do { guard flag + 1 < args.count else { throw ArgumentError("--bench-city requires a scenario") }
             let name = args[flag + 1]

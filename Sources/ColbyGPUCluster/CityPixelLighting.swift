@@ -324,9 +324,24 @@ enum CityPixelLighting {
     private static let ticks = 192
     var shadedMisses: Int { shaded.misses }
     private var preparing: [GeometryKey: @Sendable () -> CityVoxelBuffer] = [:]
+    // Known geometry can keep drawing its resident stamp until the next lighting pass lands.
+    var relightsAsync = false
+    private struct Lit { let key: ImageKey; weak var stamp: Stamp? }
+    private struct Relit: @unchecked Sendable { let image: CGImage, rgba: UnsafeRawPointer, anchor: CGPoint, stride: Int }
+    private var lit: [GeometryKey: Lit] = [:]
+    private var relighting: [GeometryKey: (key: ImageKey, done: OSAllocatedUnfairLock<Relit?>)] = [:]
     func beginFrame() { shaded.beginFrame()
         for (key, finish) in preparing { store(finish(), key) }
-        preparing.removeAll(keepingCapacity: true) }
+        preparing.removeAll(keepingCapacity: true)
+        for (model, job) in relighting {
+            guard let r = job.done.withLock({ $0 }) else { continue }
+            relighting[model] = nil
+            remember(Stamp(image: r.image, anchor: r.anchor, stride: r.stride, rgba: r.rgba), job.key) } }
+    private func remember(_ stamp: Stamp, _ key: ImageKey) {
+        stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + key.lights.count * MemoryLayout<CityPixelLight>.stride)
+        guard relightsAsync else { return }
+        if lit.count >= 4096 { lit.removeAll(keepingCapacity: true) }
+        lit[key.geometry] = Lit(key: key, stamp: stamp) }
     // Overlap visible pose misses with scene submission. Only immutable geometry leaves the main actor.
     func prepare(_ part: CityVoxelTitan.Part, stride: Int) {
         let actor = part.model, key = GeometryKey(name: part.key, angle: actor.angle, stride: stride, scale: max(1, Float(actor.scale)))
@@ -358,18 +373,28 @@ enum CityPixelLighting {
             if start != 0 { let ms = Double(CityFrameProfiler.start() - start) / 1_000_000
                 if ms > CityFrameProfiler.slowestBuild.1 { CityFrameProfiler.slowestBuild = (model.name, ms) } }
             store(buffer, model) }
-        let start = CityFrameProfiler.start()
         if lastSky?.time != time || lastSky?.storm != storm {
             lastSky = (time, storm, .init(CityPalette.sample(t: Double(time) / Double(Self.ticks)), storm: storm)) }
         let sky = lastSky!.value, fog = fogDatum.map { datum in
             let tint = CityWeatherFX.shroudPigment(night: sky.palette.night)
             return (Float(datum) * 0.5, Float(stride) * modelScale / Float(CityScale.groundTexelsPerWorldUnit),
                     SIMD3(Float(tint.r), Float(tint.g), Float(tint.b))) }
+        if relightsAsync, let last = lit[model], last.key.time == time, last.key.storm == storm, last.key.flash == flash,
+           let stamp = last.stamp, keepAlive(stamp) {
+            if relighting[model] == nil {
+                let done = OSAllocatedUnfairLock(initialState: Relit?.none)
+                relighting[model] = (key, done)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let (image, rgba) = CityPixelLighting.shade(buffer, sky: sky, lights: lights, storm: storm, flash: flash,
+                                                               scale: scale, emission: emission, smoke: smoke, fog: fog)
+                    done.withLock { $0 = Relit(image: image, rgba: rgba, anchor: buffer.anchor, stride: buffer.stride) } } }
+            return stamp }
+        let start = CityFrameProfiler.start()
         let (image, bytes) = CityPixelLighting.shade(buffer, sky: sky, lights: lights, storm: storm, flash: flash,
                                                      scale: scale, emission: emission, smoke: smoke, fog: fog)
         CityFrameProfiler.stop(.voxelShade, start)
         let stamp = Stamp(image: image, anchor: buffer.anchor, stride: buffer.stride, rgba: bytes)
-        stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + lights.count * MemoryLayout<CityPixelLight>.stride)
+        remember(stamp, key)
         return stamp }
     private static func snapped(_ lights: [CityPixelLight], _ local: [CityPixelLight], _ scale: Float) -> [CityPixelLight] {
         var result: [CityPixelLight] = []

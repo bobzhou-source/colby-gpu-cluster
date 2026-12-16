@@ -452,6 +452,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             Group {
                 if let publication, let layout, publicationSource == source, self.source == source {
                     sceneLayers(publication, layout: layout, viewport: proxy.size, live: live)
+                        .onAppear { CityVoxelCache.shared.relightsAsync = true }
                 } else if live, preview != nil {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else { Color.clear } }
