@@ -233,7 +233,8 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     lights(stationary: true)
     var retained: CityProvincePlate?
     let displayScale = context.environment.displayScale
-    if band == .province, !isInteracting, !snapshot.plots.values.contains(where: { $0.life == .foundations }),
+    if band == .province, !isInteracting, !snapshot.plots.values.contains(where: { $0.life == .foundations ||
+      $0.life == .occupied && $0.pressure.allocated && $0.pressure.health == nil && $0.renovating }),
        max(size.width, size.height) * displayScale <= CGFloat(CityBaseLayerPolicy.maxTextureSide) {
       let key = CityProvincePlate.Key(layout: staticPaths.agentLayoutID, observation: scape.observationID, camera: camera,
         size: size, scale: displayScale, sample: sample, weather: mood.tier, flash: pass.flash > 0.02,
@@ -286,7 +287,7 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
       let lock = kaiju.strike != nil && plot.middle.cityDistance(xy(kaiju.x, kaiju.y)) < 31
       if !frame.directives.shroud, !plot.isCivic, plot.mode == .lit, lock || !frame.policy.wet && GPUTier(rawValue: plot.node.profile) == .h200,
         !power.brownout(plot.id), frame.directives.telemetry[plot.id]?.isStalled != true, let tallest = eraHost(for: plot) {
-        let angle = Director.searchlightAngle(plotID: plot.id, beat: fxTime), roof = Buildings.roofAnchor(plot: plot, building: tallest)
+        let angle = Director.searchlightAngle(plotID: plot.id, beat: fxTime), roof = pavilionRoof(plot, tallest)
         queue.enqueue(.init("searchlight-\(plot.id)", roof, .aerial)) { ctx in var ink = ctx.shaded(actors)
           drawSearchlight(context: &ink, roof: roof, angle: angle, target: lock ? project(kaiju.x, kaiju.y, 8) : pass.frame.directives.focalPoint, visibleRect: pass.visible, cameraScale: pass.camera.scale, sample: pass.sample, lock: lock) }
       }
@@ -562,7 +563,7 @@ struct ClusterVitals: Equatable, Sendable {
   let visiblePlots: [CityPlot], lightPlots: [CityPlot], visibleForest: [Tree], visibleProps: [CityPlacementPlan.Prop]
   let shadowForest: [Tree], shadowProps: [CityPlacementPlan.Prop], band: ZoomBand
   nonisolated static func lightBounds(for bounds: CGRect) -> CGRect {
-    let reach = (5 + CGFloat(Frame.maximumReceiverExtent)) * CGFloat(2).squareRoot(), rise = (CityRenderer.maxBuildingWorldHeight + 4) * Iso.fz
+    let reach = (5 + CGFloat(Frame.maximumReceiverExtent)) * CGFloat(2).squareRoot(), rise = (CityRenderer.maxBuildingWorldHeight + Buildings.maximumCourseRise + 4) * Iso.fz
     var lit = bounds.insetBy(dx: -reach * Iso.s, dy: -reach * Iso.fy)
     lit.origin.y -= rise
     lit.size.height += rise
@@ -574,7 +575,7 @@ struct ClusterVitals: Equatable, Sendable {
        last.plan.visibleRect == visibleRect, last.plan.band == band { self = last.plan; return }
     self.visibleRect = visibleRect
     func plots(_ bounds: [String: CGRect], _ rect: CGRect) -> [CityPlot] { scape.sortedPlots.filter { bounds[$0.id, default: .null].intersects(rect) } }
-    visiblePlots = plots(staticPaths.renderBoundsByPlotID, visibleRect.padded(12, 24))
+    visiblePlots = plots(staticPaths.renderBoundsByPlotID, visibleRect.padded(12, 24 + Buildings.maximumCourseRise * Iso.fz))
     lightPlots = plots(staticPaths.lightBoundsByPlotID, visibleRect)
     self.visibleForest = staticPaths.forestIndices(intersecting: visibleRect).map { staticPaths.forest[$0] }
     self.visibleProps = staticPaths.propIndices(intersecting: visibleRect).map { staticPaths.placement.props[$0] }
@@ -751,6 +752,11 @@ extension CityRenderer {
   private func pavilionIndex(_ plot: CityPlot) -> BuildingPlan.PavilionIndex? { let id = BuildingID(plotID: plot.id, slot: 0)
     return buildingPlans[id].flatMap { $0.id == id ? $0.index : nil } }
   private func pavilionSlot(_ plot: CityPlot, _ building: BuildingSpec) -> Int { pavilionIndex(plot)?.slot(for: building) ?? plot.buildings.firstIndex(of: building) ?? 0 }
+  private func pavilionRoof(_ plot: CityPlot, _ building: BuildingSpec) -> Anchor3D {
+    let slot = pavilionSlot(plot, building), plan = buildingPlans[.init(plotID: plot.id, slot: slot)]
+    let design = plan?.pavilion?.design ?? Buildings.Design(plot: plot, building: building, slot: slot, construction: false)
+    if design.course > 0, let roof = plan?.roofSockets.first { return roof.anchor }
+    return Anchor3D(Buildings.origin(plot: plot, building: building)).offset(texels: design.roofPeak(on: design.top(building: building))) }
   private func host(_ plot: CityPlot, chimney: Bool) -> BuildingSpec? {
     guard power.stage(for: plot.id) == .maintained, vacantLot(for: plot) == nil, !rebuilding(plot.id) else { return nil }
     let stage = densityStage(for: plot)
@@ -766,7 +772,7 @@ extension CityRenderer {
   nonisolated static func pavilionHeight(_ design: CityVoxelBuildings.Design, _ b: BuildingSpec, stage: Int, progress: Double?) -> (height: Int, complete: Bool) {
     let count = max(1, b.tiers.count), tiers = CityDensity.visibleTierCount(revealStage: b.revealStage, tierCount: count, stage: stage)
     guard tiers > 0 else { return (0, false) }
-    let height = tiers == count ? design.height : Int((CGFloat(design.height) * b.tiers[tiers - 1].f1).rounded())
+    let height = tiers == count ? design.height : design.level(b.tiers[tiers - 1].f1)
     guard let progress else { return (height, tiers == count) }
     return ((height * max(1, Int(ceil(progress * 8))) + 4) / 8, false) }
   func isSurveyed(_ id: String) -> Bool { worldSnapshot?.plots[id]?.life == .surveyed }
@@ -931,12 +937,13 @@ extension CityRenderer {
   private func drawPlotStreetShadows(_ context: CanvasInk, _ pass: Pass) {
     let lighting = pass.lighting, sample = pass.sample, plan = pass.plan, caster = pass.caster
     guard lighting.shadowOpacity > 0 else { return }
-    let slabZ = Units.plotSlabHeight, visible = pass.visible, reach = Self.pavementCastAnchor(.zero, height: Self.maxBuildingWorldHeight + slabZ + 4, geometry: lighting.geometryKey)
+    let slabZ = Units.plotSlabHeight, visible = pass.visible, reach = Self.pavementCastAnchor(.zero, height: Self.maxBuildingWorldHeight + Buildings.maximumCourseRise + slabZ + 10, geometry: lighting.geometryKey)
     let casterRect = visible.union(visible.offsetBy(dx: -reach.x, dy: -reach.y)).cityInset(-3), streetRect = visible.cityInset(-1)
     var street = context, pads = Path()
     for plot in plan.visiblePlots where !plot.isCivic && vacantLot(for: plot) == nil && power.stage(for: plot.id) != .reclaimed { pads.addPath(plot.pad(at: 0)) }
     if !pads.isEmpty { street.clip(to: pads, options: .inverse) }
-    for plot in scape.sortedPlots where !plot.isCivic && staticPaths.renderBoundsByPlotID[plot.id, default: .null].intersects(casterRect) { let decay = power.stage(for: plot.id)
+    let casterCandidates = casterRect.padded(0, Buildings.maximumCourseRise * Iso.fz)
+    for plot in scape.sortedPlots where !plot.isCivic && staticPaths.renderBoundsByPlotID[plot.id, default: .null].intersects(casterCandidates) { let decay = power.stage(for: plot.id)
       guard decay != .reclaimed, vacantLot(for: plot) == nil, !isSurveyed(plot.id) else { continue }
       let stage = densityStage(for: plot)
       for building in visiblePavilions(for: plot) {
@@ -967,20 +974,18 @@ extension CityRenderer {
           mouth = .init(origin.x + Units.world(local.x), origin.y + Units.world(local.y), Units.world(local.z)) }
         ruinOverlay(&context, at: mouth, seed: design.seed, time: ruinTime, tier: tier, visible: pass.visible) }
     } else if pavilion.separateFittings && pavilion.activity.state != .drained && !power.brownout(plot.id) { pavilionLights(&context, plot, building, pavilion, sample) }
-    if let site = pavilion.scaffold {
+    if let site = pavilion.plan.scaffold {
       drawVoxelScaffold(&context, plot, building, site: site)
       if worldSnapshot?.plots[plot.id]?.life == .foundations, building == plot.buildings.first { drawConstructionProps(&context, plot, building) } } }
-  struct PavilionSlot: Hashable { let building: BuildingID, stage: Int }
+  struct PavilionSlot: Hashable { let building: BuildingID, stage: Int, course: UInt8, remodel: Bool }
   struct VoxelPavilion { let design: CityVoxelBuildings.Design, activity: CityVoxelBuildings.Activity, height: Int, complete: Bool, plan: BuildingPlan
     var era: CityRuntimeEra { plan.era }
     var telemetryRoof: Bool { plan.telemetryRoof }
-    var scaffold: CityVoxelBuildings.Scaffold? {
-      guard case .scaffold = plan.form else { return nil }
-      return Buildings.scaffold(for: design, state: activity.state, height: height, complete: complete, era: era) }
     var separateFittings: Bool { complete && activity.intact }
     func silhouetteKey(plotID: String) -> String {
       let damage = activity.ruin?.rawValue ?? -1, phase = activity.state == .building && !complete ? "rising" : activity.state == .unknown ? "unknown" : "settled"
-      return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.rawValue):\(plan.pavilion?.tierKey ?? "")" + StructuralDamage.breachKey(activity.breaches) }
+      let envelope = design.course == 0 && !activity.remodel ? "" : ":course\(design.course):remodel\(activity.remodel)"
+      return "pavilion:\(plotID):\(design.slot):\(design.district.rawValue):\(design.w)x\(design.d)x\(height):\(complete):\(phase):r\(damage):d\(activity.decay.rawValue):\(plan.pavilion?.tierKey ?? "")" + envelope + StructuralDamage.breachKey(activity.breaches) }
     func key(plotID: String) -> String { "\(silhouetteKey(plotID: plotID)):paint\(design.facade)" }
     func fittingsKey(plotID: String) -> String { "\(key(plotID: plotID)):kit:\(era.rawValue):\(telemetryRoof):\(activity.state == .building)" }
     func stack(building: BuildingSpec, layout: CityVoxelBuildings.RoofLayout? = nil, layer: CityVoxelBuildings.Layer = .combined) -> CityVoxelStack {
@@ -988,7 +993,7 @@ extension CityRenderer {
   func runtimeEra(for plot: CityPlot) -> CityRuntimeEra { voxelFrame?.runtimeEras[plot.id] ?? .idle }
   private func voxelRoofLayout(_ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion) -> Buildings.RoofLayout {
     if let layout = pavilion.plan.roof { return layout }
-    let key = PavilionSlot(building: pavilion.plan.id, stage: densityStage(for: plot))
+    let key = PavilionSlot(building: pavilion.plan.id, stage: densityStage(for: plot), course: pavilion.design.course, remodel: pavilion.plan.look.remodel)
     if let layout = voxelFrame?.pavilionRoofs[key] { return layout }
     let layout = Buildings.roofLayout(design: pavilion.design, building: building, activity: pavilion.activity, era: pavilion.era, telemetry: pavilion.telemetryRoof)
     voxelFrame?.pavilionRoofs[key] = layout
@@ -999,7 +1004,7 @@ extension CityRenderer {
   func voxelPavilion(_ plot: CityPlot, _ building: BuildingSpec, _ sample: CityPalette.Sample, _ stage: Int) -> VoxelPavilion {
     // Lighting, podium casts and walls share a design at each stage.
     let id = BuildingID(plotID: plot.id, slot: pavilionSlot(plot, building))
-    let key = PavilionSlot(building: id, stage: stage)
+    let installed = buildingPlans[id], key = PavilionSlot(building: id, stage: stage, course: installed?.pavilion?.design.course ?? 0, remodel: installed?.look.remodel == true)
     if let pavilion = voxelFrame?.pavilions[key] { return pavilion }
     let result = makePavilion(plot: plot, building: building, id: id, sample: sample, stage: stage)
     voxelFrame?.pavilions[key] = result
@@ -1012,6 +1017,7 @@ extension CityRenderer {
     let model = plan.pavilion!, design = model.design, height = model.height, complete = model.complete, decay = plan.look.decay, windowLight = CityWindowLight(darkness: sample.night)
     func shell(_ look: Buildings.Activity) -> VoxelPavilion { var activity = look
       activity.breaches = damage?.breaches ?? []
+      activity.remodel = plan.look.remodel
       return .init(design: design, activity: activity, height: height, complete: complete, plan: plan) }
     let ruin: RuinTier?
     switch plan.form {
@@ -1040,7 +1046,7 @@ extension CityRenderer {
     let layout = pavilion.complete && pavilion.activity.windowLight.isOn && (pavilion.activity.owner || pavilion.era == .citadel) ? voxelRoofLayout(plot, building, pavilion) : nil
     var lights = pavilion.activity.state == .building ? [] : Buildings.lights(pavilion.design, building: building, activity: pavilion.activity,
                    night: sample.night, era: pavilion.era, layout: layout, plan: pavilion.plan, complete: pavilion.complete)
-    if field?.policy.scaffoldWorkLampsOn == true, let site = pavilion.scaffold { let p = site.lamp, point = site.localPoint(p.x, p.y + 1)
+    if field?.policy.scaffoldWorkLampsOn == true, let site = pavilion.plan.scaffold { let p = site.lamp, point = site.localPoint(p.x, p.y + 1)
       lights.append(.init(position: SIMD3(Float(point.x), Float(point.y), Float(Units.plotSlabHeightTexels + p.z)),
                           color: 0xffbe73, radius: Float(Units.groundTexelsPerWorldUnit) * 1.65, intensity: 1.05)) }
     return lights }
@@ -1440,7 +1446,7 @@ extension CityRenderer {
     for plot in plan.visiblePlots where mood.nodesByPlotID[plot.id]?.isHot == true {
       let thermal = worldSnapshot?.plots[plot.id]?.pressure.thermal ?? 0
       guard thermal > hottest, let host = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
-      let roof = Buildings.roofAnchor(plot: plot, building: host)
+      let roof = pavilionRoof(plot, host)
       if let point = visible(roof.projected) { (hotRoof, hottest) = (point, thermal) } }
     let monster = visible(project(kaiju.x, kaiju.y, 2)), golem = visible(xy(titan.midX, titan.minY + titan.height * 0.22))
     if let hotRoof { return (hotRoof, Weather.lightningPrefersTitan(time: time) ? golem ?? monster : monster ?? golem) }
@@ -2704,7 +2710,7 @@ extension CityRenderer {
       guard !power.brownout(plot.id), let node = mood.nodesByPlotID[plot.id] else { continue }
       let failure = power.failure(plot.id), cooling = tier == nil && node.isHot
       guard cooling || failure != nil, let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
-      let roofBase = Buildings.roofAnchor(plot: plot, building: tower), z = roofBase.z, box = WorldBox(plot.footprint(of: tower), z: z, height: 8), dome = node.hasDome && cooling && failure == nil
+      let roofBase = pavilionRoof(plot, tower), z = roofBase.z, box = WorldBox(plot.footprint(of: tower), z: z, height: 8), dome = node.hasDome && cooling && failure == nil
       queue.add(box: box, screenBounds: nil, priority: plot.x + plot.y + 0.1) { ctx in
         drawRoofEvent(ctx, at: roofBase, failure: failure)
         if dome { Weather.drawDomeArcs(context: &ctx, center: roofBase.projected.shifted(0, -4), radius: 14 + 8 * pass.opacity, time: time) } }

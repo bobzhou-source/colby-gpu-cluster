@@ -1032,7 +1032,10 @@ enum TourCheck: String, CaseIterable {
             guard w.step == old.step + 1 else { pop("missed steps after \(old.step)"); return }
             comparedSteps += 1
             checkLocality(old, w)
-            for (id, plot) in w.plots where !w.damagePlots.contains(id) {
+            for (id, plot) in w.plots {
+                if let before = old.plots[id], before.massing != plot.massing || before.course != plot.course || before.level != plot.level,
+                   plot.lastMasonStep != w.step || plot.pressure.locked { pop("\(id) envelope changed without scaffold workers") }
+                if w.damagePlots.contains(id) { continue }
                 for b in plot.buildings where b.integrity < (old.building(b.id)?.integrity ?? b.integrity) { pop("\(b.id) lost integrity without damage") } }
             for (i, wreck) in old.wrecks { let slot = Int(wreck.tow)
                 if let next = w.wrecks[i], next.id == wreck.id {
@@ -1591,21 +1594,21 @@ enum TourCheck: String, CaseIterable {
                 "worldStepMaxMs": rows.compactMap { $0["worldStepMaxMs"] as? Double }.max() ?? 0, "stops": rows, "panFrames": pans,
                 "auditedSteps": audit.comparedSteps, "violations": audit.violations.sorted(), "combatCounts": audit.counts,
                 "checks": TourCheck.allCases.filter { $0 != .cycleDeterminism }.map(\.rawValue), "worldGrid": grid] }
+    static func digest(_ world: WorldState) -> String { var hash: UInt64 = 0xcbf29ce484222325
+        func mix<T>(_ value: T) { for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
+        mix(world.sky.tier); mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
+        mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
+        mix(world.containments.sorted { $0.key < $1.key }); mix(world.combat.bodies); mix(world.combat.corpses); mix(world.combat.events)
+        mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.combat.feet)
+        mix(world.parcels); mix(world.landed); mix(world.combat.retirements.sorted { $0.key < $1.key })
+        mix(world.abyssSince); mix(world.wardSince); mix(world.spillCount); mix(world.wind); mix(world.campers)
+        let f = world.field
+        for i in f.rubble.indices {
+            let cell = UInt64(f.rubble[i]) | UInt64(f.infection[i]) << 8 | UInt64(f.water[i]) << 16 | UInt64(f.heat[i]) << 24
+            let surface = UInt64(f.sealed[i]) | UInt64(f.flags[i]) << 8 | UInt64(f.fire[i]) << 16 | UInt64(f.scorch[i]) << 24
+            hash = ((hash ^ cell ^ (surface << 32)) &* 0x100000001b3 ^ UInt64(f.moss[i]) ^ UInt64(f.blight[i]) << 8) &* 0x100000001b3 }
+        return String(hash, radix: 16) }
     static func demoCycle() -> [String: Any] {
-        func digest(_ world: WorldState) -> String { var hash: UInt64 = 0xcbf29ce484222325
-            func mix<T>(_ value: T) { for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
-            mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
-            mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
-            mix(world.containments.sorted { $0.key < $1.key }); mix(world.combat.bodies); mix(world.combat.corpses); mix(world.combat.events)
-            mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.combat.feet)
-            mix(world.parcels); mix(world.landed); mix(world.combat.retirements.sorted { $0.key < $1.key })
-            mix(world.abyssSince); mix(world.wardSince); mix(world.spillCount); mix(world.wind); mix(world.campers)
-            let f = world.field
-            for i in f.rubble.indices {
-                let cell = UInt64(f.rubble[i]) | UInt64(f.infection[i]) << 8 | UInt64(f.water[i]) << 16 | UInt64(f.heat[i]) << 24
-                let surface = UInt64(f.sealed[i]) | UInt64(f.flags[i]) << 8 | UInt64(f.fire[i]) << 16 | UInt64(f.scorch[i]) << 24
-                hash = ((hash ^ cell ^ (surface << 32)) &* 0x100000001b3 ^ UInt64(f.moss[i]) ^ UInt64(f.blight[i]) << 8) &* 0x100000001b3 }
-            return String(hash, radix: 16) }
         let audit = TourCheck.Audit(), lives = PlotLife.allCases, phases = ContainmentPhase.allCases
         var drops: UInt32 = 0, hashes: [String] = [], intervals: [String: [[Double]]] = [:], clearAt350: [[String: Int]] = [], pauseAt = 0.0
         var outbreakClearance: [[String: Any]] = [], craterRebuilds: [[String: Any]] = []

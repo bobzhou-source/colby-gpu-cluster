@@ -846,7 +846,7 @@ final class CityWorldPolicyTests: XCTestCase {
             XCTAssertEqual(p.vehicleHeadlightsOn, scenario.headlamps, scenario.name)
             XCTAssertEqual(p.pedestrianUmbrellas, wet, scenario.name)
             XCTAssertEqual(p.pedestrianHurryFactor, scenario.pace, accuracy: 1e-9, scenario.name)
-            XCTAssertEqual(p.permitsScaffoldWork(brownout: false), !scenario.storm, scenario.name)
+            XCTAssertEqual(p.permitsScaffoldWork(brownout: false), !scenario.storm && scenario.night < 0.6, scenario.name)
             XCTAssertFalse(p.permitsScaffoldWork(brownout: true), scenario.name)
             XCTAssertEqual(p.scaffoldWorkLampsOn, scenario.night >= 0.25 || scenario.storm, scenario.name)
         }

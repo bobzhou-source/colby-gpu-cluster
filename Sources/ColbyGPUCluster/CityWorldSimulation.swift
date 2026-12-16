@@ -22,6 +22,21 @@ struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPend
     var locked: Bool { fortified || health != nil }
     var containmentStrength: Double? { fortified ? 0 : health == nil ? nil : downFor < 7200 ? 1 : 0 } }
 struct PlotState: Sendable { var repairing = false
+    var massing: UInt8 = 0, massingTarget: UInt8 = 0, massingProgress: Float = 0
+    var baseCourse: Float = 0, lastMasonStep = -1
+    var renovating: Bool { baseCourse != Float(massingTarget) }
+    var level: Float { baseCourse + (Float(massingTarget) - baseCourse) * massingProgress }
+    var course: UInt8 { UInt8((level * 1.5).rounded()) }
+    mutating func retarget(_ duty: Float) {
+        let next: UInt8 = duty >= 0.70 || massingTarget == 2 && duty >= 0.55 ? 2 :
+            duty >= 0.35 || massingTarget > 0 && duty >= 0.20 ? 1 : 0
+        guard next != massingTarget else { return }
+        baseCourse = level; massingTarget = next; massingProgress = 0 }
+    mutating func work(_ step: Int) {
+        lastMasonStep = step
+        massingProgress += Float(WorldClock.dt / 240)
+        if massingProgress >= 0.99999 {
+            (massing, baseCourse, massingProgress) = (massingTarget, Float(massingTarget), 0) } }
     var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], craterRadius: CGFloat = 0, since = 0.0, progress = 1.0
     mutating func enter(_ next: PlotLife, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) } }
 enum ContainmentPhase: UInt8, CaseIterable, Sendable { case spreading, holding, sweeping, cleared, lockdown }
@@ -158,7 +173,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private(set) var containments: [String: Containment] = [:], wrecks: [Int: Crash] = [:]
     private var sources: [Int: String] = [:], beam: Int?, spills: [String: [Int]] = [:]
     private(set) var changing = Set<String>()
-    fileprivate var revisedSites = Set<String>()
+    fileprivate var revisedSites = Set<String>(), remodels = Set<String>()
+    fileprivate mutating func work(_ id: String) {
+        let course = plots[id]!.course
+        plots[id]!.work(clock.step)
+        let complete = !plots[id]!.renovating
+        if complete { remodels.remove(id) }
+        if complete || plots[id]!.course != course { revise(id) } }
     private mutating func revise(_ id: String) { structureRevision &+= 1; revisedSites.insert(id) }
     var court: CityCarcosaCourt? { didSet { if court != oldValue {
         if let oldValue { revise(oldValue.plotID) }; if let court { revise(court.plotID) } } } }
@@ -391,6 +412,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 plot.enter(.swept, clock.simTime); changing.insert(id)
             } else if arrival && plot.life == .vacant { plot.enter(.foundations, clock.simTime); changing.insert(id) }
             else if strength == 0 && plot.life == .infested { plot.enter(plot.craterRadius > 0 ? .impacted : .occupied, clock.simTime) }
+            if let duty = pressure.duty, !p.isCivic && !pressure.locked {
+                plot.retarget(duty)
+                if plot.renovating { remodels.insert(id) } else { remodels.remove(id) } }
             plot.pressure = pressure; plots[id] = plot
             if let strength, old == nil || prior.containmentStrength != strength { seedZone(id, strength: strength) }
             updateUtility(id) } }
@@ -1148,7 +1172,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     crashed: p.isCivic && (pose.map { !$0.powered } ?? (p.mode == .unknown || p.mode == .closed)),
                     crater: world?.craters[id], craterRadius: site?.craterRadius ?? 0,
                     court: world?.court.flatMap { $0.plotID == id ? $0.footprint : nil })
-                if let site { for b in site.buildings where b.integrity == 0 { condition.collapsed.insert(b.id.slot) } }
+                if let site { (condition.course, condition.remodel) = (site.course, site.renovating && site.life == .occupied && site.pressure.allocated)
+                    for b in site.buildings where b.integrity == 0 { condition.collapsed.insert(b.id.slot) } }
                 let input = PlanInput(bounds: p.footprint, buildings: p.buildings, district: CityAtlasLayout.kind(for: p.node),
                     civic: p.isCivic ? p.civicArchetype : nil, state: CalmCityStyle.buildingState(for: p), worksite: p.hasStartingJob,
                     stage: stages[id] ?? 0, era: eras[id] ?? .idle, condition: condition,
@@ -1288,6 +1313,16 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         guard k.state == .roarSalute, let start = salute?.start, lastRipple != start else { return }
         lastRipple = start
         agents.react(near: .init(x: k.x, y: k.y), radius: 32, kind: .cheer, at: date) }
+    // The same deck (not the hoist rider) owns both the work tick and the worker pose.
+    private func buildEnvelopes(_ state: inout WorldState, _ policy: CityWorldPolicy) {
+        guard !state.remodels.isEmpty, policy.scaffoldWorkersActive else { return }
+        for (p, _, _) in activityPlots where state.remodels.contains(p.id) {
+            guard let plot = state.plots[p.id], plot.life == .occupied, plot.pressure.allocated, !plot.pressure.locked,
+                  let plan = plans[p.id]?.first(where: { $0.scaffold != nil }), let site = plan.scaffold else { continue }
+            let cell = state.field.circuitByPlot[p.id].flatMap { state.field.circuits[$0].cells.first }
+            guard policy.permitsScaffoldWork(brownout: cell.map { state.field.power[$0] == 0 } ?? false) else { continue }
+            let origin = CityVoxelBuildings.origin(plot: p, building: p.buildings[plan.id.slot])
+            if !CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: nil).isEmpty { state.work(p.id) } } }
     private func activities(_ plan: CityPlacementPlan, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, canyon: CanyonTerrain?, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
         typealias Art = CityRenderer
         typealias Buildings = CityVoxelBuildings
@@ -1319,10 +1354,9 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                     append(.courier, stalled ? s.stationaryCourier ?? s.worker : s.worker, run * (stalled ? 0.5 + 0.5 * u : 2 * u - 1),
                            moving ? .walk : .wait, cycle > 0.5 ? 8 : 0, "dependency", "Checking on a job dependency") } }
             guard !p.isCivic else { continue }
-            let working = policy.permitsScaffoldWork(brownout: d.power.brownout(id))
+            let working = plot?.pressure.locked != true && policy.permitsScaffoldWork(brownout: d.power.brownout(id))
             for building in plans[id] ?? [] {
-                guard case .scaffold = building.form, let m = building.pavilion,
-                      let s = Buildings.scaffold(for: m.design, state: building.look.state, height: m.height, complete: m.complete, era: building.era) else { continue }
+                guard let s = building.scaffold else { continue }
                 let slot = building.id.slot, b = p.buildings[slot]
                 let origin = Buildings.origin(plot: p, building: b), lift = Art.scaffoldLift(for: s, origin: origin, time: time, reduceMotion: still, working: working)
                 let apron = s.worldRect(origin: origin, s.deckX, 0, s.right + 4 - s.deckX, s.deckFront)
@@ -1369,7 +1403,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         worldState.advance(to: date, wet: prepared != nil || override != nil ? sky.policy.wet : nil, inputs: { state, tick in
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
             if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
-            if pressureChanged, let sample = skySample, tick >= sample.date {
+            if let sample = skySample, tick >= sample.date {
                 skySample = nil
                 let previous = state.sky.tier
                 state.sky.advance(queue: sample.queue, at: tick)
@@ -1388,6 +1422,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 campground.reconcile(scape.plots, sites: sites, camps: state.camps, date: stamp)
                 state.combatTiming?.mark(.reconcile); syncPlans(&state, scape, reconciled: true); state.combatTiming?.mark(.configure)
                 pressureChanged = skySample != nil }
+            buildEnvelopes(&state, sky.policy)
             let t = state.clock.simTime, light = flash ?? CityWeatherFX.lightningFlash(time: t, tier: m.tier, reduceMotion: still)
             let pose = state.stepKaiju(corridor, staged: staged, lure: lure, lurePoint: lurePoint, salute: salute, date: tick, still: still, flash: light)
             state.latch(pose: pose, plots: scape.plots, showcase: showcase ? .kaijuBeam : show, crater: crater,

@@ -6,6 +6,105 @@ import SwiftUI
 
 @MainActor
 final class CityBaseLayerTests: XCTestCase {
+    func testPavilionCoursesFillAnnexAndKeepRevealAndGlazing() throws {
+        let node = ClusterNode(name: "annex", gres: [], state: "allocated", status: .busy, stateLabel: "Allocated", jobs: [])
+        let building = BuildingSpec(ox: 2, oy: 2, bw: 6, bd: 5, h: 9, crackSeed: false,
+            facade: RGB(r: 198, g: 175, b: 147), tiers: [.init(f0: 0, f1: 0.6, inset: 0), .init(f0: 0.6, f1: 1, inset: 0.5)], revealStage: 1)
+        let plot = CityPlot(node: node, gpuIndex: 0, gpuCount: 1, x: 9, y: 12, w: 12, d: 10, mode: .lit, buildings: [building], hasCrane: false)
+        let slot = try XCTUnwrap((0..<10).first { CityVoxelBuildings.Design(plot: plot, building: building, slot: $0).crossWing })
+        func plan(course: UInt8, remodel: Bool, stage: Int = CityDensity.stageCount, previous: BuildingPlan? = nil) -> BuildingPlan {
+            CityVoxelBuildings.plan(for: plot, building: building, slot: slot, stage: stage,
+                condition: .init(course: course, remodel: remodel), era: .idle, host: false, previous: previous)
+        }
+        let origin = CityVoxelBuildings.origin(plot: plot, building: building)
+        let campus = plan(course: 0, remodel: false)
+        XCTAssertNil(campus.scaffold)
+        let partial = try XCTUnwrap(plan(course: 0, remodel: false, stage: 1).pavilion)
+        var previous = campus, annexArea = 0
+        for course in UInt8(0)...3 {
+            let changing = plan(course: course, remodel: true, previous: previous)
+            let masonry = try XCTUnwrap(changing.pavilion)
+            XCTAssertEqual(masonry.tiers.count, building.tiers.count + Int(course))
+            let ground = try XCTUnwrap(masonry.tiers.first)
+            let filledArea = ground.halls.reduce(0) { $0 + $1.span.w * $1.span.d }
+            XCTAssertGreaterThan(filledArea, annexArea)
+            if course == 3 { XCTAssertEqual(filledArea, ground.span.w * ground.span.d) }
+            annexArea = filledArea
+            let site = try XCTUnwrap(changing.scaffold)
+            XCTAssertTrue(site.hasLift)
+            XCTAssertEqual(site.workDeckTop, masonry.height - 2)
+            let light = CityWindowLight(darkness: 1)
+            let emission = RoomEmissionMask(plan: changing, powered: true, light: light, busy: 1)
+            XCTAssertEqual(emission.litCount, changing.rooms.count)
+            let renderer = CityRenderer.VoxelPavilion(design: masonry.design,
+                activity: .init(state: .allocated, heat: 4, owner: false, emission: emission, remodel: true),
+                height: masonry.height, complete: masonry.complete, plan: changing)
+            let stack = renderer.stack(building: building)
+            XCTAssertEqual(stack.worldBox(at: origin), changing.physicalBounds)
+            XCTAssertEqual(changing.solids, [changing.physicalBounds])
+            if course == 3 {
+                let shell = renderer.stack(building: building, layer: .shell).rasterize(stride: 4)
+                XCTAssertTrue(shell.pixels.contains { $0.material == .glass && emission.contains(Int($0.emissionGroup)) })
+            }
+            let stillPartial = try XCTUnwrap(plan(course: course, remodel: true, stage: 1).pavilion)
+            XCTAssertEqual(stillPartial.height, partial.height)
+            XCTAssertFalse(stillPartial.complete)
+            XCTAssertEqual(stillPartial.tiers.count, 1)
+            previous = changing
+        }
+        let tower = plan(course: 3, remodel: false, previous: previous)
+        XCTAssertNil(tower.scaffold)
+        XCTAssertEqual(tower.rooms, previous.rooms)
+        XCTAssertGreaterThan(tower.physicalBounds.maxZ, campus.physicalBounds.maxZ + 4)
+        let shrunk = plan(course: 0, remodel: false, previous: tower)
+        XCTAssertEqual(shrunk.physicalBounds, campus.physicalBounds)
+        XCTAssertEqual(shrunk.rooms, campus.rooms)
+    }
+
+    func testSettledTowerBoundsMatchRetainedProvincePlate() throws {
+        let scape = CityDioramaFixture.scape, paths = CityDioramaFixture.paths, snapshot = CityDioramaFixture.snapshot
+        let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .lit && !$0.buildings.isEmpty })
+        let building = try XCTUnwrap(plot.buildings.first), stage = CityDensity.stageCount
+        let tower = CityVoxelBuildings.plan(for: plot, building: building, slot: 0, stage: stage,
+            condition: .init(course: 3), era: .idle, host: false)
+        let date = snapshot.generatedAt, sample = CityPalette.sample(t: 0.5), sim = CityWorldSimulation()
+        sim.reconcile(scape: scape, date: date, reduceMotion: true, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+        let source = sim.frame(scape: scape, staticPaths: paths, date: date, band: .province, reduceMotion: true, sample: sample)
+        var plans = source.buildingPlans
+        plans[tower.id] = tower
+        let frame = CityFrameState(vitals: source.vitals, mood: source.mood, policy: source.policy, cloudTravel: source.cloudTravel,
+            identity: source.identity, telemetry: source.telemetry, agents: source.agents, vehicles: source.vehicles,
+            buildingPlans: plans, occupiedRooms: source.occupiedRooms, sitePoses: source.sitePoses, ruinAprons: source.ruinAprons,
+            roadCondition: source.roadCondition, rowboat: source.rowboat, campground: source.campground, campfireStokes: source.campfireStokes,
+            ferryHorn: source.ferryHorn, cpuPending: source.cpuPending, titanWake: source.titanWake, titanLoad: source.titanLoad,
+            titanReasonText: source.titanReasonText, titanWatchPoint: source.titanWatchPoint, directives: source.directives,
+            titanWinkUntil: source.titanWinkUntil, gentlePuffsByPlot: source.gentlePuffsByPlot, hazardSighsByPlot: source.hazardSighsByPlot,
+            arrivalsByPlot: source.arrivalsByPlot, lightningFlashOverride: source.lightningFlashOverride, runtimeEras: source.runtimeEras, festivalLights: source.festivalLights)
+        let viewport = CGSize(width: 200, height: 150)
+        let camera = CityCamera.centered(on: tower.physicalBounds.projectedBounds.cityCenter, scale: 0.7, in: viewport)
+        func hit(interacting: Bool) throws -> CitySceneEntity {
+            let renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true, densityStages: [plot.id: stage], isInteracting: interacting)
+            let sink = CitySceneHitSink()
+            let picture = Canvas { context, size in
+                renderer.drawLiveOverlay(context: &context, size: size, date: date, sample: sample, palette: AppTheme.graphite.palette,
+                    camera: camera, band: .province, frame: frame, refreshState: .fresh,
+                    hoverPoint: nil, selectedPlotID: nil, bubble: nil, hitSink: sink)
+            }.frame(width: viewport.width, height: viewport.height)
+            _ = try XCTUnwrap(ImageRenderer(content: picture).cgImage)
+            return try XCTUnwrap(sink.entities.first { $0.id == "pavilion.\(plot.id).0" })
+        }
+        let live = try hit(interacting: true), retained = try hit(interacting: false)
+        let audit = CityLiveQueue.audit
+        defer { CityLiveQueue.audit = audit }
+        var repainted = false
+        CityLiveQueue.audit = { if $0.id == retained.id { repainted = true } }
+        XCTAssertEqual(try hit(interacting: false), retained)
+        XCTAssertFalse(repainted, "The same retained plate must supply the settled tower hit.")
+        XCTAssertEqual(retained, live)
+        XCTAssertEqual(retained.box, tower.physicalBounds)
+        XCTAssertEqual(retained.visualBounds, camera.placing(tower.physicalBounds.projectedBounds))
+    }
+
     func testCanyonWaterCastProjectsTheRockBelowItsDeckWithoutDither() throws {
         let light = CityLighting.sample(palette: CityPalette.sample(t: 0.5))
         var hull = CityVoxelStack()

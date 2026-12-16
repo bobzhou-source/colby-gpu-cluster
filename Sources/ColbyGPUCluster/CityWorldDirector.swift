@@ -609,7 +609,7 @@ struct CityWorldPolicy: Equatable, Sendable { static let rainTier: WeatherTier =
     init(night: Double, weatherTier tier: WeatherTier, storm: Bool, wind: Double) {
         let n = min(max(night, 0), 1), rain = storm || tier >= Self.rainTier, ease = Self.smoothstep, clear = !rain && tier <= .active, severe = storm || tier == .storm
         (self.night, wet, balloonsFlying, birdsActive, pedestrianUmbrellas) = (n, rain, !rain && wind <= Self.highWind, !rain && n < 0.45, rain)
-        (campersOutside, rowboatActive, vehicleHeadlightsOn, scaffoldWorkersActive, scaffoldWorkLampsOn) = (!rain, !rain, n >= 0.25 || rain, !severe, n >= 0.25 || severe)
+        (campersOutside, rowboatActive, vehicleHeadlightsOn, scaffoldWorkersActive, scaffoldWorkLampsOn) = (!rain, !rain, n >= 0.25 || rain, !severe && n < 0.6, n >= 0.25 || severe)
         (shootingStars, zombieHour, golemBirds) = (clear && n >= 0.75, n >= 0.6, clear && n < 0.6)
         (pedestrianHurryFactor, lawnLeisureOpacity) = (storm ? 1.6 : rain ? 1.35 : 1, rain ? 0 : 1 - ease(0.52, 0.72, n))
         (cafePatronOpacity, campfireIntensity) = rain ? (0, 0.22) : (1 - 0.75 * ease(0.75, 0.85, n), 0.55 + 0.45 * ease(0.2, 0.5, n))
