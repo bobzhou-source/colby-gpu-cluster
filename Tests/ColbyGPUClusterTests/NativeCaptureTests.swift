@@ -46,9 +46,59 @@ final class NativeCaptureTests: XCTestCase {
             } else {
                 XCTAssertEqual(sites.map(\.occupancy), [.allocated])
                 XCTAssertEqual(frame.directives.telemetry["n1"]?.utilizationPercent, 3)
-                XCTAssertTrue(frame.agents.contains { $0.id.hasPrefix("activity-n1-") && !$0.shelteredIndoors && $0.opacity > 0 })
+                let leisure = frame.agents.filter {
+                    ($0.id.hasPrefix("activity-n1-") || $0.id.hasPrefix("cafe-n1-"))
+                        && $0.archetype != .corgi && $0.activity != nil && !$0.shelteredIndoors && $0.opacity > 0
+                }
+                XCTAssertGreaterThanOrEqual(leisure.count, 4)
             }
         }
+    }
+
+    func testBusyShiftWalksLeisureCastOutAndBackThroughItsDoorway() throws {
+        let now = Date(timeIntervalSince1970: 1_788_998_400)
+        var previous: ClusterSnapshot?
+        let snapshot = try CityRenderHarness.replay("w32-allocated-underused", at: now, prior: &previous, ledger: CityWorldSimulation().siteLedger)
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
+        let plot = try XCTUnwrap(city.plots.first), agents = CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)
+        let doorway = try XCTUnwrap(agents.navGraph.doorway(forPlot: plot.id)), door = agents.navGraph.nodes[doorway].point
+        var world = WorldState(field: .init(scape: city, paths: paths)), plotState = PlotState()
+        plotState.pressure.allocated = true
+        let day = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
+        func sample(_ time: Double, busy: Float) -> [String: CityAgentFrame] {
+            plotState.pressure.busy = busy
+            world.plots[plot.id] = plotState
+            agents.advance(to: now + time, drivers: .init(), world: world.snapshot(), policy: day)
+            return Dictionary(uniqueKeysWithValues: agents.frames.lazy.filter {
+                $0.id.hasPrefix("activity-\(plot.id)-") || $0.id.hasPrefix("cafe-\(plot.id)-")
+            }.map { ($0.id, $0) })
+        }
+        func point(_ actor: CityAgentFrame) -> CGPoint { .init(x: actor.x, y: actor.y) }
+        XCTAssertTrue(sample(0, busy: 0.95).isEmpty)
+        var cast = sample(0.25, busy: 0.05)
+        XCTAssertGreaterThanOrEqual(cast.count, 4)
+        XCTAssertTrue(cast.values.allSatisfy { point($0) == door && $0.shelteredIndoors })
+        var time = 0.25
+        func follow(busy: Float, until done: ([String: CityAgentFrame]) -> Bool) {
+            for _ in 0..<200 {
+                time += 0.25
+                let next = sample(time, busy: busy)
+                for (id, actor) in cast {
+                    XCTAssertLessThanOrEqual(point(actor).cityDistance(next[id].map(point) ?? door), 0.65, id)
+                }
+                cast = next
+                if done(cast) { break }
+            }
+        }
+        func peopleOutside(_ cast: [String: CityAgentFrame]) -> Int {
+            cast.values.count(where: { $0.archetype != .corgi && $0.activity != nil && !$0.shelteredIndoors && $0.opacity > 0 })
+        }
+        follow(busy: 0.05) { peopleOutside($0) >= 4 }
+        XCTAssertGreaterThanOrEqual(peopleOutside(cast), 4)
+        let leaving = sample(time, busy: 0.95)
+        XCTAssertEqual(leaving.mapValues(point), cast.mapValues(point), "A busy change must not move people before they walk")
+        follow(busy: 0.95, until: \.isEmpty)
+        XCTAssertTrue(cast.isEmpty)
     }
 
     func testMeteorPreviewHandsOffOneSiteAndLeavesAnotherInOutbreak() throws {

@@ -719,9 +719,17 @@ extension CityRenderer {
                       !isCivicRoadPoint((post.position.x, post.position.y), chasm: chasm) else { continue }
                 let aspect = control.aspect(forApproach: post.approach, at: date)
                 field.emit(SIMD3(Float(head.x), Float(head.y), CityVoxelProps.signalLightHeight), CityVoxelProps.signalColor(aspect), 2.6, 1.25) } }
-        if field.sample.night > 0.02 || field.policy.scaffoldWorkLampsOn {
+        let night = field.sample.night, workLamps = field.policy.scaffoldWorkLampsOn
+        if night > 0 || workLamps {
             let density = Float(CityVoxelStack.groundTexelsPerWorldUnit)
-            for plot in plan.lightPlots where !plot.isCivic && !power.brownout(plot.id) && vacantLot(for: plot) == nil {
+            for plot in plan.lightPlots {
+                let thermal = field.directives.world.plots[plot.id]?.pressure.thermal ?? 0
+                if night > 0, thermal >= 0.55 {
+                    let z = plot.isCivic ? sitePose(for: plot).deckZ : CityScale.plotSlabHeight
+                    let p = plot.footprint.cityCenter
+                    if let light = CityWeatherFX.warmGlow(thermal: thermal, night: night, at: .init(x: p.x, y: p.y, z: z + 1.8)) { field.add(light) }
+                }
+                guard night > 0.02 || workLamps, !plot.isCivic, !power.brownout(plot.id), vacantLot(for: plot) == nil else { continue }
                 let stage = densityStage(for: plot)
                 for building in plot.buildings where CityDensity.isRevealed(building.revealStage, at: stage) {
                     if band == .street {

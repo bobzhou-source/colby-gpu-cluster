@@ -582,11 +582,17 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertNotEqual(digest(state), before)
     }
 
-    func testExhaustOnlyThrowsSparksAtTheHotThreshold() {
-        XCTAssertEqual(CityWeatherFX.ExhaustHeat(temperature: nil), .cool)
-        XCTAssertEqual(CityWeatherFX.ExhaustHeat(temperature: 64.9), .cool)
-        XCTAssertEqual(CityWeatherFX.ExhaustHeat(temperature: 65), .warm)
-        XCTAssertEqual(CityWeatherFX.ExhaustHeat(temperature: 77.9), .warm)
-        XCTAssertEqual(CityWeatherFX.ExhaustHeat(temperature: 78), .ember)
+    func testExhaustFollowsSustainedThermalBands() throws {
+        XCTAssertNil(CityWeatherFX.Exhaust(thermal: 0.399))
+        let cool = try XCTUnwrap(CityWeatherFX.Exhaust(thermal: 0.40))
+        let warm = try XCTUnwrap(CityWeatherFX.Exhaust(thermal: 0.45))
+        let ember = try XCTUnwrap(CityWeatherFX.Exhaust(thermal: 0.75))
+        XCTAssertEqual(cool.heat, .cool)
+        XCTAssertEqual(CityWeatherFX.Exhaust(thermal: 0.449)?.heat, .cool)
+        XCTAssertEqual(warm.heat, .warm)
+        XCTAssertEqual(CityWeatherFX.Exhaust(thermal: 0.749)?.heat, .warm)
+        XCTAssertEqual(ember.heat, .ember)
+        XCTAssertGreaterThan(ember.rise, warm.rise)
+        XCTAssertGreaterThan(ember.strength, warm.strength)
     }
 }

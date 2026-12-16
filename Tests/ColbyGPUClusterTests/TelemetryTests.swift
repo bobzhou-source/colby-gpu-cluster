@@ -760,7 +760,7 @@ final class CityTelemetryDirectivesTests: XCTestCase {
         let telemetry = GPUTelemetrySnapshot(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: [
             device(nil, util: 80, memory: 40, watts: 200), device(nil, util: 80, memory: 80, watts: 400),
         ])])
-        let mood = ClusterMood.build(scape: scape, identity: identity, telemetry: telemetry, pendingGPU: 0, pendingCPU: 0, now: date)
+        let mood = ClusterMood.build(scape: scape, identity: identity, telemetry: telemetry, now: date)
         let signals = CityTelemetryDirectives.make(scape: scape, mood: mood, telemetry: telemetry, date: date,
                                                   observation: WorldObservation(snapshot: snapshot), identity: identity)
         XCTAssertEqual(Set(signals.plots.values.compactMap(\.powerWattsPerDevice)), [300])
@@ -922,31 +922,66 @@ final class ClusterMoodTests: XCTestCase {
     )
     private static let scape = CityScape.build(snapshot: CityRenderHarness.fixture(.demo))
 
-    private func mood(pendingGPU: Int, pendingCPU: Int = 0, telemetry: GPUTelemetrySnapshot = .empty, now: Date = ClusterMoodTests.now) -> ClusterMood {
-        ClusterMood.build(
-            scape: Self.scape,
-            identity: Self.identity,
-            telemetry: telemetry,
-            pendingGPU: pendingGPU,
-            pendingCPU: pendingCPU,
-            now: now
-        )
+    private func mood(telemetry: GPUTelemetrySnapshot = .empty, now: Date = ClusterMoodTests.now) -> ClusterMood {
+        ClusterMood.build(scape: Self.scape, identity: Self.identity, telemetry: telemetry, now: now)
     }
 
     private func plots(named name: String, in mood: ClusterMood) -> [NodeMood] {
         Self.scape.plots.filter { $0.node.name == name }.compactMap { mood.nodesByPlotID[$0.id] }
     }
 
-    func testTierBoundaries() {
-        XCTAssertEqual(ClusterMood.tier(load: 0.34, pendingGPU: 0), .calm)
-        XCTAssertEqual(ClusterMood.tier(load: 0.35, pendingGPU: 0), .active)
-        XCTAssertEqual(ClusterMood.tier(load: 0.75, pendingGPU: 0), .surge)
-        XCTAssertEqual(ClusterMood.tier(load: 0.90, pendingGPU: 0), .storm)
-        XCTAssertEqual(ClusterMood.tier(load: 0, pendingGPU: 3), .surge)
-        XCTAssertEqual(ClusterMood.tier(load: 0, pendingGPU: 6), .storm)
-        XCTAssertEqual(ClusterMood.tier(load: 0.2, pendingGPU: 5), .surge)
-        XCTAssertEqual(ClusterMood.tier(load: 0.99, pendingGPU: 3), .storm)
-        XCTAssertEqual(ClusterMood.tier(load: 0.34, pendingGPU: 2), .calm)
+    func testQueueWeatherThresholdsAreInclusiveUpAndExclusiveDown() {
+        var sky = WorldSky()
+        let samples: [(Double, WeatherTier)] = [
+            (0.149, .calm), (0.15, .active), (0.449, .active), (0.45, .surge),
+            (0.899, .surge), (0.90, .storm), (0.65, .storm), (0.649, .surge),
+            (0.30, .surge), (0.299, .active), (0.08, .active), (0.079, .calm)
+        ]
+        for (index, sample) in samples.enumerated() {
+            sky.advance(queue: sample.0, at: Self.now + Double(index * 120))
+            XCTAssertEqual(sky.tier, sample.1, "queue \(sample.0)")
+        }
+    }
+
+    func testQueueHysteresisIsAppliedOnObservationStepAndWeatherOverrideDoesNotWriteIt() {
+        let world = CityWorldSimulation(), paths = CitySceneStaticPaths(scape: Self.scape)
+        var snapshot = CityRenderHarness.fixture(.demo, date: Self.now)
+        func render(_ offset: Double, queue: Double? = nil, override: WeatherTier? = nil) -> CityFrameState {
+            let date = Self.now + offset
+            if let queue { (snapshot.generatedAt, snapshot.queue10m) = (date, queue) }
+            if let clock = world.worldState?.clock, clock.beat(at: date) - clock.simTime > WorldClock.dt {
+                // Skip catch-up physics so each input is sampled on one fixed step.
+                world.worldState.advance(to: date - WorldClock.dt, paused: true)
+            }
+            world.reconcile(scape: Self.scape, date: date, reduceMotion: true, observation: .init(snapshot: snapshot))
+            return world.frame(scape: Self.scape, staticPaths: paths, date: date, band: .city, reduceMotion: true,
+                               moodOverride: override.map { world.mood.withWeatherTier($0) })
+        }
+        let samples: [(Double, Double?, WeatherTier)] = [
+            (0, 0, .calm), (1, 0.5, .active), (120.75, 0.5, .active),
+            (121, nil, .active), (121.25, 0.5, .surge), (241.25, 0.35, .surge), (361.25, 0.5, .surge)
+        ]
+        for (offset, queue, tier) in samples {
+            let frame = render(offset, queue: queue)
+            XCTAssertEqual(frame.directives.world.sky.tier, tier, "at \(offset)")
+            XCTAssertEqual(frame.mood.tier, tier, "tier is published on the same step")
+            XCTAssertEqual(frame.policy.wet, tier >= .surge)
+        }
+        let forced = render(481.25, queue: 0.28, override: .storm)
+        XCTAssertEqual(forced.directives.world.sky.tier, .active)
+        XCTAssertEqual(forced.mood.tier, .storm)
+        XCTAssertTrue(forced.policy.wet)
+        XCTAssertFalse(render(481.5).policy.wet)
+    }
+
+    func testLegacyQueuePressureUsesRequestedGPUsRatherThanJobCount() {
+        var snapshot = CityRenderHarness.fixture(.demo, date: Self.now)
+        let request = JobGPURequest(type: nil, count: snapshot.totalGPUs / 2)
+        snapshot.pending = [.init(id: "gpu", user: "peer", name: "wide", reason: "Resources", limitSeconds: nil, gpuRequests: [request]),
+                            .init(id: "cpu", user: "peer", name: "cpu", reason: "Resources", limitSeconds: nil)]
+        XCTAssertEqual(ClusterPressure.queue(snapshot), Double(request.count) / Double(snapshot.totalGPUs), accuracy: 1e-9)
+        snapshot.queue10m = 0
+        XCTAssertEqual(ClusterPressure.queue(snapshot), 0, "A published zero must suppress the legacy estimate")
     }
 
     func testWindIsMonotonicInTierAndLoad() {
@@ -973,8 +1008,6 @@ final class ClusterMoodTests: XCTestCase {
         for tier in WeatherTier.allCases {
             let sample = ClusterMood(
                 load: 0.2,
-                pendingGPU: 0,
-                pendingCPU: 0,
                 tier: tier,
                 wind: ClusterMood.wind(tier: tier, load: 0.2),
                 nodesByPlotID: [:],
@@ -989,11 +1022,8 @@ final class ClusterMoodTests: XCTestCase {
     }
 
     func testDemoScapeNodeMoods() {
-        let built = mood(pendingGPU: 0, pendingCPU: 1)
-        XCTAssertEqual(built.tier, ClusterMood.tier(load: built.load, pendingGPU: 0))
-        XCTAssertEqual(built.wind, ClusterMood.wind(tier: built.tier, load: built.load), accuracy: 1e-9)
-        XCTAssertEqual(built.pendingGPU, 0)
-        XCTAssertEqual(built.pendingCPU, 1)
+        let built = mood()
+        XCTAssertEqual(built.wind, ClusterMood.wind(tier: .calm, load: built.load), accuracy: 1e-9)
         XCTAssertEqual(built.nodesByPlotID.count, Self.scape.plots.count)
         XCTAssertTrue(built.cpuLoadByPlotID.isEmpty)
 
@@ -1019,41 +1049,25 @@ final class ClusterMoodTests: XCTestCase {
         let active = Self.scape.plots.filter { !$0.isCivic && (nodes[$0.id]?.runningJobs ?? 0) > 0 }
         XCTAssertEqual(built.activePlotIDs, active.map(\.id).sorted())
         XCTAssertTrue(nodes.values.allSatisfy { !$0.hasDome || $0.isHot })
-
-        let surge = mood(pendingGPU: 3, pendingCPU: 0)
-        let storm = mood(pendingGPU: 6, pendingCPU: 2)
-        XCTAssertEqual(surge.tier, ClusterMood.tier(load: surge.load, pendingGPU: 3))
-        XCTAssertEqual(storm.tier, .storm)
-        XCTAssertGreaterThanOrEqual(surge.tier, .surge)
-        XCTAssertGreaterThanOrEqual(storm.wind, surge.wind)
-        XCTAssertGreaterThanOrEqual(surge.wind, built.wind)
-        if surge.tier > built.tier {
-            XCTAssertGreaterThan(surge.wind, built.wind)
-        }
-        if storm.tier > surge.tier {
-            XCTAssertGreaterThan(storm.wind, surge.wind)
-        }
-        XCTAssertEqual(surge.windSpeedMultiplier, paceMultiplier(surge.tier))
     }
 
     @MainActor
     func testLoadMatchesClusterVitals() {
-        let built = mood(pendingGPU: 4, pendingCPU: 0)
-        let expected = ClusterVitals.build(scape: Self.scape, pendingCount: 4).allocationFraction
+        let built = mood()
+        let expected = ClusterVitals.build(scape: Self.scape, pendingCount: 0).allocationFraction
         XCTAssertEqual(built.load, expected, accuracy: 1e-9)
-        XCTAssertEqual(built.pendingGPU, 4)
     }
 
     func testHeatNeedsAFreshTemperatureEvenWhenUtilizationIsHigh() {
-        let hot = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 2, temperature: 72, age: 10))
+        let hot = mood(telemetry: telemetry(node: "n4", percent: 2, temperature: 72, age: 10))
         XCTAssertEqual(hot.hotPlotIDs, ["n4-gpu1"])
         XCTAssertEqual(hot.nodesByPlotID["n4-gpu1"]?.hasDome, true)
         for temperature in [nil, 71.9] {
-            let warm = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, temperature: temperature, age: 10))
+            let warm = mood(telemetry: telemetry(node: "n4", percent: 99, temperature: temperature, age: 10))
             XCTAssertEqual(warm.nodesByPlotID["n4-gpu1"]?.utilization, 0.99)
             XCTAssertTrue(warm.hotPlotIDs.isEmpty)
         }
-        let stale = mood(pendingGPU: 0, telemetry: telemetry(node: "n4", percent: 99, temperature: 90, age: 120))
+        let stale = mood(telemetry: telemetry(node: "n4", percent: 99, temperature: 90, age: 120))
         XCTAssertNil(stale.nodesByPlotID["n4-gpu1"]?.temperatureCelsius)
         XCTAssertTrue(stale.hotPlotIDs.isEmpty)
     }

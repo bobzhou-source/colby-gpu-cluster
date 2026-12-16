@@ -20,7 +20,7 @@ final class CityWorldDirectorTests: XCTestCase {
 
     /// Half of 16 GPUs free, nothing queued, no faults: a healthy cluster.
     private func healthy(tier: WeatherTier = .calm) -> CityMythicSignals {
-        CityMythicSignals(totalGPUs: 16, usedGPUs: 8, pendingGPU: 0, load: 0.5, tier: tier)
+        CityMythicSignals(totalGPUs: 16, usedGPUs: 8, pendingGPU: 0, tier: tier)
     }
 
     private func frame(_ f: Fixture, at offset: TimeInterval, t: Double, night: Double,
@@ -111,7 +111,7 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertEqual(state.containments[plot.id]?.strength, 0)
         XCTAssertTrue(state.combat.spawned.isEmpty)
         func scene(_ hours: Double, _ second: Double) -> CityFantasyFrame {
-            let signals = CityMythicSignals.make(scape: colby.scape, mood: .calm, vitals: .init(), sites: [
+            let signals = CityMythicSignals.make(scape: colby.scape, vitals: .init(), sites: [
                 plot.id: .init(health: .abandoned, downFor: hours * 3600), other.id: .init(health: .collapsed, downFor: second * 3600)])
             return frame(colby, at: 0, t: 0.55, night: 0, signals: signals)
         }

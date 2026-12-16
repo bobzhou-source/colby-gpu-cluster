@@ -99,12 +99,6 @@ final class CrewLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.occupiedRooms, occupied, "Pinned memory keeps the same rooms in use")
         XCTAssertLessThan(try XCTUnwrap(ledger.workerPace[plot.id]), fast)
         observe(4, 0.20)
-        let night = CityWindowLight(darkness: 1)
-        for building in buildings {
-            let lit = RoomEmissionMask(plan: building, occupied: ledger.occupiedRooms, powered: true, light: night)
-            let litRooms = Set(building.rooms.lazy.filter { lit.contains($0.id.index + 1) }.map(\.id))
-            XCTAssertEqual(litRooms, ledger.occupiedRooms.filter { $0.building == building.id })
-        }
         XCTAssertEqual(ledger.occupiedRooms.count, Int((Double(capacity) * 0.2).rounded()))
         assertConserved(ledger)
     }
@@ -147,7 +141,7 @@ final class CrewLedgerTests: XCTestCase {
             let date = now + Double(second)
             cars.reconcileCommutes(ledger.commuteOrders)
             let frame = cars.frame(scape: city, placement: paths.placement, date: date, reduceMotion: false, riverTempo: 1)
-            let street = ledger.advance(vehicles: frame, activities: [], openCafes: [], policy: rain,
+            let street = ledger.advance(vehicles: frame, activities: [], policy: rain,
                                          agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: rain, activityCitizens: street)
             return frame
@@ -202,7 +196,7 @@ final class CrewLedgerTests: XCTestCase {
         let repair = CityActivityCitizen(id: "stalled-console", role: .worker,
                                          pose: .init(kind: .telemetry, foot: .init(x: plot.x, y: plot.y, z: 0),
                                                      state: .workRepair, plotID: plot.id, reason: "Checking the stalled job"))
-        let dispatched = ledger.advance(vehicles: fleet(), activities: [repair], openCafes: [], policy: clear,
+        let dispatched = ledger.advance(vehicles: fleet(), activities: [repair], policy: clear,
                                          agents: agents, at: now)
         let technician = try XCTUnwrap(dispatched.first)
         XCTAssertEqual(ledger.locations[technician.id], .repairing(repair.id))
@@ -272,11 +266,11 @@ final class CrewLedgerTests: XCTestCase {
         assertConserved(ledger)
     }
 
-    func testCafeAndRepairTransferActualWorkersAndLeaveTheirCarParked() throws {
+    func testRepairTransfersActualWorkersAndLeavesTheirCarParked() throws {
         let city = CityDioramaFixture.scape
         let agents = CityAgentSystem(scape: city, graph: CityDioramaFixture.graph, placement: CityDioramaFixture.paths.placement)
         let plot = try XCTUnwrap(city.plots.first {
-            $0.mode == .lit && !$0.node.jobs.isEmpty && agents.cafeSeats[$0.id]?.isEmpty == false
+            $0.mode == .lit && !$0.node.jobs.isEmpty && $0.shops.contains { $0.kind == .cafe }
         })
         var citadelSnapshot = CityDioramaFixture.snapshot
         let host = try XCTUnwrap(citadelSnapshot.nodes.firstIndex { $0.id == plot.node.id })
@@ -292,17 +286,9 @@ final class CrewLedgerTests: XCTestCase {
                                       phase: .parked, position: .zero, spot: nil)
         let vehicles = fleet(parked)
         func sample(_ policy: CityWorldPolicy, evacuate: Bool = false, activities: [CityActivityCitizen] = []) -> [CityActivityCitizen] {
-            ledger.advance(vehicles: vehicles, activities: activities, openCafes: [plot.id], policy: policy,
+            ledger.advance(vehicles: vehicles, activities: activities, policy: policy,
                            evacuating: evacuate, agents: agents, at: now, reduceMotion: true)
         }
-        let customers = sample(clear)
-        XCTAssertFalse(customers.isEmpty)
-        XCTAssertEqual(customers.count, indoor.count - ledger.occupiedRooms.count)
-        for person in customers {
-            guard case .cafe? = ledger.locations[person.id] else { return XCTFail("Not an exclusive seat") }
-        }
-        let night = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0)
-        XCTAssertEqual(sample(night).map(\.id), customers.map(\.id))
         let rain = CityWorldPolicy(night: 0, weatherTier: .surge, storm: false, wind: 0)
         XCTAssertTrue(sample(rain).isEmpty)
         XCTAssertEqual(ledger.occupiedRooms, indoor)
@@ -348,7 +334,7 @@ final class CrewLedgerTests: XCTestCase {
         let vehicles = fleet(parked)
         func sample(_ second: Int) {
             let date = now.addingTimeInterval(Double(second))
-            let street = ledger.advance(vehicles: vehicles, activities: [], openCafes: [], policy: clear,
+            let street = ledger.advance(vehicles: vehicles, activities: [], policy: clear,
                                          agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: clear, activityCitizens: street)
         }
@@ -470,7 +456,7 @@ final class CrewLedgerTests: XCTestCase {
         func sample(_ phase: CityVehicleAsset.Phase?, at seconds: TimeInterval, unload: Bool = false) {
             let car = phase.map { CityVehicleAsset(id: "car", jobID: running.id, plotID: plot.id, phase: $0, position: access, spot: nil) }
             let date = now.addingTimeInterval(seconds)
-            let street = ledger.advance(vehicles: fleet(car, dropoff: unload ? dropoff : nil), activities: [], openCafes: [],
+            let street = ledger.advance(vehicles: fleet(car, dropoff: unload ? dropoff : nil), activities: [],
                                         policy: clear, agents: agents, at: date)
             agents.advance(to: date, drivers: .init(), policy: clear, activityCitizens: street)
             assertConserved(ledger)
@@ -503,33 +489,31 @@ final class CrewLedgerTests: XCTestCase {
 @MainActor
 final class CitySceneTests: XCTestCase {
 
-    func testPavilionWindowsFollowTheOccupiedRoomNotJobPressure() throws {
+    func testPavilionGlazingFollowsBusyApartFromHardware() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: .distantPast, used: 1))
         let plot = try XCTUnwrap(scape.plots.first)
         let plan = try XCTUnwrap(BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
             .first { $0.roomCapacity > 0 })
-        let worker = try XCTUnwrap(plan.rooms.last)
-        let occupied = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night)
-        let vacant = RoomEmissionMask(plan: plan, occupied: [], powered: true, light: .night)
-        let stalled = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
-                                       material: .init(stalled: true, running: true))
-        XCTAssertTrue(occupied.hasRooms)
-        XCTAssertFalse(vacant.hasRooms)
-        let beacon = RoomEmissionMask(plan: plan, occupied: [worker.id], powered: true, light: .night,
-                                      material: .init(owner: true))
-        XCTAssertEqual(occupied.glazingOnly, beacon.glazingOnly)
-        XCTAssertNotEqual(occupied.hardwareOnly, beacon.hardwareOnly)
-        XCTAssertEqual(vacant.glazingOnly, .empty)
-        for pane in plan.apertures {
-            let group = pane.room.index + 1
-            XCTAssertEqual(occupied.contains(group), pane.room == worker.id)
-            XCTAssertFalse(vacant.contains(group))
-            let active = occupied.emission(group, maximum: 180), repairing = stalled.emission(group, maximum: 180)
-            if pane.room == worker.id {
-                XCTAssertGreaterThan(repairing, 0)
-                XCTAssertLessThan(repairing, active)
-            } else { XCTAssertEqual(repairing, 0) }
-        }
+        let quiet = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: 0.25)
+        let active = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: 0.8)
+        let full = RoomEmissionMask(plan: plan, powered: true, light: .night, busy: 1)
+        let dark = RoomEmissionMask(plan: plan, powered: false, light: .night, busy: 1)
+        let beacon = RoomEmissionMask(plan: plan, powered: true, light: .night,
+                                      material: .init(heat: 4, stalled: true, owner: true, running: true), busy: 0.8)
+        XCTAssertEqual(quiet.litCount, Int((Float(plan.rooms.count) * 0.25).rounded(.up)))
+        XCTAssertEqual(active.litCount, Int((Float(plan.rooms.count) * 0.8).rounded(.up)))
+        XCTAssertEqual(full.litCount, plan.rooms.count)
+        XCTAssertEqual(active.glazingOnly, beacon.glazingOnly)
+        XCTAssertNotEqual(active.hardwareOnly, beacon.hardwareOnly)
+        XCTAssertEqual(dark.glazingOnly, .empty)
+        XCTAssertTrue(plan.rooms.allSatisfy { !quiet.contains($0.id.index + 1) || active.contains($0.id.index + 1) })
+        let group = try XCTUnwrap(plan.rooms.first { quiet.contains($0.id.index + 1) }).id.index + 1
+        XCTAssertEqual(quiet.color(group, reflective: 0), 0xffdf9a)
+        XCTAssertEqual(full.color(group, reflective: 0), 0xffb861)
+        XCTAssertLessThan(full.color(group, reflective: 0), active.color(group, reflective: 0))
+        XCTAssertLessThan(active.color(group, reflective: 0), quiet.color(group, reflective: 0))
+        XCTAssertGreaterThan(active.emission(group, maximum: 180), 0)
+        XCTAssertEqual(dark.emission(group, maximum: 180), 0)
     }
 
     private func snapshot(sinfo: String, squeue: String = "") throws -> ClusterSnapshot {

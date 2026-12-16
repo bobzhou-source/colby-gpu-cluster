@@ -137,7 +137,7 @@ final class HorrorPresentationTests: XCTestCase {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))
         let paths = CitySceneStaticPaths(scape: city)
         let agents = CityWorldSimulation().agentSystem(scape: city, staticPaths: paths)
-        let vacant = Set(city.plots.map(\.id)), drivers = CityAgentDrivers(liveMemory: 1)
+        let vacant = Set(city.plots.map(\.id)), drivers = CityAgentDrivers()
         func step(_ t: Double, _ hazards: StimulusField = .init()) {
             agents.advance(to: date + t, drivers: drivers, stimuli: hazards, vacantPlots: vacant)
         }
@@ -148,7 +148,7 @@ final class HorrorPresentationTests: XCTestCase {
         let before = positions()
         XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("stroller-") }), 12)
         XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("dogwalker-") }), 4)
-        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("researcher-") }), 8)
+        XCTAssertEqual(before.keys.count(where: { $0.hasPrefix("researcher-") }), 5)
         let streets = before.filter { $0.key.hasPrefix("stroller-") }.values
         let roads = city.roadNetwork.segments.filter { $0.isArterial && $0.a.cityDistance($0.b) >= 28 }
         let point = try XCTUnwrap(roads.map { $0.a.cityMid($0.b) }.min { a, b in

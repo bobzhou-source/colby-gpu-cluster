@@ -10,6 +10,8 @@ struct CityWindowLight: Hashable, Sendable {
   var isOn: Bool { bucket > 0 }
   var amount: Double { Double(bucket) / 4 }
   func emission(_ maximum: Int) -> UInt8 { UInt8(maximum * bucket / 4) }
+  static func roomTint(busy: Float) -> UInt32 {
+    mix(0xffdf9a, 0xffb861, Int((min(1, max(0, (busy - 0.6) / 0.4)) * 256).rounded()), 256) }
   func color(reflective: UInt32, warm: UInt32) -> UInt32 { bucket == 0 ? reflective : bucket == 4 ? warm : mix(reflective, warm, bucket, 4) } }
 private func mix(_ a: UInt32, _ b: UInt32, _ n: Int, _ d: Int = 100) -> UInt32 {
   func channel(_ shift: Int) -> UInt32 { let x = Int((a >> shift) & 255), y = Int((b >> shift) & 255)
@@ -272,6 +274,7 @@ enum CityVoxelBuildings {
       tierKey = tiers.map { "\($0.span.x),\($0.span.y),\($0.span.w),\($0.span.d),\($0.bottom),\($0.span.z)" }.joined(separator: ";") } }
   static func plan(for plot: CityPlot, building: BuildingSpec, slot: Int, stage: Int, condition: BuildingPlan.Condition,
                    era: CityRuntimeEra, host: Bool, previous: BuildingPlan? = nil) -> BuildingPlan {
+    let id = BuildingID(plotID: plot.id, slot: slot), previous = previous.flatMap { $0.id == id ? $0 : nil }
     let design = previous?.pavilion?.design ?? Design(plot: plot, building: building, slot: slot)
     let (height, complete) = CityRenderer.pavilionHeight(design, building, stage: stage, progress: condition.progress.map { Double($0) / 8 })
     let assigned = condition.progress != nil ? State.building : CalmCityStyle.buildingState(for: plot, slot: slot)
@@ -306,7 +309,7 @@ enum CityVoxelBuildings {
       return previous }
     let roof = complete ? design.top(building: building) : stalledRoof(design, building: building, height: height), crest = complete ? design.roofPeak(on: roof)
       : SIMD3(roof.x + roof.w / 2, roof.y + roof.d / 2, roof.z + (design.pitched ? min(12, design.rise(of: roof)) : 5))
-    return .init(id: .init(plotID: plot.id, slot: slot), inventory: masonry.inventory, origin: datum,
+    return .init(id: id, inventory: masonry.inventory, origin: datum,
                  roofSockets: [.init(anchor: datum.offset(texels: crest))], physicalBounds: bounds, pavilion: masonry,
                  form: form, solids: solids, look: look, era: era, roof: layout, telemetryRoof: host) }
   static func origin(plot: CityPlot, building: BuildingSpec) -> CGPoint { .init(x: plot.x + building.ox, y: plot.y + building.oy) }
@@ -1081,12 +1084,12 @@ struct BuildingPlan: Sendable {
       plans.append(plan) }
     return plans }
   func appendLights(to lights: inout [CityPixelLight], emission: RoomEmissionMask) { guard emission.hasRooms else { return }
-    let power = Float(emission.light.amount) * (emission.material.stalled ? 0.045 : 0.32)
+    let power = Float(emission.light.amount) * 0.32
     var faces = 0
     for socket in apertures where emission.contains(socket.room.index + 1) { let face = socket.side ? 2 : 1
       guard faces & face == 0 else { continue }
       let p = XYZ(socket.position) + (socket.side ? XYZ(18, 0, 0) : XYZ(0, 18, 0))
-      lights.append(.init(position: p, color: emission.roomTint(socket.room.index + 1), radius: p.z < 72 ? 94 : 70, intensity: power))
+      lights.append(.init(position: p, color: emission.roomTint, radius: p.z < 72 ? 94 : 70, intensity: power))
       faces |= face; if faces == 3 { break } } } }
 extension CityWorldAnchor { func offset(texels p: Texel) -> Self { .init(x: x + Scale.world(p.x), y: y + Scale.world(p.y), z: z + Scale.world(p.z)) } }
 // Group zero passes through. Rooms are one-based and hardware counts down from UInt16.max.
@@ -1095,39 +1098,45 @@ struct RoomEmissionMask: Hashable, Sendable {
     fileprivate var heatLight: CityWindowLight { .init(darkness: Double(heat) / 4) }
     var warm: UInt32 { stalled ? 0xa3bac4 : heatLight.color(reflective: 0xffcf8a, warm: 0xffa851) } }
   static let lantern = UInt16.max, ownerLamp = lantern - 1, indicator = lantern - 2, fins = lantern - 3, door = lantern - 4, beacon = lantern - 5, transom = lantern - 6
-  static let empty = Self(plan: nil, occupied: [], powered: false, light: .init(darkness: 0))
-  let light: CityWindowLight
+  static let empty = Self(plan: nil, powered: false, light: .init(darkness: 0))
+  let light: CityWindowLight, roomTint: UInt32
   private(set) var material: Material
-  private let words: [UInt64], palettePhase: Int?
+  private let words: [UInt64], roomBoost: Int
   var hasRooms: Bool { !words.isEmpty }
-  var hardwareOnly: Self { .init(plan: nil, occupied: [], powered: true, light: light, material: material) }
+  var litCount: Int { words.reduce(0) { $0 + $1.nonzeroBitCount } }
+  var hardwareOnly: Self { .init(plan: nil, powered: true, light: light, material: material) }
   // Changes to roof hardware must not invalidate facade stamps.
   var glazingOnly: Self { guard hasRooms else { return .empty }
     var mask = self
-    mask.material = Material(heat: material.heat, stalled: material.stalled)
+    mask.material = Material()
     return mask }
-  init(plan: BuildingPlan?, occupied: Set<RoomID>, powered: Bool, light: CityWindowLight, material: Material = Material(), visualFill: Double? = nil) {
+  init(plan: BuildingPlan?, occupied: Set<RoomID> = [], powered: Bool, light: CityWindowLight, material: Material = Material(), busy: Float = 0) {
     (self.light, self.material) = powered ? (light, material) : (CityWindowLight(darkness: 0), Material())
-    let palette = powered && visualFill != nil ? plan?.pavilion.map { Int($0.design.seed & 255) } : nil
-    var bits: [UInt64] = []
-    if powered && light.isOn, let plan, plan.operational, !occupied.isEmpty { for room in plan.rooms where occupied.contains(room.id) {
-      if bits.isEmpty { bits = Array(repeating: 0, count: (plan.rooms.count + 63) / 64) }
-      bits[room.id.index >> 6] |= 1 << (room.id.index & 63) } }
-    // Crew is capped per GPU. Project memory occupancy onto physical bays, staffed rooms first.
-    if let visualFill, let phase = palette, let plan, !bits.isEmpty {
-      let count = plan.rooms.count, staffed = bits.reduce(0) { $0 + $1.nonzeroBitCount }
-      let fill = min(1, max(visualFill, Double(staffed) / Double(count)))
-      let used = Int((Double(count) * fill).rounded()), lit = max(1, min(used * 3 / 4, Int((Double(used) * (0.45 + 0.30 * fill)).rounded())))
-      let domain = 1 << (Int.bitWidth - (count - 1).leadingZeroBitCount), step = 13 + 2 * (phase >> 4)
-      var remaining = abs(lit - staffed)
-      for j in 0..<domain { if remaining == 0 { break }
-        let i = (j * step + phase) & (domain - 1), bit = UInt64(1) << (i & 63)
-        if i < count && (bits[i >> 6] & bit == 0) == (lit > staffed) { bits[i >> 6] ^= bit; remaining -= 1 } } }
-    (words, palettePhase) = (bits, bits.isEmpty ? nil : palette) }
+    var bits: [UInt64] = [], tint = material.warm, boost = 0
+    if powered && light.isOn, let plan, plan.operational, !plan.rooms.isEmpty {
+      let count = plan.rooms.count
+      if let pavilion = plan.pavilion {
+        let fill = min(1, max(0, busy))
+        var remaining = Int((Float(count) * fill).rounded(.up))
+        if remaining > 0 {
+          bits = Array(repeating: 0, count: (count + 63) / 64)
+          tint = CityWindowLight.roomTint(busy: fill)
+          boost = 51 + Int((48 * fill).rounded())
+          // An odd stride permutes the power-of-two domain without sorting or repeating rooms.
+          let seed = Int(pavilion.design.seed), step = 13 + 2 * ((seed >> 4) & 15)
+          let domain = 1 << (Int.bitWidth - (count - 1).leadingZeroBitCount)
+          for rank in 0..<domain {
+            let i = (rank * step + seed) & (domain - 1)
+            guard i < count else { continue }
+            bits[i >> 6] |= 1 << (i & 63)
+            remaining -= 1
+            if remaining == 0 { break } } }
+      } else { for room in plan.rooms where occupied.contains(room.id) {
+        if bits.isEmpty { bits = Array(repeating: 0, count: (count + 63) / 64) }
+        bits[room.id.index >> 6] |= 1 << (room.id.index & 63) } } }
+    (words, roomTint, roomBoost) = (bits, bits.isEmpty ? 0 : tint, boost) }
   func contains(_ group: Int) -> Bool { let i = group - 1
     return i >= 0 && i >> 6 < words.count && words[i >> 6] & (1 << (i & 63)) != 0 }
-  fileprivate func roomTint(_ group: Int) -> UInt32 { guard let phase = palettePhase, !material.stalled else { return material.warm }
-    return switch (group ^ (group >> 2) ^ phase) % 3 { case 0: 0xff872b; case 1: 0xffb755; default: 0xffdf9a } }
   func color(_ group: Int, reflective: UInt32) -> UInt32 { func tint(_ pigment: UInt32) -> UInt32 { light.color(reflective: reflective, warm: pigment) }
     switch UInt16(group) {
     case Self.fins: return material.heatLight.color(reflective: reflective, warm: 0xdd864b)
@@ -1136,7 +1145,7 @@ struct RoomEmissionMask: Hashable, Sendable {
     case Self.ownerLamp: return material.owner ? tint(0xffb43b) : reflective
     case Self.lantern, Self.beacon: return tint(material.stalled ? 0x91aab8 : group == Int(Self.lantern) ? 0xffbe63 : 0xffd27a)
     case Self.transom: return material.running ? tint(0xe4aa46) : reflective
-    default: return contains(group) ? tint(roomTint(group)) : reflective } }
+    default: return contains(group) ? tint(roomTint) : reflective } }
   func emission(_ group: Int, maximum: UInt8) -> UInt8 { let intensity: Int
     switch UInt16(group) {
     case 0: return maximum
@@ -1146,5 +1155,5 @@ struct RoomEmissionMask: Hashable, Sendable {
     case Self.transom: intensity = material.running ? Int(maximum) : 0
     case Self.beacon, Self.lantern: intensity = material.stalled ? 35 : Int(maximum)
     default: guard contains(group) else { return 0 }
-      intensity = material.stalled ? 45 : min(255, Int(maximum) + (palettePhase == nil ? 0 : 51) + material.heat * 12) }
+      intensity = min(255, Int(maximum) + roomBoost) }
     return light.emission(material.warning > 0 ? intensity * material.warning / 8 : intensity) } }

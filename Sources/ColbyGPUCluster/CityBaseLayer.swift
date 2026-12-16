@@ -718,7 +718,8 @@ enum CityBridgeArtwork {
 final class CityProvincePlate {
     struct Key: Equatable { let layout, observation: UUID, camera: CityCamera, size: CGSize, scale: CGFloat, sample: CityPalette.Sample, weather: WeatherTier, flash, still, interactive: Bool
         let stages: [String: Int], sites: [String: SiteLifecycle], telemetry: CityTelemetryDirectives, rooms: Set<RoomID>, eras: [String: CityRuntimeEra], shroud: Bool
-        let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision, decalRevision: Int, powerRevision: UInt64 }
+        let abyssLampEdge: CGPoint?, carcosa: CityCarcosaCourt?, structureRevision, decalRevision: Int, powerRevision: UInt64
+        let lightPressure: [String: SIMD2<Float>] }
     private static var last: CityProvincePlate?
     private let key: Key, image, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth
     private init(key: Key, image: CGImage, casts: CGImage, hits: [CitySceneEntity], occlusion: CityProvinceDepth) {

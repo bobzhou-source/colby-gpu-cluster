@@ -136,6 +136,15 @@ enum CityWeatherFX {
     private static let cloudDither = atmosphereTile(4, 4) { x, y in
         CityBayer.rank(x, y) < CityBayer.castCoverage ? 0xFF261110 : 0
     }
+    private static let hazeDither = atmosphereTile(4, 4) { x, y in
+        CityBayer.rank(x, y) < 10 ? 0xFFC5D6E7 : 0
+    }
+    static func hazeAlpha(thermal: Float) -> Double { 0.35 * smooth(unit(Double((thermal - 0.45) / 0.45))) }
+    static func drawHeatHaze(in context: GraphicsContext, over bounds: CGRect, alpha: Double) {
+        var mist = context
+        mist.opacity *= alpha
+        mist.fill(Path(ellipseIn: bounds), with: .tiledImage(hazeDither, scale: block))
+    }
     private static func atmosphereTile(_ w: Int, _ h: Int, texel: (Int, Int) -> UInt32) -> Image {
         let pixels = UnsafeMutablePointer<UInt32>.allocate(capacity: w * h)
         for y in 0..<h { for x in 0..<w { (pixels + y * w + x).initialize(to: texel(x, y).littleEndian) } }
@@ -323,8 +332,22 @@ enum CityWeatherFX {
                 p = q
             } } }
     enum ExhaustHeat: Equatable { case cool, warm, ember
-        init(temperature: Double?) { let t = temperature ?? 0
-            self = t >= 78 ? .ember : t >= 65 ? .warm : .cool } }
+        init(thermal: Float) { self = thermal >= 0.75 ? .ember : thermal >= 0.45 ? .warm : .cool } }
+    struct Exhaust {
+        let heat: ExhaustHeat, rise, strength, rate: Double
+        init?(thermal: Float) {
+            guard thermal >= 0.40 else { return nil }
+            let level = Double((thermal - 0.40) / 0.60)
+            heat = .init(thermal: thermal)
+            (rise, strength, rate) = (1.65 + 1.25 * level, 0.22 + 0.54 * level, 1.5 + 1.32 * level)
+        }
+    }
+    static func warmGlow(thermal: Float, night: Double, at point: CityWorldAnchor) -> CityPixelLight? {
+        guard thermal >= 0.55, night > 0 else { return nil }
+        let density = Float(CityScale.groundTexelsPerWorldUnit)
+        return .init(position: SIMD3(Float(point.x), Float(point.y), Float(point.z)) * density,
+                     color: 0xFF9A5A, radius: 5 * density, intensity: (thermal - 0.55) / 0.45 * Float(night))
+    }
     static func hazardBeaconOn(at p: CGPoint, time: TimeInterval, reduceMotion: Bool) -> Bool {
         reduceMotion || Motion.wave(time, hz: 6.2 / (2 * .pi), phase: noise(hash(Int(p.x * 4), Int(p.y * 4)), 9) * 2 * .pi) > 0
     }

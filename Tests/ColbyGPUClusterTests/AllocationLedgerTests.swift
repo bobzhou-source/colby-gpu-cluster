@@ -87,7 +87,7 @@ final class AllocationLedgerTests: XCTestCase {
         let previous = WorldObservation(snapshot: snapshot([node([live], used: 2)]))
         let previousLedger = AllocationLedger(snapshot: previous.snapshot, previous: initial)
         let current = WorldObservation(snapshot: snapshot([node([job("20", state: "COMPLETED")], used: 0)]))
-        let events = ClusterWorldEvent.diff(previous: previous, current: current, previousTier: .calm, currentTier: .calm,
+        let events = ClusterWorldEvent.diff(previous: previous, current: current,
                                             identity: identity, at: now, previousAllocations: previousLedger,
                                             currentAllocations: AllocationLedger(snapshot: current.snapshot))
         XCTAssertEqual(events, [.jobCompleted(job: live, plotIDs: ["n1-gpu3"], confirmed: true, isOwn: true, celebrate: true)])
@@ -112,7 +112,7 @@ final class AllocationLedgerTests: XCTestCase {
         XCTAssertEqual(signals["n1-gpu3"]?.leases.first?.state, "acquiring")
         XCTAssertEqual(signals["n1-gpu1"]?.leases.first?.id, "b")
         XCTAssertEqual(signals.nextLeaseExpiry, now.addingTimeInterval(120))
-        let events = ClusterWorldEvent.diff(previous: empty, current: next, previousTier: .calm, currentTier: .calm,
+        let events = ClusterWorldEvent.diff(previous: empty, current: next,
                                             identity: identity, at: now)
         XCTAssertEqual(events, [.leaseAcquired(leaseID: "b", plotID: "n1-gpu1")])
         let expiry = now.addingTimeInterval(120), warning = expiry.addingTimeInterval(-CityLeaseLedger.warningWindow)

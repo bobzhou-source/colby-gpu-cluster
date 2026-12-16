@@ -512,7 +512,7 @@ final class CityVoxelLightingTests: XCTestCase {
         XCTAssertGreaterThan(pixels(edge, at: 0, storm: true, flash: true)[2], pixels(edge, at: 0, storm: true)[2])
     }
 
-    func testOccupiedPavilionWindowsPrintWarmAtProvinceStride() throws {
+    func testBusyPavilionWindowsPrintWarmAtProvinceStride() throws {
         let scape = CityDioramaFixture.scape, sample = CityPalette.sample(t: 0.86)
         let candidates = scape.plots.lazy.filter { !$0.isCivic && ($0.mode == .lit || $0.mode == .half) }.compactMap { plot in
             BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil)
@@ -520,30 +520,35 @@ final class CityVoxelLightingTests: XCTestCase {
                 .max { $0.rooms.count < $1.rooms.count }.map { (plot, $0) }
         }
         let (plot, plan) = try XCTUnwrap(candidates.max { $0.1.rooms.count < $1.1.rooms.count })
-        let worker = try XCTUnwrap(plan.apertures.min { $0.position.z < $1.position.z }).room
-        let building = plot.buildings[plan.id.slot]
-        var renderer = CityRenderer(scape: scape, staticPaths: CityDioramaFixture.paths, reduceMotion: true)
-        renderer.buildingPlans = Dictionary(uniqueKeysWithValues: BuildingPlan.plans(for: plot, stage: CityDensity.stageCount, ruin: nil).map { ($0.id, $0) })
-        renderer.telemetry = .init(plots: [plot.id: .init(vramFraction: 0.65, utilizationPercent: 70)],
-                                   links: [], queue: [:], nextLeaseExpiry: nil)
-        renderer.occupiedRooms = [worker]
-        // A different reveal stage with identical tiers must still use the staff slot and its rooms.
-        let active = renderer.voxelPavilion(plot, building, sample, 0)
-        func litRooms(_ mask: RoomEmissionMask) -> Double {
-            Double(plan.rooms.count { mask.contains($0.id.index + 1) })
+        let slot = plan.id.slot, building = plot.buildings[slot], paths = CityDioramaFixture.paths
+        let other = try XCTUnwrap(scape.plots.first { $0.id != plot.id && !$0.isCivic
+            && ($0.mode == .lit || $0.mode == .half) && $0.buildings.indices.contains(slot) })
+        let world = CityWorldSimulation(), date = CityDioramaFixture.snapshot.generatedAt
+        world.reconcile(scape: scape, date: date, reduceMotion: true)
+        var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
+        renderer.buildingPlans = Dictionary(uniqueKeysWithValues: [plot, other].flatMap {
+            BuildingPlan.plans(for: $0, stage: CityDensity.stageCount, ruin: nil).map { ($0.id, $0) }
+        })
+        func frame(busy: Float, after age: TimeInterval) -> CityVoxelFrame {
+            world.benchmarkInputs = { state, _ in state.plots[plot.id]?.pressure.busy = busy }
+            let state = world.frame(scape: scape, staticPaths: paths, date: date + age,
+                                    band: .province, reduceMotion: true, sample: sample)
+            return CityVoxelFrame(sample: sample, frame: state, time: 0, flash: 0, cameraScale: 0.5, interacting: false)
         }
-        let allocated = (Double(plan.rooms.count) * 0.65).rounded()
-        XCTAssertTrue((0.45...0.75).contains(litRooms(active.activity.emission) / allocated))
-        renderer.occupiedRooms = Set(plan.rooms.map(\.id))
-        let full = renderer.voxelPavilion(plot, building, sample, 0)
-        XCTAssertTrue((0.45...0.75).contains(litRooms(full.activity.emission) / Double(plan.rooms.count)))
-        renderer.occupiedRooms = [worker]
+        renderer.voxelFrame = frame(busy: 0.95, after: 1)
+        // The cached plan is for another reveal stage, but the building must still resolve to its own slot.
+        let active = renderer.voxelPavilion(plot, building, sample, 0)
+        XCTAssertEqual(active.plan.id, plan.id)
+        XCTAssertEqual(active.activity.emission.litCount, Int((Float(plan.rooms.count) * 0.95).rounded(.up)))
+        let neighbor = renderer.voxelPavilion(other, other.buildings[slot], sample, 0)
+        XCTAssertEqual(neighbor.plan.id, BuildingID(plotID: other.id, slot: slot))
+        XCTAssertEqual(neighbor.activity.emission.litCount, 0, "A busy pavilion must not light an adjacent slot with the same index")
         let lights = renderer.voxelBuildingLights(for: plot, building: building, sample: sample)
         XCTAssertTrue(lights.dropFirst().contains { $0.position.z < $0.radius && $0.intensity > 0.20 },
-                      "An occupied room should cast a warm pool down to the sidewalk")
+                      "A busy room should cast a warm pool down to the sidewalk")
         let idle = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .vacant && !$0.buildings.isEmpty })
         XCTAssertTrue(renderer.voxelBuildingLights(for: idle, building: idle.buildings[0], sample: sample).isEmpty)
-        renderer.occupiedRooms = []
+        renderer.voxelFrame = frame(busy: 0, after: 2)
         let vacant = renderer.voxelPavilion(plot, building, sample, 0)
         let model = active.stack(building: building, layer: .shell).rasterize(stride: 6)
 
@@ -561,7 +566,7 @@ final class CityVoxelLightingTests: XCTestCase {
             let r = i * 4
             return on[r] > 180 && Int(on[r]) - Int(on[r + 2]) > 35 && Int(on[r]) - Int(off[r]) > 75
         }
-        XCTAssertGreaterThan(warm.count, panes.count / 3, "Staffed volumes must read warmly at full-map LOD")
+        XCTAssertGreaterThan(warm.count, panes.count / 3, "Busy volumes must read warmly at full-map LOD")
         XCTAssertFalse(panes.contains { off[$0 * 4] > 140 }, "Vacant glazing must remain dark")
         XCTAssertEqual(render(active), on, "The same model key must retain distinct active and vacant stamps")
     }

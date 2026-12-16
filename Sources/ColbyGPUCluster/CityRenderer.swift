@@ -239,7 +239,8 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
         size: size, scale: displayScale, sample: sample, weather: mood.tier, flash: pass.flash > 0.02,
         still: reduceMotion, interactive: hitSink != nil, stages: densityStages, sites: power.sites, telemetry: frame.directives.telemetry, rooms: occupiedRooms, eras: frame.runtimeEras,
         shroud: frame.directives.shroud, abyssLampEdge: frame.fantasy.cthulhu?.energizedRim, carcosa: frame.fantasy.yellowKing?.court,
-        structureRevision: snapshot.structureRevision, decalRevision: snapshot.field.revision, powerRevision: power.revision)
+        structureRevision: snapshot.structureRevision, decalRevision: snapshot.field.revision, powerRevision: power.revision,
+        lightPressure: snapshot.plots.mapValues { SIMD2($0.pressure.busy, $0.pressure.thermal) })
       retained = CityProvincePlate.render(key: key, enqueue: stationary, shadows: staticShadows) }
     lights(stationary: false)
     if retained == nil { stationary(queue: &queue, sink: hitSink) }
@@ -747,7 +748,8 @@ extension CityRenderer {
     for (i, wall) in walls.enumerated() where visible.intersects(wall.projectedBounds) {
       queue.enqueue(Entity(id: "\(prefix).wall.\(i)", sortKey: wall.centroidKey, box: wall, hitTarget: target, hitsProjectedBox: target != nil)) { [self] in
         ruinWall(&$0, wall, cold: cold) } } }
-  private func pavilionIndex(_ plot: CityPlot) -> BuildingPlan.PavilionIndex? { buildingPlans[BuildingID(plotID: plot.id, slot: 0)]?.index }
+  private func pavilionIndex(_ plot: CityPlot) -> BuildingPlan.PavilionIndex? { let id = BuildingID(plotID: plot.id, slot: 0)
+    return buildingPlans[id].flatMap { $0.id == id ? $0.index : nil } }
   private func pavilionSlot(_ plot: CityPlot, _ building: BuildingSpec) -> Int { pavilionIndex(plot)?.slot(for: building) ?? plot.buildings.firstIndex(of: building) ?? 0 }
   private func host(_ plot: CityPlot, chimney: Bool) -> BuildingSpec? {
     guard power.stage(for: plot.id) == .maintained, vacantLot(for: plot) == nil, !rebuilding(plot.id) else { return nil }
@@ -861,7 +863,7 @@ extension CityRenderer {
         part(silo ? "silo" : "hall.\(index)", bounds, bounds: bounds.projectedBounds.padded(12, 8), target: target, projected: true, finish: { _, ctx in
           if working, let failure, index == 0, let peak = type.halls.max(by: { $0.roofH < $1.roofH }) {
             let roof = Anchor3D(plot.x + peak.footprint.midX, plot.y + peak.footprint.midY, slabZ + peak.roofH)
-            drawRoofEvent(ctx, at: roof, failure: failure, time: time, wind: 0) }
+            drawRoofEvent(ctx, at: roof, failure: failure) }
         }) { body in
           drawVoxelCivicMass(&body, plot, sample, shadow: false, index: index, mass: mass, look: civic.look)
           if silo && ownPennant { let pivot = Civic.siloPivot(type), roof = Anchor3D(pivot.x, pivot.y, type.silo.roofH - 0.12)
@@ -968,7 +970,7 @@ extension CityRenderer {
     if let site = pavilion.scaffold {
       drawVoxelScaffold(&context, plot, building, site: site)
       if worldSnapshot?.plots[plot.id]?.life == .foundations, building == plot.buildings.first { drawConstructionProps(&context, plot, building) } } }
-  struct PavilionSlot: Hashable { let plotID: String, index, stage: Int }
+  struct PavilionSlot: Hashable { let building: BuildingID, stage: Int }
   struct VoxelPavilion { let design: CityVoxelBuildings.Design, activity: CityVoxelBuildings.Activity, height: Int, complete: Bool, plan: BuildingPlan
     var era: CityRuntimeEra { plan.era }
     var telemetryRoof: Bool { plan.telemetryRoof }
@@ -986,7 +988,7 @@ extension CityRenderer {
   func runtimeEra(for plot: CityPlot) -> CityRuntimeEra { voxelFrame?.runtimeEras[plot.id] ?? .idle }
   private func voxelRoofLayout(_ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion) -> Buildings.RoofLayout {
     if let layout = pavilion.plan.roof { return layout }
-    let key = PavilionSlot(plotID: plot.id, index: pavilion.design.slot, stage: densityStage(for: plot))
+    let key = PavilionSlot(building: pavilion.plan.id, stage: densityStage(for: plot))
     if let layout = voxelFrame?.pavilionRoofs[key] { return layout }
     let layout = Buildings.roofLayout(design: pavilion.design, building: building, activity: pavilion.activity, era: pavilion.era, telemetry: pavilion.telemetryRoof)
     voxelFrame?.pavilionRoofs[key] = layout
@@ -994,16 +996,17 @@ extension CityRenderer {
   private func pavilionStack(_ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion) -> Stack {
     let layout = !pavilion.separateFittings && pavilion.complete && pavilion.activity.ruin != .collapsed && pavilion.activity.decay < .derelict ? voxelRoofLayout(plot, building, pavilion) : nil
     return pavilion.stack(building: building, layout: layout, layer: pavilion.separateFittings ? .shell : .combined) }
-  func voxelPavilion(_ plot: CityPlot, _ building: BuildingSpec, _ sample: CityPalette.Sample, _ stage: Int) -> VoxelPavilion { let slot = pavilionSlot(plot, building)
+  func voxelPavilion(_ plot: CityPlot, _ building: BuildingSpec, _ sample: CityPalette.Sample, _ stage: Int) -> VoxelPavilion {
     // Lighting, podium casts and walls share a design at each stage.
-    let key = PavilionSlot(plotID: plot.id, index: slot, stage: stage)
+    let id = BuildingID(plotID: plot.id, slot: pavilionSlot(plot, building))
+    let key = PavilionSlot(building: id, stage: stage)
     if let pavilion = voxelFrame?.pavilions[key] { return pavilion }
-    let result = makePavilion(plot: plot, building: building, slot: slot, sample: sample, stage: stage)
+    let result = makePavilion(plot: plot, building: building, id: id, sample: sample, stage: stage)
     voxelFrame?.pavilions[key] = result
     return result }
-  private func makePavilion(plot: CityPlot, building: BuildingSpec, slot: Int, sample: Day, stage: Int) -> VoxelPavilion {
-    let id = BuildingID(plotID: plot.id, slot: slot), damage = worldSnapshot?.building(id)
-    let plan = buildingPlans[id].flatMap { $0.pavilion == nil ? nil : $0 }
+  private func makePavilion(plot: CityPlot, building: BuildingSpec, id: BuildingID, sample: Day, stage: Int) -> VoxelPavilion {
+    let slot = id.slot, damage = worldSnapshot?.building(id)
+    let plan = buildingPlans[id].flatMap { $0.id == id && $0.pavilion != nil ? $0 : nil }
       ?? Buildings.plan(for: plot, building: building, slot: slot, stage: stage, condition: .init(ruin: ruinTier(for: plot), decay: power.stage(for: plot.id)),
                         era: runtimeEra(for: plot), host: building == eraHost(for: plot))
     let model = plan.pavilion!, design = model.design, height = model.height, complete = model.complete, decay = plan.look.decay, windowLight = CityWindowLight(darkness: sample.night)
@@ -1016,18 +1019,18 @@ extension CityRenderer {
     case let .shell(tier, _): ruin = tier
     case .intact, .scaffold: ruin = plan.look.ruin }
     if let tier = ruin { let warning = tier == .quarantined ? ruinWarning(for: plot) : 0
-      let mask = RoomEmissionMask(plan: nil, occupied: [], powered: warning > 0 && !power.brownout(plot.id), light: windowLight, material: .init(warning: warning))
+      let mask = RoomEmissionMask(plan: nil, powered: warning > 0 && !power.brownout(plot.id), light: windowLight, material: .init(warning: warning))
       return shell(.init(state: tier.dark ? .drained : .free, heat: 0, owner: false, ruin: tier, decay: decay, warning: warning, windowLight: windowLight, emission: mask)) }
     if decay != .maintained { return shell(.init(state: .free, heat: 0, owner: false, decay: decay)) }
-    let mood = voxelFrame?.mood.nodesByPlotID[plot.id], state = Paint.buildingState(for: plot)
+    let busy = worldSnapshot?.plots[plot.id]?.pressure.busy ?? 0, state = Paint.buildingState(for: plot)
     let assignedState = plan.look.state, brownout = power.brownout(plot.id)
     // An outage darkens the allocated rooms but preserves the worksite.
     let pavilionState: Buildings.State = brownout && assignedState == .allocated ? .free : assignedState
     let allocated = state == .allocated && !brownout, stalled = allocated && telemetry?[plot.id]?.isStalled == true
-    let utilization = allocated && !stalled ? (mood?.utilization ?? 0) : 0, heat = min(4, max(0, Int((utilization * 4).rounded()))), ownsJob = telemetry?[plot.id]?.isOwn == true
-    let owner = allocated && !stalled && complete && ownsJob && building == completedChimneyHost(for: plot), powered = pavilionState == .allocated
-    let mask = RoomEmissionMask(plan: plan, occupied: occupiedRooms, powered: powered, light: windowLight,
-      material: .init(heat: heat, stalled: stalled, owner: owner, running: allocated), visualFill: stalled ? nil : telemetry?[plot.id]?.vramFraction ?? 0.6)
+    let heat = Int((busy * 4).rounded()), ownsJob = telemetry?[plot.id]?.isOwn == true
+    let owner = allocated && !stalled && complete && ownsJob && building == completedChimneyHost(for: plot)
+    let mask = RoomEmissionMask(plan: plan, powered: pavilionState == .allocated, light: windowLight,
+      material: .init(heat: heat, stalled: stalled, owner: owner, running: allocated), busy: busy)
     return shell(.init(state: pavilionState, heat: heat, owner: owner, isStalled: stalled, windowLight: windowLight, emission: mask))
   }
   func voxelBuildingLights(for plot: CityPlot, building: BuildingSpec, sample: CityPalette.Sample) -> [CityPixelLight] { let field = voxelFrame
@@ -1135,27 +1138,22 @@ extension CityRenderer {
   private func pavilionLights(_ context: inout CanvasInk, _ plot: CityPlot, _ building: BuildingSpec, _ pavilion: VoxelPavilion, _ sample: Day) {
     let design = pavilion.design, activity = pavilion.activity, origin = Buildings.origin(plot: plot, building: building)
     let seed = Double(design.seed % 251) / 251, time = reduceMotion ? 0 : voxelFrame?.time ?? 0, texels = Buildings.texels
-    let reading = telemetry?[plot.id], utilization = max(0, min(1, (reading?.utilizationPercent ?? 0) / 100))
-    let running = activity.state == .allocated && !activity.isStalled
+    guard voxelFrame?.rasterStride != 6 else { return }
+    let utilization = max(0, min(1, (telemetry?[plot.id]?.utilizationPercent ?? 0) / 100)), running = activity.state == .allocated && !activity.isStalled
     func local(_ x: Int, _ y: Int, _ z: Int) -> CGPoint { project(origin.x + CGFloat(x) / texels, origin.y + CGFloat(y) / texels, CGFloat(z) / texels) }
-    lazy var roof = voxelRoofLayout(plot, building, pavilion)
-    if voxelFrame?.rasterStride != 6 { let phase = time * (activity.state == .allocated ? 4 + Double(activity.heat) * 1.15 : 2.5) + seed * 11
-      let lit = activity.isStalled ? 0.42 : reduceMotion ? 0.72 : 0.48 + 0.44 * sin(phase), pixel = Iso.s / texels
-      let diode: Color? = switch activity.state {
-      case .free: tint(0.53, 0.94, 0.69)
-      case .allocated: activity.isStalled ? tint(0.67, 0.80, 0.86) : tint(1, 0.77 - Double(activity.heat) * 0.06, 0.30)
-      case .building: tint(1, 0.79, 0.36)
-      case .drained, .unknown: nil }
-      if let diode { context.paint(local(design.diodeX, design.d + 10, design.diodeZ).centered(6 * pixel, 4 * pixel), diode.opacity(max(0.28, lit) * (0.82 + sample.night * 0.18))) }
-      let rotor = Buildings.fanPhase(time: time, utilization: utilization, running: running)
-      for mount in roof.mounts where mount.kind == .cooler { let p = mount.point, z = p.z + 15
-        decal(context, "roof.cooler.rotors.\(rotor)", local(p.x, p.y, z), z: Units.world(z)) { Buildings.coolerRotors(phase: rotor) }
-        if running { let lens = local(p.x + 7, p.y + 10, p.z + 5)
-          context.paint(lens.centered(4 * pixel, 2 * pixel), tint(0.54, 1, 0.78).opacity(lit)) } } }
-    guard running, utilization >= 0.70 || building == completedChimneyHost(for: plot), let vent = roof.point(for: .chimney) else { return }
-    let heat = Weather.ExhaustHeat(temperature: reading?.temperatureCelsius), power = unit((reading?.powerWattsPerDevice ?? 0) / 500)
-    let plume = VolumetricPlume((time + 4 * seed) * (0.62 + 2.2 * utilization), voxelFrame?.mood.wind ?? 0)
-    plume.vapor(context, Anchor3D(origin).offset(texels: vent), rise: 1.65 + 1.25 * power, strength: (0.54 + 0.22 * power) * (1 - 0.22 * sample.night), heat: heat) }
+    let phase = time * (activity.state == .allocated ? 4 + Double(activity.heat) * 1.15 : 2.5) + seed * 11
+    let lit = activity.isStalled ? 0.42 : reduceMotion ? 0.72 : 0.48 + 0.44 * sin(phase), pixel = Iso.s / texels
+    let diode: Color? = switch activity.state {
+    case .free: tint(0.53, 0.94, 0.69)
+    case .allocated: activity.isStalled ? tint(0.67, 0.80, 0.86) : tint(1, 0.77 - Double(activity.heat) * 0.06, 0.30)
+    case .building: tint(1, 0.79, 0.36)
+    case .drained, .unknown: nil }
+    if let diode { context.paint(local(design.diodeX, design.d + 10, design.diodeZ).centered(6 * pixel, 4 * pixel), diode.opacity(max(0.28, lit) * (0.82 + sample.night * 0.18))) }
+    let rotor = Buildings.fanPhase(time: time, utilization: utilization, running: running)
+    for mount in voxelRoofLayout(plot, building, pavilion).mounts where mount.kind == .cooler { let p = mount.point, z = p.z + 15
+      decal(context, "roof.cooler.rotors.\(rotor)", local(p.x, p.y, z), z: Units.world(z)) { Buildings.coolerRotors(phase: rotor) }
+      if running { let lens = local(p.x + 7, p.y + 10, p.z + 5)
+        context.paint(lens.centered(4 * pixel, 2 * pixel), tint(0.54, 1, 0.78).opacity(lit)) } } }
   static let civicFountainCenter = xy(11, 10.6)
 // MARK: - Damaged plots and repair crews
   func ruinTier(for plot: CityPlot) -> RuinTier? { ruinTiers == nil ? RuinTier.tier(for: plot) : ruinTiers?[plot.id] }
@@ -1438,12 +1436,12 @@ extension CityRenderer {
   func lightningTargets(mood: ClusterMood, plan: CityRenderPlan, camera: CityCamera, size: CGSize, kaiju: CityWorldDirector.KaijuPose, titan: CGRect, time: TimeInterval) -> (CGPoint?, CGPoint?) {
     func visible(_ projected: CGPoint) -> CGPoint? { let point = camera.apply(projected)
       return CGRect(origin: .zero, size: size).contains(point) ? point : nil }
-    var hotRoof: CGPoint?, hottest = -Double.infinity
-    for plot in plan.visiblePlots { guard let node = mood.nodesByPlotID[plot.id], node.isHot, let host = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
-      let temperature = mood.slotTelemetry(plotID: plot.id)?.temperatureCelsius ?? node.temperatureCelsius ?? 0
-      guard temperature > hottest else { continue }
+    var hotRoof: CGPoint?, hottest: Float = 0
+    for plot in plan.visiblePlots where mood.nodesByPlotID[plot.id]?.isHot == true {
+      let thermal = worldSnapshot?.plots[plot.id]?.pressure.thermal ?? 0
+      guard thermal > hottest, let host = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
       let roof = Buildings.roofAnchor(plot: plot, building: host)
-      if let point = visible(roof.projected) { (hotRoof, hottest) = (point, temperature) } }
+      if let point = visible(roof.projected) { (hotRoof, hottest) = (point, thermal) } }
     let monster = visible(project(kaiju.x, kaiju.y, 2)), golem = visible(xy(titan.midX, titan.minY + titan.height * 0.22))
     if let hotRoof { return (hotRoof, Weather.lightningPrefersTitan(time: time) ? golem ?? monster : monster ?? golem) }
     return (monster ?? golem, monster == nil ? nil : golem) }
@@ -2479,15 +2477,10 @@ extension CityRenderer {
     stack.box(-16, -11, 23, 32, 22, 1, 0x302838, material: .metal)
     for x in stride(from: -14, through: 14, by: 5) { stack.box(x, -11, 24, 2, 22, 1, 0xAD8C73, material: .metal) }
     return stack }
-  private func drawRoofEvent(_ context: GraphicsContext, at anchor: Anchor3D, failure: CityBlockPower.Failure?, time: Double, wind: Double) {
+  private func drawRoofEvent(_ context: GraphicsContext, at anchor: Anchor3D, failure: CityBlockPower.Failure?) {
     let point = anchor.projected
     if let failure { return decal(context.shaded(failure.strength), "roof.service.\(failure.arc)", point, z: anchor.z) { CityVoxelRuins.serviceBeacon(arc: failure.arc) } }
-    decal(context, "roof.cooler", point, z: anchor.z, build: Self.coolingStack)
-    let y = point.y - 25 * FX.texel, rise: CGFloat = 14, seed = Double(anchor.x * 0.67 + anchor.y * 0.31), phase = reduceMotion ? 0.06 : time * 0.31 + seed
-    for i in 0..<9 {
-      let cycle = phase + Double(i) / 9, u = cycle - floor(cycle), x = point.x + (1 + 4 * wind) * u * u + sin(seed + u * 8) * (0.35 + u), center = xy(x, y - rise * u), alpha = 0.68 * (1 - u)
-      if alpha > 0.02 { context.pixels(FX.color(i.isMultiple(of: 2) ? 0xE4EFF1 : 0xFFF6DD).opacity(alpha)) { FX.addBillow(&$0, center, 8 + 16 * u) } }
-    } }
+    decal(context, "roof.cooler", point, z: anchor.z, build: Self.coolingStack) }
   private static func streetDetail(_ scale: CGFloat) -> Double { CityWorldPolicy.smoothstep(1.03, 1.20, Double(scale)) }
   private func surfaceZ(_ plot: CityPlot) -> CGFloat { plot.isCivic ? sitePose(for: plot).deckZ : Units.plotSlabHeight }
   private func arrivals(_ pass: Pass, _ queue: inout DrawQueue) { let frame = pass.frame
@@ -2692,13 +2685,28 @@ extension CityRenderer {
           queue.add(box: box, screenBounds: box.projectedBounds, priority: box.centroidKey) { ctx in
             decal(ctx, "repair.barricade.\(beacon)", foot.projected, z: foot.z, angle: angle) { Buildings.repairBarrier(beacon: beacon) } }
         } }
-      guard !power.brownout(plot.id), vacantLot(for: plot) == nil, !rebuilding(plot.id), tier?.dark != true, let node = mood.nodesByPlotID[plot.id] else { continue }
-      let failure = power.failure(plot.id)
-      let cooling = tier == nil && !stalled && (reading?.temperatureCelsius ?? 0) >= ClusterMood.hotTemperatureCelsius
+      guard vacantLot(for: plot) == nil, !rebuilding(plot.id), tier?.dark != true else { continue }
+      if let exhaust = Weather.Exhaust(thermal: pass.frame.directives.world.plots[plot.id]?.pressure.thermal ?? 0) {
+        let stage = densityStage(for: plot)
+        for building in visiblePavilions(for: plot) { let pavilion = voxelPavilion(plot, building, sample, stage)
+          guard pavilion.separateFittings, pavilion.activity.state != .drained,
+                let vent = voxelRoofLayout(plot, building, pavilion).point(for: .chimney) else { continue }
+          let anchor = Anchor3D(Buildings.origin(plot: plot, building: building)).offset(texels: vent)
+          let box = anchor.footprint(0.4, exhaust.rise), bounds = box.projectedBounds.padded(16, 8)
+          guard pass.visible.intersects(bounds) else { continue }
+          let seed = Double(pavilion.design.seed % 251) / 251, plume = VolumetricPlume(time * exhaust.rate + 4 * seed, mood.wind)
+          let order = pavilion.plan.physicalBounds.centroidKey + 0.01
+          queue.enqueue(.init("smoke-\(plot.id)-\(pavilion.design.slot)", anchor, box: box, order: order, bounds: bounds)) {
+            plume.vapor($0, anchor, rise: exhaust.rise, strength: exhaust.strength, heat: exhaust.heat)
+          }
+        }
+      }
+      guard !power.brownout(plot.id), let node = mood.nodesByPlotID[plot.id] else { continue }
+      let failure = power.failure(plot.id), cooling = tier == nil && node.isHot
       guard cooling || failure != nil, let tower = eraHost(for: plot) ?? visiblePavilions(for: plot).first else { continue }
       let roofBase = Buildings.roofAnchor(plot: plot, building: tower), z = roofBase.z, box = WorldBox(plot.footprint(of: tower), z: z, height: 8), dome = node.hasDome && cooling && failure == nil
-      queue.add(box: box, screenBounds: nil, priority: plot.x + plot.y + 0.1) { [wind = mood.wind] ctx in
-        drawRoofEvent(ctx, at: roofBase, failure: failure, time: time, wind: wind)
+      queue.add(box: box, screenBounds: nil, priority: plot.x + plot.y + 0.1) { ctx in
+        drawRoofEvent(ctx, at: roofBase, failure: failure)
         if dome { Weather.drawDomeArcs(context: &ctx, center: roofBase.projected.shifted(0, -4), radius: 14 + 8 * pass.opacity, time: time) } }
     } }
   private func enqueueAgents(_ pass: Pass, into queue: inout CityLiveQueue) {
@@ -2708,7 +2716,7 @@ extension CityRenderer {
       let foot = project(frame.x, frame.y, frame.z)
       guard visible.contains(foot) else { continue }
       let activityOpacity: Double = switch frame.activity {
-      case .picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe, .scaffold, .telemetry: scenicOpacity
+      case .picnic, .kite, .dogWalk, .ballGame, .gardening, .cafe, .lunchBreak, .scaffold, .telemetry: scenicOpacity
       case .watercraft, .worksQueue, nil: 1 }
       let opacity = frame.opacity * activityOpacity
       guard opacity > 0 else { continue }
@@ -2870,6 +2878,13 @@ extension CityRenderer {
       let anchors = staticPaths.forest.lazy .map { xy($0.x, $0.y + 0.6) } .filter { plan.visibleRect.contains(project($0.x, $0.y, 0)) } .prefix(40)
       let particles = Weather.ambientParticles(time: time, tier: mood.tier, wind: mood.wind, wet: pass.frame.policy.wet, sample: sample, anchors: Array(anchors))
       Weather.drawAmbientParticles(particles, in: &worldContext, sample: sample) }
+    let world = pass.frame.directives.world
+    for plot in plan.visiblePlots {
+      let alpha = Weather.hazeAlpha(thermal: world.plots[plot.id]?.pressure.thermal ?? 0)
+      guard alpha > 0 else { continue }
+      let bounds = WorldBox(plot.slabRect, z: surfaceZ(plot), height: 5).projectedBounds
+      Weather.drawHeatHaze(in: worldContext, over: bounds, alpha: alpha)
+    }
     let weather: (cover: Double, rain: Double) = mood.tier == .storm ? (0.045, 1) : mood.tier == .surge ? (0.07, 0.4) : (0, 0)
     if weather.cover > 0 { screenContext.paint(CGRect(origin: .zero, size: size), Paint.ink.color.opacity(weather.cover)) }
     Weather.drawRainScreen(context: &screenContext, size: size, time: time, intensity: weather.rain, reduceMotion: reduceMotion)

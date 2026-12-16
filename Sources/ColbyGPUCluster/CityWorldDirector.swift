@@ -6,7 +6,7 @@ struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDire
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
     let ruinTiers: [String: RuinTier], telemetry: CityTelemetryDirectives, power: CityBlockPower
     let hazards: StimulusField, ufoNotice: CityUFOGroundNotice?, riverAvoidance: CityRiverAvoidance?
-    let shroud: Bool, world: WorldSnapshot, closing: Set<String>
+    let shroud: Bool, world: WorldSnapshot, closing: Set<String>, skyOmens: CitySkyOmens
     var sites: [String: SiteLifecycle] { power.sites } }
 enum CityFantasyShowcase: String, CaseIterable, Sendable { case alien, meteor, zombies, kaijuBeam = "kaiju-beam", golemWard = "golem-ward", dragon, cthulhu, yellowKing = "yellow-king", eldritch }
 enum CityFantasyKind: String, CaseIterable, Sendable { case cthulhu, yellowKing, meteor, dragon, alien, zombie, fairyRing }
@@ -58,14 +58,14 @@ struct CityMythicSignals: Equatable, Sendable {
         var intensity: Double { 0.6 + 0.4 * log(downFor / Self.silence) / log(28.0) } }
     struct JobBeat: Equatable, Sendable { let jobID, user: String, gpus: Int, own: Bool, plotIDs: [String], at: Date }
     static let memory: TimeInterval = 1_800
-    var totalGPUs = 0, usedGPUs = 0, pendingGPU = 0, load = 0.0, tier: WeatherTier = .calm
+    var totalGPUs = 0, usedGPUs = 0, pendingGPU = 0, tier: WeatherTier = .calm
     var faults: [Fault] = [], ruinTiers: [String: RuinTier] = [:], incidents = Set<String>(), ruinAprons: [CGRect] = []
     var ownMilestone: Date?, started, completed: JobBeat?
     var thermal: CityWorldDirector.KaijuLure?, cpuLoad = 0.0, shroud = false
     var freeGPUs: Int { max(0, totalGPUs - usedGPUs) }
     var freeFraction: Double { totalGPUs > 0 ? Double(freeGPUs) / Double(totalGPUs) : 0 }
-    static func make(scape: CityScape, mood: ClusterMood, vitals v: ClusterVitals, sites: [String: SiteLifecycle]) -> Self {
-        var s = Self(totalGPUs: v.totalGPUs, usedGPUs: v.usedGPUs, pendingGPU: mood.pendingGPU, load: mood.load, tier: mood.tier)
+    static func make(scape: CityScape, vitals v: ClusterVitals, sites: [String: SiteLifecycle]) -> Self {
+        var s = Self(totalGPUs: v.totalGPUs, usedGPUs: v.usedGPUs, pendingGPU: v.pendingJobs)
         for p in scape.plots {
             guard let site = sites[p.id], !site.fortified, let tier = site.health else { continue }
             s.ruinTiers[p.id] = tier
@@ -183,7 +183,7 @@ enum CityWorldDirector {
             celebrationElapsed: since, ruinTiers: s.ruinTiers, telemetry: telemetry, power: .init(world: world,
             ruinTiers: s.ruinTiers, events: events, date: date, notice: notice, reduceMotion: still, sites: sites,
             abyssEdge: f.cthulhu?.edge), hazards: hazards, ufoNotice: notice, riverAvoidance: bend,
-            shroud: s.shroud, world: world, closing: closing) }
+            shroud: s.shroud, world: world, closing: closing, skyOmens: sky.omens) }
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
     private static func fade(_ x: Double, _ a: Double, _ b: Double) -> Double { CityWorldPolicy.smoothstep(a, b, x) }
     private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { fade(x, a, b) * (1 - fade(x, c, d)) }
@@ -576,17 +576,15 @@ extension CityWorldDirector {
                     } } }
             corridor = .init([]) } }
     struct KaijuLure: Equatable, Sendable { let plotID, reasonText: String
-        static func hottest(in scape: CityScape, mood: ClusterMood, sustained: Set<String> = []) -> Self? {
-            var score = -Double.infinity, best: Self?
-            for plot in scape.plots where !plot.isCivic && plot.node.acceptsAllocations {
-                guard let reading = mood.slotTelemetry(plotID: plot.id), reading.isDeviceReading else { continue }
-                let temperature = reading.temperatureCelsius ?? 0, watts = reading.powerWattsPerDevice ?? 0
-                let hot = temperature.isFinite && temperature >= CityWorldDirector.thermalTemperature
-                guard hot || sustained.contains(plot.id) else { continue }
-                let rank = hot ? 1000 + temperature : watts
-                if rank > score {
-                    let detail = hot ? "\(Int(temperature.rounded()))°C" : "\(Int(watts.rounded())) W sustained"
-                    (score, best) = (rank, .init(plotID: plot.id, reasonText: "Thermal beast · \(plot.node.name) · \(detail)")) } }
+        static func hottest(in scape: CityScape, mood: ClusterMood) -> Self? {
+            var score: Float = 0, best: Self?
+            for p in scape.plots where !p.isCivic && p.node.acceptsAllocations && mood.nodesByPlotID[p.id]?.isHot == true {
+                let reading = mood.slotTelemetry(plotID: p.id), history = ClusterPressure.hasHistory(p.node)
+                guard history || reading?.isDeviceReading == true else { continue }
+                let heat = ClusterPressure.heat(p.node, reading?.temperatureCelsius)
+                guard heat > score else { continue }
+                let detail = history ? "30m heat \(Int((100 * heat).rounded()))%" : "\(Int((reading?.temperatureCelsius ?? 0).rounded()))°C"
+                (score, best) = (heat, .init(plotID: p.id, reasonText: "Thermal beast · \(p.node.name) · \(detail)")) }
             return best } }
     struct KaijuSalute: Equatable, Sendable { static let duration = 2.6
         let start: Date, reasonText: String }

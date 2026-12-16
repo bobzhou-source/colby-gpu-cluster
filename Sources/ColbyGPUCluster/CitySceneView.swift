@@ -113,7 +113,7 @@ enum CityWindows {
 enum WindowVisibilityState {
     nonisolated(unsafe) static var captureOverride: Bool? }
 struct CityScenePublication {
-    let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, sky: CityWorldDirector.Sky
+    let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample
     let frame: CityFrameState, densityStages: [String: Int]
     @MainActor
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
@@ -122,11 +122,9 @@ struct CityScenePublication {
         let day = preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
         palette = CityPalette.frame(date: date, demo: demo, beat: director.beat(at: date), dayFraction: day)
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
-        sky = director.worldSky(scape: scape, date: date, mood: director.mood, sample: palette.sample,
-                                showcase: showcase, reduceMotion: reduceMotion)
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, sky: sky) } }
+                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase) } }
 struct CityCameraFlight: Equatable {
     static let duration: TimeInterval = 0.28
     let from, to: CityCamera, start: Date
@@ -564,12 +562,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             ? CityBaseDemand(overview: key, fit: fittedCamera?.scale) : nil
         return ZStack(alignment: .bottomTrailing) {
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
-                CityBackdropPaper(sample: world.skySample, doomsday: world.sky.omens.doomsday).equatable()
+                CityBackdropPaper(sample: world.skySample, doomsday: world.frame.directives.skyOmens.doomsday).equatable()
                 CityBackdropView(
                     scape: scape, staticPaths: staticPaths, geometrySignature: layout.content.geometry,
                     beat: world.frame.beat, sample: world.skySample, date: date, tier: mood.tier, wind: mood.wind,
                     cloudTravel: world.frame.cloudTravel, reduceMotion: reduceMotion,
-                    shootingStars: world.sky.stars, omens: world.sky.omens
+                    shootingStars: world.frame.fantasy.stars, omens: world.frame.directives.skyOmens
                 )
                 .equatable() }
             if let plate {
