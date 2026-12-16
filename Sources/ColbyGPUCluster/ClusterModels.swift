@@ -106,6 +106,10 @@ enum NodeComputeKind: String, CaseIterable, Codable, Sendable {
         return partition == nil ? .gpu : .cpu
     }
 }
+struct NodeTrend: Codable, Hashable, Sendable {
+    var duty30m, duty3d, wear24h, thermal30m: Double?
+    var downSince: Date?
+}
 struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var id: String { name }
     let name: String
@@ -117,6 +121,8 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var partitions: [String] = []
     var lastBusyAt: Date?, lastJobEnd: Date?
     var schedulerState: String?, gpuUsageSource: String?
+    var trend: NodeTrend? = nil
+    var downSince: Date? { trend?.downSince }
     private var primaryGPU: GPUResource? {
         guard let first = gres.first else { return nil }
         return first.profile == "mig" ? gres.first { $0.profile != "mig" } ?? first : first
@@ -182,7 +188,8 @@ extension ClusterNode {
             cpu: values.optional(.cpu), memoryMB: values.optional(.memoryMB),
             kind: values.optional(.kind) ?? .gpu, partitions: values.optional(.partitions) ?? [],
             lastBusyAt: values.optional(.lastBusyAt), lastJobEnd: values.optional(.lastJobEnd),
-            schedulerState: values.optional(.schedulerState), gpuUsageSource: values.optional(.gpuUsageSource)
+            schedulerState: values.optional(.schedulerState), gpuUsageSource: values.optional(.gpuUsageSource),
+            trend: values.optional(.trend)
         )
     }
 }
@@ -245,6 +252,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var reservations: [ClusterReservation]? = nil
     var coverage: [String: SnapshotSectionCoverage]? = nil
     var terminalStates: [String: String]? = nil
+    var queue10m: Double? = nil
     static let empty = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
     static let optionalHubFields: Set<String> = ["capacity.topology", "capacity.telemetry", "leases.leases"]
     var missingHubSchedulerFields: [String] {
@@ -356,7 +364,7 @@ extension ClusterSnapshot {
             incomplete: values.required(.incomplete), topologyFingerprint: values.optional(.topologyFingerprint),
             cpuNodes: values.optional(.cpuNodes) ?? [], cpuPending: values.optional(.cpuPending) ?? [],
             reservationNodes: values.optional(.reservationNodes), reservations: values.optional(.reservations),
-            coverage: values.optional(.coverage)
+            coverage: values.optional(.coverage), queue10m: values.optional(.queue10m)
         )
     }
 }

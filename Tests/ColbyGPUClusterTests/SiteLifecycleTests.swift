@@ -27,6 +27,20 @@ final class SiteLifecycleTests: XCTestCase {
         ledger.reconcile(scape: scape, observation: obs, clusterID: cluster, date: date ?? obs.snapshot.generatedAt)
     }
 
+    func testPublishedOutageUsesCensusCutoffAndSurvivesRestart() throws {
+        for (offset, age) in [(-86_400.0, 86_400.0), (60, 0)] {
+            var snapshot = observation(0).snapshot
+            snapshot.nodes[0] = ClusterNode(name: "n1", gres: snapshot.nodes[0].gres, state: "down", status: .drain, stateLabel: "Down", jobs: [])
+            snapshot.nodes[0].trend = .init(downSince: origin.addingTimeInterval(offset))
+            let scape = CityScape.build(snapshot: snapshot)
+            let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }?.id)
+            for _ in 0..<2 {
+                let sites = apply(SiteLifecycleLedger(), .init(snapshot: snapshot), scape: scape)
+                XCTAssertEqual(sites[id]?.downFor, age)
+            }
+        }
+    }
+
     func testGreenCurve() {
         let samples: [(Double, Double)] = [(0, 0), (1800, 0.106), (7200, 0.247), (21_600, 0.394),
                                           (86_400, 0.598), (604_800, 0.894), (1_209_600, 1), (2_419_200, 1)]

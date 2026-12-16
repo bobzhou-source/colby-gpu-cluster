@@ -18,6 +18,73 @@ final class StatusFeedMapperTests: XCTestCase {
 
     // MARK: - Fixture mapping
 
+    func testLegacyFeedKeepsSnapshotBytesAndRoundTrips() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[
+          {"name":"legacy","state":"idle","gpu_type":"L4","gpus_total":2,"gpus_used":0}
+        ],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8),
+                                                     now: Date(timeIntervalSinceReferenceDate: 0))
+        XCTAssertNil(snapshot.queue10m)
+        XCTAssertNil(try XCTUnwrap(snapshot.nodes.first).trend)
+
+        // Sorted W32 cache bytes for this row; absent signals must not add even null keys.
+        let expected = #"{"cpuNodes":[],"cpuPending":[],"generatedAt":0,"incomplete":[],"nodes":["#
+            + #"{"gres":[{"count":2,"gpuType":"L4","profile":"l4","used":0,"vramGB":24}],"#
+            + #""jobs":[],"kind":"gpu","name":"legacy","partitions":[],"schedulerState":"idle","#
+            + #""state":"idle","stateLabel":"Idle","status":"idle"}],"pending":[],"queuePublished":true}"#
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let encoded = try encoder.encode(snapshot)
+        XCTAssertEqual(encoded, Data(expected.utf8))
+        XCTAssertEqual(try JSONDecoder().decode(ClusterSnapshot.self, from: encoded), snapshot)
+    }
+
+    func testPartialNodeTrendKeepsOnlyPublishedDuty() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[
+          {"name":"n1","state":"mixed","gpus_total":2,"gpus_used":1,
+           "trend":{"duty_30m":0.82}}
+        ],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        XCTAssertEqual(snapshot.nodes.first?.trend,
+                       NodeTrend(duty30m: 0.82, duty3d: nil, wear24h: nil, thermal30m: nil, downSince: nil))
+        XCTAssertNil(snapshot.queue10m)
+    }
+
+    func testDirtyNodeTrendsDropInvalidFieldsAndClampNumbers() throws {
+        let payload = """
+        {"schema":"colby-gpu-status/1","nodes":[
+          {"name":"mixed-trend","state":"down","gpus_total":1,"gpus_used":0,
+           "trend":{"duty_30m":-1,"duty_3d":7,"wear_24h":0.44,"thermal_30m":0.58,
+                    "down_since":"2001-01-01T00:00:00-05:00"}},
+          {"name":"invalid-trend","state":"down","gpus_total":1,"gpus_used":0,
+           "trend":{"duty_30m":"NaN","duty_3d":"0.5","wear_24h":{"sample":0.8},
+                    "thermal_30m":true,"down_since":"not a timestamp","future_key":0.25}}
+        ],"jobs":[]}
+        """
+        let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+        let mixed = try XCTUnwrap(snapshot.nodes.first { $0.name == "mixed-trend" })
+        XCTAssertEqual(mixed.trend, NodeTrend(duty30m: 0, duty3d: 1, wear24h: 0.44, thermal30m: 0.58,
+                                             downSince: Date(timeIntervalSinceReferenceDate: 18_000)))
+        XCTAssertNil(try XCTUnwrap(snapshot.nodes.first { $0.name == "invalid-trend" }).trend)
+    }
+
+    func testQueueTrendAcceptsOnlyNumbersAndClampsItsRange() throws {
+        let cases: [(json: String, expected: Double?)] = [
+            ("0.37", 0.37), ("-1", 0), ("7", 2), (#""0.37""#, nil), ("true", nil), ("{}", nil)
+        ]
+        for row in cases {
+            let payload = """
+            {"schema":"colby-gpu-status/1","nodes":[],"jobs":[],"cluster_trend":{"queue_10m":\(row.json)}}
+            """
+            let snapshot = try StatusFeedMapper.snapshot(from: Data(payload.utf8))
+            XCTAssertEqual(snapshot.queue10m, row.expected, row.json)
+        }
+    }
+
     func testFixtureDecodesTierOccupancyAndStates() throws {
         let snapshot = try fixtureSnapshot()
 

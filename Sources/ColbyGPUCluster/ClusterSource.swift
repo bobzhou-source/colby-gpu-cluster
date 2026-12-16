@@ -238,11 +238,12 @@ enum StatusFeedMapper {
             ?? (inferStaleLeases && !incomplete.contains("leases.leases") ? leases?.compactMap { lease(from: $0, requireTerminal: true) } : nil)
         let reservations = coverage == nil || coverage?["reservations"]?.status == .complete
             ? (document["reservations"] as? [Any]).map(parseReservations) : nil
+        let queue10m = boundedNumber((document["cluster_trend"] as? [String: Any])?["queue_10m"], upper: 2)
         return ClusterSnapshot(generatedAt: timestamp ?? now, nodes: nodes, pending: pending.gpu,
             queuePublished: published, jobsScope: scope, leases: leases?.compactMap { lease(from: $0) }, staleLeases: staleLeases,
             telemetry: telemetry, incomplete: incomplete, topologyFingerprint: string(document["topology_fingerprint"]),
             cpuNodes: cpuNodes, cpuPending: cpuPending, reservationNodes: reservations?.nodesByName,
-            reservations: reservations?.windows, coverage: coverage)
+            reservations: reservations?.windows, coverage: coverage, queue10m: queue10m)
     }
     private static func parseReservations(_ rows: [Any]) -> ReservationFeed {
         var reservations = ReservationFeed()
@@ -295,7 +296,18 @@ enum StatusFeedMapper {
             memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"]),
             kind: resources.isEmpty ? .cpu : .gpu, partitions: partitions,
             lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
-            schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]))
+            schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]), trend: trend(entry["trend"]))
+    }
+    private static func trend(_ raw: Any?) -> NodeTrend? {
+        guard let fields = raw as? [String: Any] else { return nil }
+        let trend = NodeTrend(duty30m: boundedNumber(fields["duty_30m"]), duty3d: boundedNumber(fields["duty_3d"]),
+                              wear24h: boundedNumber(fields["wear_24h"]), thermal30m: boundedNumber(fields["thermal_30m"]),
+                              downSince: ISO8601Parsing.date(fields["down_since"]))
+        return trend == NodeTrend() ? nil : trend
+    }
+    private static func boundedNumber(_ raw: Any?, upper: Double = 1) -> Double? {
+        guard let value = jsonNumber(raw), value.isFinite else { return nil }
+        return min(upper, max(0, value))
     }
     private static func jobEnd(_ raw: Any?) -> Date? {
         if let epoch = jsonNumber(raw) ?? string(raw).flatMap(Double.init), epoch.isFinite { return Date(timeIntervalSince1970: epoch) }

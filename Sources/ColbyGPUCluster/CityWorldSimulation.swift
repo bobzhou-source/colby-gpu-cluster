@@ -1681,6 +1681,7 @@ final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { l
                     ? n.lastJobEnd.flatMap { $0 <= stamp ? $0 : nil } : nil
                 let tier = scheduled && host.tier == .quarantined ? nil : host.tier, state = occupancy(p, tier, fortified: host.planned || scheduled, jobEnd: jobEnd)
                 (next[id], uncertain) = (row.observe(state, tier, n, stamp, open[id], self.gap, jobEnd: jobEnd), state == .unknown)
+                if tier != nil, let began = n.downSince { row.down = max(0, stamp.timeIntervalSince(began)) }
                 if let seed = seeds[p.id] { (row.idle, row.down) = (state == .free ? seed.idle : 0, tier == nil ? nil : seed.down) }
                 row.fortified = host.planned ? true : nil }
             if row != old { (history[id], changed) = (row, true) }

@@ -38,6 +38,19 @@ final class ClusterSnapshotTests: XCTestCase {
         XCTAssertEqual(ClusterSnapshot.empty.menuBarAvailabilityText, "—")
     }
 
+    func testPersistedSnapshotRoundTripsTrendSignals() throws {
+        let node = ClusterNode(name: "n1", gpuType: "L4", profile: "l4", vramGB: 24, gpuCount: 2,
+                               state: "down", status: .drain, stateLabel: "Down", jobs: [])
+        let stamp = Date(timeIntervalSinceReferenceDate: 123_456)
+        var snapshot = ClusterSnapshot(generatedAt: stamp, nodes: [node], pending: [])
+        snapshot.nodes[0].trend = NodeTrend(duty30m: 0.82, duty3d: 0.71, wear24h: 0.44, thermal30m: 0.58,
+                                           downSince: stamp.addingTimeInterval(-3600))
+        snapshot.queue10m = 1.37
+
+        let encoded = try JSONEncoder().encode(snapshot)
+        XCTAssertEqual(try JSONDecoder().decode(ClusterSnapshot.self, from: encoded), snapshot)
+    }
+
     func testPartialSnapshotRibbonIgnoresOptionalHubSections() {
         var snapshot = ClusterSnapshot(generatedAt: .now, nodes: [], pending: [])
         XCTAssertNil(snapshot.partialSnapshotRibbonText)
@@ -196,7 +209,10 @@ final class ClusterSnapshotViewModelTests: XCTestCase {
         """
         var snapshot = try JSONDecoder().decode(ClusterSnapshot.self, from: Data(legacyJSON.utf8))
         XCTAssertNil(snapshot.topologyFingerprint)
-        XCTAssertEqual(snapshot.nodes.first?.kind, .gpu)
+        XCTAssertNil(snapshot.queue10m)
+        let node = try XCTUnwrap(snapshot.nodes.first)
+        XCTAssertEqual(node.kind, .gpu)
+        XCTAssertNil(node.trend)
         XCTAssertEqual(snapshot.freeGPUs, 2)
         XCTAssertTrue(snapshot.cpuNodes.isEmpty)
         snapshot.topologyFingerprint = String(repeating: "a", count: 64)
