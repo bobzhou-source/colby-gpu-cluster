@@ -15,17 +15,23 @@ enum CityPalette {
         var moonOpacity: Double { 1 - sunOpacity } }
     nonisolated(unsafe) static var pinnedDayFraction: Double?
     static let surfaceDaylightLift = 0.82
-    static func frame(date: Date, demo: Bool, beat: Double = 0, calendar: Calendar = .current, dayFraction: Double? = nil) -> CityPaletteFrame {
+    /// USNO low-precision sun from UTC: sunrise 0.25, noon 0.5, sunset 0.75, independent of the Mac's zone and DST.
+    static func solarDayFraction(_ date: Date, latitude: Double = 44.563, longitude: Double = -69.662) -> Double {
+        let rad = Double.pi / 180, days = date.timeIntervalSince1970 / 86_400, d = days - 10_957.5, g = (357.529 + 0.98560028 * d) * rad, q = 280.459 + 0.98564736 * d
+        let ecliptic = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * rad, obliquity = (23.439 - 3.6e-7 * d) * rad, dec = asin(sin(obliquity) * sin(ecliptic)), phi = latitude * rad, h0 = -0.833 * rad
+        let eqt = remainder(q - atan2(cos(obliquity) * sin(ecliptic), cos(ecliptic)) / rad, 360), hour = Motion.cycle(days + (longitude + eqt) / 360, period: 1) * 2 * .pi - .pi
+        let arc = acos(min(1, max(-1, (sin(h0) - sin(phi) * sin(dec)) / (cos(phi) * cos(dec))))), alt = asin(sin(phi) * sin(dec) + cos(phi) * cos(dec) * cos(hour))
+        if abs(hour) <= arc { return 0.5 + 0.25 * hour / arc }
+        let deep = max((abs(hour) - arc) / (.pi - arc), (acos(min(1, max(-1, sin(alt - h0) / cos(phi)))) - .pi / 2) / (.pi / 2))
+        return hour > 0 ? 0.75 + 0.25 * deep : 0.25 - 0.25 * deep }
+    static func frame(date: Date, demo: Bool, beat: Double = 0, dayFraction: Double? = nil) -> CityPaletteFrame {
         let key: Int
         if let pin = dayFraction ?? pinnedDayFraction { key = 2_000 + Int(Motion.cycle(pin, period: 1) * 10_000) } else if demo {
             key = 1_000 + Int(Motion.cycle(beat, period: 90))
-        } else {
-            let clock = calendar.dateComponents([.hour, .minute], from: date)
-            key = (clock.hour ?? 0) * 4 + (clock.minute ?? 0) / 15
-        }
+        } else { key = Int(solarDayFraction(date) * 96) % 96 }
         return CityPaletteFrame(key: key, sample: sample(for: key)) }
-    static func skySample(date: Date, demo: Bool, beat: Double, calendar: Calendar = .current) -> Sample {
-        sample(t: pinnedDayFraction ?? (demo ? beat / 90 : paletteDayFraction(date: date, calendar: calendar))) }
+    static func skySample(date: Date, demo: Bool, beat: Double) -> Sample {
+        sample(t: pinnedDayFraction ?? (demo ? beat / 90 : solarDayFraction(date))) }
     static func sample(for key: Int) -> Sample {
         if key >= 2_000 { return sample(t: Double(key - 2_000) / 10_000) }
         if key >= 1_000 { return sample(t: Double(key - 1_000) / 90) }

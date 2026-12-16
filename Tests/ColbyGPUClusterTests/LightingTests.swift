@@ -4,6 +4,34 @@ import XCTest
 
 @MainActor
 final class CityLightingTests: XCTestCase {
+    func testSolarClockColby() {
+        func solar(_ unix: Double) -> Double { CityPalette.solarDayFraction(Date(timeIntervalSince1970: unix)) }
+        for (unix, t) in [(1_765_887_000.0, 0.2506), (1_765_902_900, 0.5005), (1_765_918_800, 0.7503),
+                          (1_765_924_860, 0.8149), (1_782_088_080, 0.7507), (1_782_060_060, 0.5003)] {
+            XCTAssertEqual(solar(unix), t, accuracy: 0.004, "\(unix)")
+        }
+        let dusk = Date(timeIntervalSince1970: 1_765_924_860), frame = CityPalette.frame(date: dusk, demo: false)
+        XCTAssertEqual(frame.key, 78)
+        XCTAssertGreaterThanOrEqual(frame.sample.night, 0.70)
+        XCTAssertEqual(CityWindowLight(darkness: frame.sample.night).bucket, 3)
+        XCTAssertEqual(CityPalette.skySample(date: dusk, demo: false, beat: 0).t, solar(1_765_924_860), accuracy: 1e-8)
+        XCTAssertLessThan(CityPalette.sample(t: solar(1_765_904_400)).night, 0.01)
+        XCTAssertEqual(CityPalette.frame(date: dusk, demo: false, dayFraction: 0.55).key, 7_500)
+        var last = solar(1_767_225_600)
+        for day in 0..<365 {
+            var wraps = 0
+            for step in 1...144 {
+                let next = solar(1_767_225_600 + Double(day * 144 + step) * 600)
+                if next < last {
+                    XCTAssertGreaterThan(last - next, 0.98)
+                    wraps += 1
+                } else if last > 0.18 && next < 0.88 { XCTAssertLessThanOrEqual(next - last, 0.011) }
+                last = next
+            }
+            XCTAssertEqual(wraps, 1, "UTC day \(day)")
+        }
+    }
+
     func testBlockPowerFollowsSubstationIntegrity() throws {
         let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: date))

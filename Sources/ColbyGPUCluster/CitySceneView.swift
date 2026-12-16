@@ -905,9 +905,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let date = Date(), current = cameraFlight?.camera(at: date) ?? camera
         cameraFlight = animated && target != current ? CityCameraFlight(from: current, to: target, start: date) : nil
         if cameraFlight == nil { camera = target; updateBand() } } }
-func paletteDayFraction(date: Date, calendar: Calendar = .current) -> Double {
-    let local = date.timeIntervalSinceReferenceDate + Double(calendar.timeZone.secondsFromGMT(for: date)), days = local / 86_400
-    return days - floor(days) }
 struct CitySceneScrollOccluder: NSViewRepresentable {
     func makeNSView(context: Context) -> CitySceneScrollOccluderView { CitySceneScrollOccluderView() }
     func updateNSView(_ nsView: CitySceneScrollOccluderView, context: Context) {} }

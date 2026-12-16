@@ -1335,7 +1335,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       jobVehicle = true
     case .pickup: (paint, jobVehicle) = (0xc8aa63, false)
     case .ambient:
-      let coat = town[(hash / 10) % town.count], civilian = style == .taxi ? mix(0xdca746, coat, 0.16) : coat
+      let coat = town[(hash / 10) % town.count], civilian = style == .taxi ? CityVoxelCivic.mix(0xdca746, coat, 0.16) : coat
       paint = switch car.response {
       case .fire: 0xc82b25; case .military: 0x5b7541
       case .tow: 0xffbd34; case .utility: 0xf0a628
@@ -1386,13 +1386,12 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   private static let wheelBands: [[(z: Int, half: Int, height: Int)]] = [
     [(-4,2,1), (-3,3,1), (-2,4,4), (2,3,1), (3,2,1)], [(-5,2,1), (-4,4,2), (-2,5,4), (2,4,2), (4,2,1)], [(-6,2,1), (-5,4,1), (-4,5,2), (-2,6,4), (2,5,2), (4,4,1), (5,2,1)]
   ]
-  private static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 { CityVoxelCivic.mix(a, b, t) }
   struct Appearance { let paint: UInt32
     fileprivate let style: CityScale.Vehicle, lights: Int, packing, pennant: Bool, trailers: Int, jobVehicle: Bool, response: CityResponse?
     var cacheKey: String { "road-vehicle.\(response?.rawValue ?? style.rawValue).\(paint).\(lights)\(packing ? ".cargo" : "")\(pennant ? ".pennant" : "")\(trailers > 0 ? ".\(trailers)bay" : "")\(jobVehicle && style == .serviceTruck ? ".job" : "")" }
     func build() -> CityVoxelStack { var s = CityVoxelStack()
       let e = style.lengthTexels / 2 - 2, w = style.widthTexels / 2 - 2, axle = CityVoxelVehicles.axle(style), r = style == .serviceTruck ? 6 : 5
-      let tire = mix(rubber, 0x686571, 0.23), sill = mix(paint, base, 0.43), span = axle - r
+      let tire = CityVoxelCivic.mix(rubber, 0x686571, 0.23), sill = CityVoxelCivic.mix(paint, base, 0.43), span = axle - r
       let running = lights & 1 != 0, hazard = lights & 2 != 0, braking = lights & 4 != 0, height = style.heightTexels
       func metal(_ boxes: (Int, Int, Int, Int, Int, Int, UInt32)...) { for (x,y,z,b,d,h,c) in boxes { s.box(x,y,z,b,d,h,c, material: .metal) } }
       func shell(_ x: Int, _ end: Int, _ width: Int, _ z: Int, _ h: Int, _ c: UInt32, bevel b: Int = 2) { let d = (width - b) * 2
@@ -1402,8 +1401,8 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
       func wheel(_ x: Int, _ y: Int, _ radius: Int, _ depth: Int, _ c: UInt32) {
         for (z, half, h) in wheelBands[radius - 4] { s.box(x - half, y, r + z, half * 2, depth, h, c, ao: 21) } }
       func cab(_ rear: Int, _ front: Int, _ baseZ: Int, _ width: Int, _ c: UInt32, rake: Bool = false) {
-        let shadow = mix(glass, 0x202e3c, 0.30), windshield = mix(glass, 0xa1bab9, 0.18), slope = SIMD3<Float>(0.71,0,0.71)
-        let roof = mix(c, 0xf6e2b7, 0.21), frame = mix(c, base, 0.46), last = rake ? 2 : 3
+        let shadow = CityVoxelCivic.mix(glass, 0x202e3c, 0.30), windshield = CityVoxelCivic.mix(glass, 0xa1bab9, 0.18), slope = SIMD3<Float>(0.71,0,0.71)
+        let roof = CityVoxelCivic.mix(c, 0xf6e2b7, 0.21), frame = CityVoxelCivic.mix(c, base, 0.46), last = rake ? 2 : 3
         for i in 0...last { let x = rear + (rake ? i : 0), end = front - i * 2, z = baseZ + i * 2, w = width - (i == last ? 1 : 0), m = (x + end) / 2, depth = (w - 1) * 2
           s.box(x+1,1-w,z,end-x-2,depth,2,shadow, material: .glass)
           s.box(x,1-w,z,1,depth,2,rake ? shadow : frame, material: rake ? .glass : .metal, normal: rake ? .init(-0.86,0,0.51) : nil)
@@ -1415,7 +1414,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
               s.box(m+1,y,z,end-m-2,1,2,shade, material: .glass) } }
           if i == last { s.box(end,2-w,z+1,1,3,1,0x94b2b3, material: .glass, normal: slope)
             shell(x, end, w, z + 2, 1, roof, bevel: 1)
-            metal((x+2,1-w,z+3,end-x-4,depth,1,mix(roof,0xf3e3bf,0.13))) } }
+            metal((x+2,1-w,z+3,end-x-4,depth,1,CityVoxelCivic.mix(roof,0xf3e3bf,0.13))) } }
         for y in [-width-3,width+1] { metal((front-4,y,baseZ+1,3,2,2,frame), (front-4,y,baseZ+2,2,2,1,chrome), (front-4,y < 0 ? -width-1 : width,baseZ+1,1,1,1,frame)) } }
       metal((3-e,4-w,r-2,(e-3)*2,(w-4)*2,6,base))
       for sign in [-1,1] { let left = sign < 0, outer = (w + 1) * sign, hub = left ? outer - 1 : outer
@@ -1424,27 +1423,27 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
           wheel(x, hub, r - 1, 1, tire)
           metal((x-2,hub,r-1,4,1,2,chrome), (x-1,hub,r-2,2,1,4,chrome)) } }
       shell(-e, e, w, r * 2 - 1, 4, paint)
-      shell(1-e, e-1, w-1, r * 2 + 3, 2, mix(paint, 0xf2dfbc, 0.18))
+      shell(1-e, e-1, w-1, r * 2 + 3, 2, CityVoxelCivic.mix(paint, 0xf2dfbc, 0.18))
       switch style {
       case .sedan, .taxi:
-        let taxi = style == .taxi, z = height - (taxi ? 4 : 0), highlight = mix(paint, 0xe9d5b9, 0.26)
+        let taxi = style == .taxi, z = height - (taxi ? 4 : 0), highlight = CityVoxelCivic.mix(paint, 0xe9d5b9, 0.26)
         for (start, end) in [(1-e, -14), (12, e-2)] { shell(start, end, w-1, 14, 2, highlight) }
-        metal((16,-5,16,e-22,10,1,mix(highlight,paint,0.38)))
+        metal((16,-5,16,e-22,10,1,CityVoxelCivic.mix(highlight,paint,0.38)))
         cab(-21, 20, z-8, w-3, paint, rake: true)
-        for y in [-w-1, w] { metal((-2,y,11,1,1,3,mix(paint,base,0.40)), (-13,y,13,3,1,1,brass), (4,y,13,3,1,1,brass))
+        for y in [-w-1, w] { metal((-2,y,11,1,1,3,CityVoxelCivic.mix(paint,base,0.40)), (-13,y,13,3,1,1,brass), (4,y,13,3,1,1,brass))
           if taxi { for x in stride(from: 4-e, through: e-6, by: 4) { metal((x,y,11,2,1,1,base), (x+2,y,12,2,1,1,base)) } } }
         if taxi { metal((-7,-3,z,10,6,1,base))
           s.box(-6,-2,z+1,8,4,2,0xf1d692, material: .glass, emission: running ? 160 : 0)
           metal((-5,-1,z+3,6,2,1,0xffeac2)) }
       case .van:
-        let warm = mix(paint, 0xece2c8, 0.72), dark = mix(paint, 0x34343c, 0.40), roof = mix(warm, 0xf5efd9, 0.45)
+        let warm = CityVoxelCivic.mix(paint, 0xece2c8, 0.72), dark = CityVoxelCivic.mix(paint, 0x34343c, 0.40), roof = CityVoxelCivic.mix(warm, 0xf5efd9, 0.45)
         for (z,h,c,b) in [(14,5,paint,0), (19,height-22,warm,0), (height-3,2,roof,1)] { shell(b-e, 6+b, w-b, z, h, c) }
         metal((3-e,6-w,height-1,1+e,2*(w-6),1,warm))
         shell(5, e-2, w-1, 14, 3, paint)
         cab(5, e-5, 17, w-2, paint)
-        for y in [-w-1,w] { metal((4-e,y,17,e,1,1,dark), (7-e,y,19,e-6,1,2,paint), (-6,y,21,1,1,6,mix(warm,dark,0.40)),
-              (-3,y,22,4,1,1,brass), (-19,y,23,6,1,2,mix(warm,paint,0.68))) }
-        metal((-e-1,-9,20,1,18,7,mix(warm,paint,0.20)), (-e-2,-1,20,1,1,7,dark), (-e-2,-5,22,1,3,1,brass))
+        for y in [-w-1,w] { metal((4-e,y,17,e,1,1,dark), (7-e,y,19,e-6,1,2,paint), (-6,y,21,1,1,6,CityVoxelCivic.mix(warm,dark,0.40)),
+              (-3,y,22,4,1,1,brass), (-19,y,23,6,1,2,CityVoxelCivic.mix(warm,paint,0.68))) }
+        metal((-e-1,-9,20,1,18,7,CityVoxelCivic.mix(warm,paint,0.20)), (-e-2,-1,20,1,1,7,dark), (-e-2,-5,22,1,3,1,brass))
         if response == .utility {
           metal((4,-10,30,9,20,1,base), (-26,-9,31,22,2,2,dark), (-26,7,31,22,2,2,dark), (-25,-7,31,4,14,2,dark))
           lens(5,-9,31,7,18,3,amber)
@@ -1465,7 +1464,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
         lens(9,-12,33,10,11,4,hazard ? fireRed : fireWhite); lens(9,1,33,10,11,4,hazard ? fireWhite : fireBlue)
         for y in [-w+1,w-4] { lens(-e-1,y,23,1,3,3,hazard ? fireRed : fireBlue) }
       case .serviceTruck:
-        let z = height - 2, cabPaint = jobVehicle ? paint : mix(paint, 0x62715b, 0.45)
+        let z = height - 2, cabPaint = jobVehicle ? paint : CityVoxelCivic.mix(paint, 0x62715b, 0.45)
         let beacon = axle - 11, x = 2-e, rail = w-3, wood: UInt32 = 0x9f7652, cap: UInt32 = 0xceba8c
         shell(1, e-2, w, 16, 3, cabPaint)
         cab(2, e-9, z-10, w-2, cabPaint)
@@ -1484,7 +1483,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
           for y in [-rail-1,rail] { for i in stride(from: x+2, to: -6, by: 8) { metal((i,y,25,6,1,2,base), (i,y,19,6,1,5,cabPaint)) } }
         } else if packing { CityVoxelProps.packedCrate(&s, x: x+5, y: -7, z: 18, size: 12)
           CityVoxelProps.packedCrate(&s, x: -13, y: 1, z: 18, size: 8)
-        } else { metal((-16,-7,18,13,14,4,mix(cabPaint,base,0.22)), (-17,-7,22,14,14,1,cap), (-14,-8,19,2,1,3,brass), (x+12,0,18,8,6,4,base))
+        } else { metal((-16,-7,18,13,14,4,CityVoxelCivic.mix(cabPaint,base,0.22)), (-17,-7,22,14,14,1,cap), (-14,-8,19,2,1,3,brass), (x+12,0,18,8,6,4,base))
           s.box(x+13,1,22,6,4,1,wood, material: .wood) }
         for y in [-w-1,w] { for post in [x,x/2,-2] { metal((post,y < 0 ? -rail-1 : rail-1,17,2,2,5,base)) }
           metal((7,y,17,e-15,1,2,cap), (8,y,19,3,1,1,brass)) }

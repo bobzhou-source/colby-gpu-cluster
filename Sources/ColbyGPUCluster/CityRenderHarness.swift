@@ -1771,11 +1771,11 @@ enum TourCheck: String, CaseIterable {
             "panPlateRenders": plateMs.count, "panPlateMs": stats(plateMs),
         ] }
     /// `CityWorldSimulation.frame` alone, 120 consecutive 60 Hz ticks per map.
-    private static func simTick(ticks: Int, outbreak: Bool) -> [String: Any] {
+    private static func simTick(ticks: Int, outbreak: Bool) -> [String: Any] { pinned(0.55) {
         var report: [String: Any] = ["scenario": outbreak ? "sim-tick-outbreak" : "sim-tick"], violations: [String] = []
         for map in [CityRenderHarness.Fixture.colby, .demo] { let name = map.rawValue
             let (_, scape, staticPaths, director) = scene(for: map, isolated: outbreak), sample = CityPalette.frame(date: date, demo: false).sample
-            func tick(_ offset: Double) -> CityFrameState {
+            @MainActor func tick(_ offset: Double) -> CityFrameState {
                 director.frame(scape: scape, staticPaths: staticPaths, date: date + offset, band: .province,
                     reduceMotion: false, sample: sample) }
             let cold = captureTime { gridSize(tick(0)) }, fixedTicks = ticks / Int(60 * WorldClock.dt)
@@ -1854,7 +1854,7 @@ enum TourCheck: String, CaseIterable {
                 "parcelArrivalUs": arrivalStats, "parcelLoadPerStep": loads, "parcelScansPerStep": scans, "syntheticLandingsPerStep": landed,
                 "openingShots": shots, "peakCombatBodies": peak, "parcelsDropped": drops, "spillCount": spills] }
         report["violations"] = violations
-        return report } }
+        return report } } }
 @MainActor enum CityFrameProfiler {
     enum WorldPhase: Int, CaseIterable { case reconcile, configure, barriers, routes, orders, resolve, burn, parcels, containments }
     struct CombatTiming: Sendable {
