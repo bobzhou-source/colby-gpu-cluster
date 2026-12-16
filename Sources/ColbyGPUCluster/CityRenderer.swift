@@ -603,13 +603,13 @@ extension CityRenderer {
     let forest = cullForest(plan.visibleForest) { CitySceneStaticPaths.forestTreeProjectedBounds($0) }, shadowForest = cullForest(plan.shadowForest) { CitySceneStaticPaths.forestTreeShadowBounds($0) }
     queue.shadows.add { ctx in for tree in shadowForest where pass.painter.staticPaths.forestSurfaceZ(tree) == 0 { pass.caster.drawVoxelTreeShadow(context: &ctx, tree: tree, lollipop: false, z: 0) } }
     let shadows = queue.shadows, visible = plan.visibleRect, bodies = visible.cityInset(-8), interactive = hitSink != nil, detail = pass.opacity
-    func enqueueTree(_ tree: Tree, z: CGFloat, forest: Bool, in queue: inout DrawQueue) {
+    func enqueueTree(_ tree: Tree, z: CGFloat, forest: Bool, id: String = "", in queue: inout DrawQueue) {
       let model = TreeModel.model(for: tree), screen = model.visualBounds(tree, baseZ: z, includeWind: true)
       guard bodies.intersects(screen) else { return }
       // Only the trunk separates in depth, but the crown determines overlap.
       let box = Anchor3D(tree.x, tree.y, z).footprint(model.trunkRadius(tree), model.height(tree)), body = interactive ? model.visualBounds(tree).offsetBy(dx: 0, dy: -z * Iso.fz) : nil
       let target = body.map { treeHit(tree, $0) }
-      queue.enqueue(.init(sortKey: box.centroidKey, box: box, screenBounds: screen, projectedVisualBounds: body, hitTarget: target)) { ctx in
+      queue.enqueue(.init(id: id, sortKey: box.centroidKey, box: box, screenBounds: screen, projectedVisualBounds: body, hitTarget: target)) { ctx in
         if forest, z > 0, let surface = pass.painter.staticPaths.forestShadowReceiver(tree) { var shelf = ctx.clipped(surface)
           let pad = xy(tree.x, tree.y).citySquare(6)
           pass.field.drawPools(context: &shelf, receiver: .init(footprint: pad, elevation: z, material: .bedrock)) {
@@ -626,14 +626,17 @@ extension CityRenderer {
         continue }
       let court = carcosaCourt(on: plot, pass), vacant = vacantLot(for: plot)
       let z = court == nil && power.stage(for: plot.id) == .reclaimed ? 0 : Units.plotSlabHeight
-      let slab = WorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z1: z)
-      let bounds = vacant.map { _ in slab.projectedBounds.padded(0, CitySiteSuccession.vacantHeight * Iso.fz) }
+      let trees = vacant == nil ? [] : CitySiteSuccession.trees(for: plot, green: power.sites[plot.id]?.green ?? 0)
+      let slab = WorldBox(x: plot.x, y: plot.y, w: plot.w, d: plot.d, z1: vacant == nil ? z : CitySiteSuccession.vacantHeight)
       // Plot visibility includes tall roofs. Don't shade a podium entirely below the viewport.
-      if bodies.intersects(bounds ?? slab.projectedBounds) {
-        queue.enqueue(Entity(sortKey: plot.x + plot.y, box: slab, screenBounds: bounds, hitTarget: interactive ? .plot(plot.id) : nil, hitsProjectedBox: interactive)) { ink in
+      if bodies.intersects(slab.projectedBounds) {
+        queue.enqueue(Entity(sortKey: plot.x + plot.y, box: slab, hitTarget: interactive ? .plot(plot.id) : nil, hitsProjectedBox: interactive)) { ink in
           if let vacant { pass.painter.drawVacantLot(&ink, plot, vacant)
-            pass.painter.drawPlotDecals(ink, plot, pass, z: 0) }
+            pass.painter.drawPlotDecals(ink, plot, pass, z: 0)
+            if !trees.isEmpty { var ground = ink.clipped(plot.pad(at: 0))
+              for tree in trees { caster.drawVoxelTreeShadow(context: &ground, tree: tree, lollipop: false, z: 0) } } }
           else { pass.painter.drawPlotSlab(&ink, plot, pass, shadows: shadows, court: court) } } }
+      for (i, tree) in trees.enumerated() { enqueueTree(tree, z: 0, forest: false, id: "succession.tree.\(plot.id).\(i)", in: &queue) }
       guard vacant == nil, !isSurveyed(plot.id) else { continue }
       for building in visiblePavilions(for: plot) {
         let pavilion = voxelPavilion(plot, building, sample, densityStage(for: plot)), model = pavilion.plan, box = model.physicalBounds
@@ -710,9 +713,10 @@ extension CityRenderer {
     court?.intersects(xy(tree.x, tree.y).citySquare(TreeModel.model(for: tree).canopyRadius(tree))) == true }
   private func drawVacantLot(_ ink: inout CanvasInk, _ plot: CityPlot, _ stage: AbandonmentStage) {
     let scale = CitySiteSuccession.scale, w = Units.texels(plot.w / scale), d = Units.texels(plot.d / scale), seed = Self.byteHash(plot.id) & 3
-    let growth = CitySiteSuccession.Growth(power.sites[plot.id]?.green ?? 0, area: w * d)
-    drawVoxel(context: &ink, key: "site.vacant.\(w).\(d).\(stage.rawValue).\(seed).\(growth.weeds).\(growth.moss).\(growth.saplings).\(growth.canopy)", at: project(plot.x, plot.y),
-              scale: scale, nearbyLights: false) { CitySiteSuccession.vacant(width: w, depth: d, stage: stage, variant: seed, growth: growth) } }
+    let site = power.sites[plot.id], down = (site?.downFor ?? 0) >= 7200
+    let growth = CitySiteSuccession.Growth(site?.green ?? 0, area: w * d)
+    drawVoxel(context: &ink, key: "site.vacant.\(w).\(d).\(stage.rawValue).\(down).\(seed).\(growth.weeds).\(growth.moss).\(growth.saplings)", at: project(plot.x, plot.y),
+              scale: scale, nearbyLights: false) { CitySiteSuccession.vacant(width: w, depth: d, stage: stage, down: down, variant: seed, growth: growth) } }
   func visiblePavilions(for plot: CityPlot) -> [BuildingSpec] {
     guard power.stage(for: plot.id) != .reclaimed, vacantLot(for: plot) == nil, !isSurveyed(plot.id) else { return [] }
     let stage = densityStage(for: plot)
@@ -892,18 +896,15 @@ extension CityRenderer {
       for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) && !touchesCourt(tree, court) {
         if let crater = worldSnapshot?.craters[plot.id], crater.cityDistance(xy(tree.x, tree.y)) < (worldSnapshot?.plots[plot.id]?.craterRadius ?? 0) { continue }
         caster.drawVoxelTreeShadow(context: &ink, tree: tree, lollipop: false, z: z) } }
-    if decay == .reclaimed, court == nil { drawSuccession(context: &context, plot: plot, z: 0, stage: decay, site: power.sites[plot.id])
-      drawPlotDecals(context, plot, pass, z: 0)
+    if decay == .reclaimed, court == nil { drawPlotDecals(context, plot, pass, z: 0)
       var meadow = context.clipped(plot.pad(at: 0))
       return treeCasts(&meadow, 0) }
     let tier = ruinTier(for: plot), cleared = isSurveyed(plot.id), ruined = court != nil || tier?.dark == true || decay == .derelict || worldSnapshot?.craters[plot.id] != nil
     let slabZ = Units.plotSlabHeight, w = Units.texels(plot.w), d = Units.texels(plot.d), h = Units.texels(slabZ), detailed = !ruined && !cleared
     decal(context, "plot.podium.\(w).\(d).\(h).\(ruined).\(detailed)", project(plot.x, plot.y)) {
       Props.plotPodium(width: w, depth: d, height: h, ruined: ruined, detailed: detailed) }
-    if !cleared {
-      if let ruin = court != nil ? .collapsed : tier, court != nil || ruin.dark && decay < .overgrown {
-        drawRuinPodium(&context, plot: plot, z: slabZ, tier: ruin, sample: sample) }
-      if court == nil { drawSuccession(context: &context, plot: plot, z: slabZ, stage: decay, site: power.sites[plot.id]) } }
+    if !cleared, let ruin = court != nil ? .collapsed : tier, court != nil || ruin.dark && decay < .overgrown {
+      drawRuinPodium(&context, plot: plot, z: slabZ, tier: ruin, sample: sample) }
     let plazaTop = plot.pad(at: slabZ)
     guard pass.visible.cityInset(-1).intersects(plazaTop.boundingRect) else { return }
     var receiver = context.clipped(plazaTop)
@@ -1241,7 +1242,9 @@ extension CityRenderer {
     case .planter(let seed):
       let variant = (seed >> 8) & 3, wilted = ruinClearsLeisure(at: xy(prop.x, prop.y))
       return .init("prop.planter.\(variant).\(wilted)") { Props.planter(variant: variant, wilted: wilted) } } }
-  private static let campTentVoxelKeys = (0..<3).map { "camp-tent-\($0)" }, occupiedCampTentVoxelKeys = (0..<3).map { "camp-tent-\($0).occupied" }, campBenchVoxelKeys = (0..<2).map { "camp-bench-\($0)" }
+  private static let campTentVoxelKeys = ["camp-tent-0", "camp-tent-1", "camp-tent-2"]
+  private static let occupiedCampTentVoxelKeys = ["camp-tent-0.occupied", "camp-tent-1.occupied", "camp-tent-2.occupied"]
+  private static let campBenchVoxelKeys = ["camp-bench-0", "camp-bench-1"]
   func visitCamps(in visible: CGRect, _ visit: (Int, CitySceneStaticPaths.Campground) -> Void) { let keepout = staticPaths.canyon?.rim.cityInset(-6)
     for (i, camp) in staticPaths.campgrounds.enumerated() where visible.contains(camp.center.cityProjection) && keepout?.contains(camp.center) != true { visit(i, camp) } }
   func campState(_ i: Int, _ camp: CitySceneStaticPaths.Campground, _ frame: CityFrameState, _ date: Date) -> CityCampgroundState {
@@ -1251,23 +1254,26 @@ extension CityRenderer {
     if storm { grass = RGB.mix(grass, Self.stormWashInk, Self.stormWashOpacity(night: night)) }
     let color = grass.color.opacity(0.74)
     visitCamps(in: pass.visible.padded(44, 24)) { _, camp in Grid.wash(&context, at: camp.center.cityProjection, rx: 40, ry: 20, color: color) } }
+  nonisolated private static let logCamps = ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] == "1"
   // Sort tents, logs and hearth independently so campers can sit behind them.
   private func enqueueCampgrounds(_ pass: Pass, into queue: inout DrawQueue) {
     typealias Layout = CityCampgroundLayout
     visitCamps(in: pass.visible.padded(48, 42)) { index, camp in
-      let frame = pass.frame, state = campState(index, camp, frame, pass.date), angle = camp.headingStep
-      @MainActor func part(_ id: String, _ piece: Layout.Part, _ model: Model, pack: Bool = false, shadow: Model? = nil, after: CityLiveDraw? = nil) {
+      let frame = pass.frame, state = campState(index, camp, frame, pass.date), angle = camp.headingStep, prefix = "campground-\(index)-"
+      let clearance = Self.logCamps ? Layout.tents.lazy.map { camp.tentHearthClearance(camp.worldRect($0).cityInset(-Layout.guyRopePadding)) }.min()! : 0
+      func loggedID(_ id: String, _ key: String) -> String {
+        let name = prefix + id
+        if Self.logCamps {
+          print("campground.parts \(name) -> \(key) heading=\(angle) minTentClearance=\(clearance)")
+          precondition(!id.hasPrefix("bench-") || key == "camp-\(id)", "\(name) has model key \(key)") }
+        return name }
+      @MainActor func part(_ id: String, _ piece: Layout.Part, _ model: Model, pack: Bool = false, shadow: Model? = nil) {
         let base = camp.worldRect(piece), rect = pack ? base.union(camp.worldRect(piece.backpack)) : base
-        let box = WorldBox(rect, height: piece.height), entity = Entity("campground-\(index)-\(id)", .init(rect.midX, rect.midY),
+        let box = WorldBox(rect, height: piece.height), entity = Entity(loggedID(id, model.key), .init(rect.midX, rect.midY),
           box: box, order: box.centroidKey, visual: box.projectedBounds.cityInset(-2), target: .campground(index))
-        pass.sprites.put(&queue, entity, model, at: xy(base.midX, base.midY).cityProjection, angle: angle, scale: Units.campgroundScale, silhouette: shadow, after: after) }
-      let hearth = Model("camp-hearth") { Props.campHearth() }; let fire = state.fireIntensity > 0 ? Model("campfire-coals", Props.campfireCoals) : hearth
-      var flame: CityLiveDraw?
-      if state.fireIntensity >= Props.campfireCoalsThreshold {
-        let seconds = pass.time + Double(camp.seed % 251) / 29, ember = Anchor3D(camp.center, Props.campfireCoalHeight)
-        let plume = VolumetricPlume(reduceMotion ? 0 : seconds, frame.mood.wind), flash = sin((state.stokeProgress ?? 0) * .pi)
-        flame = { plume.fire($0, ember, size: 0.39 + flash * 0.13, strength: unit(state.fireIntensity * 1.35 + flash * 0.18)) } }
-      part("fire", Layout.hearth, fire, shadow: hearth, after: flame)
+        pass.sprites.put(&queue, entity, model, at: base.cityCenter.cityProjection, angle: angle, scale: Units.campgroundScale, silhouette: shadow) }
+      let hearth = Model("camp-hearth", Props.campHearth)
+      part("fire", Layout.hearth, state.fireIntensity > 0 ? Model("campfire-coals", Props.campfireCoals) : hearth, shadow: hearth)
       for entry in state.entries { let i = entry.slot, tent = Layout.tents[i]
         if entry.packing(at: pass.date) {
           part("bedroll-\(i)", .init(center: tent.center, half: Layout.bedroll.half, height: Layout.bedroll.height), .init("camp-bedroll", Props.campBedroll))
@@ -1275,9 +1281,19 @@ extension CityRenderer {
           let plain = Model(Self.campTentVoxelKeys[i]) { Props.campTent(index: i) }
           let model = frame.policy.campersOutside ? plain : Model(Self.occupiedCampTentVoxelKeys[i]) { Props.campTent(index: i, occupied: true) }
           part("tent-\(i)", tent, model, pack: true, shadow: plain) } }
-      guard state.tentCount > 0 else { return }
-      for (i, bench) in Layout.benches.enumerated() { part("bench-\(i)", bench, .init(Self.campBenchVoxelKeys[i]) { Props.campBench(index: i) }) }
-      part("thermos", Layout.thermos, .init("camp-thermos", Props.campThermos)) } }
+      if state.tentCount > 0 {
+        for (i, bench) in Layout.benches.enumerated() { part("bench-\(i)", bench, .init(Self.campBenchVoxelKeys[i]) { Props.campBench(index: i) }) }
+        part("thermos", Layout.thermos, .init("camp-thermos", Props.campThermos)) }
+      if state.fireIntensity >= Props.campfireCoalsThreshold {
+        let seconds = pass.time + Double(camp.seed % 251) / 29, ember = Anchor3D(camp.center, Props.campfireCoalHeight)
+        let plume = VolumetricPlume(reduceMotion ? 0 : seconds, frame.mood.wind), flash = sin((state.stokeProgress ?? 0) * .pi)
+        let box = camp.worldRect(Layout.hearth).cityBox(0.4, 1.6)
+        queue.enqueue(.init(loggedID("plume", "campfire-plume"), ember, box: box, bounds: box.projectedBounds.padded(10, 10))) {
+          plume.fire($0, ember, size: 0.39 + flash * 0.13, strength: unit(state.fireIntensity * 1.35 + flash * 0.18)) } }
+      if Self.logCamps {
+        let tentPrefix = prefix + "tent-", rendered = queue.entities.lazy.map(\.id).filter { $0.hasPrefix(tentPrefix) }.sorted()
+        let expected = state.entries.filter { $0.pack == nil }.map { tentPrefix + "\($0.slot)" }.sorted()
+        precondition(rendered == expected && clearance >= Layout.hearthClearance, "\(prefix) tents \(rendered), expected \(expected); clearance \(clearance)") } } }
   func streetLampLevel(at point: CGPoint) -> Double { let stage = roadCondition?.lampStage(at: point) ?? .maintained
     guard stage < .overgrown, !power.lampOut(point) else { return 0 }
     return stage == .weathered ? 0.55 : 1 }

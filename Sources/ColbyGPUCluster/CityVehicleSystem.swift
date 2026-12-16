@@ -225,6 +225,7 @@ struct CrewRoutes: Sendable {
   let depot: CGRect
   private let network: CityRoadNetwork, streets: [CityRoadNetwork.Segment], routes: CityRoadNetwork.DrivingRoutes?
   private let obstructions, stopBounds: Index, valley: CGRect?, gate: CGPoint?
+  private let golemKeepouts: [CGRect], ground: CGRect
   private struct Destination: Hashable { let point: CGPoint, role: CityResponse, alternate: Bool, breach, home: CGPoint? }
   private let recent = OSAllocatedUnfairLock(initialState: [Destination: [LaneEdge]]())
   init(scape: CityScape, paths: CitySceneStaticPaths) { let network = scape.roadNetwork, placement = paths.placement
@@ -254,14 +255,30 @@ struct CrewRoutes: Sendable {
         if rank < score, !obstructions.intersectsAny(box) { (apron, score) = (box, rank) } } }
     (self.network, depot, self.streets, self.valley, self.gate) = (network, apron, streets, valley, gate)
     (self.obstructions, stopBounds) = (obstructions, stops)
+    (golemKeepouts, ground) = (paths.golemKeepouts, paths.groundWorldBounds)
     routes = apron.isNull ? nil : .init(network: network, origin: apron.cityCenter,
       closures: valley.map { CityRoadClosures(footprints: [$0]) } ?? .empty) }
   private func projection(_ p: CGPoint, on road: CityRoadNetwork.Segment) -> CGPoint {
     road.point(along: max(road.range.lowerBound, min(road.range.upperBound, road.station(p)))) }
   func homeLane(near p: CGPoint) -> LaneEdge {
-    var a = p, b = p.cityShift(.init(dx: 1, dy: 0), 1), rank = CGFloat.infinity
-    for road in streets { let q = projection(p, on: road), distance = p.cityDistance(q)
-      if distance < rank { (a, b, rank) = (q, q == road.b ? road.a : road.b, distance) } }
+    let body = golemKeepouts.isEmpty ? CGRect.null : CityVoxelTitan.resting.projectedBounds(at: .zero)
+    let crops = golemKeepouts.map { $0.cityBox(0, CityScale.plotSlabHeight).projectedBounds }
+    func overlaps(_ q: CGPoint) -> Bool {
+      guard !crops.isEmpty else { return false }
+      let p = q.cityProjection
+      return crops.contains(where: body.offsetBy(dx: p.x, dy: p.y).intersects) }
+    var a = p, b = p.cityShift(.init(dx: 1, dy: 0), 1), rank = (2, CGFloat.infinity)
+    func consider(_ q: CGPoint, toward end: CGPoint) {
+      let target = golemKeepouts.isEmpty ? end : q.cityShift(q.cityUnit(to: end), min(1, q.cityDistance(end)))
+      guard !golemKeepouts.contains(where: { $0.contains(q) || $0.contains(target) }) else { return }
+      let score = (overlaps(q) || overlaps(target) ? 1 : 0, p.cityDistance(q))
+      if score < rank { (a, b, rank) = (q, target, score) } }
+    for road in streets { let q = projection(p, on: road)
+      consider(q, toward: q == road.b ? road.a : road.b)
+      if !golemKeepouts.isEmpty { consider(road.a, toward: road.b); consider(road.b, toward: road.a) } }
+    // Use the scenic slab margin when every paved berth overlaps a subject.
+    if !golemKeepouts.isEmpty, rank.0 > 0 {
+      for q in [p] + ground.cityInset(8).cityCorners { consider(q, toward: q.cityShift(.init(dx: 1, dy: 0), 1)) } }
     return .init(a, b, reversing: false) }
   func route(to focus: CGPoint, role: CityResponse, slot: Int, breach: CGPoint? = nil, home: CGPoint? = nil, crews: [Crew] = []) -> [LaneEdge] {
     let alternate = slot.isMultiple(of: 2), key = Destination(point: focus, role: role, alternate: alternate, breach: breach, home: home)

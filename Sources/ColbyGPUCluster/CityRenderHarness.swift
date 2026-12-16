@@ -252,7 +252,16 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
                 snapshot = try drainedSnapshot(snapshot, node: node) }
             if let seconds = options.jobElapsedSeconds { snapshot = withRunningElapsed(snapshot, seconds: seconds) } }
         var scape = cycle?.scape ?? CityScape.build(snapshot: snapshot)
-        let staticPaths = cycle?.paths ?? CitySceneStaticPaths(scape: scape)
+        let requestedSubjects = options.values["--city-subject-plots"]
+        let checksCoverage = cycle == nil && (requestedSubjects != nil || shot.hasPrefix("w33-")
+            || ["w32-green-continuum", "w32-allocated-underused", "w32-down-curve", "w32-camp-laidoff"].contains(shot))
+        let subjectCamp = checksCoverage && (shot.hasSuffix("-camp-laidoff") || options.focuses("camp"))
+        let names = Set((requestedSubjects ?? options.values["--city-focus"] ?? "").split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) })
+        let subjectPlots: Set<String> = checksCoverage ? Set(scape.plots.lazy.filter { names.isEmpty || names.contains($0.id) || names.contains($0.node.name) }.map(\.id)) : []
+        if requestedSubjects != nil, !checksCoverage || names.isEmpty || !names.allSatisfy({ name in scape.plots.contains { $0.id == name || $0.node.name == name } }) {
+            throw ArgumentError("--city-subject-plots requires a non-cycle capture and valid comma-separated plot IDs or host names") }
+        let staticPaths = cycle?.paths ?? CitySceneStaticPaths(scape: scape, subjectPlots: subjectPlots, subjectCamp: subjectCamp)
         let idleHours = [0.0, 0.5, 6, 24, 168], milestones = scenario == "lifecycle" ? [18, 23, 29, 35] : [4, 9, 14, 20]
         func observe(_ input: ClusterSnapshot, in world: CityScape, settled: Bool, crashes: [Crash] = []) {
             if scenario == "incidents" || scenario != "w32-down-curve" && (options.fantasy == .yellowKing || options.fantasy == .eldritch) {
@@ -379,6 +388,11 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
                 scale: fixedScale.clamped(to: CityCamera.minimumScale...CityCamera.scaleRange.upperBound), in: options.size)
         } else if options.zoom != 1 { camera.zoom(by: options.zoom, anchor: viewportCenter) }
         let overview = camera, band = ZoomBand(scale: camera.scale), frame = tick(0, band, paletteFrame)
+        if scenario.hasSuffix("-green-continuum") {
+            let counts = scape.plots.map { CitySiteSuccession.trees(for: $0, green: director.sites[$0.id]?.green ?? 0).count }
+            print("succession.trees", Dictionary(uniqueKeysWithValues: zip(scape.plots.map(\.id), counts)))
+            guard counts.count == 6, counts.prefix(3).allSatisfy({ $0 == 0 }), counts[3] >= 1, counts[4] >= 5, counts[5] == 7 else { throw ArgumentError("Invalid canopy: \(counts)") } }
+        if scenario.hasSuffix("-camp-laidoff"), staticPaths.campgrounds.indices.map({ director.campground.count($0) }).max() != 6 { throw ArgumentError("Expected three tents") }
         if let focusNode = options.values["--city-focus"] ?? drill?.node {
             guard let plot = scape.plots.first(where: { $0.id == focusNode || $0.node.name == focusNode }) else {
                 throw ArgumentError("No plot matches --city-focus \(focusNode)") }
@@ -439,7 +453,7 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
             guard let point = fantasyHoverPoint(frame.fantasy, agents: frame.agents, kind: kind) else {
                 throw ArgumentError("No \(kind.rawValue) in this frame to hover over") }
             hoverPoint = cameraSnapshot.apply(point) }
-        let hitSink = hoverPoint == nil ? nil : CitySceneHitSink()
+        let hitSink = hoverPoint == nil && !checksCoverage ? nil : CitySceneHitSink()
         let queuePlot = options.values["--city-queue-hud"].flatMap { name in scape.plots.first { $0.node.name == name } }
         var surface = Surface(renderer, snapshot: snapshot, size: options.size, scale: options.renderScale)
         func refreshRenderer(interacting: Bool) {
@@ -452,6 +466,7 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
         var plate: CityBaseFrame?, trace = Data(), loggedWorld: WorldSnapshot?
         var auditedElapsed = 0.0, loggedViolations = Set<String>()
         let audit = ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] == "1" ? TourCheck.Audit() : nil
+        var maxCoverage: CGFloat = 0
         func image(_ index: Int, _ count: Int) throws -> CGImage {
             let elapsed = options.speed * Double(index) / Double(options.fps), date = options.date + elapsed, u = Double(index) / Double(max(1, count - 1))
             if let end = options.endFraction { CityPalette.pinnedDayFraction = options.dayFraction + (end - options.dayFraction) * u }
@@ -519,13 +534,59 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
             let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: options.size)
             if plate.map({ CityBaseLayerPolicy.covers($0.key, desired: request.key, visible: visible, scale: camera.scale) }) != true {
                 plate = CityGroundPlate.render(request) }
+            var coverage = (subject: "", actor: "", fraction: CGFloat(0))
+            let priorAudit = CityLiveQueue.audit
+            defer { CityLiveQueue.audit = priorAudit }
+            var inspect: ((CitySceneEntity) -> Void)?
+            if checksCoverage {
+                var crops = scape.plots.compactMap { subjectPlots.contains($0.id) ? ($0.id, CitySceneStaticPaths.renderBounds(for: $0)) : nil }
+                var campers = Set<String>()
+                if subjectCamp, let i = staticPaths.campgrounds.indices.max(by: { state.campground.count($0) < state.campground.count($1) }) {
+                    let camp = staticPaths.campgrounds[i], parts = CityCampgroundLayout.tents + CityCampgroundLayout.gear
+                    crops.append(("camp-\(i)", parts.reduce(CGRect.null) { $0.union(camp.worldRect($1).cityBox(0, $1.height).projectedBounds) }))
+                    campers = Set(state.campground.tents(i).map(\.plot)) }
+                let displayCamera = CityRenderer.impactCamera(camera, size: options.size, band: band, fantasy: state.fantasy,
+                    reduceMotion: renderer.reduceMotion, interacting: renderer.isInteracting)
+                let display = CityBaseLayerPolicy.visibleProjectedRect(camera: displayCamera, viewport: options.size)
+                let owners = state.agents.reduce(into: [String: String]()) { $0[$1.id] = $1.plotID }
+                var actors = Set(w.crews.map(\.id) + [state.vehicles.ferry.id, "river-rowboat"])
+                state.vehicles.forEachRoadVehicle { actors.insert($0.id) }
+                inspect = { entity in
+                    let owner: String?
+                    switch entity.hitTarget {
+                    case let .agent(id)?: owner = owners[id]
+                    case .fantasy(.yellowKing)?: owner = state.fantasy.yellowKing?.plotID
+                    case let .meteor(id)?:
+                        guard entity.id.hasPrefix("fantasy-meteor-") else { return }; owner = id
+                    case .kaiju?, .titan?, .ufo?, .balloon?, .ferry?, .duck?, .fantasy(.alien)?, .fantasy(.cthulhu)?, .fantasy(.dragon)?: owner = nil
+                    default:
+                        guard actors.contains(entity.id) || ["supply-", "bird-", "abyss-gull-", "forest.flushed-bird.", "fantasy-dragon"].contains(where: entity.id.hasPrefix) else { return }
+                        owner = state.vehicles.assets[entity.id]?.plotID }
+                    let painted = entity.projectedVisualBounds.intersection(display)
+                    for (subject, crop) in crops where subject != owner && !(subject.hasPrefix("camp-") && owner.map(campers.contains) == true) {
+                        let overlap = crop.intersection(painted), fraction = overlap.width * overlap.height / (crop.width * crop.height)
+                        if fraction > coverage.fraction { coverage = (subject, entity.id, fraction) } } }
+                CityLiveQueue.audit = inspect
+            }
             guard let plate, let output = composite(renderer, date: date, frame: state, sample: palette.sample,
                 camera: camera, band: band, plate: plate, size: options.size, scale: options.renderScale,
                 theme: options.theme, hover: hoverPoint, hitSink: hitSink, queuePlot: queuePlot) else {
                 throw ArgumentError("Could not render frame \(index)") }
+            if let inspect, let hitSink {
+                // Nested stamps aren't separate queue items; union Titan's parts into one actor.
+                var titan = CGRect.null
+                for entity in hitSink.entities { switch entity.hitTarget {
+                    case .titan?: titan = titan.union(entity.projectedVisualBounds)
+                    case .fantasy(.yellowKing)?, .duck?: inspect(entity)
+                    default: break } }
+                if !titan.isNull { inspect(.init(id: "titan", sortKey: 0, projectedVisualBounds: titan, hitTarget: .titan)) } }
+            maxCoverage = max(maxCoverage, coverage.fraction)
+            guard coverage.fraction <= 0.15 else {
+                throw ArgumentError("capture.coverage frame=\(index) subject=\(coverage.subject) actor=\(coverage.actor) fraction=\(coverage.fraction) limit=0.15") }
             return output }
         let output = URL(fileURLWithPath: options.outputPath)
         if video { try record(options, image: image) } else { try save(image(0, 1), to: output) }
+        if checksCoverage { print("capture.coverage max=\(maxCoverage) limit=0.15") }
         if audit != nil { try trace.write(to: output.deletingPathExtension().appendingPathExtension("combat.jsonl"), options: .atomic) }
         if video { return }
         print("render-city: weather=\(frame.mood.tier) scale=\(cameraSnapshot.scale) band=\(band)")
@@ -1037,7 +1098,7 @@ enum TourCheck: String, CaseIterable {
                 case .decay where !corpse && !b.kind.crew && b.surface == .water && age >= 1: break
                 case .decay where corpse && (age >= 200 || overflow > 0 && b.since <= (c.corpses.first?.since ?? .infinity)): overflow -= 1
                 case .haul where corpse && b.load == 2 && c.retirements[UInt32(bitPattern: b.target)].map({ $0.step == w.step && $0.kind == .board && $0.to == exit?.to }) == true: break
-                case .absorb where b.surface == .dead && (corpse || age >= 1.5) && w.crews.contains(where: {
+                case .absorb where corpse && b.load == 0 && age >= 60 && w.crews.contains(where: {
                     $0.role == .golem && $0.deployed && $0.position(1).cityDistance(CGPoint(city: exit!.from)) <= 1.6001 }): break
                 default: invalid(b.id, "disappeared without a valid retirement")
                     fail(b.surface == .air ? .ballistic : .noPop, "step \(w.step): lost \(b.id)") } }
@@ -1183,7 +1244,7 @@ enum TourCheck: String, CaseIterable {
         func motion(_ frame: CityFrameState, _ camera: CityCamera) { var current: [String: CGPoint] = [:]
             func track(_ id: String, _ p: CGPoint, crew: Bool = false) {
                 if let q = previous[id], p.cityDistance(q) * camera.scale > 6 {
-                    fail(.noTeleport, id); if crew { fail(.crewBudget, id) } }
+                    fail(.noTeleport, "\(id) step \(frame.directives.world.step): \(q) → \(p)"); if crew { fail(.crewBudget, id) } }
                 current[id] = p }
             func car(_ v: CityVehicle) { track("vehicle:" + v.id, IsoProjection.project(v.x, v.y, v.surfaceZ)) }
             let falling = fallingIDs(frame.directives.world)
@@ -1471,7 +1532,7 @@ enum TourCheck: String, CaseIterable {
                 var image: CGImage?, phases: [CityFrameProfiler.Phase: Double] = [:], firePhases: [[String: Double]] = []
                 var worldMax = scale == scales[0] ? cycle.worldStepMs : 0.0, split = cycle.worldPhases
                 var slowest = ("", 0.0), titan = ("", 0.0)
-                let firstStep = ticks.count, firstFrame = times.count, band = ZoomBand(scale: scale)
+                let firstStep = ticks.count, firstFrame = times.count, band = ZoomBand(scale: scale), before = audit.counts
                 for i in -5..<frames {
                     subframe += 1
                     let t = elapsed + Double(subframe) / 60, now = date + t
@@ -1504,6 +1565,7 @@ enum TourCheck: String, CaseIterable {
                 var row: [String: Any] = ["name": name, "at": elapsed + Double(subframe) / 60, "scale": scale, "p95": cost,
                     "worldStepP95Ms": world, "worldStepMaxMs": worldMax, "worldSteps": ticks.count - firstStep, "phasesPerFrameMs": mean,
                     "slowestVoxel": slowest.0, "slowestVoxelMs": slowest.1, "warmTitan": titan.0, "warmTitanMs": titan.1]
+                row["combatCounts"] = audit.counts.merging(before) { $0 - $1 }.filter { $0.value > 0 }
                 if titan.1 > 3 { audit.fail(.perf, "\(name) \(titan.0) \(titan.1) ms") }
                 if worldMax > 0.8, let top = split.max(by: { $0.value < $1.value }) { row["worldPhasesMs"] = split; row["worldTopPhase"] = top.key }
                 let depth = CityFrameProfiler.Phase.depthDraw.label
@@ -1523,7 +1585,9 @@ enum TourCheck: String, CaseIterable {
         if limit == .max { for kind in ["fire", "wreck", "wall", "boat", "crater", "reservation", "foundations", "island"] where !kinds.contains(kind) {
             audit.fail(.tooltipCoherent, "missing \(kind) stop") } }
         if audit.spillCount > 0 { audit.fail(.containmentSealed, "\(audit.spillCount) unexpected spills") }
-        return ["scenario": "tour", "spillCount": audit.spillCount, "frames": stats(times), "worldStepP95Ms": p95(ticks.sorted()),
+        let drops = director.worldState.parcelsDropped
+        if drops != 0 { audit.fail(.ballistic, "dropped \(drops) parcels") }
+        return ["scenario": "tour", "parcelsDropped": drops, "spillCount": audit.spillCount, "frames": stats(times), "worldStepP95Ms": p95(ticks.sorted()),
                 "worldStepMaxMs": rows.compactMap { $0["worldStepMaxMs"] as? Double }.max() ?? 0, "stops": rows, "panFrames": pans,
                 "auditedSteps": audit.comparedSteps, "violations": audit.violations.sorted(), "combatCounts": audit.counts,
                 "checks": TourCheck.allCases.filter { $0 != .cycleDeterminism }.map(\.rawValue), "worldGrid": grid] }
@@ -1543,7 +1607,7 @@ enum TourCheck: String, CaseIterable {
                 hash = ((hash ^ cell ^ (surface << 32)) &* 0x100000001b3 ^ UInt64(f.moss[i]) ^ UInt64(f.blight[i]) << 8) &* 0x100000001b3 }
             return String(hash, radix: 16) }
         let audit = TourCheck.Audit(), lives = PlotLife.allCases, phases = ContainmentPhase.allCases
-        var hashes: [String] = [], intervals: [String: [[Double]]] = [:], clearAt350: [[String: Int]] = [], pauseAt = 0.0
+        var drops: UInt32 = 0, hashes: [String] = [], intervals: [String: [[Double]]] = [:], clearAt350: [[String: Int]] = [], pauseAt = 0.0
         var outbreakClearance: [[String: Any]] = [], craterRebuilds: [[String: Any]] = []
         for run in 0..<2 { let cycle = Cycle()
             audit.resetLifecycle()
@@ -1587,7 +1651,7 @@ enum TourCheck: String, CaseIterable {
                                      "walls": world.field.sealed.count { $0 > 0 }, "loose": world.combat.bodies.count { world.combat.loose($0, world.field) },
                                      "zombies": world.combat.bodies.count { $0.kind == .zombie && $0.hp > 0 }, "corpses": world.combat.corpses.count]
                     clearAt350.append(remaining)
-                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s") } }
+                    if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s: \(remaining.filter { $0.value > 0 }), bodies: \(world.combat.corpses.map { ($0.id, $0.plot, $0.since, $0.target) })") } }
                 guard run == 0 else { continue }
                 func note(_ key: String) {
                     if let last = intervals[key]?.indices.last, intervals[key]![last][1] >= time - WorldClock.dt { intervals[key]![last][1] = time }
@@ -1624,13 +1688,17 @@ enum TourCheck: String, CaseIterable {
                     copy.advance(to: cycle.start + time + 10, paused: true) { _, _ in ticks += 1; return .init() }
                     if ticks != 0 || copy.clock.step != clock.step || copy.clock.beat(at: cycle.start + time + 10) != clock.beat(at: cycle.start + time)
                         || digest(copy) != before { audit.fail(.cycleDeterminism, "world changed during 10s pause at \(time)s") } } }
+            drops = max(drops, cycle.director.worldState.parcelsDropped)
             for id in outbreaks.keys.sorted() { recordOutbreak(id, nil) }
             for id in craters.keys.sorted() { recordCrater(id, nil) } }
         for key in lives.map({ "\($0)" }) + phases.map({ "\($0)" })
             + ["fire", "wreck", "tow", "military", "fireHeli", "milHeli", "repairing", "golem", "towHaul", "kaijuWalk"] where intervals[key] == nil {
             audit.fail(.cycleDeterminism, "missing \(key)") }
         if audit.spillCount > 0 { audit.fail(.containmentSealed, "\(audit.spillCount) unexpected spills") }
-        return ["scenario": "demo-cycle", "spillCount": audit.spillCount, "hashes": hashes, "hashPeriodSeconds": 30, "intervals": intervals,
+        let ratio = Double(audit.counts["haul", default: 0]) / Double(max(1, audit.counts["settle", default: 0]))
+        if drops != 0 { audit.fail(.ballistic, "dropped \(drops) parcels") }
+        if ratio < 0.30 { audit.fail(.locality, "haul/settle \(ratio) below 0.30") }
+        return ["scenario": "demo-cycle", "parcelsDropped": drops, "haulRatio": ratio, "spillCount": audit.spillCount, "hashes": hashes, "hashPeriodSeconds": 30, "intervals": intervals,
                 "clearAt350": clearAt350, "outbreakClearance": outbreakClearance, "craterRebuilds": craterRebuilds,
                 "pauseAt": pauseAt, "pauseSeconds": 10, "auditedSteps": audit.comparedSteps, "combatCounts": audit.counts,
                 "violations": audit.violations.sorted(), "checks": [TourCheck.containmentSealed, .cycleDeterminism, .ballistic, .noPop, .continuity, .locality].map(\.rawValue)] }
@@ -1776,7 +1844,8 @@ enum TourCheck: String, CaseIterable {
                     stepped.append(ms); worldSteps.append(worldMs); lastStep = w.step }
                 peak = max(peak, w.combat.bodies.count) }
             director.benchmarkInputs = nil
-            let spills = director.worldState.spillCount
+            let spills = director.worldState.spillCount, drops = director.worldState.parcelsDropped
+            if !outbreak && drops > 0 { violations.append("\(name) dropped \(drops) parcels") }
             if outbreak && spills > 0 { violations.append("\(name) single outbreak produced \(spills) spills") }
             let resume = captureTime { _ = tick(1_800) }.ms, sampleStats = stats(samples), stepStats = stats(stepped)
             let limit = outbreak ? 0.50 : 0.60, worldP95 = p95(worldSteps.sorted())
@@ -1792,7 +1861,7 @@ enum TourCheck: String, CaseIterable {
                 "worldGrid": cold.value, "worldStepP95Ms": worldP95, "warmupSeconds": warm,
                 "phasesMs": phases.mapValues(stats), "fixedStepFrames": stepStats, "fixedStepFramesMs": stepped,
                 "parcelArrivalUs": arrivalStats, "parcelLoadPerStep": loads, "parcelScansPerStep": scans, "syntheticLandingsPerStep": landed,
-                "openingShots": shots, "peakCombatBodies": peak, "spillCount": spills] }
+                "openingShots": shots, "peakCombatBodies": peak, "parcelsDropped": drops, "spillCount": spills] }
         report["violations"] = violations
         return report } }
 @MainActor enum CityFrameProfiler {

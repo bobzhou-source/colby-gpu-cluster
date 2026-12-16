@@ -183,6 +183,7 @@ struct Combat: Sendable {
     init(id: UInt32, kind: Kind, plot: UInt16, p: SIMD3<Float>, hp: Int8, slot: Int = -1, member: Int = 0) {
       (self.id, self.kind, self.plot, self.p, prev, self.hp, self.slot, self.member, floor) = (id, kind, plot, p, p, hp, slot, member, p.z) }
     func arc(_ t: Float) -> SIMD3<Float> { cityBallistic(launch, launchV, t) }
+    func absorbable(at now: Double) -> Bool { target < 0 && now - since >= 60 }
     func position(_ alpha: Double) -> SIMD3<Float> { let a = Float(alpha)
       if impactTime == 0 { guard let bend else { return prev + (p - prev) * a }
         let first = simd_distance(prev, bend), last = simd_distance(bend, p), d = a * (first + last)
@@ -473,7 +474,9 @@ struct Combat: Sendable {
     (b.surface, b.since, b.box, b.v, b.stagger) = (s.surface == .air ? .water : b.hp == 0 ? .dead : s.surface, now, s.box, .zero, 2)
     return b.surface == .water }
   mutating func absorb(at p: CGPoint, field f: inout WorldField, step: Int) {
-    for i in corpses.indices.reversed() where p.cityDistance(CGPoint(city: corpses[i].p)) <= 1.6 { recycle(i, .absorb, &f, step) } }
+    let now = Double(step) * WorldClock.dt
+    for i in corpses.indices.reversed() where corpses[i].absorbable(at: now) && p.cityDistance(CGPoint(city: corpses[i].p)) <= 1.6 {
+      recycle(i, .absorb, &f, step) } }
   private mutating func recycle(_ index: Int, _ kind: Event.Kind, _ f: inout WorldField, _ step: Int) {
     let b = corpses.remove(at: index); retire(b, kind, at: b.p, step: step)
     guard let i = f.index(CGPoint(city: b.p)) else { return }
@@ -1459,10 +1462,11 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
   let groundCover: GroundCover, placement: CityPlacementPlan, forest: [Tree], campgrounds: [Campground], terrain: CityTerrainField
   var canyon: CanyonTerrain? { terrain.canyon }
   let kaijuHabitat: CityWorldDirector.KaijuHabitat
+  let golemKeepouts: [CGRect]
   private let raisedForest: [CityFootKey: (z: CGFloat, receiver: Path)]
   let hills: [Hill], framedWorldBounds, projectedGroundBounds: CGRect
   private let layoutID: UUID, forestIndex, forestShadowIndex, propIndex: ProjectedCullIndex, propShadowIndex: ProjectedCullIndex
-  init(scape: CityScape) { let land = scape.groundBounds
+  init(scape: CityScape, subjectPlots: Set<String> = [], subjectCamp: Bool = false) { let land = scape.groundBounds
     (groundWorldBounds, ground) = (land, cityClosedPath(Self.projectedCorners(land)))
     let civicPlots = scape.plots.filter(\.isCivic), titan = CityVoxelTitan.center(in: land, civicPlots: civicPlots)
     let titanZone = CityVoxelTitan.resting.worldBox(at: titan).footprint.cityInset(-2)
@@ -1522,6 +1526,8 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
       let hash = Self.forestHash("campground-\(index)")
       campgrounds.append(.init(center: center, heading: CGFloat(hash % 6_283) / 1_000, seed: Int(hash & UInt(Int.max)))) }
     forest.removeAll { tree in campgrounds.contains { Self.campClearingExcludes(tree, camp: $0.center) } }
+    golemKeepouts = scape.plots.compactMap { subjectPlots.contains($0.id) ? CityVoxelRuins.apron(of: $0) : nil }
+      + (subjectCamp ? campgrounds.map { $0.center.citySquare(6.5) } : [])
     let woodlandCount = forest.count
     for lot in scape.parkingLots { for point in lot.treePositions { forest.append(.init(x: point.x, y: point.y, size: 0.55)) } }
     func projected(_ line: CityLine) -> [CGPoint] { line.map { IsoProjection.project($0.0, $0.1) } }
@@ -1952,13 +1958,14 @@ extension Combat {
     for i in corpses.indices where corpses[i].plot == b.plot && corpses[i].load == 0 {
       if corpses[i].target == Int32(b.id) { next = i; break }
       let d = simd_distance_squared(corpses[i].p, b.p)
-      if corpses[i].target < 0, d < best, abs(corpses[i].p.z - b.p.z) <= 0.5 { (next, best) = (i, d) } }
+      if corpses[i].target < 0, d < best, abs(corpses[i].p.z - b.p.z) <= 0.5, dry(corpses[i].p, f, bounds) != nil { (next, best) = (i, d) } }
     guard let i = next else { return false }
     let p = corpses[i].p, id = Int32(corpses[i].id)
     if b.target != id || b.tactic != .bag { b.aim = nil }
     (b.tactic, b.load, b.target, corpses[i].target) = (.bag, 0, id, Int32(b.id))
     if simd_distance_squared(b.p, p) > 0.25 {
       b.aim = nil; b.desired = serviceMove(&b, to: p, f, bounds, step)
+      if b.desired == .zero { (b.target, corpses[i].target) = (-1, -1); return false }
     } else if b.aim == nil { b.aim = p; b.cooldown = 7 }
     else if b.cooldown == 0 { b.aim = nil; b.load = 2; corpses[i].load = 2 }
     return true }
@@ -1978,7 +1985,8 @@ extension Combat {
         let i = missing & c.deployedMask & 8 != 0 ? 3 : missing.trailingZeroBitCount, bit = UInt8(1) << i
         let replacement = c.deployedMask & bit != 0
         missing &= ~bit
-        guard !replacement || crews[j].reserve > 0 else { continue }
+        // Leave time to reach the pile, bag and return before the utility tour ends.
+        guard !replacement || crews[j].reserve > 0 && (c.role != .utility || now - c.since < 18) else { continue }
         if let air = c.air {
           spawn(squad[i], ord, pos(c.position(1), Float(air.z)), slot: c.slot, member: i)
           bodies[bodies.count - 1].winching = true; crews[j].phase = .onScene; crews[j].air?.winch = now
@@ -2012,16 +2020,16 @@ extension Combat {
         let ord = Int(b.plot), z = zones[c.plot], active = deployed & (1 << b.slot) != 0
         let bounds = f.islandOrd[ord] ? f.plotRects[ord] : nil
         if b.load == 2 && !corpses.contains(where: { Int32($0.id) == b.target }) { b.load = 0; b.target = -1 }
-        if active, let z, build(&b, c, z, f, step, threats, &work) { continue }
         if b.load != 2, c.thermal == nil, c.phase == .working, b.kind == .worker || b.kind == .hazmat,
            active || b.tactic == .bag, !corpses.isEmpty, (z?.phase(b.plot, f, self) ?? .cleared) == .cleared,
            bag(&b, f, bounds, step) { continue }
+        if active, let z, build(&b, c, z, f, step, threats, &work) { continue }
         if !active || b.load == 2 {
           b.aim = nil; b.tactic = .hold
           if b.load != 2 { b.target = -1 }
           if c.air == nil, let p = berth(gate(c, f, bounds), f, bounds) {
             if distance(b.p, p) < 0.72, sweep(b.p, p, f) == nil {
-              if !active { retire(b, .board, at: p, step: step); leaving = true }
+              if !active || b.load == 2 && c.role == .utility { retire(b, .board, at: p, step: step); leaving = true }
             } else { b.desired = serviceMove(&b, to: p, f, bounds, step); if b.load == 2 { b.tactic = .bag } } }
         } else if b.kind == .worker {
           let p = pos(f.center(c.target), b.p.z), u = unit(xy(p - pos(c.position(1), 0)))

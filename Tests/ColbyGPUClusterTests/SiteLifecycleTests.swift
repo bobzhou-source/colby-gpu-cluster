@@ -530,11 +530,46 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertNil(renderer.vacantLot(for: vacant))
             XCTAssertFalse(renderer.visiblePavilions(for: vacant).isEmpty)
         }
-        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .maintained, variant: 1, growth: .init(0, area: 144 * 108)).rasterize()
+        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .maintained, down: false, variant: 1, growth: .init(0, area: 144 * 108)).rasterize()
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.color == 0x716C60 }, "Foundation fissure survives rasterization")
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .wood && $0.z > 6 }, "Surveyor stake survives rasterization")
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .metal }, "Bare utility hookup survives rasterization")
         XCTAssertFalse(fresh.pixels.contains { $0.emission > 0 || $0.z >= 12 }, "A clear pad has no active lights or building-height forms")
+    }
+
+    func testVacantCanopyGrowsWithoutMovingEarlierTrees() throws {
+        let plot = try XCTUnwrap(CityScape.build(snapshot: observation(0).snapshot).plots.first { !$0.isCivic })
+        let ages: [TimeInterval] = [1_800, 7_200, 21_600, 86_400, 604_800, 1_209_600]
+        let sequence = ages.map { age in
+            CitySiteSuccession.trees(for: plot, green: SiteLifecycle(occupancy: .free, verifiedIdle: age).green)
+        }
+        XCTAssertEqual(sequence.prefix(3).map(\.count), [0, 0, 0])
+        XCTAssertGreaterThanOrEqual(sequence[3].count, 1)
+        XCTAssertGreaterThanOrEqual(sequence[4].count, 5)
+        XCTAssertEqual(sequence[5].count, 7)
+        let inset = plot.footprint.insetBy(dx: plot.w / 6, dy: plot.w / 6)
+        for (younger, older) in zip(sequence, sequence.dropFirst()) {
+            XCTAssertLessThanOrEqual(younger.count, older.count)
+            for (before, after) in zip(younger, older) {
+                XCTAssertEqual(CGPoint(x: before.x, y: before.y), CGPoint(x: after.x, y: after.y))
+                XCTAssertGreaterThan(after.size, before.size)
+            }
+        }
+        let mature = sequence[5]
+        XCTAssertTrue(mature.allSatisfy { inset.contains(CGPoint(x: $0.x, y: $0.y)) })
+        let cells = mature.map { tree in
+            Int(3 * (tree.x - inset.minX) / inset.width) + 3 * Int(3 * (tree.y - inset.minY) / inset.height)
+        }
+        XCTAssertEqual(Set(cells).count, 7)
+    }
+
+    func testVacantStampFitsItsHeightBudget() {
+        for variant in 0..<4 {
+            let stamp = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .reclaimed, down: false,
+                variant: variant, growth: .init(1, area: 144 * 108))
+            XCTAssertLessThanOrEqual(CGFloat(stamp.heightRange.upperBound) * CitySiteSuccession.scale,
+                CitySiteSuccession.vacantHeight * CityScale.groundTexelsPerWorldUnit)
+        }
     }
 
     func testVacantTerrainReturnsToAWeedyMeadowAndCivicFootingsStayMossy() throws {
@@ -552,19 +587,21 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertTrue(renderer.visiblePavilions(for: plot).isEmpty)
             XCTAssertNil(frame.directives.world.containments[plot.id])
         }
-        func vacantPixels(_ stage: AbandonmentStage) -> [CityVoxelPixel] {
-            CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, variant: 1,
-                growth: .init([0.0, 0.18, 0.35, 0.60, 1.0][stage.rawValue], area: 144 * 108)).rasterize(stride: 2).pixels
+        func vacantPixels(_ stage: AbandonmentStage, down: Bool = false) -> [CityVoxelPixel] {
+            CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, down: down, variant: 1,
+                growth: .init(down ? 0 : [0.0, 0.18, 0.35, 0.60, 1.0][stage.rawValue], area: 144 * 108)).rasterize(stride: 2).pixels
         }
         let weatheredPad = vacantPixels(.weathered), overgrownPad = vacantPixels(.overgrown)
         XCTAssertTrue(weatheredPad.contains { $0.alpha > 0 && ($0.color == 0xDABA66 || $0.color == 0xC4A0AF) })
         XCTAssertGreaterThan(overgrownPad.count { $0.alpha > 0 && $0.material == .foliage },
                              weatheredPad.count { $0.alpha > 0 && $0.material == .foliage })
-        XCTAssertTrue(vacantPixels(.derelict).contains { $0.alpha > 0 && $0.material == .stone && $0.z > 2 })
-        let reclaimedPad = vacantPixels(.reclaimed)
-        XCTAssertTrue(reclaimedPad.contains { $0.alpha > 0 && $0.material == .stone && $0.z <= 2 })
-        XCTAssertGreaterThan(reclaimedPad.count { $0.alpha > 0 && $0.material == .foliage },
-                             reclaimedPad.count { $0.alpha > 0 && $0.material == .stone })
+        for stage in [AbandonmentStage.derelict, .reclaimed] {
+            let healthy = vacantPixels(stage)
+            XCTAssertTrue(healthy.contains { $0.alpha > 0 && $0.color == 0x716C60 }, "The sunken slab retains fissures")
+            XCTAssertFalse(healthy.contains { $0.alpha > 0 && $0.material == .stone }, "Healthy vacancy must not draw collapse rubble")
+        }
+        XCTAssertTrue(vacantPixels(.derelict, down: true).contains { $0.alpha > 0 && $0.material == .stone && $0.z > 2 })
+        XCTAssertTrue(vacantPixels(.reclaimed).contains { $0.alpha > 0 && $0.material == .foliage })
         func ground(_ stage: AbandonmentStage, civic: Bool = false) -> CityVoxelBuffer {
             CitySiteSuccession.ground(width: 144, depth: 108, civic: civic, stage: stage, variant: 1,
                                       foundations: [CGRect(x: 29, y: 25, width: 34, height: 41)])

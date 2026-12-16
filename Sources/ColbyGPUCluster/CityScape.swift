@@ -740,6 +740,10 @@ extension CitySceneStaticPaths.Campground { var headingStep: Int { CityVoxelStac
     func world(_ local: CGPoint) -> CGPoint { local.applying(CGAffineTransform(translationX: center.x, y: center.y).rotated(by: quantizedHeading)) }
     func worldRect(_ part: CityCampgroundLayout.Part) -> CGRect {
         world(part.center).cityRotated(halfWidth: part.half.width, halfDepth: part.half.height, angle: quantizedHeading) }
+    func tentHearthClearance(_ paddedTent: CGRect) -> CGFloat {
+        let hearth = worldRect(CityCampgroundLayout.hearth)
+        return hypot(max(0, hearth.minX - paddedTent.maxX, paddedTent.minX - hearth.maxX),
+                     max(0, hearth.minY - paddedTent.maxY, paddedTent.minY - hearth.maxY)) }
     var obstacles: [CGRect] { CityCampgroundLayout.tents.map { worldRect($0).cityInset(-CityCampgroundLayout.guyRopePadding) } + CityCampgroundLayout.gear.map(worldRect) }
 }
 enum CityCampgroundLayout {
@@ -747,7 +751,7 @@ enum CityCampgroundLayout {
         var backpack: Part { let pack = CityCampgroundLayout.part(CityVoxelProps.campBackpackPivot, extent: CityScale.Prop.campBackpack)
             return Part(center: CGPoint(x: center.x + pack.center.x, y: center.y + pack.center.y), half: pack.half, height: pack.height) } }
     static let texelsPerUnit = CityScale.groundTexelsPerWorldUnit / CityScale.campgroundScale
-    static let guyRopePadding: CGFloat = 0.25
+    static let guyRopePadding: CGFloat = 0.25, hearthClearance: CGFloat = 1
     private static func part(_ pivot: (Int, Int), extent: CityScale.Extent, raisedBy: CGFloat = 0) -> Part {
         Part(center: CGPoint(x: CGFloat(pivot.0) / texelsPerUnit, y: CGFloat(pivot.1) / texelsPerUnit),
              half: CGSize(width: extent.length / 2, height: extent.width / 2), height: extent.height + raisedBy) }

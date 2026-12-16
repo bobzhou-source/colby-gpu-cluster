@@ -404,6 +404,10 @@ final class BuildingEffectsTests: XCTestCase {
             XCTAssertFalse(accepted.contains { $0.src == Int16(limit) })
         }
         XCTAssertEqual(state.parcels.count, 256)
+        XCTAssertEqual(state.parcelsDropped, 1, "Kind budgets are not global-cap losses")
+        var full = state
+        full.stepField(wet: false, inputs: .init(parcels: Array(state.parcels.prefix(3))))
+        XCTAssertEqual(full.parcelsDropped, 4)
         XCTAssertEqual(state.parcels.map(\.land), state.parcels.map(\.land).sorted())
         var total = 0
         for tick in 1...12 {

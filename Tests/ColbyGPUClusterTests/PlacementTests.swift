@@ -381,11 +381,8 @@ final class CombatPhysicsTests: XCTestCase {
             if step == 10 {
                 XCTAssertTrue(combat.bodies.isEmpty)
                 XCTAssertEqual(combat.corpses.map(\.kind), [.zombie, .runner])
-                combat.absorb(at: CGPoint(x: 4.7, y: 3), field: &field, step: step)
+                combat.absorb(at: near, field: &field, step: step)
                 XCTAssertEqual(combat.corpses.count, 2)
-                combat.absorb(at: CGPoint(x: 4.5, y: 3), field: &field, step: step)
-                XCTAssertEqual(combat.corpses.map(\.id), [1])
-                XCTAssertEqual(field.moss[absorbed], 200)
             }
             for corpse in combat.corpses where settled[corpse.id] == nil {
                 XCTAssertEqual(corpse.surface, .dead)
@@ -394,6 +391,19 @@ final class CombatPhysicsTests: XCTestCase {
                 XCTAssertEqual(event.kind, .settle)
                 XCTAssertEqual(event.step, step)
                 settled[corpse.id] = step
+            }
+            if let start = settled[0] {
+                let ripe = start + Int(60 / WorldClock.dt)
+                if step == ripe - 1 {
+                    combat.absorb(at: near, field: &field, step: step)
+                    XCTAssertEqual(field.moss[absorbed], 0)
+                } else if step == ripe {
+                    combat.absorb(at: CGPoint(x: 4.7, y: 3), field: &field, step: step)
+                    XCTAssertEqual(combat.corpses.map(\.id), [0, 1])
+                    combat.absorb(at: CGPoint(x: 4.5, y: 3), field: &field, step: step)
+                    XCTAssertEqual(combat.corpses.map(\.id), [1])
+                    XCTAssertEqual(field.moss[absorbed], 200)
+                }
             }
             for id in tracked where !combat.bodies.contains(where: { $0.id == id }) && !combat.corpses.contains(where: { $0.id == id }) {
                 let event = try XCTUnwrap(combat.retirements[id]), start = try XCTUnwrap(settled[id])
@@ -436,8 +446,8 @@ final class CombatPhysicsTests: XCTestCase {
         combat.spawn(.zombie, 0, .init(13, 7, 0))
         combat.standDown(0)
         for step in 1...8 { combat.resolve(&field, step: step) }
-        let id = try XCTUnwrap(combat.corpses.first?.id)
-        for step in 9...100 {
+        let id = try XCTUnwrap(combat.corpses.first?.id), first = 9 + Int(60 / WorldClock.dt)
+        for step in first...(first + 91) {
             if carrierID != nil && !combat.hasCargo(crew.slot) { crews[0].phase = .returning }
             for b in combat.bodies where carrierID == nil {
                 if CGPoint(city: b.p).cityDistance(site) <= 0.5 { bagTicks[b.id, default: 0] += 1 }
@@ -455,7 +465,8 @@ final class CombatPhysicsTests: XCTestCase {
                 return
             }
             let corpse = try XCTUnwrap(combat.corpses.first)
-            XCTAssertEqual(corpse.id, id)
+            combat.absorb(at: CGPoint(city: corpse.p), field: &field, step: step)
+            XCTAssertEqual(combat.corpses.first?.id, id, "Even before bagging has finished, the crew's claim prevents absorption")
             let carriers = combat.bodies.filter { $0.load == 2 }
             if let carrier = carriers.first {
                 XCTAssertEqual(carriers.count, 1)
@@ -473,6 +484,32 @@ final class CombatPhysicsTests: XCTestCase {
             }
         }
         XCTFail("Utility never boarded with its cargo")
+    }
+
+    func testRipeCorpseCanBeAbsorbedAfterClaimingCrewLeavesWithoutIt() throws {
+        var field = WorldField(w: 8, h: 6), combat = Combat()
+        let site = CGPoint(x: 3, y: 3), cell = try XCTUnwrap(field.index(site))
+        var crew = Crew(slot: 0, role: .utility, lane: LaneEdge(site, CGPoint(x: 9, y: 3), reversing: false))
+        crew.phase = .working; crew.target = cell
+        var crews = [crew]
+        combat.spawn(.zombie, 0, .init(3, 3, 0))
+        combat.standDown(0)
+        for step in 1...8 { combat.resolve(&field, step: step) }
+        let id = try XCTUnwrap(combat.corpses.first?.id), ripe = 9 + Int(60 / WorldClock.dt)
+        combat.orders(&field, crews: &crews, zones: [:], step: ripe, seed: 0)
+        combat.resolve(&field, step: ripe)
+        let claimed = try XCTUnwrap(combat.corpses.first)
+        XCTAssertGreaterThanOrEqual(claimed.target, 0)
+        XCTAssertEqual(claimed.load, 0)
+        combat.absorb(at: site, field: &field, step: ripe)
+        XCTAssertEqual(combat.corpses.first?.id, id)
+
+        crews[0].phase = .returning
+        combat.orders(&field, crews: &crews, zones: [:], step: ripe + 1, seed: 0)
+        combat.resolve(&field, step: ripe + 1)
+        combat.absorb(at: site, field: &field, step: ripe + 1)
+        XCTAssertTrue(combat.corpses.isEmpty)
+        XCTAssertEqual(combat.retirements[id]?.kind, .absorb)
     }
 
     func testReinforcementProvenance() throws {
@@ -611,6 +648,28 @@ final class CityUnifiedPlacementTests: XCTestCase {
             let frame = director.frame(scape: world.scape, staticPaths: world.paths, date: world.snapshot.generatedAt, band: .city, reduceMotion: true)
             XCTAssertEqual(CityRenderHarness.auditPlacement(scape: world.scape, staticPaths: world.paths,
                 vehicles: frame.vehicles, fantasy: fantasy, carcosa: frame.fantasy.yellowKing, ruinTiers: frame.directives.ruinTiers), 0, world.name)
+        }
+    }
+
+    func testCampTentsClearHearthAndGearAtEveryStampHeading() {
+        typealias Layout = CityCampgroundLayout
+        let gear = Layout.benches + [Layout.thermos, Layout.bedroll]
+        for heading in 0..<16 {
+            let camp = CitySceneStaticPaths.Campground(center: CGPoint(x: 35, y: 80),
+                heading: CityVoxelStack.heading(angleStep: heading), seed: 0)
+            XCTAssertEqual(camp.headingStep, heading)
+            for (slot, tent) in Layout.tents.enumerated() {
+                let padded = camp.worldRect(tent).cityInset(-Layout.guyRopePadding)
+                let context = "heading \(heading) slot \(slot)"
+                XCTAssertGreaterThanOrEqual(camp.tentHearthClearance(padded), Layout.hearthClearance, context)
+                for (index, part) in gear.enumerated() {
+                    XCTAssertFalse(padded.intersects(camp.worldRect(part)), "\(context) gear \(index)")
+                }
+                for (other, site) in Layout.tents.enumerated() where other != slot {
+                    let bedroll = Layout.Part(center: site.center, half: Layout.bedroll.half, height: Layout.bedroll.height)
+                    XCTAssertFalse(padded.intersects(camp.worldRect(bedroll)), "\(context) bedroll \(other)")
+                }
+            }
         }
     }
 

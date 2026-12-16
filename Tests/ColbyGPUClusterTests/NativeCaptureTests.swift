@@ -4,6 +4,13 @@ import XCTest
 
 @MainActor
 final class NativeCaptureTests: XCTestCase {
+    func testDemoCycleHaulsBodiesAndPreservesParcelWrites() {
+        let report = CityRenderBenchmark.demoCycle()
+        XCTAssertEqual(report["parcelsDropped"] as? UInt32, 0)
+        XCTAssertGreaterThanOrEqual(report["haulRatio"] as? Double ?? 0, 0.30)
+        XCTAssertEqual(report["violations"] as? [String], [])
+    }
+
     func testVacantPreviewUsesRealIdleAgesOnFirstPoll() throws {
         let snapshot = CityRenderHarness.vacantSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400))
         let world = CityWorldSimulation(), scape = CityScape.build(snapshot: snapshot)

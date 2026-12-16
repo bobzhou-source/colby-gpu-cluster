@@ -91,7 +91,7 @@ enum CityVoxelProps {
     return s }
   static func scaffoldCables(width w: Int, height h: Int) -> Voxels { .kit((-w / 2, -1, -1, 2, 2, h + 1, .metal(0x81919B)), (w / 2 - 2, -1, -1, 2, 2, h + 1, .metal(0x81919B))) }
   private static let lanternGlassZ = Model.streetLamp.heightTexels - 20, lanternGlassHeight = 10
-  static let lanternLightHeight = Float(Scale.world(lanternGlassZ + lanternGlassHeight / 2)), lanternLightColor: UInt32 = 0xFFC779, campTentSites = [(-78, -28), (78, -14), (28, 70)]
+  static let lanternLightHeight = Float(Scale.world(lanternGlassZ + lanternGlassHeight / 2)), lanternLightColor: UInt32 = 0xFFC779, campTentSites = [(-88, -32), (90, -22), (34, 87)]
   static let abyssLampColor: UInt32 = 0x76EEC0
   private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
   static let campBackpackPivot = (20, 12), campBenchPivots = [(25, -23), (-16, 25)], campThermosPivot = (19, -14), campBedrollPivot = (44, 21)
