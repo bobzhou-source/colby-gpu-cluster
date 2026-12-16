@@ -453,6 +453,10 @@ struct Driver: Sendable { static let maxYawRate: CGFloat = 2.4
   var stop: Int?, waited: Double = 0, brake: Double = 0, yaw: CGFloat?
   var yielding = false, obstruction: CGFloat?
   var roadGap: CGFloat { obstruction.map { max(0, $0 - distance - style.length / 2 - 0.1) } ?? .infinity }
+  fileprivate var brakingDistance: CGFloat { speed * speed / 18 }
+  fileprivate func combatGap(_ d: CGVector, radius: CGFloat) -> CGFloat {
+    let h = lane.tangent(s), along = d.dot(h), side = max(0, abs(d.cross(h)) - style.width / 2)
+    return (0...8).contains(along) && side < radius ? max(0, along - style.length / 2 - sqrt(radius * radius - side * side)) : .infinity }
   mutating func apply(_ graph: CityMobilityGraph) {
     obstruction = graph.obstruction(self)
     guard obstruction != nil, !staging, let alternative = graph.detour(path, edge: edge, station: s) else { return }
@@ -642,7 +646,7 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
   struct Limit { var speed: CGFloat, gap: CGFloat = .infinity, committed = false
     fileprivate var heading: CGVector = .zero, forecast: (CGPoint, CGVector) = (.zero, .zero)
     mutating func stop(_ d: CGFloat, leader: CGFloat = 0) { (speed, gap) = (min(speed, safeSpeed(d, leader: leader)), min(gap, max(0, d))) } }
-  fileprivate func canPause(_ car: Driver) -> Bool { let p = car.position, m = car.style.length / 2 + car.speed * car.speed / 18 + 0.25
+  fileprivate func canPause(_ car: Driver) -> Bool { let p = car.position, m = car.style.length / 2 + car.brakingDistance + 0.25
     return gates[Tile(p)]?.contains { junctionBoxes[$0.control].cityInset(-m).contains(p) } != true
       && !Tile.contains(in: p.citySquare(m)) { zebras[$0]?.contains { bands[$0].cityInset(-m).contains(p) } == true } }
   private func onZebra(_ car: Driver, at p: CGPoint, heading: CGVector) -> Bool {
@@ -650,10 +654,11 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
     return Tile.contains(in: r) { zebras[$0]?.contains { i in let band = bands[i]
       return trafficBodiesOverlap(p, h, car.style.length, car.style.width, band.cityCenter, .init(dx: 1, dy: 0), band.width, band.height)
     } == true } }
-  typealias Occupied = (band: CGRect, crossesHorizontal: Bool, walker: CGPoint)
+  enum Crossing { case zebra(CGRect, Bool), loose }
+  typealias Occupied = (walker: CGPoint, crossing: Crossing)
   func occupied(_ walkers: [CGPoint]) -> [Occupied] { var result: [Occupied] = []
     for p in walkers { for i in zebras[Tile(p)] ?? [] { let z = crosswalks[i], band = bands[i]
-      if band.cityInset(-0.12).contains(p) { result.append((band, z.crossesHorizontal, p)) } } }
+      if band.cityInset(-0.12).contains(p) { result.append((p, .zebra(band, z.crossesHorizontal))) } } }
     return result }
   fileprivate func seedApproach(_ car: inout Driver, ordinal: Int) {
     let back = car.style.length / 2 + 1.5 + CGFloat(ordinal % 5) * (trafficHeadway(.serviceTruck, .serviceTruck) + 0.7)
@@ -691,7 +696,8 @@ struct CityTrafficControl: Sendable { enum Kind: Equatable, Sendable { case sign
           if d > 0, d < closest { (closest, leader) = (d, j) }
           return false }
         if let j = leader { limits[i].stop(closest - trafficHeadway(car.style, cars[j].style), leader: cars[j].speed) } }
-      for (band, horizontal, walker) in pedestrians { let d = p.toward(walker)
+      for (walker, crossing) in pedestrians { let d = p.toward(walker)
+        guard case let .zebra(band, horizontal) = crossing else { limits[i].stop(car.combatGap(d, radius: 0.6)); continue }
         guard abs(horizontal ? h.dx : h.dy) > 0.5, d.dot(h) > 0, abs(d.cross(h)) < 1.3 else { continue }
         let gap = p.toward(band.cityCenter).dot(h) - (abs(h.dx) * band.width + abs(h.dy) * band.height + car.style.length) / 2 - 0.25
         if gap >= -0.2 && gap < 7 { limits[i].stop(gap) } }
@@ -999,15 +1005,11 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
             break }
           car.advance(2.65) } } } }
   private mutating func advance(_ date: Date, _ control: CityTrafficControl, _ walkers: [CGPoint], _ ufo: CityUFOGroundNotice?,
-    _ fleeing: [CGPoint], _ still: Bool, _ crews: [Car], _ corridors: [CGRect], _ bodies: [CGPoint], _ feet: [CGPoint], field: WorldField?) {
+    _ fleeing: [CGPoint], _ still: Bool, _ crews: [Car], _ corridors: [CGRect], _ bodies: [CGPoint], _ feet: [CGPoint], _ loose: [CGPoint], field: WorldField?) {
     func combatGap(_ car: Driver, _ p: CGPoint) -> CGFloat {
-      guard !bodies.isEmpty || !feet.isEmpty else { return .infinity }
-      let h = car.lane.tangent(car.s), half = car.style.length / 2, width = car.style.width / 2
-      var gap = CGFloat.infinity
-      func stop(_ q: CGPoint, radius: CGFloat) { let d = p.toward(q), along = d.dot(h), side = max(0, abs(d.cross(h)) - width)
-        if (0...8).contains(along), side < radius { gap = min(gap, max(0, along - half - sqrt(radius * radius - side * side))) } }
-      for q in bodies { stop(q, radius: 0.6) }
-      for q in feet { stop(q, radius: 2.5) }
+      var gap = car.roadGap
+      for q in bodies { gap = min(gap, car.combatGap(p.toward(q), radius: 0.6)) }
+      for q in feet { gap = min(gap, car.combatGap(p.toward(q), radius: 2.5)) }
       return gap }
     func clearance(_ car: Driver, at p: CGPoint, heading: CGVector? = nil) -> CGFloat? {
       guard !crews.isEmpty else { return nil }
@@ -1037,7 +1039,9 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         (c.admitted, c.speed, c.brake) = (false, 0, 0)
         drivers[id] = c } }
     guard !ids.isEmpty else { return }
-    let dt = duration / Double(max(1, steps)), pedestrians = dt > 0 ? control.occupied(walkers) : [], fugitives = dt > 0 ? Dictionary(grouping: fleeing, by: Tile.init) : [:]
+    let dt = duration / Double(max(1, steps)), fugitives = dt > 0 ? Dictionary(grouping: fleeing, by: Tile.init) : [:]
+    var pedestrians = dt > 0 ? control.occupied(walkers) : []
+    if dt > 0 { for p in loose { pedestrians.append((p, .loose)) } }
     var cars: [Driver] = [], names: [String] = [], entering: [String] = [], merging: [CGFloat] = []
     cars.reserveCapacity(ids.count); names.reserveCapacity(ids.count)
     for tick in 0..<max(1, steps) { let now = date - dt * Double(steps - tick - 1)
@@ -1062,7 +1066,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       guard !cars.isEmpty else { continue }
       if dt == 0 {
         for i in cars.indices { let c = cars[i], p = nearby.positions[i], gap = clearance(c, at: p)
-          let stop = min(gap ?? .infinity, c.roadGap, combatGap(c, p))
+          var stop = min(gap ?? .infinity, combatGap(c, p))
+          for q in loose { stop = min(stop, c.combatGap(p.toward(q), radius: 0.6)) }
           drivers[names[i]]?.yielding = gap != nil
           if stop < 5 { drivers[names[i]]?.brake = 0.25 }
           if stop == 0 { drivers[names[i]]?.speed = 0 } }
@@ -1073,7 +1078,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
         guard delta > 0 else { continue }
         if c.staging, abs(p.x - Self.queueShoulderX) < 0.01, let end = c.path.edges.last?.end.y {
           for y in merging where p.y < y && y <= end { limits[i].stop(y - p.y - Self.queueTailPitch) } }
-        let stop = min(c.roadGap, combatGap(c, p))
+        let stop = combatGap(c, p)
         if stop.isFinite { limits[i].stop(stop) }
         let h = limits[i].heading, gap = clearance(c, at: p, heading: h), reach = max(2, c.speed * 0.7)
         let yieldApproach = !corridors.isEmpty && corridors.contains { $0.cityDistance(to: p) <= reach + CityScale.Vehicle.maximumTurningRadius }
@@ -1137,23 +1142,27 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       wrecked: wrecked, crews: crews, corridors: corridors)
     fleet(scape, freeing: freeing, reset: reset, date: date, still: reduceMotion)
     prepare(graph)
-    var bodies: [CGPoint] = []
+    var bodies: [CGPoint] = [], loose: [CGPoint] = []
     if let world { let field = world.field
       var threats: [CGPoint] = []
       for b in world.combat.bodies where b.surface == .ground || ((b.surface == .dead || b.surface == .air) && abs(b.p.z) < 1) {
         let p = CGPoint(x: CGFloat(b.p.x), y: CGFloat(b.p.y))
         guard let i = field.index(p), field.flags[i] & (WorldField.building | WorldField.barrier) == 0 else { continue }
-        if field.flags[i] & WorldField.road != 0 { bodies.append(p) }
-        if b.kind == .zombie, b.hp > 0 { threats.append(p) } }
+        let road = field.flags[i] & WorldField.road != 0
+        if b.kind == .zombie, b.hp > 0 {
+          if world.combat.loose(b, field) { if road { loose.append(p) }; continue }
+          threats.append(p) }
+        if road { bodies.append(p) } }
       let sites = world.combat.sites
-      if !reduceMotion, pendingCrash == nil, !threats.isEmpty || !sites.isEmpty {
+      if !reduceMotion, pendingCrash == nil, !loose.isEmpty || !threats.isEmpty || !sites.isEmpty {
         for i in 0..<ambientCount { let id = streets.id(i)
-          guard let c = drivers[id], c.admitted, c.speed > 1, let cell = field.index(c.position),
+          guard let c = drivers[id], c.admitted, c.speed > 0, let cell = field.index(c.position),
             field.flags[cell] & WorldField.road != 0, !field.blocksDriving(cell) else { continue }
           let p = c.position
-          if threats.contains(where: { p.cityDistance($0) < 1.65 }) || sites.contains(where: { p.cityDistance($0) < 6 }) {
+          if loose.contains(where: { c.combatGap(p.toward($0), radius: 0.6) < c.brakingDistance })
+            || c.speed > 1 && (threats.contains(where: { p.cityDistance($0) < 1.65 }) || sites.contains(where: { p.cityDistance($0) < 6 })) {
             pendingCrash = .init(cell: cell, id: id); break } } } }
-    advance(date, scape.trafficControl, walkers, ufoNotice, fleeing, reduceMotion, crews, corridors, bodies, world?.combat.feet ?? [], field: world?.field)
+    advance(date, scape.trafficControl, walkers, ufoNotice, fleeing, reduceMotion, crews, corridors, bodies, world?.combat.feet ?? [], loose, field: world?.field)
     recentDropoffs.removeAll { date.timeIntervalSince($0.date) > 4 }
     var ledger: [String: CityVehicleAsset] = [:], commute: [String: [Car]] = [:], staged: [Car] = [], traffic: [Car] = []
     ledger.reserveCapacity(trips.count + queue.count + ambientCount + crews.count)

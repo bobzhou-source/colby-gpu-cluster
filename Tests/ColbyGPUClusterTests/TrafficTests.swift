@@ -151,6 +151,82 @@ final class CityTrafficControlTests: XCTestCase {
         }
     }
 
+    func testLooseZombieOffCrosswalkBrakesOrWrecksByStoppingDistance() throws {
+        let (now, simulation, clear) = combatTraffic(), field = clear.world.field
+        var baseline = CityVehicleSystem()
+        let cars = traffic(&baseline, at: now, clear)
+        var free = baseline
+        let moving = traffic(&free, at: now + step, clear)
+        func road(_ p: CGPoint) -> Bool {
+            guard let i = field.index(p), !field.blocksDriving(i) else { return false }
+            return field.flags[i] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road
+        }
+        for car in cars {
+            guard case let .ambient(h, _, _) = car.kind, road(car.worldPosition),
+                  let next = moving.first(where: { $0.id == car.id && !$0.braking }) else { continue }
+            let travel = car.worldPosition.cityDistance(next.worldPosition), v = travel / step
+            guard v > 2, cars.allSatisfy({ $0.id == car.id || $0.worldPosition.cityDistance(car.worldPosition) > 6 }) else { continue }
+            func ahead(_ factor: CGFloat) -> CGPoint {
+                car.worldPosition.cityShift(h, car.roadStyle.length / 2 + 0.6 + factor * v * v / 18)
+            }
+            let near = ahead(0.75), far = ahead(1.75)
+            guard road(near), road(far), Self.colby.trafficControl.occupied([near, far]).isEmpty,
+                  let ord = field.plotRects.indices.dropFirst().first(where: {
+                      !field.islandOrd[$0] && field.perimeterRects[$0].cityDistance(to: near) > 5
+                  }) else { continue }
+            for p in [far, near] {
+                var combat = Combat(), drivers = baseline
+                combat.spawn(.zombie, UInt16(ord), SIMD3(Float(p.x), Float(p.y), 0))
+                simulation.worldState.combat = combat
+                let hazard = trafficDirectives(simulation, now)
+                let stopped = try XCTUnwrap(traffic(&drivers, at: now + step, hazard).first { $0.id == car.id })
+                XCTAssertTrue(stopped.braking)
+                if p == far {
+                    XCTAssertGreaterThan(stopped.worldPosition.cityDistance(car.worldPosition), 0)
+                    XCTAssertLessThan(stopped.worldPosition.cityDistance(car.worldPosition), travel)
+                    XCTAssertNil(drivers.takeCrash())
+                } else {
+                    XCTAssertEqual(stopped.worldPosition, car.worldPosition)
+                    let proposal = try XCTUnwrap(drivers.takeCrash())
+                    XCTAssertEqual(proposal.id, car.id)
+                    XCTAssertEqual(proposal.cell, field.index(car.worldPosition))
+                    XCTAssertNil(drivers.takeCrash())
+                }
+            }
+            return
+        }
+        XCTFail("No isolated moving car with an open stretch of road")
+    }
+
+    func testCamperHandoffIsScopedToTheTaggedCampAndEndsWithItsLastBody() throws {
+        let (now, simulation, clear) = combatTraffic(), paths = Self.colbyPaths
+        let agents = simulation.agentSystem(scape: Self.colby, staticPaths: paths)
+        let policy = simulation.frame(scape: Self.colby, staticPaths: paths, date: now, band: .street, reduceMotion: false).policy
+        let job = PendingJob(id: "pending", user: "alice", name: "train", reason: "Resources", limitSeconds: 3600, partition: "gpu")
+        let camper = try XCTUnwrap(agents.waitingCitizen("camper", job: job, slot: 0, own: false, wait: nil))
+        let p = CGPoint(x: camper.pose.foot.x, y: camper.pose.foot.y)
+        let camp = try XCTUnwrap(paths.campgrounds.firstIndex { p.cityDistance($0.center) < 3 })
+        var other = CityActivityCitizen(id: "neighbor", role: camper.role, pose: camper.pose)
+        other.pose.camp = camp + 1
+        func visible(_ world: WorldSnapshot) -> Set<String> {
+            agents.advance(to: now, drivers: .init(), world: world, policy: policy, activityCitizens: [camper, other])
+            return Set(agents.frames.map(\.id))
+        }
+        XCTAssertTrue(visible(clear.world).contains(camper.id))
+        var state = try XCTUnwrap(simulation.worldState)
+        for kind in [Combat.Kind.runner, .zombie] {
+            state.combat.spawn(kind, 0, SIMD3(Float(p.x), Float(p.y), 0))
+            state.combat.bodies[state.combat.bodies.count - 1].camp = camp
+        }
+        for _ in 0..<2 {
+            let shown = visible(state.snapshot())
+            XCTAssertFalse(shown.contains(camper.id))
+            XCTAssertTrue(shown.contains(other.id))
+            state.combat.bodies.removeFirst()
+        }
+        XCTAssertTrue(visible(state.snapshot()).contains(camper.id))
+    }
+
     func testRoadBodiesAndKaijuFeetStopAMovingCar() throws {
         let (now, simulation, clear) = combatTraffic(), field = clear.world.field
         var baseline = CityVehicleSystem()

@@ -55,7 +55,8 @@ final class CombatPhysicsTests: XCTestCase {
     }
 
     func testUtilityEntersRuinThroughItsGateAndBoardsAlive() throws {
-        let field = WorldField(w: 10, h: 8), target = 3 * 10 + 4
+        var field = WorldField(w: 10, h: 8)
+        let target = 3 * 10 + 4
         var combat = Combat(), crew = Crew(slot: 5, role: .utility,
             lane: LaneEdge(CGPoint(x: 3, y: 7), CGPoint(x: 5, y: 7), reversing: false))
         crew.phase = .working; crew.target = target
@@ -69,7 +70,7 @@ final class CombatPhysicsTests: XCTestCase {
         combat.boxRange = [0..<combat.boxes.count]
         let p = field.center(target), pickup = SIMD2<Float>(3, 7)
         for step in 1...48 {
-            combat.orders(field, crews: [crew], zones: [:], step: step, seed: 0)
+            combat.orders(&field, crews: [crew], zones: [:], step: step, seed: 0)
             combat.resolve(field, step: step)
             XCTAssertEqual(combat.bodies.map(\.id), [0, 1])
             let bodies = combat.bodies
@@ -84,7 +85,7 @@ final class CombatPhysicsTests: XCTestCase {
         for b in combat.bodies { XCTAssertEqual(b.aim, .init(Float(p.x), Float(p.y), 0)) }
         crew.phase = .returning
         for step in 49...96 {
-            combat.orders(field, crews: [crew], zones: [:], step: step, seed: 0)
+            combat.orders(&field, crews: [crew], zones: [:], step: step, seed: 0)
             combat.resolve(field, step: step)
             if combat.bodies.isEmpty { break }
         }
@@ -188,8 +189,7 @@ final class CombatPhysicsTests: XCTestCase {
         XCTAssertGreaterThan(combat.bodies[2].p.x, 4)
 
         let p = SIMD3<Float>(5, 5, 0)
-        let wall = [2 * field.w + 3]
-        field.seal(wall, true); combat.rebuildBarriers(field, changed: wall)
+        field.setWall(2 * field.w + 3, 255); combat.rebuildBarriers(field, changed: field.changedWalls)
         combat.spawn(.zombie, 0, p)
         combat.impulses.append(.init(o: p, dir: .init(1, 0), radius: 0.6, force: 16, damage: 0))
         combat.resolve(field, step: 19)
@@ -200,12 +200,14 @@ final class CombatPhysicsTests: XCTestCase {
         var f = WorldField(w: 8, h: 8), combat = Combat()
         let a = 2 * f.w + 2, b = a + 1
         let p = SIMD3<Float>(6, 5, 0)
+        f.claim([a, b], towers: [a], ordinal: 0, adding: true)
+        f.setWall(a, 255)
         combat.spawn(.fireman, 0, p)
-        XCTAssertFalse(combat.canSeal([a, b], towers: [a], ordinal: 0, f))
+        XCTAssertFalse(combat.canBuild(b, f))
         XCTAssertEqual(combat.bodies[0].p, p)
         combat.bodies[0].p = .init(5.6, 4.02, 0)
-        XCTAssertTrue(combat.canSeal([a, b], towers: [a], ordinal: 0, f))
-        f.seal([a, b], true, towers: [a]); combat.rebuildBarriers(f, changed: [a, b])
+        XCTAssertTrue(combat.canBuild(b, f))
+        f.setWall(b, 255); combat.rebuildBarriers(f, changed: f.changedWalls)
         XCTAssertFalse(combat.standable(p, f))
         XCTAssertFalse(combat.blocked(.init(5, 4, 0.8), .init(5, 6, 0.8)))
         XCTAssertEqual(combat.support(.init(5, 5, 0), f).surface, .ground)
@@ -226,25 +228,76 @@ final class CombatPhysicsTests: XCTestCase {
         var f = WorldField(w: 8, h: 8), combat = Combat()
         let root = 2 * f.w + 2
         let walls = [root, root + f.w]
-        f.seal(walls, true); combat.rebuildBarriers(f, changed: walls)
+        for i in walls { f.setWall(i, 255) }
+        combat.rebuildBarriers(f, changed: f.changedWalls)
         let p = SIMD3<Float>(5.65, 5, 0)
         XCTAssertTrue(combat.standable(p, f))
         combat.spawn(.worker, 0, p)
-        XCTAssertFalse(combat.canSeal([root + 1], towers: [], ordinal: 0, f))
+        XCTAssertFalse(combat.canBuild(root + 1, f))
         XCTAssertEqual(combat.bodies[0].p, p)
+    }
+
+    func testTierClearanceAndOverlappingClaims() {
+        var f = WorldField(w: 3, h: 3), combat = Combat()
+        f.claim([4], towers: [], ordinal: 0, adding: true)
+        XCTAssertTrue(f.barrierBases.isEmpty)
+        combat.spawn(.worker, 0, .init(3, 3, Float(CityScale.world(16))))
+        XCTAssertTrue(combat.canBuild(4, f))
+        XCTAssertFalse(combat.canBuild(4, value: 128, f))
+        f.setWall(4, 64)
+        XCTAssertFalse(combat.canBuild(4, f))
+        f.claim([4], towers: [4], ordinal: 0, adding: true)
+        combat.rebuildBarriers(f, changed: f.changedWalls)
+        XCTAssertEqual(combat.barriers.count, 2)
+        f.changedWalls.removeAll()
+        f.claim([4], towers: [4], ordinal: 0, adding: false)
+        combat.rebuildBarriers(f, changed: f.changedWalls)
+        XCTAssertEqual(combat.barriers.map(\.maxZ), [CityScale.world(11)])
+        XCTAssertEqual(f.barrierRefs[4], 1)
+        for (hp, height) in [(84, 11), (85, 23), (199, 23), (200, 34)] {
+            f.setWall(4, UInt8(hp))
+            XCTAssertEqual(f.barrierBox(4, lo: -8, hi: 8, axis: 0).maxZ, CityScale.world(height))
+        }
+        f.setWall(4, 0)
+        f.claim([4], towers: [], ordinal: 0, adding: false)
+        XCTAssertTrue(f.barrierRefs.isEmpty && f.barrierBounds.isNull)
+        XCTAssertEqual(f.flags[4] & WorldField.walled, 0)
+    }
+
+    func testPoundBreachAndEngineerNetAtCapacity() {
+        var f = WorldField(w: 3, h: 1)
+        f.setWall(0, 20)
+        XCTAssertFalse(f.pound(0))
+        XCTAssertEqual(f.sealed[0], 8)
+        XCTAssertFalse(f.pound(0))
+        XCTAssertEqual(f.rubble[0], 0)
+        f.setWall(1, 255); f.setWall(2, 255)
+        for tick in 1...7 {
+            XCTAssertFalse(f.pound(1, damage: 5 * 12 - 64))
+            XCTAssertEqual(f.sealed[1], 255)
+            XCTAssertEqual(f.pound(2, damage: 6 * 12 - 64), tick == 7)
+            XCTAssertEqual(f.sealed[2], tick == 7 ? 0 : UInt8(255 - tick * 8))
+        }
+        XCTAssertEqual(f.rubble[2], 140)
+        XCTAssertNotEqual(f.flags[2] & WorldField.walled, 0)
+        XCTAssertEqual(f.flags[2] & WorldField.barrier, 0)
+        XCTAssertEqual(f.barrierCount, 1)
+        f.setWall(2, 12)
+        XCTAssertFalse(f.pound(2), "A partial patch cannot breach twice")
+        XCTAssertNotEqual(f.flags[2] & WorldField.walled, 0)
     }
 
     func testBarrierIncrementalMatchesFullRebuild() {
         var f = WorldField(w: 8, h: 7), combat = Combat(), random = SplitMix64(state: 32)
+        let cells = Array(f.sealed.indices)
+        f.claim(cells, towers: cells.filter { _ in random.next() % 3 == 0 }, ordinal: 0, adding: true)
         for step in 0..<500 {
-            var changed: [Int] = []
             for _ in 0...Int(random.next() % 5) {
-                let i = Int(random.next() % UInt64(f.sealed.count)), closing = f.sealed[i] == 0
-                let tower = closing ? random.next() % 3 == 0 : f.barrierTower(i)
-                f.seal([i], closing, towers: tower ? [i] : [])
-                changed.append(i)
+                let i = Int(random.next() % UInt64(f.sealed.count)), hp = UInt8(truncatingIfNeeded: random.next())
+                f.setWall(i, hp < 48 ? 0 : hp)
             }
-            combat.rebuildBarriers(f, changed: changed)
+            combat.rebuildBarriers(f, changed: f.changedWalls)
+            f.changedWalls.removeAll(keepingCapacity: true)
             XCTAssertEqual(combat.barriers.count, combat.barrierCell.count)
             var actual = Dictionary(grouping: combat.barriers.indices, by: { combat.barrierCell[$0] })
             for i in f.sealed.indices where f.sealed[i] != 0 {
@@ -267,12 +320,14 @@ final class CombatPhysicsTests: XCTestCase {
 
     func testBarrierIncrementalSingleCellMicro() {
         var f = WorldField(w: 32, h: 32), combat = Combat()
-        let all = Array(f.sealed.indices), wall = [16 * f.w + 16]
-        f.seal(all, true); combat.rebuildBarriers(f, changed: all)
+        let all = f.sealed.indices, wall = 16 * f.w + 16
+        for i in all { f.setWall(i, 255) }
+        combat.rebuildBarriers(f, changed: f.changedWalls)
         let start = DispatchTime.now().uptimeNanoseconds, changes = 512
         for n in 0..<changes {
-            f.seal(wall, !n.isMultiple(of: 2))
-            combat.rebuildBarriers(f, changed: wall)
+            f.changedWalls.removeAll(keepingCapacity: true)
+            f.setWall(wall, n.isMultiple(of: 2) ? 0 : 255)
+            combat.rebuildBarriers(f, changed: f.changedWalls)
         }
         let mean = Double(DispatchTime.now().uptimeNanoseconds - start) / Double(changes)
         XCTAssertLessThanOrEqual(mean, 50_000, "ns per wall change")

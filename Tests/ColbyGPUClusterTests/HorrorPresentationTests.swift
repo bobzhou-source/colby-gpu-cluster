@@ -10,28 +10,29 @@ final class HorrorPresentationTests: XCTestCase {
 
     func testServiceCrewDoesNotMaterializeAtACleanFortification() {
         var combat = Combat()
-        let field = WorldField(w: 8, h: 6)
-        combat.orders(field, crews: [military], zones: ["": .init(strength: 0)], step: 4, seed: 0)
+        var field = WorldField(w: 8, h: 6)
+        combat.orders(&field, crews: [military], zones: ["": .init(strength: 0)], step: 4, seed: 0)
         XCTAssertTrue(combat.bodies.isEmpty)
-        combat.orders(field, crews: [military], zones: ["": .init(strength: 1)], step: 5, seed: 0)
+        combat.orders(&field, crews: [military], zones: ["": .init(strength: 1)], step: 5, seed: 0)
         XCTAssertEqual(combat.bodies.map(\.kind), [.rifle, .rifle, .rifle, .heavy, .hazmat])
     }
 
     func testRiflemanFlanksOpaqueBoxBeforeFiring() {
         var combat = Combat()
-        let field = WorldField(w: 8, h: 6), zone = Containment(strength: 1, recovered: true)
+        var field = WorldField(w: 8, h: 6)
+        let zone = Containment(strength: 1, recovered: true)
         combat.boxes = [.init(x: 5, y: 3, w: 2, d: 2, z0: 0, z1: 3)]
         combat.boxRange = [0..<1]
         combat.spawn(.rifle, 0, .init(3, 4, 0), slot: 0)
         combat.spawn(.zombie, 0, .init(9, 4, 0))
-        combat.orders(field, crews: [military], zones: ["": zone], step: 1, seed: 0)
+        combat.orders(&field, crews: [military], zones: ["": zone], step: 1, seed: 0)
         XCTAssertEqual(combat.bodies[0].tactic, .flank)
         XCTAssertGreaterThan(abs(combat.bodies[0].desired.y), 0)
         XCTAssertTrue(combat.events.isEmpty)
         combat.resolve(field, step: 1)
         var regainedSight = false
         for step in 2...24 {
-            combat.orders(field, crews: [military], zones: ["": zone], step: step, seed: 0)
+            combat.orders(&field, crews: [military], zones: ["": zone], step: step, seed: 0)
             if combat.events.contains(where: { $0.kind == .rifle || $0.kind == .miss }) { regainedSight = true; break }
             combat.resolve(field, step: step)
         }
@@ -40,11 +41,12 @@ final class HorrorPresentationTests: XCTestCase {
 
     func testHeavyBlastHitsPackButNotZombieOutsideItsCone() {
         var combat = Combat()
-        let field = WorldField(w: 8, h: 6), zone = Containment(strength: 1)
+        var field = WorldField(w: 8, h: 6)
+        let zone = Containment(strength: 1)
         combat.spawn(.heavy, 0, .init(4, 5, 0), slot: 0, member: 3)
         for y in [Float(5), 4.7, 5.3] { combat.spawn(.zombie, 0, .init(6, y, 0)) }
         combat.spawn(.zombie, 0, .init(4, 7.5, 0))
-        combat.orders(field, crews: [military], zones: ["": zone], step: 1, seed: 0)
+        combat.orders(&field, crews: [military], zones: ["": zone], step: 1, seed: 0)
         XCTAssertEqual(combat.events.map(\.kind), [.blast])
         combat.resolve(field, step: 1)
         for b in combat.bodies[1...3] {
@@ -170,7 +172,28 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertFalse(agents.frames.contains { $0.reasonText == "Watching the crash" })
     }
 
-    @MainActor func testCheckpointFloodlightsAppearAtHolding() throws {
+    @MainActor func testCordonCoursesMatchCollisionAndCracksDisappearOnRepair() throws {
+        var field = WorldField(w: 3, h: 3)
+        let i = 4, cells = [1, 3, 4, 5, 7]
+        field.claim(cells, towers: [], ordinal: 0, adding: true)
+        for cell in cells { field.setWall(cell, 255) }
+        for axis in 0...1 {
+            let (lo, hi) = try XCTUnwrap(field.barrierStrip(field.barrierMask(i), axis: axis))
+            for hp: UInt8 in [1, 84, 85, 199, 200, 239, 240, 255] {
+                field.setWall(i, hp)
+                let box = field.barrierBox(i, lo: lo, hi: hi, axis: axis)
+                let wall = CityRenderer.Model.wall(field, i, box, axis: axis, lo: lo, hi: hi, checkpoint: false).build()
+                let top = wall.worldBox(at: field.center(i)).maxZ
+                XCTAssertEqual(top, box.maxZ, accuracy: 1e-9)
+                XCTAssertEqual(CityScale.texels(top), hp < 85 ? 11 : hp < 200 ? 23 : 34)
+                let pixels = wall.rasterize().pixels
+                XCTAssertEqual(pixels.contains { $0.alpha != 0 && $0.color == 0x403B37 }, (200..<240).contains(hp))
+                XCTAssertEqual(pixels.contains { $0.alpha != 0 && $0.color == 0xDA692D }, hp >= 200)
+            }
+        }
+    }
+
+    @MainActor func testCheckpointFloodlightsRequireStandingTowerCells() throws {
         let date = Date(timeIntervalSinceReferenceDate: 47), snapshot = CityRenderHarness.fixture(.colby, date: date)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
         let night = CityPalette.sample(t: 0), renderer = CityRenderer(scape: city, staticPaths: paths, reduceMotion: false)
@@ -203,7 +226,11 @@ final class HorrorPresentationTests: XCTestCase {
             return field.lights(query, extent: 0, zRange: 0...0).contains { $0.color == CityVoxelFrame.floodlightColor }
         }
         XCTAssertFalse(lit(before, 0.25))
-        XCTAssertTrue(lit(held, time))
+        XCTAssertEqual(lit(held, time), world.field.sealed[tower] > 0)
+        sim.worldState.field.setWall(tower, 64)
+        XCTAssertTrue(lit(sample(time), time))
+        sim.worldState.field.setWall(tower, 0)
+        XCTAssertFalse(lit(sample(time), time))
     }
 
     @MainActor func testCarcosaStaysOnDryGpuAndCrashedCpuCourtyards() throws {

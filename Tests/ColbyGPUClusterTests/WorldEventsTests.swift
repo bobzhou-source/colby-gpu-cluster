@@ -493,8 +493,8 @@ final class WorldEventsTests: XCTestCase {
             w.seedZone(id, strength: 1)
             w.combat.spawn(.zombie, ord, .init(Float(p.x), Float(p.y), Float(field.plotZ[Int(ord)])))
             w.combat.spawned[ord] = 1
-            w.field.seal([sealed], true, ordinal: ord)
-            w.combat.rebuildBarriers(w.field, changed: [sealed])
+            w.field.claim([sealed], towers: [], ordinal: ord, adding: true)
+            w.field.setWall(sealed, 255)
             w.field.infection[remote] = 17
             return .init() })
         XCTAssertEqual(state.field.infection[source], 0)
@@ -517,27 +517,112 @@ final class WorldEventsTests: XCTestCase {
         XCTAssertTrue(state.log.events.contains(.containment(id, .sweeping)))
     }
 
-    func testMilitarySealsCordonBeforeHolding() throws {
+    func testMilitaryHoldsTheLineBeforeConstruction() throws {
         var (state, plot) = try impact()
         XCTAssertEqual(state.phase(plot.id), .spreading)
         for i in 2...160 {
             state.advance(to: now + Double(i) / 4)
             if state.phase(plot.id) == .holding { break }
         }
-        XCTAssertTrue(state.crews.contains { $0.deployed && $0.role == .military && $0.plot == plot.id })
+        let truck = try XCTUnwrap(state.crews.first { $0.deployed && $0.role == .military && $0.plot == plot.id }).position(1)
         let zone = try XCTUnwrap(state.containments[plot.id])
         XCTAssertEqual(state.phase(plot.id), .holding)
         XCTAssertEqual(state.snapshot().phase(plot.id), .holding)
         XCTAssertTrue((1...4).contains(zone.towers.count))
-        XCTAssertTrue(zone.towers.allSatisfy(zone.walls.contains))
-        let roads = zone.walls.filter { state.field.flags[$0] & WorldField.road != 0 }
-        XCTAssertFalse(roads.isEmpty)
-        for i in roads {
-            let p = state.field.center(i)
-            XCTAssertNotEqual(state.field.flags[i] & WorldField.barrier, 0)
-            XCTAssertTrue(state.field.blocksDriving(i))
-            XCTAssertTrue(state.field.closures.blocks(p, p))
+        XCTAssertTrue(zone.towers.allSatisfy(zone.blueprint.contains))
+        XCTAssertTrue(zone.blueprint.contains { state.field.flags[$0] & WorldField.road != 0 })
+        XCTAssertTrue(zone.blueprint.allSatisfy { state.field.sealed[$0] == 0 && state.field.flags[$0] & WorldField.barrier == 0 })
+        // Keep the call live without forcing the two engineers to fight at the truck.
+        let ord = try XCTUnwrap(state.field.ordinal[plot.id])
+        let p = try XCTUnwrap(plot.footprint.cityInset(1).cityCorners.max { $0.cityDistance(truck) < $1.cityDistance(truck) })
+        state.combat.bodies.removeAll { !$0.kind.crew }
+        state.combat.spawn(.zombie, ord, .init(Float(p.x), Float(p.y), Float(state.field.plotZ[Int(ord)])))
+        state.combat.spawned[ord] = 1
+        for tick in (state.clock.step + 1)...480 {
+            let builders = state.combat.bodies.filter { ($0.kind == .heavy || $0.kind == .hazmat) && $0.load == 1 && $0.hp > 0 }
+            state.advance(to: now + Double(tick) * WorldClock.dt)
+            for b in state.combat.bodies where b.load == 1 && !builders.contains(where: { $0.id == b.id }) {
+                XCTAssertLessThanOrEqual(CGPoint(city: b.prev).cityDistance(truck), 0.60001)
+            }
+            if let i = zone.blueprint.first(where: { state.field.sealed[$0] > 0 }) {
+                XCTAssertTrue(builders.contains { CGPoint(city: $0.p).cityDistance(state.field.center(i)) <= 0.90001 })
+                return
+            }
+            if state.containments[plot.id] == nil { break }
         }
+        XCTFail("The squad held the perimeter but never delivered a block")
+    }
+
+    func testWallBuildRequiresLoadedWorkersAtTheCell() throws {
+        let lots = Self.city.plots.filter { !$0.isCivic }, a = try XCTUnwrap(lots.first?.id), b = try XCTUnwrap(lots.last?.id)
+        var state = WorldState(field: Self.field)
+        state.reconcile(Self.city.plots, [a: .init(fortified: true), b: .init(fortified: true)], .empty, .init())
+        state.advance(to: now)
+        var complete = false
+        for tick in 1...480 {
+            let old = state.field.sealed, crew = state.combat.bodies.filter { $0.kind == .worker && $0.load == 1 && $0.hp > 0 }
+            state.advance(to: now + Double(tick) * WorldClock.dt)
+            var built = 0
+            for (id, zone) in state.containments {
+                for i in zone.blueprint where state.field.sealed[i] > 0 {
+                    built += 1
+                    let hp = state.field.sealed[i], p = state.field.center(i)
+                    guard hp != old[i] else { continue }
+                    let builders = crew.count { $0.plot == state.field.ordinal[id] && CGPoint(city: $0.p).cityDistance(p) <= 0.90001 }
+                    let blocks = (Int(hp) - Int(old[i]) + 63) / 64
+                    XCTAssertGreaterThan(blocks, 0)
+                    XCTAssertLessThanOrEqual(blocks, builders, "\(id) cell \(i) on tick \(tick)")
+                    XCTAssertEqual(hp, UInt8(clamping: Int(old[i]) + 64 * blocks))
+                    if hp == 255 { complete = true; XCTAssertNotEqual(state.field.flags[i] & WorldField.walled, 0) }
+                }
+            }
+            XCTAssertEqual(built, state.field.barrierCount)
+            if complete { break }
+        }
+        XCTAssertTrue(complete)
+        let truck = try XCTUnwrap(state.crews.first { $0.role == .utility && $0.deployed })
+        let waiting = try XCTUnwrap(state.containments[truck.plot == a ? b : a])
+        XCTAssertFalse(waiting.blueprint.isEmpty)
+        XCTAssertTrue(waiting.blueprint.allSatisfy { state.field.sealed[$0] == 0 })
+    }
+
+    func testSpillRarity() throws {
+        XCTAssertEqual(CityRenderBenchmark.Cycle().frame(360).directives.world.spillCount, 0)
+        let snapshot = CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.colby, date: now))
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), sim = CityWorldSimulation()
+        sim.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: snapshot))
+        let scene = sim.frame(scape: city, staticPaths: paths, date: now, band: .city, reduceMotion: false, fantasyShowcase: .kaijuBeam)
+        let field = WorldField(scape: city, paths: paths)
+        func outbreak(_ ids: [String], seed: UInt64 = 0, thermal: Bool = false) throws -> WorldState {
+            var state = WorldState(field: field, seed: seed)
+            state.reconcile(city.plots, Dictionary(uniqueKeysWithValues: ids.map { ($0, SiteLifecycle(health: .quarantined)) }), .empty, .init())
+            state.combat.configure(city.plots, plans: scene.buildingPlans, field: &state.field)
+            if thermal { state.latch(pose: scene.kaiju, plots: city.plots, showcase: .kaijuBeam, crater: nil) }
+            state.advance(to: now)
+            state.advance(to: now + WorldClock.dt)
+            for id in ids { XCTAssertGreaterThan(state.combat.alive(try XCTUnwrap(field.ordinal[id])), 0, id) }
+            return state
+        }
+        let lots = city.plots.filter { !$0.isCivic }
+        for seed in 0..<30 {
+            let id = lots[seed % lots.count].id
+            var state = try outbreak([id], seed: UInt64(seed))
+            while state.clock.simTime < 120, let phase = state.phase(id), phase == .spreading || phase == .holding {
+                state.advance(to: now + state.clock.simTime + WorldClock.dt)
+            }
+            XCTAssertEqual(state.spillCount, 0, "\(id) seed \(seed)")
+        }
+        // Two separate ground calls leave n8, across the street from n7, without a fire line.
+        let ids = try ["n15", "n16", "n8"].map { try XCTUnwrap(city.allocations.plotIDsByHost[$0]?.first) }
+        var overwhelmed = try outbreak(ids)
+        overwhelmed.advance(to: now + 120)
+        XCTAssertGreaterThan(overwhelmed.spillCount, 0)
+        overwhelmed.advance(to: now + 300)
+        XCTAssertTrue(overwhelmed.containments.isEmpty, "\(overwhelmed.containments.keys.sorted())")
+        var diverted = try outbreak(Array(ids.suffix(2)), thermal: true)
+        diverted.advance(to: now + 120)
+        XCTAssertTrue(diverted.crews.contains { $0.role == .military && $0.air == nil && $0.deployed && $0.thermal != nil })
+        XCTAssertGreaterThan(diverted.spillCount, 0)
     }
 
     func testUtilityWorkersClearTheStrikeBeforeHealingItsBreach() throws {
@@ -594,7 +679,7 @@ final class WorldEventsTests: XCTestCase {
             state.advance(to: sweep)
         }
         XCTAssertEqual(state.combat.alive(ord), 0)
-        let walls = try XCTUnwrap(state.containments[id]?.walls)
+        let walls = try XCTUnwrap(state.containments[id]?.blueprint)
         XCTAssertFalse(walls.isEmpty)
         XCTAssertEqual(state.phase(id), .sweeping)
         XCTAssertEqual(state.plots[id]?.life, .swept)

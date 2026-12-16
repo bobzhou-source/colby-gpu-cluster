@@ -459,7 +459,7 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
                 let bodies: [[String: Any]] = w.combat.bodies.map { b in
                     ["id": b.id, "kind": "\(b.kind)", "plot": b.plot == 0 ? "" : w.field.plotIDs[Int(b.plot) - 1],
                      "p": coords(b.p), "renderP": coords(b.position(w.alpha)), "v": coords(b.v), "hp": b.hp,
-                     "tactic": "\(b.tactic)", "surface": "\(b.surface)", "slot": b.slot, "member": b.member,
+                     "tactic": "\(b.tactic)", "surface": "\(b.surface)", "slot": b.slot, "member": b.member, "load": b.load, "loose": w.combat.loose(b, w.field),
                      "since": b.since, "floor": b.floor, "target": b.target, "aim": b.aim.map(coords) ?? []] }
                 let events: [[String: Any]] = (w.combat.events + w.combat.retirements.values.sorted { $0.body < $1.body })
                     .filter { $0.step > (loggedWorld?.step ?? -1) }.map {
@@ -483,7 +483,8 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
                     return before > after ? ["cell": i, "p": xy(w.field.center(i)), "from": before, "to": after] : nil } } ?? []
                 let k = state.kaiju
                 let row: [String: Any] = ["step": w.step, "time": w.simTime, "alpha": w.alpha, "frame": index, "bodies": bodies, "events": events,
-                    "impulseSites": w.combat.sites.map(xy),
+                    "impulseSites": w.combat.sites.map(xy), "spillCount": w.spillCount,
+                    "walls": w.field.barrierBases.keys.sorted().map { [$0, Int(w.field.sealed[$0])] },
                     "parcels": ["alive": w.parcels.count, "landed": w.landed.count, "flight": parcels(w.parcels, at: Double(w.step) + w.alpha),
                                 "impacts": parcels(w.landed, at: Double(w.step))] as [String: Any],
                     "audit": ["comparedSteps": audit.comparedSteps, "violations": audit.violations.subtracting(loggedViolations).sorted()] as [String: Any],
@@ -522,7 +523,7 @@ private func p95(_ sorted: [Double]) -> Double { sorted.isEmpty ? 0 : sorted[Int
                 print("agent \(a.id) \(a.state) \(a.infectionOrigin ?? a.plotID ?? "-") \(a.x),\(a.y),\(a.z) \(a.reasonText)") }
             for c in world.crews where c.air != nil { print("\(c.id) \(c.phase) \(c.plot) \(c.position(world.alpha)) \(c.air!)") }
             for (id, zone) in world.containments {
-                if let phase = world.phase(id) { print("cordon \(id) \(phase) walls=\(zone.walls.count) cells=\(zone.cells.count)") } }
+                if let phase = world.phase(id) { print("cordon \(id) \(phase) walls=\(zone.blueprint.count { world.field.sealed[$0] > 0 })/\(zone.blueprint.count) cells=\(zone.cells.count)") } }
             for event in world.log.events { print("world \(event)") }
             for stop in CityRenderBenchmark.stops(frame, scape, staticPaths) { print("stop \(stop.kind) \(stop.id) \(IsoProjection.unproject(stop.focus))") }
             for fire in world.fires { print("fire \(fire.plotID) \(fire.point) intensity=\(fire.intensity) mass=\(fire.mass)") }
@@ -938,7 +939,7 @@ enum TourCheck: String, CaseIterable {
     @MainActor final class Audit {
         private var previous: [String: CGPoint] = [:], previousCrew: [CityAgentFrame] = []
         private var start: Double?, previousStep: Int?, airborne: [UInt32: Double] = [:], before: WorldSnapshot?
-        private(set) var violations = Set<String>(), comparedSteps = 0
+        private(set) var violations = Set<String>(), comparedSteps = 0, spillCount = 0
         func fail(_ check: TourCheck, _ detail: String) { violations.insert("\(check.rawValue): \(detail)") }
         func resetMotion() { previous.removeAll(keepingCapacity: true) }
         func resetLifecycle() { before = nil }
@@ -948,10 +949,10 @@ enum TourCheck: String, CaseIterable {
         private func checkDepot(_ w: WorldSnapshot, _ endpoint: String) {
             if w.crews.count != 9 { fail(.crewBudget, "\(endpoint): expected seven ground and two air slots") }
             for c in w.crews where !home(c, w) { fail(.crewBudget, "\(c.id) not home at \(endpoint)") } }
-        private func lifecycle(_ w: WorldSnapshot) {
-            guard before?.step != w.step else { return }
+        private func lifecycle(_ w: WorldSnapshot) { guard before?.step != w.step else { return }
             let old = before
             before = w
+            spillCount = max(spillCount, w.spillCount)
             checkBodies(w, previous: old)
             for p in w.landed where Int(p.land) > (old?.step ?? -1) && (p.kind == .water || p.kind == .decon) {
                 let label = "\(p.kind) src \(p.src) step \(p.land)", cell = Int(p.cell), plot = w.field.plot[cell]
@@ -969,8 +970,7 @@ enum TourCheck: String, CaseIterable {
             let f = w.field
             let workers = w.combat.bodies.filter { $0.kind == .worker && $0.surface == .ground && $0.hp > 0 }
             let golem = w.crews.first { $0.role == .golem && $0.deployed }?.position(1)
-            for (i, rubble) in old.field.rubble.enumerated() where rubble > f.rubble[i] && (w.wrecks[i]?.tow ?? -1) < 0 {
-                let p = f.center(i)
+            for (i, rubble) in old.field.rubble.enumerated() where rubble > f.rubble[i] && (w.wrecks[i]?.tow ?? -1) < 0 { let p = f.center(i)
                 if golem.map({ p.cityDistance($0) <= 3 }) != true && !workers.contains(where: {
                     hypot(p.x - CGFloat($0.p.x), p.y - CGFloat($0.p.y)) <= 1.2
                 }) { pop("rubble dropped at \(i) without a clearing crew") } }
@@ -983,8 +983,7 @@ enum TourCheck: String, CaseIterable {
                 let slot = Int(wreck.tow)
                 if !w.crews.indices.contains(slot) || w.crews[slot].role != .tow || !home(w.crews[slot], w) {
                     pop("wreck \(wreck.id) disappeared before its tow returned") } }
-            for b in old.combat.bodies where !w.combat.bodies.contains(where: { $0.id == b.id }) {
-                let exit = w.combat.retirements[b.id]
+            for b in old.combat.bodies where !w.combat.bodies.contains(where: { $0.id == b.id }) { let exit = w.combat.retirements[b.id]
                 switch exit?.step == w.step ? exit?.kind : nil {
                 case .board where b.kind.crew, .evacuate where b.kind == .runner: break
                 case .expire where !b.kind.crew && (b.surface == .dead || b.surface == .water): break
@@ -993,43 +992,61 @@ enum TourCheck: String, CaseIterable {
         private func checkBodies(_ w: WorldSnapshot, previous: WorldSnapshot?) {
             let old = previous.flatMap { p in p.step == w.step - 1 ? Dictionary(uniqueKeysWithValues: p.combat.bodies.map { ($0.id, $0) }) : nil } ?? [:]
             for b in w.combat.bodies where grounded(b, w) { let start = old[b.id]
+                if b.kind == .zombie, b.hp > 0, b.surface == .ground { let f = w.field, p = CGPoint(city: b.p), ord = Int(b.plot)
+                    if f.islandOrd[ord] && !f.plotRects[ord].contains(p) { fail(.containmentSealed, "step \(w.step): \(b.id) left island \(ord)") }
+                    if let start, start.surface == .ground, b.impactTime == 0, start.p != b.p {
+                        let a = CGPoint(city: start.p), m = CGPoint(city: b.position(0.5))
+                        if previous!.combat.held(start, to: b.p, f, step: w.step) || w.combat.barriers.contains(where: {
+                            start.p.z < Float($0.maxZ) - 0.001 && start.p.z + 0.55 >= Float($0.minZ)
+                                && (citySegmentIntersects(a, m, $0.footprint) || citySegmentIntersects(m, p, $0.footprint))
+                        }) { fail(.containmentSealed, "step \(w.step): \(b.id) crossed a held line or wall") } } }
                 if b.impactTime == 0 && start?.surface != .air && start?.surface != .water
-                    && !(start.map { winching($0, previous!) } ?? false) {
-                    let limit = b.kind.vmax * Float(WorldClock.dt) + 0.02
+                    && !(start.map { winching($0, previous!) } ?? false) { let limit = b.kind.vmax * Float(WorldClock.dt) + 0.02
                     if max(simd_distance_squared(b.p, b.prev), simd_distance_squared(b.p, start?.p ?? b.prev)) > limit * limit {
                         fail(.continuity, "step \(w.step): body \(b.id) exceeds \(limit)u from \(start?.p ?? b.prev) to \(b.p)") } }
                 if inSolid(b, at: b.p, world: w) {
                     fail(.continuity, "step \(w.step): body \(b.id) (\(b.kind) \(b.surface)) inside a solid at \(b.p)") } } }
-        private func grounded(_ b: Combat.Body, _ w: WorldSnapshot) -> Bool {
-            b.surface != .air && b.surface != .water && !winching(b, w) }
+        private func grounded(_ b: Combat.Body, _ w: WorldSnapshot) -> Bool { b.surface != .air && b.surface != .water && !winching(b, w) }
         private func inSolid(_ b: Combat.Body, at position: SIMD3<Float>, world w: WorldSnapshot) -> Bool {
             let p = CGPoint(x: CGFloat(position.x), y: CGFloat(position.y)), z = CGFloat(position.z)
             let followsBox = b.surface == .roof || b.surface == .wall || b.surface == .mantle
-            func inside(_ box: CityWorldBox) -> Bool {
-                z >= box.minZ && z < box.maxZ - 0.001 && box.footprint.cityInset(-0.28).contains(p) }
+            func inside(_ box: CityWorldBox) -> Bool { z >= box.minZ && z < box.maxZ - 0.001 && box.footprint.cityInset(-0.28).contains(p) }
             let f = w.field, combat = w.combat, ord = f.index(p).map { f.exactPlot(p, $0) } ?? 0
             func intersects(_ owner: Int) -> Bool {
                 combat.boxRange.indices.contains(owner) && combat.boxRange[owner].contains {
                     (!followsBox || $0 != Int(b.box)) && inside(combat.boxes[$0]) } }
             return intersects(Int(b.plot)) || ord != Int(b.plot) && intersects(ord) || combat.barriers.contains(where: inside) }
         private func renderedBodies(_ w: WorldSnapshot) {
-            for b in w.combat.bodies where b.p != b.prev && b.impactTime == 0 && grounded(b, w) {
-                let p = b.position(w.alpha)
+            for b in w.combat.bodies where b.p != b.prev && b.impactTime == 0 && grounded(b, w) { let p = b.position(w.alpha)
                 if inSolid(b, at: p, world: w) {
                     fail(.continuity, "step \(w.step) alpha \(w.alpha): rendered body \(b.id) (\(b.kind) \(b.surface)) inside a solid at \(p), travelling to \(b.p)") } } }
         private func checkLocality(_ old: WorldSnapshot, _ w: WorldSnapshot) { let a = old.field, b = w.field
             guard a.w == b.w, a.h == b.h, a.origin == b.origin, a.cell == b.cell else {
                 fail(.locality, "step \(w.step): field changed geometry"); return }
+            if a.sealed != b.sealed {
+                for i in a.sealed.indices where a.sealed[i] != b.sealed[i] { let delta = Int(b.sealed[i]) - Int(a.sealed[i]), p = b.center(i)
+                    let builders = old.combat.bodies.count { body in
+                        (body.kind == .heavy || body.kind == .hazmat || body.kind == .worker) && body.hp > 0 && body.surface == .ground
+                            && (delta < 0 || body.load == 1) && p.cityDistance(CGPoint(city: body.p)) <= 0.9001 }
+                    let pounders = old.combat.bodies.count { body in
+                        body.kind == .zombie && body.hp > 0 && body.surface == .ground && old.combat.barrierCell.indices.contains { k in
+                            old.combat.barrierCell[k] == i && old.combat.barriers[k].footprint.cityDistance(to: CGPoint(city: body.p)) <= 2.5 } }
+                    let breach = b.sealed[i] == 0 && b.flags[i] & WorldField.walled != 0 && a.sealed[i] >= 200
+                    let valid = breach ? a.flags[i] & WorldField.walled != 0 && Int(a.sealed[i]) - 12 * pounders < 200
+                        && w.combat.events.contains { $0.kind == .breach && $0.step == w.step && b.index(CGPoint(city: $0.to)) == i }
+                        : (0...pounders).contains { hits in (0...builders).contains { n in
+                            let base = Int(a.sealed[i]) - 12 * hits
+                            return UInt8(clamping: base + n * 64) == b.sealed[i] || UInt8(clamping: base - n * 128) == b.sealed[i] } }
+                    if !valid {
+                        fail(.locality, "step \(w.step): wall \(i) \(a.sealed[i])→\(b.sealed[i]) with \(builders) builders and \(pounders) pounders") } } }
             let sporesChanged = a.infection != b.infection
             guard sporesChanged || a.water != b.water || a.rubble != b.rubble || a.heat != b.heat else { return }
             var local = Set<Int>()
             func allow(_ i: Int) { if b.heat.indices.contains(i) { local.insert(i); b.neighbors(i) { local.insert($0) } } }
             for p in w.landed where Int(p.land) == w.step { allow(Int(p.cell)) }
             for world in [old, w] {
-                for body in world.combat.bodies {
-                    if let i = b.index(.init(x: CGFloat(body.p.x), y: CGFloat(body.p.y))) { allow(i) } }
-                for c in world.crews where c.air == nil && c.deployed {
-                    if let i = b.index(c.position(1)) { allow(i) } }
+                for body in world.combat.bodies { if let i = b.index(.init(x: CGFloat(body.p.x), y: CGFloat(body.p.y))) { allow(i) } }
+                for c in world.crews where c.air == nil && c.deployed { if let i = b.index(c.position(1)) { allow(i) } }
                 for i in world.wrecks.keys { allow(i) } }
             let changing = old.changing.union(w.changing).union(w.plots.keys.filter { w.plots[$0]?.pressure != old.plots[$0]?.pressure })
             let reconcile = changing.compactMap { b.perimeters[$0]?.cityInset(-b.cell) }
@@ -1052,8 +1069,7 @@ enum TourCheck: String, CaseIterable {
                     fail(.continuity, "parked vehicles \(ids[0]) and \(ids[1]) within 2.5u at step \(w.step)") } } }
         private func winching(_ b: Combat.Body, _ w: WorldSnapshot) -> Bool {
             w.crews.indices.contains(b.slot) && w.crews[b.slot].phase == .onScene && w.crews[b.slot].air?.extracting == true }
-        func checkFrame(_ frame: CityFrameState, interpolated: Bool = true) {
-            let world = frame.directives.world
+        func checkFrame(_ frame: CityFrameState, interpolated: Bool = true) { let world = frame.directives.world
             lifecycle(world)
             parked(frame)
             if interpolated { renderedBodies(world) } }
@@ -1088,8 +1104,7 @@ enum TourCheck: String, CaseIterable {
             var members = Set<Int>(), flights: [UInt32: Double] = [:]
             for b in w.combat.bodies {
                 let id = "combat-\(b.id)", p = CGPoint(x: CGFloat(b.p.x), y: CGFloat(b.p.y))
-                let support = w.combat.support(b.p, f), plot = b.plot == 0 ? "" : f.plotIDs[Int(b.plot) - 1]
-                if b.kind == .zombie, b.surface == .ground, b.hp > 0, f.perimeters[plot]?.contains(p) != true { fail(.containmentSealed, "\(plot): \(id) escaped") }
+                let support = w.combat.support(b.p, f)
                 if b.slot >= 0 || b.kind.crew {
                     let role: CityResponse = b.kind == .worker ? .utility : b.kind == .fireman ? .fire : .military
                     let expected: Combat.Kind = role != .military ? (role == .utility ? .worker : .fireman)
@@ -1121,7 +1136,7 @@ enum TourCheck: String, CaseIterable {
             for id in airborne.keys where !w.combat.bodies.contains(where: { $0.id == id })
                 && !w.combat.events.contains(where: { $0.body == id && $0.kind == .splash }) { fail(.ballistic, "combat-\(id) disappeared in flight") }
             (previousStep, airborne) = (w.step, flights)
-            for (id, zone) in w.containments where w.phase(id) == .holding {
+            for (id, zone) in w.containments where !zone.blueprint.isEmpty && zone.blueprint.allSatisfy({ f.sealed[$0] >= 200 }) {
                 guard let bounds = f.perimeters[id] else { fail(.containmentSealed, "\(id): no perimeter"); continue }
                 let inner = bounds.cityInset(f.cell), core = inner.isEmpty ? bounds : inner
                 func open(_ i: Int) -> Bool { f.flags[i] & (WorldField.walkable | WorldField.barrier) == WorldField.walkable }
@@ -1406,8 +1421,8 @@ enum TourCheck: String, CaseIterable {
         for crash in world.wrecks.values.sorted(by: { $0.cell < $1.cell }) {
             add("wreck", "\(crash.cell)", CityRenderer.wreckPose(crash, in: world).point, 0) }
         for id in world.containments.keys.sorted() {
-            guard world.phase(id) == .holding, let r = world.field.perimeters[id] else { continue }
-            add("wall", id, r.cityCenter, frame.sitePoses[id]?.deckZ ?? CityScale.plotSlabHeight) }
+            guard let i = world.containments[id]?.blueprint.first(where: { world.field.sealed[$0] > 0 }) else { continue }
+            add("wall", id, world.field.center(i), world.field.barrierZ(i)) }
         var closed = Set<String>()
         for r in world.field.closures.footprints { let id = street(r.cityCenter)
             if closed.insert(id).inserted { add("closure", id, r.cityCenter, 0) } }
@@ -1499,7 +1514,8 @@ enum TourCheck: String, CaseIterable {
             elapsed += ceil(Double(subframe) / 15) / 4 }
         if limit == .max { for kind in ["fire", "wreck", "wall", "boat", "crater", "reservation", "foundations", "island"] where !kinds.contains(kind) {
             audit.fail(.tooltipCoherent, "missing \(kind) stop") } }
-        return ["scenario": "tour", "frames": stats(times), "worldStepP95Ms": p95(ticks.sorted()),
+        if audit.spillCount > 0 { audit.fail(.containmentSealed, "\(audit.spillCount) unexpected spills") }
+        return ["scenario": "tour", "spillCount": audit.spillCount, "frames": stats(times), "worldStepP95Ms": p95(ticks.sorted()),
                 "worldStepMaxMs": rows.compactMap { $0["worldStepMaxMs"] as? Double }.max() ?? 0, "stops": rows, "panFrames": pans,
                 "auditedSteps": audit.comparedSteps, "violations": audit.violations.sorted(),
                 "checks": TourCheck.allCases.filter { $0 != .cycleDeterminism }.map(\.rawValue), "worldGrid": grid] }
@@ -1511,18 +1527,18 @@ enum TourCheck: String, CaseIterable {
             mix(world.containments.sorted { $0.key < $1.key }); mix(world.combat.bodies); mix(world.combat.events)
             mix(world.wrecks.sorted { $0.key < $1.key }); mix(world.combat.feet)
             mix(world.parcels); mix(world.landed); mix(world.combat.retirements.sorted { $0.key < $1.key })
-            mix(world.abyssSince); mix(world.wardSince)
+            mix(world.abyssSince); mix(world.wardSince); mix(world.spillCount)
             let f = world.field
             for i in f.rubble.indices {
                 let cell = UInt64(f.rubble[i]) | UInt64(f.infection[i]) << 8 | UInt64(f.water[i]) << 16 | UInt64(f.heat[i]) << 24
-                hash = (hash ^ cell) &* 0x100000001b3 }
+                hash = (hash ^ cell ^ UInt64(f.sealed[i]) << 32 ^ UInt64(f.flags[i]) << 40) &* 0x100000001b3 }
             return String(hash, radix: 16) }
         let audit = TourCheck.Audit(), lives = PlotLife.allCases, phases = ContainmentPhase.allCases
         var hashes: [String] = [], intervals: [String: [[Double]]] = [:], clearAt350: [[String: Int]] = [], pauseAt = 0.0
         var outbreakClearance: [[String: Any]] = [], craterRebuilds: [[String: Any]] = []
         for run in 0..<2 { let cycle = Cycle()
             audit.resetLifecycle()
-            var lastKaiju: CGPoint?, priorZones = Set<String>()
+            var lastKaiju: CGPoint?, priorZones = Set<String>(), priorField: WorldField?
             var outbreaks: [String: (start: Double, arrival: Double?)] = [:], craters: [String: Double] = [:]
             func recordOutbreak(_ id: String, _ cleared: Double?) {
                 guard let entry = outbreaks.removeValue(forKey: id) else { return }
@@ -1559,6 +1575,7 @@ enum TourCheck: String, CaseIterable {
                 if i == 1400 {
                     let remaining = ["fire": world.fires.count, "wreck": world.wrecks.count, "containment": world.containments.count,
                                      "crater": world.craters.count, "infectedCells": world.field.infection.count { $0 > 0 },
+                                     "walls": world.field.sealed.count { $0 > 0 }, "loose": world.combat.bodies.count { world.combat.loose($0, world.field) },
                                      "zombies": world.combat.bodies.count { $0.kind == .zombie && $0.hp > 0 }]
                     clearAt350.append(remaining)
                     if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s") } }
@@ -1568,7 +1585,13 @@ enum TourCheck: String, CaseIterable {
                     else { intervals[key, default: []].append([time, time]) } }
                 for life in lives where world.plots.values.contains(where: { $0.life == life }) { note("\(life)") }
                 for (id, phase) in byPlot { note("\(phase)")
-                    if phase == .holding || phase == .lockdown { note("\(phase):\(id)") } }
+                    if phase == .holding || phase == .lockdown { note("\(phase):\(id)") }
+                    let f = world.field
+                    for i in world.containments[id]!.blueprint where phase != .cleared { let prior = priorField?.sealed[i] ?? 0
+                        if f.sealed[i] > prior { note("building:\(id)") }
+                        if f.flags[i] & WorldField.walled != 0, f.sealed[i] < 200 { note("breach:\(id)") }
+                        if prior < 200, f.sealed[i] >= 200, (priorField?.flags[i] ?? 0) & WorldField.walled != 0 { note("patched:\(id)") } } }
+                priorField = world.field
                 for id in priorZones where byPlot[id] == nil && world.log.events.contains(.containment(id, .cleared)) { note("cleared") }
                 priorZones = Set(byPlot.keys)
                 if !world.fires.isEmpty { note("fire") }
@@ -1597,7 +1620,8 @@ enum TourCheck: String, CaseIterable {
         for key in lives.map({ "\($0)" }) + phases.map({ "\($0)" })
             + ["fire", "wreck", "tow", "military", "fireHeli", "milHeli", "repairing", "golem", "towHaul", "kaijuWalk"] where intervals[key] == nil {
             audit.fail(.cycleDeterminism, "missing \(key)") }
-        return ["scenario": "demo-cycle", "hashes": hashes, "hashPeriodSeconds": 30, "intervals": intervals,
+        if audit.spillCount > 0 { audit.fail(.containmentSealed, "\(audit.spillCount) unexpected spills") }
+        return ["scenario": "demo-cycle", "spillCount": audit.spillCount, "hashes": hashes, "hashPeriodSeconds": 30, "intervals": intervals,
                 "clearAt350": clearAt350, "outbreakClearance": outbreakClearance, "craterRebuilds": craterRebuilds,
                 "pauseAt": pauseAt, "pauseSeconds": 10, "auditedSteps": audit.comparedSteps,
                 "violations": audit.violations.sorted(), "checks": [TourCheck.containmentSealed, .cycleDeterminism, .ballistic, .noPop, .continuity, .locality].map(\.rawValue)] }
@@ -1748,6 +1772,8 @@ enum TourCheck: String, CaseIterable {
                     stepped.append(ms); worldSteps.append(worldMs); lastStep = w.step }
                 peak = max(peak, w.combat.bodies.count) }
             director.benchmarkInputs = nil
+            let spills = director.worldState.spillCount
+            if outbreak && spills > 0 { violations.append("\(name) single outbreak produced \(spills) spills") }
             let resume = captureTime { _ = tick(1_800) }.ms, sampleStats = stats(samples), stepStats = stats(stepped)
             let limit = outbreak ? 0.50 : 0.60, worldP95 = p95(worldSteps.sorted())
             if outbreak ? sampleStats["p95"]! >= limit : sampleStats["p95"]! > limit { violations.append("\(name) tick p95 outside \(limit) ms budget") }
@@ -1762,7 +1788,7 @@ enum TourCheck: String, CaseIterable {
                 "worldGrid": cold.value, "worldStepP95Ms": worldP95, "warmupSeconds": warm,
                 "phasesMs": phases.mapValues(stats), "fixedStepFrames": stepStats, "fixedStepFramesMs": stepped,
                 "parcelArrivalUs": arrivalStats, "parcelLoadPerStep": loads, "parcelScansPerStep": scans, "syntheticLandingsPerStep": landed,
-                "openingShots": shots, "peakCombatBodies": peak] }
+                "openingShots": shots, "peakCombatBodies": peak, "spillCount": spills] }
         report["violations"] = violations
         return report } }
 @MainActor enum CityFrameProfiler {

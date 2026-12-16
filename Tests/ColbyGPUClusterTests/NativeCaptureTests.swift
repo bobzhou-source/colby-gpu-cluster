@@ -257,7 +257,7 @@ final class NativeCaptureTests: XCTestCase {
         state.combat.spawn(.zombie, 0, .init(10, 4, 0))
         state.combat.bodies[1].hp = 1
         let rifle = state.combat.bodies[0].id, victim = state.combat.bodies[1].id
-        state.combat.orders(field, crews: [crew], zones: ["": zone], step: 1, seed: 0)
+        state.combat.orders(&state.field, crews: [crew], zones: ["": zone], step: 1, seed: 0)
         let shot = try XCTUnwrap(state.combat.events.first { $0.body == rifle })
         XCTAssertEqual(shot.kind, .rifle)
         XCTAssertEqual(shot.from.x, 4)

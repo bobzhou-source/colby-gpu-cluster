@@ -232,7 +232,7 @@ final class BuildingEffectsTests: XCTestCase {
     @MainActor func testStandDownLetsTheRunnerEvacuateButKeepsBodiesUntilTimeout() throws {
         let city = CityScape.build(snapshot: CityRenderHarness.fixture(.colby, date: epoch))
         let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), r = plot.footprint
-        let field = WorldField(scape: city, paths: .init(scape: city))
+        var field = WorldField(scape: city, paths: .init(scape: city))
         let ord = try XCTUnwrap(field.ordinal[plot.id]), deck = Float(field.plotZ[Int(ord)])
         let p = SIMD3(Float(r.midX), Float(r.maxY - 1.65), deck)
         var combat = Combat()
@@ -244,7 +244,7 @@ final class BuildingEffectsTests: XCTestCase {
         combat.standDown(ord)
         XCTAssertEqual(combat.bodies.map(\.id), [0, 1, 2])
         for step in 1...8 {
-            combat.orders(field, crews: [], zones: [:], step: step, seed: 0)
+            combat.orders(&field, crews: [], zones: [:], step: step, seed: 0)
             combat.resolve(field, step: step)
             if step < 4 { XCTAssertTrue(combat.bodies.contains { $0.id == 2 && $0.surface == .water }) }
             if step < 6 { XCTAssertTrue(combat.bodies.contains { $0.id == 1 && $0.surface == .dead }) }

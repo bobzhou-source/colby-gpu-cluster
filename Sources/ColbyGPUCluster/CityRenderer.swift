@@ -431,6 +431,18 @@ private extension CityWorldBox { init(_ rect: CGRect, z: CGFloat = 0, height: CG
     static func swift(_ beat: Int) -> Self { .init(Fantasy.dragonSwiftKey(beat: beat)) { Fantasy.dragonSwift(beat: beat) } }
     static func woodBird(_ beat: Int) -> Self { .init("kaiju.wood-bird.\(beat)") { CityKaijuVignetteFX.bird(beat: beat) } }
     static func gull(_ beat: Int) -> Self { .init(Gulls.keys[beat]) { Gulls.stack(beat: beat) } }
+    static func wall(_ field: WorldField, _ i: Int, _ box: CityWorldBox, axis: Int, lo: Int, hi: Int, checkpoint: Bool) -> Self {
+      let tier = field.barrierTier(i), crack = tier == 3 && field.sealed[i] < 240
+      return .init("cordon.wall.\(axis).\(lo).\(hi).\(checkpoint).\(tier).\(crack)") { .sculpt { s in
+        let w = Units.texels(axis == 0 ? box.maxY - box.minY : box.maxX - box.minX), h = Units.texels(box.maxZ - box.minZ)
+        func strip(_ x: Int, _ z: Int, _ length: Int, _ thickness: Int, _ height: Int, _ color: UInt32) {
+          if axis == 0 { s.box(x, -thickness / 2, z, length, thickness, height, color) }
+          else { s.box(-thickness / 2, x, z, thickness, length, height, color) } }
+        strip(lo, 0, hi - lo, w, 8, 0x777A78); strip(lo, 8, hi - lo, 14, min(6, h - 8), 0x97968D)
+        if tier > 1 { strip(lo, 14, hi - lo, 8, h - 14, checkpoint ? 0xEFCB83 : 0xB2AEA1) }
+        guard tier == 3 else { return }
+        for x in stride(from: lo + 2, to: hi - 6, by: 16) { strip(x, 24, 7, 10, 6, 0xDA692D) }
+        if crack { for j in 0..<4 { strip((lo + hi) / 2 - 2 + j % 2 * 2, h - 3 * (j + 1), 3, 10, 3, 0x403B37) } } } } }
     @MainActor fileprivate func stamp(_ p: CGPoint, _ angle: Int, _ scale: CGFloat, _ field: Frame?) -> Stamp { .init(key, p, angle, scale, field) } }
   // A sprite can be retained; its queue is always borrowed.
   @MainActor private struct Sprites { let field: Frame?, lighting: Light?, sink: HitSink?
@@ -2207,23 +2219,12 @@ extension CityRenderer {
         queue.enqueue(.init("spot.\(crew.id)", roof, .aerial)) { [self] ctx in
           drawSearchlight(context: &ctx, roof: roof, angle: .zero, target: target.projected, visibleRect: pass.visible,
                           cameraScale: pass.camera.scale, sample: pass.sample, lock: true) } } }
-    guard !snapshot.containments.isEmpty || !snapshot.wrecks.isEmpty else { return }
-    var shared: Set<Int> = []
-    for id in field.plotIDs { guard let zone = snapshot.containments[id], let r = field.perimeters[id] else { continue }
-      for i in zone.walls where field.sealed[i] == 1 || shared.insert(i).inserted {
-        let p = field.center(i), checkpoint = !r.contains(p), at = Anchor3D(p, field.barrierZ(i)), mask = field.barrierMask(i)
-        for axis in 0..<2 {
-          guard let (lo, hi) = field.barrierStrip(mask, axis: axis) else { continue }
+    for (i, base) in field.barrierBases {
+        let p = field.center(i), at = Anchor3D(p, base), mask = field.barrierMask(i), r = field.perimeterRects[Int(field.barrierOwner[i] ?? 0)]
+        for axis in 0..<2 { guard let (lo, hi) = field.barrierStrip(mask, axis: axis) else { continue }
           let box = field.barrierBox(i, lo: lo, hi: hi, axis: axis)
           guard pass.visible.intersects(box.projectedBounds) else { continue }
-          let w = Units.texels(axis == 0 ? box.maxY - box.minY : box.maxX - box.minX), h = Units.texels(box.maxZ - box.minZ)
-          let model = Model("cordon.wall.\(axis).\(lo).\(hi).\(checkpoint)") { .sculpt { s in
-            func strip(_ x: Int, _ z: Int, _ length: Int, _ thickness: Int, _ height: Int, _ color: UInt32) {
-              if axis == 0 { s.box(x, -thickness / 2, z, length, thickness, height, color) }
-              else { s.box(-thickness / 2, x, z, thickness, length, height, color) } }
-            strip(lo, 0, hi - lo, w, 8, 0x777A78); strip(lo, 8, hi - lo, 14, 6, 0x97968D)
-            strip(lo, 14, hi - lo, 8, h - 14, checkpoint ? 0xEFCB83 : 0xB2AEA1)
-            for x in stride(from: lo + 2, to: hi - 6, by: 16) { strip(x, 24, 7, 10, 6, 0xDA692D) } } }
+          let model = Model.wall(field, i, box, axis: axis, lo: lo, hi: hi, checkpoint: !r.contains(p))
           pass.sprites.put(&queue, .init("cordon.\(i).\(axis)", at, box: box), model, nearby: false, casts: at.z == 0) }
         guard field.barrierTower(i) else { continue }
         let box = field.barrierPoleBox(i), bounds = box.projectedBounds.padded(42, 42)
@@ -2238,7 +2239,7 @@ extension CityRenderer {
           let apex = p.raised(box.maxZ), tip = p.cityShift(p.cityUnit(to: r.cityCenter), 7).raised(at.z + 0.14)
           let width = CGVector(dx: (apex.y - tip.y) * 0.12, dy: (tip.x - apex.x) * 0.12)
           var ink = ctx.brightened.shaded(gain)
-          Grid.effect.fillShaft(&ink, from: apex, to: tip, near: .zero, far: width, color: FX.color(Frame.floodlightColor), bands: [0.36, 0.25, 0.16, 0.065]) }) } }
+          Grid.effect.fillShaft(&ink, from: apex, to: tip, near: .zero, far: width, color: FX.color(Frame.floodlightColor), bands: [0.36, 0.25, 0.16, 0.065]) }) }
     for (i, crash) in snapshot.wrecks {
       let (hitch, heading) = Self.wreckPose(crash, in: snapshot), hauling = crash.tow >= 0
       let nose = CityVehicle.roadStyle(forHash: cityStableByteHash(crash.id)).lengthTexels / 2
@@ -2772,7 +2773,7 @@ extension CityRenderer {
       guard pass.visible.intersects(box.projectedBounds) else { continue }
       queue.enqueue(.init("\(id).contact", to, box: box)) { ctx in
         if to.z < 0, staticPaths.canyon?.rim.contains(to.cityFoot) == true { clipCanyonDepth(&ctx) }
-        if event.kind == .miss {
+        if event.kind == .miss || event.kind == .breach {
           VolumetricPlume(0, 0).dustWave(ctx, to.xyz, age: u, spread: 0.7, strength: fade, ring: false)
           return }
         let color: UInt32 = splash ? 0xC0F9FF : heavy ? 0xFF8F32 : shot ? 0xFFE78A : 0x9ECE66
