@@ -32,6 +32,90 @@ final class BuildingEffectsTests: XCTestCase {
         XCTAssertEqual(world.anchor(fire.cell).z, deck.deckZ)
     }
 
+    @MainActor func testWaterBomberCrossesCanyonAndSavesFuelOnAnIsland() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: epoch))
+        let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), deck = LandingSite(plot: plot).pose(powered: true)
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        state.reconcile(city.plots, [:], .empty, .init(), [:], decks: [plot.id: deck])
+        let cell = try XCTUnwrap(state.field.islandCells.first { state.field.plot[$0] == state.field.ordinal[plot.id] && state.field.fuel[$0] > 0 })
+        state.ignite(cell)
+        state.advance(to: epoch)
+        var airborne = false, hit = false, returning = false
+        for tick in 1...160 {
+            state.advance(to: epoch + Double(tick) * WorldClock.dt)
+            let crew = try XCTUnwrap(state.crews.first { $0.id == "fireHeli" }), air = try XCTUnwrap(crew.air)
+            XCTAssertFalse(state.crews.contains { $0.air == nil && $0.plot == plot.id })
+            if crew.phase == .rolling && !state.field.depot.contains(crew.position(1)) { airborne = true }
+            if air.drop != nil {
+                XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
+                XCTAssertEqual(crew.position(1), try XCTUnwrap(air.drop).cityFoot)
+                if crew.target == cell && state.field.water[cell] > 0 && state.field.fire[cell] == 0 && state.field.fuel[cell] > 0 {
+                    hit = true
+                }
+            }
+            if crew.phase == .returning { returning = true }
+            if returning && crew.phase == .idle {
+                XCTAssertTrue(state.field.depot.contains(crew.position(1)))
+                XCTAssertEqual(air.z, 0, accuracy: 0.001)
+                XCTAssertTrue(airborne && hit)
+                return
+            }
+        }
+        XCTFail("Water bomber did not recover to its apron")
+    }
+
+    @MainActor func testIslandSquadDescendsDecontaminatesAndExtractsDeterministically() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: epoch))
+        let plot = try XCTUnwrap(city.plots.first(where: \.isCivic)), deck = LandingSite(plot: plot).pose(powered: true)
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)), seed: 127)
+        state.reconcile(city.plots, [:], .empty, .init(), [:], decks: [plot.id: deck])
+        let first = try XCTUnwrap(state.field.islandCells.first {
+            state.field.plot[$0] == state.field.ordinal[plot.id] && state.field.flags[$0] & WorldField.walkable != 0
+        })
+        state.field.infection[first] = 255
+        state.advance(to: epoch)
+        var replay = state, descending = false, deployed = false, ascending = false, reduced = false, previous = 0
+        for tick in 1...240 {
+            let date = epoch + Double(tick) * WorldClock.dt
+            state.advance(to: date)
+            if tick.isMultiple(of: 8) {
+                replay.advance(to: date)
+                XCTAssertEqual(replay.field.infection, state.field.infection)
+                XCTAssertEqual(replay.crews.map { $0.position(1) }, state.crews.map { $0.position(1) })
+                XCTAssertEqual(replay.crews.map { $0.air?.z }, state.crews.map { $0.air?.z })
+            }
+            let snap = state.snapshot(), crew = try XCTUnwrap(snap.crews.first { $0.id == "milHeli" })
+            let air = try XCTUnwrap(crew.air), figures = crewFigures(world: snap, alpha: 0.5).filter { $0.plotID == plot.id }
+            XCTAssertEqual(snap.crews.filter { $0.air != nil }.map(\.id), ["fireHeli", "milHeli"])
+            XCTAssertEqual(snap.crews.filter { $0.air == nil }.count, 6)
+            let infected = snap.field.islandCells.count { snap.field.infection[$0] != 0 }
+            if crew.phase == .working {
+                deployed = true
+                XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
+                XCTAssertEqual(figures.filter(\.hazmat).count, 2)
+                XCTAssertEqual(figures.filter { !$0.hazmat }.count, 3)
+                for a in figures {
+                    let i = try XCTUnwrap(snap.field.index(CGPoint(x: a.x, y: a.y)))
+                    XCTAssertEqual(snap.field.plot[i], snap.field.ordinal[plot.id])
+                    XCTAssertNotEqual(snap.field.flags[i] & WorldField.walkable, 0)
+                    XCTAssertEqual(a.z, deck.deckZ, accuracy: 0.001)
+                }
+                if infected > 0 && infected < previous { reduced = true }
+            } else if let a = figures.first, a.z > deck.deckZ && a.z < air.z {
+                if air.extracting { ascending = true } else { descending = true }
+            }
+            previous = infected
+            if ascending && crew.phase == .idle {
+                XCTAssertTrue(descending && deployed && reduced)
+                XCTAssertEqual(infected, 0)
+                XCTAssertTrue(figures.isEmpty)
+                XCTAssertTrue(state.field.depot.contains(crew.position(1)))
+                return
+            }
+        }
+        XCTFail("Island squad failed to complete the full sortie")
+    }
+
     func testStrikeDamagePersistsAcrossCycles() throws {
         let node = ClusterNode(name: "tower", gres: [], state: "allocated", status: .busy, stateLabel: "Allocated", jobs: [])
         let building = BuildingSpec(ox: 1, oy: 2, bw: 4, bd: 4, h: 8, crackSeed: false, facade: RGB(r: 198, g: 175, b: 147),

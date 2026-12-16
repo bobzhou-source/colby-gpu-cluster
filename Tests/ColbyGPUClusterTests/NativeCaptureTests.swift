@@ -172,6 +172,60 @@ final class NativeCaptureTests: XCTestCase {
         }
     }
 
+    func testTacticalFlightDivertsFromWaterCrisisAndPausesWithWorld() throws {
+        let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
+        let s = CityRenderHarness.healthySnapshot(CityRenderHarness.colbySnapshot(date: start))
+        let city = CityScape.build(snapshot: s), paths = CitySceneStaticPaths(scape: city)
+        sim.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: s))
+        func sample(_ time: Double) -> CityFrameState {
+            sim.frame(scape: city, staticPaths: paths, date: start + time, band: .street, reduceMotion: false, fantasyShowcase: .cthulhu)
+        }
+        let crisis = sample(0)
+        XCTAssertNotNil(crisis.fantasy.cthulhu)
+        let first = sample(3).directives.world
+        let inbound = try XCTUnwrap(first.crews.first { $0.id == "milHeli" })
+        XCTAssertNotNil(inbound.thermal)
+        XCTAssertFalse(first.field.depot.contains(inbound.position(1)))
+        var copy = try XCTUnwrap(sim.worldState)
+        copy.advance(to: start + 33, paused: true)
+        XCTAssertEqual(first.beat, copy.snapshot().beat)
+        XCTAssertEqual(inbound.position(1), copy.crews[inbound.slot].position(1))
+        let island = try XCTUnwrap(first.field.islandCells.first { first.field.flags[$0] & WorldField.walkable != 0 })
+        copy.field.infection[island] = 255
+        copy.advance(to: start + 33.25)
+        let diverted = copy.crews[inbound.slot]
+        XCTAssertEqual(diverted.position(0), inbound.position(1))
+        XCTAssertNil(diverted.thermal)
+        XCTAssertEqual(first.field.ordinal[diverted.plot], first.field.plot[island])
+        XCTAssertEqual(diverted.phase, .rolling)
+    }
+
+    func testIslandShowcaseSquadEngagesActualZombiesAndSpraysInfectedCells() throws {
+        let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
+        let s = CityRenderHarness.healthySnapshot(CityRenderHarness.colbySnapshot(date: start))
+        let city = CityScape.build(snapshot: s), paths = CitySceneStaticPaths(scape: city)
+        sim.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: s))
+        func frame(_ t: Double, _ show: CityFantasyShowcase?) -> CityFrameState {
+            sim.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false, fantasyShowcase: show)
+        }
+        let live = frame(0, nil).directives.world
+        XCTAssertTrue(live.fires.isEmpty && live.containments.isEmpty)
+        var drop = false, strike = false, spray = false
+        for tick in 1...72 {
+            let scene = frame(Double(tick) / 4, .zombies), w = scene.directives.world
+            XCTAssertFalse(scene.vehicles.ambient.contains { $0.id == "milHeli" || $0.id == "fireHeli" })
+            if w.crews.contains(where: { $0.air?.drop != nil }) { drop = true }
+            guard let c = w.crews.first(where: { $0.id == "milHeli" && $0.phase == .working }) else { continue }
+            for a in scene.agents where a.duty == .military && a.plotID == c.plot {
+                if a.hazmat, a.aim != nil, c.decon.contains(where: { w.field.infection[$0] > 0 }) { spray = true }
+                if let id = a.partnerID, a.shotAge != nil, w.strikes[id] != nil,
+                   scene.agents.contains(where: { $0.id == id && $0.infectionOrigin == c.plot }) { strike = true }
+            }
+            if drop && strike && spray { return }
+        }
+        XCTFail("Expected island drops, targeted hits and decon, got \(drop), \(strike), \(spray)")
+    }
+
     func testFleeingCivilianIsChasedBittenAndJoinsTheHorde() throws {
         let sample = try actionReplay("meteor")
         var prior = sample(2)

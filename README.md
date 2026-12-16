@@ -287,6 +287,12 @@ blocks and shelters residents from nearby threats. When CPU islands draw
 power, look for green ripples on the water below them and in the Golem's
 clearing. The disconnected shroud hides this signal.
 
+On the CPU islands, a red water bomber attacks fires from above. The
+olive helicopter lowers a squad onto the deck, lights the scene and
+retrieves the team after decontamination. Both return to the depot.
+Demo Cycle and the zombie showcase include a practice response; the
+live city only dispatches in response to cluster events.
+
 At 78°C or sustained peak power the thermal beast looks for a clear approach
 to the hot tower. Pedestrians run for cover as its spines light up. The
 blast leaves a breach in the wall. Fire spreads until it runs out of fuel
@@ -398,6 +404,12 @@ To frame another encounter, add `--city-fantasy cthulhu --city-focus-fantasy
 --city-camera-scale 6`. For a storm overview, use `--city-scenario colby
 --city-weather storm --city-drain n8 --city-fantasy eldritch --city-t 0.95`.
 For a clear day, use `--city-healthy --city-weather clear --city-fantasy dragon`.
+
+Use `--city-scenario outbreak --city-preroll 5 --city-focus-live fireHeli`
+to frame a water drop, or `--city-preroll 7 --city-focus-live milHeli`
+on the same scenario to see the squad at work. For video, add
+`--city-sweep-to milHeli` to pull back, pan from the starting focus and
+zoom in over the island.
 
 ### Frame-cost benchmark
 

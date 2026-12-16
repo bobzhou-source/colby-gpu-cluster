@@ -174,9 +174,12 @@ struct WorldField: Sendable {
   private let roadCells: [Int], roads: [CityRoadNetwork.Segment]
   let perimeters: [String: CGRect], routes: CrewRoutes?, depot: CGRect
   var plotZ: [CGFloat], flags: [UInt8]
+  let islands: Set<String>, islandCells: [Int]
+  var infectionChanged = false
   private var dirtyRoads = false
   private(set) var barrierRevision = 0, barrierCount = 0
-  var heat, fuel, fire, water, scorch, rubble, infection, blight, moss, power, waterLevel, sealed: [UInt8]
+  var heat, fuel, fire, water, scorch, rubble, blight, moss, power, waterLevel, sealed: [UInt8]
+  var infection: [UInt8] { didSet { infectionChanged = true } }
   var active: [Int32] = [], activeBits: [UInt64], powerRevision: UInt64 = 0
   private(set) var revision = 0, decals: [UInt16: [DecalLevel: (Path, CGRect)]] = [:], closures = CityRoadClosures.empty
   private var lastDecals = -Double.infinity, dirtyDecals = false
@@ -192,6 +195,7 @@ struct WorldField: Sendable {
     (power, activeBits) = ([UInt8](repeating: 255, count: count), [UInt64](repeating: 0, count: (count + 63) / 64))
     var flags = [UInt8](repeating: Self.walkable, count: count), plot = [UInt16](repeating: 0, count: count), block = plot, masses: [Int: BuildingID] = [:]
     var stations: [BuildingID] = [], circuitBounds: [CGRect] = [], circuitByPlot: [String: Int] = [:]
+    var deckCells: [Int] = []
     func center(_ i: Int) -> CGPoint { Self.cellCenter(i, w, cell, origin) }
     func paint(_ r: CGRect, _ visit: (Int, CGPoint) -> Void) {
       let left = max(0, Int(floor((r.minX - origin.x) / cell))), right = min(w, Int(ceil((r.maxX - origin.x) / cell)))
@@ -212,7 +216,9 @@ struct WorldField: Sendable {
         else if z <= 0.35 { flags[i] |= Self.lowGround } } }
       paint(depot) { i, _ in flags[i] |= Self.depotApron }
       for (slot, site) in plots.enumerated() { let r = site.footprint
-        paint(r) { i, p in if r.contains(p) { plot[i] = UInt16(slot + 1); flags[i] = (flags[i] | Self.walkable) & ~Self.lowGround } }
+        paint(r) { i, p in if r.contains(p) {
+          plot[i] = UInt16(slot + 1)
+          if site.isCivic { deckCells.append(i); flags[i] = Self.walkable } else { flags[i] = (flags[i] | Self.walkable) & ~Self.lowGround } } }
         func mass(_ r: CGRect, _ id: BuildingID?) { paint(r) { i, p in
           guard r.contains(p) else { return }
           flags[i] = (flags[i] | Self.building) & ~(Self.walkable | Self.depotApron)
@@ -237,6 +243,7 @@ struct WorldField: Sendable {
     (self.flags, self.plot, self.block, self.buildings, self.circuitByPlot) = (flags, plot, block, masses, circuitByPlot)
     (plotIDs, plotZ) = (plots.map(\.id), [0] + plots.map { $0.isCivic ? CivicArchetype.slabHeight : CityScale.plotSlabHeight })
     ordinal = Dictionary(uniqueKeysWithValues: plots.enumerated().map { ($1.id, UInt16($0 + 1)) })
+    islands = Set(plots.lazy.filter(\.isCivic).map(\.id)); islandCells = deckCells
     bounds = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, $0.footprint) })
     perimeters = bounds.mapValues { $0.cityInset(-1) }
     roads = layout.map { scape, paths in scape.roadNetwork.segments.filter { $0.isGrid && $0.visible(above: paths.worldLayout.valley) } } ?? []

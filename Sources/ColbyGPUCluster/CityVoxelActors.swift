@@ -26,6 +26,60 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
     func posed(_ key: String, angle: Int, scale: CGFloat = 1, _ build: () -> Voxels) -> ActorModel { let yaw = angle & 15
       func base() -> ActorModel { model(key) { .init(build(), scale: scale) } }
       return yaw == 0 ? base() : model("\(key):\(yaw)") { .init(base().stack, angle: yaw, scale: scale) } } } }
+// Helicopter datum is the lowest skid; +X is the nose, and roll is sculpted into the texel rows.
+struct CityVoxelHelicopter {
+  static let scale: CGFloat = 2.45
+  let fire, strobe: Bool, rotor, bank: Int
+  init(fire: Bool, beat: Double, still: Bool, hover: Bool) {
+    self.fire = fire
+    rotor = Int(beat * 28) & 7
+    bank = still || hover ? 0 : Int((1.35 * Motion.wave(beat, hz: 0.64)).rounded())
+    let blink = Motion.cycle(beat, period: 1.65)
+    strobe = still || blink < 0.095 || (0.19..<0.27).contains(blink) }
+  var key: String { "crew.air.\(fire).\(bank).\(rotor).\(strobe)" }
+  private func roll(_ y: Int) -> Int { (y * bank + (y * bank < 0 ? -5 : 5)) / 10 + abs(bank) }
+  func socket(_ x: Int, _ y: Int, _ z: Int, at a: CityWorldAnchor, angle: Int) -> CityWorldAnchor {
+    let p = Voxels.rotated(XYZ(Float(x), Float(y), Float(z + roll(y))), angle: angle), u = Self.scale / Voxels.groundTexelsPerWorldUnit
+    return .init(x: a.x + CGFloat(p.x) * u, y: a.y + CGFloat(p.y) * u, z: a.z + CGFloat(p.z) * u) }
+  func sculpt() -> Voxels { .sculpt { s in
+    let hull: UInt32 = fire ? 0xC63038 : 0x65744B, edge: UInt32 = fire ? 0xF05A47 : 0x88936A, belly: UInt32 = fire ? 0xF4EFE0 : 0x454F3A
+    let ink: UInt32 = 0x272C35, frame: UInt32 = fire ? 0xE6DCCD : 0x38423B, glass: UInt32 = fire ? 0x386A85 : 0x395F62
+    func box(_ x: Int, _ y: Int, _ z: Int, _ w: Int, _ d: Int, _ h: Int, _ c: UInt32, _ m: CityVoxelMaterial = .metal, _ glow: UInt8 = 0) {
+      let step = bank == 0 ? d : 3
+      for row in stride(from: y, to: y + d, by: step) {
+        let n = min(step, y + d - row)
+        s.box(x, row, z + roll(row + n / 2), w, n, h, c, material: m, emission: glow) } }
+    box(-17, -8, 5, 33, 16, 5, belly); box(-20, -10, 10, 36, 20, 11, hull); box(-15, -8, 21, 29, 16, 3, edge)
+    box(14, -8, 9, 8, 16, 10, frame); box(21, -6, 10, 4, 12, 6, hull)
+    box(13, -9, 14, 8, 18, 7, glass, .glass); box(20, -7, 14, 3, 14, 5, glass, .glass)
+    box(22, -1, 14, 2, 2, 6, frame); box(15, -8, 21, 6, 16, 2, edge)
+    box(24, -2, 10, 2, 4, 3, ink)
+    if !fire { box(10, -3, 4, 6, 6, 3, ink); box(11, -2, 3, 5, 4, 2, 0xFFFFC6, .glass, 235) }
+    box(-13, -6, 24, 19, 12, 4, hull); box(-10, -7, 26, 4, 14, 3, ink)
+    box(-6, -2, 28, 4, 4, 7, ink); box(-7, -3, 34, 6, 6, 2, frame)
+    for (x, w, y, z) in [(-30, 13, 4, 14), (-41, 13, 3, 16), (-49, 9, 2, 18)] { box(x, -y, z, w, 2 * y, 5, hull) }
+    box(-49, -2, 21, 7, 4, 10, edge); box(-51, -1, 29, 6, 2, 6, hull)
+    box(-44, -9, 19, 7, 18, 2, edge); box(-53, -1, 23, 4, 2, 2, frame, .metal, strobe ? 255 : 85)
+    for side in [-1, 1] {
+      let y = side < 0 ? -13 : 11, door = side < 0 ? -11 : 9
+      box(-18, y, 0, 34, 2, 2, ink); box(14, y, 1, 5, 2, 2, frame); box(17, y, 3, 3, 2, 2, frame)
+      for x in [-12, 9] { box(x, y, 2, 3, 2, 6, frame); box(x, side < 0 ? -12 : 7, 6, 3, 5, 2, frame) }
+      box(-13, door, 12, 18, 2, 8, fire ? edge : ink); box(-10, door, 16, 11, 2, 4, fire ? glass : 0x465D53, .glass)
+      box(-1, door, 13, 3, 2, 1, frame); box(4, door, 19, 8, 2, 1, 0x9CBCC5)
+      box(-16, y, 7, 18, 4, 5, belly); box(-14, y, 10, 4, 4, 2, hull); box(-3, y, 10, 3, 4, 2, hull)
+      let lamp: UInt32 = fire ? (side < 0 ? 0xFF5549 : 0xFFFAEC) : (side < 0 ? 0xFFAD32 : 0x60EBAD)
+      box(-12, y, 13, 3, 3, 2, lamp, .glass, strobe ? 255 : 88)
+    }
+    box(-13, -7, 4, 19, 14, 2, belly); box(-1, -4, 3, 7, 8, 2, fire ? 0xA12B36 : ink)
+    box(-11, -2, 27, 3, 4, 3, 0xFFF4CC, .glass, strobe ? 255 : 42)
+    for arm in [rotor, rotor + 8] { let v = Voxels.directions[arm]
+      for i in stride(from: 2, to: 38, by: 2) {
+        let x = -4 + Int((v.x * Float(i)).rounded()), y = Int((v.y * Float(i)).rounded())
+        box(x - 1, y - 1, 35, 3, 3, 1, i >= 34 ? belly : i < 8 ? frame : ink) } }
+    let v = Voxels.directions[(rotor * 3) & 7]
+    for i in -7...7 { box(-48 + Int((v.x * Float(i)).rounded()), 2, 25 + Int((v.y * Float(i)).rounded()), 2, 2, 2, abs(i) > 5 ? edge : ink) }
+  } } }
+
 // Local +X is forward, +Y across the shoulders. The stack turns in 16 steps only when drawn.
 struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, variant, beat: Int, lantern: Bool
   private let seatTop, oarGripX: Int?, strain: CityMutationStrain?, duty: CityResponse?, aiming, scaffold, hazmat, elevatedAim: Bool

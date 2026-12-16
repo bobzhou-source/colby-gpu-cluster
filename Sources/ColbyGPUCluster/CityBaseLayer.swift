@@ -8,8 +8,8 @@ struct CityBaseRenderKey: Equatable, Sendable { let geometrySignature: String, p
     let content: CGRect, band: ZoomBand, storm: Bool
     var roadConditionID: UUID?
     func hasSamePaint(as other: Self) -> Bool {
-        hasSameLayout(as: other) && paletteBucket == other.paletteBucket && displayScale == other.displayScale && band == other.band && storm == other.storm }
-    func hasSameLayout(as other: Self) -> Bool { geometrySignature == other.geometrySignature && content == other.content && roadConditionID == other.roadConditionID }
+        hasSameLayout(as: other) && roadConditionID == other.roadConditionID && paletteBucket == other.paletteBucket && displayScale == other.displayScale && band == other.band && storm == other.storm }
+    func hasSameLayout(as other: Self) -> Bool { geometrySignature == other.geometrySignature && content == other.content }
     static func make(geometrySignature: String, viewport: CGSize, displayScale: CGFloat, paletteBucket: Int, camera: CityCamera, band: ZoomBand, storm: Bool, content: CGRect = .infinite,
                      roadConditionID: UUID? = nil) -> Self {
         let visible = CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: viewport), tile = CityBaseLayerPolicy.tileRect(visible: visible, content: content,
@@ -82,10 +82,14 @@ struct CityBaseDemand: Equatable { let key: CityBaseRenderKey, scale: CGFloat, d
     init?(desired: CityBaseRenderKey, visible: CGRect, scale: CGFloat, displayed: CityBaseFrame?, interacting: Bool, fit: CGFloat?) {
         guard !visible.isEmpty, !desired.tile.isEmpty, let delay = CityBaseLayerPolicy.requestDelay(displayed: displayed, desired: desired, visible: visible, scale: scale, interacting: interacting)
         else { return nil }
-        var key = desired
-        let overview = displayed == nil && !key.content.isInfinite && !key.tile.contains(key.content)
-        if overview, let fit { (key.tile, key.scaleBucket) = (key.content, CityBaseLayerPolicy.scaleBucket(for: fit)) }
-        (self.key, self.scale, self.delay) = (key, overview ? fit ?? scale : scale, delay) }
+        if displayed == nil, desired.band != .street, let overview = Self(overview: desired, fit: fit) { self = overview }
+        else { (self.key, self.scale, self.delay) = (desired, scale, delay) } }
+    init?(overview key: CityBaseRenderKey, fit: CGFloat?) {
+        guard let fit, !key.content.isInfinite, !key.tile.contains(key.content) else { return nil }
+        let overview = CityBaseRenderKey(geometrySignature: key.geometrySignature, paletteBucket: key.paletteBucket, displayScale: key.displayScale,
+            scaleBucket: CityBaseLayerPolicy.scaleBucket(for: fit), tile: key.content, content: key.content,
+            band: ZoomBand(scale: fit), storm: key.storm, roadConditionID: key.roadConditionID)
+        (self.key, self.scale, self.delay) = (overview, fit, .zero) }
 }
 struct CityGroundPlateRequest: @unchecked Sendable { let scape: CityScape, staticPaths: CitySceneStaticPaths, sample: CityPalette.Sample, key: CityBaseRenderKey, cameraScale: CGFloat
     var roadCondition: CityRoadCondition? }
@@ -131,14 +135,24 @@ final class CityBaseRenderCoordinator {
     @ObservationIgnored private var delayTask: Task<Void, Never>?
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var pending: Request?
+    @ObservationIgnored private var pendingOverview: Request?
+    @ObservationIgnored private var activeOverview: CityBaseRenderKey?
     func displayFrame(for key: CityBaseRenderKey, visible: CGRect) -> CityBaseFrame? {
-        func usable(_ candidate: CityBaseFrame) -> CityBaseFrame? { CityBaseLayerPolicy.canDisplay(candidate.key, for: key, visible: visible) ? candidate : nil }
-        return frame.flatMap(usable) ?? overview.flatMap(usable) }
-    // Replace only the timer. A cancelled raster keeps the worker slot through completion.
-    func request(key: CityBaseRenderKey, delay: Duration, render: @escaping @Sendable () -> CityBaseFrame?) {
+        guard !visible.isNull else { return nil }
+        func covering(_ candidate: CityBaseFrame) -> CityBaseFrame? { CityBaseLayerPolicy.canDisplay(candidate.key, for: key, visible: visible) ? candidate : nil }
+        func compatible(_ candidate: CityBaseFrame) -> CityBaseFrame? { candidate.key.hasSameLayout(as: key) ? candidate : nil }
+        return frame.flatMap(covering) ?? overview.flatMap(covering) ?? overview.flatMap(compatible) ?? frame.flatMap(compatible) }
+    // Camera crops coalesce without replacing the one atlas build; both use the same worker slot.
+    func request(key: CityBaseRenderKey, delay: Duration, background: Bool = false, render: @escaping @Sendable () -> CityBaseFrame?) {
+        let request = Request(key: key, render: render)
+        if background {
+            guard overview?.key.hasSameLayout(as: key) != true,
+                  !(worker?.isCancelled == false && activeOverview?.hasSameLayout(as: key) == true) else { return }
+            pendingOverview = request; startIfReady(); return }
+        if pendingOverview?.key.hasSameLayout(as: key) == false { pendingOverview = nil }
         delayTask?.cancel()
         delayTask = nil
-        pending = Request(key: key, render: render)
+        pending = request
         if delay > .zero {
             delayTask = Task { [weak self] in
                 do { try await Task.sleep(for: delay) } catch { return }
@@ -147,23 +161,29 @@ final class CityBaseRenderCoordinator {
                 self?.startIfReady() }
         }
         startIfReady() }
-    func cancel() {
+    func cancel(primaryOnly: Bool = false) {
+        if !primaryOnly { pendingOverview = nil }
         pending = nil
         delayTask?.cancel()
         delayTask = nil
-        worker?.cancel() }
-    private func startIfReady() { guard worker == nil, delayTask == nil, let request = pending else { return }
-        pending = nil
+        if !primaryOnly || activeOverview == nil { worker?.cancel() } }
+    private func startIfReady() {
+        guard worker == nil, let request = pendingOverview ?? (delayTask == nil ? pending : nil) else { return }
+        let background = pendingOverview != nil
+        if background { activeOverview = request.key; pendingOverview = nil } else { pending = nil }
         worker = Task { [weak self] in
             defer {
                 self?.worker = nil
+                self?.activeOverview = nil
                 self?.startIfReady() }
             guard !Task.isCancelled else { return }
             let rendered = await Task.detached(priority: .userInitiated, operation: request.render).value
-            guard let self else { return }
-            if !Task.isCancelled, pending == nil, let rendered, rendered.key == request.key {
-                frame = rendered
-                if rendered.key.tile.contains(rendered.key.content) { overview = rendered } }
+            guard let self, !Task.isCancelled, let rendered, rendered.key == request.key,
+                  pending?.key.hasSameLayout(as: request.key) != false else { return }
+            if !background, pending == nil || frame?.key.hasSameLayout(as: request.key) != true { frame = rendered }
+            if rendered.key.tile.contains(rendered.key.content) {
+                overview = rendered
+                if pendingOverview?.key.hasSameLayout(as: rendered.key) == true { pendingOverview = nil } }
         }
     }
 }

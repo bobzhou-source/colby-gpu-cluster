@@ -48,19 +48,20 @@ struct CityAgentFrame: Sendable, Equatable { let id: String, archetype: AgentArc
 func crewFigures(world: WorldSnapshot, alpha: Double) -> [CityAgentFrame] {
   var figures: [CityAgentFrame] = []
   for crew in world.crews where crew.deployed {
+    if let air = crew.air, air.stations.isEmpty { continue }
     let working = crew.phase == .working, fire = crew.role == .fire, military = crew.role == .military
     let thermal = crew.thermal != nil, target = world.anchor(crew.target)
     let (work, reason): (AgentState, String) = switch crew.role {
     case .fire: (.work, working ? "Putting out the fire" : "Checking for hotspots")
-    case .military: (.workRepair, thermal ? "Defending the burning block" : "Securing the quarantine cordon")
+    case .military: (.workRepair, crew.air != nil ? "Securing the island" : thermal ? "Defending the burning block" : "Securing the quarantine cordon")
     case .tow: (.workRepair, "Clearing the wreck")
     case .utility: (.studyInspect, "Inspecting the utility box") }
-    let count = military && !thermal ? 5 : fire || military ? 3 : 2, center = crew.position(1)
+    let count = crew.air?.stations.count ?? (military && !thermal ? 5 : fire || military ? 3 : 2), center = crew.position(1)
     let axis = CityVehicleHeading(direction: crew.lane.tangent(crew.s)).direction, beat = world.simTime + alpha * WorldClock.dt
     let age = max(0, beat - crew.since)
     for i in 0..<count {
       let id = "\(crew.id):crew:\(i)", phase = Double(i) * 0.6, hazmat = military && i >= 3
-      let p = military ? crew.station(i, world.field, age) : center.cityShift(axis.cityNormal, CityScale.Vehicle.serviceTruck.width / 2 + 0.6)
+      var p = military ? crew.station(i, world.field, age) : center.cityShift(axis.cityNormal, CityScale.Vehicle.serviceTruck.width / 2 + 0.6)
         .cityShift(axis, (CGFloat(i) - CGFloat(count - 1) / 2) * 1.35)
       let contact = crew.contacts.indices.contains(i) ? crew.contacts[i] : nil
       var aim = fire && working ? target : contact?.aim
@@ -73,11 +74,16 @@ func crewFigures(world: WorldSnapshot, alpha: Double) -> [CityAgentFrame] {
       }
       let face = CGVector(dx: (aim ?? target).x - p.x, dy: (aim ?? target).y - p.y)
       let shot = military && !hazmat && aim != nil && crew.volley >= 0 ? beat - Double(crew.volley) * WorldClock.dt - 0.035 * Double(i) : nil
-      let z = max(CityBridge.shared.surfaceZ(at: p), world.field.index(p).map { world.surfaceZ(ordinal: world.field.plot[$0]) } ?? 0)
+      var z = world.field.index(p).map { world.surfaceZ(ordinal: world.field.plot[$0]) } ?? 0
+      if let air = crew.air {
+        let lift = air.lift(beat)
+        p = CGPoint(x: p.x + (center.x - p.x) * lift, y: p.y + (center.y - p.y) * lift)
+        z += (air.altitude(alpha) - z) * lift
+      } else { z = max(CityBridge.shared.surfaceZ(at: p), z) }
       figures.append(.init(id: id, archetype: .worker, state: working ? work : .idle, heading: .from(dx: face.dx, dy: face.dy), x: p.x, y: p.y, z: z,
-        accentHue: 0.11, appearanceSeed: cityStableByteHash(id), reasonText: hazmat ? "Decontaminating the street" : reason, carriesLantern: false, emote: nil, plotID: crew.plot,
+        accentHue: 0.11, appearanceSeed: cityStableByteHash(id), reasonText: hazmat ? (crew.air == nil ? "Decontaminating the street" : "Decontaminating the island") : reason, carriesLantern: false, emote: nil, plotID: crew.plot,
         animationPhase: age + phase, speed: 0, partnerID: contact?.id, seatedCamper: false, pendingJobID: nil,
-        angle: CityVehicleHeading(direction: face).angle, duty: crew.role, aim: aim, hazmat: hazmat, elevatedAim: thermal,
+        angle: CityVehicleHeading(direction: face).angle, afloat: crew.air != nil, duty: crew.role, aim: aim, hazmat: hazmat, elevatedAim: thermal,
         shotAge: shot, flare: thermal && i == 0)) } }
   return figures }
 enum CityAgentReaction: Sendable { case cheer, corgiLeap }
@@ -890,7 +896,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
           guard r.contains(p), !protected(p), !zombies.contains(where: { $0.point.cityDistance(p) < 0.89 }) else { continue }
           let key = party.next() ?? "egress:\(id):\(world.step):\(k)", a = Agent(key, .researcher, k, .activity, false)
           (a.point, a.z, a.plotID) = (p, world.surfaceZ(ordinal: f.plot[cell]), id)
-          a.activity = .init(kind: .egress, foot: .init(x: p.x, y: p.y, z: a.z), state: .shambleZombie, plotID: id, reason: "Displaced from quarantine")
+          a.activity = .init(kind: .egress, foot: .init(x: p.x, y: p.y, z: a.z), state: .shambleZombie, plotID: id, reason: "Displaced from quarantine", afloat: f.islands.contains(id))
           infect(a, id, .outbreak, turning: zone.open)
           agents[key] = a; zombies.append(a); missing -= 1; rosterChanged = true } } }
     if rosterChanged { refresh() }
@@ -1057,7 +1063,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
         pendingJobID: a.activity?.jobID, effect: effect, activity: activity?.kind,
         angle: (a.courtier || incident != nil ? focus.map { CityVehicleHeading(direction: .init(dx: $0.x - a.point.x, dy: $0.y - a.point.y)).angle } : nil) ?? activity?.angle,
         opacity: effect != nil ? 1 : activity?.opacity ?? 1,
-        shelteredIndoors: a.indoors || a.closing != nil && !a.moving, afloat: a.activity?.afloat == true && !a.moving, scaffoldLift: activity?.scaffoldLift,
+        shelteredIndoors: a.indoors || a.closing != nil && !a.moving, afloat: a.activity?.afloat == true && (!a.moving || a.activity?.kind == .egress), scaffoldLift: activity?.scaffoldLift,
         workPace: workPace(a), strain: a.infection?.strain, infectionOrigin: a.infection?.origin, travelled: a.travelled)
       if infectedOnly { frames[slot] = frame } else { frames.append(frame) } } }
   private func presentation(_ a: Agent, _ date: Date, _ home: Bool, _ watching: Bool, _ talking: Bool) -> (AgentState, String?, String?, String?) {

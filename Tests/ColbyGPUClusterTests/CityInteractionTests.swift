@@ -293,6 +293,7 @@ private extension Array {
 @MainActor
 final class CityReactivityHitTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
+    private let zoomTransitions: [(CGFloat, ZoomBand)] = [(1.19, .province), (1.2, .city), (2.59, .city), (2.6, .street)]
 
     func testCityPickerDefaultsToLiveAndRestoresItsUntouchedObservation() throws {
         let (_, _, live) = fixture()
@@ -494,6 +495,16 @@ final class CityReactivityHitTests: XCTestCase {
                                                  size: size, band: band), "\(target)")
         }
 
+        // Even when the pavement under a worker is below the frame, the painted body survives both transitions.
+        let workerFoot = IsoProjection.project(worker.x, worker.y, worker.z), crop = CGSize(width: 56, height: 36)
+        for (scale, band) in zoomTransitions {
+            let focus = CGPoint(x: workerFoot.x, y: workerFoot.y - crop.height / (2 * scale) - 0.5)
+            let edge = try renderHits(scape: scape, paths: paths, frame: frame, camera: centeredCamera(at: focus, size: crop, scale: scale),
+                                      size: crop, date: date, sample: sample, band: band)
+            XCTAssertTrue(edge.entities.contains { $0.hitTarget == .agent(worker.id) && $0.visualBounds.intersects(CGRect(origin: .zero, size: crop)) },
+                          "Worker stamp lost at viewport edge: \(band), \(scale)")
+        }
+
         XCTAssertTrue(truck.parked)
         let pickupBody = try XCTUnwrap(hits.entities.first { $0.id == "car-\(truck.id)" })
         let pickupLocator = "locator-\(pickupBody.id)"
@@ -665,6 +676,29 @@ final class CityReactivityHitTests: XCTestCase {
                 activeBubble = bubble
                 activeCamera = camera
             }
+        }
+    }
+
+    func testWorkshopRackHallAndExhaustSurviveBothZoomTransitions() throws {
+        let (scape, paths, director) = fixture(), sample = CityPalette.sample(t: 0.5), size = CGSize(width: 400, height: 280)
+        let plot = try XCTUnwrap(scape.plots.first { $0.civicArchetype == .workshop && $0.isCivic })
+        let frame = director.frame(scape: scape, staticPaths: paths, date: now, band: .city, reduceMotion: true,
+                                   moodOverride: director.mood.withWeatherTier(.calm), sample: sample, fantasyShowcase: .golemWard)
+        let pose = try XCTUnwrap(frame.sitePoses[plot.id]), rack = CityVoxelCivic.workshopRackSpot
+        XCTAssertTrue(pose.powered)
+        let focus = IsoProjection.project(plot.x + rack.x, plot.y + rack.y - 3, pose.deckZ + 1)
+        var painted = Set<String>()
+        CityLiveQueue.audit = { _ = painted.insert($0.id) }
+        defer { CityLiveQueue.audit = nil }
+        for (scale, band) in zoomTransitions {
+            painted.removeAll(keepingCapacity: true)
+            let hits = try renderHits(scape: scape, paths: paths, frame: frame, camera: centeredCamera(at: focus, size: size, scale: scale),
+                                      size: size, date: now, sample: sample, band: band)
+            for id in ["island.\(plot.id).rack", "island.\(plot.id).hall.0", "smoke-\(plot.id)"] {
+                XCTAssertTrue(painted.contains(id), "\(id) disappeared at \(band), \(scale)")
+            }
+            try assertPaintedHit(.civicIsland(plot.id), id: "island.\(plot.id).hall.0", containing: ["Floating CPU site"],
+                                 hits: hits, scape: scape, frame: frame, size: size, band: band)
         }
     }
 

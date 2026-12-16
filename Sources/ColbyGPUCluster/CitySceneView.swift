@@ -276,7 +276,7 @@ enum CitySceneChoice: String, CaseIterable {
             default: break } }
         last = t
         snapshot.generatedAt = date; snapshot.telemetry?.sampledAt = date
-        return .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty, crashes: crashes, kaijuStrike: (66..<72).contains(t)) }
+        return .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty, crashes: crashes, kaijuStrike: (66..<72).contains(t), islandDrill: (6..<12).contains(t)) }
 
     private static func ticket(_ host: String, cpu: Bool = false) -> PendingJob {
         .init(id: "cycle-\(host)", user: "visitor", name: "forecast", reason: "Resources", limitSeconds: 3600,
@@ -604,9 +604,11 @@ private struct CitySceneWorld: View {
             roadConditionID: world.frame.roadCondition?.id
         )
         let plate = baseCoordinator.displayFrame(for: key, visible: visible), interacting = live && isSceneInteracting
-        // A street-level opening needs the incident tile, not a street-detail raster of the whole atlas.
         let demand = live ? CityBaseDemand(desired: key, visible: visible, scale: camera.scale,
-                                           displayed: plate, interacting: interacting, fit: band == .street && !interacting ? nil : fittedCamera?.scale) : nil
+                                           displayed: plate, interacting: interacting, fit: fittedCamera?.scale) : nil
+        // A street opening paints the incident tile first; the atlas does not depend on another pan.
+        let atlas = live && baseCoordinator.frame?.key.hasSameLayout(as: key) == true && baseCoordinator.overview?.key.hasSameLayout(as: key) != true
+            ? CityBaseDemand(overview: key, fit: fittedCamera?.scale) : nil
         return ZStack(alignment: .bottomTrailing) {
             if !CityBaseLayerPolicy.hidesBackdrop(plate: plate, visible: visible, paths: staticPaths) {
                 CityBackdropPaper(sample: world.skySample, doomsday: world.sky.omens.doomsday).equatable()
@@ -620,12 +622,9 @@ private struct CitySceneWorld: View {
             if let plate {
                 let view = CityRenderer.impactCamera(camera, size: viewport, band: band, fantasy: world.frame.fantasy,
                                                      reduceMotion: reduceMotion, interacting: interacting)
-                CityCachedBaseCanvas(frame: plate, camera: view, displayScale: displayScale).equatable()
-                if interacting {
-                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { tick in
-                        overlay(world, layout: layout, at: tick.date, interacting: true, refreshState: refreshState) }
-                } else {
-                    overlay(world, layout: layout, at: date, interacting: false, refreshState: refreshState) } }
+                CityCachedBaseCanvas(frame: plate, camera: view, displayScale: displayScale).equatable() }
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !interacting)) { tick in
+                overlay(world, layout: layout, at: interacting ? tick.date : date, interacting: interacting, refreshState: refreshState) }
             interactionSurface(scape, viewport: viewport, date: date)
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
@@ -644,8 +643,10 @@ private struct CitySceneWorld: View {
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
-            guard let demand else { baseCoordinator.cancel(); return }
-            requestBase(demand, layout: layout, roadCondition: world.frame.roadCondition) } }
+            guard let demand else { baseCoordinator.cancel(primaryOnly: true); return }
+            requestBase(demand, layout: layout, roadCondition: world.frame.roadCondition) }
+        .onChange(of: atlas, initial: true) { _, atlas in
+            if let atlas { requestBase(atlas, layout: layout, roadCondition: world.frame.roadCondition, background: true) } } }
     private func interactionSurface(_ scape: CityScape, viewport: CGSize, date: Date) -> some View {
         Color.clear.contentShape(Rectangle())
             .onContinuousHover { phase in
@@ -739,12 +740,12 @@ private struct CitySceneWorld: View {
         guard let plot = layout.scape.plots.first(where: { $0.id == id }) else { return }
         selectedPlotID = id
         focus(on: plot, viewport: viewportSize, animated: !reduceMotion) }
-    private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?) {
+    private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?, background: Bool = false) {
         let key = demand.key
         let request = CityGroundPlateRequest(scape: layout.scape, staticPaths: layout.paths,
                                              sample: CityPalette.sample(for: key.paletteBucket),
                                              key: key, cameraScale: demand.scale, roadCondition: roadCondition)
-        baseCoordinator.request(key: key, delay: demand.delay) { CityGroundPlate.render(request) } }
+        baseCoordinator.request(key: key, delay: demand.delay, background: background) { CityGroundPlate.render(request) } }
     private func updateBand() {
         let next = ZoomBand.next(from: band, scale: camera.scale)
         if next != band { band = next } }

@@ -195,6 +195,34 @@ struct LaneEdge: Sendable { struct ID: Hashable, Sendable {
     guard reversing == next.reversing, abs(angle) > 0.001, abs(angle) < .pi - 0.001 else { return nil }
     let run = tan(abs(angle) / 2), trim = min(radius * run, length * 0.48, next.length * 0.48)
     return .init(point(length - trim), next.point(trim), reversing: reversing, arc: (heading, trim / run, angle)) } }
+// A flight uses the same interpolated route coordinate as a road crew, but never occupies a traffic lane.
+struct CrewFlight: Sendable {
+  let home: CGPoint
+  var z: CGFloat = 0, previousZ: CGFloat = 0, launchZ: CGFloat = 0
+  var bearing = CGVector.zero
+  var stations: [CGPoint] = [], winch = 0.0, duration = 1.0, extracting = false, drop: CityWorldAnchor?
+  func altitude(_ alpha: Double) -> CGFloat { previousZ + (z - previousZ) * alpha }
+  func lift(_ beat: Double) -> Double { let u = ((beat - winch) / duration).clamped(to: 0...1); return extracting ? u : 1 - u }
+  mutating func fly(_ crew: inout Crew, to destination: CGPoint, at now: Double, returning: Bool = false) {
+    let p = crew.phase == .idle ? home : crew.position(1)
+    crew.lane = .init(p, destination, reversing: false)
+    (crew.phase, crew.since, crew.prevS, crew.s) = (returning ? .returning : .rolling, now, 0, 0)
+    launchZ = z; drop = nil; extracting = false; bearing = crew.lane.heading
+    if returning { stations = []; crew.thermal = nil; crew.contacts = []; crew.decon = []; crew.volley = -1 } }
+  mutating func advance(_ c: inout Crew, at now: Double, deck: CGFloat) {
+    let back = c.phase == .returning, age = now - c.since, liftOff = launchZ == 0 ? 0.75 : 0.5
+    let cruise: CGFloat = c.role == .fire ? 17 : 21, hover = c.thermal != nil ? 17 : max(10, deck + (c.role == .fire ? 9 : 12))
+    let travel = min(2.75, max(0.75, c.lane.length / 53)), descent = age - liftOff - travel
+    c.prevS = c.s; c.s = c.lane.length * cityEase((age - liftOff) / travel)
+    z = launchZ + (cruise - launchZ) * cityEase(age / liftOff) + ((back ? 0 : hover) - cruise) * cityEase(descent / 0.75)
+    // Crab into the drop run parallel to the island frontage as forward speed falls away.
+    if c.role == .fire && !back && descent > -0.5 {
+      let h = c.lane.heading, turn = atan2(h.dy, abs(h.dx)) * (1 - cityEase(descent + 0.5))
+      bearing = CGVector(dx: copysign(cos(turn), h.dx), dy: sin(turn)) }
+    guard descent >= 1 else { return }
+    (c.phase, c.since) = (back ? .idle : .onScene, now)
+    if back { c.plot = ""; return }
+    winch = now; duration = ceil((z - deck) / 9 * 4) / 4 } }
 struct CrewRoutes: Sendable {
   private typealias Index = CitySceneStaticPaths.ProjectedCullIndex
   let depot: CGRect
@@ -931,7 +959,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       if !leaving { trips[t.id]?.phase = .arriving } } }
   private static func dispatchCorridors(_ world: WorldSnapshot) -> [CGRect] {
     var result: [CGRect] = []
-    for crew in world.crews where crew.phase == .rolling || crew.phase == .returning {
+    for crew in world.crews where crew.air == nil && (crew.phase == .rolling || crew.phase == .returning) {
       guard !world.wrecks.values.contains(where: { $0.id == crew.id }) else { continue }
       let step = crew.phase == .rolling ? 1 : -1, style = crew.role.style
       var i = crew.edge, lane = crew.lane, start = crew.position(world.alpha), reach: CGFloat = 54
@@ -1081,7 +1109,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let streets = scape.ambientTraffic, reset = mobility == nil || (layout, signature) != (layoutID, streets.signature)
     let world = directives?.world, closures = roadClosures ?? world?.field.closures ?? .empty
     let crews: [Car] = world.map { world in world.crews.compactMap { crew in
-      guard crew.phase != .idle, !world.wrecks.values.contains(where: { $0.id == crew.id }) else { return nil }
+      guard crew.air == nil, crew.phase != .idle, !world.wrecks.values.contains(where: { $0.id == crew.id }) else { return nil }
       let p = crew.position(world.alpha), h = crew.lane.heading, parked = crew.phase == .onScene || crew.phase == .working
       let status = crew.phase == .returning ? "Returning to depot" : parked ? "On scene" : "Responding"
       return Car(id: crew.id, x: p.x, y: p.y, alongX: abs(h.dx) >= abs(h.dy),
@@ -1109,7 +1137,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     let freeing = Set(telemetry.plots.lazy.filter { $0.value.freeingSoonSeconds != nil }.map(\.key))
     prepareAmbient(scape, date, reduceMotion, graph, world, crews, corridors)
     let responding = Set(world?.crews.compactMap { crew -> String? in
-      guard crew.phase != .idle, crew.phase != .returning, crew.role != .tow else { return nil }
+      guard crew.air == nil, crew.phase != .idle, crew.phase != .returning, crew.role != .tow else { return nil }
       return scape.plots.first { $0.id == crew.plot }?.node.name
     } ?? [])
     fleet(scape, ruinTiers, freeing, repairPlots, avoiding: responding, reset, date, reduceMotion)

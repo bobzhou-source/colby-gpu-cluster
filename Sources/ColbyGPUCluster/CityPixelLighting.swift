@@ -455,8 +455,7 @@ struct LightReceiver: Sendable {
         poolGain = 0.66 * (frame.policy.wet ? 0.06 + 0.94 * night : night * night)
         lighting = CityLighting.sample(palette: sample, storm: frame.mood.tier == .storm, rain: frame.policy.wet || frame.mood.tier >= .surge)
         localIntensity = Shader.localIntensity(lighting, storm: frame.mood.tier == .storm)
-        // Raster at logical resolution during a drag; restore Retina detail when the camera settles.
-        rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: interacting ? 1 : displayScale)
+        rasterStride = Self.rasterStride(cameraScale: cameraScale, displayScale: displayScale)
         prior = Self.latest
         Self.latest = queried
     }

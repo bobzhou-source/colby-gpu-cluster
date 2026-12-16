@@ -28,7 +28,9 @@ struct Crew: Sendable {
     var phase = Phase.idle, lane: LaneEdge, s: CGFloat = 0, prevS: CGFloat = 0, goal = 0, target = 0, since = 0.0, plot = ""
     var route: [LaneEdge] = [], edge = 0
     var thermal: CityWorldAnchor?, contacts: [(id: String, aim: CityWorldAnchor)?] = [], decon: [Int] = [], volley = -1
+    var air: CrewFlight?
     func station(_ i: Int, _ field: WorldField, _ age: Double) -> CGPoint {
+        if let air { return air.stations[i] }
         let center = position(1), target = thermal?.cityFoot ?? field.center(self.target)
         let along = abs(lane.heading.dx) >= abs(lane.heading.dy), axis = CGVector(dx: along ? 1 : 0, dy: along ? 0 : 1)
         let side: CGFloat = (along ? target.y < center.y : target.x > center.x) ? -1 : 1
@@ -36,7 +38,7 @@ struct Crew: Sendable {
         let curb = field.perimeters[plot]?.contains(center.cityShift(axis.cityNormal, side * 1.4)) == true && thermal == nil
         return center.cityShift(axis.cityNormal, (curb ? -side : side) * (CityScale.Vehicle.serviceTruck.width / 2 + offset))
             .cityShift(axis, [0, -1.8, 1.8, -3.9, 3.9][i] + sweep) }
-    var id: String { "crew-\(slot)" }
+    var id: String { air == nil ? "crew-\(slot)" : role == .fire ? "fireHeli" : "milHeli" }
     var deployed: Bool { phase == .onScene || phase == .working }
     func position(_ alpha: Double) -> CGPoint { lane.point(prevS + (s - prevS) * alpha) }
     // Patrols already out on the grid join on the last approach; retain the full return path.
@@ -144,6 +146,7 @@ struct WorldState: Sendable {
     private(set) var crews: [Crew], stimuli: [Stimulus] = []
     private(set) var strikes: [String: Double] = [:]
     private var thermal: (center: CGPoint, breach: CGPoint, plot: String)?, sustained: Int?
+    private var abyss: CGPoint?, drillActive = false
     mutating func bitten(_ bites: [String: Int]) { for (id, count) in bites { containments[id]?.losses -= count } }
     // Sample actors once per volley, never replay stale contacts during clock catch-up.
     mutating func engage(_ actors: [CityAgentFrame]) {
@@ -151,7 +154,7 @@ struct WorldState: Sendable {
         if !strikes.isEmpty { strikes = strikes.filter { now - $0.value < 0.6 } }
         for k in crews.indices where crews[k].role == .military && crews[k].deployed {
             var c = crews[k]
-            guard c.volley < 0 || clock.step - c.volley >= 2 else { continue }
+            guard c.air == nil || c.phase == .working && c.thermal == nil, c.volley < 0 || clock.step - c.volley >= 2 else { continue }
             let first = c.volley < 0; c.volley = clock.step
             if c.thermal == nil, var zone = containments[c.plot], zone.strength > 0 {
                 c.contacts = []
@@ -165,26 +168,31 @@ struct WorldState: Sendable {
                     strikes[victim.id] = now; zone.losses += 1
                     if let j = field.index(victim.aim.cityFoot), field.infection[j] > 64 {
                         field.infection[j] = 64; field.markDecals() } }
-                // Wash the flanks first; keep a path to the gate for the advancing horde.
-                for i in c.decon where !zone.open && field.infection[i] > 0 {
-                    field.infection[i] = 0; field.blight[i] = 0; field.markDecals() }
-                let gate = c.position(1); c.decon = []
-                for i in 3...4 {
-                    let p = c.station(i, field, now - c.since)
-                    var best: Int?, range = CGFloat.infinity
-                    for j in zone.cells where field.infection[j] > 0 && !c.decon.contains(j) {
-                        let q = field.center(j), d = abs(p.cityDistance(q) - 5.5) + (zone.hordeSize > 0 && q.cityDistance(gate) < 6 ? 12 : 0)
-                        if d < range { (best, range) = (j, d) } }
-                    if let best { c.decon.append(best) } }
+                if c.air == nil { wash(&c, zone) }
                 containments[c.plot] = zone }
             crews[k] = c } }
+    // Wash the flanks first; keep a path to the gate for the advancing horde.
+    private mutating func wash(_ c: inout Crew, _ zone: Containment) {
+        for i in c.decon where !zone.open && field.infection[i] > 0 {
+            field.infection[i] = 0; field.blight[i] = 0; field.markDecals() }
+        let gate = c.position(1); c.decon = []
+        for i in 3...4 {
+            let p = c.station(i, field, clock.simTime - c.since)
+            var best: Int?, range = CGFloat.infinity
+            for j in zone.cells where field.infection[j] > 0 && !c.decon.contains(j) {
+                let q = field.center(j), d = abs(p.cityDistance(q) - 5.5) + (zone.hordeSize > 0 && q.cityDistance(gate) < 6 ? 12 : 0)
+                if d < range { (best, range) = (j, d) } }
+            if let best { c.decon.append(best) } } }
     private var stalled = Set<String>(), utilityCalls = Set<String>(), demolished: [String: [Int]] = [:]
     init(field: WorldField, seed: UInt64 = 0) {
         (self.field, self.seed) = (field, seed)
         let depot = field.depot, center = depot.cityCenter
         let end = depot.width >= depot.height ? CGPoint(x: depot.maxX, y: center.y) : CGPoint(x: center.x, y: depot.maxY)
         let home = LaneEdge(center, end, reversing: false)
-        crews = [CityResponse.fire, .fire, .military, .military, .tow, .utility].enumerated().map { Crew(slot: $0, role: $1, lane: home) } }
+        crews = [CityResponse.fire, .fire, .military, .military, .tow, .utility].enumerated().map { Crew(slot: $0, role: $1, lane: home) }
+        for role in [CityResponse.fire, .military] {
+            let pad = center.cityShift(home.heading, home.length * (role == .fire ? 0.65 : -0.65))
+            crews.append(Crew(slot: crews.count, role: role, lane: LaneEdge(pad, end, reversing: false), air: .init(home: pad))) } }
     func snapshot(showcase: Bool = false) -> WorldSnapshot { .init(self, showcase: showcase) }
     mutating func advance(to date: Date, paused: Bool = false, wet: Bool = false, inputs: (inout Self, Date) -> WorldInputs = { _, _ in .init() }) {
         var timer = clock
@@ -274,7 +282,17 @@ struct WorldState: Sendable {
         if !ambient.isEmpty { for (i, ordinal) in field.plot.enumerated() where ordinal != 0 && !field.isActive(i) {
             if let h = ambient[ordinal] { field.heat[i] = h } } } }
     mutating func latch(pose: KaijuPose, plots layout: [CityPlot],
-                        showcase: CityFantasyShowcase?, crater: CGPoint?) {
+                        showcase: CityFantasyShowcase?, crater: CGPoint?, abyss: CGPoint? = nil, drill: Bool = false) {
+        self.abyss = abyss
+        if drill && !drillActive {
+            let decks = layout.filter { $0.isCivic && field.plotZ[Int(field.ordinal[$0.id]!)] > -2 }
+            if let fire = decks.first(where: { $0.civicArchetype == .workshop }) ?? decks.first {
+                let r = fire.footprint
+                for offset in -1...1 {
+                    let front = CGPoint(x: r.midX + 2 + CGFloat(offset) * field.cell, y: r.maxY - 2.6)
+                    if let i = field.index(front), field.plot[i] == field.ordinal[fire.id] { field.fuel[i] = 255; ignite(i) } }
+                if let bio = decks.first(where: { $0.id != fire.id }) { seedZone(bio.id, bio.footprint.cityCenter, strength: 1) } } }
+        drillActive = drill
         let staged = showcase == .kaijuBeam || showcase == .eldritch, cycle = staged ? -1 : clock.step / 40
         if !staged && beam == -1 { beam = nil }
         thermal = pose.strike.flatMap { id in pose.target.map { (CGPoint(x: pose.x, y: pose.y), $0, id.plotID) } }
@@ -310,14 +328,22 @@ struct WorldState: Sendable {
                 zone.phase = .spreading
                 if zone.strength > 0 { plot.enter(.infested, now) } }
             if zone.phase == .spreading && zone.frontier < zone.cells.count && clock.step.isMultiple(of: 2) {
-                let area = field.perimeters[id]?.cityInset(-2 * field.cell) ?? r, end = zone.cells.count
+                let area = field.islands.contains(id) ? r : field.perimeters[id]?.cityInset(-2 * field.cell) ?? r, end = zone.cells.count
                 for k in zone.frontier..<end { field.neighbors(zone.cells[k]) { i in
                     guard field.infection[i] == 0, field.flags[i] & (WorldField.walkable | WorldField.barrier) == WorldField.walkable,
                           area.contains(field.center(i)), field.plot[i] == 0 || field.plot[i] == field.ordinal[id] else { return }
                     zone.cells.append(i); field.infection[i] = area.cityInset(2 * field.cell).contains(field.center(i)) ? 204 : 112 } }
                 zone.frontier = end
                 if zone.cells.count > end { field.markDecals() } }
-            if let guardUnit = crews.first(where: { $0.role == .military && $0.thermal == nil && $0.deployed && $0.plot == id }) {
+            if field.islands.contains(id) {
+                if phase != .cleared, let k = crews.firstIndex(where: { $0.air != nil && $0.plot == id && $0.phase == .working && $0.role == .military }) {
+                    if zone.open { zone.phase = .sweeping; zone.since = now }
+                    if clock.step.isMultiple(of: 2) || crews[k].decon.isEmpty {
+                        var c = crews[k]; wash(&c, zone); crews[k] = c
+                        if c.decon.isEmpty {
+                            zone = .init(phase: .cleared, since: now, strength: 0)
+                            if plot.life == .infested { plot.enter(plot.craterRadius > 0 ? .impacted : .occupied, now) } } } }
+            } else if let guardUnit = crews.first(where: { $0.role == .military && $0.thermal == nil && $0.deployed && $0.plot == id }) {
                 if zone.phase == .spreading && elapsed >= 2 {
                     if zone.walls.isEmpty {
                         let p = guardUnit.lane.end, (ring, towers) = field.cordon(id, stop: p, heading: guardUnit.lane.heading)
@@ -377,7 +403,15 @@ struct WorldState: Sendable {
             guard field.flags.indices.contains(i), field.flags[i] & WorldField.road != 0, wrecks[i] == nil else { continue }
             wrecks[i] = crash; field.depositRubble(i, 160)
             if crash.ignites || rng.next() & 3 == 0 { field.fuel[i] = 96; ignite(i, strength: 150) } }
-        if thermal != nil || !containments.isEmpty || !utilityCalls.isEmpty || !fires.isEmpty || !wrecks.isEmpty || crews.contains(where: { $0.phase != .idle }) { respond(n) }
+        if field.infectionChanged {
+            for i in field.islandCells where field.infection[i] > 0 {
+                let id = field.plotIDs[Int(field.plot[i]) - 1]
+                if containments[id]?.strength ?? 0 == 0 {
+                    if plots[id] == nil { plots[id] = .init() }
+                    seedZone(id, field.center(i), strength: 1)
+                    if field.flags[i] & WorldField.walkable == 0 { containments[id]?.cells.append(i) } } }
+            field.infectionChanged = false }
+        if thermal != nil || abyss != nil || !containments.isEmpty || !utilityCalls.isEmpty || !fires.isEmpty || !wrecks.isEmpty || crews.contains(where: { $0.phase != .idle }) { respond(n) }
         for id in changing.sorted() { evolve(id) }
         if !field.active.isEmpty { burn(wet, n); cluster() }
         updatePower(); field.refresh(at: clock.simTime)
@@ -392,18 +426,78 @@ struct WorldState: Sendable {
         if stalled.contains(id) || p.pressure.handoffPending && p.craterRadius > 0 || p.life == .surveyed || p.life == .foundations {
             utilityCalls.insert(id)
         } else { utilityCalls.remove(id) } }
+    private func landing(_ id: String) -> [CGPoint] {
+        guard let r = field.bounds[id] else { return [] }
+        let front = CGPoint(x: r.midX + 3.5, y: r.maxY - 1.6), ordinal = field.ordinal[id]
+        var sites: [CGPoint] = []
+        // Prefer the front promenade. Reject blocked cells even on a freshly cratered deck.
+        for dy in [0.0, -1.4, -2.8, -4.2] {
+            for dx in [0.0, -1.5, 1.5, -3, 3, -4.5, 4.5, -6, 6, -7.5, -9] {
+                let p = CGPoint(x: front.x + dx, y: front.y + dy)
+                guard r.cityInset(0.6).contains(p), let i = field.index(p), field.plot[i] == ordinal,
+                      field.flags[i] & WorldField.walkable != 0, !field.blocksDriving(i) else { continue }
+                sites.append(p); if sites.count == 5 { return sites } } }
+        return [] }
+    private mutating func sortie(_ c: inout Crew, _ air: inout CrewFlight) {
+        let now = clock.simTime, fire = c.role == .fire
+        air.previousZ = air.z
+        var outbreak: String?
+        if !fire && (c.phase == .idle || c.thermal != nil) {
+            for (id, zone) in containments where zone.phase != .cleared && field.islands.contains(id) && (outbreak == nil || id < outbreak!) { outbreak = id } }
+        if c.phase == .idle || (c.thermal != nil && outbreak != nil) {
+            let destination: CGPoint
+            if fire {
+                guard let f = fires.first(where: { field.islands.contains($0.plotID) }) else { return }
+                (c.plot, c.target, destination) = (f.plotID, f.cell, f.point)
+            } else if let id = outbreak {
+                let stations = landing(id)
+                guard let p = stations.first, let cell = field.index(p) else { return }
+                (c.plot, c.target, c.thermal, air.stations, destination) = (id, cell, nil, stations, p)
+            } else if let p = thermal?.center ?? abyss {
+                c.thermal = .init(x: p.x, y: p.y, z: 8); destination = CGPoint(x: p.x - 6, y: p.y + 3)
+            } else { return }
+            air.fly(&c, to: destination, at: now); return }
+        let deck = field.plotZ[Int(field.ordinal[c.plot] ?? 0)]
+        if !c.deployed { air.advance(&c, at: now, deck: deck); return }
+        if fire {
+            c.prevS = c.s
+            let age = now - c.since
+            if let f = fires.first(where: { $0.plotID == c.plot }) {
+                let p = c.position(1), d = p.cityDistance(f.point)
+                if d > 0.01 { c.lane = .init(p, f.point, reversing: false); c.prevS = 0; c.s = min(d, 1.6) }
+                if f.cell != c.target || d > 1.6 { c.target = f.cell; c.since = now; air.drop = nil }
+                else {
+                    c.phase = .working
+                    air.drop = .init(x: f.point.x, y: f.point.y, z: f.z)
+                    if age >= 0.5 {
+                        field.water[f.cell] = UInt8(clamping: Int(field.water[f.cell]) + 72)
+                        field.activate(f.cell); field.markDecals() } }
+                return }
+            if air.drop != nil { air.drop = nil; c.since = now; return }
+            if age < 0.75 { return }
+        } else if c.thermal != nil {
+            if let p = thermal?.center ?? abyss { c.thermal = .init(x: p.x, y: p.y, z: 8); c.phase = .working; return }
+        } else if air.extracting {
+            if air.lift(now) < 1 { return }
+        } else {
+            guard air.lift(now) == 0 else { return }
+            if let zone = containments[c.plot], zone.phase != .cleared { c.phase = .working; return }
+            (c.phase, c.contacts, c.decon, air.extracting, air.winch) = (.onScene, [], [], true, now); return }
+        air.fly(&c, to: air.home, at: now, returning: true) }
     private mutating func respond(_ n: Int) {
         guard let routes = field.routes else { return }
         let now = clock.simTime
         for k in crews.indices {
             var c = crews[k]
-            func free(_ cell: Int) -> Bool { !crews.contains { $0.role == c.role && $0.phase != .idle && $0.phase != .returning && $0.goal == cell } }
+            if var air = c.air { sortie(&c, &air); c.air = air; crews[k] = c; continue }
+            func free(_ cell: Int) -> Bool { !crews.contains { $0.air == nil && $0.role == c.role && $0.phase != .idle && $0.phase != .returning && $0.goal == cell } }
             if c.phase == .idle {
                 let call: (Int, String)?
                 switch c.role {
                 case .fire:
-                    let home = !routes.depot.isNull && !crews.contains { $0.role == .fire && $0.deployed && $0.route.isEmpty }
+                    let home = !routes.depot.isNull && !crews.contains { $0.air == nil && $0.role == .fire && $0.deployed && $0.route.isEmpty }
                     func plan(_ fire: FireCluster) -> (FireCluster, [LaneEdge])? {
+                        guard !field.islands.contains(fire.plotID) else { return nil }
                         // The apron is already a clear berth. Work from there if a hose can reach.
                         if field.inHoseRange(field.depot.cityCenter, fire.point) { return home ? (fire, []) : nil }
                         let path = routes.route(to: fire.point, role: .fire, slot: k)
@@ -419,13 +513,13 @@ struct WorldState: Sendable {
                 case .tow: call = wrecks.keys.min().map { ($0, wrecks[$0]!.id) }
                 case .military, .utility:
                     let guardDuty = c.role == .military
-                    if guardDuty, let t = thermal, !crews.contains(where: { $0.thermal != nil }), let i = field.index(t.center) {
+                    if guardDuty, let t = thermal, !crews.contains(where: { $0.air == nil && $0.thermal != nil }), let i = field.index(t.center) {
                         c.thermal = .init(x: t.center.x, y: t.center.y, z: 8)
                         call = (i, t.plot); break }
                     if guardDuty ? containments.isEmpty : utilityCalls.isEmpty { continue }
                     let ids = guardDuty ? containments.filter { $0.value.phase != .cleared }.sorted {
                         ($0.value.phase == .holding ? 1 : 0, $0.key) < ($1.value.phase == .holding ? 1 : 0, $1.key) }.map(\.key) : field.plotIDs
-                    call = ids.cityFirst { id in guard guardDuty || utilityCalls.contains(id), let r = field.bounds[id],
+                    call = ids.cityFirst { id in guard !field.islands.contains(id), guardDuty || utilityCalls.contains(id), let r = field.bounds[id],
                         let i = field.index(r.cityCenter), free(i) else { return nil }; return (i, id) } }
                 guard let (i, id) = call else { continue }
                 let path = if let t = thermal, c.thermal != nil { routes.standoff(t.center, slot: k, breach: t.breach) }
@@ -440,7 +534,7 @@ struct WorldState: Sendable {
                 switch c.role {
                 case .fire:
                     let station = c.position(1)
-                    func reachable(_ fire: FireCluster) -> Bool { field.inHoseRange(station, fire.point) }
+                    func reachable(_ fire: FireCluster) -> Bool { !field.islands.contains(fire.plotID) && field.inHoseRange(station, fire.point) }
                     if let fire = fires.first(where: { $0.id == i && reachable($0) }) ?? fires.first(where: reachable) {
                         c.target = fire.cell
                         func spray(_ j: Int) {
@@ -456,8 +550,8 @@ struct WorldState: Sendable {
                     if thermal?.center != c.thermal?.cityFoot { c.depart(now) }
                 case .military:
                     if let z = containments[c.plot], z.phase != .cleared {
-                        if z.phase == .holding, !crews.contains(where: { $0.role == .military && ($0.phase == .idle || $0.phase == .returning) }),
-                           containments.contains(where: { id, zone in (zone.phase == .spreading || zone.phase == .sweeping) && !crews.contains { $0.role == .military && $0.plot == id } }) { c.depart(now) }
+                        if z.phase == .holding, !crews.contains(where: { $0.air == nil && $0.role == .military && ($0.phase == .idle || $0.phase == .returning) }),
+                           containments.contains(where: { id, zone in !field.islands.contains(id) && (zone.phase == .spreading || zone.phase == .sweeping) && !crews.contains { $0.role == .military && $0.plot == id } }) { c.depart(now) }
                     } else { c.depart(now) } } }
             crews[k] = c } }
     private mutating func burn(_ wet: Bool, _ n: Int) {
@@ -963,7 +1057,8 @@ struct WorldState: Sendable {
                 worldState = WorldState(field: grid, seed: seed)
                 worldState.advance(to: min(date, stamp) - WorldClock.dt) }
             (fieldLayout, pressureChanged) = (layout, true) }
-        let crater = show == .meteor ? fantasyLayout(scape: scape, staticPaths: p).sites.crater : nil
+        let sitesLayout = fantasyLayout(scape: scape, staticPaths: p), crater = show == .meteor ? sitesLayout.sites.crater : nil
+        let drill = previousObservation?.islandDrill == true || show == .zombies || show == .eldritch
         let step = worldState.clock.step
         worldState.advance(to: date, wet: policy.wet) { state, tick in
             if pressureChanged, tick >= stamp || state.plots.isEmpty {
@@ -971,13 +1066,14 @@ struct WorldState: Sendable {
                 incoming.removeAll(keepingCapacity: true)
                 state.reconcile(scape.plots, sites, cues, sky.signals, eras, decks: sitePoses)
                 pressureChanged = false }
-            if tick >= stamp || show != nil { state.latch(pose: monster, plots: scape.plots, showcase: showcase ? .kaijuBeam : show, crater: crater) }
+            if tick >= stamp || show != nil { state.latch(pose: monster, plots: scape.plots, showcase: showcase ? .kaijuBeam : show, crater: crater,
+                abyss: sky.omens.abyss == .risen ? sitesLayout.abyssWater ?? sitesLayout.abyss : nil, drill: drill) }
             var inputs = WorldInputs(crashes: vehicles.takeCrash().map { [$0] } ?? [])
             if tick >= stamp, !pendingCrashes.isEmpty { inputs.crashes += pendingCrashes; pendingCrashes.removeAll(keepingCapacity: true) }
             return inputs }
         CityFrameProfiler.stop(.world, started)
         if worldState.clock.step != step || crewFreshness != fresh { rooms(scape, false, cues, fresh) }
-        let sitesLayout = fantasyLayout(scape: scape, staticPaths: p), roads = roadCondition(scape: scape, staticPaths: p)
+        let roads = roadCondition(scape: scape, staticPaths: p)
         // The river runs along the fast isometric diagonal. Keep the boat and its riders below street-scale walking jitter.
         let world = agentCache!, agents = world.system, tempo = 0.38 + 0.18 * vitals.allocationFraction
         ripple(monster, agents, date)
@@ -1417,7 +1513,7 @@ struct CityLeaseLedger: Sendable {
             entries[r.id] = .init(row: r, plotID: anchor, hasSuccessor: successors.contains(r.id)) } } }
 struct WorldObservation: Equatable, Sendable {
     var snapshot: ClusterSnapshot, telemetry: GPUTelemetrySnapshot = .empty, harness: HarnessLeaseStatus? = nil, board: BoardBrief? = nil, hubEvents: [HubWatchEvent] = [], router: RouterState? = nil
-    var crashes: [Crash] = [], kaijuStrike = false
+    var crashes: [Crash] = [], kaijuStrike = false, islandDrill = false
     func hasSameContent(as previous: WorldObservation) -> Bool {
         var current = self
         current.snapshot.generatedAt = previous.snapshot.generatedAt

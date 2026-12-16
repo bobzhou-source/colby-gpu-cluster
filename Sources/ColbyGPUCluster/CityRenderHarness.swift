@@ -290,7 +290,7 @@ private func p95(_ sorted: [Double]) -> Double {
         let observedAt = options.date - (scenario == "shroud" ? 190 : leadTime)
         func observe(_ input: ClusterSnapshot, in world: CityScape, settled: Bool) {
             director.reconcile(scape: world, date: input.generatedAt, reduceMotion: settled, identity: options.identity,
-                observation: .init(snapshot: input, telemetry: input.telemetry ?? .empty)) }
+                observation: .init(snapshot: input, telemetry: input.telemetry ?? .empty, islandDrill: scenario == "outbreak" && input.generatedAt >= observedAt)) }
         var nextPoll = 1.0
         func fixtureFrame(_ date: Date, _ band: ZoomBand, _ palette: CityPaletteFrame) -> CityFrameState {
             let elapsed = date.timeIntervalSince(observedAt)
@@ -412,6 +412,8 @@ private func p95(_ sorted: [Double]) -> Double {
         if focus == "overview" { camera = overview }
         if let point = track?(frame) { centerCamera(on: point) }
         if let center = options.cameraCenter { centerCamera(on: center) }
+        let sweep = options.values["--city-sweep-to"]
+        let endFocus = try sweep.map { try liveFocus($0, frame, scape, staticPaths) }
         let cameraSnapshot = camera
         var hoverPoint = options.hover
         if let kind = options.hoverFantasy {
@@ -433,9 +435,15 @@ private func p95(_ sorted: [Double]) -> Double {
             let elapsed = options.speed * Double(index) / Double(options.fps), date = options.date + elapsed
             if let end = options.endFraction {
                 CityPalette.pinnedDayFraction = options.dayFraction + (end - options.dayFraction) * Double(index) / Double(max(1, count - 1)) }
+            if let endFocus, let goal = endFocus(frame) {
+                let u = Double(index) / Double(max(1, count - 1)), pan = cityEase((u - 0.12) / 0.76)
+                let start = cameraSnapshot.invert(viewportCenter), wide = min(1.04, cameraSnapshot.scale)
+                camera.scale = wide + (cameraSnapshot.scale - wide) * cityEase(abs(2 * u - 1))
+                centerCamera(on: CGPoint(x: start.x + (goal.x - start.x) * pan, y: start.y + (goal.y - start.y) * pan)) }
+            let band = ZoomBand(scale: camera.scale)
             let palette = CityPalette.frame(date: date, demo: false), state = index == 0 ? frame : tick(elapsed, band, palette)
-            if index > 0 { refreshRenderer(at: date) }
-            if options.cameraCenter == nil {
+            if index > 0 { refreshRenderer(at: date, interacting: sweep != nil && index + 1 < count) }
+            if options.cameraCenter == nil && sweep == nil {
                 if let point = track?(state) { centerCamera(on: point) }
                 else if focus == nil, options.focuses("titan"), let foot = state.fantasy.golem.location {
                     centerCamera(on: IsoProjection.project(foot.x, foot.y, 5)) } }
@@ -460,6 +468,7 @@ private func p95(_ sorted: [Double]) -> Double {
             let world = frame.directives.world
             for a in frame.agents where !a.shelteredIndoors && a.opacity > 0 {
                 print("agent \(a.id) \(a.state) \(a.infectionOrigin ?? a.plotID ?? "-") \(a.x),\(a.y),\(a.z) \(a.reasonText)") }
+            for c in world.crews where c.air != nil { print("\(c.id) \(c.phase) \(c.plot) \(c.position(world.alpha)) \(c.air!)") }
             for (id, zone) in world.containments { print("cordon \(id) \(zone.phase) walls=\(zone.walls.count) cells=\(zone.cells.count)") }
             for event in world.log.events { print("world \(event)") }
             for stop in CityRenderBenchmark.stops(frame, scape, staticPaths) { print("stop \(stop.kind) \(stop.id) \(IsoProjection.unproject(stop.focus))") }
@@ -488,6 +497,12 @@ private func p95(_ sorted: [Double]) -> Double {
             return scope == id || scape.plots.contains { $0.id == id && $0.node.name == scope } }
         func vehicle(_ car: CityVehicle) -> CGPoint { IsoProjection.project(car.x, car.y, car.surfaceZ + 0.7) }
         switch shot {
+        case "fireHeli", "milHeli":
+            if let c = world.crews.first(where: { $0.id == shot && $0.phase != .idle && match($0.plot) }),
+               let ordinal = world.field.ordinal[c.plot] {
+                let p = c.lane.end, deck = world.surfaceZ(ordinal: ordinal)
+                let focus = IsoProjection.project(p.x, p.y, deck + (c.role == .fire ? 5 : 7))
+                return { _ in focus } }
         case "thermal":
             if let strike = frame.kaiju.strike, match(strike.plotID) {
                 let point = frame.kaiju.strikeFocus
@@ -873,7 +888,7 @@ enum TourCheck: String, CaseIterable {
         func resetMotion() { previous.removeAll(keepingCapacity: true) }
         func finish(_ frame: CityFrameState) { checkDepot(frame.directives.world, "finish") }
         private func checkDepot(_ world: WorldSnapshot, _ endpoint: String) {
-            if world.crews.count != 6 { fail(.crewBudget, "\(endpoint): expected six crew slots") }
+            if world.crews.count != 8 { fail(.crewBudget, "\(endpoint): expected six road and two air slots") }
             for c in world.crews where c.phase != .idle || !world.field.depot.contains(c.position(world.alpha)) {
                 fail(.crewBudget, "\(c.id) not home at \(endpoint)") } }
         func observe(_ frame: CityFrameState, _ scape: CityScape) {
@@ -890,8 +905,13 @@ enum TourCheck: String, CaseIterable {
                     if w.pendingImpacts[id] != nil || w.log.impacts[id] != nil || w.craters[id] != nil
                         || ((42...55).contains(elapsed) && w.plots[id]?.buildings.allSatisfy({ $0.integrity == 1 }) != true) {
                         fail(.partialNoImpact, id) } } }
-            var roles: [String: Int] = [:]
+            var roles: [String: Int] = [:], aircraft = Set<String>()
             for c in w.crews {
+                if let air = c.air {
+                    if !aircraft.insert(c.id).inserted || c.s < c.prevS || c.lane.reversing { fail(.crewBudget, c.id) }
+                    if c.deployed, let site = frame.sitePoses[c.plot], let plot = scape.plots.first(where: { $0.id == c.plot }),
+                       air.altitude(w.alpha) <= site.deckZ + plot.civicArchetype.maxHeight { fail(.aerialOverIsland, c.id) }
+                    continue }
                 roles[c.role.rawValue, default: 0] += 1
                 if roles[c.role.rawValue, default: 0] > 2 { fail(.crewBudget, c.role.rawValue) }
                 if c.lane.reversing || c.s < c.prevS { fail(.crewBudget, "\(c.id) reversing") }
@@ -900,6 +920,7 @@ enum TourCheck: String, CaseIterable {
                     if frame.vehicles.ambient.first(where: { $0.id == c.id }).map({ car in
                         let h = car.voxelHeading.direction; return h.dx * (q.x - p.x) + h.dy * (q.y - p.y) > 0
                     }) != true { fail(.crewBudget, "\(c.id) movement disagrees with heading") } } }
+            if aircraft != ["fireHeli", "milHeli"] || w.crews.count != 8 { fail(.crewBudget, "invalid fleet") }
             for a in frame.agents where a.state == .shambleZombie {
                 if let id = a.infectionOrigin, a.strain == .outbreak,
                    (w.containments[id]?.open == true ? w.huntBounds(id) : f.perimeters[id])?.contains(.init(x: a.x, y: a.y)) != true { fail(.containmentSealed, "\(id): zombie \(a.id) escaped") }
@@ -1135,6 +1156,9 @@ enum TourCheck: String, CaseIterable {
             if let point = world.craters[plot.id] { add("crater", plot.id, point, frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight) }
             if world.plots[plot.id]?.life == .foundations { add("foundations", plot.id, plot.footprint.cityCenter, frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight) }
             if ledger.reserved(plot.id) { add("reservation", plot.id, plot.footprint.cityCenter, CityScale.plotSlabHeight) } }
+        for c in world.crews where c.air != nil && c.phase == .working && !c.plot.isEmpty {
+            let deck = frame.sitePoses[c.plot]?.deckZ ?? 0
+            add(c.id, c.plot, c.position(world.alpha), (deck + c.air!.altitude(world.alpha)) / 2) }
         // Follow a moving flame front or advancing road closure once per street frontage.
         func street(_ p: CGPoint) -> String {
             let spans = paths.roadFrontages.spans
@@ -1225,6 +1249,8 @@ enum TourCheck: String, CaseIterable {
                 for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
             mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
             mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
+            mix(world.containments.sorted { $0.key < $1.key })
+            for i in world.field.islandCells { hash = (hash ^ UInt64(world.field.infection[i]) ^ (UInt64(world.field.water[i]) << 8)) &* 0x100000001b3 }
             return String(hash, radix: 16) }
         let audit = TourCheck.Audit(), lives = PlotLife.allCases, phases = Containment.Phase.allCases
         var hashes: [String] = [], intervals: [String: [[Double]]] = [:], clearAt350: [[String: Int]] = [], pauseAt = 0.0
@@ -1249,7 +1275,9 @@ enum TourCheck: String, CaseIterable {
                 if !world.fires.isEmpty { note("fire") }
                 if !world.wrecks.isEmpty { note("wreck") }
                 if !world.craters.isEmpty { note("crater") }
-                for role in [CityResponse.tow, .military] where world.crews.contains(where: { $0.role == role && $0.deployed }) { note(role.rawValue) }
+                for c in world.crews where c.deployed {
+                    if let air = c.air { if air.drop != nil || c.phase == .working && !air.stations.isEmpty { note(c.id) } }
+                    else if c.role == .tow || c.role == .military { note(c.role.rawValue) } }
                 if pauseAt == 0, !world.fires.isEmpty || !world.wrecks.isEmpty || i == 1440 {
                     pauseAt = time
                     var copy = cycle.director.worldState!, ticks = 0
@@ -1257,7 +1285,7 @@ enum TourCheck: String, CaseIterable {
                     copy.advance(to: cycle.start + time + 10, paused: true) { _, _ in ticks += 1; return .init() }
                     if ticks != 0 || copy.clock.step != clock.step || copy.clock.beat(at: cycle.start + time + 10) != clock.beat(at: cycle.start + time)
                         || digest(copy.snapshot()) != before { audit.fail(.cycleDeterminism, "world changed during 10s pause at \(time)s") } } } }
-        for key in lives.map({ "\($0)" }) + phases.map({ "\($0)" }) + ["fire", "wreck", "tow", "military"] where intervals[key] == nil {
+        for key in lives.map({ "\($0)" }) + phases.map({ "\($0)" }) + ["fire", "wreck", "tow", "military", "fireHeli", "milHeli"] where intervals[key] == nil {
             audit.fail(.cycleDeterminism, "missing \(key)") }
         return ["scenario": "demo-cycle", "hashes": hashes, "hashPeriodSeconds": 30, "intervals": intervals,
                 "clearAt350": clearAt350, "pauseAt": pauseAt, "pauseSeconds": 10, "violations": audit.violations.sorted(),
