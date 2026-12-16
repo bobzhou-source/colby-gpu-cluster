@@ -8,7 +8,7 @@ library only — no `pip install`, no third-party imports.
 ## What it does
 
 On each invocation it reads these Slurm views, with a 10-second timeout on
-each command except the shorter optional accounting query:
+each command except the optional accounting queries:
 
 | Command | Purpose |
 |---|---|
@@ -75,6 +75,31 @@ Parsing notes:
   A restricted census is `partial` and names the requested partitions.
 * `topology_fingerprint` is a SHA-256 of normalized node names, GRES types and
   totals, and partitions; utilization and ordering do not change it.
+
+## Trend keys
+
+Each run keeps its history in `<out>.ema.json` (override with `--state PATH`). Use a
+separate path per cluster and partition scope. Keep it between runs. `--telemetry PATH`
+reads the GPU cache in sample order; it is optional. The status schema stays
+`colby-gpu-status/1`. Missing signals are **unknown**, not zero.
+
+| JSON field | Time constant | Input |
+|---|---:|---|
+| `nodes[].trend.duty_30m` | 30 min | Allocated GPUs / total, or allocated CPU cores / total on CPU nodes |
+| `nodes[].trend.duty_3d` | 3 days | Same, seeded from nine days of Slurm accounting |
+| `nodes[].trend.wear_24h` | 24 h | Measured GPU utilization fraction |
+| `nodes[].trend.thermal_30m` | 30 min | Hottest device, scaled from 35–85 °C to 0–1 |
+| `nodes[].trend.down_since` | — | Start of the current outage, seeded from the Slurm reason timestamp when available |
+| `cluster_trend.queue_10m` | 10 min | Pending GPUs / total GPUs, capped at 2 |
+
+Averages hold the last observation for intervals up to half a time constant
+(at most two hours). Longer gaps lose weight instead of counting as idle.
+Values are normalized by observed weight and omitted below 25%. On cold start,
+low history weight or after six hours away, a separate `sacct` query can take up
+to 25 seconds. If unavailable, the three-day average builds from new observations.
+Check `coverage.history` and `coverage.telemetry` for availability.
+
+Fixture mode stays stateless unless `--state` or `--telemetry` is supplied.
 
 ## Usage
 

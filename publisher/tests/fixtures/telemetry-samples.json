@@ -1,0 +1,17 @@
+{
+  "telemetry": {
+    "last_poll": {
+      "result": {
+        "samples": [
+          {"timestamp":"2026-12-16T12:00:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":5,"temperature_celsius":30}]}]},
+          {"timestamp":"2026-12-16T04:00:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":10,"temperature_celsius":48}]}]},
+          {"timestamp":"2026-12-16T11:50:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":100,"temperature_celsius":40},{"index":1,"utilization_percent":80,"temperature_celsius":65}]}]},
+          {"timestamp":"2026-12-16T08:00:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":50,"temperature_celsius":70}]}]},
+          {"timestamp":"2026-12-16T11:40:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":60,"temperature_celsius":95},{"index":1,"utilization_percent":100,"temperature_celsius":45}]}]},
+          {"timestamp":"2026-12-16T06:00:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":30,"temperature_celsius":55}]}]},
+          {"timestamp":"2026-12-16T10:00:00+00:00","nodes":[{"node":"n16","gpus":[{"index":0,"utilization_percent":70,"temperature_celsius":80}]}]}
+        ]
+      }
+    }
+  }
+}

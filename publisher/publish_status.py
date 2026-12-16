@@ -8,13 +8,16 @@ The script collects a bounded set of Slurm reads and writes the
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import datetime as dt
 import getpass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,6 +51,8 @@ STATE_MAP = {
     "drned": "drained",
     "drained": "drained",
     "down": "down",
+    "not_responding": "not_responding",
+    "not-responding": "not_responding",
     "resv": "reserved",
     "reserved": "reserved",
     "maint": "maint",
@@ -73,13 +78,59 @@ SQUEUE_FORMAT = "%i|%u|%j|%T|%M|%l|%D|%N|%r|%S|%P|%b|%E|%v|%C|%n|%Y|%V"
 COMMAND_TIMEOUT_SECONDS = 10
 SACCT_TIMEOUT_SECONDS = 3
 SACCT_FORMAT = "NodeList,End,State"
+SACCT_BACKFILL_TIMEOUT_SECONDS = 25
+SACCT_BACKFILL_FORMAT = "NodeList,Start,End,AllocTRES"
 FIXTURE_FILENAMES = ("sinfo.txt", "squeue.txt", "scontrol-res.txt")
 NODE_DETAILS_FIXTURE = "scontrol-nodes.txt"
 SACCT_FIXTURE = "sacct.txt"
+SACCT_BACKFILL_FIXTURE = "sacct-9d.txt"
+
+HOUR = 3600
+HISTORY_WINDOW = 9 * 24 * HOUR
+DUTY_SHORT, DUTY_LONG, WEAR, THERMAL, QUEUE = "duty_30m", "duty_3d", "wear_24h", "thermal_30m", "queue_10m"
+TREND_TAU = {DUTY_SHORT: 1800, DUTY_LONG: 259200, WEAR: 86400, THERMAL: 1800, QUEUE: 600}
+TELEMETRY_SIGNALS = (WEAR, THERMAL)
+NODE_SIGNALS = (DUTY_SHORT, DUTY_LONG, *TELEMETRY_SIGNALS)
+DOWN_STATES = {"down", "drain", "drained", "draining", "fail", "failing", "not_responding", "not-responding"}
+REASON_STAMP_RE = re.compile(r"\[[^\]\s]+@(\d{4}-\d{2}-\d{2}T[0-9:.+Z-]+)\]")
+ALLOC_TRES_RE = re.compile(r"(?:^|,)\s*(gres/gpu|cpu)=([0-9]+)(?=,|$)")
 
 
 class PublisherError(RuntimeError):
     """An error whose message is safe to show on the command line."""
+
+
+def _gap_max(tau: float) -> float:
+    return min(tau / 2, 2 * HOUR)
+
+
+@dataclass
+class Ema:
+    """Exponentially weighted observed time and its weighted signal integral."""
+
+    num: float = 0.0
+    wt: float = 0.0
+
+    def update(self, x: float | None, delta: float, tau: float) -> None:
+        exponent = -delta / tau
+        decay = math.exp(exponent)
+        self.num *= decay
+        self.wt *= decay
+        if x is not None and delta <= _gap_max(tau):
+            weight = -math.expm1(exponent)
+            self.num += x * weight
+            self.wt += weight
+
+    def value(self) -> float | None:
+        return self.num / self.wt if self.wt >= 0.25 else None
+
+    def kernel_add(self, x: float, start: float, end: float, cutoff: float, tau: float) -> None:
+        """Add an observed interval to an accumulator evaluated at cutoff."""
+        end = min(end, cutoff)
+        if start < end:
+            weight = math.exp((end - cutoff) / tau) * -math.expm1((start - end) / tau)
+            self.num += x * weight
+            self.wt += weight
 
 
 def is_null(value: Optional[str]) -> bool:
@@ -483,6 +534,51 @@ def parse_sacct(raw: str, idle_nodes: set[str], cutoff: dt.datetime) -> dict[str
     return {name: end.isoformat(timespec="seconds") for name, end in last_ends.items()}
 
 
+def parse_backfill(
+    raw: str, cutoff: dt.datetime, *, cpu_nodes: set[str] | None = None,
+) -> dict[str, list[tuple[float, float, float]]]:
+    """Map hosts to clipped epoch-second intervals and uniform per-host allocations."""
+    end_of_window = cutoff.timestamp()
+    start_of_window = end_of_window - HISTORY_WINDOW
+    allocations: dict[str, list[tuple[float, float, float]]] = {}
+    for line in raw.splitlines():
+        fields = line.strip().removesuffix("|").split("|")
+        if len(fields) != 4:
+            continue
+        hosts, start_raw, end_raw, tres_raw = fields
+        start = _slurm_datetime(start_raw)
+        end = cutoff if end_raw.strip().lower() == "unknown" else _slurm_datetime(end_raw)
+        if start is None or end is None:
+            continue
+        a = max(start.timestamp(), start_of_window)
+        b = min(end.timestamp(), end_of_window)
+        if a >= b or not (names := list(dict.fromkeys(expand_nodelist(hosts)))):
+            continue
+        counts = dict(ALLOC_TRES_RE.findall(tres_raw))
+        gpu = int(counts.get("gres/gpu", "0")) / len(names)
+        cpu = int(counts.get("cpu", "0")) / len(names) if cpu_nodes else 0.0
+        for name in names:
+            count = cpu if cpu_nodes and name in cpu_nodes else gpu
+            allocations.setdefault(name, []).append((a, b, count))
+    return allocations
+
+
+def parse_reason_stamp(reason: str | None) -> dt.datetime | None:
+    match = REASON_STAMP_RE.search(reason or "")
+    return _slurm_datetime(match[1]) if match else None
+
+
+def _reason_stamps(raw: str) -> dict[str, dt.datetime]:
+    stamps = {}
+    for line in raw.splitlines():
+        fields = line.split(maxsplit=1)
+        if len(fields) == 2 and fields[0].startswith("NodeName="):
+            reason = re.split(r"(?:^|\s)Reason=", fields[1], maxsplit=1)
+            if len(reason) == 2 and (stamp := parse_reason_stamp(reason[1])):
+                stamps[fields[0].removeprefix("NodeName=")] = stamp
+    return stamps
+
+
 def parse_reservations(raw: str) -> list[dict]:
     """Parse ``scontrol show res`` records (blank-line separated Key=Value)."""
     records: list[dict[str, str]] = []
@@ -572,6 +668,9 @@ def build_status(
     anonymize_users: bool = False,
     now: Optional[dt.datetime] = None,
     observed_at: dict[str, str] | None = None,
+    state: dict | None = None,
+    backfill_raw: str | None = None,
+    telemetry: object = None,
 ) -> dict:
     nodes = parse_sinfo(sinfo_raw)
     jobs = parse_squeue(squeue_raw)
@@ -581,12 +680,7 @@ def build_status(
             node.update(details.get(node["name"], {}))
     timestamp = _timestamp(now)
     if sacct_raw and (idle_nodes := {node["name"] for node in nodes if node["state"] == "idle"}):
-        # The accounting query runs after the census; it cannot seed an interval beyond that census.
-        cutoff = dt.datetime.fromisoformat(timestamp)
-        if observed_at is not None:
-            for section in ("nodes", "jobs"):
-                if stamp := _slurm_datetime(observed_at.get(section)):
-                    cutoff = min(cutoff, stamp)
+        cutoff = _census_cutoff(dt.datetime.fromisoformat(timestamp), observed_at or {})
         last_ends = parse_sacct(sacct_raw, idle_nodes, cutoff)
         for node in nodes:
             if node["name"] in last_ends:
@@ -620,9 +714,344 @@ def build_status(
         "jobs": jobs,
         "reservations": parse_reservations(reservations_raw or ""),
     }
+    if state is not None:
+        apply_trends(status, state, now or dt.datetime.fromisoformat(timestamp), telemetry,
+                     backfill_raw=backfill_raw, node_details_raw=node_details_raw)
     if anonymize_users:
         anonymize_status_users(status)
     return status
+
+
+def _census_cutoff(now: dt.datetime, observed_at: dict[str, str]) -> dt.datetime:
+    """Accounting is queried after the census; none of it may run past that census."""
+    for section in ("nodes", "jobs"):
+        if stamp := _slurm_datetime(observed_at.get(section)):
+            now = min(now, stamp)
+    return now
+
+
+def _unit(x: float) -> float:
+    return min(1.0, max(0.0, x))
+
+
+def _allocation(node: dict) -> tuple[int | None, int | None]:
+    if node["gpus_total"] == 0:
+        return node["cpus_alloc"], node["cpus_total"]
+    return node["gpus_used"], node["gpus_total"]
+
+
+def _pending_pressure(nodes: list[dict], jobs: list[dict]) -> float | None:
+    total = 0
+    for node in nodes:
+        if node["gpus_total"] is None:
+            return None
+        total += node["gpus_total"]
+    pending = 0
+    for job in jobs:
+        if job["state"] == "PENDING":
+            if job["gpus"] is None:
+                return None
+            pending += job["gpus"] * job.get("requested_nodes", 1)  # %b is per node.
+    return min(2, pending / max(1, total))
+
+
+def _history_ema(
+    intervals: Iterable[tuple[float, float, float]], capacity: int, cutoff: float,
+) -> Ema:
+    # Sweep coincident job endpoints together: the signal is total active allocation,
+    # capped at capacity, and accounting observes idle time just as it does busy time.
+    events: dict[float, float] = {}
+    for start, end, count in intervals:
+        if count:
+            events[start] = events.get(start, 0.0) + count
+            events[end] = events.get(end, 0.0) - count
+    ema = Ema()
+    start = cutoff - HISTORY_WINDOW
+    allocated = 0.0
+    tau = TREND_TAU[DUTY_LONG]
+    for end in sorted(events):
+        ema.kernel_add(_unit(allocated / capacity), start, end, cutoff, tau)
+        allocated += events[end]
+        start = end
+    ema.kernel_add(0.0, start, cutoff, cutoff, tau)
+    return ema
+
+
+def _number(raw: object) -> float | None:
+    if type(raw) not in (int, float):
+        return None
+    try:
+        x = float(raw)
+    except OverflowError:
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _date(raw: object) -> dt.datetime | None:
+    return _slurm_datetime(raw) if isinstance(raw, str) else None
+
+
+def _telemetry_samples(raw: object, cutoff: dt.datetime) -> list[tuple[dt.datetime, dict]]:
+    if not isinstance(raw, dict):
+        return []
+    if isinstance(ledger := raw.get("telemetry"), dict):
+        poll = ledger.get("last_poll")
+        result = poll.get("result") if isinstance(poll, dict) else None
+        samples = result.get("samples") if isinstance(result, dict) else None
+    elif isinstance(raw.get("samples"), list):
+        samples = raw["samples"]
+    else:
+        samples = [raw] if isinstance(raw.get("nodes"), list) else []
+    rows = {}
+    for sample in samples if isinstance(samples, list) else ():
+        if not isinstance(sample, dict):
+            continue
+        if (stamp := _date(sample.get("timestamp"))) is not None and stamp <= cutoff:
+            rows[stamp] = sample
+    return sorted(rows.items())
+
+
+def _telemetry_metrics(sample: dict, gpu_nodes: dict[str, int]) -> tuple[dict[str, dict[str, float]], bool]:
+    devices: dict[str, list[tuple[float | None, float | None]]] = {}
+    seen: dict[str, set[int]] = {}
+    rows = sample.get("nodes")
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or not isinstance(row.get("node"), str):
+            continue
+        name = row["node"].strip()
+        gpus = row.get("gpus")
+        if name not in gpu_nodes or not isinstance(gpus, list):
+            continue
+        for device in gpus:
+            if not isinstance(device, dict):
+                continue
+            index = _number(device.get("index"))
+            if index is not None and index >= 0 and index.is_integer():
+                indices = seen.setdefault(name, set())
+                if int(index) in indices:
+                    continue
+                indices.add(int(index))
+            util = _number(device.get("utilization_percent"))
+            temp = _number(device.get("temperature_celsius"))
+            devices.setdefault(name, []).append((
+                util if util is not None and 0 <= util <= 100 else None,
+                temp if temp is not None and temp > -273.15 else None,
+            ))
+    metrics = {}
+    complete = bool(gpu_nodes)
+    for name, expected in gpu_nodes.items():
+        readings = devices.get(name, ())
+        utils = [u for u, _ in readings if u is not None]
+        temps = [t for _, t in readings if t is not None]
+        values = {}
+        if utils:
+            values[WEAR] = sum(utils) / (100 * len(utils))
+        if temps:
+            values[THERMAL] = _unit((max(temps) - 35) / 50)
+        if values:
+            metrics[name] = values
+        complete &= len(utils) == len(temps) == len(readings) and len(readings) >= expected
+    return metrics, complete
+
+
+def _ema_fields(raw: object, keys: tuple[str, ...], ceiling: float = 1) -> bool:
+    return isinstance(raw, dict) and all(
+        key in keys and isinstance(pair, list) and len(pair) == 2
+        and (num := _number(pair[0])) is not None and (wt := _number(pair[1])) is not None
+        and 0 <= wt <= 1.000000001 and 0 <= num <= ceiling * wt
+        for key, pair in raw.items()
+    )
+
+
+def _held_fields(raw: object, keys: tuple[str, ...], ceiling: float = 1) -> bool:
+    return isinstance(raw, dict) and all(
+        key in keys and (x := _number(value)) is not None and 0 <= x <= ceiling
+        for key, value in raw.items()
+    )
+
+
+def _node_holds(raw: object, keys: tuple[str, ...]) -> bool:
+    return isinstance(raw, dict) and all(_held_fields(fields, keys) for fields in raw.values())
+
+
+def _valid_state(state: object) -> bool:
+    if not isinstance(state, dict) or type(state.get("v")) is not int or state["v"] != 1:
+        return False
+    t = _date(state.get("t"))
+    nodes, down = state.get("nodes"), state.get("down")
+    held, cache, history = (state.get(key, {}) for key in ("held", "telemetry", "history"))
+    if (t is None or not isinstance(nodes, dict) or not isinstance(down, dict)
+            or not all(isinstance(section, dict) for section in (held, cache, history))):
+        return False
+    held_nodes, cache_nodes = held.get("nodes", {}), cache.get("nodes", {})
+    cache_at, history_at = _date(cache.get("at")), _date(history.get("observed_at"))
+    return (
+        all(_ema_fields(fields, NODE_SIGNALS) for fields in nodes.values())
+        and _ema_fields(state.get("cluster"), (QUEUE,), 2)
+        and all((stamp := _date(value)) is not None and stamp <= t for value in down.values())
+        and _held_fields(held.get("cluster", {}), (QUEUE,), 2)
+        and _node_holds(held_nodes, (DUTY_SHORT,))
+        and (not cache or (cache_at is not None and cache_at <= t and _node_holds(cache_nodes, TELEMETRY_SIGNALS)))
+        and (not history or (history.get("status") == "complete" and history_at is not None and history_at <= t)
+             or (history.get("status") == "unavailable" and history.get("observed_at") is None))
+    )
+
+
+def _read_json(path: Path) -> object:
+    try:
+        return json.loads(path.expanduser().read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def load_state(path: Path) -> dict:
+    state = _read_json(path)
+    return state if _valid_state(state) else {}
+
+
+def save_state(path: Path, state: dict) -> None:
+    atomic_write_json(path, state)
+
+
+def _backfill_due(nodes: list[dict], state: dict, now: dt.datetime) -> bool:
+    previous_at = _date(state.get("t"))
+    if previous_at is None or not 0 <= now.timestamp() - previous_at.timestamp() <= 6 * HOUR:
+        return True
+    return any(
+        _allocation(node)[1] and state["nodes"].get(node["name"], {}).get(DUTY_LONG, (0, 0))[1] < 0.5
+        for node in nodes
+    )
+
+
+def _is_down(state: str) -> bool:
+    return any("*" in part or part.strip(STATE_SUFFIX_FLAGS) in DOWN_STATES for part in state.split("+"))
+
+
+def _apply_telemetry(
+    raw: object, status: dict, old_cache: dict, accumulators: dict[str, dict[str, Ema]],
+    previous_nodes: dict, previous_at: dt.datetime | None, now: dt.datetime,
+) -> dict:
+    gpu_nodes = {node["name"]: node["gpus_total"] for node in status["nodes"] if node["gpus_total"]}
+    samples = _telemetry_samples(raw, now)
+    sample_at = _date(old_cache.get("at"))
+    held = {name: fields for name, fields in old_cache.get("nodes", {}).items() if name in gpu_nodes}
+    newest_at = samples[-1][0] if samples else None
+    coverage = "unavailable"
+    cutoff = now.timestamp()
+    # The prior estimate is already decayed to now. Late samples complete
+    # intervals at their original times; nothing is held beyond the newest sample.
+    for stamp, row in samples:
+        is_new = sample_at is None or stamp > sample_at
+        if not is_new and stamp != newest_at:
+            continue
+        metrics, complete = _telemetry_metrics(row, gpu_nodes)
+        if stamp == newest_at and metrics:
+            coverage = "complete" if complete else "partial"
+        if not is_new:
+            continue
+        end = stamp.timestamp()
+        if sample_at is not None:
+            start = sample_at.timestamp()
+            for name, values in metrics.items():
+                if previous_at is not None and name not in previous_nodes:
+                    continue
+                for key, x in held.get(name, {}).items():
+                    tau = TREND_TAU[key]
+                    if key in values and end - start <= _gap_max(tau):
+                        accumulators[name][key].kernel_add(x, start, end, cutoff, tau)
+        sample_at = stamp
+        # A host newly seen after an absence starts cold even if the cache still
+        # carries readings predating its return to the published inventory.
+        held = {
+            name: values for name, values in metrics.items()
+            if previous_at is None or name in previous_nodes or stamp > previous_at
+        }
+    status["coverage"]["telemetry"] = {
+        "status": coverage, "observed_at": newest_at.isoformat() if newest_at is not None else None,
+    }
+    return {"at": sample_at.isoformat(), "nodes": held} if sample_at is not None else {}
+
+
+def apply_trends(
+    status: dict, state: dict, now: dt.datetime, telemetry: object = None, *,
+    backfill_raw: str | None = None, node_details_raw: str | None = None,
+) -> None:
+    """Add slow signals to the census and replace the caller's sidecar with its successor."""
+    now = now.astimezone()
+    previous_at = _date(state.get("t")) if _valid_state(state) else None
+    if previous_at is None or previous_at > now:
+        previous_at = None
+        state.clear()
+    delta = now.timestamp() - previous_at.timestamp() if previous_at is not None else 0.0
+    nodes = status["nodes"]
+    previous_nodes = state.get("nodes", {})
+    previous_held = state.get("held", {})
+    previous_down = state.get("down", {})
+    census_at = _census_cutoff(now, {key: status["coverage"][key]["observed_at"] for key in ("nodes", "jobs")})
+    history = state.get("history", {"status": "unavailable", "observed_at": None})
+    if backfill_raw is not None:
+        allocations = parse_backfill(
+            backfill_raw, census_at, cpu_nodes={node["name"] for node in nodes if node["gpus_total"] == 0},
+        )
+        history = {"status": "complete", "observed_at": census_at.isoformat()}
+    else:
+        allocations = {}
+        if _backfill_due(nodes, state, now):
+            history = {"status": "unavailable", "observed_at": None}
+    status["coverage"]["history"] = history
+
+    accumulators, down, held = {}, {}, {}
+    seeded_down = _reason_stamps(node_details_raw or "")
+    for node in nodes:
+        name = node["name"]
+        used, capacity = _allocation(node)
+        x = _unit(used / capacity) if used is not None and capacity else None
+        old_x = previous_held.get("nodes", {}).get(name, {}).get(DUTY_SHORT) if x is not None else None
+        if x is not None:
+            held[name] = {DUTY_SHORT: x}
+        emas = {}
+        for key in NODE_SIGNALS:
+            tau = TREND_TAU[key]
+            if key == DUTY_LONG and backfill_raw is not None and capacity and (
+                previous_at is None or name in previous_nodes
+            ):
+                ema = _history_ema(allocations.get(name, ()), capacity, census_at.timestamp())
+                ema.update(None, now.timestamp() - census_at.timestamp(), tau)
+            else:
+                ema = Ema(*previous_nodes.get(name, {}).get(key, (0.0, 0.0)))
+                ema.update(old_x if key in (DUTY_SHORT, DUTY_LONG) else None, delta, tau)
+            emas[key] = ema
+        accumulators[name] = emas
+        if _is_down(node["state"]):
+            seed = seeded_down.get(name) or parse_reason_stamp(node["reason"])
+            down[name] = previous_down.get(name) or min(seed or census_at, census_at).isoformat(timespec="seconds")
+
+    telemetry_cache = _apply_telemetry(
+        telemetry, status, state.get("telemetry", {}), accumulators, previous_nodes, previous_at, now,
+    )
+    for node in nodes:
+        name = node["name"]
+        trend = {key: round(x, 3) for key, ema in accumulators[name].items() if (x := ema.value()) is not None}
+        if name in down:
+            trend["down_since"] = down[name]
+        if trend:
+            node["trend"] = trend
+
+    queue = _pending_pressure(nodes, status["jobs"])
+    pressure = Ema(*state.get("cluster", {}).get(QUEUE, (0.0, 0.0)))
+    old_queue = previous_held.get("cluster", {}).get(QUEUE) if queue is not None else None
+    pressure.update(old_queue, delta, TREND_TAU[QUEUE])
+    if (x := pressure.value()) is not None:
+        status["cluster_trend"] = {QUEUE: round(x, 3)}
+    state.clear()
+    state.update({
+        "v": 1, "t": now.isoformat(),
+        "nodes": {name: {key: [ema.num, ema.wt] for key, ema in emas.items() if ema.wt}
+                  for name, emas in accumulators.items()},
+        "cluster": {QUEUE: [pressure.num, pressure.wt]} if pressure.wt else {},
+        "down": down, "held": {"nodes": held, "cluster": {QUEUE: queue} if queue is not None else {}},
+        "telemetry": telemetry_cache, "history": history,
+    })
 
 
 def _timestamp(now: dt.datetime | None = None) -> str:
@@ -648,6 +1077,16 @@ def _run_slurm(command: list[str], *, required: bool = True, timeout: int = COMM
         raise PublisherError(message)
     print(f"publish_status.py: warning: {message}", file=sys.stderr)
     return None
+
+
+def collect_backfill() -> str | None:
+    if shutil.which("sacct") is None:
+        return None
+    return _run_slurm(
+        ["sacct", "--allusers", "--allocations", "-X", "--noheader", "--parsable2",
+         "--starttime=now-9days", f"--format={SACCT_BACKFILL_FORMAT}"],
+        required=False, timeout=SACCT_BACKFILL_TIMEOUT_SECONDS,
+    )
 
 
 def collect_live(partitions: str | None) -> tuple[str, str, str | None, str | None, str | None, dict[str, str]]:
@@ -720,12 +1159,48 @@ def atomic_write_json(path: Path, payload: dict) -> None:
                 pass
 
 
+def _publish_pair(out: Path, status: dict, state_path: Path, state: dict) -> None:
+    out, state_path = out.expanduser(), state_path.expanduser()
+    if out.resolve() == state_path.resolve():
+        raise PublisherError("--out and --state must name different files")
+    for path in (out, state_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as status_dir,
+        tempfile.TemporaryDirectory(dir=state_path.parent, prefix=f".{state_path.name}.") as state_dir,
+    ):
+        staged_status = Path(status_dir) / out.name
+        staged_state = Path(state_dir) / state_path.name
+        atomic_write_json(staged_status, status)
+        save_state(staged_state, state)
+        # Neither public path changes until both payloads have been written.
+        # Keep the old sidecar inode until the status publication succeeds.
+        backup = Path(state_dir) / f"{state_path.name}.previous"
+        try:
+            os.link(state_path, backup, follow_symlinks=False)
+        except FileNotFoundError:
+            had_state = False
+        else:
+            had_state = True
+        os.replace(staged_state, state_path)
+        try:
+            os.replace(staged_status, out)
+        except OSError:
+            if had_state:
+                os.replace(backup, state_path)
+            else:
+                state_path.unlink()
+            raise
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Publish Colby GPU Slurm status as JSON.")
     parser.add_argument("--out", type=Path, default=Path("status.json"), help="output JSON path (default: ./status.json)")
     parser.add_argument("--cluster", default="Colby HPC", help="cluster display name (default: Colby HPC)")
     parser.add_argument("--partition", help="restrict coverage to these comma-separated Slurm partitions (default: all)")
     parser.add_argument("--anonymize-users", action="store_true", help="hash users other than the invoking user")
+    parser.add_argument("--telemetry", type=Path, help="optional login-node GPU telemetry cache JSON")
+    parser.add_argument("--state", type=Path, help="trend sidecar path (default: <out>.ema.json)")
     parser.add_argument("--from-fixture-dir", type=Path, help="dev flag: read sinfo/squeue/scontrol captures from DIR")
     return parser.parse_args(argv)
 
@@ -749,7 +1224,24 @@ def main(argv: Optional[list[str]] = None) -> int:
             anonymize_users=args.anonymize_users,
             observed_at=observed_at,
         )
-        atomic_write_json(args.out, status)
+        if args.from_fixture_dir is not None and args.state is None and args.telemetry is None:
+            atomic_write_json(args.out, status)
+        else:
+            state_path = args.state or Path(f"{args.out}.ema.json")
+            state = load_state(state_path)
+            now = dt.datetime.fromisoformat(status["generated_at"])
+            backfill_raw = None
+            if _backfill_due(status["nodes"], state, now):
+                if args.from_fixture_dir is None:
+                    backfill_raw = collect_backfill()
+                else:
+                    try:
+                        backfill_raw = (args.from_fixture_dir / SACCT_BACKFILL_FIXTURE).read_text(encoding="utf-8")
+                    except (OSError, ValueError):
+                        pass  # Optional accounting is unavailable for this fixture.
+            telemetry = _read_json(args.telemetry) if args.telemetry is not None else None
+            apply_trends(status, state, now, telemetry, backfill_raw=backfill_raw, node_details_raw=node_details_raw)
+            _publish_pair(args.out, status, state_path, state)
     except (PublisherError, OSError, ValueError) as error:
         print(f"publish_status.py: {error}", file=sys.stderr)
         return 1
