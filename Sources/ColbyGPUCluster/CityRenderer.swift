@@ -1267,8 +1267,8 @@ extension CityRenderer {
         if entry.packing(at: pass.date) {
           part("bedroll-\(i)", .init(center: tent.center, half: Layout.bedroll.half, height: Layout.bedroll.height), .init("camp-bedroll", Props.campBedroll))
         } else if entry.pack == nil {
-          let plain = Model(Self.campTentVoxelKeys[i]) { Props.campTent(index: i) }
-          let model = frame.policy.campersOutside ? plain : Model(Self.occupiedCampTentVoxelKeys[i]) { Props.campTent(index: i, occupied: true) }
+          let plain = Model(Self.campTentVoxelKeys[i % 3]) { Props.campTent(index: i) }
+          let model = frame.policy.campersOutside ? plain : Model(Self.occupiedCampTentVoxelKeys[i % 3]) { Props.campTent(index: i, occupied: true) }
           part("tent-\(i)", tent, model, pack: true, shadow: plain) } }
       if state.tentCount > 0 {
         for (i, bench) in Layout.benches.enumerated() { part("bench-\(i)", bench, .init(Self.campBenchVoxelKeys[i]) { Props.campBench(index: i) }) }

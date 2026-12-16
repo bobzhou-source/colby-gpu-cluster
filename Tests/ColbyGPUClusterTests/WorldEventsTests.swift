@@ -963,8 +963,9 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         roster.reconcile(plots, sites: sites, camps: camps, date: now)
         reversed.reconcile(Array(plots.reversed()), sites: sites, camps: camps, date: now)
         XCTAssertEqual(roster, reversed)
-        XCTAssertEqual(roster.count(0), 6)
-        XCTAssertEqual(roster.reasonText(0), "3 crews laid off · n7, n9, n12 · waiting for work")
+        XCTAssertEqual(roster.count(0), 8)
+        XCTAssertEqual(roster.tents(0).map(\.slot), [0, 1, 2, 3])
+        XCTAssertEqual(roster.reasonText(0), "4 crews laid off · n7, n9, n12, n13 · waiting for work")
         XCTAssertEqual(roster.tents(1).map(\.plot), ["n5"])
         XCTAssertEqual(roster.count(1), 2)
         sites["n9"]?.occupancy = .allocated
@@ -972,8 +973,8 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         roster.reconcile(plots, sites: sites, camps: camps, date: strike)
         let policy = CityWorldPolicy(night: 1, weatherTier: .calm, storm: false, wind: 0)
         let state = CityCampgroundState(roster: roster, camp: 0, center: camps[0], seed: 0, policy: policy, beat: 1, date: strike)
-        XCTAssertEqual(state.tentCount, 2)
-        XCTAssertEqual(roster.count(0), 4)
+        XCTAssertEqual(state.tentCount, 3)
+        XCTAssertEqual(roster.count(0), 6)
         let bedroll = try XCTUnwrap(state.entries.first { $0.packing(at: strike) })
         XCTAssertEqual(bedroll.plot, "n9")
         XCTAssertEqual(bedroll.since, now - 60)
@@ -981,14 +982,42 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         XCTAssertFalse(bedroll.packing(at: strike + 3))
         roster.reconcile(plots, sites: sites, camps: camps, date: strike + 3)
         XCTAssertEqual(roster.tents(0).first { $0.plot == "n9" }, bedroll)
-        XCTAssertEqual(roster.tents(0).first { $0.plot == "n13" }?.slot, bedroll.slot)
+        XCTAssertEqual(bedroll.slot, 1)
+        XCTAssertEqual(roster.tents(0).first { $0.plot == "n13" }?.slot, 3)
         XCTAssertEqual(roster.tents(0).first { $0.plot == "n12" }?.slot, 2)
         roster.finish(["n9"])
         XCTAssertEqual(roster.tents(0).map(\.plot), ["n7", "n12", "n13"])
+        let arrival = CityPlot(node: node, gpuIndex: 1, gpuCount: 1, plotID: "n14", x: 2, y: 2,
+                               w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
+        sites[arrival.id] = SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now - 60)
+        roster.reconcile(plots + [arrival], sites: sites, camps: camps, date: strike + 4)
+        XCTAssertEqual(roster.tents(0).first { $0.plot == arrival.id }?.slot, 1)
         let expiry = now + 43_140
-        roster.reconcile(plots, sites: sites, camps: camps, date: expiry)
+        roster.reconcile(plots + [arrival], sites: sites, camps: camps, date: expiry)
         XCTAssertEqual(roster.count(0), 0)
-        XCTAssertEqual(roster.tents(0).count { $0.packing(at: expiry) }, 3)
+        XCTAssertEqual(roster.tents(0).count { $0.packing(at: expiry) }, 4)
+    }
+
+    func testCampSpillsToNextNearest() throws {
+        let node = try XCTUnwrap(snapshot(date: now).nodes.first)
+        let camps = [CGPoint.zero, CGPoint(x: 10, y: 0), CGPoint(x: 30, y: 0)]
+        let plots = (1...7).map { n in
+            CityPlot(node: node, gpuIndex: 1, gpuCount: 1, plotID: "n\(n)", x: 2, y: 1,
+                     w: 2, d: 2, mode: .vacant, buildings: [], hasCrane: false)
+        }
+        var sites = Dictionary(uniqueKeysWithValues: plots.map { ($0.id, SiteLifecycle(occupancy: .free, lastConfirmedBusyAt: now)) })
+        var roster = CityCampRoster()
+        roster.reconcile(plots.reversed(), sites: sites, camps: camps, date: now)
+        XCTAssertEqual(roster.tents(0).map(\.slot), Array(0...5))
+        XCTAssertEqual(roster.tents(1).map(\.plot), ["n7"])
+        XCTAssertEqual(roster.tents(1).map(\.slot), [0])
+        sites["n1"]?.occupancy = .allocated
+        roster.reconcile(plots, sites: sites, camps: camps, date: now + 1)
+        roster.finish(["n1"])
+        roster.reconcile(plots, sites: sites, camps: camps, date: now + 5)
+        XCTAssertEqual(roster.count(0), 10)
+        XCTAssertEqual(roster.tents(1).map(\.plot), ["n7"])
+        XCTAssertEqual(roster.tents(1).map(\.slot), [0])
     }
 
     func testCampfireLightUsesBeatAndOnlyBurnsWithCampers() throws {

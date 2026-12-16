@@ -768,19 +768,20 @@ struct CityCampRoster: Equatable, Sendable {
         return "\(ids.count) \(ids.count == 1 ? "crew" : "crews") laid off · \(ids.joined(separator: ", ")) · waiting for work" }
     mutating func finish(_ ids: Set<String>) { for i in groups.indices { groups[i].removeAll { $0.pack != nil && ids.contains($0.plot) } } }
     mutating func reconcile(_ plots: [CityPlot], sites: [String: SiteLifecycle], camps: [CGPoint], date: Date) {
-        var next = [[Entry]](repeating: [], count: camps.count), arriving: [(String, Int, Date)] = []
+        var next = [[Entry]](repeating: [], count: camps.count), arriving: [(String, [Int], Date)] = []
         func before(_ a: String, _ b: String) -> Bool { a.compare(b, options: [.numeric, .forcedOrdering]) == .orderedAscending }
         for plot in plots { let id = plot.id, p = plot.footprint.cityCenter
-            guard let site = sites[id], let i = camps.indices.min(by: { p.cityDistance(camps[$0]) < p.cityDistance(camps[$1]) }) else { continue }
-            let old = tents(i).first { $0.plot == id }
+            guard let site = sites[id], !camps.isEmpty else { continue }
+            let i = camps.indices.first { c in tents(c).contains { $0.plot == id } }, old = i.flatMap { tents($0).first { $0.plot == id } }
             if old?.pack == nil, site.occupancy == .free, let since = site.lastConfirmedBusyAt, (0..<43_200).contains(date.timeIntervalSince(since)) {
-                if let old { next[i].append(.init(plot: id, slot: old.slot, since: since)) } else { arriving.append((id, i, since)) }
-            } else if var e = old { e.pack = e.pack ?? date; next[i].append(e) } }
+                if let i, let old { next[i].append(.init(plot: id, slot: old.slot, since: since)) }
+                else { arriving.append((id, camps.indices.sorted { (p.cityDistance(camps[$0]), $0) < (p.cityDistance(camps[$1]), $1) }, since)) }
+            } else if let i, var e = old { e.pack = e.pack ?? date; next[i].append(e) } }
         // A bedroll holds its seat during the strike, not during the walk home.
         arriving.sort { before($0.0, $1.0) }
-        for (id, i, since) in arriving {
+        for (id, order, since) in arriving { for i in order {
             if let slot = CityCampgroundLayout.tents.indices.first(where: { s in !next[i].contains { $0.slot == s && ($0.pack == nil || $0.packing(at: date)) } }) {
-                next[i].append(.init(plot: id, slot: slot, since: since)) } }
+                next[i].append(.init(plot: id, slot: slot, since: since)); break } } }
         for i in next.indices { next[i].sort { before($0.plot, $1.plot) } }
         groups = next } }
 struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: TimeInterval = 1.1

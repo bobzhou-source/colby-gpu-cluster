@@ -361,6 +361,7 @@ final class OrthogonalityTests: XCTestCase {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try leaseProofs(dir)
             try lifeProofs(dir)
+            try campProof(dir)
         }
         print("A16 coverage=\(peakCoverage)")
         XCTAssertLessThanOrEqual(peakCoverage, 0.15)
@@ -412,6 +413,67 @@ extension OrthogonalityTests {
             camera: camera, band: ZoomBand(scale: zoom), plate: plate, size: size, scale: 1, hitSink: hits))
         return Shot(image: image, camera: camera, order: order, hits: hits)
     }
+    private func campProof(_ dir: URL) throws {
+        let date = Date(timeIntervalSince1970: 1_788_998_400), palette = CityPalette.frame(date: date, demo: false, dayFraction: 0.796)
+        var snapshot = CityRenderHarness.fixture(.colby, date: date)
+        snapshot.pending = []
+        snapshot.leases = []
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city, subjectCamp: true)
+        XCTAssertEqual(paths.campgrounds.count, 2)
+        let camp = try XCTUnwrap(paths.campgrounds.first), other = try XCTUnwrap(paths.campgrounds.last)
+        let plots = city.plots.filter { p in
+            let center = p.footprint.cityCenter
+            return !p.isCivic && p.node.gres.count == 1 && p.gres?.profile != "mig" && center.cityDistance(camp.center) < center.cityDistance(other.center)
+        }.prefix(7)
+        XCTAssertEqual(plots.count, 7)
+        // Two censuses with seven precise device bindings. Only those slots change occupancy.
+        let sim = CityWorldSimulation()
+        func census(released: Bool) -> CityScape {
+            snapshot.generatedAt = released ? date - 2 : date - 3
+            var telemetry = GPUTelemetrySnapshot(sampledAt: snapshot.generatedAt, nodes: [:])
+            var terminal = [String: String]()
+            for i in snapshot.nodes.indices {
+                let n = snapshot.nodes[i], host = n.name
+                guard n.gres.count == 1, let gpu = n.gres.first else { continue }
+                let assigned = plots.filter { $0.node.name == host }
+                let jobs: [ClusterJob] = assigned.map { p in
+                    let id = "34-\(p.id)"
+                    terminal[id] = "CANCELLED"
+                    return .init(id: id, user: "observer", name: "batch", state: "RUNNING", elapsedSeconds: 3600,
+                                 limitSeconds: 7200, remainingSeconds: 3600, nodeList: host, reason: "",
+                                 allocatedGPUs: [host: [.init(index: p.gpuIndex - 1, type: gpu.profile)]])
+                }
+                let used = released ? 0 : jobs.count
+                let resource = GPUResource(gpuType: gpu.gpuType, profile: gpu.profile, vramGB: gpu.vramGB, count: gpu.count, used: used)
+                snapshot.nodes[i] = .init(name: host, gres: [resource], state: used == 0 ? "IDLE" : "MIXED",
+                    status: used == 0 ? .idle : .partial, stateLabel: used == 0 ? "Idle" : "Mixed", jobs: released ? [] : jobs)
+                telemetry.nodes[host] = .init(name: host, devices: (0..<gpu.count).map { j in
+                    .init(index: j, name: gpu.profile, utilizationPercent: !released && assigned.contains { $0.gpuIndex == j + 1 } ? 90 : 0)
+                })
+            }
+            snapshot.telemetry = telemetry
+            if released { snapshot.terminalStates = terminal }
+            let scape = city.updatingActivity(from: snapshot)
+            sim.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: telemetry))
+            return scape
+        }
+        let before = census(released: false)
+        _ = sim.frame(scape: before, staticPaths: paths, date: date - 3, band: .street, reduceMotion: false, sample: palette.sample)
+        let after = census(released: true)
+        let frame = sim.frame(scape: after, staticPaths: paths, date: date, band: .street, reduceMotion: false, sample: palette.sample)
+        let first = frame.campground.tents(0), spill = frame.campground.tents(1)
+        XCTAssertEqual(first.count, 6); XCTAssertEqual(spill.count, 1)
+        XCTAssertEqual(Set((first + spill).map(\.plot)), Set(plots.map(\.id)))
+        let clearance = try XCTUnwrap(CityCampgroundLayout.tents.map {
+            camp.tentHearthClearance(camp.worldRect($0).cityInset(-CityCampgroundLayout.guyRopePadding))
+        }.min())
+        XCTAssertGreaterThanOrEqual(clearance, 1)
+        let view = try shot(sim, after, paths, frame, date, palette, focus: camp.center.cityProjection, zoom: 8)
+        XCTAssertEqual(view.order.count { $0.id.hasPrefix("campground-0-tent-") }, 6)
+        print("W34 camp0 tents=\(first.count) camp1 tents=\(spill.count) clearance=\(clearance)")
+        try CityRenderHarness.save(view.image, to: dir.appendingPathComponent("camp-overflow.png"))
+    }
+
     private func lifeProofs(_ dir: URL) throws {
         func scene(high: Bool, dusk: Bool) throws -> CGImage {
             let date = Date(timeIntervalSince1970: dusk ? 1_765_924_860 : 1_788_998_400)
@@ -634,7 +696,7 @@ extension OrthogonalityTests {
             let index = try XCTUnwrap(paths.campgrounds.indices.first(where: { i in
                 let center = paths.campgrounds[i].center
                 return (byCamp[i]?.count ?? 0) >= 3 && paths.canyon?.rim.cityInset(-6).contains(center) != true &&
-                    graph.campSeats.lazy.filter { graph.nodes[$0].point.cityDistance(center) < 3 }.prefix(6).count == 6
+                    graph.campSeats.lazy.filter { graph.nodes[$0].point.cityDistance(center) < 4.5 }.prefix(6).count == 6
             }), "Colby needs three releasable plots by one reachable campground")
             let camp = paths.campgrounds[index]
             let plots = Array(byCamp[index, default: []].sorted { $0.id < $1.id }.prefix(3))

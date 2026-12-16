@@ -259,7 +259,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
               !road.intersections.contains(where: { abs($0.point.x - q.x) < $0.verticalHalf + 1.5 && abs($0.point.y - q.y) < $0.horizontalHalf + 1.5 }) else { return nil }
         return (id, q) } }
     let camps = Set(graph.campSeats), parks = ground.filter { nodes[$0].kind == .park && !camps.contains($0) }
-    campNodes = campgrounds.map { p in graph.campSeats.filter { nodes[$0].point.cityDistance(p) < 3 } }
+    campNodes = campgrounds.map { p in graph.campSeats.filter { nodes[$0].point.cityDistance(p) < 4.5 } }
     strollIDs = parks.count >= 2 ? parks : ground
     worksNodes = landing.isEmpty ? graph.transitHub.map { [$0] } ?? Array(ground.prefix(1)) : landing
     func near(_ p: CGPoint, _ radius: CGFloat, _ kinds: Set<CityNavGraph.Kind> = [.sidewalk,.apron,.park,.crosswalk,.doorway]) -> Int? {
@@ -491,7 +491,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     var next: [String: [Agent]] = [:]
     guests.removeAll(keepingCapacity: true)
     for (c, seats) in campNodes.enumerated() where !seats.isEmpty {
-      let center = campgrounds[c], loop = graph.campLoops.firstIndex { nodePoint($0[0]).cityDistance(center) < 5 }
+      let center = campgrounds[c], loop = graph.campLoops.firstIndex { nodePoint($0[0]).cityDistance(center) < 5.5 }
       var lawn = leisurePlots.lazy.filter { self.campDay && !self.vacancies.contains($0.id) && self.drivers.ruinTiers[$0.id]?.dark != true
         && !self.blockPower.stage(for: $0.id).removesBuildings }.flatMap { $0.seats.prefix($0.limit) }.compactMap { seat -> (CGFloat, CityActivityCitizen, Int)? in
         let s = seat.citizen, d = center.cityDistance(s.pose.point)
@@ -948,7 +948,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       let dwell = c == .park ? 0.7 + seed * 0.8 : sit ? 3 + seed * 3 : a.role == .visitor ? 1.1 + seed * 1.4 : 2.2 + seed * 3.2
       go(a, goal, c.rawValue, dwell, sit ? .sit : .idle)
     case let .jog(c, i):
-      let loop = graph.campLoops[c], n = loop.count, offset = i * n / 3 + (i == 0 ? leg + 1 : -leg - 1)
+      let loop = graph.campLoops[c], n = loop.count, offset = i * n / CityCampgroundLayout.tents.count + (i == 0 ? leg + 1 : -leg - 1)
       go(a, loop[(offset % n + n) % n], "Jogging around the campground", 0, .walk, plot: a.plotID) } }
   private func publish(_ date: Date) {
     frames = []; frames.reserveCapacity(roster.count + 56)

@@ -99,7 +99,7 @@ enum CityVoxelProps {
     for x in ends { s.place((x, -2, 0, 2, 4, 3, steel), (x, b, 10, 2, d, 2, edge), (x, -1, 3, 2, 2, hoistHeadroom - 3, .metal(0x81919B))) } } }
   static func scaffoldCables(width w: Int, height h: Int) -> Voxels { .kit((-w / 2, -1, -1, 2, 2, h + 1, .metal(0x81919B)), (w / 2 - 2, -1, -1, 2, 2, h + 1, .metal(0x81919B))) }
   private static let lanternGlassZ = Model.streetLamp.heightTexels - 20, lanternGlassHeight = 10
-  static let lanternLightHeight = Float(Scale.world(lanternGlassZ + lanternGlassHeight / 2)), lanternLightColor: UInt32 = 0xFFC779, campTentSites = [(-88, -32), (90, -22), (34, 87)]
+  static let lanternLightHeight = Float(Scale.world(lanternGlassZ + lanternGlassHeight / 2)), lanternLightColor: UInt32 = 0xFFC779, campTentSites = [(-88, -32), (90, -22), (34, 87), (112, 58), (-88, 90), (7, -126)]
   static let abyssLampColor: UInt32 = 0x76EEC0
   private static let tentColors: [UInt32] = [0xD68765, 0x77A7A3, 0xC6A267]
   static let campBackpackPivot = (20, 12), campBenchPivots = [(25, -23), (-16, 25)], campThermosPivot = (19, -14), campBedrollPivot = (44, 21)
@@ -110,7 +110,7 @@ enum CityVoxelProps {
   static func campfireCoals() -> Voxels { .sculpt(campHearth()) { s in
     s.place((-3, -2, 2, 6, 5, 2, 0x4C302B), (-2, -2, 4, 5, 4, 1, Ink(0x8F3525, .matte, 126)), (-2, 1, 5, 2, 1, 1, Ink(0xE05B26, .matte, 206)), (1, -2, 5, 2, 1, 1, Ink(0xFFAD41, .matte, 230))) } }
   static func campTent(index: Int, occupied: Bool = false) -> Voxels { .prop(Model.campTent) { s, x, y, w, d, h in
-    let canvas = tentColors[index], lifts = (h - 2) / 2, cloth = Ink(canvas, .matte, occupied ? 32 : 0), flap = Ink(occupied ? 0xFFB861 : 0x424A49, .matte, occupied ? 210 : 0)
+    let canvas = tentColors[index % 3], lifts = (h - 2) / 2, cloth = Ink(canvas, .matte, occupied ? 32 : 0), flap = Ink(occupied ? 0xFFB861 : 0x424A49, .matte, occupied ? 210 : 0)
     s.place((x, y, 0, w, d, 1, 0xA69C77), (x + 2, y + 2, 1, w - 4, d - 4, 1, Ink(canvas)))
     for lift in 0..<lifts { let half = 1 + (d / 2 - 3) * (lifts - 1 - lift) / (lifts - 1), z = 2 + lift * 2, opening = half / 2
       s.paint(x + 2, -half, z, w - 4, 2 * half, 2, cloth)

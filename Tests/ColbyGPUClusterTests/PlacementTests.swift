@@ -651,6 +651,23 @@ final class CityUnifiedPlacementTests: XCTestCase {
         }
     }
 
+    func testCampSeatsAndLoopFitSixTents() throws {
+        let paths = CitySceneStaticPaths(scape: CityScape.build(snapshot: CityRenderHarness.fixture(.colby)))
+        let graph = paths.pedestrianNetwork
+        XCTAssertEqual(paths.campgrounds.count, 2)
+        for camp in paths.campgrounds {
+            let seats = graph.campSeats.map { graph.nodes[$0].point }.filter { $0.cityDistance(camp.center) < 4.5 }
+            XCTAssertEqual(seats.count, 12)
+            XCTAssertTrue(seats.indices.allSatisfy { !seats.prefix($0).contains(seats[$0]) })
+            for tent in CityCampgroundLayout.tents {
+                let padded = camp.worldRect(tent).cityInset(-CityCampgroundLayout.guyRopePadding)
+                XCTAssertFalse(seats.contains { padded.contains($0) })
+            }
+            let loop = try XCTUnwrap(graph.campLoops.first { graph.nodes[$0[0]].point.cityDistance(camp.center) < 5.5 })
+            XCTAssertGreaterThanOrEqual(loop.count, 12)
+        }
+    }
+
     func testCampTentsClearHearthAndGearAtEveryStampHeading() {
         typealias Layout = CityCampgroundLayout
         let gear = Layout.benches + [Layout.thermos, Layout.bedroll]
@@ -666,6 +683,7 @@ final class CityUnifiedPlacementTests: XCTestCase {
                     XCTAssertFalse(padded.intersects(camp.worldRect(part)), "\(context) gear \(index)")
                 }
                 for (other, site) in Layout.tents.enumerated() where other != slot {
+                    XCTAssertFalse(padded.intersects(camp.worldRect(site).cityInset(-Layout.guyRopePadding)), "\(context) tent \(other)")
                     let bedroll = Layout.Part(center: site.center, half: Layout.bedroll.half, height: Layout.bedroll.height)
                     XCTAssertFalse(padded.intersects(camp.worldRect(bedroll)), "\(context) bedroll \(other)")
                 }

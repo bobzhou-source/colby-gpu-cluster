@@ -312,15 +312,15 @@ struct CityNavGraph: Sendable {
     private mutating func layCamp(_ center: CGPoint) {
         guard let hub = transitHub else { return }
         let start = nodes.count, roots = component(hub)
-        let seats = (ring(center, 1.6, 12) + ring(center, 2.75, 16)).compactMap { add($0, .park) }
-        let loop = chain(ring(center, 4.4, 16))
+        let seats = (ring(center, 1.6, 12) + ring(center, 2.75, 16) + ring(center, 4.4, 20)).compactMap { add($0, .park) }
+        let loop = chain(ring(center, 5.4, 16))
         if let a = loop.first, let b = loop.last { link(a, b) }
         for y in -3...3 { for x in -3...3 where x * x + y * y <= 10 {
             _ = add(CGPoint(x: center.x + CGFloat(x), y: center.y + CGFloat(y))) } }
         for id in start..<nodes.count { connect(id, radius: 3) }
         footpath(loop + seats, to: roots, around: center)
         let reachable = component(hub)
-        campSeats.append(contentsOf: seats.filter(reachable.contains).prefix(9))
+        campSeats.append(contentsOf: seats.filter(reachable.contains).prefix(12))
         let kept = loop.filter(reachable.contains)
         if kept.count >= 6 { campLoops.append(kept) } }
     private mutating func layWaterfront() {
