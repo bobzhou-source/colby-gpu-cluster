@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 final class SiteLifecycleTests: XCTestCase {
     private let origin = Date(timeIntervalSinceReferenceDate: 711_000_000)
-    private let durations = SiteLifecycle.Durations(weathered: 5, overgrown: 10, derelict: 15, reclaimed: 20)
+    private let idleAges: [TimeInterval] = [0, 1_800, 21_600, 86_400, 604_800]
 
     private func observation(_ seconds: TimeInterval, used: Int? = 0, cores: Int? = 0,
                              devices: [Int] = [1, 0]) -> WorldObservation {
@@ -27,21 +27,65 @@ final class SiteLifecycleTests: XCTestCase {
         ledger.reconcile(scape: scape, observation: obs, clusterID: cluster, date: date ?? obs.snapshot.generatedAt)
     }
 
+    func testGreenCurve() {
+        let samples: [(Double, Double)] = [(0, 0), (1800, 0.106), (7200, 0.247), (21_600, 0.394),
+                                          (86_400, 0.598), (604_800, 0.894), (1_209_600, 1), (2_419_200, 1)]
+        for (age, expected) in samples {
+            XCTAssertEqual(SiteLifecycle(occupancy: .free, verifiedIdle: age).green, expected, accuracy: 0.01)
+        }
+        var last = 0.0
+        for age in stride(from: 0.0, through: 1_296_000, by: 900) {
+            let free = SiteLifecycle(occupancy: .free, verifiedIdle: age)
+            XCTAssertGreaterThanOrEqual(free.green, last)
+            last = free.green
+            for occupancy in [SiteLifecycle.Occupancy.allocated, .reserved, .unknown, .unavailable] {
+                let site = SiteLifecycle(occupancy: occupancy, verifiedIdle: age)
+                XCTAssertEqual(site.green, 0)
+                XCTAssertEqual(site.abandonment, .maintained)
+            }
+        }
+    }
+
+    func testLedgerLegacyDecode() throws {
+        let suite = "SiteLifecycleTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let scape = CityScape.build(snapshot: observation(0).snapshot)
+        let id = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.gpuIndex == 1 }).id
+        _ = apply(SiteLifecycleLedger(defaults: defaults), observation(0), scape: scape)
+        let key = try XCTUnwrap(defaults.persistentDomain(forName: suite)?.keys.first { $0.hasPrefix("city.site-history.v1.") })
+        let v1: [[String: Any]] = [["host": "n1", "device": 1, "type": "h200"],
+                                   ["occupancy": "free", "verified": origin, "idle": 86_400.0],
+                                   ["host": "n1", "device": 2, "type": "h200"],
+                                   ["occupancy": "unavailable", "health": RuinTier.collapsed.rawValue, "verified": origin, "idle": 21_600.0]]
+        defaults.set(try PropertyListSerialization.data(fromPropertyList: v1, format: .binary, options: 0), forKey: key)
+        let ledger = SiteLifecycleLedger(defaults: defaults)
+        let loaded = apply(ledger, observation(5), scape: scape)
+        let recovered = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.gpuIndex == 2 }).id
+        XCTAssertEqual(loaded[recovered]?.verifiedIdle, 0, "A legacy crash must not seed greenery on recovery")
+        let site = try XCTUnwrap(loaded[id])
+        XCTAssertEqual(site.verifiedIdle, 86_400)
+        XCTAssertEqual(site.downFor, 0)
+        XCTAssertEqual(site.abandonment, .derelict)
+        XCTAssertEqual(apply(ledger, observation(10), scape: scape)[id]?.verifiedIdle, 86_405)
+    }
+
     func testRoadSurfaceTracksVerifiedIdleAndRecovery() throws {
-        let director = CityWorldSimulation(durations: durations)
+        let director = CityWorldSimulation()
         let scape = CityScape.build(snapshot: observation(0).snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
-        func condition(at seconds: Double, used: Int = 0) -> CityRoadCondition? {
+        func condition(at seconds: Double, age: Double? = nil, used: Int = 0) -> CityRoadCondition? {
             let obs = observation(seconds, used: used)
             let current = scape.updatingActivity(from: obs.snapshot)
+            if let age { for plot in current.plots { director.siteLedger.inject(plot.id, idle: age) } }
             director.reconcile(scape: current, date: obs.snapshot.generatedAt, reduceMotion: true, observation: obs)
             return director.roadCondition(scape: current, staticPaths: paths)
         }
         XCTAssertNil(condition(at: 0))
-        let weathered = try XCTUnwrap(condition(at: 5))
+        let weathered = try XCTUnwrap(condition(at: 5, age: 1_800))
         XCTAssertTrue(weathered.paint.contains { $0.stage == .weathered && !$0.paint.cracks.isEmpty })
         XCTAssertEqual(condition(at: 6)?.id, weathered.id, "A repeat at the same wear grade keeps the retained plate")
-        let overgrown = try XCTUnwrap(condition(at: 10))
+        let overgrown = try XCTUnwrap(condition(at: 10, age: 21_600))
         XCTAssertTrue(overgrown.paint.contains { $0.stage == .overgrown && !$0.paint.weeds.isEmpty && !$0.paint.curb.isEmpty })
         let deadLamp = try XCTUnwrap(overgrown.lamps.first { $0.value == .overgrown }?.key)
         let point = CGPoint(x: deadLamp.x, y: deadLamp.y)
@@ -50,11 +94,11 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertTrue(overgrown.permitsLamp(at: point), "Keep the dead fixture standing")
         XCTAssertEqual(renderer.streetLampLevel(at: point), 0)
         XCTAssertTrue(overgrown.closures.isEmpty)
-        let derelict = try XCTUnwrap(condition(at: 15))
+        let derelict = try XCTUnwrap(condition(at: 15, age: 86_400))
         XCTAssertTrue(derelict.paint.contains { $0.stage == .derelict && !$0.paint.tracks.isEmpty && !$0.paint.cracks.isEmpty && $0.paint.zebra.isEmpty })
         XCTAssertTrue(derelict.lamps.values.contains(.derelict))
         XCTAssertTrue(derelict.closures.isEmpty)
-        let reclaimed = try XCTUnwrap(condition(at: 20))
+        let reclaimed = try XCTUnwrap(condition(at: 20, age: 604_800))
         let closed = try XCTUnwrap(reclaimed.closures.footprints.first)
         XCTAssertFalse(reclaimed.asphalt.contains(IsoProjection.project(closed.midX, closed.midY)))
         XCTAssertTrue(reclaimed.puddles.allSatisfy { !reclaimed.closures.blocks($0.center, $0.center) })
@@ -65,10 +109,12 @@ final class SiteLifecycleTests: XCTestCase {
     }
 
     func testEquivalentPollsAdvanceBothSiteTypesAndBusySlotsRecoverIndependently() throws {
-        let world = CityWorldSimulation(durations: durations)
+        let world = CityWorldSimulation()
         let idle = CityScape.build(snapshot: observation(0).snapshot)
+        var obs = observation(0)
         for (index, expected) in AbandonmentStage.allCases.enumerated() {
-            let obs = observation(Double(index * 5))
+            obs.snapshot.generatedAt = origin + Double(index * 5)
+            for plot in idle.plots { world.siteLedger.inject(plot.id, idle: idleAges[index]) }
             world.reconcile(scape: idle, date: obs.snapshot.generatedAt, reduceMotion: true, observation: obs)
             for plot in idle.plots {
                 let site = try XCTUnwrap(world.sites[plot.id])
@@ -98,27 +144,27 @@ final class SiteLifecycleTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let scape = CityScape.build(snapshot: observation(0).snapshot)
         let id = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.gpuIndex == 2 }).id
-        var ledger = SiteLifecycleLedger(defaults: defaults, durations: durations)
+        var ledger = SiteLifecycleLedger(defaults: defaults)
         _ = apply(ledger, observation(0), scape: scape)
-        XCTAssertEqual(apply(ledger, observation(10), scape: scape)[id]?.abandonment, .overgrown)
-        ledger = SiteLifecycleLedger(defaults: defaults, durations: durations)
+        XCTAssertEqual(apply(ledger, observation(10), scape: scape)[id]?.verifiedIdle, 10)
+        ledger = SiteLifecycleLedger(defaults: defaults)
         XCTAssertEqual(apply(ledger, observation(14), scape: scape)[id]?.verifiedIdle, 10)
         XCTAssertEqual(apply(ledger, observation(14), scape: scape)[id]?.verifiedIdle, 10)
         ledger.interrupt()
         _ = apply(ledger, observation(14), scape: scape)
         XCTAssertEqual(apply(ledger, observation(19), scape: scape)[id]?.verifiedIdle, 10)
         XCTAssertEqual(apply(ledger, observation(21_619), scape: scape)[id]?.verifiedIdle, 10)
-        XCTAssertEqual(apply(ledger, observation(21_624), scape: scape)[id]?.abandonment, .derelict)
+        XCTAssertEqual(apply(ledger, observation(21_624), scape: scape)[id]?.verifiedIdle, 15)
         XCTAssertEqual(apply(ledger, observation(21_625), scape: scape, cluster: "west")[id]?.verifiedIdle, 0)
         XCTAssertEqual(apply(ledger, observation(21_628), scape: scape)[id]?.verifiedIdle, 15)
-        XCTAssertEqual(apply(ledger, observation(21_633), scape: scape)[id]?.abandonment, .reclaimed)
+        XCTAssertEqual(apply(ledger, observation(21_633), scape: scape)[id]?.verifiedIdle, 20)
     }
 
     func testOnlyReportedPhysicalDeviceAgesAndMissingRowsBreakContinuity() throws {
         let scape = CityScape.build(snapshot: observation(0).snapshot)
         let first = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.gpuIndex == 1 }).id
         let second = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.gpuIndex == 2 }).id
-        let ledger = SiteLifecycleLedger(durations: durations)
+        let ledger = SiteLifecycleLedger()
         _ = apply(ledger, observation(0), scape: scape)
         let partial = apply(ledger, observation(5, devices: [1]), scape: scape)
         XCTAssertEqual(partial[first]?.verifiedIdle, 0)
@@ -176,10 +222,11 @@ final class SiteLifecycleTests: XCTestCase {
     func testRetainedLeaseAndReservedCoresProtectOnlyTheirOwnResources() throws {
         var obs = observation(0)
         let scape = CityScape.build(snapshot: obs.snapshot)
-        let ledger = SiteLifecycleLedger(durations: durations)
+        let ledger = SiteLifecycleLedger()
         obs.snapshot.leases = [.init(id: "retained", profile: "h200", state: "acquiring", jobID: nil,
                                      jobState: nil, node: "n1", expiresAt: nil)]
         obs.snapshot.reservationNodes = ["class": ["c1"]]
+        for plot in scape.plots { ledger.inject(plot.id, idle: 604_800) }
         _ = apply(ledger, obs, scape: scape)
         obs.snapshot.generatedAt = origin.addingTimeInterval(20)
         let sites = apply(ledger, obs, scape: scape)
@@ -268,7 +315,7 @@ final class SiteLifecycleTests: XCTestCase {
     }
 
     func testFreshSchedulerLastBusyTrimsIntervalsButDoesNotBackfillUnseenHours() throws {
-        let ledger = SiteLifecycleLedger(durations: durations)
+        let ledger = SiteLifecycleLedger()
         var obs = observation(0)
         obs.snapshot.nodes[0].lastBusyAt = origin.addingTimeInterval(-86_400)
         let scape = CityScape.build(snapshot: obs.snapshot)
@@ -288,8 +335,8 @@ final class SiteLifecycleTests: XCTestCase {
             ($0, ["status": "complete", "observed_at": stamp])
         })
         let cases: [(age: TimeInterval, stage: AbandonmentStage)] = [
-            (1_799, .maintained), (1_800, .weathered), (7_200, .overgrown),
-            (21_600, .derelict), (86_400, .reclaimed),
+            (1_600, .maintained), (1_800, .weathered), (7_200, .weathered), (21_600, .overgrown),
+            (86_400, .derelict), (604_800, .reclaimed),
         ]
         func gpu(_ index: Int) -> [String: Any] {
             ["name": "n\(index)", "state": "idle", "gpus": [["type": "H200", "total": 1, "used": 0]]]
@@ -342,7 +389,7 @@ final class SiteLifecycleTests: XCTestCase {
         obs.snapshot.nodes[0].lastJobEnd = origin.addingTimeInterval(-86_400)
         let scape = CityScape.build(snapshot: obs.snapshot)
         let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }).id
-        let ledger = SiteLifecycleLedger(durations: durations)
+        let ledger = SiteLifecycleLedger()
         let stale = apply(ledger, obs, scape: scape, at: origin.addingTimeInterval(61))
         XCTAssertEqual(stale[id]?.abandonment, .maintained)
         XCTAssertEqual(stale[id]?.uncertain, true)
@@ -360,7 +407,7 @@ final class SiteLifecycleTests: XCTestCase {
     }
 
     func testLateAccountingDoesNotBackfillAnExistingOrInterruptedInterval() throws {
-        let ledger = SiteLifecycleLedger(durations: durations)
+        let ledger = SiteLifecycleLedger()
         let initial = observation(0)
         let scape = CityScape.build(snapshot: initial.snapshot)
         let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }).id
@@ -374,8 +421,38 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(apply(ledger, late, scape: CityScape.build(snapshot: late.snapshot))[id]?.verifiedIdle, 5)
     }
 
+    func testFaultTimeSurvivesRestartAndTierChangesButNotMaintenance() throws {
+        let suite = "SiteLifecycleTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var ledger = SiteLifecycleLedger(defaults: defaults)
+        func sample(_ second: Double, _ state: String) throws -> SiteLifecycle {
+            var obs = observation(second)
+            obs.snapshot.nodes[0].schedulerState = state
+            let scape = CityScape.build(snapshot: obs.snapshot)
+            let id = try XCTUnwrap(scape.plots.first { !$0.isCivic }).id
+            return try XCTUnwrap(apply(ledger, obs, scape: scape)[id])
+        }
+        XCTAssertEqual(try sample(0, "idle").verifiedIdle, 0)
+        XCTAssertEqual(try sample(10, "idle").verifiedIdle, 10)
+        let drained = try sample(20, "drained")
+        XCTAssertEqual(drained.health, .abandoned)
+        XCTAssertEqual(drained.downFor, 0)
+        XCTAssertEqual(drained.verifiedIdle, 0)
+        XCTAssertEqual(try sample(30, "down").downFor, 10)
+        ledger = SiteLifecycleLedger(defaults: defaults)
+        XCTAssertEqual(try sample(40, "down").downFor, 10)
+        XCTAssertEqual(try sample(45, "drained").downFor, 15)
+        let planned = try sample(50, "idle+maint")
+        XCTAssertTrue(planned.fortified)
+        XCTAssertNil(planned.health)
+        XCTAssertEqual(planned.downFor, 0)
+        XCTAssertEqual(try sample(55, "down").downFor, 0)
+        XCTAssertEqual(try sample(60, "idle").verifiedIdle, 0)
+    }
+
     func testVerifiedCrashesAgeWithoutBecomingFreeOnBothSiteTypes() throws {
-        let ledger = SiteLifecycleLedger(durations: durations)
+        let ledger = SiteLifecycleLedger()
         func crashed(at seconds: TimeInterval, missingCPU: Bool = false) -> WorldObservation {
             var obs = observation(seconds, used: 1, cores: 8)
             obs.snapshot.nodes[0].schedulerState = "DOWN+NOT_RESPONDING"
@@ -395,15 +472,21 @@ final class SiteLifecycleTests: XCTestCase {
         }
         _ = apply(ledger, crashed(at: 5, missingCPU: true), scape: scape)
         let ten = apply(ledger, crashed(at: 10), scape: scape)
-        XCTAssertEqual(ten[gpu.id]?.abandonment, .overgrown)
-        XCTAssertEqual(ten[cpu.id]?.abandonment, .maintained)
+        XCTAssertEqual(ten[gpu.id]?.downFor, 10)
+        XCTAssertEqual(ten[cpu.id]?.downFor, 0)
         let twenty = apply(ledger, crashed(at: 20), scape: scape)
-        XCTAssertEqual(twenty[gpu.id]?.abandonment, .reclaimed)
-        XCTAssertEqual(twenty[cpu.id]?.abandonment, .overgrown)
+        XCTAssertEqual(twenty[gpu.id]?.downFor, 20)
+        XCTAssertEqual(twenty[cpu.id]?.downFor, 10)
+        ledger.inject(gpu.id, down: 21_600)
+        ledger.inject(cpu.id, down: 43_200)
         let thirty = apply(ledger, crashed(at: 30), scape: scape)
+        XCTAssertEqual(thirty[gpu.id]?.abandonment, .overgrown)
+        XCTAssertEqual(thirty[gpu.id]?.scorchTarget, 122)
+        XCTAssertEqual(thirty[cpu.id]?.abandonment, .derelict)
+        XCTAssertEqual(thirty[cpu.id]?.scorchTarget, 200)
         for id in [gpu.id, cpu.id] {
-            XCTAssertEqual(thirty[id]?.abandonment, .reclaimed)
             XCTAssertEqual(thirty[id]?.health, .collapsed)
+            XCTAssertEqual(thirty[id]?.green, 0)
             XCTAssertEqual(thirty[id]?.verifiedIdle, 0)
             XCTAssertEqual(thirty[id]?.occupancy, .unavailable)
         }
@@ -412,6 +495,7 @@ final class SiteLifecycleTests: XCTestCase {
         for id in [gpu.id, cpu.id] {
             XCTAssertEqual(recovered[id]?.abandonment, .maintained)
             XCTAssertNil(recovered[id]?.health)
+            XCTAssertEqual(recovered[id]?.downFor, 0)
             XCTAssertEqual(recovered[id]?.occupancy, .allocated)
         }
     }
@@ -419,7 +503,7 @@ final class SiteLifecycleTests: XCTestCase {
     func testFreshVacancyImmediatelyChoosesClearPadInsteadOfPavilionsOrLights() throws {
         let initial = observation(0, used: 1, cores: 8)
         let scape = CityScape.build(snapshot: initial.snapshot), paths = CitySceneStaticPaths(scape: scape)
-        let world = CityWorldSimulation(durations: durations), night = CityPalette.sample(t: 0)
+        let world = CityWorldSimulation(), night = CityPalette.sample(t: 0)
         let vacant = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .vacant })
         let active = try XCTUnwrap(scape.plots.first { !$0.isCivic && $0.mode == .lit })
         let pavilion = try XCTUnwrap(vacant.buildings.first)
@@ -446,7 +530,7 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertNil(renderer.vacantLot(for: vacant))
             XCTAssertFalse(renderer.visiblePavilions(for: vacant).isEmpty)
         }
-        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .maintained, variant: 1).rasterize()
+        let fresh = CitySiteSuccession.vacant(width: 144, depth: 108, stage: .maintained, variant: 1, growth: .init(0, area: 144 * 108)).rasterize()
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.color == 0x716C60 }, "Foundation fissure survives rasterization")
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .wood && $0.z > 6 }, "Surveyor stake survives rasterization")
         XCTAssertTrue(fresh.pixels.contains { $0.alpha > 0 && $0.material == .metal }, "Bare utility hookup survives rasterization")
@@ -454,12 +538,13 @@ final class SiteLifecycleTests: XCTestCase {
     }
 
     func testVacantTerrainReturnsToAWeedyMeadowAndCivicFootingsStayMossy() throws {
-        let obs = observation(0), world = CityWorldSimulation(durations: durations)
+        let obs = observation(0), world = CityWorldSimulation()
         let scape = CityScape.build(snapshot: obs.snapshot), paths = CitySceneStaticPaths(scape: scape)
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         for stage in AbandonmentStage.allCases {
             let sample = observation(Double(stage.rawValue * 5)), date = sample.snapshot.generatedAt
+            world.siteLedger.inject(plot.id, idle: idleAges[stage.rawValue])
             world.reconcile(scape: scape, date: date, reduceMotion: true, observation: sample)
             let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .street, reduceMotion: true)
             (renderer.power, renderer.ruinTiers) = (frame.directives.power, frame.directives.ruinTiers)
@@ -468,7 +553,8 @@ final class SiteLifecycleTests: XCTestCase {
             XCTAssertNil(frame.directives.world.containments[plot.id])
         }
         func vacantPixels(_ stage: AbandonmentStage) -> [CityVoxelPixel] {
-            CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, variant: 1).rasterize(stride: 2).pixels
+            CitySiteSuccession.vacant(width: 144, depth: 108, stage: stage, variant: 1,
+                growth: .init([0.0, 0.18, 0.35, 0.60, 1.0][stage.rawValue], area: 144 * 108)).rasterize(stride: 2).pixels
         }
         let weatheredPad = vacantPixels(.weathered), overgrownPad = vacantPixels(.overgrown)
         XCTAssertTrue(weatheredPad.contains { $0.alpha > 0 && ($0.color == 0xDABA66 || $0.color == 0xC4A0AF) })

@@ -236,12 +236,14 @@ final class CityEconomyIntegrationTests: XCTestCase {
     }
 
     func testSuccessiveDeviceReleasesRemoveOnlyReclaimedInventory() throws {
-        let world = CityWorldSimulation(durations: .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4))
+        let world = CityWorldSimulation()
         var scape = CityScape.build(snapshot: CityRenderHarness.decaySnapshot(date: now, used: 5))
         for step in 0...4 {
             let instant = now.addingTimeInterval(Double(step))
             let sample = CityRenderHarness.decaySnapshot(date: instant, used: 5 - step)
             scape = scape.updatingActivity(from: sample)
+            let idle = scape.plots.filter { $0.mode == .vacant }.sorted { $0.gpuIndex < $1.gpuIndex }
+            for (plot, age) in zip(idle, [0.0, 1_800, 21_600, 86_400, 604_800]) { world.siteLedger.inject(plot.id, idle: age) }
             world.reconcile(scape: scape, date: instant, reduceMotion: false,
                             observation: .init(snapshot: sample, telemetry: try XCTUnwrap(sample.telemetry)))
         }

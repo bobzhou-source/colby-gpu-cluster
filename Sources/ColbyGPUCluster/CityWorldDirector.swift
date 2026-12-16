@@ -52,7 +52,10 @@ struct CityFantasyFrame: Sendable, Equatable {
         return text?.isEmpty == false ? text : nil } }
 // The observation is reduced once; event memory can then age without rescanning the cluster.
 struct CityMythicSignals: Equatable, Sendable {
-    struct Fault: Equatable, Sendable { let plotID: String, label: String }
+    struct Fault: Equatable, Sendable { let plotID, host: String, downFor: TimeInterval
+        static let silence = 43_200.0
+        var silent: Bool { downFor >= Self.silence }
+        var intensity: Double { 0.6 + 0.4 * log(downFor / Self.silence) / log(28.0) } }
     struct JobBeat: Equatable, Sendable { let jobID, user: String, gpus: Int, own: Bool, plotIDs: [String], at: Date }
     static let memory: TimeInterval = 1_800
     var totalGPUs = 0, usedGPUs = 0, pendingGPU = 0, load = 0.0, tier: WeatherTier = .calm
@@ -63,16 +66,12 @@ struct CityMythicSignals: Equatable, Sendable {
     var freeFraction: Double { totalGPUs > 0 ? Double(freeGPUs) / Double(totalGPUs) : 0 }
     static func make(scape: CityScape, mood: ClusterMood, vitals v: ClusterVitals, sites: [String: SiteLifecycle]) -> Self {
         var s = Self(totalGPUs: v.totalGPUs, usedGPUs: v.usedGPUs, pendingGPU: mood.pendingGPU, load: mood.load, tier: mood.tier)
-        var hosts: [String: Int] = [:]
         for p in scape.plots {
-            guard let tier = sites[p.id]?.health else { continue }
+            guard let site = sites[p.id], !site.fortified, let tier = site.health else { continue }
             s.ruinTiers[p.id] = tier
-            guard tier.dark else { continue }
-            s.ruinAprons.append(CityVoxelRuins.apron(of: p))
-            let host = p.node.name, fault = Fault(plotID: p.id, label: "\(host) \(tier == .collapsed ? "down" : "drained")")
-            if let i = hosts[host] {
-                if tier == .collapsed && s.ruinTiers[s.faults[i].plotID] != .collapsed { s.faults[i] = fault }
-            } else { hosts[host] = s.faults.count; s.faults.append(fault) } }
+            if tier.dark { s.ruinAprons.append(CityVoxelRuins.apron(of: p)) }
+            else if site.downFor < Fault.silence { continue }
+            s.faults.append(.init(plotID: p.id, host: p.node.name, downFor: site.downFor)) }
         return s }
     func applying(events: [StampedWorldEvent], date: Date) -> Self { var s = self
         for e in events.reversed() { let at = e.date, age = date.timeIntervalSince(at)
@@ -88,14 +87,14 @@ struct CityMythicSignals: Equatable, Sendable {
         return s } }
 struct CitySkyOmens: Equatable, Sendable { let abyss: CityFantasyFrame.Cthulhu.Stage?, carcosa, doomsday: Bool
     init(frame: CityFantasyFrame) { (abyss, carcosa, doomsday) = (frame.cthulhu?.stage, frame.yellowKing != nil, frame.doomsday) }
-    init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) { let dead = s.faults.count
+    init(signals s: CityMythicSignals, showcase: CityFantasyShowcase?) {
         if let showcase {
             abyss = showcase == .cthulhu || showcase == .eldritch ? .risen : nil
-            carcosa = dead > 0 && (showcase == .yellowKing || showcase == .eldritch)
+            carcosa = !s.faults.isEmpty && (showcase == .yellowKing || showcase == .eldritch)
             doomsday = showcase == .eldritch && s.tier == .storm
         } else {
-            carcosa = dead > 0
-            doomsday = dead >= 2
+            let silent = s.faults.count(where: \.silent)
+            (carcosa, doomsday) = (silent > 0, silent >= 2)
             abyss = s.totalGPUs > 0 && s.freeFraction <= 0.10 && s.pendingGPU >= 3 ? (s.pendingGPU >= 4 ? .risen : .stirring) : nil } }
     static let moons = [CGPoint(x: 0.147, y: 0.114), CGPoint(x: 0.201, y: 0.079)]
     static let blackStars = [(CGFloat(0.064), CGFloat(0.12)), (0.102, 0.066), (0.222, 0.148), (0.266, 0.109),
@@ -104,13 +103,16 @@ struct CitySkyOmens: Equatable, Sendable { let abyss: CityFantasyFrame.Cthulhu.S
     static func lightning(_ time: TimeInterval) -> Double { let p = Motion.cycle(time, period: 13.7)
         return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) } }
 enum CityWorldDirector {
-    struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar]
+    struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar], staged: Bool
         func court(_ layout: CityFantasyLayout) -> CityCarcosaCourt? {
             guard omens.carcosa else { return nil }
-            let choices = signals.faults.lazy.compactMap { layout.carcosaCourts[$0.plotID] }
-            return choices.first { !$0.civic } ?? choices.first }
+            if staged {
+                let choices = signals.faults.lazy.compactMap { layout.carcosaCourts[$0.plotID] }
+                return choices.first { !$0.civic } ?? choices.first }
+            return signals.faults.lazy.filter { $0.silent && layout.carcosaCourts[$0.plotID] != nil }
+                .max { $0.downFor < $1.downFor }.flatMap { layout.carcosaCourts[$0.plotID] } }
         init(policy: CityWorldPolicy, signals: CityMythicSignals, date: Date, beat: Double = 0, showcase: CityFantasyShowcase?, reduceMotion: Bool) {
-            (self.policy, self.signals, omens) = (policy, signals, .init(signals: signals, showcase: showcase))
+            (self.policy, self.signals, omens, staged) = (policy, signals, .init(signals: signals, showcase: showcase), showcase != nil)
             stars = shootingStars(date: date, beat: beat, policy: policy, signals: signals, showcase: showcase, reduceMotion: reduceMotion) } }
     struct EasedSignal<Value: BinaryFloatingPoint> { var from, to: Value, start: Date
         func sample(at date: Date, over duration: TimeInterval) -> Value { let t = Value(min(1, max(0, date.timeIntervalSince(start) / duration)))
@@ -219,9 +221,9 @@ enum CityWorldDirector {
             let age = world.abyssSince.map { world.beat - $0 } ?? 0
             f.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? (still ? 1 : fade(age, 0, 4.4)) : 0, clock: now, reasonText: cthulhuText(stage, s),
                               monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater) }
-        if let court = world.court, let fault = s.faults.first(where: { $0.plotID == court.plotID }) {
-            f.yellowKing = .init(court: court, intensity: s.faults.count >= 2 ? 1 : 0.8, clock: now,
-                reasonText: "The Yellow King · \(fault.label)") }
+        if omens.carcosa, let court = world.court, let fault = s.faults.first(where: { $0.plotID == court.plotID && (!live || $0.silent) }) {
+            f.yellowKing = .init(court: court, intensity: live ? fault.intensity : (s.faults.contains { $0.host != fault.host } ? 1 : 0.8), clock: now,
+                reasonText: "The Yellow King · \(fault.host) \(s.ruinTiers[court.plotID] == .collapsed ? "down" : "drained")") }
         let threat = f.yellowKing.map { CGPoint(x: $0.x, y: $0.y) } ?? f.cthulhu?.edge ?? f.kaiju.target
             ?? world.containments.lazy.filter { $0.value.strength > 0 && world.phase($0.key).map { $0 == .spreading || $0 == .holding } == true }.map(\.key).min().flatMap(center)
         let golem = world.crews.first { $0.role == .golem }, working = golem?.phase == .working

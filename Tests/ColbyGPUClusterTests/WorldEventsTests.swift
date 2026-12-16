@@ -5,22 +5,13 @@ import XCTest
 final class CityWorldDirectorTests: XCTestCase {
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
 
-    private struct Fixture {
-        let name: String
-        let scape: CityScape
-        let paths: CitySceneStaticPaths
-        let layout: CityFantasyLayout
-
-        /// First GPU plot: the node the fault tests haunt.
-        var gpuPlot: CityPlot { scape.plots.first { !$0.isCivic }! }
-        var gpuPlotCenter: CGPoint { CGPoint(x: gpuPlot.x + gpuPlot.w / 2, y: gpuPlot.y + gpuPlot.d / 2) }
-    }
+    private typealias Fixture = (name: String, scape: CityScape, paths: CitySceneStaticPaths, layout: CityFantasyLayout, gpuPlot: CityPlot)
 
     private func fixture(_ name: String, _ snapshot: ClusterSnapshot) -> Fixture {
         let scape = CityScape.build(snapshot: snapshot)
         let paths = CitySceneStaticPaths(scape: scape)
         let layout = CityWorldSimulation().fantasyLayout(scape: scape, staticPaths: paths)
-        return Fixture(name: name, scape: scape, paths: paths, layout: layout)
+        return (name, scape, paths, layout, scape.plots.first { !$0.isCivic }!)
     }
 
     private lazy var colby = fixture("Colby", CityRenderHarness.fixture(.colby, date: now))
@@ -42,8 +33,7 @@ final class CityWorldDirectorTests: XCTestCase {
         var snapshot = world ?? quietWorld
         if world == nil, let court = sky.court(f.layout) {
             var state = WorldState(field: quietWorld.field)
-            state.advance(to: date - WorldClock.dt)
-            state.advance(to: date) { w, _ in w.court = court; return .init() }
+            state.court = court
             snapshot = state.snapshot()
         }
         return CityWorldDirector.vignettes(
@@ -109,24 +99,33 @@ final class CityWorldDirectorTests: XCTestCase {
         XCTAssertFalse(risen.doomsday)
     }
 
-    func testQuarantineAndCarcosaAreIndependentOfNightAndSecondDeadHostMakesDoomsday() throws {
-        let plot = colby.gpuPlot
-        var s = healthy()
-        s.ruinTiers[plot.id] = .quarantined
+    func testDownCurve() throws {
+        let plot = colby.gpuPlot, other = try XCTUnwrap(colby.scape.plots.last { $0.id != plot.id && colby.layout.carcosaCourts[$0.id] != nil })
         var state = WorldState(field: .init(scape: colby.scape, paths: colby.paths))
-        state.reconcile(colby.scape.plots, [:], .empty, s)
-        let quarantine = frame(colby, at: 0, t: 0.55, night: 0, signals: s, world: state.snapshot())
-        XCTAssertEqual(quarantine.golem.threat, plot.footprint.cityCenter)
-        XCTAssertNil(quarantine.yellowKing)
-        s.ruinTiers[plot.id] = .abandoned
-        s.faults = [.init(plotID: plot.id, label: "\(plot.node.name) drained")]
-        let down = frame(colby, at: 0, t: 0.55, night: 0, signals: s)
-        XCTAssertEqual(down.yellowKing?.plotID, plot.id)
-        XCTAssertEqual(down.golem.threat, down.yellowKing?.court.center)
-        XCTAssertFalse(down.doomsday)
-        s.faults.append(.init(plotID: "n99", label: "n99 down"))
-        XCTAssertTrue(frame(colby, at: 0, t: 0.55, night: 0, signals: s).doomsday)
-        XCTAssertNil(frame(colby, at: 0, t: 0.55, night: 0, signals: s).cthulhu)
+        state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: 7_199)], .empty, healthy())
+        XCTAssertEqual(state.containments[plot.id]?.strength, 1)
+        XCTAssertEqual(frame(colby, at: 0, t: 0.55, night: 0, world: state.snapshot()).golem.threat, plot.footprint.cityCenter)
+        state.reconcile(colby.scape.plots, [plot.id: .init(health: .quarantined, downFor: 7_200)], .empty, healthy())
+        state.advance(to: now)
+        state.advance(to: now + WorldClock.dt)
+        XCTAssertEqual(state.containments[plot.id]?.strength, 0)
+        XCTAssertTrue(state.combat.spawned.isEmpty)
+        func scene(_ hours: Double, _ second: Double) -> CityFantasyFrame {
+            let signals = CityMythicSignals.make(scape: colby.scape, mood: .calm, vitals: .init(), sites: [
+                plot.id: .init(health: .abandoned, downFor: hours * 3600), other.id: .init(health: .collapsed, downFor: second * 3600)])
+            return frame(colby, at: 0, t: 0.55, night: 0, signals: signals)
+        }
+        XCTAssertNil(scene(11, 0).yellowKing)
+        let dawn = scene(12, 11), both = scene(12, 24)
+        XCTAssertEqual(dawn.yellowKing?.plotID, plot.id)
+        XCTAssertEqual(dawn.yellowKing?.intensity, 0.6)
+        XCTAssertEqual(dawn.golem.threat, dawn.yellowKing?.court.center)
+        XCTAssertFalse(dawn.doomsday)
+        XCTAssertTrue(both.doomsday)
+        XCTAssertNil(both.cthulhu)
+        XCTAssertEqual(both.yellowKing?.plotID, other.id)
+        XCTAssertEqual(try XCTUnwrap(both.yellowKing?.intensity), 0.6 + 0.4 * log1p(1.0) / log1p(27.0), accuracy: 1e-12)
+        XCTAssertGreaterThan(try XCTUnwrap(scene(12, 48).yellowKing?.intensity), try XCTUnwrap(both.yellowKing?.intensity))
     }
 
     func testHealthyStartHasNoMeteorAndIndependentJobsHaveSeparateImpacts() throws {
@@ -239,7 +238,7 @@ final class CityWorldDirectorTests: XCTestCase {
     func testCarcosaShowcaseDoesNotSubstituteAnUndrainedSite() {
         XCTAssertNil(frame(colby, at: 0, t: 0, night: 1, showcase: .yellowKing).yellowKing)
         var s = healthy()
-        s.faults = [.init(plotID: "unmapped", label: "Unmapped host down")]
+        s.faults = [.init(plotID: "unmapped", host: "Unmapped", downFor: 0)]
         XCTAssertNil(frame(colby, at: 0, t: 0, night: 1, signals: s, showcase: .yellowKing).yellowKing)
     }
 
@@ -406,16 +405,16 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertTrue(clean.field.infection.allSatisfy { $0 == 0 })
             XCTAssertEqual(clean.plots[anchor]?.life, .vacant)
             XCTAssertEqual(clean.plots[anchor]?.craterRadius, 0)
-            for offset in stride(from: 61, through: 1741, by: 60) { _ = observe(Double(offset)) }
+            for offset in stride(from: 61, through: 1621, by: 60) { _ = observe(Double(offset)) }
             XCTAssertEqual(sim.sites[anchor]?.abandonment, .maintained)
-            _ = observe(1801)
+            _ = observe(1681)
             XCTAssertEqual(sim.sites[anchor]?.abandonment, .weathered)
         }
     }
 
     func testTierQueueCanTakeEitherHostWithoutStartingAnOutbreak() throws {
         var prior: ClusterSnapshot?
-        let before = try CityRenderHarness.replay("maintenance", at: now, prior: &prior)
+        let before = try CityRenderHarness.replay("maintenance", at: now, prior: &prior, ledger: .init())
         let city = CityScape.build(snapshot: before), paths = CitySceneStaticPaths(scape: city)
         for host in ["n1", "n2"] {
             let sim = CityWorldSimulation()
@@ -1339,9 +1338,12 @@ final class CityReactivityCreaturesTests: XCTestCase {
     func testRecoveryClearsCarcosaWithoutInventingABuildOnAnIdleSite() throws {
         let broken = snapshot([gpu("n1", drained: true)], at: now)
         let world = CityWorldSimulation(), scape = CityScape.build(snapshot: broken), paths = CitySceneStaticPaths(scape: scape)
-        world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: broken))
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic })
-        XCTAssertEqual(tick(world, scape, paths, now).fantasy.yellowKing?.plotID, plot.id)
+        for site in scape.plots { world.siteLedger.inject(site.id, down: 43_200) }
+        world.reconcile(scape: scape, date: now, reduceMotion: false, observation: .init(snapshot: broken))
+        let silent = tick(world, scape, paths, now).fantasy
+        XCTAssertEqual(silent.yellowKing?.plotID, plot.id)
+        XCTAssertTrue(silent.doomsday, "Two silent GPU sites on a single host")
         let date = now + 5, healthy = snapshot([gpu("n1")], at: date), online = scape.updatingActivity(from: healthy)
         world.reconcile(scape: online, date: date, reduceMotion: false, observation: .init(snapshot: healthy))
         let recovered = tick(world, online, paths, date + 1)

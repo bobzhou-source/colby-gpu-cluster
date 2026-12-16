@@ -7,9 +7,9 @@ struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8,
 struct BuildingState: Equatable, Sendable { let id: BuildingID
     var integrity: Float = 1, breaches: [Breach] = [], healed: Float = 0 }
 enum PlotLife: UInt8, CaseIterable, Sendable { case vacant, impacted, infested, swept, surveyed, foundations, occupied }
-struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPending = false, heat: Float = 0, health: RuinTier?, fortified = false
+struct ClusterPressure: Equatable, Sendable { var allocated = false, handoffPending = false, heat: Float = 0, health: RuinTier?, fortified = false, downFor: TimeInterval = 0
     var locked: Bool { fortified || health != nil }
-    var containmentStrength: Double? { fortified ? 0 : health == .quarantined ? 1 : nil } }
+    var containmentStrength: Double? { fortified ? 0 : health == nil ? nil : downFor < 7200 ? 1 : 0 } }
 struct PlotState: Sendable { var repairing = false
     var life = PlotLife.occupied, pressure = ClusterPressure(), buildings: [BuildingState] = [], craterRadius: CGFloat = 0, since = 0.0, progress = 1.0
     mutating func enter(_ next: PlotLife, _ time: Double) { (life, since, progress) = (next, time, next == .occupied ? 1 : 0) } }
@@ -330,7 +330,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         if !handoff { seedZone(id, strength: impacts[id]?.violent == false ? 0.55 : 1) } }
     mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
                             _ signals: CityMythicSignals, decks: [String: SitePose] = [:]) {
-        var ambient: [UInt16: UInt8] = [:]
+        succession.removeAll(keepingCapacity: true)
         incidents.formUnion(signals.incidents.subtracting(notices)); notices = signals.incidents
         stalled = Set(layout.compactMap { cues[$0.id]?.isStalled == true ? $0.id : nil })
         for (index, p) in layout.enumerated() {
@@ -339,11 +339,13 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let heat = Float((cues[id]?.temperatureCelsius ?? 0).clamped(to: 0...100) / 100)
             let waiting = impacts[id].map { f in f.handoff && !p.node.jobs.contains { $0.holdsAllocation && $0.id != f.job } } ?? false
             let pressure = ClusterPressure(allocated: allocated, handoffPending: waiting, heat: heat,
-                health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id))
+                health: site?.health ?? signals.ruinTiers[id], fortified: site?.fortified ?? cues.ledger.fortified(id), downFor: site?.downFor ?? 0)
+            succession.append(.init(UInt8(255 * (site?.green ?? 0)), site?.scorchTarget ?? 0, UInt8(heat * 255)))
             let vacant = p.mode == .vacant && !pressure.fortified, count = p.isCivic ? 1 : p.buildings.count, old = plots[id]
             var plot = old ?? .init(life: vacant ? .vacant : .occupied, pressure: pressure, since: clock.simTime)
             let prior = plot.pressure, strength = pressure.containmentStrength
-            if prior.heat != heat || old == nil && heat > 0 { ambient[ordinal] = UInt8(heat * 255) }
+            if prior.heat != heat || old == nil && heat > 0 {
+                for i in field.cells(in: p.footprint) where field.plot[i] == ordinal && !field.isActive(i) { field.heat[i] = succession[index].z } }
             while plot.buildings.count < count { plot.buildings.append(.init(id: .init(plotID: id, slot: plot.buildings.count))) }
             if pressure.health == .collapsed && old?.pressure.health != .collapsed {
                 for i in field.cells(in: CityVoxelRuins.apron(of: p)) where field.flags[i] & WorldField.road != 0 {
@@ -352,18 +354,16 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let recovered = prior.locked && !pressure.locked
             let arrival = allocated && !waiting && !pressure.locked && (!prior.allocated || prior.handoffPending)
             if strength == nil && (recovered || arrival || prior.containmentStrength == 0) { containments[id]?.recovered = true }
-            if containments[id]?.strength ?? 0 == 0 &&
-                (recovered || arrival && (plot.craterRadius > 0 || plot.life == .infested || plot.buildings.contains { $0.integrity == 0 })) {
+            if recovered && (containments[id]?.strength ?? 0) > 0 { combat.standDown(ordinal); combat.spawned[ordinal] = 0 }
+            if recovered || arrival && (containments[id]?.strength ?? 0) == 0 &&
+                (plot.craterRadius > 0 || plot.life == .infested || plot.buildings.contains { $0.integrity == 0 }) {
                 plot.enter(.swept, clock.simTime); changing.insert(id)
             } else if arrival && plot.life == .surveyed { changing.insert(id) }
             else if arrival && plot.life == .vacant { plot.enter(.foundations, clock.simTime); changing.insert(id) }
             else if strength == 0 && plot.life == .infested { plot.enter(plot.craterRadius > 0 ? .impacted : .occupied, clock.simTime) }
             plot.pressure = pressure; plots[id] = plot
-            if let strength, old == nil || prior.containmentStrength != strength {
-                seedZone(id, strength: strength) }
-            updateUtility(id) }
-        for (ord, h) in ambient { for i in field.cells(in: field.plotRects[Int(ord)]) where field.plot[i] == ord && !field.isActive(i) {
-            field.heat[i] = h } } }
+            if let strength, old == nil || prior.containmentStrength != strength { seedZone(id, strength: strength) }
+            updateUtility(id) } }
     mutating func latch(pose: KaijuPose, plots layout: [CityPlot],
                         showcase: CityFantasyShowcase?, crater: CGPoint?, abyss: CGPoint? = nil, drill: Bool = false, applySignals: Bool = true) {
         let rig = KaijuRig(pose, still: false), near = rig.footContact(near: true), far = rig.footContact(near: false)
@@ -772,16 +772,23 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 case .military:
                     if (containments[c.plot]?.strength ?? 0) == 0 || phase(c.plot) == .cleared && !wallWork(c.plot) { c.depart(now) } } }
             crews[k] = c } }
+    private mutating func reclaim() { guard !succession.isEmpty else { return }
+        let k = (clock.step - 1) % succession.count, goal = succession[k], r = field.plotRects[k+1], inner = r.cityInset(field.cell)
+        for i in field.cells(in: r) where Int(field.plot[i]) == k + 1 { let moss = field.moss[i], char = field.scorch[i]
+            if char < goal.y { field.scorch[i] = min(goal.y, char + 16); field.markDecals() }
+            let delta = Int(goal.x) * (255 - Int(field.scorch[i])) / 255 - Int(moss)
+            if delta != 0 { var grows = !inner.contains(field.center(i))
+                if !grows && delta > 0 { field.neighbors(i) { if field.moss[$0] > moss { grows = true } } }
+                if delta < 0 || grows && field.fire[i] == 0 { field.moss[i] = UInt8(Int(moss) + delta.clamped(to: -16...16)); field.markDecals() } }
+            if field.flags[i] & WorldField.building == 0, field.moss[i] >> 1 > field.fuel[i] { field.fuel[i] = field.moss[i] >> 1 } } }
     private mutating func burn(_ wet: Bool) { var rng = SplitMix64(state: seed ^ UInt64(clock.step))
         // Only a live fire radiates. Hot telemetry alone must not leave a permanent active fringe.
         let radiating = field.active.contains { field.fire[Int($0)] > 0 }
         if radiating { for k in field.active.indices { let i = Int(field.active[k])
             if field.fire[i] > 0 || field.heat[i] > 160 { field.neighbors(i) { field.activate($0) } } } }
-        var sparks: [Int] = [], embers: [Int] = [], heat: [(Int, UInt8)] = []
-        let fade = clock.step.isMultiple(of: 12) ? 1 : 0
-        var keep = 0
+        var sparks: [Int] = [], embers: [Int] = [], heat: [(Int, UInt8)] = [], keep = 0; let fade = clock.step.isMultiple(of: 12) ? 1 : 0
         for k in field.active.indices { let i = Int(field.active[k]), old = Int(field.fire[i]), ordinal = Int(field.plot[i])
-            let ambient = ordinal == 0 ? 0 : Int((plots[field.plotIDs[ordinal - 1]]?.pressure.heat ?? 0) * 255)
+            let ambient = ordinal == 0 || succession.isEmpty ? 0 : Int(succession[ordinal - 1].z)
             var sum = 0, count = 0, peak = 0, burning = false
             field.neighbors(i) { j in
                 let h = Int(field.heat[j])
@@ -793,6 +800,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             field.water[i] = UInt8(clamping: water)
             var fire = 0
             if old > 0 { let fuel = max(0, Int(field.fuel[i]) - max(1, (old + 25) / 50))
+                if field.moss[i] > 0 { field.moss[i] = UInt8(clamping: Int(field.moss[i]) - old / 8); field.markDecals() }
                 field.fuel[i] = UInt8(fuel)
                 if fuel > 0, max(damp, water) < 77 { fire = min(255, max(0, old + 13 - damp * (wet ? 3 : 1) / 25)) }
                 if i == sustained { fire = damp > 0 ? 166 : 255; field.fuel[i] = 180 }
@@ -885,7 +893,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     @ObservationIgnored private var disconnected = false
     private struct Ingress { var observation: WorldObservation
         let date: Date, allocations: AllocationLedger, leases: CityLeaseLedger, identity: ClusterIdentity, fresh: Bool }
-    private let siteLedger: SiteLifecycleLedger
+    let siteLedger: SiteLifecycleLedger
     @ObservationIgnored private var ingress: Ingress?
     @ObservationIgnored private var clusterID: String?
     @ObservationIgnored private var telemetryCache: (GPUTelemetryFreshness, CityTelemetryDirectives)?
@@ -918,7 +926,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
     private typealias ActivitySite = (plot: CityPlot, courier: Bool, starting: Bool)
     private struct PlanInput: Equatable { let bounds: CGRect, buildings: [BuildingSpec], district: CityDistrict, civic: CivicArchetype?
         let state: CityVoxelBuildings.State, worksite: Bool, stage: Int, era: CityRuntimeEra, condition: BuildingPlan.Condition, cleared: Bool }
-    init(defaults: UserDefaults? = nil, durations: SiteLifecycle.Durations = .standard) { siteLedger = .init(defaults: defaults, durations: durations) }
+    init(defaults: UserDefaults? = nil) { siteLedger = .init(defaults: defaults) }
     func interruptObservations() {
         siteLedger.interrupt()
         (stall, telemetryCache, powerEvidence, disconnected) = (.init(), nil, .init(), true) }
@@ -1019,6 +1027,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         (sites, roadStages, reclaimed, vacancies) = (live, stages, removed, empty)
         if same, queue == priorQueue, !moodChanged, !boundary, !inventory, !health {
             if snap.generatedAt != old?.generatedAt { ingress?.observation = next }
+            if !observedSignals.ruinTiers.isEmpty { observedSignals = .make(scape: scape, mood: mood, vitals: vitals, sites: live) }
             return }
         telemetryCache = nil
         let nodes = old?.nodes != snap.nodes || old?.cpuNodes != snap.cpuNodes, queues = old?.pending != snap.pending || old?.cpuPending != snap.cpuPending
@@ -1491,24 +1500,27 @@ struct CityLiveQueue {
 enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight: CGFloat = 2
     private static let gravel: [UInt32] = [0xA89B85, 0xAEA18B, 0xA09780, 0xA99D87]
     private static let civicMoss: [UInt32] = [0x647A54, 0x738659, 0x859264, 0x9BA48B], verge: [UInt32] = [0x778D56, 0x879766, 0x929D72, 0x9BA499]
-    // A single non-emissive stamp per size, age and seed. Keep the street-level outline ragged at every age.
-    static func vacant(width w: Int, depth d: Int, stage: AbandonmentStage, variant: Int) -> CityVoxelStack {
-        var s = CityVoxelStack(silhouetteInk: false)
-        guard w >= 30, d >= 30 else { return s }
+    struct Growth { let weeds, moss, saplings, canopy: Int
+        init(_ green: Double, area: Int) {
+            weeds = Int((Double(area) / 125 * CityWorldPolicy.smoothstep(0.08, 0.30, green)).rounded())
+            moss = Int((Double(area) / 90 * CityWorldPolicy.smoothstep(0.20, 0.50, green)).rounded())
+            saplings = Int(8 * CityWorldPolicy.smoothstep(0.35, 0.70, green))
+            canopy = Int((7 * CityWorldPolicy.smoothstep(0.55, 1, green)).rounded()) } }
+    static func vacant(width w: Int, depth d: Int, stage: AbandonmentStage, variant: Int, growth: Growth) -> CityVoxelStack {
+        guard w >= 30, d >= 30 else { return CityVoxelStack(silhouetteInk: false) }
         let seed = UInt32(variant) &+ 7103, age = stage.rawValue, slab = stage < .derelict, reclaimed = stage == .reclaimed
-        var rng = CityRandom.Mulberry32(seed: seed)
+        var rng = CityRandom.Mulberry32(seed: seed), s = CityVoxelStack(silhouetteInk: false)
         func roll(_ n: Int) -> Int { Int(rng.next() * Double(n)) }
         let x = w / 6, y = d / 6, a = w - 2 * x, b = d - 2 * y
         if !reclaimed { s.lay(.init(age < 2 ? 0xAA9B84 : 0x999374, .hardscape), (2, 1, 0, w - 4, d - 2, 1), (1, 5, 0, w - 2, d - 11, 1)) }
-        for i in 0..<w * d / (reclaimed ? 90 : 275) { let px = 5 + roll(w - 12), py = 5 + roll(d - 12), green = reclaimed || age >= 2 && i % 3 == 0
-            s.paint(px, py, green ? 1 : 0, 2 + roll(5), 1 + roll(4), 1, green ? .leaf(CityGround.greens[roll(4)]) : .init(gravel[roll(4)], .hardscape)) }
+        for _ in 0..<w * d / 275 { let px = 5 + roll(w - 12), py = 5 + roll(d - 12)
+            s.paint(px, py, 0, 2 + roll(5), 1 + roll(4), 1, .init(gravel[roll(4)], .hardscape)) }
         if slab {
             s.place((x, y + 2, 1, a, b - 4, 3, .init(0x969085, .hardscape)), (x + 2, y, 1, a - 4, b, 3, .init(0xADA79A, .hardscape)))
             for i in 0..<(1 + age) { var px = x + a * (i + 1) / (2 + age) + roll(a / 10) - a / 20
                 let end = min(b - 2, d / (age == 0 ? 4 : 2) + roll(d / 5)), fissure = CityVoxelStack.Paint(0x716C60, .hardscape)
                 let start = y + (i % 2 == 0 ? 1 : b - end), branch = start + 3 * (end / 6)
-                for py in stride(from: start, to: y + (i % 2 == 0 ? end : b - 1), by: 3) {
-                    let q = min(x + a - 5, max(x + 4, px + roll(5) - 2))
+                for py in stride(from: start, to: y + (i % 2 == 0 ? end : b - 1), by: 3) { let q = min(x + a - 5, max(x + 4, px + roll(5) - 2))
                     if py == branch {
                         let spur = (q + (i % 2 == 0 ? 5 : -5)).clamped(to: (x + 2)...(x + a - 3)), vein = CityVoxelStack.Paint(0x928A7C, .hardscape)
                         s.paint(min(spur, q), py + 1, 3, abs(spur - q) + 1, 1, 1, vein)
@@ -1522,12 +1534,14 @@ enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight: CGFloat =
             s.place((0, 0, 1, 6, 7, 6, .metal(0x70766E)), (-1, -1, 7, 8, 9, 1, .metal(0x989889)), x: max(2, x - 9), y: y + b - 4)
         } else {
             StructuralDamage(span: .init(x: x, y: y, w: a, d: b, z: min(a, b) / 2), bottom: 1, seed: seed).collapse(&s, stage: stage, cold: true) }
-        for i in 0..<max(4, w * d / [1700, 590, 290, 210, 125][age]) {
-            let px = 6 + roll(w - 13), py = 6 + roll(d - 13), inside = px >= x && px < x + a && py >= y && py < y + b
-            if inside && age == 0 { continue }
+        rng = CityRandom.Mulberry32(seed: seed &+ 1)
+        for i in 0..<max(growth.weeds, growth.moss, growth.saplings) { let px = 6 + roll(w - 13), py = 6 + roll(d - 13)
+            let inside = px >= x && px < x + a && py >= y && py < y + b
             let z = inside && slab ? 4 : 1, green = CityGround.greens[roll(4)], width = 4 + roll(3), depth = 3 + roll(4)
+            if i < growth.moss { CityGround.clump(&s, w - 1 - px - 5, d - 1 - py - 4, z, 10, 8, verge[i % 4], tuft: 0) }
+            if i < growth.saplings { CityVoxelRuins.sapling(&s, x: px, y: py, z: z, size: 10 + i % 4 + growth.canopy) }
+            guard i < growth.weeds else { continue }
             CityGround.clump(&s, px - width / 2, py - depth / 2, z, width, depth, green, tuft: 2 + roll(2 + age))
-            if age >= 2, i % 11 == 3 { CityVoxelRuins.sapling(&s, x: px, y: py, z: z, size: 10 + roll(7)) }
             if age > 0, i % 4 == 1 { s.paint(px, py, z + 4, 2, 2, 1, .leaf(i % 3 == 1 ? 0xDABA66 : 0xC4A0AF)) } }
         return s }
     static func ground(width w: Int, depth d: Int, civic: Bool, stage s: AbandonmentStage, variant: Int, foundations: [CGRect] = [], silo: CGRect? = nil) -> CityVoxelStack {
@@ -1538,22 +1552,20 @@ enum CitySiteSuccession { static let scale: CGFloat = 3, vacantHeight: CGFloat =
         var rng = CityRandom.Mulberry32(seed: seed)
         func roll(_ n: Int) -> Int { Int(rng.next() * Double(max(1, n))) }
         let moss = civic ? civicMoss : verge
-        for i in 0..<count {
-            let a = 5 + roll(min(w / 6, 14)), b = 5 + roll(min(d / 6, 13)), rim = s < .derelict && i % 3 == 0
+        for i in 0..<count { let a = 5 + roll(min(w / 6, 14)), b = 5 + roll(min(d / 6, 13)), rim = s < .derelict && i % 3 == 0
             let rx = 1 + roll(w - a - 1), ry = 1 + roll(d - b - 1), x = rim && i % 2 == 0 ? w - a - 1 : rx, y = rim && i % 2 == 1 ? d - b - 1 : ry, edge = min(x, y, w - x - a, d - y - b)
             if edge < width / 7 && (civic || s == .reclaimed && roll(4) < 3) { continue }
             let tint = moss[s == .reclaimed && edge < width / 5 ? 3 : roll(3)]
             CityGround.clump(&stack, x, y, 0, a, b, tint, tuft: s >= .overgrown && i % 2 == 0 ? 3 + roll(4) : 0)
             if s >= .derelict && i % 11 == 0 && edge > 7 { Ruins.sapling(&stack, x: x + a / 2, y: y + b / 2, z: 0, size: 9 + roll(8)) }
-            if (s == .overgrown || s == .derelict) && i % 5 == 0 && edge > 3 { Ruins.rubbleChip(&stack, x: x + 1, y: y + 1, z: 0, seed: seed &+ UInt32(i)) }
-        }
+            if (s == .overgrown || s == .derelict) && i % 5 == 0 && edge > 3 { Ruins.rubbleChip(&stack, x: x + 1, y: y + 1, z: 0, seed: seed &+ UInt32(i)) } }
         if s == .reclaimed {
             for (i, r) in foundations.enumerated() { Ruins.footings(&stack, x: Int(r.minX), y: Int(r.minY), w: Int(r.width), d: Int(r.height), z: 0, unit: 1, seed: seed &+ UInt32(i) &* 829) }
             if let r = silo { Ruins.siloFootings(&stack, radius: Int(r.width / 2), x: Int(r.midX), y: Int(r.midY), unit: 1, seed: seed) } }
         return stack } }
 extension CityRenderer {
-    func drawSuccession(context: inout GraphicsContext, plot p: CityPlot, z: CGFloat, stage: AbandonmentStage, sample _: CityPalette.Sample) {
-        guard stage != .maintained else { return }
+    func drawSuccession(context: inout GraphicsContext, plot p: CityPlot, z: CGFloat, stage: AbandonmentStage, site: SiteLifecycle?) {
+        guard site?.occupancy == .free, stage != .maintained else { return }
         let variant = Self.byteHash(p.id) & 3, scale = CitySiteSuccession.scale, w = CityScale.texels(p.w / scale), d = CityScale.texels(p.d / scale), density = densityStage(for: p)
         let layout = stage == .reclaimed ? (p.isCivic ? p.civicArchetype.rawValue : "\(p.id).\(density)") : "", key = "site.ground.\(w).\(d).\(stage.rawValue).\(p.isCivic).\(variant).\(layout)"
         drawVoxel(context: &context, key: key, at: IsoProjection.project(p.x, p.y, z), surfaceZ: z, scale: scale, nearbyLights: false) {
@@ -1564,49 +1576,48 @@ extension CityRenderer {
                 if p.isCivic { (pads, silo) = (p.civicArchetype.halls.map { texels($0.footprint) }, texels(p.civicArchetype.silo.footprint)) }
                 else { for b in p.buildings where CityDensity.isRevealed(b.revealStage, at: density) { pads.append(texels(.init(x: b.ox, y: b.oy, width: b.bw, height: b.bd))) } }
             }
-            return CitySiteSuccession.ground(width: w, depth: d, civic: p.isCivic, stage: stage, variant: variant, foundations: pads, silo: silo) } }
-}
+            return CitySiteSuccession.ground(width: w, depth: d, civic: p.isCivic, stage: stage, variant: variant, foundations: pads, silo: silo) } } }
 enum AbandonmentStage: Int, CaseIterable, Comparable, Sendable { case maintained, weathered, overgrown, derelict, reclaimed
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     var removesBuildings: Bool { self >= .derelict } }
-struct SiteLifecycle: Equatable, Sendable {
-    enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
-    struct Durations: Sendable { let weathered, overgrown, derelict, reclaimed: TimeInterval
-        static let standard = Self(weathered: 1_800, overgrown: 7_200, derelict: 21_600, reclaimed: 86_400)
-        func stage(after t: TimeInterval) -> AbandonmentStage { t >= reclaimed ? .reclaimed : t >= derelict ? .derelict : t >= overgrown ? .overgrown : t >= weathered ? .weathered : .maintained }
-    }
+struct SiteLifecycle: Equatable, Sendable { enum Occupancy: String, Codable, Sendable { case unknown, allocated, reserved, free, unavailable }
     var health: RuinTier?, occupancy: Occupancy = .unknown, lastConfirmedBusyAt, lastVerifiedAt: Date?
-    var verifiedIdle = 0.0, abandonment: AbandonmentStage = .maintained, uncertain = true, fortified = false }
-final class SiteLifecycleLedger {
-    private struct Resource: Codable, Hashable { let host: String, device: Int?, type: String? }
+    var verifiedIdle = 0.0, uncertain = true, fortified = false, downFor: TimeInterval = 0
+    var green: Double { occupancy == .free ? min(1, log1p(max(0, verifiedIdle) / 1800) / log1p(672.0)) : 0 }
+    var scorchTarget: UInt8 { downFor < 7200 ? 0 : UInt8(200 * min(1, log1p((downFor - 7200) / 7200) / log1p(5.0))) }
+    var abandonment: AbandonmentStage {
+        if downFor >= 7200 { let s = scorchTarget; return s >= 134 ? .derelict : s >= 67 ? .overgrown : .weathered }
+        let g = green
+        return g >= 0.75 ? .reclaimed : g >= 0.45 ? .derelict : g >= 0.25 ? .overgrown : g >= 0.10 ? .weathered : .maintained } }
+final class SiteLifecycleLedger { private struct Resource: Codable, Hashable { let host: String, device: Int?, type: String? }
     // A persisted watermark alone never opens an interval after wake, replay or source switch.
     private struct History: Codable, Equatable { var health: Int?, occupancy: SiteLifecycle.Occupancy = .unknown, busy, verified: Date?, idle = 0.0
-        var fortified: Bool?
-        mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date, _ start: Date?, _ gap: Double, jobEnd: Date?) -> Date? {
-            let crash = tier == .collapsed, changed = crash != (health == RuinTier.collapsed.rawValue)
+        var fortified: Bool?, down: Double?
+        mutating func observe(_ state: SiteLifecycle.Occupancy, _ tier: RuinTier?, _ node: ClusterNode, _ stamp: Date, _ prior: Date?, _ gap: Double, jobEnd: Date?) -> Date? {
+            let start = prior.flatMap { (0...gap).contains(stamp.timeIntervalSince($0)) ? $0 : nil }
+            down = tier == nil ? nil : (down ?? 0) + (health == nil ? 0 : stamp.timeIntervalSince(start ?? stamp))
             health = tier?.rawValue
-            if changed { idle = 0 }
             guard state != .unknown else { return nil }
-            let dormant = state == .free || crash, reopen = dormant && (start != nil || verified != stamp)
-            if dormant {
-                if !crash, node.status == .idle {
+            defer { (occupancy, verified) = (state, stamp) }
+            if state == .free {
+                if node.status == .idle {
                     let lastBusy = node.lastBusyAt.flatMap { $0 <= stamp ? $0 : nil }, last = max(lastBusy ?? .distantPast, jobEnd ?? .distantPast)
                     if last > (busy ?? .distantPast) {
                         busy = last
                         // Only accounting evidence can seed history; never backfill a persisted observation gap.
                         if verified == nil, jobEnd != nil { idle = stamp.timeIntervalSince(last) }
                         else if last > (verified ?? .distantPast) { idle = 0 } } }
-                if !changed, let start, (0...gap).contains(stamp.timeIntervalSince(start)) { idle += max(0, stamp.timeIntervalSince(max(start, busy ?? start))) }
+                if occupancy == .free, let start { idle += max(0, stamp.timeIntervalSince(max(start, busy ?? start))) }
             } else { (idle, busy) = (0, state == .allocated ? stamp : busy) }
-            (occupancy, verified) = (state, stamp)
-            return reopen ? stamp : nil } }
+            return (state == .free || tier != nil) && (start != nil || verified != stamp) ? stamp : nil } }
     private typealias Records = [Resource: History]
-    private let defaults: UserDefaults?, durations: SiteLifecycle.Durations, gap: TimeInterval
+    private let defaults: UserDefaults?, gap: TimeInterval
     private var source, key: String?, history: Records = [:], inactive: [String: Records] = [:], open: [Resource: Date] = [:]
-    init(defaults: UserDefaults? = nil, durations: SiteLifecycle.Durations = .standard, maximumGap: TimeInterval = 60) { (self.defaults, self.durations, gap) = (defaults, durations, maximumGap) }
+    private var seeds: [String: (idle: Double, down: Double?)] = [:]
+    func inject(_ id: String, idle: Double = 0, down: Double? = nil) { seeds[id] = (idle, down) }
+    init(defaults: UserDefaults? = nil, maximumGap: TimeInterval = 60) { (self.defaults, gap) = (defaults, maximumGap) }
     func interrupt() { open.removeAll(keepingCapacity: true) }
-    private func select(_ id: String) {
-        guard source != id else { return }
+    private func select(_ id: String) { guard source != id else { return }
         interrupt()
         if let defaults { let name = "city.site-history.v1." + Data(SHA256.hash(data: Data(id.utf8))).base64EncodedString()
             (key, history) = (name, defaults.data(forKey: name).flatMap { try? PropertyListDecoder().decode(Records.self, from: $0) } ?? [:])
@@ -1623,46 +1634,39 @@ final class SiteLifecycleLedger {
         let fresh = !s.hasMissingHubSchedulerData && current(time) && current(stamp) && (nodes ?? stamp) <= deadline && (jobs ?? stamp) <= deadline
         let gap = s.incomplete.contains("leases.leases") || coverage.map { $0.status != .complete || $0.observedAt.map(current) != true } == true
         let telemetry = o.telemetry.isEmpty ? s.telemetry ?? .empty : o.telemetry, measured = telemetry.freshness(at: date) == .fresh
-        // A partial device feed can cover active hosts but omit idle hosts entirely.
-        let allowsAccounting = telemetry.isEmpty || measured
         let leased = (leases ?? .init(observation: o, allocations: scape.allocations, at: date)).protectedPlotIDs
         let timedReservations = Set((s.reservations ?? []).map(\.name))
         let reserved = Set((s.reservationNodes ?? [:]).lazy.filter { !timedReservations.contains($0.key) }.flatMap(\.value))
         var hosts: [String: (tier: RuinTier?, planned: Bool)] = [:]
-        for list in [s.nodes, s.cpuNodes] { for n in list {
-            hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance)
-        } }
-        func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?) -> SiteLifecycle.Occupancy {
-            let n = p.node
-            if tier?.dark == true { return .unavailable }
-            if fortified || tier == .quarantined { return .reserved }
+        for n in [s.nodes, s.cpuNodes].joined() { hosts[n.name] = (RuinTier.tier(for: n), n.plannedMaintenance) }
+        func occupancy(_ p: CityPlot, _ tier: RuinTier?, fortified: Bool, jobEnd: Date?) -> SiteLifecycle.Occupancy { let n = p.node
+            if tier != nil || fortified { return tier?.dark == true ? .unavailable : .reserved }
             if p.mode == .lit || p.mode == .half || p.isCivic && ((n.cpu?.allocated ?? 0) > 0 || n.jobs.contains(where: \.holdsAllocation)) { return .allocated }
             if leased.contains(p.id) || reserved.contains(n.name) { return .reserved }
-            if tier != nil || p.mode == .closed { return .unavailable }
+            if p.mode == .closed { return .unavailable }
             guard !gap, p.mode == .vacant else { return .unknown }
             if p.isCivic { return n.cpu?.allocated == 0 && (n.cpu?.total ?? 0) > 0 ? .free : .unknown }
             guard p.gres?.used != nil, !n.gres.contains(where: { $0.profile == "mig" }) else { return .unknown }
-            if jobEnd != nil, allowsAccounting, telemetry.nodes[n.name] == nil, n.gres.allSatisfy({ $0.used == 0 }) { return .free }
+            if jobEnd != nil, telemetry.isEmpty || measured, telemetry.nodes[n.name] == nil, n.gres.allSatisfy({ $0.used == 0 }) { return .free }
             guard measured, let u = telemetry.nodes[n.name]?.device(at: p.gpuIndex - 1)?.utilizationPercent else { return .unknown }
             return (0...100).contains(u) ? .free : .unknown }
         var result = [String: SiteLifecycle](minimumCapacity: scape.plots.count), next: [Resource: Date] = [:], changed = false
-        for p in scape.plots {
-            let n = p.node, id = Resource(host: n.name, device: p.isCivic ? nil : p.gpuIndex, type: p.gres?.gpuType), old = history[id]
+        for p in scape.plots { let n = p.node, id = Resource(host: n.name, device: p.isCivic ? nil : p.gpuIndex, type: p.gres?.gpuType), old = history[id]
             let scheduled = queue.fortified(p.id)
             var row = old ?? History(), uncertain = true
-            if fresh, let host = hosts[n.name], stamp >= (row.verified ?? .distantPast),
-               n.status != .unknown || host.tier != nil || host.planned {
+            if row.health != nil, row.down == nil { (row.down, row.idle) = (row.idle, 0) } // v1 crashes aged in idle.
+            if fresh, let host = hosts[n.name], stamp >= (row.verified ?? .distantPast), n.status != .unknown || host.tier != nil || host.planned {
                 let jobEnd = n.status == .idle && (n.cpu?.allocated ?? 0) == 0 && !n.jobs.contains(where: \.holdsAllocation)
                     ? n.lastJobEnd.flatMap { $0 <= stamp ? $0 : nil } : nil
-                let state = occupancy(p, host.tier, fortified: host.planned || scheduled, jobEnd: jobEnd)
-                (next[id], uncertain) = (row.observe(state, host.tier, n, stamp, open[id], self.gap, jobEnd: jobEnd), state == .unknown)
+                let tier = scheduled && host.tier == .quarantined ? nil : host.tier, state = occupancy(p, tier, fortified: host.planned || scheduled, jobEnd: jobEnd)
+                (next[id], uncertain) = (row.observe(state, tier, n, stamp, open[id], self.gap, jobEnd: jobEnd), state == .unknown)
+                if let seed = seeds[p.id] { (row.idle, row.down) = (state == .free ? seed.idle : 0, tier == nil ? nil : seed.down) }
                 row.fortified = host.planned ? true : nil }
             if row != old { (history[id], changed) = (row, true) }
             let tier = row.health.flatMap(RuinTier.init(rawValue:)), fortified = tier?.dark != true && (row.fortified == true || scheduled)
             result[p.id] = .init(health: fortified ? nil : tier, occupancy: fortified ? .reserved : row.occupancy, lastConfirmedBusyAt: row.busy, lastVerifiedAt: row.verified,
-                verifiedIdle: tier == .collapsed ? 0 : row.idle, abandonment: durations.stage(after: row.idle), uncertain: uncertain, fortified: fortified)
-        }
-        open = next
+                verifiedIdle: row.idle, uncertain: uncertain, fortified: fortified, downFor: fortified ? 0 : row.down ?? 0) }
+        (open, seeds) = (next, [:])
         if changed, let defaults, let key, let data = try? PropertyListEncoder().encode(history) { defaults.set(data, forKey: key) }
         return result } }
 enum BindingConfidence: String, Sendable { case schedulerConfirmed = "Scheduler confirmed", deterministicEstimate = "Estimated placement", hostOnly = "Host only"

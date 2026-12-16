@@ -710,8 +710,9 @@ extension CityRenderer {
     court?.intersects(xy(tree.x, tree.y).citySquare(TreeModel.model(for: tree).canopyRadius(tree))) == true }
   private func drawVacantLot(_ ink: inout CanvasInk, _ plot: CityPlot, _ stage: AbandonmentStage) {
     let scale = CitySiteSuccession.scale, w = Units.texels(plot.w / scale), d = Units.texels(plot.d / scale), seed = Self.byteHash(plot.id) & 3
-    drawVoxel(context: &ink, key: "site.vacant.\(w).\(d).\(stage.rawValue).\(seed)", at: project(plot.x, plot.y),
-              scale: scale, nearbyLights: false) { CitySiteSuccession.vacant(width: w, depth: d, stage: stage, variant: seed) } }
+    let growth = CitySiteSuccession.Growth(power.sites[plot.id]?.green ?? 0, area: w * d)
+    drawVoxel(context: &ink, key: "site.vacant.\(w).\(d).\(stage.rawValue).\(seed).\(growth.weeds).\(growth.moss).\(growth.saplings).\(growth.canopy)", at: project(plot.x, plot.y),
+              scale: scale, nearbyLights: false) { CitySiteSuccession.vacant(width: w, depth: d, stage: stage, variant: seed, growth: growth) } }
   func visiblePavilions(for plot: CityPlot) -> [BuildingSpec] {
     guard power.stage(for: plot.id) != .reclaimed, vacantLot(for: plot) == nil, !isSurveyed(plot.id) else { return [] }
     let stage = densityStage(for: plot)
@@ -824,7 +825,7 @@ extension CityRenderer {
         drawCivicIsland(context: &ground, plot: plot, pose: pose, sample: sample, time: time, load: cpuLoad)
         guard let field = voxelFrame else { return }
         let deck = LightReceiver(footprint: pose.site.footprint, elevation: slabZ, material: .deck), tiles = field.directives.world.field
-        if !crashed && !cleared { drawSuccession(context: &ground, plot: plot, z: slabZ, stage: decay, sample: sample) }
+        if !crashed && !cleared { drawSuccession(context: &ground, plot: plot, z: slabZ, stage: decay, site: power.sites[plot.id]) }
         var lit = ground.clipped(deck.path)
         if !tiles.decals.isEmpty, let ordinal = tiles.ordinal[plot.id], tiles.decals[ordinal] != nil {
           drawWorldDecals(lit, field: tiles, visible: visible, ordinal: ordinal, z: slabZ)
@@ -891,7 +892,7 @@ extension CityRenderer {
       for tree in plot.trees where CityDensity.isRevealed(tree.revealStage, at: stage) && !touchesCourt(tree, court) {
         if let crater = worldSnapshot?.craters[plot.id], crater.cityDistance(xy(tree.x, tree.y)) < (worldSnapshot?.plots[plot.id]?.craterRadius ?? 0) { continue }
         caster.drawVoxelTreeShadow(context: &ink, tree: tree, lollipop: false, z: z) } }
-    if decay == .reclaimed, court == nil { drawSuccession(context: &context, plot: plot, z: 0, stage: decay, sample: sample)
+    if decay == .reclaimed, court == nil { drawSuccession(context: &context, plot: plot, z: 0, stage: decay, site: power.sites[plot.id])
       drawPlotDecals(context, plot, pass, z: 0)
       var meadow = context.clipped(plot.pad(at: 0))
       return treeCasts(&meadow, 0) }
@@ -902,7 +903,7 @@ extension CityRenderer {
     if !cleared {
       if let ruin = court != nil ? .collapsed : tier, court != nil || ruin.dark && decay < .overgrown {
         drawRuinPodium(&context, plot: plot, z: slabZ, tier: ruin, sample: sample) }
-      if court == nil { drawSuccession(context: &context, plot: plot, z: slabZ, stage: decay, sample: sample) } }
+      if court == nil { drawSuccession(context: &context, plot: plot, z: slabZ, stage: decay, site: power.sites[plot.id]) } }
     let plazaTop = plot.pad(at: slabZ)
     guard pass.visible.cityInset(-1).intersects(plazaTop.boundingRect) else { return }
     var receiver = context.clipped(plazaTop)

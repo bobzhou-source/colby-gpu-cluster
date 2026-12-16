@@ -8,17 +8,46 @@ final class NativeCaptureTests: XCTestCase {
         let snapshot = CityRenderHarness.vacantSnapshot(date: Date(timeIntervalSince1970: 1_788_998_400))
         let world = CityWorldSimulation(), scape = CityScape.build(snapshot: snapshot)
         world.reconcile(scape: scape, date: snapshot.generatedAt, reduceMotion: false, observation: .init(snapshot: snapshot))
-        let expected: [String: AbandonmentStage] = ["n8": .weathered, "n2": .overgrown, "n10": .derelict, "n16": .reclaimed]
-        for (host, stage) in expected {
+        let expected: [String: (Double, AbandonmentStage)] = ["n8": (0.5, .weathered), "n2": (6, .overgrown), "n10": (24, .derelict), "n16": (168, .reclaimed)]
+        for (host, sample) in expected {
             let plot = try XCTUnwrap(scape.plots.first { $0.node.name == host })
-            XCTAssertEqual(world.sites[plot.id]?.abandonment, stage, host)
+            XCTAssertEqual(world.sites[plot.id]?.verifiedIdle, sample.0 * 3600, host)
+            XCTAssertEqual(world.sites[plot.id]?.abandonment, sample.1, host)
+        }
+    }
+
+    func testSuccessionCapturesUseRealPlotsAndKeepLeisureOnAllocatedWork() throws {
+        let now = Date(timeIntervalSince1970: 1_788_998_400)
+        for scenario in ["w32-green-continuum", "w32-down-curve", "w32-allocated-underused"] {
+            let sim = CityWorldSimulation()
+            var prior: ClusterSnapshot?
+            let snapshot = try CityRenderHarness.replay(scenario, at: now, prior: &prior, ledger: sim.siteLedger)
+            let city = CityScape.build(snapshot: snapshot)
+            sim.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
+            let sites = try city.plots.map { try XCTUnwrap(sim.sites[$0.id]) }
+            if scenario == "w32-green-continuum" {
+                XCTAssertEqual(sites.map(\.verifiedIdle), [1_800, 7_200, 21_600, 86_400, 604_800, 1_209_600])
+                XCTAssertTrue(sites.allSatisfy { $0.occupancy == .free && $0.green > 0 })
+                continue
+            }
+            let frame = sim.frame(scape: city, staticPaths: .init(scape: city), date: now, band: .street, reduceMotion: false,
+                                  moodOverride: sim.mood.withWeatherTier(.calm), sample: CityPalette.sample(t: 0.55))
+            XCTAssertTrue(sites.allSatisfy { $0.green == 0 })
+            if scenario == "w32-down-curve" {
+                XCTAssertEqual(sites.map(\.downFor), [3_600, 21_600, 86_400])
+                XCTAssertEqual(frame.fantasy.yellowKing?.plotID, "n3")
+            } else {
+                XCTAssertEqual(sites.map(\.occupancy), [.allocated])
+                XCTAssertEqual(frame.directives.telemetry["n1"]?.utilizationPercent, 3)
+                XCTAssertTrue(frame.agents.contains { $0.id.hasPrefix("activity-n1-") && !$0.shelteredIndoors && $0.opacity > 0 })
+            }
         }
     }
 
     func testMeteorPreviewHandsOffOneSiteAndLeavesAnotherInOutbreak() throws {
         let now = Date(timeIntervalSince1970: 1_788_998_400), world = CityWorldSimulation()
         var previous: ClusterSnapshot?
-        var current = try CityRenderHarness.replay("meteor", at: now, prior: &previous)
+        var current = try CityRenderHarness.replay("meteor", at: now, prior: &previous, ledger: world.siteLedger)
         var prior = try XCTUnwrap(previous)
         prior.generatedAt = now - 12
         let map = CityScape.build(snapshot: current), paths = CitySceneStaticPaths(scape: map)
@@ -36,10 +65,10 @@ final class NativeCaptureTests: XCTestCase {
     }
 
     func testThermalStrikeDamagesBuildingAndDispatchesAWorldFireCrew() throws {
-        let start = Date(timeIntervalSince1970: 1_788_998_380)
+        let start = Date(timeIntervalSince1970: 1_788_998_380), world = CityWorldSimulation()
         var previous: ClusterSnapshot?
-        let snapshot = try CityRenderHarness.replay("thermal", at: start, prior: &previous)
-        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city), world = CityWorldSimulation()
+        let snapshot = try CityRenderHarness.replay("thermal", at: start, prior: &previous, ledger: world.siteLedger)
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
         world.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: try XCTUnwrap(snapshot.telemetry)))
         func sample(_ t: Double) -> CityFrameState {
             world.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false,
@@ -102,7 +131,7 @@ final class NativeCaptureTests: XCTestCase {
     func testMeteorDispatchSendsMilitaryToTheOutbreakAndUtilityToTheHandoff() throws {
         let now = Date(timeIntervalSince1970: 1_788_998_400), world = CityWorldSimulation()
         var previous: ClusterSnapshot?
-        let snapshot = try CityRenderHarness.replay("meteor", at: now, prior: &previous)
+        let snapshot = try CityRenderHarness.replay("meteor", at: now, prior: &previous, ledger: world.siteLedger)
         var before = try XCTUnwrap(previous)
         before.generatedAt = now - 12
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
@@ -151,7 +180,7 @@ final class NativeCaptureTests: XCTestCase {
     private func actionReplay(_ scenario: String) throws -> (Double) -> CityFrameState {
         let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
         var prior: ClusterSnapshot?
-        let snapshot = try CityRenderHarness.replay(scenario, at: start, prior: &prior)
+        let snapshot = try CityRenderHarness.replay(scenario, at: start, prior: &prior, ledger: sim.siteLedger)
         var before = try XCTUnwrap(prior)
         let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
         before.generatedAt = start - 12

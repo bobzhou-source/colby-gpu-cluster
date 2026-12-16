@@ -314,7 +314,7 @@ enum CitySceneChoice: String, CaseIterable {
             case .golem: "rebirth"; case .meteor: "meteor"
             case .shroud: "shroud"
             default: "avenue" }
-            snapshot = try! CityRenderHarness.replay(recipe, at: date, prior: &prior) }
+            snapshot = try! CityRenderHarness.replay(recipe, at: date, prior: &prior, ledger: director.siteLedger) }
         self.prior = prior }
     func observation(at date: Date, world: WorldSnapshot? = nil) -> WorldObservation {
         if choice == .meteor, !promoted, let prior, let startedAt,

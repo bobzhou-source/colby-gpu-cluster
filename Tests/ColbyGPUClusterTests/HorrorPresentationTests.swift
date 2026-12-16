@@ -239,6 +239,7 @@ final class HorrorPresentationTests: XCTestCase {
         for (name, civic) in [("n7", false), ("n17", true)] {
             let broken = try CityRenderHarness.drainedSnapshot(base, node: name)
             let scape = CityScape.build(snapshot: broken), paths = CitySceneStaticPaths(scape: scape), world = CityWorldSimulation()
+            for plot in scape.plots where plot.node.name == name { world.siteLedger.inject(plot.id, down: 43_200) }
             world.reconcile(scape: scape, date: date, reduceMotion: false, observation: .init(snapshot: broken))
             let frame = world.frame(scape: scape, staticPaths: paths, date: date, band: .city, reduceMotion: false, sample: sample)
             let king = try XCTUnwrap(frame.fantasy.yellowKing)

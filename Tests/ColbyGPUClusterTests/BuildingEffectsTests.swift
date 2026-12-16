@@ -313,6 +313,28 @@ final class BuildingEffectsTests: XCTestCase {
     }
 
     private let epoch = Date(timeIntervalSinceReferenceDate: 0)
+    @MainActor func testMossFireLoopAndAllocatedDecay() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.healthySnapshot(CityRenderHarness.fixture(.demo, date: epoch)))
+        let plot = try XCTUnwrap(city.plots.first { !$0.isCivic }), id = plot.id
+        var w = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        let ordinal = try XCTUnwrap(w.field.ordinal[id]), r = plot.footprint, cycle = Double(city.plots.count) * WorldClock.dt
+        let edge = w.field.cells(in: r).filter { w.field.plot[$0] == ordinal && !r.cityInset(w.field.cell).contains(w.field.center($0)) && w.field.flags[$0] & WorldField.building == 0 }
+        let dry = try XCTUnwrap(edge.first), charred = try XCTUnwrap(edge.dropFirst().first)
+        w.reconcile(city.plots, [id: .init(occupancy: .free, verifiedIdle: 14*86400)], .empty, .init())
+        w.field.fuel[dry] = 0; w.field.scorch[charred] = 255
+        w.advance(to: epoch); w.advance(to: epoch + cycle * 8)
+        XCTAssertGreaterThanOrEqual(w.field.moss[dry], 128)
+        XCTAssertEqual(w.field.moss[charred], 0)
+        XCTAssertGreaterThanOrEqual(w.field.fuel[dry], w.field.moss[dry] / 2)
+        let initial = w.field.moss[dry]
+        w.ignite(dry); w.advance(to: epoch + cycle * 8 + WorldClock.dt)
+        XCTAssertLessThan(w.field.moss[dry], initial)
+        XCTAssertGreaterThan(w.field.scorch[dry], 0)
+        w.reconcile(city.plots, [id: .init(occupancy: .allocated, verifiedIdle: 14*86400)], .empty, .init())
+        w.advance(to: epoch + cycle * 26)
+        XCTAssertTrue(edge.allSatisfy { w.field.moss[$0] == 0 })
+    }
+
     private func strip() -> WorldState {
         var state = WorldState(field: .init(w: 20, h: 1), seed: 32)
         for i in 0..<10 { state.field.fuel[i] = 255 }
