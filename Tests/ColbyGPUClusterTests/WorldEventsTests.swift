@@ -382,12 +382,15 @@ final class WorldEventsTests: XCTestCase {
             _ = frame(observe(0), 0)
             let idle = observe(1), entry = frame(idle, 1)
             XCTAssertEqual(entry.fantasy.meteors.compactMap(\.plotID), [anchor])
-            let hit = frame(idle, 4).directives.world
+            var hit = entry.directives.world
+            for tick in 5...16 where hit.craters[anchor] == nil { hit = frame(idle, Double(tick) / 4).directives.world }
             XCTAssertEqual(Set(hit.craters.keys), [anchor])
             XCTAssertEqual(Set(hit.containments.keys), [anchor])
             XCTAssertLessThan(try XCTUnwrap(hit.containments[anchor]?.strength), 1)
             for p in idle.plots where p.id != anchor {
-                XCTAssertGreaterThan(hit.field.scorch[try XCTUnwrap(hit.field.index(p.footprint.cityCenter))], 0)
+                let center = p.footprint.cityCenter, cell = try XCTUnwrap(hit.field.index(center))
+                XCTAssertEqual(hit.field.scorch[cell], 0)
+                XCTAssertTrue(hit.parcels.contains { $0.kind == .debris && $0.mass == 160 && $0.aim.map { CGPoint(city: $0).cityDistance(center) < 0.001 } == true })
             }
             var paused = try XCTUnwrap(sim.worldState)
             paused.advance(to: now + 500, paused: true)
@@ -782,20 +785,23 @@ final class WorldEventsTests: XCTestCase {
         var live = WorldState(field: Self.field, seed: 31)
         live.advance(to: now)
         var replay = live
-        live.advance(to: now + 10) { state, _ in
-            switch state.clock.step {
-            case 1: .init(crashes: [.init(cell: a, id: "first")])
-            case 3: .init(crashes: [.init(cell: b, id: "second")])
-            default: .init()
-            }
-        }
+        let changes: [Int: WorldInputs] = [
+            1: .init(crashes: [.init(cell: a, id: "first", ignites: true)], campers: [2, 4], wind: .init(0.25, -0.12)),
+            3: .init(crashes: [.init(cell: b, id: "second")]),
+            5: .init(wind: .init(0.75, -0.36)), 7: .init(campers: [4, 0])]
+        live.advance(to: now + 10) { state, _ in changes[state.clock.step] ?? .init() }
         var history = live.log
         for i in 0..<300 { history.append(.ignite(Int32(i))) }
         let inputs = history.inputs
-        XCTAssertEqual(inputs.count, 2)
+        XCTAssertEqual(inputs, changes)
         for frame in 1...240 {
             replay.advance(to: now + Double(frame) / 24) { state, _ in inputs[state.clock.step] ?? .init() }
         }
+        XCTAssertEqual(replay.log.inputs, changes)
+        XCTAssertEqual(replay.wind, SIMD2<Float>(0.75, -0.36))
+        XCTAssertEqual(replay.campers, [4, 0])
+        XCTAssertEqual(replay.parcels, live.parcels)
+        XCTAssertEqual(replay.landed, live.landed)
         XCTAssertEqual(replay.log.events, live.log.events)
         XCTAssertEqual(replay.wrecks[b], Crash(cell: b, id: "second"))
         XCTAssertEqual(replay.wrecks, live.wrecks)

@@ -2789,32 +2789,37 @@ extension CityRenderer {
         spray.draw(ctx, splash ? Self.hoseWater : VolumetricPlume.steam, 0.24, fade, diffuse: true)
         FX.fill(&ctx, sparks, color, fade) } } }
   private static let hoseWater: [UInt32] = [0, 0x759AB5, 0x92B5CE, 0xACCCE3, 0xBEDCF1, 0xD4EBFA, 0xE6F4FD, 0xF3FBFF, 0xFFFFFF]
-  private struct ParcelSpan { let key: SIMD2<Int32>, decon: Bool
+  private struct ParcelSpan { let key: SIMD3<Int32>, ink: (streak: UInt32, tip: UInt32, cells: Int)
     var box: WorldBox, tip = Path(), streak = Path() }
   private func enqueueParcels(_ pass: Pass, _ world: WorldSnapshot, into queue: inout DrawQueue) {
     guard !world.parcels.isEmpty || !world.landed.isEmpty else { return }
     let step = Double(world.step) + world.alpha, lag = 0.04 / WorldClock.dt, visible = pass.visible
-    var slots: [SIMD2<Int32>: Int] = [:], spans: [ParcelSpan] = []
+    var slots: [SIMD3<Int32>: Int] = [:], spans: [ParcelSpan] = []
     for p in world.parcels { let a = Anchor3D(p.position(step)), b = Anchor3D(p.position(step - lag))
       let box = a.footprint(0.14, 0.14).union(b.footprint(0.14, 0.14))
       guard visible.intersects(box.projectedBounds) else { continue }
       let depth = a.x + a.y + a.z * (2 * Iso.fy / Iso.fz)
-      let key = SIMD2(Int32(p.src), Int32(floor(depth / 3))), index = slots[key] ?? spans.count
+      let key = SIMD3(Int32(p.src), Int32(floor(depth / 3)), Int32(p.kind.rawValue)), index = slots[key] ?? spans.count
       if index == spans.count {
-        slots[key] = index; spans.append(.init(key: key, decon: p.kind == .decon, box: box))
+        let ink: (UInt32, UInt32, Int) = switch p.kind {
+        case .water: (0x86DFF1, 0xE9FFFC, p.src < 0 ? 2 : 1)
+        case .decon: (0x21DDEB, 0xBFFFFF, p.src < 0 ? 2 : 1)
+        case .ember: (0xFF681B, 0xFFB037, 2)
+        case .debris: (0x62656A, 0xADB0B4, 3) }
+        slots[key] = index; spans.append(.init(key: key, ink: ink, box: box))
       } else { spans[index].box = spans[index].box.union(box) }
-      let cells = p.src < 0 ? 2 : 1, head = a.projected
+      let cells = spans[index].ink.cells, head = a.projected
       Grid.detail.addCell(&spans[index].tip, at: head, cells: cells)
       Grid.detail.addLine(&spans[index].streak, from: b.projected, to: head, cells: cells) }
     for span in spans {
       let b = span.box, at = Anchor3D((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2)
-      queue.enqueue(.init("parcel.\(span.key.x).\(span.key.y)", at, box: b)) { ctx in
+      queue.enqueue(.init("parcel.\(span.key.x).\(span.key.y).\(span.key.z)", at, box: b)) { ctx in
         if b.minZ < 0, staticPaths.canyon?.rim.contains(at.cityFoot) == true { clipCanyonDepth(&ctx) }
-        FX.fill(&ctx, span.streak, span.decon ? 0x21DDEB : 0x86DFF1, 0.72)
-        FX.fill(&ctx, span.tip, span.decon ? 0xBFFFFF : 0xE9FFFC, 0.94) } }
+        FX.fill(&ctx, span.streak, span.ink.streak, 0.72)
+        FX.fill(&ctx, span.tip, span.ink.tip, 0.94) } }
     let wind = reduceMotion ? 0 : pass.field.mood.wind
     var arrivals: [Int: Int] = [:]
-    for p in world.landed.reversed() { let i = Int(p.cell), count = arrivals[i, default: 0]
+    for p in world.landed.reversed() where p.kind == .water || p.kind == .decon { let i = Int(p.cell), count = arrivals[i, default: 0]
       guard count < 2 else { continue }
       let at = Anchor3D(p.position(Double(p.land))), box = at.footprint(0.85, 1.65)
       guard visible.intersects(box.projectedBounds) else { continue }

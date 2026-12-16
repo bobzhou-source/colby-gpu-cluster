@@ -54,6 +54,11 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertTrue(warning.directives.hazards.affects(call.point, threat: .thermal))
         _ = sample(0.5)
         _ = sample(1.2)
+        let frames = stride(from: 1.25, through: 2.25, by: WorldClock.dt).lazy.map { sample($0).directives.world }
+        let strike = try XCTUnwrap(frames.first { $0.parcels.contains { $0.kind == .debris } })
+        let masonry = try XCTUnwrap(strike.parcels.first { $0.kind == .debris }), apron = try XCTUnwrap(masonry.aim)
+        XCTAssertTrue(strike.combat.standable(apron, strike.field))
+        XCTAssertEqual(strike.field.rubble[Int(masonry.cell)], 0)
         let shot = sample(2.4)
         let fire = try XCTUnwrap(shot.directives.world.fires.first { $0.plotID == call.plotID })
         XCTAssertTrue(shot.directives.world.field.blocksDriving(fire.cell))
@@ -89,11 +94,9 @@ final class NativeCaptureTests: XCTestCase {
         let cooled = sample(12)
         XCTAssertEqual(cooled.kaiju.skyBeam, 0)
         XCTAssertFalse(try XCTUnwrap(cooled.directives.world.building(id)).breaches.isEmpty)
-        let aftermath = cooled.directives.world, ground = aftermath.field
-        XCTAssertTrue(ground.cells(in: fire.point.citySquare(5)).contains { i in
-            let p = ground.center(i)
-            return ground.rubble[i] > 0 && aftermath.combat.standable(.init(Float(p.x), Float(p.y), Float(ground.plotZ[Int(ground.plot[i])])), ground)
-        }, "Falling masonry must leave shovellable debris beside the facade")
+        let landing = CGPoint(city: masonry.position(Double(masonry.land)))
+        XCTAssertLessThanOrEqual(landing.cityDistance(CGPoint(city: apron)), 1.5)
+        XCTAssertGreaterThan(later.directives.world.field.rubble[Int(masonry.cell)], 0)
     }
 
     func testMeteorDispatchSendsMilitaryToTheOutbreakAndUtilityToTheHandoff() throws {
@@ -204,7 +207,7 @@ final class NativeCaptureTests: XCTestCase {
             defer { before = w }
             XCTAssertFalse(scene.vehicles.ambient.contains { $0.id == "milHeli" || $0.id == "fireHeli" })
             drop = drop || w.crews.contains { crew in
-                crew.id == "fireHeli" && crew.phase == .working && w.parcels.contains { $0.src == -Int16(crew.slot + 1) }
+                crew.id == "fireHeli" && crew.phase == .working && w.parcels.contains { $0.kind == .water && $0.src == -Int16(crew.slot + 1) }
             }
             guard let c = w.crews.first(where: { $0.id == "milHeli" && $0.phase == .working }) else { continue }
             for b in w.combat.bodies where b.slot == c.slot {

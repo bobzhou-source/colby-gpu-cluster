@@ -95,19 +95,19 @@ final class BuildingEffectsTests: XCTestCase {
             XCTAssertFalse(state.crews.contains { $0.role == .fire && $0.air == nil && $0.plot == plot.id })
             if crew.phase == .rolling && !state.field.depot.contains(crew.position(1)) { airborne = true }
             let src = -Int16(crew.slot + 1)
-            for parcel in state.parcels where parcel.src == src && parcel.t0 == Int32(state.clock.step) {
+            for parcel in state.parcels where parcel.kind == .water && parcel.src == src && parcel.t0 == Int32(state.clock.step) {
                 let aim = try XCTUnwrap(parcel.aim), destination = state.anchors[crew.target]?.cityFoot ?? state.field.center(crew.target)
                 XCTAssertLessThanOrEqual(crew.position(1).cityDistance(destination), 0.30)
                 XCTAssertLessThanOrEqual(CGPoint(city: parcel.position(Double(parcel.land))).cityDistance(CGPoint(city: aim)), 1)
                 XCTAssertEqual(state.field.plot[Int(parcel.cell)], state.field.ordinal[plot.id])
                 XCTAssertEqual(air.z, deck.deckZ + 12, accuracy: 0.001)
             }
-            if launch == nil, let first = state.parcels.first(where: { $0.src == src }) {
+            if launch == nil, let first = state.parcels.first(where: { $0.kind == .water && $0.src == src }) {
                 launch = first.t0; XCTAssertEqual(first.land - first.t0, 4)
                 XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
                 XCTAssertEqual(state.field.water[cell], 0)
             }
-            if let launch, state.landed.contains(where: { $0.src == src && $0.cell == Int32(cell) }),
+            if let launch, state.landed.contains(where: { $0.kind == .water && $0.src == src && $0.cell == Int32(cell) }),
                state.field.water[cell] > 0, state.field.fire[cell] == 0, state.field.fuel[cell] > 0 {
                 XCTAssertGreaterThanOrEqual(tick - Int(launch), 4)
                 hit = true
@@ -356,11 +356,16 @@ final class BuildingEffectsTests: XCTestCase {
         var state = WorldState(field: .init(w: 32, h: 12))
         state.combatTiming = .init()
         state.advance(to: epoch)
-        for i in 0...256 {
-            state.launchParcel(from: .init(3, 6, Float(2 + (i * 19) % 38)), to: .init(4, 6, 0), kind: .water, mass: 1, src: Int16(i))
+        let limits: [(WorldState.Parcel.Kind, Int)] = [(.ember, 24), (.debris, 32), (.water, 200)]
+        for (kind, limit) in limits {
+            for i in 0...limit {
+                state.launchParcel(from: .init(3, 6, Float(2 + (i * 19) % 38)), to: .init(4, 6, 0), kind: kind, mass: 1, src: Int16(i))
+            }
+            let accepted = state.parcels.filter { $0.kind == kind }
+            XCTAssertEqual(accepted.count, limit)
+            XCTAssertFalse(accepted.contains { $0.src == Int16(limit) })
         }
         XCTAssertEqual(state.parcels.count, 256)
-        XCTAssertFalse(state.parcels.contains { $0.src == 256 })
         XCTAssertEqual(state.parcels.map(\.land), state.parcels.map(\.land).sorted())
         var total = 0
         for tick in 1...12 {
@@ -371,6 +376,68 @@ final class BuildingEffectsTests: XCTestCase {
             total += due.count
         }
         XCTAssertEqual(total, 256)
+    }
+
+    func testEmbersIgniteOnlyAtDownwindLandingsFromHotCells() throws {
+        var state = WorldState(field: .init(w: 64, h: 64))
+        // Each source faces a fuel-free gap, then a strip of dry tinder.
+        let sources = stride(from: 0, to: state.field.fire.count, by: 8)
+        for i in sources {
+            for j in [i, i + 2, i + 3, i + 4] { state.field.fuel[j] = 255 }
+            state.ignite(i, strength: i.isMultiple(of: 16) ? 187 : 255)
+        }
+        state.advance(to: epoch)
+        state.advance(to: epoch + WorldClock.dt) { _, _ in .init(wind: .init(1, 0)) }
+        let sparks = state.parcels.filter { $0.kind == .ember }
+        XCTAssertLessThanOrEqual(sparks.count, 24)
+        for p in sparks {
+            let source = try XCTUnwrap(state.field.index(CGPoint(city: p.o))), aim = try XCTUnwrap(p.aim)
+            XCTAssertGreaterThan(state.field.fire[source], 200)
+            XCTAssertTrue((3...8).contains(aim.x - p.o.x))
+            XCTAssertEqual(aim.y, p.o.y)
+        }
+        let wet = Int(try XCTUnwrap(sparks.first).cell), last = Int(try XCTUnwrap(sparks.last).land)
+        state.field.waterLevel[wet] = 51
+        var burning = Set(sources)
+        let initial = burning.count
+        for tick in 1...last {
+            state.advance(to: epoch + Double(tick) * WorldClock.dt) { _, _ in .init(wind: .zero) }
+            for p in sparks where p.land == Int32(tick) && Int(p.cell) != wet { burning.insert(Int(p.cell)) }
+            XCTAssertEqual(Set(state.field.fire.indices.filter { state.field.fire[$0] > 0 }), burning)
+        }
+        XCTAssertGreaterThan(burning.count, initial)
+        XCTAssertGreaterThanOrEqual(state.field.scorch[wet], 48)
+    }
+
+    @MainActor func testDebrisLocalityFromImpactThroughLastLanding() throws {
+        let city = CityDioramaFixture.scape
+        let plot = try XCTUnwrap(city.plots.first { !$0.isCivic && !$0.buildings.isEmpty }), center = plot.footprint.cityCenter
+        let sibling = try XCTUnwrap(city.plots.filter { !$0.isCivic && $0.id != plot.id }.min {
+            $0.footprint.cityCenter.cityDistance(center) < $1.footprint.cityCenter.cityDistance(center)
+        })
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        state.reconcile(city.plots, [:], .empty, .init())
+        state.schedule(plot.id, .init(job: "impact", grand: true, handoff: true, siblings: [sibling.id]))
+        state.advance(to: epoch)
+        let hit = WorldState.fallSteps, cell = try XCTUnwrap(state.field.index(center))
+        state.advance(to: epoch + Double(hit) * WorldClock.dt)
+        let debris = state.parcels.filter { $0.kind == .debris }
+        XCTAssertEqual(debris.count, 9)
+        let aims = try debris.map { CGPoint(city: try XCTUnwrap($0.aim)) }
+        XCTAssertTrue(aims.contains { $0.cityDistance(sibling.footprint.cityCenter) < 0.01 })
+        var allowed = Set([cell])
+        state.field.neighbors(cell) { allowed.insert($0) }
+        for tick in hit...Int(try XCTUnwrap(debris.last).land) {
+            state.advance(to: epoch + Double(tick) * WorldClock.dt)
+            for p in debris where p.land == Int32(tick) {
+                let i = Int(p.cell)
+                allowed.insert(i)
+                XCTAssertGreaterThanOrEqual(state.field.rubble[i], p.mass)
+                XCTAssertGreaterThan(state.field.scorch[i], 0)
+            }
+            XCTAssertEqual(Set(state.field.rubble.indices.filter { state.field.rubble[$0] > 0 }), allowed)
+            XCTAssertTrue(state.field.scorch.indices.allSatisfy { allowed.contains($0) || state.field.scorch[$0] == 0 })
+        }
     }
 
     func testBallisticWaterStopsAtFirstWallAndRetainsItsSplashForTwoTicks() throws {

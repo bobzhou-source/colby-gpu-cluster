@@ -53,7 +53,7 @@ struct Crew: Sendable {
         (phase, since, s, prevS, edge) = (.returning, now, 0, 0, route.count - 1)
         lane = .init(lane.end, lane.start, reversing: false) } }
 struct Crash: Equatable, Sendable { let cell: Int, id: String; var ignites = false, tow: Int8 = -1 }
-struct WorldInputs: Equatable, Sendable { var crashes: [Crash] = [], parcels: [WorldState.Parcel] = [], campers: [Int]? }
+struct WorldInputs: Equatable, Sendable { var crashes: [Crash] = [], parcels: [WorldState.Parcel] = [], campers: [Int]?, wind: SIMD2<Float>? }
 enum WorldEvent: Equatable, Sendable {
     case thermalStrike(BuildingID, CGPoint), impact(CGPoint, job: String, plot: String, handoff: Bool)
     case ignite(Int32), extinguished(Int32), collapsed(BuildingID), containment(String, ContainmentPhase) }
@@ -278,7 +278,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         plots[id.plotID]?.buildings[id.slot].integrity = value
         damagePlots.insert(id.plotID)
         guard value == 0 else { return }
-        log.append(.collapsed(id)); revise(id.plotID)
+        log.append(.collapsed(id)); revise(id.plotID); guard plots[id.plotID]?.life != .impacted else { return }
         // One spill onto the nearest frontage, not a ring sealing every approach to the block.
         var spill: Int?, onRoad = false
         for (i, building) in field.buildings where building == id {
@@ -305,26 +305,29 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             let q = field.center(j)
             return (field.plot[j] == 0 || field.plot[j] == field.plot[i]) && combat.standable(.init(Float(q.x), Float(q.y), Float(field.plotZ[Int(field.plot[j])])), field)
         }.min { field.center($0).cityDistance(p) < field.center($1).cityDistance(p) }
-        if let j = debris { field.depositRubble(j, 100); spills[id.plotID, default: []].append(j) }
+        if let j = debris { lob(i, at: p, z: z, to: field.center(j), mass: 100) }
         if field.fire[i] > 0 { hotBreaches[i] = id; anchors[i] = .init(x: p.x, y: p.y, z: z); sources[i] = id.plotID } }
+    private mutating func lob(_ i: Int, at p: CGPoint, z: CGFloat, to q: CGPoint, mass: UInt8) {
+        var o = SIMD3(Float(p.x), Float(p.y), Float(z)), aim = SIMD3(Float(q.x), Float(q.y), Float.zero)
+        o.z = max(o.z, combat.support(o, field).z + 0.01); aim.z = combat.support(aim, field).z
+        launchParcel(from: o, to: aim, kind: mass == 38 ? .ember : .debris, mass: mass, src: Int16(truncatingIfNeeded: i), zone: field.plot[i], slope: 1.2, hot: mass != 38 && field.fire[i] > 0) }
     mutating func impact(_ p: CGPoint, plot id: String, handoff: Bool, radius: CGFloat, job: String = "") {
         guard let i = field.index(p) else { return }
         log.append(.impact(p, job: job, plot: id, handoff: handoff))
         shock(p, 6, 14, 3, z: field.plotZ[Int(field.plot[i])])
         craters[id] = p; plots[id]?.craterRadius = radius; revise(id); changing.insert(id)
-        plots[id]?.enter(.impacted, clock.simTime)
-        updateUtility(id)
+        plots[id]?.enter(.impacted, clock.simTime); updateUtility(id)
         for b in plots[id]?.buildings ?? [] { damage(b.id, by: 1) }
         field.depositRubble(i, 255); field.moss[i] = 128
         field.neighbors(i) { field.depositRubble($0, 180); spills[id, default: []].append($0) }
         sources[i] = id; field.fuel[i] = max(180, field.fuel[i]); ignite(i)
-        if let event = impacts[id] {
-            for sibling in event.siblings where plots[sibling]?.pressure.allocated == false && plots[sibling]?.pressure.locked == false {
-                guard let center = field.bounds[sibling]?.cityCenter, let j = field.index(center) else { continue }
-                field.scorch[j] = 160; field.activate(j); field.markDecals() } }
-        if !handoff { let violent = impacts[id]?.violent ?? true
-            seedZone(id, strength: violent ? 1 : 0.55) }
-    }
+        let z = field.plotZ[Int(field.plot[i])] + 0.6
+        for name in impacts[id]?.siblings ?? [] where plots[name]?.pressure.allocated == false && plots[name]?.pressure.locked == false {
+            if let q = field.bounds[name]?.cityCenter { lob(i, at: p, z: z, to: q, mass: 160) } }
+        var rng = SplitMix64(state: seed ^ UInt64(i) ^ UInt64(clock.step))
+        for k in 0..<8 { let a = Double(k) * .pi / 4, d = CGFloat(3 + rng.next() % 5)
+            lob(i, at: p, z: z, to: .init(x: p.x + cos(a) * d, y: p.y + sin(a) * d), mass: 100) }
+        if !handoff { seedZone(id, strength: impacts[id]?.violent == false ? 0.55 : 1) } }
     mutating func reconcile(_ layout: [CityPlot], _ sites: [String: SiteLifecycle], _ cues: CityTelemetryDirectives,
                             _ signals: CityMythicSignals, decks: [String: SitePose] = [:]) {
         var ambient: [UInt16: UInt8] = [:]
@@ -774,11 +777,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let radiating = field.active.contains { field.fire[Int($0)] > 0 }
         if radiating { for k in field.active.indices { let i = Int(field.active[k])
             if field.fire[i] > 0 || field.heat[i] > 160 { field.neighbors(i) { field.activate($0) } } } }
-        var sparks: [Int] = [], heat: [(Int, UInt8)] = []
+        var sparks: [Int] = [], embers: [Int] = [], heat: [(Int, UInt8)] = []
         let fade = clock.step.isMultiple(of: 12) ? 1 : 0
         var keep = 0
-        for k in field.active.indices {
-            let i = Int(field.active[k]), old = Int(field.fire[i]), ordinal = Int(field.plot[i])
+        for k in field.active.indices { let i = Int(field.active[k]), old = Int(field.fire[i]), ordinal = Int(field.plot[i])
             let ambient = ordinal == 0 ? 0 : Int((plots[field.plotIDs[ordinal - 1]]?.pressure.heat ?? 0) * 255)
             var sum = 0, count = 0, peak = 0, burning = false
             field.neighbors(i) { j in
@@ -802,19 +804,21 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 if let id = field.buildings[i] { damage(id, by: 0.004 * Float(fire) / 255) }
             } else if burning, sum * 100 > 55 * 255 * count, field.fuel[i] > 25, max(damp, water) < 51, rng.next() & 3 == 0 { sparks.append(i) }
             field.setFire(i, UInt8(fire))
+            if fire > 200 && wind != .zero && rng.next() & 31 == 0 { embers.append(i) }
             let target = radiating ? min(255, max(peak * (wet ? 2 : 4) / 5, fire + ambient)) : ambient
             let h = Int(field.heat[i]), next = UInt8(h + (target - h).clamped(to: -32...64))
             if next != h { heat.append((i, next)) }
             let before = field.scorch[i], after = UInt8(max(fire * 4 / 5, Int(before) - fade))
-            if before != after {
-                field.scorch[i] = after
+            if before != after { field.scorch[i] = after
                 if WorldField.decalLevel(before) != WorldField.decalLevel(after) { field.markDecals() } }
             if fire > 0 || water > 0 || after > 0 || next != ambient || burning {
                 field.active[keep] = Int32(i); keep += 1
             } else { field.deactivate(i) } }
         field.active.removeLast(field.active.count - keep)
         for (i, h) in heat { field.heat[i] = h }
-        for i in sparks { ignite(i, strength: 38) } }
+        for i in sparks { ignite(i, strength: 38) }
+        for i in embers { let a = anchors[i], p = a?.cityFoot ?? field.center(i), d = wind * Float(3 + rng.next() % 6)
+            lob(i, at: p, z: (a?.z ?? field.plotZ[Int(field.plot[i])]) + 0.5, to: CGPoint(x: p.x + CGFloat(d.x), y: p.y + CGFloat(d.y)), mass: 38) } }
     private mutating func cluster() { let previous = fires
         fires = []
         var unseen = Set(field.active.compactMap { field.fire[Int($0)] > 0 ? Int($0) : nil })
@@ -1334,7 +1338,8 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             var inputs = WorldInputs(crashes: vehicles.takeCrash().map { [$0] } ?? [])
             if tick >= stamp, !pendingCrashes.isEmpty { inputs.crashes += pendingCrashes; pendingCrashes.removeAll(keepingCapacity: true) }
             if state.campers.first != campground.tentCount * 2 && !state.camps.isEmpty { inputs.campers = state.camps.map { _ in campground.tentCount * 2 } }
-            benchmarkInputs?(&state, &inputs)
+            let wind = simd_normalize(SIMD2<Float>(1, -0.48)) * Float(m.wind.clamped(to: 0...1))
+            if state.wind != wind { inputs.wind = wind }; benchmarkInputs?(&state, &inputs)
             return inputs }, sync: { syncPlans(&$0, scape) })
         if started != 0 { CityFrameProfiler.stop(.world, started) }
         let copying = CityFrameProfiler.start()
