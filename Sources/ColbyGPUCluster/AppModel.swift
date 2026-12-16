@@ -193,7 +193,8 @@ final class ClusterStore {
         }
     }
     func settleCacheRestore() async { await cacheLoadTask?.value }
-    private func cancelRefreshRoute() {
+    private func cancelRefreshRoute(includingScheduled: Bool = false) {
+        if includingScheduled { cancelScheduledRefresh() }
         cancelWakeRefresh()
         cancelHubStream()
         invalidateRefresh()
@@ -539,16 +540,14 @@ final class ClusterStore {
     }
     func systemWillSleep() {
         isSleeping = true
-        cancelScheduledRefresh()
-        cancelRefreshRoute()
+        cancelRefreshRoute(includingScheduled: true)
         assign(\.isRefreshing, false)
     }
     @discardableResult func systemDidWake() -> Task<Void, Never>? {
         isSleeping = false
         guard configuration?.enabled == true, activeSource?.isConfigured == true else { return nil }
         if let wakeRefresh { return wakeRefresh }
-        cancelScheduledRefresh()
-        cancelRefreshRoute()
+        cancelRefreshRoute(includingScheduled: true)
         isSettlingWake = true
         assign(\.isRefreshing, true)
         let task = Task { [weak self, sleep] in
@@ -610,8 +609,7 @@ final class ClusterStore {
         menuBarClock = nil
         assign(\.configuration, nil)
         gpuTelemetryGeneration &+= 1
-        cancelScheduledRefresh()
-        cancelRefreshRoute()
+        cancelRefreshRoute(includingScheduled: true)
         cacheLoadTask?.cancel()
         cacheLoadTask = nil
         assign(\.isRefreshing, false)
@@ -882,10 +880,7 @@ struct AppSettingsView: View {
                 field("Status page URL", $preferences.statusPageURL, ClusterSourceDefaults.statusPageURL)
                 note("Recommended. Colby HPC's public GPU page or a colby-gpu-status/1 JSON feed. No SSH login needed.")
             }
-            LabeledContent("Active") {
-                note(activeSourceDescription, color: source.isConfigured ? .secondary : .orange)
-                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-            }
+            pathRow("Active", activeSourceDescription, color: source.isConfigured ? .secondary : .orange)
         }
     }
     private var activeSourceDescription: String {
@@ -968,10 +963,7 @@ struct AppSettingsView: View {
         let count = reading.nodes.count
         let cpuOnly = store.activeSource == source && store.snapshot.nodes.isEmpty && !store.snapshot.cpuNodes.isEmpty
         return VStack(alignment: .leading, spacing: 5) {
-            LabeledContent("File") {
-                note(reading.sourcePath ?? source.localSnapshotPath ?? file)
-                    .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
-            }
+            pathRow("File", reading.sourcePath ?? source.localSnapshotPath ?? file)
             note(GPUTelemetrySummaryView.sampleStatusText(freshness: freshness, sampledAt: reading.sampledAt, now: now),
                  color: GPUTelemetrySummaryView.tint(freshness, palette: preferences.appTheme.palette,
                                                      hasReadError: reading.readError != nil)).monospacedDigit()
@@ -990,6 +982,9 @@ struct AppSettingsView: View {
         TextField(title, text: value, prompt: Text(placeholder)).textFieldStyle(.roundedBorder)
     }
     private func note(_ text: String, color: Color = .secondary) -> some View { Text(text).font(.caption).foregroundStyle(color) }
+    private func pathRow(_ title: String, _ text: String, color: Color = .secondary) -> some View {
+        LabeledContent(title) { note(text, color: color).lineLimit(2).truncationMode(.middle).textSelection(.enabled) }
+    }
 }
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {

@@ -77,25 +77,17 @@ enum ClusterSourceResolution {
 enum GPUHardwareProfile {
     static func lookup(_ gpuType: String) -> (profile: String, vramGB: Double) {
         let upper = gpuType.uppercased()
-        if let slice = migSliceVRAM(gpuType) { return ("mig", slice) }
-        if upper.contains("MIG") { return ("mig", 0) }
-        if upper.contains("H200") { return ("h200", 141) }
-        if upper.contains("RTX") { return ("rtxpro6000", 96) }
-        if upper.contains("A100") { return ("a100", 80) }
-        if upper.contains("L40S") { return ("l40s", 48) }
-        if upper.contains("L4") { return ("l4", 24) }
-        return (gpuType.lowercased(), 0)
+        if let match = gpuType.lowercased().firstMatch(of: #/(?:^|[_\-/])\d+g\.?(\d+)gb(?:[.+-][a-z0-9]+)*$/#),
+           let slice = Double(match.1), slice > 0 { return ("mig", slice) }
+        return known.first { upper.contains($0.marker) }.map { ($0.profile, $0.vramGB) } ?? (gpuType.lowercased(), 0)
     }
+    private static let known: [(marker: String, profile: String, vramGB: Double)] = [
+        ("MIG", "mig", 0), ("H200", "h200", 141), ("RTX", "rtxpro6000", 96), ("A100", "a100", 80), ("L40S", "l40s", 48), ("L4", "l4", 24),
+    ]
     fileprivate static func resource(_ type: String, count: Int, used: Int?) -> GPUResource {
         let hardware = lookup(type), count = max(0, count)
         return GPUResource(gpuType: type, profile: hardware.profile, vramGB: hardware.vramGB,
                            count: count, used: used.map { min(count, max(0, $0)) })
-    }
-    private static func migSliceVRAM(_ gpuType: String) -> Double? {
-        let label = gpuType.lowercased()
-        guard let match = label.firstMatch(of: #/(?:^|[_\-/])\d+g\.?(\d+)gb(?:[.+-][a-z0-9]+)*$/#),
-              let value = Double(match.1), value > 0 else { return nil }
-        return value
     }
 }
 enum ClusterSourceDefaults {
@@ -405,22 +397,11 @@ enum StatusFeedMapper {
     fileprivate static func feedNodeState(_ rawState: String, reason: String?) -> (String, NodeStatus, String) {
         let base = (rawState.split(separator: "+", maxSplits: 1).first ?? "")
             .trimmingCharacters(in: stateDecorations).lowercased()
-        let state = switch base {
-        case "mix": "mixed"
-        case "alloc": "allocated"
-        default: base
-        }
+        let state = stateAliases[base] ?? base
         let compact = rawState.prefix { $0 != "+" }
         let suffix = compact.reversed().prefix { $0.unicodeScalars.allSatisfy(stateDecorations.contains) }
         if suffix.contains("*") { return (state, .drain, "Not responding") }
-        var blocked = unavailableLabel(state)
-        if blocked == nil {
-            if suffix.contains("$") { blocked = "Maintenance" }
-            else if suffix.contains("@") || suffix.contains("^") { blocked = "Rebooting" }
-            else if suffix.contains("~") || suffix.contains("#") || suffix.contains("!") || suffix.contains("%") {
-                blocked = "Powered down"
-            }
-        }
+        var blocked = unavailableLabels[state] ?? suffixLabels.first(where: { suffix.contains($0.flag) })?.label
         var planned = suffix.contains("-")
         var unknownFlag = false
         for part in rawState.split(separator: "+").dropFirst() {
@@ -430,7 +411,7 @@ enum StatusFeedMapper {
             case "planned": planned = true
             case "not_responding": return (state, .drain, "Not responding")
             default:
-                if let label = unavailableLabel(flag) { blocked = blocked ?? label } else { unknownFlag = true }
+                if let label = unavailableLabels[flag] { blocked = blocked ?? label } else { unknownFlag = true }
             }
         }
         if let blocked { return (state, .drain, blocked) }
@@ -439,20 +420,17 @@ enum StatusFeedMapper {
         let (status, label) = baseStatusAndLabel(completing ? "completing" : state, reason: reason)
         return (state, status, planned ? "\(label) · held for a queued job" : label)
     }
-    private static func unavailableLabel(_ state: String) -> String? {
-        switch state {
-        case "drain", "drained": return "Drain"
-        case "draining": return "Draining"
-        case "down": return "Down"
-        case "not_responding": return "Not responding"
-        case "fail", "failing": return "Failing"
-        case "maint": return "Maintenance"
-        case "reserved": return "Reserved"
-        case "reboot", "reboot_issued", "reboot_requested", "boot": return "Rebooting"
-        case "power_down", "powered_down", "powering_down", "powering_up": return "Powered down"
-        default: return nil
-        }
-    }
+    private static let stateAliases = ["mix": "mixed", "alloc": "allocated"]
+    private static let suffixLabels: [(flag: Character, label: String)] = [
+        ("$", "Maintenance"), ("@", "Rebooting"), ("^", "Rebooting"),
+        ("~", "Powered down"), ("#", "Powered down"), ("!", "Powered down"), ("%", "Powered down"),
+    ]
+    private static let unavailableLabels = [
+        "drain": "Drain", "drained": "Drain", "draining": "Draining", "down": "Down", "not_responding": "Not responding",
+        "fail": "Failing", "failing": "Failing", "maint": "Maintenance", "reserved": "Reserved",
+        "reboot": "Rebooting", "reboot_issued": "Rebooting", "reboot_requested": "Rebooting", "boot": "Rebooting",
+        "power_down": "Powered down", "powered_down": "Powered down", "powering_down": "Powered down", "powering_up": "Powered down",
+    ]
     private static func baseStatusAndLabel(_ state: String, reason: String?) -> (NodeStatus, String) {
         if let presentation = allocationPresentation(state) { return presentation }
         if state == "planned" { return (.busy, "Held for a queued job") }
@@ -460,9 +438,8 @@ enum StatusFeedMapper {
         return (.unknown, reason.flatMap { $0.isEmpty ? nil : $0 } ?? state.capitalized)
     }
     private static func string(_ raw: Any?) -> String? {
-        guard let text = raw as? String else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return text.isEmpty ? nil : text
     }
     private static func identifier(_ raw: Any?) -> String? { string(raw) ?? integer(raw).map(String.init) }
 }
@@ -485,9 +462,8 @@ enum ISO8601Parsing {
     private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let seconds = Date.ISO8601FormatStyle()
     static func date(_ raw: Any?) -> Date? {
-        guard let text = raw as? String else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.wholeMatch(of: fractional)?.output ?? trimmed.wholeMatch(of: seconds)?.output
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return text.wholeMatch(of: fractional)?.output ?? text.wholeMatch(of: seconds)?.output
     }
 }
 enum GPUTelemetryError: LocalizedError, Sendable, Equatable {
@@ -942,18 +918,12 @@ enum SlurmParser {
     static func parseJobGPURequests(_ text: String) -> [JobGPURequest] {
         parseGRES(text[...]).values.filter { $0.count > 0 }.sorted { ($0.type ?? "") < ($1.type ?? "") }
     }
+    private static let jobStateCodes = [
+        "PD": "PENDING", "R": "RUNNING", "CF": "CONFIGURING", "CG": "COMPLETING", "S": "SUSPENDED", "ST": "STOPPED", "RS": "RESIZING",
+    ]
     static func jobState(_ text: String) -> String {
         let state = text.uppercased()
-        return switch state {
-        case "PD": "PENDING"
-        case "R": "RUNNING"
-        case "CF": "CONFIGURING"
-        case "CG": "COMPLETING"
-        case "S": "SUSPENDED"
-        case "ST": "STOPPED"
-        case "RS": "RESIZING"
-        default: state
-        }
+        return jobStateCodes[state] ?? state
     }
     private static func schedulerValue(_ value: String) -> String? {
         switch value.lowercased() {
@@ -1006,17 +976,12 @@ enum SlurmParser {
         var text = field.trimmingCharacters(in: .whitespaces)[...]
         let perCPU = text.last == "c"
         if perCPU || text.last == "n" { text = text.dropLast() }
-        let factor: Double
-        switch text.last?.lowercased() {
-        case "k": (factor, text) = (1.0 / 1_024, text.dropLast())
-        case "m": (factor, text) = (1, text.dropLast())
-        case "g": (factor, text) = (1_024, text.dropLast())
-        case "t": (factor, text) = (1_048_576, text.dropLast())
-        default: factor = 1
-        }
+        let factor = text.last.flatMap { memoryUnitMB[$0.lowercased()] }
+        if factor != nil { text = text.dropLast() }
         guard let amount = Double(text), amount >= 0, let multiplier = perCPU ? cpus : 1 else { return nil }
-        return Int(exactly: (amount * factor * Double(multiplier)).rounded(.up))
+        return Int(exactly: (amount * (factor ?? 1) * Double(multiplier)).rounded(.up))
     }
+    private static let memoryUnitMB: [String: Double] = ["k": 1.0 / 1_024, "m": 1, "g": 1_024, "t": 1_048_576]
     static func expandNodeList(_ raw: String) -> Set<String> {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard schedulerValue(trimmed) != nil else { return [] }

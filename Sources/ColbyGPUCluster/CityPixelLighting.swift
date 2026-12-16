@@ -336,7 +336,8 @@ enum CityPixelLighting {
         for (model, job) in relighting {
             guard let r = job.done.withLock({ $0 }) else { continue }
             relighting[model] = nil
-            remember(Stamp(image: r.image, anchor: r.anchor, stride: r.stride, rgba: r.rgba), job.key) } }
+            let stamp = Stamp(image: r.image, anchor: r.anchor, stride: r.stride, rgba: r.rgba)
+            remember(stamp, job.key) } }
     private func remember(_ stamp: Stamp, _ key: ImageKey) {
         stamp.slot = shaded.insert(stamp, for: key, cost: stamp.byteCost + key.lights.count * MemoryLayout<CityPixelLight>.stride)
         guard relightsAsync else { return }
@@ -387,7 +388,8 @@ enum CityPixelLighting {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let (image, rgba) = CityPixelLighting.shade(buffer, sky: sky, lights: lights, storm: storm, flash: flash,
                                                                scale: scale, emission: emission, smoke: smoke, fog: fog)
-                    done.withLock { $0 = Relit(image: image, rgba: rgba, anchor: buffer.anchor, stride: buffer.stride) } } }
+                    let result = Relit(image: image, rgba: rgba, anchor: buffer.anchor, stride: buffer.stride)
+                    done.withLock { $0 = result } } }
             return stamp }
         let start = CityFrameProfiler.start()
         let (image, bytes) = CityPixelLighting.shade(buffer, sky: sky, lights: lights, storm: storm, flash: flash,

@@ -389,8 +389,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
     private static let deepChannel = Shore.bank(Water.surfaceZ, { lateral($0, 0.30) }) { p in
         let lens = Map.riverIslandHalfLens(p.s), core = lateral(p, 0.70)
         return lens > 0 ? max(lateral(p, 0.31), min(core, Map.riverIslandLateral - lens - 2.4)) : core }
-    private static func sand(_ p: Station) -> CGFloat { p.east - Shore.bevelRun }
-    private static let beach = Shore.bank(0, to: Water.surfaceZ, \.east, sand)
+    private static let beach = Shore.bank(0, to: Water.surfaceZ, \.east) { $0.east - Shore.bevelRun }
     private typealias RiverInk = (token: RGB, attenuation: Double, alpha: Double)
     private typealias RiverTile = (path: Path, ink: RiverInk, stroke: CGFloat?)
     private struct RiverPass: Sendable { let clips: [Path], tiles: [RiverTile], stormWash: Bool }
@@ -452,9 +451,8 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             (0, 0, Self.bankTurf, Self.islandTurf),]
         var bottom = Water.surfaceZ
         for (width, top, wall, cap) in steps { let count = max(1, Int(ceil((top - bottom) * Iso.fz * 2)))
-            var riser = Path()
-            for index in 0..<count { let z = bottom + (top - bottom) * CGFloat(index) / CGFloat(count)
-                riser.addPath(Shore.islandLens(expand: width, z: z)) }
+            let riser = Path { for index in 0..<count { let z = bottom + (top - bottom) * CGFloat(index) / CGFloat(count)
+                $0.addPath(Shore.islandLens(expand: width, z: z)) } }
             fill(riser, tone(wall, 1))
             fill(Shore.islandLens(expand: width, z: top), tone(cap, 1))
             bottom = top }
@@ -526,9 +524,7 @@ private struct CityGroundPlatePainter { typealias Style = CalmCityStyle
             clipped(pass.clips) { for (path, ink, width) in pass.tiles { let token = storm && pass.stormWash ? RGB.mix(ink.token, Self.stormSilt, 0.3) : ink.token
                     let color = night(token, ink.attenuation), graded = ink.alpha == 1 ? color : color.opacity(ink.alpha)
                     if let width { stroke(path, graded, width) } else { fill(path, graded) } } } } }
-    private static func lily(at point: CGPoint, rx: CGFloat, ry: CGFloat) -> Path { var path = Path()
-        CityPixelGrid.detail.addDisc(&path, at: point, rx: rx, ry: ry)
-        return path }
+    private static func lily(at point: CGPoint, rx: CGFloat, ry: CGFloat) -> Path { Path { CityPixelGrid.detail.addDisc(&$0, at: point, rx: rx, ry: ry) } }
     private func drawCityDetail() { guard band == .street else { return }
         let asphalt = roadCondition?.asphalt ?? paths.asphalt
         let manholeInk = night(Style.ink).opacity(0.46), grate = night(Style.paper).opacity(0.19)

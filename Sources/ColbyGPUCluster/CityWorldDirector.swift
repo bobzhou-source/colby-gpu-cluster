@@ -117,7 +117,6 @@ enum CityWorldDirector {
     struct EasedSignal<Value: BinaryFloatingPoint> { var from, to: Value, start: Date
         func sample(at date: Date, over duration: TimeInterval) -> Value { let t = Value(min(1, max(0, date.timeIntervalSince(start) / duration)))
             return from + (to - from) * t * t * (3 - 2 * t) }
-        mutating func redirect(to value: Value, at date: Date, over duration: TimeInterval) { self = Self(from: sample(at: date, over: duration), to: value, start: date) }
     }
     static let panicDuration = 7.5, meteorFallDuration = Double(WorldState.fallSteps) * WorldClock.dt, meteorAcceleration = 1.35
     static let dragonFlight = 56.0, scoutTexels = 22, completionStarBurst = 8.0
@@ -219,7 +218,8 @@ enum CityWorldDirector {
                 reasonText: kaiju.reasonText, target: target, elapsed: t - 2, targetZ: kaiju.targetZ) }
         if let stage = omens.abyss, let site = l.abyss {
             let age = world.abyssSince.map { world.beat - $0 } ?? 0
-            f.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? (still ? 1 : fade(age, 0, 4.4)) : 0, clock: now, reasonText: cthulhuText(stage, s),
+            f.cthulhu = .init(site: site, stage: stage, rise: stage == .risen ? (still ? 1 : fade(age, 0, 4.4)) : 0, clock: now,
+                              reasonText: stage == .risen && s.totalGPUs > 0 ? "Cthulhu risen · \(s.usedGPUs)/\(s.totalGPUs) GPUs · \(s.pendingGPU) queued" : "Cthulhu · beyond the rim",
                               monoliths: l.abyssMonoliths, edge: l.abyssEdge, water: l.abyssWater) }
         if omens.carcosa, let court = world.court, let fault = s.faults.first(where: { $0.plotID == court.plotID && (!live || $0.silent) }) {
             f.yellowKing = .init(court: court, intensity: live ? fault.intensity : (s.faults.contains { $0.host != fault.host } ? 1 : 0.8), clock: now,
@@ -240,8 +240,7 @@ enum CityWorldDirector {
             f.golem.gait = striding ? .stride : working ? .kneel : .rest
             if striding, !still {
                 // Route distance keeps the step continuous across lanes and frozen at a stop.
-                let passed = rolling ? golem.route.prefix(golem.edge) : golem.route.dropFirst(golem.edge + 1)
-                let beat = Int(passed.reduce(s) { $0 + $1.length } / 2) & 3
+                let beat = Int((rolling ? golem.route.prefix(golem.edge) : golem.route.dropFirst(golem.edge + 1)).reduce(s) { $0 + $1.length } / 2) & 3
                 f.golem.strideStep = beat == 0 ? 1 : beat == 2 ? -1 : 0 }
             if let plot = plots.first(where: { $0.id == golem.plot }) {
                 f.golem.recoverySite = plot.footprint.cityCenter
@@ -269,10 +268,6 @@ enum CityWorldDirector {
         f.fairy = sites.fairyRing.map { .init(center: $0, glow: fade(s.freeFraction, 0, 0.5) * max(0.35, p.fairyGlow),
             reasonText: free > 0 ? "Fairy Ring · \(free) \(free == 1 ? "GPU" : "GPUs") free" : "Fairy Ring · dormant · every GPU busy") }
         return f }
-    static func cthulhuText(_ stage: CityFantasyFrame.Cthulhu.Stage, _ s: CityMythicSignals) -> String {
-        stage == .risen && s.totalGPUs > 0
-            ? "Cthulhu risen · \(s.usedGPUs)/\(s.totalGPUs) GPUs · \(s.pendingGPU) queued"
-            : "Cthulhu · beyond the rim" }
     static func shootingStars(date: Date, beat: Double, policy p: CityWorldPolicy, signals s: CityMythicSignals, showcase show: CityFantasyShowcase?, reduceMotion: Bool) -> [CityFantasyFrame.ShootingStar] {
         let staged = show == .meteor || show == .alien
         guard !reduceMotion || staged else { return [] }
@@ -332,8 +327,7 @@ struct CityBlockPower {
     func stage(for id: String) -> AbandonmentStage { sites[id]?.abandonment ?? .maintained }
     func brownout(_ id: String) -> Bool {
         if stage(for: id) != .maintained || sites[id]?.health?.dark == true { return true }
-        guard let field = world?.field, let ordinal = field.circuitByPlot[id], let cell = field.circuits[ordinal].cells.first else { return false }
-        return field.power[cell] == 0 }
+        return world?.field.unpowered(id) ?? false }
     func failure(_ id: String) -> Failure? { failures[id] }
     func lampFallen(_ p: CGPoint) -> Bool {
         guard let world, let i = world.field.index(p), world.field.block[i] > 0 else { return false }
@@ -579,7 +573,7 @@ extension CityWorldDirector {
         static func hottest(in scape: CityScape, mood: ClusterMood) -> Self? {
             var score: Float = 0, best: Self?
             for p in scape.plots where !p.isCivic && p.node.acceptsAllocations && mood.nodesByPlotID[p.id]?.isHot == true {
-                let reading = mood.slotTelemetry(plotID: p.id), history = ClusterPressure.hasHistory(p.node)
+                let reading = mood.slotTelemetry(plotID: p.id), history = ClusterPressure.thermalHistory(p.node) != nil
                 guard history || reading?.isDeviceReading == true else { continue }
                 let heat = ClusterPressure.heat(p.node, reading?.temperatureCelsius)
                 guard heat > score else { continue }

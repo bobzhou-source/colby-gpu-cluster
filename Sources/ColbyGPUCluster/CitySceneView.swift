@@ -88,8 +88,7 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         case ..<14_400: .campus
         case ..<43_200: .thriving
         default: .citadel } }
-    init(node: ClusterNode) { self.init(runningSeconds: Self.runningSeconds(of: node)) }
-    private init(runningSeconds: Int?) { self.init(elapsedSeconds: runningSeconds.map { max(1, $0) }) }
+    init(node: ClusterNode) { self.init(elapsedSeconds: Self.runningSeconds(of: node).map { max(1, $0) }) }
     private static func runningSeconds(of node: ClusterNode) -> Int? {
         node.jobs.lazy.filter { $0.state == "RUNNING" }.map { $0.elapsedSeconds ?? 0 }.max() }
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
@@ -103,7 +102,7 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         case .thriving: 6...9; case .citadel: 8...CityDensity.stageCount } }
     static func label(for node: ClusterNode) -> String? {
         guard let seconds = runningSeconds(of: node) else { return nil }
-        let era = CityRuntimeEra(runningSeconds: seconds)
+        let era = CityRuntimeEra(elapsedSeconds: max(1, seconds))
         return seconds > 0 ? "\(DurationText.compact(seconds)) · \(era.title)" : era.title } }
 enum CityWindows {
     static func runningJobPressure(for node: ClusterNode) -> Double {
@@ -622,9 +621,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 case let .first(value):
                     switch hitSink.target(at: value.location) {
                     case let .plot(id), let .civicIsland(id):
-                        if let plot = scape.plots.first(where: { $0.id == id }) {
-                            selectedPlotID = id
-                            focus(on: plot, viewport: viewportSize, animated: !reduceMotion) }
+                        if let plot = scape.plots.first(where: { $0.id == id }) { select(plot) }
                     case nil: resetFromControl()
                     default: break }
                 case let .second(value): handleTap(at: value.location, date: date) }
@@ -689,8 +686,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard let layout, isSceneLive, pendingWorld == nil,
               viewportSize.width > 0, viewportSize.height > 0, let id = focusPlotID else { return }
         focusPlotID = nil
-        guard let plot = layout.scape.plots.first(where: { $0.id == id }) else { return }
-        selectedPlotID = id
+        if let plot = layout.scape.plots.first(where: { $0.id == id }) { select(plot) } }
+    private func select(_ plot: CityPlot) {
+        selectedPlotID = plot.id
         focus(on: plot, viewport: viewportSize, animated: !reduceMotion) }
     private func requestBase(_ demand: CityBaseDemand, layout: RetainedWorld, roadCondition: CityRoadCondition?, background: Bool = false) {
         let key = demand.key
@@ -714,7 +712,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         zoom(by: factor, anchor: CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2), viewport: viewportSize) }
     private func resetFromControl() {
         selectedPlotID = nil
-        resetCamera(viewport: viewportSize, animated: !reduceMotion) }
+        let target = cameraFit(viewport: viewportSize)
+        fittedCamera = target
+        moveCamera(to: target, animated: !reduceMotion) }
     @ViewBuilder
     private func sceneStateChip(refreshState: SnapshotRefreshState, empty: Bool) -> some View {
         let warning = palette.status(.partial)
@@ -853,7 +853,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func zoom(by factor: CGFloat, anchor: CGPoint, viewport: CGSize) {
         editCamera(in: viewport) { $0.zoom(by: factor, anchor: anchor, fittedScale: fittedCamera?.scale) } }
     private func editCamera(in viewport: CGSize, edit: (inout CityCamera) -> Void) {
-        interruptCameraFlight()
+        if let flight = cameraFlight {
+            camera = flight.camera(at: .now)
+            cameraFlight = nil
+            updateBand() }
         var next = camera
         edit(&next)
         next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewport)
@@ -898,18 +901,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
              .ferryPier, .ferryTicketBooth, .abyssMonolith:
             break // Their click bubbles follow the painted entity.
         } }
-    private func resetCamera(viewport: CGSize, animated: Bool) { let target = cameraFit(viewport: viewport)
-        fittedCamera = target
-        moveCamera(to: target, animated: animated) }
     private func moveCamera(to target: CityCamera, animated: Bool) {
         let date = Date(), current = cameraFlight?.camera(at: date) ?? camera
         cameraFlight = animated && target != current ? CityCameraFlight(from: current, to: target, start: date) : nil
-        if cameraFlight == nil { camera = target; updateBand() } }
-    private func interruptCameraFlight() {
-        guard let flight = cameraFlight else { return }
-        camera = flight.camera(at: .now)
-        cameraFlight = nil
-        updateBand() } }
+        if cameraFlight == nil { camera = target; updateBand() } } }
 func paletteDayFraction(date: Date, calendar: Calendar = .current) -> Double {
     let local = date.timeIntervalSinceReferenceDate + Double(calendar.timeZone.secondsFromGMT(for: date)), days = local / 86_400
     return days - floor(days) }

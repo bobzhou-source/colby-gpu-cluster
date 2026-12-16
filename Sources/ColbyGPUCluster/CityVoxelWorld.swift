@@ -11,7 +11,6 @@ private typealias Iso = IsoProjection
 private typealias River = CityScape
 private typealias Boat = CityVoxelWatercraft
 private typealias Port = CityVoxelWaterfront
-private typealias Relief = CityVoxelRuins
 private typealias Field = CityTerrainField
 private typealias Bridge = CityBridge
 private typealias Water = CityWaterline
@@ -44,6 +43,11 @@ extension Voxels {
       (self.x, self.y, self.z, self.w, self.d, self.h, self.color, self.material, self.glow, self.group) = (x, y, z, w, d, h, color, material, glow, group) } }
   mutating func placeBlock(_ p: Block, x: Int = 0, y: Int = 0, z: Int = 0, mirror: Bool = false) {
     box(x + p.x, y + (mirror ? -p.y - p.d : p.y), z + p.z, p.w, p.d, p.h, p.color, material: p.material, emission: p.glow, emissionGroup: p.group) }
+  // Fixed arity keeps moving parts off the heap; draw order breaks depth ties.
+  mutating func joint(_ a: Block, _ b: Block, _ c: Block? = nil) {
+    placeBlock(a)
+    placeBlock(b)
+    if let c { placeBlock(c) } }
   mutating func stamp(_ parts: [Block], x: Int = 0, y: Int = 0, z: Int = 0, mirror: Bool = false) {
     for p in parts { placeBlock(p, x: x, y: y, z: z, mirror: mirror) } }
   mutating func posts(x: Int = 0, y: Int = 0, z: Int, rx: Int, ry: Int, size: Int, height: Int, _ color: UInt32, _ material: CityVoxelMaterial = .metal) {
@@ -355,7 +359,7 @@ enum CityVoxelProps {
     let crown = max(3, 10 - age)
     s.place((-9, -8, 1, 16, 16, 4, cut), (-6, -5, 5, 9, 10, crown, dust), (-6, -4, crown + 5, 5, 8, 2, rim),
             (10, 6, 2, 8, 5, 4, cut), (15, 10, 2, 5, 5, 2, rim))
-    Relief.tuft(&s, x: 25, y: 27, z: 1, size: 5 + age)
+    Ruins.tuft(&s, x: 25, y: 27, z: 1, size: 5 + age)
   } }
   static func floatingIsland(width: Int, depth: Int, variant: Int, waterfall: Bool, era: CityRuntimeEra, crystalCount: Int, rockHeight: Int) -> Voxels { .sculpt { s in
     let rank = era.rawValue, x0 = -width / 2, y0 = -depth / 2, x1 = x0 + width, y1 = y0 + depth
@@ -451,8 +455,7 @@ enum CityVoxelProps {
     for x in stride(from: -10, through: 10, by: 2) { s.paint(x, -1, 13 + abs(x) / 3, 3, 2, 2, .timber(0xF4C75D)) } } }
   static func chasmBounce(width: Int, depth: Int, night: Double) -> [CityPixelLight] { let w = Float(width), d = Float(depth), drop = Float(rockDepth(width, depth)), intensity = 0.15 + 0.39 * Float(night)
     return [.init(position: .init(w * 0.61, d * 0.17, -drop * 0.77), color: 0x8ACDE9, radius: drop * 0.88, intensity: intensity),
-        .init(position: .init(-w * 0.15, d * 0.62, -drop * 0.61), color: 0xB9A6F5, radius: drop * 0.84, intensity: intensity * 0.8)] } }
-extension CityVoxelProps {
+        .init(position: .init(-w * 0.15, d * 0.62, -drop * 0.61), color: 0xB9A6F5, radius: drop * 0.84, intensity: intensity * 0.8)] }
   static func picnicBlanket() -> Voxels { .prop(Model.picnicBlanket) { s, x0, y0, w, d, _ in let check = 5, tones: [UInt32] = [0xC4474A, 0xE59A92, 0xF4E6D2]
     scanTiles(d / check, w / check) { j, i in s.paint(x0 + i * check, y0 + j * check, 0, check, check, 1, Ink(tones[(i & 1) + (j & 1)])) }
     s.lay(0xA9393D, (x0, y0 + d - 1, 0, w, 1, 1), (x0 + w - 1, y0, 0, 1, d, 1))
@@ -495,8 +498,7 @@ extension CityVoxelProps {
     Voxels.corners(x: (-3, 1), y: (-half, half - 1)) { s.paint($0, $1, 0, 1, 1, seat - 1, steel) }
     s.paint(-3, -half, seat - 1, 5, 2 * half, 1, .timber(0xB65B4B)) } }
   static func bistroChairBack() -> Voxels { .prop(Model.bistroChair) { s, x, y, _, _, h in for side in [y, -y - 1] { s.paint(x, side, 0, 1, 1, h, steel) }
-    s.layers(x, y, 1, -2 * y, (h - 4, 3, .timber(0xB65B4B)), (h - 1, 1, .timber(0xCF7A63))) } } }
-extension CityVoxelProps {
+    s.layers(x, y, 1, -2 * y, (h - 4, 3, .timber(0xB65B4B)), (h - 1, 1, .timber(0xCF7A63))) } }
   static let fountainFrames = 4
   static func fountain(frame: Int, glow: UInt8 = 0, pressure: Int = 2, waterOn: Bool = true) -> Voxels { .sculpt { s in
     let size = Model.fountain, a = size.lengthTexels / 2, h = size.heightTexels, stone = Ink.stone(0xBFB29C), lit = Ink.stone(0xD8CCB5), deep = Ink.stone(0x9C907E), pool = Ink.glass(0x6DB7D6, glow / 3)
@@ -1287,10 +1289,8 @@ enum CityVoxelWaterfront {
     return y }
   static func corners(x: Range<Int>, y: Range<Int>) -> [CGPoint] { let x0 = CGFloat(x.lowerBound), x1 = CGFloat(x.upperBound), y0 = CGFloat(y.lowerBound), y1 = CGFloat(y.upperBound)
     return [world(x0, y0), world(x1, y0), world(x1, y1), world(x0, y1)] }
-  static func box(around points: [CGPoint], z0: CGFloat, z1: CGFloat) -> CityWorldBox { let first = points.first ?? .zero
-    var lo = first, hi = first
-    for p in points.dropFirst() { (lo, hi) = (CGPoint(x: min(lo.x, p.x), y: min(lo.y, p.y)), CGPoint(x: max(hi.x, p.x), y: max(hi.y, p.y))) }
-    return CityWorldBox(minX: lo.x, maxX: hi.x, minY: lo.y, maxY: hi.y, minZ: z0, maxZ: z1) }
+  static func box(around points: [CGPoint], z0: CGFloat, z1: CGFloat) -> CityWorldBox { let xs = points.map(\.x), ys = points.map(\.y)
+    return CityWorldBox(minX: xs.min() ?? 0, maxX: xs.max() ?? 0, minY: ys.min() ?? 0, maxY: ys.max() ?? 0, minZ: z0, maxZ: z1) }
   static let quayBox = box(around: corners(x: quayX, y: (quayLandY - 14)..<hullSideY), z0: Water.surfaceZ, z1: 11 / texelsPerWorldUnit)
   static let boothBox = box(around: corners(x: (boothOrigin.x - 1)..<(boothOrigin.x + 11), y: (boothOrigin.y - 3)..<(boothOrigin.y + 11)), z0: 0, z1: CGFloat(boothHeight) / texelsPerWorldUnit)
   static let lanternBox = box(around: corners(x: (lanternBase.x - 1)..<(lanternBase.x + 3), y: (lanternBase.y - 1)..<(lanternBase.y + 3)),

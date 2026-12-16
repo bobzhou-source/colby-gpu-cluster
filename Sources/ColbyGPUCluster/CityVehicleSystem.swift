@@ -3,7 +3,6 @@ import Foundation
 import os
 import SwiftUI
 private func vehicleSeconds(_ date: Date) -> Double { date.timeIntervalSinceReferenceDate }
-func ambientTrafficCount(runningJobs j: [ClusterJob]) -> Int { j.isEmpty ? 0 : min(CityVehicleSystem.AmbientTraffic.maximumDrivers, 4 + j.count * 2) }
 struct CityVehicleHeading: Equatable, Sendable { let angle: Int
   init(direction d: CGVector) { angle = d.dy == 0 && d.dx != 0 ? (d.dx > 0 ? 0 : 8) : d.dx == 0 && d.dy != 0 ? (d.dy > 0 ? 4 : 12)
       : CityVoxelStack.angleStep(heading: atan2(d.dy, d.dx)) }
@@ -1006,7 +1005,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
     return corridors.contains(where: body.intersects) }
   private mutating func prepareAmbient(_ scape: CityScape, _ date: Date, _ still: Bool, _ graph: CityMobilityGraph, phase: Double,
     wrecked: Set<String>, crews: [Car], corridors: [CGRect]) {
-    let traffic = scape.ambientTraffic, count = min(traffic.count, ambientTrafficCount(runningJobs: scape.runningJobs))
+    let jobs = scape.runningJobs, traffic = scape.ambientTraffic, count = min(traffic.count, jobs.isEmpty ? 0 : min(AmbientTraffic.maximumDrivers, 4 + jobs.count * 2))
     if count < ambientCount { for i in count..<ambientCount { setDriver(traffic.id(i), nil) } }
     ambientCount = count
     for i in 0..<count { let id = traffic.id(i)
@@ -1270,7 +1269,7 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       (from, to) = cycle < leg ? (0.06, 0.94) : (0.94, 0.06)
       approach = duration * Double(abs(ferryDock.station - from) / abs(to - from)) }
     var ferry: Car { let dock = ferryDock.station, depart = approach + ferryDockPause, docked = elapsed >= approach && elapsed < depart
-      let station = elapsed < approach ? from + (dock - from) * ease(elapsed / approach) : dock + (to - dock) * ease((elapsed - depart) / (travel - approach))
+      let station = elapsed < approach ? from + (dock - from) * cityEase(elapsed / approach) : dock + (to - dock) * cityEase((elapsed - depart) / (travel - approach))
       let p = ferryPath(station), step: CGFloat = from < to ? 0.016 : -0.016
       return .init(id: "river-ferry", x: p.x, y: p.y, kind: .ferry(ahead: ferryPath(station + step), behind: ferryPath(station - step), station: station),
         reasonText: docked ? "Moored at the dock" : "Crossing the river", portCall: docked ? .docked(remaining: depart - elapsed) : .crossing) } }
@@ -1288,10 +1287,8 @@ struct CityVehicleSystem { struct Dropoff: Equatable, Sendable { let jobID, plot
       ferry.reasonText = "Ferry halted · abyssal surge" }
     return ferry }
   static func ferryPath(_ station: CGFloat) -> CGPoint { if station == ferryDock.station { return ferryDock.mooring }
-    let inset = CityScape.riverHalfWidth(station) - FerryDock.mooringInset, blend = ease(1 - abs(station - ferryDock.station) / 0.11)
+    let inset = CityScape.riverHalfWidth(station) - FerryDock.mooringInset, blend = cityEase(1 - abs(station - ferryDock.station) / 0.11)
     return .init(city: CityScape.riverPoint(station, lateral: ferryDock.side * inset * blend)) }
-  private static func ease(_ fraction: CGFloat) -> CGFloat { let t = max(0, min(1, fraction))
-    return t * t * (3 - 2 * t) }
   struct AmbientTraffic: Sendable { private struct Seed: Sendable { let id: String, route: Int, speed, start, brightness: Double, forward: Bool }
     private let lanes: [(inbound: CityMobilityGraph.Path, outbound: CityMobilityGraph.Path, length: Double)], seeds: [Seed]
     let signature: Int
@@ -1334,7 +1331,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
     let pennant = car.staging?.own == true
     switch car.kind {
     case let .commute(color), let .queued(color):
-      paint = pennant || car.ownAllocation ? marigold : UInt32(color.r.rounded()) << 16 | UInt32(color.g.rounded()) << 8 | UInt32(color.b.rounded())
+      paint = pennant || car.ownAllocation ? marigold : CityVoxelCivic.hex(color)
       jobVehicle = true
     case .pickup: (paint, jobVehicle) = (0xc8aa63, false)
     case .ambient:
@@ -1389,10 +1386,7 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   private static let wheelBands: [[(z: Int, half: Int, height: Int)]] = [
     [(-4,2,1), (-3,3,1), (-2,4,4), (2,3,1), (3,2,1)], [(-5,2,1), (-4,4,2), (-2,5,4), (2,4,2), (4,2,1)], [(-6,2,1), (-5,4,1), (-4,5,2), (-2,6,4), (2,5,2), (4,4,1), (5,2,1)]
   ]
-  private static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 { func channel(_ shift: Int) -> UInt32 {
-      let c = Double((a >> shift) & 255), d = Double((b >> shift) & 255)
-      return UInt32((c + (d - c) * t).rounded()) << shift }
-    return channel(16) | channel(8) | channel(0) }
+  private static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 { CityVoxelCivic.mix(a, b, t) }
   struct Appearance { let paint: UInt32
     fileprivate let style: CityScale.Vehicle, lights: Int, packing, pennant: Bool, trailers: Int, jobVehicle: Bool, response: CityResponse?
     var cacheKey: String { "road-vehicle.\(response?.rawValue ?? style.rawValue).\(paint).\(lights)\(packing ? ".cargo" : "")\(pennant ? ".pennant" : "")\(trailers > 0 ? ".\(trailers)bay" : "")\(jobVehicle && style == .serviceTruck ? ".job" : "")" }

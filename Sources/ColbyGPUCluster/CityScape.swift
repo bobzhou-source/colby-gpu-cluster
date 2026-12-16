@@ -121,7 +121,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             return lanes.count == 2 && CityRandom.stringHash(block.id) & 1 != 0 ? [lanes[1]] : lanes } }
     static func place(snapshot: ClusterSnapshot) -> CityScape {
         let ledger = AllocationLedger(snapshot: snapshot), tiers = Dictionary(grouping: snapshot.nodes) { GPUTier(rawValue: $0.profile) }
-        let ordered = (GPUTier.allCases.map(Optional.some) + [nil]).flatMap { tiers[$0, default: []].sorted(by: byName) }
+        let ordered = (GPUTier.allCases.map(Optional.some) + [nil]).flatMap { tiers[$0, default: []].sorted(by: ClusterNode.nameOrder) }
         let groups = Dictionary(grouping: ordered, by: kind(for:))
         var plots: [CityPlot] = [], blocks: [CityBlock] = [], lanes: [String: [CityLine]] = [:], rows: [Range<Int>] = [], y = firstRowY, end: CGFloat?
         for district in CityDistrict.allCases {
@@ -153,7 +153,6 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         let gpu = blocks.flatMap { lanes[$0.id] ?? [] }, civic = civicStreets(blocks: blocks, worksGate: gate)
         return CityScape(plots: plots, blocks: blocks, allocations: ledger, streets: (gpu, civic),
                          grid: roadGrid(rows.map { blocks[$0] }, lanes, end, gate != nil), worksGate: gate) }
-    fileprivate static func byName(_ a: ClusterNode, _ b: ClusterNode) -> Bool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
     fileprivate typealias RoadGrid = (roads: [CityRoad], boulevardYs: [CGFloat], loops: [CityLine])
     private static func roadGrid(_ rows: [ArraySlice<CityBlock>], _ lanes: [String: [CityLine]], _ end: CGFloat?, _ civic: Bool) -> RoadGrid {
         guard let end else { return ([], [], []) }
@@ -188,12 +187,11 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         while cols > 2 && grid(cols).width > max(width, 70) { cols -= 1 }
         let lot = grid(cols), y = gpuRowsEndY.map { $0 + style.rowGap } ?? firstRowY
         let origin = CGPoint(x: firstBlockX + max(0, width - lot.width).rounded() / 2, y: y)
-        for (index, node) in nodes.sorted(by: byName).enumerated() {
+        for (index, node) in nodes.sorted(by: ClusterNode.nameOrder).enumerated() {
             let (x, y) = lot.origin(index, in: origin).cityPair
             let id = civicPlotID(for: node), site = allocations.sites[id]!, archetype = CivicArchetype(cores: node.cpu?.total, memoryMB: node.memoryMB?.total)
             let span = CGFloat(CityPlot.civicCrystalCount(node) - 2), w = style.width + span, d = style.depth + span * 0.8
-            let treeX: CGFloat = archetype.silo.footprint.contains(CGPoint(x: 20, y: 14.5)) ? 12 : 20
-            var trees = [CGFloat(2), treeX].map { Tree(x: x + $0, y: y + 14.5, size: 0.4) }
+            var trees = [CGFloat(2), archetype.silo.footprint.contains(CGPoint(x: 20, y: 14.5)) ? 12 : 20].map { Tree(x: x + $0, y: y + 14.5, size: 0.4) }
             if archetype == .courtyard { trees.append(.init(x: x + 11, y: y + 8.5, size: Tree.plotSizes.upperBound)) }
             let buildings = (archetype.halls + [archetype.silo]).map {
                 BuildingSpec(ox: $0.x, oy: $0.y, bw: $0.w, bd: $0.d, h: $0.h + CivicArchetype.slabHeight, crackSeed: false, facade: $0.facade) }
@@ -201,11 +199,9 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
                                   mode: site.mode, buildings: buildings, hasCrane: false, trees: trees))
             blocks.append(.init(node: node, district: .civic, plotIDs: [id], bounds: (x, y, w, d))) }
         return CGPoint(x: CityBridge.centerX, y: y - 4) }
-    fileprivate static func blockEntry(for block: CityBlock, worksGate: CGPoint?) -> (CGFloat, CGFloat) {
-        let y = block.bounds.y, betweenCivicRows = block.district == .civic && y - 4 != worksGate?.y
-        return (block.bounds.x + block.bounds.w / 2, y - (betweenCivicRows ? streetWidth : 4)) }
     private static func civicStreets(blocks: [CityBlock], worksGate: CGPoint?) -> [CityLine] { guard let worksGate else { return [] }
-        let entries = blocks.lazy.filter { $0.district == .civic }.map { blockEntry(for: $0, worksGate: worksGate) }
+        let entries = blocks.lazy.filter { $0.district == .civic }.map { b in let y = b.bounds.y
+            return (b.bounds.x + b.bounds.w / 2, y - (y - 4 != worksGate.y ? streetWidth : 4)) }
         let streets = Dictionary(grouping: entries, by: { $0.1 }).sorted { $0.key < $1.key }.map { y, row in
             [(worksGate.x, y)] + row.sorted { $0.0 < $1.0 } }
         return streets.count > 1 ? streets + [streets.map { $0[0] }] : streets }
@@ -398,14 +394,12 @@ struct CityScape: Sendable { let layoutID = UUID()
     private static func smoothstep(_ a: CGFloat, _ b: CGFloat, _ s: CGFloat) -> CGFloat { cityEase((s - a) / (b - a)) }
     private static func riverCalm(_ s: CGFloat) -> CGFloat { smoothstep(0.31, 0.22, s) + smoothstep(0.66, 0.74, s) }
     private static func riverEndTaper(_ s: CGFloat) -> CGFloat { smoothstep(0, 0.06, s) * smoothstep(1, 0.94, s) }
-    private static func riverMeander(_ s: CGFloat) -> CGFloat { let wave = 6 * sin(2 * .pi * 1.5 * s + 0.9) + 2.5 * sin(2 * .pi * 3.3 * s + 2.1)
-        return wave * riverCalm(s) * riverEndTaper(s) }
     static func riverIslandHalfLens(_ s: CGFloat) -> CGFloat { let range = riverIslandRange
         guard range.contains(s) else { return 0 }
         return 2.5 * sin(.pi * (s - range.lowerBound) / (range.upperBound - range.lowerBound)) }
     static let riverIslandLateral: CGFloat = 5
-    static func riverCenter(_ s: CGFloat) -> (x: CGFloat, y: CGFloat) { let y = 28 + 112 * s
-        return (158 - y + riverMeander(s) - 6 * CityBridge.narrows(atRiverY: y), y) }
+    static func riverCenter(_ s: CGFloat) -> (x: CGFloat, y: CGFloat) { let y = 28 + 112 * s, wave = 6 * sin(2 * .pi * 1.5 * s + 0.9) + 2.5 * sin(2 * .pi * 3.3 * s + 2.1)
+        return (158 - y + wave * riverCalm(s) * riverEndTaper(s) - 6 * CityBridge.narrows(atRiverY: y), y) }
     static func riverHalfWidth(_ s: CGFloat) -> CGFloat { let shaped = riverCalm(s) * riverEndTaper(s), braid = 2.5 * smoothstep(0.66, 0.69, s) * smoothstep(0.75, 0.72, s)
         return 10 + (2.2 * sin(2 * .pi * 2.6 * s + 4.0) + braid) * shaped
             - 4 * CityBridge.narrows(atRiverY: 28 + 112 * s) }
@@ -426,7 +420,7 @@ struct CityScape: Sendable { let layoutID = UUID()
     static func riverIslandPolygon() -> CityLine { island }
     // Activity updates reuse all of the atlas geometry.
     static func geometrySignature(of snapshot: ClusterSnapshot) -> String {
-        (snapshot.nodes + snapshot.cpuNodes).sorted(by: CityAtlasLayout.byName).map { node in if node.kind == .cpu { let cores = node.cpu?.total
+        (snapshot.nodes + snapshot.cpuNodes).sorted(by: ClusterNode.nameOrder).map { node in if node.kind == .cpu { let cores = node.cpu?.total
                 return "\(node.name)|cpu|c\(cores ?? -1)|m\(node.memoryMB?.total ?? -1)" }
             let resources = node.gres.map { "\($0.gpuType):\($0.vramGB):\($0.count)" }.joined(separator: ",")
             return "\(node.name)|\(node.profile)|\(resources)"

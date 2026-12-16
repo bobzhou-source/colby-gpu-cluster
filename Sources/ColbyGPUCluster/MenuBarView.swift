@@ -149,21 +149,14 @@ extension GraphicsContext {
     }
 }
 func drawAtlasLine(_ context: GraphicsContext, from: CGPoint, to: CGPoint, ink: Color, width: CGFloat, dash: [CGFloat] = []) {
-    var path = Path()
-    path.move(to: from)
-    path.addLine(to: to)
-    context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: width, dash: dash))
+    context.stroke(Path { $0.cityLine(from, to) }, with: .color(ink), style: StrokeStyle(lineWidth: width, dash: dash))
 }
 func drawAtlasHatch(_ context: GraphicsContext, in band: CGRect, step: CGFloat, ink: Color, lineWidth: CGFloat, crossed: Bool = false) {
     var clipped = context, strokes = Path()
     clipped.clip(to: Path(band))
     for x in stride(from: band.minX - band.height, to: band.maxX, by: step) {
-        strokes.move(to: .init(x: x, y: band.maxY))
-        strokes.addLine(to: .init(x: x + band.height, y: band.minY))
-        if crossed {
-            strokes.move(to: .init(x: x, y: band.minY))
-            strokes.addLine(to: .init(x: x + band.height, y: band.maxY))
-        }
+        strokes.cityLine(.init(x: x, y: band.maxY), .init(x: x + band.height, y: band.minY))
+        if crossed { strokes.cityLine(.init(x: x, y: band.minY), .init(x: x + band.height, y: band.maxY)) }
     }
     clipped.stroke(strokes, with: .color(ink), lineWidth: lineWidth)
 }

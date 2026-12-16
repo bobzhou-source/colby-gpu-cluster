@@ -548,14 +548,10 @@ private struct RaceDrawing {
     private func finish(_ lane: Lane) -> CGFloat { Scale.finishX(lane, rule: race.rule, width: width) }
     private func mid(_ i: Int) -> CGFloat { top + (CGFloat(i) + 0.5) * height }
     private func paper(_ lane: Lane) -> Color { focus == lane.id ? p.elevated : p.surface }
-    private func label(_ text: String, _ size: CGFloat, _ weight: Font.Weight, _ color: Color, _ tracking: CGFloat = 0) -> Text {
-        Text(text).font(p.text(size, weight: weight)).tracking(tracking).foregroundStyle(color)
-    }
     private func shape(_ a: (CGFloat, CGFloat), _ b: (CGFloat, CGFloat), _ d: (CGFloat, CGFloat),
                        _ e: (CGFloat, CGFloat)? = nil, closed: Bool = true) -> Path {
         var path = Path()
-        path.move(to: .init(x: a.0, y: a.1))
-        path.addLine(to: .init(x: b.0, y: b.1))
+        path.cityLine(.init(x: a.0, y: a.1), .init(x: b.0, y: b.1))
         path.addLine(to: .init(x: d.0, y: d.1))
         if let e { path.addLine(to: .init(x: e.0, y: e.1)) }
         if closed { path.closeSubpath() }
@@ -583,7 +579,7 @@ private struct RaceDrawing {
             c.atlasLine(pos, base - (major ? 5 : 2.5), pos, base, major ? p.secondary : p.tertiary, major ? (now ? 1.2 : 0.8) : 0.6)
             guard let title = tick.label else { continue }
             c.atlasLine(pos, top, pos, bottom, now ? p.secondary.opacity(0.75) : p.divider.opacity(0.8), now ? 0.8 : 0.5)
-            let text = c.resolve(label(title, 8.5, now ? .bold : .medium, now ? p.primary : p.tertiary, 0.4))
+            let text = c.resolve(p.ink(title, 8.5, now ? .bold : .medium, now ? p.primary : p.tertiary).tracking(0.4))
             let w = text.measure(in: .init(width: 80, height: 20)).width, left = now ? pos - 1 : min(pos - w / 2, width - 2 - w)
             guard left >= edge + 7 else { continue }
             edge = left + w
@@ -598,9 +594,9 @@ private struct RaceDrawing {
         c.atlasLine(0, base, width, base, p.divider.opacity(0.6), 0.5)
         let rank = Text("\(lane.rank)").font(p.display(16, weight: .bold)).foregroundStyle(first ? p.accent : p.tertiary.opacity(live ? 1 : 0.8))
         c.draw(rank, at: .init(x: 26, y: y), anchor: .center)
-        c.draw(label(lane.name, 11.5, .semibold, p.primary.opacity(live ? 1 : 0.7)), at: .init(x: 38, y: y - 5.5), anchor: .leading)
+        c.draw(p.ink(lane.name, 11.5, .semibold, p.primary.opacity(live ? 1 : 0.7)).tracking(0), at: .init(x: 38, y: y - 5.5), anchor: .leading)
         let note = held ? "QUOTA" : lane.speed.map { "\(RouterText.speed($0)) SPEED" } ?? ""
-        c.draw(label(note, 8, .semibold, (held ? p.status(.busy) : p.tertiary).opacity(presence), 0.5), at: .init(x: 38, y: y + 6.5), anchor: .leading)
+        c.draw(p.ink(note, 8, .semibold, (held ? p.status(.busy) : p.tertiary).opacity(presence)).tracking(0.5), at: .init(x: 38, y: y + 6.5), anchor: .leading)
         let start = x(lane.start), end = finish(lane), scored = max(end, x(lane.scoredEnd)), gap = lane.gaps.first
         let gapEnd = gap.map { max(origin + 8, x($0.seconds)) }, from = min(start, gapEnd ?? origin)
         if start - from > 1 {
@@ -628,7 +624,7 @@ private struct RaceDrawing {
             c.atlasLine(scored, y + 5.5, scored, y + 10, ink, 0.8)
         }
         let inside = lane.startsNow && (gapEnd ?? end) > end, left = inside ? (gapEnd ?? end) + 8 : end + 5
-        let total = c.resolve(label(lane.done, 9.5, first ? .bold : .semibold, first ? p.primary : p.secondary.opacity(live ? 1 : 0.8)))
+        let total = c.resolve(p.ink(lane.done, 9.5, first ? .bold : .semibold, first ? p.primary : p.secondary.opacity(live ? 1 : 0.8)).tracking(0))
         let w = total.measure(in: .init(width: 120, height: 20)).width, fits = left + w <= width - 2
         if fits { c.draw(total, at: .init(x: left, y: y), anchor: .leading) }
         else if start - 6 - w >= (gapEnd ?? origin) + 4 {
@@ -639,7 +635,7 @@ private struct RaceDrawing {
         let a = inside ? left + w + 8 : origin + 5, b = inside ? width - 2 : gapEnd - 5
         let node = (gap.node ?? "gap") + (lane.gaps.count > 1 ? " +\(lane.gaps.count - 1)" : "")
         for title in ["\(node) \(gap.sliceOnly ? "slice" : "idle") \(gap.size)", node] {
-            let text = c.resolve(label(title, 8.5, .bold, p.status(.idle).opacity(presence), 0.2))
+            let text = c.resolve(p.ink(title, 8.5, .bold, p.status(.idle).opacity(presence)).tracking(0.2))
             guard a + text.measure(in: .init(width: 200, height: 20)).width <= b else { continue }
             c.draw(text, at: .init(x: a, y: y), anchor: .leading)
             break
@@ -656,7 +652,7 @@ private struct RaceDrawing {
                 var turned = c
                 turned.translateBy(x: 5, y: (a + b) / 2)
                 turned.rotate(by: .degrees(-90))
-                turned.draw(label("RACE", 7.5, .bold, p.secondary, 1.2), at: .zero, anchor: .center)
+                turned.draw(p.ink("RACE", 7.5, .bold, p.secondary).tracking(1.2), at: .zero, anchor: .center)
             }
             start = i + 1
         }
@@ -666,11 +662,7 @@ private struct RaceDrawing {
             let lane = race.lanes[i], y = mid(i)
             if lane.start <= gun { c.fill(shape((pos, y - 14), (pos + 6, y - 11.5), (pos, y - 9)), with: .color(p.primary)) }
             else {
-                var cross = Path()
-                for d in [CGFloat(3), -3] {
-                    cross.move(to: .init(x: strike - 3, y: y - d))
-                    cross.addLine(to: .init(x: strike + 3, y: y + d))
-                }
+                let cross = Path { for d in [CGFloat(3), -3] { $0.cityLine(.init(x: strike - 3, y: y - d), .init(x: strike + 3, y: y + d)) } }
                 c.stroke(cross, with: .color(paper(lane)), lineWidth: 3.6)
                 c.stroke(cross, with: .color(p.primary), lineWidth: 1.3)
             }

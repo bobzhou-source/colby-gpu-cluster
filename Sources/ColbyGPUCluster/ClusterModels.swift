@@ -4,21 +4,10 @@ enum GPUTier: String, CaseIterable, Sendable {
     case h200, rtxpro6000, a100, l40s, l4, mig, other
     private static let ranks = Dictionary(uniqueKeysWithValues: allCases.enumerated().map { ($0.element.rawValue, $0.offset) })
     static func rank(for profile: String) -> Int { ranks[profile, default: .max] }
-    var shortLabel: String {
-        switch self {
-        case .rtxpro6000: "RTX"
-        case .other: "Other"
-        default: rawValue.uppercased()
-        }
-    }
-    var displayName: String {
-        switch self {
-        case .rtxpro6000: "RTX Pro 6000"
-        case .mig: "MIG slice"
-        case .other: "Other GPU"
-        default: shortLabel
-        }
-    }
+    private static let shortLabels: [Self: String] = [.rtxpro6000: "RTX", .other: "Other"]
+    private static let displayNames: [Self: String] = [.rtxpro6000: "RTX Pro 6000", .mig: "MIG slice", .other: "Other GPU"]
+    var shortLabel: String { Self.shortLabels[self] ?? rawValue.uppercased() }
+    var displayName: String { Self.displayNames[self] ?? shortLabel }
 }
 struct TierEntry: Identifiable, Sendable {
     let node: ClusterNode, gres: GPUResource
@@ -56,12 +45,8 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var startTime: Date?, startEstimate: Date?
     var reqNodes: Set<String>?, schedNodes: Set<String>?
     var requestedNodes: Int?, submittedAt: Date?
-    var holdsAllocation: Bool {
-        switch state {
-        case "RUNNING", "STARTING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "RESIZING": true
-        default: false
-        }
-    }
+    private static let allocationStates: Set = ["RUNNING", "STARTING", "COMPLETING", "CONFIGURING", "SUSPENDED", "STOPPED", "RESIZING"]
+    var holdsAllocation: Bool { Self.allocationStates.contains(state) }
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
     var requestsGPU: Bool { gpuRequests?.contains { $0.count > 0 } == true }
     var queueKind: NodeComputeKind { .forJob(partition: partition, requestsGPU: requestsGPU) }

@@ -157,8 +157,7 @@ struct StimulusField: Equatable, Sendable {
         return lo..<max(lo, hi) }
       let columns = span(a.x, b.x, origin.x, w)
       for y in span(a.y, b.y, origin.y, h) { for x in columns where sealed[y * w + x] != 0 {
-        let r = CGRect(x: origin.x + CGFloat(x) * cell, y: origin.y + CGFloat(y) * cell, width: cell, height: cell)
-        if citySegmentInterval(a, b, r) != nil { return true } } }
+        if citySegmentInterval(a, b, CGRect(x: origin.x + CGFloat(x) * cell, y: origin.y + CGFloat(y) * cell, width: cell, height: cell)) != nil { return true } } }
       return false } } }
 func cityBallistic(_ o: SIMD3<Float>, _ v: SIMD3<Float>, _ t: Float) -> SIMD3<Float> {
   var p = o + v * t; p.z -= 14 * t * t; return p }
@@ -341,8 +340,7 @@ struct Combat: Sendable {
     return ground(xy, i, ord, f) }
   private func ground(_ xy: CGPoint, _ i: Int, _ ord: Int, _ f: WorldField) -> (z: Float, surface: Surface, box: Int32) {
     if ord != 0 { return (Float(f.plotZ[ord]), .ground, -1) }
-    let raw = Int(f.plot[i])
-    if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[raw] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
+    if f.flags[i] & WorldField.walkable != 0 && !f.islandOrd[Int(f.plot[i])] && f.valley?.contains(xy) != true { return (0, .ground, -1) }
     return (f.drop[i], .air, -1) }
   // Intersect the horizontal slab first, then test the height over that interval.
   func crossings(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ field: WorldField?, radius: CGFloat = 0,
@@ -691,6 +689,7 @@ struct WorldField: Sendable {
     origin.cityShift(.init(dx: CGFloat(i % w) + 0.5, dy: CGFloat(i / w) + 0.5), cell) }
   func center(_ i: Int) -> CGPoint { Self.cellCenter(i, w, cell, origin) }
   func inHoseRange(_ a: CGPoint, _ b: CGPoint) -> Bool { a.cityDistance(b) <= 6 * cell }
+  func unpowered(_ id: String) -> Bool { circuitByPlot[id].flatMap { circuits[$0].cells.first }.map { power[$0] == 0 } ?? false }
   func index(_ p: CGPoint) -> Int? { let x = (p.x - origin.x) / cell, y = (p.y - origin.y) / cell
     return x >= 0 && x < CGFloat(w) && y >= 0 && y < CGFloat(h) ? Int(y) * w + Int(x) : nil }
   func exactPlot(_ p: CGPoint, _ i: Int) -> Int { let ord = Int(plot[i])
@@ -786,7 +785,6 @@ struct WorldField: Sendable {
     fire[i] = level }
   func isActive(_ i: Int) -> Bool { activeBits[i >> 6] & (1 << (i & 63)) != 0 }
   mutating func activate(_ i: Int) { if !isActive(i) { activeBits[i >> 6] |= 1 << (i & 63); active.append(Int32(i)) } }
-  mutating func deactivate(_ i: Int) { activeBits[i >> 6] &= ~(1 << (i & 63)) }
   static func decalLevel(_ value: UInt8) -> Int { value < 32 ? 0 : value < 128 ? 1 : 2 }
   mutating func markDecals() { dirtyDecals = true }
   mutating func depositRubble(_ i: Int, _ level: UInt8) { if level == 0 || level > rubble[i] { setRubble(i, level) } }
@@ -1035,8 +1033,7 @@ struct CityRoadNetwork: Sendable { static func sidewalkWidth(forHalf half: CGFlo
         vertices.append(p)
         return id }
       let originID = vertex(origin), junctions = network.intersections.map(\.point) + segments.flatMap { [$0.a, $0.b] } + [origin], sections = segments.map { segment in
-        let ids = Set(junctions.lazy.filter { segment.contains($0) }.map(vertex))
-        return (segment, ids.sorted { segment.station(vertices[$0]) < segment.station(vertices[$1]) }) }
+        return (segment, Set(junctions.lazy.filter { segment.contains($0) }.map(vertex)).sorted { segment.station(vertices[$0]) < segment.station(vertices[$1]) }) }
       var links = [[(Int, CGFloat)]](repeating: [], count: vertices.count)
       for (_, line) in sections { for (a, b) in line.cityEdges where !closures.blocks(vertices[a], vertices[b]) { let length = Self.distance(vertices[a], vertices[b])
           links[a].append((b, length))
@@ -1103,8 +1100,6 @@ func citySegmentCrossing(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint)
 func cityPointSegmentDistance(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
   let dx = b.x - a.x, dy = b.y - a.y, lengthSquared = dx * dx + dy * dy, t = lengthSquared > 0 ? max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared)) : 0
   return hypot(a.x + dx * t - point.x, a.y + dy * t - point.y) }
-func cityStreetIntersectionPoints(scape: CityScape) -> CityLine {
-  (scape.localStreets + scape.arterials.map(\.points)).flatMap { $0 } + scape.roadNetwork.intersections.map(\.point.cityPair) }
 struct CityOccupancy: Sendable, Equatable {
   enum Tag: String, Sendable, Hashable, CaseIterable { case road, avenue, river, bridge, parkingLot, parkingDriveway, parkingStall, plot, plotCore
     case building, shop, tree, lamp, intersection, lotCorner, campground, campClearing, woodland, terrain, prop, parkedCar, activity, fixture
@@ -1203,7 +1198,8 @@ extension CityOccupancy { static let propBlockers: [Tag: CGFloat] = [
       if !plot.isCivic { for p in Props.festivalPoleBases(for: plot) { register(center: p.cityPair, half: Props.festivalPoleHalf, tag: .fixture) } }
     }
     if let gate = scape.worksGate { for pier in Props.worksGatePiers(gate: gate) { register(rect: pier, tag: .fixture) } }
-    for point in cityStreetIntersectionPoints(scape: scape) { register(center: point, half: 0.5, tag: .intersection) } } }
+    let corners = (scape.localStreets + scape.arterials.map(\.points)).flatMap { $0 } + scape.roadNetwork.intersections.map(\.point.cityPair)
+    for point in corners { register(center: point, half: 0.5, tag: .intersection) } } }
 struct CityPlacementPlan: Sendable, Equatable { private typealias Model = CityVoxelProps
   struct Prop: Sendable, Equatable { typealias Extent = (halfX: CGFloat, halfY: CGFloat, height: CGFloat)
     static let bench = Model.bench().worldExtent, hydrant = Model.hydrant().worldExtent, mailbox = Model.mailbox().worldExtent
@@ -1801,8 +1797,7 @@ struct CitySceneStaticPaths { static let campClearingRadius: CGFloat = 6.0, camp
     var ground = bounds.cityInset(-16)
     if let rim = CityWorldLayout.valleyBounds(plots: plots.filter(\.isCivic), ground: ground, gate: nil) {
       let pivot = CityVoxelTitan.center(in: ground), home = CityVoxelTitan.resting.worldBox(at: pivot).footprint.cityCenter
-      let meadow = CityVoxelGolemMeadow.footprint(center: home)
-      ground.size.height += max(0, ceil(rim.maxY + 2 - meadow.minY)) }
+      ground.size.height += max(0, ceil(rim.maxY + 2 - CityVoxelGolemMeadow.footprint(center: home).minY)) }
     return ground }
   static func projectedCorners(_ r: CGRect, z: CGFloat = 0) -> [CGPoint] { func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { IsoProjection.project(x, y, z) }
     return [p(r.minX, r.minY), p(r.maxX, r.minY), p(r.maxX, r.maxY), p(r.minX, r.maxY)] }
@@ -1841,8 +1836,7 @@ extension Combat {
     let r = field.plotRects[Int(ord)], room = self.room
     guard room > 0 else { return }
     let count = min(max(1, room - 1), Int(ceil(min(strength, 2) * 14))), z = Float(field.plotZ[Int(ord)])
-    let front = pos(CGPoint(x: r.midX, y: max(r.midY, r.maxY - 3)), z)
-    guard let center = berth(front, field, r) else { return }
+    guard let center = berth(pos(CGPoint(x: r.midX, y: max(r.midY, r.maxY - 3)), z), field, r) else { return }
     var rng = SplitMix64(state: UInt64(step) ^ UInt64(ord)), n = 0
     for i in 0..<(count * 5) where n < count { let angle = Float(i) * 2.399963 + Float(rng.next() & 15) * 0.01, radius = sqrt(Float(i)) * 0.61
       guard let p = dry(center + SIMD3(cos(angle) * radius, sin(angle) * radius, 0), field, r) else { continue }
@@ -1936,8 +1930,7 @@ extension Combat {
     var best = Int.max, score: Float = 0
     for i in z.blueprint where removing ? f.sealed[i] > 0 && f.barrierRefs[i] == 1 : f.sealed[i] < 255 {
       let p = pos(f.center(i), b.p.z), risk = removing ? 0 : threats[tile(p)]?.count(where: { distance(p, $0) <= 6 }) ?? 0
-      let breach = f.flags[i] & WorldField.walled != 0 && f.sealed[i] < 200
-      let rank = Float(1 + risk) * (breach ? 2 : 1) / (1 + distance(b.p, p))
+      let rank = Float(1 + risk) * (f.flags[i] & WorldField.walled != 0 && f.sealed[i] < 200 ? 2 : 1) / (1 + distance(b.p, p))
       if rank > score || rank == score && i < best { (best, score) = (i, rank) } }
     guard best != Int.max else { return false }
     b.tactic = .build; b.aim = nil
@@ -2033,8 +2026,7 @@ extension Combat {
             } else { b.desired = serviceMove(&b, to: p, f, bounds, step); if b.load == 2 { b.tactic = .bag } } }
         } else if b.kind == .worker {
           let p = pos(f.center(c.target), b.p.z), u = unit(xy(p - pos(c.position(1), 0)))
-          let shifted = p + SIMD3(-u.y, u.x, 0) * (b.member == 0 ? -0.38 : 0.38)
-          let goal = dry(shifted, f, bounds) ?? berth(p, f, bounds)
+          let goal = dry(p + SIMD3(-u.y, u.x, 0) * (b.member == 0 ? -0.38 : 0.38), f, bounds) ?? berth(p, f, bounds)
           b.target = -1; b.aim = goal.map { distance($0, b.p) <= 0.24 } == true ? p : nil; b.tactic = b.aim == nil ? .advance : .hold
           if let goal, b.aim == nil { b.desired = serviceMove(&b, to: goal, f, bounds, step, speed: 2.8) }
         } else if b.kind == .fireman {
@@ -2086,8 +2078,7 @@ extension Combat {
     if b.surface == .wall || b.surface == .mantle { return }
     if b.surface == .roof, goal.z < b.p.z - 0.4, prey == nil || d < 4 || distance(b.prev, b.p) < 0.1 {
       b.jump = .init(dir.x * 4, dir.y * 4, 2); b.tactic = .lunge; return }
-    let toe = b.p + SIMD3(dir.x, dir.y, 0) * min(2.2, d)
-    if let i = sweep(b.p, toe, f, walls: false)?.cell, f.sealed[i] > 0 {
+    if let i = sweep(b.p, b.p + SIMD3(dir.x, dir.y, 0) * min(2.2, d), f, walls: false)?.cell, f.sealed[i] > 0 {
       b.tactic = .pound; work[i, default: (0, b.id, false)].damage += 12; work[i]?.body = b.id; return }
     let close = prey != nil && d < 2.2 && abs(goal.z - b.p.z) < 0.9 && !blocked(b.p + Self.chest, goal + Self.chest)
     let lunging = b.tactic == .lunge && b.cooldown == 3
@@ -2096,8 +2087,7 @@ extension Combat {
       if o.kind == .runner && o.turn < 0 { bodies[prey].turn = step + 2; emit(.bite, b.p + Self.chest, o.p + Self.chest, step, o.id) }
       if o.kind.crew { impulses.append(.init(o: o.p, dir: dir, radius: 0.6, force: 3, damage: 1, body: o.id)) }
     } else if close && b.cooldown == 0 { b.tactic = .lunge; b.cooldown = 4; b.desired = dir * min(6, (d - 0.5) / Self.dt); return }
-    let reach = b.p + SIMD3(dir.x, dir.y, 0) * min(2, d)
-    b.tactic = blocked(b.p + Self.chest, reach + Self.chest) ? .pound : .hunt
+    b.tactic = blocked(b.p + Self.chest, b.p + SIMD3(dir.x, dir.y, 0) * min(2, d) + Self.chest) ? .pound : .hunt
     let speed: Float = close ? min(3, max(0, d - 0.5) / Self.dt) : 3
     b.desired = b.surface == .roof ? dir * 1.4 : movement(b, to: goal, speed: speed, f, limit) + separate + pack * (0.15 / max(1, neighbors)) }
   private mutating func soldier(_ b: inout Body, crew c: Crew, field f: WorldField, bounds r: CGRect?, zone z: Containment?, step: Int, seed: UInt64) {
@@ -2114,8 +2104,7 @@ extension Combat {
     b.aim = b.kind == .hazmat ? nil : thermal ?? victim.map { $0.p + Self.chest }
     b.target = thermal == nil && b.kind != .hazmat ? victim.map { Int32($0.id) } ?? -1 : -1
     let from = gate(c, f, thermal == nil ? r : nil), center = r.map { pos($0.cityCenter, from.z) } ?? from
-    let progress = max(0, 1 - Float(alive) / Float(max(1, spawned[ord] ?? alive)))
-    let formation = station(from, center: center, member: b.member) + (center - from) * progress
+    let formation = station(from, center: center, member: b.member) + (center - from) * max(0, 1 - Float(alive) / Float(max(1, spawned[ord] ?? alive)))
     let finish = z?.recovered == true, target = thermal ?? victim?.p
     let p = target ?? formation, shot = thermal ?? p + Self.chest, dir = unit(xy(p - b.p)), range = hypot(distance(b.p, p), shot.z - muzzle.z)
     let cover = target != nil && blocked(muzzle, shot), kite = thermal == nil && nearest < 1.6 && !blocked(muzzle, near + Self.chest)
@@ -2131,8 +2120,7 @@ extension Combat {
       emit(.blast, muzzle, shot, step, b.id); b.cooldown = 6
       if thermal == nil { impulses.append(.init(o: b.p, dir: dir, radius: 5, force: 11, damage: 2, cone: true)) }
     } else if range <= 14 || thermal != nil { var rng = SplitMix64(state: seed ^ UInt64(step) ^ UInt64(b.id))
-      let chance = (0.85 - 0.04 * min(range, 14) - (victim?.surface == .wall ? 0.15 : 0)) * (kite ? 0.5 : 1)
-      let hit = Float(rng.next() >> 40) / 16_777_216 < chance
+      let hit = Float(rng.next() >> 40) / 16_777_216 < (0.85 - 0.04 * min(range, 14) - (victim?.surface == .wall ? 0.15 : 0)) * (kite ? 0.5 : 1)
       emit(hit ? .rifle : .miss, muzzle, shot + (hit ? .zero : SIMD3(dir.x, dir.y, 0.24) * 1.4), step, b.id)
       b.cooldown = 2
       if hit, let victim, thermal == nil { impulses.append(.init(o: victim.p, dir: dir, radius: 0.6, force: 6, damage: 1, body: victim.id)) } } } }

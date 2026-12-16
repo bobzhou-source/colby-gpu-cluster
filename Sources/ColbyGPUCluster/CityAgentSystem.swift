@@ -183,7 +183,6 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
     var returned: Bool { packEnd != nil && pose.state == .work }
     func facing(_ p: CGPoint) -> AgentHeading { .from(dx: p.x - point.x, dy: p.y - point.y) }
     var ownerID: String? { if dog, case let .promenade(.park, slot) = job { "dogwalker-\(slot)" } else { activity?.partnerID } }
-    var onlooker: CGPoint? { free && !moving && deferred == nil && closing == nil ? watch?.0.center : nil }
     var atHome: Bool { guard !moving, !leavingLeisure, leisureDoor == nil || pose.dwell == .infinity, let p = activity else { return false }
       return home == nil || (node == home && (point == p.point || point.cityDistance(p.point) < (p.kind == .dogWalk ? 2.5 : 0.65))) }
     init(_ id: String, _ role: AgentArchetype, _ job: Job) { (self.id, self.role, self.job, seed) = (id, role, job, cityStableByteHash(id)) } }
@@ -427,7 +426,6 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       a.spill = i; taken.insert(i)
       go(a, i, "Heading out to celebrate at the café and plaza", 9, .idle, "Taking a celebratory café break", emote: "emote.coffee") } }
   private func handler(_ a: Agent) -> Agent? { a.dog ? a.ownerID.flatMap { agents[$0] } : nil }
-  private func handlerGoal(_ a: Agent) -> Int? { handler(a).flatMap { $0.refuge ?? origin($0) } }
   func react(to directives: CityWorldDirectives, layout: CityFantasyLayout, wet: Bool, at date: Date) { let f = directives.fantasy
     var changed = false
     func visit(_ site: CGPoint?, _ spots: [CityFantasyLayout.StudySpot], _ reason: String, _ linger: Double, pets: Bool = true) {
@@ -830,7 +828,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
           if a.evacuation != nil { resume(a) }
           else if (reroute || checked), let trip = a.deferred, checked || !a.waiting || !closing { send(a, trip) }
           continue }
-        let new = a.evacuation != warning, goal = handlerGoal(a)
+        let new = a.evacuation != warning, goal = handler(a).flatMap { $0.refuge ?? origin($0) }
         guard new || reroute || goal != nil && goal != a.refuge else { continue }
         if !new, let i = a.refuge, goal == nil || goal == i, !a.indoors || healthy(graph.nodes[i]),
            stimuli.isRefuge(nodePoint(i), from: a.point) { continue }
@@ -953,7 +951,7 @@ final class CityAgentSystem { private typealias Node = CityNavGraph.Node
       go(a, loop[(offset % n + n) % n], "Jogging around the campground", 0, .walk, plot: a.plotID) } }
   private func publish(_ date: Date) {
     frames = []; frames.reserveCapacity(roster.count + 56)
-    for a in roster { let rebirth = golem(a), incident = a.onlooker
+    for a in roster { let rebirth = golem(a), incident = a.free && !a.moving && a.deferred == nil && a.closing == nil ? a.watch?.0.center : nil
       if let c = a.camp, a.packEnd == nil && handedOff.contains(c) { continue }
       let focus = a.courtier && !a.moving ? stimuli.king?.court.throne : a.danger ? nil : incident ?? rebirth ?? saucer(a)
       let home = a.atHome, activity = home && a.free && a.closing == nil && rebirth == nil ? a.activity : nil
@@ -1241,7 +1239,6 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
     let memoryMoved = currentMemory != memoryTransit
     if memoryMoved { memoryTransit = currentMemory }
     func free(_ id: String) -> Bool { transit[id] == nil && memoryTransit[id] == nil && shifts[id] == nil }
-    func spare(_ id: String) -> Bool { free(id) && !roster.operators.contains(id) }
     func show(_ id: String, _ role: AgentArchetype, _ pose: CityActivityActor, _ location: CitizenLocation) {
       visible.append(.init(id: id, role: role, pose: pose, managedByLedger: true))
       shifts[id] = location }
@@ -1258,7 +1255,7 @@ final class CrewLedger { private typealias Places = [String: CitizenLocation]
         guard let job = p.jobID, let id = crews[job]?.members.first, case .queued? = roster.posts[id], free(id) else { continue }
         show(id, c.role, p, .queued(c.id))
       } else if let plot = p.plotID, (p.kind == .telemetry || !roster.stalls.contains(plot)),
-                let id = roster.members[plot]?.last(where: spare) {
+                let id = roster.members[plot]?.last(where: { free($0) && !roster.operators.contains($0) }) {
         show(id, c.role, p, p.kind == .telemetry && p.state == .walk ? .walking(c.id) : .repairing(c.id)) } }
     if startDate == nil { startDate = date }
     let time = beat ?? date.timeIntervalSince(startDate ?? date)

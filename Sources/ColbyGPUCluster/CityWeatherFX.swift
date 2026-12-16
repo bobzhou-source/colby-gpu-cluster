@@ -30,12 +30,11 @@ enum CityPalette {
         if key >= 2_000 { return sample(t: Double(key - 2_000) / 10_000) }
         if key >= 1_000 { return sample(t: Double(key - 1_000) / 90) }
         return sample(t: Double(key) / 96) }
-    private typealias Stop = (time: Double, colors: Int, tint: Double, night: Double)
     private static let colors: [(top: RGB, horizon: RGB)] = [
         (.init(r: 19, g: 25, b: 52), .init(r: 40, g: 54, b: 92)), (.init(r: 112, g: 132, b: 168), .init(r: 238, g: 178, b: 140)),
         (.init(r: 147, g: 184, b: 204), CalmCityStyle.paper), (.init(r: 132, g: 150, b: 176), .init(r: 238, g: 192, b: 134)),
         (.init(r: 70, g: 80, b: 124), .init(r: 214, g: 128, b: 102)), ]
-    private static let stops: [Stop] = [
+    private static let stops: [(time: Double, colors: Int, tint: Double, night: Double)] = [
         (0, 0, 0.18, 1), (0.18, 0, 0.15, 0.82), (0.24, 1, 0.22, 0.50), (0.285, 2, 0.16, 0.18), (0.34, 2, 0.06, 0.03), (0.50, 2, 0, 0),
         (0.66, 2, 0.04, 0.02), (0.735, 3, 0.20, 0.10), (0.775, 4, 0.20, 0.42), (0.82, 0, 0.16, 0.78), (0.88, 0, 0.18, 1), (1, 0, 0.18, 1), ]
     static func sample(t: Double) -> Sample {
@@ -112,11 +111,10 @@ enum CityWeatherFX {
             let halfWidth = rx + abs(slant) + block
             guard visible.intersects(CGRect(x: p.x - halfWidth, y: p.y - ry, width: 2 * halfWidth, height: 2 * ry + block)) else { continue }
             let rows = Int(ry / block)
-            var path = Path()
-            for row in -rows...rows {
+            let path = Path { for row in -rows...rows {
                 let y = CGFloat(row) * block, t = y / ry, half = rx * sqrt(max(0, 1 - t * t)), middle = p.x + t * slant
                 let left = grid.snap(middle - half), right = grid.snap(middle + half)
-                if right > left { path.addRect(grid.rect(left, p.y + y, right - left, block)) } }
+                if right > left { $0.addRect(grid.rect(left, p.y + y, right - left, block)) } } }
             var shade = context
             shade.opacity *= s.alpha * visibility * (0.42 + 0.23 * s.darkness) * CityBayer.castGain
             shade.fill(path, with: .tiledImage(cloudDither, scale: block)) } }
@@ -210,11 +208,10 @@ enum CityWeatherFX {
             guard alpha > 0.02 else { continue }
             let p = IsoProjection.project(r.center.x, r.center.y, r.z)
             let rx = r.radius * IsoProjection.s * sqrt(2), columns = Int(rx * 0.72 / fxTexel)
-            var wave = Path()
-            for column in -columns...columns {
+            let wave = Path { for column in -columns...columns {
                 let x = CGFloat(column) * fxTexel, y = rx * squash * sqrt(max(0, 1 - x * x / (rx * rx)))
-                wave.addRect(grid.rect(p.x + x, p.y + y, fxTexel, fxTexel))
-                if column <= 0 { wave.addRect(grid.rect(p.x + x, p.y - y, fxTexel, fxTexel)) } }
+                $0.addRect(grid.rect(p.x + x, p.y + y, fxTexel, fxTexel))
+                if column <= 0 { $0.addRect(grid.rect(p.x + x, p.y - y, fxTexel, fxTexel)) } } }
             fill(&context, wave, pigment, alpha) } }
     private static func boltBucket(_ time: TimeInterval) -> Int { Int(floor(time / lightningWindow)) }
     static func lightningPrefersTitan(time: TimeInterval) -> Bool { (boltBucket(time) / 4).isMultiple(of: 2) }
@@ -301,13 +298,9 @@ enum CityWeatherFX {
     static func drawFirefly(context: inout GraphicsContext, at p: CGPoint, tint: Color, alpha: Double) {
         guard alpha > 0.02 else { return }
         let core = grid.rect(p.x - block, p.y - block, 2 * block, 2 * block)
-        var halo = Path(), wick = Path()
-        halo.addRect(core.insetBy(dx: -block, dy: 0))
-        halo.addRect(core.insetBy(dx: 0, dy: -block))
-        grid.addCell(&wick, at: p, cells: 2)
-        context.fill(halo, with: .color(tint.opacity(alpha * 0.22)))
+        context.fill(Path { $0.addRects([core.insetBy(dx: -block, dy: 0), core.insetBy(dx: 0, dy: -block)]) }, with: .color(tint.opacity(alpha * 0.22)))
         context.fill(Path(core), with: .color(tint.opacity(alpha * 0.72)))
-        fill(&context, wick, Ink.paper, alpha) }
+        fill(&context, Path { grid.addCell(&$0, at: p, cells: 2) }, Ink.paper, alpha) }
     static func drawDomeArcs(context: inout GraphicsContext, center: CGPoint, radius: CGFloat, time: TimeInterval) {
         guard radius > 1, radius.isFinite else { return }
         let core = RGB.mix(Ink.paper, Ink.water, 0.25), reach = min(radius, 80) / 7
@@ -317,9 +310,7 @@ enum CityWeatherFX {
             for segment in 0..<7 {
                 let jag = noise(arc, segment + Int(time * 4)) - 0.5
                 let q = CGPoint(x: p.x + cos(a) * reach + jag * 3, y: p.y + sin(a) * reach * squash)
-                var path = Path()
-                CityPixelGrid.detail.addLine(&path, from: p, to: q, dash: 4, gap: 2, phase: segment * 3)
-                fill(&context, path, core, 0.76 - Double(segment) * 0.08)
+                fill(&context, Path { CityPixelGrid.detail.addLine(&$0, from: p, to: q, dash: 4, gap: 2, phase: segment * 3) }, core, 0.76 - Double(segment) * 0.08)
                 p = q
             } } }
     enum ExhaustHeat: Equatable { case cool, warm, ember
@@ -352,11 +343,10 @@ enum CityWeatherFX {
     static func drawArrivalDust(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress)
         guard alpha > 0.02 else { return }
-        var path = Path()
-        for i in 0..<22 {
+        let path = Path { for i in 0..<22 {
             let angle = Double(i) * 2.399963, radius = (1.5 + progress * 7) * (0.35 + noise(i, 2) * 0.75)
             let size = i.isMultiple(of: 3) ? block : fxTexel
-            path.addRect(grid.rect(p.x + cos(angle) * radius, p.y + sin(angle) * radius * squash, size, size)) }
+            $0.addRect(grid.rect(p.x + cos(angle) * radius, p.y + sin(angle) * radius * squash, size, size)) } }
         fill(&context, path, .mix(Ink.road, Ink.paper, 0.4), alpha * 0.65) }
     static func drawEntranceFlare(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress), height = max(fxTexel, grid.snap(8 + unit(progress) * 18))
@@ -371,9 +361,8 @@ enum CityWeatherFX {
         guard alpha > 0.02 else { return }
         for i in 0..<3 {
             let x = p.x + CGFloat(i - 1) * (4 + progress * 6), y = p.y - (progress * 14 + CGFloat(i) * 2)
-            var path = Path()
-            for (dx, dy, width): (CGFloat, CGFloat, CGFloat) in [(0, 0, 2), (3, 0, 2), (0, 1, 5), (1, 2, 3), (2, 3, 1)] {
-                path.addRect(grid.rect(x + dx * block, y + dy * block, width * block, block)) }
+            let path = Path { for (dx, dy, width): (CGFloat, CGFloat, CGFloat) in [(0, 0, 2), (3, 0, 2), (0, 1, 5), (1, 2, 3), (2, 3, 1)] {
+                $0.addRect(grid.rect(x + dx * block, y + dy * block, width * block, block)) } }
             fill(&context, path, Ink.coral, alpha * (1 - Double(i) * 0.15)) } }
     static func drawHornSpark(context: inout GraphicsContext, at p: CGPoint, progress: Double) {
         let alpha = 1 - unit(progress), radius = 2 + unit(progress) * 8
@@ -506,15 +495,11 @@ struct CityPixelGrid {
         guard rx > 0, ry > 0 else { return }
         let grid = rx > 55 || ry > 29 ? Self(pitch: 16 * texel) : rx > 8 ? effect : detail
         for (x, y, alpha) in [(1.0, 1.0, 0.18), (0.73, 0.71, 0.31), (0.45, 0.45, 0.43)] {
-            var path = Path()
-            grid.addDisc(&path, at: p, rx: rx * x, ry: ry * y, fringe: x == 1)
-            context.fill(path, with: .color(color.opacity(alpha))) } }
+            context.fill(Path { grid.addDisc(&$0, at: p, rx: rx * x, ry: ry * y, fringe: x == 1) }, with: .color(color.opacity(alpha))) } }
     func fillShaft(_ context: inout GraphicsContext, from start: CGPoint, to end: CGPoint, near: CGVector, far: CGVector, color: Color, bands: [Double]) {
         func corner(_ t: CGFloat, _ sign: CGFloat) -> CGPoint {
             let x = start.x + (end.x - start.x) * t, y = start.y + (end.y - start.y) * t
             return CGPoint(x: x + (near.dx + (far.dx - near.dx) * t) * sign, y: y + (near.dy + (far.dy - near.dy) * t) * sign) }
         for (i, alpha) in bands.enumerated() where alpha > 0 {
             let lo = CGFloat(i) / CGFloat(bands.count), hi = CGFloat(i + 1) / CGFloat(bands.count)
-            var path = Path()
-            addWedge(&path, corner(lo, -1), corner(lo, 1), corner(hi, 1), corner(hi, -1))
-            context.fill(path, with: .color(color.opacity(alpha))) } } }
+            context.fill(Path { addWedge(&$0, corner(lo, -1), corner(lo, 1), corner(hi, 1), corner(hi, -1)) }, with: .color(color.opacity(alpha))) } } }

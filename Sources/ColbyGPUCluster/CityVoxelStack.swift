@@ -157,9 +157,7 @@ struct CityVoxelStack: Sendable {
         boxes = carved }
     func reflectingY(_ reflect: Bool) -> Self {
         guard reflect else { return self }
-        var result = self
-        result.boxes = boxes.map { $0.transformed(sign: SIMD3(1, -1, 1)) }
-        return result }
+        return .sculpt(self) { s in s.boxes = boxes.map { $0.transformed(sign: SIMD3(1, -1, 1)) } } }
 
     /// Rebase coarse-authored geometry onto the native texel grid before
     /// composing it with an actor. Bounds can be rescaled in place.

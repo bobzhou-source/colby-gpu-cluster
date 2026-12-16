@@ -144,8 +144,7 @@ struct CityNavGraph: Sendable {
         route(start, estimate: { _ in 0 }, allows: allowingEdge, goal: reaching) }
     private func route(_ start: Int, estimate: (Node) -> CGFloat, allows: (Node, Node) -> Bool, goal: (Node) -> Bool, reverse: Bool = true) -> [Int]? {
         guard nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
-        let adjacency = neighbors
-        let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { adjacency[$0] },
+        let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { neighbors[$0] },
             cost: { a, b in allows(nodes[a], nodes[b]) ? (b, nodes[a].point.cityDistance(nodes[b].point)) : nil },
             estimate: { estimate(nodes[$0]) }, goal: { goal(nodes[$0]) })
         guard let last = tree.destination else { return nil }
@@ -262,15 +261,13 @@ struct CityNavGraph: Sendable {
                 _ = add(blend(center, p, i.isMultiple(of: 2) ? 2.2 : 2.6), .park) } }
         for r in surface.activities { _ = chain(perimeter(r.insetBy(dx: -0.7, dy: -0.7), pitch: 1.3), kind: .park) }
         for id in nodes.indices where nodes[id].kind != .bridge { connect(id) }
-        let hubPoint = CGPoint(x: deck.maxX + CityRoadNetwork.landingOffset, y: CityBridge.join.y)
         var largest = Set<Int>(), visited = [Bool](repeating: false, count: nodes.count)
         for id in nodes.indices where !visited[id] {
             let group = component(id)
             if group.count > largest.count { largest = group }
             for member in group { visited[member] = true } }
-        let hubKinds: Set<Kind> = [.sidewalk, .bridge, .crosswalk]
-        let hub = largest.lazy.filter { [nodes] in hubKinds.contains(nodes[$0].kind) }
-            .map { [nodes] in (nodes[$0].point.cityDistance(hubPoint), $0) }.min(by: <)?.1
+        let hub = largest.lazy.filter { [nodes] in [Kind.sidewalk, .bridge, .crosswalk].contains(nodes[$0].kind) }
+            .map { [nodes] in (nodes[$0].point.cityDistance(CGPoint(x: deck.maxX + CityRoadNetwork.landingOffset, y: CityBridge.join.y)), $0) }.min(by: <)?.1
         if let hub {
             transitHub = hub
             nodes[hub].kind = .transit

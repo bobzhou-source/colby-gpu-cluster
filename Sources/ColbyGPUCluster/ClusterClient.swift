@@ -946,8 +946,6 @@ private struct HubSSEDecoder {
     }
     private enum EventName { case snapshot, watch }
     private static let limit = HubSocketClient.maximumPayloadBytes
-    // Permit the longest legal data line plus its field prefix and an initial BOM.
-    private static let lineLimit = limit + 9
     private var line = Data(), eventData = Data()
     private var hasData = false, firstLine = true, skipLF = false
     private var eventName: EventName?
@@ -966,7 +964,8 @@ private struct HubSSEDecoder {
                 }
             }
             let end = bytes[cursor...].firstIndex { $0 == 10 || $0 == 13 } ?? bytes.endIndex
-            guard end - cursor <= Self.lineLimit - line.count else { throw HubSocketError.payloadTooLarge }
+            // Permit the longest legal data line plus its field prefix and an initial BOM.
+            guard end - cursor <= Self.limit + 9 - line.count else { throw HubSocketError.payloadTooLarge }
             line.append(contentsOf: bytes[cursor..<end])
             if end == bytes.endIndex { return }
             try endLine(emit: emit)
