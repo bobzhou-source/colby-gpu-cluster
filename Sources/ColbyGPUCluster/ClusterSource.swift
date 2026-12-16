@@ -192,12 +192,9 @@ enum StatusFeedMapper {
         let schema = document["schema"] as? String
         guard schema == supportedSchema else { throw StatusFeedError.unsupportedSchema(schema) }
         let timestamp = ISO8601Parsing.date(document["generated_at"])
-        let gpuRows = document["nodes"] as? [Any], cpuRows = document["cpu_nodes"] as? [Any]
         let jobs = document["jobs"] as? [Any], cpuJobs = document["cpu_jobs"] as? [Any]
-        if localPath != nil {
-            guard timestamp != nil, gpuRows != nil || cpuRows != nil,
-                  gpuRows != nil || document["nodes"] == nil,
-                  cpuRows != nil || document["cpu_nodes"] == nil else { throw StatusFeedError.invalidSnapshot }
+        if localPath != nil, timestamp == nil || (document["nodes"] == nil && document["cpu_nodes"] == nil) {
+            throw StatusFeedError.invalidSnapshot
         }
         let telemetry: GPUTelemetrySnapshot?
         if let payload = document["mleh_telemetry"], !(payload is NSNull) {
@@ -207,11 +204,16 @@ enum StatusFeedMapper {
         let incomplete = (document["incomplete"] as? [Any] ?? []).compactMap(string)
         let coverage = document["coverage"].map { ($0 as? [String: Any] ?? [:]).compactMapValues(sectionCoverage(from:)) }
         let usageReported = !incomplete.contains("capacity.nodes")
-        let allNodes = (gpuRows ?? []).compactMap { node(from: $0, telemetry: telemetry, usageReported: usageReported) }
-        let cpuOnly = (cpuRows ?? []).compactMap { node(from: $0, telemetry: nil, usageReported: usageReported, explicitCPU: true) }
-        if localPath != nil, allNodes.count != (gpuRows?.count ?? 0) || cpuOnly.count != (cpuRows?.count ?? 0) {
-            throw StatusFeedError.invalidSnapshot
+        func readNodes(_ key: String, explicitCPU: Bool = false) throws -> [ClusterNode] {
+            guard let raw = document[key] else { return [] }
+            let rows = raw as? [Any]
+            let nodes = (rows ?? []).compactMap { node(from: $0, usageReported: usageReported, explicitCPU: explicitCPU) }
+            if localPath != nil, nodes.count != rows?.count { throw StatusFeedError.invalidSnapshot }
+            return nodes
         }
+        var allNodes = try readNodes("nodes")
+        let cpuOnly = try readNodes("cpu_nodes", explicitCPU: true)
+        updateVRAM(in: &allNodes, from: telemetry, sortResources: true)
         var nodes = allNodes.filter { $0.kind == .gpu }
         let gpuNames = Set(nodes.map(\.name))
         var names = gpuNames
@@ -231,7 +233,7 @@ enum StatusFeedMapper {
         let cpuPending = hasCPUJobs ? SlurmParser.splitPendingJobs(cpuQueue) { _ in .cpu }.cpu : pending.cpu
         let scope = string(document["jobs_scope"]), jobCoverage = coverage?["jobs"]
         let published = (cpuJobs != nil || (jobs != nil && scope != "owned_running_gpu"))
-            && !incomplete.contains("snapshot.jobs") && (coverage == nil || (jobCoverage?.status == .complete && jobCoverage?.observedAt != nil))
+            && !incomplete.contains("snapshot.jobs") && (coverage == nil || jobCoverage?.isObserved == true)
         let leases = (document["mleh_leases"] ?? document["leases"]) as? [Any]
         let stale = (document["stale_leases"] ?? document["mleh_stale_leases"]) as? [Any]
         let staleLeases = stale?.compactMap { lease(from: $0) }
@@ -261,40 +263,30 @@ enum StatusFeedMapper {
         return SnapshotSectionCoverage(status: status, observedAt: ISO8601Parsing.date(row["observed_at"]),
                                        partitions: (row["partitions"] as? [Any])?.compactMap(string))
     }
-    private static func node(from raw: Any, telemetry: GPUTelemetrySnapshot?, usageReported: Bool, explicitCPU: Bool = false) -> ClusterNode? {
-        guard let entry = raw as? [String: Any],
-              let name = string(entry["name"]),
-              !name.isEmpty else { return nil }
+    private static func node(from raw: Any, usageReported: Bool, explicitCPU: Bool) -> ClusterNode? {
+        guard let entry = raw as? [String: Any], let name = string(entry["name"]) else { return nil }
         let partitions = (entry["partitions"] as? [String] ?? []).flatMap { SlurmParser.partitionNames($0[...]) }
         let legacyTotal = integer(entry["gpus_total"]) ?? integer(entry["gpus"])
-        let modernResources = (entry["gpus"] as? [Any] ?? []).compactMap { raw -> (String, Int, Int?)? in
-            guard let gres = raw as? [String: Any],
-                  let total = integer(gres["total"]), total > 0 else { return nil }
-            let used = usageReported ? integer(gres["used"]) : nil
-            return (string(gres["type"]) ?? "GPU", total, used)
+        var gres = (entry["gpus"] as? [Any] ?? []).compactMap { raw -> GPUResource? in
+            guard let row = raw as? [String: Any], let total = integer(row["total"]), total > 0 else { return nil }
+            return GPUHardwareProfile.resource(string(row["type"]) ?? "GPU", count: total,
+                                               used: usageReported ? integer(row["used"]) : nil)
         }
-        let resources = !modernResources.isEmpty ? modernResources : legacyTotal.flatMap { total in
-            total > 0 ? [(string(entry["gpu_type"]) ?? "Unknown", total, usageReported ? integer(entry["gpus_used"]) : nil)] : nil
-        } ?? []
-        guard !explicitCPU || resources.isEmpty else { return nil }
-        if resources.isEmpty, !explicitCPU {
+        if gres.isEmpty, let total = legacyTotal, total > 0 {
+            gres.append(GPUHardwareProfile.resource(string(entry["gpu_type"]) ?? "Unknown", count: total,
+                                                   used: usageReported ? integer(entry["gpus_used"]) : nil))
+        }
+        guard !explicitCPU || gres.isEmpty else { return nil }
+        if gres.isEmpty, !explicitCPU {
             let cpuPartition = !partitions.isEmpty && partitions.allSatisfy { ["normal", "debug"].contains($0.lowercased()) }
             guard legacyTotal == 0 || cpuPartition else { return nil }
         }
-        let readings = telemetry?.nodes[name]?.devices ?? []
-        let gres = resources.map { type, total, used in
-            var resource = GPUHardwareProfile.resource(type, count: total, used: used)
-            if let vram = measuredVRAM(type, profile: resource.profile, count: resources.count, devices: readings) {
-                resource.vramGB = vram
-            }
-            return resource
-        }.sorted(by: GPUResource.primaryFirst)
-        let rawState = string(entry["state"]), state = rawState ?? "unknown"
-        let (status, label) = statusAndLabel(forFeedState: state, reason: string(entry["reason"]))
-        return ClusterNode(name: name, gres: gres, state: baseState(state), status: status, stateLabel: label, jobs: [],
+        let rawState = string(entry["state"])
+        let (state, status, label) = feedNodeState(rawState ?? "unknown", reason: string(entry["reason"]))
+        return ClusterNode(name: name, gres: gres, state: state, status: status, stateLabel: label, jobs: [],
             cpu: allocation(total: entry["cpus_total"], allocated: entry["cpus_alloc"], idle: entry["cpus_idle"]),
             memoryMB: allocation(total: entry["mem_total_mb"], allocated: entry["mem_alloc_mb"]),
-            kind: resources.isEmpty ? .cpu : .gpu, partitions: partitions,
+            kind: gres.isEmpty ? .cpu : .gpu, partitions: partitions,
             lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
             schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]), trend: trend(entry["trend"]))
     }
@@ -306,21 +298,19 @@ enum StatusFeedMapper {
         return trend == NodeTrend() ? nil : trend
     }
     private static func boundedNumber(_ raw: Any?, upper: Double = 1) -> Double? {
-        guard let value = jsonNumber(raw), value.isFinite else { return nil }
-        return min(upper, max(0, value))
+        jsonNumber(raw).map { min(upper, max(0, $0)) }
     }
     private static func jobEnd(_ raw: Any?) -> Date? {
         if let epoch = jsonNumber(raw) ?? string(raw).flatMap(Double.init), epoch.isFinite { return Date(timeIntervalSince1970: epoch) }
         return ISO8601Parsing.date(raw)
     }
-    private static func measuredVRAM(_ type: String, profile: String, count: Int, devices: [GPUDeviceTelemetry]) -> Double? {
-        guard !devices.isEmpty else { return nil }
-        let key = type.lowercased().filter { $0.isLetter || $0.isNumber }
+    private static func measuredVRAM(_ resource: GPUResource, count: Int, devices: [GPUDeviceTelemetry]) -> Double? {
+        let key = resource.gpuType.lowercased().filter { $0.isLetter || $0.isNumber }
         var first: Double?
         for device in devices {
             if key != "gpu" || count != 1 {
                 let name = device.name.lowercased()
-                guard (profile == "mig" || !name.contains("mig")),
+                guard (resource.profile == "mig" || !name.contains("mig")),
                       name.filter({ $0.isLetter || $0.isNumber }).contains(key) else { continue }
             }
             guard let value = device.memoryTotalMiB, value.isFinite else { return nil }
@@ -331,16 +321,22 @@ enum StatusFeedMapper {
     }
     static func enrichingVRAM(_ snapshot: ClusterSnapshot, with telemetry: GPUTelemetrySnapshot) -> ClusterSnapshot {
         var enriched = snapshot
-        for (i, node) in snapshot.nodes.enumerated() {
-            guard let devices = telemetry.nodes[node.name]?.devices else { continue }
-            for (j, resource) in node.gres.enumerated() {
-                if let value = measuredVRAM(resource.gpuType, profile: resource.profile, count: node.gres.count,
-                                            devices: devices), value != resource.vramGB {
-                    enriched.nodes[i].gres[j].vramGB = value
+        updateVRAM(in: &enriched.nodes, from: telemetry)
+        return enriched
+    }
+    private static func updateVRAM(in nodes: inout [ClusterNode], from telemetry: GPUTelemetrySnapshot?, sortResources: Bool = false) {
+        for i in nodes.indices {
+            let count = nodes[i].gres.count
+            if let devices = telemetry?.nodes[nodes[i].name]?.devices, !devices.isEmpty {
+                for j in 0..<count {
+                    let resource = nodes[i].gres[j]
+                    if let value = measuredVRAM(resource, count: count, devices: devices), value != resource.vramGB {
+                        nodes[i].gres[j].vramGB = value
+                    }
                 }
             }
+            if sortResources, count > 1 { nodes[i].gres.sort(by: GPUResource.primaryFirst) }
         }
-        return enriched
     }
     private static func allocation(total: Any?, allocated: Any?, idle: Any? = nil) -> SchedulerAllocation? {
         .reported(total: integer(total), allocated: integer(allocated), idle: integer(idle))
@@ -354,11 +350,11 @@ enum StatusFeedMapper {
               let state = string(entry["state"]) else { return nil }
         let jobState = string(entry["current_job_state"]), successorID = identifier(entry["successor_job_id"])
         if requireTerminal {
-            guard let jobState, terminalSlurmStates.contains(jobState.uppercased()) else { return nil }
-            if successorID != nil {
-                guard let successor = string(entry["successor_job_state"]),
-                      terminalSlurmStates.contains(successor.uppercased()) else { return nil }
+            func isTerminal(_ value: String?) -> Bool {
+                value.map { terminalSlurmStates.contains($0.uppercased()) } == true
             }
+            guard isTerminal(jobState),
+                  successorID == nil || isTerminal(string(entry["successor_job_state"])) else { return nil }
         }
         return SnapshotLease(
             id: id, profile: string(entry["profile"]), state: state, jobID: identifier(entry["current_job_id"]),
@@ -378,10 +374,7 @@ enum StatusFeedMapper {
             id: id, user: string(entry["user"]) ?? "", name: string(entry["name"]) ?? "", state: state,
             elapsedSeconds: elapsed, limitSeconds: limit, remainingSeconds: ClusterJob.remaining(elapsed: elapsed, limit: limit),
             nodeList: nodeList(entry["nodes"]), reason: SlurmParser.jobReason(string(entry["reason"]) ?? ""), gpuRequests: gpuRequests,
-            partition: string(entry["partition"]).flatMap {
-                let partitions = SlurmParser.partitionNames($0[...])
-                return partitions.isEmpty ? nil : partitions.joined(separator: ",")
-            },
+            partition: string(entry["partition"]).flatMap { SlurmParser.jobPartition($0[...]) },
             cpus: integer(entry["cpus"]).flatMap { $0 >= 0 ? $0 : nil },
             memoryMB: integer(entry["mem_mb"]).flatMap { $0 >= 0 ? $0 : nil },
             dependency: string(entry["dependency"]),
@@ -409,11 +402,17 @@ enum StatusFeedMapper {
         }
     }
     private static let stateDecorations = SlurmParser.stateFlagCharacters.union(.whitespacesAndNewlines)
-    static func statusAndLabel(forFeedState rawState: String, reason: String?) -> (NodeStatus, String) {
+    fileprivate static func feedNodeState(_ rawState: String, reason: String?) -> (String, NodeStatus, String) {
+        let base = (rawState.split(separator: "+", maxSplits: 1).first ?? "")
+            .trimmingCharacters(in: stateDecorations).lowercased()
+        let state = switch base {
+        case "mix": "mixed"
+        case "alloc": "allocated"
+        default: base
+        }
         let compact = rawState.prefix { $0 != "+" }
         let suffix = compact.reversed().prefix { $0.unicodeScalars.allSatisfy(stateDecorations.contains) }
-        if suffix.contains("*") { return (.drain, "Not responding") }
-        let state = baseState(rawState)
+        if suffix.contains("*") { return (state, .drain, "Not responding") }
         var blocked = unavailableLabel(state)
         if blocked == nil {
             if suffix.contains("$") { blocked = "Maintenance" }
@@ -429,25 +428,16 @@ enum StatusFeedMapper {
             switch flag {
             case "": continue
             case "planned": planned = true
-            case "not_responding": return (.drain, "Not responding")
+            case "not_responding": return (state, .drain, "Not responding")
             default:
                 if let label = unavailableLabel(flag) { blocked = blocked ?? label } else { unknownFlag = true }
             }
         }
-        if let blocked { return (.drain, blocked) }
-        if unknownFlag { return (.unknown, reason ?? rawState.capitalized) }
+        if let blocked { return (state, .drain, blocked) }
+        if unknownFlag { return (state, .unknown, reason ?? rawState.capitalized) }
         let completing = rawState.trimmingCharacters(in: .whitespacesAndNewlines).last == "+"
         let (status, label) = baseStatusAndLabel(completing ? "completing" : state, reason: reason)
-        return (status, planned ? "\(label) · held for a queued job" : label)
-    }
-    static func baseState(_ rawState: String) -> String {
-        let state = (rawState.split(separator: "+", maxSplits: 1).first ?? "")
-            .trimmingCharacters(in: stateDecorations).lowercased()
-        switch state {
-        case "mix": return "mixed"
-        case "alloc": return "allocated"
-        default: return state
-        }
+        return (state, status, planned ? "\(label) · held for a queued job" : label)
     }
     private static func unavailableLabel(_ state: String) -> String? {
         switch state {
@@ -464,17 +454,10 @@ enum StatusFeedMapper {
         }
     }
     private static func baseStatusAndLabel(_ state: String, reason: String?) -> (NodeStatus, String) {
-        switch state {
-        case "idle": return (.idle, "Idle")
-        case "mixed": return (.partial, "Partial")
-        case "allocated": return (.busy, "Allocated")
-        case "completing": return (.busy, "Completing")
-        case "planned": return (.busy, "Held for a queued job")
-        case "": return (.unknown, "Unknown")
-        default:
-            if let reason, !reason.isEmpty { return (.unknown, reason) }
-            return (.unknown, state.capitalized)
-        }
+        if let presentation = allocationPresentation(state) { return presentation }
+        if state == "planned" { return (.busy, "Held for a queued job") }
+        if state.isEmpty { return (.unknown, "Unknown") }
+        return (.unknown, reason.flatMap { $0.isEmpty ? nil : $0 } ?? state.capitalized)
     }
     private static func string(_ raw: Any?) -> String? {
         guard let text = raw as? String else { return nil }
@@ -482,11 +465,21 @@ enum StatusFeedMapper {
         return trimmed.isEmpty ? nil : trimmed
     }
     private static func identifier(_ raw: Any?) -> String? { string(raw) ?? integer(raw).map(String.init) }
-    private static func integer(_ raw: Any?) -> Int? { jsonNumber(raw).flatMap(Int.init(exactly:)) }
 }
+private func allocationPresentation(_ state: String) -> (NodeStatus, String)? {
+    switch state {
+    case "idle": (.idle, "Idle")
+    case "mix", "mixed": (.partial, "Partial")
+    case "alloc", "allocated": (.busy, "Allocated")
+    case "completing": (.busy, "Completing")
+    default: nil
+    }
+}
+private func integer(_ raw: Any?) -> Int? { jsonNumber(raw).flatMap(Int.init(exactly:)) }
 private func jsonNumber(_ raw: Any?) -> Double? {
     guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-    return number.doubleValue
+    let value = number.doubleValue
+    return value.isFinite ? value : nil
 }
 enum ISO8601Parsing {
     private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -567,11 +560,11 @@ enum GPUTelemetryReader {
             guard !name.isEmpty else { continue }
             if result[name] == nil { result[name] = GPUNodeTelemetry(name: name, devices: []) }
             for case let device as Row in row["gpus"] as? [Any] ?? [] {
-                let index = jsonNumber(device["index"]).flatMap(Int.init(exactly:)).flatMap { $0 >= 0 ? $0 : nil }
+                let index = integer(device["index"]).flatMap { $0 >= 0 ? $0 : nil }
                 // Repeated indexed devices represent the same physical GPU.
                 if let index, !seen[name, default: []].insert(index).inserted { continue }
                 func metric(_ field: String, valid: (Double) -> Bool = { $0 >= 0 }) -> Double? {
-                    jsonNumber(device[field]).flatMap { $0.isFinite && valid($0) ? $0 : nil }
+                    jsonNumber(device[field]).flatMap { valid($0) ? $0 : nil }
                 }
                 result[name]?.devices.append(GPUDeviceTelemetry(
                     index: index, name: ClusterIdentity.trimmed(device["name"] as? String ?? ""),
@@ -623,22 +616,21 @@ enum ClusterSnapshotCache {
         guard !snapshot.hasMissingHubSchedulerData, snapshot.generatedAt.timeIntervalSinceReferenceDate.isFinite else { return false }
         var nodeNames = Set<String>()
         var total = 0
-        for node in snapshot.nodes {
-            guard node.kind == .gpu, !node.name.isEmpty,
-                  nodeNames.insert(node.name).inserted, !node.gres.isEmpty else { return false }
-            for resource in node.gres {
-                guard resource.count >= 0 else { return false }
-                if let used = resource.used, !(0...resource.count).contains(used) { return false }
-                let (sum, overflow) = total.addingReportingOverflow(resource.count)
-                guard !overflow else { return false }
-                total = sum
+        func validNodes(_ nodes: [ClusterNode], kind: NodeComputeKind) -> Bool {
+            for node in nodes {
+                guard node.kind == kind, !node.name.isEmpty, nodeNames.insert(node.name).inserted,
+                      node.gres.isEmpty == (kind == .cpu) else { return false }
+                for resource in node.gres {
+                    guard resource.count >= 0 else { return false }
+                    if let used = resource.used, !(0...resource.count).contains(used) { return false }
+                    let (sum, overflow) = total.addingReportingOverflow(resource.count)
+                    guard !overflow else { return false }
+                    total = sum
+                }
             }
+            return true
         }
-        for node in snapshot.cpuNodes {
-            guard node.kind == .cpu, !node.name.isEmpty,
-                  nodeNames.insert(node.name).inserted, node.gres.isEmpty else { return false }
-        }
-        return true
+        return validNodes(snapshot.nodes, kind: .gpu) && validNodes(snapshot.cpuNodes, kind: .cpu)
     }
 }
 enum HTMLStatusPageMapper {
@@ -650,13 +642,11 @@ enum HTMLStatusPageMapper {
         guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
             throw StatusFeedError.unreadableHTML
         }
-        guard let body = firstMatch(#"<tbody[^>]*>(.*?)</tbody>"#, in: html) else { throw StatusFeedError.unreadableHTML }
-        var nodes: [ClusterNode] = []
-        for row in allMatches(#"<tr[^>]*>(.*?)</tr>"#, in: body) {
-            let cells = allMatches(#"<td[^>]*>(.*?)</td>"#, in: row).map(plainText)
-            guard cells.count >= 4, !cells[0].isEmpty,
-                  let node = node(name: cells[0], state: cells[1], total: cells[2], allocated: cells[3]) else { continue }
-            nodes.append(node)
+        guard let body = html.firstMatch(of: #/(?is)<tbody[^>]*>(.*?)</tbody>/#)?.1 else { throw StatusFeedError.unreadableHTML }
+        var nodes = body.matches(of: #/(?is)<tr[^>]*>(.*?)</tr>/#).compactMap { row -> ClusterNode? in
+            let cells = row.1.matches(of: #/(?is)<td[^>]*>(.*?)</td>/#).map { plainText($0.1) }
+            guard cells.count >= 4, !cells[0].isEmpty else { return nil }
+            return node(name: cells[0], state: cells[1], total: cells[2], allocated: cells[3])
         }
         nodes.sort(by: ClusterNode.availabilityOrder)
         let generatedAt = lastUpdated(in: html) ?? now
@@ -667,8 +657,8 @@ enum HTMLStatusPageMapper {
         guard !totals.isEmpty else { return nil }
         let used = Dictionary(resources(allocated).map { ($0.type.lowercased(), $0.count) }, uniquingKeysWith: +)
         let gres = totals.map { GPUHardwareProfile.resource($0.type, count: $0.count, used: used[$0.type.lowercased()] ?? 0) }
-        let (status, label) = StatusFeedMapper.statusAndLabel(forFeedState: rawState, reason: nil)
-        return ClusterNode(name: name, gres: gres, state: StatusFeedMapper.baseState(rawState), status: status, stateLabel: label, jobs: [])
+        let (state, status, label) = StatusFeedMapper.feedNodeState(rawState, reason: nil)
+        return ClusterNode(name: name, gres: gres, state: state, status: status, stateLabel: label, jobs: [])
     }
     private static func resources(_ cell: String) -> [(type: String, count: Int)] {
         cell.split(separator: ",").compactMap { part in
@@ -678,32 +668,18 @@ enum HTMLStatusPageMapper {
         }
     }
     private static func lastUpdated(in html: String) -> Date? {
-        guard let stamp = firstMatch(#"Last Updated:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})"#, in: html) else { return nil }
+        guard let stamp = html.firstMatch(of: #/(?i)Last Updated:\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/#)?.1 else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "America/New_York")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.date(from: stamp)
+        return formatter.date(from: String(stamp))
     }
-    private static func plainText(_ fragment: String) -> String {
+    private static func plainText(_ fragment: Substring) -> String {
         fragment.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&amp;", with: "&")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    private static func firstMatch(_ pattern: String, in text: String) -> String? {
-        let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
-        guard let match = regex?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let capture = Range(match.range(at: 1), in: text) else { return nil }
-        return String(text[capture])
-    }
-    private static func allMatches(_ pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return [] }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.matches(in: text, range: range).compactMap { match in
-            guard match.numberOfRanges > 1, let captured = Range(match.range(at: 1), in: text) else { return nil }
-            return String(text[captured])
-        }
     }
 }
 
@@ -903,17 +879,15 @@ enum SlurmParser {
             let kind: NodeComputeKind = gres.isEmpty ? .cpu : .gpu
             let (status, label): (NodeStatus, String) = switch state {
             case _ where kind == .cpu && rawState.hasSuffix("*"): (.drain, "Not responding")
-            case "idle": (.idle, "Idle")
-            case "mix", "mixed": (.partial, "Partial")
-            case "alloc", "allocated": (.busy, "Allocated")
-            case "comp", "completing": (.busy, "Completing")
             case "drain", "drng", "drned", "draining", "drained", "resv", "reserved",
                  "down", "maint", "boot", "reboot", "fail", "failing": (.drain, state.capitalized)
-            default: (.unknown, allPartitions && fields.count >= 9 && !field(8).isEmpty
-                ? field(8) : state.isEmpty ? "Unknown" : state.capitalized)
+            default: allocationPresentation(state == "comp" ? "completing" : state)
+                ?? (.unknown, allPartitions && fields.count >= 9 && !field(8).isEmpty
+                    ? field(8) : state.isEmpty ? "Unknown" : state.capitalized)
             }
             let cpu = fields.count > 4 ? cpuAllocation(fields[4]) : nil
-            let memory = fields.count > 5 ? allocation(total: fields[5], allocated: fields.count > 6 ? fields[6] : "") : nil
+            let memory = SchedulerAllocation.reported(total: fields.count > 5 ? Int(field(5)) : nil,
+                                                      allocated: fields.count > 6 ? Int(field(6)) : nil)
             return ClusterNode(name: name, gres: gres, state: state, status: status, stateLabel: label,
                                jobs: [], cpu: cpu, memoryMB: memory, kind: kind, partitions: partitions)
         }
@@ -925,15 +899,16 @@ enum SlurmParser {
             return name.isEmpty || name == "(null)" || name == "N/A" ? nil : name
         }
     }
+    fileprivate static func jobPartition(_ text: Substring) -> String? {
+        let partitions = partitionNames(text)
+        return partitions.isEmpty ? nil : partitions.joined(separator: ",")
+    }
     private static func cpuAllocation(_ text: Substring) -> SchedulerAllocation? {
         // CPUsState is allocated/idle/other/total. Other cores are not free.
         let fields = text.split(separator: "/", omittingEmptySubsequences: false)
         guard fields.count == 4 else { return nil }
-        return allocation(total: fields[3], allocated: fields[0], idle: fields[1])
-    }
-    private static func allocation(total: Substring, allocated: Substring, idle: Substring = "") -> SchedulerAllocation? {
-        func number(_ field: Substring) -> Int? { Int(field.trimmingCharacters(in: .whitespaces)) }
-        return .reported(total: number(total), allocated: number(allocated), idle: number(idle))
+        func number(_ index: Int) -> Int? { Int(fields[index].trimmingCharacters(in: .whitespaces)) }
+        return .reported(total: number(3), allocated: number(0), idle: number(1))
     }
     static let stateFlagCharacters = CharacterSet(charactersIn: "*~#%!@^-$+")
     private static func parseGRES(_ text: Substring) -> [String?: JobGPURequest] {
@@ -1011,7 +986,6 @@ enum SlurmParser {
             let elapsed = parseDuration(String(fields[4])), limit = parseDuration(String(fields[5]))
             // Old captures used a node count in place of GRES.
             let gres = field(all || fields.count == 9 ? 6 : fields.count - 1)
-            let partitions = all ? partitionNames(fields[9]) : []
             let cpus = all ? Int(field(10)).flatMap { $0 >= 0 ? $0 : nil } : nil
             func optional(_ i: Int) -> String? { all && fields.indices.contains(i) ? schedulerValue(field(i)) : nil }
             let state = jobState(field(3)), pending = state == "PENDING", start = optional(18).flatMap(schedulerDate)
@@ -1020,7 +994,7 @@ enum SlurmParser {
                 limitSeconds: limit, remainingSeconds: ClusterJob.remaining(elapsed: elapsed, limit: limit),
                 nodeList: field(7), reason: jobReason(field(8)),
                 gpuRequests: Int(gres) == nil ? parseJobGPURequests(gres) : nil,
-                partition: partitions.isEmpty ? nil : partitions.joined(separator: ","), cpus: cpus,
+                partition: all ? jobPartition(fields[9]) : nil, cpus: cpus,
                 memoryMB: all ? memoryRequestMB(fields[11], cpus: cpus) : nil, dependency: optional(12), reservation: optional(13),
                 startTime: pending ? nil : start, startEstimate: pending ? start : nil,
                 reqNodes: optional(15).flatMap(placement), schedNodes: optional(16).flatMap(placement),

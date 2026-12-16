@@ -15,6 +15,9 @@ final class CityVoxelActorModel: Sendable { let stack: Voxels, angle: Int, scale
     let pitch = scale / Voxels.groundTexelsPerWorldUnit, offset = IsoProjection.project(CGFloat(p.x) * pitch, CGFloat(p.y) * pitch, CGFloat(p.z) * pitch)
     return .init(x: anchor.x + offset.x, y: anchor.y + offset.y) }
   fileprivate static func socket(_ p: XYZ, yaw: Int, at pivot: XYZ, density: CGFloat) -> XYZ { pivot + Voxels.rotated(p, angle: yaw) / Float(density) }
+  fileprivate static func socket(_ p: XYZ, yaw: Int, at pivot: CityWorldAnchor, scale: CGFloat) -> CityWorldAnchor {
+    let local = Voxels.rotated(p, angle: yaw), pitch = scale / Voxels.groundTexelsPerWorldUnit
+    return .init(x: pivot.x + CGFloat(local.x) * pitch, y: pivot.y + CGFloat(local.y) * pitch, z: pivot.z + CGFloat(local.z) * pitch) }
   final class Library: @unchecked Sendable {
     private let cache = NSCache<NSString, ActorModel>()
     init(capacity: Int) { cache.countLimit = capacity }
@@ -39,8 +42,7 @@ struct CityVoxelHelicopter {
   var key: String { "crew.air.\(fire).\(bank).\(rotor).\(strobe)" }
   private func roll(_ y: Int) -> Int { (y * bank + (y * bank < 0 ? -5 : 5)) / 10 + abs(bank) }
   func socket(_ x: Int, _ y: Int, _ z: Int, at a: CityWorldAnchor, angle: Int) -> CityWorldAnchor {
-    let p = Voxels.rotated(XYZ(Float(x), Float(y), Float(z + roll(y))), angle: angle), u = Self.scale / Voxels.groundTexelsPerWorldUnit
-    return .init(x: a.x + CGFloat(p.x) * u, y: a.y + CGFloat(p.y) * u, z: a.z + CGFloat(p.z) * u) }
+    ActorModel.socket(.init(Float(x), Float(y), Float(z + roll(y))), yaw: angle, at: a, scale: Self.scale) }
   func sculpt() -> Voxels { .sculpt { s in
     let hull: UInt32 = fire ? 0xC63038 : 0x65744B, edge: UInt32 = fire ? 0xF05A47 : 0x88936A, belly: UInt32 = fire ? 0xF4EFE0 : 0x454F3A
     let ink: UInt32 = 0x272C35, frame: UInt32 = fire ? 0xE6DCCD : 0x38423B, glass: UInt32 = fire ? 0x386A85 : 0x395F62
@@ -301,10 +303,9 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       return (shoulder, (x + 1, y, z + 6, 2, lift - 6), (x + 2, y, z + lift, 2, 2), false)
     case .shamblePallid: let high = side == (stride < 0 ? 1 : -1), lane = y + side + sway, wrist = z + (high ? 8 : 1)
       return ((x, y, z + 4, 3, 4), (x + 2, lane, min(wrist, z + 5), high ? 5 : 7, 4), (x + (high ? 7 : 9), lane, wrist, 3, 2), false)
-    case .shambleZombie where outbreak: let strike = -side * stride, lane = y + sway, reach = 8 + 3 * strike, elbow = z + 4 + 2 * strike
-      return ((x - 1, lane, z + 3, 3, 5), (x + 1, lane, elbow, reach - 1, 2), (x + reach, lane, elbow + strike, 3, 3), false)
-    case .shambleZombie: let reach = 6 - side * stride, forearm = z + 4 + side + (beat & 1), lane = y + sway
-      return ((x - 1, lane, z + 3, 3, 4), (x + 1, lane, forearm, reach - 1, 2), (x + reach, lane, forearm, 2, 2), false)
+    case .shambleZombie: let frothing = outbreak, strike = -side * stride, lane = y + sway
+      let reach = frothing ? 8 + 3 * strike : 6 + strike, elbow = z + 4 + (frothing ? 2 * strike : side + (beat & 1)), handSize = frothing ? 3 : 2
+      return ((x - 1, lane, z + 3, 3, frothing ? 5 : 4), (x + 1, lane, elbow, reach - 1, 2), (x + reach, lane, elbow + (frothing ? strike : 0), handSize, handSize), false)
     case .carcosaTrance: let lane = y + sway, hand = (side < 0 ? -2 : 0) + sway
       return ((x - 1, lane, z + 3, 3, 3), (x + 1, lane, z + 1, 3, 2), (x + 3, hand, z + 2, 2, 1), false)
     case .studyInspect: return ((x, y, z + 4, 2, 3), (x + 1, y, z + 4, 4, 2), (x + 5, y, z + 5, 1, 2), false)
@@ -357,12 +358,10 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       s.box(x + 3, -1, z + 3 + beat, phone ? 1 : 2, 2, phone ? 3 : 2, phone ? 0x2F3446 : Self.cream) } }
   private static let canopy: [(x: Int, y: Int, z: Int, width: Int, light: Bool)] = { var runs: [(Int, Int, Int, Int, Bool)] = []
     for (z, radius) in [8, 7, 5, 3].enumerated() { Voxels.roundRows(radius, step: 1) { y, half in
-        func light(_ x: Int) -> Bool { let angle = atan2(Double(y) + 0.5, Double(x) + 0.5)
-          return Int(floor((angle / .pi + 1) * 4)) & 1 == 1 }
-        var start = -half, pale = light(-half)
-        for x in (1 - half)...half where x == half || light(x) != pale { runs.append((1 + start, 2 + y, z, x - start, pale))
-          start = x
-          pale.toggle() } } }
+        equalRuns(in: -half..<half, value: { x in
+          let angle = atan2(Double(y) + 0.5, Double(x) + 0.5)
+          return Int(floor((angle / .pi + 1) * 4)) & 1 == 1
+        }) { x, width, pale in runs.append((1 + x, 2 + y, z, width, pale)) } } }
     return runs }()
   private func umbrella(_ s: inout Voxels) { let z = Scale.umbrellaHeightTexels - 5 + bob, panel = Self.coats[variant & 7]
     s.box(1, 4, waist + 7, 1, 1, z - waist - 7, Self.ink, material: .metal)
@@ -374,12 +373,13 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     .init(2, -3, 2, 2, 2, 2, fur), .init(3, -2, 3, 1, 1, 1, 0xEC8973), .init(2, 1, 2, 2, 2, 2, fur), .init(3, 1, 3, 1, 1, 1, 0xEC8973)]
   private func dog(_ s: inout Voxels) { let fur = Self.fur, white = Self.white, saddle: UInt32 = variant == 0 ? 0xD27E34 : 0x39313A, sitting = state == .sit, base = jump, body = base + 2 + bob
     if sitting { s.joint(.init(-5, -3, 0, 6, 6, 3, fur), .init(-5, -3, 2, 5, 6, 1, saddle), .init(-1, -3, 2, 5, 6, 3, fur))
-      s.joint(.init(3, -2, 1, 1, 4, 4, white), .init(-6, -1 + stride, 0, 1, 2, 2, fur))
-      for y in [-3, 1] { s.box(2, y, 0, 3, 2, 1, white) } } else { for (x, y, diagonal) in [(-5, -3, 1), (-5, 1, -1), (1, -3, -1), (1, 1, 1)] {
+    } else { for (x, y, diagonal) in [(-5, -3, 1), (-5, 1, -1), (1, -3, -1), (1, 1, 1)] {
         let swing = walking ? 2 * diagonal * stride : state == .cheer ? (x > 0 ? 1 : -1) : 0, lift = walking && beat == (diagonal == 1 ? 3 : 1) ? 1 : 0
         s.joint(.init(x + swing, y, base + lift, 2, 2, body - base - lift, fur), .init(x + swing, y, base + lift, 2, 2, 1, white)) }
-      s.joint(.init(-6, -3, body, 10, 6, 3, fur), .init(-6, -3, body + 2, 8, 6, 1, saddle))
-      s.joint(.init(3, -2, body, 1, 4, 2, white), .init(10 - Scale.corgiLengthTexels, -1 + stride, body + 1, 1, 2, 2, fur)) }
+      s.joint(.init(-6, -3, body, 10, 6, 3, fur), .init(-6, -3, body + 2, 8, 6, 1, saddle)) }
+    s.joint(.init(3, -2, sitting ? 1 : body, 1, 4, sitting ? 4 : 2, white),
+            .init(sitting ? -6 : 10 - Scale.corgiLengthTexels, -1 + stride, sitting ? 0 : body + 1, 1, 2, 2, fur))
+    if sitting { for y in [-3, 1] { s.box(2, y, 0, 3, 2, 1, white) } }
     let z = base + bob + (sitting ? Scale.corgiSittingHeightTexels : Scale.corgiHeightTexels) - 4, bark = state == .barkCorgi && (beat == 4 || beat & 1 == 1)
     s.stamp(Self.dogCollar, z: z)
     s.joint(.init(7, -2, z + (bark ? 1 : 0), 2, 4, 2, white), .init(9, -1, z + 1, 1, 2, 1, Self.ink))
@@ -523,41 +523,36 @@ private struct KaijuSculpt {
       stack.box(x, y - d, z, min(2, front), 2 * d, 1, lit ? 0xF0FFFF : hot ? 0x58C5D4 : 0x2D697A, emission: lit ? 255 : hot ? 171 : 38)
       if saw > 0 { stack.box(x - back, y - d, z, 1, 2 * d, 1, 0x387F91, emission: 82) } } }
   private typealias BodySlice = (x: Int, y: Int, z: Int, rx: Int, ry: Int, rz: Int, pigment: UInt32)
-  private init(_ slices: [BodySlice], side: Int = 1) {
-    for p in slices { oval(p.x, p.y * side, p.z, p.rx, p.ry, p.rz, p.pigment, scales: true) } }
+  private static func sculpt(_ slices: [BodySlice], side: Int = 1, _ detail: (inout Self) -> Void) -> Voxels { var s = Self()
+    for p in slices { s.oval(p.x, p.y * side, p.z, p.rx, p.ry, p.rz, p.pigment, scales: true) }
+    detail(&s)
+    return s.stack }
   private static let torso: [BodySlice] = [(-10, 0, 29, 21, 20, 21, hide), (-2, 0, 48, 24, 20, 23, hide),
     (12, 0, 58, 21, 15, 16, hide), (18, 0, 64, 14, 12, 10, deep)]
-  static func trunk(lit: Int) -> Voxels { var s = Self(torso)
+  static func trunk(lit: Int) -> Voxels { sculpt(torso) { s in
     s.oval(10, 0, 33, 14, 15, 19, belly, ribs: true)
     for (i, p) in backCrests.enumerated() {
       s.blade(p, lit: i < lit)
-      for y in [-9, 9] { s.blade(.init(p.x + 5, y, p.z - 1, p.height / 2, p.rake * 2 / 3), lit: i < lit) } }
-    return s.stack }
+      for y in [-9, 9] { s.blade(.init(p.x + 5, y, p.z - 1, p.height / 2, p.rake * 2 / 3), lit: i < lit) } } } }
   private static let tailBase: [BodySlice] = [(-16, 0, 24, 16, 12, 14, deep), (-29, 3, 15, 15, 11, 11, hide),
     (-43, 8, 8, 13, 8, 8, hide), (-51, 11, 5, 11, 6, 5, hide)]
   private static let tailTip: [BodySlice] = [(-56, 12, 5, 11, 6, 5, hide), (-65, 16, 4, 9, 4, 4, hide),
     (-72, 18, 5, 6, 3, 4, hide), (-76, 19, 8, 4, 2, 3, ridge)]
-  static func tail(tip: Bool, side: Int, lit: Int) -> Voxels {
-    var s = Self(tip ? tailTip : tailBase, side: side)
+  static func tail(tip: Bool, side: Int, lit: Int) -> Voxels { sculpt(tip ? tailTip : tailBase, side: side) { s in
     for (i, p) in (tip ? tipCrests : tailCrests).enumerated() { s.blade(p, side: side, lit: i < lit) }
-    if !tip { s.blade(.init(-30, 3, 19, 17, 11), side: side, lit: lit > 0) }
-    return s.stack }
+    if !tip { s.blade(.init(-30, 3, 19, 17, 11), side: side, lit: lit > 0) } } }
   private static let haunch: [BodySlice] = [(-6, 0, 26, 16, 13, 18, hide), (4, 0, 17, 12, 10, 11, hide),
     (-3, 0, 10, 10, 8, 9, deep), (5, 0, 5, 15, 10, 5, hide)]
-  static func leg() -> Voxels { var s = Self(haunch)
+  static func leg() -> Voxels { sculpt(haunch) { s in
     s.stack.box(-6, -8, 0, 22, 16, 3, deep)
     for lane in [-7, 0, 7] { let toe = lane == 0 ? 21 : 18
       s.oval(toe - 4, lane, 4, 7, 4, 4, hide)
-      s.stack.joint(.init(toe, lane - 2, 1, 4, 4, 3, bone), .init(toe + 4, lane - 1, 0, 2, 2, 2, bone)) }
-    return s.stack }
+      s.stack.joint(.init(toe, lane - 2, 1, 4, 4, 3, bone), .init(toe + 4, lane - 1, 0, 2, 2, 2, bone)) } } }
   static func arm(side: Int, raised: Bool) -> Voxels { let h = raised ? 6 : 0
-    var s = Self([(8, 17, 49, 8, 7, 10, hide), (14, 21, 41, 7, 6, 7, deep),
-                  (20, 23, 41 + h, 8, 5, 5, hide)], side: side)
-    for finger in -1...1 { let y = (22 + finger * 3) * side, x = 24 - abs(finger)
-      s.stack.joint(.init(x, y - 1, 39 + h, 5, 2, 3, hide), .init(x + 4, y - 1, 37 + h, 2, 2, 3, bone)) }
-    return s.stack }
-  static func skull(open: Bool, lit: Bool) -> Voxels {
-    var s = Self([(-2, 0, 68, 12, 11, 11, hide), (8, 0, 71, 13, 13, 13, hide)])
+    return sculpt([(8, 17, 49, 8, 7, 10, hide), (14, 21, 41, 7, 6, 7, deep), (20, 23, 41 + h, 8, 5, 5, hide)], side: side) { s in
+      for finger in -1...1 { let y = (22 + finger * 3) * side, x = 24 - abs(finger)
+        s.stack.joint(.init(x, y - 1, 39 + h, 5, 2, 3, hide), .init(x + 4, y - 1, 37 + h, 2, 2, 3, bone)) } } }
+  static func skull(open: Bool, lit: Bool) -> Voxels { sculpt([(-2, 0, 68, 12, 11, 11, hide), (8, 0, 71, 13, 13, 13, hide)]) { s in
     s.blade(nape, lit: lit)
     // Stepped cross sections, with a lower nose bridge and a blunt, squared muzzle.
     for (x, w, half, z, h) in [(7, 13, 13, 67, 15), (20, 11, 11, 70, 11), (31, 9, 9, 71, 9),
@@ -580,8 +575,8 @@ private struct KaijuSculpt {
       s.stack.box(43, side < 0 ? -8 : 7, 75, 4, 1, 2, ink)
       for (x, lane) in [(26, 10), (34, 8), (43, 7), (48, 5)] {
         s.stack.box(x, lane * side - 1, open ? 67 : 69, 2, 2, open ? 5 : 3, bone) }
-      if open { s.stack.box(39, 7 * side - 1, 62, 2, 2, 3, bone) } }
-    return s.stack } }
+      if open { s.stack.box(39, 7 * side - 1, 62, 2, 2, 3, bone) } } } }
+}
 extension CityRenderer {
   func gatherKaijuLights(into field: CityVoxelFrame, pose: KaijuPose) { let rig = KaijuRig(pose, still: reduceMotion, night: field.sample.night), cyan: UInt32 = 0x39E6FF
     if pose.dorsalCharge > 0 { rig.forEachSpine { point, strength, i in
@@ -617,7 +612,7 @@ struct CityVoxelTitan {
   func worldBox(at center: CGPoint, surfaceZ: CGFloat = 0) -> CityWorldBox { bounds({ $0.worldBox(at: center, z: surfaceZ) }) { $0.union($1) } }
   func projectedBounds(at anchor: CGPoint) -> CGRect { bounds({ $0.projectedBounds(at: anchor) }) { $0.union($1) } }
   let yaw: Int, key: String
-  private let rise, wave, stride: Int, gait: Gait, wink, braced: Bool, lidStage: Int, load: Float
+  private let rise, wave: Int, stride: Int?, wink, braced: Bool, lidStage: Int, load: Float
   private var awake: Bool { lidStage > 0 }
   private var shoulder: Int { Self.shoulderZ(rise) }
   private var head: Int { 70 + rise * 9 }
@@ -626,13 +621,15 @@ struct CityVoxelTitan {
   private var glow: UInt8 { UInt8(54 + rise * 42 + lidStage * 4) }
   private var rune: UInt32 { braced ? 0x9DFF83 : awake ? 0x63E5DD : 0xD08B51 }
   init(wake: Double, load: Double, winking: Bool, beat: Double, reduceMotion: Bool, yaw: Int = CityVoxelTitan.angle, gait: Gait = .rest, step: Int = 0, braced: Bool = false) {
-    (rise, wink, self.load, self.yaw, self.gait, self.braced) = (gait == .rest ? Self.pose(wake, winking) : 4, winking, Float(load), yaw, gait, braced || gait == .kneel)
+    (rise, wink, self.load, self.yaw, self.braced) = (gait == .rest ? Self.pose(wake, winking) : 4, winking, Float(load), yaw, braced || gait == .kneel)
     lidStage = winking ? 4 : Int(ceil(CityTitanGaze.eyelidOpenness(wake: wake) * 4))
-    stride = gait == .stride && !reduceMotion ? step : 0
-    wave = winking && !reduceMotion ? [0, -1, 1, -1, 0, 0, 0, 0][Int(beat * 3) & 7] : 0
-    key = "titan.\(rise).\(wave).\(lidStage).\(wink).\(self.braced)" + (gait == .stride ? "" : ".whole")
-    if gait == .stride {
-      func limb(_ side: Int) -> Part { part("titan.leg.\(side).\(gait.rawValue).\(stride)") { leg(&$0, side); arm(&$0, side) } }
+    stride = gait == .stride ? (reduceMotion ? 0 : step) : nil
+    let wavePhase = stride == nil && winking && !reduceMotion ? [0, -1, 1, -1, 0, 0, 0, 0][Int(beat * 3) & 7] : 0
+    wave = self.braced ? min(0, wavePhase) : wavePhase
+    let form = stride == nil ? "planted" : "torso"
+    key = "titan.\(form).\(rise).\(wave).\(lidStage).\(wink).\(self.braced)"
+    if let stride {
+      func limb(_ side: Int) -> Part { part("titan.leg.\(side).\(stride)") { leg(&$0, side); arm(&$0, side) } }
       let axis = turned(.init(32, 19 * stride, 0)), near = axis.x + axis.y >= 0 ? 1 : -1
       legs = (limb(-near), limb(near)) } }
   private static func pose(_ wake: Double, _ winking: Bool) -> Int { winking ? 4 : min(4, max(0, Int((wake * 4).rounded()))) }
@@ -664,7 +661,7 @@ struct CityVoxelTitan {
     if wink { return [heart, near] }
     return [heart, near, light(eye(-1) &+ offset, 0xFFAC42, 14, 0.85 * eyePower)] }
   private func leg(_ c: inout Carving, _ side: Int) {
-      let striding = gait == .stride, step = side * stride, stomp = step > 0 ? 10 : !striding && side < 0 && wave == -1 ? 7 : 0, leg = side * 32
+      let striding = stride != nil, step = side * (stride ?? 0), stomp = step > 0 ? 10 : !striding && side < 0 && wave == -1 ? 7 : 0, leg = side * 32
       if !striding { for (x, y, r) in [(47, -32, 17), (61, -21, 13), (70, -9, 8), (75, 1, 5), (62, 14, 6)] { c.rock(side * x, y, r - 1, r, r - 1, r, 0x747685) } }
       let foot = 4 + step * 19, hip = 20 + rise * 3
       c.rocks((leg, -24, hip + (striding ? 11 : 1), 22, 21, hip, 0x626577), (leg, -6 + step * 9, 19 + rise * 2 + stomp, 18, 17, 17 + rise, 0x878896), (leg, foot, 10 + stomp, 17, 19, 10, 0x717582))
@@ -686,7 +683,7 @@ struct CityVoxelTitan {
       c.lichen(side * 46 - 4, 1, shoulder + 2)
       if side > 0 { c.spruce(Self.spruceRoot(rise)) } }
   private func arm(_ c: inout Carving, _ side: Int) {
-      let striding = gait == .stride, swing = side * stride, waving = side < 0 && wink, shoulderX = side * 46
+      let striding = stride != nil, swing = side * (stride ?? 0), waving = side < 0 && wink, shoulderX = side * 46
       let (elbowX, elbowY, elbowZ) = striding ? (side * 54, -6 - swing * 8, shoulder - 24) : waving ? (side * 67, 2, shoulder - 28) : (side * 56, 2, 17 + rise * 2)
       let upperY = striding ? (-18 + elbowY) / 2 : -9, upperZ = (shoulder + elbowZ) / 2, armX = (shoulderX + elbowX) / 2
       c.rock(armX, upperY, upperZ, 14, 15, upperZ - elbowZ + 6, 0x5B5F71)
@@ -705,7 +702,7 @@ struct CityVoxelTitan {
         for finger in -1...1 { let x = handX + pitchX * finger, fy = handY + pitchY * finger, (tipX, tipY) = near ? (x - 3, fy + 6) : (x + 6, fy + 3)
           c.rocks((x, fy, 12, near ? 4 : 6, near ? 6 : 4, 6, 0x9798A9), ((x + tipX) / 2, (fy + tipY) / 2, 8, 5, 5, 6, 0x47495F), (tipX, tipY, 6, 4, 4, 6, 0xA1A0AD)) }
         c.rock(near ? 11 : -19, near ? y + 3 : y - 8, 11, 6, 4, 6, 0x888A9A) } }
-  private func waveHand(_ c: inout Carving, _ x: Int, _ z: Int) { let palmX = x - 6 + 8 * wave, palmZ = z + (rise == 3 ? 22 : 39), palmY = rise == 3 ? 24 : 12
+  private func waveHand(_ c: inout Carving, _ x: Int, _ z: Int) { let palmX = x - 6 + 8 * wave, palmZ = z + 39, palmY = 12
     c.rocks(((x + palmX) / 2, palmY / 2, (z + palmZ) / 2, 12, 12, 18, 0x8B8C9C), (palmX, palmY, palmZ - 10, 12, 8, 6, 0x555A70), (palmX, palmY, palmZ, 14, 8, 12, 0x9D9EAB))
     for finger in -1...1 { let fx = palmX + finger * 9
       c.rocks((fx, palmY, palmZ + 13, 4, 6, 7, 0x848797), (fx + wave * 2, palmY + 1, palmZ + 22 - abs(finger) * 3, 4, 5, 6, 0xABABB5)) }
@@ -776,10 +773,10 @@ struct CityVoxelTitan {
           stack.joint(.init(x + tier + dx - 2, y + dy - 4, base - abs(i) - 1, 4, 5, 5, 0x3A654E, .foliage), .init(x + tier + dx - 1, y + dy - 4, base + 3, 3, 4, 2, 0x70965C, .foliage)) } } } } }
 extension Voxels {
   // Fixed arity keeps moving parts off the heap; draw order breaks depth ties.
-  mutating func joint(_ a: Block, _ b: Block, _ c: Block? = nil) { func add(_ p: Block) { box(p.x, p.y, p.z, p.w, p.d, p.h, p.color, material: p.material, emission: p.glow, emissionGroup: p.group) }
-    add(a)
-    add(b)
-    if let c { add(c) } } }
+  mutating func joint(_ a: Block, _ b: Block, _ c: Block? = nil) {
+    placeBlock(a)
+    placeBlock(b)
+    if let c { placeBlock(c) } } }
 // MARK: - Moss meadow kit
 enum CityVoxelGolemMeadow {
   static let floorZ: CGFloat = -0.68, halfWidth: CGFloat = 15, halfDepth: CGFloat = 13
@@ -890,14 +887,13 @@ enum CityVoxelAerial {
     basketRail(&s, 16, 3, 0xD0A06D) } }
   private static let basketRopes: [(Int, Int, Int, UInt32)] = [(12, 15, 15, 0x54413F), (11, 30, 12, 0x74584A), (10, 42, 12, 0xA18765)]
   private static func basketRail(_ s: inout Voxels, _ z: Int, _ h: Int, _ color: UInt32) { for side in [-14, 12] { s.joint(.init(-14, side, z, 28, 2, h, color, .wood), .init(side, -12, z, 2, 24, h, color, .wood)) } }
-  private static func chords(_ radius: Int, _ step: Int, _ visit: (Int, Int, Int) -> Void) { let cut = (radius * 3 + 1) / 2
-    for y in pitches(-radius, radius, step) { let depth = min(step, radius - y)
-      visit(y, depth, min(radius, cut - max(abs(y), abs(y + depth)))) } }
-  private static func metalRing(_ s: inout Voxels, _ radius: Int, _ z: Int, _ height: Int, _ base: UInt32, _ brush: UInt32, emission: UInt8 = 0) { chords(radius, 4) { y, depth, x in
+  private static func metalRing(_ s: inout Voxels, _ radius: Int, _ z: Int, _ height: Int, _ base: UInt32, _ brush: UInt32, emission: UInt8 = 0) {
+    Voxels.bevelRows(radius, cut: (radius * 3 + 1) / 2, step: 4) { y, depth, x, _ in
       s.box(-x, y, z, 2 * x, depth, height, (y + radius).isMultiple(of: 12) ? brush : base, material: .metal, emission: emission) } }
   private static let gores: [(Float, Float, UInt32)] = [(0.924, 0.383, 0xE36A54), (0.383, 0.924, 0xF0BB54), (-0.383, 0.924, 0x499A9A), (-0.924, 0.383, 0xF1C567),
     (-0.924, -0.383, 0xDE6960), (-0.383, -0.924, 0xF0BD5F), (0.383, -0.924, 0x6B85AA), (0.924, -0.383, 0xEBA35B)]
-  private static func facetRing(_ s: inout Voxels, _ radius: Int, _ z: Int, _ height: Int, _ slope: Float) { chords(radius, 3) { y, depth, edge in let diagonal = min(edge, abs(y + depth / 2))
+  private static func facetRing(_ s: inout Voxels, _ radius: Int, _ z: Int, _ height: Int, _ slope: Float) {
+    Voxels.bevelRows(radius, cut: (radius * 3 + 1) / 2, step: 3) { y, depth, edge, _ in let diagonal = min(edge, abs(y + depth / 2))
       var x = -edge
       for i in 0..<4 { let (u, v, color) = gores[y < 0 ? 4 + i : 3 - i], width = i == 0 || i == 3 ? edge - diagonal : diagonal
         s.box(x, y, z, width, depth, height, color, normal: .init(u, v, slope))
@@ -910,9 +906,7 @@ enum CityVoxelEldritch {
   private static func rimWave(_ beat: Int) -> Float { [0, 1, 0, -1][beat & 3] }
   private static func gripJoint(_ variant: Float, _ wave: Float) -> XYZ { .init(46 + variant * 4, 10 * (variant - 1) + wave * 3, 23) }
   static func rimTentacleGrip(at root: CGPoint, variant: Int, beat: Int) -> CGPoint {
-    let p = Voxels.rotated(gripJoint(Float(variant), rimWave(beat)), angle: rimTentacleAngle)
-    let unit = rimTentacleScale / Scale.groundTexelsPerWorldUnit
-    return .init(x: root.x + CGFloat(p.x) * unit, y: root.y + CGFloat(p.y) * unit) }
+    ActorModel.socket(gripJoint(Float(variant), rimWave(beat)), yaw: rimTentacleAngle, at: .init(x: root.x, y: root.y, z: 0), scale: rimTentacleScale).cityFoot }
   private static let inlandYaw: Float = -.pi * 3 / 8
   private static let sea: UInt32 = 0x3C7561, teal: UInt32 = 0x28544F, high: UInt32 = 0x74A791, ridge: UInt32 = 0x112F2D
   fileprivate static let deep: UInt32 = 0x173E3D, jade: UInt32 = 0x79A994, sucker: UInt32 = 0xBFD9AF, seafoam: UInt32 = 0xB6F8DE, tipGlow: UInt32 = 0x7FE8C4, pupil: UInt32 = 0x183A32
@@ -930,7 +924,7 @@ enum CityVoxelEldritch {
   private static func lobe(_ s: inout EldritchSculpt, _ x: Int, _ y: Int, _ z: Int, _ rx: Int, _ ry: Int, _ rz: Int, _ step: Int, _ gx: Int = 0, _ gz: Int = 0, low: Bool = false) {
     s.oval(x, y, z, rx, ry, rz, step: step, material: .slate, glow: skinGlow) { _, v, w, x, z in hide(x + gx, z + gz, v, w, low: low) } }
   private static let flanks = [(-4, 12, 24, 11, 7, 11, 2, 2, 0, false), (3, 12, 13, 8, 6, 12, 3, -3, 0, true), (7, 6, 17, 8, 6, 9, 2, 0, 2, false)]
-  private static func sculptCthulhu(beat: Int) -> Voxels { var s = EldritchSculpt()
+  private static func sculptCthulhu(beat: Int) -> Voxels { EldritchSculpt.build { s in
     let h = breath(beat)
     for side in [-1, 1] { s.batWing(side: side, flex: h) }
     lobe(&s, -4, 0, 4, 13, waterlineRadius, 23, 3, low: true)
@@ -954,14 +948,12 @@ enum CityVoxelEldritch {
            yaw: inlandYaw + strand.yaw, sway: f * 1.8, root: 3.1, tip: 0.85, glowTip: false, jadeFrom: 0.26, tint: i & 1) }
     s.stack.facets((14, -2, 45 + h, 3, 4, 5, .init(sea, .slate, skinGlow), .init(1, 0, 0.4)), (15, -1, 47 + h, 2, 2, 4, .init(high, .slate, skinGlow), .init(0.8, 0, 0.6)))
     s.stack.box(14, -3, 40 + h, 3, 6, 2, ridge, material: .slate)
-    s.eyes([(16, 4, 47, 5, 3), (14, 8, 53, 4, 3), (13, 11, 43, 4, 3)], lift: h)
-    return s.stack }
+    s.eyes([(16, 4, 47, 5, 3), (14, 8, 53, 4, 3), (13, 11, 43, 4, 3)], lift: h) } }
   struct RimSegment { let point, inner: XYZ, progress: Float, index, variant: Int
     fileprivate func sculpt(into s: inout EldritchSculpt) {
       s.segment(point, 6.4 - 5.3 * progress, inner, progress, index: index, glowTip: true, jadeFrom: 0.22, tint: variant & 1) }
-    func worldBox(at root: CGPoint) -> CityWorldBox { var s = EldritchSculpt()
-      sculpt(into: &s)
-      return s.stack.worldBox(at: root, z: CityVoxelEldritch.abyssBaseZ,
+    func worldBox(at root: CGPoint) -> CityWorldBox {
+      EldritchSculpt.build(sculpt(into:)).worldBox(at: root, z: CityVoxelEldritch.abyssBaseZ,
         angle: CityVoxelEldritch.rimTentacleAngle, scale: CityVoxelEldritch.rimTentacleScale) } }
   // Local +X is inland. Crest the cliff before extending; the next bend plants against the grass.
   static func forEachRimSegment(variant: Int, beat: Int, _ visit: (RimSegment) -> Void) {
@@ -979,10 +971,9 @@ enum CityVoxelEldritch {
         let inner = simd_normalize(XYZ(0, 0.78, t < 0.54 ? 0.62 : -0.62))
         visit(.init(point: p, inner: inner, progress: t, index: index, variant: variant))
         index += 1 } } }
-  private static func rimTentacle(variant: Int, beat: Int) -> Voxels { var s = EldritchSculpt()
-    forEachRimSegment(variant: variant, beat: beat) { $0.sculpt(into: &s) }
-    return s.stack }
-  private static func cthulhuStirring(beat: Int) -> Voxels { var s = EldritchSculpt()
+  private static func rimTentacle(variant: Int, beat: Int) -> Voxels { EldritchSculpt.build { s in
+    forEachRimSegment(variant: variant, beat: beat) { $0.sculpt(into: &s) } } }
+  private static func cthulhuStirring(beat: Int) -> Voxels { EldritchSculpt.build { s in
     let blink = beat & 1 == 1
     s.oval(-7, 0, -2, 10, 10, 11, glow: skinGlow) { _, v, _, x, z in mantle(x, z, v) }
     s.oval(0, 0, -3, 16, 13, 13, glow: skinGlow) { _, v, _, x, z in mantle(x, z, v) }
@@ -992,8 +983,7 @@ enum CityVoxelEldritch {
     s.eyes([(14, 4, 4, 4, 3), (11, 8, 6, 3, 2), (10, 11, 2, 3, 2)], blink: blink)
     let tips: [(x: Float, y: Float, length: Float, fan: Float)] = [(9, -5, 25, 0.5), (-4, -18, 15, -0.65), (15, -12, 12, 0.17)]
     for (i, tip) in tips.enumerated() { let twitch: Float = blink ? (i == 1 ? -0.25 : 0.25) : 0
-      s.curl(from: SIMD3(tip.x, tip.y, 0), length: tip.length, lean: 1.18, curl: -1.5 + twitch, yaw: inlandYaw + tip.fan, sway: 0, root: 2.4, tip: 0.8, glowTip: true, jadeFrom: 0.1, tint: 0) }
-    return s.stack }
+      s.curl(from: SIMD3(tip.x, tip.y, 0), length: tip.length, lean: 1.18, curl: -1.5 + twitch, yaw: inlandYaw + tip.fan, sway: 0, root: 2.4, tip: 0.8, glowTip: true, jadeFrom: 0.1, tint: 0) } } }
   private static func hide(_ x: Int, _ z: Int, _ v: Float, _ w: Float, low: Bool) -> UInt32 { let row = z / 3, tile = (x + 120 + (row & 1) * 2 + Int(w * 3)) / 4, mark = (tile * 37 + row * 71 + tile * row) & 31
     if low && z < 5 { return mark < 10 ? ridge : deep }
     if mark < 4 || v < -0.75 { return deep }
@@ -1009,8 +999,7 @@ enum CityVoxelEldritch {
   static func theaterRise(at x: Int) -> CGFloat { Scale.world(x < 29 ? 3 : x < 32 ? 2 : x < 34 ? 1 : 0) * theaterScale }
   static let theaterFootprint = Voxels.sculpt(.init(), theaterStonework).worldBox(at: .zero, angle: theaterAngle, scale: theaterScale).footprint
   static func theaterPoint(_ center: CGPoint, _ x: Int, _ y: Int) -> CGPoint {
-    let p = Voxels.rotated(.init(Float(x), Float(y), 0), angle: theaterAngle), pitch = theaterScale / Scale.groundTexelsPerWorldUnit
-    return .init(x: center.x + CGFloat(p.x) * pitch, y: center.y + CGFloat(p.y) * pitch) }
+    ActorModel.socket(.init(Float(x), Float(y), 0), yaw: theaterAngle, at: .init(x: center.x, y: center.y, z: 0), scale: theaterScale).cityFoot }
   private static let saffron: UInt32 = 0xBA8230, shade: UInt32 = 0x67431F, ochre: UInt32 = 0x956025
   private static let umber: UInt32 = 0x3B2220, void: UInt32 = 0x100C15, paleGold: UInt32 = 0xFFE5A1, ribbonGold: UInt32 = 0xCFAB5F, robeGlow: UInt8 = 35
   static func yellowKingKey(beat: Int) -> String { "fantasy.yellowking.\(beat & 3)" }
@@ -1071,7 +1060,7 @@ enum CityVoxelEldritch {
     s.box(-32, -35, 0, 61, 70, 2, obsidian, material: .slate)
     s.box(29, -23, 0, 3, 46, 2, theaterStone[0], material: .stone)
     s.box(32, -22, 0, 2, 44, 1, theaterStone[3], material: .stone) }
-  private static func theater(_ beat: Int) -> Voxels { var s = EldritchSculpt()
+  private static func theater(_ beat: Int) -> Voxels { EldritchSculpt.build { s in
     let mortar: UInt32 = 0x181721, fracture: UInt32 = 0x625257, slate = theaterStone
     theaterStonework(&s.stack)
     for row in 0..<8 { let x = -32 + row * 8, w = min(29 - x, 8)
@@ -1104,8 +1093,7 @@ enum CityVoxelEldritch {
       [.init(15, 0, 3), .init(20, 7, 3), .init(18, 13, 3), .init(10, 15, 3), .init(8, 9, 3)], [.init(15, 0, 3), .init(7, 1, 3), .init(1, 10, 3)]]
     for stroke in strokes { for i in 1..<stroke.count {
       s.raisedLine(stroke[i - 1], stroke[i], size: 2, depth: 2, color: i % 3 == 0 ? saffron : paleGold, material: .metal, emission: 186, normal: .init(0, 0, 1))
-    } }
-    return s.stack }
+    } } } }
   private static func ellipseChords(rx: Float, ry: Float, _ visit: (Int, Int, Float, Float) -> Void) { let half = Int(ry.rounded(.up))
     for y in -half..<half { let u = (Float(y) + 0.5) / ry
       guard abs(u) < 1 else { continue }
@@ -1116,6 +1104,7 @@ enum CityVoxelEldritch {
       if let front = tone(y, true) { let fold = (y + 20) % 4 == 2 ? 1 : 0
         s.box(shift, y, z, extent + fold, 1, 1, front, emission: robeGlow, normal: .init(v, u, 0.12)) } } } }
 private struct EldritchSculpt { var stack = Voxels()
+  static func build(_ detail: (inout Self) -> Void) -> Voxels { var s = Self(); detail(&s); return s.stack }
   mutating func oval(_ x: Int, _ y: Int, _ z: Int, _ rx: Int, _ ry: Int, _ rz: Int, step: Int = 2, material: CityVoxelMaterial = .matte, glow: UInt8 = 0, tone: (Float, Float, Float, Int, Int) -> UInt32) {
     stack.sculptOval(x, y, z, rx, ry, rz, step: step, material: material, glow: glow, clipAtWaterline: true, tone: tone) }
   mutating func curl(from start: XYZ, length: Float, lean: Float, curl: Float, yaw: Float, sway: Float, root: Float, tip: Float, glowTip: Bool, jadeFrom: Float, tint: Int) { var p = start, s: Float = 0, index = 0
@@ -1238,13 +1227,9 @@ enum CityVoxelFantasy {
   } }
   static let scorchKey = "fantasy.meteor.scorch"
   private static let cell = 4
-  private static func impactGrid(_ radius: Int, _ draw: (Int, Int, Int, Int, Int) -> Void) {
-    for x in pitches(-radius, radius, cell) { for y in pitches(-radius, radius, cell) {
-      let u = x + cell / 2, v = y + cell / 2
-      draw(x, y, u, v, u * u + v * v)
-    } } }
   static func scorch() -> Voxels { .sculpt(.init(baseZ: 1)) { s in
-    impactGrid(80) { x, y, cx, cy, r2 in
+    scanTiles(80, 80, from: (-80, -80), step: cell) { y, x in
+      let cx = x + cell / 2, cy = y + cell / 2, r2 = cx * cx + cy * cy
       let grain = ((x / cell * 27) ^ (y / cell * 19)) & 15, reach = 67 + (cx - cy) / 13 + grain / 2
       guard r2 < reach * reach, r2 < 57 * 57 || grain > (r2 < 65 * 65 ? 2 : 8) else { return }
       let color: UInt32 = r2 < 56 * 56 ? (grain < 5 ? 0x2E2221 : 0x251C1E)
@@ -1319,7 +1304,7 @@ enum CityVoxelFantasy {
     .init(24, 5, 28, 2, 2, 2, 0xFFCE65, glow: 105), .init(21, 5, 30, 7, 2, 1, light), .init(16, 4, 29, 5, 3, 4, gold, .metal), .init(13, 5, 32, 5, 3, 4, gold, .metal)]
   private static let dragonLeg: VoxelKit = [.init(0, 6, 5, 5, 3, 7, deep), .init(-3, 6, 2, 6, 3, 4, jade), .init(-4, 5, 2, 3, 5, 2, bright)]
   // Only the wings animate. Scale the rigid pieces together, once.
-  private static let dragonCore: Voxels = { var s = Voxels()
+  private static let dragonCore = Voxels.sculpt { s in
     for i in 1..<dragonTail.count { let (ax, ay, az, aw) = dragonTail[i - 1], (bx, by, bz, bw) = dragonTail[i], steps = max(ax - bx, abs(by - ay))
       for j in 0..<steps { let x = ax + (bx - ax) * j / steps, y = ay + (by - ay) * j / steps, z = az + (bz - az) * j / steps, w = aw + (bw - aw) * j / steps
         s.joint(.init(x - 2, y - w, z - w / 2, 3, w * 2, w + 1, jade), .init(x - 2, y - w + 1, z - w / 2 - 1, 3, max(1, w * 2 - 2), 2, gold))
@@ -1332,9 +1317,8 @@ enum CityVoxelFantasy {
       s.joint(.init(11, horn, 35, 4, 2, 3, bright, .metal), .init(10, horn, 38, 2, 2, 1, bright))
       s.joint(.init(30, nostril, 26, 2, 1, 2, deep), .init(29, nostril, 21, 1, 1, 2, 0xFFF1BB))
       for x in [-8, 8] { s.stamp(dragonLeg, x: x, mirror: far) } }
-    s.magnify(by: Float(skySculptDensity))
-    return s }()
-  static func dragon(wing: Int) -> Voxels { var s = dragonCore
+    s.magnify(by: Float(skySculptDensity)) }
+  static func dragon(wing: Int) -> Voxels { .sculpt(dragonCore) { s in
     let n = skySculptDensity, lift = dragonStroke[wing]
     func wingBox(_ x: Int, _ y: Int, _ z: Int, _ width: Int, _ height: Int, _ color: UInt32, _ material: CityVoxelMaterial = .matte) -> Voxels.Block {
       return .init(x * n, y * n, z * n, width * n, n, height * n, color, material) }
@@ -1343,8 +1327,7 @@ enum CityVoxelFantasy {
       let z = 14 + lift * (span - 3) / 32, chord = lead - trail + 1, split = trail + chord / 3
       s.joint(wingBox(trail, y, z, chord, 2, 0x438D72, .foliage), wingBox(split, y, z + 1, lead - split + 1, 1, side < 0 ? 0x72BA8E : 0x85CBA2, .foliage), wingBox(lead - 1, y, z + 1, 3, 2, gold, .metal))
       for tip in [13, 21, 29] where span <= tip { let x = lead - (chord - 1) * (span - 3) / (tip - 3)
-        s.paint(x * n, y * n, (z + 2) * n, 2 * n, n, n, 0xB2B471) } } }
-    return s }
+        s.paint(x * n, y * n, (z + 2) * n, 2 * n, n, n, 0xB2B471) } } } } }
   static func dragonSwiftKey(beat: Int) -> String { "fantasy.dragon.swift.\(beat)" }
   private static let swiftBody: VoxelKit = [.init(-4, -1, 2, 7, 3, 3, 0xFFFAE8), .init(2, -1, 4, 3, 3, 2, 0xFFFAE8), .init(5, 0, 4, 2, 1, 1, 0xDBAA63), .init(4, -1, 5, 1, 1, 1, ink)]
   static func dragonSwift(beat: Int) -> Voxels { .sculpt { s in let feather: UInt32 = 0xD5E3DB

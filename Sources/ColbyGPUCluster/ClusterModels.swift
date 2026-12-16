@@ -123,10 +123,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var schedulerState: String?, gpuUsageSource: String?
     var trend: NodeTrend? = nil
     var downSince: Date? { trend?.downSince }
-    private var primaryGPU: GPUResource? {
-        guard let first = gres.first else { return nil }
-        return first.profile == "mig" ? gres.first { $0.profile != "mig" } ?? first : first
-    }
+    private var primaryGPU: GPUResource? { gres.first { $0.profile != "mig" } ?? gres.first }
     var gpuType: String { primaryGPU?.gpuType ?? "CPU" }
     var profile: String { primaryGPU?.profile ?? "cpu" }
     var vramGB: Double { primaryGPU?.vramGB ?? 0 }
@@ -232,6 +229,7 @@ struct SnapshotSectionCoverage: Codable, Equatable, Sendable {
     enum Status: String, Codable, Sendable { case complete, partial, unavailable }
     let status: Status, observedAt: Date?
     var partitions: [String]? = nil
+    var isObserved: Bool { status == .complete && observedAt != nil }
 }
 struct ClusterReservation: Codable, Equatable, Sendable {
     let name: String, nodes: Set<String>
@@ -258,10 +256,9 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var missingHubSchedulerFields: [String] {
         var missing = incomplete.filter { !Self.optionalHubFields.contains($0) }
         if let coverage {
-            for (section, field) in [("nodes", "capacity.nodes"), ("jobs", "snapshot.jobs")] {
-                if coverage[section]?.status != .complete || coverage[section]?.observedAt == nil {
-                    if !missing.contains(field) { missing.append(field) }
-                }
+            for (section, field) in [("nodes", "capacity.nodes"), ("jobs", "snapshot.jobs")]
+                where coverage[section]?.isObserved != true && !missing.contains(field) {
+                missing.append(field)
             }
         }
         return missing

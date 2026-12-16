@@ -1400,7 +1400,7 @@ final class CityReactivityCreaturesTests: XCTestCase {
         XCTAssertEqual(tick(world, online, paths, date + 120).directives.world.plots[plot.id]?.life, .vacant)
     }
 
-    func testPeakPowerNeedsDistinctFreshEvidenceAndShroudDoesNotInventOtherThreats() {
+    func testPeakPowerAloneCannotLureKaijuButThermalHistoryCanAndShroudDoesNotInventOtherThreats() {
         let job = ClusterJob(id: "91", user: "alex", name: "train", state: "RUNNING", elapsedSeconds: 30, limitSeconds: 300,
                              remainingSeconds: 270, nodeList: "n1", reason: "", gpuRequests: [.init(type: "H200", count: 2)])
         let fixture = snapshot([gpu("n1", jobs: [job])], at: now)
@@ -1410,12 +1410,14 @@ final class CityReactivityCreaturesTests: XCTestCase {
         func observe(_ offset: Double, measured: Double) -> CityFrameState {
             var s = fixture
             s.generatedAt = now + offset
+            s.nodes[0].trend = NodeTrend(thermal30m: measured >= 21 ? 0.8 : 0.55)
+            let map = scape.updatingActivity(from: s)
             let telemetry = GPUTelemetrySnapshot(sampledAt: now + measured, nodes: ["n1": .init(name: "n1", devices: [sensor])])
-            world.reconcile(scape: scape, date: s.generatedAt, reduceMotion: true, observation: .init(snapshot: s, telemetry: telemetry))
-            return tick(world, scape, paths, s.generatedAt, reduceMotion: true)
+            world.reconcile(scape: map, date: s.generatedAt, reduceMotion: true, observation: .init(snapshot: s, telemetry: telemetry))
+            return tick(world, map, paths, s.generatedAt, reduceMotion: true)
         }
         XCTAssertNil(observe(0, measured: 0).fantasy.kaiju.target)
-        XCTAssertNil(observe(20, measured: 0).fantasy.kaiju.target)
+        XCTAssertNil(observe(20, measured: 20).fantasy.kaiju.target)
         let warning = observe(21, measured: 21)
         XCTAssertNotNil(warning.fantasy.kaiju.target)
         XCTAssertEqual(warning.fantasy.kaiju.skyBeam, 0)

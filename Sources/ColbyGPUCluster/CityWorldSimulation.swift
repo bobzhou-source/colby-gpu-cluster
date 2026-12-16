@@ -1333,7 +1333,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
             guard policy.permitsScaffoldWork(brownout: cell.map { state.field.power[$0] == 0 } ?? false) else { continue }
             let origin = CityVoxelBuildings.origin(plot: p, building: p.buildings[plan.id.slot])
             if !CityRenderer.scaffoldWorkerPlacements(for: site, origin: origin, lift: nil).isEmpty { state.work(p.id) } } }
-    private func activities(_ plan: CityPlacementPlan, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, canyon: CanyonTerrain?, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
+    private func activities(_ masons: inout [CityActivityCitizen], _ plan: CityPlacementPlan, _ d: CityWorldDirectives, _ policy: CityWorldPolicy, canyon: CanyonTerrain?, _ date: Date, _ still: Bool) -> [CityActivityCitizen] {
         typealias Art = CityRenderer
         typealias Buildings = CityVoxelBuildings
         var result: [CityActivityCitizen] = []
@@ -1371,9 +1371,10 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
                 let origin = Buildings.origin(plot: p, building: b), lift = Art.scaffoldLift(for: s, origin: origin, time: time, reduceMotion: still, working: working)
                 let apron = s.worldRect(origin: origin, s.deckX, 0, s.right + 4 - s.deckX, s.deckFront)
                 for (i, w) in Art.scaffoldWorkerPlacements(for: s, origin: origin, lift: lift).enumerated() {
-                    result.append(.init(id: "scaffold-\(id)-\(slot)-\(i)", role: .worker, pose: .init(kind: .scaffold, foot: w.foot,
+                    let worker = CityActivityCitizen(id: "scaffold-\(id)-\(slot)-\(i)", role: .worker, pose: .init(kind: .scaffold, foot: w.foot,
                         state: w.onLift ? .idle : .workRepair, angle: s.design.scaffoldFace.alongX ? 0 : 4, plotID: id, opacity: working ? (still ? progress ?? 1 : 1) : 0,
-                        reason: w.onLift ? "Riding the site hoist" : "Working on the scaffold", footprint: apron, scaffoldLift: w.onLift ? lift : nil))) }
+                        reason: w.onLift ? "Riding the site hoist" : "Working on the scaffold", footprint: apron, scaffoldLift: w.onLift ? lift : nil))
+                    if plot?.renovating == true { if working { masons.append(worker) } } else { result.append(worker) } }
             } }
         return result }
     func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, reduceMotion still: Bool,
@@ -1488,9 +1489,12 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         let boat = CityWatercraftCrew.rowboatPose(time: still ? 0 : time, policy: policy, riverAvoidance: d.riverAvoidance); let f = d.fantasy
         var stepping = CityFrameProfiler.start()
         if agents.sampleCrowd(snapshot, date, still, eventSerial) { let start = stepping
-            let activity = activities(world.placement, d, policy, canyon: p.canyon, date, still)
+            // A job's only operator cannot double as a remodel mason.
+            var masons: [CityActivityCitizen] = []
+            let activity = activities(&masons, world.placement, d, policy, canyon: p.canyon, date, still)
             var citizens = crewLedger.advance(vehicles: cars, activities: activity, policy: policy, evacuating: f.doomsday, agents: agents, at: date, beat: d.world.beat,
                 reduceMotion: still)
+            citizens.append(contentsOf: masons)
             CityFrameProfiler.stop(.population, start)
             stepping = CityFrameProfiler.start()
             citizens.append(contentsOf: CityAgentSystem.watercraftCitizens(ferry: cars.ferry, rowboat: boat, directives: d))
