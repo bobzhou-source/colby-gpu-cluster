@@ -217,6 +217,8 @@ final class SiteLifecycleTests: XCTestCase {
         XCTAssertEqual(zone.strength, 0)
         XCTAssertTrue(zone.cells.isEmpty)
         XCTAssertFalse(zone.walls.isEmpty)
+        XCTAssertFalse(active.directives.world.crews.contains { $0.role == .military && $0.phase != .idle })
+        XCTAssertTrue(active.directives.world.combat.bodies.isEmpty)
         XCTAssertNil(active.fantasy.golem.threat)
         let after = sample(8)
         XCTAssertEqual(after.directives.sites[id]?.occupancy, .free)
@@ -249,7 +251,7 @@ final class SiteLifecycleTests: XCTestCase {
         let hold = sample(1, state: "drng+maint", running: true)
         XCTAssertEqual(hold.directives.sites[id]?.occupancy, .reserved)
         XCTAssertNil(hold.directives.ruinTiers[id])
-        XCTAssertEqual(hold.directives.world.containments[id]?.hordeSize, 0)
+        XCTAssertEqual(hold.directives.world.combat.alive(try XCTUnwrap(hold.directives.world.field.ordinal[id])), 0)
         XCTAssertTrue(outbreak.cells.allSatisfy { hold.directives.world.field.infection[$0] == 0 })
         XCTAssertNil(hold.fantasy.golem.threat)
 

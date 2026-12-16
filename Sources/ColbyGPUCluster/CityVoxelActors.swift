@@ -113,7 +113,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       case .umbrellaWalk, .barkCorgi: (6.5, 3)
       case .mutateBurst: (8, 3)
       case .work, .repair, .workRepair, .shamblePallid: self.aiming ? (3.5, 1) : (5, 3)
-      case .shambleZombie, .cower: (3.5, 3)
+      case .shambleZombie, .climb, .cower: (3.5, 3)
       case .chat, .studyInspect: (2.5, 3)
       case .carcosaTrance: (1.8, 3)
       case .sit, .wait, .idle: dog ? (4, 3) : (0.85, 1) }
@@ -128,14 +128,14 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     return seatTop != nil ? "\(pose):chair" : pose }
   private var stride: Int { beat == 0 ? 1 : beat == 2 ? -1 : 0 }
   private static func isGait(_ state: AgentState) -> Bool { switch state {
-    case .walk, .hurry, .umbrellaWalk, .sprintPanic, .shambleZombie, .shamblePallid, .barkCorgi: true; default: false } }
+    case .walk, .hurry, .umbrellaWalk, .sprintPanic, .shambleZombie, .shamblePallid, .climb, .barkCorgi: true; default: false } }
   static func gaitBeat(travelled: CGFloat, state: AgentState) -> Int {
     Int(2 * travelled / (state == .sprintPanic ? 0.54 : state == .hurry ? 0.48 : 0.42)) & 3 }
   private var walking: Bool { Self.isGait(state) }
   private var repairing: Bool { state == .workRepair || state == .work }
   private var siteWork: Bool { repairing && scaffold }
   private var welding: Bool { siteWork && variant & 1 == 0 }
-  private var infected: Bool { state == .shambleZombie || state == .shamblePallid || state == .carcosaTrance || state == .mutateBurst && beat >= 2 }
+  private var infected: Bool { state == .climb || state == .shambleZombie || state == .shamblePallid || state == .carcosaTrance || state == .mutateBurst && beat >= 2 }
   private var pallid: Bool { infected && strain == .pallid }
   private var abyssal: Bool { infected && strain == .abyssal }
   private var outbreak: Bool { infected && !pallid && !abyssal }
@@ -148,6 +148,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .cower: (4, 2, 4)
     case .mutateBurst: (2 + stride, 0, 6 + (beat & 1))
     case .shambleZombie: (5 + stride, 2, 5 + (beat & 1))
+    case .climb: (3, 1, 6)
     case .shamblePallid: (3 - stride, 3, 9 - 2 * (beat & 1))
     case .studyInspect: (2 + stride, 2, 7)
     case .carcosaTrance: ([3, 5, 6, 4][beat], 2, [7, 5, 4, 6][beat])
@@ -182,14 +183,12 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     return .init(x: CGFloat(p.x), y: CGFloat(p.y), z: CGFloat(p.z)) }
   @MainActor static func forEachLight(for agent: CityAgentFrame, field: CityVoxelFrame, reduceMotion: Bool, _ emit: (XYZ, UInt32, Float, Float) -> Void) {
     let lantern = field.sample.night >= 0.28 && agent.carriesLantern
-    let flash = agent.duty == .military && !agent.hazmat && !reduceMotion && !field.directives.shroud && agent.shotAge.map {
-      $0 >= 0 && $0 < 0.45 && $0.truncatingRemainder(dividingBy: 0.16) < 0.09 } == true
-    guard !agent.shelteredIndoors, agent.opacity > 0, lantern || agent.duty == .utility || (agent.duty == .fire && agent.aim != nil) || flash else { return }
+    let hose = agent.duty == .fire && !field.directives.shroud ? agent.aim : nil
+    guard !agent.shelteredIndoors, agent.opacity > 0, lantern || agent.duty == .utility || hose != nil else { return }
     let pose = Self(agent: agent, field: field, reduceMotion: reduceMotion), at = CityWorldAnchor(x: agent.x, y: agent.y, z: agent.z), strength = Float(agent.opacity)
     if pose.lantern { emit(pose.socket(pose.lamp, at: at), 0xFFB94E, 2.1, 1.2 * strength) }
-    if flash { emit(pose.socket(pose.nozzle, at: at), 0xFFD05A, 1.35, 1.6 * strength) }
     if pose.duty == .utility, pose.beaconLit { emit(pose.socket(pose.beacon, at: at), 0xFFB02C, 1.6, strength) }
-    if pose.aiming, let aim = agent.aim {
+    if let aim = hose {
       emit(pose.socket(pose.nozzle, at: at), 0xA1F4FF, 1.1, 0.42 * strength)
       emit(.init(Float(aim.x), Float(aim.y), Float(aim.z)), 0xBEF7FF, 1.85, 0.56 * strength) } }
   func build() -> Voxels { model.stack }
@@ -306,6 +305,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     case .mutateBurst: let elbow = x - 1 - side * stride, reach = side * (beat < 2 ? 1 : -1) < 0 ? 14 : 16
       return ((x - 1, y, z + 6, 3, 4), (elbow, y + side, z + 9, 2, reach - 9), (elbow, y + side, z + reach, 2, 1), false)
     case .cower: return ((x, y, z + 2, 4, 3), (x + 3, y, z + 4, 2, 4), (x + 3, y, z + 8, 2, 2), false)
+    case .climb: let lift = side * stride > 0 ? 13 : 10
+      return (shoulder, (x + 1, y, z + 6, 2, lift - 6), (x + 2, y, z + lift, 2, 2), false)
     case .shamblePallid: let high = side == (stride < 0 ? 1 : -1), lane = y + side + sway, wrist = z + (high ? 8 : 1)
       return ((x, y, z + 4, 3, 4), (x + 2, lane, min(wrist, z + 5), high ? 5 : 7, 4), (x + (high ? 7 : 9), lane, wrist, 3, 2), false)
     case .shambleZombie where outbreak: let strike = -side * stride, lane = y + sway, reach = 8 + 3 * strike, elbow = z + 4 + 2 * strike
@@ -424,6 +425,9 @@ struct KaijuRig {
     let phase = CGFloat(Motion.cycle(Double(pose.step) + (near ? 0.5 : 0), period: 1)), travel = phase < 0.5 ? -cos(phase * 2 * .pi) : 3 - 4 * phase
     let lift = max(0, sin(phase * 2 * .pi)) * pose.liveliness, swing = gait * pose.liveliness * (near ? 1 : -1)
     return (travel * pose.stride * Self.density, lift * 6, near ? 15 : -15, swing) }
+  func footContact(near: Bool) -> CGPoint {
+    let (x, _, lane, _) = step(near), p = world(x + 5, lane, 0)
+    return CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)) }
   private var torso: XYZ { world(-recoil, 0, heave) }
   private var skull: XYZ { world(headShift, 0, headLift) }
   private var tail: XYZ { world(0, wag, 0) }

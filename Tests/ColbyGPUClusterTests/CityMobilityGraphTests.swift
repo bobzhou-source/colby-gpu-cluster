@@ -271,7 +271,10 @@ final class CityNavGraphTests: XCTestCase {
         let from = try XCTUnwrap(closed.nearestNode(to: a, kinds: [.sidewalk, .crosswalk]))
         let to = try XCTUnwrap(closed.nearestNode(to: b, kinds: [.sidewalk, .crosswalk]))
         XCTAssertNotEqual(from, to)
-        XCTAssertNotNil(closed.path(from: from, to: to))
+        let route = try XCTUnwrap(closed.path(from: from, to: to))
+        let exits = Dictionary(uniqueKeysWithValues: zip(route, route.dropFirst()))
+        XCTAssertEqual(closed.path(from: from, to: to) { exits[$0.id] == $1.id }, route)
+        XCTAssertNil(closed.path(from: to, to: from) { exits[$0.id] == $1.id })
     }
 
     func testGraphIsConnectedAndEveryPlotHasADoorway() {

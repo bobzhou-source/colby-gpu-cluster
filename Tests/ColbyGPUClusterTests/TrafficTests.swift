@@ -92,28 +92,76 @@ final class CityTrafficControlTests: XCTestCase {
         XCTFail("Tow did not clear the wreck and return to the depot")
     }
 
-    func testShamblerInLaneProposesOneCrashOnTheNextTick() throws {
-        let city = Self.colby, paths = Self.colbyPaths, now = Self.colbySnapshot.generatedAt
-        let simulation = CityWorldSimulation()
-        simulation.reconcile(scape: city, date: now, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
-        let d = simulation.frame(scape: city, staticPaths: paths, date: now, band: .street, reduceMotion: false).directives
-        var cars = CityVehicleSystem()
-        let traffic = cars.frame(scape: city, placement: paths.placement, date: now, reduceMotion: false, riverTempo: 1).ambient
-        let feet = traffic.map(\.worldPosition)
-        for _ in 0..<3 {
-            _ = cars.frame(scape: city, placement: paths.placement, date: now, reduceMotion: false, riverTempo: 1,
-                           shamblers: feet, directives: d)
+    private func combatTraffic() -> (Date, CityWorldSimulation, CityWorldDirectives) {
+        let now = Self.colbySnapshot.generatedAt, simulation = CityWorldSimulation()
+        simulation.reconcile(scape: Self.colby, date: now, reduceMotion: false, observation: .init(snapshot: Self.colbySnapshot))
+        return (now, simulation, trafficDirectives(simulation, now))
+    }
+
+    private func trafficDirectives(_ simulation: CityWorldSimulation, _ now: Date) -> CityWorldDirectives {
+        simulation.frame(scape: Self.colby, staticPaths: Self.colbyPaths, date: now, band: .street, reduceMotion: false).directives
+    }
+
+    private func traffic(_ cars: inout CityVehicleSystem, at date: Date, _ directives: CityWorldDirectives) -> [CityVehicle] {
+        cars.frame(scape: Self.colby, placement: Self.colbyPaths.placement, date: date, reduceMotion: false,
+                   riverTempo: 1, directives: directives).ambient
+    }
+
+    func testCombatPanicProposesOneCrashOnTheNextTick() throws {
+        let (now, simulation, clear) = combatTraffic()
+        var baseline = CityVehicleSystem()
+        let cars = traffic(&baseline, at: now, clear)
+        XCTAssertNil(baseline.takeCrash())
+        for useImpulse in [false, true] {
+            var combat = Combat()
+            for car in cars {
+                let p = car.worldPosition
+                if useImpulse { combat.sites.append(p) }
+                else { combat.spawn(.zombie, 0, SIMD3(Float(p.x), Float(p.y), 0)) }
+            }
+            simulation.worldState.combat = combat
+            let threatened = trafficDirectives(simulation, now)
+            var drivers = baseline
+            for _ in 0..<3 { _ = traffic(&drivers, at: now, threatened) }
+            var state = try XCTUnwrap(simulation.worldState)
+            state.advance(to: now + WorldClock.dt) { _, _ in
+                .init(crashes: drivers.takeCrash().map { [$0] } ?? [])
+            }
+            XCTAssertNil(drivers.takeCrash())
+            XCTAssertEqual(state.wrecks.count, 1)
+            let crash = try XCTUnwrap(state.wrecks.values.first)
+            let car = try XCTUnwrap(cars.first { $0.id == crash.id })
+            XCTAssertEqual(state.field.index(car.worldPosition), crash.cell)
+            XCTAssertTrue(state.field.blocksDriving(crash.cell))
+            let impact = state.field.center(crash.cell)
+            XCTAssertTrue(state.combat.sites.contains { $0.cityDistance(impact) < 0.001 }, "The wreck must enter the shared impulse pipeline")
         }
-        var state = try XCTUnwrap(simulation.worldState)
-        state.advance(to: now + WorldClock.dt) { _, _ in
-            .init(crashes: cars.takeCrash().map { [$0] } ?? [])
+    }
+
+    func testRoadBodiesAndKaijuFeetStopAMovingCar() throws {
+        let (now, simulation, clear) = combatTraffic(), field = clear.world.field
+        var baseline = CityVehicleSystem()
+        let before = traffic(&baseline, at: now, clear)
+        var free = baseline
+        let moving = traffic(&free, at: now + step, clear)
+        let car = try XCTUnwrap(before.first { c in
+            let p = c.worldPosition.cityShift(c.voxelHeading.direction, 0.25)
+            guard let cell = field.index(p), field.flags[cell] & (WorldField.road | WorldField.building | WorldField.barrier) == WorldField.road else { return false }
+            return moving.contains { $0.id == c.id && !$0.braking && $0.worldPosition != c.worldPosition }
+        })
+        for foot in [false, true] {
+            let p = car.worldPosition.cityShift(car.voxelHeading.direction, foot ? 2.4 : 0.25)
+            var combat = Combat()
+            if foot { combat.feet = [p] }
+            else { combat.spawn(.runner, 0, SIMD3(Float(p.x), Float(p.y), 0)) }
+            simulation.worldState.combat = combat
+            let blocked = trafficDirectives(simulation, now)
+            var drivers = baseline
+            let stopped = try XCTUnwrap(traffic(&drivers, at: now + step, blocked).first { $0.id == car.id })
+            XCTAssertTrue(stopped.braking)
+            XCTAssertEqual(stopped.worldPosition, car.worldPosition)
+            XCTAssertNil(drivers.takeCrash())
         }
-        XCTAssertNil(cars.takeCrash())
-        XCTAssertEqual(state.wrecks.count, 1)
-        let crash = try XCTUnwrap(state.wrecks.values.first)
-        let car = try XCTUnwrap(traffic.first { $0.id == crash.id })
-        XCTAssertEqual(state.field.index(car.worldPosition), crash.cell)
-        XCTAssertTrue(state.field.blocksDriving(crash.cell))
     }
 
     func testFireCrewReopensBurningRoadRegardlessOfFrameCadence() throws {

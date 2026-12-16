@@ -7,8 +7,7 @@ extension CityMobilityGraph {
     static func search<Edge>(count: Int, from start: Int, neighbors: (Int) -> [Edge],
                              cost: (Int, Edge) -> (Int, CGFloat)?,
                              estimate: (Int) -> CGFloat = { _ in 0 }, goal: (Int) -> Bool = { _ in false }) -> SearchResult {
-        var distances = Array(repeating: CGFloat.infinity, count: count)
-        var parents = [Int?](repeating: nil, count: count)
+        var distances = Array(repeating: CGFloat.infinity, count: count), parents = [Int?](repeating: nil, count: count)
         var heap = [(f: estimate(start), id: start, g: CGFloat.zero)]
         distances[start] = 0
         while let item = heap.first, let tail = heap.popLast() {
@@ -36,8 +35,7 @@ extension CityMobilityGraph {
                     heap[i] = heap[parent]
                     i = parent }
                 heap[i] = (f, next, distance) } }
-        return .init(distances: distances, parents: parents, destination: nil) }
-}
+        return .init(distances: distances, parents: parents, destination: nil) } }
 
 private struct WalkGrid: Sendable {
     struct Cell: Hashable, Sendable { let x: Int, y: Int
@@ -47,8 +45,7 @@ private struct WalkGrid: Sendable {
     init(_ pitch: CGFloat) { self.pitch = pitch }
     func cell(_ p: CGPoint) -> Cell { .init(x: Int(floor(p.x / pitch)), y: Int(floor(p.y / pitch))) }
     subscript(_ key: Cell) -> [Int] { cells[key] ?? [] }
-    mutating func insert(_ id: Int, _ rect: CGRect) {
-        let lo = cell(rect.origin), hi = cell(rect.cityEnd)
+    mutating func insert(_ id: Int, _ rect: CGRect) { let lo = cell(rect.origin), hi = cell(rect.cityEnd)
         for x in lo.x...hi.x { for y in lo.y...hi.y { cells[Cell(x: x, y: y), default: []].append(id) } } }
     mutating func insert(_ id: Int, at point: CGPoint) { cells[cell(point), default: []].append(id) }
     func visit(_ a: CGPoint, _ b: CGPoint, margin: CGFloat = 0, until match: (Int) -> Bool) -> Bool {
@@ -84,8 +81,7 @@ struct CityNavGraph: Sendable {
     private(set) var campSeats: [Int] = [], campLoops: [[Int]] = []
     private(set) var waterfront: [CityVoxelWaterfront.Stop: Int] = [:]
     private(set) var transitHub: Int?
-    private var doors: [String: Int] = [:], landings: [String: Int] = [:]
-    private var grid = WalkGrid(4), stripeGrid = WalkGrid(6)
+    private var doors: [String: Int] = [:], landings: [String: Int] = [:], grid = WalkGrid(4), stripeGrid = WalkGrid(6)
     private var stripes: [(CGPoint, CGPoint, CGFloat)] = []
     private var closures = CityRoadClosures.empty, closureGrid = WalkGrid(4), closureBounds = CGRect.null
     private let surface: Ground
@@ -136,8 +132,7 @@ struct CityNavGraph: Sendable {
         if best.1 == Int.max { for id in nodes.indices { rank(id) } }
         return best.1 == Int.max ? nil : best.1 }
 
-    func nearestNode(to p: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> Int? {
-        var best = (radius, Int.max)
+    func nearestNode(to p: CGPoint, within radius: CGFloat, where allows: (Node) -> Bool) -> Int? { var best = (radius, Int.max)
         _ = grid.visit(p, p, margin: radius) { id in
             let n = nodes[id], candidate = (p.cityDistance(n.point), id)
             if candidate < best, permits(n.point, n.point), allows(n) { best = candidate }
@@ -145,14 +140,18 @@ struct CityNavGraph: Sendable {
         return best.1 == Int.max ? nil : best.1 }
 
     func path(from start: Int, to goal: Int, allowingEdge: ((Node, Node) -> Bool)? = nil) -> [Int]? {
-        guard nodes.indices.contains(goal) else { return nil }
+        guard nodes.indices.contains(goal), nodes.indices.contains(start) else { return nil }
+        // A cordon can isolate the destination. Search out from it instead of flooding the city.
+        if let allows = allowingEdge {
+            let source = nodes[start].point
+            return route(goal, estimate: { $0.point.cityDistance(source) }, allows: { allows($1, $0) }, goal: { $0.id == start }, reverse: false) }
         let target = nodes[goal].point
-        return route(start, estimate: { $0.point.cityDistance(target) }, allows: allowingEdge ?? { _, _ in true }, goal: { $0.id == goal }) }
+        return route(start, estimate: { $0.point.cityDistance(target) }, allows: { _, _ in true }, goal: { $0.id == goal }) }
 
     func pathToRefuge(from start: Int, allowingEdge: (Node, Node) -> Bool, reaching: (Node) -> Bool) -> [Int]? {
         route(start, estimate: { _ in 0 }, allows: allowingEdge, goal: reaching) }
 
-    private func route(_ start: Int, estimate: (Node) -> CGFloat, allows: (Node, Node) -> Bool, goal: (Node) -> Bool) -> [Int]? {
+    private func route(_ start: Int, estimate: (Node) -> CGFloat, allows: (Node, Node) -> Bool, goal: (Node) -> Bool, reverse: Bool = true) -> [Int]? {
         guard nodes.indices.contains(start), permits(nodes[start].point, nodes[start].point) else { return nil }
         let adjacency = neighbors
         let tree = CityMobilityGraph.search(count: nodes.count, from: start, neighbors: { adjacency[$0] },
@@ -161,13 +160,12 @@ struct CityNavGraph: Sendable {
         guard var last = tree.destination else { return nil }
         var path = [last]
         while let parent = tree.parents[last] { path.append(parent); last = parent }
-        path.reverse()
+        if reverse { path.reverse() }
         return path }
 
     func isClear(point p: CGPoint) -> Bool { permits(p, p) && walkable(p) }
 
-    private func walkable(_ p: CGPoint) -> Bool {
-        let hit = surface.hit(p, p)
+    private func walkable(_ p: CGPoint) -> Bool { let hit = surface.hit(p, p)
         guard !hit.contains(.solid) else { return false }
         if !hit.contains(.road), !hit.contains(.river) { return true }
         if hit.contains(.river), CityVoxelWaterfront.walkingSurface(at: p) != nil { return !hit.contains(.road) }
@@ -178,8 +176,7 @@ struct CityNavGraph: Sendable {
     func isClear(segmentFrom a: CGPoint, to b: CGPoint) -> Bool {
         permits(a, b) && !surface.blocks(a, b, by: .solid) && walkable(a, b) }
 
-    private func walkable(_ a: CGPoint, _ b: CGPoint) -> Bool {
-        let count = max(1, Int(ceil(a.cityDistance(b) / 0.15)))
+    private func walkable(_ a: CGPoint, _ b: CGPoint) -> Bool { let count = max(1, Int(ceil(a.cityDistance(b) / 0.15)))
         return (0...count).allSatisfy { walkable(blend(a, b, CGFloat($0) / CGFloat(count))) } }
 
     private mutating func add(_ p: CGPoint, _ kind: Kind? = nil, z: CGFloat? = nil, plot: String? = nil, authored: Bool = false) -> Int? {

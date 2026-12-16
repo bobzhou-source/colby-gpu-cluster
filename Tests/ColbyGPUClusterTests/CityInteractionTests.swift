@@ -415,6 +415,7 @@ final class CityReactivityHitTests: XCTestCase {
         XCTAssertEqual(reason(.kaiju), "Saluting a visitor")
         XCTAssertEqual(reason(.titan), "Moss Golem · warding the town", "Local thermal hazard activates the sanctuary")
         XCTAssertFalse(frame.ufo.visible, "Visitor clicks cannot summon a saucer without a lease")
+        XCTAssertNil(frame.directives.ufoNotice, "An absent saucer cannot interfere with traffic or pedestrians")
         XCTAssertEqual(reason(.balloon), "Balloon · firing the burner")
         XCTAssertTrue(["Moored at the dock", "Crossing the river"].contains(try XCTUnwrap(reason(.ferry))))
     }

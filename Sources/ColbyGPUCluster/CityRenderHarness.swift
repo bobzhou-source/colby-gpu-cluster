@@ -2,8 +2,7 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-private struct ArgumentError: LocalizedError {
-    let message: String
+private struct ArgumentError: LocalizedError { let message: String
     var errorDescription: String? { message }
     init(_ message: String) { self.message = message } }
 private let captureDate = Date(timeIntervalSince1970: 1_788_998_400), fantasyWarmup = [-110.0, -75, -40, -20, -8]
@@ -26,8 +25,7 @@ private func p95(_ sorted: [Double]) -> Double {
             case .rain: .surge
             case .storm, .lightning: .storm } }
         var lightningFlash: Double? { self == .auto ? nil : self == .lightning ? 1 : 0 } }
-    private struct Options {
-        let flags: Set<String>, values: [String: String], outputPath: String
+    private struct Options { let flags: Set<String>, values: [String: String], outputPath: String
         let dayFraction, duration, preRoll, speed: Double, endFraction: Double?
         let date: Date, weather: Weather, nightWeather: Weather?, theme: AppTheme
         let size: CGSize, zoom, renderScale: CGFloat, cameraScale: CGFloat?, cameraCenter, hover: CGPoint?
@@ -117,8 +115,7 @@ private func p95(_ sorted: [Double]) -> Double {
             for shape in occupancy.polygons {
                 guard let gap = limits[shape.tag] else { continue }
                 if shape.intersects(rect: rect.insetBy(dx: 0.001 - gap, dy: 0.001 - gap)) {
-                    violation("\(tag) at \(rect) vs \(shape.tag)") }
-            } }
+                    violation("\(tag) at \(rect) vs \(shape.tag)") } } }
         func surface(_ rect: CGRect, _ z: CGFloat) {
             if CityPlacementResolver.surfaceZ(of: rect, scape: scape, occupancy: occupancy) != z {
                 violation("Wrong elevation \(z) at \(rect)") } }
@@ -163,14 +160,13 @@ private func p95(_ sorted: [Double]) -> Double {
                 let body = CityVoxelEldritch.yellowKingModel(beat).worldBox(at: king.court.throne, z: king.z)
                 if stage.minZ != king.floor || !king.footprint.cityInset(-0.001).contains(stage.footprint)
                     || !king.footprint.contains(body.footprint) || body.minZ <= king.court.paving {
-                    violation("Carcosa pose \(beat) leaves its grounded courtyard on \(king.plotID)") }
-            } } }
+                    violation("Carcosa pose \(beat) leaves its grounded courtyard on \(king.plotID)") } } } }
         errors += CityVoxelCivic.auditPlacement(scape: scape) + CityVoxelTerrain.auditHills(staticPaths: staticPaths)
         errors += CanyonTerrain.auditPlacement(plots: scape.plots, terrain: staticPaths.canyon)
         print("placement-audit: \(plan.props.count) props, total violations=\(errors)")
         return errors }
     private static func shamblerFocus(_ agents: [CityAgentFrame]) -> CGPoint? {
-        agents.first { $0.state == .shambleZombie || $0.state == .mutateBurst }
+        agents.first { $0.state == .shambleZombie || $0.state == .mutateBurst || $0.state == .climb }
             .map { IsoProjection.project($0.x, $0.y, $0.z + 0.5) } }
     private static func fantasyFocus(_ fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose,
                                      agents: [CityAgentFrame], showcase: CityFantasyShowcase?) -> CGPoint? {
@@ -266,8 +262,7 @@ private func p95(_ sorted: [Double]) -> Double {
             return .init(name: node.name, gres: node.gres.map { usage($0, 0) }, state: "DRAIN", status: .drain,
                 stateLabel: "Draining", jobs: [], cpu: node.cpu.map { .init(total: $0.total, allocated: 0) },
                 memoryMB: node.memoryMB, kind: node.kind, partitions: node.partitions) } }
-    private static func render(options: Options, video: Bool) throws {
-        let previousPin = CityPalette.pinnedDayFraction
+    private static func render(options: Options, video: Bool) throws { let previousPin = CityPalette.pinnedDayFraction
         CityPalette.pinnedDayFraction = options.dayFraction
         defer { CityPalette.pinnedDayFraction = previousPin }
         let paletteFrame = CityPalette.frame(date: options.date, demo: false)
@@ -281,20 +276,28 @@ private func p95(_ sorted: [Double]) -> Double {
                 snapshot = try drainedSnapshot(snapshot, node: node) }
             if let seconds = options.jobElapsedSeconds { snapshot = withRunningElapsed(snapshot, seconds: seconds) } }
         var scape = cycle?.scape ?? CityScape.build(snapshot: snapshot)
-        let staticPaths = cycle?.paths ?? CitySceneStaticPaths(scape: scape)
-        let accelerated = scenario == "decay" || scenario == "canyon"
+        let staticPaths = cycle?.paths ?? CitySceneStaticPaths(scape: scape), accelerated = scenario == "decay" || scenario == "canyon"
         let director = cycle?.director ?? CityWorldSimulation(durations: accelerated
             ? .init(weathered: 1, overgrown: 2, derelict: 3, reclaimed: 4)
             : scenario == "lifecycle" ? .init(weathered: 18, overgrown: 23, derelict: 29, reclaimed: 35)
             : finish && scenario != "handoff" ? .init(weathered: 4, overgrown: 9, derelict: 14, reclaimed: 20) : .standard)
         let leadTime = options.preRoll > 0 ? options.preRoll : (options.arrivals == nil ? 10 : 3.5)
         let observedAt = options.date - (scenario == "shroud" ? 190 : leadTime)
-        func observe(_ input: ClusterSnapshot, in world: CityScape, settled: Bool) {
+        func observe(_ input: ClusterSnapshot, in world: CityScape, settled: Bool, crashes: [Crash] = []) {
             director.reconcile(scape: world, date: input.generatedAt, reduceMotion: settled, identity: options.identity,
-                observation: .init(snapshot: input, telemetry: input.telemetry ?? .empty, islandDrill: scenario == "outbreak" && input.generatedAt >= observedAt)) }
+                observation: .init(snapshot: input, telemetry: input.telemetry ?? .empty,
+                    crashes: crashes, kaijuStrike: scenario == "w29-fire" && input.generatedAt >= observedAt,
+                    islandDrill: ["outbreak", "w29-fire"].contains(scenario) && input.generatedAt >= observedAt)) }
         var nextPoll = 1.0
         func fixtureFrame(_ date: Date, _ band: ZoomBand, _ palette: CityPaletteFrame) -> CityFrameState {
             let elapsed = date.timeIntervalSince(observedAt)
+            if scenario == "w29-fire", elapsed >= 3, nextPoll == 1, let state = director.worldState,
+               let firefighter = state.combat.bodies.first(where: { $0.kind == .fireman }) {
+                let f = state.field, p = CGPoint(x: CGFloat(firefighter.p.x), y: CGFloat(firefighter.p.y))
+                if let cell = f.cells(in: p.citySquare(6)).filter({ f.flags[$0] & WorldField.road != 0 })
+                    .min(by: { f.center($0).cityDistance(p) < f.center($1).cityDistance(p) }) {
+                    nextPoll = .infinity; stamp(&snapshot, at: date)
+                    observe(snapshot, in: scape, settled: false, crashes: [.init(cell: cell, id: "drill-wreck", ignites: true)]) } }
             if finish, elapsed >= nextPoll {
                 nextPoll = floor(elapsed) + 1
                 if elapsed >= CityWorldDirector.handoffDelay, let prior, promoteHandoff(&snapshot, prior: prior) {
@@ -304,7 +307,7 @@ private func p95(_ sorted: [Double]) -> Double {
             let weather = options.weather(at: palette.sample)
             return director.frame(scape: scape, staticPaths: staticPaths, date: date, band: band, reduceMotion: false,
                 moodOverride: weather.tier.map { director.mood.withWeatherTier($0) }, lightningFlashOverride: weather.lightningFlash,
-                sample: palette.sample, fantasyShowcase: options.fantasy) }
+                sample: palette.sample, fantasyShowcase: scenario == "w29-gpu" ? .zombies : options.fantasy) }
         if cycle == nil {
             stamp(&snapshot, at: observedAt)
             if var prior {
@@ -431,7 +434,8 @@ private func p95(_ sorted: [Double]) -> Double {
                     densityStages: stages, isInteracting: interacting)
                 surface = Surface(renderer, snapshot: snapshot, size: options.size, scale: options.renderScale)
             } else { renderer.densityStages = stages } }
-        var plate: CityBaseFrame?
+        var plate: CityBaseFrame?, trace = Data(), loggedStep = -1
+        let logCombat = video && ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] == "1"
         func image(_ index: Int, _ count: Int) throws -> CGImage {
             let elapsed = options.speed * Double(index) / Double(options.fps), date = options.date + elapsed
             if let end = options.endFraction {
@@ -443,6 +447,22 @@ private func p95(_ sorted: [Double]) -> Double {
                 centerCamera(on: CGPoint(x: start.x + (goal.x - start.x) * pan, y: start.y + (goal.y - start.y) * pan)) }
             let band = ZoomBand(scale: camera.scale)
             let palette = CityPalette.frame(date: date, demo: false), state = index == 0 ? frame : tick(elapsed, band, palette)
+            let w = state.directives.world
+            if logCombat, w.step != loggedStep {
+                func coords(_ p: SIMD3<Float>) -> [Float] { [p.x, p.y, p.z] }
+                let bodies: [[String: Any]] = w.combat.bodies.map { b in
+                    ["id": b.id, "kind": "\(b.kind)", "plot": b.plot == 0 ? "" : w.field.plotIDs[Int(b.plot) - 1],
+                     "p": coords(b.p), "v": coords(b.v), "hp": b.hp, "tactic": "\(b.tactic)", "surface": "\(b.surface)",
+                     "since": b.since, "floor": b.floor, "target": b.target, "aim": b.aim.map(coords) ?? []] }
+                let events: [[String: Any]] = w.combat.events.filter { $0.step > loggedStep }.map {
+                    ["kind": "\($0.kind)", "step": $0.step, "body": $0.body, "from": coords($0.from), "to": coords($0.to)] }
+                let drops = w.crews.compactMap { $0.air?.drop }.map { [$0.x, $0.y, $0.z] }
+                let row: [String: Any] = ["step": w.step, "time": w.simTime, "frame": index, "bodies": bodies, "events": events,
+                    "drop": drops, "impulseSites": w.combat.sites.map { [$0.x, $0.y] }, "wrecks": w.wrecks.keys.sorted(),
+                    "craters": w.craters.keys.sorted(), "zones": w.containments.mapValues { "\($0.phase)" },
+                    "thermal": state.kaiju.target.map { [$0.x, $0.y, state.kaiju.targetZ] } ?? []]
+                trace.append(try JSONSerialization.data(withJSONObject: row, options: .sortedKeys)); trace.append(10)
+                loggedStep = w.step }
             if index > 0 { refreshRenderer(at: date, interacting: sweep != nil && index + 1 < count) }
             if options.cameraCenter == nil && sweep == nil {
                 if let point = track?(state) { centerCamera(on: point) }
@@ -458,7 +478,10 @@ private func p95(_ sorted: [Double]) -> Double {
                 theme: options.theme, hover: hoverPoint, hitSink: hitSink, queuePlot: queuePlot) else {
                 throw ArgumentError("Could not render frame \(index)") }
             return output }
-        if video { return try record(options, image: image) }
+        if video {
+            try record(options, image: image)
+            if logCombat { try trace.write(to: URL(fileURLWithPath: options.outputPath).deletingPathExtension().appendingPathExtension("combat.jsonl"), options: .atomic) }
+            return }
         try save(image(0, 1), to: URL(fileURLWithPath: options.outputPath))
         print("render-city: weather=\(frame.mood.tier) scale=\(cameraSnapshot.scale) band=\(band)")
         if ProcessInfo.processInfo.environment["CITY_CAPTURE_MAP"] != nil {
@@ -543,8 +566,7 @@ private func p95(_ sorted: [Double]) -> Double {
         default: break }
         throw ArgumentError("No live focus target: \(query)") }
     /// Use the same tile, scale and road revision in every capture mode.
-    @MainActor struct Surface {
-        let renderer: CityRenderer, signature: String
+    @MainActor struct Surface { let renderer: CityRenderer, signature: String
         let size: CGSize, displayScale: CGFloat, bounds: CGRect
 
         init(_ renderer: CityRenderer, snapshot: ClusterSnapshot, size: CGSize, scale: CGFloat) {
@@ -642,8 +664,7 @@ private func p95(_ sorted: [Double]) -> Double {
                     else { throw ArgumentError("Cannot draw video frame") }
                     context.draw(frame, in: CGRect(x: 0, y: 0, width: w, height: h)) }
                 guard adaptor.append(pixelBuffer, withPresentationTime: time(index)) else {
-                    throw writer.error ?? ArgumentError("Failed to encode video frame \(index)") }
-            } }
+                    throw writer.error ?? ArgumentError("Failed to encode video frame \(index)") } } }
         writer.endSession(atSourceTime: time(count))
         input.markAsFinished()
         let done = DispatchSemaphore(value: 0)
@@ -655,8 +676,7 @@ private func p95(_ sorted: [Double]) -> Double {
         else { try files.moveItem(at: temp, to: destination) } }
     private static func benchmarkFrames(options: Options, camera: CityCamera, band: ZoomBand, paletteFrame: CityPaletteFrame,
         sample: (Double) -> (CityFrameState, CityRenderer, Surface)) {
-        func printStats(_ label: String, _ samples: [Double]) {
-            let stats = CityRenderBenchmark.stats(samples)
+        func printStats(_ label: String, _ samples: [Double]) { let stats = CityRenderBenchmark.stats(samples)
             print(String(format: "bench-frames: %@ n=%d median=%.2fms p95=%.2fms max=%.2fms",
                 label, samples.count, stats["p50"]!, stats["p95"]!, stats["max"]!)) }
         var overlay: [Double] = [], base: [Double] = []
@@ -693,7 +713,8 @@ private func p95(_ sorted: [Double]) -> Double {
     private static func captureSnapshot(_ options: Options, prior: inout ClusterSnapshot?) throws -> ClusterSnapshot {
         let date = options.date, scenario = options.scenario
         switch scenario {
-        case "lease", "backlog", "thermal", "stalled", "leisure", "avenue", "stage", "rebirth", "restoration", "handoff", "outbreak", "meteor", "shroud", "lifecycle", "maintenance":
+        case "lease", "backlog", "thermal", "stalled", "leisure", "avenue", "stage", "rebirth", "restoration", "handoff", "outbreak", "meteor", "shroud", "lifecycle", "maintenance",
+             "w29-gpu", "w29-fire":
             return try replay(scenario, at: date, prior: &prior)
         case "civic": return civicSnapshot(date: date)
         case "colby", "canyon": return colbySnapshot(date: date)
@@ -728,8 +749,7 @@ private func p95(_ sorted: [Double]) -> Double {
         snapshot.telemetry = .init(sampledAt: date, nodes: ["n1": .init(name: "n1", devices: devices)])
         return snapshot }
     /// A first poll with accounting history, without accelerated aging or prior observations.
-    static func vacantSnapshot(date: Date) -> ClusterSnapshot {
-        var s = colbySnapshot(date: date)
+    static func vacantSnapshot(date: Date) -> ClusterSnapshot { var s = colbySnapshot(date: date)
         let hours = ["n8": 1.0, "n2": 2.5, "n10": 7, "n16": 26]
         for i in s.nodes.indices {
             let host = s.nodes[i]
@@ -770,7 +790,7 @@ private func p95(_ sorted: [Double]) -> Double {
             let dead = try drainedSnapshot(s, node: "n7")
             if scenario == "stage" { return dead }
             prior = dead
-        case "maintenance":
+        case "maintenance", "w29-gpu", "w29-fire":
             let resource = GPUResource(gpuType: "A100", profile: "a100", vramGB: 40, count: 1, used: 1)
             func busy(_ host: String, _ left: Int) -> ClusterNode {
                 let job = ClusterJob(id: "run-\(host)", user: "avery", name: "forecast", state: "RUNNING", elapsedSeconds: 7200 - left,
@@ -782,6 +802,9 @@ private func p95(_ sorted: [Double]) -> Double {
                     limitSeconds: 7200, remainingSeconds: left, nodeList: host, reason: "")
                 return .init(name: host, gres: [], state: "ALLOCATED", status: .busy, stateLabel: "Allocated", jobs: [job],
                     cpu: .init(total: 64, allocated: 64), memoryMB: .init(total: 128000, allocated: memory), kind: .cpu, partitions: ["normal"]) }
+            if scenario != "maintenance" {
+                return .init(generatedAt: date, nodes: [busy("n1", 5400), busy("n2", 600)], pending: [],
+                             cpuNodes: scenario == "w29-gpu" ? [] : [island("c1", 720, 119000), island("c2", 3600, 36000)]) }
             let queue = (1...4).map { n in PendingJob(id: "gpu-\(n)", user: "visitor", name: "forecast", reason: "Resources",
                 limitSeconds: 3600, gpuRequests: [.init(type: "a100", count: 1)], startEstimate: date + 600, submittedAt: date - 9000) }
             return .init(generatedAt: date, nodes: [busy("n1", 5400), busy("n2", 600), service], pending: queue,
@@ -896,11 +919,11 @@ enum TourCheck: String, CaseIterable {
     case boatClear = "A1 boatClear", aerialOverIsland = "A2 aerialOverIsland", partialNoImpact = "A3 partialNoImpact"
     case craterRazes = "A4 craterRazes", surfaceZ = "A5 surfaceZ", tooltipCoherent = "A6 tooltipCoherent"
     case noTeleport = "A7 noTeleport", perf = "A8 perf", crewBudget = "A9 crewBudget"
-    case containmentSealed = "A10 containmentSealed", cycleDeterminism = "A11 cycleDeterminism"
+    case containmentSealed = "A10 containmentSealed", cycleDeterminism = "A11 cycleDeterminism", ballistic = "A12 ballistic"
 
     @MainActor final class Audit {
         private var previous: [String: CGPoint] = [:], previousCrew: [CityAgentFrame] = []
-        private var start: Double?, previousStep: Int?
+        private var start: Double?, previousStep: Int?, airborne: [UInt32: Double] = [:]
         private(set) var violations = Set<String>()
         func fail(_ check: TourCheck, _ detail: String) { violations.insert("\(check.rawValue): \(detail)") }
         func resetMotion() { previous.removeAll(keepingCapacity: true) }
@@ -909,8 +932,7 @@ enum TourCheck: String, CaseIterable {
             if world.crews.count != 8 { fail(.crewBudget, "\(endpoint): expected six road and two air slots") }
             for c in world.crews where c.phase != .idle || !world.field.depot.contains(c.position(world.alpha)) {
                 fail(.crewBudget, "\(c.id) not home at \(endpoint)") } }
-        func observe(_ frame: CityFrameState, _ scape: CityScape) {
-            let w = frame.directives.world, f = w.field, elapsed = w.beat - (start ?? w.beat)
+        func observe(_ frame: CityFrameState, _ scape: CityScape) { let w = frame.directives.world, f = w.field, elapsed = w.beat - (start ?? w.beat)
             if start == nil { start = w.beat; checkDepot(w, "start") }
             // Both hosts lose one job at 42s, before the cycle introduces building damage.
             for (host, finished) in [("n1", "87161"), ("n3", "87303")] {
@@ -939,40 +961,71 @@ enum TourCheck: String, CaseIterable {
                         let h = car.voxelHeading.direction; return h.dx * (q.x - p.x) + h.dy * (q.y - p.y) > 0
                     }) != true { fail(.crewBudget, "\(c.id) movement disagrees with heading") } } }
             if aircraft != ["fireHeli", "milHeli"] || w.crews.count != 8 { fail(.crewBudget, "invalid fleet") }
-            for a in frame.agents where a.state == .shambleZombie {
-                if let id = a.infectionOrigin, a.strain == .outbreak,
-                   (w.containments[id]?.open == true ? w.huntBounds(id) : f.perimeters[id])?.contains(.init(x: a.x, y: a.y)) != true { fail(.containmentSealed, "\(id): zombie \(a.id) escaped") }
-                else if a.strain == .outbreak && a.infectionOrigin == nil { fail(.containmentSealed, "zombie \(a.id) missing origin") } }
+            var members = Set<Int>(), flights: [UInt32: Double] = [:]
+            for b in w.combat.bodies {
+                let id = "combat-\(b.id)", p = CGPoint(x: CGFloat(b.p.x), y: CGFloat(b.p.y))
+                let support = w.combat.support(b.p, f), plot = b.plot == 0 ? "" : f.plotIDs[Int(b.plot) - 1]
+                if b.kind == .zombie, b.surface == .ground, b.hp > 0, f.perimeters[plot]?.contains(p) != true { fail(.containmentSealed, "\(plot): \(id) escaped") }
+                if b.slot >= 0 || b.kind != .zombie && b.kind != .runner {
+                    let fire = b.kind == .fireman, expected: Combat.Kind = fire ? .fireman : b.member < 3 ? .rifle : b.member == 3 ? .heavy : .hazmat
+                    if b.kind != expected || !(0..<(fire ? 3 : 5)).contains(b.member) || !w.crews.indices.contains(b.slot)
+                        || !members.insert(b.slot * 5 + b.member).inserted || w.crews[b.slot].role != (fire ? .fire : .military)
+                        || w.crews[b.slot].plot != plot { fail(.crewBudget, "\(id) invalid squad slot") } }
+                if b.surface == .ground, support.surface != .ground || abs(b.p.z - support.z) > 0.05 { fail(.surfaceZ, id) }
+                if b.surface == .wall || b.surface == .roof {
+                    if w.combat.boxes.indices.contains(Int(b.box)) {
+                        let box = w.combat.boxes[Int(b.box)]
+                        if b.surface == .roof ? !box.footprint.contains(p) || abs(CGFloat(b.p.z) - box.maxZ) > 0.05
+                            : !box.footprint.cityInset(-0.21).contains(p) || abs((b.face == 0 ? p.x - box.maxX : p.y - box.maxY) - 0.15) > 0.05
+                                || !(box.minZ - 0.05...box.maxZ + 0.05).contains(CGFloat(b.p.z)) { fail(.surfaceZ, id) }
+                    } else { fail(.surfaceZ, id) } }
+                if b.surface == .air {
+                    let since = airborne[b.id] ?? b.since
+                    flights[b.id] = since
+                    if w.simTime - since > 3 { fail(.ballistic, "\(id) airborne over 3s") } }
+                let arc = b.surface == .air || b.impactTime > 0
+                if arc || b.surface == .ground || b.surface == .wall || b.surface == .roof {
+                    let t = min(b.flight, max(0, b.flight - b.impactTime) + Float(w.alpha * WorldClock.dt))
+                    let z = arc ? max(b.floor, b.launch.z + b.launchV.z * t - 14 * t * t) : b.prev.z + (b.p.z - b.prev.z) * Float(w.alpha)
+                    if frame.agents.first(where: { $0.id == id }).map({ abs($0.z - CGFloat(z)) <= 0.05 }) != true {
+                        fail(arc ? .ballistic : .surfaceZ, "\(id) wrong rendered height") } }
+                if let since = airborne[b.id], b.surface != .air {
+                    if w.combat.boxes.contains(where: { $0.footprint.cityInset(0.001).contains(p) && CGFloat(b.p.z) > $0.minZ && CGFloat(b.p.z) < $0.maxZ }) {
+                        fail(.ballistic, "\(id) landed inside box") }
+                    if w.simTime - WorldClock.dt + Double(b.impactTime) - since > 3 { fail(.ballistic, "\(id) landed after 3s") } } }
             guard w.step != previousStep else { return }
-            previousStep = w.step
+            for id in airborne.keys where !w.combat.bodies.contains(where: { $0.id == id })
+                && !w.combat.events.contains(where: { $0.body == id && $0.kind == .splash }) { fail(.ballistic, "combat-\(id) disappeared in flight") }
+            (previousStep, airborne) = (w.step, flights)
             for (id, zone) in w.containments where zone.phase == .holding {
                 guard let bounds = f.perimeters[id] else { fail(.containmentSealed, "\(id): no perimeter"); continue }
                 let inner = bounds.cityInset(f.cell), core = inner.isEmpty ? bounds : inner
                 func open(_ i: Int) -> Bool { f.flags[i] & (WorldField.walkable | WorldField.barrier) == WorldField.walkable }
-                var queue = f.cells(in: core).filter { open($0) && core.contains(f.center($0)) }
-                var seen = Set(queue)
+                var queue = f.cells(in: core).filter { open($0) && core.contains(f.center($0)) }, seen = Set(queue)
                 for i in zone.cells where open(i) && seen.insert(i).inserted { queue.append(i) }
                 while let i = queue.popLast() {
                     guard bounds.contains(f.center(i)) else { fail(.containmentSealed, "\(id): cordon leaks at \(i)"); break }
                     f.neighbors(i) { if open($0), seen.insert($0).inserted { queue.append($0) } } } }
             // Exercise the same interpolation at 60 Hz between unrendered 4 Hz samples.
             guard w.crews.contains(where: \.deployed) else { previousCrew.removeAll(); return }
-            let maxScale = CityRenderBenchmark.scales.max()!
+            let maxScale = CityRenderBenchmark.scales.max()!, airborne = fallingIDs(w)
             for i in 0..<15 {
-                let sampled = crewFigures(world: w, alpha: Double(i) / 15)
+                let sampled = combatFigures(world: w, alpha: Double(i) / 15).filter { $0.duty != nil && !airborne.contains($0.id) }
                 for a in sampled {
                     if let b = previousCrew.first(where: { $0.id == a.id }),
                        projected(a).cityDistance(projected(b)) * maxScale > 6 { fail(.crewBudget, a.id) } }
                 previousCrew = sampled } }
         private func projected(_ a: CityAgentFrame) -> CGPoint { IsoProjection.project(a.x, a.y, a.z) }
-        func motion(_ frame: CityFrameState, _ camera: CityCamera) {
-            var current: [String: CGPoint] = [:]
+        private func fallingIDs(_ w: WorldSnapshot) -> Set<String> {
+            Set(w.combat.bodies.lazy.filter { $0.surface == .air || $0.impactTime > 0 || $0.surface == .water }.map { "combat-\($0.id)" }) }
+        func motion(_ frame: CityFrameState, _ camera: CityCamera) { var current: [String: CGPoint] = [:]
             func track(_ id: String, _ p: CGPoint, crew: Bool = false) {
                 if let q = previous[id], p.cityDistance(q) * camera.scale > 6 {
                     fail(.noTeleport, id); if crew { fail(.crewBudget, id) } }
                 current[id] = p }
             func car(_ v: CityVehicle) { track("vehicle:" + v.id, IsoProjection.project(v.x, v.y, v.surfaceZ)) }
-            for a in frame.agents where a.opacity > 0 && !a.shelteredIndoors { track(a.id, projected(a), crew: a.duty != nil) }
+            let falling = fallingIDs(frame.directives.world)
+            for a in frame.agents where a.opacity > 0 && !a.shelteredIndoors && !falling.contains(a.id) { track(a.id, projected(a), crew: a.duty != nil) }
             let v = frame.vehicles
             for list in v.commuteByPlotID.values { for vehicle in list { car(vehicle) } }
             for vehicle in v.ambient { car(vehicle) }
@@ -1033,14 +1086,12 @@ enum TourCheck: String, CaseIterable {
 
 @MainActor enum CityRenderBenchmark {
     enum Map { case colby, demo }
-    struct Scenario {
-        let name: String, map: Map
+    struct Scenario { let name: String, map: Map
         var dayFraction: Double = 0.55, weather: WeatherTier = .calm, fantasy: CityFantasyShowcase?
         /// Street close-up on the first signalled junction at this camera scale.
         var streetScale: CGFloat?
         /// Screen points the camera drags per frame.
-        var pan: CGSize = .zero
-        var interacting = false }
+        var pan: CGSize = .zero, interacting = false }
     static let scenarios: [Scenario] = [
         Scenario(name: "colby-full-day", map: .colby),
         Scenario(name: "colby-full-night", map: .colby, dayFraction: 0.95, fantasy: .dragon),
@@ -1057,16 +1108,14 @@ enum TourCheck: String, CaseIterable {
     static let size = CGSize(width: 1600, height: 1000), displayScale: CGFloat = 2, date = captureDate
 
     /// Returns an exit status if the process was launched for a benchmark.
-    static func runIfRequested() -> Int32? {
-        let args = ProcessInfo.processInfo.arguments
+    static func runIfRequested() -> Int32? { let args = ProcessInfo.processInfo.arguments
         guard let flag = args.firstIndex(of: "--bench-city") else { return nil }
         func value(_ key: String) -> String? { args.firstIndex(of: key).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
         do {
             guard flag + 1 < args.count else { throw ArgumentError("--bench-city requires a scenario") }
             let name = args[flag + 1]
             guard let outDir = value("--bench-out") else { throw ArgumentError("--bench-out <dir> is required") }
-            let frames = value("--bench-frames").flatMap(Int.init) ?? 30
-            let warmup = value("--bench-warmup").flatMap(Int.init) ?? 5
+            let frames = value("--bench-frames").flatMap(Int.init) ?? 30, warmup = value("--bench-warmup").flatMap(Int.init) ?? 5
             let directory = URL(fileURLWithPath: outDir, isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             // Headless captures have no foreground window or display link to keep the process interactive.
@@ -1076,12 +1125,12 @@ enum TourCheck: String, CaseIterable {
             let report: [String: Any]
             if name == "tour" { report = try tour(directory: directory) }
             else if name == "demo-cycle" { report = demoCycle() }
-            else if name == "sim-tick" {
-                report = simTick(ticks: max(frames, 120))
+            else if name == "sim-tick" || name == "sim-tick-outbreak" {
+                report = simTick(ticks: max(frames, 120), outbreak: name == "sim-tick-outbreak")
             } else if let scenario = scenarios.first(where: { $0.name == name }) {
                 report = try run(scenario, frames: max(1, frames), warmup: max(0, warmup), directory: directory)
             } else {
-                throw ArgumentError("Unknown scenario \(name); expected demo-cycle, sim-tick or \(scenarios.map(\.name))") }
+                throw ArgumentError("Unknown scenario \(name); expected demo-cycle, sim-tick, sim-tick-outbreak or \(scenarios.map(\.name))") }
             let json = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
             try json.write(to: directory.appendingPathComponent("\(name).json"), options: .atomic)
             print(String(decoding: json, as: UTF8.self))
@@ -1097,23 +1146,16 @@ enum TourCheck: String, CaseIterable {
             identity: ClusterIdentity(localUsername: ""), telemetry: snapshot.telemetry ?? .empty,
             pending: snapshot.gpuPending, cpuPending: snapshot.allCPUPending)
         return (snapshot, scape, staticPaths, director) }
-    fileprivate static func stats(_ samples: [Double]) -> [String: Double] {
-        let sorted = samples.sorted(), count = sorted.count
+    fileprivate static func stats(_ samples: [Double]) -> [String: Double] { let sorted = samples.sorted(), count = sorted.count
         guard count > 0 else { return [:] }
-        return [
-            "mean": sorted.reduce(0, +) / Double(count),
-            "p50": (sorted[(count - 1) / 2] + sorted[count / 2]) / 2,
-            "p95": p95(sorted),
-            "max": sorted[count - 1],
-            "n": Double(count),
-        ] }
+        return ["mean": sorted.reduce(0, +) / Double(count), "p50": (sorted[(count - 1) / 2] + sorted[count / 2]) / 2,
+                "p95": p95(sorted), "max": sorted[count - 1], "n": Double(count)] }
     private static func phaseDictionary(_ phases: [CityFrameProfiler.Phase: Double], wall: Double, frames: Int) -> [String: Double] {
         let profiled = [CityFrameProfiler.Phase.sim, .backdrop, .overlay].reduce(0) { $0 + (phases[$1] ?? 0) }
         var result = ["raster+compose": max(0, wall - profiled) / Double(frames)]
         for (phase, ms) in phases where ms > 0 || phase == .world { result[phase.label] = ms / Double(frames) }
         return result }
-    private static func gridSize(_ frame: CityFrameState) -> String {
-        let field = frame.directives.world.field
+    private static func gridSize(_ frame: CityFrameState) -> String { let field = frame.directives.world.field
         return "\(field.w)×\(field.h)" }
     private static func incident() throws -> (ClusterSnapshot, CityScape, CitySceneStaticPaths, CityWorldSimulation) {
         var prior: ClusterSnapshot?
@@ -1126,8 +1168,7 @@ enum TourCheck: String, CaseIterable {
             _ = sim.frame(scape: map, staticPaths: paths, date: date - offset, band: .city, reduceMotion: false) }
         for i in 1...16 { _ = sim.frame(scape: scape, staticPaths: paths, date: date - 4 + Double(i) / 4, band: .city, reduceMotion: false) }
         return (s, scape, paths, sim) }
-    @MainActor final class Cycle {
-        let director = CityWorldSimulation(), start: Date, paths: CitySceneStaticPaths
+    @MainActor final class Cycle { let director = CityWorldSimulation(), start: Date, paths: CitySceneStaticPaths
         private var timeline: Timeline, next = 0.0
         private(set) var scape: CityScape
         var snapshot: ClusterSnapshot { timeline.snapshot }
@@ -1178,8 +1219,7 @@ enum TourCheck: String, CaseIterable {
             let deck = frame.sitePoses[c.plot]?.deckZ ?? 0
             add(c.id, c.plot, c.position(world.alpha), (deck + c.air!.altitude(world.alpha)) / 2) }
         // Follow a moving flame front or advancing road closure once per street frontage.
-        func street(_ p: CGPoint) -> String {
-            let spans = paths.roadFrontages.spans
+        func street(_ p: CGPoint) -> String { let spans = paths.roadFrontages.spans
             func distance(_ i: Int) -> CGFloat { let s = spans[i].segment; return cityPointSegmentDistance(p, s.a, s.b) }
             return spans.indices.min { distance($0) < distance($1) }.map { "road-\($0)" } ?? "off-grid" }
         var burning = Set<String>()
@@ -1197,8 +1237,7 @@ enum TourCheck: String, CaseIterable {
             let id = street(r.cityCenter)
             if closed.insert(id).inserted { add("closure", id, r.cityCenter, 0) } }
         return result }
-    static func tour(directory: URL, limit: Int = .max, frames: Int = 20) throws -> [String: Any] {
-        let old = CityPalette.pinnedDayFraction
+    static func tour(directory: URL, limit: Int = .max, frames: Int = 20) throws -> [String: Any] { let old = CityPalette.pinnedDayFraction
         CityPalette.pinnedDayFraction = 0.55
         defer { CityPalette.pinnedDayFraction = old }
         let audit = TourCheck.Audit(), cycle = Cycle(), paths = cycle.paths, director = cycle.director
@@ -1261,13 +1300,12 @@ enum TourCheck: String, CaseIterable {
         return ["scenario": "tour", "frames": stats(times), "worldP95Ms": p95(ticks.sorted()), "stops": rows, "panFrames": pans,
                 "violations": audit.violations.sorted(), "checks": TourCheck.allCases.filter { $0 != .cycleDeterminism }.map(\.rawValue), "worldGrid": grid] }
     static func demoCycle() -> [String: Any] {
-        func digest(_ world: WorldSnapshot) -> String {
-            var hash: UInt64 = 0xcbf29ce484222325
+        func digest(_ world: WorldSnapshot) -> String { var hash: UInt64 = 0xcbf29ce484222325
             func mix<T>(_ value: T) {
                 for byte in String(reflecting: value).utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 } }
             mix(world.log.events); mix(world.log.inputs.sorted { $0.key < $1.key }); mix(world.log.impacts.sorted { $0.key < $1.key })
             mix(world.crews.sorted { $0.slot < $1.slot }); mix(world.plots.sorted { $0.key < $1.key })
-            mix(world.containments.sorted { $0.key < $1.key })
+            mix(world.containments.sorted { $0.key < $1.key }); mix(world.combat.bodies); mix(world.combat.events)
             for i in world.field.islandCells { hash = (hash ^ UInt64(world.field.infection[i]) ^ (UInt64(world.field.water[i]) << 8)) &* 0x100000001b3 }
             return String(hash, radix: 16) }
         let audit = TourCheck.Audit(), lives = PlotLife.allCases, phases = Containment.Phase.allCases
@@ -1286,7 +1324,7 @@ enum TourCheck: String, CaseIterable {
                     if remaining.values.contains(where: { $0 != 0 }) { audit.fail(.cycleDeterminism, "run \(run + 1) not clear at 350s") } }
                 guard run == 0 else { continue }
                 func note(_ key: String) {
-                    if let last = intervals[key]?.indices.last, intervals[key]![last][1] == time - WorldClock.dt { intervals[key]![last][1] = time }
+                    if let last = intervals[key]?.indices.last, intervals[key]![last][1] >= time - WorldClock.dt { intervals[key]![last][1] = time }
                     else { intervals[key, default: []].append([time, time]) } }
                 for life in lives where world.plots.values.contains(where: { $0.life == life }) { note("\(life)") }
                 for phase in phases where world.containments.values.contains(where: { $0.phase == phase }) { note("\(phase)") }
@@ -1363,8 +1401,7 @@ enum TourCheck: String, CaseIterable {
         var displayedKey = plate?.key, plateMs: [Double] = [], frameMs: [Double] = [], worldMs: [Double] = []
         frameMs.reserveCapacity(frames)
         worldMs.reserveCapacity(frames)
-        var lastImage: CGImage?
-        var panned = camera, missesAtStart = CityRenderer.voxelCacheMisses
+        var lastImage: CGImage?, panned = camera, missesAtStart = CityRenderer.voxelCacheMisses
         for index in 1...(warmup + frames) {
             let measuring = index > warmup
             if index == warmup + 1 {
@@ -1411,28 +1448,41 @@ enum TourCheck: String, CaseIterable {
             "panPlateMs": stats(plateMs),
         ] }
     /// `CityWorldSimulation.frame` alone, 120 consecutive 60 Hz ticks per map.
-    private static func simTick(ticks: Int) -> [String: Any] {
-        var report: [String: Any] = ["scenario": "sim-tick"]
+    private static func simTick(ticks: Int, outbreak: Bool) -> [String: Any] {
+        var report: [String: Any] = ["scenario": outbreak ? "sim-tick-outbreak" : "sim-tick"], violations: [String] = []
         for map in [Map.colby, .demo] {
+            let name = map == .colby ? "colby" : "demo"
             let (_, scape, staticPaths, director) = scene(for: map), sample = CityPalette.frame(date: date, demo: false).sample
             func tick(_ offset: Double) -> CityFrameState {
-                director.frame(scape: scape, staticPaths: staticPaths, date: date.addingTimeInterval(offset),
-                    band: .province, reduceMotion: false, sample: sample) }
-            var samples: [Double] = [], worldMs: [Double] = []
-            samples.reserveCapacity(ticks)
-            worldMs.reserveCapacity(ticks)
-            var cold = 0.0, grid = ""
+                director.frame(scape: scape, staticPaths: staticPaths, date: date + offset, band: .province,
+                    reduceMotion: false, sample: sample) }
+            let cold = captureTime { gridSize(tick(0)) }
+            var warm = 0.0, shots = 0, peak = 0, samples: [Double] = [], worldMs: [Double] = []
+            if outbreak {
+                // One full-strength GPU incident on each map, independent of the showcase's extra CPU fire and outbreak.
+                if let plot = scape.plots.first(where: { !$0.isCivic && director.worldState.plots[$0.id]?.pressure.fortified != true }) {
+                    director.worldState.seedZone(plot.id, plot.footprint.cityCenter, strength: 1) }
+                for i in 1...240 {
+                    warm = Double(i) * WorldClock.dt
+                    let combat = tick(warm).directives.world.combat
+                    if combat.bodies.contains(where: { $0.kind == .zombie && $0.hp > 0 }) {
+                        shots = combat.events.count { $0.kind == .rifle || $0.kind == .blast || $0.kind == .miss }
+                        if shots > 0 { break } } }
+                if shots == 0 { violations.append("\(name) outbreak never engaged") } }
+            var stepped: [Double] = []
+            samples.reserveCapacity(ticks); worldMs.reserveCapacity(ticks)
             _ = CityFrameProfiler.drain()
-            for i in 0...ticks {
-                let (frame, ms) = captureTime { tick(Double(i) / 60) }
-                let world = CityFrameProfiler.take(.world)
-                if i == 0 { (cold, grid) = (ms, gridSize(frame)) }
-                else { samples.append(ms); worldMs.append(world) } }
-            let resume = captureTime { _ = tick(1_800) }.ms
-            report[map == .colby ? "colby" : "demo"] = [
-                "coldTickMs": cold, "ticks": stats(samples), "resumeTickMs": resume,
-                "worldGrid": grid, "worldP95Ms": p95(worldMs.sorted()),
-            ] }
+            for i in 1...ticks {
+                let (frame, ms) = captureTime { tick(warm + Double(i) / 60) }
+                samples.append(ms); worldMs.append(CityFrameProfiler.take(.world))
+                if i.isMultiple(of: Int(60 * WorldClock.dt)) { stepped.append(ms) }
+                peak = max(peak, frame.directives.world.combat.bodies.count) }
+            let resume = captureTime { _ = tick(1_800) }.ms, sampleStats = stats(samples)
+            if sampleStats["p95"]! > 0.6 { violations.append("\(name) tick p95 exceeds 0.6 ms") }
+            report[name] = ["coldTickMs": cold.ms, "ticks": sampleStats, "resumeTickMs": resume,
+                "worldGrid": cold.value, "worldP95Ms": p95(worldMs.sorted()), "warmupSeconds": warm,
+                "openingShots": shots, "peakCombatBodies": peak, "fixedStepFramesMs": stepped] }
+        report["violations"] = violations
         return report } }
 @MainActor enum CityFrameProfiler {
     enum Phase: Int, CaseIterable {
@@ -1463,12 +1513,10 @@ enum TourCheck: String, CaseIterable {
     @inline(__always) static func stop(_ phase: Phase, _ start: UInt64) {
         guard isEnabled else { return }
         nanos[phase.rawValue] &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- start }
-    @inline(__always) fileprivate static func take(_ phase: Phase) -> Double {
-        let i = phase.rawValue, elapsed = nanos[i]
+    @inline(__always) fileprivate static func take(_ phase: Phase) -> Double { let i = phase.rawValue, elapsed = nanos[i]
         nanos[i] = 0
         return Double(elapsed) / 1_000_000 }
     /// Milliseconds accumulated per phase since the last drain; resets them.
-    static func drain() -> [Phase: Double] {
-        var result: [Phase: Double] = [:]
+    static func drain() -> [Phase: Double] { var result: [Phase: Double] = [:]
         for phase in Phase.allCases { result[phase] = take(phase) }
         return result } }

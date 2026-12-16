@@ -2,6 +2,117 @@ import CoreGraphics
 import XCTest
 @testable import ColbyGPUCluster
 
+final class CombatPhysicsTests: XCTestCase {
+    func testSteppingOffACliffArcsIntoWaterAndSinks() {
+        var field = WorldField(w: 8, h: 3), combat = Combat()
+        for i in field.flags.indices where i % field.w >= 3 { field.flags[i] = 0 }
+        let p = SIMD3<Float>(5.75, 3.5, 0)
+        combat.spawn(.zombie, 0, p)
+        combat.impulses.append(.init(o: p, dir: .init(1, 0), radius: 0.6, force: 8, damage: 0))
+        combat.resolve(field, step: 1)
+        XCTAssertEqual(combat.bodies[0].surface, .air)
+        XCTAssertEqual(combat.bodies[0].position(0.5).z, -14 * 0.125 * 0.125, accuracy: 0.0001)
+        for step in 2...5 { combat.resolve(field, step: step) }
+        XCTAssertEqual(combat.bodies.first?.surface, .water)
+        XCTAssertEqual(combat.events.last?.kind, .splash)
+        XCTAssertEqual(combat.events.last?.to.z, Float(CanyonTerrain.waterZ))
+        XCTAssertEqual(combat.alive(0), 0)
+        for step in 6...9 { combat.resolve(field, step: step) }
+        XCTAssertTrue(combat.bodies.isEmpty)
+    }
+
+    func testSlabContactPrecedesAnEndpointUnderTheWall() {
+        var combat = Combat()
+        combat.boxes = [.init(x: 2, y: 2, w: 2, d: 2, z1: 4)]
+        combat.boxRange = [0..<1]
+        combat.spawn(.zombie, 0, .init(5, 3, 0.2))
+        combat.bodies[0].jump = .init(-6, 0, -2)
+        combat.resolve(WorldField(w: 5, h: 4), step: 1)
+        XCTAssertEqual(combat.bodies[0].surface, .ground)
+        XCTAssertGreaterThan(combat.bodies[0].p.x, 4)
+        XCTAssertEqual(combat.bodies[0].p.z, 0)
+    }
+
+    func testVisibleClimbGripRoofLeapAndSweptWalls() {
+        var field = WorldField(w: 8, h: 5), combat = Combat()
+        combat.boxes = [.init(x: 2, y: 2, w: 2, d: 2, z1: 2)]
+        combat.boxRange = [0..<1]
+        let east = SIMD3<Float>(4.25, 3, 0)
+        combat.spawn(.zombie, 0, east)
+        combat.spawn(.zombie, 0, .init(1.8, 3, 0))
+        combat.bodies[0].tactic = .pound; combat.bodies[1].tactic = .pound
+        combat.resolve(field, step: 1)
+        XCTAssertEqual(combat.bodies[0].surface, .wall)
+        XCTAssertEqual(combat.bodies[1].surface, .ground)
+        combat.impulses.append(.init(o: combat.bodies[0].p, dir: .init(1, 0), radius: 0.6, force: 2, damage: 0))
+        for step in 2...5 { combat.resolve(field, step: step) }
+        XCTAssertEqual(combat.bodies[0].surface, .wall)
+        XCTAssertEqual(combat.bodies[0].p.x, 4.15, accuracy: 0.0001)
+        combat.impulses.append(.init(o: combat.bodies[0].p, dir: .init(1, 0), radius: 0.6, force: 2.1, damage: 0))
+        combat.resolve(field, step: 6)
+        XCTAssertEqual(combat.bodies[0].surface, .air)
+        XCTAssertGreaterThan(combat.bodies[0].p.x, 4.15)
+        XCTAssertTrue(combat.blocked(.init(1, 3, 1), .init(5, 3, 1)))
+        XCTAssertFalse(combat.blocked(.init(1, 3, 3), .init(5, 3, 3)))
+
+        combat.spawn(.zombie, 0, .init(4.2, 3, 0))
+        combat.bodies[2].tactic = .pound
+        for step in 7...15 { combat.resolve(field, step: step) }
+        XCTAssertEqual(combat.bodies[2].surface, .roof)
+        XCTAssertEqual(combat.bodies[2].p.x, 3.6, accuracy: 0.0001)
+        combat.bodies[2].jump = .init(7, 0, 4)
+        combat.resolve(field, step: 16)
+        XCTAssertEqual(combat.bodies[2].surface, .air)
+        XCTAssertGreaterThan(combat.bodies[2].p.x, 4)
+
+        let p = SIMD3<Float>(5, 5, 0)
+        field.seal([2 * field.w + 3], true)
+        combat.spawn(.zombie, 0, p)
+        combat.impulses.append(.init(o: p, dir: .init(1, 0), radius: 0.6, force: 16, damage: 0))
+        combat.resolve(field, step: 17)
+        XCTAssertLessThan(combat.bodies[3].p.x, 6, "A single tick may cross a sealed cell but must not tunnel through it")
+    }
+
+    func testFallsInjureKillingImpulsesTumbleAndTroopersRecover() {
+        let field = WorldField(w: 10, h: 6)
+        var combat = Combat()
+        combat.spawn(.zombie, 0, .init(3, 3, 8))
+        combat.bodies[0].jump = .zero
+        for step in 1...4 { combat.resolve(field, step: step) }
+        XCTAssertEqual(combat.bodies[0].hp, 1)
+        XCTAssertEqual(combat.bodies[0].stagger, 2)
+        let p = SIMD3<Float>(8, 8, 0)
+        combat.spawn(.rifle, 0, p)
+        for b in combat.bodies { combat.impulses.append(.init(o: b.p, dir: .init(1, 0), radius: 0.6, force: 5, damage: 2, body: b.id)) }
+        combat.resolve(field, step: 5)
+        XCTAssertTrue(combat.bodies.allSatisfy { $0.surface == .air && $0.p.z > 0 })
+        XCTAssertEqual(combat.alive(0), 0)
+        combat.resolve(field, step: 6)
+        XCTAssertTrue(combat.bodies.allSatisfy { $0.surface == .dead })
+        for step in 7...12 { combat.resolve(field, step: step) }
+        XCTAssertEqual(combat.bodies.map(\.kind), [.rifle])
+        XCTAssertEqual(combat.bodies[0].surface, .dead)
+        for step in 13...22 { combat.resolve(field, step: step) }
+        XCTAssertEqual(combat.bodies[0].surface, .ground)
+        XCTAssertEqual(combat.bodies[0].hp, Combat.Kind.rifle.health)
+    }
+
+    func testBoundedStoresExpireWithoutRenumbering() {
+        let field = WorldField(w: 10, h: 6)
+        var combat = Combat()
+        let p = SIMD3<Float>(3, 3, 0)
+        for _ in 0..<60 { combat.spawn(.zombie, 0, p) }
+        XCTAssertEqual(combat.bodies.map(\.id), (0..<56).map(UInt32.init))
+        for step in 1...30 { combat.emit(.miss, p, p, step, 0) }
+        XCTAssertEqual(combat.events.map(\.step), Array(7...30))
+        combat.resolve(field, step: 30)
+        XCTAssertEqual(combat.events.map(\.step), Array(23...30))
+        combat.bodies.removeFirst()
+        combat.spawn(.zombie, 0, p)
+        XCTAssertEqual(combat.bodies.last?.id, 56)
+    }
+}
+
 @MainActor
 enum CityDioramaFixture {
     static let snapshot = CityRenderHarness.demoSnapshot(date: Date(timeIntervalSinceReferenceDate: 700_000_000))

@@ -123,51 +123,35 @@ final class NativeCaptureTests: XCTestCase {
         XCTAssertFalse(hit.directives.hazards.canTraverse(from: from, to: outbreak.point))
         XCTAssertTrue(hit.directives.hazards.affects(rebuild.point, threat: .impact))
         XCTAssertTrue(hit.directives.hazards.affects(outbreak.point, threat: .outbreak))
-        var state = try XCTUnwrap(world.worldState)
-        XCTAssertGreaterThanOrEqual(hit.agents.filter { $0.infectionOrigin == outbreak.plotID }.count, 8)
-        let held = sample(42)
-        let perimeter = try XCTUnwrap(held.directives.world.field.perimeters[outbreak.plotID])
-        XCTAssertEqual(held.directives.world.containments[outbreak.plotID]?.phase, .holding)
-        let shamblers = held.agents.filter { $0.infectionOrigin == outbreak.plotID && $0.state == .shambleZombie && $0.opacity > 0 && !$0.shelteredIndoors }
-        XCTAssertGreaterThanOrEqual(shamblers.count, 10)
-        XCTAssertTrue(shamblers.allSatisfy { perimeter.contains(CGPoint(x: $0.x, y: $0.y)) })
-        let next = sample(42.2)
-        XCTAssertTrue(next.agents.contains { $0.infectionOrigin == outbreak.plotID && $0.speed > 0 && $0.travelled > 0 })
-
-        var dispatchedUtility = false
-        for t in stride(from: 2.75, through: 90.0, by: WorldClock.dt) {
+        let scene = sample(4), w = scene.directives.world
+        let ord = try XCTUnwrap(w.field.ordinal[outbreak.plotID])
+        let moving = try XCTUnwrap(w.combat.bodies.first { $0.kind == .zombie && $0.plot == ord && $0.p != $0.prev })
+        XCTAssertTrue(scene.agents.contains { $0.id == "combat-\(moving.id)" && $0.infectionOrigin == outbreak.plotID })
+        var state = try XCTUnwrap(world.worldState), dispatchedUtility = false, deployed = false
+        for t in stride(from: 4.25, through: 90.0, by: WorldClock.dt) {
             state.advance(to: now + t)
             dispatchedUtility = dispatchedUtility || state.crews.contains {
                 $0.role == .utility && $0.plot == rebuild.plotID && $0.phase != .idle
             }
-            if state.containments[outbreak.plotID]?.phase == .holding { break }
+            deployed = deployed || state.combat.bodies.contains { $0.plot == ord && $0.kind.trooper }
+            if dispatchedUtility && deployed { break }
         }
         XCTAssertTrue(dispatchedUtility)
-        let cordon = try XCTUnwrap(state.containments[outbreak.plotID])
-        XCTAssertEqual(cordon.phase, .holding)
-        XCTAssertTrue(cordon.walls.contains { state.field.flags[$0] & WorldField.barrier != 0 })
-        XCTAssertTrue(state.crews.contains { $0.role == .military && $0.plot == outbreak.plotID && $0.deployed })
+        XCTAssertTrue(deployed)
         XCTAssertNil(state.containments[rebuild.plotID])
     }
 
-    private func actionReplay(_ scenario: String, reclaimWhenHeld: Bool = false) throws -> (Double) -> CityFrameState {
+    private func actionReplay(_ scenario: String) throws -> (Double) -> CityFrameState {
         let start = Date(timeIntervalSince1970: 1_788_998_400), sim = CityWorldSimulation()
         var prior: ClusterSnapshot?
         let snapshot = try CityRenderHarness.replay(scenario, at: start, prior: &prior)
-        var before = try XCTUnwrap(prior), city = CityScape.build(snapshot: snapshot)
-        let paths = CitySceneStaticPaths(scape: city)
+        var before = try XCTUnwrap(prior)
+        let city = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: city)
         before.generatedAt = start - 12
         sim.reconcile(scape: city.updatingActivity(from: before), date: before.generatedAt, reduceMotion: true, observation: .init(snapshot: before))
         sim.reconcile(scape: city, date: start, reduceMotion: false, observation: .init(snapshot: snapshot, telemetry: snapshot.telemetry ?? .empty))
-        var reclaim = reclaimWhenHeld
         return { t in
-            if reclaim, sim.worldState?.containments.values.contains(where: { $0.phase == .holding }) == true {
-                reclaim = false
-                before.generatedAt = start + t
-                city = city.updatingActivity(from: before)
-                sim.reconcile(scape: city, date: before.generatedAt, reduceMotion: false, observation: .init(snapshot: before))
-            }
-            return sim.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false,
+            sim.frame(scape: city, staticPaths: paths, date: start + t, band: .street, reduceMotion: false,
                              moodOverride: sim.mood.withWeatherTier(.calm), fantasyShowcase: scenario == "thermal" ? .kaijuBeam : nil)
         }
     }
@@ -210,120 +194,101 @@ final class NativeCaptureTests: XCTestCase {
         }
         let live = frame(0, nil).directives.world
         XCTAssertTrue(live.fires.isEmpty && live.containments.isEmpty)
-        var drop = false, strike = false, spray = false
-        for tick in 1...72 {
-            let scene = frame(Double(tick) / 4, .zombies), w = scene.directives.world
+        var drop = false, strike = false, spray = false, before = live
+        for tick in 1...112 {
+            let scene = frame(Double(tick) * WorldClock.dt, .zombies), w = scene.directives.world
+            defer { before = w }
             XCTAssertFalse(scene.vehicles.ambient.contains { $0.id == "milHeli" || $0.id == "fireHeli" })
-            if w.crews.contains(where: { $0.air?.drop != nil }) { drop = true }
+            drop = drop || w.crews.contains { $0.air?.drop != nil }
             guard let c = w.crews.first(where: { $0.id == "milHeli" && $0.phase == .working }) else { continue }
-            for a in scene.agents where a.duty == .military && a.plotID == c.plot {
-                if a.hazmat, a.aim != nil, c.decon.contains(where: { w.field.infection[$0] > 0 }) { spray = true }
-                if let id = a.partnerID, a.shotAge != nil, w.strikes[id] != nil,
-                   scene.agents.contains(where: { $0.id == id && $0.infectionOrigin == c.plot }) { strike = true }
+            for b in w.combat.bodies where b.slot == c.slot {
+                let actor = try XCTUnwrap(scene.agents.first { $0.id == "combat-\(b.id)" })
+                XCTAssertEqual(actor.duty, .military)
+                if b.kind == .hazmat, let aim = actor.aim, let j = w.field.index(aim.cityFoot),
+                   before.field.infection[j] > w.field.infection[j] { spray = true }
+                if w.combat.events.contains(where: { $0.step == w.step && $0.body == b.id && ($0.kind == .rifle || $0.kind == .blast) }) {
+                    strike = true
+                }
             }
             if drop && strike && spray { return }
         }
-        XCTFail("Expected island drops, targeted hits and decon, got \(drop), \(strike), \(spray)")
+        XCTFail("Expected island drops, live squad fire and decon, got \(drop), \(strike), \(spray)")
     }
 
-    func testFleeingCivilianIsChasedBittenAndJoinsTheHorde() throws {
-        let sample = try actionReplay("meteor")
-        var prior = sample(2)
-        for i in 31...90 {
-            let t = Double(i) / 15, scene = sample(t)
-            for runner in prior.agents where runner.state == .sprintPanic {
-                guard let bite = scene.agents.first(where: { $0.id == runner.id && $0.state == .mutateBurst }),
-                      let host = bite.infectionOrigin else { continue }
-                let hunters = prior.agents.filter { $0.state == .shambleZombie && $0.infectionOrigin == host && $0.partnerID == runner.id }
-                guard !hunters.isEmpty else { continue }
-                XCTAssertEqual(bite.strain, .outbreak)
-                XCTAssertTrue(scene.agents.contains { a in
-                    hunters.contains { $0.id == a.id } && hypot(a.x - bite.x, a.y - bite.y) <= 1.4
-                })
-                func horde(_ frame: CityFrameState) -> [CityAgentFrame] {
-                    frame.agents.filter { $0.state == .shambleZombie && $0.infectionOrigin == host }
-                }
-                let after = horde(sample(t + 10.0 / 15))
-                XCTAssertTrue(after.contains { $0.id == runner.id })
-                XCTAssertGreaterThan(after.count, horde(prior).count)
-                return
-            }
-            prior = scene
-        }
-        XCTFail("No shambler caught the civilian it was chasing")
-    }
-
-    func testCordonTargetsNearestShamblersAndThinsTheHorde() throws {
-        for sweep in [false, true] {
-            let sample = try actionReplay("meteor", reclaimWhenHeld: sweep)
-            var t = 2.5, held = sample(t)
-            let host = try XCTUnwrap(held.directives.world.containments.keys.first)
-            while t < 45, held.directives.world.containments[host]?.phase != .holding {
-                let inbound = held.directives.world.crews.first { $0.plot == host && $0.role == .military }
-                t += inbound.map { $0.phase == .rolling && $0.edge + 2 < $0.route.count } == true ? 0.5 : 1.0 / 15
-                held = sample(t)
-            }
-            let initial = held.directives.world
-            let zone = try XCTUnwrap(initial.containments[host])
-            XCTAssertEqual(zone.phase, .holding)
-            func infection(_ w: WorldSnapshot) -> Int { zone.cells.reduce(0) { $0 + Int(w.field.infection[$1]) } }
-            func live(_ frame: CityFrameState) -> [CityAgentFrame] {
-                frame.agents.filter { $0.infectionOrigin == host && $0.state == .shambleZombie && $0.hitAge == nil && frame.directives.world.strikes[$0.id] == nil }
-            }
-            var prior = held, victims = Set<String>(), tracked = false
-            for i in 1...(sweep ? 30 : 150) {
-                let frame = sample(t + Double(i) / 15), world = frame.directives.world
-                defer { prior = frame }
-                guard world.step != prior.directives.world.step,
-                      world.containments[host]?.phase == (sweep ? .sweeping : .holding) else { continue }
-                let targets = live(prior)
-                for id in world.strikes.keys where prior.directives.world.strikes[id] == nil {
-                    XCTAssertTrue(targets.contains { $0.id == id })
-                    XCTAssertTrue(frame.agents.contains { $0.id == id && $0.hitAge != nil })
-                    victims.insert(id)
-                }
-                guard world.crews.contains(where: { $0.deployed && $0.plot == host && $0.role == .military && $0.volley == world.step }) else { continue }
-                for soldier in frame.agents where soldier.plotID == host && soldier.duty == .military && !soldier.hazmat && soldier.shotAge != nil {
-                    let aim = try XCTUnwrap(soldier.aim)
-                    let nearest = try XCTUnwrap(targets.map { hypot($0.x - soldier.x, $0.y - soldier.y) }.min())
-                    XCTAssertTrue(targets.contains { $0.x == aim.x && $0.y == aim.y })
-                    XCTAssertEqual(hypot(aim.x - soldier.x, aim.y - soldier.y), nearest, accuracy: 0.001)
-                    XCTAssertLessThanOrEqual(nearest, 14)
-                    tracked = true
-                }
-            }
-            XCTAssertTrue(tracked, sweep ? "No sweeping volley" : "No holding volley")
-            if !sweep {
-                XCTAssertGreaterThanOrEqual(victims.count, 2)
-                XCTAssertTrue(victims.isDisjoint(with: live(prior).map(\.id)))
-                XCTAssertLessThan(live(prior).count, live(held).count)
-                XCTAssertLessThan(infection(prior.directives.world), infection(initial))
-            }
+    func testFleeingRunnerTurnsOnTheSameBodyTwoTicksAfterBite() throws {
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        var state = WorldState(field: .init(w: 8, h: 8))
+        state.combat.spawn(.zombie, 0, .init(4, 4, 0))
+        state.combat.spawn(.runner, 0, .init(4.4, 4, 0))
+        let runner = state.combat.bodies[1].id, id = "combat-\(runner)"
+        state.advance(to: start)
+        for tick in 1...3 {
+            state.advance(to: start + Double(tick) * WorldClock.dt)
+            let w = state.snapshot(), b = try XCTUnwrap(w.combat.bodies.first { $0.id == runner })
+            let actor = try XCTUnwrap(combatFigures(world: w, alpha: 0.5).first { $0.id == id })
+            let bite = try XCTUnwrap(w.combat.events.first { $0.kind == .bite && $0.body == runner })
+            XCTAssertEqual(bite.step, 1)
+            XCTAssertLessThan(hypot(bite.to.x - bite.from.x, bite.to.y - bite.from.y), 0.7)
+            XCTAssertEqual(w.combat.bodies[0].target, Int32(runner))
+            XCTAssertEqual(actor.state, .mutateBurst)
+            XCTAssertEqual(actor.strain, .outbreak)
+            XCTAssertEqual(b.kind, tick < 3 ? .runner : .zombie)
+            XCTAssertEqual(w.combat.alive(0), tick < 3 ? 1 : 2)
+            XCTAssertEqual(w.combat.events.first { $0.kind == .turn && $0.body == runner }?.step, tick < 3 ? nil : 3)
         }
     }
 
-    func testThermalResponseDeploysAtStandoffAndFiresUpwardWithFlares() throws {
+    func testRifleShotKnocksDownAndRemovesARealZombie() throws {
+        let field = WorldField(w: 16, h: 8)
+        let a = CGPoint(x: 4, y: 4), q = CGPoint(x: 10, y: 4)
+        var state = WorldState(field: field)
+        let crew = Crew(slot: 2, role: .military, phase: .working, lane: .init(a, q, reversing: false))
+        let zone = Containment(phase: .holding, since: 0, strength: 1)
+        state.combat.spawn(.rifle, 0, .init(4, 4, 0), slot: crew.slot)
+        state.combat.spawn(.zombie, 0, .init(10, 4, 0))
+        state.combat.bodies[1].hp = 1
+        let rifle = state.combat.bodies[0].id, victim = state.combat.bodies[1].id
+        state.combat.orders(field, crews: [crew], zones: ["": zone], step: 1, seed: 0)
+        let shot = try XCTUnwrap(state.combat.events.first { $0.body == rifle })
+        XCTAssertEqual(shot.kind, .rifle)
+        XCTAssertEqual(shot.from.x, 4)
+        XCTAssertEqual(shot.to.x, 10)
+        XCTAssertEqual(state.combat.alive(0), 1)
+        state.combat.resolve(field, step: 1)
+        let body = try XCTUnwrap(state.combat.bodies.first { $0.id == victim })
+        XCTAssertEqual(body.surface, .air)
+        XCTAssertGreaterThan(body.p.x, 10)
+        XCTAssertEqual(state.combat.alive(0), 0)
+        state.clock.simTime = WorldClock.dt
+        let flying = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first { $0.id == "combat-\(victim)" })
+        XCTAssertGreaterThan(try XCTUnwrap(flying.tilt), 0)
+        for tick in 2...12 { state.combat.resolve(field, step: tick) }
+        XCTAssertFalse(state.combat.bodies.contains { $0.id == victim })
+    }
+
+    func testThermalResponseDeploysAtStandoffAndFiresUpward() throws {
         let sample = try actionReplay("thermal")
         let opening = sample(0)
         XCTAssertNotNil(opening.kaiju.strike)
-        var shot = false, flare = false
-        for second in 1...2 {
-            let arrival = sample(Double(second))
-            guard let crew = arrival.directives.world.crews.first(where: { $0.deployed && $0.role == .military && $0.thermal != nil }) else { continue }
-            XCTAssertTrue((14...20).contains(crew.position(1).cityDistance(.init(x: arrival.kaiju.x, y: arrival.kaiju.y))))
-            for i in 0...90 {
-                let frame = i == 0 ? arrival : sample(Double(second) + Double(i) / 15)
-                for soldier in frame.agents where soldier.duty == .military && soldier.plotID == crew.plot && soldier.shotAge != nil {
-                    let aim = try XCTUnwrap(soldier.aim)
-                    XCTAssertTrue(soldier.elevatedAim)
-                    XCTAssertGreaterThan(aim.z, soldier.z)
-                    if soldier.flare { flare = true } else { shot = true }
-                }
-                if shot && flare { return }
+        var rifle = false, blast = false
+        for tick in 1...32 {
+            let scene = sample(Double(tick) * WorldClock.dt), w = scene.directives.world
+            guard let c = w.crews.first(where: { $0.phase == .working && $0.role == .military && $0.thermal != nil }),
+                  let aim = c.thermal else { continue }
+            XCTAssertTrue((14...20).contains(c.position(1).cityDistance(aim.cityFoot)))
+            for event in w.combat.events where event.step == w.step {
+                guard w.combat.bodies.contains(where: { $0.id == event.body && $0.slot == c.slot }) else { continue }
+                let actor = try XCTUnwrap(scene.agents.first { $0.id == "combat-\(event.body)" })
+                let aim = try XCTUnwrap(actor.aim)
+                XCTAssertTrue(actor.elevatedAim)
+                XCTAssertGreaterThan(aim.z, actor.z)
+                XCTAssertGreaterThan(event.to.z, event.from.z)
+                rifle = rifle || event.kind == .rifle || event.kind == .miss
+                blast = blast || event.kind == .blast
             }
-            break
+            if rifle && blast { return }
         }
-        XCTFail("Expected a deployed thermal patrol with both upward shots and flares")
+        XCTFail("Expected upward rifle and heavy shots with a visible live muzzle origin")
     }
 
     func testSustainedStallDispatchesAmberVanThenTechnician() throws {

@@ -43,6 +43,18 @@ final class CityBaseLayerTests: XCTestCase {
         }
     }
 
+    func testUnpaintedFieldRevisionKeepsItsOwnDecalsDuringCatchUp() {
+        var field = WorldField(w: 4, h: 4)
+        field.depositRubble(0, 255)
+        field.refresh(at: 0)
+        let earlier = field
+        field.depositRubble(15, 255)
+        field.refresh(at: 0.5)
+        let last = field.center(15).cityProjection
+        XCTAssertEqual(earlier.decals[0]?[.rubble(true)]?.1.contains(last), false)
+        XCTAssertEqual(field.decals[0]?[.rubble(true)]?.1.contains(last), true)
+    }
+
     func testPlotsOnlyDrawTheirOwnDecals() throws {
         let scape = CityScape.build(snapshot: CityRenderHarness.colbySnapshot())
         var field = WorldField(scape: scape, paths: CitySceneStaticPaths(scape: scape))

@@ -295,14 +295,18 @@ clearing. The disconnected shroud hides this signal.
 On the CPU islands, a red water bomber attacks fires from above. The
 olive helicopter lowers a squad onto the deck, lights the scene and
 retrieves the team after decontamination. Both return to the depot.
+Watch the walls and roofs: the infected can climb and leap, tackle
+runners or tumble off the island into the water. Squads advance around
+cover and back away from swarms. The perimeter comes down only after
+the last infected falls and the crew sweeps the site.
 Demo Cycle and the zombie showcase include a practice response; the
 live city only dispatches in response to cluster events.
 
 At 78°C or sustained peak power the thermal beast looks for a clear approach
 to the hot tower. Pedestrians run for cover as its spines light up. The
 blast leaves a breach in the wall. Fire spreads until it runs out of fuel
-or water puts it out. Engines aim at the hottest flames and stay for five
-seconds after the fire dies down. A burning or ruined substation can darken
+or water puts it out. Firefighters follow the fire front and retreat
+from the heat. A burning or ruined substation can darken
 the block, and rubble can force traffic to detour.
 An amber repair van instead of a fire engine can mean a
 running job has sustained low GPU use. At 90% GPU occupancy the abyss stirs
@@ -432,7 +436,8 @@ Each scenario (`colby-full-day`, `colby-full-night`, `demo-full-day`,
 `<scenario>.json` with the cold first frame, mean, p50 and p95 of the
 steady frames, a per-phase breakdown and voxel cache misses per frame, plus
 the cold and last frames as PNGs. `sim-tick` times 120 simulation ticks on
-the Colby and demo worlds and reports their grid dimensions. The `sim.world`
+the Colby and demo worlds and reports their grid dimensions.
+Use `sim-tick-outbreak` to measure both worlds during combat. The `sim.world`
 phase measures the fixed-step material simulation. To run one scenario, use
 `.build/release/ColbyGPUCluster --bench-city street-night --bench-out /tmp/city-bench --bench-frames 30`.
 

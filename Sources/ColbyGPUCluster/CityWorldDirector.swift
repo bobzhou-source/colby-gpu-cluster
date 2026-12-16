@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
-enum WorldTempo { static let buildCap = 150.0, kaijuCooldown = 18.0, kaijuCharge = 2.5, meteorFall = 2.2
-    static let reclaim = 7_200.0, lift = 30.0, thermalLure = 0.78, blightHold = 60.0 }
+enum WorldTempo { static let buildCap = 150.0, kaijuCooldown = 18.0, meteorFall = 2.2, reclaim = 7_200.0, thermalLure = 0.78 }
 struct CityWorldDirectives { let fantasy: CityFantasyFrame, kaiju: CityWorldDirector.KaijuPose, ufo: CityWorldDirector.UFOEvent
     let balloon: CityWorldDirector.Balloon, focalPoint, focalGroundPoint: CGPoint?, panicSources: [CGPoint]
     let panicElapsed: TimeInterval?, celebrationPulse: Double, celebrationElapsed: TimeInterval?
@@ -139,15 +138,15 @@ enum CityWorldDirector {
         return .init(x: p.x + 0.35 * Motion.wave(t, hz: 0.16), y: p.y + 0.3 * Motion.wave(t, hz: 0.11), altitude: 15 + 0.5 * Motion.wave(t, hz: 0.175),
                      beam: boost ? 1 : 0.69 + 0.12 * Motion.wave(t, hz: 0.32), tint: warning ? .amber : .marigold,
                      reasonText: "Tractor beam · \(state) lease · \(plot.node.name)") }
-    static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], bounds: CGRect, date: Date, reduceMotion still: Bool,
+    static func frame(sky: Sky, layout: CityFantasyLayout, plots: [CityPlot], date: Date, reduceMotion still: Bool,
         showcase: CityFantasyShowcase?, wind: Double, events: [StampedWorldEvent],
         kaiju pose: KaijuPose, roarAt: Date?, visitor: Date?, burner: Date?, river: CityRiverAvoidance.Transition,
         telemetry: CityTelemetryDirectives, sites: [String: SiteLifecycle], leases: CityLeaseLedger?, world: WorldSnapshot, decks: [String: SitePose],
         eras: [String: CityRuntimeEra]) -> (directives: CityWorldDirectives, river: CityRiverAvoidance.Transition) {
-        let s = sky.signals, patrol = ufoEvent(date: date, reduceMotion: still, bounds: bounds)
+        let s = sky.signals
         var f = vignettes(layout: layout, date: date, sky: sky, showcase: showcase, reduceMotion: still, kaiju: pose, plots: plots, world: world)
         for i in f.meteors.indices { if let id = f.meteors[i].plotID { f.meteors[i].z = decks[id]?.deckZ ?? CityScale.plotSlabHeight } }
-        let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still ? 0 : world.beat, visitor) ?? patrol, notice = CityUFOGroundNotice(ufo: ufo)
+        let ufo = f.alien?.ufo ?? leasedUFO(leases, plots, date, still ? 0 : world.beat, visitor) ?? .absent, notice = CityUFOGroundNotice(ufo: ufo)
         var transition = river, kaiju = pose, panic: [CGPoint] = [], elapsed: Double?
         let bend = transition.sample(f.cthulhu, at: date, reduceMotion: still), risen = f.cthulhu.flatMap { $0.stage == .risen ? $0.site : nil }
         var stimuli = world.stimuli
@@ -318,7 +317,7 @@ struct CityRiverAvoidance: Sendable, Equatable { let site: CGPoint, strength: CG
             return .init(site: site, strength: value, elapsed: target > 0 ? (still ? 0 : date.timeIntervalSince(signal.start)) : nil) } }
 }
 struct CityUFOGroundNotice: Sendable, Equatable { let center: CGPoint, radius: CGFloat
-    init?(ufo: CityWorldDirector.UFOEvent) { guard ufo.altitude <= 18, ufo.beam >= 0.18 else { return nil }
+    init?(ufo: CityWorldDirector.UFOEvent) { guard ufo.visible, ufo.altitude <= 18, ufo.beam >= 0.18 else { return nil }
         (center, radius) = (ufo.worldCenter, 8 + 4 * ufo.beam) }
     func contains(_ point: CGPoint) -> Bool { center.cityDistance(point) <= radius } }
 struct CityBlockPower {
@@ -426,7 +425,7 @@ struct CityFantasyLayout: Sendable {
     let dragonPath: CityWorldDirector.RouteMetrics, wardCenter: CGPoint, wardRadius: CGFloat, abyss: CGPoint?
     var abyssMonoliths: [CityAbyssMonolith] = [], abyssEdge, abyssWater: CGPoint?
     var carcosaCourts: [String: CityCarcosaCourt] = [:]
-    static let lampKeepAway: CGFloat = 1.7, shambleSpeed: CGFloat = 0.42
+    static let shambleSpeed: CGFloat = 0.42
     @MainActor static func make(scape: CityScape, staticPaths paths: CitySceneStaticPaths, graph: CityNavGraph,
         occupancy o: CityOccupancy, roadCondition roads: CityRoadCondition?) -> Self {
         let world = paths.worldLayout, bounds = paths.groundWorldBounds, civic = scape.plots.filter(\.isCivic)
@@ -627,13 +626,12 @@ extension CityWorldDirector {
         var pigment: RGB { RGB(r: Double((rgb >> 16) & 255), g: Double((rgb >> 8) & 255), b: Double(rgb & 255)) } }
     struct UFOEvent: Equatable, Sendable { let x, y, altitude, beam: CGFloat
         var tint: UFOBeamTint = .cyan, reasonText = "", visible = true
+        static let absent = Self(x: 0, y: 0, altitude: 0, beam: 0, visible: false)
         var worldCenter: CGPoint { CGPoint(x: x, y: y) }
         var projectedCenter: CGPoint { IsoProjection.project(x, y, altitude) }
         var groundLight: CityPixelLight { let d = Float(CityVoxelStack.groundTexelsPerWorldUnit)
             return .init(position: SIMD3(Float(x), Float(y), 3.5) * d, color: tint.rgb, radius: (6 + 3 * Float(beam)) * d, intensity: 1.45 * Float(beam)) }
     }
-    static func ufoEvent(date: Date, reduceMotion still: Bool, bounds: CGRect) -> UFOEvent {
-        .init(x: bounds.midX, y: bounds.midY, altitude: 22.4, beam: 0, visible: false) }
     private static func triangleWave(_ value: Double) -> CGFloat { CGFloat(1 - abs(2 * Motion.cycle(value, period: 1) - 1)) }
     static func unitSeed(_ value: String) -> Double { let hash = value.utf8.reduce(UInt64(1_469_598_103_934_665_603)) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
         return Double(hash % 1_000_000) / 1_000_000 } }

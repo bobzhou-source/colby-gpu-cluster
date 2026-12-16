@@ -25,12 +25,17 @@ final class MythicArtTests: XCTestCase {
 
     func testKaijuContactHugsFeetAndTailInBothPatrolDirections() {
         for heading in [-1.0, 1.0] as [CGFloat] {
-            let rig = KaijuRig(.init(x: 12, y: 18, heading: heading, bob: 0), still: true)
+            var pose = KaijuPose(x: 12, y: 18, heading: heading, bob: 0)
+            pose.stride = 1.4
+            pose.step = 0.37
+            let rig = KaijuRig(pose, still: true)
             let contact = rig.groundContact
             func covered(_ x: CGFloat, _ y: CGFloat) -> Bool { contact.contains(KaijuRig.screen(rig.world(x, y, 0))) }
             for near in [false, true] {
                 let (x, _, lane, _) = rig.step(near)
-                XCTAssertTrue(covered(x + 5, lane))
+                let sole = rig.footContact(near: near)
+                XCTAssertTrue(contact.contains(IsoProjection.project(sole.x, sole.y, 0)),
+                              "The sim's footprint center must lie under the rendered sole")
                 XCTAssertTrue(covered(x + 5, lane * 0.5), "The sole contact joins the body shadow")
             }
             XCTAssertTrue(covered(-67, 18))

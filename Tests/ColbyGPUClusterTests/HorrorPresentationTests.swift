@@ -4,58 +4,55 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class HorrorPresentationTests: XCTestCase {
-    func testShamblersPursueTheNearestFleeingCitizenOrStoppedCarInsideTheOutbreak() throws {
-        var field = WorldField(w: 12, h: 1)
-        for i in 0...9 { field.infection[i] = 200 }
-        func citizen(_ id: String, _ cell: Int, _ state: AgentState) -> CityAgentFrame {
-            .init(id: id, archetype: .visitor, state: state, heading: .se, x: field.center(cell).x, y: 1, z: 0,
-                  accentHue: 0, appearanceSeed: 0, reasonText: "", carriesLantern: false, emote: nil, plotID: nil,
-                  animationPhase: 0, speed: 2, partnerID: nil, seatedCamper: false, pendingJobID: nil)
-        }
-        var car = CityVehicle(id: "taxi", x: field.center(5).x, y: 1, kind: .ambient(direction: .init(dx: 1, dy: 0), forward: true, brightness: 1))
-        let people = [citizen("walking", 3, .walk), citizen("running", 7, .sprintPanic)]
-        func target(in perimeter: CGRect = .init(x: 0, y: 0, width: 20, height: 2)) -> (id: String, point: CGPoint)? {
-            let cars = CityVehicleFrame(assets: [:], commuteByPlotID: [:], queue: [], ambient: [car], ferry: car, recentDropoffs: [], repairDeployments: [:])
-            let start = field.center(2), stimuli = StimulusField([.init(kind: .outbreak, center: field.center(6), radius: 20)], field: field)
-            return CityAgentSystem.zombieTarget(from: start, citizens: people, cars: cars, field: field, perimeter: perimeter) {
-                stimuli.canTraverse(from: start, to: $0, infected: true)
-            }
-        }
-        XCTAssertEqual(target()?.id, "running")
-        car.braking = true
-        let braking = try XCTUnwrap(target())
-        XCTAssertEqual(braking.id, "taxi")
-        XCTAssertFalse(car.groundFootprint.contains(braking.point))
-        car.braking = false
-        car.parked = true
-        XCTAssertEqual(target()?.id, "taxi")
-        XCTAssertNil(target(in: CGRect(x: 0, y: 0, width: 10, height: 2)), "Infected cells beyond the origin perimeter are never pursuit targets")
-        field.seal([4], true)
-        XCTAssertNil(target(), "A cordon blocks even an infected route")
-        field.seal([4], false)
-        field.infection[5] = 0
-        XCTAssertNil(target(), "A gap in the infected pavement breaks pursuit")
-        field.infection[5] = 200
-        field.depositRubble(4, 160)
-        XCTAssertNil(target(), "A blocked lane cannot be crossed to reach either target")
+    private var military: Crew {
+        .init(slot: 0, role: .military, phase: .working, lane: .init(.init(x: 2, y: 5), .init(x: 3, y: 5), reversing: false), target: 16)
     }
 
-    func testShamblerTakesAnOpenEdgeAroundBlockedCorners() throws {
-        var field = WorldField(w: 4, h: 3)
-        for i in 0..<12 { field.infection[i] = 200 }
-        field.seal([1, 5], true)
-        let car = CityVehicle(id: "ferry", x: 0, y: 0, kind: .ambient(direction: .init(dx: 1, dy: 0), forward: true, brightness: 1))
-        let traffic = CityVehicleFrame(assets: [:], commuteByPlotID: [:], queue: [], ambient: [], ferry: car, recentDropoffs: [], repairDeployments: [:])
-        let runner = CityAgentFrame(id: "runner", archetype: .visitor, state: .sprintPanic, heading: .se, x: 5, y: 1, z: 0,
-            accentHue: 0, appearanceSeed: 1, reasonText: "", carriesLantern: false, emote: nil, plotID: nil,
-            animationPhase: 0, speed: 3, partnerID: nil, seatedCamper: false, pendingJobID: nil)
-        var point = field.center(0)
-        for expected in [4, 8, 9, 10, 6, 2] {
-            let step = try XCTUnwrap(CityAgentSystem.zombieTarget(from: point, citizens: [runner], cars: traffic,
-                field: field, perimeter: CGRect(x: 0, y: 0, width: 8, height: 6)) { _ in true })
-            XCTAssertEqual(field.index(step.point), expected)
-            point = step.point
+    func testServiceCrewDoesNotMaterializeAtACleanFortification() {
+        var combat = Combat()
+        let field = WorldField(w: 8, h: 6)
+        combat.orders(field, crews: [military], zones: ["": .init(phase: .holding, since: 0, strength: 0)], step: 4, seed: 0)
+        XCTAssertTrue(combat.bodies.isEmpty)
+        combat.orders(field, crews: [military], zones: ["": .init(phase: .holding, since: 0, strength: 1)], step: 5, seed: 0)
+        XCTAssertEqual(combat.bodies.map(\.kind), [.rifle, .rifle, .rifle, .heavy, .hazmat])
+    }
+
+    func testRiflemanFlanksOpaqueBoxBeforeFiring() {
+        var combat = Combat()
+        let field = WorldField(w: 8, h: 6), zone = Containment(phase: .holding, since: 0, strength: 1, sweepAt: 0)
+        combat.boxes = [.init(x: 5, y: 3, w: 2, d: 2, z0: 0, z1: 3)]
+        combat.boxRange = [0..<1]
+        combat.spawn(.rifle, 0, .init(3, 4, 0), slot: 0)
+        combat.spawn(.zombie, 0, .init(9, 4, 0))
+        combat.orders(field, crews: [military], zones: ["": zone], step: 1, seed: 0)
+        XCTAssertEqual(combat.bodies[0].tactic, .flank)
+        XCTAssertGreaterThan(abs(combat.bodies[0].desired.y), 0)
+        XCTAssertTrue(combat.events.isEmpty)
+        combat.resolve(field, step: 1)
+        var regainedSight = false
+        for step in 2...24 {
+            combat.orders(field, crews: [military], zones: ["": zone], step: step, seed: 0)
+            if combat.events.contains(where: { $0.kind == .rifle || $0.kind == .miss }) { regainedSight = true; break }
+            combat.resolve(field, step: step)
         }
+        XCTAssertTrue(regainedSight)
+    }
+
+    func testHeavyBlastHitsPackButNotZombieOutsideItsCone() {
+        var combat = Combat()
+        let field = WorldField(w: 8, h: 6), zone = Containment(phase: .holding, since: 0, strength: 1)
+        combat.spawn(.heavy, 0, .init(4, 5, 0), slot: 0, member: 3)
+        for y in [Float(5), 4.7, 5.3] { combat.spawn(.zombie, 0, .init(6, y, 0)) }
+        combat.spawn(.zombie, 0, .init(4, 7.5, 0))
+        combat.orders(field, crews: [military], zones: ["": zone], step: 1, seed: 0)
+        XCTAssertEqual(combat.events.map(\.kind), [.blast])
+        combat.resolve(field, step: 1)
+        for b in combat.bodies[1...3] {
+            XCTAssertEqual(b.hit, 1)
+            XCTAssertLessThan(b.hp, Combat.Kind.zombie.health)
+            XCTAssertGreaterThan(b.position(0.5).z, 0.03)
+        }
+        XCTAssertEqual(combat.bodies.last?.hp, Combat.Kind.zombie.health)
     }
 
     @MainActor func testWalkingPoseTracksGroundDistanceAcrossFramesAndStops() throws {
@@ -181,14 +178,15 @@ final class HorrorPresentationTests: XCTestCase {
             sim.frame(scape: city, staticPaths: paths, date: date + t, band: .street, reduceMotion: false, sample: night, fantasyShowcase: .zombies)
         }
         _ = sample(0)
-        let before = sample(0.25), held = sample(40), world = held.directives.world
-        let host = try XCTUnwrap(world.containments.first { $0.value.phase == .holding && $0.value.strength > 0 }?.key)
+        let before = sample(0.25)
+        let checkpoint = try XCTUnwrap((2...120).lazy.map { (Double($0) / 4, sample(Double($0) / 4)) }.first {
+            $0.1.directives.world.containments.values.contains { $0.phase == .holding && !$0.towers.isEmpty }
+        })
+        let (time, held) = checkpoint, world = held.directives.world
+        let host = try XCTUnwrap(world.containments.keys.sorted().first {
+            world.containments[$0].map { $0.phase == .holding && !$0.towers.isEmpty } == true
+        })
         let ring = try XCTUnwrap(world.field.perimeters[host])
-        let horde = held.agents.filter { $0.infectionOrigin == host && $0.state == .shambleZombie && !$0.shelteredIndoors && $0.opacity > 0 }
-        XCTAssertGreaterThanOrEqual(horde.count, 8)
-        XCTAssertLessThanOrEqual(horde.count, 14)
-        XCTAssertTrue(horde.allSatisfy { ring.contains(CGPoint(x: $0.x, y: $0.y)) })
-        XCTAssertGreaterThanOrEqual(held.agents.filter { $0.duty == .military && $0.plotID == host }.count, 4)
         let tower = try XCTUnwrap(world.containments[host]?.towers.first)
         let apron = try XCTUnwrap(world.field.ordinal[host])
         let point = world.field.center(tower), z = world.surfaceZ(ordinal: apron) + CityVoxelFrame.floodlightHeight
@@ -203,7 +201,7 @@ final class HorrorPresentationTests: XCTestCase {
             return field.lights(query, extent: 0, zRange: 0...0).contains { $0.color == CityVoxelFrame.floodlightColor }
         }
         XCTAssertFalse(lit(before, 0.25))
-        XCTAssertTrue(lit(held, 40))
+        XCTAssertTrue(lit(held, time))
     }
 
     @MainActor func testCarcosaStaysOnDryGpuAndCrashedCpuCourtyards() throws {
