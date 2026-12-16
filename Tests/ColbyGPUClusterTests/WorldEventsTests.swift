@@ -39,11 +39,18 @@ final class CityWorldDirectorTests: XCTestCase {
         let policy = CityWorldPolicy(night: night, weatherTier: tier, storm: tier == .storm, wind: 0.2)
         let bounds = f.paths.groundWorldBounds
         let sky = CityWorldDirector.Sky(policy: policy, signals: signals, date: date, showcase: showcase, reduceMotion: false)
+        var snapshot = world ?? quietWorld
+        if world == nil, let court = sky.court(f.layout) {
+            var state = WorldState(field: quietWorld.field)
+            state.advance(to: date - WorldClock.dt)
+            state.advance(to: date) { w, _ in w.court = court; return .init() }
+            snapshot = state.snapshot()
+        }
         return CityWorldDirector.vignettes(
             layout: f.layout, date: date, sky: sky, showcase: showcase,
             reduceMotion: false,
             kaiju: CityWorldDirector.KaijuPose(x: bounds.midX, y: bounds.midY, heading: -1, bob: 0),
-            plots: f.scape.plots, world: world ?? quietWorld
+            plots: f.scape.plots, world: snapshot
         )
     }
 
@@ -340,7 +347,7 @@ final class WorldEventsTests: XCTestCase {
                 XCTAssertEqual(world.containments[plot.id]?.strength, 1, code)
                 let ord = try XCTUnwrap(world.field.ordinal[plot.id])
                 XCTAssertEqual(world.combat.spawned[ord], 14, code)
-                XCTAssertGreaterThanOrEqual(world.combat.alive(ord), 14, code)
+                XCTAssertGreaterThan(world.combat.alive(ord), 0, code)
             }
         }
     }
@@ -384,14 +391,14 @@ final class WorldEventsTests: XCTestCase {
             }
             var paused = try XCTUnwrap(sim.worldState)
             paused.advance(to: now + 500, paused: true)
-            XCTAssertEqual(paused.containments[anchor]?.phase, .seeded)
+            XCTAssertEqual(paused.phase(anchor), hit.phase(anchor))
             let clean = frame(idle, 180).directives.world
-            let phases: [Containment.Phase] = clean.log.events.compactMap {
+            let phases: [ContainmentPhase] = clean.log.events.compactMap {
                 if case let .containment(id, phase) = $0, id == anchor { return phase }
                 return nil
             }
-            XCTAssertTrue(phases.contains(.spreading))
-            XCTAssertEqual(Array(phases.suffix(2)), [.sweeping, .cleared])
+            XCTAssertEqual(phases.first, .spreading)
+            XCTAssertEqual(phases.last, .cleared)
             XCTAssertTrue(clean.containments.isEmpty && clean.craters.isEmpty)
             XCTAssertTrue(clean.field.infection.allSatisfy { $0 == 0 })
             XCTAssertEqual(clean.plots[anchor]?.life, .vacant)
@@ -432,7 +439,7 @@ final class WorldEventsTests: XCTestCase {
             XCTAssertEqual(world.impacts[host]?.handoff, true)
             XCTAssertNotNil(world.craters[host])
             XCTAssertNil(world.containments[host])
-            XCTAssertNil(world.containments["n3"])
+            XCTAssertEqual(world.containments["n3"]?.strength, 0, "The maintenance cordon stays up without an outbreak")
             XCTAssertTrue(world.field.infection.allSatisfy { $0 == 0 })
             XCTAssertFalse(frame.agents.contains { $0.infectionOrigin != nil })
         }
@@ -467,20 +474,60 @@ final class WorldEventsTests: XCTestCase {
         }
     }
 
-    func testMilitaryBuildsProgressiveCordonBeforeHolding() throws {
+    func testSporeTicksDepositDiffuseAndDecayLocally() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: now))
+        let field = WorldField(scape: city, paths: .init(scape: city)), plot = try XCTUnwrap(city.plots.first(where: \.isCivic))
+        let id = plot.id, ord = try XCTUnwrap(field.ordinal[id]), r = plot.footprint
+        let cells = field.cells(in: r).filter { field.plot[$0] == ord && field.flags[$0] & WorldField.walkable != 0 }
+        func neighbors(_ i: Int) -> [Int] {
+            var free: [Int] = []
+            field.neighbors(i) { if cells.contains($0) { free.append($0) } }
+            return free }
+        let source = try XCTUnwrap(cells.first { neighbors($0).count >= 2 })
+        let adjacent = neighbors(source), sealed = adjacent[0], exposed = adjacent[1], p = field.center(source)
+        let remote = try XCTUnwrap(cells.first { field.center($0).cityDistance(p) > 2 * field.cell })
+        var state = WorldState(field: field)
+        state.advance(to: now)
+        state.advance(to: now + WorldClock.dt, inputs: { w, _ in
+            w.reconcile(city.plots, [:], .empty, .init())
+            w.seedZone(id, strength: 1)
+            w.combat.spawn(.zombie, ord, .init(Float(p.x), Float(p.y), Float(field.plotZ[Int(ord)])))
+            w.combat.spawned[ord] = 1
+            w.field.seal([sealed], true, ordinal: ord)
+            w.combat.rebuildBarriers(w.field)
+            w.field.infection[remote] = 17
+            return .init() })
+        XCTAssertEqual(state.field.infection[source], 0)
+        state.advance(to: now + 2 * WorldClock.dt)
+        XCTAssertEqual(state.field.infection[source], 48)
+        XCTAssertEqual(state.field.infection[exposed], 0)
+        XCTAssertEqual(state.field.infection[remote], 16)
+        state.advance(to: now + 3 * WorldClock.dt)
+        XCTAssertEqual(state.field.infection[source], 48)
+        state.advance(to: now + 4 * WorldClock.dt)
+        XCTAssertEqual(state.field.infection[source], 96)
+        XCTAssertEqual(state.field.infection[sealed], 0)
+        XCTAssertEqual(state.field.infection[exposed], 8)
+        XCTAssertEqual(state.field.infection[remote], 0)
+        state.advance(to: now + 5 * WorldClock.dt, inputs: { w, _ in
+            w.combat.bodies[0].hp = 0
+            return .init() })
+        XCTAssertEqual(state.phase(id), .sweeping)
+        XCTAssertEqual(state.snapshot().phase(id), .sweeping)
+        XCTAssertTrue(state.log.events.contains(.containment(id, .sweeping)))
+    }
+
+    func testMilitarySealsCordonBeforeHolding() throws {
         var (state, plot) = try impact()
-        XCTAssertEqual(state.containments[plot.id]?.phase, .seeded)
-        var partial = false
+        XCTAssertEqual(state.phase(plot.id), .spreading)
         for i in 2...160 {
             state.advance(to: now + Double(i) / 4)
-            guard let zone = state.containments[plot.id], !zone.walls.isEmpty else { continue }
-            XCTAssertTrue(state.crews.contains { $0.deployed && $0.role == .military && $0.plot == plot.id })
-            if zone.phase == .holding { break }
-            partial = true
+            if state.phase(plot.id) == .holding { break }
         }
-        XCTAssertTrue(partial)
+        XCTAssertTrue(state.crews.contains { $0.deployed && $0.role == .military && $0.plot == plot.id })
         let zone = try XCTUnwrap(state.containments[plot.id])
-        XCTAssertEqual(zone.phase, .holding)
+        XCTAssertEqual(state.phase(plot.id), .holding)
+        XCTAssertEqual(state.snapshot().phase(plot.id), .holding)
         XCTAssertTrue((1...4).contains(zone.towers.count))
         XCTAssertTrue(zone.towers.allSatisfy(zone.walls.contains))
         let roads = zone.walls.filter { state.field.flags[$0] & WorldField.road != 0 }
@@ -513,7 +560,7 @@ final class WorldEventsTests: XCTestCase {
             let workers = state.combat.bodies.filter { $0.kind == .worker && $0.surface == .ground }
             if state.field.rubble[cell] < debris {
                 XCTAssertEqual(workers.count, 2)
-                XCTAssertEqual(debris - state.field.rubble[cell], min(40, debris))
+                XCTAssertEqual(debris - state.field.rubble[cell], min(64, debris))
                 XCTAssertTrue(workers.contains { point.cityDistance(CGPoint(x: CGFloat($0.p.x), y: CGFloat($0.p.y))) <= 1 })
                 shoveled = true
             }
@@ -532,32 +579,32 @@ final class WorldEventsTests: XCTestCase {
     func testReclamationSweepsBeforeSurveyAndRebuild() throws {
         var (state, plot) = try impact()
         let id = plot.id, p = plot.footprint.cityCenter, cell = try XCTUnwrap(state.field.index(p))
-        XCTAssertEqual(state.plots[id]?.life, .impacted)
+        XCTAssertEqual(state.craters[id], p)
         state.advance(to: now + 1.5)
         XCTAssertEqual(state.plots[id]?.life, .infested)
-        XCTAssertGreaterThan(state.field.infection[cell], 0)
+        XCTAssertTrue(state.containments[id]!.cells.contains { state.field.infection[$0] > 0 })
         let ord = try XCTUnwrap(state.field.ordinal[id])
         XCTAssertGreaterThan(state.combat.alive(ord), 0)
         state.reconcile(Self.city.plots, [id: .init(occupancy: .allocated)], .empty, .init())
-        XCTAssertFalse(state.containments[id]?.phase == .sweeping)
+        XCTAssertTrue(state.containments[id]?.recovered == true)
+        XCTAssertNotEqual(state.phase(id), .sweeping)
         var sweep = now + 1.5
-        while sweep < now + 90 && state.containments[id]?.phase != .sweeping {
+        while sweep < now + 90 && state.phase(id) != .sweeping {
             sweep += WorldClock.dt
             state.advance(to: sweep)
         }
         XCTAssertEqual(state.combat.alive(ord), 0)
         let walls = try XCTUnwrap(state.containments[id]?.walls)
         XCTAssertFalse(walls.isEmpty)
-        state.field.blight[cell] = 255
-        state.advance(to: sweep + 1)
+        XCTAssertEqual(state.phase(id), .sweeping)
         XCTAssertEqual(state.plots[id]?.life, .swept)
         XCTAssertEqual(state.craters[id], p)
-        XCTAssertEqual(state.containments[id]?.phase, .sweeping)
+        state.field.blight[cell] = 255
         XCTAssertEqual(state.plots[id]?.buildings.first?.integrity, 0)
         let layout = CityWorldSimulation().fantasyLayout(scape: Self.city, staticPaths: Self.paths)
         let policy = CityWorldPolicy(night: 0, weatherTier: .calm, storm: false, wind: 0)
         let sky = CityWorldDirector.Sky(policy: policy, signals: .init(), date: now, showcase: nil, reduceMotion: false)
-        var t = sweep + 1, walking = false, clearing = false
+        var t = sweep, walking = false, clearing = false
         while t < sweep + 180 && state.plots[id]?.life == .swept {
             let old = state.field.rubble[cell]
             t += WorldClock.dt
@@ -565,7 +612,7 @@ final class WorldEventsTests: XCTestCase {
             let g = try XCTUnwrap(state.crews.first { $0.role == .golem })
             if g.phase == .rolling && g.s > g.prevS { walking = true }
             if old > state.field.rubble[cell] {
-                XCTAssertEqual(old - state.field.rubble[cell], min(old, 40))
+                XCTAssertEqual(state.field.rubble[cell], 0)
                 XCTAssertLessThanOrEqual(g.position(1).cityDistance(state.field.center(cell)), 3)
                 clearing = true
             }
@@ -581,7 +628,8 @@ final class WorldEventsTests: XCTestCase {
         XCTAssertTrue(debris.isEmpty)
         XCTAssertNil(state.craters[id])
         XCTAssertGreaterThan(state.plots[id]?.craterRadius ?? 0, 0)
-        XCTAssertTrue(state.containments[id] == nil || state.containments[id]?.phase == .cleared)
+        XCTAssertNil(state.phase(id))
+        XCTAssertTrue(state.log.events.contains(.containment(id, .cleared)))
         XCTAssertTrue(walls.allSatisfy { state.field.flags[$0] & WorldField.barrier == 0 })
         XCTAssertEqual(state.field.infection[cell], 0)
         XCTAssertEqual(state.field.blight[cell], 0)
@@ -930,7 +978,7 @@ final class CityReactivityCampVehiclesTests: XCTestCase {
         var held = false
         for step in 10...160 {
             let w = director.frame(scape: closed, staticPaths: paths, date: exitDate + Double(step) * 0.25, band: .city, reduceMotion: false).directives.world
-            if w.containments[plotID]?.phase == .holding { held = true; XCTAssertFalse(w.field.closures.isEmpty); break }
+            if w.phase(plotID) == .holding { held = true; XCTAssertFalse(w.field.closures.isEmpty); break }
         }
         XCTAssertTrue(held)
         let open = snapshot(queue: [pending("94884")], date: exitDate + 41)

@@ -2,6 +2,54 @@ import XCTest
 @testable import ColbyGPUCluster
 
 final class BuildingEffectsTests: XCTestCase {
+    @MainActor func testCollapsedPavilionMasonryLeavesWalkInEntranceAndInterior() throws {
+        let city = CityDioramaFixture.scape
+        let plot = try XCTUnwrap(city.plots.first { !$0.isCivic && ($0.buildings.first?.bw ?? 0) > 2 })
+        let pavilion = try XCTUnwrap(plot.buildings.first), bounds = pavilion.footprint(at: plot.footprint.origin)
+        let shell = CityVoxelBuildings.plan(for: plot, building: pavilion, slot: 0, stage: 0, condition: .init(collapsed: [0]), era: .idle, host: false)
+        guard case let .shell(.collapsed, top) = shell.form else { return XCTFail("Zero integrity must leave an open shell") }
+        XCTAssertEqual(shell.solids.count, 5)
+        let left = shell.solids[3], right = shell.solids[4], doorway = (left.maxX + right.minX) / 2
+        XCTAssertEqual(right.minX - left.maxX, 1.2, accuracy: 0.001)
+        for y in [bounds.maxY + 0.3, bounds.maxY - 0.18, bounds.midY] {
+            let x = y == bounds.midY ? bounds.midX : doorway
+            XCTAssertFalse(shell.solids.contains { $0.footprint.insetBy(dx: -0.3, dy: -0.3).contains(CGPoint(x: x, y: y)) })
+        }
+        for wall in shell.solids {
+            let drawn = CityVoxelRuins.wall(wall, cold: false).worldBox(at: .init(x: wall.minX, y: wall.minY), z: wall.minZ)
+            XCTAssertEqual(drawn.maxX, wall.maxX, accuracy: 0.015)
+            XCTAssertEqual(drawn.maxY, wall.maxY, accuracy: 0.015)
+            XCTAssertEqual(drawn.maxZ, wall.minZ + CityScale.world(top), accuracy: 0.015)
+        }
+        let crater = CityVoxelBuildings.plan(for: plot, building: pavilion, slot: 0, stage: 0,
+            condition: .init(crater: bounds.cityCenter, craterRadius: 1), era: .idle, host: false)
+        XCTAssertEqual(crater.form, .rubble)
+        XCTAssertTrue(crater.solids.isEmpty)
+    }
+
+    @MainActor func testCivicMassesUseLiveDeckAndCutHeight() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.colbySnapshot(date: epoch))
+        let plot = try XCTUnwrap(city.plots.first { $0.isCivic && $0.civicArchetype == .workshop })
+        let deck = LandingSite(plot: plot).pose(powered: true)
+        let intact = CityVoxelCivic.plan(for: plot, condition: .init(deckZ: deck.deckZ))
+        XCTAssertEqual(intact.solids.count, plot.civicArchetype.halls.count + 1)
+        let raised = CityVoxelCivic.plan(for: plot, condition: .init(deckZ: deck.deckZ + 3))
+        for (a, b) in zip(raised.solids, intact.solids) {
+            XCTAssertEqual(a.footprint, b.footprint)
+            XCTAssertEqual(a.minZ - b.minZ, 3, accuracy: 0.001)
+            XCTAssertEqual(a.maxZ - b.maxZ, 3, accuracy: 0.001)
+        }
+        let foundations = CityVoxelCivic.plan(for: plot, condition: .init(progress: 2, deckZ: deck.deckZ))
+        XCTAssertEqual(foundations.solids.count, intact.solids.count)
+        XCTAssertLessThan(foundations.physicalBounds.maxZ, intact.physicalBounds.maxZ)
+        XCTAssertEqual(foundations.physicalBounds.maxZ - deck.deckZ, plot.civicArchetype.maxHeight / 4, accuracy: 0.02)
+        let crashed = LandingSite(plot: plot).pose(powered: false)
+        let ruin = CityVoxelCivic.plan(for: plot, condition: .init(deckZ: crashed.deckZ, crashed: true))
+        XCTAssertEqual(ruin.solids.count, intact.solids.count * 5)
+        XCTAssertTrue(ruin.solids.allSatisfy { $0.minZ == crashed.deckZ })
+        XCTAssertFalse(ruin.solids.contains { $0.footprint.contains(ruin.masses[0].footprint.cityCenter) })
+    }
+
     func testLowLiftIslandCrystalsDoNotExtendBelowBedrock() {
         let thickness = CityVoxelProps.settledIslandDepth + 0.04
         let rock = CityVoxelProps.islandRockHeight(thickness)
@@ -40,18 +88,22 @@ final class BuildingEffectsTests: XCTestCase {
         let cell = try XCTUnwrap(state.field.islandCells.first { state.field.plot[$0] == state.field.ordinal[plot.id] && state.field.fuel[$0] > 0 })
         state.ignite(cell)
         state.advance(to: epoch)
-        var airborne = false, hit = false, returning = false
+        var airborne = false, launch: Int32?, hit = false, returning = false
         for tick in 1...160 {
             state.advance(to: epoch + Double(tick) * WorldClock.dt)
             let crew = try XCTUnwrap(state.crews.first { $0.id == "fireHeli" }), air = try XCTUnwrap(crew.air)
             XCTAssertFalse(state.crews.contains { $0.role == .fire && $0.air == nil && $0.plot == plot.id })
             if crew.phase == .rolling && !state.field.depot.contains(crew.position(1)) { airborne = true }
-            if air.drop != nil {
+            let src = -Int16(crew.slot + 1)
+            if launch == nil, let first = state.parcels.first(where: { $0.src == src }) {
+                launch = first.t0
                 XCTAssertGreaterThan(air.altitude(0), deck.deckZ + plot.civicArchetype.maxHeight)
-                XCTAssertEqual(crew.position(1), try XCTUnwrap(air.drop).cityFoot)
-                if crew.target == cell && state.field.water[cell] > 0 && state.field.fire[cell] == 0 && state.field.fuel[cell] > 0 {
-                    hit = true
-                }
+                XCTAssertEqual(state.field.water[cell], 0)
+            }
+            if let launch, state.landed.contains(where: { $0.src == src && $0.cell == Int32(cell) }),
+               state.field.water[cell] > 0, state.field.fire[cell] == 0, state.field.fuel[cell] > 0 {
+                XCTAssertGreaterThanOrEqual(Double(tick - Int(launch)) * WorldClock.dt, 1.5)
+                hit = true
             }
             if crew.phase == .returning { returning = true }
             if returning && crew.phase == .idle {
@@ -113,7 +165,7 @@ final class BuildingEffectsTests: XCTestCase {
                     ascending = true
                 } else { XCTAssertTrue(squad.isEmpty); descending = true }
             }
-            if snap.containments[plot.id]?.phase == .sweeping {
+            if snap.phase(plot.id) == .sweeping {
                 XCTAssertEqual(snap.combat.alive(ordinal), 0)
                 swept = true
             }
@@ -207,7 +259,8 @@ final class BuildingEffectsTests: XCTestCase {
         let origin = Pavilion.origin(plot: plot, building: building), hit = CGPoint(x: origin.x + 4, y: origin.y + 2)
         let pose = KaijuPose(x: hit.x + 12, y: hit.y, heading: -1, bob: 0, target: hit, strike: id, targetZ: 6.5)
         var activity = CityVoxelBuildings.Activity(state: .allocated, heat: 4, owner: false)
-        var tower: CityRenderer.VoxelPavilion { .init(design: design, activity: activity, height: design.height, complete: true) }
+        let plan = Pavilion.plan(for: plot, building: building, slot: 0, stage: 0, condition: .init(), era: .idle, host: false)
+        var tower: CityRenderer.VoxelPavilion { .init(design: design, activity: activity, height: design.height, complete: true, plan: plan) }
         func render() -> CityVoxelBuffer { tower.stack(building: building).rasterize(stride: 2) }
         func depth(_ image: CityVoxelBuffer) -> Float {
             let point = IsoProjection.project(4, 2, pose.targetZ), scale = CityScale.groundTexelsPerWorldUnit / (2 * IsoProjection.s)
@@ -280,19 +333,71 @@ final class BuildingEffectsTests: XCTestCase {
         state.field.fuel[i] = 255
         state.ignite(i)
         state.advance(to: epoch)
-        var liveHose = false
+        var inFlight = false, arrived = false
         for step in 1...48 where state.field.fire[i] != 0 {
             state.advance(to: epoch + Double(step) * WorldClock.dt)
-            let snapshot = state.snapshot()
-            liveHose = liveHose || combatFigures(world: snapshot, alpha: 0.5).contains {
-                $0.duty == .fire && $0.id.hasPrefix("combat-") && $0.aim.map { state.field.index($0.cityFoot) == i } == true
-            }
+            inFlight = inFlight || state.parcels.contains { $0.kind == .water && $0.src >= 0 }
+            arrived = arrived || state.landed.contains { $0.kind == .water && $0.src >= 0 && $0.cell == Int32(i) }
         }
-        XCTAssertTrue(liveHose)
+        XCTAssertTrue(inFlight && arrived)
         XCTAssertEqual(state.field.fire[i], 0)
         XCTAssertGreaterThan(state.field.fuel[i], 0)
-        XCTAssertGreaterThan(state.field.water[i], 128)
-        XCTAssertTrue(state.crews.contains { $0.role == .fire && $0.phase == .working })
+        XCTAssertGreaterThan(state.field.water[i], 0)
+    }
+
+    func testBallisticWaterStopsAtFirstWallAndRetainsItsSplashForTwoTicks() throws {
+        var state = WorldState(field: .init(w: 16, h: 10))
+        state.combat.boxes = [.init(x: 8, y: 6, w: 2, d: 4, z1: 6)]
+        state.combat.boxRange = [0..<1]
+        let aim = SIMD3<Float>(19, 8.5, 0), target = try XCTUnwrap(state.field.index(.init(x: 19, y: 8.5)))
+        state.advance(to: epoch)
+        state.advance(to: epoch + WorldClock.dt) { world, _ in
+            world.launchParcel(from: .init(3, 8.5, 0.8), to: aim, kind: .water, mass: 96, src: 0)
+            return .init()
+        }
+        let parcel = try XCTUnwrap(state.snapshot().parcels.first)
+        XCTAssertEqual(parcel.position(Double(parcel.land)).x, 8, accuracy: 0.002)
+        XCTAssertTrue(state.field.water.allSatisfy { $0 == 0 })
+        let land = Int(parcel.land)
+        for tick in 2...(land + 2) {
+            state.advance(to: epoch + Double(tick) * WorldClock.dt)
+            if tick < land {
+                XCTAssertTrue(state.landed.isEmpty)
+                XCTAssertTrue(state.field.water.allSatisfy { $0 == 0 })
+            } else if tick < land + 2 {
+                XCTAssertEqual(state.landed, [parcel])
+                XCTAssertGreaterThan(state.field.water[Int(parcel.cell)], 0)
+            } else {
+                XCTAssertTrue(state.landed.isEmpty)
+            }
+            XCTAssertEqual(state.field.water[target], 0)
+        }
+        var allowed = Set([Int(parcel.cell)])
+        state.field.neighbors(Int(parcel.cell)) { allowed.insert($0) }
+        XCTAssertTrue(state.field.water.indices.allSatisfy { allowed.contains($0) || state.field.water[$0] == 0 })
+    }
+
+    @MainActor func testDeconSplashDoesNotCrossTheContainmentPerimeter() throws {
+        let city = CityScape.build(snapshot: CityRenderHarness.demoSnapshot(date: epoch))
+        let plot = try XCTUnwrap(city.plots.first { !$0.isCivic })
+        var state = WorldState(field: .init(scape: city, paths: .init(scape: city)))
+        let area = try XCTUnwrap(state.field.perimeters[plot.id]), zone = try XCTUnwrap(state.field.ordinal[plot.id])
+        var edge: (Int, Int)?
+        for i in state.field.cells(in: area) where (state.field.plot[i] == zone || state.field.plot[i] == 0) && area.contains(state.field.center(i)) {
+            state.field.neighbors(i) { j in if !area.contains(state.field.center(j)) { edge = (i, j) } }
+            if edge != nil { break }
+        }
+        let (hit, outside) = try XCTUnwrap(edge), p = state.field.center(hit)
+        for i in [hit, outside] { state.field.infection[i] = 255; state.field.blight[i] = 255 }
+        state.field.infectionChanged = false
+        state.advance(to: epoch)
+        state.advance(to: epoch + WorldClock.dt) { _, _ in
+            .init(parcels: [.init(o: .init(Float(p.x), Float(p.y), 0), v: .zero, t0: 0, land: 1, cell: Int32(hit), mass: 120, kind: .decon, src: 0, zone: zone)])
+        }
+        XCTAssertEqual(state.field.infection[hit], 135)
+        XCTAssertEqual(state.field.blight[hit], 135)
+        XCTAssertEqual(state.field.infection[outside], 255)
+        XCTAssertEqual(state.field.blight[outside], 255)
     }
 
     func testRainSuppressesSpread() {

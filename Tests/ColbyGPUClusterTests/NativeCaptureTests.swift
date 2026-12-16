@@ -89,7 +89,11 @@ final class NativeCaptureTests: XCTestCase {
         let cooled = sample(12)
         XCTAssertEqual(cooled.kaiju.skyBeam, 0)
         XCTAssertFalse(try XCTUnwrap(cooled.directives.world.building(id)).breaches.isEmpty)
-        XCTAssertGreaterThan(cooled.directives.world.field.rubble[fire.cell], 0)
+        let aftermath = cooled.directives.world, ground = aftermath.field
+        XCTAssertTrue(ground.cells(in: fire.point.citySquare(5)).contains { i in
+            let p = ground.center(i)
+            return ground.rubble[i] > 0 && aftermath.combat.standable(.init(Float(p.x), Float(p.y), Float(ground.plotZ[Int(ground.plot[i])])), ground)
+        }, "Falling masonry must leave shovellable debris beside the facade")
     }
 
     func testMeteorDispatchSendsMilitaryToTheOutbreakAndUtilityToTheHandoff() throws {
@@ -116,7 +120,7 @@ final class NativeCaptureTests: XCTestCase {
         let rebuild = try XCTUnwrap(impacts.first { $0.handoff })
         let outbreak = try XCTUnwrap(impacts.first { !$0.handoff })
         XCTAssertNotNil(impacted.containments[outbreak.plotID])
-        XCTAssertNotEqual(impacted.containments[outbreak.plotID]?.phase, .holding)
+        XCTAssertNotEqual(impacted.phase(outbreak.plotID), .holding)
         XCTAssertNil(impacted.containments[rebuild.plotID])
         XCTAssertEqual(impacted.craters.count, 2)
         let from = CGPoint(x: outbreak.point.x + 11, y: outbreak.point.y)
@@ -199,13 +203,18 @@ final class NativeCaptureTests: XCTestCase {
             let scene = frame(Double(tick) * WorldClock.dt, .zombies), w = scene.directives.world
             defer { before = w }
             XCTAssertFalse(scene.vehicles.ambient.contains { $0.id == "milHeli" || $0.id == "fireHeli" })
-            drop = drop || w.crews.contains { $0.air?.drop != nil }
+            drop = drop || w.crews.contains { crew in
+                crew.id == "fireHeli" && crew.phase == .working && w.parcels.contains { $0.src == -Int16(crew.slot + 1) }
+            }
             guard let c = w.crews.first(where: { $0.id == "milHeli" && $0.phase == .working }) else { continue }
             for b in w.combat.bodies where b.slot == c.slot {
                 let actor = try XCTUnwrap(scene.agents.first { $0.id == "combat-\(b.id)" })
                 XCTAssertEqual(actor.duty, .military)
-                if b.kind == .hazmat, let aim = actor.aim, let j = w.field.index(aim.cityFoot),
-                   before.field.infection[j] > w.field.infection[j] { spray = true }
+                if b.kind == .hazmat, let hit = w.landed.first(where: { $0.kind == .decon && $0.src == Int16(truncatingIfNeeded: b.id) && $0.land == Int32(w.step) }) {
+                    let j = Int(hit.cell)
+                    func cleaned(_ i: Int) { if before.field.infection[i] > w.field.infection[i] { spray = true } }
+                    cleaned(j); w.field.neighbors(j, cleaned)
+                }
                 if w.combat.events.contains(where: { $0.step == w.step && $0.body == b.id && ($0.kind == .rifle || $0.kind == .blast) }) {
                     strike = true
                 }
@@ -243,7 +252,7 @@ final class NativeCaptureTests: XCTestCase {
         let a = CGPoint(x: 4, y: 4), q = CGPoint(x: 10, y: 4)
         var state = WorldState(field: field)
         let crew = Crew(slot: 2, role: .military, phase: .working, lane: .init(a, q, reversing: false))
-        let zone = Containment(phase: .holding, since: 0, strength: 1)
+        let zone = Containment(strength: 1)
         state.combat.spawn(.rifle, 0, .init(4, 4, 0), slot: crew.slot)
         state.combat.spawn(.zombie, 0, .init(10, 4, 0))
         state.combat.bodies[1].hp = 1

@@ -29,8 +29,7 @@ struct BuildingSpec: Sendable, Equatable { let ox, oy, bw, bd: CGFloat, crackSee
         (self.crackSeed, self.facade, self.tiers) = (crackSeed, facade, tiers)
         (self.fixtures, self.revealStage) = (fixtures, revealStage) }
     func footprint(at origin: CGPoint) -> CGRect { CGRect(x: origin.x + ox, y: origin.y + oy, width: bw, height: bd) }
-    func withHeight(_ scale: CGFloat) -> Self {
-        var building = self
+    func withHeight(_ scale: CGFloat) -> Self { var building = self
         building.h *= scale
         return building } }
 enum CityMode: Equatable, Sendable { case lit, vacant, half, closed, unknown }
@@ -98,8 +97,7 @@ struct CityPlot: Identifiable, Sendable {
     }
     func screenBounds(camera: CityCamera) -> CGRect { camera.placing(screenBounds()) } }
 private extension AllocationLedger.Site {
-    func scoped(_ node: ClusterNode) -> ClusterNode {
-        var scoped = node
+    func scoped(_ node: ClusterNode) -> ClusterNode { var scoped = node
         scoped.jobs = jobs
         return scoped } }
 struct CityBlock: Identifiable, Sendable {
@@ -130,8 +128,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             guard let nodes = groups[district] else { continue }
             let style = DistrictStyle.style(for: district), first = blocks.count
             var origin = CGPoint(x: firstBlockX, y: y), depth: CGFloat = 0
-            for node in nodes {
-                let units = gpuUnits(for: node).map { id, resource in
+            for node in nodes { let units = gpuUnits(for: node).map { id, resource in
                     (id: id, resource: resource, style: DistrictStyle.style(for: kind(for: resource.profile)).scaled(memoryGB: resource.vramGB)) }
                 let count = units.count, columns = count <= 1 ? 1 : count <= 4 ? 2 : 4
                 let grid = Grid(columns: columns, rows: max(1, (count + columns - 1) / columns),
@@ -168,11 +165,9 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
         for (i, y) in ys.enumerated() { let half = civic && i == rows.count ? CityRoad.civicSouthHalfWidth : boulevard
             road((spine, y), (max(eastEdges[i], eastEdges[i + 1]), y), half, .boulevard) }
         road((spine, ys[0]), (spine, south), boulevard, .boulevard)
-        for (i, row) in rows.enumerated() {
-            var west = spine
+        for (i, row) in rows.enumerated() { var west = spine
             let north = ys[i], south = ys[i + 1]
-            for block in row {
-                let r = block.footprint, east = r.maxX + 3
+            for block in row { let r = block.footprint, east = r.maxX + 3
                 road((east, north), (east, south), CityRoad.crossStreetHalfWidth, .crossStreet)
                 loops.append([(west, north), (east, north), (east, south), (west, south), (west, north)])
                 for line in lanes[block.id] ?? [] {
@@ -250,8 +245,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
     static func kind(for node: ClusterNode) -> CityDistrict { node.kind == .cpu ? .civic : kind(for: node.profile) }
     private static func kind(for profile: String) -> CityDistrict {
         switch GPUTier(rawValue: profile) {
-        case .h200: .metropolis
-        case .rtxpro6000: .large
+        case .h200: .metropolis; case .rtxpro6000: .large
         case .a100, .l40s: .mid
         case .l4: .town
         case .mig, .other, nil: .hamlet } }
@@ -301,8 +295,7 @@ enum CityAtlasLayout { static let buildingHeightScale: CGFloat = 1.2
             return BuildingSpec(ox: x, oy: y, bw: w, bd: d, h: h, crackSeed: crack, facade: facade, tiers: levels,
                 revealStage: CityDensity.revealStage(index: i, baseline: baselineBuildingCount, total: style.count)) }
         let shortest = result.indices.min { result[$0].h < result[$1].h }
-        for i in result.indices {
-            let b = result[i], prefix = "\(id)-fixture-\(i)"
+        for i in result.indices { let b = result[i], prefix = "\(id)-fixture-\(i)"
             func draw(_ key: String) -> Double { fixtureSeed("\(prefix)-\(key)") }
             func mount(_ key: String, _ gap: CGFloat, _ make: (CGFloat, CGFloat) -> RoofFixture) {
                 let inset = b.tiers.last?.inset ?? 0
@@ -399,9 +392,9 @@ struct CityScape: Sendable { let layoutID = UUID()
             Self.entryPath(to: plot, routes: routes).map { (plot.id, $0) } }) }
     func entryPath(for plotID: String) -> CityLine? { entryPaths[plotID] }
     func localStreetHalfWidth(_ index: Int) -> CGFloat { localStreetRoles.indices.contains(index) ? localStreetRoles[index].halfWidth : CityLocalStreetRole.civic.halfWidth }
-    struct RiverStation: Sendable { let s, x, y, west: CGFloat, east: CGFloat }
-    static let riverStationCount = 61, riverIslandRange: ClosedRange<CGFloat> = 0.66...0.75
-    static let riverLagoonRange: ClosedRange<CGFloat> = 0.76...0.93
+    struct RiverStation: Sendable { let s, x, y, west, east: CGFloat }
+    static let riverStationCount = 61
+    static let riverIslandRange: ClosedRange<CGFloat> = 0.66...0.75, riverLagoonRange: ClosedRange<CGFloat> = 0.76...0.93
     private static func smoothstep(_ a: CGFloat, _ b: CGFloat, _ s: CGFloat) -> CGFloat { cityEase((s - a) / (b - a)) }
     private static func riverCalm(_ s: CGFloat) -> CGFloat { smoothstep(0.31, 0.22, s) + smoothstep(0.66, 0.74, s) }
     private static func riverEndTaper(_ s: CGFloat) -> CGFloat { smoothstep(0, 0.06, s) * smoothstep(1, 0.94, s) }
@@ -438,14 +431,12 @@ struct CityScape: Sendable { let layoutID = UUID()
             let resources = node.gres.map { "\($0.gpuType):\($0.vramGB):\($0.count)" }.joined(separator: ",")
             return "\(node.name)|\(node.profile)|\(resources)"
         }.joined(separator: "\n") }
-    func updatingActivity(from snapshot: ClusterSnapshot) -> CityScape {
-        var city = self
+    func updatingActivity(from snapshot: ClusterSnapshot) -> CityScape { var city = self
         city.observationID = UUID()
         city.allocations = AllocationLedger(snapshot: snapshot, previous: allocations)
         let nodes = Dictionary(uniqueKeysWithValues: (snapshot.nodes + snapshot.cpuNodes).lazy.map { ($0.id, $0) })
         precondition(city.allocations.sites.count == plots.count && nodes.count == blocks.count, "CityScape activity updates require matching topology.")
-        for i in plots.indices {
-            var plot = plots[i]
+        for i in plots.indices { var plot = plots[i]
             let site = city.allocations.sites[plot.id]!
             let scale = plot.isCivic ? 1 : CityPlot.wallLimitHeight(site.jobs) / plot.wallLimitHeight
             (plot.node, plot.mode, plot.bindingConfidence, plot.gres) = (site.scoped(nodes[plot.node.id]!), site.mode, site.binding, site.resource)
@@ -484,8 +475,7 @@ enum CityWorldBuild {
         return .init(generation: generation, scape: city, staticPaths: paths, geometrySignature: geometrySignature,
                      agentSystem: CityWorldSimulation.makeAgentSystem(scape: city, staticPaths: paths)) } }
 extension CitySceneStaticPaths: @unchecked Sendable { static let empty = CitySceneStaticPaths(scape: CityScape.build(snapshot: .empty)) }
-public enum CityDistrict: String, CaseIterable, Sendable { case metropolis, large, mid, town, hamlet
-    case civic }
+public enum CityDistrict: String, CaseIterable, Sendable { case metropolis, large, mid, town, hamlet, civic }
 struct DistrictStyle: Sendable { let accent: RGB, facadeFamilies: [RGB], treeTarget: ClosedRange<Int>, shopChance: Double, rowGap: CGFloat
     let hasCrane: Bool, width: CGFloat, depth: CGFloat, columns: Int, rows: Int, count: Int, low: CGFloat, high: CGFloat
     enum Civic { static let limestone = cityRGB(0xE2D4BA), clayBrick = cityRGB(0xB46E58)
@@ -566,8 +556,7 @@ struct CanyonGrid: Sendable { let rim: CGRect, east, south: CityCellAxis
         var levels = [Int8](repeating: 0, count: columns * rows)
         for j in 0..<rows {
             let y = south.position(j, 0.5), rowSites = sites.filter { y >= $0.footprint.minY - 1 && y <= $0.footprint.maxY + 2.65 }
-            for i in 0..<columns {
-                let x = east.position(i, 0.5), point = CGPoint(x: x, y: y)
+            for i in 0..<columns { let x = east.position(i, 0.5), point = CGPoint(x: x, y: y)
                 guard field.contains(point) else { continue }
                 // Raise only the outer rim. Landing rocks stay submerged and spill channels cut through.
                 let fringe = min(x - rim.minX, rim.maxX - x, y - rim.minY, rim.maxY - y), ledge = fringe + 0.91 * sin(y * 0.36 + x * 0.13) + 0.33 * sin(x * 0.86 - y * 0.68)
@@ -614,13 +603,11 @@ struct CanyonTerrain: Sendable { static let riverbedZ: CGFloat = -19, waterZ: CG
             let anchor = site.powerAnchor, bed = site.bedrockContactZ
             if terrain.bedrockZ(at: anchor.cityFoot) != anchor.z || terrain.bedrockZ(at: site.contactPoint) != bed
                 || bed >= waterZ || site.restingDeckZ <= waterZ { faults += 1 }
-            for powered in [false, true] {
-                let pose = site.pose(powered: powered), socket = pose.tetherSocket
+            for powered in [false, true] { let pose = site.pose(powered: powered), socket = pose.tetherSocket
                 if pose.undersideZ < bed || (powered ? pose.undersideZ <= anchor.z : pose.undersideZ != anchor.z)
                     || socket.y != site.footprint.maxY || socket.z <= anchor.z || socket.z > pose.deckZ || !site.sweptFootprint.contains(socket.cityFoot)
                     || !site.sweptBounds.projectedBounds.contains(pose.islandBox.projectedBounds) { faults += 1 }
-                if let fall = pose.waterfall {
-                    let end = fall.impact
+                if let fall = pose.waterfall { let end = fall.impact
                     if !powered || terrain.waterSurface(at: end.cityFoot) != end.z || !site.sweptFootprint.contains(end.cityFoot) || fall.lip.z != pose.deckZ { faults += 1 }
                 } else if powered && plot.civicArchetype == .assembly { faults += 1 } }
             for other in civic.prefix(index) { if let neighbor = terrain.landingSites[other.id], site.sweptFootprint.intersects(neighbor.sweptFootprint) { faults += 1 } }
@@ -692,8 +679,7 @@ struct CityBridge: Sendable { static let shared = CityBridge()
     func surfaceZ(at point: CGPoint) -> CGFloat { let bounds = Self.gradeBounds
         guard point.x >= bounds.minX, point.x <= bounds.maxX, point.y > bounds.minY, point.y < bounds.maxY else { return 0 }
         return surfaceZ(alongY: point.y) }
-    func surfaceZ(alongY y: CGFloat) -> CGFloat {
-        let deck = Self.deck
+    func surfaceZ(alongY y: CGFloat) -> CGFloat { let deck = Self.deck
         if y < deck.minY { return Self.sillZ * cityEase((y - Self.gradeBounds.minY) / Self.rampLength) }
         if y > deck.maxY { return Self.sillZ * cityEase((Self.gradeBounds.maxY - y) / Self.rampLength) }
         let crown = Self.crownY, u = y <= crown ? (y - deck.minY) / (crown - deck.minY)
@@ -743,8 +729,7 @@ struct CityBridge: Sendable { static let shared = CityBridge()
         return water + ((deckCrownZ - water) * t).rounded() / t + parapetHeight }()
     static let lampSockets = [deck.minX - parapetDepth / 2, deck.maxX + parapetDepth / 2].map {
         SIMD3(Float($0), Float(crownY), Float(lampBaseZ) + CityVoxelProps.lanternLightHeight) }
-    static let approach: CityLine = {
-        let curve = (0...16).map { step -> (CGFloat, CGFloat) in
+    static let approach: CityLine = { let curve = (0...16).map { step -> (CGFloat, CGFloat) in
             let t = CGFloat(step) / 16, u = 1 - t
             return (14 * u * u * (u + 3 * t) + centerX * t * t * (3 * u + t), 20 * u * u * u + 132 * u * u * t + 72 * u * t * t + 50 * t * t * t) }
         return curve + [(centerX, deck.minY)] }()
@@ -794,8 +779,7 @@ struct CityCampgroundState: Equatable, Sendable { static let stokeDuration: Time
         self.queue = queue
         fireIntensity = queue.tentCount > 0 ? policy.campfireIntensity : 0
         guard fireIntensity > 0 else { (light, stokeProgress) = (nil, nil); return }
-        stokeProgress = reduceMotion ? nil : stokedAt.flatMap {
-            let elapsed = date.timeIntervalSince($0)
+        stokeProgress = reduceMotion ? nil : stokedAt.flatMap { let elapsed = date.timeIntervalSince($0)
             return 0 <= elapsed && elapsed < Self.stokeDuration ? elapsed / Self.stokeDuration : nil }
         let phase = Double(seed % 6_283) / 1_000, coals = fireIntensity < CityVoxelProps.campfireCoalsThreshold
         let flicker = reduceMotion ? 1
@@ -832,10 +816,8 @@ enum CityScale { static let groundTexelsPerWorldUnit = CityVoxelStack.groundTexe
     enum Vehicle: String, CaseIterable { case sedan, taxi, van, serviceTruck
         private var extent: Extent {
             switch self {
-            case .sedan: Extent(76, 32, 24)
-            case .taxi: Extent(76, 32, 28)
-            case .van: Extent(82, 34, 31)
-            case .serviceTruck: Extent(84, 34, 31) } }
+            case .sedan: Extent(76, 32, 24); case .taxi: Extent(76, 32, 28)
+            case .van: Extent(82, 34, 31); case .serviceTruck: Extent(84, 34, 31) } }
         static let maximumTurningRadius = hypot(serviceTruck.length, serviceTruck.width) / 2
         var lengthTexels: Int { extent.lengthTexels }
         var widthTexels: Int { extent.widthTexels }

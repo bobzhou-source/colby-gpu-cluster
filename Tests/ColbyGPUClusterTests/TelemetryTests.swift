@@ -1150,7 +1150,7 @@ final class ClusterMoodTests: XCTestCase {
         }
         var silhouettes = Set<Data>()
         for i in 0..<16 {
-            var fire = VolumetricPlume(Double(i) / 12, 0.3).tongues(.zero, 1)
+            var fire = VolumetricPlume(Double(i) / 12, 0.3).tongues(.zero, 1, sampleStride: 1)
             let image = fire.raster(VolumetricPlume.flame, pitch: 0.18).0
             let rgba = try bytes(image)
             silhouettes.insert(Data(stride(from: 3, to: rgba.count, by: 4).map { rgba[$0] }))

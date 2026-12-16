@@ -14,8 +14,7 @@ struct RouterQuery: Hashable, Sendable {
     init(minVRAMGB: Int = 40, durationMinutes: Int = 30, role: Role = .train, gpus: Int = 1,
          hostMemoryGB: Int? = nil, checkpointable: Bool = false) {
         (self.minVRAMGB, self.durationMinutes, self.gpus) = (max(1, minVRAMGB), max(1, durationMinutes), max(1, gpus))
-        (self.role, self.checkpointable) = (role, checkpointable)
-        self.hostMemoryGB = hostMemoryGB.flatMap { $0 > 0 ? $0 : nil }
+        (self.role, self.checkpointable, self.hostMemoryGB) = (role, checkpointable, hostMemoryGB.flatMap { $0 > 0 ? $0 : nil })
     }
     var endpoint: String {
         var path = "/v1/router/state?min_vram_gb=\(minVRAMGB)&duration_minutes=\(durationMinutes)&gpus=\(gpus)&role=\(role.rawValue)"
@@ -522,9 +521,7 @@ private struct RaceFoot: Layout {
         let finish = Scale.finishX(pick, rule: rule, width: width), right = width - Scale.trailing - key
         let sides = [finish + 5 + label <= width - 2 ? finish + 5 : nil, finish - 5 - label >= 2 ? finish - 5 - label : nil].compactMap { $0 }
         let ends = [right, Scale.gutter].filter { $0 >= 2 && $0 + key <= width - 2 }
-        for x in sides {
-            if let end = ends.first(where: { $0 + key < x - 8 || $0 > x + label + 8 }) { return (x, end, 0) }
-        }
+        for x in sides { if let end = ends.first(where: { $0 + key < x - 8 || $0 > x + label + 8 }) { return (x, end, 0) } }
         return (sides.first ?? max(2, min(finish + 5, width - 2 - label)), max(2, right), 13)
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

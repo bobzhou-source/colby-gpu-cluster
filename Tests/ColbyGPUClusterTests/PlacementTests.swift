@@ -54,42 +54,46 @@ final class CombatPhysicsTests: XCTestCase {
         XCTAssertTrue(combat.sites.isEmpty)
     }
 
-    func testUtilityWorksInsideBuildingsThenBoardsAlive() throws {
-        let field = WorldField(w: 8, h: 6), target = 1 * 8 + 4
+    func testUtilityEntersRuinThroughItsGateAndBoardsAlive() throws {
+        let field = WorldField(w: 10, h: 8), target = 3 * 10 + 4
         var combat = Combat(), crew = Crew(slot: 5, role: .utility,
-            lane: LaneEdge(CGPoint(x: 2, y: 3), CGPoint(x: 4, y: 3), reversing: false))
+            lane: LaneEdge(CGPoint(x: 3, y: 7), CGPoint(x: 5, y: 7), reversing: false))
         crew.phase = .working; crew.target = target
-        combat.boxes = [.init(x: 7, y: 2, w: 4, d: 2, z1: 5)]
-        combat.boxRange = [0..<1]
-        let p = field.center(target)
-        for step in 1...30 {
+        combat.boxes = [
+            .init(x: 6, y: 4, w: 6, d: 0.35, z1: 2),
+            .init(x: 6, y: 4, w: 0.35, d: 6.35, z1: 2),
+            .init(x: 11.65, y: 4, w: 0.35, d: 6.35, z1: 2),
+            .init(x: 6, y: 10, w: 2.4, d: 0.35, z1: 2),
+            .init(x: 9.6, y: 10, w: 2.4, d: 0.35, z1: 2),
+        ]
+        combat.boxRange = [0..<combat.boxes.count]
+        let p = field.center(target), pickup = SIMD2<Float>(3, 7)
+        for step in 1...48 {
             combat.orders(field, crews: [crew], zones: [:], step: step, seed: 0)
             combat.resolve(field, step: step)
             XCTAssertEqual(combat.bodies.map(\.id), [0, 1])
-            XCTAssertEqual(combat.bodies.map(\.kind), [.worker, .worker])
-            XCTAssertTrue(combat.bodies.allSatisfy { $0.surface == .ground && $0.hp == 1 })
+            let bodies = combat.bodies
+            XCTAssertTrue(bodies.allSatisfy { $0.surface == .ground && $0.hp == 1 })
+            for b in bodies {
+                for a in [0.0, 0.5, 1.0] {
+                    let q = b.position(a), point = CGPoint(x: CGFloat(q.x), y: CGFloat(q.y))
+                    XCTAssertFalse(combat.boxes.contains { $0.footprint.cityInset(-0.28).contains(point) })
+                }
+            }
         }
-        for b in combat.bodies {
-            XCTAssertEqual(b.aim, .init(Float(p.x), Float(p.y), 0))
-            XCTAssertLessThan(hypot(b.p.x - Float(p.x), b.p.y - Float(p.y)), 1)
-        }
-        XCTAssertTrue(combat.events.isEmpty)
+        for b in combat.bodies { XCTAssertEqual(b.aim, .init(Float(p.x), Float(p.y), 0)) }
         crew.phase = .returning
-        for step in 31...60 {
+        for step in 49...96 {
             combat.orders(field, crews: [crew], zones: [:], step: step, seed: 0)
             combat.resolve(field, step: step)
-            if step == 31 { XCTAssertEqual(combat.bodies.map(\.id), [0, 1]) }
             if combat.bodies.isEmpty { break }
         }
         XCTAssertFalse(combat.awaitingBoarding(crew.slot))
         for id in [UInt32(0), 1] {
             let e = try XCTUnwrap(combat.retirements[id])
             XCTAssertEqual(e.kind, .board)
-            XCTAssertLessThan(hypot(e.from.x - 2, e.from.y - 3), 0.72)
+            XCTAssertLessThan(hypot(e.from.x - pickup.x, e.from.y - pickup.y), 0.72)
         }
-        crew.phase = .working
-        combat.orders(field, crews: [crew], zones: [:], step: 61, seed: 0)
-        XCTAssertEqual(combat.bodies.map(\.id), [2, 3])
     }
 
     func testSlabContactPrecedesAnEndpointUnderTheWall() {
@@ -108,9 +112,9 @@ final class CombatPhysicsTests: XCTestCase {
         var field = WorldField(w: 8, h: 5), combat = Combat()
         combat.boxes = [.init(x: 2, y: 2, w: 2, d: 2, z1: 2)]
         combat.boxRange = [0..<1]
-        let east = SIMD3<Float>(4.25, 3, 0)
+        let east = SIMD3<Float>(4.4, 3, 0)
         combat.spawn(.zombie, 0, east)
-        combat.spawn(.zombie, 0, .init(1.8, 3, 0))
+        combat.spawn(.zombie, 0, .init(1.6, 3, 0))
         combat.bodies[0].tactic = .pound; combat.bodies[1].tactic = .pound
         combat.resolve(field, step: 1)
         XCTAssertEqual(combat.bodies[0].surface, .wall)
@@ -118,30 +122,77 @@ final class CombatPhysicsTests: XCTestCase {
         combat.impulses.append(.init(o: combat.bodies[0].p, dir: .init(1, 0), radius: 0.6, force: 2, damage: 0))
         for step in 2...5 { combat.resolve(field, step: step) }
         XCTAssertEqual(combat.bodies[0].surface, .wall)
-        XCTAssertEqual(combat.bodies[0].p.x, 4.15, accuracy: 0.0001)
+        XCTAssertGreaterThan(combat.bodies[0].p.x, 4.28)
         combat.impulses.append(.init(o: combat.bodies[0].p, dir: .init(1, 0), radius: 0.6, force: 2.1, damage: 0))
         combat.resolve(field, step: 6)
         XCTAssertEqual(combat.bodies[0].surface, .air)
-        XCTAssertGreaterThan(combat.bodies[0].p.x, 4.15)
+        XCTAssertGreaterThan(combat.bodies[0].p.x, east.x)
         XCTAssertTrue(combat.blocked(.init(1, 3, 1), .init(5, 3, 1)))
         XCTAssertFalse(combat.blocked(.init(1, 3, 3), .init(5, 3, 3)))
 
-        combat.spawn(.zombie, 0, .init(4.2, 3, 0))
+        combat.spawn(.zombie, 0, east)
         combat.bodies[2].tactic = .pound
         for step in 7...15 { combat.resolve(field, step: step) }
+        let lip = combat.bodies[2]
+        XCTAssertEqual(lip.surface, .mantle)
+        XCTAssertGreaterThan(lip.p.x, 4)
+        combat.resolve(field, step: 16)
+        let crossing = combat.bodies[2]
+        XCTAssertEqual(crossing.surface, .mantle)
+        XCTAssertLessThan(crossing.position(0.5).x, lip.p.x)
+        XCTAssertGreaterThan(crossing.position(0.5).x, crossing.p.x)
+        combat.resolve(field, step: 17)
         XCTAssertEqual(combat.bodies[2].surface, .roof)
         XCTAssertEqual(combat.bodies[2].p.x, 3.6, accuracy: 0.0001)
         combat.bodies[2].jump = .init(7, 0, 4)
-        combat.resolve(field, step: 16)
+        combat.resolve(field, step: 18)
         XCTAssertEqual(combat.bodies[2].surface, .air)
         XCTAssertGreaterThan(combat.bodies[2].p.x, 4)
 
         let p = SIMD3<Float>(5, 5, 0)
         field.seal([2 * field.w + 3], true)
+        combat.rebuildBarriers(field)
         combat.spawn(.zombie, 0, p)
         combat.impulses.append(.init(o: p, dir: .init(1, 0), radius: 0.6, force: 16, damage: 0))
-        combat.resolve(field, step: 17)
-        XCTAssertLessThan(combat.bodies[3].p.x, 6, "A single tick may cross a sealed cell but must not tunnel through it")
+        combat.resolve(field, step: 19)
+        XCTAssertLessThan(CGFloat(combat.bodies[3].p.x), combat.barriers[0].minX - 0.28, "Stop outside the physical cordon face")
+    }
+
+    func testCordonCannotFormThroughCrewAndBlocksSlidingButNotSight() {
+        var f = WorldField(w: 8, h: 8), combat = Combat()
+        let a = 2 * f.w + 2, b = a + 1
+        let p = SIMD3<Float>(6, 5, 0)
+        combat.spawn(.fireman, 0, p)
+        XCTAssertFalse(combat.canSeal([a, b], towers: [a], ordinal: 0, f))
+        XCTAssertEqual(combat.bodies[0].p, p)
+        combat.bodies[0].p = .init(5.6, 4.02, 0)
+        XCTAssertTrue(combat.canSeal([a, b], towers: [a], ordinal: 0, f))
+        f.seal([a, b], true, towers: [a]); combat.rebuildBarriers(f)
+        XCTAssertFalse(combat.standable(p, f))
+        XCTAssertFalse(combat.blocked(.init(5, 4, 0.8), .init(5, 6, 0.8)))
+        XCTAssertEqual(combat.support(.init(5, 5, 0), f).surface, .ground)
+        for step in 1...3 {
+            combat.bodies[0].desired = .init(2, 4)
+            combat.resolve(f, step: step)
+            if step == 1 {
+                let b = combat.bodies[0]
+                XCTAssertGreaterThan(b.position(0.5).y, (b.prev.y + b.p.y) * 0.5 + 0.02)
+            }
+        }
+        let worker = combat.bodies[0]
+        XCTAssertGreaterThan(worker.p.x, 6.3)
+        XCTAssertLessThan(worker.p.y, 4.43)
+    }
+
+    func testCordonExtensionChecksTheNewLinkOnAnExistingPost() {
+        var f = WorldField(w: 8, h: 8), combat = Combat()
+        let root = 2 * f.w + 2
+        f.seal([root, root + f.w], true); combat.rebuildBarriers(f)
+        let p = SIMD3<Float>(5.65, 5, 0)
+        XCTAssertTrue(combat.standable(p, f))
+        combat.spawn(.worker, 0, p)
+        XCTAssertFalse(combat.canSeal([root + 1], towers: [], ordinal: 0, f))
+        XCTAssertEqual(combat.bodies[0].p, p)
     }
 
     func testFallsInjureKillingImpulsesTumbleAndTroopersRecover() {
@@ -161,12 +212,15 @@ final class CombatPhysicsTests: XCTestCase {
         XCTAssertEqual(combat.alive(0), 0)
         combat.resolve(field, step: 6)
         XCTAssertTrue(combat.bodies.allSatisfy { $0.surface == .dead })
+        let fallen = combat.bodies.suffix(2).map(\.p)
+        XCTAssertGreaterThan(fallen[0].x, p.x)
         for step in 7...12 { combat.resolve(field, step: step) }
         XCTAssertEqual(combat.bodies.map(\.kind), [.rifle, .fireman])
         XCTAssertTrue(combat.bodies.allSatisfy { $0.surface == .dead })
         for step in 13...22 { combat.resolve(field, step: step) }
         XCTAssertEqual(combat.bodies.map(\.id), [1, 2])
         XCTAssertTrue(combat.bodies.allSatisfy { $0.surface == .ground && $0.hp == $0.kind.health })
+        XCTAssertEqual(combat.bodies.map(\.p), fallen)
     }
 
     func testBoundedStoresExpireWithoutRenumbering() {
@@ -589,6 +643,7 @@ final class CanyonTerrainTests: XCTestCase {
         let sample = CityPalette.sample(t: 0.94)
         var renderer = CityRenderer(scape: scape, staticPaths: paths, reduceMotion: true)
         renderer.sitePoses = frame.sitePoses
+        renderer.buildingPlans = frame.buildingPlans
         let field = CityVoxelFrame(sample: sample, frame: frame, time: 0, flash: 0, cameraScale: 1, interacting: false)
         let camera = CityCamera(scale: 1, translation: CGSize(width: 5000, height: 5000))
         let plan = CityRenderPlan(scape: scape, staticPaths: paths, camera: camera, size: CGSize(width: 10000, height: 10000), band: .street)
@@ -618,13 +673,17 @@ final class CanyonTerrainTests: XCTestCase {
             let base = try XCTUnwrap(pieces.first { $0.id == islandID })
             XCTAssertEqual(base.box, pose.islandBox)
             XCTAssertEqual(base.hitTarget, .civicIsland(plot.id))
-            let silo = try XCTUnwrap(pieces.first { $0.id == "\(islandID).silo" })
-            XCTAssertEqual(silo.box.minZ, pose.deckZ, accuracy: 0.0001)
-            let halls = pieces.filter { $0.id.hasPrefix("\(islandID).hall.") }
-            XCTAssertFalse(halls.isEmpty, plot.id)
-            for hall in halls {
-                XCTAssertEqual(hall.box.minZ, pose.deckZ, accuracy: 0.0001)
-                if !pose.powered { XCTAssertLessThan(hall.box.maxZ - pose.deckZ, plot.civicArchetype.maxHeight) }
+            let walls = pieces.filter { $0.id.hasPrefix("ruin.\(plot.id).") && $0.id.contains(".wall.") }
+            if pose.powered {
+                XCTAssertTrue(pieces.contains { $0.id == "\(islandID).silo" })
+                XCTAssertTrue(pieces.contains { $0.id.hasPrefix("\(islandID).hall.") })
+                XCTAssertTrue(walls.isEmpty)
+            } else {
+                XCTAssertEqual(walls.count, 5 * (1 + plot.civicArchetype.halls.count))
+                XCTAssertTrue(walls.allSatisfy { $0.box.maxZ - pose.deckZ < plot.civicArchetype.maxHeight })
+            }
+            for part in pieces where part.id.hasPrefix("\(islandID).hall.") || part.id == "\(islandID).silo" || part.id.contains(".wall.") {
+                XCTAssertEqual(part.box.minZ, pose.deckZ, accuracy: 0.0001)
             }
             if !pose.powered {
                 XCTAssertFalse(pieces.contains { $0.id.hasPrefix("\(islandID).tree.") || $0.id == "\(islandID).rack" })

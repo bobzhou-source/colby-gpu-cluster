@@ -275,8 +275,7 @@ enum CityVoxelProps {
       bed.layers(x, y, w, d, (bottom, cap - bottom, basalt), (cap - cladding, cladding, face))
       if !dryCourt && !flooded && edge > 85 && hash % 4 == 0 { CityGround.rim(hash >> 2, drop: cap - bottom, green: moss) { low, h, ink in
           bed.paint(x, y + d - 1, cap - low, w, 1, h, ink) } }
-      if flooded {
-        let water = Ink.glass(hash % 9 < 2 ? 0x537573 : hash % 3 == 0 ? 0x496C69 : 0x426561)
+      if flooded { let water = Ink.glass(hash % 9 < 2 ? 0x537573 : hash % 3 == 0 ? 0x496C69 : 0x426561)
         s.paint(x, y, waterZ - 1, w, d, 1, water)
         if hash % 9 == 0 { wake(x + 1, y + 1, w - 3) }
       } else if !tile.intersects(courtMargin) && !shoulder {
@@ -284,8 +283,7 @@ enum CityVoxelProps {
         if edge > 57 && hash % 37 < 3 + age { wreckBoulder(&bed, x: px, y: py, z: cap, size: 4 + hash % 6, seed: hash) }
       }
       if col == cols / 5 && row == rows * 9 / 10 {
-        fallenIslandTree(&s, x: px, y: py, z: cap, age: age) }
-    }
+        fallenIslandTree(&s, x: px, y: py, z: cap, age: age) } }
     // Fault the rock, not the water plane or the reserved dry court.
     for row in 0..<rows {
       let y = y0 + depth * row / rows, d = y0 + depth * (row + 1) / rows - y, gap = 4 + age * 2 + damage.noise(row) % 3
@@ -294,22 +292,19 @@ enum CityVoxelProps {
         if !courtMargin.intersects(CGRect(x: x, y: y, width: gap, height: d)) { damage.carve(&bed, x, y, bottom, gap, d, 20 - bottom, soot: 2) } } }
     bed.add(s, at: .zero, reversed: false); s = bed
     // Offset fault seams meet a level, dry inlay where the central blocks are still supported.
-    for ray in 0..<6 {
-      let angle = Double(ray) * 2.39996 + Double(variant), dx = cos(angle), dy = sin(angle)
+    for ray in 0..<6 { let angle = Double(ray) * 2.39996 + Double(variant), dx = cos(angle), dy = sin(angle)
       for i in 0..<Int(crashedIslandCourtRadius * density / 2) {
         let r = Double(i * 2), shift = 3 * sin(Double(i + ray) * 0.78) + 2 * cos(Double(i / 3 + ray))
         let x = Int(r * dx - shift * dy), y = Int(r * dy + shift * dx)
         guard court.contains(CGRect(x: x - 3, y: y, width: 8, height: 3)) else { continue }
         s.paint(x, y, -1, 3 + i % 3, 3, 1, .stone(0x302F32))
-        if i % 5 == 2 { s.paint(x - 3, y, -1, 3, 2, 1, .stone(0x998879)) }
-      }
+        if i % 5 == 2 { s.paint(x - 3, y, -1, 3, 2, 1, .stone(0x998879)) } }
     }
     for i in 0..<19 { let h = ((i * 93 + variant * 11) ^ (i * i * 61)) & 1023, side = i.isMultiple(of: 2)
       let x = side ? -width / 2 + (i + 1) * pitch * 4 / 5 + h % 11 : width / 2 + 3 + h % 23
       let y = side ? depth / 2 + 1 + h % 22 : -depth / 2 + (i + 2) * depth / 23 + h % 9
       wreckBoulder(&s, x: x, y: y, z: waterZ - 3, size: 4 + h % 17, seed: h)
-      if i % 3 != 0 { wake(x - 6, y + 4, 5 + h % 6) }
-    }
+      if i % 3 != 0 { wake(x - 6, y + 4, 5 + h % 6) } }
     for i in 0..<5 {
       let x = x0 + width * (68 + i * 5) / 100, y = y0 + depth * (78 + i * 3) / 100, z = waterZ - 3, h = 3 + (i * 7 + variant) % 10
       s.place((x, y, z, 7, 5, h, .glass(0x4A475A)), (x + 2, y, z + h, 4, 4, 4, .glass(0x645F73)),
@@ -334,12 +329,10 @@ enum CityVoxelProps {
       s.paint(u - 5, v - 4, t, 11, 8, 7 - i / 3, bark)
       if i > 1 {
         s.paint(u - 2, v - 7, t + 1, 3, 12, 2, sapwood)
-        if i % 2 == 0 || age > 1 {
-          let leaf = Ink.leaf(i % 3 == 0 ? 0x7C8953 : 0x546545)
+        if i % 2 == 0 || age > 1 { let leaf = Ink.leaf(i % 3 == 0 ? 0x7C8953 : 0x546545)
           let reach = 7 + i - age
           s.place((u - 7, v - reach, t, 16, reach * 2, 8, leaf), (u - 5, v - reach + 3, t + 8, 11, reach + 2, 5, .leaf(0x788753)))
-          s.paint(u + 1, v + 1, t + 6, 8, reach, 5, .leaf(0x414F38)) } }
-    }
+          s.paint(u + 1, v + 1, t + 6, 8, reach, 5, .leaf(0x414F38)) } } }
   }
   static func brokenIslandFountain(stage: AbandonmentStage) -> Voxels { .sculpt { s in
     let age = stage.rawValue, radius = 42, dust = Ink.stone(0x7B7061), rim = Ink.stone(0xAEA089), cut = Ink.stone(0x4D443E)
@@ -350,13 +343,10 @@ enum CityVoxelProps {
     for i in 0..<32 {
       let angle = Double(i) * .pi / 16, x = Int((cos(angle) * Double(radius - 5)).rounded()), y = Int((sin(angle) * Double(radius - 5)).rounded())
       let missing = (3...8).contains(i) || (18...20).contains(i) || i % 7 < age && i < 17
-      if missing {
-        let u = x + x / 5, v = y + y / 5
+      if missing { let u = x + x / 5, v = y + y / 5
         if i % 2 == 0 { s.place((u - 4, v - 2, 0, 9, 6, 4, cut), (u - 2, v - 1, 4, 6, 4, 2, rim)) }
-      } else {
-        let h = max(3, 11 + i * 7 % 5 - age * 2)
-        s.place((x - 6, y - 6, 0, 12, 12, h, dust), (x - 5, y - 5, h, 10, 10, 2, rim)) }
-    }
+      } else { let h = max(3, 11 + i * 7 % 5 - age * 2)
+        s.place((x - 6, y - 6, 0, 12, 12, h, dust), (x - 5, y - 5, h, 10, 10, 2, rim)) } }
     let crown = max(3, 10 - age)
     s.place((-9, -8, 1, 16, 16, 4, cut), (-6, -5, 5, 9, 10, crown, dust), (-6, -4, crown + 5, 5, 8, 2, rim),
             (10, 6, 2, 8, 5, 4, cut), (15, 10, 2, 5, 5, 2, rim))
@@ -689,13 +679,11 @@ struct CityTerrainField {
             z = upper }
           if wallTop < capBase { emit(x, y, wallTop, width, capBase - wallTop, Self.claySeam) }
           emit(x, y, capBase, width, top - capBase, surface)
-          if turfed, top > bottom {
-            let ledge = start + roll % (i - start), lx = (ledge - col) * cellTexels
+          if turfed, top > bottom { let ledge = start + roll % (i - start), lx = (ledge - col) * cellTexels
             if roll & 3 != 0 { CityGround.rim(roll, drop: top - height(ledge, j + 1), green: true) { low, h, ink in
                 emit(lx + roll % 4, y + cellTexels, top - low, 4 + (ink.material == .foliage ? roll % 2 : 0), h, ink, depth: 1) } }
             if roll & 3 != 1 { CityGround.rim(roll, drop: top - height(i, j), green: true) { low, h, ink in
-                emit(x + width, y + (roll >> 4) % 4, top - low, 1, h, ink, depth: 4) } }
-          }
+                emit(x + width, y + (roll >> 4) % 4, top - low, 1, h, ink, depth: 4) } } }
           if surface.material == .meadow { for cell in pitches(start, i, 3) {
               let seed = Field.hash(cell, j, 89)
               guard seed % 5 == 0 else { continue }
@@ -730,15 +718,13 @@ struct CityTerrainField {
     return top + (bottom - top) * t }
   private static func hash(_ a: Int, _ b: Int, _ c: Int) -> Int { let h = voxelHash(a, b, c)
     return Int((h ^ (h >> 15)) & 0xFFFF) } }
-struct CityGrassForce {
-  let center: CGPoint, radius, strength, spin: CGFloat
+struct CityGrassForce { let center: CGPoint, radius, strength, spin: CGFloat
   func velocity(at root: CGPoint, time: CGFloat) -> CGVector {
     let x = root.x - center.x, y = root.y - center.y, d = hypot(x, y)
     guard d > 0.01, d < radius else { return .zero }
     let u = d / radius, a = (1 - u) * strength / d
     let pulse = 0.38 + 0.62 * CGFloat(max(0, Motion.wave(Double(time), hz: -5.4 / (2 * .pi), phase: Double(u * 13 + spin * 2))))
-    return .init(dx: (x - spin * y) * a * pulse, dy: (y + spin * x) * a * pulse)
-  }
+    return .init(dx: (x - spin * y) * a * pulse, dy: (y + spin * x) * a * pulse) }
 }
 extension CityRenderer {
   func drawCourtWind(_ context: inout GraphicsContext, center: CGPoint, ufo: CityWorldDirector.UFOEvent, time: Double, sample: CityPalette.Sample) {
@@ -746,8 +732,7 @@ extension CityRenderer {
     let grid = CityPixelGrid.detail, clock = reduceMotion ? 0 : CGFloat(time)
     var lawn = Path(), grass = Path(), gold = Path()
     for i in -10...10 {
-      for j in -10...10 {
-        let hash = voxelHash(i, j, 41)
+      for j in -10...10 { let hash = voxelHash(i, j, 41)
         guard i*i + j*j <= 90 + (hash & 15) else { continue }
         let x = center.x + CGFloat(i) * 0.42, y = center.y + CGFloat(j) * 0.42, z = CityScale.plotSlabHeight
         let p = Iso.project(x, y, z)
@@ -755,12 +740,10 @@ extension CityRenderer {
         let v = field.velocity(at: CGPoint(x: x, y: y), time: clock)
         let tip = Iso.project(x + v.dx * 0.54, y + v.dy * 0.54, z + 0.24 + CGFloat(hash & 3) * 0.07)
         if hash & 3 == 0 || abs(v.dx) + abs(v.dy) > 1.6 { grid.addLine(&gold, from: p, to: tip, cells: 2) }
-        else { grid.addLine(&grass, from: p, to: tip) }
-      }
+        else { grid.addLine(&grass, from: p, to: tip) } }
     }
     for (path, color) in [(lawn, 0x477E42), (grass, 0x97CC48), (gold, 0xFADB58)] {
-      context.fill(path, with: .color(nightified(cityRGB(color), sample: sample)))
-    }
+      context.fill(path, with: .color(nightified(cityRGB(color), sample: sample))) }
   }
   func drawMeadowWind(_ context: inout GraphicsContext, frame: CityFrameState, band: ZoomBand, visible: CGRect, sample: CityPalette.Sample) {
     guard !reduceMotion else { return }
@@ -791,8 +774,7 @@ extension CityRenderer {
     let columns = Int(floor(area.minX / step))...Int(floor(area.maxX / step))
     let rows = Int(floor(area.minY / step))...Int(floor(area.maxY / step))
     var roots = Path(), mids = Path(), gold = Path()
-    for row in rows { for col in columns {
-      let hash = voxelHash(col, row, 81)
+    for row in rows { for col in columns { let hash = voxelHash(col, row, 81)
       if hash & 7 == 0 { continue }
       let x = (CGFloat(col) + 0.16 + CGFloat((hash >> 4) & 15) * 0.048) * step
       let y = (CGFloat(row) + 0.16 + CGFloat((hash >> 8) & 15) * 0.048) * step
@@ -860,10 +842,8 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", poplar = "tree.voxel
     if t.isBlooming(speciesKey: key) { return .cherry }
     return (0...4).contains(key) ? .pine : (5...7).contains(key) ? .poplar : (8...10).contains(key) ? .birch : .oak }
   private var profile: (height: Int, trunk: Int, crown: Int, side: CGFloat, top: CGFloat, bottom: CGFloat) { switch self {
-    case .pine: (178, 7, 48, 62, 186, 12)
-    case .poplar: (183, 4, 22, 28, 187, 7)
-    case .birch: (170, 4, 42, 57, 179, 7)
-    case .cherry: (150, 7, 60, 80, 164, 12)
+    case .pine: (178, 7, 48, 62, 186, 12); case .poplar: (183, 4, 22, 28, 187, 7)
+    case .birch: (170, 4, 42, 57, 179, 7); case .cherry: (150, 7, 60, 80, 164, 12)
     case .oak: (156, 9, 70, 96, 182, 15)
     case .giant: (Scale.giantTreeHeightTexels, Scale.giantTreeTrunkRadiusTexels, 70, 96, 182 + CGFloat(giantCrownLift), 22) } }
   func windShear(gust: Double) -> CGFloat { CGFloat(0.025 + 0.14 * gust) * (self == .giant ? 0.30 : 1) }
@@ -1091,13 +1071,11 @@ extension CityRenderer { private func lampStep(_ field: CityVoxelFrame) -> Int {
       case .reeds: place(&queue, item, "shore.reeds.\(i)") { CityShoreline.reeds(variant: i) }
       case .lantern: let lights = step > 0 ? [CityPixelLight(position: CityShoreline.lanternSocket, color: CityShoreline.lanternLightColor, radius: radius, intensity: Float(step) / 8)] : []
         place(&queue, item, "shore.picnic.\(step)", lights: lights, caster: caster) { CityShoreline.picnicLantern(emission: UInt8(step * 30)) } } } } }
-extension CityFantasyFrame.Cthulhu {
-  var energizedRim: CGPoint? { stage == .risen ? edge : nil }
+extension CityFantasyFrame.Cthulhu { var energizedRim: CGPoint? { stage == .risen ? edge : nil }
   func chargesLamp(at p: CGPoint) -> Bool {
     guard let edge = energizedRim else { return false }
     let across = (p.x - edge.x) / 38, inland = (edge.y - p.y) / 26
-    return inland >= 0 && across * across + inland * inland <= 1 }
-}
+    return inland >= 0 && across * across + inland * inland <= 1 } }
 enum CityVoxelWatercraft {
   static let scale: CGFloat = 2
   static var texelsPerWorldUnit: CGFloat { Scale.groundTexelsPerWorldUnit / scale }

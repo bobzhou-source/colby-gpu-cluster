@@ -16,12 +16,8 @@ enum ClusterSource: Hashable, Sendable {
     case statusPage(url: String)
     case localSnapshotFile(path: String)
     case hubSocket(path: String)
-    var sshHost: String? {
-        if case let .ssh(host, _) = self { ClusterIdentity.trimmed(host) } else { nil }
-    }
-    var statusPageURL: String? {
-        if case let .statusPage(url) = self { ClusterIdentity.trimmed(url) } else { nil }
-    }
+    var sshHost: String? { if case let .ssh(host, _) = self { ClusterIdentity.trimmed(host) } else { nil } }
+    var statusPageURL: String? { if case let .statusPage(url) = self { ClusterIdentity.trimmed(url) } else { nil } }
     var localSnapshotPath: String? {
         guard case let .localSnapshotFile(path) = self else { return nil }
         let expanded = (configuredPath(path, fallback: ClusterSourceDefaults.localSnapshotPath) as NSString)
@@ -71,12 +67,8 @@ private func configuredPath(_ raw: String, fallback: String) -> String {
 }
 enum ClusterSourceResolution {
     static func source(
-        kind: String,
-        url: String,
-        host: String,
-        localPath: String = ClusterSourceDefaults.localSnapshotPath,
-        privateMux: Bool = false,
-        hubPath: String = ClusterSourceDefaults.hubSocketPath
+        kind: String, url: String, host: String, localPath: String = ClusterSourceDefaults.localSnapshotPath,
+        privateMux: Bool = false, hubPath: String = ClusterSourceDefaults.hubSocketPath
     ) -> ClusterSource {
         switch ClusterSourceKind(rawValue: kind) ?? .statusPage {
         case .ssh: .ssh(host: ClusterIdentity.trimmed(host), privateMux: privateMux)
@@ -100,8 +92,7 @@ enum GPUHardwareProfile {
         return (gpuType.lowercased(), 0)
     }
     fileprivate static func resource(_ type: String, count: Int, used: Int?) -> GPUResource {
-        let hardware = lookup(type)
-        let count = max(0, count)
+        let hardware = lookup(type), count = max(0, count)
         return GPUResource(gpuType: type, profile: hardware.profile, vramGB: hardware.vramGB,
                            count: count, used: used.map { min(count, max(0, $0)) })
     }
@@ -132,8 +123,7 @@ enum StatusFeedError: LocalizedError, Sendable, Equatable {
         case let .invalidURL(url): "Not a usable status page URL: \(url)"
         case let .badStatus(code): "Status page returned HTTP \(code)."
         case .nonHTTPResponse: "Status page did not return an HTTP response."
-        case .payloadTooLarge:
-            "Status feed exceeds the \(HTTPStatusClient.maximumPayloadBytes / 1_024 / 1_024) MiB read limit."
+        case .payloadTooLarge: "Status feed exceeds the \(HTTPStatusClient.maximumPayloadBytes / 1_024 / 1_024) MiB read limit."
         case let .unreadableFile(path, reason): "Could not read local snapshot at \(path): \(reason)"
         case .invalidSnapshot: "Local snapshot is missing its generation time or node list."
         case .emptyBody: "Status page returned an empty body."
@@ -150,8 +140,7 @@ struct HTTPStatusClient: Sendable {
     private let session: URLSession?
     private let now: @Sendable () -> Date
     init(session: URLSession? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
-        self.session = session
-        self.now = now
+        (self.session, self.now) = (session, now)
     }
     static func url(from raw: String) -> URL? {
         let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -185,9 +174,7 @@ private func readRegularFile(_ path: String, limit: Int, followLinks: Bool = fal
     let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     defer { try? handle.close() }
     var info = stat()
-    guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
-        throw CocoaError(.fileReadNoSuchFile)
-    }
+    guard fstat(descriptor, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else { throw CocoaError(.fileReadNoSuchFile) }
     return try handle.read(upToCount: limit + 1) ?? Data()
 }
 enum LocalSnapshotReader {
@@ -206,9 +193,7 @@ enum StatusFeedMapper {
         do { return try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) }
         catch { throw StatusFeedError.malformedJSON(reason: error.localizedDescription) }
     }
-    static func snapshot(
-        from data: Data, now: Date = Date(), localPath: String? = nil, inferStaleLeases: Bool = false
-    ) throws -> ClusterSnapshot {
+    static func snapshot(from data: Data, now: Date = Date(), localPath: String? = nil, inferStaleLeases: Bool = false) throws -> ClusterSnapshot {
         guard let document = try jsonDocument(data) as? [String: Any] else { throw StatusFeedError.unsupportedRoot }
         let schema = document["schema"] as? String
         guard schema == supportedSchema else { throw StatusFeedError.unsupportedSchema(schema) }
@@ -265,7 +250,6 @@ enum StatusFeedMapper {
             cpuNodes: cpuNodes, cpuPending: cpuPending, reservationNodes: reservations?.nodesByName,
             reservations: reservations?.windows, coverage: coverage)
     }
-
     private static func parseReservations(_ rows: [Any]) -> ReservationFeed {
         var reservations = ReservationFeed()
         for raw in rows {
@@ -275,26 +259,17 @@ enum StatusFeedMapper {
         }
         return reservations
     }
-
-    private static func nodeList(_ raw: Any?) -> String {
-        (raw as? [Any])?.compactMap(string).joined(separator: ",") ?? string(raw) ?? ""
-    }
-
+    private static func nodeList(_ raw: Any?) -> String { (raw as? [Any])?.compactMap(string).joined(separator: ",") ?? string(raw) ?? "" }
     private static func sectionCoverage(from raw: Any) -> SnapshotSectionCoverage? {
         guard let row = raw as? [String: Any],
               let text = string(row["status"]), let status = SnapshotSectionCoverage.Status(rawValue: text) else { return nil }
-        return SnapshotSectionCoverage(
-            status: status, observedAt: ISO8601Parsing.date(row["observed_at"]),
-            partitions: (row["partitions"] as? [Any])?.compactMap(string)
-        )
+        return SnapshotSectionCoverage(status: status, observedAt: ISO8601Parsing.date(row["observed_at"]),
+                                       partitions: (row["partitions"] as? [Any])?.compactMap(string))
     }
-    private static func node(
-        from raw: Any, telemetry: GPUTelemetrySnapshot?, usageReported: Bool, explicitCPU: Bool = false
-    ) -> ClusterNode? {
+    private static func node(from raw: Any, telemetry: GPUTelemetrySnapshot?, usageReported: Bool, explicitCPU: Bool = false) -> ClusterNode? {
         guard let entry = raw as? [String: Any],
               let name = string(entry["name"]),
-              !name.isEmpty
-        else { return nil }
+              !name.isEmpty else { return nil }
         let partitions = (entry["partitions"] as? [String] ?? []).flatMap { SlurmParser.partitionNames($0[...]) }
         let legacyTotal = integer(entry["gpus_total"]) ?? integer(entry["gpus"])
         let modernResources = (entry["gpus"] as? [Any] ?? []).compactMap { raw -> (String, Int, Int?)? in
@@ -328,17 +303,11 @@ enum StatusFeedMapper {
             lastBusyAt: ISO8601Parsing.date(entry["last_busy_at"]), lastJobEnd: jobEnd(entry["last_job_end"]),
             schedulerState: rawState, gpuUsageSource: string(entry["gpu_usage_source"]))
     }
-
     private static func jobEnd(_ raw: Any?) -> Date? {
-        if let epoch = jsonNumber(raw) ?? string(raw).flatMap(Double.init), epoch.isFinite {
-            return Date(timeIntervalSince1970: epoch)
-        }
+        if let epoch = jsonNumber(raw) ?? string(raw).flatMap(Double.init), epoch.isFinite { return Date(timeIntervalSince1970: epoch) }
         return ISO8601Parsing.date(raw)
     }
-
-    private static func measuredVRAM(
-        _ type: String, profile: String, count: Int, devices: [GPUDeviceTelemetry]
-    ) -> Double? {
+    private static func measuredVRAM(_ type: String, profile: String, count: Int, devices: [GPUDeviceTelemetry]) -> Double? {
         guard !devices.isEmpty else { return nil }
         let key = type.lowercased().filter { $0.isLetter || $0.isNumber }
         var first: Double?
@@ -349,12 +318,8 @@ enum StatusFeedMapper {
                       name.filter({ $0.isLetter || $0.isNumber }).contains(key) else { continue }
             }
             guard let value = device.memoryTotalMiB, value.isFinite else { return nil }
-            if let first {
-                guard abs(value - first) < 1 else { return nil }
-            } else {
-                guard value > 0 else { return nil }
-                first = value
-            }
+            guard first.map({ abs(value - $0) < 1 }) ?? (value > 0) else { return nil }
+            if first == nil { first = value }
         }
         return first.map { $0 / 1024 }
     }
@@ -379,11 +344,9 @@ enum StatusFeedMapper {
               let id = string(entry["lease_id"]),
               let state = string(entry["state"]) else { return nil }
         return SnapshotLease(
-            id: id, profile: string(entry["profile"]), state: state,
-            jobID: identifier(entry["current_job_id"]),
+            id: id, profile: string(entry["profile"]), state: state, jobID: identifier(entry["current_job_id"]),
             jobState: string(entry["current_job_state"]), node: string(entry["current_node"]),
-            expiresAt: ISO8601Parsing.date(entry["expires_at"]),
-            successorJobID: identifier(entry["successor_job_id"])
+            expiresAt: ISO8601Parsing.date(entry["expires_at"]), successorJobID: identifier(entry["successor_job_id"])
         )
     }
     private static let terminalSlurmStates: Set<String> = [
@@ -403,8 +366,7 @@ enum StatusFeedMapper {
         guard let entry = raw as? [String: Any],
               let id = identifier(entry["id"]) else { return nil }
         let state = SlurmParser.jobState(string(entry["state"]) ?? "")
-        let elapsed = integer(entry["elapsed_s"])
-        let limit = integer(entry["time_limit_s"])
+        let elapsed = integer(entry["elapsed_s"]), limit = integer(entry["time_limit_s"])
         let parsedGres = string(entry["gres"]).map(SlurmParser.parseJobGPURequests)
         let gpuRequests = parsedGres.flatMap { $0.isEmpty ? nil : $0 }
             ?? integer(entry["gpus"]).map { $0 > 0 ? [JobGPURequest(type: nil, count: $0)] : [] }
@@ -435,8 +397,7 @@ enum StatusFeedMapper {
         return hosts.compactMapValues { value -> [AllocatedGPU]? in
             guard let rows = value as? [[String: Any]] else { return nil }
             let devices = rows.compactMap { row -> AllocatedGPU? in
-                let index = integer(row["index"]).flatMap { $0 >= 0 ? $0 : nil }
-                let type = string(row["type"])
+                let index = integer(row["index"]).flatMap { $0 >= 0 ? $0 : nil }, type = string(row["type"])
                 guard index != nil || type != nil else { return nil }
                 return AllocatedGPU(index: index, type: type)
             }
@@ -466,9 +427,7 @@ enum StatusFeedMapper {
             case "planned": planned = true
             case "not_responding": return (.drain, "Not responding")
             default:
-                if let label = unavailableLabel(flag) {
-                    blocked = blocked ?? label
-                } else { unknownFlag = true }
+                if let label = unavailableLabel(flag) { blocked = blocked ?? label } else { unknownFlag = true }
             }
         }
         if let blocked { return (.drain, blocked) }
@@ -544,8 +503,7 @@ enum GPUTelemetryError: LocalizedError, Sendable, Equatable {
         switch self {
         case let .missingFile(path): "No GPU telemetry file at \(path)."
         case let .unreadable(path, reason): "Could not read GPU telemetry at \(path): \(reason)"
-        case let .tooLarge(path, bytes):
-            "GPU telemetry file at \(path) exceeds the \(bytes / (1_024 * 1_024)) MiB read limit."
+        case let .tooLarge(path, bytes): "GPU telemetry file at \(path) exceeds the \(bytes / (1_024 * 1_024)) MiB read limit."
         case let .malformedJSON(reason): "GPU telemetry file is not valid JSON: \(reason)"
         case let .unsupportedShape(reason): "GPU telemetry file has an unsupported shape: \(reason)"
         }
@@ -557,12 +515,10 @@ enum GPUTelemetryReader {
     static func resolvedPath(_ configured: String) -> String { HubSocketClient.resolvedPath(configured) }
     static func read(path: String) async throws -> GPUTelemetrySnapshot {
         try Task.checkCancellation()
-        let source = resolvedPath(path)
-        let limit = maximumPayloadBytes
+        let source = resolvedPath(path), limit = maximumPayloadBytes
         let data: Data
-        do {
-            data = try readRegularFile(source, limit: limit, followLinks: true)
-        } catch let error as POSIXError where error.code == .ENOENT {
+        do { data = try readRegularFile(source, limit: limit, followLinks: true) }
+        catch let error as POSIXError where error.code == .ENOENT {
             throw GPUTelemetryError.missingFile(path: source)
         } catch { throw GPUTelemetryError.unreadable(path: source, reason: error.localizedDescription) }
         guard data.count <= limit else { throw GPUTelemetryError.tooLarge(path: source, limitBytes: limit) }
@@ -582,18 +538,13 @@ enum GPUTelemetryReader {
         // Ledger with no poll, projected sample list, or a single sample.
         let samples: [Any]
         if let ledger = row["telemetry"] as? Row {
-            let poll = ledger["last_poll"] as? Row
-            let result = poll?["result"] as? Row
+            let poll = ledger["last_poll"] as? Row, result = poll?["result"] as? Row
             samples = result?["samples"] as? [Any] ?? []
-        } else if let list = row["samples"] as? [Any] {
-            samples = list
-        } else if row["nodes"] is [Any] {
-            samples = [row]
-        } else {
+        } else if let list = row["samples"] as? [Any] { samples = list }
+        else if row["nodes"] is [Any] { samples = [row] }
+        else {
             let keys = row.keys.sorted().prefix(8).joined(separator: ", ")
-            throw GPUTelemetryError.unsupportedShape(
-                reason: "no telemetry samples found (top-level keys: \(keys.isEmpty ? "none" : keys))"
-            )
+            throw GPUTelemetryError.unsupportedShape(reason: "no telemetry samples found (top-level keys: \(keys.isEmpty ? "none" : keys))")
         }
         // Keep the last row when timestamps are unavailable, without inventing freshness.
         var latest: Row = [:], sampledAt: Date?
@@ -631,8 +582,7 @@ enum GPUTelemetryReader {
     }
 }
 enum GPUTelemetrySettings {
-    static let pathKey = "gpuTelemetryPath"
-    static let hostKey = "gpuTelemetryHost"
+    static let pathKey = "gpuTelemetryPath", hostKey = "gpuTelemetryHost"
     static let defaultHost = ""
 }
 
@@ -644,12 +594,7 @@ enum ClusterSnapshotCache {
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "edu.colby.gpu-cluster.community", isDirectory: true)
             .appendingPathComponent("last-snapshot.json")
     }
-    private struct Envelope: Codable {
-        let version: Int
-        let source: String
-        let snapshot: ClusterSnapshot
-        let fromHub: Bool?
-    }
+    private struct Envelope: Codable { let version: Int, source: String, snapshot: ClusterSnapshot, fromHub: Bool? }
     static func load(from url: URL, source: ClusterSource) -> ClusterSnapshot? { loadRecord(from: url, source: source)?.snapshot }
     static func loadRecord(from url: URL, source: ClusterSource) -> (snapshot: ClusterSnapshot, fromHub: Bool)? {
         guard let data = try? readRegularFile(url.path, limit: maximumBytes), data.count <= maximumBytes,
@@ -663,19 +608,15 @@ enum ClusterSnapshotCache {
         let entry = Envelope(version: version, source: source.identity, snapshot: snapshot, fromHub: fromHub ? true : nil)
         guard let data = try? JSONEncoder().encode(entry), data.count <= maximumBytes else { return }
         do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
             try data.write(to: url, options: .atomic)
         } catch {
             // A cache write failure must not hide a live observation.
         }
     }
     private static func isGood(_ snapshot: ClusterSnapshot) -> Bool {
-        guard !snapshot.hasMissingHubSchedulerData, snapshot.generatedAt.timeIntervalSinceReferenceDate.isFinite else {
-            return false
-        }
+        guard !snapshot.hasMissingHubSchedulerData, snapshot.generatedAt.timeIntervalSinceReferenceDate.isFinite else { return false }
         var nodeNames = Set<String>()
         var total = 0
         for node in snapshot.nodes {
@@ -753,10 +694,7 @@ enum HTMLStatusPageMapper {
         return String(text[capture])
     }
     private static func allMatches(_ pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(
-            pattern: pattern,
-            options: [.caseInsensitive, .dotMatchesLineSeparators]
-        ) else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         return regex.matches(in: text, range: range).compactMap { match in
             guard match.numberOfRanges > 1, let captured = Range(match.range(at: 1), in: text) else { return nil }
@@ -766,27 +704,20 @@ enum HTMLStatusPageMapper {
 }
 
 private struct ReservationFeed {
-    var nodesByName: [String: Set<String>] = [:]
-    var windows: [ClusterReservation] = []
+    var nodesByName: [String: Set<String>] = [:], windows: [ClusterReservation] = []
 
     mutating func append(_ name: String, nodes: Set<String>, start: Date?, end: Date?) {
         nodesByName[name, default: []].formUnion(nodes)
-        if let start, let end, start < end {
-            windows.append(ClusterReservation(name: name, nodes: nodes, start: start, end: end))
-        }
+        if let start, let end, start < end { windows.append(ClusterReservation(name: name, nodes: nodes, start: start, end: end)) }
     }
 }
 enum SlurmParser {
-    static let sinfoMarker = "===SINFO==="
-    static let squeueMarker = "===SQUEUE==="
-    static let allNodesMarker = "===SINFO_ALL==="
-    static let allJobsMarker = "===SQUEUE_ALL==="
+    static let sinfoMarker = "===SINFO===", squeueMarker = "===SQUEUE==="
+    static let allNodesMarker = "===SINFO_ALL===", allJobsMarker = "===SQUEUE_ALL==="
     static let rcMarker = "===RC==="
-    static let telemetryMarker = "===TELEMETRY==="
+    static let telemetryMarker = "===TELEMETRY===", telemetryEndMarker = "===END_TELEMETRY==="
     static let reservationsMarker = "===RESERVATIONS==="
-    static let telemetryEndMarker = "===END_TELEMETRY==="
-    static let terminalMarker = "===SQUEUE_TERMINAL==="
-    static let terminalEndMarker = "===END_SQUEUE_TERMINAL==="
+    static let terminalMarker = "===SQUEUE_TERMINAL===", terminalEndMarker = "===END_SQUEUE_TERMINAL==="
     static let terminalCodes: Set<Substring> = ["COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "PREEMPTED", "NODE_FAIL"]
     static let maximumTelemetryBytes = 256 * 1_024
     static func parseDuration(_ text: String) -> Int? {
@@ -812,8 +743,7 @@ enum SlurmParser {
             let value = marker($0)
             return value == sinfoMarker || value == allNodesMarker
         }) else { throw missing }
-        let all = marker(lines[start]) == allNodesMarker
-        let jobsMarker = all ? allJobsMarker : squeueMarker
+        let all = marker(lines[start]) == allNodesMarker, jobsMarker = all ? allJobsMarker : squeueMarker
         guard let jobs = lines[(start + 1)...].firstIndex(where: { marker($0) == jobsMarker }) else { throw missing }
         guard let end = lines[(jobs + 1)...].firstIndex(where: { marker($0).hasPrefix(rcMarker) }) else { throw truncated }
         let fields = lines[end].split(whereSeparator: \.isWhitespace)
@@ -825,7 +755,6 @@ enum SlurmParser {
         }
         return (nodes, queue, all, lines[(end + 1)...])
     }
-
     static func parseSnapshot(
         _ raw: String, now: Date = .now, readTelemetry: Bool = true, readReservations: Bool = true, readTerminalStates: Bool = true
     ) throws -> ClusterSnapshot {
@@ -885,9 +814,7 @@ enum SlurmParser {
         }
         return states
     }
-    static func splitPendingJobs(
-        _ jobs: [ClusterJob], classify: (ClusterJob) -> NodeComputeKind
-    ) -> (gpu: [PendingJob], cpu: [PendingJob]) {
+    static func splitPendingJobs(_ jobs: [ClusterJob], classify: (ClusterJob) -> NodeComputeKind) -> (gpu: [PendingJob], cpu: [PendingJob]) {
         var gpu: [PendingJob] = [], cpu: [PendingJob] = []
         for job in jobs where job.state == "PENDING" {
             if classify(job) == .cpu { cpu.append(job.pendingJob) } else { gpu.append(job.pendingJob) }
@@ -921,23 +848,17 @@ enum SlurmParser {
         return reservations
     }
     static func queueKind(for job: ClusterJob, isCPUNode: (String) -> Bool) -> NodeComputeKind {
-        if !job.requestsGPU, (job.reqNodes ?? job.schedNodes ?? expandNodeList(job.nodeList)).contains(where: isCPUNode) {
-            return .cpu
-        }
+        if !job.requestsGPU, (job.reqNodes ?? job.schedNodes ?? expandNodeList(job.nodeList)).contains(where: isCPUNode) { return .cpu }
         return job.queueKind
     }
-    static func runningJobsByNode(
-        _ jobs: [ClusterJob], include: (ClusterJob, String) -> Bool
-    ) -> [String: [ClusterJob]] {
+    static func runningJobsByNode(_ jobs: [ClusterJob], include: (ClusterJob, String) -> Bool) -> [String: [ClusterJob]] {
         var running: [String: [ClusterJob]] = [:]
         for job in jobs where job.holdsAllocation {
             for name in expandNodeList(job.nodeList) where include(job, name) { running[name, default: []].append(job) }
         }
         return running
     }
-    private static func decodeTelemetry(
-        _ trailer: ArraySlice<Substring>, nodes: [ClusterNode]
-    ) -> GPUTelemetrySnapshot? {
+    private static func decodeTelemetry(_ trailer: ArraySlice<Substring>, nodes: [ClusterNode]) -> GPUTelemetrySnapshot? {
         // Base64 separates file bytes from scheduler control lines. The closing marker
         // is written only after the complete payload, even if a prefix is valid JSON.
         let start = trailer.startIndex
@@ -993,7 +914,6 @@ enum SlurmParser {
                                jobs: [], cpu: cpu, memoryMB: memory, kind: kind, partitions: partitions)
         }
     }
-
     static func partitionNames(_ text: Substring) -> [String] {
         text.split(separator: ",").compactMap {
             let name = $0.trimmingCharacters(in: .whitespaces)
@@ -1028,8 +948,7 @@ enum SlurmParser {
                 aggregate = max(aggregate, count)
                 continue
             }
-            let key = type?.lowercased()
-            let previous = resources[key]
+            let key = type?.lowercased(), previous = resources[key]
             let (total, overflow) = (previous?.count ?? 0).addingReportingOverflow(count)
             guard !overflow else { continue }
             resources[key] = JobGPURequest(type: previous?.type ?? type, count: total)
@@ -1090,12 +1009,8 @@ enum SlurmParser {
             let gres = field(all || fields.count == 9 ? 6 : fields.count - 1)
             let partitions = all ? partitionNames(fields[9]) : []
             let cpus = all ? Int(field(10)).flatMap { $0 >= 0 ? $0 : nil } : nil
-            func optional(_ i: Int) -> String? {
-                guard all, fields.indices.contains(i) else { return nil }
-                return schedulerValue(field(i))
-            }
-            let state = jobState(field(3)), pending = state == "PENDING"
-            let start = optional(18).flatMap(schedulerDate)
+            func optional(_ i: Int) -> String? { all && fields.indices.contains(i) ? schedulerValue(field(i)) : nil }
+            let state = jobState(field(3)), pending = state == "PENDING", start = optional(18).flatMap(schedulerDate)
             let requested = pending ? (optional(14) ?? gres) : ""
             return ClusterJob(id: id, user: field(1), name: field(2), state: state, elapsedSeconds: elapsed,
                 limitSeconds: limit, remainingSeconds: ClusterJob.remaining(elapsed: elapsed, limit: limit),
@@ -1109,7 +1024,6 @@ enum SlurmParser {
                 submittedAt: optional(17).flatMap(schedulerDate))
         }
     }
-
     private static func memoryRequestMB(_ field: Substring, cpus: Int?) -> Int? {
         var text = field.trimmingCharacters(in: .whitespaces)[...]
         let perCPU = text.last == "c"
@@ -1165,7 +1079,6 @@ enum SlurmParser {
         }
         return names
     }
-
     private static func commaFields(_ text: Substring, open: Character, close: Character) -> [Substring] {
         var depth = 0
         return text.split { character in

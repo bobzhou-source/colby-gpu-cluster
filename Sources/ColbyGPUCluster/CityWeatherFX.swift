@@ -18,9 +18,7 @@ enum CityPalette {
     static let surfaceDaylightLift = 0.82
     static func frame(date: Date, demo: Bool, beat: Double = 0, calendar: Calendar = .current, dayFraction: Double? = nil) -> CityPaletteFrame {
         let key: Int
-        if let pin = dayFraction ?? pinnedDayFraction {
-            key = 2_000 + Int(Motion.cycle(pin, period: 1) * 10_000)
-        } else if demo {
+        if let pin = dayFraction ?? pinnedDayFraction { key = 2_000 + Int(Motion.cycle(pin, period: 1) * 10_000) } else if demo {
             key = 1_000 + Int(Motion.cycle(beat, period: 90))
         } else {
             let clock = calendar.dateComponents([.hour, .minute], from: date)
@@ -76,7 +74,6 @@ enum CalmCityStyle {
         return switch plot.mode { case .closed: .drained; case .unknown: .unknown; case .vacant: .free; case .lit, .half: .allocated } }
     static func pavilionBase(facade: RGB) -> RGB { RGB.mix(paper, facade, 0.7) } }
 
-
 private func unit(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
 private func smooth(_ x: Double) -> Double { x * x * (3 - 2 * x) }
 typealias CloudShadow = (x: CGFloat, y: CGFloat, radiusX: CGFloat, radiusY: CGFloat, alpha: Double, darkness: Double)
@@ -130,8 +127,7 @@ enum CityWeatherFX {
     // This is absolute world height, not the vertical position on screen:
     // a distant road is still buried; a lifted island is not.
     static func shroudDensity(at height: Float, rank: Int) -> Float {
-        let depth = min(1, max(0, (7.2 - height) / 5.4))
-        let step = (depth * 8 + Float(rank) / 16).rounded(.down) / 8
+        let depth = min(1, max(0, (7.2 - height) / 5.4)), step = (depth * 8 + Float(rank) / 16).rounded(.down) / 8
         return step * (0.87 + Float(rank & 3) * 0.025) }
     // Tile seams are periodic along both axes. The Bayer pattern is authored
     // into the moving banks once, rather than redrawn as thousands of paths.
@@ -411,8 +407,7 @@ extension CityRenderer {
 /// One projected lattice, with run-length scan conversion for large marks.
 struct CityPixelGrid {
     static let texel = IsoProjection.s / CityScale.groundTexelsPerWorldUnit
-    static let native = Self(pitch: texel), detail = Self(pitch: 4 * texel)
-    static let effect = Self(pitch: 8 * texel), screen = Self(pitch: 1)
+    static let native = Self(pitch: texel), detail = Self(pitch: 4 * texel), effect = Self(pitch: 8 * texel), screen = Self(pitch: 1)
     let pitch: CGFloat
     func snap(_ value: CGFloat) -> CGFloat { (value / pitch).rounded() * pitch }
     func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: snap(x), y: snap(y), width: width, height: height) }

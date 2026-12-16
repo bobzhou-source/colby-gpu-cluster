@@ -1,7 +1,5 @@
 import Foundation
-enum NodeStatus: String, Codable, Sendable {
-    case idle, partial, busy, drain, unknown
-}
+enum NodeStatus: String, Codable, Sendable { case idle, partial, busy, drain, unknown }
 enum GPUTier: String, CaseIterable, Sendable {
     case h200, rtxpro6000, a100, l40s, l4, mig, other
     var shortLabel: String {
@@ -21,13 +19,11 @@ enum GPUTier: String, CaseIterable, Sendable {
     }
 }
 struct TierEntry: Identifiable, Sendable {
-    let node: ClusterNode
-    let gres: GPUResource
+    let node: ClusterNode, gres: GPUResource
     var id: String { "\(node.name):\(gres.gpuType)" }
 }
 struct TierSection: Identifiable, Sendable {
-    let tier: GPUTier
-    let entries: [TierEntry]
+    let tier: GPUTier, entries: [TierEntry]
     var id: String { tier.rawValue }
     var openCount: Int {
         entries.reduce(0) { total, entry in
@@ -42,30 +38,17 @@ struct TierSection: Identifiable, Sendable {
         }.min()
     }
 }
-struct ClusterHeadline: Equatable, Sendable {
-    let primary: String
-    let secondary: String?
-    let statusKey: NodeStatus
-}
+struct ClusterHeadline: Equatable, Sendable { let primary: String, secondary: String?, statusKey: NodeStatus }
 
-struct JobGPURequest: Hashable, Codable, Sendable {
-    let type: String?
-    let count: Int
-}
-struct AllocatedGPU: Hashable, Codable, Sendable {
-    let index: Int?
-    let type: String?
-}
+struct JobGPURequest: Hashable, Codable, Sendable { let type: String?, count: Int }
+struct AllocatedGPU: Hashable, Codable, Sendable { let index: Int?, type: String? }
 struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
-    let id: String
-    let user: String, name: String
-    let state: String
+    let id, user, name, state: String
     let elapsedSeconds: Int?, limitSeconds: Int?, remainingSeconds: Int?
     let nodeList: String, reason: String
     var gpuRequests: [JobGPURequest]? = nil
     var partition: String?
-    var cpus: Int?
-    var memoryMB: Int?
+    var cpus, memoryMB: Int?
     var dependency: String?, reservation: String?
     var allocatedGPUs: [String: [AllocatedGPU]]? = nil
     var startTime: Date?, startEstimate: Date?
@@ -83,8 +66,7 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
     var pendingJob: PendingJob {
         PendingJob(
             id: id, user: user, name: name, reason: reason.isEmpty ? "Pending" : reason,
-            limitSeconds: limitSeconds, gpuRequests: gpuRequests,
-            partition: partition, cpus: cpus, memoryMB: memoryMB,
+            limitSeconds: limitSeconds, gpuRequests: gpuRequests, partition: partition, cpus: cpus, memoryMB: memoryMB,
             nodeList: nodeList.isEmpty ? nil : nodeList, dependency: dependency, reservation: reservation,
             startEstimate: startEstimate, reqNodes: reqNodes, schedNodes: schedNodes,
             requestedNodes: requestedNodes, submittedAt: submittedAt
@@ -94,14 +76,11 @@ struct ClusterJob: Identifiable, Hashable, Codable, Sendable {
         guard let elapsed, let limit, elapsed >= 0, limit >= 0 else { return nil }
         return max(0, limit - elapsed)
     }
-    var isFreeingSoon: Bool {
-        state == "RUNNING" && remainingSeconds.map { (0...1_800).contains($0) } == true
-    }
+    var isFreeingSoon: Bool { state == "RUNNING" && remainingSeconds.map { (0...1_800).contains($0) } == true }
     var progress: Double? {
         guard let elapsedSeconds, let limitSeconds, limitSeconds > 0 else { return nil }
         return min(1, max(0, Double(elapsedSeconds) / Double(limitSeconds)))
     }
-
 }
 struct GPUResource: Hashable, Codable, Sendable {
     let gpuType: String, profile: String
@@ -113,8 +92,7 @@ struct GPUResource: Hashable, Codable, Sendable {
     })
     static func primaryFirst(_ lhs: Self, _ rhs: Self) -> Bool {
         if (lhs.profile == "mig") != (rhs.profile == "mig") { return rhs.profile == "mig" }
-        let lhsRank = tierRanks[lhs.profile] ?? Int.max
-        let rhsRank = tierRanks[rhs.profile] ?? Int.max
+        let lhsRank = tierRanks[lhs.profile] ?? Int.max, rhsRank = tierRanks[rhs.profile] ?? Int.max
         if lhsRank != rhsRank { return lhsRank < rhsRank }
         // Telemetry can fill in unknown VRAM without changing the primary device.
         if lhs.profile == "mig", lhs.vramGB != rhs.vramGB { return lhs.vramGB > rhs.vramGB }
@@ -135,8 +113,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var gres: [GPUResource]
     let state: String, status: NodeStatus, stateLabel: String
     var jobs: [ClusterJob]
-    var cpu: SchedulerAllocation? = nil
-    var memoryMB: SchedulerAllocation? = nil
+    var cpu: SchedulerAllocation? = nil, memoryMB: SchedulerAllocation? = nil
     var kind: NodeComputeKind = .gpu
     var partitions: [String] = []
     var lastBusyAt: Date?, lastJobEnd: Date?
@@ -172,12 +149,8 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
     var totalGPUCount: Int { gres.reduce(0) { $0 + $1.count } }
     var isIdle: Bool { freeGPUCount > 0 }
     var freeInSeconds: Int? { jobs.lazy.compactMap(\.remainingSeconds).max() }
-    static func nameOrder(_ lhs: Self, _ rhs: Self) -> Bool {
-        lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-    }
-    static func availabilityOrder(_ lhs: Self, _ rhs: Self) -> Bool {
-        lhs.isIdle == rhs.isIdle ? nameOrder(lhs, rhs) : lhs.isIdle
-    }
+    static func nameOrder(_ lhs: Self, _ rhs: Self) -> Bool { lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending }
+    static func availabilityOrder(_ lhs: Self, _ rhs: Self) -> Bool { lhs.isIdle == rhs.isIdle ? nameOrder(lhs, rhs) : lhs.isIdle }
     var freeInText: String {
         if status == .unknown { return "Availability unknown" }
         if status == .drain { return "Unavailable" }
@@ -188,8 +161,7 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
         }
         let total = totalGPUCount
         guard total > 0 else { return "No GPUs reported" }
-        let unknown = unknownGPUCount
-        let free = freeGPUCount
+        let unknown = unknownGPUCount, free = freeGPUCount
         if unknown == total { return "GPU usage unknown" }
         if unknown > 0 { return "\(free) known free · \(unknown) unknown" }
         if free == total { return "Available now" }
@@ -197,16 +169,13 @@ struct ClusterNode: Identifiable, Hashable, Codable, Sendable {
         guard let freeInSeconds else { return "Allocated · release time unknown" }
         return "Allocated · \(DurationText.compact(freeInSeconds)) wall limit left"
     }
-
 }
 extension ClusterNode {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            name: try values.decode(String.self, forKey: .name),
-            gres: try values.decode([GPUResource].self, forKey: .gres),
-            state: try values.decode(String.self, forKey: .state),
-            status: try values.decode(NodeStatus.self, forKey: .status),
+            name: try values.decode(String.self, forKey: .name), gres: try values.decode([GPUResource].self, forKey: .gres),
+            state: try values.decode(String.self, forKey: .state), status: try values.decode(NodeStatus.self, forKey: .status),
             stateLabel: try values.decode(String.self, forKey: .stateLabel),
             jobs: try values.decode([ClusterJob].self, forKey: .jobs),
             cpu: try values.decodeIfPresent(SchedulerAllocation.self, forKey: .cpu),
@@ -221,23 +190,18 @@ extension ClusterNode {
     }
 }
 struct PendingJob: Identifiable, Hashable, Codable, Sendable {
-    let id: String
-    let user: String, name: String
-    let reason: String
+    let id, user, name, reason: String
     let limitSeconds: Int?
     var gpuRequests: [JobGPURequest]? = nil
     var partition: String?
-    var cpus: Int?
-    var memoryMB: Int?
+    var cpus, memoryMB: Int?
     var nodeList: String?
     var dependency: String?, reservation: String?
     var startEstimate: Date?
     var reqNodes: Set<String>?, schedNodes: Set<String>?
     var requestedNodes: Int?, submittedAt: Date?
     var requestedGPUCount: Int? { gpuRequests?.reduce(0) { $0 + $1.count } }
-    var queueKind: NodeComputeKind {
-        .forJob(partition: partition, requestsGPU: gpuRequests?.contains { $0.count > 0 } == true)
-    }
+    var queueKind: NodeComputeKind { .forJob(partition: partition, requestsGPU: gpuRequests?.contains { $0.count > 0 } == true) }
 }
 struct SchedulerAllocation: Hashable, Codable, Sendable {
     let total: Int?, allocated: Int?
@@ -261,16 +225,12 @@ struct SnapshotLease: Identifiable, Hashable, Codable, Sendable {
     var successorJobID: String?
 }
 struct SnapshotSectionCoverage: Codable, Equatable, Sendable {
-    enum Status: String, Codable, Sendable {
-        case complete, partial, unavailable
-    }
-    let status: Status
-    let observedAt: Date?
+    enum Status: String, Codable, Sendable { case complete, partial, unavailable }
+    let status: Status, observedAt: Date?
     var partitions: [String]? = nil
 }
 struct ClusterReservation: Codable, Equatable, Sendable {
-    let name: String
-    let nodes: Set<String>
+    let name: String, nodes: Set<String>
     let start: Date, end: Date
 }
 struct ClusterSnapshot: Codable, Equatable, Sendable {
@@ -278,8 +238,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     var nodes: [ClusterNode]
     var pending: [PendingJob], queuePublished = true
     var jobsScope: String?
-    var leases: [SnapshotLease]? = nil
-    var staleLeases: [SnapshotLease]? = nil
+    var leases: [SnapshotLease]? = nil, staleLeases: [SnapshotLease]? = nil
     var telemetry: GPUTelemetrySnapshot? = nil
     var incomplete: [String] = []
     var topologyFingerprint: String?
@@ -333,8 +292,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     }
     var menuBarAvailabilityText: String {
         guard !nodes.isEmpty else { return "—" }
-        let total = totalGPUs
-        let unknown = unknownGPUs
+        let total = totalGPUs, unknown = unknownGPUs
         if unknown > 0, unknown == total { return "Unknown" }
         let counts = "\(freeGPUs)/\(total)"
         return unknown > 0 ? "\(counts) · \(unknown) unknown" : counts
@@ -342,9 +300,7 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     private static func earliestSection(in sections: ArraySlice<TierSection>) -> (GPUTier, Int)? {
         var earliest: (GPUTier, Int)?
         for section in sections {
-            if let seconds = section.soonestFreeSeconds, earliest.map({ seconds < $0.1 }) ?? true {
-                earliest = (section.tier, seconds)
-            }
+            if let seconds = section.soonestFreeSeconds, earliest.map({ seconds < $0.1 }) ?? true { earliest = (section.tier, seconds) }
         }
         return earliest
     }
@@ -369,9 +325,8 @@ struct ClusterSnapshot: Codable, Equatable, Sendable {
     }
 
     var headline: ClusterHeadline {
-        let sections = tierSections
+        let sections = tierSections, unknown = unknownGPUs
         let commuters = pending.lazy.filter { $0.queueKind == .gpu }.count
-        let unknown = unknownGPUs
 
         func headline(_ primary: String, _ secondary: String?, _ status: NodeStatus) -> ClusterHeadline {
             var detail = secondary
@@ -422,15 +377,11 @@ extension ClusterSnapshot {
         )
     }
 }
-enum SnapshotRefreshState: String, Sendable {
-    case fresh, refreshing, stale, unavailable
-}
+enum SnapshotRefreshState: String, Sendable { case fresh, refreshing, stale, unavailable }
 struct ServiceStatusSnapshot: Sendable {
-    let sourceID: String
-    let attemptID: String
+    let sourceID, attemptID: String
     let sequence: UInt64
-    let observedAt: Date
-    let staleAfter: Date
+    let observedAt, staleAfter: Date
     let refreshState: SnapshotRefreshState
     let errors: [String]
 }
@@ -443,13 +394,11 @@ struct ServiceSnapshotGate: Sendable {
         if let current = snapshot {
             guard candidate.sourceID == current.sourceID,
                   candidate.attemptID == current.attemptID,
-                  candidate.sequence > current.sequence
-            else { return false }
+                  candidate.sequence > current.sequence else { return false }
         }
         snapshot = candidate
         return true
     }
-
     func freshness(at now: Date) -> SnapshotRefreshState {
         guard let snapshot else { return .unavailable }
         return now > snapshot.staleAfter ? .stale : snapshot.refreshState
@@ -496,9 +445,7 @@ enum DurationText {
         return seconds <= 0 ? "expired" : "\(precise(seconds)) left"
     }
 }
-enum GPUTelemetryFreshness: Equatable, Sendable {
-    case fresh, stale, unavailable
-}
+enum GPUTelemetryFreshness: Equatable, Sendable { case fresh, stale, unavailable }
 struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     var index: Int?
     var name: String
@@ -510,8 +457,7 @@ struct GPUDeviceTelemetry: Equatable, Codable, Sendable {
     }
 }
 struct GPUNodeTelemetry: Equatable, Codable, Sendable {
-    var name: String
-    var devices: [GPUDeviceTelemetry]
+    var name: String, devices: [GPUDeviceTelemetry]
     func device(at index: Int) -> GPUDeviceTelemetry? {
         guard index >= 0 else { return nil }
         var match: GPUDeviceTelemetry?
@@ -529,9 +475,7 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
         return device(at: plot.gpuIndex - 1).map(SlotTelemetry.init(device:))
     }
     var deviceCount: Int { devices.count }
-    private func sum(
-        _ key: KeyPath<GPUDeviceTelemetry, Double?>, valid: (Double) -> Bool
-    ) -> (Double, Int)? {
+    private func sum(_ key: KeyPath<GPUDeviceTelemetry, Double?>, valid: (Double) -> Bool) -> (Double, Int)? {
         var total = 0.0, count = 0
         for device in devices {
             guard let value = device[keyPath: key], valid(value) else { continue }
@@ -540,9 +484,7 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
         return count > 0 && total.isFinite ? (total, count) : nil
     }
     private static func validUtilization(_ value: Double) -> Bool { (0...100).contains(value) }
-    var reportingDeviceCount: Int {
-        devices.reduce(0) { $0 + ($1.utilizationPercent.map(Self.validUtilization) == true ? 1 : 0) }
-    }
+    var reportingDeviceCount: Int { devices.reduce(0) { $0 + ($1.utilizationPercent.map(Self.validUtilization) == true ? 1 : 0) } }
     var utilizationPercent: Double? { sum(\.utilizationPercent, valid: Self.validUtilization).map { $0 / Double($1) } }
     var isPartial: Bool { devices.contains { $0.utilizationPercent.map(Self.validUtilization) != true } }
     // Full-host sums are only meaningful with full coverage.
@@ -562,8 +504,7 @@ struct GPUNodeTelemetry: Equatable, Codable, Sendable {
     }
 }
 struct GPUTelemetrySnapshot: Equatable, Codable, Sendable {
-    static let freshWindow: TimeInterval = 60
-    static let futureTolerance: TimeInterval = 5
+    static let freshWindow: TimeInterval = 60, futureTolerance: TimeInterval = 5
     static let empty = GPUTelemetrySnapshot()
     var isEmpty: Bool { sampledAt == nil && nodes.isEmpty && readError == nil }
     var sampledAt: Date?

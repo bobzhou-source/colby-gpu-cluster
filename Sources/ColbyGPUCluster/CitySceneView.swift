@@ -3,8 +3,7 @@ import SwiftUI
 
 enum CityBubbleTiming {
     static let lifetime: TimeInterval = 4, fadeDuration: TimeInterval = 0.5
-    static func opacity(shownAt: Date, now: Date) -> Double {
-        let age = now.timeIntervalSince(shownAt)
+    static func opacity(shownAt: Date, now: Date) -> Double { let age = now.timeIntervalSince(shownAt)
         guard age >= 0, age < lifetime else { return 0 }
         return min(1, max(0, (lifetime - age) / fadeDuration)) } }
 enum CityTooltipLayout {
@@ -13,8 +12,7 @@ enum CityTooltipLayout {
         let screen = CGRect(origin: .zero, size: canvasSize).insetBy(dx: 4, dy: 4)
         guard screen.width > 14, screen.height >= 22 else { return nil }
         var regions = [screen]
-        for obstacle in hud {
-            let blocked = obstacle.insetBy(dx: -4, dy: -4)
+        for obstacle in hud { let blocked = obstacle.insetBy(dx: -4, dy: -4)
             regions = regions.flatMap { region -> [CGRect] in
                 let cut = region.intersection(blocked)
                 guard !cut.isEmpty else { return [region] }
@@ -30,8 +28,7 @@ enum CityTooltipLayout {
             let width = min(380, region.width), size = measurements[width] ?? measure(width)
             measurements[width] = size
             guard size.width <= region.width, size.height <= region.height else { continue }
-            for below in [false, true] {
-                let x = min(max(region.minX, point.x + 8), region.maxX - size.width)
+            for below in [false, true] { let x = min(max(region.minX, point.x + 8), region.maxX - size.width)
                 let desiredY = below ? point.y + 8 : point.y - size.height - 4
                 let y = min(max(region.minY, desiredY), region.maxY - size.height)
                 let rect = CGRect(x: x, y: y, width: size.width, height: size.height)
@@ -101,21 +98,14 @@ enum CityRuntimeEra: Int, CaseIterable, Comparable, Hashable, Sendable {
         node.jobs.lazy.filter { $0.state == "RUNNING" }.compactMap(\.elapsedSeconds).max() }
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     var title: String { switch self {
-        case .idle: "Idle"
-        case .kickoff: "Kickoff"
-        case .settling: "Settling"
-        case .campus: "Campus"
-        case .thriving: "Thriving"
-        case .citadel: "Citadel" } }
+        case .idle: "Idle"; case .kickoff: "Kickoff"
+        case .settling: "Settling"; case .campus: "Campus"
+        case .thriving: "Thriving"; case .citadel: "Citadel" } }
     var stages: ClosedRange<Int> { switch self {
-        case .idle: 0...CityDensity.stageCount
-        case .kickoff: 0...3
-        case .settling: 2...5
-        case .campus: 4...7
-        case .thriving: 6...9
-        case .citadel: 8...CityDensity.stageCount } }
-    static func label(for node: ClusterNode) -> String? {
-        let era = CityRuntimeEra(node: node)
+        case .idle: 0...CityDensity.stageCount; case .kickoff: 0...3
+        case .settling: 2...5; case .campus: 4...7
+        case .thriving: 6...9; case .citadel: 8...CityDensity.stageCount } }
+    static func label(for node: ClusterNode) -> String? { let era = CityRuntimeEra(node: node)
         guard era != .idle else { return nil }
         guard let seconds = longestRuntime(of: node), seconds > 0 else { return era.title }
         return "\(DurationText.compact(seconds)) · \(era.title)" } }
@@ -144,8 +134,7 @@ struct CityScenePublication {
 struct CityCameraFlight: Equatable {
     static let duration: TimeInterval = 0.28
     let from, to: CityCamera, start: Date
-    func camera(at date: Date) -> CityCamera {
-        let t = CGFloat(date.timeIntervalSince(start) / Self.duration)
+    func camera(at date: Date) -> CityCamera { let t = CGFloat(date.timeIntervalSince(start) / Self.duration)
         guard t > 0 else { return from }
         guard t < 1 else { return to }
         let blend = t * t * (3 - 2 * t)
@@ -155,8 +144,7 @@ struct CityCameraFlight: Equatable {
                                 height: from.translation.height + (to.translation.height - from.translation.height) * blend)) } }
 struct WindowVisibilityReader: NSViewRepresentable {
     @Binding var isVisible: Bool
-    func makeNSView(context: Context) -> Tracker {
-        let view = Tracker()
+    func makeNSView(context: Context) -> Tracker { let view = Tracker()
         view.visibility = $isVisible
         return view }
     func updateNSView(_ view: Tracker, context: Context) { view.visibility = $isVisible }
@@ -219,10 +207,8 @@ enum CitySceneChoice: String, CaseIterable {
     case decay = "Vacant Decay", shroud = "Disconnected Shroud", queue = "Targeted 4g Queue & Skybridge"
 
     var showcase: CityFantasyShowcase? { switch self {
-        case .carcosa: .yellowKing
-        case .cthulhu: .cthulhu
-        case .godzilla: .kaijuBeam
-        case .zombies: .zombies
+        case .carcosa: .yellowKing; case .cthulhu: .cthulhu
+        case .godzilla: .kaijuBeam; case .zombies: .zombies
         default: nil } }
     var dayFraction: Double? { switch self {
         case .live, .demoCycle: nil
@@ -236,8 +222,7 @@ enum CitySceneChoice: String, CaseIterable {
     private(set) var snapshot: ClusterSnapshot
     var pollingInterval: TimeInterval { last < 0 ? WorldClock.dt : last == 0 ? 3 - WorldClock.dt : 3 }
 
-    init(date: Date) {
-        let colby = CityRenderHarness.colbySnapshot(date: date)
+    init(date: Date) { let colby = CityRenderHarness.colbySnapshot(date: date)
         var healthy = CityRenderHarness.healthySnapshot(colby)
         healthy.leases = nil; healthy.staleLeases = []; healthy.telemetry?.sampledAt = date
         healthy.cpuPending = healthy.cpuPending.map { var job = $0; job.reqNodes = ["n3"]; return job }
@@ -248,26 +233,29 @@ enum CitySceneChoice: String, CaseIterable {
         let t = phase < WorldClock.dt ? -1 : Int(phase)
         if lap != cycle { (cycle, last, snapshot) = (lap, -1, seed) }
         var crashes: [Crash] = []
-        for event in [0, 18, 24, 42, 54, 63, 102, 114, 132, 180, 228, 234, 267, 294, 321] where last < event && event <= t {
+        for event in [0, 18, 24, 42, 48, 54, 63, 96, 102, 108, 132, 168, 174, 180, 228, 267, 294, 321] where last < event && event <= t {
             let stamp = start.addingTimeInterval(Double(lap * 360 + event))
             switch event {
             case 0: snapshot.reservations = [.init(name: "Inspection", nodes: ["n8"], start: stamp + WorldClock.dt, end: stamp + 54)]
             case 18: snapshot.pending.append(Self.ticket("n7"))
             case 24: finish("n7", at: stamp)
             case 42: finish("n1", at: stamp); finish("n3", at: stamp, cpu: true)
+            case 48: promote("n7")
             case 54: snapshot.reservations = nil
             case 63: finish("n10", at: stamp)
+            case 96: snapshot.pending.append(Self.ticket("n10"))
             case 102:
                 if let f = world?.field {
                     let road = WorldField.road | WorldField.walkable, junction = f.depot.cityCenter.cityShift(.init(dx: 1, dy: 0), 48)
                     if let cell = f.flags.indices.lazy.filter({ f.flags[$0] & (road | WorldField.depotApron) == road && !f.blocksDriving($0) })
                         .min(by: { f.center($0).cityDistance(junction) < f.center($1).cityDistance(junction) }) {
                         crashes = [.init(cell: cell, id: "demo-panic-wreck", ignites: true)] } }
-            case 114: promote("n7")
+            case 108: promote("n10")
             case 132: finish("n25", at: stamp, cpu: true)
+            case 168: snapshot.cpuPending.append(Self.ticket("n25", cpu: true))
+            case 174: promote("n25", cpu: true)
             case 180: snapshot.pending = stormQueue
-            case 228: snapshot.pending = [Self.ticket("n10")]; snapshot.cpuPending.append(Self.ticket("n25", cpu: true))
-            case 234: promote("n10"); promote("n25", cpu: true)
+            case 228: snapshot.pending = []
             case 267: snapshot = try! CityRenderHarness.drainedSnapshot(snapshot, node: "n8")
             case 294:
                 let i = snapshot.nodes.firstIndex { $0.name == "n8" }!
@@ -328,8 +316,7 @@ enum CitySceneChoice: String, CaseIterable {
             let recipe = switch choice {
             case .carcosa: "stage"
             case .cthulhu, .godzilla: "backlog"
-            case .golem: "rebirth"
-            case .meteor: "meteor"
+            case .golem: "rebirth"; case .meteor: "meteor"
             case .shroud: "shroud"
             default: "avenue" }
             snapshot = try! CityRenderHarness.replay(recipe, at: date, prior: &prior) }
@@ -340,8 +327,7 @@ enum CitySceneChoice: String, CaseIterable {
             promoted = CityRenderHarness.promoteHandoff(&snapshot, prior: prior) }
         let observation: WorldObservation
         if let poll = timeline?.observation(at: date, world: world) { observation = poll }
-        else {
-            let sample = stamped(snapshot, at: choice == .shroud ? date.addingTimeInterval(-190) : date)
+        else { let sample = stamped(snapshot, at: choice == .shroud ? date.addingTimeInterval(-190) : date)
             observation = .init(snapshot: sample, telemetry: sample.telemetry ?? .empty) }
         latest = observation
         return observation }
@@ -353,8 +339,7 @@ enum CitySceneChoice: String, CaseIterable {
         director.reconcile(scape: scape.updatingActivity(from: previous), date: previous.generatedAt,
                            reduceMotion: true, identity: identity,
                            observation: .init(snapshot: previous, telemetry: previous.telemetry ?? .empty)) }
-    private func stamped(_ input: ClusterSnapshot, at date: Date) -> ClusterSnapshot {
-        var result = input
+    private func stamped(_ input: ClusterSnapshot, at date: Date) -> ClusterSnapshot { var result = input
         result.generatedAt = date
         result.telemetry?.sampledAt = date
         return result } }
@@ -388,8 +373,7 @@ struct CitySceneView: View {
             CitySceneWorld(store: store, palette: palette, isObscured: isObscured, selectedPlotID: selectedPlotID,
                            focusPlotID: focusPlotID, identity: identity, route: route, canRoute: canRoute,
                            routerStore: routerStore, routerSocketPath: routerSocketPath, director: director) } }
-    var body: some View {
-        var live = liveWorld(selection.liveDirector)
+    var body: some View { var live = liveWorld(selection.liveDirector)
         let obscured = live.isObscured
         live.isObscured = obscured || selection.preview != nil
         return ZStack(alignment: .bottomTrailing) {
@@ -417,8 +401,7 @@ struct CitySceneView: View {
         return scape.plots.lazy.map(CitySceneStaticPaths.renderBounds)
             .reduce(staticPaths.projectedGroundBounds) { $0.union($1) } } }
 
-private struct CitySceneWorld: View {
-    let store: ClusterStore, palette: AppPalette
+private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalette
     var isObscured: Bool
     let preview: CityScenePreview?, director: CityWorldSimulation
     @Binding var selectedPlotID: String?
@@ -467,14 +450,11 @@ private struct CitySceneWorld: View {
     private enum SceneInput: Equatable { case live(ClusterSource), preview }
     private var source: SceneInput { preview == nil ? .live(store.activeSource ?? store.preferences.source) : .preview }
     private var requestedSource: SceneInput { preview == nil ? .live(store.preferences.source) : .preview }
-    private struct RetainedWorld {
-        var scape: CityScape
+    private struct RetainedWorld { var scape: CityScape
         let paths: CitySceneStaticPaths
         var content: ContentKey }
-    private struct PendingWorld {
-        let snapshot: ClusterSnapshot, content: ContentKey, source: SceneInput }
-    private struct ContentKey: Equatable {
-        let geometry: String, nodes, cpuNodes: [ClusterNode]
+    private struct PendingWorld { let snapshot: ClusterSnapshot, content: ContentKey, source: SceneInput }
+    private struct ContentKey: Equatable { let geometry: String, nodes, cpuNodes: [ClusterNode]
         init(_ snapshot: ClusterSnapshot) {
             (geometry, nodes, cpuNodes) = (CityScape.geometrySignature(of: snapshot), snapshot.nodes, snapshot.cpuNodes) } }
     private var isSceneLive: Bool {
@@ -487,8 +467,7 @@ private struct CitySceneWorld: View {
         lastDragTranslation != nil || lastMagnification != nil || cameraFlight != nil
             || (scrollZoomHoldUntil.map { $0 > .now } ?? false) }
     private var cadence: TimeInterval { reduceMotion ? 1 : 1 / 12 }
-    var body: some View {
-        let live = isSceneLive, source = requestedSource
+    var body: some View { let live = isSceneLive, source = requestedSource
         GeometryReader { proxy in
             Group {
                 if let publication, let layout, publicationSource == source, self.source == source {
@@ -516,8 +495,7 @@ private struct CitySceneWorld: View {
         .onChange(of: live ? source : nil, initial: true) { last, next in
             resetInteraction(focused: next != nil)
             if last != nil { suspendScene() }
-            if next != nil {
-                let date = Date()
+            if next != nil { let date = Date()
                 ingestSnapshot(preview?.observation(at: date, world: publication?.frame.directives.world).snapshot ?? store.snapshot, at: date)
                 fitCameraIfNeeded() } }
         .background {
@@ -545,8 +523,7 @@ private struct CitySceneWorld: View {
         .task(id: live && preview == nil && layout != nil) {
             guard live, preview == nil, let directory = CityRenderBenchmark.liveDirectory else { return }
             var index = 0
-            while !Task.isCancelled {
-                let start = Date()
+            while !Task.isCancelled { let start = Date()
                 if let layout, let publication {
                     var stops = CityRenderBenchmark.stops(publication.frame, layout.scape, layout.paths)
                     // Quiet polls still have live allocations worth inspecting. Incidents always take priority.
@@ -554,8 +531,7 @@ private struct CitySceneWorld: View {
                         for plot in layout.scape.plots where plot.node.jobs.contains(where: \.holdsAllocation) || plot.mode == .lit || plot.mode == .half {
                             let p = plot.footprint.cityCenter, z = publication.frame.sitePoses[plot.id]?.deckZ ?? CityScale.plotSlabHeight
                             stops.append(.init(kind: "allocation", id: plot.id, focus: IsoProjection.project(p.x, p.y, z))) } }
-                    if !stops.isEmpty {
-                        let stop = stops[index % stops.count]
+                    if !stops.isEmpty { let stop = stops[index % stops.count]
                         var target = camera
                         target.scale = CityRenderBenchmark.scales[index % 3]
                         CityRenderHarness.center(&target, on: stop.focus, in: viewportSize)
@@ -574,8 +550,7 @@ private struct CitySceneWorld: View {
             scrollZoomHoldUntil = nil }
         .task(id: cameraFlight?.start) {
             guard let flight = cameraFlight else { return }
-            while !Task.isCancelled, cameraFlight == flight {
-                let now = Date()
+            while !Task.isCancelled, cameraFlight == flight { let now = Date()
                 camera = flight.camera(at: now)
                 updateBand()
                 if now.timeIntervalSince(flight.start) >= CityCameraFlight.duration {
@@ -746,8 +721,7 @@ private struct CitySceneWorld: View {
                                              sample: CityPalette.sample(for: key.paletteBucket),
                                              key: key, cameraScale: demand.scale, roadCondition: roadCondition)
         baseCoordinator.request(key: key, delay: demand.delay, background: background) { CityGroundPlate.render(request) } }
-    private func updateBand() {
-        let next = ZoomBand.next(from: band, scale: camera.scale)
+    private func updateBand() { let next = ZoomBand.next(from: band, scale: camera.scale)
         if next != band { band = next } }
     func hud(for plot: CityPlot, isStale: Bool = false, now: Date = Date(), viewportHeight: CGFloat = 600, frame: CityFrameState) -> CityHUDView {
         let blocker = frame.directives.telemetry.ledger.fullNodeBlocker(for: plot)
@@ -825,8 +799,7 @@ private struct CitySceneWorld: View {
                 .buttonStyle(.plain).help("Open the Router: where this job would finish first")
                 .accessibilityLabel("Route \(route.question) to \(route.pick), done in \(route.finish)") } }
         .fixedSize().cityTab(palette) }
-    private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> Bool {
-        let content = ContentKey(snapshot)
+    private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> Bool { let content = ContentKey(snapshot)
         guard var retained = layout, retained.content.geometry == content.geometry else {
             pendingWorld = PendingWorld(snapshot: snapshot, content: content, source: source)
             buildNextWorld()
@@ -866,8 +839,7 @@ private struct CitySceneWorld: View {
         consumeFocusCommand() }
     private func focusPreview(in scape: CityScape) {
         guard let frame = publication?.frame, let fit = fittedCamera, !frame.directives.shroud else { return }
-        let choice = preview?.choice ?? .live, world = frame.directives.world
-        let fantasy = frame.fantasy
+        let choice = preview?.choice ?? .live, world = frame.directives.world, fantasy = frame.fantasy
         let point: CGPoint? = switch choice {
         case .carcosa: fantasy.yellowKing.map { IsoProjection.project($0.x, $0.y, $0.z + 6) }
         case .cthulhu: fantasy.cthulhu.map { IsoProjection.project($0.site.x, $0.site.y, 10) }
@@ -936,13 +908,11 @@ private struct CitySceneWorld: View {
             let agents = director.agentSystem(scape: layout.scape, staticPaths: layout.paths)
             guard let agent = agents.frames.first(where: { $0.id == id }) else { return }
             agents.react(
-                near: CGPoint(x: agent.x, y: agent.y),
-                radius: 0.3,
+                near: CGPoint(x: agent.x, y: agent.y), radius: 0.3,
                 kind: agent.archetype == .corgi ? .corgiLeap : .cheer,
                 at: date
             )
-        case .kaiju: director.triggerKaijuRoar(at: date)
-        case .titan: director.triggerTitanWink(at: date)
+        case .kaiju: director.triggerKaijuRoar(at: date); case .titan: director.triggerTitanWink(at: date)
         case .ufo: director.triggerUFOInvestigate(at: date)
         case .balloon: director.triggerBalloonBurner(at: date)
         case .ferry: director.triggerFerryHorn(at: date)
@@ -953,8 +923,7 @@ private struct CitySceneWorld: View {
              .ferryPier, .ferryTicketBooth, .abyssMonolith:
             break // Their click bubbles follow the painted entity.
         } }
-    private func resetCamera(viewport: CGSize, animated: Bool) {
-        let target = cameraFit(viewport: viewport)
+    private func resetCamera(viewport: CGSize, animated: Bool) { let target = cameraFit(viewport: viewport)
         fittedCamera = target
         moveCamera(to: target, animated: animated) }
     private func moveCamera(to target: CityCamera, animated: Bool) {
@@ -982,17 +951,14 @@ enum CitySceneScrollZoom {
             if !occluder.isHiddenOrHasHiddenAncestor, occluder.bounds.contains(local) { return true } }
         return root.subviews.contains { occluderContains(locationInWindow, in: $0) } }
     static func shouldZoom(
-        eventWindow: NSWindow?,
-        sceneWindow: NSWindow?,
-        locationInScene: CGPoint,
-        sceneBounds: CGRect,
+        eventWindow: NSWindow?, sceneWindow: NSWindow?,
+        locationInScene: CGPoint, sceneBounds: CGRect,
         locationInWindow: NSPoint,
         contentView: NSView?
     ) -> Bool {
         eventWindow === sceneWindow && sceneWindow != nil && sceneBounds.contains(locationInScene)
             && !(contentView.map { occluderContains(locationInWindow, in: $0) } ?? false) } }
-private struct CityBackdropPaper: View, Equatable {
-    let sample: CityPalette.Sample, doomsday: Bool
+private struct CityBackdropPaper: View, Equatable { let sample: CityPalette.Sample, doomsday: Bool
     var body: some View {
         Canvas { context, size in
             CityRenderer.drawBackdropPaper(context: &context, size: size, sample: sample, doomsday: doomsday) } } }
@@ -1026,10 +992,8 @@ struct CityBackdropView: View, Equatable {
             CityRenderer(scape: scape, staticPaths: staticPaths, reduceMotion: reduceMotion)
                 .drawBackdropSky(context: &context, size: size, sample: sample, beat: beat, date: date, tier: tier, wind: wind,
                                  cloudTravel: cloudTravel, shootingStars: shootingStars, omens: omens) } } }
-private struct ScrollWheelZoomCapture: NSViewRepresentable {
-    let onScroll: (CGPoint, CGFloat) -> Bool
-    func makeNSView(context: Context) -> ScrollView {
-        let view = ScrollView()
+private struct ScrollWheelZoomCapture: NSViewRepresentable { let onScroll: (CGPoint, CGFloat) -> Bool
+    func makeNSView(context: Context) -> ScrollView { let view = ScrollView()
         view.onScroll = onScroll
         return view }
     func updateNSView(_ nsView: ScrollView, context: Context) {
@@ -1055,10 +1019,8 @@ private struct ScrollWheelZoomCapture: NSViewRepresentable {
         private func handleScroll(_ event: NSEvent) -> Bool {
             let location = convert(event.locationInWindow, from: nil)
             guard CitySceneScrollZoom.shouldZoom(
-                eventWindow: event.window,
-                sceneWindow: window,
-                locationInScene: location,
-                sceneBounds: bounds,
+                eventWindow: event.window, sceneWindow: window,
+                locationInScene: location, sceneBounds: bounds,
                 locationInWindow: event.locationInWindow,
                 contentView: window?.contentView
             ) else { return false }

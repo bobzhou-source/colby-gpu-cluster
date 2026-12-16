@@ -11,15 +11,15 @@ final class HorrorPresentationTests: XCTestCase {
     func testServiceCrewDoesNotMaterializeAtACleanFortification() {
         var combat = Combat()
         let field = WorldField(w: 8, h: 6)
-        combat.orders(field, crews: [military], zones: ["": .init(phase: .holding, since: 0, strength: 0)], step: 4, seed: 0)
+        combat.orders(field, crews: [military], zones: ["": .init(strength: 0)], step: 4, seed: 0)
         XCTAssertTrue(combat.bodies.isEmpty)
-        combat.orders(field, crews: [military], zones: ["": .init(phase: .holding, since: 0, strength: 1)], step: 5, seed: 0)
+        combat.orders(field, crews: [military], zones: ["": .init(strength: 1)], step: 5, seed: 0)
         XCTAssertEqual(combat.bodies.map(\.kind), [.rifle, .rifle, .rifle, .heavy, .hazmat])
     }
 
     func testRiflemanFlanksOpaqueBoxBeforeFiring() {
         var combat = Combat()
-        let field = WorldField(w: 8, h: 6), zone = Containment(phase: .holding, since: 0, strength: 1, sweepAt: 0)
+        let field = WorldField(w: 8, h: 6), zone = Containment(strength: 1, recovered: true)
         combat.boxes = [.init(x: 5, y: 3, w: 2, d: 2, z0: 0, z1: 3)]
         combat.boxRange = [0..<1]
         combat.spawn(.rifle, 0, .init(3, 4, 0), slot: 0)
@@ -40,7 +40,7 @@ final class HorrorPresentationTests: XCTestCase {
 
     func testHeavyBlastHitsPackButNotZombieOutsideItsCone() {
         var combat = Combat()
-        let field = WorldField(w: 8, h: 6), zone = Containment(phase: .holding, since: 0, strength: 1)
+        let field = WorldField(w: 8, h: 6), zone = Containment(strength: 1)
         combat.spawn(.heavy, 0, .init(4, 5, 0), slot: 0, member: 3)
         for y in [Float(5), 4.7, 5.3] { combat.spawn(.zombie, 0, .init(6, y, 0)) }
         combat.spawn(.zombie, 0, .init(4, 7.5, 0))
@@ -181,11 +181,12 @@ final class HorrorPresentationTests: XCTestCase {
         _ = sample(0)
         let before = sample(0.25)
         let checkpoint = try XCTUnwrap((2...120).lazy.map { (Double($0) / 4, sample(Double($0) / 4)) }.first {
-            $0.1.directives.world.containments.values.contains { $0.phase == .holding && !$0.towers.isEmpty }
+            let world = $0.1.directives.world
+            return world.containments.contains { world.phase($0.key) == .holding && !$0.value.towers.isEmpty }
         })
         let (time, held) = checkpoint, world = held.directives.world
         let host = try XCTUnwrap(world.containments.keys.sorted().first {
-            world.containments[$0].map { $0.phase == .holding && !$0.towers.isEmpty } == true
+            world.phase($0) == .holding && world.containments[$0]?.towers.isEmpty == false
         })
         let ring = try XCTUnwrap(world.field.perimeters[host])
         let tower = try XCTUnwrap(world.containments[host]?.towers.first)
@@ -325,7 +326,7 @@ final class HorrorPresentationTests: XCTestCase {
         var state = WorldState(field: .init(scape: scape, paths: paths))
         let plot = try XCTUnwrap(scape.plots.first { !$0.isCivic }), p = plot.footprint.cityCenter
         let ordinal = try XCTUnwrap(state.field.ordinal[plot.id])
-        state.seedZone(plot.id, p, strength: 0.5, strain: .abyssal)
+        state.seedZone(plot.id, strength: 0.5, strain: .abyssal)
         state.combat.spawn(.zombie, ordinal, .init(Float(p.x), Float(p.y), 0))
         state.combat.spawn(.zombie, 0, .init(Float(p.x), Float(p.y), 0))
         let figures = combatFigures(world: state.snapshot(), alpha: 0)
@@ -344,12 +345,12 @@ final class HorrorPresentationTests: XCTestCase {
     func testRealUtilityWorkerWorksFacingItsTargetCell() throws {
         var state = WorldState(field: .init(w: 8, h: 6))
         state.combat.spawn(.worker, 0, .init(3, 4, 0))
+        state.combat.bodies[0].target = 20
+        state.combat.bodies[0].aim = .init(3, 5, 0)
         state.combat.bodies[0].v = .init(1, 0, 0)
         let walking = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first)
         XCTAssertEqual(walking.state, .walk)
         state.combat.bodies[0].v = .zero
-        state.combat.bodies[0].target = 20
-        state.combat.bodies[0].aim = .init(3, 5, 0)
         let worker = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first)
         XCTAssertEqual(worker.id, walking.id)
         XCTAssertEqual(worker.duty, .utility)
@@ -357,5 +358,33 @@ final class HorrorPresentationTests: XCTestCase {
         XCTAssertEqual(worker.heading, .sw)
         XCTAssertEqual(worker.aim?.cityFoot, .init(x: 3, y: 5))
         XCTAssertNil(worker.partnerID)
+    }
+
+    func testFiremanWalksWhileAimingAndTiltsDuringKnockback() throws {
+        var state = WorldState(field: .init(w: 8, h: 6))
+        state.combat.spawn(.fireman, 0, .init(3, 4, 0))
+        state.combat.bodies[0].aim = .init(5, 4, 0)
+        state.combat.bodies[0].v = .init(1, 0, 0)
+        func figure() throws -> CityAgentFrame { try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0).first) }
+        XCTAssertEqual(try figure().state, .walk)
+        XCTAssertEqual(try figure().aim?.cityFoot, .init(x: 5, y: 4))
+        state.combat.bodies[0].v = .zero
+        XCTAssertEqual(try figure().state, .work)
+        state.combat.bodies[0].surface = .air
+        let flying = try figure()
+        XCTAssertTrue(flying.afloat)
+        XCTAssertEqual(flying.tilt, 35)
+        XCTAssertNil(flying.aim)
+    }
+
+    func testMantlingZombieFacesTheLipWithoutWallDepthCut() throws {
+        var state = WorldState(field: .init(w: 8, h: 6))
+        state.combat.spawn(.zombie, 0, .init(3, 4, 5))
+        state.combat.bodies[0].surface = .mantle
+        state.combat.bodies[0].face = 1
+        let figure = try XCTUnwrap(combatFigures(world: state.snapshot(), alpha: 0.5).first)
+        XCTAssertEqual(figure.state, .climb)
+        XCTAssertEqual(figure.heading, .ne)
+        XCTAssertNil(figure.wallFace)
     }
 }

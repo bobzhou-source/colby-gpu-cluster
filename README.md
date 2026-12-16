@@ -297,8 +297,9 @@ olive helicopter lowers a squad onto the deck, lights the scene and
 retrieves the team after decontamination. Both return to the depot.
 Watch the walls and roofs: the infected can climb and leap, tackle
 runners or tumble off the island into the water. Squads advance around
-cover and back away from swarms. The perimeter comes down only after
-the last infected falls and the crew sweeps the site.
+cover and back away from swarms. Spores spread from the infected. Watch
+for the cyan spray: the perimeter comes down after the last infected
+falls and the crew clears the remaining spores.
 Demo Cycle and the zombie showcase include a practice response; the
 live city only dispatches in response to cluster events.
 
@@ -306,7 +307,8 @@ At 78°C or sustained peak power the thermal beast looks for a clear approach
 to the hot tower. Pedestrians run for cover as its spines light up. The
 blast leaves a breach in the wall. Fire spreads until it runs out of fuel
 or water puts it out. Firefighters follow the fire front and retreat
-from the heat. A burning or ruined substation can darken
+from the heat. Water keeps flying after a hose shuts off, and a roof
+can catch a drop meant for the street. A burning or ruined substation can darken
 the block, and rubble can force traffic to detour.
 A tow truck carries each wreck back to the depot. An amber utility van can
 signal sustained low GPU use or a repair visit. Its two workers clear debris
@@ -439,7 +441,7 @@ Each scenario (`colby-full-day`, `colby-full-night`, `demo-full-day`,
 steady frames, a per-phase breakdown and voxel cache misses per frame, plus
 the cold and last frames as PNGs. `sim-tick` times 120 simulation ticks on
 the Colby and demo worlds and reports their grid dimensions.
-Use `sim-tick-outbreak` to measure both worlds during combat. `worldStepP95Ms`
+Use `sim-tick-outbreak` to measure both worlds during combat with 256 parcels in flight. `worldStepP95Ms`
 measures the fixed-step simulation on frames that actually step the world.
 Fire stops in the tour include `phaseP95Ms` for each rendering phase.
 To run one scenario, use

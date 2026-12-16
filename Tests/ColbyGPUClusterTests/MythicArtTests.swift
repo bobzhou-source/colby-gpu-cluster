@@ -46,6 +46,23 @@ final class MythicArtTests: XCTestCase {
         }
     }
 
+    func testGolemStrideKeepsHandsRaisedAndAlternatesAtBothDetailLevels() {
+        func titan(_ gait: CityVoxelTitan.Gait, _ step: Int = 0, braced: Bool = false) -> CityVoxelTitan {
+            .init(wake: 1, load: 0, winking: false, beat: 0, reduceMotion: false, yaw: 0, gait: gait, step: step, braced: braced)
+        }
+        let rest = titan(.rest), stride = titan(.stride, braced: true), kneel = titan(.kneel)
+        let reach = stride.worldBox(at: .zero).maxY
+        XCTAssertLessThan(reach, rest.worldBox(at: .zero).maxY)
+        XCTAssertLessThan(reach, kneel.worldBox(at: .zero).maxY)
+        for lod in [1, 4] {
+            func silhouette(_ pose: CityVoxelTitan) -> [UInt8] {
+                pose.stack().rasterize(angle: pose.yaw, stride: lod).pixels.map(\.alpha)
+            }
+            XCTAssertNotEqual(silhouette(titan(.stride, 1)), silhouette(titan(.stride, -1)))
+            XCTAssertNotEqual(silhouette(stride), silhouette(kneel))
+        }
+    }
+
     func testUFOOnlyDrawsTheGolemsGazeWhenItIsPresent() {
         let kaiju = KaijuPose(x: 5, y: 9, heading: 1, bob: 0)
         let saucer = CityWorldDirector.UFOEvent(x: 32, y: 54, altitude: 20, beam: 1)
